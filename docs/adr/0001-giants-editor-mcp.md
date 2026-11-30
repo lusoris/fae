@@ -110,7 +110,21 @@ this one.
   loaded. The upstream repository carries notes from inspecting the editor
   binary and function signatures mined from game scripts; fae copies none of
   it.
-- **Open before Accepted**: GIANTS Editor 10 is not installed on the
-  development host. Installing it under Proton and starting the poller are
-  operator acts. The record moves to Accepted with the adoption change, once
-  one live read call against the editor is logged as evidence.
+- **Linux check, 2026-11-30**: GIANTS Editor 10.0.14 runs on the development
+  host under Proton 10.0, started through `umu-run` as a systemd user unit
+  with Vulkan pinned to one GPU. The operator installed it and started the
+  poller from the Scripts menu (both operator acts). The poller reported
+  automatic mode. A client built on the 16-tool allow-list from item 4 then
+  ran against the live editor at 21:18 CET:
+  - `list_tools` returned exactly the 16 allow-listed tools.
+  - A `run_lua` call was refused as an unknown tool.
+  - `ping_editor` was answered by the editor, which logged one handled
+    command and left the mailbox empty.
+
+  One earlier start ended on its own after six minutes, before the poller
+  was loaded. Its log stops at the editor's update check, and the cause is
+  not known yet.
+- **Open before Accepted**: the adoption change (`.mcp.json` with the pin,
+  the allow-list launcher, its tests and the upstream licence notice) carries
+  the live check as a script, with a stub test that replays it without an
+  editor. The record moves to Accepted with that change.
