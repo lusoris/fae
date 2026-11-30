@@ -7,20 +7,31 @@ git-ignored .cache/ge-mcp/src under a byte-preserving git policy (no
 line-ending or filter conversion), checks every file against the pin, and builds
 .cache/ge-mcp/venv from the hashed lock tools/ge_mcp/requirements.txt. It
 never installs or runs upstream code. ``check`` repeats the checks only.
-``pin`` rewrites the pin from a reviewed checkout. Stdlib only; every
-subprocess call goes through one injectable runner with a timeout.
+``pin`` rewrites the pin from a reviewed checkout, and refuses one whose
+tracked files differ from the commit. Stdlib only; every subprocess call goes
+through one injectable runner with a timeout, and the default runner starts
+only the programs on ``PROGRAMS``.
+
+A fresh clone lands in a ``src.partial-*`` sibling folder and moves to
+``src`` only once git finished, so an interrupted clone never leaves a
+``src`` the next fetch would reuse. A ``venv`` folder without its
+interpreter or ``pyvenv.cfg`` is rebuilt with ``uv venv --clear``; uv itself
+refuses to clear a folder that is not a virtual environment.
 """
 
 from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
@@ -32,6 +43,9 @@ UV_TIMEOUT = 600
 MAX_NAMES = 10
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
 BYTE_POLICY = "* -text -ident -filter -working-tree-encoding\n"
+PROGRAMS = frozenset({"git", "uv", "systemctl", "systemd-run"})
+REGULAR_MODES = frozenset({"100644", "100755"})
+PARTIAL_PREFIX = "src.partial-"
 
 Runner = Callable[[list[str], Path, int], tuple[int, str, str]]
 
@@ -71,7 +85,16 @@ def venv_python(root: Path) -> Path:
 
 
 def subprocess_run(argv: list[str], cwd: Path, timeout: int) -> tuple[int, str, str]:
-    """Run ``argv`` in ``cwd`` with a deadline; return (rc, stdout, stderr)."""
+    """Run ``argv`` in ``cwd`` with a deadline; return (rc, stdout, stderr).
+
+    ``argv[0]`` must be a bare program name on ``PROGRAMS``; anything else
+    raises FetchError before a process starts. Every caller builds its argv
+    from literals plus pinned or checked values, the list goes to the
+    program as is (no shell), and the allow-list keeps any other program out
+    even if a caller changes.
+    """
+    if not argv or argv[0] not in PROGRAMS:
+        raise FetchError(f"refusing to run {argv[:1]!r}: the runner starts only {sorted(PROGRAMS)}")
     done = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False)
     return done.returncode, done.stdout, done.stderr
 
@@ -156,6 +179,48 @@ def verify(checkout: Path, pin: dict, run: Runner) -> None:
         raise FetchError(f"checkout differs from the pin: {exc}") from exc
 
 
+def clone_fresh(root: Path, checkout: Path, repo: str, run: Runner) -> None:
+    """Clone ``repo`` into a fresh ``src.partial-*`` sibling and move it to ``checkout`` once git finished.
+
+    Any failure (clone error, timeout, rename refusal) removes the partial
+    folder, so no half-written clone is ever left at ``checkout``.
+    """
+    checkout.parent.mkdir(parents=True, exist_ok=True)
+    partial = Path(tempfile.mkdtemp(prefix=PARTIAL_PREFIX, dir=checkout.parent))
+    moved = False
+    try:
+        _call(run, ["git", "clone", "--no-checkout", repo, str(partial)], root, GIT_TIMEOUT)
+        try:
+            os.rename(partial, checkout)
+        except OSError as exc:
+            raise FetchError(f"cannot move the finished clone to {checkout.name}: {exc}") from exc
+        moved = True
+    finally:
+        if not moved:
+            shutil.rmtree(partial, ignore_errors=True)
+
+
+def check_existing(checkout: Path, run: Runner) -> None:
+    """Refuse a ``checkout`` folder that is not the top of its own git repository.
+
+    Fetches before this check could leave a folder an interrupted clone
+    wrote; git would then work on the enclosing repository instead.
+    """
+    hint = "; remove it and run fetch again"
+    if checkout.is_symlink() or not checkout.is_dir():
+        raise FetchError(f"{checkout.name} exists but is not a folder{hint}")
+    if not (checkout / ".git").is_dir():
+        raise FetchError(f"{checkout.name} has no .git folder (an interrupted clone?){hint}")
+    top = _call(run, ["git", "rev-parse", "--show-toplevel"], checkout, GIT_TIMEOUT).strip()
+    if Path(top).resolve() != checkout.resolve():
+        raise FetchError(f"{checkout.name} is not the top of its own git repository{hint}")
+
+
+def venv_ready(root: Path) -> bool:
+    """Return whether the venv folder holds both its interpreter and its ``pyvenv.cfg``."""
+    return venv_python(root).is_file() and (venv_dir(root) / "pyvenv.cfg").is_file()
+
+
 def cmd_fetch(root: Path, run: Runner) -> None:
     """Clone or update the pinned commit under the byte policy, verify it, then build the venv from the hashed lock.
 
@@ -165,11 +230,11 @@ def cmd_fetch(root: Path, run: Runner) -> None:
     """
     pin = read_pin(root)
     checkout = checkout_dir(root)
-    if checkout.exists():
+    if checkout.exists() or checkout.is_symlink():
+        check_existing(checkout, run)
         _call(run, ["git", "fetch", "--no-tags", "origin", pin["commit"]], checkout, GIT_TIMEOUT)
     else:
-        checkout.parent.mkdir(parents=True, exist_ok=True)
-        _call(run, ["git", "clone", "--no-checkout", pin["repo"], str(checkout)], root, GIT_TIMEOUT)
+        clone_fresh(root, checkout, pin["repo"], run)
     byte_policy(checkout, run)
     _call(run, ["git", "checkout", "--detach", pin["commit"]], checkout, GIT_TIMEOUT)
     try:
@@ -178,8 +243,8 @@ def cmd_fetch(root: Path, run: Runner) -> None:
         print(f"ge-mcp fetch: {exc}; rematerializing the checkout once under the byte policy", file=sys.stderr)
         rematerialize(checkout, pin["commit"], run)
         verify(checkout, pin, run)
-    if not venv_dir(root).exists():
-        _call(run, ["uv", "venv", str(venv_dir(root))], root, UV_TIMEOUT)
+    if not venv_ready(root):
+        _call(run, ["uv", "venv", "--clear", str(venv_dir(root))], root, UV_TIMEOUT)
     lock = root / "tools" / "ge_mcp" / "requirements.txt"
     install = ["uv", "pip", "install", "--python", str(venv_python(root)), "--require-hashes",
                "--only-binary", ":all:", "-r", str(lock)]
@@ -194,15 +259,68 @@ def cmd_check(root: Path, run: Runner) -> None:
     verify(checkout, read_pin(root), run)
 
 
+def committed_blobs(checkout: Path, commit: str, run: Runner) -> dict[str, str]:
+    """Return ``{path: blob id}`` for every entry of ``commit``; refuse any entry that is not a regular file."""
+    listing = _call(run, ["git", "ls-tree", "-r", "-z", "--full-tree", commit], checkout, GIT_TIMEOUT)
+    blobs = {}
+    for entry in (item for item in listing.split("\0") if item):
+        meta, _, rel = entry.partition("\t")
+        parts = meta.split(" ")
+        if len(parts) != 3 or not rel:
+            raise FetchError(f"git ls-tree gave an entry it does not document: {entry[:80]!r}")
+        mode, kind, blob = parts
+        if mode not in REGULAR_MODES or kind != "blob":
+            raise FetchError(f"{rel}: entry {mode} {kind} at {commit} is not a regular file")
+        blobs[rel] = blob
+    return blobs
+
+
+def file_digests(path: Path, width: int) -> tuple[str, str, int]:
+    """Return (sha256, git blob id, size) of the file at ``path`` from one chunked read.
+
+    The blob id is git's ``sha1("blob <size>\\0" + bytes)`` for 40-digit ids
+    and the sha256 form for 64-digit ones. A file that changes size while
+    it is read is a refusal.
+    """
+    size = path.stat().st_size
+    plain, blob = hashlib.sha256(), hashlib.new("sha1" if width == 40 else "sha256")
+    blob.update(b"blob %d\0" % size)
+    seen = 0
+    with path.open("rb") as handle:
+        for _ in range(size // pinlib.CHUNK + 2):
+            block = handle.read(pinlib.CHUNK)
+            if not block:
+                break
+            plain.update(block)
+            blob.update(block)
+            seen += len(block)
+    if seen != size:
+        raise FetchError(f"{path.name} changed size while it was hashed")
+    return plain.hexdigest(), blob.hexdigest(), size
+
+
 def build_pin(checkout: Path, pin_old: dict, tag: str, commit: str, reviewed: str, run: Runner) -> dict:
-    """Return a new pin over every tracked file of ``checkout``, keys in the committed order."""
+    """Return a new pin over every file of ``commit``, keys in the committed order.
+
+    The working tree must hold exactly the committed bytes: the tracked set
+    equals the commit's entries and each file's git blob id equals the
+    committed one, so an edited, added or removed file is a refusal, not a
+    pin a clean fetch could never reproduce.
+    """
     _, tracked = tree_state(checkout, run)
+    blobs = committed_blobs(checkout, commit, run)
+    if set(blobs) != tracked:
+        staged, dropped = sorted(tracked - set(blobs)), sorted(set(blobs) - tracked)
+        raise FetchError(f"index differs from {commit}: {_names('added', staged)}, {_names('removed', dropped)}")
     files = {}
-    for rel in sorted(tracked):
+    for rel in sorted(blobs):
         path = checkout / rel
         if path.is_symlink() or not path.is_file():
             raise FetchError(f"{rel}: tracked entry is not a regular file")
-        files[rel] = {"sha256": pinlib.sha256_file(path), "size": path.stat().st_size}
+        sha256, blob, size = file_digests(path, len(blobs[rel]))
+        if blob != blobs[rel]:
+            raise FetchError(f"{rel}: working file differs from {commit}; pin only a clean checkout")
+        files[rel] = {"sha256": sha256, "size": size}
     licence = pin_old["license"]
     if licence["file"] not in files:
         raise FetchError(f"license file {licence['file']} is not tracked at {commit}")

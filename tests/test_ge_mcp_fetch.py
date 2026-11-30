@@ -5,19 +5,23 @@
 Every git and uv call goes through a scripted fake runner that records
 argv, cwd and timeout; a fake checkout and pin live in a temporary repo
 root. The probe session runs against fake mcp client objects. The only
-real subprocess calls are a python one-liner and, skip-guarded, read-only
-git queries on the real upstream checkout for the pin byte-identity test.
+real subprocess calls are skip-guarded git runs: ``git --version``, a local
+upstream in the line-ending class, and read-only queries on the real
+upstream checkout for the pin byte-identity test.
 
 Classes: positive (clean checkouts pass, commands run in order with the
-hash flags, a clean listing passes), negative (drift, git failures,
-timeouts, off-list tools and bad arguments are refused), boundary (NUL
-edges, name caps, timeouts, the committed .mcp.json shape).
+hash flags, a clean listing passes), negative (drift, dirty pins, failed
+clones, foreign programs, git failures, timeouts, off-list tools and bad
+arguments are refused), boundary (NUL edges, name caps, timeouts, venv
+reuse, the committed .mcp.json shape).
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
+import hashlib
 import io
 import json
 import os
@@ -89,6 +93,17 @@ def listing(names) -> str:
     return "".join(f"{name}\0" for name in names)
 
 
+def blob_sha1(data: bytes) -> str:
+    """Return git's sha1 blob id of ``data``."""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def tree_listing(names=None) -> str:
+    """Render git ls-tree -r -z output for the committed FILES bytes (or ``names`` of them)."""
+    chosen = sorted(FILES) if names is None else names
+    return "".join(f"100644 blob {blob_sha1(FILES[rel].encode('utf-8'))}\t{rel}\0" for rel in chosen)
+
+
 class Fixture(unittest.TestCase):
     """A temporary repo root holding a pin, a lock and a fake upstream checkout."""
 
@@ -98,6 +113,7 @@ class Fixture(unittest.TestCase):
         self.root = pathlib.Path(self.tmp.name).resolve()
         self.checkout = fetch.checkout_dir(self.root)
         write_files(self.checkout)
+        (self.checkout / ".git").mkdir()
         self.pin = make_pin(self.checkout)
         (self.root / "tools" / "ge_mcp").mkdir(parents=True)
         self.pin_file = self.root / "tools" / "ge_mcp" / "pin.json"
@@ -112,10 +128,26 @@ class Fixture(unittest.TestCase):
         """Return a fake runner whose git answers report ``head`` and ``names``."""
         answers = {
             ("git", "rev-parse", "HEAD"): (0, head + "\n", ""),
+            ("git", "rev-parse", "--show-toplevel"): (0, str(self.checkout) + "\n", ""),
             ("git", "ls-files", "-z"): (0, listing(sorted(FILES) if names is None else names), ""),
+            ("git", "ls-tree"): (0, tree_listing(), ""),
         }
         answers.update(extra or {})
         return FakeRunner(answers)
+
+    def make_venv(self, python: bool = True, cfg: bool = True) -> None:
+        """Create the venv folder with its interpreter and/or pyvenv.cfg."""
+        venv = fetch.venv_dir(self.root)
+        venv.mkdir(parents=True, exist_ok=True)
+        if python:
+            fetch.venv_python(self.root).parent.mkdir(parents=True, exist_ok=True)
+            fetch.venv_python(self.root).write_bytes(b"")
+        if cfg:
+            (venv / "pyvenv.cfg").write_text("home = /x\n", encoding="utf-8")
+
+    def cache_entries(self) -> list[str]:
+        """Return the names in .cache/ge-mcp."""
+        return sorted(entry.name for entry in self.checkout.parent.iterdir())
 
 
 class Positive(Fixture):
@@ -133,18 +165,25 @@ class Positive(Fixture):
         """A fresh fetch clones, checks out the pin, verifies, builds the venv and installs with hashes only."""
         clone_into = self.root / "seed"
         self.checkout.rename(clone_into)
+        targets = []
 
         def clone(argv):
-            """Stand in for git clone: move the seed checkout to the clone target."""
-            pathlib.Path(argv[-1]).parent.mkdir(parents=True, exist_ok=True)
-            clone_into.rename(argv[-1])
+            """Stand in for git clone: fill the empty clone target with the seed checkout."""
+            target = pathlib.Path(argv[-1])
+            targets.append((target, target.is_dir() and not any(target.iterdir()), self.checkout.exists()))
+            target.rmdir()
+            clone_into.rename(target)
             return (0, "", "")
 
         run = self.runner(extra={("git", "clone"): clone})
         fetch.cmd_fetch(self.root, run)
         self.assertEqual(run.heads(), ["git clone --no-checkout", "git config core.autocrlf", "git checkout --detach",
-                                       "git rev-parse HEAD", "git ls-files -z", "uv venv " + str(fetch.venv_dir(self.root)),
-                                       "uv pip install"])
+                                       "git rev-parse HEAD", "git ls-files -z", "uv venv --clear", "uv pip install"])
+        self.assertEqual(run.calls[-2][0], ["uv", "venv", "--clear", str(fetch.venv_dir(self.root))])
+        [(target, empty, src_existed)] = targets
+        self.assertEqual((target.parent, empty, src_existed), (self.checkout.parent, True, False))
+        self.assertTrue(target.name.startswith(fetch.PARTIAL_PREFIX))
+        self.assertEqual(self.cache_entries(), ["src"])
         install = run.calls[-1][0]
         self.assertIn("--require-hashes", install)
         self.assertEqual(install[install.index("--only-binary") + 1], ":all:")
@@ -154,13 +193,13 @@ class Positive(Fixture):
         self.assertEqual((self.checkout / ".git" / "info" / "attributes").read_text(encoding="utf-8"), fetch.BYTE_POLICY)
 
     def test_cmd_fetch_existing_checkout_and_venv(self) -> None:
-        """An existing checkout is fetched, not cloned, and an existing venv is reused."""
-        fetch.venv_dir(self.root).mkdir(parents=True)
+        """An existing checkout that is its own repository is fetched, not cloned, and a complete venv is reused."""
+        self.make_venv()
         run = self.runner()
         fetch.cmd_fetch(self.root, run)
-        self.assertEqual(run.heads(), ["git fetch --no-tags", "git config core.autocrlf", "git checkout --detach",
-                                       "git rev-parse HEAD", "git ls-files -z", "uv pip install"])
-        self.assertEqual(run.calls[0][0][-1], COMMIT)
+        self.assertEqual(run.heads(), ["git rev-parse --show-toplevel", "git fetch --no-tags", "git config core.autocrlf",
+                                       "git checkout --detach", "git rev-parse HEAD", "git ls-files -z", "uv pip install"])
+        self.assertEqual(run.calls[1][0][-1], COMMIT)
 
     def test_main_check_and_pin(self) -> None:
         """main runs check and pin; pin rewrites the committed bytes."""
@@ -267,9 +306,18 @@ class ProbeSession(unittest.TestCase):
 
     def test_error_tag_in_text_is_not_ok(self) -> None:
         """Text that starts with an upstream error tag fails the call."""
-        for text in ("[ERR] fae launcher allows audit_ops actions: scene", "[ERROR]\nlua failed", "  [BLOCKED] off"):
+        for text in ("[ERR] fae launcher allows audit_ops actions: scene", "[ERROR]\nlua failed", "  [BLOCKED] off",
+                     "[OK]\n[ERR] auditScene: no scene open", "[OK]\r\n  [ERROR] helper failed", " [OK] \n[BLOCKED] x"):
             report = self.call_text(text)
             self.assertEqual((report["ok"], report["is_error"], report["result_failed"]), (False, False, True), text)
+
+    def test_scene_file_refusals_are_not_ok(self) -> None:
+        """The upstream scene-file sentences fail the call, the launcher's foreign-scene refusal included."""
+        for text in ("Could not get the scene filename from the editor.\n" + probe.launch.OUTSIDE,
+                     "Scene file not found on disk: maps/fae-audit.i3d",
+                     "Failed to parse map i3d: not well-formed (invalid token): line 1, column 0"):
+            report = self.call_text(text)
+            self.assertEqual((report["ok"], report["result_failed"]), (False, True), text)
 
     def test_bridge_timeout_text_is_not_ok(self) -> None:
         # The first live audit (2026-11-30 22:24, poller not armed) returned these shapes with ok true.
@@ -284,7 +332,9 @@ class ProbeSession(unittest.TestCase):
     def test_ok_text_mentioning_tags_stays_ok(self) -> None:
         """Tags or sentences that are not at a line start leave the call ok."""
         for text in ("[OK]\nscene audit: 2 nodes", "lists [ERR] lines later", "No response within reach",
-                     "pong from GIANTS Editor", "a Bridge not responding note mid-line", ""):
+                     "pong from GIANTS Editor", "a Bridge not responding note mid-line", "",
+                     "[OK]\nscene audit: 2 nodes\n[ERR] counts listed later", "[OK] [ERR] on one line", "[OK]",
+                     "a note: Scene file not found on disk: mid-line"):
             report = self.call_text(text)
             self.assertEqual((report["ok"], report["result_failed"]), (True, False), text)
 
@@ -384,10 +434,97 @@ class Negative(Fixture):
         err = io.StringIO()
         with contextlib.redirect_stderr(err), self.assertRaisesRegex(fetch.FetchError, "checkout differs from the pin"):
             fetch.cmd_fetch(self.root, run)
-        self.assertEqual(run.heads(), ["git fetch --no-tags", "git config core.autocrlf", "git checkout --detach",
-                                       "git rev-parse HEAD", "git ls-files -z", "git rm -r", "git reset -q",
-                                       "git rev-parse HEAD", "git ls-files -z"])
+        self.assertEqual(run.heads(), ["git rev-parse --show-toplevel", "git fetch --no-tags", "git config core.autocrlf",
+                                       "git checkout --detach", "git rev-parse HEAD", "git ls-files -z", "git rm -r",
+                                       "git reset -q", "git rev-parse HEAD", "git ls-files -z"])
         self.assertIn("rematerializing", err.getvalue())
+
+    def test_failed_clone_leaves_no_partial(self) -> None:
+        """A clone that fails or times out after writing leaves neither src nor a src.partial-* folder."""
+        shutil.rmtree(self.checkout)
+
+        def failing(outcome):
+            """Return a clone stand-in that writes into its target, then fails with ``outcome``."""
+            def clone(argv):
+                """Write a half clone, then fail."""
+                (pathlib.Path(argv[-1]) / ".git").mkdir()
+                if isinstance(outcome, BaseException):
+                    raise outcome
+                return outcome
+            return clone
+
+        for label, outcome in (("exit", (128, "", "fatal: early EOF")), ("timeout", subprocess.TimeoutExpired(["git"], 300))):
+            run = self.runner(extra={("git", "clone"): failing(outcome)})
+            with self.subTest(case=label):
+                with self.assertRaises(fetch.FetchError):
+                    fetch.cmd_fetch(self.root, run)
+                self.assertEqual(self.cache_entries(), [])
+                self.assertEqual(run.heads(), ["git clone --no-checkout"])
+
+    def test_existing_checkout_must_be_its_own_repository(self) -> None:
+        """A src without .git, a src that is a file, or a src inside another repository is refused before any fetch."""
+        def no_git():
+            """Remove the checkout's .git folder."""
+            shutil.rmtree(self.checkout / ".git")
+
+        def as_file():
+            """Replace the checkout folder with a file."""
+            shutil.rmtree(self.checkout)
+            self.checkout.write_text("not a folder\n", encoding="utf-8")
+
+        top = {("git", "rev-parse", "--show-toplevel"): (0, str(self.root) + "\n", "")}
+        for label, plant, extra, needle in (("no .git", no_git, None, "no .git folder"),
+                                            ("file", as_file, None, "is not a folder"),
+                                            ("nested", lambda: None, top, "not the top of its own git repository")):
+            with self.subTest(case=label):
+                self.tearDown()
+                self.setUp()
+                plant()
+                run = self.runner(extra=extra)
+                with self.assertRaises(fetch.FetchError) as caught:
+                    fetch.cmd_fetch(self.root, run)
+                self.assertRegex(str(caught.exception), needle)
+                self.assertIn("remove it and run fetch again", str(caught.exception))
+                self.assertNotIn("git fetch --no-tags", run.heads())
+
+    def test_runner_refuses_other_programs(self) -> None:
+        """The default runner starts only git, uv, systemctl and systemd-run, by bare name; nothing else starts."""
+        with mock.patch.object(fetch.subprocess, "run", side_effect=AssertionError("a process started")):
+            for argv in ([], [sys.executable, "-c", "1"], ["sh", "-c", "true"], ["/usr/bin/git", "status"],
+                         ["git ", "status"], ["GIT", "status"], ["umu-run", "x"]):
+                with self.subTest(argv=argv), self.assertRaisesRegex(fetch.FetchError, "refusing to run"):
+                    fetch.subprocess_run(argv, self.root, 5)
+
+    def test_build_pin_refuses_dirty_checkout(self) -> None:
+        """An edited file, an added or removed index entry, or a commit entry that is no regular file is refused."""
+        blob = blob_sha1(b"x")
+
+        def edit(checkout):
+            """Change one tracked file in the working tree."""
+            (checkout / "ge_mcp" / "tools" / "core.py").write_text("def ping_editor():\n    return 2\n", encoding="utf-8")
+
+        cases = (
+            ("edited", edit, {}, "ge_mcp/tools/core.py: working file differs"),
+            ("added", None, {("git", "ls-files", "-z"): (0, listing(sorted(FILES) + ["new.py"]), "")},
+             "index differs .* added \\['new.py'\\]"),
+            ("removed", None, {("git", "ls-files", "-z"): (0, listing(sorted(FILES)[1:]), "")},
+             "removed \\['LICENSE'\\]"),
+            ("symlink", None, {("git", "ls-tree"): (0, tree_listing() + f"120000 blob {blob}\tlink\0", "")},
+             "link: entry 120000 blob .* is not a regular file"),
+            ("gitlink", None, {("git", "ls-tree"): (0, tree_listing() + f"160000 commit {OTHER}\tsub\0", "")},
+             "sub: entry 160000 commit"),
+            ("garbled", None, {("git", "ls-tree"): (0, "garbage\0", "")}, "does not document"),
+        )
+        for label, plant, extra, needle in cases:
+            with self.subTest(case=label):
+                self.tearDown()
+                self.setUp()
+                out = self.root / "x.json"
+                if plant is not None:
+                    plant(self.checkout)
+                with self.assertRaisesRegex(fetch.FetchError, needle):
+                    fetch.cmd_pin(self.root, "v0.0.1", COMMIT, "2026-11-30", out, self.runner(extra=extra))
+                self.assertFalse(out.exists())
 
     @unittest.skipIf(not hasattr(os, "geteuid") or os.geteuid() == 0, "needs a non-root POSIX user: root lists any folder")
     def test_unlistable_folder_refused(self) -> None:
@@ -536,9 +673,42 @@ class Boundary(Fixture):
         self.assertTrue(probe.failure(deep, 5, 0.1)[0].startswith("session failed: ExceptionGroup"))
 
     def test_subprocess_run_real(self) -> None:
-        """subprocess_run returns exit code, stdout and stderr of a real process."""
-        rc, out, err = fetch.subprocess_run([sys.executable, "-I", "-c", "print('ok')"], self.root, 30)
-        self.assertEqual((rc, out, err), (0, "ok\n", ""))
+        """subprocess_run returns exit code, stdout and stderr of a real allowed program."""
+        if shutil.which("git") is None:
+            self.skipTest("no git on PATH: the real-runner check needs git")
+        rc, out, err = fetch.subprocess_run(["git", "--version"], self.root, 30)
+        self.assertEqual((rc, err), (0, ""))
+        self.assertTrue(out.startswith("git version "), out)
+
+    def test_venv_reused_only_when_complete(self) -> None:
+        """A venv folder missing its interpreter or pyvenv.cfg is rebuilt with --clear; a complete one is reused."""
+        for label, python, cfg, rebuilt in (("empty", False, False, True), ("no cfg", True, False, True),
+                                            ("no python", False, True, True), ("complete", True, True, False)):
+            with self.subTest(case=label):
+                shutil.rmtree(fetch.venv_dir(self.root), ignore_errors=True)
+                self.make_venv(python=python, cfg=cfg)
+                run = self.runner()
+                fetch.cmd_fetch(self.root, run)
+                self.assertEqual("uv venv --clear" in run.heads(), rebuilt)
+                self.assertEqual(run.heads()[-1], "uv pip install")
+
+    def test_file_digests_widths_and_size_change(self) -> None:
+        """file_digests gives git's sha1 or sha256 blob id with the plain sha256, and refuses a size change mid-read."""
+        path = self.checkout / "LICENSE"
+        data = path.read_bytes()
+        header = b"blob %d\0" % len(data)
+        self.assertEqual(fetch.file_digests(path, 40), (hashlib.sha256(data).hexdigest(), blob_sha1(data), len(data)))
+        self.assertEqual(fetch.file_digests(path, 64)[1], hashlib.sha256(header + data).hexdigest())
+        real_stat = pathlib.Path.stat
+
+        def short_stat(self_path, *args, **kwargs):
+            """Report one byte more than the file holds."""
+            result = real_stat(self_path, *args, **kwargs)
+            return types.SimpleNamespace(st_size=result.st_size + 1, st_mode=result.st_mode)
+
+        with mock.patch.object(pathlib.Path, "stat", short_stat), \
+                self.assertRaisesRegex(fetch.FetchError, "changed size while it was hashed"):
+            fetch.file_digests(path, 40)
 
 
 class LineEndings(unittest.TestCase):
@@ -589,6 +759,30 @@ class LineEndings(unittest.TestCase):
         checkout = fetch.checkout_dir(self.root)
         self.assertEqual((checkout / "LICENSE").read_bytes(), FILES["LICENSE"].encode("utf-8"))
         self.assertEqual(self.git(["config", "core.autocrlf"], checkout).strip(), "false")
+        self.assertEqual(sorted(entry.name for entry in checkout.parent.iterdir()), ["src"])
+
+    def test_failed_real_clone_leaves_nothing(self) -> None:
+        """Real git: a clone of a missing upstream fails and leaves no src or src.partial-* folder."""
+        shutil.rmtree(self.upstream)
+        with self.assertRaises(fetch.FetchError):
+            fetch.cmd_fetch(self.root, self.runner)
+        self.assertEqual(list(fetch.checkout_dir(self.root).parent.iterdir()), [])
+
+    def test_real_pin_clean_and_dirty(self) -> None:
+        """Real git: a clean checkout re-pins to the same pin; an edit or a staged file is refused."""
+        fetch.cmd_fetch(self.root, self.runner)
+        checkout = fetch.checkout_dir(self.root)
+        pin = fetch.read_pin(self.root)
+        build = functools.partial(fetch.build_pin, checkout, pin, pin["tag"], pin["commit"], pin["reviewed"], self.runner)
+        self.assertEqual(build(), pin)
+        (checkout / "LICENSE").write_bytes(b"MIT fixturE\n")
+        with self.assertRaisesRegex(fetch.FetchError, "LICENSE: working file differs"):
+            build()
+        (checkout / "LICENSE").write_bytes(FILES["LICENSE"].encode("utf-8"))
+        (checkout / "new.py").write_bytes(b"planted\n")
+        self.git(["add", "new.py"], checkout)
+        with self.assertRaisesRegex(fetch.FetchError, "index differs .* added \\['new.py'\\]"):
+            build()
 
     def test_converted_cache_is_rematerialized(self) -> None:
         """A cache an earlier fetch checked out with CRLF is rematerialized once, named on stderr, and then passes."""

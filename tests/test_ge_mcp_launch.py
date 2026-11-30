@@ -16,13 +16,16 @@ chunk edges, masking edges).
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import importlib.util
 import inspect
 import json
+import math
 import os
 import pathlib
 import py_compile
+import stat
 import sys
 import tempfile
 import unittest
@@ -45,23 +48,37 @@ FAKE_STEAM_ID = "7656119" + "0123456789"
 SCENE = "return getSceneFilename()"
 
 BRIDGE = '''
+DEFAULT_TIMEOUT = 5.0
 SCENE = ""
 CALLS = []
 TOOL_CALLS = []
 
 
-def bridge(code, timeout=5.0):
+def bridge(code, timeout=DEFAULT_TIMEOUT):
     CALLS.append(code)
     if code.strip() == "return getSceneFilename()":
         return {"ok": True, "result": SCENE}
     return {"ok": True, "result": "pong"}
 '''
 
+# The upstream tools' scene lookup shape: a refused or empty reply comes back
+# as the no-scene sentence followed by the bridge result text.
+NO_SCENE = "Could not get the scene filename from the editor.\n"
 READ_SCENE = '''
     r = bridge("return getSceneFilename()", timeout=6.0)
     if not r["ok"] or not (r["result"] or "").strip():
-        return "ERR:" + r["result"]
+        return "Could not get the scene filename from the editor.\\n" + r["result"]
     return "scene:" + r["result"].strip()
+'''
+
+# A helper module that binds its own bridge name, like upstream helpers.py:
+# tool groups reach the mailbox through it without importing bridge.
+HELPERS = '''from .bridge import bridge, DEFAULT_TIMEOUT
+
+
+def call_helper(name, arg):
+    r = bridge(f"return {name}({arg!r})", timeout=DEFAULT_TIMEOUT)
+    return ("[OK]\\n" if r["ok"] else "[ERROR]\\n") + r["result"]
 '''
 
 GROUPS = {
@@ -106,12 +123,15 @@ def find_nodes(pattern, limit=60):
 def node_info(node, bounds=False):
     return f"node_info node={node} bounds={bounds}"
 ''',
-    "splines": '''def list_splines(query=""):
+    "splines": '''from ..helpers import call_helper
+
+
+def list_splines(query=""):
     return f"list_splines query={query}"
 
 
 def spline_info(spline):
-    return f"spline_info spline={spline}"
+    return call_helper("splineInfo", spline)
 ''',
     "terrain": '''from ..bridge import bridge
 
@@ -170,6 +190,7 @@ def write_tree(base: pathlib.Path, groups: dict[str, str]) -> pathlib.Path:
     (src / "LICENSE").write_text("MIT fixture licence\n", encoding="utf-8")
     (src / "ge_mcp" / "__init__.py").write_text("", encoding="utf-8")
     (src / "ge_mcp" / "bridge.py").write_text(BRIDGE, encoding="utf-8")
+    (src / "ge_mcp" / "helpers.py").write_text(HELPERS, encoding="utf-8")
     (tools / "__init__.py").write_text(TOOLS_INIT, encoding="utf-8")
     for group, body in groups.items():
         (tools / f"{group}.py").write_text(body, encoding="utf-8")
@@ -255,9 +276,9 @@ class Fixture(unittest.TestCase):
 
     def hooked(self, prefix="unset"):
         """Load the tools with the scene bridge hook on ``prefix``."""
-        tools, modules = self.load()
+        tools, _ = self.load()
         use = self.prefix if prefix == "unset" else prefix
-        launch.patch_bridges(modules, lambda b: launch.scene_bridge(b, use, self.home, self.root))
+        launch.patch_bridges(self.stub().bridge, lambda b: launch.scene_bridge(b, use, self.home, self.root))
         return tools
 
 
@@ -305,11 +326,61 @@ class Positive(Fixture):
         self.assertTrue(all(callable(fn) for fn in tools.values()))
         self.assertEqual(set(modules), {"core", "nodes", "splines", "terrain", "hygiene", "traffic", "assets", "vision"})
 
-    def test_patch_bridges_patches_bridge_holders_only(self) -> None:
-        """patch_bridges patches only the group modules that hold a bridge."""
-        _, modules = self.load()
-        patched = launch.patch_bridges(modules, lambda b: b)
-        self.assertEqual(patched, ["assets", "core", "hygiene", "terrain", "vision"])
+    def test_patch_bridges_patches_every_bridge_name(self) -> None:
+        """patch_bridges replaces the bridge in ge_mcp.bridge, helpers and every group that binds it."""
+        self.load()
+        original = self.stub().bridge
+        hooked = []
+        patched = launch.patch_bridges(original, lambda b: hooked.append(b) or (lambda *a, **k: b(*a, **k)))
+        self.assertEqual(patched, [
+            "ge_mcp.bridge.bridge", "ge_mcp.helpers.bridge", "ge_mcp.tools.assets.bridge",
+            "ge_mcp.tools.core.bridge", "ge_mcp.tools.hygiene.bridge", "ge_mcp.tools.terrain.bridge",
+            "ge_mcp.tools.vision.bridge",
+        ])
+        self.assertEqual(hooked, [original], "one hooked function for every name")
+        replaced = {sys.modules[name.rsplit(".", 1)[0]].bridge for name in patched}
+        self.assertEqual(len(replaced), 1)
+        self.assertIsNot(replaced.pop(), original)
+
+    def test_helper_path_goes_through_hook(self) -> None:
+        """A tool that reaches the mailbox through helpers.call_helper goes through the hooked bridge."""
+        tools, _ = self.load()
+        seen = []
+
+        def hook(original):
+            """Record each code string, then call the original."""
+            def bridge(code, *args, **kwargs):
+                """Record and forward."""
+                seen.append(code)
+                return original(code, *args, **kwargs)
+            return bridge
+
+        launch.patch_bridges(self.stub().bridge, hook)
+        self.assertEqual(tools["spline_info"]("road1"), "[OK]\npong")
+        self.assertEqual(seen, ["return splineInfo('road1')"])
+
+    def test_mailbox_bridge_passes_and_releases(self) -> None:
+        """A free mailbox lock passes the call through and is free again after, also after an error."""
+        lock = self.appdata / launch.MAILBOX_LOCK
+        self.load()
+        wrapped = launch.mailbox_bridge(self.stub().bridge, lock, 0)
+        self.assertEqual(wrapped("return 1"), {"ok": True, "result": "pong"})
+        self.assertEqual(self.stub().CALLS, ["return 1"])
+
+        def boom(code, *args, **kwargs):
+            """Fail inside the lock."""
+            raise ValueError("bridge failed")
+
+        with self.assertRaises(ValueError):
+            launch.mailbox_bridge(boom, lock, 0)("return 1")
+        with launch.exclusive_lock(lock, 0):
+            pass
+        self.assertTrue(lock.is_file())
+        self.assertEqual(stat.S_IMODE(lock.stat().st_mode) & 0o077, 0, "lock file is private")
+
+    def test_require_appdata_returns_folder(self) -> None:
+        """require_appdata returns the AppData folder FAE_GE_APPDATA names."""
+        self.assertEqual(launch.require_appdata({"FAE_GE_APPDATA": str(self.appdata)}), self.appdata)
 
     def test_verify_tree_passes(self) -> None:
         """A tree that matches its pin passes."""
@@ -522,14 +593,66 @@ class Negative(Fixture):
         for scene in ("C:\\users\\steamuser\\map.i3d", "maps/map.i3d", self.z_form(self.base / "outside.i3d")):
             self.stub().SCENE = scene
             with self.subTest(scene=scene):
-                self.assertEqual(tools["i3d_query"](".//Shape"), "ERR:" + launch.OUTSIDE)
+                self.assertEqual(tools["i3d_query"](".//Shape"), NO_SCENE + launch.OUTSIDE)
 
     @unittest.skipIf(os.name == "nt", "on Windows a drive path without a Wine prefix is a host path")
     def test_scene_hook_refuses_drive_path_without_prefix(self) -> None:
         """Without a Wine prefix a drive path cannot be placed and is refused."""
         tools = self.hooked(prefix=None)
         self.stub().SCENE = self.z_form(self.root / "scenes" / "map.i3d")
-        self.assertEqual(tools["i3d_query"](".//Shape"), "ERR:" + launch.OUTSIDE)
+        self.assertEqual(tools["i3d_query"](".//Shape"), NO_SCENE + launch.OUTSIDE)
+
+    def test_mailbox_busy_never_reaches_bridge(self) -> None:
+        """A mailbox lock held by another launcher gives a failed reply; the bridge is never called."""
+        lock = self.appdata / launch.MAILBOX_LOCK
+        self.load()
+        wrapped = launch.mailbox_bridge(self.stub().bridge, lock, 0)
+        with launch.exclusive_lock(lock, 0):
+            reply = wrapped("return 1")
+        self.assertFalse(reply["ok"])
+        self.assertTrue(reply["result"].startswith(launch.MAILBOX_BUSY), reply)
+        self.assertEqual(self.stub().CALLS, [])
+
+    def test_mailbox_busy_reaches_tools_as_error(self) -> None:
+        """Through the helper and scene paths a busy mailbox comes back as upstream failure text."""
+        lock = self.appdata / launch.MAILBOX_LOCK
+        tools, _ = self.load()
+        launch.patch_bridges(self.stub().bridge, lambda b: launch.scene_bridge(
+            launch.mailbox_bridge(b, lock, 0), self.prefix, self.home, self.root))
+        with launch.exclusive_lock(lock, 0):
+            helper, scene = tools["spline_info"]("road1"), tools["i3d_query"](".//Shape")
+        self.assertTrue(helper.startswith("[ERROR]\n" + launch.MAILBOX_BUSY), helper)
+        self.assertTrue(scene.startswith(NO_SCENE + launch.MAILBOX_BUSY), scene)
+        self.assertEqual(self.stub().CALLS, [])
+
+    def test_mailbox_lock_refuses_odd_paths(self) -> None:
+        """A symlinked, folder or FIFO lock path is a failed reply naming the error type, never followed."""
+        self.load()
+        target = self.base / "target"
+        target.write_text("keep\n", encoding="utf-8")
+        link, folder = self.appdata / "link.lock", self.appdata / "dir.lock"
+        os.symlink(target, link)
+        folder.mkdir()
+        cases = [(link, launch.MAILBOX_LOCK_ERR + "OSError"), (folder, launch.MAILBOX_LOCK_ERR + "IsADirectoryError")]
+        if hasattr(os, "mkfifo"):
+            fifo = self.appdata / "fifo.lock"
+            os.mkfifo(fifo)
+            cases.append((fifo, launch.MAILBOX_LOCK_ERR + "OSError"))
+        for path, expected in cases:
+            with self.subTest(path=path.name):
+                self.assertEqual(launch.mailbox_bridge(self.stub().bridge, path, 0)("return 1"),
+                                 {"ok": False, "result": expected})
+        self.assertEqual(target.read_text(encoding="utf-8"), "keep\n")
+        self.assertEqual(self.stub().CALLS, [])
+
+    def test_require_appdata_refusals(self) -> None:
+        """Unset, empty, missing or file AppData is refused."""
+        a_file = self.base / "file.txt"
+        a_file.write_text("x", encoding="utf-8")
+        for env in ({}, {"FAE_GE_APPDATA": ""}, {"FAE_GE_APPDATA": str(self.base / "absent")},
+                    {"FAE_GE_APPDATA": str(a_file)}):
+            with self.subTest(env=env), self.assertRaises(launch.LaunchError):
+                launch.require_appdata(env)
 
     def test_scene_hook_passes_other_code_unchanged(self) -> None:
         """Other bridge code and an empty scene reply pass unchanged."""
@@ -641,6 +764,37 @@ class Boundary(Fixture):
         self.assertTrue(guarded["audit_ops"](bogus=1).startswith("[ERR] fae launcher: "))
         self.assertTrue(guarded["mod_ops"]().startswith("[ERR] fae launcher: "))
         self.assertEqual(self.stub().TOOL_CALLS, [])
+
+    def test_lock_wait_is_bounded(self) -> None:
+        """A held lock is retried at most ceil(wait / poll) + 1 times, then LockBusy; wait 0 is one try."""
+        lock = self.appdata / launch.MAILBOX_LOCK
+        now, sleeps = [0.0], []
+
+        def sleep(seconds):
+            """Advance the fake clock."""
+            sleeps.append(seconds)
+            now[0] += seconds
+
+        with launch.exclusive_lock(lock, 0):
+            for wait_s in (0.0, 0.12, 1.0):
+                sleeps.clear()
+                with self.subTest(wait_s=wait_s), self.assertRaises(launch.LockBusy):
+                    with launch.exclusive_lock(lock, wait_s, sleep=sleep, clock=lambda: now[0]):
+                        self.fail("the held lock was taken twice")
+                self.assertLessEqual(len(sleeps), math.ceil(wait_s / launch.LOCK_POLL_S) + 1)
+                self.assertLessEqual(sum(sleeps), wait_s + 1e-9)
+                self.assertEqual(bool(sleeps), wait_s > 0)
+
+    def test_lock_wait_covers_upstream_deadline(self) -> None:
+        """The mailbox wait is longer than the pinned upstream bridge deadline (read by parsing, no import)."""
+        source = ROOT / ".cache" / "ge-mcp" / "src" / "ge_mcp" / "bridge.py"
+        if not source.is_file():
+            self.skipTest("no upstream checkout at .cache/ge-mcp/src (run tools/ge_mcp/fetch.py fetch)")
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        values = [node.value.value for node in tree.body if isinstance(node, ast.Assign)
+                  and [getattr(t, "id", None) for t in node.targets] == ["DEFAULT_TIMEOUT"]]
+        self.assertEqual(len(values), 1)
+        self.assertGreater(launch.MAILBOX_WAIT_S, values[0])
 
     def test_host_path_forms(self) -> None:
         """host_path converts ~, ~\\, blank and C: forms."""

@@ -13,8 +13,20 @@ the Scripts > GE-MCP Bridge click is gone.
 ``start --scene PATH`` (Linux host, Proton through umu-run) starts the
 editor in the systemd user unit ``fae-giants-editor`` with one ``.i3d``
 scene inside this checkout, then waits for a fresh ``[GE-MCP] bridge
-armed`` line with the update loop playing. ``stop`` stops the unit;
-``status`` reports the unit, the installed scripts and the last armed line.
+armed`` line with the update loop playing. Before the unit starts, the
+previous ``editor_log.txt`` moves to ``editor_log.fae-prev.txt``, so every
+armed line read after that comes from this start. A failed wait stops the
+unit again. ``stop`` stops the unit; ``status`` reports the unit, the
+installed scripts and the last armed line. ``install``, ``start`` and
+``stop`` take one lifecycle lock (``fae-giants-editor.lock`` in
+``XDG_RUNTIME_DIR``, else ``.cache/ge-mcp``) and refuse while another holds
+it.
+
+Trust boundary: the editor runs every ``AlwaysLoaded`` script in
+``AppData/scripts`` unchecked, and that folder is writable by the same
+user, so a hash check inside it would be no barrier. This tool checks the
+installed scripts against the pin before each start and again once the
+poller armed (a mismatch stops the unit), and ``status`` reports them.
 
 Settings: ``FAE_GE_APPDATA`` (as for the launcher), optional
 ``FAE_GE_PROTONPATH`` or ``FAE_GE_PROTON`` (a Proton folder name looked up
@@ -32,6 +44,7 @@ import argparse
 import contextlib
 import importlib.util
 import json
+import math
 import os
 import re
 import shutil
@@ -59,9 +72,16 @@ POLL_S = 2
 SYSTEMCTL_TIMEOUT = 60
 MAX_LIBRARIES = 32
 MAX_READ = 8 * 1024 * 1024
-HEAD_BYTES = 512
 CHUNK = 1024 * 1024
 MAX_CHUNKS = 64
+LOG_NAME = "editor_log.txt"
+PREV_LOG_NAME = "editor_log.fae-prev.txt"
+LOCK_NAME = "fae-giants-editor.lock"
+INSTALLED = {"poller": "ok", "wrapper": "ok"}
+# systemctl is-active prints one state word; an unknown or collected unit
+# prints "inactive". No word at all (no user bus, a failed query) is no answer.
+ACTIVE_STATES = frozenset({"active", "reloading", "activating", "deactivating", "refreshing"})
+INACTIVE_STATES = frozenset({"inactive", "failed"})
 
 Runner = Callable[[list[str], Path, int], tuple[int, str, str]]
 
@@ -79,9 +99,13 @@ pinlib = fetch.pinlib
 
 
 def appdata_from_env(environ: Mapping[str, str]) -> Path:
-    """Return the editor AppData folder from FAE_GE_APPDATA, as the launcher reads it."""
+    """Return the editor AppData folder from FAE_GE_APPDATA, as the launcher reads it.
+
+    Only FAE_GE_APPDATA is read: the editor commands never use the game
+    folder, so a stale FAE_GE_GAME_DIR does not block them.
+    """
     try:
-        return launch.require_env(environ)[0]
+        return launch.require_appdata(environ)
     except launch.LaunchError as exc:
         raise EditorError(str(exc)) from exc
 
@@ -202,7 +226,7 @@ def cmd_install(appdata: Path, checkout: Path, pin: dict) -> dict:
     except OSError as exc:
         raise EditorError(f"copying into AppData/scripts failed after copying {copied}: {exc}") from exc
     state = installed_state(appdata, pin)
-    if state != {"poller": "ok", "wrapper": "ok"}:
+    if state != INSTALLED:
         raise EditorError(f"installed scripts do not match after the copy: {state}")
     return {"installed": state}
 
@@ -213,9 +237,18 @@ def systemctl(run: Runner, argv: list[str], root: Path) -> tuple[int, str, str]:
 
 
 def unit_active(run: Runner, root: Path) -> bool:
-    """True when the editor unit is active."""
-    rc, _, _ = systemctl(run, ["systemctl", "--user", "is-active", "--quiet", f"{UNIT}.service"], root)
-    return rc == 0
+    """True when the editor unit runs or changes state, False when it is inactive or failed.
+
+    Any other answer (no state word: no user bus, a failed query) raises, so
+    a query error is never read as a stopped unit.
+    """
+    rc, out, err = systemctl(run, ["systemctl", "--user", "is-active", f"{UNIT}.service"], root)
+    state = (out.strip().splitlines() or [""])[0].strip()
+    if state in ACTIVE_STATES:
+        return True
+    if state in INACTIVE_STATES:
+        return False
+    raise EditorError(f"systemctl is-active gave no unit state (rc {rc}, stdout {state[:40]!r}): {err.strip()[:200]}")
 
 
 def stop_unit(run: Runner, root: Path) -> None:
@@ -225,6 +258,40 @@ def stop_unit(run: Runner, root: Path) -> None:
         raise EditorError(f"systemctl stop failed (rc {rc}): {err.strip()[:200]}")
     if unit_active(run, root):
         raise EditorError(f"{UNIT} is still active after systemctl stop")
+
+
+def stop_if_active(run: Runner, root: Path) -> bool:
+    """Stop the editor unit when it runs; return whether it ran."""
+    if not unit_active(run, root):
+        return False
+    stop_unit(run, root)
+    return True
+
+
+def stop_after_failure(run: Runner, root: Path) -> str:
+    """Stop the unit after a failed start, best effort; return the outcome for the refusal text."""
+    try:
+        return f"{UNIT} stopped" if stop_if_active(run, root) else f"{UNIT} is not running"
+    except (EditorError, fetch.FetchError) as exc:
+        return f"stopping {UNIT} failed too: {exc}"
+
+
+def lock_path(environ: Mapping[str, str], root: Path) -> Path:
+    """Return the lifecycle lock file: in XDG_RUNTIME_DIR, else next to the checkout."""
+    runtime = environ.get("XDG_RUNTIME_DIR", "")
+    if runtime and Path(runtime).is_dir():
+        return Path(runtime) / LOCK_NAME
+    folder = fetch.checkout_dir(root).parent
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder / LOCK_NAME
+
+
+def hold_lifecycle(stack: contextlib.ExitStack, environ: Mapping[str, str], root: Path) -> None:
+    """Take the lifecycle lock for the rest of the command, without waiting; a held lock refuses."""
+    try:
+        stack.enter_context(launch.exclusive_lock(lock_path(environ, root), 0))
+    except launch.LockBusy as exc:
+        raise EditorError(f"another editor.py install, start or stop is running ({exc})") from exc
 
 
 def unit_argv(plan: Mapping[str, object], environ: Mapping[str, str]) -> list[str]:
@@ -237,31 +304,28 @@ def unit_argv(plan: Mapping[str, object], environ: Mapping[str, str]) -> list[st
     ]
 
 
-def log_snapshot(log: Path) -> tuple[int, bytes]:
-    """Return the log size and its first HEAD_BYTES bytes, or (0, b'') when it is missing."""
-    try:
-        with log.open("rb") as handle:
-            head = handle.read(HEAD_BYTES)
-            return handle.seek(0, os.SEEK_END), head
-    except OSError:
-        return 0, b""
+def rotate_log(appdata: Path) -> Path:
+    """Move the previous editor log aside before a start; return the log path the new editor writes.
 
-
-def armed_lines(log: Path, snapshot: tuple[int, bytes] = (0, b"")) -> list[str]:
-    """Return the armed lines written after the snapshot, read in CHUNK pieces.
-
-    The snapshot's own head bytes decide whether the log is the same file;
-    a shorter log or a changed head counts from the start. Growth past
-    MAX_CHUNKS * CHUNK bytes is refused rather than read without a bound.
+    With the unit stopped and the lifecycle lock held, every armed line in
+    the log after this move comes from the start that follows it.
     """
-    offset, head = snapshot
-    found: list[str] = []
+    log = appdata / LOG_NAME
+    with contextlib.suppress(FileNotFoundError):
+        os.replace(log, appdata / PREV_LOG_NAME)
+    return log
+
+
+def armed_lines(log: Path) -> list[str]:
+    """Return the log's armed lines, read in CHUNK pieces; a missing log has none.
+
+    A log past MAX_CHUNKS * CHUNK bytes is refused rather than read without
+    a bound; the next editor.py start moves it aside.
+    """
+    found: list[bytes] = []
     rest = b""
     try:
         with log.open("rb") as handle:
-            if handle.read(len(head)) != head or handle.seek(0, os.SEEK_END) < offset:
-                offset = 0
-            handle.seek(offset)
             for _ in range(MAX_CHUNKS):
                 chunk = handle.read(CHUNK)
                 if not chunk:
@@ -270,8 +334,8 @@ def armed_lines(log: Path, snapshot: tuple[int, bytes] = (0, b"")) -> list[str]:
                 found += [line for line in lines if ARMED.encode() in line]
             else:
                 if handle.read(1):
-                    raise EditorError(f"editor log grew past {MAX_CHUNKS * CHUNK} bytes after the snapshot; "
-                                      "rotate editor_log.txt")
+                    raise EditorError(f"editor log is larger than {MAX_CHUNKS * CHUNK} bytes; "
+                                      "the next editor.py start moves it aside")
     except OSError:
         return []
     if ARMED.encode() in rest:
@@ -279,19 +343,27 @@ def armed_lines(log: Path, snapshot: tuple[int, bytes] = (0, b"")) -> list[str]:
     return [line.decode("utf-8", errors="replace").strip() for line in found]
 
 
-def wait_armed(
-    log: Path, snapshot: tuple[int, bytes], wait_s: int, sleep: Callable[[float], None], alive: Callable[[], bool]
-) -> str:
-    """Wait (bounded) for a fresh armed line with the loop playing; stop early when the unit exits."""
-    for _ in range(max(1, wait_s // POLL_S)):
-        sleep(POLL_S)
-        armed = armed_lines(log, snapshot)
+def wait_armed(log: Path, wait_s: int, ctx: Mapping[str, object], alive: Callable[[], bool]) -> str:
+    """Wait until wait_s passes for an armed line with the loop playing; stop early when the unit exits.
+
+    Polls every POLL_S seconds against a deadline from ctx["clock"], with a
+    final check at the deadline; the loop is bounded by the poll count too.
+    """
+    sleep, clock = ctx["sleep"], ctx["clock"]
+    deadline = clock() + wait_s
+    for _ in range(math.ceil(wait_s / POLL_S) + 1):
+        remaining = deadline - clock()
+        if remaining > 0:
+            sleep(min(POLL_S, remaining))
+        armed = armed_lines(log)
         if armed:
             if PLAYING not in armed[-1]:
-                raise EditorError(f"the poller armed with the update loop stopped: {armed[-1].strip()}")
-            return armed[-1].strip()
+                raise EditorError(f"the poller armed with the update loop stopped: {armed[-1]}")
+            return armed[-1]
         if not alive():
-            raise EditorError(f"{UNIT} exited before the poller armed; read editor_log.txt and journalctl --user -u {UNIT}")
+            raise EditorError(f"{UNIT} exited before the poller armed; read {LOG_NAME} and journalctl --user -u {UNIT}")
+        if clock() >= deadline:
+            break
     raise EditorError(f"no fresh '{ARMED}' line within {wait_s} s")
 
 
@@ -314,29 +386,39 @@ def start_plan(environ: Mapping[str, str], root: Path, scene_raw: str, home: Pat
 
 
 def cmd_start(args: argparse.Namespace, ctx: Mapping[str, object]) -> dict:
-    """Start the editor unit with a fae-owned scene and wait for the armed poller."""
+    """Start the editor unit with a fae-owned scene and wait for the armed poller.
+
+    The scripts are checked against the pin before the start and again
+    after the poller armed; a failed wait or a changed script stops the
+    unit, and the refusal names that outcome.
+    """
     environ, root, run = ctx["environ"], ctx["root"], ctx["run"]
     plan = start_plan(environ, root, args.scene, ctx["home"])
     state = installed_state(plan["appdata"], ctx["pin"])
-    if state != {"poller": "ok", "wrapper": "ok"}:
+    if state != INSTALLED:
         raise EditorError(f"editor scripts not installed as pinned ({state}); run: editor.py install")
     if unit_active(run, root):
         if not args.restart:
             raise EditorError(f"{UNIT} is already running; pass --restart to stop it first")
         stop_unit(run, root)
-    log = plan["appdata"] / "editor_log.txt"
-    snapshot = log_snapshot(log)
+    log = rotate_log(plan["appdata"])
     rc, _, err = systemctl(run, unit_argv(plan, environ), root)
     if rc != 0:
         raise EditorError(f"systemd-run failed (rc {rc}): {err.strip()[:200]}")
-    armed = wait_armed(log, snapshot, args.wait, ctx["sleep"], lambda: unit_active(run, root))
+    try:
+        armed = wait_armed(log, args.wait, ctx, lambda: unit_active(run, root))
+        after = installed_state(plan["appdata"], ctx["pin"])
+        if after != INSTALLED:
+            raise EditorError(f"editor scripts changed during the start ({after})")
+    except (EditorError, fetch.FetchError) as exc:
+        raise EditorError(f"{exc}; {stop_after_failure(run, root)}") from exc
     return {"unit": UNIT, "scene": str(plan["scene"]), "armed": armed}
 
 
 def cmd_status(environ: Mapping[str, str], root: Path, run: Runner, pin: dict) -> dict:
     """Report the unit state, the installed scripts and the last armed line."""
     appdata = appdata_from_env(environ)
-    armed = armed_lines(appdata / "editor_log.txt")
+    armed = armed_lines(appdata / LOG_NAME)
     return {
         "unit": "active" if unit_active(run, root) else "inactive",
         "scripts": installed_state(appdata, pin),
@@ -362,18 +444,24 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 
 def dispatch(args: argparse.Namespace, ctx: Mapping[str, object]) -> dict:
-    """Run one subcommand; every refusal raises EditorError."""
+    """Run one subcommand; every refusal raises EditorError.
+
+    install, start and stop hold the lifecycle lock for the whole command
+    (status only reads); stop needs no pin, so it runs before the pin loads.
+    """
     root, run = ctx["root"], ctx["run"]
-    pin = pinlib.load_pin(root / "tools" / "ge_mcp" / "pin.json")
-    ctx = {**ctx, "pin": pin}
-    if args.command == "install":
-        return cmd_install(appdata_from_env(ctx["environ"]), fetch.checkout_dir(root), pin)
-    if args.command == "start":
-        return cmd_start(args, ctx)
-    if args.command == "stop":
-        stop_unit(run, root)
-        return {"unit": UNIT, "stopped": True}
-    return cmd_status(ctx["environ"], root, run, pin)
+    with contextlib.ExitStack() as stack:
+        if args.command != "status":
+            hold_lifecycle(stack, ctx["environ"], root)
+        if args.command == "stop":
+            return {"unit": UNIT, "stopped": True, "was_active": stop_if_active(run, root)}
+        pin = pinlib.load_pin(root / "tools" / "ge_mcp" / "pin.json")
+        ctx = {**ctx, "pin": pin}
+        if args.command == "install":
+            return cmd_install(appdata_from_env(ctx["environ"]), fetch.checkout_dir(root), pin)
+        if args.command == "start":
+            return cmd_start(args, ctx)
+        return cmd_status(ctx["environ"], root, run, pin)
 
 
 def main(
@@ -383,11 +471,13 @@ def main(
     run: Runner = fetch.subprocess_run,
     sleep: Callable[[float], None] = time.sleep,
     home: Path | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> int:
     """Parse, run one subcommand, print one masked JSON report."""
     args = parse_args(argv)
     home = Path.home() if home is None else home
-    ctx = {"environ": os.environ if environ is None else environ, "root": root, "run": run, "sleep": sleep, "home": home}
+    ctx = {"environ": os.environ if environ is None else environ, "root": root, "run": run, "sleep": sleep,
+           "clock": clock, "home": home}
     try:
         report, rc = {"ok": True, **dispatch(args, ctx)}, 0
     except (EditorError, pinlib.PinError, fetch.FetchError, OSError) as exc:

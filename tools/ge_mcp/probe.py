@@ -30,12 +30,17 @@ ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_TIMEOUT = 30
 MAX_LEAVES = 100
 # Upstream tools report a failure in the result text, not as an MCP error:
-# a leading [ERR], [ERROR] or [BLOCKED] tag, or a line that opens with one
-# of the pinned code's no-answer sentences (bridge.py deadline, core.py
-# ping, scene.py save check, the scene-filename lookups).
+# a leading [ERR], [ERROR] or [BLOCKED] tag; the same tag on the line after
+# a leading [OK] (helpers.call_helper and snippets.py prefix the Lua
+# helper's own "[ERR] ..." reply that way); or a line that opens with one of
+# the pinned code's no-answer sentences (bridge.py deadline, core.py ping,
+# scene.py save check, the scene-filename lookups and the scene-file read
+# in hygiene.py, terrain.py and fields.py).
 RESULT_ERROR_TAGS = ("[ERR]", "[ERROR]", "[BLOCKED]")
+RESULT_OK_TAG = "[OK]"
 RESULT_NO_ANSWER = re.compile(r"^(?:No response within \d+s\.|Bridge not (?:responding|answering)\b"
-                              r"|Could not get the scene filename from the editor\.)", re.M)
+                              r"|Could not get the scene filename from the editor\."
+                              r"|Scene file not found on disk: |Failed to parse map i3d: )", re.M)
 
 
 class ProbeError(Exception):
@@ -109,10 +114,18 @@ async def _session(client: tuple, call: str | None, arguments: dict, report: dic
 
 
 def result_failed(text: str | None) -> bool:
-    """True when the tool's text says it failed: an upstream error tag first, or a no-answer line."""
+    """True when the tool's text says it failed.
+
+    That is an upstream error tag first, an error tag on the line after a
+    leading ``[OK]`` line, or a line that opens with a no-answer sentence.
+    """
     if text is None:
         return False
-    return text.lstrip().startswith(RESULT_ERROR_TAGS) or RESULT_NO_ANSWER.search(text) is not None
+    head = text.lstrip()
+    first, _, rest = head.partition("\n")
+    if first.strip() == RESULT_OK_TAG:
+        head = rest.lstrip()
+    return head.startswith(RESULT_ERROR_TAGS) or RESULT_NO_ANSWER.search(text) is not None
 
 
 def leaves(exc: BaseException) -> list[BaseException]:

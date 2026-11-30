@@ -12,6 +12,9 @@ read-only boundary is the tool set this launcher registers:
   checkout-root guard on the one ``mod_ops`` path argument;
 - a bridge hook that serves scene files only when the open scene lies inside
   this checkout, so a hosted client reads fae-owned scenes only;
+- a cross-process lock (``mcp_mailbox.fae.lock`` in the editor AppData
+  folder) around every bridge call, so two launchers never overwrite each
+  other's request in the one shared mailbox;
 - ``viewport_screenshot`` fixed to render mode and ``get_events`` fixed to
   ``clear=False``;
 - every text result and error masked: home folder -> ``~``, Steam id ->
@@ -30,10 +33,13 @@ import functools
 import importlib
 import importlib.util
 import inspect
+import math
 import os
 import re
+import stat
 import sys
 import tempfile
+import time
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from types import ModuleType
@@ -74,10 +80,23 @@ OUTSIDE = "fae launcher: the open scene is outside the fae checkout; only fae-ow
 MOD_PATH_ERR = "[ERR] fae launcher: mod_ops reads fae-owned files inside the checkout only"
 RENDER_NOTE = "\n\n(fae launcher: mode is always render; window capture is not served.)"
 EVENTS_NOTE = "\n\n(fae launcher: clear is always False; the editor event buffer is never wiped.)"
+# The upstream mailbox is one request and one response file shared by every
+# client of the editor; the launcher serialises its bridge calls across
+# processes with this lock file next to it. The wait covers the upstream
+# default bridge deadline (120 s) plus margin.
+MAILBOX_LOCK = "mcp_mailbox.fae.lock"
+MAILBOX_WAIT_S = 150.0
+LOCK_POLL_S = 0.05
+MAILBOX_BUSY = "[ERR] fae launcher: editor mailbox busy: "
+MAILBOX_LOCK_ERR = "[ERR] fae launcher: cannot take the editor mailbox lock: "
 
 
 class LaunchError(Exception):
     """The launcher refuses to start: environment, checkout or tool set is wrong."""
+
+
+class LockBusy(Exception):
+    """Another process held the lock for the whole wait."""
 
 
 def _load_pinlib() -> ModuleType:
@@ -93,14 +112,20 @@ def _load_pinlib() -> ModuleType:
 pinlib = _load_pinlib()
 
 
-def require_env(environ: Mapping[str, str]) -> tuple[Path, Path | None]:
-    """Return (editor AppData folder, game folder or None) from FAE_GE_* variables."""
+def require_appdata(environ: Mapping[str, str]) -> Path:
+    """Return the editor AppData folder from FAE_GE_APPDATA; refuse an unset or missing folder."""
     raw = environ.get("FAE_GE_APPDATA", "")
     if not raw:
         raise LaunchError("FAE_GE_APPDATA is unset or empty; set it to the editor's AppData folder")
     appdata = Path(raw)
     if not appdata.is_dir():
         raise LaunchError(f"FAE_GE_APPDATA is not an existing folder: {raw}")
+    return appdata
+
+
+def require_env(environ: Mapping[str, str]) -> tuple[Path, Path | None]:
+    """Return (editor AppData folder, game folder or None) from FAE_GE_* variables."""
+    appdata = require_appdata(environ)
     game_raw = environ.get("FAE_GE_GAME_DIR", "")
     if not game_raw:
         return appdata, None
@@ -134,13 +159,23 @@ def _import_group(group: str) -> ModuleType:
         raise LaunchError(f"cannot import ge_mcp.tools.{group}: {exc}") from exc
 
 
+@contextlib.contextmanager
+def _on_path(checkout: Path) -> Iterator[None]:
+    """Put the checkout first on sys.path for the block; remove it after."""
+    entry = str(checkout)
+    sys.path.insert(0, entry)
+    try:
+        yield
+    finally:
+        if entry in sys.path:
+            sys.path.remove(entry)
+
+
 def load_tools(
     checkout: Path, allow: Mapping[str, str]
 ) -> tuple[dict[str, Callable], dict[str, ModuleType]]:
     """Import the allow-listed functions from the checkout; sys.path is restored after."""
-    entry = str(checkout)
-    sys.path.insert(0, entry)
-    try:
+    with _on_path(checkout):
         modules: dict[str, ModuleType] = {}
         tools: dict[str, Callable] = {}
         for name, group in sorted(allow.items()):
@@ -151,9 +186,88 @@ def load_tools(
                 raise LaunchError(f"tool {name} is missing or not callable in ge_mcp.tools.{group}")
             tools[name] = fn
         return tools, modules
+
+
+def upstream_bridge(checkout: Path) -> Callable:
+    """Return the upstream mailbox function ge_mcp.bridge.bridge from the checkout."""
+    with _on_path(checkout):
+        try:
+            module = importlib.import_module("ge_mcp.bridge")
+        except ImportError as exc:
+            raise LaunchError(f"cannot import ge_mcp.bridge: {exc}") from exc
+    fn = getattr(module, "bridge", None)
+    if not callable(fn):
+        raise LaunchError("ge_mcp.bridge.bridge is missing or not callable")
+    return fn
+
+
+def _try_lock(fd: int) -> bool:
+    """Take an exclusive lock on fd without blocking; False when another process holds it."""
+    if os.name == "nt":
+        import msvcrt
+
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        return True
+    import fcntl
+
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+def _unlock(fd: int) -> None:
+    """Release the lock _try_lock took on fd (Windows needs it before close)."""
+    if os.name == "nt":
+        import msvcrt
+
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        return
+    import fcntl
+
+    fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+def _acquire(fd: int, wait_s: float, sleep: Callable[[float], None], clock: Callable[[], float]) -> None:
+    """Poll _try_lock until it succeeds or wait_s passes; raise LockBusy after."""
+    deadline = clock() + wait_s
+    for _ in range(math.ceil(wait_s / LOCK_POLL_S) + 1):
+        if _try_lock(fd):
+            return
+        remaining = deadline - clock()
+        if remaining <= 0:
+            break
+        sleep(min(LOCK_POLL_S, remaining))
+    raise LockBusy(f"another process held the lock for {wait_s:g} s")
+
+
+@contextlib.contextmanager
+def exclusive_lock(
+    path: Path, wait_s: float, sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic
+) -> Iterator[None]:
+    """Hold an exclusive cross-process lock on path for the block; wait up to wait_s.
+
+    The lock file is created 0600, never followed through a symlink, never
+    deleted, and must be a regular file. Raises LockBusy when another process
+    holds it for the whole wait (wait_s 0 = one try), OSError when it cannot
+    be opened or locked.
+    """
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"lock path is not a regular file: {path.name}")
+        _acquire(fd, wait_s, sleep, clock)
+        try:
+            yield
+        finally:
+            _unlock(fd)
     finally:
-        if entry in sys.path:
-            sys.path.remove(entry)
+        os.close(fd)
 
 
 def home_pattern(home: Path) -> re.Pattern[str]:
@@ -248,14 +362,41 @@ def scene_bridge(original: Callable, prefix: Path | None, home: Path, root: Path
     return bridge
 
 
-def patch_bridges(modules: Mapping[str, ModuleType], hook: Callable[[Callable], Callable]) -> list[str]:
-    """Replace the module-global bridge of each group module that has one; return their names."""
+def mailbox_bridge(original: Callable, lock_path: Path, wait_s: float = MAILBOX_WAIT_S) -> Callable:
+    """Wrap an upstream bridge: one request at a time in the editor mailbox across launchers."""
+
+    def bridge(code, *args, **kwargs):
+        """Hold the mailbox lock around one upstream call; a busy or broken lock is a failed reply."""
+        stack = contextlib.ExitStack()
+        try:
+            stack.enter_context(exclusive_lock(lock_path, wait_s))
+        except LockBusy as exc:
+            return {"ok": False, "result": MAILBOX_BUSY + str(exc)}
+        except OSError as exc:
+            return {"ok": False, "result": MAILBOX_LOCK_ERR + type(exc).__name__}
+        with stack:
+            return original(code, *args, **kwargs)
+
+    return bridge
+
+
+def patch_bridges(original: Callable, hook: Callable[[Callable], Callable]) -> list[str]:
+    """Replace every reference to the upstream bridge in loaded ge_mcp modules; return them.
+
+    Group modules, helpers.py (the call_helper path of nodes, splines,
+    traffic and materials) and ge_mcp.bridge itself each bind their own
+    name, so every module attribute that is ``original`` gets the one hooked
+    function; later ``from .bridge import bridge`` imports see it too.
+    """
+    hooked = hook(original)
     patched = []
-    for group, module in sorted(modules.items()):
-        current = getattr(module, "bridge", None)
-        if callable(current):
-            setattr(module, "bridge", hook(current))
-            patched.append(group)
+    for name, module in sorted(sys.modules.items()):
+        if name != "ge_mcp" and not name.startswith("ge_mcp."):
+            continue
+        for attr, value in sorted(vars(module).items()):
+            if value is original:
+                setattr(module, attr, hooked)
+                patched.append(f"{name}.{attr}")
     return patched
 
 
@@ -372,9 +513,12 @@ def main() -> int:
 
     with source_only_imports():
         try:
-            tools, modules = load_tools(CHECKOUT, ALLOW)
-            prefix = find_prefix(appdata)
-            patch_bridges(modules, lambda original: scene_bridge(original, prefix, home, ROOT))
+            tools, _ = load_tools(CHECKOUT, ALLOW)
+            prefix, lock = find_prefix(appdata), appdata / MAILBOX_LOCK
+            patch_bridges(
+                upstream_bridge(CHECKOUT),
+                lambda original: scene_bridge(mailbox_bridge(original, lock), prefix, home, ROOT),
+            )
             server = FastMCP("ge-mcp")
             hints = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
             register(server, build(tools, prefix, home, ROOT), hints)

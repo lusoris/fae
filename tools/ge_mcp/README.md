@@ -33,14 +33,23 @@ every MCP client, because the server enforces it.
    every file's size and sha256 against the pin. It then builds
    `.cache/ge-mcp/venv` from the hashed lock [requirements.txt](requirements.txt)
    (`uv pip install --require-hashes --only-binary :all:`). It never runs
-   upstream code.
+   upstream code. The clone lands in a temporary sibling folder and moves
+   into place only when it succeeded, so a failed clone leaves nothing
+   behind (`test_failed_clone_leaves_no_partial`). An existing folder that
+   is not the top of its own git checkout is refused with a hint to remove
+   it (`test_existing_checkout_must_be_its_own_repository`). An incomplete
+   venv is rebuilt with `uv venv --clear` (`test_venv_reused_only_when_complete`).
+   The fae tools run only `git`, `uv`, `systemctl` and `systemd-run`
+   (`test_runner_refuses_other_programs`).
 2. **Environment.** Set two variables:
    - `FAE_GE_APPDATA` (required): the editor's AppData folder, the one that
      holds `editor_log.txt`. Under Proton it lies inside the Wine prefix.
    - `FAE_GE_GAME_DIR` (optional): the Farming Simulator 25 install folder.
 
    The launcher refuses to start when `FAE_GE_APPDATA` is unset, empty or
-   not a folder (`test_require_env_refusals`).
+   not a folder (`test_require_env_refusals`). [editor.py](editor.py) reads
+   only `FAE_GE_APPDATA`, so a stale `FAE_GE_GAME_DIR` does not block it
+   (`test_stale_game_dir_does_not_block`).
 3. **Editor side.** [editor.py](editor.py) installs the editor scripts and
    starts the editor, so nobody opens the Scripts menu. `start` needs a
    saved fae-owned scene under the git-ignored `.cache/fae-scenes/`
@@ -70,9 +79,25 @@ every MCP client, because the server enforces it.
      device and Proton log settings), not the user manager's environment
      (`test_unit_environment_is_only_the_allow_list`). The scene
      must be an `.i3d` file inside the checkout. `--restart` stops a running
-     unit first. `start` succeeds when the editor log shows a fresh
-     `[GE-MCP] bridge armed` line with the update loop playing, and fails
-     early when the unit exits (`test_exited_unit_stops_the_wait_early`).
+     unit first. Before the unit starts, the previous `editor_log.txt`
+     moves to `editor_log.fae-prev.txt`, so an armed line from an earlier
+     session never counts (`test_start_rotates_the_log`,
+     `test_previous_armed_line_does_not_count`). `start` succeeds when the
+     new log shows a `[GE-MCP] bridge armed` line with the update loop
+     playing and the installed scripts still match the pin. It fails early
+     when the unit exits (`test_exited_unit_stops_the_wait_early`). A
+     failed start stops the unit again and names that outcome
+     (`test_timeout_stops_the_unit`,
+     `test_script_change_during_start_stops_the_unit`).
+   - `install`, `start` and `stop` hold one lifecycle lock,
+     `fae-giants-editor.lock` in `XDG_RUNTIME_DIR` (else in
+     `.cache/ge-mcp`), and refuse while another run holds it
+     (`test_held_lock_refuses_install_start_and_stop`). `status` only reads
+     and takes no lock. `stop` needs no pin, so a broken checkout never
+     keeps the editor running (`test_stop_runs_without_a_pin`).
+   - A `systemctl is-active` answer without a state word, as without a
+     user bus, is a refusal, never a stopped unit
+     (`test_query_without_a_state_word_refused`).
    - The autoload script is marked `AlwaysLoaded`, so the editor runs it at
      every start. It arms the poller each time a scene opens, never while it
      loads (`test_arms_nothing_while_loading`). The editor runs it before its
@@ -129,9 +154,11 @@ starts. It checks that the server lists exactly the allow-list, with
 `readOnlyHint` true on every tool, and prints one JSON report. It keeps the
 tool list when a call later times out (`test_timeout_after_listing_keeps_listing`).
 The upstream tools report failures as text, not as MCP errors, so the probe
-also fails a call whose text starts with `[ERR]`, `[ERROR]` or `[BLOCKED]`
-or carries an upstream no-answer sentence (`test_error_tag_in_text_is_not_ok`,
-`test_bridge_timeout_text_is_not_ok`).
+also fails a call whose text starts with `[ERR]`, `[ERROR]` or `[BLOCKED]`,
+carries such a tag on the line after a leading `[OK]` (the upstream helper
+wrapper's shape), or carries an upstream no-answer or scene-file sentence
+(`test_error_tag_in_text_is_not_ok`, `test_bridge_timeout_text_is_not_ok`,
+`test_scene_file_refusals_are_not_ok`).
 
 ## 5. Allow-list
 
@@ -166,8 +193,24 @@ that holds the upstream `bridge` function (`patch_bridges`). It converts the
 editor's Windows path to the host path through the Wine prefix and answers
 only when the file lies inside this checkout. Otherwise the tool gets a
 refusal (`test_scene_inside_root_reaches_tool_as_host_path`,
-`test_scene_hook_refuses_foreign_scenes`). Action routing is refused before
+`test_scene_hook_refuses_foreign_scenes`). The upstream helper module holds
+its own reference to `bridge`, so the launcher replaces every module
+attribute that is the upstream function, not a fixed list of names
+(`test_patch_bridges_patches_every_bridge_name`,
+`test_helper_path_goes_through_hook`). Action routing is refused before
 the upstream function runs (`test_guard_refusals_never_reach_tool`).
+
+**Mailbox lock.** The editor serves one request file at a time. The
+launcher wraps every editor call in an exclusive lock on
+`mcp_mailbox.fae.lock` in the editor AppData folder (mode 0600, never
+followed through a symlink). A call waits up to `MAILBOX_WAIT_S` (150 s),
+longer than the upstream bridge deadline
+(`test_lock_wait_covers_upstream_deadline`), in bounded polls
+(`test_lock_wait_is_bounded`). A lock that stays busy, or a lock path that
+is no regular file, reaches the tool as an error text and never the
+editor (`test_mailbox_busy_reaches_tools_as_error`,
+`test_mailbox_lock_refuses_odd_paths`). Every fae run of the launcher takes
+the lock; another program that writes the mailbox does not (R1).
 
 ## 6. Excluded tools
 
@@ -232,6 +275,12 @@ order:
   at install time only. A local process of the same user that changes files
   in `.cache/ge-mcp/venv`, or adds a `.pth` file there, runs code in the
   launcher. This is the same trust boundary as R1.
+- **R5**: the editor runs every `AlwaysLoaded` script in its
+  `AppData/scripts` folder unchecked. That folder is writable by the same
+  user, so a hash check stored there would be no barrier. `editor.py`
+  checks the installed scripts against the pin before each start and again
+  once the poller armed, and stops the unit on a mismatch; `status`
+  reports them. A change between two checks is the R1 boundary again.
 
 ## 10. Windows note
 

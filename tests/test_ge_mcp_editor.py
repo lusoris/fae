@@ -5,14 +5,18 @@
 A temporary folder holds a repo root with a fake pinned checkout, a fake
 Wine prefix (AppData folder, editor.exe, a Z: link to /), a fake home with
 two Steam libraries and a fae-owned scene. systemctl and systemd-run go
-through a fake runner; the wait loop gets a fake sleep that writes the
-editor log.
+through a fake runner that prints the state words systemd prints; the wait
+loop gets a fake sleep and clock that write the editor log.
 
-Classes: positive (install copies the pinned bytes, start builds the unit
-argv and returns the fresh armed line), negative (tampered checkout,
-foreign scenes, a running unit, missing scripts, a stopped loop, failed
-systemd calls are refused), boundary (wrapper header, symlinked scripts,
-truncated logs, old armed lines, the library cap, argument limits).
+Classes: positive (install copies the pinned bytes, start rotates the log,
+builds the unit argv and returns the fresh armed line, stop runs without a
+pin), negative (tampered checkout, foreign scenes, a running unit, missing
+scripts, a stopped loop, a held lifecycle lock, a systemctl query without
+a state word, failed systemd calls are refused; a failed start stops the
+unit), boundary (wrapper header, symlinked scripts, the log size cap, the
+wait deadline, armed lines from before the start, the library cap,
+argument limits). Tests that need a symlink skip with the reason where the
+platform or user may not create one.
 """
 
 from __future__ import annotations
@@ -44,6 +48,7 @@ UMU = "/usr/bin/umu-run"
 ENV = "/usr/bin/env"
 WHICH = {"umu-run": UMU, "env": ENV}
 BIG = 9 * 1024 * 1024
+NO_BUS = "Failed to connect to user scope bus via local transport: No such file or directory"
 
 
 def always_alive() -> bool:
@@ -67,6 +72,15 @@ def make_pin(checkout: pathlib.Path, files: dict) -> dict:
             "license": {"spdx": "MIT", "file": "LICENSE", "sha256": pinned["LICENSE"]["sha256"]}}
 
 
+def make_symlink(link: pathlib.Path, target: pathlib.Path) -> str | None:
+    """Create ``link`` pointing at ``target``; return None, or the reason this platform or user cannot."""
+    try:
+        link.symlink_to(target)
+    except (OSError, NotImplementedError) as exc:
+        return f"cannot create a symlink here ({type(exc).__name__}: {exc})"
+    return None
+
+
 def vdf(paths) -> str:
     """Render a libraryfolders.vdf that lists ``paths`` as Steam libraries."""
     rows = "".join(f'  "{index}"\n  {{\n    "path"    "{path}"\n  }}\n' for index, path in enumerate(paths))
@@ -74,20 +88,31 @@ def vdf(paths) -> str:
 
 
 class Units:
-    """Fake systemctl / systemd-run: is-active answers from self.active; records every call."""
+    """Fake systemctl / systemd-run that records every call.
 
-    def __init__(self, active: bool = False, stop_works: bool = True, run_rc: int = 0) -> None:
-        """Set the unit state and the systemd-run exit code the fake answers with."""
+    is-active prints the state word systemd prints ("active", or "inactive"
+    with rc 3). With ``no_bus`` every systemctl call fails the way it does
+    without a user bus: nothing on stdout, rc 1.
+    """
+
+    def __init__(self, active: bool = False, stop_works: bool = True, run_rc: int = 0,
+                 no_bus: bool = False, stop_rc: int = 0) -> None:
+        """Set the unit state, the stop behaviour and the systemd-run exit code the fake answers with."""
         self.active, self.stop_works, self.run_rc = active, stop_works, run_rc
+        self.no_bus, self.stop_rc = no_bus, stop_rc
         self.run_rc_kills = False
         self.calls: list[tuple[list[str], int]] = []
 
     def __call__(self, argv, cwd, timeout):
         """Record the call and answer is-active, stop or systemd-run; anything else is rc 99."""
         self.calls.append((list(argv), timeout))
+        if self.no_bus and argv[0] == "systemctl":
+            return (1, "", NO_BUS)
         if argv[:3] == ["systemctl", "--user", "is-active"]:
-            return (0 if self.active else 3, "", "")
+            return (0, "active\n", "") if self.active else (3, "inactive\n", "")
         if argv[:3] == ["systemctl", "--user", "stop"]:
+            if self.stop_rc:
+                return (self.stop_rc, "", "stop refused")
             self.active = self.active and not self.stop_works
             return (0, "", "")
         if argv[0] == "systemd-run":
@@ -101,22 +126,38 @@ class Units:
 
 
 class Sleeper:
-    """Fake sleep: on call number ``at`` append ``line`` to the log (or replace the log)."""
+    """Fake sleep and clock: each sleep moves the clock; call number ``at`` appends ``line`` to the log.
 
-    def __init__(self, log: pathlib.Path | None = None, line: str = "", at: int = 1, replace: bool = False) -> None:
-        """Set the log, the line to write and the call number that writes it."""
-        self.log, self.line, self.at, self.replace = log, line, at, replace
+    ``then`` runs right after that write, for a change during the start.
+    """
+
+    def __init__(self, log: pathlib.Path | None = None, line: str = "", at: int = 1, then=None) -> None:
+        """Set the log, the line to write, the call number that writes it and the follow-up."""
+        self.log, self.line, self.at, self.then = log, line, at, then
         self.calls = 0
+        self.now = 0.0
+        self.slept: list[float] = []
+
+    def clock(self) -> float:
+        """Return the fake time: the sum of every sleep so far."""
+        return self.now
 
     def __call__(self, seconds: float) -> None:
-        """Count the call; on call ``at`` append the line to the log or replace the log."""
+        """Count the call and move the clock; on call ``at`` append the line, then run the follow-up."""
         self.calls += 1
-        if self.log is not None and self.calls == self.at:
-            if self.replace:
-                self.log.write_text(self.line + "\n", encoding="utf-8")
-            else:
-                with self.log.open("a", encoding="utf-8") as handle:
-                    handle.write(self.line + "\n")
+        self.slept.append(seconds)
+        self.now += seconds
+        if self.calls != self.at:
+            return
+        if self.log is not None:
+            with self.log.open("a", encoding="utf-8") as handle:
+                handle.write(self.line + "\n")
+        if self.then is not None:
+            self.then()
+
+    def ctx(self) -> dict:
+        """Return the sleep and clock entries wait_armed reads from the command context."""
+        return {"sleep": self, "clock": self.clock}
 
 
 class Fixture(unittest.TestCase):
@@ -136,7 +177,7 @@ class Fixture(unittest.TestCase):
         self.appdata = local / f"GIANTS Editor 64bit {VERSION}"
         self.appdata.mkdir(parents=True)
         (self.prefix / "dosdevices").mkdir()
-        (self.prefix / "dosdevices" / "z:").symlink_to("/")
+        self.no_symlink = make_symlink(self.prefix / "dosdevices" / "z:", pathlib.Path("/"))
         self.exe = self.prefix / "drive_c" / "Program Files" / "GIANTS Software" / f"GIANTS_Editor_{VERSION}" / "editor.exe"
         write_files(self.exe.parent, {"editor.exe": "MZ"})
         self.home = self.base / "home"
@@ -145,7 +186,7 @@ class Fixture(unittest.TestCase):
         write_files(self.home, {".steam/root/steamapps/libraryfolders.vdf": vdf([self.base / "lib1", self.base / "lib2"])})
         self.scene = self.root / ".cache" / "fae-scenes" / "s.i3d"
         write_files(self.scene.parent, {"s.i3d": "<i3D/>\n"})
-        self.log = self.appdata / "editor_log.txt"
+        self.log = self.appdata / editor.LOG_NAME
         self.log.write_text(f"old line\n{OLD_ARMED}\n", encoding="utf-8")
         self.env = {"FAE_GE_APPDATA": str(self.appdata), "DISPLAY": ":0", "FAE_PLANTED_SECRET": "planted"}
 
@@ -153,12 +194,19 @@ class Fixture(unittest.TestCase):
         """Remove the temporary folder."""
         self.tmp.cleanup()
 
+    def symlink(self, link: pathlib.Path, target: pathlib.Path) -> None:
+        """Create a symlink, or skip the test with the reason this platform or user cannot."""
+        reason = make_symlink(link, target)
+        if reason is not None:
+            self.skipTest(reason)
+
     def main(self, argv, run=None, sleep=None, env=None, home=None) -> tuple[int, dict]:
         """Run editor.main with the fakes and return its exit code and JSON report; keep the raw text in self.raw."""
         out = io.StringIO()
+        sleep = Sleeper() if sleep is None else sleep
         with contextlib.redirect_stdout(out), mock.patch.object(editor.shutil, "which", side_effect=WHICH.get):
             rc = editor.main(argv, environ=self.env if env is None else env, root=self.root,
-                             run=run or Units(), sleep=sleep or Sleeper(), home=home or self.home)
+                             run=run or Units(), sleep=sleep, home=home or self.home, clock=sleep.clock)
         self.raw = out.getvalue()
         return rc, json.loads(self.raw)
 
@@ -167,7 +215,9 @@ class Fixture(unittest.TestCase):
         self.assertEqual(self.main(["install"])[0], 0)
 
     def start(self, run, sleep, *extra) -> tuple[int, dict]:
-        """Run editor.py start on the fixture scene with a 10 s wait."""
+        """Run editor.py start on the fixture scene with a 10 s wait; skip where the Z: link is missing."""
+        if self.no_symlink is not None:
+            self.skipTest(self.no_symlink)
         return self.main(["start", "--scene", str(self.scene), "--wait", "10", *extra], run=run, sleep=sleep)
 
 
@@ -244,11 +294,18 @@ class Install(Fixture):
         self.assertEqual(rc, 1)
         self.assertIn("FAE_GE_APPDATA", report["error"])
 
+    def test_stale_game_dir_does_not_block(self) -> None:
+        """A FAE_GE_GAME_DIR that no longer exists blocks neither install nor status: only the launcher reads it."""
+        self.env["FAE_GE_GAME_DIR"] = str(self.base / "gone")
+        self.assertEqual(self.main(["install"])[0], 0)
+        rc, report = self.main(["status"])
+        self.assertEqual((rc, report["scripts"]), (0, editor.INSTALLED))
+
     def test_symlinked_script_counts_as_missing(self) -> None:
         """A symlinked installed script counts as missing and is replaced by a regular file."""
         scripts = self.appdata / "scripts"
         scripts.mkdir()
-        (scripts / "ge_mcp_poller.lua").symlink_to(self.checkout / editor.POLLER_REL)
+        self.symlink(scripts / "ge_mcp_poller.lua", self.checkout / editor.POLLER_REL)
         self.assertEqual(editor.installed_state(self.appdata, self.pin)["poller"], "missing")
         self.install()
         self.assertFalse((scripts / "ge_mcp_poller.lua").is_symlink())
@@ -368,7 +425,7 @@ class Start(Fixture):
         outside = self.base / "elsewhere.i3d"
         outside.write_text("<i3D/>\n", encoding="utf-8")
         link = self.scene.with_name("link.i3d")
-        link.symlink_to(outside)
+        self.symlink(link, outside)
         rc, report = self.main(["start", "--scene", str(link)])
         self.assertEqual(rc, 1)
         self.assertIn("outside the fae checkout", report["error"])
@@ -376,8 +433,10 @@ class Start(Fixture):
     def test_z_drive_not_root_refused(self) -> None:
         """A Z: drive that is not / is refused, since the scene path is built through it."""
         self.install()
+        if self.no_symlink is not None:
+            self.skipTest(self.no_symlink)
         (self.prefix / "dosdevices" / "z:").unlink()
-        (self.prefix / "dosdevices" / "z:").symlink_to(self.base)
+        self.symlink(self.prefix / "dosdevices" / "z:", self.base)
         rc, report = self.start(Units(), Sleeper())
         self.assertEqual(rc, 1)
         self.assertIn("Z: drive", report["error"])
@@ -391,100 +450,263 @@ class Start(Fixture):
 
 
 class Wait(Fixture):
-    def snapshot(self) -> tuple[int, bytes]:
-        """Return the log's length and head bytes, as start records them."""
-        data = self.log.read_bytes()
-        return len(data), data[: editor.HEAD_BYTES]
+    """The armed-line wait: log rotation, the deadline, the size cap, the last line deciding."""
+
+    def wait(self, wait_s: int, sleeper: Sleeper, alive=always_alive) -> str:
+        """Run wait_armed on the fixture log with the fake sleep and clock."""
+        return editor.wait_armed(self.log, wait_s, sleeper.ctx(), alive)
+
+    def test_rotate_moves_the_previous_log(self) -> None:
+        """rotate_log moves the log to the previous-log name; with no log it is a no-op that keeps the old copy."""
+        self.assertEqual(editor.rotate_log(self.appdata), self.log)
+        previous = self.appdata / editor.PREV_LOG_NAME
+        self.assertFalse(self.log.exists())
+        self.assertEqual(previous.read_text(encoding="utf-8"), f"old line\n{OLD_ARMED}\n")
+        self.assertEqual(editor.rotate_log(self.appdata), self.log)
+        self.assertEqual(previous.read_text(encoding="utf-8"), f"old line\n{OLD_ARMED}\n")
+        self.log.write_text(NEW_ARMED + "\n", encoding="utf-8")
+        editor.rotate_log(self.appdata)
+        self.assertEqual(previous.read_text(encoding="utf-8"), NEW_ARMED + "\n")
+
+    def test_previous_armed_line_does_not_count(self) -> None:
+        """After the rotation an armed line from before the start is gone; the wait polls until its deadline."""
+        editor.rotate_log(self.appdata)
+        sleeper = Sleeper()
+        with self.assertRaisesRegex(editor.EditorError, "within 10 s"):
+            self.wait(10, sleeper)
+        self.assertEqual((sleeper.calls, sum(sleeper.slept)), (10 // editor.POLL_S, 10))
+
+    def test_deadline_not_a_multiple_of_the_poll(self) -> None:
+        """A wait that is no multiple of POLL_S sleeps the remainder last and never past the deadline."""
+        editor.rotate_log(self.appdata)
+        sleeper = Sleeper()
+        with self.assertRaisesRegex(editor.EditorError, "within 5 s"):
+            self.wait(5, sleeper)
+        self.assertEqual(sleeper.slept, [editor.POLL_S, editor.POLL_S, 5 - 2 * editor.POLL_S])
+
+    def test_line_at_the_deadline_counts(self) -> None:
+        """An armed line that lands with the last sleep is read by the final check."""
+        editor.rotate_log(self.appdata)
+        self.assertEqual(self.wait(4, Sleeper(self.log, NEW_ARMED, at=4 // editor.POLL_S)), NEW_ARMED)
 
     def test_stopped_loop_is_an_error(self) -> None:
         """A fresh armed line with a stopped update loop is an error."""
+        editor.rotate_log(self.appdata)
         with self.assertRaisesRegex(editor.EditorError, "update loop stopped"):
-            editor.wait_armed(self.log, self.snapshot(), 10, Sleeper(self.log, STOPPED), always_alive)
-
-    def test_old_armed_line_does_not_count(self) -> None:
-        """An armed line from before the start does not count; the wait polls until its deadline."""
-        sleeper = Sleeper()
-        with self.assertRaisesRegex(editor.EditorError, "within 10 s"):
-            editor.wait_armed(self.log, self.snapshot(), 10, sleeper, always_alive)
-        self.assertEqual(sleeper.calls, 10 // editor.POLL_S)
-
-    def test_truncated_log_scanned_from_start(self) -> None:
-        """A log that shrank is read from its start."""
-        line = self.snapshot()
-        self.assertEqual(editor.wait_armed(self.log, line, 10, Sleeper(self.log, NEW_ARMED, replace=True), always_alive), NEW_ARMED)
-
-    def test_new_log_with_same_length_scanned_from_start(self) -> None:
-        """A new log of the old length is told apart by its head bytes and read from its start."""
-        old = self.log.read_bytes()
-        fresh = NEW_ARMED.ljust(len(old) - 1, " ") + "\n"
-        line = editor.wait_armed(self.log, self.snapshot(), 4, Sleeper(self.log, fresh.rstrip("\n"), replace=True), always_alive)
-        self.assertEqual(line, NEW_ARMED.strip())
-
-    def test_small_log_append_keeps_the_offset(self) -> None:
-        """Startup text appended to a log shorter than HEAD_BYTES keeps the offset, so the old armed line does not count."""
-        self.assertLess(self.log.stat().st_size, editor.HEAD_BYTES)
-        with self.assertRaisesRegex(editor.EditorError, "within 4 s"):
-            editor.wait_armed(self.log, self.snapshot(), 4, Sleeper(self.log, "editor started"), always_alive)
+            self.wait(10, Sleeper(self.log, STOPPED))
 
     def test_armed_line_past_eight_mib_is_seen(self) -> None:
-        """An armed line appended after more than 8 MiB of new log text is seen."""
-        self.log.write_text("x" * 600 + "\n" + OLD_ARMED + "\n", encoding="utf-8")
-        sleeper = Sleeper(self.log, "y" * BIG + "\n" + NEW_ARMED)
-        self.assertEqual(editor.wait_armed(self.log, self.snapshot(), 4, sleeper, always_alive), NEW_ARMED)
+        """An armed line after more than 8 MiB of log text is seen."""
+        editor.rotate_log(self.appdata)
+        self.assertEqual(self.wait(4, Sleeper(self.log, "y" * BIG + "\n" + NEW_ARMED)), NEW_ARMED)
 
     def test_armed_line_across_chunks_and_without_newline(self) -> None:
         """An armed line split over chunk borders, with no newline at the end of the log, is found."""
-        snapshot = self.snapshot()
-        with self.log.open("a", encoding="utf-8") as handle:
-            handle.write(NEW_ARMED)
+        self.log.write_text("editor started\n" + NEW_ARMED, encoding="utf-8")
         with mock.patch.object(editor, "CHUNK", 7):
-            self.assertEqual(editor.armed_lines(self.log, snapshot), [NEW_ARMED])
+            self.assertEqual(editor.armed_lines(self.log), [NEW_ARMED])
 
-    def test_growth_cap(self) -> None:
-        """Growth up to MAX_CHUNKS * CHUNK bytes after the snapshot is read; one byte more is refused."""
-        snapshot = self.snapshot()
+    def test_size_cap(self) -> None:
+        """A log of MAX_CHUNKS * CHUNK bytes is read; one byte more is refused."""
         with mock.patch.object(editor, "CHUNK", 64), mock.patch.object(editor, "MAX_CHUNKS", 2):
-            with self.log.open("a", encoding="utf-8") as handle:
-                handle.write("z" * 127 + "\n")
-            self.assertEqual(editor.armed_lines(self.log, snapshot), [])
+            self.log.write_text(NEW_ARMED + "\n" + "z" * (126 - len(NEW_ARMED)) + "\n", encoding="utf-8")
+            self.assertEqual(self.log.stat().st_size, 128)
+            self.assertEqual(editor.armed_lines(self.log), [NEW_ARMED])
             with self.log.open("a", encoding="utf-8") as handle:
                 handle.write("z")
-            with self.assertRaisesRegex(editor.EditorError, "grew past 128 bytes"):
-                editor.armed_lines(self.log, snapshot)
+            with self.assertRaisesRegex(editor.EditorError, "larger than 128 bytes"):
+                editor.armed_lines(self.log)
 
     def test_missing_log_has_no_lines(self) -> None:
-        """A missing log has no armed lines and an empty snapshot."""
+        """A missing log has no armed lines."""
         self.log.unlink()
-        self.assertEqual((editor.armed_lines(self.log), editor.log_snapshot(self.log)), ([], (0, b"")))
+        self.assertEqual(editor.armed_lines(self.log), [])
 
     def test_last_armed_line_wins(self) -> None:
         """The last armed line decides, so a later stopped loop is an error."""
-        sleeper = Sleeper(self.log, NEW_ARMED + "\n" + STOPPED)
+        editor.rotate_log(self.appdata)
         with self.assertRaisesRegex(editor.EditorError, "listener id=8"):
-            editor.wait_armed(self.log, self.snapshot(), 4, sleeper, always_alive)
+            self.wait(4, Sleeper(self.log, NEW_ARMED + "\n" + STOPPED))
 
     def test_exited_unit_stops_the_wait_early(self) -> None:
         """An exited unit ends the wait after one poll."""
+        editor.rotate_log(self.appdata)
         sleeper = Sleeper()
         with self.assertRaisesRegex(editor.EditorError, "exited before the poller armed"):
-            editor.wait_armed(self.log, self.snapshot(), 240, sleeper, lambda: False)
+            self.wait(240, sleeper, lambda: False)
         self.assertEqual(sleeper.calls, 1)
 
+    def test_start_rotates_the_log(self) -> None:
+        """Start moves the old log aside, so only the new editor's armed line counts."""
+        self.install()
+        rc, report = self.start(Units(), Sleeper(self.log, NEW_ARMED))
+        self.assertEqual((rc, report["armed"]), (0, NEW_ARMED))
+        self.assertEqual(editor.armed_lines(self.log), [NEW_ARMED])
+        self.assertEqual(editor.armed_lines(self.appdata / editor.PREV_LOG_NAME), [OLD_ARMED])
+
     def test_start_reports_a_crashed_editor(self) -> None:
-        """Start reports an editor that exits before the poller arms."""
+        """Start reports an editor that exits before the poller arms, and that the unit is not running."""
         self.install()
         run = Units()
         run.run_rc_kills = True
         rc, report = self.start(run, Sleeper(), "--wait", "240")
         self.assertEqual(rc, 1)
         self.assertIn("exited before the poller armed", report["error"])
-        self.assertEqual(run.heads().count("systemctl --user is-active"), 2)
+        self.assertIn(f"{editor.UNIT} is not running", report["error"])
+        self.assertEqual(run.heads().count("systemctl --user is-active"), 3)
+        self.assertNotIn("systemctl --user stop", run.heads())
 
     def test_wait_below_poll_interval_is_a_usage_error(self) -> None:
         """A --wait below the poll interval is a usage error."""
         with self.assertRaises(SystemExit) as caught, contextlib.redirect_stderr(io.StringIO()):
             editor.parse_args(["start", "--scene", "x.i3d", "--wait", "1"])
         self.assertEqual(caught.exception.code, 2)
+
+
+class FailedStart(Fixture):
+    """A start that fails after systemd-run stops the unit again and names the outcome."""
+
+    def test_timeout_stops_the_unit(self) -> None:
+        """A wait past its deadline stops the unit and says so."""
+        self.install()
+        run = Units()
+        rc, report = self.start(run, Sleeper())
+        self.assertEqual(rc, 1)
+        self.assertIn("within 10 s", report["error"])
+        self.assertIn(f"{editor.UNIT} stopped", report["error"])
+        self.assertEqual(run.heads()[-2:], ["systemctl --user stop", "systemctl --user is-active"])
+        self.assertFalse(run.active)
+
+    def test_stopped_loop_stops_the_unit(self) -> None:
+        """An armed line with the loop stopped stops the unit."""
+        self.install()
+        run = Units()
+        rc, report = self.start(run, Sleeper(self.log, STOPPED))
+        self.assertEqual(rc, 1)
+        self.assertIn("update loop stopped", report["error"])
+        self.assertIn(f"{editor.UNIT} stopped", report["error"])
+        self.assertFalse(run.active)
+
+    def test_script_change_during_start_stops_the_unit(self) -> None:
+        """A poller changed while the editor started is caught after the arm and stops the unit."""
+        self.install()
+        poller = self.appdata / "scripts" / "ge_mcp_poller.lua"
+
+        def tamper() -> None:
+            """Change the installed poller the way a second writer would."""
+            poller.write_text(POLLER + "planted()\n", encoding="utf-8")
+
+        run = Units()
+        rc, report = self.start(run, Sleeper(self.log, NEW_ARMED, then=tamper))
+        self.assertEqual(rc, 1)
+        self.assertIn("editor scripts changed during the start", report["error"])
+        self.assertIn("'poller': 'differs'", report["error"])
+        self.assertIn(f"{editor.UNIT} stopped", report["error"])
+        self.assertFalse(run.active)
+
+    def test_failed_stop_is_named(self) -> None:
+        """A stop that fails after a failed wait keeps both causes in the refusal."""
+        self.install()
+        rc, report = self.start(Units(stop_works=False), Sleeper())
+        self.assertEqual(rc, 1)
+        self.assertIn("within 10 s", report["error"])
+        self.assertIn(f"stopping {editor.UNIT} failed too", report["error"])
+        self.assertIn("still active after systemctl stop", report["error"])
+
+
+class Lifecycle(Fixture):
+    """The lifecycle lock, stop before the pin loads, systemctl state words."""
+
+    def held(self):
+        """Hold the lifecycle lock the way a second editor.py run would."""
+        return editor.launch.exclusive_lock(editor.lock_path(self.env, self.root), 0)
+
+    def test_held_lock_refuses_install_start_and_stop(self) -> None:
+        """install, start and stop refuse while another run holds the lock, before any systemd call or copy."""
+        if self.no_symlink is not None:
+            self.skipTest(self.no_symlink)
+        self.install()
+        argvs = (["install"], ["stop"], ["start", "--scene", str(self.scene), "--wait", "10"])
+        with self.held():
+            for argv in argvs:
+                with self.subTest(command=argv[0]):
+                    run = Units(active=True)
+                    rc, report = self.main(argv, run=run)
+                    self.assertEqual(rc, 1)
+                    self.assertIn("another editor.py install, start or stop is running", report["error"])
+                    self.assertEqual(run.calls, [])
+
+    def test_status_runs_while_the_lock_is_held(self) -> None:
+        """status only reads, so it takes no lock and runs while another run holds it."""
+        with self.held():
+            rc, report = self.main(["status"], run=Units())
+        self.assertEqual((rc, report["unit"]), (0, "inactive"))
+
+    def test_lock_released_after_a_refusal(self) -> None:
+        """A refused command releases the lock, so the next one runs."""
+        self.assertEqual(self.main(["stop"], run=Units(no_bus=True))[0], 1)
+        self.assertEqual(self.main(["stop"], run=Units())[0], 0)
+
+    def test_lock_path(self) -> None:
+        """The lock lives in XDG_RUNTIME_DIR when that is a folder, else next to the checkout."""
+        runtime = self.base / "run"
+        runtime.mkdir()
+        self.assertEqual(editor.lock_path({"XDG_RUNTIME_DIR": str(runtime)}, self.root), runtime / editor.LOCK_NAME)
+        fallback = editor.fetch.checkout_dir(self.root).parent / editor.LOCK_NAME
+        for environ in ({}, {"XDG_RUNTIME_DIR": ""}, {"XDG_RUNTIME_DIR": str(self.base / "gone")}):
+            with self.subTest(environ=environ):
+                self.assertEqual(editor.lock_path(environ, self.root), fallback)
+
+    def test_stop_runs_without_a_pin(self) -> None:
+        """stop needs no pin.json, so a missing pin never keeps the editor running."""
+        (self.root / "tools" / "ge_mcp" / "pin.json").unlink()
+        run = Units(active=True)
+        report = {"ok": True, "unit": editor.UNIT, "stopped": True, "was_active": True}
+        self.assertEqual(self.main(["stop"], run=run), (0, report))
+        self.assertFalse(run.active)
+
+    def test_stop_of_a_stopped_unit(self) -> None:
+        """stop of a stopped unit only asks systemd and reports that it was not active."""
+        run = Units()
+        self.assertEqual(self.main(["stop"], run=run)[1]["was_active"], False)
+        self.assertEqual(run.heads(), ["systemctl --user is-active"])
+
+    def test_failed_stop_refused(self) -> None:
+        """A stop with a non-zero exit or a unit still active afterwards is refused."""
+        cases = ((Units(active=True, stop_rc=1), "systemctl stop failed (rc 1): stop refused"),
+                 (Units(active=True, stop_works=False), "still active after systemctl stop"))
+        for run, text in cases:
+            with self.subTest(text=text):
+                rc, report = self.main(["stop"], run=run)
+                self.assertEqual(rc, 1)
+                self.assertIn(text, report["error"])
+
+    def test_query_without_a_state_word_refused(self) -> None:
+        """A systemctl is-active with no state word (no user bus) is a refusal, never a stopped unit."""
+        if self.no_symlink is not None:
+            self.skipTest(self.no_symlink)
+        self.install()
+        argvs = (["status"], ["stop"], ["start", "--scene", str(self.scene), "--wait", "10"])
+        for argv in argvs:
+            with self.subTest(command=argv[0]):
+                run = Units(no_bus=True)
+                rc, report = self.main(argv, run=run)
+                self.assertEqual(rc, 1)
+                self.assertIn("systemctl is-active gave no unit state (rc 1", report["error"])
+                self.assertIn("Failed to connect to user scope bus", report["error"])
+                self.assertNotIn("systemd-run --user --quiet", run.heads())
+
+    def test_state_words(self) -> None:
+        """Each state word systemd prints maps to running or stopped; anything else raises."""
+        answers = {(0, "active\n"): True, (0, "reloading\n"): True, (3, "activating\n"): True,
+                   (3, "deactivating\n"): True, (0, "refreshing\n"): True, (3, "inactive\n"): False,
+                   (3, "failed\n"): False, (4, "inactive\n"): False}
+        for (rc, out), want in answers.items():
+            with self.subTest(out=out, rc=rc):
+                self.assertIs(editor.unit_active(lambda argv, cwd, timeout, a=(rc, out): (*a, ""), self.root), want)
+        for rc, out in ((1, ""), (0, "\n"), (0, "maybe\n"), (0, "Active\n")):
+            with self.subTest(out=out, rc=rc), self.assertRaisesRegex(editor.EditorError, "gave no unit state"):
+                editor.unit_active(lambda argv, cwd, timeout, a=(rc, out): (*a, ""), self.root)
 
 
 class Failures(Fixture):
@@ -592,9 +814,11 @@ class StatusStop(Fixture):
         self.assertEqual((rc, report["last_armed"]), (0, STOPPED))
 
     def test_stop(self) -> None:
-        """Stop stops the unit and reports it."""
+        """Stop stops the unit, checks it is gone and reports that it was active."""
         run = Units(active=True)
-        self.assertEqual(self.main(["stop"], run=run), (0, {"ok": True, "unit": editor.UNIT, "stopped": True}))
+        report = {"ok": True, "unit": editor.UNIT, "stopped": True, "was_active": True}
+        self.assertEqual(self.main(["stop"], run=run), (0, report))
+        self.assertEqual(run.heads(), ["systemctl --user is-active", "systemctl --user stop", "systemctl --user is-active"])
         self.assertFalse(run.active)
 
     def test_committed_wrapper_is_licensed_and_tracked_path(self) -> None:
