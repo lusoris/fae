@@ -14,16 +14,14 @@ import hashlib
 import io
 import json
 import pathlib
-import sys
 import tempfile
 import unittest
 import zipfile
 from contextlib import redirect_stderr, redirect_stdout
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools" / "research_import"))
+from tool_loader import load_tool
 
-import reconcile  # noqa: E402  (path set above)
+reconcile = load_tool("tools/research_import/reconcile.py")
 
 SHARED = b"# shared record\nSee P05-S01 and M12.\n"
 CHANGED = b"# changed record\nNew text for M12.\n"

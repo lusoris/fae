@@ -12,16 +12,14 @@ from __future__ import annotations
 import io
 import json
 import pathlib
-import sys
 import tempfile
 import unittest
 import zipfile
 from contextlib import redirect_stderr, redirect_stdout
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools" / "fs25_census"))
+from tool_loader import load_tool
 
-import census  # noqa: E402  (path set above)
+census = load_tool("tools/fs25_census/census.py")
 
 FAKE_OWNER = "76500000000000042"
 FAKE_HOME = "/home/fixture-user"
