@@ -42,14 +42,21 @@ every MCP client, because the server enforces it.
    The launcher refuses to start when `FAE_GE_APPDATA` is unset, empty or
    not a folder (`test_require_env_refusals`).
 3. **Editor side.** [editor.py](editor.py) installs the editor scripts and
-   starts the editor, so nobody opens the Scripts menu:
+   starts the editor, so nobody opens the Scripts menu. `start` needs a
+   saved fae-owned scene under the git-ignored `.cache/fae-scenes/`
+   folder. A fresh checkout holds none, so create and save one first (step
+   4, **New scene**), then pass its path. The commands below use
+   `fae-audit.i3d`, the scene of the ADR-0001 adoption check; put the name
+   of the saved scene in its place:
 
    ```bash
    python3 -I tools/ge_mcp/editor.py install
    python3 -I tools/ge_mcp/editor.py start --scene .cache/fae-scenes/fae-audit.i3d
    python3 -I tools/ge_mcp/editor.py status
-   python3 -I tools/ge_mcp/editor.py stop
    ```
+
+   The editor keeps running for the checks in section 4; stop it after
+   them (section 4, **Cleanup**).
 
    - `install` checks the checkout against the pin, then copies
      `lua/ge_mcp_poller.lua` and the fae script
@@ -57,7 +64,11 @@ every MCP client, because the server enforces it.
      the `scripts` folder under the editor's AppData folder.
    - `start` runs the editor of the version in the AppData folder name
      through `umu-run` and Proton as the systemd user unit
-     `fae-giants-editor`, with the scene on its command line. The scene
+     `fae-giants-editor`, with the scene on its command line. The unit
+     command starts with `env -i`, so the editor gets `WINEPREFIX`,
+     `PROTONPATH` and the names in `PASS_ENV` (display, locale, Vulkan
+     device and Proton log settings), not the user manager's environment
+     (`test_unit_environment_is_only_the_allow_list`). The scene
      must be an `.i3d` file inside the checkout. `--restart` stops a running
      unit first. `start` succeeds when the editor log shows a fresh
      `[GE-MCP] bridge armed` line with the update loop playing, and fails
@@ -105,6 +116,13 @@ Each of them takes the same command, arguments and environment.
 | One call | `.cache/ge-mcp/venv/bin/python -I tools/ge_mcp/probe.py --call ping_editor` | `result_text` holds the editor's pong, `result_failed` false |
 | Editor scripts and unit | `python3 -I tools/ge_mcp/editor.py status` | `scripts` both `ok`, `unit` `active`, `last_armed` with `loop playing=true` |
 | Tests | `python3 -I -m unittest discover -s tests -p 'test_ge_mcp_*.py'` | all pass; `test_ge_mcp_stub.py` replays the live check against a stub mailbox, without an editor |
+
+**Cleanup.** After the checks, or once the tools are no longer needed,
+stop the editor unit:
+
+```bash
+python3 -I tools/ge_mcp/editor.py stop
+```
 
 [probe.py](probe.py) refuses a tool off the allow-list before any process
 starts. It checks that the server lists exactly the allow-list, with

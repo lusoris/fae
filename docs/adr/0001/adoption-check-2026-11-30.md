@@ -34,9 +34,9 @@ run when the list differs from the allow-list.
 
 ## Tests
 
-`python3 -I -m unittest discover -s tests -p 'test_ge_mcp_*.py'` runs 126
-tests: 42 in `tests/test_ge_mcp_launch.py`, 36 in
-`tests/test_ge_mcp_fetch.py`, 4 in `tests/test_ge_mcp_stub.py` and 44 in
+`python3 -I -m unittest discover -s tests -p 'test_ge_mcp_*.py'` runs 142
+tests: 42 in `tests/test_ge_mcp_launch.py`, 40 in
+`tests/test_ge_mcp_fetch.py`, 4 in `tests/test_ge_mcp_stub.py` and 56 in
 `tests/test_ge_mcp_editor.py`. Each file holds positive, negative and
 boundary cases. The stub tests replay the live check without an editor: a
 stub poller thread answers the launcher's mailbox in a temporary folder. The
@@ -47,14 +47,14 @@ with a stated reason when no interpreter is installed.
 
 ## Planted registrations
 
-Each run added one forbidden tool to `ALLOW` in `launch.py`, ran the 126
+Each run added one forbidden tool to `ALLOW` in `launch.py`, ran the 142
 tests, then restored the file byte for byte.
 
 | Planted entry | Kind | Result |
 | :--- | :--- | :--- |
 | `run_lua` in group `core` | arbitrary Lua | red: 12 failures and 1 error across the launch, fetch and stub tests |
 | `list_foliage_layers` in group `terrain` | GIANTS material | red: 8 failures across the launch, fetch and stub tests |
-| none (tip) | | green: 126 tests OK |
+| none (tip) | | green: 142 tests OK |
 
 The `run_lua` plant fails, among others,
 `test_writers_and_giants_tools_never_registered`,
@@ -170,11 +170,31 @@ run fail. The tests in `tests/test_ge_mcp_fetch.py` pin both sides: the
 22:24 texts fail, and successful texts that mention a tag or a similar
 phrase further in still pass.
 
+### Unit environment
+
+A systemd user service inherits the user manager's environment, and
+`systemd-run --setenv` only adds to it. The first `editor.py` passed its
+variables that way, so every name of the manager (80 at 23:58) reached
+the editor, among them GPU and Proton overrides set for other programs. The unit
+command now starts with `env -i` and passes only `WINEPREFIX`,
+`PROTONPATH` and the names in `editor.PASS_ENV`. The 23:58 run started
+the editor this way on `fae-audit.i3d`; it compared variable names only,
+never values:
+
+| Process | Names | Names from the manager outside the allow-list |
+| :--- | ---: | :--- |
+| user manager | 80 | not applicable |
+| unit main process (`umu-run`) | 13 | none |
+| `editor.exe` | 97 | `DBUS_SESSION_BUS_ADDRESS`, `PWD`, `XDG_DATA_DIRS`: absent from the unit main process, so `umu-run` or a process it starts sets them |
+
+The poller armed with the update loop playing, `ping_editor` returned the
+editor's pong, and `editor.py stop` left the unit inactive.
+
 ### Audit transcript
 
-The probe made six read calls and two calls that the launcher has to
-refuse. The two refusals exit 1 because their text starts with `[ERR]`; in
-the 22:24 run the same refusals exited 0. The `stderr:` lines are the MCP
+After the tool listing, the probe made five read calls and two calls that
+the launcher has to refuse. The two refusals exit 1 because their text
+starts with `[ERR]`; in the 22:24 run the same refusals exited 0. The `stderr:` lines are the MCP
 SDK's request log.
 
 ```text

@@ -196,7 +196,7 @@ this one.
   loaded. Its log stops at the editor's update check, and the cause is not
   known yet.
 - **Adoption check, 2026-11-30**: the adoption change carries the launcher,
-  `.mcp.json` with the pin, the upstream licence notice and 126 tests. The
+  `.mcp.json` with the pin, the upstream licence notice and 142 tests. The
   tests turn red when `run_lua` or `list_foliage_layers` is planted into
   the allow-list, and when the editor start or the probe's result check is
   broken on purpose. On the Linux host, `editor.py` started the editor with

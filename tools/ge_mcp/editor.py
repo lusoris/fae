@@ -18,15 +18,18 @@ armed`` line with the update loop playing. ``stop`` stops the unit;
 
 Settings: ``FAE_GE_APPDATA`` (as for the launcher), optional
 ``FAE_GE_PROTONPATH`` or ``FAE_GE_PROTON`` (a Proton folder name looked up
-in the Steam libraries, default ``Proton 10.0``). Only the variables in
-``PASS_ENV`` reach the unit. Every run prints one JSON report with the
-home folder masked. Exit 0 on success, 1 on a refusal or a failed wait,
-2 on a usage error.
+in the Steam libraries, default ``Proton 10.0``). A systemd user service
+inherits the user manager's environment, so the unit runs ``env -i``
+first: only WINEPREFIX, PROTONPATH and the variables in ``PASS_ENV``
+reach the editor. Every run prints one JSON report with the home folder
+masked. Exit 0 on success, 1 on a refusal, a failed wait or a failed
+file or systemctl call, 2 on a usage error.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
 import json
 import os
@@ -47,8 +50,8 @@ PLAYING = "loop playing=true"
 APPDATA_NAME = re.compile(r"^GIANTS Editor 64bit (\d+(?:\.\d+){1,3})$")
 VDF_PATH = re.compile(r'^\s*"path"\s*"([^"\r\n]+)"', re.M)
 PASS_ENV = (
-    "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "VK_DRIVER_FILES",
-    "DXVK_FILTER_DEVICE_NAME", "VKD3D_FILTER_DEVICE_NAME", "PROTON_LOG", "PROTON_LOG_DIR",
+    "HOME", "PATH", "USER", "LANG", "DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR",
+    "VK_DRIVER_FILES", "DXVK_FILTER_DEVICE_NAME", "VKD3D_FILTER_DEVICE_NAME", "PROTON_LOG", "PROTON_LOG_DIR",
 )
 DEFAULT_PROTON = "Proton 10.0"
 DEFAULT_WAIT = 240
@@ -57,6 +60,8 @@ SYSTEMCTL_TIMEOUT = 60
 MAX_LIBRARIES = 32
 MAX_READ = 8 * 1024 * 1024
 HEAD_BYTES = 512
+CHUNK = 1024 * 1024
+MAX_CHUNKS = 64
 
 Runner = Callable[[list[str], Path, int], tuple[int, str, str]]
 
@@ -167,12 +172,20 @@ def installed_state(appdata: Path, pin: dict) -> dict[str, str]:
 def _copy(source: Path, target: Path) -> None:
     """Replace target with a copy of source through a temporary file in the same folder."""
     temporary = target.with_name(target.name + ".fae-tmp")
-    shutil.copyfile(source, temporary)
-    os.replace(temporary, target)
+    try:
+        shutil.copyfile(source, temporary)
+        os.replace(temporary, target)
+    except OSError:
+        with contextlib.suppress(OSError):
+            temporary.unlink(missing_ok=True)
+        raise
 
 
 def cmd_install(appdata: Path, checkout: Path, pin: dict) -> dict:
-    """Check the pinned checkout, then copy the poller and the wrapper into AppData/scripts."""
+    """Check the pinned checkout, then copy the poller and the wrapper into AppData/scripts.
+
+    A failed copy is a refusal that names the scripts already copied; nothing is rolled back.
+    """
     try:
         pinlib.verify_tree(checkout, pin)
     except pinlib.PinError as exc:
@@ -180,24 +193,34 @@ def cmd_install(appdata: Path, checkout: Path, pin: dict) -> dict:
     if POLLER_REL not in pin["files"]:
         raise EditorError(f"pin.json does not list {POLLER_REL}")
     scripts = appdata / "scripts"
-    scripts.mkdir(exist_ok=True)
-    _copy(checkout / POLLER_REL, scripts / Path(POLLER_REL).name)
-    _copy(WRAPPER, scripts / WRAPPER.name)
+    copied: list[str] = []
+    try:
+        scripts.mkdir(exist_ok=True)
+        for source in (checkout / POLLER_REL, WRAPPER):
+            _copy(source, scripts / source.name)
+            copied.append(source.name)
+    except OSError as exc:
+        raise EditorError(f"copying into AppData/scripts failed after copying {copied}: {exc}") from exc
     state = installed_state(appdata, pin)
     if state != {"poller": "ok", "wrapper": "ok"}:
         raise EditorError(f"installed scripts do not match after the copy: {state}")
     return {"installed": state}
 
 
+def systemctl(run: Runner, argv: list[str], root: Path) -> tuple[int, str, str]:
+    """Run one systemctl or systemd-run call with its deadline; a timeout or start failure raises FetchError."""
+    return fetch.guarded(run, argv, root, SYSTEMCTL_TIMEOUT)
+
+
 def unit_active(run: Runner, root: Path) -> bool:
     """True when the editor unit is active."""
-    rc, _, _ = run(["systemctl", "--user", "is-active", "--quiet", f"{UNIT}.service"], root, SYSTEMCTL_TIMEOUT)
+    rc, _, _ = systemctl(run, ["systemctl", "--user", "is-active", "--quiet", f"{UNIT}.service"], root)
     return rc == 0
 
 
 def stop_unit(run: Runner, root: Path) -> None:
     """Stop the editor unit and check that it is no longer active."""
-    rc, _, err = run(["systemctl", "--user", "stop", f"{UNIT}.service"], root, SYSTEMCTL_TIMEOUT)
+    rc, _, err = systemctl(run, ["systemctl", "--user", "stop", f"{UNIT}.service"], root)
     if rc != 0:
         raise EditorError(f"systemctl stop failed (rc {rc}): {err.strip()[:200]}")
     if unit_active(run, root):
@@ -205,39 +228,64 @@ def stop_unit(run: Runner, root: Path) -> None:
 
 
 def unit_argv(plan: Mapping[str, object], environ: Mapping[str, str]) -> list[str]:
-    """Build the systemd-run argv; only WINEPREFIX, PROTONPATH and PASS_ENV reach the unit."""
-    argv = [
+    """Build the systemd-run argv: env -i, then WINEPREFIX, PROTONPATH and the set PASS_ENV names, then umu-run."""
+    passed = [f"{name}={environ[name]}" for name in PASS_ENV if environ.get(name)]
+    return [
         "systemd-run", "--user", "--quiet", "--collect", f"--unit={UNIT}",
-        f"--setenv=WINEPREFIX={plan['prefix']}", f"--setenv=PROTONPATH={plan['proton']}",
+        str(plan["env"]), "-i", f"WINEPREFIX={plan['prefix']}", f"PROTONPATH={plan['proton']}", *passed,
+        str(plan["umu"]), str(plan["exe"]), str(plan["scene_win"]),
     ]
-    argv += [f"--setenv={name}={environ[name]}" for name in PASS_ENV if environ.get(name)]
-    return argv + [str(plan["umu"]), str(plan["exe"]), str(plan["scene_win"])]
 
 
-def read_log(log: Path) -> bytes:
-    """Return the editor log bytes (at most MAX_READ), or b'' when it is missing."""
+def log_snapshot(log: Path) -> tuple[int, bytes]:
+    """Return the log size and its first HEAD_BYTES bytes, or (0, b'') when it is missing."""
     try:
         with log.open("rb") as handle:
-            return handle.read(MAX_READ)
+            head = handle.read(HEAD_BYTES)
+            return handle.seek(0, os.SEEK_END), head
     except OSError:
-        return b""
+        return 0, b""
 
 
-def fresh_lines(data: bytes, offset: int, head: bytes) -> list[str]:
-    """Return log lines written after the snapshot; a shorter or new log counts from its start."""
-    if len(data) < offset or data[:HEAD_BYTES] != head:
-        offset = 0
-    return data[offset:].decode("utf-8", errors="replace").splitlines()
+def armed_lines(log: Path, snapshot: tuple[int, bytes] = (0, b"")) -> list[str]:
+    """Return the armed lines written after the snapshot, read in CHUNK pieces.
+
+    The snapshot's own head bytes decide whether the log is the same file;
+    a shorter log or a changed head counts from the start. Growth past
+    MAX_CHUNKS * CHUNK bytes is refused rather than read without a bound.
+    """
+    offset, head = snapshot
+    found: list[str] = []
+    rest = b""
+    try:
+        with log.open("rb") as handle:
+            if handle.read(len(head)) != head or handle.seek(0, os.SEEK_END) < offset:
+                offset = 0
+            handle.seek(offset)
+            for _ in range(MAX_CHUNKS):
+                chunk = handle.read(CHUNK)
+                if not chunk:
+                    break
+                *lines, rest = (rest + chunk).split(b"\n")
+                found += [line for line in lines if ARMED.encode() in line]
+            else:
+                if handle.read(1):
+                    raise EditorError(f"editor log grew past {MAX_CHUNKS * CHUNK} bytes after the snapshot; "
+                                      "rotate editor_log.txt")
+    except OSError:
+        return []
+    if ARMED.encode() in rest:
+        found.append(rest)
+    return [line.decode("utf-8", errors="replace").strip() for line in found]
 
 
 def wait_armed(
     log: Path, snapshot: tuple[int, bytes], wait_s: int, sleep: Callable[[float], None], alive: Callable[[], bool]
 ) -> str:
     """Wait (bounded) for a fresh armed line with the loop playing; stop early when the unit exits."""
-    offset, head = snapshot
     for _ in range(max(1, wait_s // POLL_S)):
         sleep(POLL_S)
-        armed = [line for line in fresh_lines(read_log(log), offset, head) if ARMED in line]
+        armed = armed_lines(log, snapshot)
         if armed:
             if PLAYING not in armed[-1]:
                 raise EditorError(f"the poller armed with the update loop stopped: {armed[-1].strip()}")
@@ -252,12 +300,16 @@ def start_plan(environ: Mapping[str, str], root: Path, scene_raw: str, home: Pat
     appdata = appdata_from_env(environ)
     prefix = wine_prefix(appdata)
     scene = fae_scene(scene_raw, root)
-    umu = shutil.which("umu-run")
+    umu, env = shutil.which("umu-run"), shutil.which("env")
     if umu is None:
         raise EditorError("umu-run is not on PATH")
+    if env is None:
+        raise EditorError("env is not on PATH; the unit needs env -i to drop the user manager's environment")
+    if "=" in umu:
+        raise EditorError(f"the umu-run path holds '='; env -i would read it as a variable: {umu}")
     return {
         "appdata": appdata, "prefix": prefix, "exe": editor_exe(prefix, appdata), "scene": scene,
-        "scene_win": windows_path(scene, prefix), "proton": proton_path(environ, home), "umu": umu,
+        "scene_win": windows_path(scene, prefix), "proton": proton_path(environ, home), "umu": umu, "env": env,
     }
 
 
@@ -273,19 +325,18 @@ def cmd_start(args: argparse.Namespace, ctx: Mapping[str, object]) -> dict:
             raise EditorError(f"{UNIT} is already running; pass --restart to stop it first")
         stop_unit(run, root)
     log = plan["appdata"] / "editor_log.txt"
-    data = read_log(log)
-    rc, _, err = run(unit_argv(plan, environ), root, SYSTEMCTL_TIMEOUT)
+    snapshot = log_snapshot(log)
+    rc, _, err = systemctl(run, unit_argv(plan, environ), root)
     if rc != 0:
         raise EditorError(f"systemd-run failed (rc {rc}): {err.strip()[:200]}")
-    armed = wait_armed(log, (len(data), data[:HEAD_BYTES]), args.wait, ctx["sleep"], lambda: unit_active(run, root))
+    armed = wait_armed(log, snapshot, args.wait, ctx["sleep"], lambda: unit_active(run, root))
     return {"unit": UNIT, "scene": str(plan["scene"]), "armed": armed}
 
 
 def cmd_status(environ: Mapping[str, str], root: Path, run: Runner, pin: dict) -> dict:
     """Report the unit state, the installed scripts and the last armed line."""
     appdata = appdata_from_env(environ)
-    lines = read_log(appdata / "editor_log.txt").decode("utf-8", errors="replace").splitlines()
-    armed = [line.strip() for line in lines if ARMED in line]
+    armed = armed_lines(appdata / "editor_log.txt")
     return {
         "unit": "active" if unit_active(run, root) else "inactive",
         "scripts": installed_state(appdata, pin),
@@ -339,7 +390,7 @@ def main(
     ctx = {"environ": os.environ if environ is None else environ, "root": root, "run": run, "sleep": sleep, "home": home}
     try:
         report, rc = {"ok": True, **dispatch(args, ctx)}, 0
-    except (EditorError, pinlib.PinError) as exc:
+    except (EditorError, pinlib.PinError, fetch.FetchError, OSError) as exc:
         report, rc = {"ok": False, "error": str(exc)}, 1
     print(launch.mask(json.dumps(report, indent=2, sort_keys=True), launch.home_pattern(home)))
     return rc

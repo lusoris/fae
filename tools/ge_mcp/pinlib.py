@@ -87,7 +87,13 @@ def extra_entries(checkout: Path, pin: dict) -> list[str]:
     explained = _explained(pin)
     found: list[str] = []
     seen = 0
-    for top, dirs, files in os.walk(checkout):
+
+    def refuse(exc: OSError) -> None:
+        """Refuse a folder os.walk cannot list; by default it skips it and hides its children."""
+        where = os.path.relpath(exc.filename, checkout) if exc.filename else "?"
+        raise PinError(f"cannot list {Path(where).as_posix()}: {exc.strerror}")
+
+    for top, dirs, files in os.walk(checkout, onerror=refuse):
         base = Path(top).relative_to(checkout)
         if base == Path("."):
             dirs[:] = [name for name in dirs if name != ".git"]

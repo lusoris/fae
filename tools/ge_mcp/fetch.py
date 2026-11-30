@@ -3,7 +3,8 @@
 """Fetch the pinned ge-mcp upstream, check a checkout, or regenerate the pin.
 
 ``fetch`` (the default) clones the commit in tools/ge_mcp/pin.json into the
-git-ignored .cache/ge-mcp/src, checks every file against the pin, and builds
+git-ignored .cache/ge-mcp/src under a byte-preserving git policy (no
+line-ending or filter conversion), checks every file against the pin, and builds
 .cache/ge-mcp/venv from the hashed lock tools/ge_mcp/requirements.txt. It
 never installs or runs upstream code. ``check`` repeats the checks only.
 ``pin`` rewrites the pin from a reviewed checkout. Stdlib only; every
@@ -30,6 +31,7 @@ GIT_TIMEOUT = 300
 UV_TIMEOUT = 600
 MAX_NAMES = 10
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
+BYTE_POLICY = "* -text -ident -filter -working-tree-encoding\n"
 
 Runner = Callable[[list[str], Path, int], tuple[int, str, str]]
 
@@ -74,18 +76,42 @@ def subprocess_run(argv: list[str], cwd: Path, timeout: int) -> tuple[int, str, 
     return done.returncode, done.stdout, done.stderr
 
 
-def _call(run: Runner, argv: list[str], cwd: Path, timeout: int) -> str:
-    """Run one command through ``run``; return stdout or raise FetchError with context."""
+def guarded(run: Runner, argv: list[str], cwd: Path, timeout: int) -> tuple[int, str, str]:
+    """Run one command through ``run``; a timeout or a start failure raises FetchError with context."""
     what = " ".join(argv[:3])
     try:
-        rc, out, err = run(argv, cwd, timeout)
+        return run(argv, cwd, timeout)
     except subprocess.TimeoutExpired as exc:
         raise FetchError(f"{what}: timed out after {timeout} s") from exc
     except OSError as exc:
         raise FetchError(f"{what}: cannot run {argv[0]}: {exc}") from exc
+
+
+def _call(run: Runner, argv: list[str], cwd: Path, timeout: int) -> str:
+    """Run one command through ``run``; return stdout or raise FetchError with context."""
+    rc, out, err = guarded(run, argv, cwd, timeout)
     if rc != 0:
-        raise FetchError(f"{what}: exit {rc}: {err.strip()}")
+        raise FetchError(f"{' '.join(argv[:3])}: exit {rc}: {err.strip()}")
     return out
+
+
+def byte_policy(checkout: Path, run: Runner) -> None:
+    """Make git write the pinned bytes: no line-ending, ident, filter or encoding conversion.
+
+    ``.git/info/attributes`` outranks every ``.gitattributes`` an upstream
+    commit could add, and the local ``core.autocrlf=false`` overrides a
+    global ``core.autocrlf=true``. Runs before every checkout.
+    """
+    info = checkout / ".git" / "info"
+    info.mkdir(parents=True, exist_ok=True)
+    (info / "attributes").write_text(BYTE_POLICY, encoding="utf-8")
+    _call(run, ["git", "config", "core.autocrlf", "false"], checkout, GIT_TIMEOUT)
+
+
+def rematerialize(checkout: Path, commit: str, run: Runner) -> None:
+    """Rewrite every tracked file from the commit; a stale index would keep files git thinks unchanged."""
+    _call(run, ["git", "rm", "-r", "-q", "--cached", "--ignore-unmatch", "."], checkout, GIT_TIMEOUT)
+    _call(run, ["git", "reset", "-q", "--hard", commit], checkout, GIT_TIMEOUT)
 
 
 def read_pin(root: Path) -> dict:
@@ -131,7 +157,12 @@ def verify(checkout: Path, pin: dict, run: Runner) -> None:
 
 
 def cmd_fetch(root: Path, run: Runner) -> None:
-    """Clone or update the pinned commit, verify it, then build the venv from the hashed lock."""
+    """Clone or update the pinned commit under the byte policy, verify it, then build the venv from the hashed lock.
+
+    A checkout that fails the pin (for one, a cache an older fetch wrote with
+    converted line endings) is rewritten from the commit once, with a note on
+    stderr, and verified again; a second failure is a refusal.
+    """
     pin = read_pin(root)
     checkout = checkout_dir(root)
     if checkout.exists():
@@ -139,8 +170,14 @@ def cmd_fetch(root: Path, run: Runner) -> None:
     else:
         checkout.parent.mkdir(parents=True, exist_ok=True)
         _call(run, ["git", "clone", "--no-checkout", pin["repo"], str(checkout)], root, GIT_TIMEOUT)
+    byte_policy(checkout, run)
     _call(run, ["git", "checkout", "--detach", pin["commit"]], checkout, GIT_TIMEOUT)
-    verify(checkout, pin, run)
+    try:
+        verify(checkout, pin, run)
+    except FetchError as exc:
+        print(f"ge-mcp fetch: {exc}; rematerializing the checkout once under the byte policy", file=sys.stderr)
+        rematerialize(checkout, pin["commit"], run)
+        verify(checkout, pin, run)
     if not venv_dir(root).exists():
         _call(run, ["uv", "venv", str(venv_dir(root))], root, UV_TIMEOUT)
     lock = root / "tools" / "ge_mcp" / "requirements.txt"

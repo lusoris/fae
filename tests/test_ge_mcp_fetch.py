@@ -17,8 +17,12 @@ edges, name caps, timeouts, the committed .mcp.json shape).
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import io
 import json
+import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -138,21 +142,24 @@ class Positive(Fixture):
 
         run = self.runner(extra={("git", "clone"): clone})
         fetch.cmd_fetch(self.root, run)
-        self.assertEqual(run.heads(), ["git clone --no-checkout", "git checkout --detach", "git rev-parse HEAD",
-                                       "git ls-files -z", "uv venv " + str(fetch.venv_dir(self.root)), "uv pip install"])
+        self.assertEqual(run.heads(), ["git clone --no-checkout", "git config core.autocrlf", "git checkout --detach",
+                                       "git rev-parse HEAD", "git ls-files -z", "uv venv " + str(fetch.venv_dir(self.root)),
+                                       "uv pip install"])
         install = run.calls[-1][0]
         self.assertIn("--require-hashes", install)
         self.assertEqual(install[install.index("--only-binary") + 1], ":all:")
         self.assertEqual(install[install.index("--python") + 1], str(fetch.venv_python(self.root)))
-        self.assertEqual(run.calls[1][0][-1], COMMIT)
+        self.assertEqual(run.calls[1][0], ["git", "config", "core.autocrlf", "false"])
+        self.assertEqual(run.calls[2][0][-1], COMMIT)
+        self.assertEqual((self.checkout / ".git" / "info" / "attributes").read_text(encoding="utf-8"), fetch.BYTE_POLICY)
 
     def test_cmd_fetch_existing_checkout_and_venv(self) -> None:
         """An existing checkout is fetched, not cloned, and an existing venv is reused."""
         fetch.venv_dir(self.root).mkdir(parents=True)
         run = self.runner()
         fetch.cmd_fetch(self.root, run)
-        self.assertEqual(run.heads(), ["git fetch --no-tags", "git checkout --detach", "git rev-parse HEAD",
-                                       "git ls-files -z", "uv pip install"])
+        self.assertEqual(run.heads(), ["git fetch --no-tags", "git config core.autocrlf", "git checkout --detach",
+                                       "git rev-parse HEAD", "git ls-files -z", "uv pip install"])
         self.assertEqual(run.calls[0][0][-1], COMMIT)
 
     def test_main_check_and_pin(self) -> None:
@@ -369,6 +376,32 @@ class Negative(Fixture):
         with self.assertRaises(fetch.FetchError):
             fetch.verify(self.checkout, self.pin, self.runner())
 
+    def test_fetch_rematerializes_once_then_refuses(self) -> None:
+        """A checkout still off the pin after one rematerialization is refused; the retry is named on stderr."""
+        (self.checkout / "ge_mcp" / "tools" / "core.py").write_bytes(b"def ping_editor():\r\n    return 1\r\n")
+        fetch.venv_dir(self.root).mkdir(parents=True)
+        run = self.runner()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaisesRegex(fetch.FetchError, "checkout differs from the pin"):
+            fetch.cmd_fetch(self.root, run)
+        self.assertEqual(run.heads(), ["git fetch --no-tags", "git config core.autocrlf", "git checkout --detach",
+                                       "git rev-parse HEAD", "git ls-files -z", "git rm -r", "git reset -q",
+                                       "git rev-parse HEAD", "git ls-files -z"])
+        self.assertIn("rematerializing", err.getvalue())
+
+    @unittest.skipIf(not hasattr(os, "geteuid") or os.geteuid() == 0, "needs a non-root POSIX user: root lists any folder")
+    def test_unlistable_folder_refused(self) -> None:
+        """A folder that can be entered but not listed is refused; os.walk would skip its children silently."""
+        folder = self.checkout / "ge_mcp"
+        (folder / "evil.py").write_text("planted\n", encoding="utf-8")
+        mode = folder.stat().st_mode
+        folder.chmod(0o111)
+        try:
+            with self.assertRaisesRegex(pinlib.PinError, "cannot list ge_mcp"):
+                pinlib.verify_tree(self.checkout, self.pin)
+        finally:
+            folder.chmod(mode)
+
     def test_git_failure_carries_stderr(self) -> None:
         """A failed git call is refused with its stderr."""
         run = self.runner(extra={("git", "rev-parse", "HEAD"): (128, "", "fatal: not a git repository")})
@@ -506,6 +539,69 @@ class Boundary(Fixture):
         """subprocess_run returns exit code, stdout and stderr of a real process."""
         rc, out, err = fetch.subprocess_run([sys.executable, "-I", "-c", "print('ok')"], self.root, 30)
         self.assertEqual((rc, out, err), (0, "ok\n", ""))
+
+
+class LineEndings(unittest.TestCase):
+    """Real git under a global core.autocrlf=true: the fetched checkout keeps the pinned bytes."""
+
+    def setUp(self) -> None:
+        """Build a local LF upstream, a pin over it and a git config that converts line endings."""
+        if shutil.which("git") is None:
+            self.skipTest("no git on PATH: the line-ending check needs a real git")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = pathlib.Path(tmp.name).resolve()
+        (base / "gitconfig").write_bytes(b"[core]\n\tautocrlf = true\n")
+        self.env = {"PATH": os.environ.get("PATH", ""), "HOME": str(base),
+                    "GIT_CONFIG_GLOBAL": str(base / "gitconfig"), "GIT_CONFIG_NOSYSTEM": "1"}
+        self.upstream = base / "upstream"
+        for rel, body in FILES.items():
+            (self.upstream / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.upstream / rel).write_bytes(body.encode("utf-8"))
+        self.git(["init", "-q", "-b", "main"], self.upstream)
+        self.git(["add", "-A"], self.upstream)
+        self.git(["-c", "user.name=fae-test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+                  "commit", "-q", "-m", "fixture"], self.upstream)
+        self.root = base / "root"
+        (self.root / "tools" / "ge_mcp").mkdir(parents=True)
+        pin = make_pin(self.upstream)
+        pin["commit"] = self.git(["rev-parse", "HEAD"], self.upstream).strip()
+        self.repo = pin["repo"]
+        (self.root / "tools" / "ge_mcp" / "pin.json").write_text(json.dumps(pin, indent=2) + "\n", encoding="utf-8")
+        (self.root / "tools" / "ge_mcp" / "requirements.txt").write_text("# lock\n", encoding="utf-8")
+
+    def git(self, args: list[str], cwd: pathlib.Path) -> str:
+        """Run one fixture git command under the test config; return stdout."""
+        done = subprocess.run(["git", *args], cwd=cwd, env=self.env, capture_output=True, text=True, timeout=60, check=True)
+        return done.stdout
+
+    def runner(self, argv, cwd, timeout):
+        """Run git for real with the pin URL pointed at the local upstream; stand in for uv."""
+        if argv[0] == "uv":
+            return (0, "", "")
+        argv = [str(self.upstream) if word == self.repo else word for word in argv]
+        done = subprocess.run(argv, cwd=cwd, env=self.env, capture_output=True, text=True, timeout=timeout, check=False)
+        return done.returncode, done.stdout, done.stderr
+
+    def test_fresh_fetch_keeps_pinned_bytes(self) -> None:
+        """A fresh fetch under core.autocrlf=true passes the byte pin and leaves autocrlf off in the checkout."""
+        fetch.cmd_fetch(self.root, self.runner)
+        checkout = fetch.checkout_dir(self.root)
+        self.assertEqual((checkout / "LICENSE").read_bytes(), FILES["LICENSE"].encode("utf-8"))
+        self.assertEqual(self.git(["config", "core.autocrlf"], checkout).strip(), "false")
+
+    def test_converted_cache_is_rematerialized(self) -> None:
+        """A cache an earlier fetch checked out with CRLF is rematerialized once, named on stderr, and then passes."""
+        checkout = fetch.checkout_dir(self.root)
+        checkout.parent.mkdir(parents=True)
+        self.git(["clone", "-q", str(self.upstream), str(checkout)], self.root)
+        self.assertIn(b"\r\n", (checkout / "LICENSE").read_bytes())
+        fetch.venv_dir(self.root).mkdir(parents=True)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            fetch.cmd_fetch(self.root, self.runner)
+        self.assertIn("rematerializing", err.getvalue())
+        self.assertEqual((checkout / "LICENSE").read_bytes(), FILES["LICENSE"].encode("utf-8"))
 
 
 class RealPin(unittest.TestCase):

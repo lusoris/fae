@@ -22,6 +22,9 @@ import io
 import json
 import pathlib
 import re
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -38,6 +41,9 @@ OLD_ARMED = "[GE-MCP] bridge armed. listener id=1  loop playing=true"
 NEW_ARMED = "[GE-MCP] bridge armed. listener id=7  loop playing=true"
 STOPPED = "[GE-MCP] bridge armed. listener id=8  loop playing=false"
 UMU = "/usr/bin/umu-run"
+ENV = "/usr/bin/env"
+WHICH = {"umu-run": UMU, "env": ENV}
+BIG = 9 * 1024 * 1024
 
 
 def always_alive() -> bool:
@@ -147,13 +153,14 @@ class Fixture(unittest.TestCase):
         """Remove the temporary folder."""
         self.tmp.cleanup()
 
-    def main(self, argv, run=None, sleep=None, env=None) -> tuple[int, dict]:
-        """Run editor.main with the fakes and return its exit code and JSON report."""
+    def main(self, argv, run=None, sleep=None, env=None, home=None) -> tuple[int, dict]:
+        """Run editor.main with the fakes and return its exit code and JSON report; keep the raw text in self.raw."""
         out = io.StringIO()
-        with contextlib.redirect_stdout(out), mock.patch.object(editor.shutil, "which", return_value=UMU):
+        with contextlib.redirect_stdout(out), mock.patch.object(editor.shutil, "which", side_effect=WHICH.get):
             rc = editor.main(argv, environ=self.env if env is None else env, root=self.root,
-                             run=run or Units(), sleep=sleep or Sleeper(), home=self.home)
-        return rc, json.loads(out.getvalue())
+                             run=run or Units(), sleep=sleep or Sleeper(), home=home or self.home)
+        self.raw = out.getvalue()
+        return rc, json.loads(self.raw)
 
     def install(self) -> None:
         """Run editor.py install and require exit 0."""
@@ -255,13 +262,56 @@ class Start(Fixture):
         rc, report = self.start(run, Sleeper(self.log, NEW_ARMED, at=2))
         self.assertEqual((rc, report["armed"], report["unit"]), (0, NEW_ARMED, editor.UNIT))
         argv = next(argv for argv, _ in run.calls if argv[0] == "systemd-run")
-        self.assertEqual(argv[:5], ["systemd-run", "--user", "--quiet", "--collect", f"--unit={editor.UNIT}"])
-        self.assertIn(f"--setenv=WINEPREFIX={self.prefix}", argv)
-        self.assertIn(f"--setenv=PROTONPATH={self.proton}", argv)
-        self.assertIn("--setenv=DISPLAY=:0", argv)
+        self.assertEqual(argv[:7], ["systemd-run", "--user", "--quiet", "--collect", f"--unit={editor.UNIT}", ENV, "-i"])
+        self.assertIn(f"WINEPREFIX={self.prefix}", argv)
+        self.assertIn(f"PROTONPATH={self.proton}", argv)
+        self.assertIn("DISPLAY=:0", argv)
         self.assertEqual(argv[-3:], [UMU, str(self.exe), "Z:" + str(self.scene).replace("/", "\\")])
-        self.assertFalse([word for word in argv if "PLANTED" in word or "FAE_GE_APPDATA" in word])
+        self.assertFalse([word for word in argv if "PLANTED" in word or "FAE_GE_APPDATA" in word or "--setenv" in word])
         self.assertEqual({timeout for _, timeout in run.calls}, {editor.SYSTEMCTL_TIMEOUT})
+
+    def test_unit_environment_is_only_the_allow_list(self) -> None:
+        """The unit command runs env -i, so a variable the user manager holds never reaches the editor.
+
+        systemd user services inherit the manager's environment; the test runs
+        the unit's env -i prefix for real under a parent environment that holds
+        the planted variable and reads the names the child process sees.
+        """
+        real_env = shutil.which("env")
+        if real_env is None:
+            self.skipTest("no env on PATH: the effective-environment check needs env(1)")
+        self.install()
+        run = Units()
+        self.env.update({"HOME": str(self.home), "PATH": "/usr/bin:/bin"})
+        self.assertEqual(self.start(run, Sleeper(self.log, NEW_ARMED))[0], 0)
+        argv = next(argv for argv, _ in run.calls if argv[0] == "systemd-run")
+        command = argv[argv.index(ENV):-3]
+        child = [real_env, *command[1:], sys.executable, "-I", "-c", "import os; print(' '.join(sorted(os.environ)))"]
+        parent = {"FAE_PLANTED_SECRET": "planted", "FAE_GE_APPDATA": str(self.appdata), "PATH": "/usr/bin:/bin"}
+        done = subprocess.run(child, env=parent, capture_output=True, text=True, timeout=30, check=False)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        # PEP 538: CPython itself sets LC_CTYPE when the child starts under the C locale.
+        self.assertEqual(set(done.stdout.split()) - {"LC_CTYPE"}, {"WINEPREFIX", "PROTONPATH", "DISPLAY", "HOME", "PATH"})
+
+    def test_command_path_with_equals_refused(self) -> None:
+        """An umu-run path holding '=' is refused before systemd-run, since env would read it as a variable."""
+        self.install()
+        run = Units()
+        with mock.patch.dict(WHICH, {"umu-run": "/opt/a=b/umu-run"}):
+            rc, report = self.start(run, Sleeper())
+        self.assertEqual(rc, 1)
+        self.assertIn("holds '='", report["error"])
+        self.assertNotIn("systemd-run --user --quiet", run.heads())
+
+    def test_missing_env_refused(self) -> None:
+        """Start without env(1) on PATH is refused before any systemd call."""
+        self.install()
+        run = Units()
+        with mock.patch.dict(WHICH, {"env": None}):
+            rc, report = self.start(run, Sleeper())
+        self.assertEqual(rc, 1)
+        self.assertIn("env is not on PATH", report["error"])
+        self.assertEqual(run.calls, [])
 
     def test_running_unit_needs_restart(self) -> None:
         """A running unit without --restart is refused before systemd-run."""
@@ -370,6 +420,43 @@ class Wait(Fixture):
         line = editor.wait_armed(self.log, self.snapshot(), 4, Sleeper(self.log, fresh.rstrip("\n"), replace=True), always_alive)
         self.assertEqual(line, NEW_ARMED.strip())
 
+    def test_small_log_append_keeps_the_offset(self) -> None:
+        """Startup text appended to a log shorter than HEAD_BYTES keeps the offset, so the old armed line does not count."""
+        self.assertLess(self.log.stat().st_size, editor.HEAD_BYTES)
+        with self.assertRaisesRegex(editor.EditorError, "within 4 s"):
+            editor.wait_armed(self.log, self.snapshot(), 4, Sleeper(self.log, "editor started"), always_alive)
+
+    def test_armed_line_past_eight_mib_is_seen(self) -> None:
+        """An armed line appended after more than 8 MiB of new log text is seen."""
+        self.log.write_text("x" * 600 + "\n" + OLD_ARMED + "\n", encoding="utf-8")
+        sleeper = Sleeper(self.log, "y" * BIG + "\n" + NEW_ARMED)
+        self.assertEqual(editor.wait_armed(self.log, self.snapshot(), 4, sleeper, always_alive), NEW_ARMED)
+
+    def test_armed_line_across_chunks_and_without_newline(self) -> None:
+        """An armed line split over chunk borders, with no newline at the end of the log, is found."""
+        snapshot = self.snapshot()
+        with self.log.open("a", encoding="utf-8") as handle:
+            handle.write(NEW_ARMED)
+        with mock.patch.object(editor, "CHUNK", 7):
+            self.assertEqual(editor.armed_lines(self.log, snapshot), [NEW_ARMED])
+
+    def test_growth_cap(self) -> None:
+        """Growth up to MAX_CHUNKS * CHUNK bytes after the snapshot is read; one byte more is refused."""
+        snapshot = self.snapshot()
+        with mock.patch.object(editor, "CHUNK", 64), mock.patch.object(editor, "MAX_CHUNKS", 2):
+            with self.log.open("a", encoding="utf-8") as handle:
+                handle.write("z" * 127 + "\n")
+            self.assertEqual(editor.armed_lines(self.log, snapshot), [])
+            with self.log.open("a", encoding="utf-8") as handle:
+                handle.write("z")
+            with self.assertRaisesRegex(editor.EditorError, "grew past 128 bytes"):
+                editor.armed_lines(self.log, snapshot)
+
+    def test_missing_log_has_no_lines(self) -> None:
+        """A missing log has no armed lines and an empty snapshot."""
+        self.log.unlink()
+        self.assertEqual((editor.armed_lines(self.log), editor.log_snapshot(self.log)), ([], (0, b"")))
+
     def test_last_armed_line_wins(self) -> None:
         """The last armed line decides, so a later stopped loop is an error."""
         sleeper = Sleeper(self.log, NEW_ARMED + "\n" + STOPPED)
@@ -398,6 +485,49 @@ class Wait(Fixture):
         with self.assertRaises(SystemExit) as caught, contextlib.redirect_stderr(io.StringIO()):
             editor.parse_args(["start", "--scene", "x.i3d", "--wait", "1"])
         self.assertEqual(caught.exception.code, 2)
+
+
+class Failures(Fixture):
+    """Operational failures still end in one masked JSON report."""
+
+    def test_copy_failure_names_what_was_copied(self) -> None:
+        """A copy that fails after the poller landed is a masked JSON refusal that says the poller was copied."""
+        real = shutil.copyfile
+
+        def flaky(source, target, *args, **kwargs):
+            """Fail the wrapper copy with a permission error; copy everything else."""
+            if pathlib.Path(source).name == editor.WRAPPER.name:
+                raise PermissionError(13, "Permission denied", str(target))
+            return real(source, target, *args, **kwargs)
+
+        with mock.patch.object(editor.shutil, "copyfile", side_effect=flaky):
+            rc, report = self.main(["install"], home=self.base)
+        self.assertEqual(rc, 1)
+        self.assertIn("after copying ['ge_mcp_poller.lua']", report["error"])
+        self.assertIn("Permission denied", report["error"])
+        self.assertNotIn(str(self.base), self.raw)
+        scripts = self.appdata / "scripts"
+        self.assertEqual(sorted(path.name for path in scripts.iterdir()), ["ge_mcp_poller.lua"])
+
+    def test_systemctl_timeout_is_a_json_refusal(self) -> None:
+        """A systemctl call past its deadline is a JSON refusal, not a traceback."""
+        def hang(argv, cwd, timeout):
+            """Stand in for a systemctl that never answers."""
+            raise subprocess.TimeoutExpired(argv, timeout)
+
+        rc, report = self.main(["stop"], run=hang)
+        self.assertEqual(rc, 1)
+        self.assertIn(f"timed out after {editor.SYSTEMCTL_TIMEOUT} s", report["error"])
+
+    def test_missing_systemctl_is_a_json_refusal(self) -> None:
+        """A systemctl that cannot start is a JSON refusal that names the program."""
+        def missing(argv, cwd, timeout):
+            """Stand in for a host without systemctl."""
+            raise FileNotFoundError(2, "No such file or directory", argv[0])
+
+        rc, report = self.main(["status"], run=missing)
+        self.assertEqual(rc, 1)
+        self.assertIn("cannot run systemctl", report["error"])
 
 
 class Proton(Fixture):
@@ -454,6 +584,12 @@ class StatusStop(Fixture):
         self.assertEqual(rc, 0)
         self.assertEqual(report, {"ok": True, "unit": "active", "last_armed": OLD_ARMED,
                                   "scripts": {"poller": "missing", "wrapper": "missing"}})
+
+    def test_status_reads_past_eight_mib(self) -> None:
+        """Status reports the last armed line of a log longer than 8 MiB, so a later stopped loop shows."""
+        self.log.write_text(OLD_ARMED + "\n" + "y" * BIG + "\n" + STOPPED + "\n", encoding="utf-8")
+        rc, report = self.main(["status"], run=Units(active=True))
+        self.assertEqual((rc, report["last_armed"]), (0, STOPPED))
 
     def test_stop(self) -> None:
         """Stop stops the unit and reports it."""
