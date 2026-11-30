@@ -36,6 +36,7 @@ class Fixture:
     """A temporary archive plus handoff evidence tree."""
 
     def __init__(self, tmp: pathlib.Path) -> None:
+        """Create the three empty evidence sets under ``tmp/handoff``."""
         self.tmp = tmp
         self.handoff = tmp / "handoff"
         for subset in reconcile.EVIDENCE_SETS:
@@ -71,10 +72,12 @@ class ReconcileTests(unittest.TestCase):
     """Positive, negative and boundary cases for the reconcile tool."""
 
     def setUp(self) -> None:
+        """Give each test its own temporary fixture."""
         self._tmp = tempfile.TemporaryDirectory()
         self.fx = Fixture(pathlib.Path(self._tmp.name))
 
     def tearDown(self) -> None:
+        """Remove the temporary fixture."""
         self._tmp.cleanup()
 
     def manifest(self, hashes: dict) -> bytes:
@@ -84,6 +87,7 @@ class ReconcileTests(unittest.TestCase):
     # positive
 
     def test_exact_match_and_manifest_agree(self) -> None:
+        """A byte-identical file is exact and the archive manifest matches."""
         self.fx.evidence("recent/FAE-v0.43-delta/notes.md", SHARED)
         archive = self.fx.archive({
             "R/manifest.json": self.manifest({"research/notes.md": sha(SHARED)}),
@@ -100,6 +104,7 @@ class ReconcileTests(unittest.TestCase):
         self.assertIn(f"R/research/notes.md\t{len(SHARED)}\t{sha(SHARED)}", members)
 
     def test_identifier_overlap_counts_not_merges(self) -> None:
+        """Shared, chain-only and archive-only identifiers are counted apart."""
         self.fx.evidence("recent/FAE-v0.44-delta/a.md", b"P05-S01 M12 G37\n")
         archive = self.fx.archive({"R/b.md": b"M12 G37 C900\n"})
         _, report, _ = self.fx.run(archive)
@@ -109,12 +114,14 @@ class ReconcileTests(unittest.TestCase):
     # negative
 
     def test_unsafe_member_name_is_refused(self) -> None:
+        """A member name with ``..`` exits 2 and writes no report."""
         archive = self.fx.archive({"../escape.md": SHARED})
         code, report, _ = self.fx.run(archive)
         self.assertEqual(code, 2)
         self.assertIsNone(report)
 
     def test_manifest_hash_mismatch_is_reported(self) -> None:
+        """A changed member and a missing listed member are both named."""
         archive = self.fx.archive({
             "R/manifest.json": self.manifest({"a.md": sha(SHARED), "gone.md": sha(SHARED)}),
             "R/a.md": CHANGED,
@@ -125,10 +132,12 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual(check["listed_not_in_archive"], ["gone.md"])
 
     def test_missing_archive_exits_2(self) -> None:
+        """A path that does not exist exits 2."""
         code, _, _ = self.fx.run(self.fx.tmp / "absent.zip")
         self.assertEqual(code, 2)
 
     def test_not_a_zip_exits_2(self) -> None:
+        """A file that is not a ZIP exits 2."""
         bogus = self.fx.tmp / "bogus.zip"
         bogus.write_bytes(b"not a zip")
         code, _, _ = self.fx.run(bogus)
@@ -137,6 +146,7 @@ class ReconcileTests(unittest.TestCase):
     # boundary
 
     def test_empty_archive(self) -> None:
+        """An empty archive gives 0 members, no manifest and a header-only receipt."""
         code, report, members = self.fx.run(self.fx.archive({}))
         self.assertEqual(code, 0)
         self.assertEqual(report["archive"]["members"], 0)
@@ -144,6 +154,7 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual(members, "name\tbytes\tsha256\n")
 
     def test_same_name_different_bytes_is_name_only(self) -> None:
+        """Same file name with different bytes is name-only, not exact."""
         self.fx.evidence("recovered-early/notes.md", SHARED)
         archive = self.fx.archive({"R/research/notes.md": CHANGED})
         _, report, _ = self.fx.run(archive)
@@ -152,6 +163,7 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual(early["name_only"][0]["archive"], ["research/notes.md"])
 
     def test_flat_archive_has_no_root_and_absent_evidence(self) -> None:
+        """A flat archive has no root folder and unmatched evidence is absent."""
         self.fx.evidence("interrupted-XLVIII/only-here.json", b"{}\n")
         archive = self.fx.archive({"top.md": SHARED, "dir/x.md": CHANGED})
         _, report, _ = self.fx.run(archive)
