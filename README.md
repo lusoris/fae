@@ -1,0 +1,94 @@
+# fae
+
+Offline-first, free and modular operations framework. First target: a
+Farming Simulator 25 (FS25) mod that serves people who want to play the game,
+not only automate it: a manual job board, guided work, mixed human and
+automated work, and full delegation where the game's own state shows the
+vehicle can do the job.
+
+Status: founding. This repository holds the project handoff pack and the
+gates; no mod code has landed yet. The next steps are a reuse audit of
+existing libraries (work package P00), a census of the installed game and its
+modding interface (P01), and then a first mod slice for a manual job board
+(P05).
+
+## The name
+
+"fae" is the working name carried over from the project handoff pack, whose
+title is "FAE — coding-agent handoff" ([handoff/README.md](handoff/README.md)).
+The handoff does not expand or define it. Its meaning, origin and
+pronunciation are open until the maintainer records them; this section will
+state them then.
+
+## Start here
+
+- [handoff/README.md](handoff/README.md): what the handoff pack is and what it
+  is missing.
+- [handoff/AGENTS.md](handoff/AGENTS.md): mission and operating rules for
+  coding agents.
+- [handoff/controller/START-HERE.md](handoff/controller/START-HERE.md): the
+  execution sequence (work packages P00 to P17).
+- [handoff/registries/modules.json](handoff/registries/modules.json): the
+  logical module owners M01 to M18.
+
+`handoff/` is evidence and stays byte-identical to its manifest, with one
+recorded exception: `handoff/AGENTS.md` was rewritten in the terse agent
+register and its manifest row updated. New work goes outside `handoff/`.
+
+## Check the tree
+
+```sh
+make verify-all
+```
+
+This runs the Praetor gates (agent context, audit, secret scan) and then:
+
+- `python3 -I handoff/tools/verify.py`: every handoff file matches the size
+  and SHA-256 in `handoff/MANIFEST.json`.
+- `reuse lint`: every file has a licence and copyright statement.
+- `python3 -I handoff/tools/run_references.py`: the five synthetic reference
+  experiments in `handoff/evidence/recent/` reproduce their recorded results.
+  These are synthetic test references, not game or real-world data.
+
+The targets live in the [Makefile](Makefile).
+
+## Clean room
+
+fae copies no code from AutoDrive, Courseplay or any other FS mod, and ships
+no game assets. Those mods are benchmarks: their observable behaviour, their
+reported problems and measured baselines, which fae aims to beat. Game
+behaviour is taken from the installed game and the publisher's documentation,
+never invented.
+
+## Licence
+
+Licensed under the [European Union Public Licence v. 1.2](LICENSE)
+(EUPL-1.2). Licence and copyright data for every file follow the
+[REUSE](https://reuse.software/) specification; see [REUSE.toml](REUSE.toml)
+and [LICENSES/](LICENSES/).
+
+## Contributing and security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
+
+<!-- praetor:readme-governance:start -->
+[![HISS Adopted][praetor-hiss-badge]][praetor-hiss-agents]
+
+Praetor manages this repository's declared governance policy. This managed
+block records adoption state; it is not a verification certificate.
+
+**Verification**: `make verify-all` runs the repository's configured
+verification cascade.
+
+**HISS Audit**: `praetorctl audit` enforces policy, generated-surface
+integrity, and the debt ratchet.
+
+**Context Sync**: `praetorctl compile-context --verify` verifies every
+generated agent context against `AGENTS.md`.
+
+**Debt Baseline**: `.standards-baseline.json` anchors the debt ratchet at
+2 recorded infractions; audit forbids growth.
+
+[praetor-hiss-badge]: https://img.shields.io/badge/Standards-HISS%20Adopted%20(2%20baselined)-yellow
+[praetor-hiss-agents]: https://github.com/lusoris/fae/blob/HEAD/AGENTS.md
+<!-- praetor:readme-governance:end -->

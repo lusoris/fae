@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "generated_at": "2026-11-30T09:15:15Z",
+  "repository": "lusoris/fae",
+  "commit_sha": "babd685f1969ec06a1063b1e6a530e8bb543f72b",
+  "total_infractions": 2,
+  "infractions": [
+    {
+      "rule_id": "HISS-01",
+      "file_path": "handoff/evidence/recent/FAE-v0.45-delta/experiments.py",
+      "line_number": 95,
+      "symbol": "enumerate_plans",
+      "message": "Direct recursion in enumerate_plans; the call graph must form an acyclic DAG",
+      "anchor": "fn:enumerate_plans",
+      "fingerprint": "handoff/evidence/recent/FAE-v0.45-delta/experiments.py:HISS-01:fn:enumerate_plans#1"
+    },
+    {
+      "rule_id": "HISS-01",
+      "file_path": "handoff/evidence/recent/FAE-v0.47-delta/experiments.py",
+      "line_number": 32,
+      "symbol": "walk",
+      "message": "Direct recursion in walk; the call graph must form an acyclic DAG",
+      "anchor": "fn:walk",
+      "fingerprint": "handoff/evidence/recent/FAE-v0.47-delta/experiments.py:HISS-01:fn:walk#1"
+    }
+  ]
+}
