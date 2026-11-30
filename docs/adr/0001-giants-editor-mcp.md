@@ -5,8 +5,9 @@ SPDX-License-Identifier: EUPL-1.2
 
 # ADR-0001: GIANTS Editor MCP server as read-only development tooling
 
-- **Status**: Proposed
-- **Date**: 2026-11-30
+- **Status**: Accepted
+- **Date**: 2026-11-30 (proposed and accepted; accepted with the adoption
+  change in `tools/ge_mcp/`)
 - **Authors**: fae maintainers
 
 ## Context
@@ -94,24 +95,61 @@ project-scoped stdio tooling, read-only by default:
    through one tool, to `desc`, `validate` and `placeable_validate`, and
    refuses `fruit_types` and `fill_types`, which return name lists from the
    game's map configuration files. The last read-only tool, `list_snippets`,
-   lists the upstream snippet library, which fae does not use.
-5. **Machine paths stay out of git.** `.mcp.json` reads the editor's AppData
-   folder and the game folder from environment variables (`${VAR}` expansion,
-   Claude Code MCP documentation). Linux needs both, because the upstream
-   bridge reads `LOCALAPPDATA` at import time when `GE_APPDATA` is unset.
+   lists the upstream snippet library, which fae does not use. The launcher
+   also limits `audit_ops` and `traffic_ops` to their read actions, and pins
+   `get_events` to `clear=False`, so a client never wipes the editor's event
+   buffer.
+5. **Machine paths stay out of git.** `.mcp.json` passes `FAE_GE_APPDATA`
+   (the editor's AppData folder) and `FAE_GE_GAME_DIR` (the game folder)
+   through `${VAR:-}` expansion (Claude Code MCP documentation). The launcher
+   refuses to start without an existing AppData folder. Before any upstream
+   import it sets the upstream `GE_APPDATA` and `GE_GAME_DIR` from them,
+   because the upstream bridge reads `LOCALAPPDATA` at import time when
+   `GE_APPDATA` is unset. The game folder is optional; upstream resolves
+   `$data` references through it.
 6. **fae-owned scenes only.** With a hosted client attached, the editor opens
    fae's own test scenes, not base-game maps, and `mod_ops` and `audit_ops`
    point at fae-owned files only.
 7. **Home folder masked in results.** The launcher replaces the host home
-   folder with `~` in every text result before it leaves the server, in its
-   Linux form and in its Wine drive form (`Z:` with either slash). Editor logs
-   and file-reference audits otherwise carry local paths to the client.
+   folder with `~` in every text result and every error text before it
+   leaves the server, in its Linux form and in its Wine drive form (`Z:` with
+   either slash), and any Steam id with `<steam-id>`. Editor logs and
+   file-reference audits otherwise carry local paths to the client.
 8. **Scene paths converted for the Linux host.** Under Proton the editor
    reports the open scene as a Windows path (`getSceneFilename()`), which
    `i3d_query`, `audit_ops` and `mod_ops` pass to the host file system
    unchanged, so they cannot find the file. The launcher converts that path
    to the host path of the Wine prefix before those tools read it. The
-   adoption change picks the conversion method.
+   launcher wraps the upstream `bridge` function in every tool module that
+   imports it. For the scene filename query only, it finds the Wine prefix
+   that holds the AppData folder, maps the drive letter through that
+   prefix's `dosdevices` link and resolves symlinks. It returns the host path
+   only when the file lies inside the fae checkout; any other scene gets a
+   refusal, which also enforces item 6 for these three tools. A `path` given
+   to `mod_ops` goes through the same conversion and the same checkout
+   check.
+9. **Pin checked at every start.** Before any upstream import the launcher
+   compares the size and sha256 of every pinned file (`tools/ge_mcp/pin.json`)
+   and refuses any file, folder or symlink the pin does not explain. It then
+   imports upstream modules from source only, with no bytecode read or
+   written. Neither a planted module nor a stale `.pyc` can then run instead
+   of the reviewed bytes.
+10. **Editor start without hand steps.** `tools/ge_mcp/editor.py` copies
+    the pinned poller and a fae autoload script into the editor's AppData
+    scripts folder, checking the poller against the pin. It then starts the
+    editor as a systemd user unit with a fae-owned scene on the command
+    line, and waits until the editor log shows the poller armed or the unit
+    exits. The autoload script is marked `AlwaysLoaded`, so the editor runs
+    it at every start. It arms nothing while it loads, because sourcing the
+    poller before any scene exists crashed the editor. Instead it registers
+    one scene-open listener, and that listener sources the poller. The
+    editor runs AppData scripts before its own startup script, which defines
+    the listener API, so the autoload script waits for that API through a
+    temporary metatable on `_G`, which it removes once it has registered. It
+    leaves alone a metatable that something else set.
+
+Setup, client configuration, the allow-list table and the residual risks
+are in [tools/ge_mcp/README.md](../../tools/ge_mcp/README.md).
 
 Write tools, camera tools and arbitrary Lua need a new record that supersedes
 this one.
@@ -127,9 +165,16 @@ this one.
   newer than the 10.0.13 the author tested. The poller runs any Lua written
   to its request file by any process of the same user, for as long as it is
   loaded, so the allow-list is no boundary against a local process of that
-  user. Isolating the poller, for example by running the editor as a
-  separate user or in a sandbox, is out of scope for this record. The
-  upstream repository carries notes from inspecting the editor
+  user. With the autoload script of item 10 installed, the poller is
+  loaded at every scene open, so this exposure lasts whenever the editor
+  has a scene open, not only after someone starts the bridge by hand.
+  Isolating the poller, for example by running the editor as a separate
+  user or in a sandbox, is out of scope for this record. The venv
+  packages are hash-checked when they are installed, not at every start, so
+  a local process of that user that changes them also runs code in the
+  launcher; this is the same trust boundary. The tools that read live editor
+  state report whatever scene is open, so the rule of item 6 is procedural
+  for them. The upstream repository carries notes from inspecting the editor
   binary and function signatures mined from game scripts; fae copies none of
   it.
 - **Linux check, 2026-11-30**: GIANTS Editor 10.0.14 runs on the development
@@ -150,8 +195,17 @@ this one.
   earlier start ended on its own after six minutes, before the poller was
   loaded. Its log stops at the editor's update check, and the cause is not
   known yet.
-- **Open before Accepted**: the adoption change (`.mcp.json` with the pin,
-  the allow-list launcher, its tests and the upstream licence notice) carries
-  the live check as a script, with a stub test that replays it without an
-  editor. Its live run adds one scene audit on the Linux host, which checks
-  item 8. The record moves to Accepted with that change.
+- **Adoption check, 2026-11-30**: the adoption change carries the launcher,
+  `.mcp.json` with the pin, the upstream licence notice and 126 tests. The
+  tests turn red when `run_lua` or `list_foliage_layers` is planted into
+  the allow-list, and when the editor start or the probe's result check is
+  broken on purpose. On the Linux host, `editor.py` started the editor with
+  the fae-owned scene `fae-audit.i3d` and armed the poller with no hand
+  step. A scene audit through the launcher read the scene and its saved
+  file, which checks item 8, and the launcher refused a path outside the
+  checkout and an `audit_ops` action off its list. An earlier run, made
+  before the poller was armed, showed that the upstream tools report
+  failures as text and that the probe passed them: the probe now fails a
+  call whose text starts with an error tag or carries a no-answer
+  sentence. The record, with the transcript and the planted runs, is in
+  [0001/adoption-check-2026-11-30.md](0001/adoption-check-2026-11-30.md).
