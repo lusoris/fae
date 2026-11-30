@@ -1,0 +1,86 @@
+[
+  {
+    "acceptance": "Same owner different tenant, field/factory, allow listed operation only; stale/expired/pending/foreign scope denied for FAE",
+    "evidence_required": "runtime + synthetic",
+    "gate": "Right scope and effective interval",
+    "id": "P48-G01",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "No new unauthorized action after provider revision changes; safe game handback, prior actual material custody preserved",
+    "evidence_required": "runtime + synthetic",
+    "gate": "Mid-job rights change",
+    "id": "P48-G02",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Owner may lack access; contractor may have limited permission; pass-through access not work permission",
+    "evidence_required": "runtime",
+    "gate": "Distinct ownership and permission",
+    "id": "P48-G03",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Accept exact offer revision; reject changed terms; observe each native effect; reconcile ambiguous timeout without double payment",
+    "evidence_required": "runtime",
+    "gate": "Negotiation and bundle",
+    "id": "P48-G04",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Physical transfer and native credited amount separately observed; remaining quantity and cost obligations based on provider",
+    "evidence_required": "runtime + synthetic",
+    "gate": "Partial delivery",
+    "id": "P48-G05",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Same native transaction receipt idempotent; conflicting duplicate quarantined, no blind charge or reward",
+    "evidence_required": "runtime + synthetic",
+    "gate": "Settlement replay",
+    "id": "P48-G06",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Probe listed variant and success criterion on compatible map/config; preserve manual if unsupported",
+    "evidence_required": "runtime",
+    "gate": "Mission exceptions",
+    "id": "P48-G07",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Protected objects and actual installed revision checked; offline export not an installed effect; load fresh save after package tests",
+    "evidence_required": "editor + runtime",
+    "gate": "Live edit vs map package",
+    "id": "P48-G08",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Conflicting real revisions reject stale proposal; no forecast or gameplay inventory writes to observed reality",
+    "evidence_required": "contract + runtime",
+    "gate": "Scenario rebase",
+    "id": "P48-G09",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Record exact installed game, mod, DLC, platform and docs/tool version; TestRunner not runtime success",
+    "evidence_required": "runtime",
+    "gate": "Documentary version separation",
+    "id": "P48-G10",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Every recovered G ID and feature retained, gaps/unknown and evidence source recorded; no unverified support or artificial saturation",
+    "evidence_required": "audit",
+    "gate": "Frontier traceability",
+    "id": "P48-G11",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "All material findings reconciled or retained with next action; two independent zero-material-gap rounds on declared scope; missing parent explicit",
+    "evidence_required": "audit",
+    "gate": "Closure exclusion",
+    "id": "P48-G12",
+    "status": "proposed_not_closed"
+  }
+]

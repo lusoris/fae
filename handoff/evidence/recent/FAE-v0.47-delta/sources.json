@@ -1,0 +1,299 @@
+[
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "ModHub description",
+    "id": "P47-S01",
+    "review_date": "2026-11-30",
+    "scope": "2026-11-12; native fill/drain/target water levels and auto refill claimed; actual supply accounting untested.",
+    "title": "Rice Field Control",
+    "url": "https://www.farming-simulator.com/mod.php?mod_id=378070&title=fs2025"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "ModHub description",
+    "id": "P47-S02",
+    "review_date": "2026-11-30",
+    "scope": "2025-01-16; tanker supply near pump; test actual volume debit and restart, conflict with remote control.",
+    "title": "Manual Field Flooding",
+    "url": "https://www.farming-simulator.com/mod.php?mod_id=307421"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "ModHub description",
+    "id": "P47-S03",
+    "review_date": "2026-11-30",
+    "scope": "2026-08-17; pump variants, levees function as fences; hydraulic effect not established.",
+    "title": "Southern Brazilian Rice Fields",
+    "url": "https://www.farming-simulator.com/mod.php?country=hr&lang=en&mod_id=368327"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "ModHub description",
+    "id": "P47-S04",
+    "review_date": "2026-11-30",
+    "scope": "2025-09-15; modular rice fields and earthen fence objects; no inferred hydrology.",
+    "title": "Rice Fields SA",
+    "url": "https://www.farming-simulator.com/mod.php?mod_id=328715&title=fs2025"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "official software documentation",
+    "id": "P47-S05",
+    "review_date": "2026-11-30",
+    "scope": "Open-source stormwater model; quantity/quality and green/gray infrastructure; not equivalent to groundwater or game model.",
+    "title": "EPA SWMM",
+    "url": "https://www.epa.gov/water-research/storm-water-management-model-swmm"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "official software documentation",
+    "id": "P47-S06",
+    "review_date": "2026-11-30",
+    "scope": "Event and continuous infiltration, storage and routing candidates; review exact methods, spatial assumptions and licence.",
+    "title": "HEC-HMS",
+    "url": "https://www.hec.usace.army.mil/software/hec-hms/features.aspx"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "official software documentation",
+    "id": "P47-S07",
+    "review_date": "2026-11-30",
+    "scope": "1D/2D unsteady hydraulics and sediment; external comparator, no model run.",
+    "title": "HEC-RAS",
+    "url": "https://www.hec.usace.army.mil/software/hec-ras/"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "official software index",
+    "id": "P47-S08",
+    "review_date": "2026-11-30",
+    "scope": "Separate rainfall-runoff, reservoir operation and hydraulic models; free availability not automatic redistribution permission.",
+    "title": "HEC modelling suite and ResSim",
+    "url": "https://www.hec.usace.army.mil/"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "official software documentation",
+    "id": "P47-S09",
+    "review_date": "2026-11-30",
+    "scope": "Groundwater flow, transport, energy and particle tracking; exchange objects and stream/lake/drain stresses. No validated recharge recovery ratio.",
+    "title": "MODFLOW 6",
+    "url": "https://www.usgs.gov/software/modflow-6-usgs-modular-hydrologic-model"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "official software documentation",
+    "id": "P47-S10",
+    "review_date": "2026-11-30",
+    "scope": "Daily watershed water, sediment and nutrient model; HRU, routing reach, reservoir, aquifer, wetland.",
+    "title": "SWAT+ overview",
+    "url": "https://docs.swat.tamu.edu/62.0.0/introduction/what-is-swatplus/"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "official release note",
+    "id": "P47-S11",
+    "review_date": "2026-11-30",
+    "scope": "20 Oct 2026 rev 62.0.1 warns water allocation module unsupported; do not admit that capability for this revision.",
+    "title": "SWAT+ release notes",
+    "url": "https://swat.tamu.edu/software/"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "software theory docs",
+    "id": "P47-S12",
+    "review_date": "2026-11-30",
+    "scope": "Defines source identity and available flow/withdrawal bounds; theoretical description does not override release warning.",
+    "title": "SWAT+ irrigation",
+    "url": "https://swatplus.gitbook.io/io-docs/theoretical-documentation/section-6-management-practices/water-management/irrigation"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "official guidance",
+    "id": "P47-S13",
+    "review_date": "2026-11-30",
+    "scope": "2021; withdrawal changes differ from real savings of consumptive use and nonrecoverable return.",
+    "title": "FAO real water savings guidance",
+    "url": "https://www.fao.org/family-farming/detail/en/c/1447785/"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "bibliographic record",
+    "id": "P47-S14",
+    "review_date": "2026-11-30",
+    "scope": "Science 2018; DOI 10.1126/science.aat9314; complementary to FAO guidance, no full-text claim.",
+    "title": "Grafton et al., paradox of irrigation efficiency",
+    "url": "https://pubmed.ncbi.nlm.nih.gov/30139857/"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "official guidance",
+    "id": "P47-S15",
+    "review_date": "2026-11-30",
+    "scope": "Time/space accounting boundary and supply/demand/access; remote sensing supports but does not substitute local observations.",
+    "title": "FAO water accounting",
+    "url": "https://www.fao.org/in-action/remote-sensing-for-water-productivity/water-accounting/"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "official dataset documentation",
+    "id": "P47-S16",
+    "review_date": "2026-11-30",
+    "scope": "April 2026 level-III list; global 300 m and selected finer levels; use exact dataset metadata, latency and support, not old version resolution.",
+    "title": "WaPOR current data catalogue overview",
+    "url": "https://www.fao.org/in-action/remote-sensing-for-water-productivity/wapor-data/en"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "official review landing page",
+    "id": "P47-S17",
+    "review_date": "2026-11-30",
+    "scope": "Published 12 Feb 2025; measures include beavers, woodland, offline storage and runoff management; climatic scope and evidence variability.",
+    "title": "Working with natural processes evidence directory",
+    "url": "https://www.gov.uk/flood-and-coastal-erosion-risk-management-research-reports/working-with-natural-processes-to-reduce-flood-risk-2024"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "peer-reviewed review abstract",
+    "id": "P47-S18",
+    "review_date": "2026-11-30",
+    "scope": "2024; limited evidence and uncertainty in catchment-scale extrapolation.",
+    "title": "Hydrological impacts of nature-based solutions at catchment scale",
+    "url": "https://doi.org/10.1002/WAT2.1744"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "peer-reviewed paper excerpt",
+    "id": "P47-S19",
+    "review_date": "2026-11-30",
+    "scope": "2018; storage and location alter peak timing and attenuation; no universal parameter transfer.",
+    "title": "Reservoir effects on flood peak discharge",
+    "url": "https://doi.org/10.1029/2018WR023866"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "peer-reviewed review abstract",
+    "id": "P47-S20",
+    "review_date": "2026-11-30",
+    "scope": "16 Aug 2026; 27 studies, seasonal recycling and potential co-benefits; reported maxima not transferable model coefficients.",
+    "title": "Drainage water recycling review",
+    "url": "https://doi.org/10.1002/ird.70208"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "official statement",
+    "id": "P47-S21",
+    "review_date": "2026-11-30",
+    "scope": "2026; recharge effects depend on geology, location and coverage; pilot modelling not independent validation.",
+    "title": "Environment Agency nature-based water resources statement",
+    "url": "https://www.gov.uk/government/publications/nature-based-solutions-for-sustainable-water-resources-environment-agency-position-statement/nature-based-solutions-nbs-for-sustainable-water-resources-environment-agency-position-statement"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "official guideline landing page",
+    "id": "P47-S22",
+    "review_date": "2026-11-30",
+    "scope": "Managed aquifer recharge guidance focuses on aquifer protection and recovered water quality; no universal approval.",
+    "title": "Australian guidelines for water recycling",
+    "url": "https://www.waterquality.gov.au/guidelines/recycled-water"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "official standard landing page",
+    "id": "P47-S23",
+    "review_date": "2026-11-30",
+    "scope": "2023 edition listed; national standard not for direct site design; local guide required.",
+    "title": "NRCS drainage water management 554",
+    "url": "https://www.nrcs.usda.gov/resources/guides-and-instructions/drainage-water-management-ac-554-conservation-practice-standard"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "official standard landing page",
+    "id": "P47-S24",
+    "review_date": "2026-11-30",
+    "scope": "July 2026 edition listed; national index only, no imported rates.",
+    "title": "NRCS irrigation water management 449",
+    "url": "https://www.nrcs.usda.gov/resources/guides-and-instructions/irrigation-water-management-ac-449-conservation-practice-standard"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "official regulatory summary",
+    "id": "P47-S25",
+    "review_date": "2026-11-30",
+    "scope": "Risk and hazard maps, coordinated basin management and public participation; jurisdiction-specific implementation required.",
+    "title": "EU Floods Directive overview",
+    "url": "https://environment.ec.europa.eu/topics/water/floods_en"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "official regulatory summary",
+    "id": "P47-S26",
+    "review_date": "2026-11-30",
+    "scope": "Water Framework Directive basin management and water bodies; no site-specific abstraction rights inferred.",
+    "title": "EU water protection and management",
+    "url": "https://www.europarl.europa.eu/factsheets/en/sheet/74/water-protection-and-management"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "official dataset catalogue",
+    "id": "P47-S27",
+    "review_date": "2026-11-30",
+    "scope": "Modelled daily hydrograph, soil wetness, snow and runoff from reanalysis; not independent gauge truth.",
+    "title": "GloFAS historical discharge",
+    "url": "https://ewds.climate.copernicus.eu/datasets/cems-glofas-historical?tab=overview"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "peer-reviewed dataset descriptor",
+    "id": "P47-S28",
+    "review_date": "2026-11-30",
+    "scope": "1582 catchments; gauge and catchment attributes; split connected catchments and years to avoid leakage.",
+    "title": "CAMELS-DE daily",
+    "url": "https://essd.copernicus.org/articles/16/5625/2024/"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "dataset descriptor",
+    "id": "P47-S29",
+    "review_date": "2026-11-30",
+    "scope": "1611 German catchments, 2001–2024 hourly meteorological and hydrological series; inspect missingness, license and forecast vintage.",
+    "title": "CAMELS-DE-1h",
+    "url": "https://doi.org/10.5880/fidgeo.2026.045"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "dataset catalogue",
+    "id": "P47-S30",
+    "review_date": "2026-11-30",
+    "scope": "Hierarchical basin polygons; site drainage and small culverts need independent data.",
+    "title": "HydroBASINS",
+    "url": "https://www.hydrosheds.org/products/hydrobasins"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "software documentation",
+    "id": "P47-S31",
+    "review_date": "2026-11-30",
+    "scope": "Rust implementation with Python bindings; compare to existing repos, pin API/version/license before adoption.",
+    "title": "Pywr-next",
+    "url": "https://pywr.github.io/pywr-next/"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "software documentation",
+    "id": "P47-S32",
+    "review_date": "2026-11-30",
+    "scope": "Discrete timestep network allocation reference; not equivalent to dynamic hydraulics; inspect distinct licenses.",
+    "title": "Pywr legacy",
+    "url": "https://pywr.github.io/pywr/"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "software documentation",
+    "id": "P47-S33",
+    "review_date": "2026-11-30",
+    "scope": "Priority-based allocation LP; allocation priority is policy, not physically or legally inherent.",
+    "title": "WEAP allocation formulation",
+    "url": "https://weap.sei.org/WebHelp/Objective_Function_and_Iterations.htm"
+  }
+]

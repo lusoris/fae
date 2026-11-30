@@ -1,0 +1,1185 @@
+{
+  "checks": {
+    "names": [
+      "reserve plans enumerated",
+      "all plans conserve demand",
+      "shared corridor defeats nominal diversification",
+      "independent reserve covers enumerated scenarios",
+      "resilience has normal-period cost",
+      "no scenario guarantee beyond assumed availability",
+      "baseline meets all demand",
+      "longer turn time causes shortage",
+      "pool expansion absorbs return delay",
+      "wash bottleneck causes shortage",
+      "asset loss retained in ledger",
+      "no clean crates fabricated when washing disabled",
+      "all cases preserve physical crate counts",
+      "outlet capacities respected",
+      "ineligible lot stays held",
+      "each lot assigned once",
+      "exact reference dominates greedy lex objective",
+      "known feasible human delivery target"
+    ],
+    "passed": 18
+  },
+  "packaging": {
+    "baseline": {
+      "daily": [
+        {
+          "away": 6,
+          "day": 0,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 12,
+          "shortage": 0,
+          "washed": 0
+        },
+        {
+          "away": 12,
+          "day": 1,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 6,
+          "shortage": 0,
+          "washed": 0
+        },
+        {
+          "away": 18,
+          "day": 2,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 0
+        },
+        {
+          "away": 18,
+          "day": 3,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        },
+        {
+          "away": 18,
+          "day": 4,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        },
+        {
+          "away": 18,
+          "day": 5,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        },
+        {
+          "away": 18,
+          "day": 6,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        },
+        {
+          "away": 18,
+          "day": 7,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        },
+        {
+          "away": 18,
+          "day": 8,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        },
+        {
+          "away": 18,
+          "day": 9,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        },
+        {
+          "away": 18,
+          "day": 10,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        },
+        {
+          "away": 18,
+          "day": 11,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        },
+        {
+          "away": 18,
+          "day": 12,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        },
+        {
+          "away": 18,
+          "day": 13,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        }
+      ],
+      "pool": 18,
+      "return_delay_days": 3,
+      "total_dispatched": 84,
+      "total_shortage": 0,
+      "wash_capacity_per_day": 6
+    },
+    "expanded_pool": {
+      "daily": [
+        {
+          "away": 6,
+          "day": 0,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 18,
+          "shortage": 0,
+          "washed": 0
+        },
+        {
+          "away": 12,
+          "day": 1,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 12,
+          "shortage": 0,
+          "washed": 0
+        },
+        {
+          "away": 18,
+          "day": 2,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 6,
+          "shortage": 0,
+          "washed": 0
+        },
+        {
+          "away": 24,
+          "day": 3,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 0
+        },
+        {
+          "away": 24,
+          "day": 4,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        },
+        {
+          "away": 24,
+          "day": 5,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        },
+        {
+          "away": 24,
+          "day": 6,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        },
+        {
+          "away": 24,
+          "day": 7,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        },
+        {
+          "away": 24,
+          "day": 8,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        },
+        {
+          "away": 24,
+          "day": 9,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        },
+        {
+          "away": 24,
+          "day": 10,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        },
+        {
+          "away": 24,
+          "day": 11,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        },
+        {
+          "away": 24,
+          "day": 12,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        },
+        {
+          "away": 24,
+          "day": 13,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        }
+      ],
+      "pool": 24,
+      "return_delay_days": 4,
+      "total_dispatched": 84,
+      "total_shortage": 0,
+      "wash_capacity_per_day": 6
+    },
+    "late_returns": {
+      "daily": [
+        {
+          "away": 6,
+          "day": 0,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 12,
+          "shortage": 0,
+          "washed": 0
+        },
+        {
+          "away": 12,
+          "day": 1,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 6,
+          "shortage": 0,
+          "washed": 0
+        },
+        {
+          "away": 18,
+          "day": 2,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 0
+        },
+        {
+          "away": 18,
+          "day": 3,
+          "dirty": 0,
+          "dispatched": 0,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 6,
+          "washed": 0
+        },
+        {
+          "away": 18,
+          "day": 4,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        },
+        {
+          "away": 18,
+          "day": 5,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        },
+        {
+          "away": 18,
+          "day": 6,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        },
+        {
+          "away": 18,
+          "day": 7,
+          "dirty": 0,
+          "dispatched": 0,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 6,
+          "washed": 0
+        },
+        {
+          "away": 18,
+          "day": 8,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        },
+        {
+          "away": 18,
+          "day": 9,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        },
+        {
+          "away": 18,
+          "day": 10,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        },
+        {
+          "away": 18,
+          "day": 11,
+          "dirty": 0,
+          "dispatched": 0,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 6,
+          "washed": 0
+        },
+        {
+          "away": 18,
+          "day": 12,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        },
+        {
+          "away": 18,
+          "day": 13,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        }
+      ],
+      "pool": 18,
+      "return_delay_days": 4,
+      "total_dispatched": 66,
+      "total_shortage": 18,
+      "wash_capacity_per_day": 6
+    },
+    "lost_asset": {
+      "daily": [
+        {
+          "away": 6,
+          "day": 0,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 12,
+          "shortage": 0,
+          "washed": 0
+        },
+        {
+          "away": 12,
+          "day": 1,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 6,
+          "shortage": 0,
+          "washed": 0
+        },
+        {
+          "away": 18,
+          "day": 2,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 0
+        },
+        {
+          "away": 17,
+          "day": 3,
+          "dirty": 0,
+          "dispatched": 5,
+          "lost": 1,
+          "ready": 0,
+          "shortage": 1,
+          "washed": 5
+        },
+        {
+          "away": 17,
+          "day": 4,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 1,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        },
+        {
+          "away": 17,
+          "day": 5,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 1,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        },
+        {
+          "away": 17,
+          "day": 6,
+          "dirty": 0,
+          "dispatched": 5,
+          "lost": 1,
+          "ready": 0,
+          "shortage": 1,
+          "washed": 5
+        },
+        {
+          "away": 17,
+          "day": 7,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 1,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        },
+        {
+          "away": 17,
+          "day": 8,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 1,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        },
+        {
+          "away": 17,
+          "day": 9,
+          "dirty": 0,
+          "dispatched": 5,
+          "lost": 1,
+          "ready": 0,
+          "shortage": 1,
+          "washed": 5
+        },
+        {
+          "away": 17,
+          "day": 10,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 1,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        },
+        {
+          "away": 17,
+          "day": 11,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 1,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        },
+        {
+          "away": 17,
+          "day": 12,
+          "dirty": 0,
+          "dispatched": 5,
+          "lost": 1,
+          "ready": 0,
+          "shortage": 1,
+          "washed": 5
+        },
+        {
+          "away": 17,
+          "day": 13,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 1,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 6
+        }
+      ],
+      "pool": 18,
+      "return_delay_days": 3,
+      "total_dispatched": 80,
+      "total_shortage": 4,
+      "wash_capacity_per_day": 6
+    },
+    "no_washing": {
+      "daily": [
+        {
+          "away": 6,
+          "day": 0,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 12,
+          "shortage": 0,
+          "washed": 0
+        },
+        {
+          "away": 12,
+          "day": 1,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 6,
+          "shortage": 0,
+          "washed": 0
+        },
+        {
+          "away": 18,
+          "day": 2,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 0
+        },
+        {
+          "away": 12,
+          "day": 3,
+          "dirty": 6,
+          "dispatched": 0,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 6,
+          "washed": 0
+        },
+        {
+          "away": 6,
+          "day": 4,
+          "dirty": 12,
+          "dispatched": 0,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 6,
+          "washed": 0
+        },
+        {
+          "away": 0,
+          "day": 5,
+          "dirty": 18,
+          "dispatched": 0,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 6,
+          "washed": 0
+        },
+        {
+          "away": 0,
+          "day": 6,
+          "dirty": 18,
+          "dispatched": 0,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 6,
+          "washed": 0
+        },
+        {
+          "away": 0,
+          "day": 7,
+          "dirty": 18,
+          "dispatched": 0,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 6,
+          "washed": 0
+        },
+        {
+          "away": 0,
+          "day": 8,
+          "dirty": 18,
+          "dispatched": 0,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 6,
+          "washed": 0
+        },
+        {
+          "away": 0,
+          "day": 9,
+          "dirty": 18,
+          "dispatched": 0,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 6,
+          "washed": 0
+        },
+        {
+          "away": 0,
+          "day": 10,
+          "dirty": 18,
+          "dispatched": 0,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 6,
+          "washed": 0
+        },
+        {
+          "away": 0,
+          "day": 11,
+          "dirty": 18,
+          "dispatched": 0,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 6,
+          "washed": 0
+        },
+        {
+          "away": 0,
+          "day": 12,
+          "dirty": 18,
+          "dispatched": 0,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 6,
+          "washed": 0
+        },
+        {
+          "away": 0,
+          "day": 13,
+          "dirty": 18,
+          "dispatched": 0,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 6,
+          "washed": 0
+        }
+      ],
+      "pool": 18,
+      "return_delay_days": 3,
+      "total_dispatched": 18,
+      "total_shortage": 66,
+      "wash_capacity_per_day": 0
+    },
+    "wash_bottleneck": {
+      "daily": [
+        {
+          "away": 6,
+          "day": 0,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 12,
+          "shortage": 0,
+          "washed": 0
+        },
+        {
+          "away": 12,
+          "day": 1,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 6,
+          "shortage": 0,
+          "washed": 0
+        },
+        {
+          "away": 18,
+          "day": 2,
+          "dirty": 0,
+          "dispatched": 6,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 0,
+          "washed": 0
+        },
+        {
+          "away": 15,
+          "day": 3,
+          "dirty": 3,
+          "dispatched": 3,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 3,
+          "washed": 3
+        },
+        {
+          "away": 12,
+          "day": 4,
+          "dirty": 6,
+          "dispatched": 3,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 3,
+          "washed": 3
+        },
+        {
+          "away": 9,
+          "day": 5,
+          "dirty": 9,
+          "dispatched": 3,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 3,
+          "washed": 3
+        },
+        {
+          "away": 9,
+          "day": 6,
+          "dirty": 9,
+          "dispatched": 3,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 3,
+          "washed": 3
+        },
+        {
+          "away": 9,
+          "day": 7,
+          "dirty": 9,
+          "dispatched": 3,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 3,
+          "washed": 3
+        },
+        {
+          "away": 9,
+          "day": 8,
+          "dirty": 9,
+          "dispatched": 3,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 3,
+          "washed": 3
+        },
+        {
+          "away": 9,
+          "day": 9,
+          "dirty": 9,
+          "dispatched": 3,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 3,
+          "washed": 3
+        },
+        {
+          "away": 9,
+          "day": 10,
+          "dirty": 9,
+          "dispatched": 3,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 3,
+          "washed": 3
+        },
+        {
+          "away": 9,
+          "day": 11,
+          "dirty": 9,
+          "dispatched": 3,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 3,
+          "washed": 3
+        },
+        {
+          "away": 9,
+          "day": 12,
+          "dirty": 9,
+          "dispatched": 3,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 3,
+          "washed": 3
+        },
+        {
+          "away": 9,
+          "day": 13,
+          "dirty": 9,
+          "dispatched": 3,
+          "lost": 0,
+          "ready": 0,
+          "shortage": 3,
+          "washed": 3
+        }
+      ],
+      "pool": 18,
+      "return_delay_days": 3,
+      "total_dispatched": 51,
+      "total_shortage": 33,
+      "wash_capacity_per_day": 3
+    }
+  },
+  "resilience": {
+    "expected_penalty_policy": {
+      "expected_cost": 37.8,
+      "expected_shortage": 0.4,
+      "outcomes": [
+        {
+          "cost": 33.0,
+          "delivered": 10,
+          "reserve_used": 0,
+          "scenario": "normal",
+          "shortage": 0,
+          "weight": 7
+        },
+        {
+          "cost": 45.0,
+          "delivered": 6,
+          "reserve_used": 6,
+          "scenario": "shared_corridor",
+          "shortage": 4,
+          "weight": 1
+        },
+        {
+          "cost": 57.0,
+          "delivered": 10,
+          "reserve_used": 6,
+          "scenario": "A_only",
+          "shortage": 0,
+          "weight": 1
+        },
+        {
+          "cost": 45.0,
+          "delivered": 10,
+          "reserve_used": 4,
+          "scenario": "B_only",
+          "shortage": 0,
+          "weight": 1
+        }
+      ],
+      "primary_A": 6,
+      "primary_B": 4,
+      "reserved_C": 6,
+      "worst_shortage": 4
+    },
+    "normal_cost_policy": {
+      "expected_cost": 19.2,
+      "expected_shortage": 2.0,
+      "outcomes": [
+        {
+          "cost": 24.0,
+          "delivered": 10,
+          "reserve_used": 0,
+          "scenario": "normal",
+          "shortage": 0,
+          "weight": 7
+        },
+        {
+          "cost": 0.0,
+          "delivered": 0,
+          "reserve_used": 0,
+          "scenario": "shared_corridor",
+          "shortage": 10,
+          "weight": 1
+        },
+        {
+          "cost": 12.0,
+          "delivered": 4,
+          "reserve_used": 0,
+          "scenario": "A_only",
+          "shortage": 6,
+          "weight": 1
+        },
+        {
+          "cost": 12.0,
+          "delivered": 6,
+          "reserve_used": 0,
+          "scenario": "B_only",
+          "shortage": 4,
+          "weight": 1
+        }
+      ],
+      "primary_A": 6,
+      "primary_B": 4,
+      "reserved_C": 0,
+      "worst_shortage": 10
+    },
+    "notes": "Synthetic cost units; 15 per unit shortage penalty; scenario weights chosen, not estimated; no vehicle routing or dynamic reallocation of A/B.",
+    "out_of_set_stress": {
+      "expected_cost": 15.0,
+      "expected_shortage": 10.0,
+      "outcomes": [
+        {
+          "cost": 15.0,
+          "delivered": 0,
+          "reserve_used": 0,
+          "scenario": "all_corridors",
+          "shortage": 10,
+          "weight": 10
+        }
+      ],
+      "primary_A": 6,
+      "primary_B": 4,
+      "reserved_C": 10,
+      "worst_shortage": 10
+    },
+    "plans": 33,
+    "scenarios": [
+      [
+        "normal",
+        7,
+        6,
+        6,
+        10
+      ],
+      [
+        "shared_corridor",
+        1,
+        0,
+        0,
+        10
+      ],
+      [
+        "A_only",
+        1,
+        0,
+        6,
+        10
+      ],
+      [
+        "B_only",
+        1,
+        6,
+        0,
+        10
+      ]
+    ],
+    "worst_shortage_policy": {
+      "expected_cost": 46.2,
+      "expected_shortage": 0.0,
+      "outcomes": [
+        {
+          "cost": 39.0,
+          "delivered": 10,
+          "reserve_used": 0,
+          "scenario": "normal",
+          "shortage": 0,
+          "weight": 7
+        },
+        {
+          "cost": 75.0,
+          "delivered": 10,
+          "reserve_used": 10,
+          "scenario": "shared_corridor",
+          "shortage": 0,
+          "weight": 1
+        },
+        {
+          "cost": 63.0,
+          "delivered": 10,
+          "reserve_used": 6,
+          "scenario": "A_only",
+          "shortage": 0,
+          "weight": 1
+        },
+        {
+          "cost": 51.0,
+          "delivered": 10,
+          "reserve_used": 4,
+          "scenario": "B_only",
+          "shortage": 0,
+          "weight": 1
+        }
+      ],
+      "primary_A": 6,
+      "primary_B": 4,
+      "reserved_C": 10,
+      "worst_shortage": 0
+    }
+  },
+  "surplus": {
+    "capacity": {
+      "digester": 1,
+      "donation": 2,
+      "feed": 1,
+      "hold": 6,
+      "retail": 1
+    },
+    "eligibility": {
+      "L1": [
+        "retail",
+        "donation",
+        "feed",
+        "hold"
+      ],
+      "L2": [
+        "retail",
+        "hold"
+      ],
+      "L3": [
+        "donation",
+        "feed",
+        "hold"
+      ],
+      "L4": [
+        "feed",
+        "digester",
+        "hold"
+      ],
+      "L5": [
+        "digester",
+        "hold"
+      ],
+      "L6": [
+        "hold"
+      ]
+    },
+    "exact": {
+      "assignment": {
+        "L1": "donation",
+        "L2": "retail",
+        "L3": "donation",
+        "L4": "feed",
+        "L5": "digester",
+        "L6": "hold"
+      },
+      "counts": {
+        "digester": 1,
+        "donation": 2,
+        "feed": 1,
+        "hold": 1,
+        "retail": 1
+      },
+      "lex_score": [
+        3,
+        1,
+        1,
+        -1
+      ]
+    },
+    "feasible_assignments": 77,
+    "greedy": {
+      "assignment": {
+        "L1": "retail",
+        "L2": "hold",
+        "L3": "donation",
+        "L4": "feed",
+        "L5": "digester",
+        "L6": "hold"
+      },
+      "counts": {
+        "digester": 1,
+        "donation": 1,
+        "feed": 1,
+        "hold": 2,
+        "retail": 1
+      },
+      "lex_score": [
+        2,
+        1,
+        1,
+        -2
+      ]
+    },
+    "notes": "Policy preference illustrative, not a universal waste hierarchy or actual approval to release food."
+  }
+}

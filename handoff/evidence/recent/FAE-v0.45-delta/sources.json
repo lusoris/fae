@@ -1,0 +1,398 @@
+[
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "official game description",
+    "id": "P45-S01",
+    "review_date": "2026-11-30",
+    "scope": "Umbilicals, solid/liquid separation and configurable biogas; prior phases already cover this content, revision check only.",
+    "title": "Pumps N' Hoses FS25",
+    "url": "https://www.farming-simulator.com/newsArticle.php?news_id=707"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "ModHub author description",
+    "id": "P45-S02",
+    "review_date": "2026-11-30",
+    "scope": "Compost, fertilizer, separation, water disposal and PF support claimed; test actual installed variant and effect owner.",
+    "title": "Basic Production-Pack",
+    "url": "https://farming-simulator.com/mod.php?mod_id=338629&title=fs2025"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "ModHub author description",
+    "id": "P45-S03",
+    "review_date": "2026-11-30",
+    "scope": "Game-area-equivalent fertilizer conversion; not measured chemical mass closure.",
+    "title": "Scaled Fertilizer Production",
+    "url": "https://www.farming-simulator.com/mod.php?mod_id=364738&title=fs2025"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "ModHub author description",
+    "id": "P45-S04",
+    "review_date": "2026-11-30",
+    "scope": "Map-dependency-specific PF support, compost and physical handling; verify map settings and variants.",
+    "title": "Compost Production Pack 1.3.0.0",
+    "url": "https://www.farming-simulator.com/mod.php?mod_id=319065"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "ModHub author description",
+    "id": "P45-S05",
+    "review_date": "2026-11-30",
+    "scope": "Recipes, reversible storage and distribution; physical behavior unknown.",
+    "title": "LiquidManureDryer",
+    "url": "https://farming-simulator.com/mod.php?mod_id=314309&title=fs2025"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "ModHub author description",
+    "id": "P45-S06",
+    "review_date": "2026-11-30",
+    "scope": "New fill types, configurable assets, transport and recipes; not real chemical formulas.",
+    "title": "Fertilizer Production Pack",
+    "url": "https://www.farming-simulator.com/mod.php?mod_id=325650&title=fs2025"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "ModHub author description",
+    "id": "P45-S07",
+    "review_date": "2026-11-30",
+    "scope": "Combined recipes, different quantity ratios and liquid trigger fixes.",
+    "title": "Multi Production Factory",
+    "url": "https://farming-simulator.com/mod.php?mod_id=308351&title=fs2025"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "ModHub author description",
+    "id": "P45-S08",
+    "review_date": "2026-11-30",
+    "scope": "Rain intensity and outdoor trough fill; check ownership vs delivery and observe actual inflow; author prohibits reupload.",
+    "title": "Rain Fills Water Troughs",
+    "url": "https://www.farming-simulator.com/mod.php?mod_id=367390&title=fs2025"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "technical report landing page",
+    "id": "P45-S09",
+    "review_date": "2026-11-30",
+    "scope": "Separation, membranes, concentration and nutrient recovery pathways; no calibrated efficiencies.",
+    "title": "IEA Bioenergy Task 37 TR1508 Nutrient Recovery",
+    "url": "https://task37.ieabioenergy.com/technical-reports/nutrient-recovery/"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "official summary",
+    "id": "P45-S10",
+    "review_date": "2026-11-30",
+    "scope": "Policy context, not national authorization.",
+    "title": "EC RENURE adoption 9 Feb 2026",
+    "url": "https://environment.ec.europa.eu/news/fresh-measures-reduce-farmers-dependency-imported-fertilisers-2026-02-09_en"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "legal text",
+    "id": "P45-S11",
+    "review_date": "2026-11-30",
+    "scope": "Conditional member-state permission, eligibility and restrictions; obtain current national implementation.",
+    "title": "Commission Directive EU 2026/288",
+    "url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX%3A32026L0288"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "dated consolidated legal text",
+    "id": "P45-S12",
+    "review_date": "2026-11-30",
+    "scope": "Component material categories and eligible origins; edition snapshot, obtain latest and route-specific law.",
+    "title": "EU Regulation 2019/1009 consolidated 2024-07-03",
+    "url": "https://eur-lex.europa.eu/eli/reg/2019/1009/2024-07-03/eng"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "legal text",
+    "id": "P45-S13",
+    "review_date": "2026-11-30",
+    "scope": "Agricultural reclaimed water scope, risk plan and permit; not all water reuse.",
+    "title": "Regulation EU 2020/741",
+    "url": "https://eur-lex.europa.eu/eli/reg/2020/741/oj"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "legal text",
+    "id": "P45-S14",
+    "review_date": "2026-11-30",
+    "scope": "Risk management from wastewater origin through use, actors and barriers.",
+    "title": "Delegated Regulation EU 2024/1765",
+    "url": "https://eur-lex.europa.eu/eli/reg_del/2024/1765/oj/eng"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "legal text",
+    "id": "P45-S15",
+    "review_date": "2026-11-30",
+    "scope": "Urban wastewater and sludge/resource recovery framework; future delegated acts and national implementation distinct.",
+    "title": "Directive EU 2024/3019",
+    "url": "https://eur-lex.europa.eu/eli/dir/2024/3019/oj/eng"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "dated consolidated legal text",
+    "id": "P45-S16",
+    "review_date": "2026-11-30",
+    "scope": "Byproduct and end-of-waste distinct legal decisions; no automatic status transition.",
+    "title": "EU Waste Framework Directive consolidated 2025-10-16",
+    "url": "https://eur-lex.europa.eu/legal-content/en/ALL/?uri=CELEX%3A02008L0098-20251016"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "official guide landing page",
+    "id": "P45-S17",
+    "review_date": "2026-11-30",
+    "scope": "Health risk framework across sanitation systems, roles and monitoring; not treatment validation.",
+    "title": "WHO sanitation safety planning second edition",
+    "url": "https://www.who.int/publications/i/item/9789240062887"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "official guideline landing page",
+    "id": "P45-S18",
+    "review_date": "2026-11-30",
+    "scope": "Exposure pathways for consumers, workers, communities; health-based context.",
+    "title": "WHO wastewater use in agriculture vol 2",
+    "url": "https://www.who.int/publications/i/item/9241546832"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "official catalogue",
+    "id": "P45-S19",
+    "review_date": "2026-11-30",
+    "scope": "State/end-use-specific summaries, dated Feb 2024 on page, not binding or guaranteed current.",
+    "title": "US EPA REUSExplorer",
+    "url": "https://www.epa.gov/waterreuse/regulations-and-end-use-specifications-explorer-reusexplorer"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "official guidance landing page",
+    "id": "P45-S20",
+    "review_date": "2026-11-30",
+    "scope": "Local field-office standards required for design, not universal nutrient limits.",
+    "title": "USDA NRCS conservation practice 590",
+    "url": "https://www.nrcs.usda.gov/resources/guides-and-instructions/nutrient-management-ac-590-conservation-practice-standard"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "research project catalogue",
+    "id": "P45-S21",
+    "review_date": "2026-11-30",
+    "scope": "Fertilizer recovery, wastewater reuse and micropollutant treatment; no project-level performance assumed.",
+    "title": "Eawag process engineering projects",
+    "url": "https://www.eawag.ch/en/department/eng/projects/"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "official research tool description",
+    "id": "P45-S22",
+    "review_date": "2026-11-30",
+    "scope": "Modular process, property and costing library; external reference candidate.",
+    "title": "WaterTAP NAWI overview",
+    "url": "https://www.nawihub.org/knowledge/watertap/"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "software docs",
+    "id": "P45-S23",
+    "review_date": "2026-11-30",
+    "scope": "Digestion, separation, electrochemical, membrane, costing-related units; pin exact revision before evaluation.",
+    "title": "WaterTAP stable 1.8.0 unit models",
+    "url": "https://watertap.readthedocs.io/en/stable/technical_reference/unit_models/index.html"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "public repository landing page",
+    "id": "P45-S24",
+    "review_date": "2026-11-30",
+    "scope": "Candidate offline comparison tool; code/deps/license and user repo overlap not audited.",
+    "title": "WaterTAP repository",
+    "url": "https://github.com/watertap-org/watertap"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "research abstract",
+    "id": "P45-S25",
+    "review_date": "2026-11-30",
+    "scope": "Spatial optimization with nutrients and trace metals; confidential case data prevents assuming reproducibility.",
+    "title": "Lessmann et al 2023 nutrient recycling",
+    "url": "https://doi.org/10.1016/j.jenvman.2023.117378"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "research abstract",
+    "id": "P45-S26",
+    "review_date": "2026-11-30",
+    "scope": "N/P constraints and emissions/transport tradeoffs; regional case not universal.",
+    "title": "Xu et al 2026 China nutrient redistribution",
+    "url": "https://www.nature.com/articles/s44264-025-00120-x"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "research abstract",
+    "id": "P45-S27",
+    "review_date": "2026-11-30",
+    "scope": "GIS source/field matching; separate urban origin eligibility and spatial scale.",
+    "title": "Resource Dynamo 2020",
+    "url": "https://www.sciencedirect.com/science/article/pii/S0959652620308362"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "research abstract",
+    "id": "P45-S28",
+    "review_date": "2026-11-30",
+    "scope": "Facility location, transport and LCA across multiple resources; compare with separate objectives.",
+    "title": "Nutrient and green energy transport Sweden",
+    "url": "https://doi.org/10.1016/j.rcrx.2021.100049"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "research abstract",
+    "id": "P45-S29",
+    "review_date": "2026-11-30",
+    "scope": "N surplus/deficit redistribution, cost and CO2 per flow; candidate external oracle.",
+    "title": "ReturN 2025",
+    "url": "https://doi.org/10.1016/j.agsy.2025.104350"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "research abstract",
+    "id": "P45-S30",
+    "review_date": "2026-11-30",
+    "scope": "Storage, location, transport and P-loss risk; watershed boundary distinct from farm boundary.",
+    "title": "Shared watershed manure management",
+    "url": "https://pubmed.ncbi.nlm.nih.gov/28135587/"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "research abstract",
+    "id": "P45-S31",
+    "review_date": "2026-11-30",
+    "scope": "Environmental externalities, processing and emissions trade-offs; case-specific.",
+    "title": "Flanders nutrient recovery study 2026",
+    "url": "https://pubmed.ncbi.nlm.nih.gov/41872500/"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "official framework landing page",
+    "id": "P45-S32",
+    "review_date": "2026-11-30",
+    "scope": "Cross-sector park criteria; no certification claimed.",
+    "title": "International Eco-Industrial Parks Framework v2",
+    "url": "https://documents.worldbank.org/en/publication/documents-reports/documentdetail/350851612561873572"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "operator case description",
+    "id": "P45-S33",
+    "review_date": "2026-11-30",
+    "scope": "Physical water, energy and material exchanges; candidate topology not universal measured performance.",
+    "title": "Kalundborg Symbiosis resource streams",
+    "url": "https://www.symbiosis.dk/en/okosystem-bag-kalundborg-symbiose/"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "public ISO scope",
+    "id": "P45-S34",
+    "review_date": "2026-11-30",
+    "scope": "Solid biofuel origin and quality classes; licensed text required for acceptance values.",
+    "title": "ISO 17225-1:2021",
+    "url": "https://www.iso.org/standard/76087.html"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "public ISO scope",
+    "id": "P45-S35",
+    "review_date": "2026-11-30",
+    "scope": "Graded wood chips, defined origins and production method; excludes hog fuel.",
+    "title": "ISO 17225-4:2021",
+    "url": "https://www.iso.org/standard/76091.html"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "public ISO scope",
+    "id": "P45-S36",
+    "review_date": "2026-11-30",
+    "scope": "Moisture measurement and wet basis; volatile loss caveat.",
+    "title": "ISO 18134-1:2022",
+    "url": "https://www.iso.org/standard/83191.html"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "public ISO catalogue",
+    "id": "P45-S37",
+    "review_date": "2026-11-30",
+    "scope": "Ash, calorific value, durability and moisture methods and revisions; check editions and licenses.",
+    "title": "ISO TC238 catalogue",
+    "url": "https://www.iso.org/committee/554401/x/catalogue/"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "public ISO scope",
+    "id": "P45-S38",
+    "review_date": "2026-11-30",
+    "scope": "Circularity assessment boundary and indicators; revision underway, no full text review.",
+    "title": "ISO 59020:2024",
+    "url": "https://www.iso.org/standard/80650.html"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "public draft metadata",
+    "id": "P45-S39",
+    "review_date": "2026-11-30",
+    "scope": "Under development, not a current normative requirement.",
+    "title": "ISO/WD 59020",
+    "url": "https://committee.iso.org/standard/94166.html"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "legal text",
+    "id": "P45-S40",
+    "review_date": "2026-11-30",
+    "scope": "DPP interoperable identifier and role/access semantics, scope product-group specific; not universal organic material passport duty.",
+    "title": "EU Regulation 2024/1781",
+    "url": "https://eur-lex.europa.eu/eli/reg/2024/1781/oj/eng"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "public ISO scope",
+    "id": "P45-S41",
+    "review_date": "2026-11-30",
+    "scope": "Chain of custody models; claims separate from underlying material properties.",
+    "title": "ISO 22095:2020 and amendment metadata",
+    "url": "https://www.iso.org/standard/72532.html"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "public ISO catalogue",
+    "id": "P45-S42",
+    "review_date": "2026-11-30",
+    "scope": "2026 mass balance/book and claim parts; revision of part 1 in committee draft.",
+    "title": "ISO TC308 catalogue",
+    "url": "https://www.iso.org/cms/live/live/en/sites/isoorg/contents/data/committee/62/66/6266669/x/catalogue/"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "public ISO scope",
+    "id": "P45-S43",
+    "review_date": "2026-11-30",
+    "scope": "Book and claim attribute accounting distinguished from physical flows.",
+    "title": "ISO 22095-3:2026",
+    "url": "https://www.iso.org/standard/84426.html"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "public draft metadata",
+    "id": "P45-S44",
+    "review_date": "2026-11-30",
+    "scope": "Committee draft; not approved replacement or binding requirement.",
+    "title": "ISO/CD 22095-1",
+    "url": "https://www.iso.org/standard/95245.html"
+  }
+]

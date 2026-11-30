@@ -1,0 +1,164 @@
+[
+  {
+    "id": "M01",
+    "name": "contracts",
+    "owns": "Units, time, identities, typed capabilities, observations, commands, schema version",
+    "consumes": "Nothing domain-specific",
+    "does_not_own": "Live world state or algorithms",
+    "source": "evidence/recovered-early/12-deduplication.md",
+    "status": "provisional"
+  },
+  {
+    "id": "M02",
+    "name": "world",
+    "owns": "Authoritative observation mirror, versions, topology, semantic/spatial index",
+    "consumes": "M01; adapter observations",
+    "does_not_own": "Route search, crop forecast, economic action",
+    "source": "evidence/recovered-early/12-deduplication.md",
+    "status": "provisional"
+  },
+  {
+    "id": "M03",
+    "name": "geometry",
+    "owns": "Coordinate transforms, polygons, collision envelopes, kinematic configuration and joint models",
+    "consumes": "M01",
+    "does_not_own": "Game calls, task decisions",
+    "source": "evidence/recovered-early/12-deduplication.md",
+    "status": "provisional"
+  },
+  {
+    "id": "M04",
+    "name": "motion",
+    "owns": "Road, free-space, rail and configuration-space trajectory proposals; local tracker contracts",
+    "consumes": "M01–03",
+    "does_not_own": "Reservations, work assignments, real actuator authority",
+    "source": "evidence/recovered-early/12-deduplication.md",
+    "status": "provisional"
+  },
+  {
+    "id": "M05",
+    "name": "coverage",
+    "owns": "Work footprints, swaths, headlands, work sequence candidates",
+    "consumes": "M01–04",
+    "does_not_own": "Separate motion/collision code, economic planning",
+    "source": "evidence/recovered-early/12-deduplication.md",
+    "status": "provisional"
+  },
+  {
+    "id": "M06",
+    "name": "operations",
+    "owns": "Typed tasks, preconditions, effects, material/transaction journal and execution lifecycle",
+    "consumes": "M01–03",
+    "does_not_own": "Fleet-wide optimization, native game mutation",
+    "source": "evidence/recovered-early/12-deduplication.md",
+    "status": "provisional"
+  },
+  {
+    "id": "M07",
+    "name": "coordination",
+    "owns": "Spatial/time/resource reservation, conflict clusters, deadlock and arbitration proposals",
+    "consumes": "M01–04, M06",
+    "does_not_own": "Separate navigation or stock ledger",
+    "source": "evidence/recovered-early/12-deduplication.md",
+    "status": "provisional"
+  },
+  {
+    "id": "M08",
+    "name": "planning",
+    "owns": "Goal-to-task graph, assignment, rolling logistics, discrete-event forecasts, policy",
+    "consumes": "M01–07",
+    "does_not_own": "Actuator calls, inventory mutation",
+    "source": "evidence/recovered-early/12-deduplication.md",
+    "status": "provisional"
+  },
+  {
+    "id": "M09",
+    "name": "validation",
+    "owns": "Independent plan and permission checks, conservative invariants, evidence, rejected proposals",
+    "consumes": "M01–07",
+    "does_not_own": "General-purpose planning; physical certified safety controller",
+    "source": "evidence/recovered-early/12-deduplication.md",
+    "status": "provisional"
+  },
+  {
+    "id": "M10",
+    "name": "runtime",
+    "owns": "Epoch and lease lifecycle, journal recovery, scheduling, backpressure, module discovery and health",
+    "consumes": "M01–09",
+    "does_not_own": "Second task engine or duplicate state store",
+    "source": "evidence/recovered-early/12-deduplication.md",
+    "status": "provisional"
+  },
+  {
+    "id": "M11",
+    "name": "estimation (optional)",
+    "owns": "Bounded parameter fitting, prediction uncertainty, model lifecycle",
+    "consumes": "M01, observations and traces",
+    "does_not_own": "Policy or protection changes",
+    "source": "evidence/recovered-early/12-deduplication.md",
+    "status": "provisional"
+  },
+  {
+    "id": "M12",
+    "name": "agronomy (optional)",
+    "owns": "Shadow soil/crop models, discrepancy-specific simulation extensions",
+    "consumes": "M01–03, M05–06, M11",
+    "does_not_own": "Actual game crop state when existing mod/engine owns it",
+    "source": "evidence/recovered-early/12-deduplication.md",
+    "status": "provisional"
+  },
+  {
+    "id": "M13",
+    "name": "assistant (optional)",
+    "owns": "Structured intent and exception proposals, explanation",
+    "consumes": "Read-only snapshot and typed goal tools",
+    "does_not_own": "Direct commands, hidden policy changes",
+    "source": "evidence/recovered-early/12-deduplication.md",
+    "status": "provisional"
+  },
+  {
+    "id": "M14",
+    "name": "fs25",
+    "owns": "Documented engine integration, Lua actuation, physical state observation, server permissions, local bounded fallback",
+    "consumes": "M01, approved commands; optional upstream adapters",
+    "does_not_own": "Parallel high-level planner in each specialization",
+    "source": "evidence/recovered-early/12-deduplication.md",
+    "status": "provisional"
+  },
+  {
+    "id": "M15",
+    "name": "sim",
+    "owns": "Headless scenarios, backend physics/observations, faults and reference fixtures",
+    "consumes": "M01; pluggable research models",
+    "does_not_own": "Production planner logic",
+    "source": "evidence/recovered-early/12-deduplication.md",
+    "status": "provisional"
+  },
+  {
+    "id": "M16",
+    "name": "robotics (research only)",
+    "owns": "ROS2, sensor and authorized interfaces; initially read-only",
+    "consumes": "M01; independently reviewed research models",
+    "does_not_own": "Physical safety functions or unrestricted hardware control",
+    "source": "evidence/recovered-early/12-deduplication.md",
+    "status": "provisional"
+  },
+  {
+    "id": "M17",
+    "name": "studio (optional)",
+    "owns": "Observer, camera selection, overlays, replay presentation",
+    "consumes": "Read-only event stream",
+    "does_not_own": "Operational authority or invented camera-independent renderer",
+    "source": "evidence/recovered-early/12-deduplication.md",
+    "status": "provisional"
+  },
+  {
+    "id": "M18",
+    "name": "lab",
+    "owns": "Benchmarks, source/experiment receipts, compatibility registry, test tooling",
+    "consumes": "Public contracts and all testable implementations",
+    "does_not_own": "Runtime dependencies on research tools",
+    "source": "evidence/recovered-early/12-deduplication.md",
+    "status": "provisional"
+  }
+]

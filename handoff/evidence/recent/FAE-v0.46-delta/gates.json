@@ -1,0 +1,184 @@
+[
+  {
+    "acceptance": "Enumerate exact placeables, plants, terrain, map/mod IDs, capability, cost, collision and persistence.",
+    "evidence_required": "Runtime on disposable saves",
+    "gate": "Installed landscape feature census",
+    "id": "P46-G01",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Compare decoration, fence and living tree; no inferred growth, shade, habitat or hydrological effects.",
+    "evidence_required": "Runtime",
+    "gate": "Decoration versus biological capability",
+    "id": "P46-G02",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Reject unknown ownership, protected feature changes, stale quotes, unapproved purchases or terrain changes.",
+    "evidence_required": "Runtime/authority tests",
+    "gate": "Permission and destructive action approval",
+    "id": "P46-G03",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Observe legitimate planting/material debit, collisions, rejected placement, partial result, disconnect and reload.",
+    "evidence_required": "Runtime",
+    "gate": "Native placement and sapling custody",
+    "id": "P46-G04",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "PF/native/mod/shadow effects separated by scope; no second active yield, subsidy, erosion or pollination mutation.",
+    "evidence_required": "Runtime/mod matrix",
+    "gate": "Native/FAE effect ownership",
+    "id": "P46-G05",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Preserve vector and raster support, coordinate reference, timestamps and uncertainty; no invented narrow features.",
+    "evidence_required": "Geospatial fixtures",
+    "gate": "Spatial support and projection",
+    "id": "P46-G06",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Keep resolution, threat parameters, units and reference consistent across alternatives; do not label proxy a census.",
+    "evidence_required": "Reference data/model",
+    "gate": "Habitat quality comparability",
+    "id": "P46-G07",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Exact small graph, parallel routes, closure and disconnected components; compare selected licensed reference solver.",
+    "evidence_required": "Synthetic and reference software",
+    "gate": "Connectivity oracle",
+    "id": "P46-G08",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Demonstrate differing barriers and resource windows; abstain on missing or stale species evidence.",
+    "evidence_required": "Independent ecological observations",
+    "gate": "Guild and seasonal applicability",
+    "id": "P46-G09",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Single/shared dependencies, crossing closure, uncertain resistance and redundancy with explicit costs.",
+    "evidence_required": "Scenario experiments",
+    "gate": "Robust corridor design",
+    "id": "P46-G10",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Verify feasibility, locked features, budget, opportunity costs, Pareto front and reproducible seeds.",
+    "evidence_required": "Exact and heuristic comparisons",
+    "gate": "Conservation optimization",
+    "id": "P46-G11",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Wind orientation, height and porosity, radiation, temperature and humidity; no universal shelter factor.",
+    "evidence_required": "Field data / independent model",
+    "gate": "Microclimate fields",
+    "id": "P46-G12",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Conserve water across depth and plant pools; independent measured transfer before claiming hydraulic lift.",
+    "evidence_required": "Water and field data",
+    "gate": "Root zone competition and redistribution",
+    "id": "P46-G13",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Debited tree area, crop area and actual tree output; separate crop yield per crop area and gross land.",
+    "evidence_required": "Accounting fixture",
+    "gate": "Gross land productivity",
+    "id": "P46-G14",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Age, seasonal changes, failure, pruning, harvest rotation and tree-envelope changes; verify observed native effects.",
+    "evidence_required": "Field data / runtime",
+    "gate": "Multi-year tree growth and harvest",
+    "id": "P46-G15",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Mature tree canopy and implement sweeps, headlands, root zones where modeled, maintenance and player movement.",
+    "evidence_required": "Geometry/runtime",
+    "gate": "Machine access and field geometry",
+    "id": "P46-G16",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Mass balance, source, delivery, effective contact and remobilization; distinguish dissolved and particulate pollutants.",
+    "evidence_required": "Synthetic and watershed data",
+    "gate": "Sediment routing and buffer bypass",
+    "id": "P46-G17",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Separate water infiltration/storage/outflow and sediment retention; no fake removal or flood-protection assurance.",
+    "evidence_required": "Hydrology data",
+    "gate": "Water accounting",
+    "id": "P46-G18",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Species/guild, distance, floral phenology, baseline and observed outcomes; no universal yield bonus.",
+    "evidence_required": "Independent local data",
+    "gate": "Pollination and pest control",
+    "id": "P46-G19",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Reference ecosystem and trajectory, quality/sampling and uncertainty; do not replace intact habitat by synthetic score.",
+    "evidence_required": "Qualified evidence",
+    "gate": "Restoration monitoring",
+    "id": "P46-G20",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Compare ecological, production, access, land, water, energy and cost objectives separately; no imposed ranking.",
+    "evidence_required": "Scenario / human review",
+    "gate": "Multifunctional conflicts",
+    "id": "P46-G21",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Versioned law, policy, geography, permissions, effective dates; no game subsidy treated as legal qualification.",
+    "evidence_required": "Qualified legal review",
+    "gate": "Jurisdiction-specific applicability",
+    "id": "P46-G22",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Players plant, mow, prune, drive or ignore proposals; no involuntary construction, takeover or forced chores.",
+    "evidence_required": "Runtime/manual play",
+    "gate": "Player agency and coexistence",
+    "id": "P46-G23",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Exact revision, license, test parity, CPU/memory and packaging; no mandatory new stack.",
+    "evidence_required": "License / runtime / benchmark",
+    "gate": "External dependency qualification",
+    "id": "P46-G24",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Map/tile/patch scales, delta invalidation, multi-year and multiplayer; protect frame time and deterministic replay.",
+    "evidence_required": "Runtime trace",
+    "gate": "Performance and incrementality",
+    "id": "P46-G25",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Document biological mechanism, engineering abstraction, failure conditions and competing baseline; no automatic applicability.",
+    "evidence_required": "Evidence review / benchmark",
+    "gate": "Biomimetic transfer",
+    "id": "P46-G26",
+    "status": "proposed_not_closed"
+  }
+]

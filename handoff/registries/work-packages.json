@@ -1,0 +1,146 @@
+[
+  {
+    "id": "P00",
+    "deliverable": "Repository skeleton, research register, source provenance, version pins, licensing review, scope and test receipts",
+    "dependencies_as_written": "—",
+    "exit_test": "Reproducible test command; license decision and known unresolved sources",
+    "source": "evidence/recovered-early/17-implementation-plan.md",
+    "status": "pending_actual_repo_reconciliation"
+  },
+  {
+    "id": "P01",
+    "deliverable": "Read-only FS25 probe, inventory and capability report",
+    "dependencies_as_written": "P00",
+    "exit_test": "Actual build/runtime samples, client/server fields, no game mutation, recorded applicable/unsupported operation types",
+    "source": "evidence/recovered-early/17-implementation-plan.md",
+    "status": "pending_actual_repo_reconciliation"
+  },
+  {
+    "id": "P02",
+    "deliverable": "Native integration experiments and IPC alternatives",
+    "dependencies_as_written": "P01",
+    "exit_test": "Measured bridge tail latency, throughput, stale data, restart, disabled sidecar; platform-specific choice or Lua-only fallback",
+    "source": "evidence/recovered-early/17-implementation-plan.md",
+    "status": "pending_actual_repo_reconciliation"
+  },
+  {
+    "id": "P03",
+    "deliverable": "Baseline scenario harness for native, AD, CP and reviewed forks",
+    "dependencies_as_written": "P01",
+    "exit_test": "Versioned fixtures, repeatable routes, field work and logistics measurements, known failure cases; exact reproduction if possible",
+    "source": "evidence/recovered-early/17-implementation-plan.md",
+    "status": "pending_actual_repo_reconciliation"
+  },
+  {
+    "id": "P04",
+    "deliverable": "Protocol, observed world, geometry/units/clock and authority",
+    "dependencies_as_written": "P01–03",
+    "exit_test": "Coordinate/units tests, epoch rejection, game state reconciliation, no double ownership, documented command registry",
+    "source": "evidence/recovered-early/17-implementation-plan.md",
+    "status": "pending_actual_repo_reconciliation"
+  },
+  {
+    "id": "P05",
+    "deliverable": "Job lifecycle, player job board, manual GPS and claim/handoff",
+    "dependencies_as_written": "P04",
+    "exit_test": "Manual driving loop with wheel/pedals, route deviation, cancel, claim race, fresh handback, no auto-resume; native UI playable without LLM",
+    "source": "evidence/recovered-early/17-implementation-plan.md",
+    "status": "pending_actual_repo_reconciliation"
+  },
+  {
+    "id": "P06",
+    "deliverable": "Road import/extraction, routing and native/AD/CP movement adapters",
+    "dependencies_as_written": "P04, P05",
+    "exit_test": "Compare baseline routes, validated path and actual progress; dynamic obstacle/road edit test; no hidden actuator takeover",
+    "source": "evidence/recovered-early/17-implementation-plan.md",
+    "status": "pending_actual_repo_reconciliation"
+  },
+  {
+    "id": "P07",
+    "deliverable": "Physical transport vertical slice",
+    "dependencies_as_written": "P04–06",
+    "exit_test": "Player and autonomous grain deliveries, actual source/loading/cargo/destination state, no duplication across save/restart; supply job visible",
+    "source": "evidence/recovered-early/17-implementation-plan.md",
+    "status": "pending_actual_repo_reconciliation"
+  },
+  {
+    "id": "P08",
+    "deliverable": "Multi-machine reservations and dispatch",
+    "dependencies_as_written": "P07",
+    "exit_test": "Harvester/cart/truck, bridge/yard conflicts, heterogeneous dimensions, blocked approaches, player deviations; compare greedy vs optimizer and exact small oracle",
+    "source": "evidence/recovered-early/17-implementation-plan.md",
+    "status": "pending_actual_repo_reconciliation"
+  },
+  {
+    "id": "P09",
+    "deliverable": "Coverage and articulated geometry",
+    "dependencies_as_written": "P04, P06, P08",
+    "exit_test": "Fields2Cover/CP comparison, irregular fields, obstacles, multiple machines, reversing/towing and actual work polygons; no unchecked trajectory",
+    "source": "evidence/recovered-early/17-implementation-plan.md",
+    "status": "pending_actual_repo_reconciliation"
+  },
+  {
+    "id": "P10",
+    "deliverable": "Loading, unloading, service and material handling library",
+    "dependencies_as_written": "P07–09",
+    "exit_test": "Liquid, solid, bale/pallet/object, loader/crane, tool attach, trailer combinations; measured postconditions; unsupported actions remain manual",
+    "source": "evidence/recovered-early/17-implementation-plan.md",
+    "status": "pending_actual_repo_reconciliation"
+  },
+  {
+    "id": "P11",
+    "deliverable": "Whole-farm Plan",
+    "dependencies_as_written": "P07, P08",
+    "exit_test": "Crop rotation, physical feed/stock demand, factories, contracts, budget and machine capacity, plan-only/manual use; feasible small exact instances",
+    "source": "evidence/recovered-early/17-implementation-plan.md",
+    "status": "pending_actual_repo_reconciliation"
+  },
+  {
+    "id": "P12",
+    "deliverable": "Domain expansion: forestry, rail, water, aquaculture, drones, construction, industry, emergency/service and long tail",
+    "dependencies_as_written": "P06–11 (per domain)",
+    "exit_test": "Discovery denominator, domain-specific vertical slice, handoff and save tests, documented limitations; no fictitious action",
+    "source": "evidence/recovered-early/17-implementation-plan.md",
+    "status": "pending_actual_repo_reconciliation"
+  },
+  {
+    "id": "P13",
+    "deliverable": "Realism provider registry, shadow models, presets",
+    "dependencies_as_written": "P04, P09–11",
+    "exit_test": "Effect ownership, deterministic profile hash, PF/rotation integration, paired comparisons; opt-in simulation mutations only after proof",
+    "source": "evidence/recovered-early/17-implementation-plan.md",
+    "status": "pending_actual_repo_reconciliation"
+  },
+  {
+    "id": "P14",
+    "deliverable": "CPU prediction and optional language assistant",
+    "dependencies_as_written": "P07–11",
+    "exit_test": "Baseline rules versus calibrated predictors/LLM, held-out configs, model timeout and schema rejection, resource caps, offline behavior",
+    "source": "evidence/recovered-early/17-implementation-plan.md",
+    "status": "pending_actual_repo_reconciliation"
+  },
+  {
+    "id": "P15",
+    "deliverable": "Studio and observer",
+    "dependencies_as_written": "P04, P05",
+    "exit_test": "Read-only map/overlay, separate observer/camera feasibility proof, OBS and replay, no game-control escalation or unacceptable frame-time regression",
+    "source": "evidence/recovered-early/17-implementation-plan.md",
+    "status": "pending_actual_repo_reconciliation"
+  },
+  {
+    "id": "P16",
+    "deliverable": "Public beta, community adapter and regression pipeline",
+    "dependencies_as_written": "P05–15 (supported release scope)",
+    "exit_test": "Clean install/update/uninstall, save migration, compatibility matrix, localized UI, tested server authority, published metrics and limitations",
+    "source": "evidence/recovered-early/17-implementation-plan.md",
+    "status": "pending_actual_repo_reconciliation"
+  },
+  {
+    "id": "P17",
+    "deliverable": "Independent headless backend and real-world research",
+    "dependencies_as_written": "P04, P08–13",
+    "exit_test": "Matched contracts, uncertainty/fault injection, independent safety/ODD analysis and reviewed standards; no automatic physical deployment",
+    "source": "evidence/recovered-early/17-implementation-plan.md",
+    "status": "pending_actual_repo_reconciliation"
+  }
+]

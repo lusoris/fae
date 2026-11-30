@@ -1,0 +1,326 @@
+[
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "ModHub description",
+    "id": "P46-S01",
+    "review_date": "2026-11-30",
+    "scope": "12 November 2026 update; configurable segments/heights and privet. Decoration does not establish biological function.",
+    "title": "Placeable Hedges v1.1.0.0",
+    "url": "https://www.farming-simulator.com/mod.php?filter=console&mod_id=303697&title=fs2025"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "ModHub description",
+    "id": "P46-S02",
+    "review_date": "2026-11-30",
+    "scope": "Placeable fence-category hedges; runtime collision and persistence unknown.",
+    "title": "Hedges Pack",
+    "url": "https://www.farming-simulator.com/mod.php?mod_id=318565&title=fs2025"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "ModHub description",
+    "id": "P46-S03",
+    "review_date": "2026-11-30",
+    "scope": "Player handtool, storage, ground suitability and disconnect behavior described; verify permissions and sapling consumption.",
+    "title": "Hand Plant Saplings",
+    "url": "https://www.farming-simulator.com/mod.php?country=gb&lang=en&mod_id=336952"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "ModHub catalogue",
+    "id": "P46-S04",
+    "review_date": "2026-11-30",
+    "scope": "Candidate planters and sapling packs, exact installed versions/capabilities unknown.",
+    "title": "FS25 forestry planters",
+    "url": "https://www.farming-simulator.com/mods.php?filter=forestryPlanters&page=0&title=fs2025"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "official game description",
+    "id": "P46-S05",
+    "review_date": "2026-11-30",
+    "scope": "Tramlines, catch crop subsidy, section control; prior baseline, screen for ownership collisions.",
+    "title": "Precision Farming 3.0",
+    "url": "https://farming-simulator.com/mod.php?mod_id=318936&title=fs2025"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "meta-analysis synthesis",
+    "id": "P46-S06",
+    "review_date": "2026-11-30",
+    "scope": "3075 comparisons from 20 meta-analyses; average response across heterogeneous indicators not universal yield or site coefficient.",
+    "title": "Global agroforestry multifunctionality synthesis (2025)",
+    "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC12076275/"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "systematic review/meta-analysis",
+    "id": "P46-S07",
+    "review_date": "2026-11-30",
+    "scope": "Temperate silvoarable systems; variable yield response, taller trees and particular alley dimensions can reduce crop yield.",
+    "title": "Tree-crop combinations and agroecosystem services (2026)",
+    "url": "https://doi.org/10.1016/j.agee.2025.109963"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "meta-analysis",
+    "id": "P46-S08",
+    "review_date": "2026-11-30",
+    "scope": "1134 effect sizes, 157 studies; composition, configuration and heterogeneity differ; taxa and scales matter.",
+    "title": "Complex agricultural landscapes host more biodiversity (2022)",
+    "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC9499564/"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "meta-analysis abstract",
+    "id": "P46-S09",
+    "review_date": "2026-11-30",
+    "scope": "6397 fields across 122 studies; different taxa respond differently to configuration and composition.",
+    "title": "Crop and landscape heterogeneity increase biodiversity (2024)",
+    "url": "https://pubmed.ncbi.nlm.nih.gov/38549269/"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "meta-analysis abstract",
+    "id": "P46-S10",
+    "review_date": "2026-11-30",
+    "scope": "204 studies; benefits generally do not reach natural reference conditions; use composition as well as richness.",
+    "title": "Accounting for biodiversity benefits of woody plantings (2025)",
+    "url": "https://doi.org/10.1016/j.agee.2024.109453"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "official guideline summary",
+    "id": "P46-S11",
+    "review_date": "2026-11-30",
+    "scope": "Ecological networks/corridors, spatial and temporal scale; 25 case studies; no universal passability coefficients.",
+    "title": "IUCN connectivity guidelines (2020)",
+    "url": "https://iucn.org/resources/publication/guidelines-conserving-connectivity-through-ecological-networks-and-corridors"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "software documentation",
+    "id": "P46-S12",
+    "review_date": "2026-11-30",
+    "scope": "Julia, MIT stated on site; inspect exact revision and dependencies; no code executed.",
+    "title": "Circuitscape 5",
+    "url": "https://circuitscape.org/downloads/"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "software documentation",
+    "id": "P46-S13",
+    "review_date": "2026-11-30",
+    "scope": "Resistance surfaces and circuit model; output is not a count of animals or validated movement without calibration.",
+    "title": "Circuitscape model documentation",
+    "url": "https://docs.circuitscape.org/Circuitscape.jl/latest/"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "repository documentation",
+    "id": "P46-S14",
+    "review_date": "2026-11-30",
+    "scope": "Omnidirectional connectivity; exact revision, license and numerical cross-check pending.",
+    "title": "Omniscape.jl",
+    "url": "https://github.com/Circuitscape/Omniscape.jl"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "software documentation",
+    "id": "P46-S15",
+    "review_date": "2026-11-30",
+    "scope": "Spatial conservation prioritization with connectivity, zones and uncertainty variants.",
+    "title": "Marxan software",
+    "url": "https://marxansolutions.org/software/"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "software documentation",
+    "id": "P46-S16",
+    "review_date": "2026-11-30",
+    "scope": "Optimization formulations and Marxan-style problems; solver and licenses separate.",
+    "title": "prioritizr package overview",
+    "url": "https://prioritizr.net/articles/package_overview.html"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "software description",
+    "id": "P46-S17",
+    "review_date": "2026-11-30",
+    "scope": "Habitat quality and rarity as proxies; not population or species census; previous InVEST screen extended.",
+    "title": "InVEST habitat quality",
+    "url": "https://naturalcapitalalliance.stanford.edu/invest/habitat-quality"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "versioned documentation",
+    "id": "P46-S18",
+    "review_date": "2026-11-30",
+    "scope": "Threat distances, sensitivities, consistent spatial support and assumptions; verify exact applicability.",
+    "title": "InVEST habitat quality 3.19.0",
+    "url": "https://storage.googleapis.com/releases.naturalcapitalproject.org/invest/3.19.0/userguide/en/habitat_quality.html"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "software documentation",
+    "id": "P46-S19",
+    "review_date": "2026-11-30",
+    "scope": "Overland sediment generation/delivery; distinguish stream delivery, channel, bank and mass erosion; pin version.",
+    "title": "InVEST sediment delivery ratio",
+    "url": "https://storage.googleapis.com/releases.naturalcapitalproject.org/invest-userguide/latest/en/sdr.html"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "research abstract",
+    "id": "P46-S20",
+    "review_date": "2026-11-30",
+    "scope": "Four Nebraska farms; gross area differed from effective contacted area; reported estimates are case-specific.",
+    "title": "Dosskey et al. concentrated flow through buffers (2002)",
+    "url": "https://research.fs.usda.gov/treesearch/28877"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "meta-analysis",
+    "id": "P46-S21",
+    "review_date": "2026-11-30",
+    "scope": "Flower-strip natural pest-control signal, heterogeneous pollination/yield and distance/age effects.",
+    "title": "Flower strips and hedgerows synthesis (2020)",
+    "url": "https://doi.org/10.1111/ele.13576"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "model paper",
+    "id": "P46-S22",
+    "review_date": "2026-11-30",
+    "scope": "3D tree-crop dynamics; candidate high fidelity reference; no code run.",
+    "title": "Hi-sAFe (2019)",
+    "url": "https://www.mdpi.com/2071-1050/11/8/2293"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "model documentation",
+    "id": "P46-S23",
+    "review_date": "2026-11-30",
+    "scope": "Spatially homogeneous parameter-sparse daily ecophysiological model; unsuitable alone for local edge effects.",
+    "title": "Yield-SAFE",
+    "url": "https://www.isa.ulisboa.pt/cef/forchange/fctools/en/yield-safe-model"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "review",
+    "id": "P46-S24",
+    "review_date": "2026-11-30",
+    "scope": "Shelter and competition vary by crop and position; whole-land vs cropped-area denominator matters.",
+    "title": "Trees and crop yields in temperate alley cropping (2024)",
+    "url": "https://www.mdpi.com/2071-1050/16/8/3301"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "review",
+    "id": "P46-S25",
+    "review_date": "2026-11-30",
+    "scope": "Wind, light and runoff reductions in reviewed studies; soil moisture variable; orientation and layout matter.",
+    "title": "Modification of microclimate and water balance (2022)",
+    "url": "https://doi.org/10.1016/j.agrformet.2022.109065"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "research abstract",
+    "id": "P46-S26",
+    "review_date": "2026-11-30",
+    "scope": "Field observations 2013–2019; near-tree yield associated with root competition, light and litter; average long-term response differs.",
+    "title": "Competition, stress and benefits (2022)",
+    "url": "https://www.bonares.de/service-portal/publications-list/competition-stress-and-benefits-trees-and-crops-in-the-transition-zone-of-a-temperate-short-rotation-alley-cropping-agroforestry-system"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "review",
+    "id": "P46-S27",
+    "review_date": "2026-11-30",
+    "scope": "Competition and hydraulic redistribution; transfer volume uncertain; no invented water supply.",
+    "title": "Root water acquisition, sharing and redistribution (2019)",
+    "url": "https://link.springer.com/article/10.1007/s11104-019-04173-z"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "field study",
+    "id": "P46-S28",
+    "review_date": "2026-11-30",
+    "scope": "Near-row yield reductions and distinct long-term average crop yield; account total tree area separately.",
+    "title": "Long-term oilseed rape and winter wheat yields (2019)",
+    "url": "https://link.springer.com/article/10.1007/s10457-018-0288-5"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "official scope",
+    "id": "P46-S29",
+    "review_date": "2026-11-30",
+    "scope": "National July 2021 reference; site explicitly requires local documents for actual design; edition check pending.",
+    "title": "NRCS windbreak/shelterbelt standard 380",
+    "url": "https://www.nrcs.usda.gov/resources/guides-and-instructions/windbreakshelterbelt-establishment-and-renovation-ft-380"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "legislation",
+    "id": "P46-S30",
+    "review_date": "2026-11-30",
+    "scope": "Agricultural ecosystem indicators and high-diversity features; Member State duties not blanket parcel-level obligations.",
+    "title": "EU Regulation 2024/1991",
+    "url": "https://eur-lex.europa.eu/eli/reg/2024/1991"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "official publication overview",
+    "id": "P46-S31",
+    "review_date": "2026-11-30",
+    "scope": "June 2026 third edition; reference ecosystems and restoration lifecycle research; no conformity claim.",
+    "title": "SER International Principles and Standards third edition",
+    "url": "https://www.ser.org/general/custom.asp?page=serstandards"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "dataset metadata",
+    "id": "P46-S32",
+    "review_date": "2026-11-30",
+    "scope": "Vector, 5 m raster, 100 m density; 2021 reference year; validation pending on catalogue; not individual tree geometry.",
+    "title": "Copernicus Small Woody Features 2021",
+    "url": "https://land.copernicus.eu/en/products/high-resolution-layer-small-woody-features/small-woody-features-2021"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "technical documentation",
+    "id": "P46-S33",
+    "review_date": "2026-11-30",
+    "scope": "Mapping criteria, geometric support and internal verification; not external independent field validation.",
+    "title": "Copernicus SLF product manual",
+    "url": "https://library.land.copernicus.eu/products/High_Resolution_Layer_Small_Landscape_Features_2021_PUM_v1.html"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "dataset metadata",
+    "id": "P46-S34",
+    "review_date": "2026-11-30",
+    "scope": "5 m presence/absence; no height or species; validation pending.",
+    "title": "Copernicus Woody Vegetation Layer 2021",
+    "url": "https://land.copernicus.eu/en/products/high-resolution-layer-small-landscape-features/woody-vegetation-layer-2021"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "systematic review abstract",
+    "id": "P46-S35",
+    "review_date": "2026-11-30",
+    "scope": "Published November 2026; process-to-service causal tests sparse in reviewed studies; preliminary screen only.",
+    "title": "Agroforestry on degraded land (2026)",
+    "url": "https://www.mdpi.com/2077-0472/16/23/2594"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "meta-analysis",
+    "id": "P46-S36",
+    "review_date": "2026-11-30",
+    "scope": "Tree density and location effects; avoid transferring temperate shelter results to different climatic regions.",
+    "title": "Mediterranean agroforestry productivity (2023)",
+    "url": "https://doi.org/10.1007/s13593-023-00927-3"
+  }
+]

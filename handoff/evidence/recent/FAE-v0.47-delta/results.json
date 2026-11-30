@@ -1,0 +1,242 @@
+{
+  "checks": [
+    "flood: baseline conserves combined volume",
+    "flood: delay conserves combined volume",
+    "flood: blind delay worsens outlet peak",
+    "flood: best plan reduces outlet peak",
+    "flood: best plan closes storage",
+    "flood: capacity and step balance",
+    "flood: independent lower bound attained",
+    "accounting: all water balances close",
+    "accounting: withdrawal reduction 25",
+    "accounting: no net savings",
+    "accounting: rebound increases depletion",
+    "accounting: nonrecoverable return is depletion",
+    "accounting: recoverable return not additional external input",
+    "drought: greedy feasible",
+    "drought: optimal meets terminal reserve",
+    "drought: horizon improves priority objective",
+    "drought: greedy whole-boundary balance",
+    "drought: greedy causal return and nonnegative stock",
+    "drought: exact whole-boundary balance",
+    "drought: exact causal return and nonnegative stock",
+    "drought: infeasible withdrawals rejected",
+    "drought: hard terminal reserve filters schedules"
+  ],
+  "checks_passed": 22,
+  "drought": {
+    "enumerated": 11520,
+    "exact": {
+      "rows": [
+        {
+          "high": 0,
+          "low": 0,
+          "return_arrived": 0,
+          "return_pending": 0,
+          "spill": 0,
+          "stock": 9
+        },
+        {
+          "high": 2,
+          "low": 0,
+          "return_arrived": 0,
+          "return_pending": 0,
+          "spill": 0,
+          "stock": 6
+        },
+        {
+          "high": 3,
+          "low": 0,
+          "return_arrived": 0,
+          "return_pending": 0,
+          "spill": 0,
+          "stock": 2
+        },
+        {
+          "high": 1,
+          "low": 0,
+          "return_arrived": 0,
+          "return_pending": 0,
+          "spill": 0,
+          "stock": 2
+        }
+      ],
+      "score": [
+        2,
+        11,
+        -2
+      ]
+    },
+    "feasible_plans": 2946,
+    "greedy": {
+      "rows": [
+        {
+          "high": 1,
+          "low": 3,
+          "return_arrived": 0,
+          "return_pending": 1,
+          "spill": 0,
+          "stock": 5
+        },
+        {
+          "high": 1,
+          "low": 0,
+          "return_arrived": 1,
+          "return_pending": 0,
+          "spill": 0,
+          "stock": 4
+        },
+        {
+          "high": 0,
+          "low": 0,
+          "return_arrived": 0,
+          "return_pending": 0,
+          "spill": 0,
+          "stock": 3
+        },
+        {
+          "high": 1,
+          "low": 1,
+          "return_arrived": 0,
+          "return_pending": 0,
+          "spill": 0,
+          "stock": 2
+        }
+      ],
+      "score": [
+        5,
+        7,
+        -2
+      ]
+    },
+    "high_demand": [
+      1,
+      3,
+      3,
+      1
+    ],
+    "inflow": [
+      3,
+      0,
+      0,
+      2
+    ],
+    "initial": 7,
+    "low_demand": [
+      4,
+      2,
+      2,
+      3
+    ],
+    "minimum_release": 1,
+    "terminal_reserve": 2
+  },
+  "flood": {
+    "a": [
+      0,
+      2,
+      6,
+      2,
+      0,
+      0,
+      0
+    ],
+    "b": [
+      0,
+      0,
+      0,
+      6,
+      2,
+      0,
+      0
+    ],
+    "baseline": [
+      0,
+      2,
+      6,
+      8,
+      2,
+      0,
+      0
+    ],
+    "blind_delay": [
+      0,
+      0,
+      2,
+      12,
+      4,
+      0,
+      0
+    ],
+    "capacity": 4,
+    "feasible_plans": 365,
+    "optimized": [
+      0,
+      2,
+      4,
+      6,
+      2,
+      2,
+      2
+    ],
+    "peaks": [
+      8,
+      12,
+      6
+    ],
+    "release": [
+      0,
+      2,
+      4,
+      0,
+      0,
+      2,
+      2
+    ],
+    "storage": [
+      0,
+      0,
+      2,
+      4,
+      4,
+      2,
+      0
+    ],
+    "volume": 18
+  },
+  "scope": "Synthetic reference only; no hydraulic, biological, game or regulatory validation",
+  "water_accounting": [
+    {
+      "consumption": 60,
+      "name": "reference",
+      "net_depletion": 60,
+      "nonrecoverable_return": 0,
+      "recoverable_return": 40,
+      "withdrawal": 100
+    },
+    {
+      "consumption": 60,
+      "name": "field_efficiency",
+      "net_depletion": 60,
+      "nonrecoverable_return": 0,
+      "recoverable_return": 15,
+      "withdrawal": 75
+    },
+    {
+      "consumption": 70,
+      "name": "rebound",
+      "net_depletion": 70,
+      "nonrecoverable_return": 0,
+      "recoverable_return": 5,
+      "withdrawal": 75
+    },
+    {
+      "consumption": 60,
+      "name": "nonrecoverable_loss",
+      "net_depletion": 80,
+      "nonrecoverable_return": 20,
+      "recoverable_return": 20,
+      "withdrawal": 100
+    }
+  ]
+}

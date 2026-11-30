@@ -1,0 +1,289 @@
+{
+  "checks": {
+    "co_mixed_lot_ancestry": true,
+    "condenser_balance": true,
+    "conflict_rejected": true,
+    "dispatch_feasible_oracle": true,
+    "dispatch_skill_rejection": true,
+    "normal_energy_closure": true,
+    "outage_energy_closure": true,
+    "outage_increases_exposure": true,
+    "product_air_distinction": true,
+    "recall_split_mix_and_downstream": true,
+    "receipt_dedup": true,
+    "refined_energy_closure": true,
+    "timestep_convergence_energy": true,
+    "timestep_convergence_product": true,
+    "unrelated_shipments_excluded": true
+  },
+  "dispatch": {
+    "exact": {
+      "completion_min": {
+        "J1": 51,
+        "J2": 19,
+        "J3": 12,
+        "J4": 26
+      },
+      "routes": [
+        [
+          "J2",
+          "J1"
+        ],
+        [
+          "J3",
+          "J4"
+        ]
+      ],
+      "travel_min": 12,
+      "weighted_completion_min": 322
+    },
+    "fcfs_earliest_finish": {
+      "completion_min": {
+        "J1": 32,
+        "J2": 49,
+        "J3": 12,
+        "J4": 26
+      },
+      "routes": [
+        [
+          "J1",
+          "J2"
+        ],
+        [
+          "J3",
+          "J4"
+        ]
+      ],
+      "travel_min": 10,
+      "weighted_completion_min": 573
+    },
+    "feasible_enumerated": 46,
+    "skill_violation_rejected": true
+  },
+  "evidence": "synthetic reference only; no safety or FS25 capability evidence",
+  "genealogy": {
+    "A_affected_lots": [
+      "A",
+      "A1",
+      "A2",
+      "M1",
+      "P1",
+      "P2"
+    ],
+    "A_affected_shipments": [
+      "s1",
+      "s2"
+    ],
+    "B_affected_lots": [
+      "B",
+      "M1",
+      "P1",
+      "P2"
+    ],
+    "B_affected_shipments": [
+      "s1",
+      "s2"
+    ],
+    "conflicting_duplicate_rejected": true,
+    "unique_receipts": 6
+  },
+  "passed": 15,
+  "thermal": {
+    "normal": {
+      "balance_residual_kJ": -3e-09,
+      "electric_kWh": 142.675154,
+      "final_air_C": 5.965609,
+      "final_product_C": 7.887375,
+      "outage": false,
+      "product_degree_hours_above_arbitrary_10C": 75.460673,
+      "rejected_kWh_thermal": 499.363039,
+      "removed_kWh_thermal": 356.687885,
+      "samples": {
+        "0": {
+          "air_C": 5.0,
+          "product_C": 22.0
+        },
+        "2": {
+          "air_C": 7.743526,
+          "product_C": 19.493921
+        },
+        "4": {
+          "air_C": 7.420501,
+          "product_C": 17.385153
+        },
+        "6": {
+          "air_C": 7.15071,
+          "product_C": 15.623116
+        },
+        "8": {
+          "air_C": 6.917672,
+          "product_C": 14.102606
+        },
+        "10": {
+          "air_C": 6.720154,
+          "product_C": 12.813172
+        },
+        "12": {
+          "air_C": 6.552653,
+          "product_C": 11.719697
+        },
+        "14": {
+          "air_C": 6.410608,
+          "product_C": 10.792401
+        },
+        "16": {
+          "air_C": 6.290149,
+          "product_C": 10.006029
+        },
+        "18": {
+          "air_C": 6.187997,
+          "product_C": 9.339164
+        },
+        "20": {
+          "air_C": 6.10137,
+          "product_C": 8.773644
+        },
+        "22": {
+          "air_C": 6.027907,
+          "product_C": 8.294068
+        },
+        "24": {
+          "air_C": 5.965609,
+          "product_C": 7.887375
+        }
+      },
+      "step_s": 30
+    },
+    "outage": {
+      "balance_residual_kJ": -4e-09,
+      "electric_kWh": 135.659731,
+      "final_air_C": 6.081843,
+      "final_product_C": 8.646167,
+      "outage": true,
+      "product_degree_hours_above_arbitrary_10C": 86.559711,
+      "rejected_kWh_thermal": 474.809058,
+      "removed_kWh_thermal": 339.149327,
+      "samples": {
+        "0": {
+          "air_C": 5.0,
+          "product_C": 22.0
+        },
+        "2": {
+          "air_C": 7.743526,
+          "product_C": 19.493921
+        },
+        "4": {
+          "air_C": 7.420501,
+          "product_C": 17.385153
+        },
+        "6": {
+          "air_C": 7.15071,
+          "product_C": 15.623116
+        },
+        "8": {
+          "air_C": 6.917672,
+          "product_C": 14.102606
+        },
+        "10": {
+          "air_C": 6.720154,
+          "product_C": 12.813172
+        },
+        "12": {
+          "air_C": 19.00852,
+          "product_C": 13.600499
+        },
+        "14": {
+          "air_C": 6.67563,
+          "product_C": 12.522514
+        },
+        "16": {
+          "air_C": 6.514896,
+          "product_C": 11.473211
+        },
+        "18": {
+          "air_C": 6.378588,
+          "product_C": 10.583374
+        },
+        "20": {
+          "air_C": 6.262996,
+          "product_C": 9.828768
+        },
+        "22": {
+          "air_C": 6.164971,
+          "product_C": 9.188842
+        },
+        "24": {
+          "air_C": 6.081843,
+          "product_C": 8.646167
+        }
+      },
+      "step_s": 30
+    },
+    "refined": {
+      "balance_residual_kJ": -1e-09,
+      "electric_kWh": 142.672865,
+      "final_air_C": 5.965727,
+      "final_product_C": 7.888144,
+      "outage": false,
+      "product_degree_hours_above_arbitrary_10C": 75.498654,
+      "rejected_kWh_thermal": 499.355028,
+      "removed_kWh_thermal": 356.682163,
+      "samples": {
+        "0": {
+          "air_C": 5.0,
+          "product_C": 22.0
+        },
+        "2": {
+          "air_C": 7.743587,
+          "product_C": 19.494314
+        },
+        "4": {
+          "air_C": 7.420603,
+          "product_C": 17.385819
+        },
+        "6": {
+          "air_C": 7.150881,
+          "product_C": 15.623959
+        },
+        "8": {
+          "air_C": 6.917819,
+          "product_C": 14.103562
+        },
+        "10": {
+          "air_C": 6.720309,
+          "product_C": 12.814186
+        },
+        "12": {
+          "air_C": 6.552811,
+          "product_C": 11.72073
+        },
+        "14": {
+          "air_C": 6.410764,
+          "product_C": 10.793423
+        },
+        "16": {
+          "air_C": 6.290301,
+          "product_C": 10.00702
+        },
+        "18": {
+          "air_C": 6.188142,
+          "product_C": 9.340109
+        },
+        "20": {
+          "air_C": 6.101506,
+          "product_C": 8.774535
+        },
+        "22": {
+          "air_C": 6.028035,
+          "product_C": 8.2949
+        },
+        "24": {
+          "air_C": 5.965727,
+          "product_C": 7.888144
+        }
+      },
+      "step_s": 15
+    }
+  },
+  "total": 15
+}

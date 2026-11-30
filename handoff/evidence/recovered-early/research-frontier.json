@@ -1,0 +1,518 @@
+{
+  "version": "0.10",
+  "date": "2026-11-29",
+  "scope": "working coverage audit, not complete inventory or literature review",
+  "statuses": {
+    "shallow": "mentioned or newly discovered but lacks dedicated research depth",
+    "partial": "targeted research exists, substantial evidence gaps",
+    "substantial_screen": "dedicated initial study exists; no closure or runtime validation implied"
+  },
+  "priority": {
+    "P0": "unblocks or controls later architecture",
+    "P1": "high-value direct FS25 implementation research",
+    "P2": "deeper domain, product or transfer research; retained"
+  },
+  "closure_policy": "No final module or dependency freeze until applicability, evidence and alternatives have been screened and remaining blockers explicitly accepted; runtime evidence is separately required.",
+  "tracks": [
+    {
+      "id": "G01",
+      "domain": "Installed base game, DLC, map and mod census",
+      "status": "partial",
+      "priority": "P0",
+      "existing": "13,18; capability-crosswalk",
+      "research": "Enumerate actual installed builds, store items, specializations, fill types, missions, placeables, maps and configuration combinations; discover new operations and permissions.",
+      "closure_artifact": "Versioned installed census + operation applicability and unsupported matrix"
+    },
+    {
+      "id": "G02",
+      "domain": "Runtime bridge, packaging and execution budgets",
+      "status": "partial",
+      "priority": "P0",
+      "existing": "18,37,38",
+      "research": "Probe file exchange latency, available engine APIs, multiplayer server packaging, Linux/Windows and no-sidecar fallback; profile frame times, GC, backpressure and save IO.",
+      "closure_artifact": "Authorized runtime probe suite, benchmark traces, distribution constraints"
+    },
+    {
+      "id": "G03",
+      "domain": "Whole-mod compatibility and effect ownership",
+      "status": "partial",
+      "priority": "P0",
+      "existing": "22,25,37; domain providers",
+      "research": "Build manifest of state readers/writers, hooks, load order, mod combinations, save migration and incompatible writers; verify actual sources/licenses.",
+      "closure_artifact": "Versioned effect registry and conflict/rollback tests"
+    },
+    {
+      "id": "G04",
+      "domain": "Road, rail, water and aerial motion",
+      "status": "substantial_screen",
+      "priority": "P1",
+      "existing": "22,28; motion/navigation registers",
+      "research": "Benchmark competing algorithms on measured trajectories including ferries, rail, articulated loads, vessels, drones and unknown geometries.",
+      "closure_artifact": "Mode-specific controller evidence and cross-mode transfer tests"
+    },
+    {
+      "id": "G05",
+      "domain": "Generic implement manipulation and work quality",
+      "status": "partial",
+      "priority": "P1",
+      "existing": "18,19,22,31",
+      "research": "Model hydraulic constraints, couplers, grasping, hoses, implements, attachment states and measurable operation quality; test physical pickup, not reposition.",
+      "closure_artifact": "Motion and action templates, held-out machine compatibility suite"
+    },
+    {
+      "id": "G06",
+      "domain": "Fleet and supply-chain execution",
+      "status": "substantial_screen",
+      "priority": "P1",
+      "existing": "19,20,28,37",
+      "research": "Benchmark exact and scalable schedulers, physical handling, deadlock/starvation, human overrides, queueing, capacity and disturbances.",
+      "closure_artifact": "FS25 scenario replay vs AD/CP/OD/native and independent algorithm suite"
+    },
+    {
+      "id": "G07",
+      "domain": "Construction, earthwork and mining",
+      "status": "shallow",
+      "priority": "P1",
+      "existing": "131 operation candidates; S383\u2013391",
+      "research": "Deep TerraFarm source and license review; survey terrain, cut/fill, bulking, truck allocation, grading, terrain topology changes and excavation constraints.",
+      "closure_artifact": "Terrain-work contracts + real/sim material balance and earthmoving benchmark"
+    },
+    {
+      "id": "G08",
+      "domain": "Farmstead and industrial site layout",
+      "status": "shallow",
+      "priority": "P1",
+      "existing": "25,28; S382,S406",
+      "research": "Facility siting, access geometry, loading docks, barns, workshop layouts, utilities, expansions and build order; optimize CAPEX and operational cost jointly.",
+      "closure_artifact": "Site layout optimizer research, candidate plan schema and route-feasibility fixtures"
+    },
+    {
+      "id": "G09",
+      "domain": "Maintenance, failure and recovery",
+      "status": "shallow",
+      "priority": "P1",
+      "existing": "20,22,25; S379,S392\u2013396",
+      "research": "Reliability/PHM, duty profiles, operating-hour wear, service intervals, shop/technician availability, physical recovery, verification and replacement.",
+      "closure_artifact": "Maintenance research model, failure and resource scheduling benchmark"
+    },
+    {
+      "id": "G10",
+      "domain": "Irrigation, water, drainage and fluid networks",
+      "status": "shallow",
+      "priority": "P1",
+      "existing": "25; S397\u2013401,S407",
+      "research": "Water source/sink, pump curves, valves, hoses, water rights, flooding, drainage, runoff, tanks and network bottlenecks; distinguish water and slurry.",
+      "closure_artifact": "Physical water-flow contract, EPANET comparison and runtime probe matrix"
+    },
+    {
+      "id": "G11",
+      "domain": "Energy systems and electrification",
+      "status": "partial",
+      "priority": "P1",
+      "existing": "15,22,25; S381,S407",
+      "research": "Energy balance, batteries/charging, diesel procurement, photovoltaic/wind output, biogas, thermal demand, power and grid/storage capacity; separate game hourly income from power.",
+      "closure_artifact": "Multi-energy balance and dispatch model, observable vs shadow effect mapping"
+    },
+    {
+      "id": "G12",
+      "domain": "Financial lifecycle and markets",
+      "status": "partial",
+      "priority": "P1",
+      "existing": "25; S201,S402\u2013403",
+      "research": "Cashflow, investment, asset value, depreciation, lease, financing, replacement, sales pressure, contract default, stochastic prices and working capital.",
+      "closure_artifact": "Scenario planning/NPV oracle and native finance ledger reconciliation"
+    },
+    {
+      "id": "G13",
+      "domain": "Contracting and multi-farm businesses",
+      "status": "partial",
+      "priority": "P1",
+      "existing": "14,35; S380,S404\u2013405",
+      "research": "Native mission permissions/completion, borrowed equipment, timed external demand, invoices, revenue split, machinery hire, transport-as-service, cancellation and settlement.",
+      "closure_artifact": "Contract-to-job contract and multiplayer financial reconciliation"
+    },
+    {
+      "id": "G14",
+      "domain": "Crop science, rotations and nutrition",
+      "status": "substantial_screen",
+      "priority": "P2",
+      "existing": "25,26",
+      "research": "Full scientific model comparison, crop coefficients and regional applicability, soil-nutrient-water and feed constraints; runtime yield and recipe census.",
+      "closure_artifact": "Calibrated simulation provider baselines and source-quality matrix"
+    },
+    {
+      "id": "G15",
+      "domain": "Plant protection and scouting",
+      "status": "partial",
+      "priority": "P2",
+      "existing": "25,28,31",
+      "research": "Weed mapping, pests, plant disease, mechanical and spot treatment, false positives/negatives, sensing and operational windows; no real chemical application recommendation from game.",
+      "closure_artifact": "Sensing and treatment coverage benchmark, reviewed research datasets"
+    },
+    {
+      "id": "G16",
+      "domain": "Specialty crops and protected cultivation",
+      "status": "partial",
+      "priority": "P2",
+      "existing": "15,25",
+      "research": "Vines, olives, fruit/coffee/banana plantations, rice, vegetables, greenhouses and orchards; tool modes, support rails, growth stages, selective harvest and labor.",
+      "closure_artifact": "Crop family \u00d7 operation \u00d7 equipment compatibility fixtures"
+    },
+    {
+      "id": "G17",
+      "domain": "Livestock, animal welfare and feed systems",
+      "status": "substantial_screen",
+      "priority": "P2",
+      "existing": "15,25",
+      "research": "Species-specific nutritional evidence, grazing, grouping, reproduction, water and bedding, handling, disease/health observations, storage and feeding logistics.",
+      "closure_artifact": "Species-provider comparison and native feed/animal-state tests"
+    },
+    {
+      "id": "G18",
+      "domain": "Forestry and timber supply chain",
+      "status": "partial",
+      "priority": "P2",
+      "existing": "15,22,25,40",
+      "research": "Tree inventory, felling sequences, bucking value, forwarding, grapple geometry, load safety, road planning, sawmill demand and replanting; environmental constraints.",
+      "closure_artifact": "Timber operation benchmark and tree/wood quality observation contract"
+    },
+    {
+      "id": "G19",
+      "domain": "Aquaculture, marine and offshore logistics",
+      "status": "partial",
+      "priority": "P2",
+      "existing": "15,19,22,25",
+      "research": "Feed/growth/oxygen, cages and vessel service, harbor operations, cargo stability, crane transfer, weather and fish handling.",
+      "closure_artifact": "Game-native workflows + research-model sensitivity and physical cargo fixtures"
+    },
+    {
+      "id": "G20",
+      "domain": "Industrial production, warehousing and packaging",
+      "status": "partial",
+      "priority": "P2",
+      "existing": "19,20,25",
+      "research": "Batch sequencing, shared machines, bins, conveyor networks, quality grading, cold-chain loss, packing, capacity and order fulfillment.",
+      "closure_artifact": "Physical warehouse and production scheduling benchmark"
+    },
+    {
+      "id": "G21",
+      "domain": "Municipal, winter, landscaping and emergency gameplay",
+      "status": "shallow",
+      "priority": "P2",
+      "existing": "15,18; S132,S404\u2013405",
+      "research": "Snow clearance and road salting, mowing, cleaning, road obstacles, gardening, emergency mission roles. In-game objectives only; no real emergency-response automation.",
+      "closure_artifact": "Operation and permissions matrix for non-farm services"
+    },
+    {
+      "id": "G22",
+      "domain": "Environmental and ecological performance",
+      "status": "partial",
+      "priority": "P2",
+      "existing": "22,25",
+      "research": "Soil erosion, water quality, nutrient losses, compaction, biodiversity, carbon, emissions and resource accounting; avoid double effects and unsupported scores.",
+      "closure_artifact": "Transparent environmental objectives and uncertainty report"
+    },
+    {
+      "id": "G23",
+      "domain": "Geospatial data, terrain and dynamic maps",
+      "status": "substantial_screen",
+      "priority": "P1",
+      "existing": "28,29,37",
+      "research": "Independent GIS data formats and model alignment, heightmap/terrain updates, bridges, topology, uncertainty and partial observations.",
+      "closure_artifact": "Actual installed map census, delta invalidation and geometry benchmark"
+    },
+    {
+      "id": "G24",
+      "domain": "Specialized AI and learning",
+      "status": "substantial_screen",
+      "priority": "P2",
+      "existing": "31,32",
+      "research": "Download and benchmark actual model candidates with licenses and adversarial input; OOD calibration, held-out episodes, demonstrations and compute budgets.",
+      "closure_artifact": "CPU evaluation and no-AI fallback evidence"
+    },
+    {
+      "id": "G25",
+      "domain": "Human factors, accessibility and input devices",
+      "status": "partial",
+      "priority": "P1",
+      "existing": "14,34,35",
+      "research": "Actual wheel/pedal, joystick, gamepad and keyboard use; control conflicts, input remapping, accessible UI, authority, tutorials and manual workflows.",
+      "closure_artifact": "Usability test matrix with manual/cooperative/auto handover"
+    },
+    {
+      "id": "G26",
+      "domain": "Multiplayer state, persistence and multiplayer economics",
+      "status": "partial",
+      "priority": "P1",
+      "existing": "20,35,37",
+      "research": "Native authority and permissions, reconnect, cross-farm visibility, pause/time acceleration, save migration, transaction recovery and malicious/stale input.",
+      "closure_artifact": "Fault-injection runtime tests and scoped multiplayer test logs"
+    },
+    {
+      "id": "G27",
+      "domain": "Studio, camera, broadcast and replay",
+      "status": "partial",
+      "priority": "P2",
+      "existing": "34,35",
+      "research": "Actual independent video rendering, separate observer deployment, OBS integration, privacy, audio, replay semantics and load budget.",
+      "closure_artifact": "Renderer capability report and real observer demonstration"
+    },
+    {
+      "id": "G28",
+      "domain": "Data, provenance and scientific benchmark infrastructure",
+      "status": "partial",
+      "priority": "P0",
+      "existing": "08,18,28,37,40",
+      "research": "Independent fixture acquisition, legal dataset reuse, held-out maps, real-world traces, metrics, reproducibility and negative controls; record full evidence funnel.",
+      "closure_artifact": "Versioned experiment and evidence registry with data hashes"
+    },
+    {
+      "id": "G29",
+      "domain": "Headless simulation and sim-to-real",
+      "status": "partial",
+      "priority": "P2",
+      "existing": "06,22,25,40",
+      "research": "Multi-fidelity coupling, discrete/continuous time, actual test data, domain randomization, sensor uncertainty and independent comparison.",
+      "closure_artifact": "Backend-neutral replay and validation plan, simulator discrepancy report"
+    },
+    {
+      "id": "G30",
+      "domain": "Standards, global law and interoperability",
+      "status": "partial",
+      "priority": "P2",
+      "existing": "06,40,41",
+      "research": "Full standard texts, regional applicability, safety/control scope, manufacturer agreements, semantic mappings, actual external test fixtures; physical execution excluded.",
+      "closure_artifact": "Clause-to-requirement traceability and jurisdiction-specific review"
+    },
+    {
+      "id": "G31",
+      "domain": "Software and dependency lifecycle",
+      "status": "partial",
+      "priority": "P0",
+      "existing": "37,38",
+      "research": "Authorized full source corpus, AST/function clones, provenance, licenses and transitive dependencies; reproducibility, security, updates and runtime cost.",
+      "closure_artifact": "Auditable dependency shortlist and complete selected-corpus audit"
+    },
+    {
+      "id": "G32",
+      "domain": "Community, onboarding and content authoring",
+      "status": "partial",
+      "priority": "P2",
+      "existing": "16,38",
+      "research": "Compatibility contribution formats, translation/accessibility, optional learning data, mod author SDK, moderation and funding without gating core features.",
+      "closure_artifact": "SDK and governance design, compatibility submission and review lifecycle"
+    },
+    {
+      "id": "G33",
+      "domain": "Product scope, release and regression strategy",
+      "status": "partial",
+      "priority": "P0",
+      "existing": "17,39",
+      "research": "Define vertical slices, unsupported feature behavior, support matrix, evidence-based prioritization and incremental rollout; no feature silently excluded.",
+      "closure_artifact": "Revised prioritized backlog after research closure gate"
+    },
+    {
+      "id": "G34",
+      "domain": "Operational cybersecurity and abuse resistance",
+      "status": "partial",
+      "priority": "P1",
+      "existing": "35,40",
+      "research": "Local/MP trust boundary, untrusted save/mod/LLM payloads, command auth, scope, update security, data ownership and privacy.",
+      "closure_artifact": "Threat model, fuzz targets, privilege and negative test suite"
+    },
+    {
+      "id": "G35",
+      "domain": "Non-operational gameplay and player choice",
+      "status": "shallow",
+      "priority": "P2",
+      "existing": "14,15,35",
+      "research": "Horses, exploration, collectibles, decorative build modes, roleplay, leisure fishing and custom missions; preserve intentional manual play, automation opt-in and appropriate eligibility.",
+      "closure_artifact": "Explicit play-first scope and no unwanted auto-execution tests"
+    },
+    {
+      "id": "G36",
+      "domain": "Long-running simulation and time semantics",
+      "status": "partial",
+      "priority": "P1",
+      "existing": "20,25,31,35",
+      "research": "Game pause, accelerated clocks, season rollovers, missed intervals, save/reload, unattended server behavior and simulation drift.",
+      "closure_artifact": "Long-duration scenario/restart and clock reconciliation matrix"
+    }
+  ],
+  "new_sources": [
+    {
+      "id": "S379",
+      "title": "GIANTS Wearable LUADOC v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=78&class=823&version=script",
+      "evidence": "Native damage, repair price and operating wear; repairVehicle charges the owning farm on server and resets damage. Runtime and interaction with mods pending."
+    },
+    {
+      "id": "S380",
+      "title": "GIANTS MissionManager LUADOC v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=59&class=561&version=engine",
+      "evidence": "Native mission identity, status, permitted field work, generation and start/finish lifecycle. Do not duplicate mission payout or permission."
+    },
+    {
+      "id": "S381",
+      "title": "GIANTS PlaceableIncomePerHour LUADOC v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=78&class=741&version=engine",
+      "evidence": "Hourly-income specialization; do not infer physically generated electricity from monetary income."
+    },
+    {
+      "id": "S382",
+      "title": "GIANTS ConstructionScreen LUADOC v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=1&class=17&version=script",
+      "evidence": "Construction interface and brush action surfaces; not a verified automated building or survey API."
+    },
+    {
+      "id": "S383",
+      "title": "TerraFarm",
+      "url": "https://github.com/scfmod/FS25_TerraFarm",
+      "evidence": "Equipment-driven terrain deformation, material selection, map resources and landscaping permissions as described by author; source/license and in-game material conservation audit pending."
+    },
+    {
+      "id": "S384",
+      "title": "TerraFarm releases",
+      "url": "https://github.com/scfmod/FS25_TerraFarm/releases",
+      "evidence": "1.6.5.0 release notes, digging/discharge and terrain collision changes; distinct versions require tests; no actual installed test."
+    },
+    {
+      "id": "S385",
+      "title": "TerraFarm Machines addon",
+      "url": "https://github.com/scfmod/FS25_TerraFarmMachines",
+      "evidence": "Third-party machine configuration examples, excavators and dozers; potential capability discovery fixtures."
+    },
+    {
+      "id": "S386",
+      "title": "Mining Layers documentation",
+      "url": "https://github.com/FrittePlayz/FS25_MiningLayers",
+      "evidence": "Depth-dependent geological layers and spoil tracking described; README says source no longer published and download-key distribution. Compatibility-only candidate; no code reuse assumption or paywall dependency."
+    },
+    {
+      "id": "S387",
+      "title": "Terenzi and Hutter, Toward Autonomous Excavation Planning (2024)",
+      "url": "https://doi.org/10.1109/TFR.2024.3485037",
+      "evidence": "Site map, target excavation geometry, global pose selection, local soil-moving and digging trajectories; actual method and field results must be appraised, not FS performance."
+    },
+    {
+      "id": "S388",
+      "title": "Liu and Kim, Autonomous Earthwork Machinery for Urban Construction (2025)",
+      "url": "https://doi.org/10.3390/buildings15142570",
+      "evidence": "Review describes 157 included papers across control, fleet coordination and safety; bibliography expansion seed."
+    },
+    {
+      "id": "S389",
+      "title": "Peng et al., Multi-visit vehicle routing for earthwork hauling (2026)",
+      "url": "https://doi.org/10.1016/j.tre.2026.105007",
+      "evidence": "Arc-flow model, makespan bounds and bottleneck heuristic for repeated cut/fill transport; benchmark candidate."
+    },
+    {
+      "id": "S390",
+      "title": "Fernandes et al., Optimization Model for Earthwork Allocations Considering the Construction of Multiple Haul Roads (2024)",
+      "url": "https://doi.org/10.1061/JCEMD4.COENG-13922",
+      "evidence": "GIS and joint haul-road/material allocation; reference for infrastructure plus logistics decisions."
+    },
+    {
+      "id": "S391",
+      "title": "Cho et al., Collaborative learning architecture for autonomous excavator planning and execution (2026)",
+      "url": "https://doi.org/10.1016/j.autcon.2025.106742",
+      "evidence": "Hierarchical planning, demonstrations and simulated digging; compare with deterministic baseline before adoption."
+    },
+    {
+      "id": "S392",
+      "title": "Advanced Maintenance ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=307003&title=fs2025",
+      "evidence": "Maintenance-dependent random breakdowns and operating hours; author-described behavior only."
+    },
+    {
+      "id": "S393",
+      "title": "Extended Vehicle Maintenance ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=363077",
+      "evidence": "Service downtime and repair alternatives, collision damage and malfunctions; overlap with other wear writers."
+    },
+    {
+      "id": "S394",
+      "title": "Realistic Vehicle Service ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=359741&title=fs2025",
+      "evidence": "Warmup, breakdown and recovery markers, transition-based recovery; classify shortcuts separately from physical towing."
+    },
+    {
+      "id": "S395",
+      "title": "Zhang et al., Fault Diagnosis and Intelligent Operations and Maintenance for Agricultural Machinery (2026)",
+      "url": "https://doi.org/10.3390/s26175679",
+      "evidence": "Qualitative review of 195 publications; notes weak fleet-scale, prognosis and repair verification evidence. Bibliography and supplement for deeper research."
+    },
+    {
+      "id": "S396",
+      "title": "Digital twin-based approaches for agricultural machinery damage prediction and maintenance (2025)",
+      "url": "https://doi.org/10.1093/jcde/qwaf097",
+      "evidence": "Review of digital-twin maintenance models; actual dataset/field validation and license review pending."
+    },
+    {
+      "id": "S397",
+      "title": "Rice Field Control ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=378070&title=fs2025",
+      "evidence": "Author describes remote target levels using native flooding system rather than instant addition. Test actual pump and water source behavior."
+    },
+    {
+      "id": "S398",
+      "title": "Manual Field Flooding ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=307421&title=fs2025",
+      "evidence": "Requires nearby water tanker for rice filling; explicit material-supply integration case."
+    },
+    {
+      "id": "S399",
+      "title": "Greenhouse Automatic Watering ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=303379",
+      "evidence": "Automatic billed water; distinguish paid virtual supply from physical pipe or tank transfer."
+    },
+    {
+      "id": "S400",
+      "title": "US EPA EPANET",
+      "url": "https://www.epa.gov/water-research/epanet",
+      "evidence": "Pressurized water networks, pump curves, tank levels, demand and energy; model candidate for water, not uncalibrated slurry rheology."
+    },
+    {
+      "id": "S401",
+      "title": "Optimal irrigation scheduling for sustainable agriculture (2025)",
+      "url": "https://doi.org/10.1016/j.agwat.2025.109986",
+      "evidence": "Pump and network capacity plus electricity-cost scheduling studied in South Tyrol; local reported savings not transferable without test."
+    },
+    {
+      "id": "S402",
+      "title": "Dynamic Market ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=366174&title=fs2025",
+      "evidence": "Seasonal plus additional market changes, price impact from sales, stock and server authority; use installed price rules."
+    },
+    {
+      "id": "S403",
+      "title": "Bank and Credit ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=361360&title=fs2025",
+      "evidence": "Game credit types, asset and income-dependent borrowing constraints; no real credit advice or duplicate finance writer."
+    },
+    {
+      "id": "S404",
+      "title": "Snow Contracts ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=354811&title=fs2025",
+      "evidence": "Compensates clearing eligible non-owned areas, background daily settlement rather than standard mission; owner-specific policy required."
+    },
+    {
+      "id": "S405",
+      "title": "Official ModHub contracts search",
+      "url": "https://www.farming-simulator.com/mods.php?filter=search&page=0&searchMod=better+contracts&title=fs2025",
+      "evidence": "Discovery surface includes Better Contracts, Supply & Transport Contracts, Kommunal Services and other candidates; individual source and behavior review outstanding."
+    },
+    {
+      "id": "S406",
+      "title": "Layout optimization of multi-level cold chain storage facilities (2025)",
+      "url": "https://pubmed.ncbi.nlm.nih.gov/39932928/",
+      "evidence": "Facility count, location, type and capacity under transportation and scale constraints; deeper methods review pending."
+    },
+    {
+      "id": "S407",
+      "title": "GIANTS Pumps N Hoses release (2026-09-08)",
+      "url": "https://www.farming-simulator.com/newsArticle.php?country=be&lang=fr&news_id=707",
+      "evidence": "Official free content with more than 40 items and manure separation, pumping and biogas systems; verify runtime and physical flow."
+    }
+  ]
+}

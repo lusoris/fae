@@ -1,0 +1,66 @@
+[
+  {
+    "canonical_match": "unresolved",
+    "domain": "world",
+    "finding": "P48-F01",
+    "id": "P48-C01",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Observe temporal land/facility usage grant"
+  },
+  {
+    "canonical_match": "unresolved",
+    "domain": "authority",
+    "finding": "P48-F01",
+    "id": "P48-C02",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Revalidate operational rights on revocation or expiry"
+  },
+  {
+    "canonical_match": "unresolved",
+    "domain": "operations",
+    "finding": "P48-F02",
+    "id": "P48-C03",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Observe native contract credit and physical receipt independently"
+  },
+  {
+    "canonical_match": "unresolved",
+    "domain": "economics",
+    "finding": "P48-F02",
+    "id": "P48-C04",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Reconcile liability and settlement after partial completion"
+  },
+  {
+    "canonical_match": "unresolved",
+    "domain": "economics",
+    "finding": "P48-F03",
+    "id": "P48-C05",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Observe negotiated multi-asset transaction revision and state"
+  },
+  {
+    "canonical_match": "unresolved",
+    "domain": "operations",
+    "finding": "P48-F03",
+    "id": "P48-C06",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Reconcile partial rights/financial effects without blind retry"
+  },
+  {
+    "canonical_match": "unresolved",
+    "domain": "operations",
+    "finding": "P48-F04",
+    "id": "P48-C07",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Discover nonstandard mission completion semantics"
+  },
+  {
+    "canonical_match": "unresolved",
+    "domain": "world",
+    "finding": "P48-F05",
+    "id": "P48-C08",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Classify live map, offline package and twin proposal revisions"
+  }
+]

@@ -1,0 +1,236 @@
+[
+  {
+    "authority": "read only",
+    "canonical_match": "unresolved",
+    "domain": "world",
+    "id": "P47-C01",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Inventory paddy pumps, levees, drainage and water objects",
+    "required_evidence": "Installed capability vs decoration; exact provider/version/permissions"
+  },
+  {
+    "authority": "read only",
+    "canonical_match": "unresolved",
+    "domain": "world",
+    "id": "P47-C02",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Delineate nested catchments",
+    "required_evidence": "DEM/CRS/revision, sinks, flats, culverts, uncertain divides"
+  },
+  {
+    "authority": "read only",
+    "canonical_match": "unresolved",
+    "domain": "world",
+    "id": "P47-C03",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Map cross-parcel hydraulic connectivity",
+    "required_evidence": "Flow direction, elevation, physical connection, easements, ownership"
+  },
+  {
+    "authority": "read only",
+    "canonical_match": "unresolved",
+    "domain": "world",
+    "id": "P47-C04",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Observe pond/reservoir stage and storage",
+    "required_evidence": "Measured stage-volume relation, bounds and time"
+  },
+  {
+    "authority": "read only",
+    "canonical_match": "unresolved",
+    "domain": "world",
+    "id": "P47-C05",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Observe groundwater and recharge evidence",
+    "required_evidence": "Piezometer/reference elevation, provenance; inferred vs observed"
+  },
+  {
+    "authority": "read only",
+    "canonical_match": "unresolved",
+    "domain": "world",
+    "id": "P47-C06",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Observe water quality and return destinations",
+    "required_evidence": "Composition and travel times, eligibility unknown explicitly"
+  },
+  {
+    "authority": "shadow proposal",
+    "canonical_match": "unresolved",
+    "domain": "domain",
+    "id": "P47-C07",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Estimate distributed rainfall-runoff",
+    "required_evidence": "Event vs continuous model, initial soil state, uncertainty"
+  },
+  {
+    "authority": "shadow proposal",
+    "canonical_match": "unresolved",
+    "domain": "domain",
+    "id": "P47-C08",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Route hydrographs across reaches",
+    "required_evidence": "Volume closure, delays, downstream boundary, convergence"
+  },
+  {
+    "authority": "shadow proposal",
+    "canonical_match": "unresolved",
+    "domain": "domain",
+    "id": "P47-C09",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Estimate drainage and return flows",
+    "required_evidence": "Surface/tile/baseflow distinctions, no double count"
+  },
+  {
+    "authority": "shadow proposal",
+    "canonical_match": "unresolved",
+    "domain": "domain",
+    "id": "P47-C10",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Evaluate groundwater recharge and discharge",
+    "required_evidence": "Separate aquifer storage from infiltration, geology and lag"
+  },
+  {
+    "authority": "shadow proposal",
+    "canonical_match": "unresolved",
+    "domain": "planning",
+    "id": "P47-C11",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Compare detention placement and release timing",
+    "required_evidence": "Network peak, stage limits, uncertainty and residual volume"
+  },
+  {
+    "authority": "shadow proposal",
+    "canonical_match": "unresolved",
+    "domain": "planning",
+    "id": "P47-C12",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Compare shared drought allocation policies",
+    "required_evidence": "Approved priorities, minimum flows, reserve, shortage report"
+  },
+  {
+    "authority": "shadow proposal",
+    "canonical_match": "unresolved",
+    "domain": "planning",
+    "id": "P47-C13",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Evaluate irrigation withdrawal and depletion",
+    "required_evidence": "Declared basin, recoverability, stock delta and rebound scenarios"
+  },
+  {
+    "authority": "shadow proposal",
+    "canonical_match": "unresolved",
+    "domain": "planning",
+    "id": "P47-C14",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Assess drainage recycling storage",
+    "required_evidence": "Seasonal demand, water quality, finite capacity and spill"
+  },
+  {
+    "authority": "shadow proposal",
+    "canonical_match": "unresolved",
+    "domain": "planning",
+    "id": "P47-C15",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Assess natural and engineered flood alternatives",
+    "required_evidence": "Compare baseline, location, lifecycle, extremes and maintenance"
+  },
+  {
+    "authority": "shadow proposal",
+    "canonical_match": "unresolved",
+    "domain": "planning",
+    "id": "P47-C16",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Propose drainage maintenance and inspections",
+    "required_evidence": "Asset condition, siltation, physical access, authorized work"
+  },
+  {
+    "authority": "shadow proposal",
+    "canonical_match": "unresolved",
+    "domain": "planning",
+    "id": "P47-C17",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Assess construction-induced drainage changes",
+    "required_evidence": "Before/after geometry, downstream effects, protected zones"
+  },
+  {
+    "authority": "approved game operation only",
+    "canonical_match": "unresolved",
+    "domain": "operations",
+    "id": "P47-C18",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Fill or drain native paddy",
+    "required_evidence": "Native controls, actual level/transfer receipt, manual handover"
+  },
+  {
+    "authority": "approved game operation only",
+    "canonical_match": "unresolved",
+    "domain": "operations",
+    "id": "P47-C19",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Deliver water to a compatible pump",
+    "required_evidence": "Physical tanker motion, capacity and measured debit"
+  },
+  {
+    "authority": "approved game operation only",
+    "canonical_match": "unresolved",
+    "domain": "operations",
+    "id": "P47-C20",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Establish or maintain compatible ditch/bund",
+    "required_evidence": "Supported physical operations, explicit approval and observed geometry"
+  },
+  {
+    "authority": "approved game operation only",
+    "canonical_match": "unresolved",
+    "domain": "operations",
+    "id": "P47-C21",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Inspect or service supported water assets",
+    "required_evidence": "Observed service effect, no fictitious changes"
+  },
+  {
+    "authority": "shadow proposal",
+    "canonical_match": "unresolved",
+    "domain": "domain",
+    "id": "P47-C22",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Estimate flood-dependent machine access",
+    "required_evidence": "Water depth/terrain evidence, separate closure from uncertain forecast"
+  },
+  {
+    "authority": "shadow proposal",
+    "canonical_match": "unresolved",
+    "domain": "planning",
+    "id": "P47-C23",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Plan continuity during pump/power outage",
+    "required_evidence": "Shared dependency, reserve, alternate route, recovery"
+  },
+  {
+    "authority": "read only",
+    "canonical_match": "unresolved",
+    "domain": "validation",
+    "id": "P47-C24",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Benchmark external watershed models",
+    "required_evidence": "Pinned versions/capabilities, independent gauges and held-out events"
+  },
+  {
+    "authority": "read only",
+    "canonical_match": "unresolved",
+    "domain": "validation",
+    "id": "P47-C25",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Reconcile multiscale water exchange",
+    "required_evidence": "Single signed pair receipt, no duplicate flux across model boundaries"
+  },
+  {
+    "authority": "read only",
+    "canonical_match": "unresolved",
+    "domain": "validation",
+    "id": "P47-C26",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Detect competing native/mod water writers",
+    "required_evidence": "Runtime owner, fallback and stale-plan invalidation"
+  }
+]

@@ -1,0 +1,23 @@
+# Discovery closure proposal — not a completion certificate
+
+User asked how much is left. Through v0.46, reported v0.42 totals plus four local supplements yield gross 1,219 sources, 530 operation/refinement candidates, 862 acceptance/gate records and 50 experiment families. Counts are not unique or completeness denominators. Parent v0.42 not available here. Adding v0.47 (33 sources, 26 candidates, 21 proposed gates, three families) yields conditional gross 1,252 / 556 / 883 / 53. No claim of coverage fraction. 18 provisional canonical modules/work packages inherited. Saturation remains 0/2 until audited.
+
+## Recommended finite budget: 3–5 discovery passes after XLVII
+
+1. XLVIII — adversarial frontier audit: reconcile all recoverable prior G IDs, domain/operation families, modalities, phase-local records, known gaps and hard evidence. Restore v0.42 if possible. Focus on neglected native jobs, map authoring and round-trip farm twin, and actual high-impact gaps rather than new adjacent domains. Categorize missing evidence vs missing concept vs unresolved design vs duplicate candidate. Record unrecoverable sections.
+2. XLIX — cross-domain compatibility and lifecycle stress: one representative end-to-end operation chain with actual prerequisites, shared authority, game/manual/auto handoffs, uncertainty, failures and recovery. Search only gaps surfaced by the audit (e.g. geometry/multi-clock/cross-provider state). Cross-check biomimetic candidate mapping and reuse opportunities rather than a new biomimetics survey. Preserve standards and jurisdiction evidence gaps.
+3. L — scope-bound saturation pass 1: fixed domain × operation × provider × failure/authority/representation matrix, documented query families and exclusions. Search for material missing requirements, not all possible papers. If new material gaps, update matrix and reset streak.
+4. LI — independent/alternate saturation pass 2: different source entry points (engine/mod catalogue, standards, literature, upstream repositories) and adversarial scenarios against same bounded scope. Two successive zero-material-gap passes support *discovery* closure, not runtime or scientific proof.
+5. LII optional — targeted remediation only if a material new gap appears; otherwise stop. If repeated major findings, report scope and choose explicitly whether extend or defer. Do not assert two zero passes without evidence.
+
+A material finding changes a required operation, capability, invariant, permission/authority, physical model interface, feasible design space, safety constraint, reusable primitive, independent validation or release scope. A new citation, another brand of already-modeled equipment, naming variant, extra optional scientific refinement or missing runtime measurement is not by itself a new discovery domain. Missing parent prevents full claim; allow bounded recoverable-scope closure with explicit missing inventory, then reconcile after restoration. A provisional estimate of number of passes is not a guarantee.
+
+## Separate post-discovery work (not included in 3–5)
+
+- Restore archive or reconcile all recoverable documents with provenance, aliases and IDs. Never silently create the missing parent.
+- Actual user GitHub reuse audit (read-only first, pinned commit trees, manifests, features, licenses, dependency graphs, semantic and code overlap; compare existing crates incl. relevant plurano/wetbulb/thrustworthy and broader projects only if present and applicable). Audit AutoDrive, Courseplay, native providers and other external candidates by version. No source copying without authorization and compatible license. Produce reuse/adapt/benchmark/reject matrix; avoid controller overload. This is not completed here.
+- Global dedupe and requirement consolidation, canonical contracts, traceable crosswalk, minimal dependency graph and existing 18 work packages reviewed, conflict/risk ledger, handoff. Preserve all original references.
+- Installed FS25 census, actual bridge/packaging performance, mod effect ownership and conflict tests, external dependency qualification, normative/site validation. These five inherited evidence blockers are not resolvable by further literature inventory alone.
+- Implementation, integration, benchmarks, manual/assisted/auto play, real-game comparison, optional realism, and separately authorized real-world advisory validation remain later engineering. No schedule/time estimate absent measured team/runtime evidence.
+
+Recommendation: move to XLVIII frontier audit next; if parent is unavailable, audit the accessible corpus and mark coverage unknown rather than restart all discovery. Keep FS25-first and physical voluntary gameplay central.

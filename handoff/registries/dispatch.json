@@ -1,0 +1,68 @@
+{
+  "status": "pending; reconcile with actual target repository first",
+  "tasks": [
+    {
+      "id": "H01",
+      "package": "P00",
+      "role": "controller",
+      "action": "Locate target, inspect git/CI/governance, verify corpus and assign contract owner; import full archive if available.",
+      "done_when": "Baseline commit and evidence inventory recorded; no unapproved changes."
+    },
+    {
+      "id": "H02",
+      "package": "P00",
+      "role": "reuse auditor",
+      "action": "Read-only audit authorized repositories, crates and native/upstream alternatives by M01–M18.",
+      "parallel_with": [
+        "H03",
+        "H04"
+      ],
+      "done_when": "Pinned reuse receipts, license/compatibility blockers and no duplicate implementation proposals."
+    },
+    {
+      "id": "H03",
+      "package": "P01",
+      "role": "FS25 investigator",
+      "action": "Identify installed game and read-only capability probe; test actual documented APIs or record exact blocker.",
+      "parallel_with": [
+        "H02",
+        "H04"
+      ],
+      "done_when": "Actual receipts or reproducible probe specification; unsupported/unknown separated."
+    },
+    {
+      "id": "H04",
+      "package": "P03",
+      "role": "baseline investigator",
+      "action": "Replay five references and prepare like-for-like native/AD/CP baseline grain-transport fixture.",
+      "parallel_with": [
+        "H02",
+        "H03"
+      ],
+      "done_when": "Reference receipts and representative baseline plan; no synthetic gameplay claims."
+    },
+    {
+      "id": "H05",
+      "package": "P02–P04",
+      "role": "contract/integration owner",
+      "action": "Choose measured integration/fallback; reuse accepted units/world/authority contracts; establish fault tests.",
+      "depends_on": [
+        "H01",
+        "H02",
+        "H03",
+        "H04"
+      ],
+      "done_when": "Repository-native implementation and actual evidence meet relevant P02–P04 gates or explicitly blocked."
+    },
+    {
+      "id": "H06",
+      "package": "P05–P07",
+      "role": "vertical-slice agents",
+      "action": "Manual job/claim/GPS/handoff, routing and physical grain transport; preserve normal play.",
+      "depends_on": [
+        "H05"
+      ],
+      "done_when": "Actual source/cargo/destination receipts, takeover, restart, and no duplication tested in authorized FS25; otherwise explicit blocker."
+    }
+  ]
+}

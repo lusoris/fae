@@ -1,0 +1,308 @@
+[
+  {
+    "authority": "read only",
+    "canonical_match": "unresolved",
+    "domain": "market",
+    "id": "P44-C01",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Observe buyer quote or demand signal",
+    "required_evidence": "unit, grade, location, timestamp, source, stage"
+  },
+  {
+    "authority": "explicit trading policy",
+    "canonical_match": "unresolved",
+    "domain": "market",
+    "id": "P44-C02",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Register offer and buyer-specific acceptance terms",
+    "required_evidence": "actor, lot, quantity, expiry, permission"
+  },
+  {
+    "authority": "scoped policy",
+    "canonical_match": "unresolved",
+    "domain": "market",
+    "id": "P44-C03",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Reserve buyer order and delivery slot",
+    "required_evidence": "capacity and time, cancellation semantics"
+  },
+  {
+    "authority": "native/manual or verified extension",
+    "canonical_match": "unresolved",
+    "domain": "market",
+    "id": "P44-C04",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Aggregate small-lot orders at physical hub",
+    "required_evidence": "physical stock, genealogy and handling"
+  },
+  {
+    "authority": "advisory",
+    "canonical_match": "unresolved",
+    "domain": "market",
+    "id": "P44-C05",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Plan direct vs hub delivery",
+    "required_evidence": "route, time, vehicle and cost"
+  },
+  {
+    "authority": "native observed receipts",
+    "canonical_match": "unresolved",
+    "domain": "market",
+    "id": "P44-C06",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Reconcile order, unloading, rejection and settlement",
+    "required_evidence": "actual quantities, value and idempotency"
+  },
+  {
+    "authority": "advisory/approval",
+    "canonical_match": "unresolved",
+    "domain": "market",
+    "id": "P44-C07",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Select alternate qualified buyer for surplus",
+    "required_evidence": "eligible grade, legal release, capacity and offer"
+  },
+  {
+    "authority": "explicit approval or verified scope",
+    "canonical_match": "unresolved",
+    "domain": "market",
+    "id": "P44-C08",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Publish/update farm-to-farm sale",
+    "required_evidence": "native/provider offer identity"
+  },
+  {
+    "authority": "advisory or approved order",
+    "canonical_match": "unresolved",
+    "domain": "market",
+    "id": "P44-C09",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Record recurring institutional demand",
+    "required_evidence": "calendar, lead time and demand basis"
+  },
+  {
+    "authority": "verified physical flow",
+    "canonical_match": "unresolved",
+    "domain": "market",
+    "id": "P44-C10",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Replenish retailer or kiosk stock",
+    "required_evidence": "shelf stock, time, transport, receipt"
+  },
+  {
+    "authority": "read only/validated topology",
+    "canonical_match": "unresolved",
+    "domain": "network",
+    "id": "P44-C11",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Register shared upstream dependency",
+    "required_evidence": "dependency identity and effect scope"
+  },
+  {
+    "authority": "approved contract",
+    "canonical_match": "unresolved",
+    "domain": "network",
+    "id": "P44-C12",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Reserve alternate supply and transport capacity",
+    "required_evidence": "independent path, availability, expiration, cost"
+  },
+  {
+    "authority": "read only",
+    "canonical_match": "unresolved",
+    "domain": "network",
+    "id": "P44-C13",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Observe actual service degradation",
+    "required_evidence": "time, affected service, confidence"
+  },
+  {
+    "authority": "isolated simulation",
+    "canonical_match": "unresolved",
+    "domain": "network",
+    "id": "P44-C14",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Evaluate continuity stress scenario",
+    "required_evidence": "scenario assumptions and dependency graph"
+  },
+  {
+    "authority": "approved policy and native effect",
+    "canonical_match": "unresolved",
+    "domain": "network",
+    "id": "P44-C15",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Request fallback delivery",
+    "required_evidence": "validated physical feasible route and capacity"
+  },
+  {
+    "authority": "observed execution",
+    "canonical_match": "unresolved",
+    "domain": "network",
+    "id": "P44-C16",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Reconcile delivery under disruption",
+    "required_evidence": "partial fulfillment and actual custody"
+  },
+  {
+    "authority": "scoped approval",
+    "canonical_match": "unresolved",
+    "domain": "network",
+    "id": "P44-C17",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Recover service with backlog and state reconciliation",
+    "required_evidence": "recovery window, state, outstanding commitments"
+  },
+  {
+    "authority": "native observation or optional provider",
+    "canonical_match": "unresolved",
+    "domain": "packaging",
+    "id": "P44-C18",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Register reusable load carrier",
+    "required_evidence": "physical identity/type, tare, capacity, pool"
+  },
+  {
+    "authority": "physical verified operation",
+    "canonical_match": "unresolved",
+    "domain": "packaging",
+    "id": "P44-C19",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Pack and associate material lot to carrier",
+    "required_evidence": "lot quantity and container membership"
+  },
+  {
+    "authority": "native/manual or optional provider",
+    "canonical_match": "unresolved",
+    "domain": "packaging",
+    "id": "P44-C20",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Unload and record empty/dirty carrier",
+    "required_evidence": "actual contents and return custody"
+  },
+  {
+    "authority": "physical flow",
+    "canonical_match": "unresolved",
+    "domain": "packaging",
+    "id": "P44-C21",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Collect empty carriers on return leg",
+    "required_evidence": "payload, space, compatibility, ownership"
+  },
+  {
+    "authority": "physical flow",
+    "canonical_match": "unresolved",
+    "domain": "packaging",
+    "id": "P44-C22",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Return carrier to pool",
+    "required_evidence": "received asset, custody, condition"
+  },
+  {
+    "authority": "verified inspection provider",
+    "canonical_match": "unresolved",
+    "domain": "packaging",
+    "id": "P44-C23",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Inspect and sort returned carrier",
+    "required_evidence": "inspection evidence and quarantine"
+  },
+  {
+    "authority": "qualified actual operation or shadow",
+    "canonical_match": "unresolved",
+    "domain": "packaging",
+    "id": "P44-C24",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Request washing/reconditioning",
+    "required_evidence": "capacity, resource use, process outcome; no inferred sanitation"
+  },
+  {
+    "authority": "physical flow",
+    "canonical_match": "unresolved",
+    "domain": "packaging",
+    "id": "P44-C25",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Redistribute empty usable carriers",
+    "required_evidence": "usable status, destination demand"
+  },
+  {
+    "authority": "explicit approval",
+    "canonical_match": "unresolved",
+    "domain": "packaging",
+    "id": "P44-C26",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Record lost/damaged carrier and replacement",
+    "required_evidence": "asset history, cost, disposal"
+  },
+  {
+    "authority": "native or approved commercial provider",
+    "canonical_match": "unresolved",
+    "domain": "packaging",
+    "id": "P44-C27",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Settle deposit or rental return",
+    "required_evidence": "actual deposit liability and settlement receipt"
+  },
+  {
+    "authority": "read only",
+    "canonical_match": "unresolved",
+    "domain": "circular",
+    "id": "P44-C28",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Observe surplus and loss reason",
+    "required_evidence": "mass, material identity, basis, source and time"
+  },
+  {
+    "authority": "advisory/authorized process",
+    "canonical_match": "unresolved",
+    "domain": "circular",
+    "id": "P44-C29",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Allocate eligible surplus to alternative use",
+    "required_evidence": "destination eligibility, quality and capacity"
+  },
+  {
+    "authority": "verified physical/approved flow",
+    "canonical_match": "unresolved",
+    "domain": "circular",
+    "id": "P44-C30",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Transfer eligible material to donation/upcycling outlet",
+    "required_evidence": "recipient acceptance and lot disposition"
+  },
+  {
+    "authority": "verified physical/approved flow",
+    "canonical_match": "unresolved",
+    "domain": "circular",
+    "id": "P44-C31",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Transfer eligible byproduct to feed/industrial/recovery facility",
+    "required_evidence": "class, qualified destination, quantity, conversion"
+  },
+  {
+    "authority": "authorized disposition",
+    "canonical_match": "unresolved",
+    "domain": "circular",
+    "id": "P44-C32",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Quarantine material without known authorized use",
+    "required_evidence": "no release by planner; traceable hold"
+  },
+  {
+    "authority": "observed receipt",
+    "canonical_match": "unresolved",
+    "domain": "circular",
+    "id": "P44-C33",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Record actual treatment, loss or residual output",
+    "required_evidence": "balance, basis, destination, lifecycle boundary"
+  },
+  {
+    "authority": "native/manual or verified provider",
+    "canonical_match": "unresolved",
+    "domain": "circular",
+    "id": "P44-C34",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Reconcile returned/rejected material",
+    "required_evidence": "custody, release status, credits and no duplicate flow"
+  }
+]

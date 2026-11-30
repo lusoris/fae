@@ -1,0 +1,614 @@
+{
+  "version": "0.12",
+  "source": "S98",
+  "documentation_version": "1.20.0.0",
+  "scope": "Documentary category census, not full installed FS25 or class inventory. Category existence is not operation support. Feature rows are candidate research/intent, not coverage claims.",
+  "script_categories": [
+    {
+      "name": "Activatables",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "AI",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Animals",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Base",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Boatyard",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Collections",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Components",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Configurations",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Contracts",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Data",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Debug",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Economy",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Elements",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Errors",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Events",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Extensions",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Ferry",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Field",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "FillTypes",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Fruits",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Graphical",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Graphics",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "GUI",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "GuidedTour",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Handtools",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Hud",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "I3d",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Input",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Instances",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Jobs",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Materials",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Misc",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Missions",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Networking",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Objects",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Parameters",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Placeables",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Placement",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Player",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Rollercoaster",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Ship",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Shop",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Sounds",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Specialization",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Specializations",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "StateMachine",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Tasks",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Triggers",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Utils",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Vehicles",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Weather",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Wheels",
+      "status": "category_seen_class_census_pending"
+    }
+  ],
+  "engine_categories": [
+    {
+      "name": "Animation",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Camera",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Debug",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Entity",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Fillplanes",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Foliage",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "General",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "general",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "I3D",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Input",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Lighting",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Math",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "NavMesh",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Network",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Node",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "NoteNode",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Overlays",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Particle System",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Physics",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "PointList2D",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Precipitation",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Rendering",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "ShallowWaterSimulation",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Shape",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Sound",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Spline",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "String",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Terrain",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Terrain Detail",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Text Rendering",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Tire Track",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "VoiceChat",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "XML",
+      "status": "category_seen_class_census_pending"
+    }
+  ],
+  "foundation_categories": [
+    "Scenegraph",
+    "Input"
+  ],
+  "feature_candidates": [
+    {
+      "id": "manual_tools",
+      "category": "Handtools",
+      "feature": "Chainsaw cutting, carrying, pressure wash, flashlight, horse brush and spray can",
+      "disposition": "assist/manual",
+      "source": "S471",
+      "frontier_track": "G05",
+      "next_probe": "Player controls, reach and native effects; no hidden automated player/avatar simulation.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "tour",
+      "category": "GuidedTour",
+      "feature": "Contextual tutorials and player goals",
+      "disposition": "assist",
+      "source": "S477",
+      "frontier_track": "G32",
+      "next_probe": "Optional onboarding, never mark goals achieved before actual event.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "bee",
+      "category": "Placeables",
+      "feature": "Hive placement, pollination influence, honey pallets",
+      "disposition": "plan/observe/execute",
+      "source": "S472",
+      "frontier_track": "G15",
+      "next_probe": "Influence queries, spawner limits, physical pickup, duplicate effect detection.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "boat",
+      "category": "Boatyard",
+      "feature": "Boatyard purchase and maritime services",
+      "disposition": "plan/assist",
+      "source": "S473",
+      "frontier_track": "G19",
+      "next_probe": "Normal authorized purchase; explicit approval; mooring/servicing discovery.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "ferry",
+      "category": "Ferry",
+      "feature": "Ferry boarding, movement, exit",
+      "disposition": "coordinate/execute",
+      "source": "S474",
+      "frontier_track": "G04",
+      "next_probe": "Check dimensions, load, native activation, route availability, exit confirmation.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "ship",
+      "category": "Ship",
+      "feature": "Native ship splines and crossings",
+      "disposition": "observe/coordinate",
+      "source": "S144",
+      "frontier_track": "G19",
+      "next_probe": "Do not assume drivable or override NPC ship; inspect crossing rules.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "missions",
+      "category": "Missions",
+      "feature": "Contract bidding, acceptance, permitted work, completion and reimbursement",
+      "disposition": "plan/assist/execute",
+      "source": "S475",
+      "frontier_track": "G13",
+      "next_probe": "Mission-specific equipment, deadline, entitlement, cancellation and native settlement.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "leisure",
+      "category": "Rollercoaster",
+      "feature": "Leisure and rideable infrastructure",
+      "disposition": "observe/manual",
+      "source": "S476",
+      "frontier_track": "G35",
+      "next_probe": "Keep rides manual; construction and resupply are separate operation families.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "pallet_spawn",
+      "category": "Specializations",
+      "feature": "Pallet spawning and blocked outputs",
+      "disposition": "observe/coordinate",
+      "source": "S461",
+      "frontier_track": "G20",
+      "next_probe": "Queue real handler; never spawn duplicate or directly relocate goods.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "placement",
+      "category": "Placement",
+      "feature": "Purchase, placement, snapping and clearance",
+      "disposition": "plan/assist",
+      "source": "S456",
+      "frontier_track": "G08",
+      "next_probe": "Draft validation, approval and normal purchase lifecycle.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "bunker_extend",
+      "category": "Specializations",
+      "feature": "Bunker extension snapping, storage extensions",
+      "disposition": "plan/assist",
+      "source": "S459",
+      "frontier_track": "G08",
+      "next_probe": "Verify shared capacities, safe approach, geometry and access.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "livestock_meadow",
+      "category": "Specializations",
+      "feature": "Husbandry meadow/fences, feeding and animal loading",
+      "disposition": "plan/execute",
+      "source": "S97",
+      "frontier_track": "G17",
+      "next_probe": "Pasture geometry and grazing, barriers, native welfare and feed constraints.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "greenhouse",
+      "category": "Specializations",
+      "feature": "Greenhouse water and recipes",
+      "disposition": "plan/execute",
+      "source": "S97",
+      "frontier_track": "G16",
+      "next_probe": "Water, crop output, storage and physical delivery; added model only if installed rules allow.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "native_shop",
+      "category": "Shop",
+      "feature": "Purchases, configuration, equipment leasing and selling",
+      "disposition": "plan/assist",
+      "source": "S478",
+      "frontier_track": "G12",
+      "next_probe": "Explicit spending approvals, actual compatible configuration, no automatic privileged buying.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "player_life",
+      "category": "Specializations",
+      "feature": "Farmhouse, wardrobe, doghouse and point-of-interest",
+      "disposition": "preserve/manual",
+      "source": "S97",
+      "frontier_track": "G35",
+      "next_probe": "Respect manual interaction, no automated leisure or wardrobe changes.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "collection",
+      "category": "Misc",
+      "feature": "Collectibles and exploration",
+      "disposition": "preserve/manual",
+      "source": "S478",
+      "frontier_track": "G35",
+      "next_probe": "Discovery only; do not automatically reveal collectibles or spoil game.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "weather_events",
+      "category": "Weather",
+      "feature": "Hail, twister, damage and ground deformation",
+      "disposition": "observe/plan",
+      "source": "S478",
+      "frontier_track": "G09",
+      "next_probe": "Actual observed damage and site recovery; no assumed physics or disaster timing.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "native_industry",
+      "category": "Specializations",
+      "feature": "Factories, buying stations, sales and production points",
+      "disposition": "plan/execute",
+      "source": "S97",
+      "frontier_track": "G20",
+      "next_probe": "Shared process capacity, accepted material, physical transport; no virtual flow by default.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "utilities",
+      "category": "Specializations",
+      "feature": "Power income, solar, wind, water, charging, lighting",
+      "disposition": "observe/plan",
+      "source": "S97",
+      "frontier_track": "G10",
+      "next_probe": "Differentiate game income from physical generation and networks; future dedicated research.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "construction",
+      "category": "Specializations",
+      "feature": "Constructibles, destructibles, leveling and fencing",
+      "disposition": "plan/assist/execute",
+      "source": "S97",
+      "frontier_track": "G08",
+      "next_probe": "Native prerequisites and material stages; protected edits, approvals and observed completion.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "municipal",
+      "category": "Specializations",
+      "feature": "Salt spreader, support vehicle, hydraulic hammer",
+      "disposition": "plan/assist/execute",
+      "source": "S97",
+      "frontier_track": "G21",
+      "next_probe": "Discover compatible public service and cleanup actions; not proof of mission availability.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "custom_resources",
+      "category": "FillTypes",
+      "feature": "Custom map minerals, oil, fuel, gold, additional crops",
+      "disposition": "discover/plan",
+      "source": "S480",
+      "frontier_track": "G01",
+      "next_probe": "Discover process/recipe units and permissions; arbitrary content IDs, no hardcoded enum.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "game_dlc",
+      "category": "Base",
+      "feature": "DLC-dependent aquaculture, alpacas, plantations, emergency response and hoses",
+      "disposition": "discover",
+      "source": "S479",
+      "frontier_track": "G01",
+      "next_probe": "Detect installed content, versions and actual actions; skip absent functionality.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "map_live",
+      "category": "Placeables",
+      "feature": "Live map modifications and protected objects",
+      "disposition": "plan/assist",
+      "source": "S463",
+      "frontier_track": "G08",
+      "next_probe": "Separate authority, backup, snapshot, scope checks, rollback only if supported.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "map_authoring",
+      "category": "I3d",
+      "feature": "New maps, terrain, fields, roads, bridges and mission definitions",
+      "disposition": "plan/export",
+      "source": "S467",
+      "frontier_track": "G32",
+      "next_probe": "External authoring, validate using matching GIANTS Editor, package and fresh save.",
+      "runtime_status": "unverified_in_game"
+    }
+  ],
+  "runtime_census_plan": [
+    "Record game build, platform, save ID, map ID, installed mod/DLC versions and enabled settings.",
+    "Enumerate official documented classes and installed XML/configuration/specialization metadata using legitimate read-only interfaces, namespaced IDs, license/provenance.",
+    "Discover normal player actions, triggers, available mission types, placeable ports, recipes, animation states and ownership.",
+    "Expand operation/configuration pairs using capability combinations rather than vehicle brands. Record unknown, untested, manually preserved, not applicable, blocked, supported and degraded distinctly.",
+    "Replay approved tests on disposable saves and compare observed before/after. Inspect new content and dependency interactions; never execute unknown actions to discover them.",
+    "No percentage of universal support until denominator is known for an exact installation."
+  ]
+}

@@ -1,0 +1,326 @@
+[
+  {
+    "authority": "read only",
+    "canonical_match": "unresolved",
+    "domain": "world",
+    "id": "P46-C01",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Inventory landscape features",
+    "required_evidence": "Stable identity, geometry, provider, age/type if exposed; unknown explicit"
+  },
+  {
+    "authority": "read only",
+    "canonical_match": "unresolved",
+    "domain": "world",
+    "id": "P46-C02",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Distinguish decorative and active vegetation",
+    "required_evidence": "Verified game effect and collision capabilities independently"
+  },
+  {
+    "authority": "read only",
+    "canonical_match": "unresolved",
+    "domain": "world",
+    "id": "P46-C03",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Observe parcel and easement permissions",
+    "required_evidence": "Owner, scope, revision, allowed activity and protected areas"
+  },
+  {
+    "authority": "read only",
+    "canonical_match": "unresolved",
+    "domain": "world",
+    "id": "P46-C04",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Observe canopy and rooting support",
+    "required_evidence": "Scale, species provenance, actual versus shadow representation"
+  },
+  {
+    "authority": "read only",
+    "canonical_match": "unresolved",
+    "domain": "world",
+    "id": "P46-C05",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Map seasonal ecological barriers",
+    "required_evidence": "Guild, direction, time, uncertainty, explicit crossing availability"
+  },
+  {
+    "authority": "shadow proposal",
+    "canonical_match": "unresolved",
+    "domain": "planning",
+    "id": "P46-C06",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Compare habitat area and configuration",
+    "required_evidence": "Common budget, preserved existing features, separate objectives"
+  },
+  {
+    "authority": "shadow proposal",
+    "canonical_match": "unresolved",
+    "domain": "planning",
+    "id": "P46-C07",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Compute guild-specific connectivity",
+    "required_evidence": "Calibrated movement proxy and same spatial basis"
+  },
+  {
+    "authority": "shadow proposal",
+    "canonical_match": "unresolved",
+    "domain": "planning",
+    "id": "P46-C08",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Identify single-point corridor failure",
+    "required_evidence": "Scenario-specific graph failure and alternative path evidence"
+  },
+  {
+    "authority": "shadow proposal",
+    "canonical_match": "unresolved",
+    "domain": "planning",
+    "id": "P46-C09",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Evaluate multi-guild connectivity tradeoffs",
+    "required_evidence": "Different habitat requirements; no universal habitat coefficient"
+  },
+  {
+    "authority": "shadow proposal",
+    "canonical_match": "unresolved",
+    "domain": "planning",
+    "id": "P46-C10",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Compare alternative corridor alignments",
+    "required_evidence": "Ownership, geometry, machine clearance, terrain, ecological function"
+  },
+  {
+    "authority": "shadow proposal",
+    "canonical_match": "unresolved",
+    "domain": "planning",
+    "id": "P46-C11",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Schedule seasonal floral resource continuity",
+    "required_evidence": "Phenology, management dates and locally relevant guilds"
+  },
+  {
+    "authority": "shadow proposal",
+    "canonical_match": "unresolved",
+    "domain": "planning",
+    "id": "P46-C12",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Compare shelterbelt orientation and spacing",
+    "required_evidence": "Wind distribution, height, porosity, species, edge effects"
+  },
+  {
+    "authority": "shadow proposal",
+    "canonical_match": "unresolved",
+    "domain": "planning",
+    "id": "P46-C13",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Compare agroforestry alley widths",
+    "required_evidence": "Actual swept envelopes, turn space, mature canopy and long-term economics"
+  },
+  {
+    "authority": "shadow proposal",
+    "canonical_match": "unresolved",
+    "domain": "planning",
+    "id": "P46-C14",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Compare tree-crop resource interactions",
+    "required_evidence": "Light, water, nutrients, independent observations and gross area"
+  },
+  {
+    "authority": "shadow proposal",
+    "canonical_match": "unresolved",
+    "domain": "planning",
+    "id": "P46-C15",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Compare silvopasture layouts",
+    "required_evidence": "Animal access, shade, forage and water, no invented welfare scores"
+  },
+  {
+    "authority": "read only / shadow",
+    "canonical_match": "unresolved",
+    "domain": "planning",
+    "id": "P46-C16",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Map sediment source-to-receptor pathways",
+    "required_evidence": "Terrain support, uncertainty, concentrated flow and bypass"
+  },
+  {
+    "authority": "shadow proposal",
+    "canonical_match": "unresolved",
+    "domain": "planning",
+    "id": "P46-C17",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Compare targeted buffer placements",
+    "required_evidence": "Actual contact area, load, finite capacity and ownership"
+  },
+  {
+    "authority": "shadow proposal",
+    "canonical_match": "unresolved",
+    "domain": "planning",
+    "id": "P46-C18",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Compare wetlands and riparian restoration alternatives",
+    "required_evidence": "Hydrology, objectives, permissions and independent review"
+  },
+  {
+    "authority": "shadow proposal",
+    "canonical_match": "unresolved",
+    "domain": "planning",
+    "id": "P46-C19",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Compare agrivoltaic and vegetation interactions",
+    "required_evidence": "Light partition, panel access, clearance and energy ledger; candidate only"
+  },
+  {
+    "authority": "approved native/manual",
+    "canonical_match": "unresolved",
+    "domain": "operations",
+    "id": "P46-C20",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Establish woody feature via supported planting",
+    "required_evidence": "Saplings, permissions, ground, pose, observed planted identity"
+  },
+  {
+    "authority": "approved native/manual",
+    "canonical_match": "unresolved",
+    "domain": "operations",
+    "id": "P46-C21",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Establish herbaceous strip",
+    "required_evidence": "Seed, actual working area, ownership and native state"
+  },
+  {
+    "authority": "approved native/manual",
+    "canonical_match": "unresolved",
+    "domain": "operations",
+    "id": "P46-C22",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Place decorative hedge with confirmation",
+    "required_evidence": "Native costs, actual position, clearance, no automatic ecological credit"
+  },
+  {
+    "authority": "approved native/manual",
+    "canonical_match": "unresolved",
+    "domain": "operations",
+    "id": "P46-C23",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Maintain/prune/coppice vegetation",
+    "required_evidence": "Species/age where supported, equipment reach, actual biomass receipts"
+  },
+  {
+    "authority": "read only/manual job",
+    "canonical_match": "unresolved",
+    "domain": "operations",
+    "id": "P46-C24",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Inspect damaged habitat feature",
+    "required_evidence": "Observed damage vs modeled condition, location and time"
+  },
+  {
+    "authority": "approved native/manual",
+    "canonical_match": "unresolved",
+    "domain": "operations",
+    "id": "P46-C25",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Repair or replace failed planting",
+    "required_evidence": "Failure record, authorized change, material debit and observed result"
+  },
+  {
+    "authority": "shadow proposal / manual",
+    "canonical_match": "unresolved",
+    "domain": "operations",
+    "id": "P46-C26",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Schedule mowing with seasonal exclusions",
+    "required_evidence": "Permission, approved windows, actual cut area, avoid forced player work"
+  },
+  {
+    "authority": "shadow / native/manual",
+    "canonical_match": "unresolved",
+    "domain": "operations",
+    "id": "P46-C27",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Route around mature tree envelopes",
+    "required_evidence": "Actual machine footprint, growth scenario and geometry version"
+  },
+  {
+    "authority": "read only",
+    "canonical_match": "unresolved",
+    "domain": "operations",
+    "id": "P46-C28",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Assess wildlife crossing closure",
+    "required_evidence": "Observed closure vs projected species barrier; avoid false certainty"
+  },
+  {
+    "authority": "observed native receipt",
+    "canonical_match": "unresolved",
+    "domain": "material",
+    "id": "P46-C29",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Reconcile biomass from habitat maintenance",
+    "required_evidence": "Actual harvest material, native fill type, custody and quantity"
+  },
+  {
+    "authority": "read only / shadow",
+    "canonical_match": "unresolved",
+    "domain": "domain",
+    "id": "P46-C30",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Track ecosystem reference and trajectory",
+    "required_evidence": "Reference context, condition indicator, baseline, time, uncertainty"
+  },
+  {
+    "authority": "shadow model",
+    "canonical_match": "unresolved",
+    "domain": "domain",
+    "id": "P46-C31",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Track transient sediment storage and export",
+    "required_evidence": "Boundary and remobilization, no permanent removal assumed"
+  },
+  {
+    "authority": "shadow model",
+    "canonical_match": "unresolved",
+    "domain": "domain",
+    "id": "P46-C32",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Track tree and crop resource competition",
+    "required_evidence": "Component/energy/water budgets, avoid causal double counting"
+  },
+  {
+    "authority": "shadow model",
+    "canonical_match": "unresolved",
+    "domain": "domain",
+    "id": "P46-C33",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Evaluate net land productivity",
+    "required_evidence": "Gross land, crop area and separate tree products and units"
+  },
+  {
+    "authority": "read only",
+    "canonical_match": "unresolved",
+    "domain": "domain",
+    "id": "P46-C34",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Track restoration monitoring observations",
+    "required_evidence": "Spatial support, season, sampling protocol, confidence and reference"
+  },
+  {
+    "authority": "read only",
+    "canonical_match": "unresolved",
+    "domain": "domain",
+    "id": "P46-C35",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Compare environmental claims to measured evidence",
+    "required_evidence": "No synthetic subsidy or certificate; separate native game score"
+  },
+  {
+    "authority": "read only / authorized adapter",
+    "canonical_match": "unresolved",
+    "domain": "authority",
+    "id": "P46-C36",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Reconcile competing native and ecological effects",
+    "required_evidence": "One verified writer; unknown means no secondary write"
+  }
+]

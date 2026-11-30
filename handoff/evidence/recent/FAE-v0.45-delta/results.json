@@ -1,0 +1,446 @@
+{
+  "checks": {
+    "names": [
+      "component feed mass is 1000 kg",
+      "every component closes exactly",
+      "wet mass closes",
+      "no negative outputs",
+      "concentration may increase zinc wet-mass fraction",
+      "residual retains nonzero nitrogen phosphorus and zinc",
+      "invalid split fraction rejected",
+      "unknown partition not zero-filled",
+      "nutrient exact oracle enumerates all 729 assignments",
+      "nutrient optimal improves greedy shortage",
+      "unknown excluded from every feasible plan",
+      "all allocations respect both independent caps",
+      "exact fills more demand than cheapest plan",
+      "nutrient deficits explicitly reported",
+      "water horizon-aware plan improves strict shortage",
+      "unclassified water always segregated",
+      "all plans conserve all volume including excess and held",
+      "segregated storage never exceeds capacity",
+      "strict service only consumes grade A",
+      "over-capacity service rejected"
+    ],
+    "passed": 20
+  },
+  "component_partition": {
+    "concentrate": {
+      "N_kg_per_t_wet": 16.775620829030213,
+      "Zn_g_per_kg_wet": 0.10484763018143882,
+      "components_kg": {
+        "N": 3.2,
+        "P": 0.72,
+        "Zn": 0.02,
+        "other_dry": 24.813,
+        "water": 162.0
+      },
+      "release": "unclassified",
+      "wet_kg": 190.753
+    },
+    "input": {
+      "N_kg_per_t_wet": 5.0,
+      "Zn_g_per_kg_wet": 0.1,
+      "components_kg": {
+        "N": 5.0,
+        "P": 3.0,
+        "Zn": 0.1,
+        "other_dry": 91.9,
+        "water": 900.0
+      },
+      "release": "unclassified",
+      "wet_kg": 1000.0
+    },
+    "liquid_intermediate": {
+      "N_kg_per_t_wet": 4.671369178306161,
+      "Zn_g_per_kg_wet": 0.02919605736441351,
+      "components_kg": {
+        "N": 4.0,
+        "P": 0.9,
+        "Zn": 0.025,
+        "other_dry": 41.355,
+        "water": 810.0
+      },
+      "release": "unclassified",
+      "wet_kg": 856.28
+    },
+    "residual": {
+      "N_kg_per_t_wet": 1.2020549128735574,
+      "Zn_g_per_kg_wet": 0.007512843205459733,
+      "components_kg": {
+        "N": 0.8,
+        "P": 0.18,
+        "Zn": 0.005,
+        "other_dry": 16.542,
+        "water": 648.0
+      },
+      "release": "unclassified",
+      "wet_kg": 665.527
+    },
+    "solid": {
+      "N_kg_per_t_wet": 6.957973838018369,
+      "Zn_g_per_kg_wet": 0.5218480378513777,
+      "components_kg": {
+        "N": 1.0,
+        "P": 2.1,
+        "Zn": 0.075,
+        "other_dry": 50.545,
+        "water": 90.0
+      },
+      "release": "unclassified",
+      "wet_kg": 143.72
+    }
+  },
+  "nutrient_allocation": {
+    "exact": {
+      "assignment": {
+        "N-rich-1": "A",
+        "N-rich-2": "A",
+        "N-rich-3": "held",
+        "P-rich-1": "B",
+        "P-rich-2": "B",
+        "unknown": "held"
+      },
+      "deficits": [
+        [
+          0,
+          2
+        ],
+        [
+          4,
+          0
+        ]
+      ],
+      "delivered": [
+        [
+          8,
+          2
+        ],
+        [
+          4,
+          8
+        ]
+      ],
+      "unmet": 6,
+      "wet_mass_distance": 124
+    },
+    "feasible_assignments": 92,
+    "greedy": {
+      "assignment": {
+        "N-rich-1": "B",
+        "N-rich-2": "held",
+        "N-rich-3": "held",
+        "P-rich-1": "A",
+        "P-rich-2": "B",
+        "unknown": "held"
+      },
+      "deficits": [
+        [
+          6,
+          0
+        ],
+        [
+          2,
+          3
+        ]
+      ],
+      "delivered": [
+        [
+          2,
+          4
+        ],
+        [
+          6,
+          5
+        ]
+      ],
+      "unmet": 11,
+      "wet_mass_distance": 84
+    },
+    "lots": [
+      [
+        "P-rich-1",
+        2,
+        4,
+        10,
+        [
+          1,
+          5
+        ]
+      ],
+      [
+        "P-rich-2",
+        2,
+        4,
+        10,
+        [
+          1,
+          5
+        ]
+      ],
+      [
+        "N-rich-1",
+        4,
+        1,
+        6,
+        [
+          2,
+          4
+        ]
+      ],
+      [
+        "N-rich-2",
+        4,
+        1,
+        6,
+        [
+          2,
+          4
+        ]
+      ],
+      [
+        "N-rich-3",
+        4,
+        1,
+        6,
+        [
+          2,
+          4
+        ]
+      ],
+      [
+        "unknown",
+        4,
+        1,
+        6,
+        [
+          1,
+          1
+        ]
+      ]
+    ],
+    "objective": "lexicographic equal-weight synthetic deficits then mass-distance; no real nutrient equivalence",
+    "target_N_P": [
+      [
+        8,
+        4
+      ],
+      [
+        8,
+        8
+      ]
+    ]
+  },
+  "scope": "synthetic only; no runtime or physical validation",
+  "water_allocation": {
+    "arrivals_A_B_unknown": [
+      [
+        4,
+        3,
+        2
+      ],
+      [
+        0,
+        3,
+        1
+      ],
+      [
+        3,
+        0,
+        1
+      ]
+    ],
+    "demands_strict_flexible": [
+      [
+        1,
+        3
+      ],
+      [
+        4,
+        2
+      ],
+      [
+        2,
+        2
+      ]
+    ],
+    "exact": {
+      "history": [
+        {
+          "arrivals": [
+            4,
+            3,
+            2
+          ],
+          "end": [
+            4,
+            0
+          ],
+          "period": 1,
+          "served_flexible_A": 0,
+          "served_flexible_B": 3,
+          "served_strict": 0,
+          "start": [
+            0,
+            0
+          ],
+          "unallocated_excess": [
+            0,
+            0
+          ],
+          "unknown_held": 2,
+          "unmet_flexible": 0,
+          "unmet_strict": 1
+        },
+        {
+          "arrivals": [
+            0,
+            3,
+            1
+          ],
+          "end": [
+            0,
+            1
+          ],
+          "period": 2,
+          "served_flexible_A": 0,
+          "served_flexible_B": 2,
+          "served_strict": 4,
+          "start": [
+            4,
+            0
+          ],
+          "unallocated_excess": [
+            0,
+            0
+          ],
+          "unknown_held": 1,
+          "unmet_flexible": 0,
+          "unmet_strict": 0
+        },
+        {
+          "arrivals": [
+            3,
+            0,
+            1
+          ],
+          "end": [
+            0,
+            0
+          ],
+          "period": 3,
+          "served_flexible_A": 1,
+          "served_flexible_B": 1,
+          "served_strict": 2,
+          "start": [
+            0,
+            1
+          ],
+          "unallocated_excess": [
+            0,
+            0
+          ],
+          "unknown_held": 1,
+          "unmet_flexible": 0,
+          "unmet_strict": 0
+        }
+      ],
+      "unallocated_excess": 0,
+      "unknown_held": 4,
+      "unmet_flexible": 0,
+      "unmet_strict": 1
+    },
+    "feasible_plans": 5997,
+    "greedy": {
+      "history": [
+        {
+          "arrivals": [
+            4,
+            3,
+            2
+          ],
+          "end": [
+            0,
+            3
+          ],
+          "period": 1,
+          "served_flexible_A": 3,
+          "served_flexible_B": 0,
+          "served_strict": 1,
+          "start": [
+            0,
+            0
+          ],
+          "unallocated_excess": [
+            0,
+            0
+          ],
+          "unknown_held": 2,
+          "unmet_flexible": 0,
+          "unmet_strict": 0
+        },
+        {
+          "arrivals": [
+            0,
+            3,
+            1
+          ],
+          "end": [
+            0,
+            4
+          ],
+          "period": 2,
+          "served_flexible_A": 0,
+          "served_flexible_B": 2,
+          "served_strict": 0,
+          "start": [
+            0,
+            3
+          ],
+          "unallocated_excess": [
+            0,
+            0
+          ],
+          "unknown_held": 1,
+          "unmet_flexible": 0,
+          "unmet_strict": 4
+        },
+        {
+          "arrivals": [
+            3,
+            0,
+            1
+          ],
+          "end": [
+            0,
+            3
+          ],
+          "period": 3,
+          "served_flexible_A": 1,
+          "served_flexible_B": 1,
+          "served_strict": 2,
+          "start": [
+            0,
+            4
+          ],
+          "unallocated_excess": [
+            0,
+            0
+          ],
+          "unknown_held": 1,
+          "unmet_flexible": 0,
+          "unmet_strict": 0
+        }
+      ],
+      "unallocated_excess": 0,
+      "unknown_held": 4,
+      "unmet_flexible": 0,
+      "unmet_strict": 4
+    },
+    "objective": "lexicographic strict unmet, flexible unmet, excess; excess held for authorized disposition, not automatic discharge",
+    "storage_cap": [
+      4,
+      4
+    ]
+  }
+}

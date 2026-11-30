@@ -1,0 +1,3 @@
+# FAE v0.47 — Phase XLVII supplement
+
+Multiscale watershed engineering and finite research-closure proposal. Review date 2026-11-30. Start with RESUME.md, then closure-plan.md and research.md. 33 source records, 26 operation/refinement candidates, 21 proposed gates and three synthetic reference families with 22 checks. No canonical admission, no actual game, external model or real-world validation. Separate chain contains only recovered v0.43–v0.47. Run `python3 build_registry.py`, `python3 experiments.py`, and `sha256sum -c SHA256SUMS` from this folder. `parent-archive.sha256` receipts the available v0.43–v0.46 chain. `contracts.md` is proposed semantic refinement, not a selected architecture. No source code imported from external models.

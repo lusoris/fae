@@ -1,0 +1,344 @@
+[
+  {
+    "authority": "read only",
+    "canonical_match": "unresolved",
+    "domain": "material",
+    "id": "P45-C01",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Observe composition sample",
+    "required_evidence": "sample basis, method, time, uncertainty, represented batch"
+  },
+  {
+    "authority": "observed transformation",
+    "canonical_match": "unresolved",
+    "domain": "material",
+    "id": "P45-C02",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Record component-specific partition",
+    "required_evidence": "component identity, fraction, independent output mass, residual"
+  },
+  {
+    "authority": "read only",
+    "canonical_match": "unresolved",
+    "domain": "material",
+    "id": "P45-C03",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Separate game recipe from physical mass balance",
+    "required_evidence": "provider, revision, game unit and shadow mapping"
+  },
+  {
+    "authority": "native observed receipts",
+    "canonical_match": "unresolved",
+    "domain": "material",
+    "id": "P45-C04",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Reconcile split, aggregation, remix and reject stream",
+    "required_evidence": "custody, balance, actual quantities"
+  },
+  {
+    "authority": "read only",
+    "canonical_match": "unresolved",
+    "domain": "quality",
+    "id": "P45-C05",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Register contaminant or unknown-quality state",
+    "required_evidence": "measured bound, detection limit, lab provenance"
+  },
+  {
+    "authority": "authorized native/manual",
+    "canonical_match": "unresolved",
+    "domain": "quality",
+    "id": "P45-C06",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Hold material pending qualification",
+    "required_evidence": "lot, scope, evidence expiry, physical segregation"
+  },
+  {
+    "authority": "advisory, no release by optimizer",
+    "canonical_match": "unresolved",
+    "domain": "quality",
+    "id": "P45-C07",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Confirm independently authorized destination eligibility",
+    "required_evidence": "jurisdiction, use, permitted material, evidence"
+  },
+  {
+    "authority": "manual/verified capability",
+    "canonical_match": "unresolved",
+    "domain": "quality",
+    "id": "P45-C08",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Record sampling/inspection operation",
+    "required_evidence": "sample identity, custody, represented lot"
+  },
+  {
+    "authority": "advisory",
+    "canonical_match": "unresolved",
+    "domain": "process",
+    "id": "P45-C09",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Plan mechanical manure separation",
+    "required_evidence": "capacity, inputs, fractions, losses, energy"
+  },
+  {
+    "authority": "native/manual verified",
+    "canonical_match": "unresolved",
+    "domain": "process",
+    "id": "P45-C10",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Schedule concentrate and residual handling",
+    "required_evidence": "distinct lot IDs, transfer paths and storage"
+  },
+  {
+    "authority": "shadow/advisory",
+    "canonical_match": "unresolved",
+    "domain": "process",
+    "id": "P45-C11",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Plan evaporation/heat use alternative",
+    "required_evidence": "temperature, availability, energy, residual"
+  },
+  {
+    "authority": "shadow only",
+    "canonical_match": "unresolved",
+    "domain": "process",
+    "id": "P45-C12",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Compare nutrient recovery process trains",
+    "required_evidence": "validated model domains, uncertainty, residual routes"
+  },
+  {
+    "authority": "read only",
+    "canonical_match": "unresolved",
+    "domain": "process",
+    "id": "P45-C13",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Record fouling or downtime state",
+    "required_evidence": "observed service capacity and event"
+  },
+  {
+    "authority": "advisory/authorized game service",
+    "canonical_match": "unresolved",
+    "domain": "process",
+    "id": "P45-C14",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Plan cleaning/maintenance slot",
+    "required_evidence": "capacity, waste handling, resource reservations"
+  },
+  {
+    "authority": "read only",
+    "canonical_match": "unresolved",
+    "domain": "water",
+    "id": "P45-C15",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Observe source and fit-for-purpose quality",
+    "required_evidence": "quality fields, location, sample validity, provenance"
+  },
+  {
+    "authority": "advisory",
+    "canonical_match": "unresolved",
+    "domain": "water",
+    "id": "P45-C16",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Register reuse destination requirements",
+    "required_evidence": "use, eligibility, capacity, delivery and jurisdiction"
+  },
+  {
+    "authority": "scoped reservation",
+    "canonical_match": "unresolved",
+    "domain": "water",
+    "id": "P45-C17",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Reserve segregated storage",
+    "required_evidence": "quality class, volume, time, approved physical compartment"
+  },
+  {
+    "authority": "native/manual verified",
+    "canonical_match": "unresolved",
+    "domain": "water",
+    "id": "P45-C18",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Schedule reclamation service",
+    "required_evidence": "native provider or validated extension, actual quantities"
+  },
+  {
+    "authority": "native/manual verified",
+    "canonical_match": "unresolved",
+    "domain": "water",
+    "id": "P45-C19",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Route eligible nonpotable water",
+    "required_evidence": "validated path, capacity and actual grade"
+  },
+  {
+    "authority": "authorized native/manual",
+    "canonical_match": "unresolved",
+    "domain": "water",
+    "id": "P45-C20",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Divert unknown or expired-quality water to hold",
+    "required_evidence": "segregated capacity, approval, observable destination"
+  },
+  {
+    "authority": "advisory",
+    "canonical_match": "unresolved",
+    "domain": "water",
+    "id": "P45-C21",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Replan quality or capacity failure",
+    "required_evidence": "independent backup, safe shortage and notification"
+  },
+  {
+    "authority": "observed receipt",
+    "canonical_match": "unresolved",
+    "domain": "water",
+    "id": "P45-C22",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Reconcile treatment and transfer losses",
+    "required_evidence": "actual flow, reject, storage and boundary"
+  },
+  {
+    "authority": "read only",
+    "canonical_match": "unresolved",
+    "domain": "nutrient",
+    "id": "P45-C23",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Observe element and plant-available pools",
+    "required_evidence": "N/P/K basis, form, uncertainty and time"
+  },
+  {
+    "authority": "advisory",
+    "canonical_match": "unresolved",
+    "domain": "nutrient",
+    "id": "P45-C24",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Match nutrient surplus and deficit spatially",
+    "required_evidence": "independent caps, quality, access, time"
+  },
+  {
+    "authority": "advisory",
+    "canonical_match": "unresolved",
+    "domain": "nutrient",
+    "id": "P45-C25",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Plan seasonal redistribution/storage",
+    "required_evidence": "weather, storage, permitted windows, demand"
+  },
+  {
+    "authority": "shadow/advisory",
+    "canonical_match": "unresolved",
+    "domain": "nutrient",
+    "id": "P45-C26",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Compare direct vs processed material routing",
+    "required_evidence": "tonne-distance, energy, eligibility and costs"
+  },
+  {
+    "authority": "native observed receipt",
+    "canonical_match": "unresolved",
+    "domain": "nutrient",
+    "id": "P45-C27",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Reconcile physical application and nutrient effect",
+    "required_evidence": "native effect owner, area, observed basis"
+  },
+  {
+    "authority": "read only",
+    "canonical_match": "unresolved",
+    "domain": "biomass",
+    "id": "P45-C28",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Register biomass grade and origin",
+    "required_evidence": "moisture basis, species/origin, ash, method, batch"
+  },
+  {
+    "authority": "shadow/advisory",
+    "canonical_match": "unresolved",
+    "domain": "biomass",
+    "id": "P45-C29",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Plan drying and graded storage",
+    "required_evidence": "moisture, energy, losses and capacity"
+  },
+  {
+    "authority": "advisory",
+    "canonical_match": "unresolved",
+    "domain": "biomass",
+    "id": "P45-C30",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Match compatible biomass demand",
+    "required_evidence": "fuel grade, handling, transport and constraints"
+  },
+  {
+    "authority": "explicit policy",
+    "canonical_match": "unresolved",
+    "domain": "exchange",
+    "id": "P45-C31",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Register regional exchange offer",
+    "required_evidence": "quantity, quality, delivery horizon and authority"
+  },
+  {
+    "authority": "shadow/advisory",
+    "canonical_match": "unresolved",
+    "domain": "exchange",
+    "id": "P45-C32",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Compare shared processing facility vs distributed",
+    "required_evidence": "location, capacity, utilities, resilience, lifecycle cost"
+  },
+  {
+    "authority": "scoped reservation",
+    "canonical_match": "unresolved",
+    "domain": "exchange",
+    "id": "P45-C33",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Reserve linked material and utility exchange",
+    "required_evidence": "time, capacity, permission, independent receipts"
+  },
+  {
+    "authority": "native observed receipts",
+    "canonical_match": "unresolved",
+    "domain": "exchange",
+    "id": "P45-C34",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Reconcile multi-party exchange without double settlement",
+    "required_evidence": "custody, stock, payment and claims IDs"
+  },
+  {
+    "authority": "authorized read/export",
+    "canonical_match": "unresolved",
+    "domain": "passport",
+    "id": "P45-C35",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Export lot material quality passport",
+    "required_evidence": "version, provenance, role-based access, no false claim"
+  },
+  {
+    "authority": "read only/explicit policy",
+    "canonical_match": "unresolved",
+    "domain": "passport",
+    "id": "P45-C36",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Record physical vs attributed material claims",
+    "required_evidence": "boundary, model, issuer, retirement and proof"
+  },
+  {
+    "authority": "authorized issuer",
+    "canonical_match": "unresolved",
+    "domain": "passport",
+    "id": "P45-C37",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Revoke expired or corrected quality claim",
+    "required_evidence": "revision, issuer, downstream impact, retention"
+  },
+  {
+    "authority": "advisory",
+    "canonical_match": "unresolved",
+    "domain": "metrics",
+    "id": "P45-C38",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Compare circularity and net resource burdens",
+    "required_evidence": "boundary, denominator, uncertainty, no double credits"
+  }
+]

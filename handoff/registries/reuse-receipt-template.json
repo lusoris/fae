@@ -1,0 +1,18 @@
+{
+  "schema": "handoff-v1",
+  "status": "template",
+  "candidate_id": null,
+  "module_ids": [],
+  "repo": null,
+  "commit": null,
+  "files_and_lines": [],
+  "api_contract": null,
+  "license_and_provenance": null,
+  "dependencies_and_features": [],
+  "test_commands_and_results": [],
+  "benchmark_receipts": [],
+  "decision": "unknown",
+  "adaptation_or_overlap": null,
+  "risks": [],
+  "reviewer": null
+}

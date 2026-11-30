@@ -1,0 +1,177 @@
+[
+  {
+    "acceptance": "Enumerate selected mods/DLC and variants, fill/fruit types, recipes, capacity, rates, PF dependencies and permissions.",
+    "evidence_required": "FS25 runtime",
+    "gate": "Installed ecosystem census",
+    "id": "P45-G01",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Observe same recipe with time settings, distribution, storage and multiple inputs; no invented physical composition.",
+    "evidence_required": "runtime and fixture",
+    "gate": "Native vs physical quantity basis",
+    "id": "P45-G02",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Vanilla/PF/compost map and unsupported combinations; one effect owner and measured coverage.",
+    "evidence_required": "runtime compatibility",
+    "gate": "Compost PF ownership",
+    "id": "P45-G03",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Rain auto-fill, tanker delivery and production use without duplicate effects, including full trough and reload.",
+    "evidence_required": "runtime compatibility",
+    "gate": "Rain and water delivery ownership",
+    "id": "P45-G04",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Per-component input/output/stock closure, losses, unknown and residual; reject missing fractions and incompatible units.",
+    "evidence_required": "synthetic and lab data",
+    "gate": "Partition conservation",
+    "id": "P45-G05",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Wet/dry, volume/mass, detection limit, representative scope, timestamp, method, uncertainty, stale/unknown rejection.",
+    "evidence_required": "measurement and data fixture",
+    "gate": "Composition sample semantics",
+    "id": "P45-G06",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Split/mix/reject must retain contaminant genealogy; no unknown release by optimizer.",
+    "evidence_required": "fixture and independent qualification",
+    "gate": "Contaminant propagation",
+    "id": "P45-G07",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Separate measured, predicted, regulatory and receiver acceptance; denied/expired/unknown cannot become release.",
+    "evidence_required": "policy fixture, qualified review",
+    "gate": "Quality status separation",
+    "id": "P45-G08",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Compare reduced model with independent WaterTAP/reference measurements for stated material range; no unsupported extrapolation.",
+    "evidence_required": "offline and physical data",
+    "gate": "Process model calibration",
+    "id": "P45-G09",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Treatment output, heat quality, power, residual capacity, cleaning and downtime accounted, no double energy recovery.",
+    "evidence_required": "benchmark",
+    "gate": "Energy and residual coupling",
+    "id": "P45-G10",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Exact small oracle vs nearest and heuristics; separate caps N/P/K, contaminants, availability, routes, horizon.",
+    "evidence_required": "synthetic then site validation",
+    "gate": "Regional nutrient optimization",
+    "id": "P45-G11",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Supply/demand mismatch, weather and constrained storage, loss and explicit unserved demand, no phantom supply.",
+    "evidence_required": "scenario fixture",
+    "gate": "Seasonal storage",
+    "id": "P45-G12",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Version, legal scope, authority, national implementation and effective dates; no universal RENURE or water reuse limits.",
+    "evidence_required": "qualified review",
+    "gate": "Jurisdiction policy",
+    "id": "P45-G13",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "No cross-connection or forbidden outlet, only qualified sources; partial flow and per-grade storage.",
+    "evidence_required": "sim runtime, real engineering review",
+    "gate": "Water network quality",
+    "id": "P45-G14",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Compare greedy and exact horizon planning with strict/flexible eligibility, unknown hold and mass closure.",
+    "evidence_required": "synthetic then independent scenarios",
+    "gate": "Water allocation",
+    "id": "P45-G15",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Source change, sample expiry, monitor failure, interruption, quarantine and independently qualified recovery.",
+    "evidence_required": "fault injection and review",
+    "gate": "Treatment quality failures",
+    "id": "P45-G16",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Origin, particle size, moisture/ash and calorific basis; grade only from validated sample, no default LHV.",
+    "evidence_required": "standards review and measurement",
+    "gate": "Biomass classification",
+    "id": "P45-G17",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Dry mass, water, energy and emissions boundary closure; reject double heat credit.",
+    "evidence_required": "reference and measurements",
+    "gate": "Drying and heat accounting",
+    "id": "P45-G18",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Multi-party storage, transport, shared facility, capacity and simultaneous utility commitments; physical handover evidence.",
+    "evidence_required": "FS25 scenario and offline model",
+    "gate": "Industrial exchange",
+    "id": "P45-G19",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Common dependencies, interruption, backup and correlated supply shocks; no guarantee beyond scenarios.",
+    "evidence_required": "scenario tests",
+    "gate": "Exchange resilience",
+    "id": "P45-G20",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Split/mix and corrected records, access controls, export/import, issuer, uncertainty and old version retention.",
+    "evidence_required": "data fixtures",
+    "gate": "Passport identity and provenance",
+    "id": "P45-G21",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Mass-balance or book/claim attribution cannot generate physical stock; prevent double allocation/retirement.",
+    "evidence_required": "ledger tests and scope review",
+    "gate": "Claims vs physical flows",
+    "id": "P45-G22",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Boundary, material fate and denominator explicit; report energy, cost, transport, risk and environmental trade-offs separately.",
+    "evidence_required": "independent review",
+    "gate": "Circularity metrics",
+    "id": "P45-G23",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Player can deliver, load, process or decline; native job reconciliation, handback and no imposed real-world rules in ordinary FS.",
+    "evidence_required": "runtime and usability",
+    "gate": "Player agency",
+    "id": "P45-G24",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Pin licensed dependencies, compare existing user repos and external tools before new crates; no code import on metadata alone.",
+    "evidence_required": "repository and license audit",
+    "gate": "Dependency/reuse",
+    "id": "P45-G25",
+    "status": "proposed_not_closed"
+  }
+]

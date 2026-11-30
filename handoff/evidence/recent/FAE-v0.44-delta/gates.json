@@ -1,0 +1,170 @@
+[
+  {
+    "acceptance": "Observe effective types, triggers, farm, price and native/module revision; unsupported is explicit.",
+    "evidence_required": "FS25 probes",
+    "gate": "Installed market census",
+    "id": "P44-G01",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Native, Distribution Redux, physical FAE and other mods tested with same stock/demand; no double dispatch or stock mutation.",
+    "evidence_required": "runtime compatibility",
+    "gate": "Distribution ownership",
+    "id": "P44-G02",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Invoices market offer caps, concurrent load, pallet ownership, permissions, duplicate event and native payment exactly once.",
+    "evidence_required": "multiplayer fault injection",
+    "gate": "Trading adapter",
+    "id": "P44-G03",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Reject stale/wrong stage, quantity, unit, currency, jurisdiction and grade; missing quote not zero.",
+    "evidence_required": "data fixtures and actual provider validation",
+    "gate": "Quote provenance",
+    "id": "P44-G04",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Holdout time/map/buyer; no future reports or revised data available early; baseline and calibration.",
+    "evidence_required": "offline forecast evaluation",
+    "gate": "Causal price/demand evaluation",
+    "id": "P44-G05",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Native demand semantics unchanged without explicit realism provider; one effect owner.",
+    "evidence_required": "runtime compatibility",
+    "gate": "Market demand authority",
+    "id": "P44-G06",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Compare FIFO/FEFO/nearest and exact small oracle under stock, expiry, transport, unloading and demand constraints.",
+    "evidence_required": "independent algorithm and game fixtures",
+    "gate": "Joint inventory routing",
+    "id": "P44-G07",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Physical transfer receipts, lot genealogy, capacity, cost, handover and actual route; no automatic teleport.",
+    "evidence_required": "runtime scenario",
+    "gate": "Hub vs direct delivery",
+    "id": "P44-G08",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Quantity, rejection, cancellation and returns reconcile native balances without duplicate invoice or payment.",
+    "evidence_required": "runtime fault injection",
+    "gate": "Partial trade settlement",
+    "id": "P44-G09",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Common bridge, supplier or grid dependency removes all affected paths; alternative independent path preserved.",
+    "evidence_required": "graph fixture and authorized observations",
+    "gate": "Shared dependencies",
+    "id": "P44-G10",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Compare reserve cost, expected and worst shortage, tail service loss, restoration and uncertainty; no scenario guarantee.",
+    "evidence_required": "held-out scenarios and independent solver",
+    "gate": "Continuity options",
+    "id": "P44-G11",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Disruption never expands permissions; no automatic spending or control outside approved scope.",
+    "evidence_required": "permission and restart tests",
+    "gate": "Fallback authorization",
+    "id": "P44-G12",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Restore from actual stock, leases and outstanding orders; no double work after reconnect.",
+    "evidence_required": "runtime fault injection",
+    "gate": "Recovery reconciliation",
+    "id": "P44-G13",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Distinguish product lots and carriers, tare and quantity; pool ownership and deposits independent.",
+    "evidence_required": "physical fixture and runtime evidence",
+    "gate": "Packaging identity",
+    "id": "P44-G14",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Return backhaul respects payload, dimensions, dirty/clean segregation and time.",
+    "evidence_required": "geometry and runtime checks",
+    "gate": "Reverse load feasibility",
+    "id": "P44-G15",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "All carriers accounted in available, in-use, return, inspection, wash, quarantine, lost, retired; no negative stock.",
+    "evidence_required": "synthetic and runtime",
+    "gate": "Pool conservation",
+    "id": "P44-G16",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Compare return delay and capacity; clean status not inferred from timer or movement.",
+    "evidence_required": "synthetic and qualified process evidence",
+    "gate": "Reconditioning bottleneck",
+    "id": "P44-G17",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Same product service, losses, rotations, wash, return distance, retirement; cost and impact separate.",
+    "evidence_required": "independent lifecycle review",
+    "gate": "Packaging LCA boundary",
+    "id": "P44-G18",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Unknown or rejected status blocks human/feed/other unsafe routing; qualified approval needed, hold always possible.",
+    "evidence_required": "adversarial and qualified review",
+    "gate": "Surplus eligibility",
+    "id": "P44-G19",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Restricted and flexible lots across capacity-limited eligible outlets; exact small oracle and no forced release.",
+    "evidence_required": "synthetic and independently implemented tests",
+    "gate": "Surplus matching",
+    "id": "P44-G20",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Food loss vs waste, edible vs inedible, wet/dry, stage and destination; no double counted avoided loss.",
+    "evidence_required": "unit and ledger fixtures",
+    "gate": "Waste metric basis",
+    "id": "P44-G21",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Input/output mass, water, nutrients, energy and residuals reconcile or unknown; no unsupported conversion.",
+    "evidence_required": "qualified and runtime observations",
+    "gate": "Byproduct balances",
+    "id": "P44-G22",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Player can deliver, backhaul, trade or ignore; task state survives handover without unapproved authority.",
+    "evidence_required": "manual/multiplayer runtime",
+    "gate": "Player participation",
+    "id": "P44-G23",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Record legal edition, actor, category, exceptions, provider license and runtime scope; no blanket compliance.",
+    "evidence_required": "qualified review",
+    "gate": "Jurisdiction and external dependencies",
+    "id": "P44-G24",
+    "status": "proposed_not_closed"
+  }
+]

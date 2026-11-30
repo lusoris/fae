@@ -1,0 +1,245 @@
+[
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "public document index/snippet",
+    "id": "P43-S01",
+    "review_date": "2026-11-29",
+    "scope": "2022 revision; HACCP framework, not legal applicability",
+    "title": "Codex CXC 1-1969 General Principles of Food Hygiene",
+    "url": "https://www.fao.org/fao-who-codexalimentarius/sh-proxy/pt/?lnk=1&url=https%253A%252F%252Fworkspace.fao.org%252Fsites%252Fcodex%252FStandards%252FCXC%2B1-1969%252FCXC_001e.pdf"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "public legal text",
+    "id": "P43-S02",
+    "review_date": "2026-11-29",
+    "scope": "Art 18 tracing; Art 19 withdrawal; operator responsibilities",
+    "title": "EU Regulation 178/2002 consolidated 2026-01-01",
+    "url": "https://eur-lex.europa.eu/eli/reg/2002/178/2026-01-01/eng"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "public legal text",
+    "id": "P43-S03",
+    "review_date": "2026-11-29",
+    "scope": "Hygiene, cold chain and HACCP scope",
+    "title": "EU Regulation 852/2004",
+    "url": "https://eur-lex.europa.eu/eli/reg/2004/852"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "agency guidance",
+    "id": "P43-S04",
+    "review_date": "2026-11-29",
+    "scope": "Defined list foods, covered actors and tracking events; deadlines not assessed",
+    "title": "FDA Food Traceability Rule",
+    "url": "https://www.fda.gov/food/food-safety-modernization-act-fsma/fsma-final-rule-requirements-additional-traceability-records-certain-foods"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "agency guidance",
+    "id": "P43-S05",
+    "review_date": "2026-11-29",
+    "scope": "Scope and activity exemptions",
+    "title": "Japan MHLW HACCP",
+    "url": "https://www.mhlw.go.jp/stf/seisakunitsuite/bunya/kenkou_iryou/shokuhin/haccp/index.html"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "public standard excerpt",
+    "id": "P43-S06",
+    "review_date": "2026-11-29",
+    "scope": "Event vs sensor observation timestamp; interoperability candidate",
+    "title": "GS1 EPCIS 2.0",
+    "url": "https://ref.gs1.org/standards/epcis/2.0.0/"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "public research tool description",
+    "id": "P43-S07",
+    "review_date": "2026-11-29",
+    "scope": "Microbial growth/inactivation data and models; no download",
+    "title": "ComBase",
+    "url": "https://combase.errc.ars.usda.gov/"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "public documentation",
+    "id": "P43-S08",
+    "review_date": "2026-11-29",
+    "scope": "Dynamic temperature and model domain limits",
+    "title": "ComBase Predictor help",
+    "url": "https://combase.ars.usda.gov/Predictor_Help.aspx"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "research index",
+    "id": "P43-S09",
+    "review_date": "2026-11-29",
+    "scope": "Cooling delay, energy, forced air and precooling studies",
+    "title": "UC Davis postharvest cooling resources",
+    "url": "https://postharvest.ucdavis.edu/publication-category/cooling"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "extension reference",
+    "id": "P43-S10",
+    "review_date": "2026-11-29",
+    "scope": "Commodity-specific respiration, chilling injury, ethylene; data rights restricted",
+    "title": "UC Davis Cantaloupe commodity facts",
+    "url": "https://postharvest.ucdavis.edu/ar/produce-facts-sheets/cantaloupe"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "official index",
+    "id": "P43-S11",
+    "review_date": "2026-11-29",
+    "scope": "2026-08-25 edition; international carriage scope",
+    "title": "UNECE ATP agreement status",
+    "url": "https://unece.org/transport/road-transport/text-and-status-agreement"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "official index",
+    "id": "P43-S12",
+    "review_date": "2026-11-29",
+    "scope": "2026 interpretation, comments not binding",
+    "title": "UNECE ATP Handbook",
+    "url": "https://unece.org/atp-handbook"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "author description",
+    "id": "P43-S13",
+    "review_date": "2026-11-29",
+    "scope": "Pallet handling/storage; no refrigeration proof",
+    "title": "FS25 ModHub Cold Storage",
+    "url": "https://www.farming-simulator.com/mod.php?mod_id=372443&title=fs2025"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "author description",
+    "id": "P43-S14",
+    "review_date": "2026-11-29",
+    "scope": "Freezer configuration; no physical refrigeration proof",
+    "title": "FS25 ModHub Lizard Dry Van Freezer Trailer",
+    "url": "https://www.farming-simulator.com/mod.php?mod_id=343857&title=fs2025"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "agency summary",
+    "id": "P43-S15",
+    "review_date": "2026-11-29",
+    "scope": "Integrated energy, food loss and cold infrastructure",
+    "title": "UNEP sustainable cold chains",
+    "url": "https://www.unep.org/en/what-we-do/food-systems/food-loss-and-waste/sustainable-cold-chains"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "agency publication page",
+    "id": "P43-S16",
+    "review_date": "2026-11-29",
+    "scope": "Agricultural manual handling risk and engineering measures",
+    "title": "NIOSH Simple Solutions Ergonomics for Farm Workers",
+    "url": "https://www.cdc.gov/niosh/docs/2001-111/"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "agency guidance",
+    "id": "P43-S17",
+    "review_date": "2026-11-29",
+    "scope": "Vehicle vibration/shocks and risk control; UK scope",
+    "title": "HSE Whole body vibration",
+    "url": "https://www.hse.gov.uk/vibration/wbv/"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "agency guidance",
+    "id": "P43-S18",
+    "review_date": "2026-11-29",
+    "scope": "Task, load, person and environment, mechanical aids; not universal limit",
+    "title": "HSE agriculture manual handling",
+    "url": "https://www.hse.gov.uk/agriculture/topics/manual-handling.htm"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "paper abstract and public text",
+    "id": "P43-S19",
+    "review_date": "2026-11-29",
+    "scope": "2026 stochastic regional service queues; no reproduction",
+    "title": "Yao et al. An index policy for routing agricultural machinery repairs",
+    "url": "https://doi.org/10.1177/10591478261476256"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "paper abstract",
+    "id": "P43-S20",
+    "review_date": "2026-11-29",
+    "scope": "Location, districting, mileage, uncertain service load",
+    "title": "Zhang et al. Designing a robust sustainable service network for agricultural machinery maintenance",
+    "url": "https://doi.org/10.1111/itor.13579"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "paper public sections",
+    "id": "P43-S21",
+    "review_date": "2026-11-29",
+    "scope": "Seasonal parts, work orders, maintenance resources",
+    "title": "Review of Fault Diagnosis and Intelligent Operations and Maintenance for Agricultural Machinery",
+    "url": "https://www.mdpi.com/1424-8220/26/17/5679"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "catalogue scope",
+    "id": "P43-S22",
+    "review_date": "2026-11-29",
+    "scope": "Asset management system requirements; licensed text not reviewed",
+    "title": "ISO 55001:2024",
+    "url": "https://www.iso.org/standard/83054.html"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "catalogue",
+    "id": "P43-S23",
+    "review_date": "2026-11-29",
+    "scope": "55012 competence and 55013 data guidance",
+    "title": "ISO TC251 catalogue",
+    "url": "https://www.iso.org/committee/604321/x/catalogue/"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "catalogue scope",
+    "id": "P43-S24",
+    "review_date": "2026-11-29",
+    "scope": "Lifecycle costing; confirmed 2024",
+    "title": "ISO 15686-5:2017",
+    "url": "https://www.iso.org/standard/61148.html"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "catalogue scope",
+    "id": "P43-S25",
+    "review_date": "2026-11-29",
+    "scope": "Under publication at review date; not final in-force claim",
+    "title": "ISO 15686-1 edition 3",
+    "url": "https://www.iso.org/standard/85830.html"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "catalogue scope",
+    "id": "P43-S26",
+    "review_date": "2026-11-29",
+    "scope": "Under publication at review date",
+    "title": "ISO 15686-3 edition 2",
+    "url": "https://www.iso.org/standard/85832.html"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "catalogue scope",
+    "id": "P43-S27",
+    "review_date": "2026-11-29",
+    "scope": "Draft, enquiry; not published replacement",
+    "title": "ISO/DIS 55002",
+    "url": "https://www.iso.org/standard/88958.html"
+  }
+]

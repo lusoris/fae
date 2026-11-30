@@ -1,0 +1,344 @@
+[
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "ModHub author description",
+    "id": "P44-S01",
+    "review_date": "2026-11-29",
+    "scope": "Demand-driven stock distribution; multiple output modes; physical carriage and runtime ownership unverified.",
+    "title": "Distribution Redux 1.1.0.0",
+    "url": "https://www.farming-simulator.com/mod.php?lang=en&mod_id=365583&title=fs2025"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "ModHub author description",
+    "id": "P44-S02",
+    "review_date": "2026-11-29",
+    "scope": "Price history, stock, route-cost estimates and market recommendations; not independently benchmarked.",
+    "title": "Market Price Helper",
+    "url": "https://farming-simulator.com/mod.php?mod_id=362332&title=fs2025"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "ModHub author description",
+    "id": "P44-S03",
+    "review_date": "2026-11-29",
+    "scope": "Bulk loading, pallet ownership, offers and paid invoices; requires Invoices; author restricts redistribution/modification.",
+    "title": "Invoices - Production Sales 1.0.0.0",
+    "url": "https://www.farming-simulator.com/mod.php?country=jp&lang=en&mod_id=373258"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "ModHub author description",
+    "id": "P44-S04",
+    "review_date": "2026-11-29",
+    "scope": "Combined sale, purchase, repair and multi-type interfaces; no installed behavior established.",
+    "title": "Wholesale 1.0.0.0",
+    "url": "https://www.farming-simulator.com/mod.php?mod_id=306156&title=fs2025"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "ModHub author description",
+    "id": "P44-S05",
+    "review_date": "2026-11-29",
+    "scope": "Bale, pallet and trailer sale; contract crops and DLC expansion; capacity/demand semantics untested.",
+    "title": "Wholesale Market 1.0.0.1",
+    "url": "https://www.farming-simulator.com/mod.php?mod_id=307818&title=fs2025"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "API documentation",
+    "id": "P44-S06",
+    "review_date": "2026-11-29",
+    "scope": "SellingStation extends UnloadingStation; type capabilities and load/save methods; not permission or runtime qualification.",
+    "title": "GIANTS SellingStation LUADOC v1.20",
+    "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=1&class=109&version=script"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "API documentation",
+    "id": "P44-S07",
+    "review_date": "2026-11-29",
+    "scope": "Returned acceptance and conversion ratio; likely overlap phase III; no direct mutation in planner.",
+    "title": "GIANTS UnloadTrigger LUADOC v1.20",
+    "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=1&class=129&version=script"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "Agency publication landing page",
+    "id": "P44-S08",
+    "review_date": "2026-11-29",
+    "scope": "Aggregation and distribution access to institutional and retail markets.",
+    "title": "USDA Regional Food Hub Resource Guide",
+    "url": "https://www.ams.usda.gov/publications/content/regional-food-hub-resource-guide"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "Agency guidance",
+    "id": "P44-S09",
+    "review_date": "2026-11-29",
+    "scope": "Food hub, cooperative and aggregation resources.",
+    "title": "USDA Aggregating, Processing and Distributing",
+    "url": "https://www.ams.usda.gov/services/local-regional/food-sector/aggregating-and-distribution"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "Agency data catalogue",
+    "id": "P44-S10",
+    "review_date": "2026-11-29",
+    "scope": "Selected regional market prices and volumes across direct, auction, hub, retail and institutional markets.",
+    "title": "USDA Local and Regional Food Market News",
+    "url": "https://www.ams.usda.gov/market-news/local-regional-food"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "Agency data catalogue",
+    "id": "P44-S11",
+    "review_date": "2026-11-29",
+    "scope": "Farmers markets, CSA, hubs and on-farm outlets; incomplete listing, not guaranteed capacity.",
+    "title": "USDA Local Food Directories",
+    "url": "https://www.ams.usda.gov/services/local-regional/food-directories-listings"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "Agency API documentation",
+    "id": "P44-S12",
+    "review_date": "2026-11-29",
+    "scope": "Candidate market evidence provider; no authenticated requests made.",
+    "title": "MyMarketNews API",
+    "url": "https://mymarketnews.ams.usda.gov/mymarketnews-api"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "Agency data catalogue",
+    "id": "P44-S13",
+    "review_date": "2026-11-29",
+    "scope": "Price, production, trade, sector dashboard and API documentation; regional not local price oracle.",
+    "title": "EU agri-food markets portal",
+    "url": "https://agridata.ec.europa.eu/extensions/DataPortal/agricultural_markets.html"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "Agency data catalogue",
+    "id": "P44-S14",
+    "review_date": "2026-11-29",
+    "scope": "Differentiates input and producer/processor/consumer indices; not monetary spot quotes.",
+    "title": "EU agri-food chain indices",
+    "url": "https://agridata.ec.europa.eu/extensions/dataportal/food-chain.html"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "Policy brief, 19 October 2026",
+    "id": "P44-S15",
+    "review_date": "2026-11-29",
+    "scope": "Fertiliser and shared supply-chain vulnerabilities; diversification depends on routes, shipment timing and substitution.",
+    "title": "OECD Agricultural resilience and food security in an interconnected world",
+    "url": "https://doi.org/10.1787/daa053c8-en"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "Policy paper abstract",
+    "id": "P44-S16",
+    "review_date": "2026-11-29",
+    "scope": "Resilience includes availability, affordability, livelihoods and environmental objectives; trade can pool risk.",
+    "title": "OECD Towards resilient food systems",
+    "url": "https://doi.org/10.1787/f7998e46-en"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "Agency overview",
+    "id": "P44-S17",
+    "review_date": "2026-11-29",
+    "scope": "Crisis coordination, market transparency and preparedness; not local emergency authority.",
+    "title": "EU Agri-food supply chain / EFSCM",
+    "url": "https://agriculture.ec.europa.eu/common-agricultural-policy/agri-food-supply-chain_en"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "Agency data catalogue",
+    "id": "P44-S18",
+    "review_date": "2026-11-29",
+    "scope": "Monitoring, alert and qualitative assessment sources have different update frequencies.",
+    "title": "EU Food supply and security dashboard",
+    "url": "https://agridata.ec.europa.eu/extensions/DataPortal/food-supply-security.html"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "Standards catalogue",
+    "id": "P44-S19",
+    "review_date": "2026-11-29",
+    "scope": "Published edition and amendment relationship; continuity management; full licensed text not reviewed.",
+    "title": "ISO 22301:2019",
+    "url": "https://www.iso.org/standard/75106.html"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "Standards catalogue",
+    "id": "P44-S20",
+    "review_date": "2026-11-29",
+    "scope": "Climate action amendment; catalogue only.",
+    "title": "ISO 22301:2019/Amd 1:2024",
+    "url": "https://www.iso.org/standard/88412.html?browse=ics"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "Draft standards catalogue",
+    "id": "P44-S21",
+    "review_date": "2026-11-29",
+    "scope": "Under development; not a published replacement.",
+    "title": "ISO/CD 22301",
+    "url": "https://www.iso.org/standard/93606.html"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "2025 review abstract",
+    "id": "P44-S22",
+    "review_date": "2026-11-29",
+    "scope": "Discrete-event simulation for inventory age, stochastic demand and issuance/reorder policy evaluation.",
+    "title": "Staff and Mustafee, DES for perishable inventory management",
+    "url": "https://doi.org/10.1177/00375497251334387"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "2015 research abstract",
+    "id": "P44-S23",
+    "review_date": "2026-11-29",
+    "scope": "Joint inventory/route/perishability/fuel under chance constraints; case-specific, no reproduction.",
+    "title": "Soysal et al., perishable inventory routing under demand uncertainty",
+    "url": "https://doi.org/10.1016/j.ijpe.2015.03.008"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "2024 research abstract",
+    "id": "P44-S24",
+    "review_date": "2026-11-29",
+    "scope": "Robust model, decomposition and heuristic candidates; compare held-out scenarios, no numerical claims imported.",
+    "title": "He et al., robust perishable inventory routing",
+    "url": "https://doi.org/10.3934/jimo.2024024"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "2024 research abstract",
+    "id": "P44-S25",
+    "review_date": "2026-11-29",
+    "scope": "Risk-averse procurement, inventory and chance constraints; model comparison candidate.",
+    "title": "Pathy and Rahimian, value of risk aversion in perishable supply chains",
+    "url": "https://doi.org/10.1007/s10589-024-00593-5"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "Standards organization guidance",
+    "id": "P44-S26",
+    "review_date": "2026-11-29",
+    "scope": "Returnable assets and pool tracking; identifier is not ownership or hygiene proof.",
+    "title": "GS1 GRAI logistics",
+    "url": "https://support.gs1.org/support/solutions/articles/43000734292-what-is-the-main-use-of-global-returnable-asset-identifier-grai-in-gs1-transport-logistics-"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "Standards organization glossary",
+    "id": "P44-S27",
+    "review_date": "2026-11-29",
+    "scope": "Asset type plus optional serial; physical identity/instance tracking requires appropriate granularity.",
+    "title": "GS1 GRAI glossary",
+    "url": "https://ref.gs1.org/glossary/grai"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "Legal act landing/text",
+    "id": "P44-S28",
+    "review_date": "2026-11-29",
+    "scope": "PPWR scope; specific obligations, exceptions and dates require article-level legal review.",
+    "title": "Regulation EU 2025/40",
+    "url": "https://eur-lex.europa.eu/eli/reg/2025/40/oj"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "Agency overview",
+    "id": "P44-S29",
+    "review_date": "2026-11-29",
+    "scope": "In force 2025-02-11; applies from 2026-08-12, individual provisions may have different dates.",
+    "title": "EC PPWR overview",
+    "url": "https://environment.ec.europa.eu/topics/waste-and-recycling/packaging-waste_en"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "Commission notice 2026-06-10",
+    "id": "P44-S30",
+    "review_date": "2026-11-29",
+    "scope": "Interpretation guidance, not a separate binding replacement for regulation.",
+    "title": "EC PPWR guidance C/2026/3084",
+    "url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=OJ%3AC_202603084"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "2019 research abstract and method excerpts",
+    "id": "P44-S31",
+    "review_date": "2026-11-29",
+    "scope": "Italian crate scenarios: production, washing, replacement and rotations; no universal break-even.",
+    "title": "Tua et al., LCA of reusable plastic crates",
+    "url": "https://doi.org/10.3390/resources8020110"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "2021 research article title and method excerpt",
+    "id": "P44-S32",
+    "review_date": "2026-11-29",
+    "scope": "Hygiene and LCA need distinct evidence; not a sanitation protocol.",
+    "title": "RPC fresh produce cross-contamination case study",
+    "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC8228333/"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "2024 study abstract",
+    "id": "P44-S33",
+    "review_date": "2026-11-29",
+    "scope": "Circularity indicators and LCA can disagree due to boundaries; study-specific results.",
+    "title": "Circularity and sustainability of single-use and reusable crates",
+    "url": "https://doi.org/10.1016/j.fpsl.2024.101391"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "Agency methodology overview",
+    "id": "P44-S34",
+    "review_date": "2026-11-29",
+    "scope": "Harvest through before retail; change relative to reference year, not simple waste mass.",
+    "title": "FAO Food Loss Index measurement",
+    "url": "https://www.fao.org/platform-food-loss-waste/food-loss/food-loss-measurement/en"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "Agency report landing/abstract",
+    "id": "P44-S35",
+    "review_date": "2026-11-29",
+    "scope": "Retail, food service, household measurement; no complete report analysis.",
+    "title": "UNEP Food Waste Index Report 2024",
+    "url": "https://wedocs.unep.org/items/dbe2cd4c-8384-4636-8359-5847f42b9711"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "Agency guidance",
+    "id": "P44-S36",
+    "review_date": "2026-11-29",
+    "scope": "Prevention, donation, upcycling and eligible recovery; US environmental prioritization, not legal authorization.",
+    "title": "EPA Wasted Food Scale",
+    "url": "https://www.epa.gov/sustainable-management-food/wasted-food-scale"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "Agency report overview",
+    "id": "P44-S37",
+    "review_date": "2026-11-29",
+    "scope": "Environmental pathway evidence with US scope, context-specific boundaries.",
+    "title": "EPA From Field to Bin",
+    "url": "https://www.epa.gov/land-research/field-bin-environmental-impacts-us-food-waste-management-pathways"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "Agency overview",
+    "id": "P44-S38",
+    "review_date": "2026-11-29",
+    "scope": "Disease risks and resource potential; classification and lawful destination separate from planner preference.",
+    "title": "EC Animal by-products",
+    "url": "https://food.ec.europa.eu/food-safety/animal-products_en"
+  }
+]

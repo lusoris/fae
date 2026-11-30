@@ -1,0 +1,142 @@
+[
+  {
+    "acceptance": "Two inputs split and mix; transitive recall finds all known descendants and shipped receipts; unrelated lots unaffected. Unknown segregation yields conservative hold.",
+    "evidence_required": "synthetic plus FS25 observations",
+    "gate": "Lot split/merge lineage",
+    "id": "P43-G01",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Replay duplicate/late/out-of-order receipts; no mass or custody duplication; corrections preserve audit trail.",
+    "evidence_required": "runtime fault injection",
+    "gate": "Receipt idempotency and correction",
+    "id": "P43-G02",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Mix, convert, dry, package and reject with explicit units; accounted balance or unknown residual; no teleport or virtual stock.",
+    "evidence_required": "game and independent fixture",
+    "gate": "Mass basis",
+    "id": "P43-G03",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Hold/release/withdrawal independent of physical location; no release by forecast or unauthorized user; never send real notifications in sim.",
+    "evidence_required": "authorization and runtime tests",
+    "gate": "Disposition and authority",
+    "id": "P43-G04",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Separate jurisdiction, commodity, actor, operation and effective edition; unknown applicability unresolved.",
+    "evidence_required": "qualified legal and food safety review",
+    "gate": "Regulatory scoping",
+    "id": "P43-G05",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "EPCIS mapping preserves lot/aggregation, business and observed times, correction, sensor source and uncertainty.",
+    "evidence_required": "schema and interoperability tests",
+    "gate": "Exchange semantics",
+    "id": "P43-G06",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Out-of-range product, organism, temperature, pH, water activity, missing or miscalibrated sensor reject prediction; never certify safety.",
+    "evidence_required": "held-out food-specific data and qualified validation",
+    "gate": "Model admissibility",
+    "id": "P43-G07",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Inspect actual mod version/config; storage/door/trigger/power/time behavior, persistence, multiplayer; visual asset never proof of thermal model.",
+    "evidence_required": "installed FS25",
+    "gate": "Cold-store/reefer census",
+    "id": "P43-G08",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Air/product/enclosure temperatures and thermal vs electric power; residual and timestep convergence; freezing/latent effects separate.",
+    "evidence_required": "reference model and calibrated physical data",
+    "gate": "Thermal energy closure",
+    "id": "P43-G09",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Door event, outage, ambient shift, overload and delayed arrival; nonzero product lag; unknown state not fresh or safe.",
+    "evidence_required": "synthetic then measured data",
+    "gate": "Outage and quality",
+    "id": "P43-G10",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Reject incompatible thermal, humidity, atmosphere and hygiene requirements; inventory physically assigned.",
+    "evidence_required": "qualified commodity dataset",
+    "gate": "Co-loading",
+    "id": "P43-G11",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "FIFO/FEFO/route baselines vs joint plan with common observations and service constraints; cost, energy, wait, lost quality and false acceptance.",
+    "evidence_required": "held-out scenarios",
+    "gate": "Dispatch comparisons",
+    "id": "P43-G12",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Separate thermal duty from electricity and usable condenser heat; no heat credit beyond simultaneous compatible demand.",
+    "evidence_required": "energy balance fixture",
+    "gate": "Heat recovery",
+    "id": "P43-G13",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Distinguish simulated exposure from measured physical weighted vibration, grip, reach, posture, duration and conditions; no health inference.",
+    "evidence_required": "qualified human factors evaluation",
+    "gate": "Ergonomic evidence",
+    "id": "P43-G14",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Manual claim, guidance, no forced shift or rest, controls handover and no duplicate work; native effect authoritative.",
+    "evidence_required": "FS25 input devices and multiplayer",
+    "gate": "Player freedom",
+    "id": "P43-G15",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Skill, parts, tool, travel and shift constraints; exact small oracle and disruption; compare weighted downtime/FCFS/nearest.",
+    "evidence_required": "synthetic then held-out traces",
+    "gate": "Service dispatch",
+    "id": "P43-G16",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Only verified effect; no virtual repair or unsafe autonomous service; component history and return-to-service evidence.",
+    "evidence_required": "runtime and qualified real process",
+    "gate": "Repair authorization",
+    "id": "P43-G17",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Common duty/horizon, nominal vs real costs, discount, failure and salvage sensitivity; no double-count emissions/energy; approval gate.",
+    "evidence_required": "independent spreadsheet/model reference",
+    "gate": "Lifecycle accounting",
+    "id": "P43-G18",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "No redistributed commodity dataset, standards, proprietary mod or model without verified terms; external qualification separately.",
+    "evidence_required": "license and build audit",
+    "gate": "Dependency and data rights",
+    "id": "P43-G19",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Match all staged IDs to v0.42; preserve original IDs and evidence; no saturation or closure claim until required passes.",
+    "evidence_required": "actual parent archive",
+    "gate": "Merge and discovery",
+    "id": "P43-G20",
+    "status": "proposed_not_closed"
+  }
+]

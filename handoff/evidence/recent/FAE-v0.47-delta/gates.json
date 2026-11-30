@@ -1,0 +1,149 @@
+[
+  {
+    "acceptance": "Native/PF/each water mod and combinations; actual pump/levee behavior, state and save/reload",
+    "evidence_required": "Runtime",
+    "gate": "Installed water capabilities",
+    "id": "P47-G01",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Observe tanker fill, unload, paddy levels, partial delivery and disconnect; no phantom debit",
+    "evidence_required": "Runtime",
+    "gate": "Physical water custody",
+    "id": "P47-G02",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Player retains ordinary operation, cancel, handback and reservations without concurrent write",
+    "evidence_required": "Runtime",
+    "gate": "Manual authority",
+    "id": "P47-G03",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Verify objects before using as hydraulic barriers; unknown no effect claim",
+    "evidence_required": "Runtime / geometry",
+    "gate": "Hydraulic vs visual terrain",
+    "id": "P47-G04",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "DEM support, flats, sinks, hydro-enforcement, CRS and observed crossings; synthetic and site cases",
+    "evidence_required": "Geospatial",
+    "gate": "Catchment geometry",
+    "id": "P47-G05",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Signed flux reconciliation and explicit stock changes; no duplicate exchange on retry",
+    "evidence_required": "Synthetic then coupled benchmark",
+    "gate": "Multiscale control volume",
+    "id": "P47-G06",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Impulse, dry and wet initial states, tail/terminal water, timestep convergence, nonnegative stocks",
+    "evidence_required": "Synthetic and held-out gauge events",
+    "gate": "Runoff routing",
+    "id": "P47-G07",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Stage-storage and outflow constraints, overflow, failed gate, emergency manual authority",
+    "evidence_required": "Reference model / runtime",
+    "gate": "Storage operation",
+    "id": "P47-G08",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Compare full downstream hydrographs; blind delay negative control, uncertainty and peak timing",
+    "evidence_required": "Synthetic then independent reference",
+    "gate": "Distributed peak coordination",
+    "id": "P47-G09",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Qualify groundwater response and time/quality of recovery; distinguish unsaturated store and aquifer",
+    "evidence_required": "Hydrogeology / model validation",
+    "gate": "Recharge and baseflow",
+    "id": "P47-G10",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Unknown source segregated; constituent balance, destination-specific validity and no dilution loophole",
+    "evidence_required": "Reference / policy",
+    "gate": "Quality and eligibility",
+    "id": "P47-G11",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Delay and recoverability explicit; correct depletion boundary and stock delta; rebound stress",
+    "evidence_required": "Synthetic / measured catchment",
+    "gate": "Return flow accounting",
+    "id": "P47-G12",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Reject infeasible policies; approved priorities, no negative inventory, minimum and terminal reserve",
+    "evidence_required": "Synthetic / jurisdiction review",
+    "gate": "Minimum flow and allocation",
+    "id": "P47-G13",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "As-of issue time, scenario seed, no future observations in online policy; perfect-foresight bound labelled",
+    "evidence_required": "Forecast replay",
+    "gate": "Forecast provenance",
+    "id": "P47-G14",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Hold out years and connected basin groups; assess high-flow, low-flow, timing, volume and uncertainty",
+    "evidence_required": "Dataset / reference",
+    "gate": "Calibration and independent test",
+    "id": "P47-G15",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "No invented field-scale certainty from regional products; spatial and temporal support explicit",
+    "evidence_required": "Geospatial / metadata",
+    "gate": "Data resolution",
+    "id": "P47-G16",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Geometry cannot grant water abstraction or shared infrastructure control; unknown blocks commit",
+    "evidence_required": "Permissions / jurisdiction",
+    "gate": "Cross-parcel rights",
+    "id": "P47-G17",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Loss of power, blocked drain, exhausted capacity and stale sensor; distinguish prediction and observed closure",
+    "evidence_required": "Fault injection",
+    "gate": "Operational resilience",
+    "id": "P47-G18",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Pinned external versions and features, SWAT+ 62.0.1 water allocation excluded",
+    "evidence_required": "Dependency qualification",
+    "gate": "Provider version eligibility",
+    "id": "P47-G19",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Measure CPU, memory, deterministic replay, latency; local game unaffected by failed optional model",
+    "evidence_required": "Runtime / benchmark",
+    "gate": "Performance and degradation",
+    "id": "P47-G20",
+    "status": "proposed_not_closed"
+  },
+  {
+    "acceptance": "Separate game, shadow and independently reviewed real-world analysis; no physical commands or real design approval",
+    "evidence_required": "Boundary review",
+    "gate": "No real actuation or certification",
+    "id": "P47-G21",
+    "status": "proposed_not_closed"
+  }
+]

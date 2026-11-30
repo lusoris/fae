@@ -1,0 +1,56 @@
+[
+  {
+    "classification": "Material refinement candidate",
+    "evidence": "P48-S01–04,S07,S14; earlier geospatial and player authority contracts; P46-C03",
+    "id": "P48-F01",
+    "limitation": "No global novelty claim; earlier G13/lease records unavailable.",
+    "requirement": "Native/provider-confirmed action scope, actor, effective interval, status and revision; owner is not automatic operator; pending offer may change access; recheck while executing.",
+    "title": "Temporal operational rights for land and production assets",
+    "tracks": "G13/G23/G26/G34/G36"
+  },
+  {
+    "classification": "Material refinement candidate",
+    "evidence": "P48-S05,S08; XLIV material and commerce research",
+    "id": "P48-F02",
+    "limitation": "Existing contract semantics likely overlap; retain a concrete test instead of a new ledger.",
+    "requirement": "Physical delivered quantity, native credited quantity, outstanding liability and settlement receipt separate; deadline/cancel/restart may change obligations, not past observed effects.",
+    "title": "Obligation and physical custody independent from contractual settlement",
+    "tracks": "G12/G13/G20/G26/G36"
+  },
+  {
+    "classification": "Material refinement candidate",
+    "evidence": "P48-S01–04; 48-facility-and-map-contract.md",
+    "id": "P48-F03",
+    "limitation": "Provider bundle atomicity claim is documentary, not runtime evidence.",
+    "requirement": "Offer/revision/acceptance, native actual state, cost and rights changes observed separately; do not assume atomicity or grant access until confirmed; partial transaction reconciliation.",
+    "title": "Negotiated bundles and pending tenancy transitions",
+    "tracks": "G12/G13/G26/G34"
+  },
+  {
+    "classification": "Concrete probe refinement",
+    "evidence": "P48-S05–06,S08; gameplay-discovery.json",
+    "id": "P48-F04",
+    "limitation": "Most operation primitives already present; no new canonical job class asserted.",
+    "requirement": "Lost cargo, vehicle transfer/transport, riding, field heaps, animal dealer and partial success threshold; each actual provider disposition manual/observe/assist/auto/unsupported.",
+    "title": "Generic mission semantics for unusual jobs",
+    "tracks": "G01/G05/G21/G35"
+  },
+  {
+    "classification": "Existing requirement confirmed",
+    "evidence": "P48-S12–14; 47/48/49/59 recovered documents",
+    "id": "P48-F05",
+    "limitation": "Not a newly discovered concept; already explicit in Phase XII and twin proposal.",
+    "requirement": "Never interpret editor-supported or visually correct as real map authority; stale revision, protected layer, partial edit and unrelated independent change tests.",
+    "title": "Separate live edit, offline package and real-farm branch rebase",
+    "tracks": "G08/G23/G29/G32"
+  },
+  {
+    "classification": "Existing evidence blocker confirmed",
+    "evidence": "P48-S07–11; early runtime and source audit",
+    "id": "P48-F06",
+    "limitation": "Rechecked version gap, not a new source of gameplay compatibility.",
+    "requirement": "TestRunner packaging result, public docs, installed mod/game version and runtime function semantics are distinct; classify missing provider/unknown.",
+    "title": "Build-specific documentary and actual capability evidence",
+    "tracks": "G01/G02/G03/G31"
+  }
+]

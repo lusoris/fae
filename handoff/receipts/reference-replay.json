@@ -1,0 +1,36 @@
+{
+  "references": [
+    {
+      "phase": 43,
+      "exit": 0,
+      "exact_json_match": true,
+      "scope": "synthetic reference only"
+    },
+    {
+      "phase": 44,
+      "exit": 0,
+      "exact_json_match": true,
+      "scope": "synthetic reference only"
+    },
+    {
+      "phase": 45,
+      "exit": 0,
+      "exact_json_match": true,
+      "scope": "synthetic reference only"
+    },
+    {
+      "phase": 46,
+      "exit": 0,
+      "exact_json_match": true,
+      "scope": "synthetic reference only"
+    },
+    {
+      "phase": 47,
+      "exit": 0,
+      "exact_json_match": true,
+      "scope": "synthetic reference only"
+    }
+  ],
+  "passed": 5,
+  "total": 5
+}

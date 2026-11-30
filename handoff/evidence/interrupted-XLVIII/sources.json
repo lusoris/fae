@@ -1,0 +1,128 @@
+[
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "ModHub description",
+    "id": "P48-S01",
+    "review_date": "2026-11-30",
+    "scope": "MP ownership, leases, negotiations and parcel bundles; actual rights/settlement unknown",
+    "title": "Farmland Marketplace",
+    "url": "https://www.farming-simulator.com/mod.php?mod_id=369241&title=fs2025"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "ModHub description",
+    "id": "P48-S02",
+    "review_date": "2026-11-30",
+    "scope": "v1.0.0.0, 17 Nov 2026; fields and placed factories, player/NPC, pending offers and tenancy; locale describes lessor access lost when seeking tenant; probe rather than infer.",
+    "title": "Advanced Leasing System",
+    "url": "https://www.farming-simulator.com/mod.php?mod_id=374222&title=fs2025"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "ModHub description",
+    "id": "P48-S03",
+    "review_date": "2026-11-30",
+    "scope": "v1.0.0.1, 13 Nov 2025; monthly fee, configurable minimum term; no inspected source.",
+    "title": "Field Leasing",
+    "url": "https://www.farming-simulator.com/mod.php?mod_id=338381&title=fs2025"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "ModHub description",
+    "id": "P48-S04",
+    "review_date": "2026-11-30",
+    "scope": "v1.0.0.1, 29 Jun 2026; passive NPC lease, termination and payments, PF fix; no physical NPC work inferred.",
+    "title": "Rent Your Field",
+    "url": "https://www.farming-simulator.com/mod.php?mod_id=356641&title=fs2025"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "ModHub description",
+    "id": "P48-S05",
+    "review_date": "2026-11-30",
+    "scope": "v1.0.3.0, 19 Jun 2026; deadline, fixed price, missing-product liabilities; changelog documents save/load and completion regressions.",
+    "title": "Supply & Transport Contracts",
+    "url": "https://www.farming-simulator.com/mod.php?mod_id=311954&title=fs2025"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "ModHub description",
+    "id": "P48-S06",
+    "review_date": "2026-11-30",
+    "scope": "v1.0.0.6, 27 Apr 2026; optional mission variants, animal dealer, heap, lost cargo, vehicle transfer; map/dependency limits.",
+    "title": "Additional-Contracts",
+    "url": "https://www.farming-simulator.com/mod.php?mod_id=328503&title=fs2025"
+  },
+  {
+    "canonical_match": "S209 recheck",
+    "evidence_type": "official API documentation",
+    "id": "P48-S07",
+    "review_date": "2026-11-30",
+    "scope": "v1.20.0.0 documents access and ownership functions separately; installed behavior not established.",
+    "title": "FarmlandManager LUADOC",
+    "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=25&class=214&version=engine"
+  },
+  {
+    "canonical_match": "S380 recheck",
+    "evidence_type": "official API documentation",
+    "id": "P48-S08",
+    "review_date": "2026-11-30",
+    "scope": "v1.20.0.0 documents work allowed, mission IDs and state; no authority to force completion.",
+    "title": "MissionManager LUADOC",
+    "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=59&class=561&version=script"
+  },
+  {
+    "canonical_match": "S470 / S96–S98 family recheck",
+    "evidence_type": "official tool catalogue",
+    "id": "P48-S09",
+    "review_date": "2026-11-30",
+    "scope": "Editor 10.0.14 FS25 1.24.0+, TestRunner 0.9.24 FS25 1.25.1+ on Windows; no runtime qualification.",
+    "title": "GIANTS downloads",
+    "url": "https://gdn.giants-software.com/downloads.php"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "official update catalogue",
+    "id": "P48-S10",
+    "review_date": "2026-11-30",
+    "scope": "Lists game 1.25.1.0 dated 3 Nov 2026; actual installation unknown.",
+    "title": "FS25 update index",
+    "url": "https://farming-simulator.com/updates.php?country=de&lang=de"
+  },
+  {
+    "canonical_match": "earlier DLC family recheck",
+    "evidence_type": "official content catalogue",
+    "id": "P48-S11",
+    "review_date": "2026-11-30",
+    "scope": "Vredo Mar 24, SKY Jun 30, Beans & Alpacas Oct 27 2026; entitlement and installed actions unknown.",
+    "title": "Year 2 Season Pass",
+    "url": "https://www.farming-simulator.com/dlc-detail.php?country=us&lang=en"
+  },
+  {
+    "canonical_match": "S463 recheck",
+    "evidence_type": "ModHub description",
+    "id": "P48-S12",
+    "review_date": "2026-11-30",
+    "scope": "v1.0.0.0, 5 Nov 2026; selected fixed objects movable, protected categories, admin restriction; prior source S463.",
+    "title": "Universal Map Editor",
+    "url": "https://www.farming-simulator.com/mod.php?mod_id=374981&title=fs2025"
+  },
+  {
+    "canonical_match": "S464 recheck",
+    "evidence_type": "public README",
+    "id": "P48-S13",
+    "review_date": "2026-11-30",
+    "scope": "Map templates and DTM/OSM inputs; prior S464; retired original per earlier research, forks not automatically qualified.",
+    "title": "Maps4FS historical repository",
+    "url": "https://github.com/ZenJakey/maps4fs"
+  },
+  {
+    "canonical_match": "unresolved",
+    "evidence_type": "official standard scope",
+    "id": "P48-S14",
+    "review_date": "2026-11-30",
+    "scope": "Land parcels, interests/easements, survey, terrain, roads/rail and facilities; initial release does not cover wet infrastructure encoding.",
+    "title": "OGC LandInfra / InfraGML",
+    "url": "https://www.ogc.org/standards/infragml/"
+  }
+]

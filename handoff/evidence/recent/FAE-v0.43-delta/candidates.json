@@ -1,0 +1,254 @@
+[
+  {
+    "authority": "read only",
+    "canonical_match": "unresolved",
+    "domain": "material",
+    "id": "P43-C01",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Observe/record product lot temperature and quality",
+    "required_evidence": "sensor, lot, time, unit, method"
+  },
+  {
+    "authority": "native or manual evidence",
+    "canonical_match": "unresolved",
+    "domain": "material",
+    "id": "P43-C02",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Receive and identify lot",
+    "required_evidence": "custody, location, quantity, lot"
+  },
+  {
+    "authority": "verified optional extension or physical process",
+    "canonical_match": "unresolved",
+    "domain": "material",
+    "id": "P43-C03",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Precool harvested lot",
+    "required_evidence": "product temperature, capacity and transfer"
+  },
+  {
+    "authority": "verified operation or advisory",
+    "canonical_match": "unresolved",
+    "domain": "material",
+    "id": "P43-C04",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Wash, sort or grade lot",
+    "required_evidence": "input/output lineage, quantity and grade"
+  },
+  {
+    "authority": "verified physical operation",
+    "canonical_match": "unresolved",
+    "domain": "material",
+    "id": "P43-C05",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Pack/repack/aggregate/disaggregate lot",
+    "required_evidence": "container membership and genealogy"
+  },
+  {
+    "authority": "existing processing capability",
+    "canonical_match": "unresolved",
+    "domain": "material",
+    "id": "P43-C06",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Transform or mix lots",
+    "required_evidence": "inputs, outputs, conversion and loss"
+  },
+  {
+    "authority": "explicit scoped policy",
+    "canonical_match": "unresolved",
+    "domain": "quality",
+    "id": "P43-C07",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Place batch on hold",
+    "required_evidence": "disposition, evidence, reason"
+  },
+  {
+    "authority": "authorized manual review",
+    "canonical_match": "unresolved",
+    "domain": "quality",
+    "id": "P43-C08",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Review/release held batch",
+    "required_evidence": "verified evidence; no model release"
+  },
+  {
+    "authority": "read-only proposal",
+    "canonical_match": "unresolved",
+    "domain": "quality",
+    "id": "P43-C09",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Trace and propose withdrawal",
+    "required_evidence": "descendant and custody closure"
+  },
+  {
+    "authority": "approved physical transport",
+    "canonical_match": "unresolved",
+    "domain": "quality",
+    "id": "P43-C10",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Return/reconcile rejected goods",
+    "required_evidence": "receipt, actual state"
+  },
+  {
+    "authority": "approved physical operation",
+    "canonical_match": "unresolved",
+    "domain": "quality",
+    "id": "P43-C11",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Dispose/divert rejected or surplus batch",
+    "required_evidence": "destination eligibility, no invented stock"
+  },
+  {
+    "authority": "advisory or approved verified extension",
+    "canonical_match": "unresolved",
+    "domain": "cold_chain",
+    "id": "P43-C12",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Reserve cold-store chamber and setpoint policy",
+    "required_evidence": "product compatibility, thermal power"
+  },
+  {
+    "authority": "advisory or verified extension",
+    "canonical_match": "unresolved",
+    "domain": "cold_chain",
+    "id": "P43-C13",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Precondition reefer and reserve dock power",
+    "required_evidence": "energy, capacity, actual connection"
+  },
+  {
+    "authority": "native motion; optional shadow thermal state",
+    "canonical_match": "unresolved",
+    "domain": "cold_chain",
+    "id": "P43-C14",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Transport refrigerated load",
+    "required_evidence": "route, receipts, product exposure"
+  },
+  {
+    "authority": "verified physical transfer",
+    "canonical_match": "unresolved",
+    "domain": "cold_chain",
+    "id": "P43-C15",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Transfer goods between thermal zones",
+    "required_evidence": "door and transit observations"
+  },
+  {
+    "authority": "proposal; verified operations only",
+    "canonical_match": "unresolved",
+    "domain": "cold_chain",
+    "id": "P43-C16",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Respond to outage or temperature deviation",
+    "required_evidence": "hold, alternate storage, uncertainty"
+  },
+  {
+    "authority": "verified optional extension or manual",
+    "canonical_match": "unresolved",
+    "domain": "cold_chain",
+    "id": "P43-C17",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Schedule defrost and clean storage",
+    "required_evidence": "availability and hygiene status"
+  },
+  {
+    "authority": "advisory",
+    "canonical_match": "unresolved",
+    "domain": "energy",
+    "id": "P43-C18",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Evaluate condenser heat recovery",
+    "required_evidence": "temperature grade, duty, heat balance"
+  },
+  {
+    "authority": "offer not mandate",
+    "canonical_match": "unresolved",
+    "domain": "ergonomics",
+    "id": "P43-C19",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Select mechanized handling alternative",
+    "required_evidence": "load, aid, access, human choice"
+  },
+  {
+    "authority": "advisory",
+    "canonical_match": "unresolved",
+    "domain": "ergonomics",
+    "id": "P43-C20",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Estimate work exposure and assess task layout",
+    "required_evidence": "units, uncertainty, no inferred health"
+  },
+  {
+    "authority": "approved physical transport",
+    "canonical_match": "unresolved",
+    "domain": "service",
+    "id": "P43-C21",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Dispatch mobile mechanic and parts",
+    "required_evidence": "skill, tools, ETA, shift"
+  },
+  {
+    "authority": "read/verified manual",
+    "canonical_match": "unresolved",
+    "domain": "service",
+    "id": "P43-C22",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Inspect and diagnose asset condition",
+    "required_evidence": "fault evidence and confidence"
+  },
+  {
+    "authority": "approval required",
+    "canonical_match": "unresolved",
+    "domain": "service",
+    "id": "P43-C23",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Reserve substitute/rental/shared equipment",
+    "required_evidence": "availability, capacity, contract"
+  },
+  {
+    "authority": "native/manual or qualified process",
+    "canonical_match": "unresolved",
+    "domain": "service",
+    "id": "P43-C24",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Execute repair or replacement",
+    "required_evidence": "asset condition, parts, isolation/authorization"
+  },
+  {
+    "authority": "authorized verification",
+    "canonical_match": "unresolved",
+    "domain": "service",
+    "id": "P43-C25",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Verify return to service",
+    "required_evidence": "test evidence, disposition"
+  },
+  {
+    "authority": "advisory",
+    "canonical_match": "unresolved",
+    "domain": "lifecycle",
+    "id": "P43-C26",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Evaluate retrofit, replacement or retirement",
+    "required_evidence": "common service level, horizon, cost and uncertainty"
+  },
+  {
+    "authority": "approved physical process",
+    "canonical_match": "unresolved",
+    "domain": "lifecycle",
+    "id": "P43-C27",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Disassemble or recover approved components",
+    "required_evidence": "identity and material genealogy"
+  },
+  {
+    "authority": "verified process",
+    "canonical_match": "unresolved",
+    "domain": "lifecycle",
+    "id": "P43-C28",
+    "merge_status": "candidate_refinement_or_operation",
+    "operation": "Commission/refurbish asset",
+    "required_evidence": "configuration, qualification and acceptance"
+  }
+]

@@ -1,0 +1,6 @@
+# FAE v0.43 — Phase XLIII research supplement
+Date: 2026-11-29. Parent: v0.42 (reported 323 files, 1,074 sources, 394 operations, 42 refinements, 49 supplemental requirements, 767 indexed acceptance requirements, 38 experiments, 18 packages). Parent bytes could not be retrieved in this session; these are inherited checkpoint claims, not revalidated counts. This archive is a delta, NOT a cumulative replacement. No final deduplication or architecture selection.
+
+Read `research.md`, `sources.json`, `candidates.json`, `gates.json`, `contracts.md`, `experiments.py`, `results.json`, `RESUME.md`. `P43-` identifiers are phase-local staging identifiers; no global IDs or counts allocated. Match by URL/DOI, normalized operation effect and acceptance semantics against actual v0.42 before allocating canonical IDs; retain provenance even for duplicates. Do not treat research as implementation, runtime evidence, legal certification or validated food safety prediction. All tests run on synthetic data only. Do not use this research as live food release, occupational safety or machinery control authority.
+
+Reproduce with Python 3 standard library: `python experiments.py > results.json`; compare with `sha256sum -c SHA256SUMS` after regenerating. Checksum list covers all files except itself. No third-party packages, mods, trained models, or licensed standards copied.

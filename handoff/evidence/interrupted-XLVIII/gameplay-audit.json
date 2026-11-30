@@ -1,0 +1,488 @@
+{
+  "category_census_preserved_in": "recovered/gameplay-discovery.json",
+  "counts": {
+    "engine_categories": 33,
+    "feature_candidates": 25,
+    "foundation_categories": 2,
+    "script_categories": 52
+  },
+  "features": [
+    {
+      "audit_probe_axes": [
+        "installed_build_and_provider",
+        "actual_actor_and_authority",
+        "observed_effect_and_custody",
+        "partial_failure_cancel_restart",
+        "manual_or_assisted_fallback"
+      ],
+      "audit_status": "retained_documentary_candidate",
+      "category": "Handtools",
+      "disposition": "assist/manual",
+      "feature": "Chainsaw cutting, carrying, pressure wash, flashlight, horse brush and spray can",
+      "frontier_track": "G05",
+      "id": "manual_tools",
+      "next_probe": "Player controls, reach and native effects; no hidden automated player/avatar simulation.",
+      "runtime_status": "unverified_in_game",
+      "source": "S471",
+      "support_inferred": false
+    },
+    {
+      "audit_probe_axes": [
+        "installed_build_and_provider",
+        "actual_actor_and_authority",
+        "observed_effect_and_custody",
+        "partial_failure_cancel_restart",
+        "manual_or_assisted_fallback"
+      ],
+      "audit_status": "retained_documentary_candidate",
+      "category": "GuidedTour",
+      "disposition": "assist",
+      "feature": "Contextual tutorials and player goals",
+      "frontier_track": "G32",
+      "id": "tour",
+      "next_probe": "Optional onboarding, never mark goals achieved before actual event.",
+      "runtime_status": "unverified_in_game",
+      "source": "S477",
+      "support_inferred": false
+    },
+    {
+      "audit_probe_axes": [
+        "installed_build_and_provider",
+        "actual_actor_and_authority",
+        "observed_effect_and_custody",
+        "partial_failure_cancel_restart",
+        "manual_or_assisted_fallback"
+      ],
+      "audit_status": "retained_documentary_candidate",
+      "category": "Placeables",
+      "disposition": "plan/observe/execute",
+      "feature": "Hive placement, pollination influence, honey pallets",
+      "frontier_track": "G15",
+      "id": "bee",
+      "next_probe": "Influence queries, spawner limits, physical pickup, duplicate effect detection.",
+      "runtime_status": "unverified_in_game",
+      "source": "S472",
+      "support_inferred": false
+    },
+    {
+      "audit_probe_axes": [
+        "installed_build_and_provider",
+        "actual_actor_and_authority",
+        "observed_effect_and_custody",
+        "partial_failure_cancel_restart",
+        "manual_or_assisted_fallback"
+      ],
+      "audit_status": "retained_documentary_candidate",
+      "category": "Boatyard",
+      "disposition": "plan/assist",
+      "feature": "Boatyard purchase and maritime services",
+      "frontier_track": "G19",
+      "id": "boat",
+      "next_probe": "Normal authorized purchase; explicit approval; mooring/servicing discovery.",
+      "runtime_status": "unverified_in_game",
+      "source": "S473",
+      "support_inferred": false
+    },
+    {
+      "audit_probe_axes": [
+        "installed_build_and_provider",
+        "actual_actor_and_authority",
+        "observed_effect_and_custody",
+        "partial_failure_cancel_restart",
+        "manual_or_assisted_fallback"
+      ],
+      "audit_status": "retained_documentary_candidate",
+      "category": "Ferry",
+      "disposition": "coordinate/execute",
+      "feature": "Ferry boarding, movement, exit",
+      "frontier_track": "G04",
+      "id": "ferry",
+      "next_probe": "Check dimensions, load, native activation, route availability, exit confirmation.",
+      "runtime_status": "unverified_in_game",
+      "source": "S474",
+      "support_inferred": false
+    },
+    {
+      "audit_probe_axes": [
+        "installed_build_and_provider",
+        "actual_actor_and_authority",
+        "observed_effect_and_custody",
+        "partial_failure_cancel_restart",
+        "manual_or_assisted_fallback"
+      ],
+      "audit_status": "retained_documentary_candidate",
+      "category": "Ship",
+      "disposition": "observe/coordinate",
+      "feature": "Native ship splines and crossings",
+      "frontier_track": "G19",
+      "id": "ship",
+      "next_probe": "Do not assume drivable or override NPC ship; inspect crossing rules.",
+      "runtime_status": "unverified_in_game",
+      "source": "S144",
+      "support_inferred": false
+    },
+    {
+      "audit_probe_axes": [
+        "installed_build_and_provider",
+        "actual_actor_and_authority",
+        "observed_effect_and_custody",
+        "partial_failure_cancel_restart",
+        "manual_or_assisted_fallback"
+      ],
+      "audit_status": "retained_documentary_candidate",
+      "category": "Missions",
+      "disposition": "plan/assist/execute",
+      "feature": "Contract bidding, acceptance, permitted work, completion and reimbursement",
+      "frontier_track": "G13",
+      "id": "missions",
+      "next_probe": "Mission-specific equipment, deadline, entitlement, cancellation and native settlement.",
+      "runtime_status": "unverified_in_game",
+      "source": "S475",
+      "support_inferred": false
+    },
+    {
+      "audit_probe_axes": [
+        "installed_build_and_provider",
+        "actual_actor_and_authority",
+        "observed_effect_and_custody",
+        "partial_failure_cancel_restart",
+        "manual_or_assisted_fallback"
+      ],
+      "audit_status": "retained_documentary_candidate",
+      "category": "Rollercoaster",
+      "disposition": "observe/manual",
+      "feature": "Leisure and rideable infrastructure",
+      "frontier_track": "G35",
+      "id": "leisure",
+      "next_probe": "Keep rides manual; construction and resupply are separate operation families.",
+      "runtime_status": "unverified_in_game",
+      "source": "S476",
+      "support_inferred": false
+    },
+    {
+      "audit_probe_axes": [
+        "installed_build_and_provider",
+        "actual_actor_and_authority",
+        "observed_effect_and_custody",
+        "partial_failure_cancel_restart",
+        "manual_or_assisted_fallback"
+      ],
+      "audit_status": "retained_documentary_candidate",
+      "category": "Specializations",
+      "disposition": "observe/coordinate",
+      "feature": "Pallet spawning and blocked outputs",
+      "frontier_track": "G20",
+      "id": "pallet_spawn",
+      "next_probe": "Queue real handler; never spawn duplicate or directly relocate goods.",
+      "runtime_status": "unverified_in_game",
+      "source": "S461",
+      "support_inferred": false
+    },
+    {
+      "audit_probe_axes": [
+        "installed_build_and_provider",
+        "actual_actor_and_authority",
+        "observed_effect_and_custody",
+        "partial_failure_cancel_restart",
+        "manual_or_assisted_fallback"
+      ],
+      "audit_status": "retained_documentary_candidate",
+      "category": "Placement",
+      "disposition": "plan/assist",
+      "feature": "Purchase, placement, snapping and clearance",
+      "frontier_track": "G08",
+      "id": "placement",
+      "next_probe": "Draft validation, approval and normal purchase lifecycle.",
+      "runtime_status": "unverified_in_game",
+      "source": "S456",
+      "support_inferred": false
+    },
+    {
+      "audit_probe_axes": [
+        "installed_build_and_provider",
+        "actual_actor_and_authority",
+        "observed_effect_and_custody",
+        "partial_failure_cancel_restart",
+        "manual_or_assisted_fallback"
+      ],
+      "audit_status": "retained_documentary_candidate",
+      "category": "Specializations",
+      "disposition": "plan/assist",
+      "feature": "Bunker extension snapping, storage extensions",
+      "frontier_track": "G08",
+      "id": "bunker_extend",
+      "next_probe": "Verify shared capacities, safe approach, geometry and access.",
+      "runtime_status": "unverified_in_game",
+      "source": "S459",
+      "support_inferred": false
+    },
+    {
+      "audit_probe_axes": [
+        "installed_build_and_provider",
+        "actual_actor_and_authority",
+        "observed_effect_and_custody",
+        "partial_failure_cancel_restart",
+        "manual_or_assisted_fallback"
+      ],
+      "audit_status": "retained_documentary_candidate",
+      "category": "Specializations",
+      "disposition": "plan/execute",
+      "feature": "Husbandry meadow/fences, feeding and animal loading",
+      "frontier_track": "G17",
+      "id": "livestock_meadow",
+      "next_probe": "Pasture geometry and grazing, barriers, native welfare and feed constraints.",
+      "runtime_status": "unverified_in_game",
+      "source": "S97",
+      "support_inferred": false
+    },
+    {
+      "audit_probe_axes": [
+        "installed_build_and_provider",
+        "actual_actor_and_authority",
+        "observed_effect_and_custody",
+        "partial_failure_cancel_restart",
+        "manual_or_assisted_fallback"
+      ],
+      "audit_status": "retained_documentary_candidate",
+      "category": "Specializations",
+      "disposition": "plan/execute",
+      "feature": "Greenhouse water and recipes",
+      "frontier_track": "G16",
+      "id": "greenhouse",
+      "next_probe": "Water, crop output, storage and physical delivery; added model only if installed rules allow.",
+      "runtime_status": "unverified_in_game",
+      "source": "S97",
+      "support_inferred": false
+    },
+    {
+      "audit_probe_axes": [
+        "installed_build_and_provider",
+        "actual_actor_and_authority",
+        "observed_effect_and_custody",
+        "partial_failure_cancel_restart",
+        "manual_or_assisted_fallback"
+      ],
+      "audit_status": "retained_documentary_candidate",
+      "category": "Shop",
+      "disposition": "plan/assist",
+      "feature": "Purchases, configuration, equipment leasing and selling",
+      "frontier_track": "G12",
+      "id": "native_shop",
+      "next_probe": "Explicit spending approvals, actual compatible configuration, no automatic privileged buying.",
+      "runtime_status": "unverified_in_game",
+      "source": "S478",
+      "support_inferred": false
+    },
+    {
+      "audit_probe_axes": [
+        "installed_build_and_provider",
+        "actual_actor_and_authority",
+        "observed_effect_and_custody",
+        "partial_failure_cancel_restart",
+        "manual_or_assisted_fallback"
+      ],
+      "audit_status": "retained_documentary_candidate",
+      "category": "Specializations",
+      "disposition": "preserve/manual",
+      "feature": "Farmhouse, wardrobe, doghouse and point-of-interest",
+      "frontier_track": "G35",
+      "id": "player_life",
+      "next_probe": "Respect manual interaction, no automated leisure or wardrobe changes.",
+      "runtime_status": "unverified_in_game",
+      "source": "S97",
+      "support_inferred": false
+    },
+    {
+      "audit_probe_axes": [
+        "installed_build_and_provider",
+        "actual_actor_and_authority",
+        "observed_effect_and_custody",
+        "partial_failure_cancel_restart",
+        "manual_or_assisted_fallback"
+      ],
+      "audit_status": "retained_documentary_candidate",
+      "category": "Misc",
+      "disposition": "preserve/manual",
+      "feature": "Collectibles and exploration",
+      "frontier_track": "G35",
+      "id": "collection",
+      "next_probe": "Discovery only; do not automatically reveal collectibles or spoil game.",
+      "runtime_status": "unverified_in_game",
+      "source": "S478",
+      "support_inferred": false
+    },
+    {
+      "audit_probe_axes": [
+        "installed_build_and_provider",
+        "actual_actor_and_authority",
+        "observed_effect_and_custody",
+        "partial_failure_cancel_restart",
+        "manual_or_assisted_fallback"
+      ],
+      "audit_status": "retained_documentary_candidate",
+      "category": "Weather",
+      "disposition": "observe/plan",
+      "feature": "Hail, twister, damage and ground deformation",
+      "frontier_track": "G09",
+      "id": "weather_events",
+      "next_probe": "Actual observed damage and site recovery; no assumed physics or disaster timing.",
+      "runtime_status": "unverified_in_game",
+      "source": "S478",
+      "support_inferred": false
+    },
+    {
+      "audit_probe_axes": [
+        "installed_build_and_provider",
+        "actual_actor_and_authority",
+        "observed_effect_and_custody",
+        "partial_failure_cancel_restart",
+        "manual_or_assisted_fallback"
+      ],
+      "audit_status": "retained_documentary_candidate",
+      "category": "Specializations",
+      "disposition": "plan/execute",
+      "feature": "Factories, buying stations, sales and production points",
+      "frontier_track": "G20",
+      "id": "native_industry",
+      "next_probe": "Shared process capacity, accepted material, physical transport; no virtual flow by default.",
+      "runtime_status": "unverified_in_game",
+      "source": "S97",
+      "support_inferred": false
+    },
+    {
+      "audit_probe_axes": [
+        "installed_build_and_provider",
+        "actual_actor_and_authority",
+        "observed_effect_and_custody",
+        "partial_failure_cancel_restart",
+        "manual_or_assisted_fallback"
+      ],
+      "audit_status": "retained_documentary_candidate",
+      "category": "Specializations",
+      "disposition": "observe/plan",
+      "feature": "Power income, solar, wind, water, charging, lighting",
+      "frontier_track": "G10",
+      "id": "utilities",
+      "next_probe": "Differentiate game income from physical generation and networks; future dedicated research.",
+      "runtime_status": "unverified_in_game",
+      "source": "S97",
+      "support_inferred": false
+    },
+    {
+      "audit_probe_axes": [
+        "installed_build_and_provider",
+        "actual_actor_and_authority",
+        "observed_effect_and_custody",
+        "partial_failure_cancel_restart",
+        "manual_or_assisted_fallback"
+      ],
+      "audit_status": "retained_documentary_candidate",
+      "category": "Specializations",
+      "disposition": "plan/assist/execute",
+      "feature": "Constructibles, destructibles, leveling and fencing",
+      "frontier_track": "G08",
+      "id": "construction",
+      "next_probe": "Native prerequisites and material stages; protected edits, approvals and observed completion.",
+      "runtime_status": "unverified_in_game",
+      "source": "S97",
+      "support_inferred": false
+    },
+    {
+      "audit_probe_axes": [
+        "installed_build_and_provider",
+        "actual_actor_and_authority",
+        "observed_effect_and_custody",
+        "partial_failure_cancel_restart",
+        "manual_or_assisted_fallback"
+      ],
+      "audit_status": "retained_documentary_candidate",
+      "category": "Specializations",
+      "disposition": "plan/assist/execute",
+      "feature": "Salt spreader, support vehicle, hydraulic hammer",
+      "frontier_track": "G21",
+      "id": "municipal",
+      "next_probe": "Discover compatible public service and cleanup actions; not proof of mission availability.",
+      "runtime_status": "unverified_in_game",
+      "source": "S97",
+      "support_inferred": false
+    },
+    {
+      "audit_probe_axes": [
+        "installed_build_and_provider",
+        "actual_actor_and_authority",
+        "observed_effect_and_custody",
+        "partial_failure_cancel_restart",
+        "manual_or_assisted_fallback"
+      ],
+      "audit_status": "retained_documentary_candidate",
+      "category": "FillTypes",
+      "disposition": "discover/plan",
+      "feature": "Custom map minerals, oil, fuel, gold, additional crops",
+      "frontier_track": "G01",
+      "id": "custom_resources",
+      "next_probe": "Discover process/recipe units and permissions; arbitrary content IDs, no hardcoded enum.",
+      "runtime_status": "unverified_in_game",
+      "source": "S480",
+      "support_inferred": false
+    },
+    {
+      "audit_probe_axes": [
+        "installed_build_and_provider",
+        "actual_actor_and_authority",
+        "observed_effect_and_custody",
+        "partial_failure_cancel_restart",
+        "manual_or_assisted_fallback"
+      ],
+      "audit_status": "retained_documentary_candidate",
+      "category": "Base",
+      "disposition": "discover",
+      "feature": "DLC-dependent aquaculture, alpacas, plantations, emergency response and hoses",
+      "frontier_track": "G01",
+      "id": "game_dlc",
+      "next_probe": "Detect installed content, versions and actual actions; skip absent functionality.",
+      "runtime_status": "unverified_in_game",
+      "source": "S479",
+      "support_inferred": false
+    },
+    {
+      "audit_probe_axes": [
+        "installed_build_and_provider",
+        "actual_actor_and_authority",
+        "observed_effect_and_custody",
+        "partial_failure_cancel_restart",
+        "manual_or_assisted_fallback"
+      ],
+      "audit_status": "retained_documentary_candidate",
+      "category": "Placeables",
+      "disposition": "plan/assist",
+      "feature": "Live map modifications and protected objects",
+      "frontier_track": "G08",
+      "id": "map_live",
+      "next_probe": "Separate authority, backup, snapshot, scope checks, rollback only if supported.",
+      "runtime_status": "unverified_in_game",
+      "source": "S463",
+      "support_inferred": false
+    },
+    {
+      "audit_probe_axes": [
+        "installed_build_and_provider",
+        "actual_actor_and_authority",
+        "observed_effect_and_custody",
+        "partial_failure_cancel_restart",
+        "manual_or_assisted_fallback"
+      ],
+      "audit_status": "retained_documentary_candidate",
+      "category": "I3d",
+      "disposition": "plan/export",
+      "feature": "New maps, terrain, fields, roads, bridges and mission definitions",
+      "frontier_track": "G32",
+      "id": "map_authoring",
+      "next_probe": "External authoring, validate using matching GIANTS Editor, package and fresh save.",
+      "runtime_status": "unverified_in_game",
+      "source": "S467",
+      "support_inferred": false
+    }
+  ],
+  "note": "Category and feature inventories are not installed coverage denominators; later reported expansion not reconstructed.",
+  "original_version": "0.12"
+}

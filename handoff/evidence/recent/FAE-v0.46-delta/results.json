@@ -1,0 +1,1635 @@
+{
+  "alley": {
+    "dry": {
+      "no_root_competition_counterfactual": {
+        "cells": [
+          {
+            "cell": 0,
+            "crop": 5.818181818181818,
+            "drainage": 0.0,
+            "evaporation": 2.1818181818181817,
+            "light_fraction": 1.0,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 1,
+            "crop": 6.0,
+            "drainage": 0.0,
+            "evaporation": 2.0,
+            "light_fraction": 1.0,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 2,
+            "crop": 6.041958041958042,
+            "drainage": 0.0,
+            "evaporation": 1.9580419580419581,
+            "light_fraction": 0.9,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 3,
+            "crop": 6.095238095238095,
+            "drainage": 0.0,
+            "evaporation": 1.9047619047619047,
+            "light_fraction": 0.8,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 4,
+            "crop": 6.165137614678899,
+            "drainage": 0.0,
+            "evaporation": 1.834862385321101,
+            "light_fraction": 0.7,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 5,
+            "crop": 0.0,
+            "drainage": 0.0,
+            "evaporation": 2.0,
+            "light_fraction": 0.0,
+            "storage": 6.0,
+            "tree": true,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 6,
+            "crop": 6.165137614678899,
+            "drainage": 0.0,
+            "evaporation": 1.834862385321101,
+            "light_fraction": 0.7,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 7,
+            "crop": 6.095238095238095,
+            "drainage": 0.0,
+            "evaporation": 1.9047619047619047,
+            "light_fraction": 0.8,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 8,
+            "crop": 6.041958041958042,
+            "drainage": 0.0,
+            "evaporation": 1.9580419580419581,
+            "light_fraction": 0.9,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 9,
+            "crop": 6.0,
+            "drainage": 0.0,
+            "evaporation": 2.0,
+            "light_fraction": 1.0,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 10,
+            "crop": 5.818181818181818,
+            "drainage": 0.0,
+            "evaporation": 2.1818181818181817,
+            "light_fraction": 1.0,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 11,
+            "crop": 6.0,
+            "drainage": 0.0,
+            "evaporation": 2.0,
+            "light_fraction": 1.0,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 12,
+            "crop": 6.041958041958042,
+            "drainage": 0.0,
+            "evaporation": 1.9580419580419581,
+            "light_fraction": 0.9,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 13,
+            "crop": 6.095238095238095,
+            "drainage": 0.0,
+            "evaporation": 1.9047619047619047,
+            "light_fraction": 0.8,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 14,
+            "crop": 6.165137614678899,
+            "drainage": 0.0,
+            "evaporation": 1.834862385321101,
+            "light_fraction": 0.7,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 15,
+            "crop": 0.0,
+            "drainage": 0.0,
+            "evaporation": 2.0,
+            "light_fraction": 0.0,
+            "storage": 6.0,
+            "tree": true,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 16,
+            "crop": 6.165137614678899,
+            "drainage": 0.0,
+            "evaporation": 1.834862385321101,
+            "light_fraction": 0.7,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 17,
+            "crop": 6.095238095238095,
+            "drainage": 0.0,
+            "evaporation": 1.9047619047619047,
+            "light_fraction": 0.8,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 18,
+            "crop": 6.041958041958042,
+            "drainage": 0.0,
+            "evaporation": 1.9580419580419581,
+            "light_fraction": 0.9,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 19,
+            "crop": 6.0,
+            "drainage": 0.0,
+            "evaporation": 2.0,
+            "light_fraction": 1.0,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          }
+        ],
+        "crop_area_m2": 18,
+        "crop_transpiration_per_crop_m2": 6.046983257992433,
+        "crop_transpiration_proxy_l": 108.84569864386378,
+        "drainage_l": 0.0,
+        "evaporation_l": 39.154301356136216,
+        "exact_balance_residual_l": "0",
+        "final_storage_l": 12.0,
+        "rain_mm": 3.0,
+        "tree_cells": [
+          5,
+          15
+        ],
+        "tree_uptake_l": 0.0
+      },
+      "open": {
+        "cells": [
+          {
+            "cell": 0,
+            "crop": 5.647058823529412,
+            "drainage": 0.0,
+            "evaporation": 2.3529411764705883,
+            "light_fraction": 1.0,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 1,
+            "crop": 5.647058823529412,
+            "drainage": 0.0,
+            "evaporation": 2.3529411764705883,
+            "light_fraction": 1.0,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 2,
+            "crop": 5.647058823529412,
+            "drainage": 0.0,
+            "evaporation": 2.3529411764705883,
+            "light_fraction": 1.0,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 3,
+            "crop": 5.647058823529412,
+            "drainage": 0.0,
+            "evaporation": 2.3529411764705883,
+            "light_fraction": 1.0,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 4,
+            "crop": 5.647058823529412,
+            "drainage": 0.0,
+            "evaporation": 2.3529411764705883,
+            "light_fraction": 1.0,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 5,
+            "crop": 5.647058823529412,
+            "drainage": 0.0,
+            "evaporation": 2.3529411764705883,
+            "light_fraction": 1.0,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 6,
+            "crop": 5.647058823529412,
+            "drainage": 0.0,
+            "evaporation": 2.3529411764705883,
+            "light_fraction": 1.0,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 7,
+            "crop": 5.647058823529412,
+            "drainage": 0.0,
+            "evaporation": 2.3529411764705883,
+            "light_fraction": 1.0,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 8,
+            "crop": 5.647058823529412,
+            "drainage": 0.0,
+            "evaporation": 2.3529411764705883,
+            "light_fraction": 1.0,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 9,
+            "crop": 5.647058823529412,
+            "drainage": 0.0,
+            "evaporation": 2.3529411764705883,
+            "light_fraction": 1.0,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 10,
+            "crop": 5.647058823529412,
+            "drainage": 0.0,
+            "evaporation": 2.3529411764705883,
+            "light_fraction": 1.0,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 11,
+            "crop": 5.647058823529412,
+            "drainage": 0.0,
+            "evaporation": 2.3529411764705883,
+            "light_fraction": 1.0,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 12,
+            "crop": 5.647058823529412,
+            "drainage": 0.0,
+            "evaporation": 2.3529411764705883,
+            "light_fraction": 1.0,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 13,
+            "crop": 5.647058823529412,
+            "drainage": 0.0,
+            "evaporation": 2.3529411764705883,
+            "light_fraction": 1.0,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 14,
+            "crop": 5.647058823529412,
+            "drainage": 0.0,
+            "evaporation": 2.3529411764705883,
+            "light_fraction": 1.0,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 15,
+            "crop": 5.647058823529412,
+            "drainage": 0.0,
+            "evaporation": 2.3529411764705883,
+            "light_fraction": 1.0,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 16,
+            "crop": 5.647058823529412,
+            "drainage": 0.0,
+            "evaporation": 2.3529411764705883,
+            "light_fraction": 1.0,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 17,
+            "crop": 5.647058823529412,
+            "drainage": 0.0,
+            "evaporation": 2.3529411764705883,
+            "light_fraction": 1.0,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 18,
+            "crop": 5.647058823529412,
+            "drainage": 0.0,
+            "evaporation": 2.3529411764705883,
+            "light_fraction": 1.0,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 19,
+            "crop": 5.647058823529412,
+            "drainage": 0.0,
+            "evaporation": 2.3529411764705883,
+            "light_fraction": 1.0,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          }
+        ],
+        "crop_area_m2": 20,
+        "crop_transpiration_per_crop_m2": 5.647058823529412,
+        "crop_transpiration_proxy_l": 112.94117647058823,
+        "drainage_l": 0.0,
+        "evaporation_l": 47.05882352941177,
+        "exact_balance_residual_l": "0",
+        "final_storage_l": 0.0,
+        "rain_mm": 3.0,
+        "tree_cells": [],
+        "tree_uptake_l": 0.0
+      },
+      "tree_rows": {
+        "cells": [
+          {
+            "cell": 0,
+            "crop": 5.647058823529412,
+            "drainage": 0.0,
+            "evaporation": 2.1176470588235294,
+            "light_fraction": 1.0,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.23529411764705882
+          },
+          {
+            "cell": 1,
+            "crop": 5.647058823529412,
+            "drainage": 0.0,
+            "evaporation": 1.8823529411764706,
+            "light_fraction": 1.0,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.47058823529411764
+          },
+          {
+            "cell": 2,
+            "crop": 5.468354430379747,
+            "drainage": 0.0,
+            "evaporation": 1.7721518987341771,
+            "light_fraction": 0.9,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.759493670886076
+          },
+          {
+            "cell": 3,
+            "crop": 5.260273972602739,
+            "drainage": 0.0,
+            "evaporation": 1.643835616438356,
+            "light_fraction": 0.8,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 1.095890410958904
+          },
+          {
+            "cell": 4,
+            "crop": 5.014925373134329,
+            "drainage": 0.0,
+            "evaporation": 1.492537313432836,
+            "light_fraction": 0.7,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 1.492537313432836
+          },
+          {
+            "cell": 5,
+            "crop": 0.0,
+            "drainage": 0.0,
+            "evaporation": 2.0,
+            "light_fraction": 0.0,
+            "storage": 3.0,
+            "tree": true,
+            "tree_uptake": 3.0
+          },
+          {
+            "cell": 6,
+            "crop": 5.014925373134329,
+            "drainage": 0.0,
+            "evaporation": 1.492537313432836,
+            "light_fraction": 0.7,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 1.492537313432836
+          },
+          {
+            "cell": 7,
+            "crop": 5.260273972602739,
+            "drainage": 0.0,
+            "evaporation": 1.643835616438356,
+            "light_fraction": 0.8,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 1.095890410958904
+          },
+          {
+            "cell": 8,
+            "crop": 5.468354430379747,
+            "drainage": 0.0,
+            "evaporation": 1.7721518987341771,
+            "light_fraction": 0.9,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.759493670886076
+          },
+          {
+            "cell": 9,
+            "crop": 5.647058823529412,
+            "drainage": 0.0,
+            "evaporation": 1.8823529411764706,
+            "light_fraction": 1.0,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.47058823529411764
+          },
+          {
+            "cell": 10,
+            "crop": 5.647058823529412,
+            "drainage": 0.0,
+            "evaporation": 2.1176470588235294,
+            "light_fraction": 1.0,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.23529411764705882
+          },
+          {
+            "cell": 11,
+            "crop": 5.647058823529412,
+            "drainage": 0.0,
+            "evaporation": 1.8823529411764706,
+            "light_fraction": 1.0,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.47058823529411764
+          },
+          {
+            "cell": 12,
+            "crop": 5.468354430379747,
+            "drainage": 0.0,
+            "evaporation": 1.7721518987341771,
+            "light_fraction": 0.9,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.759493670886076
+          },
+          {
+            "cell": 13,
+            "crop": 5.260273972602739,
+            "drainage": 0.0,
+            "evaporation": 1.643835616438356,
+            "light_fraction": 0.8,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 1.095890410958904
+          },
+          {
+            "cell": 14,
+            "crop": 5.014925373134329,
+            "drainage": 0.0,
+            "evaporation": 1.492537313432836,
+            "light_fraction": 0.7,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 1.492537313432836
+          },
+          {
+            "cell": 15,
+            "crop": 0.0,
+            "drainage": 0.0,
+            "evaporation": 2.0,
+            "light_fraction": 0.0,
+            "storage": 3.0,
+            "tree": true,
+            "tree_uptake": 3.0
+          },
+          {
+            "cell": 16,
+            "crop": 5.014925373134329,
+            "drainage": 0.0,
+            "evaporation": 1.492537313432836,
+            "light_fraction": 0.7,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 1.492537313432836
+          },
+          {
+            "cell": 17,
+            "crop": 5.260273972602739,
+            "drainage": 0.0,
+            "evaporation": 1.643835616438356,
+            "light_fraction": 0.8,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 1.095890410958904
+          },
+          {
+            "cell": 18,
+            "crop": 5.468354430379747,
+            "drainage": 0.0,
+            "evaporation": 1.7721518987341771,
+            "light_fraction": 0.9,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.759493670886076
+          },
+          {
+            "cell": 19,
+            "crop": 5.647058823529412,
+            "drainage": 0.0,
+            "evaporation": 1.8823529411764706,
+            "light_fraction": 1.0,
+            "storage": 0.0,
+            "tree": false,
+            "tree_uptake": 0.47058823529411764
+          }
+        ],
+        "crop_area_m2": 18,
+        "crop_transpiration_per_crop_m2": 5.380920446980207,
+        "crop_transpiration_proxy_l": 96.85656804564373,
+        "drainage_l": 0.0,
+        "evaporation_l": 35.39880519677442,
+        "exact_balance_residual_l": "0",
+        "final_storage_l": 6.0,
+        "rain_mm": 3.0,
+        "tree_cells": [
+          5,
+          15
+        ],
+        "tree_uptake_l": 21.74462675758185
+      }
+    },
+    "wet": {
+      "no_root_competition_counterfactual": {
+        "cells": [
+          {
+            "cell": 0,
+            "crop": 12.0,
+            "drainage": 5.0,
+            "evaporation": 4.5,
+            "light_fraction": 1.0,
+            "storage": 13.5,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 1,
+            "crop": 12.0,
+            "drainage": 5.0,
+            "evaporation": 4.0,
+            "light_fraction": 1.0,
+            "storage": 14.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 2,
+            "crop": 10.8,
+            "drainage": 5.0,
+            "evaporation": 3.5,
+            "light_fraction": 0.9,
+            "storage": 15.7,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 3,
+            "crop": 9.6,
+            "drainage": 5.0,
+            "evaporation": 3.0,
+            "light_fraction": 0.8,
+            "storage": 17.4,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 4,
+            "crop": 8.4,
+            "drainage": 5.0,
+            "evaporation": 2.5,
+            "light_fraction": 0.7,
+            "storage": 19.1,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 5,
+            "crop": 0.0,
+            "drainage": 5.0,
+            "evaporation": 2.0,
+            "light_fraction": 0.0,
+            "storage": 28.0,
+            "tree": true,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 6,
+            "crop": 8.4,
+            "drainage": 5.0,
+            "evaporation": 2.5,
+            "light_fraction": 0.7,
+            "storage": 19.1,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 7,
+            "crop": 9.6,
+            "drainage": 5.0,
+            "evaporation": 3.0,
+            "light_fraction": 0.8,
+            "storage": 17.4,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 8,
+            "crop": 10.8,
+            "drainage": 5.0,
+            "evaporation": 3.5,
+            "light_fraction": 0.9,
+            "storage": 15.7,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 9,
+            "crop": 12.0,
+            "drainage": 5.0,
+            "evaporation": 4.0,
+            "light_fraction": 1.0,
+            "storage": 14.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 10,
+            "crop": 12.0,
+            "drainage": 5.0,
+            "evaporation": 4.5,
+            "light_fraction": 1.0,
+            "storage": 13.5,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 11,
+            "crop": 12.0,
+            "drainage": 5.0,
+            "evaporation": 4.0,
+            "light_fraction": 1.0,
+            "storage": 14.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 12,
+            "crop": 10.8,
+            "drainage": 5.0,
+            "evaporation": 3.5,
+            "light_fraction": 0.9,
+            "storage": 15.7,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 13,
+            "crop": 9.6,
+            "drainage": 5.0,
+            "evaporation": 3.0,
+            "light_fraction": 0.8,
+            "storage": 17.4,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 14,
+            "crop": 8.4,
+            "drainage": 5.0,
+            "evaporation": 2.5,
+            "light_fraction": 0.7,
+            "storage": 19.1,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 15,
+            "crop": 0.0,
+            "drainage": 5.0,
+            "evaporation": 2.0,
+            "light_fraction": 0.0,
+            "storage": 28.0,
+            "tree": true,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 16,
+            "crop": 8.4,
+            "drainage": 5.0,
+            "evaporation": 2.5,
+            "light_fraction": 0.7,
+            "storage": 19.1,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 17,
+            "crop": 9.6,
+            "drainage": 5.0,
+            "evaporation": 3.0,
+            "light_fraction": 0.8,
+            "storage": 17.4,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 18,
+            "crop": 10.8,
+            "drainage": 5.0,
+            "evaporation": 3.5,
+            "light_fraction": 0.9,
+            "storage": 15.7,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 19,
+            "crop": 12.0,
+            "drainage": 5.0,
+            "evaporation": 4.0,
+            "light_fraction": 1.0,
+            "storage": 14.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          }
+        ],
+        "crop_area_m2": 18,
+        "crop_transpiration_per_crop_m2": 10.4,
+        "crop_transpiration_proxy_l": 187.2,
+        "drainage_l": 100.0,
+        "evaporation_l": 65.0,
+        "exact_balance_residual_l": "0",
+        "final_storage_l": 347.8,
+        "rain_mm": 30.0,
+        "tree_cells": [
+          5,
+          15
+        ],
+        "tree_uptake_l": 0.0
+      },
+      "open": {
+        "cells": [
+          {
+            "cell": 0,
+            "crop": 12.0,
+            "drainage": 5.0,
+            "evaporation": 5.0,
+            "light_fraction": 1.0,
+            "storage": 13.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 1,
+            "crop": 12.0,
+            "drainage": 5.0,
+            "evaporation": 5.0,
+            "light_fraction": 1.0,
+            "storage": 13.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 2,
+            "crop": 12.0,
+            "drainage": 5.0,
+            "evaporation": 5.0,
+            "light_fraction": 1.0,
+            "storage": 13.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 3,
+            "crop": 12.0,
+            "drainage": 5.0,
+            "evaporation": 5.0,
+            "light_fraction": 1.0,
+            "storage": 13.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 4,
+            "crop": 12.0,
+            "drainage": 5.0,
+            "evaporation": 5.0,
+            "light_fraction": 1.0,
+            "storage": 13.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 5,
+            "crop": 12.0,
+            "drainage": 5.0,
+            "evaporation": 5.0,
+            "light_fraction": 1.0,
+            "storage": 13.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 6,
+            "crop": 12.0,
+            "drainage": 5.0,
+            "evaporation": 5.0,
+            "light_fraction": 1.0,
+            "storage": 13.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 7,
+            "crop": 12.0,
+            "drainage": 5.0,
+            "evaporation": 5.0,
+            "light_fraction": 1.0,
+            "storage": 13.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 8,
+            "crop": 12.0,
+            "drainage": 5.0,
+            "evaporation": 5.0,
+            "light_fraction": 1.0,
+            "storage": 13.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 9,
+            "crop": 12.0,
+            "drainage": 5.0,
+            "evaporation": 5.0,
+            "light_fraction": 1.0,
+            "storage": 13.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 10,
+            "crop": 12.0,
+            "drainage": 5.0,
+            "evaporation": 5.0,
+            "light_fraction": 1.0,
+            "storage": 13.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 11,
+            "crop": 12.0,
+            "drainage": 5.0,
+            "evaporation": 5.0,
+            "light_fraction": 1.0,
+            "storage": 13.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 12,
+            "crop": 12.0,
+            "drainage": 5.0,
+            "evaporation": 5.0,
+            "light_fraction": 1.0,
+            "storage": 13.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 13,
+            "crop": 12.0,
+            "drainage": 5.0,
+            "evaporation": 5.0,
+            "light_fraction": 1.0,
+            "storage": 13.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 14,
+            "crop": 12.0,
+            "drainage": 5.0,
+            "evaporation": 5.0,
+            "light_fraction": 1.0,
+            "storage": 13.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 15,
+            "crop": 12.0,
+            "drainage": 5.0,
+            "evaporation": 5.0,
+            "light_fraction": 1.0,
+            "storage": 13.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 16,
+            "crop": 12.0,
+            "drainage": 5.0,
+            "evaporation": 5.0,
+            "light_fraction": 1.0,
+            "storage": 13.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 17,
+            "crop": 12.0,
+            "drainage": 5.0,
+            "evaporation": 5.0,
+            "light_fraction": 1.0,
+            "storage": 13.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 18,
+            "crop": 12.0,
+            "drainage": 5.0,
+            "evaporation": 5.0,
+            "light_fraction": 1.0,
+            "storage": 13.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          },
+          {
+            "cell": 19,
+            "crop": 12.0,
+            "drainage": 5.0,
+            "evaporation": 5.0,
+            "light_fraction": 1.0,
+            "storage": 13.0,
+            "tree": false,
+            "tree_uptake": 0.0
+          }
+        ],
+        "crop_area_m2": 20,
+        "crop_transpiration_per_crop_m2": 12.0,
+        "crop_transpiration_proxy_l": 240.0,
+        "drainage_l": 100.0,
+        "evaporation_l": 100.0,
+        "exact_balance_residual_l": "0",
+        "final_storage_l": 260.0,
+        "rain_mm": 30.0,
+        "tree_cells": [],
+        "tree_uptake_l": 0.0
+      },
+      "tree_rows": {
+        "cells": [
+          {
+            "cell": 0,
+            "crop": 12.0,
+            "drainage": 5.0,
+            "evaporation": 4.5,
+            "light_fraction": 1.0,
+            "storage": 13.0,
+            "tree": false,
+            "tree_uptake": 0.5
+          },
+          {
+            "cell": 1,
+            "crop": 12.0,
+            "drainage": 5.0,
+            "evaporation": 4.0,
+            "light_fraction": 1.0,
+            "storage": 13.0,
+            "tree": false,
+            "tree_uptake": 1.0
+          },
+          {
+            "cell": 2,
+            "crop": 10.8,
+            "drainage": 5.0,
+            "evaporation": 3.5,
+            "light_fraction": 0.9,
+            "storage": 14.2,
+            "tree": false,
+            "tree_uptake": 1.5
+          },
+          {
+            "cell": 3,
+            "crop": 9.6,
+            "drainage": 5.0,
+            "evaporation": 3.0,
+            "light_fraction": 0.8,
+            "storage": 15.4,
+            "tree": false,
+            "tree_uptake": 2.0
+          },
+          {
+            "cell": 4,
+            "crop": 8.4,
+            "drainage": 5.0,
+            "evaporation": 2.5,
+            "light_fraction": 0.7,
+            "storage": 16.6,
+            "tree": false,
+            "tree_uptake": 2.5
+          },
+          {
+            "cell": 5,
+            "crop": 0.0,
+            "drainage": 5.0,
+            "evaporation": 2.0,
+            "light_fraction": 0.0,
+            "storage": 25.0,
+            "tree": true,
+            "tree_uptake": 3.0
+          },
+          {
+            "cell": 6,
+            "crop": 8.4,
+            "drainage": 5.0,
+            "evaporation": 2.5,
+            "light_fraction": 0.7,
+            "storage": 16.6,
+            "tree": false,
+            "tree_uptake": 2.5
+          },
+          {
+            "cell": 7,
+            "crop": 9.6,
+            "drainage": 5.0,
+            "evaporation": 3.0,
+            "light_fraction": 0.8,
+            "storage": 15.4,
+            "tree": false,
+            "tree_uptake": 2.0
+          },
+          {
+            "cell": 8,
+            "crop": 10.8,
+            "drainage": 5.0,
+            "evaporation": 3.5,
+            "light_fraction": 0.9,
+            "storage": 14.2,
+            "tree": false,
+            "tree_uptake": 1.5
+          },
+          {
+            "cell": 9,
+            "crop": 12.0,
+            "drainage": 5.0,
+            "evaporation": 4.0,
+            "light_fraction": 1.0,
+            "storage": 13.0,
+            "tree": false,
+            "tree_uptake": 1.0
+          },
+          {
+            "cell": 10,
+            "crop": 12.0,
+            "drainage": 5.0,
+            "evaporation": 4.5,
+            "light_fraction": 1.0,
+            "storage": 13.0,
+            "tree": false,
+            "tree_uptake": 0.5
+          },
+          {
+            "cell": 11,
+            "crop": 12.0,
+            "drainage": 5.0,
+            "evaporation": 4.0,
+            "light_fraction": 1.0,
+            "storage": 13.0,
+            "tree": false,
+            "tree_uptake": 1.0
+          },
+          {
+            "cell": 12,
+            "crop": 10.8,
+            "drainage": 5.0,
+            "evaporation": 3.5,
+            "light_fraction": 0.9,
+            "storage": 14.2,
+            "tree": false,
+            "tree_uptake": 1.5
+          },
+          {
+            "cell": 13,
+            "crop": 9.6,
+            "drainage": 5.0,
+            "evaporation": 3.0,
+            "light_fraction": 0.8,
+            "storage": 15.4,
+            "tree": false,
+            "tree_uptake": 2.0
+          },
+          {
+            "cell": 14,
+            "crop": 8.4,
+            "drainage": 5.0,
+            "evaporation": 2.5,
+            "light_fraction": 0.7,
+            "storage": 16.6,
+            "tree": false,
+            "tree_uptake": 2.5
+          },
+          {
+            "cell": 15,
+            "crop": 0.0,
+            "drainage": 5.0,
+            "evaporation": 2.0,
+            "light_fraction": 0.0,
+            "storage": 25.0,
+            "tree": true,
+            "tree_uptake": 3.0
+          },
+          {
+            "cell": 16,
+            "crop": 8.4,
+            "drainage": 5.0,
+            "evaporation": 2.5,
+            "light_fraction": 0.7,
+            "storage": 16.6,
+            "tree": false,
+            "tree_uptake": 2.5
+          },
+          {
+            "cell": 17,
+            "crop": 9.6,
+            "drainage": 5.0,
+            "evaporation": 3.0,
+            "light_fraction": 0.8,
+            "storage": 15.4,
+            "tree": false,
+            "tree_uptake": 2.0
+          },
+          {
+            "cell": 18,
+            "crop": 10.8,
+            "drainage": 5.0,
+            "evaporation": 3.5,
+            "light_fraction": 0.9,
+            "storage": 14.2,
+            "tree": false,
+            "tree_uptake": 1.5
+          },
+          {
+            "cell": 19,
+            "crop": 12.0,
+            "drainage": 5.0,
+            "evaporation": 4.0,
+            "light_fraction": 1.0,
+            "storage": 13.0,
+            "tree": false,
+            "tree_uptake": 1.0
+          }
+        ],
+        "crop_area_m2": 18,
+        "crop_transpiration_per_crop_m2": 10.4,
+        "crop_transpiration_proxy_l": 187.2,
+        "drainage_l": 100.0,
+        "evaporation_l": 65.0,
+        "exact_balance_residual_l": "0",
+        "final_storage_l": 312.8,
+        "rain_mm": 30.0,
+        "tree_cells": [
+          5,
+          15
+        ],
+        "tree_uptake_l": 35.0
+      }
+    }
+  },
+  "buffers": {
+    "all_plans": [
+      {
+        "allocation": [
+          0,
+          0,
+          3
+        ],
+        "sediment_bypass_kg": 90.0,
+        "sediment_exported_kg": 92.0,
+        "sediment_retained_kg": 8.0,
+        "water_exported_m3": 100
+      },
+      {
+        "allocation": [
+          0,
+          1,
+          2
+        ],
+        "sediment_bypass_kg": 70.0,
+        "sediment_exported_kg": 76.0,
+        "sediment_retained_kg": 24.0,
+        "water_exported_m3": 100
+      },
+      {
+        "allocation": [
+          0,
+          2,
+          1
+        ],
+        "sediment_bypass_kg": 50.0,
+        "sediment_exported_kg": 60.0,
+        "sediment_retained_kg": 40.0,
+        "water_exported_m3": 100
+      },
+      {
+        "allocation": [
+          0,
+          3,
+          0
+        ],
+        "sediment_bypass_kg": 40.0,
+        "sediment_exported_kg": 52.0,
+        "sediment_retained_kg": 48.0,
+        "water_exported_m3": 100
+      },
+      {
+        "allocation": [
+          1,
+          0,
+          2
+        ],
+        "sediment_bypass_kg": 70.0,
+        "sediment_exported_kg": 76.0,
+        "sediment_retained_kg": 24.0,
+        "water_exported_m3": 100
+      },
+      {
+        "allocation": [
+          1,
+          1,
+          1
+        ],
+        "sediment_bypass_kg": 50.0,
+        "sediment_exported_kg": 60.0,
+        "sediment_retained_kg": 40.0,
+        "water_exported_m3": 100
+      },
+      {
+        "allocation": [
+          1,
+          2,
+          0
+        ],
+        "sediment_bypass_kg": 40.0,
+        "sediment_exported_kg": 52.0,
+        "sediment_retained_kg": 48.0,
+        "water_exported_m3": 100
+      },
+      {
+        "allocation": [
+          2,
+          0,
+          1
+        ],
+        "sediment_bypass_kg": 60.0,
+        "sediment_exported_kg": 68.0,
+        "sediment_retained_kg": 32.0,
+        "water_exported_m3": 100
+      },
+      {
+        "allocation": [
+          2,
+          1,
+          0
+        ],
+        "sediment_bypass_kg": 50.0,
+        "sediment_exported_kg": 60.0,
+        "sediment_retained_kg": 40.0,
+        "water_exported_m3": 100
+      },
+      {
+        "allocation": [
+          3,
+          0,
+          0
+        ],
+        "sediment_bypass_kg": 70.0,
+        "sediment_exported_kg": 76.0,
+        "sediment_retained_kg": 24.0,
+        "water_exported_m3": 100
+      }
+    ],
+    "inflow_sediment_kg": [
+      30,
+      60,
+      10
+    ],
+    "inflow_water_m3": [
+      30,
+      60,
+      10
+    ],
+    "no_intervention": {
+      "allocation": [
+        0,
+        0,
+        0
+      ],
+      "sediment_bypass_kg": 100.0,
+      "sediment_exported_kg": 100.0,
+      "sediment_retained_kg": 0.0,
+      "water_exported_m3": 100
+    },
+    "plans": 10,
+    "targeted": {
+      "allocation": [
+        0,
+        3,
+        0
+      ],
+      "sediment_bypass_kg": 40.0,
+      "sediment_exported_kg": 52.0,
+      "sediment_retained_kg": 48.0,
+      "water_exported_m3": 100
+    },
+    "uniform": {
+      "allocation": [
+        1,
+        1,
+        1
+      ],
+      "sediment_bypass_kg": 50.0,
+      "sediment_exported_kg": 60.0,
+      "sediment_retained_kg": 40.0,
+      "water_exported_m3": 100
+    }
+  },
+  "checks": {
+    "names": [
+      "layout enumeration complete",
+      "equal intervention area",
+      "local habitat score does not imply core connectivity",
+      "crossing closure invalidates connected layout",
+      "existing habitat remains protected",
+      "opportunity cost explicitly retained",
+      "parallel electrical path reduces effective resistance",
+      "buffer allocation enumeration complete",
+      "same budget",
+      "all mass balances close",
+      "no intervention exports all sediment",
+      "targeting outperforms uniform in fixture",
+      "water is not removed by sediment interception",
+      "contact bypass remains explicit",
+      "all cell and domain water balances exact",
+      "tree area debited once",
+      "no tree uptake in open field",
+      "root demand competing for finite dry water reduces crop proxy",
+      "wet event drainage explicit",
+      "per cropped and gross area denominators not confused",
+      "tree shading reduces light for adjacent crop"
+    ],
+    "passed": 21
+  },
+  "landscape": {
+    "candidate_cells": [
+      {
+        "cell": [
+          0,
+          0
+        ],
+        "quality": 5
+      },
+      {
+        "cell": [
+          1,
+          0
+        ],
+        "quality": 5
+      },
+      {
+        "cell": [
+          1,
+          2
+        ],
+        "quality": 2
+      },
+      {
+        "cell": [
+          2,
+          2
+        ],
+        "quality": 2
+      },
+      {
+        "cell": [
+          3,
+          0
+        ],
+        "quality": 5
+      },
+      {
+        "cell": [
+          3,
+          2
+        ],
+        "quality": 2
+      },
+      {
+        "cell": [
+          4,
+          2
+        ],
+        "quality": 2
+      },
+      {
+        "cell": [
+          5,
+          0
+        ],
+        "quality": 5
+      },
+      {
+        "cell": [
+          5,
+          2
+        ],
+        "quality": 2
+      },
+      {
+        "cell": [
+          6,
+          0
+        ],
+        "quality": 5
+      }
+    ],
+    "connecting_plans": 1,
+    "connectivity_first": {
+      "area_units": 5,
+      "cells": [
+        [
+          1,
+          2
+        ],
+        [
+          2,
+          2
+        ],
+        [
+          3,
+          2
+        ],
+        [
+          4,
+          2
+        ],
+        [
+          5,
+          2
+        ]
+      ],
+      "connected": true,
+      "quality_sum": 10,
+      "road_sensitive_connected_if_crossing_closed": false
+    },
+    "core_cells": [
+      [
+        0,
+        2
+      ],
+      [
+        6,
+        2
+      ]
+    ],
+    "electrical_analogy": {
+      "parallel_paths_ohm": 1.0,
+      "single_path_ohm": 2.0
+    },
+    "local_quality_first": {
+      "area_units": 5,
+      "cells": [
+        [
+          0,
+          0
+        ],
+        [
+          1,
+          0
+        ],
+        [
+          3,
+          0
+        ],
+        [
+          5,
+          0
+        ],
+        [
+          6,
+          0
+        ]
+      ],
+      "connected": false,
+      "quality_sum": 25,
+      "road_sensitive_connected_if_crossing_closed": false
+    },
+    "plans": 252
+  },
+  "scope": "Synthetic reference only. No actual species, engineering coefficients, safety claims, field validation or FS25 runtime."
+}
