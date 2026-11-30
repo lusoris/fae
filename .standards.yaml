@@ -54,3 +54,9 @@ exceptions:
     reason: adoption scaffolds no CI job for trivy declared by facet "security:high"; run it in a workflow, or remove this entry
     expires: "2027-02-28"
     category: D
+  - rule: HISS-12
+    path: research/v0.48/manifest.json
+    tool: generic-api-key
+    reason: line 293 is the sha256 the byte-exact v0.48 research record lists for research/18-runtime-api-evidence.md, equal to that file's hash (tools/research_import/check_tree.py against docs/research/v048-members.tsv); gitleaks reads a hex digest beside a key name holding "api" as a key; editing the file breaks the receipt, so the finding is excused here; category D
+    expires: "2027-03-30"
+    category: D
