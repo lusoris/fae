@@ -8,3 +8,4 @@ record that supersedes it.
 | Number | Date | Title | Status |
 | :--- | :--- | :--- | :--- |
 | [0000](0000-template.md) | 2026-09-11 | ADR template | Accepted |
+| [0001](0001-giants-editor-mcp.md) | 2026-11-30 | GIANTS Editor MCP server as read-only development tooling | Proposed |
