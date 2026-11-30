@@ -20,3 +20,6 @@ __pycache__/
 .github/instructions/codacy.instructions.md
 .cursor/rules/codacy.mdc
 # END praetor private artifacts
+
+# Pinned third-party tool checkouts and venvs (tools/ge_mcp/fetch.py)
+/.cache/
