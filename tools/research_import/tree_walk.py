@@ -9,28 +9,40 @@ in full first. It returns ``(path, status)`` pairs, the status taken
 without following links at listing time. It refuses a root that is a
 symlink, a Windows reparse point (junction) or not a folder, never descends
 into a link, and raises the ``OSError`` of a folder it cannot read instead
-of skipping it. Each queued folder is opened without following links
-(``O_DIRECTORY | O_NOFOLLOW``) and must be the same folder (device and
-inode) that its parent listed, so a folder swapped for a symlink or another
-folder mid-walk is refused, never walked. Platforms without ``scandir`` on
-a folder handle (Windows) compare a fresh ``lstat`` instead.
+of skipping it.
 
-``open_regular`` opens a path without following a final symlink and checks
-on the open handle that it is the very file (device and inode) recorded at
-listing time, so a file swapped for a symlink, pipe or other file, or a
-parent folder swapped for a link to an outside copy, is refused, never read.
-``snapshot`` and ``recheck`` compare a second listing with the first so a
-tree that changed during a run fails it instead of passing. ``same_target``
-tells whether two command-line paths name one file (by normalised,
-case-folded path or by file identity), so a tool can refuse to write an
-output over one of its own inputs.
+Nothing below the root is reached by path name. The root is opened once
+without following links (``O_DIRECTORY | O_NOFOLLOW``); every folder and
+file below it is opened relative to its parent's descriptor, one name at a
+time, again without following links, and each folder must be the very
+folder (device and inode) its parent listed. A folder swapped for a
+symlink, a junction or another folder at any depth is therefore refused,
+never walked or read through, even when the swap is undone before the
+run ends. Where these descriptor calls are missing (``NO_FOLLOW_WALK`` is
+False, as on Windows) the walk refuses to run instead of falling back to
+path names, which would follow a swapped folder.
+
+``open_regular`` opens a file without following any link (relative to the
+root's descriptor when a root is given) and checks on the open handle that
+it is the very file recorded at listing time. ``snapshot`` and ``recheck``
+compare a second listing with the first (type, identity, size, change
+and status-change times) and, given digests, hash each read file again, so
+a tree that changed during a run fails it, also after a same-size write
+whose modification time was put back. ``same_target`` tells whether two
+command-line paths name one file (by normalised, case-folded path, by the
+same path with its folders' links resolved, or by file identity), so a
+tool can refuse to write an output over one of its own inputs.
 
 ``deadline`` bounds a block in wall-clock or CPU time with ``setitimer``
-and restores the caller's own timer and handler afterwards. ``tsv_field``
-escapes every control, line separator, bidi control and lone surrogate so
-a printed name cannot forge or hide output or break a UTF-8 write.
+and restores the caller's own timer and handler afterwards; ``stop_alarm``
+ends a wall-clock deadline early, before a step that must not be cut in
+half. ``tsv_field``
+escapes every control, format, private-use, unassigned and separator
+character other than space (zero-width and tag characters included), so a
+printed name cannot forge or hide output or break a UTF-8 write.
 ``write_atomic`` and ``stage_text`` write through a temporary file in the
-destination folder, so a failed write leaves the previous file whole.
+destination folder that takes the old file's permission bits (or the
+umask default), so a failed write leaves the previous file whole.
 """
 
 from __future__ import annotations
@@ -44,18 +56,23 @@ import stat
 import tempfile
 import threading
 import time
+import unicodedata
 
 CHUNK = 1024 * 1024
 OPEN_FLAGS = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
               | getattr(os, "O_BINARY", 0) | getattr(os, "O_CLOEXEC", 0))
 DIR_FLAGS = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
              | getattr(os, "O_CLOEXEC", 0))
-FD_LISTING = os.scandir in os.supports_fd and hasattr(os, "O_DIRECTORY")
+NO_FOLLOW_WALK = (os.scandir in os.supports_fd and os.open in os.supports_dir_fd
+                  and hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW"))
+NO_WALK_REASON = ("a safe walk needs os.scandir on a folder descriptor and no-follow opens relative to it; "
+                  "walking by path name would follow a swapped folder")
 REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 CONTROLS = [*range(0x20), 0x7F, *range(0x80, 0xA0), 0x061C, 0x200E, 0x200F, 0x2028, 0x2029,
             *range(0x202A, 0x202F), *range(0x2066, 0x206A), *range(0xD800, 0xE000)]
 ESCAPES = str.maketrans({**{chr(code): f"\\u{code:04x}" for code in CONTROLS},
                          "\\": "\\\\", "\t": "\\t", "\r": "\\r", "\n": "\\n"})
+HIDDEN = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp", "Zs"})
 CLOCKS = {"real": ("ITIMER_REAL", "SIGALRM", time.monotonic),
           "cpu": ("ITIMER_VIRTUAL", "SIGVTALRM", time.process_time)}
 
@@ -70,14 +87,20 @@ def same_file(a, b) -> bool:
     return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
 
 
+def path_names(path: pathlib.Path) -> set:
+    """Return the case-folded absolute name of ``path`` and the same name with every link in it resolved."""
+    absolute = os.path.abspath(path)
+    return {os.path.normcase(name).casefold() for name in (absolute, os.path.realpath(absolute))}
+
+
 def same_target(first: pathlib.Path, second: pathlib.Path) -> bool:
-    """Return True when two paths name one file: equal once made absolute, normalised and case-folded, or one existing file.
+    """Return True when two paths name one file: equal names (as given or with links resolved) or one existing file.
 
     Case folding refuses ``a.tsv`` against ``A.tsv`` even on a case-sensitive
-    disk; the identity check catches hard links and symlinks.
+    disk. Resolving links catches two not-yet-existing outputs reached
+    through a symlinked folder; the identity check catches hard links.
     """
-    names = [os.path.normcase(os.path.abspath(path)).casefold() for path in (first, second)]
-    if names[0] == names[1]:
+    if path_names(first) & path_names(second):
         return True
     try:
         return os.path.samefile(first, second)
@@ -98,79 +121,123 @@ def check_root(tree: pathlib.Path):
 
 
 @contextlib.contextmanager
-def open_listing(folder: pathlib.Path, listed):
-    """Yield a scandir iterator over ``folder`` after checking it is still the folder that was listed.
-
-    The folder handle stays open until the block ends, because each listed
-    entry's ``stat`` is taken relative to it.
-    """
-    if not FD_LISTING:
-        now = os.lstat(folder)
-        if is_link(now) or not stat.S_ISDIR(now.st_mode) or not same_file(now, listed):
-            raise ValueError(f"{folder}: changed between listing and reading")
-        with os.scandir(folder) as listing:
-            yield listing
-        return
-    fd = os.open(folder, DIR_FLAGS)
+def open_root(tree: pathlib.Path):
+    """Yield a no-follow descriptor of the real folder ``tree``; ValueError where no safe walk exists or for a link."""
+    if not NO_FOLLOW_WALK:
+        raise ValueError(f"{tree}: refused on this platform ({NO_WALK_REASON})")
+    listed = check_root(tree)
+    fd = os.open(tree, DIR_FLAGS)
     try:
         if not same_file(os.fstat(fd), listed):
-            raise ValueError(f"{folder}: changed between listing and reading")
+            raise ValueError(f"{tree}: changed between listing and reading")
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def open_below(root_fd: int, parts: tuple, flags: int) -> int:
+    """Return a new descriptor for ``parts`` below ``root_fd``: each folder opened relative to the last, no link followed.
+
+    The last part is opened with ``flags``; every part before it must be a
+    real folder. An empty, ``.`` or ``..`` part raises ValueError.
+    """
+    if not parts or any(part in ("", ".", "..") for part in parts):
+        raise ValueError(f"not a plain path below the root: {'/'.join(parts)!r}")
+    fd = root_fd
+    try:
+        for index, part in enumerate(parts):
+            child = os.open(part, flags if index == len(parts) - 1 else DIR_FLAGS, dir_fd=fd)
+            previous, fd = fd, child
+            if previous != root_fd:
+                os.close(previous)
+    except BaseException:
+        if fd != root_fd:
+            os.close(fd)
+        raise
+    return fd
+
+
+@contextlib.contextmanager
+def open_folder(root_fd: int, tree: pathlib.Path, parts: tuple, listed):
+    """Yield a scandir iterator over the folder ``parts`` below the root, checked to be the folder that was listed.
+
+    The folder descriptor stays open until the block ends, because each
+    listed entry's ``stat`` is taken relative to it.
+    """
+    if not parts:
+        with os.scandir(root_fd) as listing:
+            yield listing
+        return
+    fd = open_below(root_fd, parts, DIR_FLAGS)
+    try:
+        if not same_file(os.fstat(fd), listed):
+            raise ValueError(f"{tree.joinpath(*parts)}: changed between listing and reading")
         with os.scandir(fd) as listing:
             yield listing
     finally:
         os.close(fd)
 
 
-def entry_status(folder: pathlib.Path, item):
-    """Return the no-follow status of one listed entry (fresh ``lstat`` where the listing has no inode)."""
-    info = item.stat(follow_symlinks=False)
-    if not info.st_ino:
-        info = os.lstat(folder / item.name)
-    return info
-
-
 def entries(tree: pathlib.Path, limit: int) -> list:
     """Return sorted ``(path, status)`` for everything below ``tree``; ValueError past ``limit``."""
-    found, stack = [], [(tree, check_root(tree))]
-    for _ in range(limit + 2):
-        if not stack:
-            return sorted(found, key=lambda pair: pair[0])
-        folder, listed = stack.pop()
-        with open_listing(folder, listed) as listing:
-            for item in listing:
-                pair = (folder / item.name, entry_status(folder, item))
-                found.append(pair)
-                if len(found) > limit:
-                    raise ValueError(f"{tree}: more than {limit} entries")
-                if stat.S_ISDIR(pair[1].st_mode) and not is_link(pair[1]):
-                    stack.append(pair)
+    found = []
+    with open_root(tree) as root_fd:
+        stack = [((), None)]
+        for _ in range(limit + 2):
+            if not stack:
+                return sorted(found, key=lambda pair: pair[0])
+            parts, listed = stack.pop()
+            with open_folder(root_fd, tree, parts, listed) as listing:
+                for item in listing:
+                    info = item.stat(follow_symlinks=False)
+                    found.append((tree.joinpath(*parts, item.name), info))
+                    if len(found) > limit:
+                        raise ValueError(f"{tree}: more than {limit} entries")
+                    if stat.S_ISDIR(info.st_mode) and not is_link(info):
+                        stack.append(((*parts, item.name), info))
     raise ValueError(f"{tree}: more than {limit} entries")
 
 
 def snapshot(pairs: list) -> frozenset:
-    """Return a comparable record of a listing: path, type, identity, size and change time per entry."""
-    return frozenset((str(path), info.st_mode, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
-                     for path, info in pairs)
+    """Return a comparable record of a listing: path, type, identity, size, change and status-change time per entry."""
+    return frozenset((str(path), info.st_mode, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns,
+                      info.st_ctime_ns) for path, info in pairs)
 
 
-def recheck(tree: pathlib.Path, limit: int, before: frozenset) -> None:
-    """List ``tree`` again; ValueError if anything was added, removed, swapped or changed since ``before``."""
+def recheck(tree: pathlib.Path, limit: int, before: frozenset, digests: dict | None = None) -> None:
+    """List ``tree`` again and hash each file in ``digests`` again; ValueError if anything changed.
+
+    ``digests`` maps a read file's path to ``(listed status, sha256 hex)``;
+    each file is reopened below the root without following links.
+    """
     if snapshot(entries(tree, limit)) != before:
         raise ValueError(f"{tree}: changed during the run")
+    for path, (listed, digest) in (digests or {}).items():
+        handle, _ = open_regular(path, listed, tree)
+        with handle:
+            if handle_digest(handle, listed.st_size) != (listed.st_size, digest):
+                raise ValueError(f"{tree}: changed during the run")
 
 
-def open_regular(path: pathlib.Path, listed=None) -> tuple:
+def open_regular(path: pathlib.Path, listed=None, root: pathlib.Path | None = None) -> tuple:
     """Return (binary handle, stat) of the regular file at ``path``; ValueError or OSError otherwise.
 
     ``listed`` is the status recorded when the file was listed; without it a
-    fresh ``lstat`` stands in. The opened handle must be that same regular
-    file (device and inode), so a swap of the file or of a parent folder
-    between listing and reading is caught even without ``O_NOFOLLOW``.
+    fresh ``lstat`` stands in. With ``root`` the file is opened relative to
+    the root's descriptor, one name at a time, following no link at any
+    depth; without it (a single file named on the command line) only the
+    last name is opened without following. The opened handle must be that
+    same regular file (device and inode).
     """
     before = listed if listed is not None else os.lstat(path)
     if is_link(before) or not stat.S_ISREG(before.st_mode):
         raise ValueError(f"{path}: not a regular file")
-    handle = os.fdopen(os.open(path, OPEN_FLAGS), "rb")
+    if root is None:
+        fd = os.open(path, OPEN_FLAGS)
+    else:
+        with open_root(root) as root_fd:
+            fd = open_below(root_fd, pathlib.Path(path).relative_to(root).parts, OPEN_FLAGS)
+    handle = os.fdopen(fd, "rb")
     info = os.fstat(handle.fileno())
     if not stat.S_ISREG(info.st_mode) or not same_file(info, before):
         handle.close()
@@ -200,13 +267,24 @@ def handle_digest(handle, limit: int) -> tuple:
     return size, digest.hexdigest()
 
 
-def tsv_field(text: str) -> str:
-    """Escape backslash, tab, CR, LF, every other control and lone surrogates so ``text`` prints as one inert TSV field.
+def escape_hidden(char: str) -> str:
+    """Return ``char``, or its ``\\u``/``\\U`` escape when it is a control, format, private, unassigned or separator character other than space."""
+    if char == " " or unicodedata.category(char) not in HIDDEN:
+        return char
+    code = ord(char)
+    return f"\\u{code:04x}" if code <= 0xFFFF else f"\\U{code:08x}"
 
-    A lone surrogate is how Python holds a name byte that is not UTF-8; left
-    raw it cannot be written as UTF-8, so it prints as ``\\udcXX``.
+
+def tsv_field(text: str) -> str:
+    """Escape backslash, tab, CR, LF and every hidden character so ``text`` prints as one inert, visible TSV field.
+
+    Hidden: Unicode controls, format characters (zero-width, bidi, tag),
+    lone surrogates, private-use and unassigned code points, and line,
+    paragraph and space separators other than the plain space. A lone
+    surrogate is how Python holds a name byte that is not UTF-8; left raw it
+    cannot be written as UTF-8, so it prints as ``\\udcXX``.
     """
-    return text.translate(ESCAPES)
+    return "".join(escape_hidden(char) for char in text.translate(ESCAPES))
 
 
 def can_alarm() -> bool:
@@ -220,9 +298,10 @@ def deadline(seconds: float, what: str, clock: str = "real"):
     """Raise TimeoutError if the block runs past ``seconds`` of wall-clock (``real``) or CPU (``cpu``) time.
 
     The caller's own handler and any timer it had running on the same clock
-    are restored afterwards, the timer shortened by the time spent here.
-    Where ``can_alarm`` is False the block runs without a deadline; callers
-    that need one check ``can_alarm`` first.
+    are restored afterwards, the timer shortened by the time spent here;
+    the handler is restored even when the timer fires while it is being
+    stopped. Where ``can_alarm`` is False the block runs without a
+    deadline; callers that need one check ``can_alarm`` first.
     """
     if not can_alarm():
         yield
@@ -239,10 +318,23 @@ def deadline(seconds: float, what: str, clock: str = "real"):
     try:
         yield
     finally:
-        signal.setitimer(which, 0)
-        signal.signal(signum, previous)
+        try:
+            signal.setitimer(which, 0)
+        finally:
+            signal.signal(signum, previous)
         if old_delay:
             signal.setitimer(which, max(old_delay - (now() - started), 1e-6), old_interval)
+
+
+def stop_alarm() -> None:
+    """Stop the wall-clock timer of an active ``deadline`` so the rest of its block runs to the end; a no-op where ``can_alarm`` is False.
+
+    A step that must not be cut in half (a pair of renames, a rollback)
+    calls this first. A timer that fires while it is being stopped raises
+    its TimeoutError here, before that step begins.
+    """
+    if can_alarm():
+        signal.setitimer(signal.ITIMER_REAL, 0)
 
 
 def discard(path: str) -> None:
@@ -251,12 +343,30 @@ def discard(path: str) -> None:
         os.unlink(path)
 
 
+def target_mode(path: pathlib.Path) -> int:
+    """Return the permission bits a replacement of ``path`` keeps: the old regular file's, else 0o666 less the umask."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        info = None
+    if info is not None and stat.S_ISREG(info.st_mode):
+        return stat.S_IMODE(info.st_mode)
+    mask = os.umask(0)
+    os.umask(mask)
+    return 0o666 & ~mask
+
+
 def stage_text(path: pathlib.Path, text: str) -> str:
-    """Write ``text`` to a new temporary file beside ``path`` and return its name; nothing is left on failure."""
+    """Write ``text`` to a new temporary file beside ``path``, with the mode ``path`` keeps, and return its name.
+
+    Nothing is left on failure.
+    """
     path = pathlib.Path(path)
+    mode = target_mode(path)
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            os.chmod(handle.fileno() if os.chmod in os.supports_fd else tmp, mode)
             handle.write(text)
     except BaseException:
         discard(tmp)

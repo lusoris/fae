@@ -2,13 +2,17 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Tests for tools/research_import/tree_walk.py, the shared walk and output helpers.
 
-Classes: positive (escaping, atomic writes, deadlines fire), negative
-(reparse points, failed writes) and boundary (a caller's own timer and
-handler survive a deadline).
+Classes: positive (escaping, hidden characters, atomic writes and the mode
+they keep, deadlines fire), negative (reparse points, failed writes, swapped
+files, trees and files changed before the recheck, same-target names, also
+through a symlinked folder, a platform without a no-follow walk) and
+boundary (a caller's own timer and handler survive a deadline, the entry
+bound, a stopped alarm).
 """
 
 from __future__ import annotations
 
+import hashlib
 import os
 import pathlib
 import signal
@@ -19,6 +23,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+from fs_caps import NO_SYMLINKS, SYMLINKS
 from tool_loader import load_tool
 
 walk = load_tool("tools/research_import/tree_walk.py")
@@ -43,6 +48,35 @@ class PositiveTests(unittest.TestCase):
         for raw, want in cases.items():
             with self.subTest(raw=repr(raw)):
                 self.assertEqual(walk.tsv_field(raw), want)
+
+    def test_zero_width_bom_and_tag_characters_are_escaped(self) -> None:
+        """Zero-width space and joiner, the byte-order mark and tag characters print as escapes, never hidden."""
+        cases = {
+            "a" + chr(0x200B) + "b": "a\\u200bb",
+            "a" + chr(0x200D) + "b": "a\\u200db",
+            "a" + chr(0xFEFF) + "b": "a\\ufeffb",
+            "a" + chr(0xE0041) + "b": "a\\U000e0041b",
+        }
+        for raw, want in cases.items():
+            with self.subTest(raw=repr(raw)):
+                self.assertEqual(walk.tsv_field(raw), want)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX permission bits; Windows keeps only a read-only flag")
+    def test_write_atomic_keeps_the_old_mode_and_honours_the_umask(self) -> None:
+        """Replacing a 0644 file keeps 0644; a new file gets 0666 less the umask, not the 0600 of a temporary file."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp, "out.tsv")
+            path.write_text("old\n", encoding="utf-8")
+            path.chmod(0o644)
+            walk.write_atomic(path, "new\n")
+            kept = stat.S_IMODE(os.stat(path).st_mode)
+            mask = os.umask(0o022)
+            try:
+                walk.write_atomic(pathlib.Path(tmp, "fresh.tsv"), "new\n")
+            finally:
+                os.umask(mask)
+            fresh = stat.S_IMODE(os.stat(pathlib.Path(tmp, "fresh.tsv")).st_mode)
+        self.assertEqual((kept, fresh), (0o644, 0o644))
 
     def test_plain_unicode_is_kept(self) -> None:
         """Letters outside ASCII are names, not controls, and stay as they are."""
@@ -94,6 +128,7 @@ class NegativeTests(unittest.TestCase):
             self.assertEqual(path.read_text(encoding="utf-8"), "old\n")
             self.assertEqual(os.listdir(tmp), ["out.tsv"])
 
+    @unittest.skipUnless(SYMLINKS, NO_SYMLINKS)
     def test_symlinked_root_is_refused(self) -> None:
         """A walk root that is a symlink is refused, never followed."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -103,6 +138,81 @@ class NegativeTests(unittest.TestCase):
             link.symlink_to(real, target_is_directory=True)
             with self.assertRaises(ValueError):
                 walk.entries(link, 10)
+
+    def test_recheck_catches_same_size_rewrite(self) -> None:
+        """A file rewritten in place at the same size, with its listing unchanged, fails the digest recheck."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = pathlib.Path(tmp)
+            path = tree / "a.md"
+            path.write_bytes(b"clean text\n")
+            pairs = walk.entries(tree, 10)
+            digests = {path: (pairs[0][1], hashlib.sha256(b"clean text\n").hexdigest())}
+            walk.recheck(tree, 10, walk.snapshot(pairs), digests)
+            path.write_bytes(b"other text\n")
+            after = walk.snapshot(walk.entries(tree, 10))
+            with self.assertRaises(ValueError) as caught:
+                walk.recheck(tree, 10, after, digests)
+        self.assertIn("changed during the run", str(caught.exception))
+
+    def test_recheck_catches_changed_listing(self) -> None:
+        """A file added after the first listing fails the recheck before any file is hashed."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = pathlib.Path(tmp)
+            (tree / "a.md").write_bytes(b"a\n")
+            before = walk.snapshot(walk.entries(tree, 10))
+            (tree / "b.md").write_bytes(b"b\n")
+            with self.assertRaises(ValueError):
+                walk.recheck(tree, 10, before)
+
+    def test_open_regular_refuses_swapped_file(self) -> None:
+        """A listed file replaced by another file of equal bytes is refused below the root and by path alone."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = pathlib.Path(tmp)
+            path = tree / "a.md"
+            path.write_bytes(b"a\n")
+            listed = walk.entries(tree, 10)[0][1]
+            (tree / "a.new").write_bytes(b"a\n")
+            os.replace(tree / "a.new", path)
+            for root in (tree, None):
+                with self.subTest(root=root), self.assertRaises(ValueError) as caught:
+                    walk.open_regular(path, listed, root)
+                self.assertIn("changed between listing and reading", str(caught.exception))
+
+    def test_open_regular_refuses_folder(self) -> None:
+        """A folder is not a regular file, with or without a listed status."""
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError) as caught:
+                walk.open_regular(pathlib.Path(tmp))
+        self.assertIn("not a regular file", str(caught.exception))
+
+    def test_same_target_by_case_and_by_hard_link(self) -> None:
+        """Two names differing only in case, and two hard links to one file, name the same target; others do not."""
+        with tempfile.TemporaryDirectory() as tmp:
+            first = pathlib.Path(tmp, "out.tsv")
+            first.write_text("x\n", encoding="utf-8")
+            linked = pathlib.Path(tmp, "other.tsv")
+            os.link(first, linked)
+            self.assertTrue(walk.same_target(first, pathlib.Path(tmp, "OUT.tsv")))
+            self.assertTrue(walk.same_target(first, linked))
+            self.assertFalse(walk.same_target(first, pathlib.Path(tmp, "missing.tsv")))
+
+    @unittest.skipUnless(SYMLINKS, NO_SYMLINKS)
+    def test_same_target_through_a_symlinked_folder_before_outputs_exist(self) -> None:
+        """Two absent outputs, one reached through a folder and one through a symlink to it, name one target."""
+        with tempfile.TemporaryDirectory() as tmp:
+            real = pathlib.Path(tmp, "real")
+            real.mkdir()
+            alias = pathlib.Path(tmp, "alias")
+            alias.symlink_to(real, target_is_directory=True)
+            self.assertTrue(walk.same_target(real / "out.tsv", alias / "out.tsv"))
+            self.assertFalse(walk.same_target(real / "out.tsv", alias / "report.json"))
+
+    def test_walk_without_no_follow_support_is_refused(self) -> None:
+        """Where no descriptor-relative no-follow walk exists, listing refuses instead of walking by path name."""
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(walk, "NO_FOLLOW_WALK", False, create=True):
+            with self.assertRaises(ValueError) as caught:
+                walk.entries(pathlib.Path(tmp), 10)
+        self.assertIn("refused on this platform", str(caught.exception))
 
 
 class BoundaryTests(unittest.TestCase):
@@ -134,6 +244,25 @@ class BoundaryTests(unittest.TestCase):
         self.assertGreater(real_left, 90)
         self.assertGreater(cpu_left, 90)
         self.assertEqual(handlers, (keep, keep))
+
+    def test_entries_stop_at_bound(self) -> None:
+        """A tree with more entries than the bound raises instead of listing past it; exactly the bound passes."""
+        with tempfile.TemporaryDirectory() as tmp:
+            for index in range(3):
+                pathlib.Path(tmp, f"{index}.md").write_text("a\n", encoding="utf-8")
+            self.assertEqual(len(walk.entries(pathlib.Path(tmp), 3)), 3)
+            with self.assertRaises(ValueError) as caught:
+                walk.entries(pathlib.Path(tmp), 2)
+        self.assertIn("more than 2 entries", str(caught.exception))
+
+    @unittest.skipUnless(HAS_TIMERS, "deadlines need POSIX setitimer")
+    def test_stop_alarm_lets_the_block_finish(self) -> None:
+        """After stop_alarm the rest of a real-time deadline block runs past the deadline without a TimeoutError."""
+        with walk.deadline(0.2, "publish", "real"):
+            walk.stop_alarm()
+            left = signal.getitimer(signal.ITIMER_REAL)[0]
+            time.sleep(0.4)
+        self.assertEqual(left, 0)
 
     def test_entries_carry_listed_identity(self) -> None:
         """Each listed entry carries the status seen at listing time, so later reads can check identity."""

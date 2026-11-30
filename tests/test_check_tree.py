@@ -4,7 +4,11 @@
 
 Every receipt and tree is built in a temporary directory. Classes: positive
 (exact match), negative (changed, missing, extra and symlinked files, bad
-receipts) and boundary (pending suffixes, empty receipt, size-only change).
+receipts), boundary (pending suffixes, empty receipt, size-only change),
+receipt negative (missing final LF, prefix without slash, names equal after
+folding, receipt replaced mid-run, masked output) and tree shape (folders
+without members, pending members below a file, same-size rewrites, a folder
+moved out behind a symlink while it is read).
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
+from fs_caps import NO_SYMLINKS, SYMLINKS, snapshot_without_ctime
 from scandir_probe import blocking_scandir, counting_scandir, hooked_scandir
 from tool_loader import load_tool
 
@@ -53,11 +58,12 @@ class Fixture:
             path.write_bytes(raw)
 
     def run(self, *extra: str) -> tuple:
-        """Run main on the fixture; return (exit code, summary dict, stdout lines)."""
+        """Run main on the fixture; return (exit code, summary dict, stdout lines) and keep stderr in ``self.stderr``."""
         out, err = io.StringIO(), io.StringIO()
         args = ["--members", str(self.receipt), "--tree", str(self.tree), "--prefix", PREFIX, *extra]
         with redirect_stdout(out), redirect_stderr(err):
             code = check.main(args)
+        self.stderr = err.getvalue()
         lines = out.getvalue().splitlines()
         return code, (json.loads(lines[0]) if lines else {}), lines[1:]
 
@@ -102,6 +108,7 @@ class NegativeTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(lines, ["extra\tnotes.md"])
 
+    @unittest.skipUnless(SYMLINKS, NO_SYMLINKS)
     def test_symlink_fails_even_when_pending(self) -> None:
         """A symlink in place of a pending member is a symlink finding, not pending."""
         tree = {k: v for k, v in FILES.items() if k != "tools/run.py"}
@@ -168,6 +175,7 @@ class NegativeTests(unittest.TestCase):
             code, summary, _ = Fixture(pathlib.Path(tmp), files, FILES).run("--pending", "")
         self.assertEqual((code, summary), (2, {}))
 
+    @unittest.skipUnless(SYMLINKS, NO_SYMLINKS)
     def test_symlinked_root_exits_two(self) -> None:
         """A ``--tree`` that is a symlink to a matching folder is refused, never followed."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -177,7 +185,9 @@ class NegativeTests(unittest.TestCase):
             fixture.tree.symlink_to(real, target_is_directory=True)
             code, summary, _ = fixture.run()
         self.assertEqual((code, summary), (2, {}))
+        self.assertIn("not a directory (a symlinked root is refused)", fixture.stderr)
 
+    @unittest.skipUnless(SYMLINKS, NO_SYMLINKS)
     def test_file_swapped_for_symlink_after_listing_exits_two(self) -> None:
         """A listed regular file replaced by a symlink before it is hashed is a read error, not read through."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -190,6 +200,7 @@ class NegativeTests(unittest.TestCase):
             with mock.patch.object(check, "list_tree", return_value=listed):
                 code, summary, _ = fixture.run()
         self.assertEqual((code, summary), (2, {}))
+        self.assertIn("README.md", fixture.stderr)
 
     def test_file_swapped_for_other_file_after_listing_exits_two(self) -> None:
         """A listed file replaced by another regular file before it is hashed is refused, even with equal bytes."""
@@ -203,7 +214,9 @@ class NegativeTests(unittest.TestCase):
             with mock.patch.object(os, "scandir", hooked_scandir(swap, at=3)):
                 code, summary, _ = fixture.run()
         self.assertEqual((code, summary), (2, {}))
+        self.assertIn("README.md: changed between listing and reading", fixture.stderr)
 
+    @unittest.skipUnless(SYMLINKS, NO_SYMLINKS)
     def test_parent_folder_swapped_after_listing_exits_two(self) -> None:
         """A member whose folder becomes a symlink to an outside copy is refused, never hashed through the link."""
         files = {"sub/a.md": b"a\n"}
@@ -220,6 +233,7 @@ class NegativeTests(unittest.TestCase):
             with mock.patch.object(os, "scandir", hooked_scandir(swap, at=2)):
                 code, summary, _ = fixture.run()
         self.assertEqual((code, summary), (2, {}))
+        self.assertIn("Not a directory: 'sub'", fixture.stderr)
 
     def test_file_added_during_check_exits_two(self) -> None:
         """A file added after its folder was listed fails the run; a changed tree never reports a match."""
@@ -385,6 +399,163 @@ class BoundaryTests(unittest.TestCase):
             code, _, lines = Fixture(pathlib.Path(tmp), FILES, tree).run()
         self.assertEqual(code, 1)
         self.assertEqual(lines, ["differs\tdata/a.json"])
+
+
+def address_name() -> str:
+    """Return a file name holding a mail address, assembled at run time so no test file holds one."""
+    return "mail-" + "some" + "one" + chr(64) + "exam" + "ple.org.md"
+
+
+class ReceiptNegativeTests(unittest.TestCase):
+    """Receipts that cannot describe one portable tree, or that change during the run, are errors; printed text is masked."""
+
+    def test_receipt_without_final_lf_exits_two(self) -> None:
+        """A receipt whose last row lacks its LF is refused, though every row matches."""
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Fixture(pathlib.Path(tmp), FILES, FILES)
+            fixture.receipt.write_bytes(fixture.receipt.read_bytes()[:-1])
+            code, summary, _ = fixture.run()
+        self.assertEqual((code, summary), (2, {}))
+        self.assertIn("does not end in LF", fixture.stderr)
+
+    def test_prefix_without_slash_exits_two(self) -> None:
+        """``--prefix ROOT`` with a row ``ROOT-notes.md`` is refused, never checked as ``-notes.md``."""
+        raw = b"notes\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Fixture(pathlib.Path(tmp), {}, {"-notes.md": raw})
+            row = f"ROOT-notes.md\t{len(raw)}\t{hashlib.sha256(raw).hexdigest()}"
+            fixture.receipt.write_text(f"{check.reconcile.RECEIPT_HEADER}\n{row}\n", encoding="utf-8")
+            code, summary, _ = fixture.run("--prefix", "ROOT")
+        self.assertEqual((code, summary), (2, {}))
+        self.assertIn("--prefix must be empty or end in '/'", fixture.stderr)
+
+    def test_names_equal_after_folding_exit_two(self) -> None:
+        """Two rows equal after case folding, or after NFC normalisation, are refused even when both files exist."""
+        for first, second in (("Readme.md", "README.md"), ("e" + chr(0x301) + ".md", chr(0xE9) + ".md")):
+            with self.subTest(first=first), tempfile.TemporaryDirectory() as tmp:
+                files = {first: b"one\n", second: b"two\n"}
+                fixture = Fixture(pathlib.Path(tmp), files, files)
+                code, summary, _ = fixture.run()
+                self.assertEqual((code, summary), (2, {}))
+                self.assertIn("also after NFC and case folding", fixture.stderr)
+
+    def test_receipt_replaced_during_check_exits_two(self) -> None:
+        """A receipt swapped for a newer one after it was read fails the run, though the tree matches the old one."""
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Fixture(pathlib.Path(tmp), FILES, FILES)
+            newer = pathlib.Path(tmp, "newer.tsv")
+            newer.write_text(receipt_text(dict(FILES, **{"added.md": b"new\n"})), encoding="utf-8")
+            real_recheck = check.tree_walk.recheck
+
+            def swap_then_recheck(*args, **named):
+                if newer.exists():
+                    os.replace(newer, fixture.receipt)
+                return real_recheck(*args, **named)
+
+            with mock.patch.object(check.tree_walk, "recheck", swap_then_recheck):
+                code, summary, _ = fixture.run()
+        self.assertEqual((code, summary), (2, {}))
+        self.assertIn("the receipt changed during the run", fixture.stderr)
+
+    def test_printed_paths_mask_builtin_matches(self) -> None:
+        """An extra file named after a mail address is listed with the address masked."""
+        with tempfile.TemporaryDirectory() as tmp:
+            code, _, lines = Fixture(pathlib.Path(tmp), FILES, dict(FILES, **{address_name(): b"x\n"})).run()
+        self.assertEqual(code, 1)
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("extra\t"))
+        self.assertNotIn(chr(64), lines[0])
+        self.assertNotIn("some" + "one", lines[0])
+
+    def test_error_text_masks_builtin_matches(self) -> None:
+        """A receipt row repeated word for word, named after a mail address, is refused with the address masked."""
+        raw = b"one\n"
+        row = f"{PREFIX}{address_name()}\t{len(raw)}\t{hashlib.sha256(raw).hexdigest()}"
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Fixture(pathlib.Path(tmp), {}, {})
+            fixture.receipt.write_text(f"{check.reconcile.RECEIPT_HEADER}\n{row}\n{row}\n", encoding="utf-8")
+            code, _, _ = fixture.run()
+        self.assertEqual(code, 2)
+        self.assertIn("duplicate name", fixture.stderr)
+        self.assertNotIn(chr(64), fixture.stderr)
+        self.assertNotIn("some" + "one", fixture.stderr.casefold())
+
+
+class TreeShapeTests(unittest.TestCase):
+    """Folders, pending members below files, and changes made while reading are judged against the receipt."""
+
+    def test_folder_without_members_is_extra(self) -> None:
+        """A folder holding no receipt member below it is extra, at every depth."""
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Fixture(pathlib.Path(tmp), FILES, FILES)
+            (fixture.tree / "empty" / "deeper").mkdir(parents=True)
+            code, _, lines = fixture.run()
+        self.assertEqual(code, 1)
+        self.assertEqual(lines, ["extra\tempty", "extra\tempty/deeper"])
+
+    def test_pending_member_below_a_file_is_missing(self) -> None:
+        """A pending ``foo/bar.py`` cannot arrive while the member ``foo`` is a file, so it is missing, not pending."""
+        receipt = {"foo": b"file\n", "foo/bar.py": b"print(2)\n"}
+        with tempfile.TemporaryDirectory() as tmp:
+            code, summary, lines = Fixture(pathlib.Path(tmp), receipt, {"foo": b"file\n"}).run("--pending", ".py")
+        self.assertEqual(code, 1)
+        self.assertEqual(summary["pending"], 0)
+        self.assertEqual(lines, ["missing\tfoo/bar.py"])
+
+    def test_same_size_rewrite_before_recheck_exits_two(self) -> None:
+        """A matched file rewritten at the same size, with its change time put back, fails the content recheck."""
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Fixture(pathlib.Path(tmp), FILES, FILES)
+            path = fixture.tree / "README.md"
+            listed = os.stat(path)
+            real_recheck = check.tree_walk.recheck
+
+            def rewrite_then_recheck(*args, **named):
+                path.write_bytes(b"# README\n")
+                os.utime(path, ns=(listed.st_atime_ns, listed.st_mtime_ns))
+                return real_recheck(*args, **named)
+
+            with mock.patch.object(check.tree_walk, "recheck", rewrite_then_recheck), \
+                    mock.patch.object(check.tree_walk, "snapshot", snapshot_without_ctime):
+                code, summary, _ = fixture.run()
+        self.assertEqual((code, summary), (2, {}))
+        self.assertIn("changed during the run", fixture.stderr)
+
+    @unittest.skipUnless(SYMLINKS, NO_SYMLINKS)
+    def test_folder_moved_out_behind_a_symlink_and_back_exits_two(self) -> None:
+        """A folder moved out of the tree, replaced by a symlink to it while its file is read, then moved back, fails."""
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Fixture(pathlib.Path(tmp), FILES, FILES)
+            inside, outside = fixture.tree / "data", pathlib.Path(tmp, "moved")
+            real_open = check.tree_walk.open_regular
+            swapped = []
+
+            def swap_around_read(path, *rest, **named):
+                if swapped or pathlib.Path(path).name != "a.json":
+                    return real_open(path, *rest, **named)
+                swapped.append(pathlib.Path(path))
+                os.rename(inside, outside)
+                inside.symlink_to(outside, target_is_directory=True)
+                try:
+                    return real_open(path, *rest, **named)
+                finally:
+                    inside.unlink()
+                    os.rename(outside, inside)
+
+            with mock.patch.object(check.tree_walk, "open_regular", swap_around_read):
+                code, summary, _ = fixture.run()
+        self.assertEqual((code, summary), (2, {}))
+        self.assertEqual(swapped, [fixture.tree / "data" / "a.json"])
+        self.assertIn("data", fixture.stderr)
+
+    def test_run_without_a_timer_says_so(self) -> None:
+        """Where no interval timer can run, the check still runs and names the missing deadline on stderr."""
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Fixture(pathlib.Path(tmp), FILES, FILES)
+            with mock.patch.object(check.tree_walk, "can_alarm", return_value=False, create=True):
+                code, summary, _ = fixture.run()
+        self.assertEqual((code, summary["matched"]), (0, len(FILES)))
+        self.assertIn("no deadline here", fixture.stderr)
 
 
 if __name__ == "__main__":
