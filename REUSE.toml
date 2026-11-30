@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+#
+# One whole-tree default. "closest" keeps the terms a file states itself
+# (generated agent skills, files with their own SPDX header) and gives every
+# other file, including the byte-immutable handoff/ pack that cannot carry a
+# header, EUPL-1.2.
+
+version = 1
+
+[[annotations]]
+path = ["**"]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 Lusoris"
+SPDX-License-Identifier = "EUPL-1.2"
