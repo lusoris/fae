@@ -32,10 +32,16 @@ state them then.
   logical module owners M01 to M18.
 - [docs/p01/fs25-census.md](docs/p01/fs25-census.md): what the installed
   FS25 build and its SDK show, what stays unknown, and the probe plan.
+- [docs/research/v048-import.md](docs/research/v048-import.md): the
+  cumulative research archive v0.48, verified and reconciled against the
+  handoff evidence. It supersedes the v0.48 gap in the handoff's recovery
+  notes.
 
 `handoff/` is evidence and stays byte-identical to its manifest, with one
 recorded exception: `handoff/AGENTS.md` was rewritten in the terse agent
 register and its manifest row updated. New work goes outside `handoff/`.
+Research archives imported with `handoff/tools/import_archive.py` land in
+`handoff/imports/`, which git ignores.
 
 ## Check the tree
 
