@@ -37,6 +37,7 @@ MAX_MEMBER_BYTES = 128 * 1024 * 1024
 MAX_TOTAL_BYTES = 1024 * 1024 * 1024
 TEXT_SUFFIXES = {".md", ".json", ".txt", ".py", ".csv", ".toml", ".yaml", ".yml"}
 CHUNK = 1024 * 1024
+RECEIPT_HEADER = "name\tbytes\tsha256"
 
 
 def handoff_id_pattern() -> re.Pattern:
@@ -187,7 +188,7 @@ def reconcile(archive: pathlib.Path, handoff: pathlib.Path) -> tuple:
 
 def write_members(members: list, out: pathlib.Path) -> None:
     """Write the member receipt as TSV: name, bytes, sha256."""
-    lines = ["name\tbytes\tsha256"] + [f"{r['name']}\t{r['bytes']}\t{r['sha256']}" for r in members]
+    lines = [RECEIPT_HEADER] + [f"{r['name']}\t{r['bytes']}\t{r['sha256']}" for r in members]
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
