@@ -16,8 +16,10 @@ import json
 import pathlib
 import tempfile
 import unittest
+import warnings
 import zipfile
 from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
 
 from tool_loader import load_tool
 
@@ -125,6 +127,53 @@ class ReconcileTests(unittest.TestCase):
         archive = self.fx.archive({"R/a\tb.md": SHARED})
         code, report, members = self.fx.run(archive)
         self.assertEqual((code, report, members), (2, None, None))
+        self.assertFalse((self.fx.tmp / "report.json").exists())
+        self.assertFalse((self.fx.tmp / "members.tsv").exists())
+
+    def test_duplicate_member_names_are_refused(self) -> None:
+        """An archive holding one member name twice exits 2 and writes no receipt the checker would reject."""
+        archive = self.fx.tmp / "dup.zip"
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            with zipfile.ZipFile(archive, "w") as zf:
+                zf.writestr("R/a.md", SHARED)
+                zf.writestr("R/a.md", CHANGED)
+        code, report, members = self.fx.run(archive)
+        self.assertEqual((code, report, members), (2, None, None))
+        self.assertFalse((self.fx.tmp / "members.tsv").exists())
+
+    def test_manifest_that_is_a_list_exits_2(self) -> None:
+        """A manifest.json that is a JSON list, not an object, is a usage error, not a traceback."""
+        archive = self.fx.archive({"R/manifest.json": b"[]", "R/a.md": SHARED})
+        code, _, _ = self.fx.run(archive)
+        self.assertEqual(code, 2)
+
+    def test_manifest_with_non_string_hashes_exits_2(self) -> None:
+        """A manifest whose file_hashes maps a name to a number is malformed."""
+        archive = self.fx.archive({"R/manifest.json": self.manifest({"a.md": 1}), "R/a.md": SHARED})
+        code, _, _ = self.fx.run(archive)
+        self.assertEqual(code, 2)
+
+    def test_unreadable_member_exits_2(self) -> None:
+        """A member the ZIP reader cannot read (encrypted, bad compression) exits 2 without a traceback."""
+        archive = self.fx.archive({"R/a.md": SHARED})
+        with mock.patch.object(zipfile.ZipFile, "read", side_effect=RuntimeError("encrypted member")):
+            code, _, _ = self.fx.run(archive)
+        self.assertEqual(code, 2)
+
+    def test_unwritable_out_exits_2_and_writes_nothing(self) -> None:
+        """An ``--out`` in a missing folder exits 2, leaves no receipt and no temporary file behind."""
+        archive = self.fx.archive({"R/a.md": SHARED})
+        members = self.fx.tmp / "members.tsv"
+        argv = ["--archive", str(archive), "--handoff", str(self.fx.handoff),
+                "--members", str(members), "--out", str(self.fx.tmp / "absent" / "report.json")]
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = reconcile.main(argv)
+        self.assertEqual(code, 2)
+        self.assertNotIn("Traceback", err.getvalue())
+        self.assertFalse(members.exists())
+        self.assertEqual(sorted(p.name for p in self.fx.tmp.iterdir()), ["handoff", "research.zip"])
 
     def test_write_members_refuses_record_breaks(self) -> None:
         """The receipt writer refuses a name with a tab, CR or LF instead of writing a broken row."""

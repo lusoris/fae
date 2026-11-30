@@ -20,9 +20,10 @@ import tempfile
 import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from types import SimpleNamespace
 from unittest import mock
 
-from scandir_probe import counting_scandir
+from scandir_probe import blocking_scandir, counting_scandir, hooked_scandir
 from tool_loader import load_tool
 
 scan = load_tool("tools/research_import/content_scan.py")
@@ -57,6 +58,30 @@ def scan_one(text: str) -> tuple:
         pathlib.Path(tmp, "a.md").write_text(text, encoding="utf-8")
         code, stdout, _ = run_main(["--tree", tmp])
     return code, stdout
+
+
+def outside_swap_tree(root: pathlib.Path, inside: str, outside: str):
+    """Build clean ``tree/sub/<inside>`` and planted ``outside/<outside>``; return a hook linking ``sub`` to ``outside``."""
+    (root / "tree" / "sub").mkdir(parents=True)
+    (root / "tree" / "sub" / inside).write_text(CLEAN, encoding="utf-8")
+    (root / "outside").mkdir()
+    (root / "outside" / outside).write_text(PLANTED["email"] + "\n", encoding="utf-8")
+
+    def swap() -> None:
+        (root / "tree" / "sub").rename(root / "parked")
+        (root / "tree" / "sub").symlink_to(root / "outside", target_is_directory=True)
+
+    return swap
+
+
+def run_extra(root: pathlib.Path, text: str, rule: str) -> tuple:
+    """Scan ``tree/a.md`` holding ``text`` with one ``--extra`` rule and ``--out``; return (code, stdout, out file)."""
+    (root / "tree").mkdir()
+    (root / "tree" / "a.md").write_text(text, encoding="utf-8")
+    extra = root / "extra.tsv"
+    extra.write_text(rule, encoding="utf-8")
+    code, stdout, _ = run_main(["--tree", str(root / "tree"), "--extra", str(extra), "--out", str(root / "hits.tsv")])
+    return code, stdout, (root / "hits.tsv").read_text(encoding="utf-8")
 
 
 class PositiveTests(unittest.TestCase):
@@ -104,6 +129,79 @@ class PositiveTests(unittest.TestCase):
         code, stdout = scan_one("c:" + "\\users\\" + "alice\\notes\n")
         self.assertEqual(code, 1)
         self.assertIn("home_path\t1", stdout)
+
+    def test_secret_in_names_is_caught_and_masked(self) -> None:
+        """A SteamID64 in a file or folder name is a finding, and no printed path shows it in full."""
+        value = "7656119" + "8" * 10
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "tree" / value).mkdir(parents=True)
+            (root / "tree" / f"{value}.md").write_text(CLEAN, encoding="utf-8")
+            (root / "tree" / value / "b.md").write_text(PLANTED["email"] + "\n", encoding="utf-8")
+            code, stdout, _ = run_main(["--tree", str(root / "tree"), "--out", str(root / "hits.tsv")])
+            out = (root / "hits.tsv").read_text(encoding="utf-8")
+        self.assertEqual(code, 1)
+        self.assertIn("steamid64\t2\n", stdout)
+        self.assertIn("email\t1\n", stdout)
+        self.assertNotIn(value, stdout + out)
+
+    def test_aws_temporary_key_is_caught(self) -> None:
+        """An AWS STS access key ID (ASIA prefix) is a token like a long-term AKIA key."""
+        code, stdout = scan_one("key " + "AS" + "IA" + "B" * 16 + "\n")
+        self.assertEqual(code, 1)
+        self.assertIn("token\t1", stdout)
+
+    def test_root_home_path_is_caught(self) -> None:
+        """A path under the root user's home folder is a home path."""
+        code, stdout = scan_one("see /ro" + "ot/.config/app.ini\n")
+        self.assertEqual(code, 1)
+        self.assertIn("home_path\t1", stdout)
+
+    def test_values_glued_to_underscore_are_caught(self) -> None:
+        """A SteamID64 or private address right after an underscore is still caught."""
+        compiled = scan.compile_patterns(scan.PATTERNS)
+        text = "user_" + "7656119" + "8" * 10 + " ip_" + "10." + "0.0.5\n"
+        hits, _ = scan.scan_text("f.md", text, compiled)
+        self.assertEqual(sorted(h[0] for h in hits), ["private_ip", "steamid64"])
+
+    def test_plain_lua_file_is_caught(self) -> None:
+        """A ``.lua`` file name, a plain ``local`` statement and an anonymous function are lua_code."""
+        text = "local a = 1\nprint(a)\nlocal f = fun" + "ction(x) return x end\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            pathlib.Path(tmp, "mod.lua").write_text(text, encoding="utf-8")
+            code, stdout, _ = run_main(["--tree", tmp])
+        self.assertEqual(code, 1)
+        self.assertIn("lua_code\t4\n", stdout)
+
+    def test_escaped_and_unicode_home_paths_are_caught(self) -> None:
+        """JSON-escaped and non-ASCII home folders and the Proton user in any case are home paths."""
+        text = '{"p": "\\/ho' + 'me\\/john\\/x"}\n' + "/ho" + "me/émile/x\n" + "Steam" + "User\n"
+        code, stdout = scan_one(text)
+        self.assertEqual(code, 1)
+        self.assertIn("home_path\t3", stdout)
+
+    @unittest.skipIf(os.name == "nt", "Windows file names cannot hold ESC")
+    def test_terminal_control_in_name_is_escaped(self) -> None:
+        """An ESC sequence in a file name prints as a visible escape, never raw."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "tree").mkdir()
+            (root / "tree" / "a\x1b[2Jb.md").write_text(PLANTED["email"] + "\n", encoding="utf-8")
+            code, stdout, _ = run_main(["--tree", str(root / "tree"), "--out", str(root / "hits.tsv")])
+            out = (root / "hits.tsv").read_text(encoding="utf-8")
+        self.assertEqual(code, 1)
+        self.assertNotIn("\x1b", stdout + out)
+        self.assertIn("a\\u001b[2Jb.md:1", stdout)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "needs os.mkfifo")
+    def test_special_entry_is_unscanned(self) -> None:
+        """A FIFO in the tree is reported unscanned and fails the scan, never skipped in silence."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pathlib.Path(tmp, "a.md").write_text(CLEAN, encoding="utf-8")
+            os.mkfifo(pathlib.Path(tmp, "pipe"))
+            code, stdout, _ = run_main(["--tree", tmp])
+        self.assertEqual(code, 1)
+        self.assertIn("unscanned\tpipe (not a regular file)", stdout)
 
 
 class NegativeTests(unittest.TestCase):
@@ -179,11 +277,167 @@ class NegativeTests(unittest.TestCase):
             (root / "tree").mkdir()
             (root / "outside.md").write_text(PLANTED["email"], encoding="utf-8")
             listed = root / "tree" / "a.md"
+            listed.write_text(CLEAN, encoding="utf-8")
+            before = scan.list_files(root / "tree")
+            listed.unlink()
             listed.symlink_to(root / "outside.md")
-            with mock.patch.object(scan, "list_files", return_value=([listed], [])):
+            with mock.patch.object(scan, "list_files", return_value=before):
                 code, stdout, _ = run_main(["--tree", str(root / "tree")])
         self.assertEqual(code, 2)
         self.assertNotIn("email\t1", stdout)
+
+    def test_file_swapped_for_other_file_after_listing_exits_two(self) -> None:
+        """A listed file replaced by another regular file before it is read is refused, not read."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = pathlib.Path(tmp, "tree")
+            tree.mkdir()
+            (tree / "a.md").write_text(CLEAN, encoding="utf-8")
+
+            def swap() -> None:
+                (tree / "a.new").write_text(PLANTED["email"] + "\n", encoding="utf-8")
+                os.replace(tree / "a.new", tree / "a.md")
+
+            with mock.patch.object(os, "scandir", hooked_scandir(swap)):
+                code, stdout, _ = run_main(["--tree", str(tree)])
+        self.assertEqual(code, 2)
+        self.assertNotIn("email\t1", stdout)
+
+    def test_folder_swapped_for_symlink_mid_walk_exits_two(self) -> None:
+        """A queued folder replaced by a symlink to an outside folder is refused, never walked."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            swap = outside_swap_tree(root, "b.md", "secret.md")
+            with mock.patch.object(os, "scandir", hooked_scandir(swap)):
+                code, stdout, _ = run_main(["--tree", str(root / "tree")])
+        self.assertEqual(code, 2)
+        self.assertNotIn("secret", stdout)
+
+    def test_parent_folder_swapped_after_listing_exits_two(self) -> None:
+        """A listed file whose folder becomes a symlink to an outside copy is refused, not read through."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            swap = outside_swap_tree(root, "a.md", "a.md")
+            with mock.patch.object(os, "scandir", hooked_scandir(swap, at=2)):
+                code, stdout, _ = run_main(["--tree", str(root / "tree")])
+        self.assertEqual(code, 2)
+        self.assertNotIn("email\t1", stdout)
+
+    def test_file_added_during_scan_exits_two(self) -> None:
+        """A file added after its folder was listed fails the run; a changed tree is never reported clean."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = pathlib.Path(tmp, "tree")
+            tree.mkdir()
+            (tree / "a.md").write_text(CLEAN, encoding="utf-8")
+
+            def add() -> None:
+                (tree / "new.md").write_text(PLANTED["email"] + "\n", encoding="utf-8")
+
+            with mock.patch.object(os, "scandir", hooked_scandir(add)):
+                code, _, stderr = run_main(["--tree", str(tree)])
+        self.assertEqual(code, 2)
+        self.assertIn("changed during the run", stderr)
+
+    def test_reparse_point_root_exits_two(self) -> None:
+        """A root that is a Windows reparse point (junction) is refused like a symlink."""
+        real_lstat = pathlib.Path.lstat
+
+        def junction(path):
+            info = real_lstat(path)
+            fields = {name: getattr(info, name) for name in dir(info) if name.startswith("st_")}
+            return SimpleNamespace(**dict(fields, st_file_attributes=0x400))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pathlib.Path(tmp, "a.md").write_text(CLEAN, encoding="utf-8")
+            with mock.patch.object(pathlib.Path, "lstat", junction):
+                code, _, stderr = run_main(["--tree", tmp])
+        self.assertEqual(code, 2)
+        self.assertIn("not a directory", stderr)
+
+    def test_out_symlink_inside_tree_is_refused(self) -> None:
+        """An ``--out`` that is a symlink inside the tree is refused; its outside target stays unchanged."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "tree").mkdir()
+            (root / "target.txt").write_text("keep\n", encoding="utf-8")
+            (root / "tree" / "hits.tsv").symlink_to(root / "target.txt")
+            code, _, stderr = run_main(["--tree", str(root / "tree"), "--out", str(root / "tree" / "hits.tsv")])
+            after = (root / "target.txt").read_text(encoding="utf-8")
+        self.assertEqual(code, 2)
+        self.assertIn("inside the scanned tree", stderr)
+        self.assertEqual(after, "keep\n")
+
+    def test_out_hard_link_to_tree_file_is_refused(self) -> None:
+        """An ``--out`` hard-linked to a tree file is refused and the tree file stays unchanged."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "tree").mkdir()
+            (root / "tree" / "a.md").write_text(CLEAN, encoding="utf-8")
+            os.link(root / "tree" / "a.md", root / "hits.tsv")
+            code, _, stderr = run_main(["--tree", str(root / "tree"), "--out", str(root / "hits.tsv")])
+            after = (root / "tree" / "a.md").read_text(encoding="utf-8")
+        self.assertEqual(code, 2)
+        self.assertIn("same file", stderr)
+        self.assertEqual(after, CLEAN)
+
+    def test_failed_out_write_keeps_previous_report(self) -> None:
+        """A write that fails before the final rename leaves the previous ``--out`` whole and no temp file."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "tree").mkdir()
+            (root / "tree" / "a.md").write_text(PLANTED["email"] + "\n", encoding="utf-8")
+            (root / "hits.tsv").write_text("old\n", encoding="utf-8")
+            with mock.patch.object(os, "replace", side_effect=OSError("disk full")):
+                code, _, _ = run_main(["--tree", str(root / "tree"), "--out", str(root / "hits.tsv")])
+            after = (root / "hits.tsv").read_text(encoding="utf-8")
+            left = sorted(p.name for p in root.iterdir())
+        self.assertEqual(code, 2)
+        self.assertEqual(after, "old\n")
+        self.assertEqual(left, ["hits.tsv", "tree"])
+
+    def test_extra_without_deadline_exits_two(self) -> None:
+        """Where no per-file deadline can run, an ``--extra`` rule set is refused instead of run unbounded."""
+        with tempfile.TemporaryDirectory() as tmp:
+            extra = pathlib.Path(tmp, "extra.tsv")
+            extra.write_text("person\tZebedee\n", encoding="utf-8")
+            (pathlib.Path(tmp) / "tree").mkdir()
+            with mock.patch.object(scan.tree_walk, "can_alarm", return_value=False, create=True):
+                code, _, stderr = run_main(["--tree", str(pathlib.Path(tmp, "tree")), "--extra", str(extra)])
+        self.assertEqual(code, 2)
+        self.assertIn("--extra needs a per-file deadline", stderr)
+
+    @unittest.skipUnless(hasattr(signal, "setitimer"), "the run deadline needs POSIX setitimer")
+    def test_run_deadline_stops_a_blocked_listing(self) -> None:
+        """A listing that blocks stops at the run deadline with exit 2 instead of hanging."""
+        with tempfile.TemporaryDirectory() as tmp:
+            started = time.monotonic()
+            with (mock.patch.object(scan, "RUN_SECONDS", 0.3, create=True),
+                  mock.patch.object(os, "scandir", blocking_scandir())):
+                code, _, stderr = run_main(["--tree", tmp])
+        self.assertEqual(code, 2)
+        self.assertIn("deadline", stderr)
+        self.assertLess(time.monotonic() - started, 2)
+
+    def test_oversized_extra_file_exits_two(self) -> None:
+        """An ``--extra`` file over its byte bound is refused before it is read in full."""
+        with tempfile.TemporaryDirectory() as tmp:
+            extra = pathlib.Path(tmp, "extra.tsv")
+            extra.write_text("person\tZebedee\n" * 4, encoding="utf-8")
+            (pathlib.Path(tmp) / "tree").mkdir()
+            with mock.patch.object(scan, "MAX_EXTRA_BYTES", 20, create=True):
+                code, _, stderr = run_main(["--tree", str(pathlib.Path(tmp, "tree")), "--extra", str(extra)])
+        self.assertEqual(code, 2)
+        self.assertIn("over 20 bytes", stderr)
+
+    def test_hyphenated_word_is_no_token(self) -> None:
+        """A hyphenated word holding ``sk-`` mid-word is prose, not an API key."""
+        code, stdout = scan_one("a risk-adjusted-return-modelling note\n")
+        self.assertEqual(code, 0, stdout)
+
+    def test_long_run_without_at_sign_scans_fast(self) -> None:
+        """A long run of address characters without ``@`` scans in linear time, well inside the deadline."""
+        with mock.patch.object(scan, "SCAN_SECONDS", 1.0, create=True):
+            code, stdout = scan_one("a" * 200_000 + "\n")
+        self.assertEqual(code, 0, stdout)
 
     def test_ip_octet_over_255_is_not_private(self) -> None:
         """An address-shaped string with an octet over 255 is no private address; a valid one still is."""
@@ -308,17 +562,46 @@ class BoundaryTests(unittest.TestCase):
     def test_extra_lua_code_rule_is_masked(self) -> None:
         """A private term added to the lua_code class prints masked like every other class."""
         with tempfile.TemporaryDirectory() as tmp:
-            root = pathlib.Path(tmp)
-            (root / "tree").mkdir()
-            (root / "tree" / "a.md").write_text("Zebedee wrote this\n", encoding="utf-8")
-            extra = root / "extra.tsv"
-            extra.write_text("lua_code\tZebedee\n", encoding="utf-8")
-            code, stdout, _ = run_main(["--tree", str(root / "tree"), "--extra", str(extra),
-                                        "--out", str(root / "hits.tsv")])
-            out = (root / "hits.tsv").read_text(encoding="utf-8")
+            code, stdout, out = run_extra(pathlib.Path(tmp), "Zebedee wrote this\n", "lua_code\tZebedee\n")
         self.assertEqual(code, 1)
-        self.assertNotIn("Zebedee", stdout + out)
-        self.assertIn("Zeb…(len 7)", stdout)
+        self.assertEqual(out.splitlines(), ["class\tfile\tline\tshown", "lua_code\ta.md\t1\t…(len 7)"])
+        self.assertIn("lua_code\ta.md:1\t…(len 7)\n", stdout)
+        for part in ("Zeb", "bedee", "dee"):
+            self.assertNotIn(part, stdout + out)
+
+    def test_short_extra_match_is_fully_masked(self) -> None:
+        """A private term of three characters prints as its length only, never in full."""
+        with tempfile.TemporaryDirectory() as tmp:
+            code, stdout, out = run_extra(pathlib.Path(tmp), "by Bob\n", "person\tBob\n")
+        self.assertEqual(code, 1)
+        self.assertEqual(out.splitlines()[1], "person\ta.md\t1\t…(len 3)")
+        self.assertNotIn("Bob", stdout + out)
+
+    def test_undecodable_files_count_against_total_budget(self) -> None:
+        """Files that fail to decode still use the total byte budget, so the next file is past it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("a.md", "b.md"):
+                pathlib.Path(tmp, name).write_bytes(b"\xff" * 8)
+            with mock.patch.object(scan, "MAX_TOTAL_BYTES", 10, create=True):
+                code, stdout, _ = run_main(["--tree", tmp])
+        self.assertEqual(code, 1)
+        self.assertIn("unscanned\ta.md (not UTF-8 text", stdout)
+        self.assertIn("unscanned\tb.md (over total budget", stdout)
+
+    def test_hit_cap_holds_across_rules(self) -> None:
+        """Many rules matching one file keep at most the cap in total, checked while hits are added."""
+
+        class Capped(list):
+            def append(self, item) -> None:
+                if len(self) >= 2:
+                    raise AssertionError("kept list grew past the cap")
+                super().append(item)
+
+        compiled = scan.compile_patterns(scan.PATTERNS)
+        text = "\n".join([PLANTED["email"], PLANTED["steamid64"], PLANTED["token"]] * 3) + "\n"
+        kept, counts = scan.scan_text("f.md", text, compiled, Capped(), 2)
+        self.assertEqual(len(kept), 2)
+        self.assertEqual(sum(counts.values()), 9)
 
     def test_total_byte_budget_marks_rest_unscanned(self) -> None:
         """Files past the total byte budget are reported unscanned and fail the scan."""
@@ -356,9 +639,9 @@ class BoundaryTests(unittest.TestCase):
             out = (root / "hits.tsv").read_text(encoding="utf-8")
         masked = f"{value[:3]}…(len 17)"
         self.assertEqual(code, 1)
-        self.assertNotIn(value, stdout + out)
-        self.assertIn(f"steamid64\ta.md:1\t{masked}", stdout)
-        self.assertIn(f"steamid64\ta.md\t1\t{masked}", out)
+        self.assertNotIn(value[3:], stdout + out)
+        self.assertEqual(out.splitlines(), ["class\tfile\tline\tshown", f"steamid64\ta.md\t1\t{masked}"])
+        self.assertIn(f"steamid64\ta.md:1\t{masked}\n", stdout)
 
     @unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() != 0,
                          "needs a non-root POSIX user: root reads mode-000 folders, Windows has no chmod 0")
@@ -390,6 +673,8 @@ class BoundaryTests(unittest.TestCase):
         value = PLANTED["steamid64"].split()[1]
         self.assertEqual(scan.shown(value), f"{value[:3]}…(len 17)")
         self.assertNotIn(value[3:], scan.shown(value))
+        self.assertEqual(scan.shown("Bob"), "…(len 3)")
+        self.assertEqual(scan.shown("Zebedee"), "…(len 7)")
 
 
 if __name__ == "__main__":
