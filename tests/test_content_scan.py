@@ -16,6 +16,7 @@ import io
 import os
 import pathlib
 import signal
+import sys
 import tempfile
 import time
 import unittest
@@ -202,6 +203,69 @@ class PositiveTests(unittest.TestCase):
             code, stdout, _ = run_main(["--tree", tmp])
         self.assertEqual(code, 1)
         self.assertIn("unscanned\tpipe (not a regular file)", stdout)
+
+
+    def test_pgp_private_key_block_is_caught(self) -> None:
+        """A PGP private key armour line (``PRIVATE KEY BLOCK``) is a token like a PEM key header."""
+        code, stdout = scan_one("-----BEGIN PGP " + "PRIV" + "ATE KEY BLOCK-----\n")
+        self.assertEqual(code, 1)
+        self.assertIn("token\t1\n", stdout)
+
+    def test_non_ascii_email_is_caught_whole(self) -> None:
+        """An address with a non-ASCII local part or domain, composed or decomposed, is one whole email match."""
+        compiled = scan.compile_patterns(scan.PATTERNS)
+        text = "jürgen" + "@" + "exämple.de\n" + "jóse" + "@" + "example.org\n"
+        hits, counts = scan.scan_text("f.md", text, compiled)
+        self.assertEqual(counts.get("email"), 2)
+        self.assertEqual([h[3] for h in hits if h[0] == "email"], ["jür…(len 17)", "jó…(len 17)"])
+
+    def test_vendor_api_tokens_are_caught(self) -> None:
+        """A Google API key, a JSON web token and a Stripe secret key are tokens."""
+        text = ("g " + "AI" + "za" + "B" * 35 + "\n"
+                "j " + "ey" + "JhbGciOiJ" + "." + "ey" + "JzdWIiOiI" + "." + "c2lnbmF0dXJl\n"
+                "s " + "sk" + "_live_" + "C" * 24 + "\n")
+        code, stdout = scan_one(text)
+        self.assertEqual(code, 1)
+        self.assertIn("token\t3\n", stdout)
+
+    def test_lua_attribute_local_is_caught(self) -> None:
+        """A Lua 5.4 ``local`` with a ``<const>`` or ``<close>`` attribute is lua_code."""
+        code, stdout = scan_one("local limit <const> = 5\nlocal f <close>, n = io.open(p), 1\n")
+        self.assertEqual(code, 1)
+        self.assertIn("lua_code\t2\n", stdout)
+
+    def test_file_url_and_var_home_stay_home_paths(self) -> None:
+        """A ``file://`` address and ``/var/home/<user>`` stay home paths; only web addresses are skipped."""
+        code, stdout = scan_one("file:///ho" + "me/jdoe/x\n" + "/var/ho" + "me/jdoe/y\n")
+        self.assertEqual(code, 1)
+        self.assertIn("home_path\t2\n", stdout)
+
+    def test_home_path_across_folder_names_is_caught_and_masked(self) -> None:
+        """A home path split over folder names (``home/<user>/``) is one finding, and no printed path shows the user."""
+        user = "jd" + "oe"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "tree" / "home" / user).mkdir(parents=True)
+            (root / "tree" / "home" / user / "n.md").write_text(CLEAN, encoding="utf-8")
+            code, stdout, _ = run_main(["--tree", str(root / "tree"), "--out", str(root / "hits.tsv")])
+            out = (root / "hits.tsv").read_text(encoding="utf-8")
+        self.assertEqual(code, 1)
+        self.assertIn("home_path\t1\n", stdout)
+        self.assertIn("home_path\thom…(len 9):0\t/ho…(len 10)\n", stdout)
+        self.assertNotIn(user, stdout + out)
+
+    def test_overlapping_matches_in_name_are_masked_whole(self) -> None:
+        """A name holding overlapping matches of two rules is masked from the original name, no part left in clear."""
+        name = "7656119" + "8" * 10 + "@" + "exa" + "mple.org.md"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "tree").mkdir()
+            (root / "tree" / name).write_text(CLEAN, encoding="utf-8")
+            code, stdout, _ = run_main(["--tree", str(root / "tree"), "--out", str(root / "hits.tsv")])
+            out = (root / "hits.tsv").read_text(encoding="utf-8")
+        self.assertEqual(code, 1)
+        self.assertNotIn("mple", stdout + out)
+        self.assertIn("email\t765…(len 32):0\t765…(len 32)\n", stdout)
 
 
 class NegativeTests(unittest.TestCase):
@@ -463,6 +527,56 @@ class NegativeTests(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 5)
 
 
+    def test_shell_local_is_not_lua(self) -> None:
+        """Shell ``local`` assignments in a ``.sh`` file are not lua_code."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pathlib.Path(tmp, "run.sh").write_text('f() {\n  local count=1\n  local name="$1" dir\n}\n', encoding="utf-8")
+            code, stdout, _ = run_main(["--tree", tmp])
+        self.assertEqual(code, 0)
+        self.assertIn("lua_code\t0\n", stdout)
+
+    def test_brace_functions_are_not_lua(self) -> None:
+        """A JavaScript or shell function whose parameter list is followed by ``{`` is not lua_code."""
+        code, stdout = scan_one("function bar() {\n  return 1;\n}\nconst f = function (a, b) { return a; };\n")
+        self.assertEqual(code, 0)
+        self.assertIn("lua_code\t0\n", stdout)
+
+    def test_url_with_home_segment_is_not_home_path(self) -> None:
+        """A web address whose path holds a ``/home/`` segment, plain or JSON-escaped, is not a home path."""
+        text = ("see https://example.com/home/page and http://host:8080/a/home/x"
+                " and https:\\/\\/example.com\\/home\\/y\n")
+        code, stdout = scan_one(text)
+        self.assertEqual(code, 0)
+        self.assertIn("home_path\t0\n", stdout)
+
+    def test_error_message_is_masked(self) -> None:
+        """An exit-2 message naming a path prints the matches in that path masked, never in full."""
+        name = "bob" + "@" + "exa" + "mple.org"
+        with tempfile.TemporaryDirectory() as tmp:
+            code, stdout, stderr = run_main(["--tree", str(pathlib.Path(tmp, name))])
+        self.assertEqual(code, 2)
+        self.assertIn("content_scan:", stderr)
+        self.assertIn("bob…(len 15)", stderr)
+        self.assertNotIn("mple", stdout + stderr)
+
+    @unittest.skipUnless(hasattr(os, "link"), "needs hard links")
+    def test_out_naming_extra_file_is_refused(self) -> None:
+        """An ``--out`` naming the ``--extra`` rule file, by path, by ``..`` or by hard link, exits 2; the rules stay."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "tree").mkdir()
+            (root / "tree" / "a.md").write_text(CLEAN, encoding="utf-8")
+            extra = root / "extra.tsv"
+            extra.write_text("person\tZebedee\n", encoding="utf-8")
+            os.link(extra, root / "link.tsv")
+            for number, out in enumerate((extra, root / "link.tsv", root / "sub" / ".." / "extra.tsv")):
+                with self.subTest(case=number):
+                    code, _, stderr = run_main(["--tree", str(root / "tree"), "--extra", str(extra), "--out", str(out)])
+                    self.assertEqual(code, 2)
+                    self.assertIn("--extra", stderr)
+                    self.assertEqual(extra.read_text(encoding="utf-8"), "person\tZebedee\n")
+
+
 class BoundaryTests(unittest.TestCase):
     """Edges: empty tree, unscannable files, private terms, masking."""
 
@@ -675,6 +789,42 @@ class BoundaryTests(unittest.TestCase):
         self.assertNotIn(value[3:], scan.shown(value))
         self.assertEqual(scan.shown("Bob"), "…(len 3)")
         self.assertEqual(scan.shown("Zebedee"), "…(len 7)")
+
+
+    def test_spaced_local_in_shell_file_is_lua(self) -> None:
+        """A spaced ``local x = 1`` in a ``.sh`` file is still lua_code: shell never puts spaces around ``=``."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pathlib.Path(tmp, "a.sh").write_text("local x = 1\n", encoding="utf-8")
+            code, stdout, _ = run_main(["--tree", tmp])
+        self.assertEqual(code, 1)
+        self.assertIn("lua_code\t1\n", stdout)
+
+    def test_extra_rule_using_reserved_group_is_refused(self) -> None:
+        """An ``--extra`` rule naming the scanner's reserved group exits 2 instead of being skipped in silence."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "tree").mkdir()
+            (root / "tree" / "a.md").write_text("Zebedee\n", encoding="utf-8")
+            extra = root / "extra.tsv"
+            extra.write_text("person\t(?P<fae_url_path>Zebedee)\n", encoding="utf-8")
+            code, _, stderr = run_main(["--tree", str(root / "tree"), "--extra", str(extra)])
+        self.assertEqual(code, 2)
+        self.assertIn("reserved", stderr)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "needs a file system that keeps non-UTF-8 name bytes")
+    def test_undecodable_name_is_escaped(self) -> None:
+        """A file name that is not UTF-8 gives one ``--out`` row with the stray byte escaped, never a codec error."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "tree").mkdir()
+            raw = os.path.join(os.fsencode(root / "tree"), b"a\xffb.md")
+            with open(raw, "w", encoding="utf-8") as handle:
+                handle.write(PLANTED["email"] + "\n")
+            code, stdout, _ = run_main(["--tree", str(root / "tree"), "--out", str(root / "hits.tsv")])
+            rows = (root / "hits.tsv").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(code, 1)
+        self.assertEqual(rows[1].split("\t")[:2], ["email", "a\\udcffb.md"])
+        self.assertNotIn("\udcff", stdout)
 
 
 if __name__ == "__main__":

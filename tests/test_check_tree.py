@@ -151,6 +151,16 @@ class NegativeTests(unittest.TestCase):
             code, summary, _ = fixture.run("--pending", ".py")
         self.assertEqual((code, summary), (2, {}))
 
+    def test_absolute_backslash_and_drive_names_exit_two(self) -> None:
+        """A receipt name that is absolute, holds a backslash or holds a drive colon is rejected."""
+        for name in ("/etc/x", "a\\b", "c:x", "a/c:x"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                fixture = Fixture(pathlib.Path(tmp), FILES, FILES)
+                with fixture.receipt.open("a", encoding="utf-8") as handle:
+                    handle.write(f"{PREFIX}{name}\t3\t{'0' * 64}\n")
+                code, summary, _ = fixture.run("--pending", ".py")
+                self.assertEqual((code, summary), (2, {}))
+
     def test_bad_pending_suffix_exits_two(self) -> None:
         """An empty ``--pending`` suffix is refused instead of making extensionless members pending."""
         files = dict(FILES, LICENSE=b"text\n")

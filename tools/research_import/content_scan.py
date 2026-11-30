@@ -8,25 +8,39 @@ below fails the scan (exit 1):
 
 - ``steamid64``: a 17-digit SteamID64 (prefix 7656119), even glued to a
   letter or underscore.
-- ``email``: an address-shaped string.
+- ``email``: an address-shaped string, non-ASCII letters and combining
+  marks included.
 - ``home_path``: a home folder (``/home/<user>``, ``/Users/<user>``,
   ``C:\\Users\\<user>``, JSON-escaped ``\\/home\\/<user>``, non-ASCII user
   names), the root user's ``/root/`` and the Proton prefix user
-  ``steamuser`` in any case.
+  ``steamuser`` in any case. A ``/home/`` segment inside an ``http`` or
+  ``https`` web address is skipped (the rule's reserved ``fae_url_path``
+  branch, which an ``--extra`` rule may not use); ``file://`` addresses and
+  ``/var/home/<user>`` still count.
 - ``savegame_key``: Farming Simulator savegame licence fields
   (``usedKey``, ``extraContent``).
 - ``token``: common credential prefixes (GitHub ``ghp_``, ``gho_``,
   ``ghu_``, ``ghs_``, ``ghr_``, ``github_pat_``; GitLab ``glpat-``; AWS
-  ``AKIA``, ``ASIA``, ``ABIA``, ``ACCA``; and others) and private-key
-  armour. ``sk-`` counts only at a word start, so ``risk-adjusted`` is prose.
+  ``AKIA``, ``ASIA``, ``ABIA``, ``ACCA``; Google ``AIza``; JSON web
+  tokens; Stripe ``sk_live_``/``rk_test_``; and others) and private-key
+  armour, PEM and PGP. ``sk-`` counts only at a word start, so
+  ``risk-adjusted`` is prose.
 - ``private_ip``: RFC 1918 and carrier-grade NAT IPv4 addresses, each
   octet 0 to 255.
 - ``lua_code``: Lua code fences, Lua function definitions, anonymous
-  functions, ``local`` assignments, GIANTS engine calls and ``.lua`` or
-  ``.luac`` file names, the shapes copied incumbent or game code would take.
+  functions, ``local`` assignments (Lua 5.4 ``<const>``/``<close>``
+  attributes included), GIANTS engine calls and ``.lua`` or ``.luac`` file
+  names, the shapes copied incumbent or game code would take. A function
+  whose parameter list is followed by ``{`` is JavaScript or shell, not
+  Lua. In ``.sh``, ``.bash``, ``.zsh`` and ``.ksh`` files a ``local``
+  counts only with a space before ``=``, since shell never spaces it; a
+  compact ``local x=1`` Lua line in such a file is therefore missed.
 
 File and folder names are scanned too, against every rule, and a hit in a
-name counts like a hit in text (line 0). Private terms (names, host names)
+name counts like a hit in text (line 0). Each relative path is also scanned
+as ``/<path>``, and a match that crosses a folder boundary (a home path
+split over folders ``home/<user>/``) is a hit once, at the shallowest path
+that holds it. Private terms (names, host names)
 never live in this tracked file: pass them with ``--extra``, a TSV of
 ``class<TAB>regex`` lines kept out of git, read up to ``MAX_EXTRA_BYTES``.
 Each extra line is its own rule, compiled on its own, so a group or
@@ -36,9 +50,13 @@ line is the line where the match starts.
 
 Every match prints masked, in every class, on stdout and in ``--out``: the
 first 3 characters and the length, or the length alone for a match under 8
-characters. Every printed path masks a name part that a rule matched, then
-escapes backslash, tab, CR, LF, every other control, line separator and
-bidi control, so a name can neither leak a value nor forge output.
+characters. Every printed path masks each span that a rule matched, in a
+name or across folders; overlapping spans are merged and masked from the
+original text, so no part of a match is left in clear. The path is then
+escaped (backslash, tab, CR, LF, every other control, line separator,
+bidi control and lone surrogate), so a name can neither leak a value,
+forge output nor break the UTF-8 ``--out`` write. An exit-2 message is
+masked by the built-in rules the same way.
 
 Text is UTF-8, or UTF-8, UTF-16 or UTF-32 marked by a byte-order mark;
 anything else (or text holding a NUL) is never decoded with replacement:
@@ -54,7 +72,8 @@ whole run under a ``RUN_SECONDS`` wall-clock deadline, both with POSIX
 with exit 2. Where no deadline can run (no ``setitimer``, not the main
 thread) the scan says so on stderr and refuses ``--extra``. A symlinked or
 junction ``--tree`` root, an ``--out`` inside the tree or naming the same
-file as a tree file, a folder that cannot be read, a file or folder
+file as a tree file or as ``--extra`` (by path, ignoring case, or by file
+identity), a folder that cannot be read, a file or folder
 swapped after listing and a tree that changed during the run are errors
 (exit 2), never skipped; ``--out`` is then left as it was, and it is
 always replaced whole, through a temporary file.
@@ -78,25 +97,37 @@ import sys
 HERE = pathlib.Path(__file__).resolve().parent
 OCTET = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
 USER = r"[^\s/\\\"'<>|:*?]+"
+MARK = "\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f"
+URL_SKIP = "fae_url_path"
+PCHAR = r"[\w.~%!$&*+,;=:@-]"
+NAME = r"[A-Za-z_]\w*(?:\s*<\s*[A-Za-z_]\w*\s*>)?"
+LUA_SHARED = (r"```lua\b|^[ \t]*(?:local\s+)?function\s+[A-Za-z_][\w.:]*\s*\((?![^)\n]*\)\s*\{)"
+              r"|\bg_currentMission[.:]\w|\bSpecializationUtil\.\w+\(|\bInitEventClass\("
+              r"|\bfunction\s*\(\s*(?:[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*(?:\s*,\s*\.\.\.)?|\.\.\.)?\s*\)(?!\s*\{)")
+LUA_LOCAL = rf"|^[ \t]*local\s+{NAME}(?:\s*,\s*{NAME})*\s*=(?!=)"
+LUA_LOCAL_SHELL = rf"|^[ \t]*local\s+{NAME}(?:\s*,\s*{NAME})*\s+=(?!=)"
+SHELL_SUFFIXES = {".sh", ".bash", ".zsh", ".ksh"}
 
 PATTERNS = {
     "steamid64": r"(?<!\d)7656119\d{10}(?!\d)",
-    "email": r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+",
-    "home_path": (rf"\\?/home\\?/{USER}|\\?/Users\\?/{USER}|(?i:[A-Z]:\\+Users\\+){USER}|(?i:steamuser)"
+    "email": rf"(?<![\w{MARK}.%+-])[\w{MARK}.%+-]+@(?:[^\W_]|[{MARK}-])+(?:\.(?:[^\W_]|[{MARK}-])+)+",
+    "home_path": (rf"(?P<{URL_SKIP}>https?:\\?/\\?/[A-Za-z0-9.-]+(?::\d+)?(?:\\?/{PCHAR}*)*?\\?/home\\?/{PCHAR}*(?:\\?/{PCHAR}*)*)"
+                  rf"|\\?/home\\?/{USER}|\\?/Users\\?/{USER}|(?i:[A-Z]:\\+Users\\+){USER}|(?i:steamuser)"
                   r"|(?<![\w.-])\\?/root(?=\\?/)"),
     "savegame_key": r"usedKey|extraContent",
     "token": (r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}"
               r"|(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}"
               r"|(?<![0-9A-Z])(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}(?![0-9A-Z])"
-              r"|xox[abprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+              r"|(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{30,}"
+              r"|(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{8,}"
+              r"|(?<![A-Za-z0-9_-])[rs]k_(?:live|test)_[A-Za-z0-9]{16,}"
+              r"|xox[abprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"),
     "private_ip": (rf"(?<!\d)(?:10(?:\.{OCTET}){{3}}|192\.168(?:\.{OCTET}){{2}}"
                    rf"|172\.(?:1[6-9]|2\d|3[01])(?:\.{OCTET}){{2}}"
                    rf"|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])(?:\.{OCTET}){{2}})(?!\d)"),
-    "lua_code": (r"```lua\b|^[ \t]*(?:local\s+)?function\s+[A-Za-z_][\w.:]*\s*\("
-                 r"|\bg_currentMission[.:]\w|\bSpecializationUtil\.\w+\(|\bInitEventClass\("
-                 r"|^[ \t]*local\s+[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*\s*=(?!=)"
-                 r"|\bfunction\s*\(\s*(?:[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*(?:\s*,\s*\.\.\.)?|\.\.\.)?\s*\)"),
+    "lua_code": LUA_SHARED + LUA_LOCAL,
 }
+SHELL_PATTERNS = {**PATTERNS, "lua_code": LUA_SHARED + LUA_LOCAL_SHELL}
 NAME_PATTERNS = {"lua_code": r"(?i)\.luac?\Z"}
 MAX_FILES = 20_000
 MAX_FILE_BYTES = 16 * 1024 * 1024
@@ -125,7 +156,11 @@ tree_walk = load_tree_walk()
 
 
 def load_extra(path: pathlib.Path) -> list:
-    """Read ``class<TAB>regex`` lines from a private file of at most MAX_EXTRA_BYTES; ``#`` starts a comment."""
+    """Read ``class<TAB>regex`` lines from a private file of at most MAX_EXTRA_BYTES; ``#`` starts a comment.
+
+    A rule naming the reserved ``fae_url_path`` group raises ValueError: its
+    matches would be dropped as web addresses, so the rule would never fire.
+    """
     pairs = []
     lines = tree_walk.read_regular(path, MAX_EXTRA_BYTES).decode("utf-8").splitlines()
     if len(lines) > MAX_EXTRA:
@@ -136,6 +171,8 @@ def load_extra(path: pathlib.Path) -> list:
         cls, sep, regex = line.partition("\t")
         if not sep or not cls.strip() or not regex:
             raise ValueError(f"{path}:{number}: want class<TAB>regex")
+        if URL_SKIP in regex:
+            raise ValueError(f"{path}:{number}: the group name {URL_SKIP} is reserved for the scanner")
         pairs.append((cls.strip(), regex))
     return pairs
 
@@ -190,12 +227,18 @@ def shown(text: str) -> str:
     return f"…(len {size})" if size < 8 else f"{text[:3]}…(len {size})"
 
 
+def counted(rx: re.Pattern, m: re.Match) -> bool:
+    """Return False for a match taken by the reserved ``fae_url_path`` branch (a web address), True otherwise."""
+    return URL_SKIP not in rx.groupindex or m.start(URL_SKIP) < 0
+
+
 def scan_text(rel: str, text: str, compiled: list, kept: list | None = None, cap: int | None = None) -> tuple:
     """Return (kept, counts): add hits to ``kept`` while it holds under ``cap`` (default MAX_HITS); count every match.
 
     A hit is (class, file, line, shown); a match may span lines and its line is
     the ``\\n``-counted line where it starts. The cap is checked before each
     hit is added, across all rules; the hits added here are ordered by line.
+    A match taken by the reserved web-address branch is not counted.
     """
     kept = [] if kept is None else kept
     cap = MAX_HITS if cap is None else cap
@@ -203,6 +246,8 @@ def scan_text(rel: str, text: str, compiled: list, kept: list | None = None, cap
     for cls, rx in compiled:
         number, last = 1, 0
         for m in rx.finditer(text):
+            if not counted(rx, m):
+                continue
             counts[cls] = counts.get(cls, 0) + 1
             if len(kept) < cap:
                 number += text.count("\n", last, m.start())
@@ -218,16 +263,62 @@ def add_counts(total: dict, more: dict) -> None:
         total[cls] = total.get(cls, 0) + count
 
 
-def mask_name(name: str, compiled: list) -> str:
-    """Return ``name`` with every rule match replaced by its masked form."""
+def find_spans(text: str, compiled: list, shift: int = 0) -> list:
+    """Return the ``(start, end)`` span of every counted, non-empty rule match in ``text``, moved by ``shift``."""
+    spans = []
     for _, rx in compiled:
-        name = rx.sub(lambda m: shown(m.group(0)), name)
-    return name
+        spans += [(m.start() + shift, m.end() + shift) for m in rx.finditer(text)
+                  if m.end() > m.start() and counted(rx, m)]
+    return spans
+
+
+def mask_spans(text: str, spans: list) -> str:
+    """Replace each run of overlapping or touching spans with the masked form of the original characters it covers."""
+    merged = []
+    for start, end in sorted(spans):
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    parts, cursor = [], 0
+    for start, end in merged:
+        parts += [text[cursor:start], shown(text[start:end])]
+        cursor = end
+    return "".join(parts) + text[cursor:]
+
+
+def mask_name(name: str, compiled: list) -> str:
+    """Return ``name`` with every rule match masked; overlapping matches are merged and masked from the original."""
+    return mask_spans(name, find_spans(name, compiled))
+
+
+def path_hits(rel: str, compiled: list, seen: set) -> tuple:
+    """Return (new ``(class, shown)`` hits, spans) of matches in ``/<rel>`` that cross a folder boundary.
+
+    Spans are in ``rel`` coordinates. A match counts once: one already seen
+    at a shallower path (same class, start and matched prefix) is not new.
+    """
+    full, hits, spans = "/" + rel, [], []
+    for cls, rx in compiled:
+        for m in rx.finditer(full):
+            if "/" not in full[max(m.start(), 1):m.end()] or not counted(rx, m):
+                continue
+            spans.append((max(m.start() - 1, 0), m.end() - 1))
+            key = (cls, m.start(), full[:m.end()])
+            if key not in seen:
+                seen.add(key)
+                hits.append((cls, shown(m.group(0))))
+    return hits, spans
 
 
 def scan_names(tree: pathlib.Path, pairs: list, compiled: list, kept: list) -> tuple:
-    """Scan every entry name against every rule; return (masked label per relative path, counts per class)."""
-    labels, counts = {}, {}
+    """Scan every entry name, and every path across folders, against every rule; return (masked labels, counts).
+
+    Hits go into ``kept`` (line 0) while it holds under MAX_HITS; every
+    match is counted. A label masks the spans of its parent, of its own
+    name and of every match crossing a folder boundary in its path.
+    """
+    labels, spans, counts, seen = {}, {}, {}, set()
     rules = compiled + compile_patterns(NAME_PATTERNS)
     with tree_walk.deadline(SCAN_SECONDS, "file name scan (check --extra rules)", "cpu"):
         for path, _ in pairs:
@@ -235,9 +326,16 @@ def scan_names(tree: pathlib.Path, pairs: list, compiled: list, kept: list) -> t
             _, found = scan_text(rel, path.name, rules, kept)
             kept[start:] = [hit[:2] + (0,) + hit[3:] for hit in kept[start:]]
             add_counts(counts, found)
+            crossing, cross_spans = path_hits(rel, compiled, seen)
+            for cls, text in crossing:
+                counts[cls] = counts.get(cls, 0) + 1
+                if len(kept) < MAX_HITS:
+                    kept.append((cls, rel, 0, text))
             parent = path.parent.relative_to(tree).as_posix()
-            masked = mask_name(path.name, compiled)
-            labels[rel] = masked if parent == "." else f"{labels[parent]}/{masked}"
+            above = [] if parent == "." else spans[parent]
+            own = find_spans(path.name, compiled, len(rel) - len(path.name))
+            spans[rel] = above + own + cross_spans
+            labels[rel] = mask_spans(rel, spans[rel])
     return labels, counts
 
 
@@ -253,8 +351,12 @@ def read_file(path: pathlib.Path, listed, room: int) -> bytes | None:
     return raw
 
 
-def scan_files(tree: pathlib.Path, files: list, compiled: list, kept: list, labels: dict) -> tuple:
-    """Return (counts, files scanned, unscanned) for the listed files, within byte, hit and time budgets."""
+def scan_files(tree: pathlib.Path, files: list, rule_sets: tuple, kept: list, labels: dict) -> tuple:
+    """Return (counts, files scanned, unscanned) for the listed files, within byte, hit and time budgets.
+
+    ``rule_sets`` is (rules, shell rules); a file with a SHELL_SUFFIXES
+    suffix is scanned with the shell rules, every other file with the rules.
+    """
     counts, scanned, unscanned, budget = {}, 0, [], MAX_TOTAL_BYTES
     for path, listed in files:
         rel = path.relative_to(tree).as_posix()
@@ -267,6 +369,7 @@ def scan_files(tree: pathlib.Path, files: list, compiled: list, kept: list, labe
         if text is None:
             unscanned.append((rel, "not UTF-8 text: undecodable or holds NUL"))
             continue
+        compiled = rule_sets[path.suffix.lower() in SHELL_SUFFIXES]
         with tree_walk.deadline(SCAN_SECONDS, f"scan of {labels[rel]} (check --extra rules)", "cpu"):
             _, found = scan_text(rel, text, compiled, kept)
         add_counts(counts, found)
@@ -299,10 +402,12 @@ def report(compiled: list, result: tuple) -> None:
         print(line)
 
 
-def check_out(tree: pathlib.Path, out: pathlib.Path | None, pairs: list) -> None:
-    """Raise ValueError when ``--out`` lies inside the scanned tree or names the same file as a tree file."""
+def check_out(tree: pathlib.Path, out: pathlib.Path | None, pairs: list, extra: pathlib.Path | None = None) -> None:
+    """Raise ValueError when ``--out`` lies inside the scanned tree or names a tree file or the ``--extra`` file."""
     if out is None:
         return
+    if extra is not None and tree_walk.same_target(out, extra):
+        raise ValueError(f"{out}: --out names the same file as --extra")
     lexical = pathlib.Path(os.path.abspath(out)).is_relative_to(os.path.abspath(tree))
     if lexical or out.resolve().is_relative_to(tree.resolve()):
         raise ValueError(f"{out}: --out is inside the scanned tree")
@@ -316,13 +421,15 @@ def check_out(tree: pathlib.Path, out: pathlib.Path | None, pairs: list) -> None
 
 def run(args: argparse.Namespace) -> tuple:
     """List, scan names and files, re-list to prove the tree held still, then write ``--out``; return the result."""
-    compiled = compile_patterns(merge_extra(PATTERNS, load_extra(args.extra) if args.extra else []))
+    extra = load_extra(args.extra) if args.extra else []
+    compiled = compile_patterns(merge_extra(PATTERNS, extra))
+    shell = compile_patterns(merge_extra(SHELL_PATTERNS, extra))
     pairs = tree_walk.entries(args.tree, MAX_FILES)
-    check_out(args.tree, args.out, pairs)
+    check_out(args.tree, args.out, pairs, args.extra)
     files, unscanned = list_files(args.tree, pairs)
     hits = []
     labels, counts = scan_names(args.tree, pairs, compiled, hits)
-    found, scanned, late = scan_files(args.tree, files, compiled, hits, labels)
+    found, scanned, late = scan_files(args.tree, files, (compiled, shell), hits, labels)
     add_counts(counts, found)
     tree_walk.recheck(args.tree, MAX_FILES, tree_walk.snapshot(pairs))
     result = (hits, counts, scanned, unscanned + late, labels)
@@ -346,7 +453,8 @@ def main(argv: list | None = None) -> int:
         with tree_walk.deadline(RUN_SECONDS, "the scan run", "real"):
             compiled, result = run(args)
     except (OSError, ValueError) as exc:
-        print(f"content_scan: {tree_walk.tsv_field(str(exc))}", file=sys.stderr)
+        message = mask_name(str(exc), compile_patterns(PATTERNS))
+        print(f"content_scan: {tree_walk.tsv_field(message)}", file=sys.stderr)
         return 2
     report(compiled, result)
     return 1 if result[1] or result[3] else 0

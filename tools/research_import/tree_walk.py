@@ -20,14 +20,17 @@ on the open handle that it is the very file (device and inode) recorded at
 listing time, so a file swapped for a symlink, pipe or other file, or a
 parent folder swapped for a link to an outside copy, is refused, never read.
 ``snapshot`` and ``recheck`` compare a second listing with the first so a
-tree that changed during a run fails it instead of passing.
+tree that changed during a run fails it instead of passing. ``same_target``
+tells whether two command-line paths name one file (by normalised,
+case-folded path or by file identity), so a tool can refuse to write an
+output over one of its own inputs.
 
 ``deadline`` bounds a block in wall-clock or CPU time with ``setitimer``
 and restores the caller's own timer and handler afterwards. ``tsv_field``
-escapes every control, line separator and bidi control so a printed name
-cannot forge or hide output. ``write_atomic`` and ``stage_text`` write
-through a temporary file in the destination folder, so a failed write
-leaves the previous file whole.
+escapes every control, line separator, bidi control and lone surrogate so
+a printed name cannot forge or hide output or break a UTF-8 write.
+``write_atomic`` and ``stage_text`` write through a temporary file in the
+destination folder, so a failed write leaves the previous file whole.
 """
 
 from __future__ import annotations
@@ -50,7 +53,7 @@ DIR_FLAGS = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLL
 FD_LISTING = os.scandir in os.supports_fd and hasattr(os, "O_DIRECTORY")
 REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 CONTROLS = [*range(0x20), 0x7F, *range(0x80, 0xA0), 0x061C, 0x200E, 0x200F, 0x2028, 0x2029,
-            *range(0x202A, 0x202F), *range(0x2066, 0x206A)]
+            *range(0x202A, 0x202F), *range(0x2066, 0x206A), *range(0xD800, 0xE000)]
 ESCAPES = str.maketrans({**{chr(code): f"\\u{code:04x}" for code in CONTROLS},
                          "\\": "\\\\", "\t": "\\t", "\r": "\\r", "\n": "\\n"})
 CLOCKS = {"real": ("ITIMER_REAL", "SIGALRM", time.monotonic),
@@ -65,6 +68,21 @@ def is_link(info) -> bool:
 def same_file(a, b) -> bool:
     """Return True when two status results name the same file (device and inode)."""
     return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
+
+
+def same_target(first: pathlib.Path, second: pathlib.Path) -> bool:
+    """Return True when two paths name one file: equal once made absolute, normalised and case-folded, or one existing file.
+
+    Case folding refuses ``a.tsv`` against ``A.tsv`` even on a case-sensitive
+    disk; the identity check catches hard links and symlinks.
+    """
+    names = [os.path.normcase(os.path.abspath(path)).casefold() for path in (first, second)]
+    if names[0] == names[1]:
+        return True
+    try:
+        return os.path.samefile(first, second)
+    except OSError:
+        return False
 
 
 def check_root(tree: pathlib.Path):
@@ -183,7 +201,11 @@ def handle_digest(handle, limit: int) -> tuple:
 
 
 def tsv_field(text: str) -> str:
-    """Escape backslash, tab, CR, LF and every other control so ``text`` prints as one inert TSV field."""
+    """Escape backslash, tab, CR, LF, every other control and lone surrogates so ``text`` prints as one inert TSV field.
+
+    A lone surrogate is how Python holds a name byte that is not UTF-8; left
+    raw it cannot be written as UTF-8, so it prints as ``\\udcXX``.
+    """
     return text.translate(ESCAPES)
 
 

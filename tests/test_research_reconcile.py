@@ -13,8 +13,10 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import pathlib
 import tempfile
+import time
 import unittest
 import warnings
 import zipfile
@@ -32,6 +34,19 @@ CHANGED = b"# changed record\nNew text for M12.\n"
 def sha(raw: bytes) -> str:
     """Return the sha256 hex digest of bytes."""
     return hashlib.sha256(raw).hexdigest()
+
+
+def flaky_replace(fail_on: int):
+    """Return an ``os.replace`` stand-in that raises OSError on call number ``fail_on`` and renames otherwise."""
+    real, calls = os.replace, []
+
+    def replace(src, dst) -> None:
+        calls.append(dst)
+        if len(calls) == fail_on:
+            raise OSError("disk full")
+        real(src, dst)
+
+    return replace
 
 
 class Fixture:
@@ -58,13 +73,17 @@ class Fixture:
                 zf.writestr(member, raw)
         return path
 
-    def run(self, archive: pathlib.Path) -> tuple:
-        """Run main() and return (exit code, report or None, members text or None)."""
-        out, members = self.tmp / "report.json", self.tmp / "members.tsv"
+    def run_with(self, archive: pathlib.Path, members: pathlib.Path, out: pathlib.Path) -> int:
+        """Run main() with explicit receipt and report paths; return the exit code."""
         argv = ["--archive", str(archive), "--handoff", str(self.handoff),
                 "--members", str(members), "--out", str(out)]
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-            code = reconcile.main(argv)
+            return reconcile.main(argv)
+
+    def run(self, archive: pathlib.Path) -> tuple:
+        """Run main() and return (exit code, report or None, members text or None)."""
+        out, members = self.tmp / "report.json", self.tmp / "members.tsv"
+        code = self.run_with(archive, members, out)
         if code:
             return code, None, None
         return code, json.loads(out.read_text()), members.read_text()
@@ -204,6 +223,78 @@ class ReconcileTests(unittest.TestCase):
         bogus = self.fx.tmp / "bogus.zip"
         bogus.write_bytes(b"not a zip")
         code, _, _ = self.fx.run(bogus)
+        self.assertEqual(code, 2)
+
+
+    def test_failed_second_rename_restores_earlier_outputs(self) -> None:
+        """A failure after the receipt is renamed puts back both earlier outputs; no staged or backup file stays."""
+        archive = self.fx.archive({"R/a.md": SHARED})
+        (self.fx.tmp / "members.tsv").write_text("old members\n", encoding="utf-8")
+        (self.fx.tmp / "report.json").write_text("old report\n", encoding="utf-8")
+        with mock.patch.object(os, "replace", side_effect=flaky_replace(2)):
+            code, _, _ = self.fx.run(archive)
+        self.assertEqual(code, 2)
+        self.assertEqual((self.fx.tmp / "members.tsv").read_text(encoding="utf-8"), "old members\n")
+        self.assertEqual((self.fx.tmp / "report.json").read_text(encoding="utf-8"), "old report\n")
+        self.assertEqual(sorted(p.name for p in self.fx.tmp.iterdir()),
+                         ["handoff", "members.tsv", "report.json", "research.zip"])
+
+    def test_failed_second_rename_removes_new_receipt(self) -> None:
+        """Where no receipt existed before, a failure after its rename removes it again."""
+        archive = self.fx.archive({"R/a.md": SHARED})
+        with mock.patch.object(os, "replace", side_effect=flaky_replace(2)):
+            code, _, _ = self.fx.run(archive)
+        self.assertEqual(code, 2)
+        self.assertEqual(sorted(p.name for p in self.fx.tmp.iterdir()), ["handoff", "research.zip"])
+
+    def test_out_that_is_a_folder_keeps_earlier_receipt(self) -> None:
+        """An ``--out`` naming a folder exits 2 before any rename, so an earlier receipt stays whole."""
+        archive = self.fx.archive({"R/a.md": SHARED})
+        (self.fx.tmp / "members.tsv").write_text("old members\n", encoding="utf-8")
+        (self.fx.tmp / "report.json").mkdir()
+        code, _, _ = self.fx.run(archive)
+        self.assertEqual(code, 2)
+        self.assertEqual((self.fx.tmp / "members.tsv").read_text(encoding="utf-8"), "old members\n")
+        self.assertEqual(sorted(p.name for p in self.fx.tmp.iterdir()),
+                         ["handoff", "members.tsv", "report.json", "research.zip"])
+
+    @unittest.skipUnless(hasattr(os, "link"), "needs hard links")
+    def test_paths_naming_one_file_are_refused(self) -> None:
+        """``--members``, ``--out`` and ``--archive`` naming one file, by path, ``..`` or hard link, exit 2."""
+        archive = self.fx.archive({"R/a.md": SHARED})
+        before = archive.read_bytes()
+        os.link(archive, self.fx.tmp / "alias.zip")
+        cases = [("same.tsv", "same.tsv"), (archive.name, "report.json"),
+                 ("members.tsv", "alias.zip"), ("sub/../x.tsv", "x.tsv")]
+        for members, out in cases:
+            with self.subTest(members=members, out=out):
+                code = self.fx.run_with(archive, self.fx.tmp / members, self.fx.tmp / out)
+                self.assertEqual(code, 2)
+                self.assertEqual(archive.read_bytes(), before)
+        self.assertEqual(sorted(p.name for p in self.fx.tmp.iterdir()), ["alias.zip", "handoff", "research.zip"])
+
+    def test_case_or_form_variant_names_are_refused(self) -> None:
+        """Member names equal after case folding or Unicode composition exit 2: they collide on case-blind disks."""
+        for first, second in (("R/A.md", "R/a.md"), ("R/é.md", "R/é.md"), ("R/A/", "R/a")):
+            with self.subTest(first=first, second=second):
+                archive = self.fx.archive({first: b"" if first.endswith("/") else SHARED, second: CHANGED},
+                                          name="variant.zip")
+                code, report, members = self.fx.run(archive)
+                self.assertEqual((code, report, members), (2, None, None))
+
+    @unittest.skipUnless(reconcile.tree_walk.can_alarm(), "needs a POSIX interval timer in the main thread")
+    def test_run_past_deadline_exits_2(self) -> None:
+        """A reconcile run past RUN_SECONDS stops with exit 2 instead of hanging."""
+        archive = self.fx.archive({"R/a.md": SHARED})
+
+        def stall(*_args) -> None:
+            for _ in range(300):
+                time.sleep(0.01)
+            raise AssertionError("no run deadline")
+
+        with mock.patch.object(reconcile, "RUN_SECONDS", 0.05, create=True), \
+                mock.patch.object(reconcile, "reconcile", side_effect=stall):
+            code, _, _ = self.fx.run(archive)
         self.assertEqual(code, 2)
 
     # boundary

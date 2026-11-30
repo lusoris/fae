@@ -11,11 +11,22 @@ every file under ``handoff/evidence/`` with the archive by content hash
 and by file name. Identifier overlap uses the handoff index pattern, so
 shared identifiers are counted, never merged. A member name must be a
 plain relative path (no root, backslash, colon, NUL, tab, CR, LF, empty,
-``.`` or ``..`` part) and appear once, ``manifest.json`` must be an object
-whose ``file_hashes`` maps names to strings, and every member must be
-readable, or the run exits 2 before any receipt is written. Both outputs
-are staged as temporary files beside their targets and renamed into place
-only when both are written, so a failed run leaves no partial receipt.
+``.`` or ``..`` part) and appear once, also when compared ignoring case and
+Unicode composition (two such names would land on one file on a case-blind
+disk), ``manifest.json`` must be an object whose ``file_hashes`` maps names
+to strings, and every member must be readable, or the run exits 2 before
+any receipt is written. ``--archive``, ``--members`` and ``--out`` must
+name three different files (compared by normalised path, ignoring case, and
+by file identity), and the run stops with exit 2 past RUN_SECONDS of wall
+clock where a POSIX interval timer is available.
+
+Both outputs are staged as temporary files beside their targets. Each
+existing target must be a regular file and is first hard-linked to a hidden
+backup beside it; the staged files are then renamed into place. If any step
+fails, every target already replaced is put back from its backup (or
+removed when it did not exist before), so a failed run leaves the earlier
+outputs as they were and no staged or backup file behind. A file system
+without hard links can write new outputs but cannot replace existing ones.
 
 Usage:
     python3 -I tools/research_import/reconcile.py --archive <zip>
@@ -26,12 +37,15 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import itertools
 import json
 import os
 import pathlib
 import re
+import secrets
 import stat
 import sys
+import unicodedata
 import zipfile
 import zlib
 from collections import defaultdict
@@ -44,6 +58,7 @@ EVIDENCE_SETS = ("recent", "recovered-early", "interrupted-XLVIII")
 MAX_ENTRIES = 20_000
 MAX_MEMBER_BYTES = 128 * 1024 * 1024
 MAX_TOTAL_BYTES = 1024 * 1024 * 1024
+RUN_SECONDS = 600.0
 TEXT_SUFFIXES = {".md", ".json", ".txt", ".py", ".csv", ".toml", ".yaml", ".yml"}
 CHUNK = 1024 * 1024
 RECEIPT_HEADER = "name\tbytes\tsha256"
@@ -106,7 +121,11 @@ def file_sha256(path: pathlib.Path) -> str:
 
 
 def read_members(archive: pathlib.Path) -> list:
-    """Return sorted member rows; raise ValueError on unsafe, repeated or oversized input."""
+    """Return sorted member rows; raise ValueError on unsafe, repeated or oversized input.
+
+    Names repeat when equal after NFC composition and case folding, so two
+    members that a case-blind disk would write to one file are refused.
+    """
     rows, total, seen = [], 0, set()
     with zipfile.ZipFile(archive) as zf:
         infos = zf.infolist()
@@ -115,9 +134,10 @@ def read_members(archive: pathlib.Path) -> list:
         for info in infos:
             if not safe_name(info):
                 raise ValueError(f"unsafe member name: {info.filename}")
-            if info.filename in seen:
-                raise ValueError(f"duplicate member name: {info.filename}")
-            seen.add(info.filename)
+            key = unicodedata.normalize("NFC", info.filename.removesuffix("/")).casefold()
+            if key in seen:
+                raise ValueError(f"duplicate member name (ignoring case and Unicode form): {info.filename}")
+            seen.add(key)
             if info.is_dir():
                 continue
             total += info.file_size
@@ -242,34 +262,91 @@ def write_members(members: list, out: pathlib.Path) -> None:
     tree_walk.write_atomic(out, receipt_text(members))
 
 
+def backup(path: pathlib.Path) -> str | None:
+    """Hard-link an existing ``path`` to a new hidden name beside it and return that name; None when absent.
+
+    Anything at ``path`` other than a regular file raises ValueError, so no
+    rename starts over a folder, link or device.
+    """
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"{path.name}: exists and is not a regular file")
+    old = str(path.parent / f".{path.name}.{secrets.token_hex(8)}.bak")
+    os.link(path, old)
+    return old
+
+
+def restore(done: list) -> list:
+    """Undo finished ``(path, backup)`` renames, newest first; return the backups that could not be put back."""
+    stuck = []
+    for path, old in reversed(done):
+        try:
+            if old is None:
+                os.unlink(path)
+            else:
+                os.replace(old, path)
+        except OSError as exc:
+            print(f"error: could not put back {path.name} ({tree_walk.tsv_field(str(exc))})", file=sys.stderr)
+            stuck.append(old)
+    return stuck
+
+
 def write_outputs(outputs: list) -> None:
-    """Stage every ``(path, text)`` beside its target, then rename each into place; staged files never stay."""
-    staged = []
+    """Stage every ``(path, text)``, back up each existing target, then rename each staged file into place.
+
+    A failure at any step puts back every target already replaced (or
+    removes one that did not exist before) and re-raises; staged files and
+    backups never stay, except a backup that could not be put back.
+    """
+    staged, kept, done = [], [], []
     try:
         for path, text in outputs:
-            staged.append((tree_walk.stage_text(path, text), path))
-        for tmp, path in staged:
+            staged.append(tree_walk.stage_text(path, text))
+        for path, _ in outputs:
+            kept.append(backup(pathlib.Path(path)))
+        for tmp, (path, _), old in zip(staged, outputs, kept, strict=True):
             os.replace(tmp, path)
+            done.append((pathlib.Path(path), old))
+    except BaseException:
+        stuck = restore(done)
+        kept = [old for old in kept if old not in stuck]
+        raise
     finally:
-        for tmp, _ in staged:
-            tree_walk.discard(tmp)
+        for name in staged + kept:
+            if name:
+                tree_walk.discard(name)
+
+
+def run(args: argparse.Namespace) -> tuple:
+    """Check the three paths and the archive, reconcile, write both outputs; return (report, member rows)."""
+    named = {"--archive": args.archive, "--members": args.members, "--out": args.out}
+    for (left, first), (right, second) in itertools.combinations(named.items(), 2):
+        if tree_walk.same_target(first, second):
+            raise ValueError(f"{left} and {right} name the same file")
+    if not args.archive.is_file() or not zipfile.is_zipfile(args.archive):
+        raise ValueError(f"not a ZIP file: {args.archive.name}")
+    report, members = reconcile(args.archive, args.handoff)
+    write_outputs([(args.members, receipt_text(members)),
+                   (args.out, json.dumps(report, indent=2, sort_keys=True) + "\n")])
+    return report, members
 
 
 def main(argv: list | None = None) -> int:
-    """Parse arguments, reconcile, write the receipt and report; return exit code."""
+    """Parse arguments, reconcile within RUN_SECONDS, write the receipt and report; return exit code."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--archive", type=pathlib.Path, required=True)
     parser.add_argument("--handoff", type=pathlib.Path, default=ROOT / "handoff")
     parser.add_argument("--members", type=pathlib.Path, required=True)
     parser.add_argument("--out", type=pathlib.Path, required=True)
     args = parser.parse_args(argv)
-    if not args.archive.is_file() or not zipfile.is_zipfile(args.archive):
-        print(f"error: not a ZIP file: {args.archive.name}", file=sys.stderr)
-        return 2
+    if not tree_walk.can_alarm():
+        print("reconcile: no run deadline here (needs setitimer in the main thread)", file=sys.stderr)
     try:
-        report, members = reconcile(args.archive, args.handoff)
-        write_outputs([(args.members, receipt_text(members)),
-                       (args.out, json.dumps(report, indent=2, sort_keys=True) + "\n")])
+        with tree_walk.deadline(RUN_SECONDS, "the reconcile run", "real"):
+            report, members = run(args)
     except READ_ERRORS as exc:
         print(f"error: {tree_walk.tsv_field(str(exc))}", file=sys.stderr)
         return 2
