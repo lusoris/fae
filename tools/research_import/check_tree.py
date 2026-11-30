@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+"""Check a published research tree against an import member receipt.
+
+The receipt is the TSV that ``reconcile.py`` writes (``name``, ``bytes``,
+``sha256`` per archive member). Each receipt row maps to ``<tree>/<name
+without --prefix>``. The check fails (exit 1) when a file is missing,
+differs in size or sha256, is not in the receipt, or is a symlink. Members
+whose suffix is passed with ``--pending`` may be absent: they are counted
+as pending, not as present. A pending member that is present must still
+match. Nothing in the tree is imported or executed.
+
+Usage:
+    python3 -I tools/research_import/check_tree.py --members <receipt.tsv>
+        --tree <dir> --prefix <archive root folder/> [--pending .py ...]
+Exit: 0 match, 1 mismatch, 2 usage or read error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import sys
+from pathlib import PurePosixPath
+
+HERE = pathlib.Path(__file__).resolve().parent
+MAX_ROWS = 20_000
+MAX_LISTED = 20
+
+
+def load_reconcile():
+    """Import the sibling reconcile.py from this tracked folder (reused, not copied)."""
+    sys.path.insert(0, str(HERE))
+    try:
+        import reconcile  # noqa: PLC0415  (path set above)
+    finally:
+        sys.path.pop(0)
+    return reconcile
+
+
+reconcile = load_reconcile()
+
+
+def read_members(path: pathlib.Path, prefix: str) -> dict:
+    """Return {path below prefix: (bytes, sha256)} from a receipt TSV."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    if not lines or lines[0] != reconcile.RECEIPT_HEADER:
+        raise ValueError(f"{path}: header is not {reconcile.RECEIPT_HEADER!r}")
+    if len(lines) - 1 > MAX_ROWS:
+        raise ValueError(f"{path}: more than {MAX_ROWS} rows")
+    members = {}
+    for number, line in enumerate(lines[1:], 2):
+        name, size, digest = (line.split("\t") + ["", ""])[:3]
+        rel = name[len(prefix):]
+        if not name.startswith(prefix) or not rel or not size.isdigit() or len(digest) != 64:
+            raise ValueError(f"{path}:{number}: bad row or name outside prefix {prefix!r}")
+        members[rel] = (int(size), digest)
+    return members
+
+
+def list_tree(tree: pathlib.Path) -> tuple:
+    """Return (regular files, symlinks) under ``tree`` as relative POSIX paths."""
+    files, links = set(), []
+    for count, path in enumerate(sorted(tree.rglob("*")), 1):
+        if count > MAX_ROWS:
+            raise ValueError(f"{tree}: more than {MAX_ROWS} entries")
+        rel = path.relative_to(tree).as_posix()
+        if path.is_symlink():
+            links.append(rel)
+        elif path.is_file():
+            files.add(rel)
+    return files, links
+
+
+def compare(members: dict, tree: pathlib.Path, pending: tuple) -> dict:
+    """Compare receipt rows with the tree; return counts and offending paths."""
+    files, links = list_tree(tree)
+    result = {"members": len(members), "matched": 0, "pending": [], "missing": [],
+              "differs": [], "extra": sorted(files - members.keys()), "symlinks": links}
+    for rel, (size, digest) in sorted(members.items()):
+        path = tree / rel
+        if rel not in files:
+            key = "pending" if PurePosixPath(rel).suffix in pending and rel not in links else "missing"
+            result[key].append(rel)
+        elif path.stat().st_size != size or reconcile.file_sha256(path) != digest:
+            result["differs"].append(rel)
+        else:
+            result["matched"] += 1
+    return result
+
+
+def failed(result: dict) -> bool:
+    """Return True when any missing, differing, extra or symlinked path was found."""
+    return any(result[key] for key in ("missing", "differs", "extra", "symlinks"))
+
+
+def main(argv: list | None = None) -> int:
+    """Run the check; print a JSON summary; return 0 match, 1 mismatch, 2 error."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--members", required=True, type=pathlib.Path)
+    parser.add_argument("--tree", required=True, type=pathlib.Path)
+    parser.add_argument("--prefix", required=True)
+    parser.add_argument("--pending", action="append", default=[], metavar="SUFFIX")
+    args = parser.parse_args(argv)
+    try:
+        if not args.tree.is_dir():
+            raise ValueError(f"{args.tree}: not a directory")
+        result = compare(read_members(args.members, args.prefix), args.tree, tuple(args.pending))
+    except (OSError, ValueError) as exc:
+        print(f"check_tree: {exc}", file=sys.stderr)
+        return 2
+    summary = {key: (len(value) if isinstance(value, list) else value) for key, value in result.items()}
+    print(json.dumps(summary, sort_keys=True))
+    for key in ("missing", "differs", "extra", "symlinks"):
+        for rel in result[key][:MAX_LISTED]:
+            print(f"{key}\t{rel}")
+    return 1 if failed(result) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
