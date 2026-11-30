@@ -1,0 +1,526 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+"""Tests for tools/ge_mcp/editor.py and the autoload wrapper, without an editor or systemd.
+
+A temporary folder holds a repo root with a fake pinned checkout, a fake
+Wine prefix (AppData folder, editor.exe, a Z: link to /), a fake home with
+two Steam libraries and a fae-owned scene. systemctl and systemd-run go
+through a fake runner; the wait loop gets a fake sleep that writes the
+editor log.
+
+Classes: positive (install copies the pinned bytes, start builds the unit
+argv and returns the fresh armed line), negative (tampered checkout,
+foreign scenes, a running unit, missing scripts, a stopped loop, failed
+systemd calls are refused), boundary (wrapper header, symlinked scripts,
+truncated logs, old armed lines, the library cap, argument limits).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import pathlib
+import re
+import tempfile
+import unittest
+from unittest import mock
+
+from tool_loader import ROOT, load_tool
+
+editor = load_tool("tools/ge_mcp/editor.py")
+pinlib = editor.pinlib
+
+VERSION = "10.0.14"
+POLLER = "-- poller fixture\nprint('[GE-MCP] bridge armed')\n"
+FILES = {"LICENSE": "MIT fixture\n", "lua/ge_mcp_poller.lua": POLLER, "ge_mcp/__init__.py": ""}
+OLD_ARMED = "[GE-MCP] bridge armed. listener id=1  loop playing=true"
+NEW_ARMED = "[GE-MCP] bridge armed. listener id=7  loop playing=true"
+STOPPED = "[GE-MCP] bridge armed. listener id=8  loop playing=false"
+UMU = "/usr/bin/umu-run"
+
+
+def always_alive() -> bool:
+    return True
+
+
+def write_files(base: pathlib.Path, files: dict) -> None:
+    for rel, body in files.items():
+        path = base / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, encoding="utf-8")
+
+
+def make_pin(checkout: pathlib.Path, files: dict) -> dict:
+    pinned = {rel: {"sha256": pinlib.sha256_file(checkout / rel), "size": (checkout / rel).stat().st_size}
+              for rel in sorted(files)}
+    return {"schema": 1, "name": "ge-mcp", "commit": "ab" * 20, "files": pinned,
+            "license": {"spdx": "MIT", "file": "LICENSE", "sha256": pinned["LICENSE"]["sha256"]}}
+
+
+def vdf(paths) -> str:
+    rows = "".join(f'  "{index}"\n  {{\n    "path"    "{path}"\n  }}\n' for index, path in enumerate(paths))
+    return '"libraryfolders"\n{\n' + rows + "}\n"
+
+
+class Units:
+    """Fake systemctl / systemd-run: is-active answers from self.active; records every call."""
+
+    def __init__(self, active: bool = False, stop_works: bool = True, run_rc: int = 0) -> None:
+        self.active, self.stop_works, self.run_rc = active, stop_works, run_rc
+        self.run_rc_kills = False
+        self.calls: list[tuple[list[str], int]] = []
+
+    def __call__(self, argv, cwd, timeout):
+        self.calls.append((list(argv), timeout))
+        if argv[:3] == ["systemctl", "--user", "is-active"]:
+            return (0 if self.active else 3, "", "")
+        if argv[:3] == ["systemctl", "--user", "stop"]:
+            self.active = self.active and not self.stop_works
+            return (0, "", "")
+        if argv[0] == "systemd-run":
+            self.active = self.run_rc == 0 and not self.run_rc_kills
+            return (self.run_rc, "", "unit failed" if self.run_rc else "")
+        return (99, "", "unexpected command")
+
+    def heads(self) -> list[str]:
+        return [" ".join(argv[:3]) for argv, _ in self.calls]
+
+
+class Sleeper:
+    """Fake sleep: on call number ``at`` append ``line`` to the log (or replace the log)."""
+
+    def __init__(self, log: pathlib.Path | None = None, line: str = "", at: int = 1, replace: bool = False) -> None:
+        self.log, self.line, self.at, self.replace = log, line, at, replace
+        self.calls = 0
+
+    def __call__(self, seconds: float) -> None:
+        self.calls += 1
+        if self.log is not None and self.calls == self.at:
+            if self.replace:
+                self.log.write_text(self.line + "\n", encoding="utf-8")
+            else:
+                with self.log.open("a", encoding="utf-8") as handle:
+                    handle.write(self.line + "\n")
+
+
+class Fixture(unittest.TestCase):
+    """Repo root with a pinned checkout, a Wine prefix, a home with two Steam libraries, a scene."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = pathlib.Path(self.tmp.name).resolve()
+        self.root = self.base / "repo"
+        self.checkout = editor.fetch.checkout_dir(self.root)
+        write_files(self.checkout, FILES)
+        self.pin = make_pin(self.checkout, FILES)
+        write_files(self.root, {"tools/ge_mcp/pin.json": json.dumps(self.pin, indent=2) + "\n"})
+        self.prefix = self.base / "prefix"
+        local = self.prefix / "drive_c" / "users" / "u" / "AppData" / "Local"
+        self.appdata = local / f"GIANTS Editor 64bit {VERSION}"
+        self.appdata.mkdir(parents=True)
+        (self.prefix / "dosdevices").mkdir()
+        (self.prefix / "dosdevices" / "z:").symlink_to("/")
+        self.exe = self.prefix / "drive_c" / "Program Files" / "GIANTS Software" / f"GIANTS_Editor_{VERSION}" / "editor.exe"
+        write_files(self.exe.parent, {"editor.exe": "MZ"})
+        self.home = self.base / "home"
+        self.proton = self.base / "lib2" / "steamapps" / "common" / "Proton 10.0"
+        write_files(self.proton, {"proton": "#!/bin/sh\n"})
+        write_files(self.home, {".steam/root/steamapps/libraryfolders.vdf": vdf([self.base / "lib1", self.base / "lib2"])})
+        self.scene = self.root / ".cache" / "fae-scenes" / "s.i3d"
+        write_files(self.scene.parent, {"s.i3d": "<i3D/>\n"})
+        self.log = self.appdata / "editor_log.txt"
+        self.log.write_text(f"old line\n{OLD_ARMED}\n", encoding="utf-8")
+        self.env = {"FAE_GE_APPDATA": str(self.appdata), "DISPLAY": ":0", "FAE_PLANTED_SECRET": "planted"}
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def main(self, argv, run=None, sleep=None, env=None) -> tuple[int, dict]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), mock.patch.object(editor.shutil, "which", return_value=UMU):
+            rc = editor.main(argv, environ=self.env if env is None else env, root=self.root,
+                             run=run or Units(), sleep=sleep or Sleeper(), home=self.home)
+        return rc, json.loads(out.getvalue())
+
+    def install(self) -> None:
+        self.assertEqual(self.main(["install"])[0], 0)
+
+    def start(self, run, sleep, *extra) -> tuple[int, dict]:
+        return self.main(["start", "--scene", str(self.scene), "--wait", "10", *extra], run=run, sleep=sleep)
+
+
+class Wrapper(unittest.TestCase):
+    TEXT = editor.WRAPPER.read_text(encoding="utf-8")
+
+    def test_header_marks_always_loaded_and_hidden(self) -> None:
+        for line in ("-- AlwaysLoaded: yes", "-- Hide: yes", "-- Name:fae GE-MCP autoload",
+                     "-- SPDX-" + "License-Identifier: EUPL-1.2"):  # split so reuse lint skips it
+            self.assertIn(line + "\n", self.TEXT)
+
+    def test_sources_only_the_pinned_poller(self) -> None:
+        self.assertEqual(re.findall(r'"([^"]+\.lua)"', self.TEXT), [pathlib.Path(editor.POLLER_REL).name])
+        self.assertEqual(self.TEXT.count("source("), 1)
+
+    def test_one_guarded_scene_open_listener(self) -> None:
+        self.assertEqual(self.TEXT.count("addEventListener("), 1)
+        self.assertIn("HookType.ON_FILE_OPEN", self.TEXT)
+        self.assertIn('rawget(_G, "__faeGeMcpOpenHandle") ~= nil', self.TEXT)
+
+    def test_arms_nothing_while_loading(self) -> None:
+        top = [line for line in self.TEXT.splitlines() if line and not line[0].isspace() and not line.startswith("--")]
+        self.assertFalse([line for line in top if "faeGeMcpArm(" in line and "function" not in line or "source(" in line])
+        self.assertIn("addEventListener(HookType.ON_FILE_OPEN, faeGeMcpArm)", self.TEXT)
+
+    def test_never_touches_the_mailbox(self) -> None:
+        for word in ("mcp_request", "mcp_response", "io.open", "loadstring", "dofile"):
+            self.assertNotIn(word, self.TEXT)
+
+
+class Install(Fixture):
+    def test_copies_pinned_bytes(self) -> None:
+        rc, report = self.main(["install"])
+        self.assertEqual((rc, report["installed"]), (0, {"poller": "ok", "wrapper": "ok"}))
+        scripts = self.appdata / "scripts"
+        self.assertEqual((scripts / "ge_mcp_poller.lua").read_text(encoding="utf-8"), POLLER)
+        self.assertEqual((scripts / editor.WRAPPER.name).read_bytes(), editor.WRAPPER.read_bytes())
+        self.assertEqual(sorted(path.name for path in scripts.iterdir()), sorted(["ge_mcp_poller.lua", editor.WRAPPER.name]))
+
+    def test_replaces_outdated_poller(self) -> None:
+        write_files(self.appdata / "scripts", {"ge_mcp_poller.lua": "-- old\n"})
+        self.assertEqual(editor.installed_state(self.appdata, self.pin)["poller"], "differs")
+        self.install()
+        self.assertEqual(editor.installed_state(self.appdata, self.pin), {"poller": "ok", "wrapper": "ok"})
+
+    def test_tampered_checkout_writes_nothing(self) -> None:
+        (self.checkout / editor.POLLER_REL).write_text(POLLER + "planted()\n", encoding="utf-8")
+        rc, report = self.main(["install"])
+        self.assertEqual(rc, 1)
+        self.assertIn("checkout differs from pin.json", report["error"])
+        self.assertFalse((self.appdata / "scripts").exists())
+
+    def test_pin_without_poller_refused(self) -> None:
+        (self.checkout / editor.POLLER_REL).unlink()
+        (self.checkout / editor.POLLER_REL).parent.rmdir()
+        files = {rel: body for rel, body in FILES.items() if rel != editor.POLLER_REL}
+        write_files(self.root, {"tools/ge_mcp/pin.json": json.dumps(make_pin(self.checkout, files))})
+        rc, report = self.main(["install"])
+        self.assertEqual(rc, 1)
+        self.assertIn("does not list lua/ge_mcp_poller.lua", report["error"])
+
+    def test_missing_appdata_refused(self) -> None:
+        rc, report = self.main(["install"], env={})
+        self.assertEqual(rc, 1)
+        self.assertIn("FAE_GE_APPDATA", report["error"])
+
+    def test_symlinked_script_counts_as_missing(self) -> None:
+        scripts = self.appdata / "scripts"
+        scripts.mkdir()
+        (scripts / "ge_mcp_poller.lua").symlink_to(self.checkout / editor.POLLER_REL)
+        self.assertEqual(editor.installed_state(self.appdata, self.pin)["poller"], "missing")
+        self.install()
+        self.assertFalse((scripts / "ge_mcp_poller.lua").is_symlink())
+
+
+class Start(Fixture):
+    def test_unit_argv_and_fresh_armed_line(self) -> None:
+        self.install()
+        run = Units()
+        rc, report = self.start(run, Sleeper(self.log, NEW_ARMED, at=2))
+        self.assertEqual((rc, report["armed"], report["unit"]), (0, NEW_ARMED, editor.UNIT))
+        argv = next(argv for argv, _ in run.calls if argv[0] == "systemd-run")
+        self.assertEqual(argv[:5], ["systemd-run", "--user", "--quiet", "--collect", f"--unit={editor.UNIT}"])
+        self.assertIn(f"--setenv=WINEPREFIX={self.prefix}", argv)
+        self.assertIn(f"--setenv=PROTONPATH={self.proton}", argv)
+        self.assertIn("--setenv=DISPLAY=:0", argv)
+        self.assertEqual(argv[-3:], [UMU, str(self.exe), "Z:" + str(self.scene).replace("/", "\\")])
+        self.assertFalse([word for word in argv if "PLANTED" in word or "FAE_GE_APPDATA" in word])
+        self.assertEqual({timeout for _, timeout in run.calls}, {editor.SYSTEMCTL_TIMEOUT})
+
+    def test_running_unit_needs_restart(self) -> None:
+        self.install()
+        run = Units(active=True)
+        rc, report = self.start(run, Sleeper())
+        self.assertEqual(rc, 1)
+        self.assertIn("--restart", report["error"])
+        self.assertNotIn("systemd-run --user --quiet", run.heads())
+
+    def test_restart_stops_then_starts(self) -> None:
+        self.install()
+        run = Units(active=True)
+        rc, _ = self.start(run, Sleeper(self.log, NEW_ARMED), "--restart")
+        self.assertEqual(rc, 0)
+        self.assertEqual(run.heads(), ["systemctl --user is-active", "systemctl --user stop",
+                                       "systemctl --user is-active", "systemd-run --user --quiet"])
+
+    def test_stop_that_leaves_unit_active_refused(self) -> None:
+        self.install()
+        run = Units(active=True, stop_works=False)
+        rc, report = self.start(run, Sleeper(), "--restart")
+        self.assertEqual(rc, 1)
+        self.assertIn("still active", report["error"])
+
+    def test_scripts_not_installed_refused(self) -> None:
+        run = Units()
+        rc, report = self.start(run, Sleeper())
+        self.assertEqual(rc, 1)
+        self.assertIn("editor.py install", report["error"])
+        self.assertEqual(run.calls, [])
+
+    def test_foreign_scenes_refused(self) -> None:
+        self.install()
+        outside = self.base / "elsewhere.i3d"
+        outside.write_text("<i3D/>\n", encoding="utf-8")
+        cases = {str(outside): "outside the fae checkout", str(self.scene) + ".xml": "must be an .i3d",
+                 str(self.scene.with_name("gone.i3d")): "does not exist"}
+        for raw, text in cases.items():
+            with self.subTest(raw=raw):
+                run = Units()
+                rc, report = self.main(["start", "--scene", raw], run=run)
+                self.assertEqual(rc, 1)
+                self.assertIn(text, report["error"])
+                self.assertEqual(run.calls, [])
+
+    def test_scene_symlink_out_of_checkout_refused(self) -> None:
+        self.install()
+        outside = self.base / "elsewhere.i3d"
+        outside.write_text("<i3D/>\n", encoding="utf-8")
+        link = self.scene.with_name("link.i3d")
+        link.symlink_to(outside)
+        rc, report = self.main(["start", "--scene", str(link)])
+        self.assertEqual(rc, 1)
+        self.assertIn("outside the fae checkout", report["error"])
+
+    def test_z_drive_not_root_refused(self) -> None:
+        self.install()
+        (self.prefix / "dosdevices" / "z:").unlink()
+        (self.prefix / "dosdevices" / "z:").symlink_to(self.base)
+        rc, report = self.start(Units(), Sleeper())
+        self.assertEqual(rc, 1)
+        self.assertIn("Z: drive", report["error"])
+
+    def test_failed_systemd_run_refused(self) -> None:
+        self.install()
+        rc, report = self.start(Units(run_rc=1), Sleeper())
+        self.assertEqual(rc, 1)
+        self.assertIn("systemd-run failed (rc 1): unit failed", report["error"])
+
+
+class Wait(Fixture):
+    def snapshot(self) -> tuple[int, bytes]:
+        data = self.log.read_bytes()
+        return len(data), data[: editor.HEAD_BYTES]
+
+    def test_stopped_loop_is_an_error(self) -> None:
+        with self.assertRaisesRegex(editor.EditorError, "update loop stopped"):
+            editor.wait_armed(self.log, self.snapshot(), 10, Sleeper(self.log, STOPPED), always_alive)
+
+    def test_old_armed_line_does_not_count(self) -> None:
+        sleeper = Sleeper()
+        with self.assertRaisesRegex(editor.EditorError, "within 10 s"):
+            editor.wait_armed(self.log, self.snapshot(), 10, sleeper, always_alive)
+        self.assertEqual(sleeper.calls, 10 // editor.POLL_S)
+
+    def test_truncated_log_scanned_from_start(self) -> None:
+        line = self.snapshot()
+        self.assertEqual(editor.wait_armed(self.log, line, 10, Sleeper(self.log, NEW_ARMED, replace=True), always_alive), NEW_ARMED)
+
+    def test_new_log_with_same_length_scanned_from_start(self) -> None:
+        old = self.log.read_bytes()
+        fresh = NEW_ARMED.ljust(len(old) - 1, " ") + "\n"
+        line = editor.wait_armed(self.log, self.snapshot(), 4, Sleeper(self.log, fresh.rstrip("\n"), replace=True), always_alive)
+        self.assertEqual(line, NEW_ARMED.strip())
+
+    def test_last_armed_line_wins(self) -> None:
+        sleeper = Sleeper(self.log, NEW_ARMED + "\n" + STOPPED)
+        with self.assertRaisesRegex(editor.EditorError, "listener id=8"):
+            editor.wait_armed(self.log, self.snapshot(), 4, sleeper, always_alive)
+
+    def test_exited_unit_stops_the_wait_early(self) -> None:
+        sleeper = Sleeper()
+        with self.assertRaisesRegex(editor.EditorError, "exited before the poller armed"):
+            editor.wait_armed(self.log, self.snapshot(), 240, sleeper, lambda: False)
+        self.assertEqual(sleeper.calls, 1)
+
+    def test_start_reports_a_crashed_editor(self) -> None:
+        self.install()
+        run = Units()
+        run.run_rc_kills = True
+        rc, report = self.start(run, Sleeper(), "--wait", "240")
+        self.assertEqual(rc, 1)
+        self.assertIn("exited before the poller armed", report["error"])
+        self.assertEqual(run.heads().count("systemctl --user is-active"), 2)
+
+    def test_wait_below_poll_interval_is_a_usage_error(self) -> None:
+        with self.assertRaises(SystemExit) as caught, contextlib.redirect_stderr(io.StringIO()):
+            editor.parse_args(["start", "--scene", "x.i3d", "--wait", "1"])
+        self.assertEqual(caught.exception.code, 2)
+
+
+class Proton(Fixture):
+    def test_found_in_second_library(self) -> None:
+        self.assertEqual(editor.proton_path({}, self.home), self.proton)
+
+    def test_explicit_path_wins_and_is_checked(self) -> None:
+        self.assertEqual(editor.proton_path({"FAE_GE_PROTONPATH": str(self.proton)}, self.home), self.proton)
+        with self.assertRaisesRegex(editor.EditorError, "no proton script"):
+            editor.proton_path({"FAE_GE_PROTONPATH": str(self.base)}, self.home)
+
+    def test_unknown_name_refused(self) -> None:
+        with self.assertRaisesRegex(editor.EditorError, "no Proton 9.0 in the Steam libraries"):
+            editor.proton_path({"FAE_GE_PROTON": "Proton 9.0"}, self.home)
+
+    def test_library_cap(self) -> None:
+        paths = [self.base / f"none{index}" for index in range(editor.MAX_LIBRARIES)] + [self.base / "lib2"]
+        write_files(self.home, {".steam/root/steamapps/libraryfolders.vdf": vdf(paths)})
+        self.assertEqual(len(editor.steam_libraries(self.home / ".steam/root/steamapps/libraryfolders.vdf")), editor.MAX_LIBRARIES)
+        with self.assertRaises(editor.EditorError):
+            editor.proton_path({}, self.home)
+
+    def test_missing_vdf_refused(self) -> None:
+        with self.assertRaisesRegex(editor.EditorError, "Steam libraries"):
+            editor.proton_path({}, self.base / "nohome")
+
+
+class Exe(Fixture):
+    def test_version_from_appdata_name(self) -> None:
+        self.assertEqual(editor.editor_exe(self.prefix, self.appdata), self.exe)
+
+    def test_appdata_without_version_refused(self) -> None:
+        with self.assertRaisesRegex(editor.EditorError, "carries no editor version"):
+            editor.editor_exe(self.prefix, self.appdata.with_name("GIANTS Editor 64bit"))
+
+    def test_missing_exe_refused(self) -> None:
+        self.exe.unlink()
+        with self.assertRaisesRegex(editor.EditorError, "no editor.exe for version 10.0.14"):
+            editor.editor_exe(self.prefix, self.appdata)
+
+
+class StatusStop(Fixture):
+    def test_status_reports_unit_scripts_and_last_armed(self) -> None:
+        rc, report = self.main(["status"], run=Units(active=True))
+        self.assertEqual(rc, 0)
+        self.assertEqual(report, {"ok": True, "unit": "active", "last_armed": OLD_ARMED,
+                                  "scripts": {"poller": "missing", "wrapper": "missing"}})
+
+    def test_stop(self) -> None:
+        run = Units(active=True)
+        self.assertEqual(self.main(["stop"], run=run), (0, {"ok": True, "unit": editor.UNIT, "stopped": True}))
+        self.assertFalse(run.active)
+
+    def test_committed_wrapper_is_licensed_and_tracked_path(self) -> None:
+        self.assertEqual(editor.WRAPPER, ROOT / "tools" / "ge_mcp" / "editor" / "fae_ge_mcp_autoload.lua")
+
+
+# Runs the committed wrapper in a Lua 5.1 interpreter with stub editor
+# functions. The harness is fae test code: it loads the wrapper the way the
+# editor does (user scripts first, the editor's hook globals after), then
+# opens scenes and prints one key=value line per observation.
+HARNESS = r"""
+local wrapper, mode, appdata = arg[1], arg[2], arg[3]
+local out = {}
+local function note(key, value) out[#out + 1] = key .. "=" .. tostring(value) end
+local sourced = {}
+local printed = {}
+local realPrint = print
+function getAppDataPath() return appdata end
+function source(path) sourced[#sourced + 1] = path end
+print = function(text) printed[#printed + 1] = tostring(text) end
+local listeners = {}
+local function defineHooks()
+    HookType = {}
+    HookType.ON_FILE_OPEN = 0
+    function addEventListener(hookType, func)
+        listeners[hookType] = listeners[hookType] or {}
+        table.insert(listeners[hookType], func)
+        return func
+    end
+    function openScene(path)
+        for _, func in ipairs(listeners[HookType.ON_FILE_OPEN] or {}) do func(path) end
+    end
+end
+local foreign = {}
+if mode == "hooks-first" then defineHooks() end
+if mode == "foreign-metatable" then setmetatable(_G, foreign) end
+dofile(wrapper)
+note("sourced_at_load", #sourced)
+note("metatable_while_waiting", getmetatable(_G) ~= nil and getmetatable(_G) ~= foreign)
+if mode == "twice" then dofile(wrapper) end
+if mode ~= "hooks-first" then defineHooks() end
+note("metatable_after_hooks", getmetatable(_G) == nil and "none" or (getmetatable(_G) == foreign and "foreign" or "fae"))
+note("listeners", #(listeners[0] or {}))
+openScene("C:/scene.i3d")
+openScene("C:/scene.i3d")
+note("sourced_after_two_opens", #sourced)
+for _, path in ipairs(sourced) do note("source", path) end
+for _, text in ipairs(printed) do note("print", text) end
+realPrint(table.concat(out, "\n"))
+"""
+
+
+def lua_interpreters() -> list:
+    import shutil
+    return [path for path in (shutil.which(name) for name in ("lua5.1", "luajit")) if path]
+
+
+class WrapperLua(unittest.TestCase):
+    """Behaviour of the wrapper itself; skipped with a reason where no Lua 5.1 interpreter exists."""
+
+    def run_wrapper(self, mode: str, appdata: str = "C:/AppData/GIANTS Editor 64bit 10.0.14/") -> list:
+        interpreters = lua_interpreters()
+        if not interpreters:
+            self.skipTest("no lua5.1 or luajit on PATH: the wrapper behaviour test needs a Lua 5.1 interpreter")
+        import subprocess
+        results = []
+        with tempfile.TemporaryDirectory() as tmp:
+            harness = pathlib.Path(tmp) / "harness.lua"
+            harness.write_text(HARNESS, encoding="utf-8")
+            for lua in interpreters:
+                proc = subprocess.run([lua, str(harness), str(editor.WRAPPER), mode, appdata],
+                                      capture_output=True, text=True, timeout=30, check=False)
+                self.assertEqual((proc.returncode, proc.stderr), (0, ""), lua)
+                results.append([line.split("=", 1) for line in proc.stdout.splitlines()])
+        self.assertTrue(all(result == results[0] for result in results), results)
+        return results[0]
+
+    @staticmethod
+    def values(rows: list, key: str) -> list:
+        return [value for name, value in rows if name == key]
+
+    def test_waits_for_hooks_then_arms_on_each_open(self) -> None:
+        rows = self.run_wrapper("editor-order")
+        self.assertEqual(self.values(rows, "sourced_at_load"), ["0"])
+        self.assertEqual(self.values(rows, "metatable_while_waiting"), ["true"])
+        self.assertEqual(self.values(rows, "metatable_after_hooks"), ["none"])
+        self.assertEqual(self.values(rows, "listeners"), ["1"])
+        self.assertEqual(self.values(rows, "sourced_after_two_opens"), ["2"])
+        poller = "C:/AppData/GIANTS Editor 64bit 10.0.14/scripts/ge_mcp_poller.lua"
+        self.assertEqual(self.values(rows, "source"), [poller, poller])
+
+    def test_hooks_already_defined_registers_at_once(self) -> None:
+        rows = self.run_wrapper("hooks-first")
+        self.assertEqual(self.values(rows, "metatable_while_waiting"), ["false"])
+        self.assertEqual(self.values(rows, "metatable_after_hooks"), ["none"])
+        self.assertEqual(self.values(rows, "listeners"), ["1"])
+        self.assertEqual(self.values(rows, "sourced_after_two_opens"), ["2"])
+
+    def test_foreign_metatable_is_left_alone(self) -> None:
+        rows = self.run_wrapper("foreign-metatable")
+        self.assertEqual(self.values(rows, "metatable_after_hooks"), ["foreign"])
+        self.assertEqual(self.values(rows, "listeners"), ["0"])
+        self.assertEqual(self.values(rows, "sourced_after_two_opens"), ["0"])
+        self.assertIn("[fae] _G already has a metatable: the GE-MCP poller is not armed", self.values(rows, "print"))
+
+    def test_loaded_twice_keeps_one_listener(self) -> None:
+        rows = self.run_wrapper("twice")
+        self.assertEqual(self.values(rows, "listeners"), ["1"])
+        self.assertEqual(self.values(rows, "sourced_after_two_opens"), ["2"])
+        self.assertIn("[fae] GE-MCP autoload already waiting for the editor hooks", self.values(rows, "print"))
+
+    def test_appdata_without_trailing_slash(self) -> None:
+        rows = self.run_wrapper("editor-order", appdata="C:\\AppData\\GE")
+        self.assertEqual(self.values(rows, "source")[0], "C:\\AppData\\GE/scripts/ge_mcp_poller.lua")
+
+
+if __name__ == "__main__":
+    unittest.main()
