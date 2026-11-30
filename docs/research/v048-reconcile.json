@@ -1,0 +1,359 @@
+{
+  "archive": {
+    "bytes": 1642293,
+    "members": 377,
+    "name": "FAE-research-v0.48.zip",
+    "root": "FAE-research-v0.48/",
+    "sha256": "cd76817b8b350e9891b72adecfe9ee4c8ac76e9448448179e768accd82d3bd54",
+    "uncompressed_bytes": 7311210
+  },
+  "archive_manifest": {
+    "in_archive_not_listed": [
+      "manifest.json"
+    ],
+    "listed": 376,
+    "listed_not_in_archive": [],
+    "matched": 376,
+    "mismatched": [],
+    "present": true
+  },
+  "evidence": {
+    "interrupted-XLVIII": {
+      "absent": [
+        "evidence/interrupted-XLVIII/build_registry.py",
+        "evidence/interrupted-XLVIII/candidates.json",
+        "evidence/interrupted-XLVIII/findings.json",
+        "evidence/interrupted-XLVIII/frontier-audit.json",
+        "evidence/interrupted-XLVIII/gameplay-audit.json",
+        "evidence/interrupted-XLVIII/gates.json",
+        "evidence/interrupted-XLVIII/sources.json"
+      ],
+      "exact": [],
+      "files": 7,
+      "name_only": []
+    },
+    "recent": {
+      "absent": [
+        "evidence/recent/FAE-v0.43-delta/RESUME.md",
+        "evidence/recent/FAE-v0.43-delta/SHA256SUMS",
+        "evidence/recent/FAE-v0.43-delta/build_registry.py",
+        "evidence/recent/FAE-v0.43-delta/candidates.json",
+        "evidence/recent/FAE-v0.43-delta/contracts.md",
+        "evidence/recent/FAE-v0.43-delta/experiment-notes.md",
+        "evidence/recent/FAE-v0.43-delta/experiments.py",
+        "evidence/recent/FAE-v0.43-delta/gates.json",
+        "evidence/recent/FAE-v0.43-delta/research.md",
+        "evidence/recent/FAE-v0.43-delta/results.json",
+        "evidence/recent/FAE-v0.43-delta/sources.json",
+        "evidence/recent/FAE-v0.44-delta/RESUME.md",
+        "evidence/recent/FAE-v0.44-delta/SHA256SUMS",
+        "evidence/recent/FAE-v0.44-delta/build_registry.py",
+        "evidence/recent/FAE-v0.44-delta/candidates.json",
+        "evidence/recent/FAE-v0.44-delta/contracts.md",
+        "evidence/recent/FAE-v0.44-delta/experiment-notes.md",
+        "evidence/recent/FAE-v0.44-delta/experiments.py",
+        "evidence/recent/FAE-v0.44-delta/gates.json",
+        "evidence/recent/FAE-v0.44-delta/parent-archive.sha256",
+        "evidence/recent/FAE-v0.44-delta/research.md",
+        "evidence/recent/FAE-v0.44-delta/results.json",
+        "evidence/recent/FAE-v0.44-delta/sources.json",
+        "evidence/recent/FAE-v0.45-delta/RESUME.md",
+        "evidence/recent/FAE-v0.45-delta/SHA256SUMS",
+        "evidence/recent/FAE-v0.45-delta/build_registry.py",
+        "evidence/recent/FAE-v0.45-delta/candidates.json",
+        "evidence/recent/FAE-v0.45-delta/contracts.md",
+        "evidence/recent/FAE-v0.45-delta/experiment-notes.md",
+        "evidence/recent/FAE-v0.45-delta/experiments.py",
+        "evidence/recent/FAE-v0.45-delta/gates.json",
+        "evidence/recent/FAE-v0.45-delta/parent-archive.sha256",
+        "evidence/recent/FAE-v0.45-delta/research.md",
+        "evidence/recent/FAE-v0.45-delta/results.json",
+        "evidence/recent/FAE-v0.45-delta/sources.json",
+        "evidence/recent/FAE-v0.46-delta/RESUME.md",
+        "evidence/recent/FAE-v0.46-delta/SHA256SUMS",
+        "evidence/recent/FAE-v0.46-delta/build_registry.py",
+        "evidence/recent/FAE-v0.46-delta/candidates.json",
+        "evidence/recent/FAE-v0.46-delta/contracts.md",
+        "evidence/recent/FAE-v0.46-delta/experiment-notes.md",
+        "evidence/recent/FAE-v0.46-delta/experiments.py",
+        "evidence/recent/FAE-v0.46-delta/gates.json",
+        "evidence/recent/FAE-v0.46-delta/parent-archive.sha256",
+        "evidence/recent/FAE-v0.46-delta/research.md",
+        "evidence/recent/FAE-v0.46-delta/results.json",
+        "evidence/recent/FAE-v0.46-delta/sources.json",
+        "evidence/recent/FAE-v0.47-delta/RESUME.md",
+        "evidence/recent/FAE-v0.47-delta/SHA256SUMS",
+        "evidence/recent/FAE-v0.47-delta/build_registry.py",
+        "evidence/recent/FAE-v0.47-delta/candidates.json",
+        "evidence/recent/FAE-v0.47-delta/closure-plan.md",
+        "evidence/recent/FAE-v0.47-delta/contracts.md",
+        "evidence/recent/FAE-v0.47-delta/experiment-notes.md",
+        "evidence/recent/FAE-v0.47-delta/experiments.py",
+        "evidence/recent/FAE-v0.47-delta/gates.json",
+        "evidence/recent/FAE-v0.47-delta/parent-archive.sha256",
+        "evidence/recent/FAE-v0.47-delta/research.md",
+        "evidence/recent/FAE-v0.47-delta/results.json",
+        "evidence/recent/FAE-v0.47-delta/sources.json"
+      ],
+      "exact": [],
+      "files": 65,
+      "name_only": [
+        {
+          "archive": [
+            "README.md",
+            "experiments/README.md"
+          ],
+          "path": "evidence/recent/FAE-v0.43-delta/README.md"
+        },
+        {
+          "archive": [
+            "README.md",
+            "experiments/README.md"
+          ],
+          "path": "evidence/recent/FAE-v0.44-delta/README.md"
+        },
+        {
+          "archive": [
+            "README.md",
+            "experiments/README.md"
+          ],
+          "path": "evidence/recent/FAE-v0.45-delta/README.md"
+        },
+        {
+          "archive": [
+            "README.md",
+            "experiments/README.md"
+          ],
+          "path": "evidence/recent/FAE-v0.46-delta/README.md"
+        },
+        {
+          "archive": [
+            "README.md",
+            "experiments/README.md"
+          ],
+          "path": "evidence/recent/FAE-v0.47-delta/README.md"
+        }
+      ]
+    },
+    "recovered-early": {
+      "absent": [],
+      "exact": [
+        {
+          "archive": [
+            "design/14-playable-farm.md"
+          ],
+          "path": "evidence/recovered-early/14-playable-farm.md"
+        },
+        {
+          "archive": [
+            "validation/17-implementation-plan.md"
+          ],
+          "path": "evidence/recovered-early/17-implementation-plan.md"
+        },
+        {
+          "archive": [
+            "research/18-runtime-api-evidence.md"
+          ],
+          "path": "evidence/recovered-early/18-runtime-api-evidence.md"
+        },
+        {
+          "archive": [
+            "design/20-operation-and-authority-contract.md"
+          ],
+          "path": "evidence/recovered-early/20-operation-and-authority-contract.md"
+        },
+        {
+          "archive": [
+            "validation/21-phase-III-gates.md"
+          ],
+          "path": "evidence/recovered-early/21-phase-III-gates.md"
+        },
+        {
+          "archive": [
+            "validation/24-phase-IV-gates.md"
+          ],
+          "path": "evidence/recovered-early/24-phase-IV-gates.md"
+        },
+        {
+          "archive": [
+            "research/25-agronomy-and-bioeconomics.md"
+          ],
+          "path": "evidence/recovered-early/25-agronomy-and-bioeconomics.md"
+        },
+        {
+          "archive": [
+            "validation/27-phase-V-gates.md"
+          ],
+          "path": "evidence/recovered-early/27-phase-V-gates.md"
+        },
+        {
+          "archive": [
+            "research/28-geospatial-and-routing.md"
+          ],
+          "path": "evidence/recovered-early/28-geospatial-and-routing.md"
+        },
+        {
+          "archive": [
+            "validation/33-phase-VII-gates.md"
+          ],
+          "path": "evidence/recovered-early/33-phase-VII-gates.md"
+        },
+        {
+          "archive": [
+            "research/34-player-multiplayer-studio.md"
+          ],
+          "path": "evidence/recovered-early/34-player-multiplayer-studio.md"
+        },
+        {
+          "archive": [
+            "design/35-player-studio-contract.md"
+          ],
+          "path": "evidence/recovered-early/35-player-studio-contract.md"
+        },
+        {
+          "archive": [
+            "validation/36-phase-VIII-gates.md"
+          ],
+          "path": "evidence/recovered-early/36-phase-VIII-gates.md"
+        },
+        {
+          "archive": [
+            "validation/39-phase-IX-gates.md"
+          ],
+          "path": "evidence/recovered-early/39-phase-IX-gates.md"
+        },
+        {
+          "archive": [
+            "research/40-standards-and-interoperability.md"
+          ],
+          "path": "evidence/recovered-early/40-standards-and-interoperability.md"
+        },
+        {
+          "archive": [
+            "research/47-infrastructure-and-map-authoring.md"
+          ],
+          "path": "evidence/recovered-early/47-infrastructure-and-map-authoring.md"
+        },
+        {
+          "archive": [
+            "design/48-facility-and-map-contract.md"
+          ],
+          "path": "evidence/recovered-early/48-facility-and-map-contract.md"
+        },
+        {
+          "archive": [
+            "validation/49-phase-XII-gates.md"
+          ],
+          "path": "evidence/recovered-early/49-phase-XII-gates.md"
+        },
+        {
+          "archive": [
+            "research/51-water-hydraulics-energy.md"
+          ],
+          "path": "evidence/recovered-early/51-water-hydraulics-energy.md"
+        },
+        {
+          "archive": [
+            "research/54-maintenance-reliability-and-assets.md"
+          ],
+          "path": "evidence/recovered-early/54-maintenance-reliability-and-assets.md"
+        },
+        {
+          "archive": [
+            "research/57-industrial-production-and-handling.md"
+          ],
+          "path": "evidence/recovered-early/57-industrial-production-and-handling.md"
+        },
+        {
+          "archive": [
+            "design/58-industrial-and-custody-contract.md"
+          ],
+          "path": "evidence/recovered-early/58-industrial-and-custody-contract.md"
+        },
+        {
+          "archive": [
+            "research/59-bidirectional-farm-twin.md"
+          ],
+          "path": "evidence/recovered-early/59-bidirectional-farm-twin.md"
+        },
+        {
+          "archive": [
+            "research/61-specialty-agriculture-and-environment.md"
+          ],
+          "path": "evidence/recovered-early/61-specialty-agriculture-and-environment.md"
+        },
+        {
+          "archive": [
+            "design/62-specialty-and-ecology-contract.md"
+          ],
+          "path": "evidence/recovered-early/62-specialty-and-ecology-contract.md"
+        },
+        {
+          "archive": [
+            "validation/63-phase-XVI-gates.md"
+          ],
+          "path": "evidence/recovered-early/63-phase-XVI-gates.md"
+        },
+        {
+          "archive": [
+            "registers/specialty-models.json"
+          ],
+          "path": "evidence/recovered-early/specialty-models.json"
+        },
+        {
+          "archive": [
+            "registers/utility-models.json"
+          ],
+          "path": "evidence/recovered-early/utility-models.json"
+        }
+      ],
+      "files": 34,
+      "name_only": [
+        {
+          "archive": [
+            "design/03-architecture.md"
+          ],
+          "path": "evidence/recovered-early/03-architecture.md"
+        },
+        {
+          "archive": [
+            "research/10-sources.md"
+          ],
+          "path": "evidence/recovered-early/10-sources.md"
+        },
+        {
+          "archive": [
+            "design/12-deduplication.md"
+          ],
+          "path": "evidence/recovered-early/12-deduplication.md"
+        },
+        {
+          "archive": [
+            "research/43-research-completeness.md"
+          ],
+          "path": "evidence/recovered-early/43-research-completeness.md"
+        },
+        {
+          "archive": [
+            "registers/gameplay-discovery.json"
+          ],
+          "path": "evidence/recovered-early/gameplay-discovery.json"
+        },
+        {
+          "archive": [
+            "registers/research-frontier.json"
+          ],
+          "path": "evidence/recovered-early/research-frontier.json"
+        }
+      ]
+    }
+  },
+  "identifiers": {
+    "archive": 1254,
+    "archive_only": 1205,
+    "recent_chain": 508,
+    "recent_only": 459,
+    "shared": 49
+  },
+  "schema": "fae.research.import-reconcile/1"
+}

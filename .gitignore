@@ -2,6 +2,11 @@ bin/
 *.test
 *.out
 .DS_Store
+__pycache__/
+*.py[cod]
+# Local research archive imports (handoff/tools/import_archive.py); the
+# archives stay local, docs/research/ carries their hashes.
+/handoff/imports/
 
 # BEGIN praetor private artifacts (praetorctl adopt)
 .workingdir/
