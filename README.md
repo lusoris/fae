@@ -6,11 +6,11 @@ not only automate it: a manual job board, guided work, mixed human and
 automated work, and full delegation where the game's own state shows the
 vehicle can do the job.
 
-Status: founding. This repository holds the project handoff pack and the
-gates; no mod code has landed yet. The next steps are a reuse audit of
-existing libraries (work package P00), a census of the installed game and its
-modding interface (P01), and then a first mod slice for a manual job board
-(P05).
+Status: founding. This repository holds the project handoff pack, the gates
+and a first read-only census of the installed game; no mod code has landed
+yet. The next steps are a reuse audit of existing libraries (work package
+P00), the runtime probes that finish the game census (P01), and then a first
+mod slice for a manual job board (P05).
 
 ## The name
 
@@ -30,6 +30,8 @@ state them then.
   execution sequence (work packages P00 to P17).
 - [handoff/registries/modules.json](handoff/registries/modules.json): the
   logical module owners M01 to M18.
+- [docs/p01/fs25-census.md](docs/p01/fs25-census.md): what the installed
+  FS25 build and its SDK show, what stays unknown, and the probe plan.
 
 `handoff/` is evidence and stays byte-identical to its manifest, with one
 recorded exception: `handoff/AGENTS.md` was rewritten in the terse agent
@@ -49,6 +51,8 @@ This runs the Praetor gates (agent context, audit, secret scan) and then:
 - `python3 -I handoff/tools/run_references.py`: the five synthetic reference
   experiments in `handoff/evidence/recent/` reproduce their recorded results.
   These are synthetic test references, not game or real-world data.
+- `python3 -I -m unittest discover -s tests -p 'test_*.py'`: unit tests for
+  the tools in `tools/`, run on synthetic fixtures (no game install needed).
 
 The targets live in the [Makefile](Makefile).
 

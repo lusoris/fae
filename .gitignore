@@ -2,6 +2,8 @@ bin/
 *.test
 *.out
 .DS_Store
+__pycache__/
+*.py[cod]
 
 # BEGIN praetor private artifacts (praetorctl adopt)
 .workingdir/
