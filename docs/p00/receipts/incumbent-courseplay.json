@@ -1,0 +1,52 @@
+{
+  "schema": "handoff-v1",
+  "status": "screened",
+  "candidate_id": "P00-incumbent-courseplay",
+  "module_ids": ["M02", "M04", "M05", "M06", "M07", "M10", "M14"],
+  "repo": "Courseplay/Courseplay_FS25",
+  "commit": "518b0ea1467c50ab5b5c460f4d5a287285039310",
+  "files_and_lines": [
+    "issues.tsv:3", "issues.tsv:9", "issues.tsv:6", "issues.tsv:11", "issues.tsv:29", "issues.tsv:23", "issues.tsv:16", "issues.tsv:58", "issues.tsv:119",
+    "issues.tsv:2", "issues.tsv:43", "issues.tsv:44", "issues.tsv:8", "issues.tsv:10", "issues.tsv:134", "issues.tsv:35", "issues.tsv:45",
+    "issues.tsv:15", "issues.tsv:38", "issues.tsv:39", "issues.tsv:50", "issues.tsv:66", "issues.tsv:104", "issues.tsv:118", "issues.tsv:146",
+    "issues.tsv:12", "issues.tsv:13", "issues.tsv:46", "issues.tsv:56", "issues.tsv:62", "issues.tsv:90", "issues.tsv:99", "issues.tsv:101", "issues.tsv:142",
+    "issues.tsv:17", "issues.tsv:42", "issues.tsv:48", "issues.tsv:51", "issues.tsv:53", "issues.tsv:70", "issues.tsv:77", "issues.tsv:89", "issues.tsv:112", "issues.tsv:130",
+    "issues.tsv:41", "issues.tsv:55", "issues.tsv:67", "issues.tsv:76", "issues.tsv:78", "issues.tsv:79", "issues.tsv:80", "issues.tsv:92", "issues.tsv:124",
+    "issues.tsv:5", "issues.tsv:14", "issues.tsv:20", "issues.tsv:64", "issues.tsv:113", "issues.tsv:114", "issues.tsv:161",
+    "issues.tsv:19", "issues.tsv:18", "issues.tsv:54", "issues.tsv:96", "issues.tsv:100", "issues.tsv:137", "issues.tsv:167",
+    "issues.tsv:4", "issues.tsv:30", "issues.tsv:34", "issues.tsv:61", "issues.tsv:65", "issues.tsv:75", "issues.tsv:84", "issues.tsv:95", "issues.tsv:107", "issues.tsv:139", "issues.tsv:166",
+    "issues.tsv:24", "issues.tsv:26", "issues.tsv:28", "issues.tsv:36", "issues.tsv:47", "issues.tsv:93", "issues.tsv:98", "issues.tsv:132", "issues.tsv:149", "issues.tsv:157", "issues.tsv:165",
+    "issues.tsv:22", "issues.tsv:52", "issues.tsv:60", "issues.tsv:72", "issues.tsv:106",
+    "issues.tsv:27", "issues.tsv:31", "issues.tsv:63", "issues.tsv:103", "issues.tsv:128", "issues.tsv:135", "issues.tsv:168"
+  ],
+  "api_contract": null,
+  "license_and_provenance": "GPL-3.0 per repository metadata (meta.json license); benchmark only, no code read or copied; inputs are issue titles, labels, counts and release tags",
+  "dependencies_and_features": [],
+  "test_commands_and_results": [],
+  "benchmark_receipts": [
+    {"cluster": "freezes_and_frame_drops", "issue_numbers": [1032, 621, 871, 761, 798, 62, 374, 1275, 1357], "count": 9, "open_count": 2, "summary": "Game stalls, frame-rate collapse or full freezes while courses are computed on large fields or during long sessions; several reappear after updates."},
+    {"cluster": "savegame_and_session_load", "issue_numbers": [896, 438, 448, 458, 227, 360, 541, 629], "count": 8, "open_count": 0, "summary": "Saved courses fail to persist, savegames hang during loading, multiplayer maps refuse to load or clients cannot rejoin while a helper runs."},
+    {"cluster": "field_detection", "issue_numbers": [534, 1020, 1127, 1291, 1143, 639, 1346, 1335], "count": 8, "open_count": 4, "summary": "Fields, custom fields, large fields, vine rows and new crop plantations are missed or traced with wrong boundaries, blocking course creation."},
+    {"cluster": "course_generation_geometry", "issue_numbers": [44, 1156, 685, 1136, 41, 1264, 1313, 1323, 1324], "count": 9, "open_count": 6, "summary": "Generated courses mishandle islands, obstacles, headland order and row ends, leave field limits, or fail to generate at all."},
+    {"cluster": "harvester_unloader_coordination", "issue_numbers": [555, 240, 940, 40, 874, 1162, 51, 1236, 1035, 1342], "count": 10, "open_count": 7, "summary": "Unloading vehicles block each other, find no path to the harvester, stop short, collide with pipes, or leave the harvester waiting."},
+    {"cluster": "turns_and_boundary_adherence", "issue_numbers": [109, 1070, 1219, 45, 53, 883, 1209, 1311, 737], "count": 9, "open_count": 5, "summary": "Vehicles leave the course, turn the wrong way, overshoot field edges with booms, fail reverse recovery, or ignore speed limits in turns."},
+    {"cluster": "bales_and_wrapping", "issue_numbers": [71, 804, 506, 396, 1044, 1244, 977], "count": 7, "open_count": 4, "summary": "Bale collection and wrapping misdetect bales, miss full wagons, leave the field, or do not fit game-generated baling missions."},
+    {"cluster": "silo_and_loader_work", "issue_numbers": [37, 858, 907, 1250, 1317, 941, 1351], "count": 7, "open_count": 3, "summary": "Bunker silo compaction and wheel or telescopic loader jobs find no transport, dump material on the ground, or lack target types."},
+    {"cluster": "implement_specific_handling", "issue_numbers": [266, 818, 258, 1029, 932, 1349, 1128, 1186, 1341, 1049, 1343], "count": 11, "open_count": 8, "summary": "Specific seeders, ploughs, headers, harvesters and balers are folded, filled, raised or activated wrongly, so work gaps or stops occur."},
+    {"cluster": "mod_conflicts_and_lua_errors", "issue_numbers": [479, 684, 889, 635, 876, 1319, 1296, 1368, 1345, 1364, 1332], "count": 11, "open_count": 5, "summary": "Script errors, log spam and hidden interface follow game patches or other mods; one HUD page errors every frame on a stale vehicle."},
+    {"cluster": "speed_and_settings", "issue_numbers": [47, 756, 913, 1192, 784], "count": 5, "open_count": 4, "summary": "Per-vehicle speeds reset or cap unexpectedly; users want turn radius, timing and numeric entry as clearer, global or typed settings."},
+    {"cluster": "service_handoff_and_autostart", "issue_numbers": [692, 52, 324, 36, 1333, 781, 1373], "count": 7, "open_count": 6, "summary": "Handover to the companion driving mod, refuelling, repair and automatic resume after restart are missing or break between the two mods."},
+    {"tags": ["8.1.0.3", "8.1.0.2", "8.1.0.1", "8.1.0.0", "8.0.2.3", "8.0.2.2", "8.0.2.1", "8.0.2.0", "8.0.1.5", "8.0.1.4", "8.0.1.3", "8.0.1.2", "8.0.1.1", "8.0.1.0", "8.0.0.12", "8.0.0.11", "8.0.0.10", "8.0.0.9", "8.0.0.8", "8.0.0.7", "8.0.0.6", "8.0.0.5", "8.0.0.4", "8.0.0.3", "8.0.0.2", "8.0.0.1", "8.0.0.0"], "first_date": "2024-12-22", "last_date": "2025-12-14", "releases_per_month": 2.3}
+  ],
+  "decision": "external_reference",
+  "adaptation_or_overlap": "FAE treats these clusters as acceptance tests: bounded, incremental course planning with journalled state, explicit field model checks and reservation-based unloader coordination instead of per-vehicle heuristics.",
+  "risks": [
+    "do not compute whole courses in one frame: freezes on large fields are the top-commented cluster",
+    "do not tie course persistence or multiplayer join to helper state; savegame and rejoin failures recur",
+    "do not trust a single field-detection pass; custom, large and plantation fields fail",
+    "do not let unloaders plan independently around a harvester; blocking and no-path stops dominate open issues",
+    "do not hard-code implement behaviour per model; each new machine or DLC opens issues",
+    "no tagged release after 2025-12-14 in releases.json while issues continue to 2026-11-29: FAE needs a steady, gated release path"
+  ],
+  "reviewer": "author: claude-fae frontier session (claude-opus-5-5), 2026-11-30, written from issues.tsv, releases.json and meta.json per ANSWER fae-p00-lane-route-2 c; no independent second review"
+}

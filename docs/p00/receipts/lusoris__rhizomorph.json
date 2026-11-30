@@ -1,0 +1,50 @@
+{
+  "schema": "handoff-v1",
+  "status": "screened",
+  "candidate_id": "P00-lusoris-rhizomorph",
+  "module_ids": ["M07", "M10"],
+  "repo": "lusoris/rhizomorph",
+  "commit": "d476b00849defce2c8ace0ae8748089330a19d0f",
+  "files_and_lines": [
+    "LICENSE:1",
+    "Cargo.toml:2",
+    "Cargo.toml:6",
+    "Cargo.toml:10",
+    "README.md:25",
+    "README.md:27",
+    "crates/kernel/src/lib.rs:58",
+    "crates/kernel/src/lib.rs:275",
+    "crates/kernel/src/lib.rs:334",
+    "crates/kernel/src/lib.rs:364",
+    "crates/kernel/src/lib.rs:413",
+    "crates/kernel/src/lib.rs:569",
+    "crates/kernel/src/lib.rs:730",
+    "crates/kernel/src/lib.rs:754",
+    "crates/kernel/src/lib.rs:786",
+    "crates/kernel/src/lib.rs:806",
+    "crates/kernel-std/src/lib.rs:81",
+    ".github/workflows/rust.yml:57",
+    "Makefile:26"
+  ],
+  "api_contract": "crates/kernel (Rust, no_std-style core) + crates/kernel-std (shared wrapper, SharedKernel): pub fn issue_lease(&mut self, ttl: Millis, now: Millis) -> Result<LeaseId, KernelError> (lib.rs:730); pub fn renew(&mut self, lease: LeaseId, now: Millis) -> Result<(), KernelError> (lib.rs:754); pub fn expire(&mut self, now: Millis, sink: &mut impl FnMut(CovEvent)) -> usize (lib.rs:786); pub fn command( (lib.rs:806, signature continues past the index row); pub struct PriorityArray([Option<(LeaseId, Value)>; 16]) with pub fn resolve(&self) -> Option<(LeaseId, Value)> (lib.rs:334, :364)",
+  "license_and_provenance": "EUPL-1.2: LICENSE (LICENSE:1), LICENSES/EUPL-1.2.txt, SPDX header (Cargo.toml:2)",
+  "dependencies_and_features": [
+    "workspace members crates/* (Cargo.toml:6): crates/kernel, crates/kernel-std",
+    "unsafe_code forbid (Cargo.toml:10)",
+    "no external crate dependencies visible in the workspace manifest (Cargo.toml:1-16)"
+  ],
+  "test_commands_and_results": [
+    "cargo test --workspace --locked (.github/workflows/rust.yml:57): not run (read-only audit)",
+    "cargo test --locked (Makefile:26): not run (read-only audit)"
+  ],
+  "benchmark_receipts": [],
+  "decision": "external_reference",
+  "adaptation_or_overlap": "Building-automation kernel (README.md:25) with TTL leases (issue/renew/expire) and a 16-slot priority array that resolves competing commands: a design reference for FAE M10 lease lifecycle and M07 command arbitration; FAE implements its own in its runtime language, no dependency.",
+  "risks": [
+    "design stage per README (README.md:27) although the kernel crate exists: pre-release, no published version",
+    "domain is smart-home/building automation: priority levels name life-safety and equipment control (lib.rs:275 Priority), not vehicle or field work",
+    "Rust crate: FS25 mod code runs in the game's Lua, so direct linking is not possible; reference value only",
+    "repository visibility not stated in the digest; verify before naming it in public FAE docs"
+  ],
+  "reviewer": "author: claude-fae frontier session (claude-opus-5-5), 2026-11-30, written from digest.md per ANSWER fae-p00-lane-route-2 c; no independent second review"
+}
