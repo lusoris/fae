@@ -1,0 +1,50 @@
+{
+  "covariance": {
+    "enumerated_error_histories": 4960,
+    "example": {
+      "actual_mean_variance": "17/4",
+      "common_variance": 4,
+      "independent_assumption": "5/4",
+      "independent_variance": 1,
+      "sensors": 4,
+      "unknown_correlation_upper_bound": "5"
+    },
+    "fixtures": 100,
+    "independence_underestimates_variance": 80,
+    "maximum_actual_to_reported_variance_ratio": "97/17",
+    "reference_disagreements": 0
+  },
+  "placement": {
+    "cheapest_nominal_design_not_group_resilient": 106,
+    "count_only_false_observability_checks": 3694,
+    "enumerated_sensor_subsets": 7680,
+    "fixtures": 120,
+    "independent_rank_comparisons": 23040,
+    "nominal_design_feasible": 118,
+    "reference_disagreements": 0,
+    "single_group_loss_design_feasible": 79
+  },
+  "scope": "constructed finite references; not FS25, sensor, environmental, network or physical control validation",
+  "spatial": {
+    "definite_fail": 54,
+    "definite_pass": 99,
+    "enumerated_missing_cell_completions": 27716,
+    "fixtures": 300,
+    "hidden_actual_mean_outside_exact_bounds": 0,
+    "observed_only_definite_fail_admissions": 0,
+    "reference_disagreements": 0,
+    "unresolved": 147,
+    "unsupported_observed_only_admissions": 91
+  },
+  "timing": {
+    "admitted": 13,
+    "as_of_history_checks": 1125,
+    "clock_or_epoch_unknown_or_mismatch": 432,
+    "hindsight_only_information_leaks": 600,
+    "late_but_event_fresh": 10,
+    "receipt_only_false_admissions": 275,
+    "reference_disagreements": 0,
+    "retrospective_revisions": 600,
+    "scope_checks": 576
+  }
+}

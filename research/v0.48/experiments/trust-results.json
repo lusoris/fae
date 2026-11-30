@@ -1,0 +1,18 @@
+{
+  "projection": {
+    "baseline_overdisclosure_cases": 3438,
+    "cases": 7776,
+    "mismatches": 0,
+    "nonempty_allowed": 27,
+    "nonempty_refused": 7317,
+    "partially_projected": 9
+  },
+  "scope": "synthetic serialized field projection and exact integral conversion; no cryptography, real authorization, data import, concurrency, FS25 or physical tests",
+  "units": {
+    "accepted": 105,
+    "cases": 1600,
+    "explicit_boundaries": 6,
+    "mismatches": 0,
+    "refused": 1495
+  }
+}

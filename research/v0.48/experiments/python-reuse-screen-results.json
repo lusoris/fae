@@ -1,0 +1,279 @@
+{
+  "candidate_call_sites": {
+    "hashlib.sha256": {
+      "candidate": "Cistula digest",
+      "sites": [
+        {
+          "line": 84,
+          "path": "experiments/community_regression_oracle.py"
+        },
+        {
+          "line": 102,
+          "path": "experiments/facility_oracle.py"
+        },
+        {
+          "line": 146,
+          "path": "experiments/industry_oracle.py"
+        },
+        {
+          "line": 19,
+          "path": "experiments/simulation_oracle.py"
+        },
+        {
+          "line": 117,
+          "path": "experiments/simulation_oracle.py"
+        },
+        {
+          "line": 58,
+          "path": "tooling/file_bridge_probe.py"
+        },
+        {
+          "line": 68,
+          "path": "tooling/file_bridge_probe.py"
+        },
+        {
+          "line": 80,
+          "path": "tooling/installed_census.py"
+        }
+      ]
+    },
+    "json.loads": {
+      "candidate": "Cistula strict JSON / existing format review",
+      "sites": [
+        {
+          "line": 101,
+          "path": "experiments/intelligence_oracle.py"
+        },
+        {
+          "line": 100,
+          "path": "experiments/simulation_oracle.py"
+        },
+        {
+          "line": 140,
+          "path": "experiments/simulation_oracle.py"
+        },
+        {
+          "line": 43,
+          "path": "tooling/file_bridge_probe.py"
+        },
+        {
+          "line": 93,
+          "path": "tooling/source_audit.py"
+        }
+      ]
+    },
+    "os.replace": {
+      "candidate": "Cistula atomic-file helper",
+      "sites": [
+        {
+          "line": 30,
+          "path": "tooling/file_bridge_probe.py"
+        }
+      ]
+    },
+    "subprocess.Popen": {
+      "candidate": "Cistula bounded process helper or deliberate concurrency fixture",
+      "sites": [
+        {
+          "line": 74,
+          "path": "tooling/file_bridge_probe.py"
+        }
+      ]
+    },
+    "subprocess.check_output": {
+      "candidate": "Cistula bounded process helper",
+      "sites": [
+        {
+          "line": 47,
+          "path": "tooling/source_audit.py"
+        }
+      ]
+    }
+  },
+  "exact_duplicate_groups": [],
+  "files": [
+    {
+      "functions": 10,
+      "path": "experiments/aquaculture_oracle.py",
+      "sha256": "8349a82e6836b7f1cb859a1b8fed82fec1b5608989a2d1aa408794ca29440056"
+    },
+    {
+      "functions": 4,
+      "path": "experiments/biomimetic_dispatch.py",
+      "sha256": "12e4b2f33398b0801c8aafaf60e2d48712ddbb1e617a53eca5ec927b113d2a3c"
+    },
+    {
+      "functions": 8,
+      "path": "experiments/biomimetic_transfer_oracle.py",
+      "sha256": "b4cc214603186a0d642f9587d54b9a8d6063cafa2f26c80a5dde2b1dcdddf9d3"
+    },
+    {
+      "functions": 4,
+      "path": "experiments/census_oracle.py",
+      "sha256": "90a55786be7d2090bc25e4e9cb32f751bf3f2e0603e384cd9337099fae1897ac"
+    },
+    {
+      "functions": 11,
+      "path": "experiments/commerce_oracle.py",
+      "sha256": "e379c28fcda2b662ded518ff117afc996401ed6e14a8c714ce410f8aca902084"
+    },
+    {
+      "functions": 5,
+      "path": "experiments/community_regression_oracle.py",
+      "sha256": "a2fcf32099c56722bb2889f1f15a385af07e28053414c904e57c62d9bcbb6b19"
+    },
+    {
+      "functions": 9,
+      "path": "experiments/contracts_oracle.py",
+      "sha256": "4841df530b9836aa80cdc38db001a2ccd888c3ec658b67088881ef62ea9ed23a"
+    },
+    {
+      "functions": 5,
+      "path": "experiments/dependency_lifecycle_oracle.py",
+      "sha256": "cc70a2800b9e7348510b48a59c597abd8d595cd55d3ae50cc41cbd4b7aec2976"
+    },
+    {
+      "functions": 4,
+      "path": "experiments/dispatch_oracle.py",
+      "sha256": "2e1f91592c2ce223275b0ac56a6c39edb7d061ac539c5140e24f748b87cdf4e2"
+    },
+    {
+      "functions": 9,
+      "path": "experiments/earthwork_oracle.py",
+      "sha256": "f4b0e1de8a3241a41f578c74785843145ba1eb91c2bed101cb77671ce2daa5f0"
+    },
+    {
+      "functions": 9,
+      "path": "experiments/effect_ownership_oracle.py",
+      "sha256": "cb183d296fa7dfb13140337c503b2569ac6db06b2c3db3a774d2b3dcfb2637a6"
+    },
+    {
+      "functions": 12,
+      "path": "experiments/facility_oracle.py",
+      "sha256": "6bcee449015d2e4fd2e96ec6eec0eee721daa91215827a44a64f34fadda25ac2"
+    },
+    {
+      "functions": 6,
+      "path": "experiments/farm_plan_oracle.py",
+      "sha256": "9b8db4561cd487c7c24736eaf8e2157e34a4cfdda23560b74f14174492a4f10d"
+    },
+    {
+      "functions": 9,
+      "path": "experiments/forestry_oracle.py",
+      "sha256": "d2e7d95182f743aa20770436a6acc135c5106399ae960dc91b332b9f886b4e18"
+    },
+    {
+      "functions": 6,
+      "path": "experiments/handover_oracle.py",
+      "sha256": "3d1836261320b0dd5af21961c4e0b99bbe65eb8229a270e9b208b35fec224934"
+    },
+    {
+      "functions": 10,
+      "path": "experiments/industry_oracle.py",
+      "sha256": "605cb980af074b25e58a2aa725dbc29c50e2cd133578692f5933500e3d4161da"
+    },
+    {
+      "functions": 12,
+      "path": "experiments/intelligence_oracle.py",
+      "sha256": "05a94955a17d1afc6551a7c70e5352b83e879b8effe5a8ff39731c2cd974443a"
+    },
+    {
+      "functions": 10,
+      "path": "experiments/maintenance_oracle.py",
+      "sha256": "9c0cc1df431bacef5b1f3fe1f90026a4bfb03ccdc9a45c579e7545137db0c12c"
+    },
+    {
+      "functions": 12,
+      "path": "experiments/manipulation_oracle.py",
+      "sha256": "57452ca2368866452dcedb2ccb11b3051c5e42490a27d904709a0408be973eaa"
+    },
+    {
+      "functions": 13,
+      "path": "experiments/motion_oracle.py",
+      "sha256": "3dda4935ca1e3c7bb5154133cb86bdf808ee036963db73c2cd81eda91749b4ba"
+    },
+    {
+      "functions": 6,
+      "path": "experiments/municipal_oracle.py",
+      "sha256": "7fc0a3979375c1bc49cb413b0f05a37ac1cfb00cf641bdc21e3d0d2f16ea665c"
+    },
+    {
+      "functions": 10,
+      "path": "experiments/navigation_oracle.py",
+      "sha256": "516d7a8d0a90b13d53e784c6f12d2e65d897851041da0481db8bab37bce4c283"
+    },
+    {
+      "functions": 3,
+      "path": "experiments/physical_pipeline.py",
+      "sha256": "c34bccc0b3d07b491a9599518165457d604993acd81bdacf7ea05257a531f63f"
+    },
+    {
+      "functions": 7,
+      "path": "experiments/play_choice_oracle.py",
+      "sha256": "de4566c3ef0a25208d055f49f5a6ae4d783973710001a227ba6e43db69161f8f"
+    },
+    {
+      "functions": 4,
+      "path": "experiments/policy_oracle.py",
+      "sha256": "7ba811fcadf33fd360a760ab7e434612ff9a288c4553330503136d4bf39f479c"
+    },
+    {
+      "functions": 6,
+      "path": "experiments/runtime_bridge_oracle.py",
+      "sha256": "efad78d8010f0d5d7962502bac2e5aeb30738436aebe00f84aa51f1cca3f7e3e"
+    },
+    {
+      "functions": 9,
+      "path": "experiments/simulation_oracle.py",
+      "sha256": "1a98ee38de32c2885c7ecdc3805bf48579340539a4a76d6dd4f3984982766e2a"
+    },
+    {
+      "functions": 11,
+      "path": "experiments/specialty_oracle.py",
+      "sha256": "c3b14fe7bc1e635a8fd1c552ea1264cc6bf5b5115443363e4ab339aad61ebde3"
+    },
+    {
+      "functions": 4,
+      "path": "experiments/standards_scope_oracle.py",
+      "sha256": "2127dab63b8822cf7ca1c9acd2afaeb6ca46ee9487a32e4af46659cce0b76d3f"
+    },
+    {
+      "functions": 8,
+      "path": "experiments/studio_oracle.py",
+      "sha256": "d5d44573d28419e9ce2a10571dcbd5671cf725136c651d69475d669c3d1f6357"
+    },
+    {
+      "functions": 4,
+      "path": "experiments/trust_oracle.py",
+      "sha256": "5001105c23d515dad9a2e7ff9343f34a2ee7d50ca91c82ab45bea3a793928954"
+    },
+    {
+      "functions": 12,
+      "path": "experiments/twin_oracle.py",
+      "sha256": "3fa61831521099ddd3132e8c877d4d2fb955b1e6a886134190ee806b7cce1179"
+    },
+    {
+      "functions": 7,
+      "path": "experiments/utilities_oracle.py",
+      "sha256": "5aa506f1f99c7e5955323a2e1866419731c988c73781ed28b54edc26f37ef3e5"
+    },
+    {
+      "functions": 6,
+      "path": "tooling/file_bridge_probe.py",
+      "sha256": "83ff30d24fc0500008f992daf2fa080a4895f10d07408ae01962b67de445c6b9"
+    },
+    {
+      "functions": 7,
+      "path": "tooling/installed_census.py",
+      "sha256": "c81d14073c23cf6c35dbd3bd84a387c7221d3ec070c372c18ba1620e0c4dbbee"
+    },
+    {
+      "functions": 6,
+      "path": "tooling/source_audit.py",
+      "sha256": "f9f7dcc4d309fda39dfa85cdd4a65b84662179af3767900ec5b8d6fb8cde8d59"
+    }
+  ],
+  "functions": 278,
+  "method": "Python AST whole function incl. identifier names, annotations and literal values; direct dotted call spelling only; no semantic or alias analysis",
+  "scope": "Trusted explicit sources only; inherited reference oracles and benchmark code must retain independence unless separately reviewed."
+}

@@ -1,0 +1,1319 @@
+{
+  "version": "0.36",
+  "scope": "20 shared semantic review facets routed to existing M01–M18; not new modules, tasks or API names. Multiple implementations may remain independent.",
+  "facets": [
+    {
+      "id": "K01",
+      "subject": "Identity, configuration and units",
+      "provisional_owner": "M01",
+      "participating_interfaces": [
+        "M02",
+        "M03",
+        "M06",
+        "M14"
+      ],
+      "contracts": [
+        "design/20-operation-and-authority-contract.md",
+        "design/106-installed-census-and-identity-contract.md",
+        "design/88-interchange-and-trust-refinement.md"
+      ],
+      "model_references": [
+        {
+          "id": "IC-M05",
+          "registers": [
+            "census-models.json"
+          ]
+        },
+        {
+          "id": "IC-M04",
+          "registers": [
+            "census-models.json"
+          ]
+        },
+        {
+          "id": "TRUST-M01",
+          "registers": [
+            "trust-models.json"
+          ]
+        },
+        {
+          "id": "TWIN-M02",
+          "registers": [
+            "twin-models.json"
+          ]
+        }
+      ],
+      "semantic_guard": "Stable scoped identities and typed units/basis; exact conversions only when valid. No native numerical handles persisted as identity.",
+      "disposition": "common_contract_candidate_not_new_module"
+    },
+    {
+      "id": "K02",
+      "subject": "Observed state and spatial queries",
+      "provisional_owner": "M02",
+      "participating_interfaces": [
+        "M03",
+        "M10",
+        "M14"
+      ],
+      "contracts": [
+        "design/29-spatial-and-route-contract.md",
+        "design/109-runtime-budget-and-transport-contract.md"
+      ],
+      "model_references": [
+        {
+          "id": "N01",
+          "registers": [
+            "navigation-models.json"
+          ]
+        },
+        {
+          "id": "N02",
+          "registers": [
+            "navigation-models.json"
+          ]
+        },
+        {
+          "id": "IC-M06",
+          "registers": [
+            "census-models.json"
+          ]
+        },
+        {
+          "id": "RT-M03",
+          "registers": [
+            "runtime-bridge-models.json"
+          ]
+        },
+        {
+          "id": "RT-M04",
+          "registers": [
+            "runtime-bridge-models.json"
+          ]
+        },
+        {
+          "id": "TWIN-M01",
+          "registers": [
+            "twin-models.json"
+          ]
+        }
+      ],
+      "semantic_guard": "One revisioned mirror and spatial query contract; native authority remains external. Disposable full telemetry differs from ordered effects.",
+      "disposition": "common_contract_candidate_not_new_module"
+    },
+    {
+      "id": "K03",
+      "subject": "Geometry and configuration",
+      "provisional_owner": "M03",
+      "participating_interfaces": [
+        "M02",
+        "M04",
+        "M05",
+        "M09",
+        "M11"
+      ],
+      "contracts": [
+        "design/23-adaptive-machine-contract.md",
+        "design/82-manipulation-and-quality-refinement.md",
+        "design/48-facility-and-map-contract.md"
+      ],
+      "model_references": [
+        {
+          "id": "N02",
+          "registers": [
+            "navigation-models.json"
+          ]
+        },
+        {
+          "id": "MAN-M01",
+          "registers": [
+            "manipulation-models.json"
+          ]
+        },
+        {
+          "id": "MAN-M02",
+          "registers": [
+            "manipulation-models.json"
+          ]
+        },
+        {
+          "id": "MAN-M05",
+          "registers": [
+            "manipulation-models.json"
+          ]
+        },
+        {
+          "id": "FM07",
+          "registers": [
+            "forestry-models.json"
+          ]
+        },
+        {
+          "id": "FM09",
+          "registers": [
+            "forestry-models.json"
+          ]
+        },
+        {
+          "id": "TWIN-M02",
+          "registers": [
+            "twin-models.json"
+          ]
+        }
+      ],
+      "semantic_guard": "Share frames, transforms, shape/clearance interfaces; retain distinct kinematic models, uncertainty and independent collision tests. Tornus qualification remains conditional.",
+      "disposition": "common_contract_candidate_not_new_module"
+    },
+    {
+      "id": "K04",
+      "subject": "Trajectory proposals",
+      "provisional_owner": "M04",
+      "participating_interfaces": [
+        "M03",
+        "M06",
+        "M07",
+        "M09",
+        "M14"
+      ],
+      "contracts": [
+        "design/29-spatial-and-route-contract.md",
+        "design/73-aquaculture-and-marine-contract.md",
+        "design/82-manipulation-and-quality-refinement.md"
+      ],
+      "model_references": [
+        {
+          "id": "N03",
+          "registers": [
+            "navigation-models.json"
+          ]
+        },
+        {
+          "id": "N04",
+          "registers": [
+            "navigation-models.json"
+          ]
+        },
+        {
+          "id": "N05",
+          "registers": [
+            "navigation-models.json"
+          ]
+        },
+        {
+          "id": "N08",
+          "registers": [
+            "navigation-models.json"
+          ]
+        },
+        {
+          "id": "MAN-M04",
+          "registers": [
+            "manipulation-models.json"
+          ]
+        },
+        {
+          "id": "MOTION-06",
+          "registers": [
+            "motion-models.json"
+          ]
+        },
+        {
+          "id": "MOTION-08",
+          "registers": [
+            "motion-models.json"
+          ]
+        },
+        {
+          "id": "MOTION-09",
+          "registers": [
+            "motion-models.json"
+          ]
+        }
+      ],
+      "semantic_guard": "Common proposal/status interface; mode-specific dynamics, road/rail/water/air graph, contact and constraints stay separate.",
+      "disposition": "common_contract_candidate_not_new_module"
+    },
+    {
+      "id": "K05",
+      "subject": "Work coverage and observed quality",
+      "provisional_owner": "M05",
+      "participating_interfaces": [
+        "M02",
+        "M03",
+        "M04",
+        "M06",
+        "M09",
+        "M12"
+      ],
+      "contracts": [
+        "design/82-manipulation-and-quality-refinement.md",
+        "design/76-municipal-service-and-play-contract.md",
+        "design/62-specialty-and-ecology-contract.md"
+      ],
+      "model_references": [
+        {
+          "id": "N06",
+          "registers": [
+            "navigation-models.json"
+          ]
+        },
+        {
+          "id": "MAN-M11",
+          "registers": [
+            "manipulation-models.json"
+          ]
+        },
+        {
+          "id": "MAN-M12",
+          "registers": [
+            "manipulation-models.json"
+          ]
+        },
+        {
+          "id": "MU-M01",
+          "registers": [
+            "municipal-models.json"
+          ]
+        },
+        {
+          "id": "MU-M06",
+          "registers": [
+            "municipal-models.json"
+          ]
+        },
+        {
+          "id": "precision_footprint",
+          "registers": [
+            "specialty-models.json"
+          ]
+        }
+      ],
+      "semantic_guard": "Separate proposed coverage, traversal, physical contact, accepted effect and quality. Keep crop/road/terrain measurement bases.",
+      "disposition": "common_contract_candidate_not_new_module"
+    },
+    {
+      "id": "K06",
+      "subject": "Task lifecycle and protected intent",
+      "provisional_owner": "M06",
+      "participating_interfaces": [
+        "M07",
+        "M08",
+        "M09",
+        "M10",
+        "M14",
+        "M17"
+      ],
+      "contracts": [
+        "design/20-operation-and-authority-contract.md",
+        "design/103-player-choice-and-activity-contract.md"
+      ],
+      "model_references": [
+        {
+          "id": "HC-M07",
+          "registers": [
+            "cooperative-models.json"
+          ]
+        },
+        {
+          "id": "PC-M01",
+          "registers": [
+            "play-choice-models.json"
+          ]
+        },
+        {
+          "id": "PC-M02",
+          "registers": [
+            "play-choice-models.json"
+          ]
+        },
+        {
+          "id": "PC-M05",
+          "registers": [
+            "play-choice-models.json"
+          ]
+        },
+        {
+          "id": "MU-M13",
+          "registers": [
+            "municipal-models.json"
+          ]
+        }
+      ],
+      "semantic_guard": "One task identity across human/automation; manual reservation, native effects and task state separate.",
+      "disposition": "common_contract_candidate_not_new_module"
+    },
+    {
+      "id": "K07",
+      "subject": "Material custody and transformations",
+      "provisional_owner": "M06",
+      "participating_interfaces": [
+        "M01",
+        "M02",
+        "M03",
+        "M09",
+        "M10",
+        "M12",
+        "M14"
+      ],
+      "contracts": [
+        "design/20-operation-and-authority-contract.md",
+        "design/58-industrial-and-custody-contract.md",
+        "design/68-forestry-contract.md",
+        "design/73-aquaculture-and-marine-contract.md"
+      ],
+      "model_references": [
+        {
+          "id": "MAN-M08",
+          "registers": [
+            "manipulation-models.json"
+          ]
+        },
+        {
+          "id": "AQ-M01",
+          "registers": [
+            "aquaculture-models.json"
+          ]
+        },
+        {
+          "id": "FM04",
+          "registers": [
+            "forestry-models.json"
+          ]
+        },
+        {
+          "id": "FM10",
+          "registers": [
+            "forestry-models.json"
+          ]
+        },
+        {
+          "id": "EO-M05",
+          "registers": [
+            "effect-ownership-models.json"
+          ]
+        },
+        {
+          "id": "lot_trace",
+          "registers": [
+            "industry-models.json"
+          ]
+        },
+        {
+          "id": "bulk_flow",
+          "registers": [
+            "industry-models.json"
+          ]
+        },
+        {
+          "id": "utility_accounting",
+          "registers": [
+            "utility-models.json"
+          ]
+        }
+      ],
+      "semantic_guard": "One evidence-linked custody and transformation contract; object identity, volume, wet/dry mass, energy, live cohort, lineage and loss models not interchangeable.",
+      "disposition": "common_contract_candidate_not_new_module"
+    },
+    {
+      "id": "K08",
+      "subject": "Commercial commitment and settlement",
+      "provisional_owner": "M06",
+      "participating_interfaces": [
+        "M08",
+        "M09",
+        "M10",
+        "M14"
+      ],
+      "contracts": [
+        "design/65-commercial-and-settlement-contract.md",
+        "design/20-operation-and-authority-contract.md"
+      ],
+      "model_references": [
+        {
+          "id": "contract",
+          "registers": [
+            "commerce-models.json"
+          ]
+        },
+        {
+          "id": "invoice",
+          "registers": [
+            "commerce-models.json"
+          ]
+        },
+        {
+          "id": "custody",
+          "registers": [
+            "commerce-models.json"
+          ]
+        },
+        {
+          "id": "commercial_recovery",
+          "registers": [
+            "commerce-models.json"
+          ]
+        },
+        {
+          "id": "EO-M08",
+          "registers": [
+            "effect-ownership-models.json"
+          ]
+        },
+        {
+          "id": "MU-M11",
+          "registers": [
+            "municipal-models.json"
+          ]
+        }
+      ],
+      "semantic_guard": "One native-reconciled financial receipt; quotes, authority, delivery and payment remain separate; no duplicate effect.",
+      "disposition": "common_contract_candidate_not_new_module"
+    },
+    {
+      "id": "K09",
+      "subject": "Resource and space reservations",
+      "provisional_owner": "M07",
+      "participating_interfaces": [
+        "M02",
+        "M03",
+        "M04",
+        "M06",
+        "M08",
+        "M09",
+        "M10"
+      ],
+      "contracts": [
+        "design/20-operation-and-authority-contract.md",
+        "design/29-spatial-and-route-contract.md",
+        "design/52-utility-network-contract.md"
+      ],
+      "model_references": [
+        {
+          "id": "N07",
+          "registers": [
+            "navigation-models.json"
+          ]
+        },
+        {
+          "id": "AQ-M12",
+          "registers": [
+            "aquaculture-models.json"
+          ]
+        },
+        {
+          "id": "MAN-M06",
+          "registers": [
+            "manipulation-models.json"
+          ]
+        },
+        {
+          "id": "service_queue",
+          "registers": [
+            "maintenance-models.json"
+          ]
+        },
+        {
+          "id": "intermodal_terminal",
+          "registers": [
+            "industry-models.json"
+          ]
+        },
+        {
+          "id": "yard_traffic",
+          "registers": [
+            "facility-models.json"
+          ]
+        }
+      ],
+      "semantic_guard": "Shared capacity and time-window constraints; no implicit resource unit conversion or release of occupied space after lease loss.",
+      "disposition": "common_contract_candidate_not_new_module"
+    },
+    {
+      "id": "K10",
+      "subject": "Planning and solver candidates",
+      "provisional_owner": "M08",
+      "participating_interfaces": [
+        "M04",
+        "M05",
+        "M06",
+        "M07",
+        "M09",
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "contracts": [
+        "design/26-domain-provider-contract.md",
+        "design/38-reuse-and-boundaries.md",
+        "design/48-facility-and-map-contract.md"
+      ],
+      "model_references": [
+        {
+          "id": "facility_layout",
+          "registers": [
+            "facility-models.json"
+          ]
+        },
+        {
+          "id": "grade_choice",
+          "registers": [
+            "earthwork-models.json"
+          ]
+        },
+        {
+          "id": "dispatch",
+          "registers": [
+            "earthwork-models.json"
+          ]
+        },
+        {
+          "id": "energy_dispatch",
+          "registers": [
+            "utility-models.json"
+          ]
+        },
+        {
+          "id": "cashflow",
+          "registers": [
+            "commerce-models.json"
+          ]
+        },
+        {
+          "id": "FM03",
+          "registers": [
+            "forestry-models.json"
+          ]
+        },
+        {
+          "id": "MU-M01",
+          "registers": [
+            "municipal-models.json"
+          ]
+        }
+      ],
+      "semantic_guard": "One planning interface, distinct algorithm families for routing, resource allocation, flow, scheduling, packing and nonlinear dynamics. Do not call every problem VRP.",
+      "disposition": "common_contract_candidate_not_new_module"
+    },
+    {
+      "id": "K11",
+      "subject": "Independent validation",
+      "provisional_owner": "M09",
+      "participating_interfaces": [
+        "M01",
+        "M02",
+        "M03",
+        "M04",
+        "M05",
+        "M06",
+        "M07",
+        "M18"
+      ],
+      "contracts": [
+        "design/20-operation-and-authority-contract.md",
+        "design/112-effect-ownership-and-compatibility-refinement.md",
+        "design/115-standards-scope-and-evidence-refinement.md"
+      ],
+      "model_references": [
+        {
+          "id": "EO-M09",
+          "registers": [
+            "effect-ownership-models.json"
+          ]
+        },
+        {
+          "id": "IC-M09",
+          "registers": [
+            "census-models.json"
+          ]
+        },
+        {
+          "id": "TWIN-M07",
+          "registers": [
+            "twin-models.json"
+          ]
+        },
+        {
+          "id": "PC-M03",
+          "registers": [
+            "play-choice-models.json"
+          ]
+        },
+        {
+          "id": "MAN-M05",
+          "registers": [
+            "manipulation-models.json"
+          ]
+        },
+        {
+          "id": "load_sequence",
+          "registers": [
+            "industry-models.json"
+          ]
+        }
+      ],
+      "semantic_guard": "Independent admission/checks; solver feasible is not physical proof, native permission, or standards conformity. Preserve independent oracle implementations.",
+      "disposition": "common_contract_candidate_not_new_module"
+    },
+    {
+      "id": "K12",
+      "subject": "Authority, transport and recovery",
+      "provisional_owner": "M10",
+      "participating_interfaces": [
+        "M01",
+        "M02",
+        "M06",
+        "M07",
+        "M09",
+        "M14"
+      ],
+      "contracts": [
+        "design/20-operation-and-authority-contract.md",
+        "design/79-cooperative-control-refinement.md",
+        "design/109-runtime-budget-and-transport-contract.md"
+      ],
+      "model_references": [
+        {
+          "id": "HC-M04",
+          "registers": [
+            "cooperative-models.json"
+          ]
+        },
+        {
+          "id": "HC-M05",
+          "registers": [
+            "cooperative-models.json"
+          ]
+        },
+        {
+          "id": "HC-M06",
+          "registers": [
+            "cooperative-models.json"
+          ]
+        },
+        {
+          "id": "RT-M02",
+          "registers": [
+            "runtime-bridge-models.json"
+          ]
+        },
+        {
+          "id": "RT-M05",
+          "registers": [
+            "runtime-bridge-models.json"
+          ]
+        },
+        {
+          "id": "RT-M06",
+          "registers": [
+            "runtime-bridge-models.json"
+          ]
+        },
+        {
+          "id": "EO-M10",
+          "registers": [
+            "effect-ownership-models.json"
+          ]
+        },
+        {
+          "id": "EO-M11",
+          "registers": [
+            "effect-ownership-models.json"
+          ]
+        }
+      ],
+      "semantic_guard": "Shared lease epoch/deadline, queues, recovery; actual native actuation M14. No common-mode failure removing local manual control.",
+      "disposition": "common_contract_candidate_not_new_module"
+    },
+    {
+      "id": "K13",
+      "subject": "Estimation and model evidence",
+      "provisional_owner": "M11",
+      "participating_interfaces": [
+        "M01",
+        "M02",
+        "M08",
+        "M12",
+        "M15",
+        "M18"
+      ],
+      "contracts": [
+        "design/32-intelligence-contract.md",
+        "design/97-property-twin-and-scenario-refinement.md",
+        "design/100-biomimetic-transfer-contract.md"
+      ],
+      "model_references": [
+        {
+          "id": "I01",
+          "registers": [
+            "intelligence-models.json"
+          ]
+        },
+        {
+          "id": "I04",
+          "registers": [
+            "intelligence-models.json"
+          ]
+        },
+        {
+          "id": "I05",
+          "registers": [
+            "intelligence-models.json"
+          ]
+        },
+        {
+          "id": "TWIN-M05",
+          "registers": [
+            "twin-models.json"
+          ]
+        },
+        {
+          "id": "TWIN-M06",
+          "registers": [
+            "twin-models.json"
+          ]
+        },
+        {
+          "id": "scout_calibration",
+          "registers": [
+            "specialty-models.json"
+          ]
+        },
+        {
+          "id": "duty_wear",
+          "registers": [
+            "maintenance-models.json"
+          ]
+        }
+      ],
+      "semantic_guard": "Reusable calibration interface, domain-specific observation likelihood, uncertainty, drift and applicability. No forecast overwriting observed state.",
+      "disposition": "common_contract_candidate_not_new_module"
+    },
+    {
+      "id": "K14",
+      "subject": "Physical/biological provider interfaces",
+      "provisional_owner": "M12",
+      "participating_interfaces": [
+        "M02",
+        "M06",
+        "M08",
+        "M11",
+        "M14",
+        "M15"
+      ],
+      "contracts": [
+        "design/26-domain-provider-contract.md",
+        "design/52-utility-network-contract.md",
+        "design/62-specialty-and-ecology-contract.md",
+        "design/73-aquaculture-and-marine-contract.md"
+      ],
+      "model_references": [
+        {
+          "id": "root_zone_balance",
+          "registers": [
+            "utility-models.json"
+          ]
+        },
+        {
+          "id": "greenhouse_climate",
+          "registers": [
+            "specialty-models.json"
+          ]
+        },
+        {
+          "id": "FM02",
+          "registers": [
+            "forestry-models.json"
+          ]
+        },
+        {
+          "id": "FM11",
+          "registers": [
+            "forestry-models.json"
+          ]
+        },
+        {
+          "id": "AQ-M04",
+          "registers": [
+            "aquaculture-models.json"
+          ]
+        },
+        {
+          "id": "AQ-M08",
+          "registers": [
+            "aquaculture-models.json"
+          ]
+        },
+        {
+          "id": "water_quality_and_reuse",
+          "registers": [
+            "utility-models.json"
+          ]
+        }
+      ],
+      "semantic_guard": "Shared input/output and provenance contract, distinct actual equations for living, fluid, thermal and process systems; no single universal plant model or second native effect owner.",
+      "disposition": "common_contract_candidate_not_new_module"
+    },
+    {
+      "id": "K15",
+      "subject": "Intent and optional explanation",
+      "provisional_owner": "M13",
+      "participating_interfaces": [
+        "M01",
+        "M08",
+        "M09",
+        "M10",
+        "M17"
+      ],
+      "contracts": [
+        "design/32-intelligence-contract.md",
+        "design/103-player-choice-and-activity-contract.md"
+      ],
+      "model_references": [
+        {
+          "id": "I09",
+          "registers": [
+            "intelligence-models.json"
+          ]
+        },
+        {
+          "id": "TRUST-M06",
+          "registers": [
+            "trust-models.json"
+          ]
+        },
+        {
+          "id": "PC-M01",
+          "registers": [
+            "play-choice-models.json"
+          ]
+        }
+      ],
+      "semantic_guard": "Typed proposals, explanations and refusal; optional AI never directly actuates or changes policy.",
+      "disposition": "common_contract_candidate_not_new_module"
+    },
+    {
+      "id": "K16",
+      "subject": "Native capability and effect adapters",
+      "provisional_owner": "M14",
+      "participating_interfaces": [
+        "M01",
+        "M02",
+        "M06",
+        "M09",
+        "M10"
+      ],
+      "contracts": [
+        "design/106-installed-census-and-identity-contract.md",
+        "design/112-effect-ownership-and-compatibility-refinement.md",
+        "design/94-community-adapter-and-release-contract.md"
+      ],
+      "model_references": [
+        {
+          "id": "IC-M03",
+          "registers": [
+            "census-models.json"
+          ]
+        },
+        {
+          "id": "EO-M01",
+          "registers": [
+            "effect-ownership-models.json"
+          ]
+        },
+        {
+          "id": "EO-M02",
+          "registers": [
+            "effect-ownership-models.json"
+          ]
+        },
+        {
+          "id": "EO-M03",
+          "registers": [
+            "effect-ownership-models.json"
+          ]
+        },
+        {
+          "id": "EO-M06",
+          "registers": [
+            "effect-ownership-models.json"
+          ]
+        },
+        {
+          "id": "SDK-M02",
+          "registers": [
+            "community-models.json"
+          ]
+        },
+        {
+          "id": "RT-M11",
+          "registers": [
+            "runtime-bridge-models.json"
+          ]
+        }
+      ],
+      "semantic_guard": "Discover providers and bind exact effects; one active writer per scoped effect/channel, no assumed Lua isolation or source/runtime qualification.",
+      "disposition": "common_contract_candidate_not_new_module"
+    },
+    {
+      "id": "K17",
+      "subject": "Scenario simulation and clock semantics",
+      "provisional_owner": "M15",
+      "participating_interfaces": [
+        "M01",
+        "M02",
+        "M08",
+        "M11",
+        "M12",
+        "M18"
+      ],
+      "contracts": [
+        "design/85-simulation-clock-and-evidence-contract.md",
+        "design/97-property-twin-and-scenario-refinement.md"
+      ],
+      "model_references": [
+        {
+          "id": "SIM-M03",
+          "registers": [
+            "simulation-models.json"
+          ]
+        },
+        {
+          "id": "SIM-M04",
+          "registers": [
+            "simulation-models.json"
+          ]
+        },
+        {
+          "id": "SIM-M05",
+          "registers": [
+            "simulation-models.json"
+          ]
+        },
+        {
+          "id": "SIM-M08",
+          "registers": [
+            "simulation-models.json"
+          ]
+        },
+        {
+          "id": "SIM-M09",
+          "registers": [
+            "simulation-models.json"
+          ]
+        },
+        {
+          "id": "TWIN-M08",
+          "registers": [
+            "twin-models.json"
+          ]
+        },
+        {
+          "id": "TWIN-M09",
+          "registers": [
+            "twin-models.json"
+          ]
+        }
+      ],
+      "semantic_guard": "Separate simulated state and clock; keep event, continuous and native execution fidelity distinct.",
+      "disposition": "common_contract_candidate_not_new_module"
+    },
+    {
+      "id": "K18",
+      "subject": "Real-world research boundary",
+      "provisional_owner": "M16",
+      "participating_interfaces": [
+        "M01",
+        "M03",
+        "M09",
+        "M11",
+        "M15",
+        "M18"
+      ],
+      "contracts": [
+        "design/41-interoperability-and-policy-contract.md",
+        "design/88-interchange-and-trust-refinement.md",
+        "design/97-property-twin-and-scenario-refinement.md"
+      ],
+      "model_references": [
+        {
+          "id": "TRUST-M07",
+          "registers": [
+            "trust-models.json"
+          ]
+        },
+        {
+          "id": "TRUST-M08",
+          "registers": [
+            "trust-models.json"
+          ]
+        },
+        {
+          "id": "TRUST-M09",
+          "registers": [
+            "trust-models.json"
+          ]
+        },
+        {
+          "id": "TWIN-M12",
+          "registers": [
+            "twin-models.json"
+          ]
+        }
+      ],
+      "semantic_guard": "Read-only authorized data and reviewed proposals; no game-to-hardware control. Jurisdiction/ODD qualification separate.",
+      "disposition": "common_contract_candidate_not_new_module"
+    },
+    {
+      "id": "K19",
+      "subject": "Read-only projection and Studio",
+      "provisional_owner": "M17",
+      "participating_interfaces": [
+        "M02",
+        "M04",
+        "M09",
+        "M10",
+        "M14"
+      ],
+      "contracts": [
+        "design/35-player-studio-contract.md",
+        "design/79-cooperative-control-refinement.md",
+        "design/103-player-choice-and-activity-contract.md"
+      ],
+      "model_references": [
+        {
+          "id": "HC-M11",
+          "registers": [
+            "cooperative-models.json"
+          ]
+        },
+        {
+          "id": "HC-M12",
+          "registers": [
+            "cooperative-models.json"
+          ]
+        },
+        {
+          "id": "PC-M06",
+          "registers": [
+            "play-choice-models.json"
+          ]
+        },
+        {
+          "id": "PC-M07",
+          "registers": [
+            "play-choice-models.json"
+          ]
+        },
+        {
+          "id": "observer_render",
+          "registers": [
+            "player-studio-models.json"
+          ]
+        },
+        {
+          "id": "media",
+          "registers": [
+            "player-studio-models.json"
+          ]
+        },
+        {
+          "id": "replay",
+          "registers": [
+            "player-studio-models.json"
+          ]
+        }
+      ],
+      "semantic_guard": "Projection, guidance and media capture not machine authority; privacy, actual renderer and media completion qualified independently.",
+      "disposition": "common_contract_candidate_not_new_module"
+    },
+    {
+      "id": "K20",
+      "subject": "Verification receipts, dependency and research reuse",
+      "provisional_owner": "M18",
+      "participating_interfaces": [
+        "M01",
+        "M09",
+        "M10"
+      ],
+      "contracts": [
+        "design/38-reuse-and-boundaries.md",
+        "design/91-dependency-and-evidence-lifecycle-refinement.md",
+        "design/118-cross-project-qualification-refinement.md",
+        "design/100-biomimetic-transfer-contract.md"
+      ],
+      "model_references": [
+        {
+          "id": "SDK-M04",
+          "registers": [
+            "community-models.json"
+          ]
+        },
+        {
+          "id": "SDK-M06",
+          "registers": [
+            "community-models.json"
+          ]
+        },
+        {
+          "id": "TRUST-M11",
+          "registers": [
+            "trust-models.json"
+          ]
+        },
+        {
+          "id": "SIM-M10",
+          "registers": [
+            "simulation-models.json"
+          ]
+        },
+        {
+          "id": "MAN-M14",
+          "registers": [
+            "manipulation-models.json"
+          ]
+        },
+        {
+          "id": "HC-M13",
+          "registers": [
+            "cooperative-models.json"
+          ]
+        }
+      ],
+      "semantic_guard": "Use existing Praetor, Horistes, Archeion, Cistula, Plurano/Epitrop evidence; exact APIs/build/license gates; retain external research mechanisms and independent references.",
+      "disposition": "common_contract_candidate_not_new_module"
+    }
+  ],
+  "approved_dependency_changes": [],
+  "controller_tasks_submitted": 0,
+  "independent_state_axes": [
+    {
+      "id": "L01",
+      "axis": "Task / job intent",
+      "review_owner": "M06",
+      "identity_scope": "task ID, definition, actor, protected intent revision",
+      "descriptive_labels_not_enum": "planned; claimed; active; partial; completed; cancelled; unresolved",
+      "non_inheritance_rule": "An available or claimed job never grants control; cancellation cannot undo completed effects.",
+      "contracts": [
+        "design/20-operation-and-authority-contract.md",
+        "design/103-player-choice-and-activity-contract.md"
+      ]
+    },
+    {
+      "id": "L02",
+      "axis": "Control lease / native ownership",
+      "review_owner": "M10",
+      "identity_scope": "save/entity generation, channel group, native owner revision, fence, deadline",
+      "descriptive_labels_not_enum": "unclaimed; granted; revoked; expired; explicit new handback",
+      "non_inheritance_rule": "Expiry or occupancy change does not resume automation; final writer M14 checks at commit.",
+      "contracts": [
+        "design/20-operation-and-authority-contract.md",
+        "design/79-cooperative-control-refinement.md"
+      ]
+    },
+    {
+      "id": "L03",
+      "axis": "Command admission / dispatch",
+      "review_owner": "M14",
+      "identity_scope": "epoch, sequence, operation, payload identity, permission and provider revision",
+      "descriptive_labels_not_enum": "proposed; validated; accepted; sent; refused; ambiguous",
+      "non_inheritance_rule": "Accepted/sent does not establish effect; no automatic retry after unknown outcome.",
+      "contracts": [
+        "design/20-operation-and-authority-contract.md",
+        "design/79-cooperative-control-refinement.md"
+      ]
+    },
+    {
+      "id": "L04",
+      "axis": "Physical custody and work evidence",
+      "review_owner": "M06",
+      "identity_scope": "lot/object, source/destination, basis, actual observations, correlation",
+      "descriptive_labels_not_enum": "observed; verified; partial; ambiguous; external",
+      "non_inheritance_rule": "Hold occupancy and custody independently of task or lease; transformation uses actual lineage.",
+      "contracts": [
+        "design/20-operation-and-authority-contract.md",
+        "design/58-industrial-and-custody-contract.md"
+      ]
+    },
+    {
+      "id": "L05",
+      "axis": "Reservation",
+      "review_owner": "M07",
+      "identity_scope": "space, resource, capacity, time basis, task and owner",
+      "descriptive_labels_not_enum": "proposed; held; released; invalid; occupancy unresolved",
+      "non_inheritance_rule": "A reservation is neither actual custody nor actuator control; occupancy cleared only with evidence.",
+      "contracts": [
+        "design/20-operation-and-authority-contract.md",
+        "design/29-spatial-and-route-contract.md"
+      ]
+    },
+    {
+      "id": "L06",
+      "axis": "Commercial obligation",
+      "review_owner": "M06",
+      "identity_scope": "provider offer/commitment ID, terms revision, performance and approval",
+      "descriptive_labels_not_enum": "discovered; offered; accepted; active; performed; verified; cancelled; disputed",
+      "non_inheritance_rule": "Native provider states preserved; performance alone does not prove payment.",
+      "contracts": [
+        "design/65-commercial-and-settlement-contract.md"
+      ]
+    },
+    {
+      "id": "L07",
+      "axis": "Settlement / accounting receipt",
+      "review_owner": "M06",
+      "identity_scope": "transaction, participants, amounts, ownership effects, observed payment",
+      "descriptive_labels_not_enum": "proposed; authorized; sent; observed; unknown; reconciled",
+      "non_inheritance_rule": "Same scoped receipt with different payload conflicts; no global one-receipt-per-contract assumption.",
+      "contracts": [
+        "design/65-commercial-and-settlement-contract.md"
+      ]
+    },
+    {
+      "id": "L08",
+      "axis": "Projection and media",
+      "review_owner": "M17",
+      "identity_scope": "scope/grant, recipient, revision, actual clip receipt",
+      "descriptive_labels_not_enum": "authorized view; invalid delta; revoked; capture requested; capture completed",
+      "non_inheritance_rule": "View permission is not control; clip acknowledgement is not recorded artifact.",
+      "contracts": [
+        "design/35-player-studio-contract.md",
+        "design/79-cooperative-control-refinement.md"
+      ]
+    },
+    {
+      "id": "L09",
+      "axis": "Observed versus predicted/model state",
+      "review_owner": "M11",
+      "identity_scope": "backend, snapshot, model/version, forecast basis, validity",
+      "descriptive_labels_not_enum": "observed; shadow estimate; forecast; simulated; reviewed proposal",
+      "non_inheritance_rule": "Distinct provenance classes, not a maturity progression; forecast cannot overwrite observation.",
+      "contracts": [
+        "design/26-domain-provider-contract.md",
+        "design/85-simulation-clock-and-evidence-contract.md",
+        "design/97-property-twin-and-scenario-refinement.md"
+      ]
+    },
+    {
+      "id": "L10",
+      "axis": "Capability and qualification evidence",
+      "review_owner": "M18",
+      "identity_scope": "exact game/build, configuration, provider, scope and test receipt",
+      "descriptive_labels_not_enum": "unknown applicability; unsupported; candidate; tested failed; verified under scope",
+      "non_inheritance_rule": "Do not conflate discovery evidence ladder with applicability/coverage or legal compliance; runtime support must be separately qualified.",
+      "contracts": [
+        "design/106-installed-census-and-identity-contract.md",
+        "design/115-standards-scope-and-evidence-refinement.md"
+      ]
+    },
+    {
+      "id": "L11",
+      "axis": "Clock and scenario revision",
+      "review_owner": "M01",
+      "identity_scope": "clock domain, backend, branch, snapshot, epoch and time mapping",
+      "descriptive_labels_not_enum": "native calendar; native physics; host monotonic; forecast; wall measurement",
+      "non_inheritance_rule": "Clock domains are not lifecycle stages; sleep/calendar jump cannot advance host lease or invent physical effects.",
+      "contracts": [
+        "design/85-simulation-clock-and-evidence-contract.md"
+      ]
+    }
+  ]
+}

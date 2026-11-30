@@ -1,0 +1,39 @@
+{
+  "continuity": {
+    "absence_checks": 18784,
+    "coverage_only_false_admissions": 291,
+    "fixtures": 120,
+    "nominal_but_not_robust": 60,
+    "nominally_feasible": 110,
+    "reference_disagreements": 0,
+    "robust_after_training_possible": 120,
+    "robust_initial": 50,
+    "total_minimum_training_cost": 216,
+    "training_subsets": 4696
+  },
+  "handover": {
+    "ack_only_false_readiness": 255,
+    "comparisons": 512,
+    "reference_disagreements": 0,
+    "review_ready": 1,
+    "unresolved": 511
+  },
+  "quota": {
+    "cap_reduction_false_evictions": 9275,
+    "existing_jobs_preserved_on_reduction": 13319,
+    "histories": 9375,
+    "reference_disagreements": 0,
+    "rejected_new_starts": 3215,
+    "transitions": 37500
+  },
+  "scope": "Fictional staffing, quota, cross-training and handover predicates; no native execution, real worker assessment, employment or safety qualification",
+  "staffing": {
+    "actual_jobs": 719,
+    "enumerated_assignments": 25691,
+    "fixtures": 240,
+    "overstated_job_capacity_cases": 26,
+    "overstated_priority_cases": 28,
+    "reference_disagreements": 0,
+    "supervisor_blind_jobs": 747
+  }
+}

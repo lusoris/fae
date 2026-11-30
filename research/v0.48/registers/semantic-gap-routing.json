@@ -1,0 +1,1680 @@
+{
+  "version": "0.36",
+  "scope": "All 186 reality gaps routed to one initial review facet; multiple participating owners remain possible. No change to original gap, evidence or required experiment.",
+  "rows": [
+    {
+      "gap_id": "RG-01",
+      "domain": "time",
+      "primary_review_facet": "K01",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Clock-domain mapping, pause and accelerated-time tests",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-02",
+      "domain": "vehicle_dynamics",
+      "primary_review_facet": "K04",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Measure tracking, braking and turn behavior in game",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-03",
+      "domain": "soil_compaction",
+      "primary_review_facet": "K14",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Calibrate proxy and compare Soil2Cover; check existing mods",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-04",
+      "domain": "weather",
+      "primary_review_facet": "K14",
+      "legacy_treatment": "INTEGRATE",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Evaluate climate profiles and timing",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-05",
+      "domain": "crop_growth",
+      "primary_review_facet": "K14",
+      "legacy_treatment": "INTEGRATE",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Probe Precision Farming and crop state",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-06",
+      "domain": "nutrients",
+      "primary_review_facet": "K14",
+      "legacy_treatment": "INTEGRATE",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Avoid duplicate application effects; measure units",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-07",
+      "domain": "tillage",
+      "primary_review_facet": "K05",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Study operation quality and calibrated energy models",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-08",
+      "domain": "loading",
+      "primary_review_facet": "K07",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Measure transfer rates, triggers and stock delta",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-09",
+      "domain": "economy",
+      "primary_review_facet": "K08",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Separate actual game money and modeled reference costs",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-10",
+      "domain": "animal_welfare",
+      "primary_review_facet": "K14",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Observe supported feed and water operations",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-11",
+      "domain": "forestry",
+      "primary_review_facet": "K14",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Separate game-only capability model",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-12",
+      "domain": "infrastructure",
+      "primary_review_facet": "K10",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Invalidate occupancy after placeable edits",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-13",
+      "domain": "traffic",
+      "primary_review_facet": "K09",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Reservations and local obstacle checks",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-14",
+      "domain": "perception",
+      "primary_review_facet": "K13",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Test uncertain sensor-only backend without ground truth",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-15",
+      "domain": "wheel_slip_semantics",
+      "primary_review_facet": "K03",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Compare native positive clamped wheel slip against ground-relative signed speed/rotation; verify units and reverse.",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-16",
+      "domain": "mass_and_center_of_mass",
+      "primary_review_facet": "K03",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Compare empty/full/overweight, rigid attachment and cargo; avoid double counting; probe active provider.",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-17",
+      "domain": "traction_and_sink_effects",
+      "primary_review_facet": "K04",
+      "legacy_treatment": "INTEGRATE",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Measure native and isolated/pairwise physics mods; one owner per physical effect.",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-18",
+      "domain": "actuator_response_and_delay",
+      "primary_review_facet": "K04",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Identify lag, limits and tracking per configuration, reject stale/unexcited data.",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-19",
+      "domain": "power_and_energy",
+      "primary_review_facet": "K10",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Distinguish actual game consumption vs calibrated reference duty-cycle estimates; never debit twice.",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-20",
+      "domain": "manipulation_dynamics",
+      "primary_review_facet": "K03",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Measure actual joint state, commands, grasp and load effects; retain assisted fallback.",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-21",
+      "domain": "marine_and_aerial_dynamics",
+      "primary_review_facet": "K04",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Probe actual interfaces and constraints; native first, optional model only after evidence.",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-22",
+      "domain": "crop_identity_history",
+      "primary_review_facet": "K02",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Runtime census; field splits/merges, custom crop types and ID remapping",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-23",
+      "domain": "rotation_and_disease",
+      "primary_review_facet": "K14",
+      "legacy_treatment": "INTEGRATE",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "S58/S188/PF active effect ownership; disease/residue vs actual yield",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-24",
+      "domain": "water_and_moisture_quality",
+      "primary_review_facet": "K14",
+      "legacy_treatment": "INTEGRATE",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "S189 conflicts; validate batch quality, weather and drying without double effects",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-25",
+      "domain": "animal_lifecycle_and_capacity",
+      "primary_review_facet": "K14",
+      "legacy_treatment": "INTEGRATE",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Probe EAS/AFC/dynamic capacity and custom definitions; preserve observed cohorts",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-26",
+      "domain": "production_shared_throughput",
+      "primary_review_facet": "K09",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "S109 simultaneous enabled/blocked recipes, calendar scaling, cost and outputs",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-27",
+      "domain": "nutrient_and_carbon_circularity",
+      "primary_review_facet": "K14",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Boundary-specific element stocks/flows, avoid double counting digestate and manure",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-28",
+      "domain": "perennial_forest_fish_growth",
+      "primary_review_facet": "K14",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Species-specific observations and physical products; compare models offline",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-29",
+      "domain": "strategic_risk_and_cost",
+      "primary_review_facet": "K10",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Observed game prices/cash, physical capacity, explicit uncertain forecasts and approval",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-30",
+      "domain": "native_map_resolution_and_elevation",
+      "primary_review_facet": "K02",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Probe native cell size, decks, underpasses and full clearance; never equate terrain cost with all configurations",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-31",
+      "domain": "road_connectivity_and_turn_constraints",
+      "primary_review_facet": "K04",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Compare discovered links/turns with independently labeled maps; verify approach geometry and vertical levels",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-32",
+      "domain": "custom_field_and_land_access",
+      "primary_review_facet": "K11",
+      "legacy_treatment": "INTEGRATE",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Separate actual work footprint, map field, parcel and mission permissions; test edits and contracts",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-33",
+      "domain": "topology_change_and_stale_routes",
+      "primary_review_facet": "K02",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Committed construction, dirty AABB, route validity read set and separate cost epoch",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-34",
+      "domain": "dynamic_traffic_and_human_intent",
+      "primary_review_facet": "K09",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Observe uncooperative traffic and player freedom; tail exit, holding and lease semantics",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-35",
+      "domain": "mode_transfer_and_service_poses",
+      "primary_review_facet": "K04",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Rail, boat, aerial and loading modes; test physical cargo handovers and no teleport",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-36",
+      "domain": "game_vs_geographic_coordinates",
+      "primary_review_facet": "K01",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Explicit non-georeferenced game frame and separately validated CRS import/transform; no fake GNSS",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-37",
+      "domain": "privileged_game_observations_vs_uncertain_physical_sensors",
+      "primary_review_facet": "K13",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Separate provenance and noisy real-sensing datasets; no direct deployment",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-38",
+      "domain": "simulation_time_vs_cpu_inference_deadlines",
+      "primary_review_facet": "K01",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Clock domains, pause and acceleration, stale predictions, bounded worker load",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-39",
+      "domain": "hidden_distribution_shift_and_modded_machine_behavior",
+      "primary_review_facet": "K13",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Group holdout, unknown configuration, delayed labels and hidden-shift stress",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-40",
+      "domain": "player_demonstration_vs_transferable_operation",
+      "primary_review_facet": "K06",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Local-frame template and supported configuration holdouts; verify physical custody and manual control",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-41",
+      "domain": "native_vehicle_ownership_vs_channel_authority",
+      "primary_review_facet": "K12",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Trace native entry/leave and controller updates on real game build; no competing writes",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-42",
+      "domain": "separate_player_camera_vs_independent_render_output",
+      "primary_review_facet": "K19",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Probe documented render capability, separate observer client and legal deployment",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-43",
+      "domain": "telemetry_replay_vs_deterministic_game_reconstruction",
+      "primary_review_facet": "K19",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Record scoped event/time anchors; rerun save separately; report divergence",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-44",
+      "domain": "game_calendar_vs_media_clock",
+      "primary_review_facet": "K01",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Pause, accelerated time, reconnect, PTS discontinuity tests",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-45",
+      "domain": "native_paid_contract_vs_internal_physical_job",
+      "primary_review_facet": "K06",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Observe native completion, finance and permissions; do not invent payout",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-46",
+      "domain": "earthwork_bank_loose_compacted_volume",
+      "primary_review_facet": "K01",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Compare measured terrain and fill-unit conversions; maintain separate dry mass and moisture model",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-47",
+      "domain": "terraformed_material_yield_vs_finite_reserves",
+      "primary_review_facet": "K07",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Verify map resource layer, extraction, depletion, and explicit native generation",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-48",
+      "domain": "surface_smoothing_vs_physical_compaction",
+      "primary_review_facet": "K05",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Observe grade and pass count separately from modeled density",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-49",
+      "domain": "terrain_brush_vs_soil_tool_contact",
+      "primary_review_facet": "K05",
+      "legacy_treatment": "INTEGRATE",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Measure provider brush footprint, tool actuation, postconditions and collisions",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-50",
+      "domain": "height_field_vs_subsurface_and_overhangs",
+      "primary_review_facet": "K03",
+      "legacy_treatment": "ACCEPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Represent missing geometry and limits; independent richer research backend",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-51",
+      "domain": "native_construction_delivery_vs_physical_assembly",
+      "primary_review_facet": "K06",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Verify engine stage progress, disclose native shortcut, require approval",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-52",
+      "domain": "survey_observed_vs_design_surface",
+      "primary_review_facet": "K02",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Check revision, surface classes, coverage and uncertainty before declaring completion",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-53",
+      "domain": "placement_footprint_vs_service_access",
+      "primary_review_facet": "K03",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Compare native overlap validity and loaded-machine approach/egress.",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-54",
+      "domain": "abstract_storage_vs_physical_handling",
+      "primary_review_facet": "K07",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Observe abstract native storage, distinguish from physical material movement.",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-55",
+      "domain": "instant_native_build_vs_phased_construction",
+      "primary_review_facet": "K06",
+      "legacy_treatment": "INTEGRATE",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Record real native stages and explicit optional simulation-only enhancements.",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-56",
+      "domain": "live_map_edit_vs_native_asset_lifecycle",
+      "primary_review_facet": "K02",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Protected edits, revision, permissions and partial side effects on disposable saves.",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-57",
+      "domain": "geographic_source_vs_game_map",
+      "primary_review_facet": "K18",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Validate coordinate/height frames, licenses, raster resolution and editor import.",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-58",
+      "domain": "nominal_storage_vs_service_throughput",
+      "primary_review_facet": "K09",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Measure accepted capacity, throughput, queues and blocked outputs.",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-59",
+      "domain": "rice_depth_vs_supplied_water",
+      "primary_review_facet": "K07",
+      "legacy_treatment": "INTEGRATE",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Probe native rice pump and tanker requirements, depth vs actual volume; S212/S397/S398",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-60",
+      "domain": "decorative_irrigation_vs_crop_water",
+      "primary_review_facet": "K14",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Distinguish visual sprinklers and fertilizer pivot from irrigation effect; S488/S489",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-61",
+      "domain": "visual_hose_vs_verified_material_flow",
+      "primary_review_facet": "K07",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Probe typed topology, normal connection, flow and disconnect; S482/S485",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-62",
+      "domain": "native_automatic_water_vs_physical_supply",
+      "primary_review_facet": "K14",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Verify age consumption, native debit and manual stock modes; S484",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-63",
+      "domain": "property_income_vs_generated_energy",
+      "primary_review_facet": "K08",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Compare observed monetary credit vs independent generation and connected loads; S381/S494",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-64",
+      "domain": "game_charge_units_vs_power_and_energy",
+      "primary_review_facet": "K01",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Validate charger throughput and fill-unit conversion; S495/S500",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-65",
+      "domain": "native_recipe_vs_biochemical_process",
+      "primary_review_facet": "K07",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Game recipes authoritative; research ADM1 model with separate gas/CHP constraints; S522",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-66",
+      "domain": "clean_water_vs_slurry_hydraulics",
+      "primary_review_facet": "K14",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Compare measured game flow; distinguish fluid constitutive laws; S483/S511",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-67",
+      "domain": "rendered_water_vs_catchment_drainage",
+      "primary_review_facet": "K14",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Investigate terrain hydrology, infiltration and water table separate from render solver; S487/S508/S509",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-68",
+      "domain": "snow_volume_vs_liquid_water_mass",
+      "primary_review_facet": "K01",
+      "legacy_treatment": "INTEGRATE",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Observe game-specific snow/ice conversion and weather provider; S492",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-69",
+      "domain": "virtual_distribution_vs_connected_network",
+      "primary_review_facet": "K07",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Observe and label direct distribution separately from proven physical path; S490/S491",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-70",
+      "domain": "nominal_energy_availability_vs_peak_power",
+      "primary_review_facet": "K09",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Model grid connection, charging and pump coincidence, not merely total kWh; S505/S519",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-71",
+      "domain": "single_damage_vs_component_health",
+      "primary_review_facet": "K02",
+      "legacy_treatment": "INTEGRATE",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Probe native/ADS/EVM state and independent component/task availability; S379/S533/S538",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-72",
+      "domain": "repair_button_vs_workshop_process",
+      "primary_review_facet": "K06",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Native abstract repair vs timed, provider-specific service, actual cost/receipt; S379/S533",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-73",
+      "domain": "odometer_vs_calendar_load_exposure",
+      "primary_review_facet": "K01",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Separate operating time, game time, load/idle and storage; S529/S545",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-74",
+      "domain": "missing_fault_signals_vs_healthy",
+      "primary_review_facet": "K02",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Unknown/unsupported observations, calibrated estimates and abstention; S538/S544",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-75",
+      "domain": "reset_vs_physical_recovery",
+      "primary_review_facet": "K06",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Explicit shortcut vs verified tow/low-loader/mobile service; S394/S539/S541",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-76",
+      "domain": "repair_vs_parts_supply",
+      "primary_review_facet": "K06",
+      "legacy_treatment": "INTEGRATE",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Check provider actual parts, receipt, compatibility, stock and delivery; S543/S549",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-77",
+      "domain": "age_reset_vs_imperfect_repair",
+      "primary_review_facet": "K13",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Service may restore only specific capabilities; no assumed as-good-as-new; S547/S550",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-78",
+      "domain": "pv_bifacial_vs_crop_light",
+      "primary_review_facet": "K14",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Compare vertical/elevated/tilted/track and no PV, PAR geometry and crop response; S560–S562",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-79",
+      "domain": "object_storage_abstraction",
+      "primary_review_facet": "K07",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Physical/abstract/visual identity, conservation and spawn/reload; S114",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-80",
+      "domain": "conveyor_reachable_capacity",
+      "primary_review_facet": "K09",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Two conveyors sharing a receiving buffer, no double capacity; S572",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-81",
+      "domain": "recipe_shared_capacity_and_clock",
+      "primary_review_facet": "K09",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Observe multiple active recipes, speed and active costs; S566",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-82",
+      "domain": "pallet_mass_vs_volume_override",
+      "primary_review_facet": "K03",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Discover actual mass and fill independently; S574",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-83",
+      "domain": "physical_rack_handling",
+      "primary_review_facet": "K07",
+      "legacy_treatment": "MODIFY",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Verify fork geometry, support and actual transfer; otherwise manual; S580",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-84",
+      "domain": "intermediate_load_reactions",
+      "primary_review_facet": "K03",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Check every placement/removal and dynamic machine limits; S584",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-85",
+      "domain": "native_virtual_distribution",
+      "primary_review_facet": "K07",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Observe without silently using as physical job; S565",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-86",
+      "domain": "farm_twin_visual_scale_vs_physics",
+      "primary_review_facet": "K13",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Measure transform error and keep real quantities distinct; S609 Phase XXVII TWIN-G03–06: pinned CRS/grid/datum and independent surveyed residuals, native map verification.",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-87",
+      "domain": "twin_forecast_vs_real_observation",
+      "primary_review_facet": "K13",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Validate uncertainty on real outcomes, prohibit scenario merge; S604 Phase XXVII TWIN-G08–23: held-out site/time, proper scores, distribution shift, read-set reconciliation and proposal-only export.",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-88",
+      "domain": "plant_density_vs_instance",
+      "primary_review_facet": "K02",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Discover actual observation resolution, never invent plants; S616",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-89",
+      "domain": "native_greenhouse_vs_physiology",
+      "primary_review_facet": "K14",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Compare actual recipe with separately calibrated climate model; S617",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-90",
+      "domain": "weed_sensing_vs_removal",
+      "primary_review_facet": "K05",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Observe actual outcome and false classifications; S635",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-91",
+      "domain": "section_owner_and_manual_bindings",
+      "primary_review_facet": "K12",
+      "legacy_treatment": "INTEGRATE",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Probe native/third party section control and takeover; S615",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-92",
+      "domain": "deep_tillage_weed_override",
+      "primary_review_facet": "K14",
+      "legacy_treatment": "INTEGRATE",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Check effect conflicts and runtime ground states; S627",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-93",
+      "domain": "coffee_banana_disease",
+      "primary_review_facet": "K14",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Verify new DLC plant health, fungicide and seasonal rules; S620",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-94",
+      "domain": "beehive_bonus_vs_pollinators",
+      "primary_review_facet": "K14",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Read native effect, compare ecological model without stacking; S618",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-95",
+      "domain": "abstract_orchard_vs_physical_picking",
+      "primary_review_facet": "K13",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Discover representation, preserve manual unsupported actions; S624",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-96",
+      "domain": "sim_eco_score_vs_biophysical_indicators",
+      "primary_review_facet": "K13",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Keep game score distinct from measured outcomes; S648",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-97",
+      "domain": "ambient_npc_inventory_shortcut",
+      "primary_review_facet": "K02",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Identify abstract and physical resource custody separately; S628",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-98",
+      "domain": "cash_profit_timing",
+      "primary_review_facet": "K08",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Cash vs accrual budget and intra-period liquidity",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-99",
+      "domain": "quote_expiry_and_price_impact",
+      "primary_review_facet": "K08",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Observe provider quote/expiry and sequential sale changes",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-100",
+      "domain": "contract_permission_vs_job",
+      "primary_review_facet": "K08",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Verify spatial/tool/farm authority and cancellation",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-101",
+      "domain": "completion_vs_cash_settlement",
+      "primary_review_facet": "K08",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Observe native payout only once after completion/dismiss",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-102",
+      "domain": "invoice_transfer_and_tax",
+      "primary_review_facet": "K08",
+      "legacy_treatment": "INTEGRATE",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Check authorized provider receipt, ownership, tax recipient and no double credit",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-103",
+      "domain": "lease_lifecycle",
+      "primary_review_facet": "K06",
+      "legacy_treatment": "INTEGRATE",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Compare terms, deposits, wear, usage and return",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-104",
+      "domain": "credit_and_policy_provider_collision",
+      "primary_review_facet": "K08",
+      "legacy_treatment": "INTEGRATE",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Inspect migration, repayment, tax, subsidy and penalty ownership",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-105",
+      "domain": "market_scenario_calibration",
+      "primary_review_facet": "K10",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Region/unit/quality/price-basis and held-out forecast validation",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-106",
+      "domain": "farm_budget_non_cash_cost",
+      "primary_review_facet": "K08",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Capital recovery, labor opportunity cost and depreciation basis",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-107",
+      "domain": "commercial_recovery_and_counterparty_risk",
+      "primary_review_facet": "K08",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Reconcile unknown outcomes, partial delivery, disputes and payment delay",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-108",
+      "domain": "forestry_identity_split_lineage",
+      "primary_review_facet": "K07",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "split/reload/MP ID reconciliation",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-109",
+      "domain": "forestry_taper_and_grade",
+      "primary_review_facet": "K03",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "length/diameter/grade uncertainty and payout calibration",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-110",
+      "domain": "forestry_bucking_and_demand",
+      "primary_review_facet": "K10",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "joint assortment tests with actual demand and cut constraints",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-111",
+      "domain": "forestry_soil_traffic",
+      "primary_review_facet": "K14",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "forwarding route, terrain and wet soil proxy validation",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-112",
+      "domain": "forestry_cable_extraction",
+      "primary_review_facet": "K04",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "installed normal action and cable/yarder behavior limits",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-113",
+      "domain": "forestry_irregular_loads",
+      "primary_review_facet": "K03",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "physical loading, securing and partial load checks",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-114",
+      "domain": "forestry_regeneration",
+      "primary_review_facet": "K14",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "observed native growth, regional variant and management effects",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-115",
+      "domain": "biomimetic_tool_soil_effect",
+      "primary_review_facet": "K14",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "measured draft/work quality/energy, no invented bonus",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-116",
+      "domain": "biomimetic_distributed_state",
+      "primary_review_facet": "K10",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "signal age, partition, lease and conflict testing",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-117",
+      "domain": "biomimetic_passive_environment",
+      "primary_review_facet": "K14",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "climate/air quality and independent validation",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-118",
+      "domain": "juvenile_box_vs_live_cohort",
+      "primary_review_facet": "K07",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "read back observed native unit/stage; no biological mass conversion",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-119",
+      "domain": "aquatic_growth_and_survival",
+      "primary_review_facet": "K14",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "held-out cohort data and provider conflict test",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-120",
+      "domain": "dissolved_oxygen_and_water_quality",
+      "primary_review_facet": "K14",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "mass balance, measured sensor response, uncertainty",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-121",
+      "domain": "life_support_energy_availability",
+      "primary_review_facet": "K09",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "power outage and pump/aeration effects, no fictional electricity",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-122",
+      "domain": "aquaponic_imta_nutrient_balance",
+      "primary_review_facet": "K14",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "measured closed/open boundary and discharge",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-123",
+      "domain": "marine_current_and_drift",
+      "primary_review_facet": "K04",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "loaded/unloaded actual game coast, turn and stop traces",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-124",
+      "domain": "depth_datum_and_tidal_access",
+      "primary_review_facet": "K01",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "unknown vs measured depth, route revision and safe waiting",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-125",
+      "domain": "vessel_cargo_stability",
+      "primary_review_facet": "K03",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "native restraint/geometry vs unverified stability, independent specialist gate",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-126",
+      "domain": "marine_berth_and_ferry_custody",
+      "primary_review_facet": "K09",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "physical port, boarding/disembark, reconnect and no duplicate effects",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-127",
+      "domain": "offshore_service_weather_sync",
+      "primary_review_facet": "K09",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "valid time-window and simultaneous resources; actual weather capability",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-128",
+      "domain": "live_vs_harvested_fish_transport",
+      "primary_review_facet": "K07",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "separate biological and cold-chain state, native observation",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-129",
+      "domain": "transit_vs_service",
+      "primary_review_facet": "K05",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "directional edge replay, swath, independent receipt",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-130",
+      "domain": "snow_compaction_vs_removal",
+      "primary_review_facet": "K07",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "separate height, density, mass and observed native effect",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-131",
+      "domain": "snow_to_water_thermal_mapping",
+      "primary_review_facet": "K07",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "measure provider conversion vs mass/latent heat accounting",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-132",
+      "domain": "surface_weather_and_traction",
+      "primary_review_facet": "K04",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "road condition and uncertainty; actual provider sensing",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-133",
+      "domain": "salt_and_runoff",
+      "primary_review_facet": "K14",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "separate applied material, runoff and native support",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-134",
+      "domain": "mow_anywhere_permission",
+      "primary_review_facet": "K11",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "unowned access capability never implies permission",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-135",
+      "domain": "boom_mower_work_quality",
+      "primary_review_facet": "K05",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "tool pose, swept volume, slope/no-cut mask",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-136",
+      "domain": "municipal_debris_and_road_repair",
+      "primary_review_facet": "K06",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "installed operation census, capacity and custody",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-137",
+      "domain": "event_preemption_and_handover",
+      "primary_review_facet": "K09",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "loaded/unknown/occupied state, native mission and player lease",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-138",
+      "domain": "background_vs_mission_payout",
+      "primary_review_facet": "K06",
+      "legacy_treatment": "INTEGRATE",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "reconcile provider settlement and no duplicate payment",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-139",
+      "domain": "leisure_and_collectible_autonomy",
+      "primary_review_facet": "K06",
+      "legacy_treatment": "ACCEPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "default excluded, no secret reveal or forced progress",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-140",
+      "domain": "device_identity_and_session",
+      "primary_review_facet": "K01",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Replug and device-profile vs live instance; stale sample refused",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-141",
+      "domain": "axis_zero_vs_error",
+      "primary_review_facet": "K19",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Neutral, deadzone, held input and failed read distinct",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-142",
+      "domain": "virtual_wheel_vs_physical_feedback",
+      "primary_review_facet": "K19",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Observe animation, road wheel, input and actual optional torque separately",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-143",
+      "domain": "native_input_commit_race",
+      "primary_review_facet": "K12",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Resource-side fence, native hook ordering and single group writer",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-144",
+      "domain": "human_inactivity_vs_consent",
+      "primary_review_facet": "K06",
+      "legacy_treatment": "ACCEPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "No automatic resume from inactivity, exit or replug",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-145",
+      "domain": "occupancy_vs_motion",
+      "primary_review_facet": "K02",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Observe actual motion and occupancy; passive passenger and continuing cruise",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-146",
+      "domain": "save_rollback_vs_live_lease",
+      "primary_review_facet": "K12",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "New epoch, native save truth, no replay of effects",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-147",
+      "domain": "accessibility_control_alternatives",
+      "primary_review_facet": "K19",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Keyboard-only and alternative analog controls, focus and readable state",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-148",
+      "domain": "camera_projection_privacy",
+      "primary_review_facet": "K19",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Source scope and actual renderer hide/purge; no player camera mutation",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-149",
+      "domain": "clip_ack_vs_actual_media",
+      "primary_review_facet": "K19",
+      "legacy_treatment": "INTEGRATE",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Consent, request, observed output and uncertain state",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-150",
+      "domain": "mechanical_attachment_vs_services",
+      "primary_review_facet": "K07",
+      "legacy_treatment": "INTEGRATE",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Independent mechanical/PTO/hose/data/air/brake observations",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-151",
+      "domain": "visible_joint_vs_physical_dof",
+      "primary_review_facet": "K03",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Compare animation with joint/topology and native actual pose",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-152",
+      "domain": "kinematic_reach_vs_joint_limits",
+      "primary_review_facet": "K03",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Branches, constraints and boundaries",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-153",
+      "domain": "sampled_vs_swept_articulated_collision",
+      "primary_review_facet": "K03",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Independent full sweep, clearance and allowed contact",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-154",
+      "domain": "independent_valve_vs_shared_pump",
+      "primary_review_facet": "K09",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Shared supply, pressure, flow, calibration",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-155",
+      "domain": "native_mount_vs_grasp_force",
+      "primary_review_facet": "K03",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Mount receipt vs actual physical contact; unknown force",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-156",
+      "domain": "tool_contact_vs_accepted_work",
+      "primary_review_facet": "K05",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Before/after native observations and permissions",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-157",
+      "domain": "traversal_vs_measured_work_quality",
+      "primary_review_facet": "K05",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Independent per-operation metrics and uncertainty",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-158",
+      "domain": "repeat_pass_vs_unique_work_area",
+      "primary_review_facet": "K05",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Distinct passes, accepted area, uncertain states",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-159",
+      "domain": "provider_requires_player_participation",
+      "primary_review_facet": "K06",
+      "legacy_treatment": "INTEGRATE",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Native human sequence and scoped delegation, no fake avatar",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-160",
+      "domain": "suspended_load_after_takeover",
+      "primary_review_facet": "K07",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Preserve occupancy and load; observed supported release",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-161",
+      "domain": "calendar_vs_physics",
+      "primary_review_facet": "K01",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Measure per-provider clock basis at scales, pause and sleep",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-162",
+      "domain": "time_jump_missing_boundary",
+      "primary_review_facet": "K12",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Probe crossed hour/month/season and reconcile",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-163",
+      "domain": "empty_server_progress",
+      "primary_review_facet": "K12",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Observe actual jobs on empty, paused and connected server",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-164",
+      "domain": "fuel_hours_scale_conflict",
+      "primary_review_facet": "K01",
+      "legacy_treatment": "INTEGRATE",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "One provider owns accounting; no double scale",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-165",
+      "domain": "shared_sleep_limits",
+      "primary_review_facet": "K12",
+      "legacy_treatment": "INTEGRATE",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Respect native permissions, farm limits and active play",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-166",
+      "domain": "headless_live_state_divergence",
+      "primary_review_facet": "K17",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Isolated forecast vs observed native effects",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-167",
+      "domain": "coarse_step_lost_events",
+      "primary_review_facet": "K17",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Convergence and threshold event test",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-168",
+      "domain": "snapshot_incomplete_provider_state",
+      "primary_review_facet": "K02",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Validate model serialization or declare restart unavailable",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-169",
+      "domain": "clock_jump_authority",
+      "primary_review_facet": "K01",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Monotonic lease unaffected by calendar; invalidate stale epoch",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-170",
+      "domain": "stochastic_order_dependence",
+      "primary_review_facet": "K17",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Stable keyed streams and paired held-out comparisons",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-171",
+      "domain": "interchange_semantic_loss",
+      "primary_review_facet": "K01",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Field-level loss and exact unit tests",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-172",
+      "domain": "authenticated_but_unauthorized_data",
+      "primary_review_facet": "K11",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Scope/purpose/recipient negative projection",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-173",
+      "domain": "simulated_real_observation_confusion",
+      "primary_review_facet": "K17",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Separate typed scopes and branch isolation",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-174",
+      "domain": "same_process_mod_trust",
+      "primary_review_facet": "K12",
+      "legacy_treatment": "DEFER",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Private installed corpus conflict and host trust test",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-175",
+      "domain": "active_import_content",
+      "primary_review_facet": "K16",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Bounded inert parser tests and explicit staging",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-176",
+      "domain": "cross_vendor_dataspace_cost",
+      "primary_review_facet": "K16",
+      "legacy_treatment": "INTEGRATE",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Optional adapter economics and permission assessment",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-177",
+      "domain": "export_revocation_and_receipt",
+      "primary_review_facet": "K12",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Sink-side grant recheck and reconciliation",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-178",
+      "domain": "external_clock_basis",
+      "primary_review_facet": "K01",
+      "legacy_treatment": "SHADOW",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Observation/event/receive timestamps, stale data and unknown semantics",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-179",
+      "domain": "manual_play_reservation",
+      "primary_review_facet": "K06",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Reserve, delay, reconnect and explicit release; no expiry-driven automation",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-180",
+      "domain": "leisure_progress_ownership",
+      "primary_review_facet": "K06",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "No synthetic completion, collectibles or achievements; opt-in hints independent of effects",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-181",
+      "domain": "roleplay_restriction_bypass",
+      "primary_review_facet": "K06",
+      "legacy_treatment": "INTEGRATE",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Combine installed policy and native authority; disallow fast-travel, loan and direct distribution shortcuts when prohibited",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-182",
+      "domain": "on_foot_tool_custody",
+      "primary_review_facet": "K07",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Carry/hold/plant/return and tool loss on disconnect; count actual inventory",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-183",
+      "domain": "horse_care_abstract_progress",
+      "primary_review_facet": "K06",
+      "legacy_treatment": "INTEGRATE",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Differentiate native riding/grooming from scheduled abstract effect, never double count",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-184",
+      "domain": "player_position_projection",
+      "primary_review_facet": "K19",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Scope and redaction before overlays, derived inference and replay revocation tests",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-185",
+      "domain": "ambient_actor_appearance_and_authority",
+      "primary_review_facet": "K02",
+      "legacy_treatment": "ADAPT",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Distinguish visible avatar, session, simulated NPC, job and effect ownership",
+      "status": "provisional_route_only"
+    },
+    {
+      "gap_id": "RG-186",
+      "domain": "challenge_map_constraints",
+      "primary_review_facet": "K06",
+      "legacy_treatment": "INTEGRATE",
+      "evidence_status": "unverified_in_game",
+      "next_experiment_retained": "Preserve starting constraints and map-specific progression across reload/migration",
+      "status": "provisional_route_only"
+    }
+  ]
+}

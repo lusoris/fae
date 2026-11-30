@@ -1,0 +1,159 @@
+{
+  "version": "0.24",
+  "scope": "Candidate refinements; no new owners, native/runtime or real authority",
+  "families": [
+    {
+      "id": "TRUST-M01",
+      "family": "semantic_mapping",
+      "owner": "M01/M02",
+      "sources": [
+        "S31",
+        "S361",
+        "S854",
+        "S855"
+      ],
+      "gate": "TRUST-07–09",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "TRUST-M02",
+      "family": "scoped_field_projection",
+      "owner": "M09/M10",
+      "sources": [
+        "S864",
+        "S865",
+        "S866"
+      ],
+      "gate": "TRUST-11–12",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "TRUST-M03",
+      "family": "native_connection_identity",
+      "owner": "M14",
+      "sources": [
+        "S858",
+        "S859",
+        "S860"
+      ],
+      "gate": "TRUST-01–04",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "TRUST-M04",
+      "family": "isolated_import",
+      "owner": "M10/M16",
+      "sources": [
+        "S861",
+        "S862"
+      ],
+      "gate": "TRUST-06/14",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "TRUST-M05",
+      "family": "deterministic_encoding",
+      "owner": "M01",
+      "sources": [
+        "S856",
+        "S857"
+      ],
+      "gate": "TRUST-10",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "TRUST-M06",
+      "family": "proposal_only_assistant",
+      "owner": "M13/M09",
+      "sources": [
+        "S867"
+      ],
+      "gate": "TRUST-16",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "TRUST-M07",
+      "family": "ot_separate_authority",
+      "owner": "M16",
+      "sources": [
+        "S363",
+        "S863"
+      ],
+      "gate": "TRUST-15/19",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "TRUST-M08",
+      "family": "optional_agricultural_adapters",
+      "owner": "M16",
+      "sources": [
+        "S21",
+        "S354",
+        "S853",
+        "S366",
+        "S868"
+      ],
+      "gate": "TRUST-18–19",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "TRUST-M09",
+      "family": "optional_industrial_adapters",
+      "owner": "M16",
+      "sources": [
+        "S854",
+        "S855"
+      ],
+      "gate": "TRUST-18",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "TRUST-M10",
+      "family": "offline_and_resource_bounds",
+      "owner": "M10",
+      "sources": [
+        "S864",
+        "S861"
+      ],
+      "gate": "TRUST-05/17",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "TRUST-M11",
+      "family": "shared_library_qualification",
+      "owner": "M18",
+      "sources": [
+        "S865",
+        "S866"
+      ],
+      "gate": "TRUST-20",
+      "status": "candidate_not_runtime_validated"
+    }
+  ],
+  "effect_conflicts": [
+    {
+      "effect": "observation_import",
+      "rule": "M02 retains source scope; M15 cannot write observed reality"
+    },
+    {
+      "effect": "data_export",
+      "rule": "M09 checks grant, scoped sink owns actual release"
+    },
+    {
+      "effect": "native_command",
+      "rule": "M14 native actual authority; no sidecar direct mutation"
+    },
+    {
+      "effect": "assistant_proposal",
+      "rule": "M13 proposal only"
+    },
+    {
+      "effect": "external_model",
+      "rule": "M15 isolated research, no native action"
+    },
+    {
+      "effect": "policy_and_evidence",
+      "rule": "Reuse G38 existing primitives, no duplicate authority or evidence service"
+    }
+  ]
+}

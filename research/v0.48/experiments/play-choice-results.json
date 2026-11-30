@@ -1,0 +1,20 @@
+{
+  "all_mandatory_served": 103,
+  "mandatory_shortfall_cases": 137,
+  "mismatches": 0,
+  "naive_exact_spoilers": 4,
+  "naive_hidden_positions": 3,
+  "naive_invalid_assignments": 396,
+  "naive_protected_auto_assignments": 239,
+  "naive_rule_forbidden_assignments": 144,
+  "naive_violation_cases": 202,
+  "projection_accepts": 15,
+  "projection_cases": 120,
+  "projection_refusals": 105,
+  "protected_auto_effects_reference": 0,
+  "requested_human_unserved_cases": 155,
+  "schedule_cases": 240,
+  "scope": "synthetic five-activity resource count model and disclosure truth table; not runtime, security proof, user experience or measured performance",
+  "seed": 29035,
+  "status": "passed"
+}

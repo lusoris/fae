@@ -36,6 +36,9 @@ state them then.
   cumulative research archive v0.48, verified and reconciled against the
   handoff evidence. It supersedes the v0.48 gap in the handoff's recovery
   notes.
+- [research/v0.48/README.md](research/v0.48/README.md): the v0.48 research
+  text itself, byte for byte (Markdown and JSON; the Python experiments
+  follow later, see the import record).
 
 `handoff/` is evidence and stays byte-identical to its manifest, with one
 recorded exception: `handoff/AGENTS.md` was rewritten in the terse agent

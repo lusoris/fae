@@ -1,0 +1,150 @@
+{
+  "version": "0.32",
+  "scope": "Candidate risk/qualification families extending existing effect registry; no runtime support",
+  "families": [
+    {
+      "id": "EO-M01",
+      "family": "semantic_effect_and_alias",
+      "owner": "M01/M06/M14",
+      "sources": [
+        "S884",
+        "S379"
+      ],
+      "gate": "EO03/EO04/EO08",
+      "disposition": "Map distinct API paths to same semantic effect; groups preserve all side effects.",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "EO-M02",
+      "family": "active_provider_scope",
+      "owner": "M02/M14/M18",
+      "sources": [
+        "S958",
+        "S884"
+      ],
+      "gate": "EO01/EO02/EO06",
+      "disposition": "Scope exact installed identity, active configuration and native lifecycle; opacity blocks intersecting mutations.",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "EO-M03",
+      "family": "vehicle_control_handover",
+      "owner": "M06/M10/M14",
+      "sources": [
+        "S959",
+        "S960",
+        "S143"
+      ],
+      "gate": "EO05/EO09/EO17",
+      "disposition": "Cooperative delegation; local authority checked at actual effect.",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "EO-M04",
+      "family": "interaction_and_input",
+      "owner": "M14/M17",
+      "sources": [
+        "S790",
+        "S791",
+        "S793"
+      ],
+      "gate": "EO07/EO10",
+      "disposition": "Companion reader/interface separate from mutating action owner; detect input conflicts.",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "EO-M05",
+      "family": "material_custody",
+      "owner": "M06/M14",
+      "sources": [
+        "S70",
+        "S89",
+        "S962"
+      ],
+      "gate": "EO11/EO14",
+      "disposition": "Observe external virtual transfers separately from physical jobs and cash effects.",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "EO-M06",
+      "family": "agronomy_effects",
+      "owner": "M12/M14",
+      "sources": [
+        "S961"
+      ],
+      "gate": "EO12",
+      "disposition": "One qualified growth/nutrient/soil effect owner or explicit tested composition; shadow forecasts separate.",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "EO-M07",
+      "family": "wear_and_repair",
+      "owner": "M06/M14",
+      "sources": [
+        "S379"
+      ],
+      "gate": "EO08/EO13",
+      "disposition": "Repair group includes damage, charge and statistics; never duplicate effects.",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "EO-M08",
+      "family": "economic_settlement",
+      "owner": "M06/M14",
+      "sources": [
+        "S379",
+        "S962"
+      ],
+      "gate": "EO14",
+      "disposition": "Distinct logical transactions; no global single provider rule for unrelated transfers.",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "EO-M09",
+      "family": "ordered_composition",
+      "owner": "M09/M14/M18",
+      "sources": [
+        "S884",
+        "S958",
+        "S963"
+      ],
+      "gate": "EO15/EO20",
+      "disposition": "Check known order, callback multiplicity, return/error semantics, accounting and lifecycle.",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "EO-M10",
+      "family": "scoped_invalidation",
+      "owner": "M09/M10",
+      "sources": [
+        "S963"
+      ],
+      "gate": "EO06/EO16",
+      "disposition": "Invalidate changed and dependent evidence even if admission boolean unchanged.",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "EO-M11",
+      "family": "restore_and_migrate",
+      "owner": "M10/M14",
+      "sources": [
+        "S958",
+        "S884"
+      ],
+      "gate": "EO18/EO19",
+      "disposition": "Exact ownership and generation; unsupported removal requires controlled restart; no blind save rollback.",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "EO-M12",
+      "family": "compatibility_projection",
+      "owner": "M02/M18",
+      "sources": [
+        "S963"
+      ],
+      "gate": "EO20/EO21/EO22",
+      "disposition": "Expose scope and negative evidence; no invented compatibility claim or automatic mod removal.",
+      "status": "candidate_not_runtime_validated"
+    }
+  ]
+}

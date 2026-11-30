@@ -1,0 +1,442 @@
+{
+  "version": "0.39",
+  "pass": "A",
+  "date": "2026-11-29",
+  "baseline": "0.38",
+  "status": "material_discoveries_found_not_saturated",
+  "scope": "Targeted counterexample screen spanning selected production, livestock, roleplay/authority and facility safety domains; not all 39 domains, multilingual or systematic review. Historical crosswalk and handoff remain snapshots. This register is an additive unresolved overlay, not admitted operations or a revised denominator.",
+  "query_batches": [
+    {
+      "area": "Native/modded seed, grain and animal processing",
+      "queries": [
+        "site:farming-simulator.com/mod.php \"FS25\" grain dryer moisture grain quality",
+        "site:farming-simulator.com/mod.php FS25 realistic livestock animal individual genetics reproduction grazing",
+        "site:farming-simulator.com/mod.php FS25 seed production seed treatment sorting quality weighing",
+        "site:farming-simulator.com/mod.php FS25 \"moisture\" \"grain\" drying",
+        "site:farming-simulator.com/mod.php FS25 \"grain dryer\" silo"
+      ],
+      "disposition": "S189/S191/S205 reused. New providers S1008–S1013. SeedProduction, Seed Production Plant, Pilzer Pack, AGI Grain Dryer and Old Grain Dryers returned but not promoted: more examples, not independently new mechanisms. Localized mirrors ignored."
+    },
+    {
+      "area": "Postharvest physics and evidence",
+      "queries": [
+        "grain drying moisture shrink dry matter mass balance extension grain storage aeration university",
+        "Canadian Grain Commission official grain grading guide representative sampling moisture grain",
+        "ISTA international rules seed testing sampling germination purity official website 2026",
+        "grain moisture shrinkage Canadian Grain Commission 2026-08 calculation moisture shrinkage",
+        "grain storage drying aeration equilibrium moisture content extension university Minnesota North Dakota"
+      ],
+      "disposition": "S1015–S1018/S1023/S1024. Catalogue pages and public HTML; no PDF or full ISTA normative review. Additional corn drying and regional tables not promoted."
+    },
+    {
+      "area": "Husbandry, welfare and other gameplay",
+      "queries": [
+        "WOAH terrestrial animal health code identification traceability live animals official",
+        "virtual fencing cattle systematic review animal welfare GPS precision livestock 2024",
+        "site:farming-simulator.com/mod.php \"FS25\" \"milk\" \"cooling\" animal",
+        "site:farming-simulator.com/mod.php \"FS25\" \"livestock\" \"transport\" \"health\" roleplay",
+        "site:farming-simulator.com/mod.php \"FS25\" \"weigh\" \"contract\" weight",
+        "site:farming-simulator.com/mod.php \"FS25\" \"grain\" \"quality\" factory",
+        "site:farming-simulator.com/mod.php \"FS25\" \"traffic\" \"road\" \"construction\" logistics",
+        "site:farming-simulator.com/mod.php \"FS25\" \"fence\" \"grazing\" pasture"
+      ],
+      "disposition": "S1014/S1019/S1020. Most other returns generic official game page or redundant/weak; no evidence of implemented milk cooling or additional road systems. Do not infer absence."
+    },
+    {
+      "area": "Facility worker safety and maintenance",
+      "queries": [
+        "site:osha.gov grain handling facilities 1910.272 entry lockout grain dust",
+        "site:hse.gov.uk agriculture grain store confined space grain dust safety",
+        "site:cdc.gov niosh grain bin engulfment prevention agriculture"
+      ],
+      "disposition": "S1021/S1022 public regulatory/guidance scope. US and UK examples only; not global compliance assessment."
+    }
+  ],
+  "new_source_ids": [
+    "S1008",
+    "S1009",
+    "S1010",
+    "S1011",
+    "S1012",
+    "S1013",
+    "S1014",
+    "S1015",
+    "S1016",
+    "S1017",
+    "S1018",
+    "S1019",
+    "S1020",
+    "S1021",
+    "S1022",
+    "S1023",
+    "S1024"
+  ],
+  "reused_sources": [
+    "S189",
+    "S191",
+    "S200",
+    "S205",
+    "S600",
+    "S937"
+  ],
+  "findings": [
+    {
+      "id": "DA01",
+      "title": "Post-harvest conditioning and quality scope",
+      "priority": "P1",
+      "material": true,
+      "tracks": [
+        "G14",
+        "G16",
+        "G20",
+        "G22",
+        "G28",
+        "G30"
+      ],
+      "packages": [
+        "P04",
+        "P10",
+        "P11",
+        "P12",
+        "P13",
+        "P17"
+      ],
+      "owners": [
+        "M01",
+        "M06",
+        "M09",
+        "M12"
+      ],
+      "existing_operations": [
+        "seed_treat",
+        "recipe_schedule",
+        "warehouse",
+        "trace_material_transformation",
+        "review_quality_lot",
+        "schedule_shared_production",
+        "reserve_shared_storage",
+        "energy_management",
+        "soil_sample"
+      ],
+      "existing_models": [
+        "registers/industry-models.json#lot_trace",
+        "registers/industry-models.json#production_modes",
+        "registers/industry-models.json#finite_buffer_flowshop"
+      ],
+      "sources": [
+        "S189",
+        "S200",
+        "S600",
+        "S1008",
+        "S1009",
+        "S1010",
+        "S1011",
+        "S1012",
+        "S1015",
+        "S1016",
+        "S1017",
+        "S1018",
+        "S1023",
+        "S1024"
+      ],
+      "novelty": "Drying is not merely inventory conversion; distinct recipe/condition/decorative providers, spatial thermal/moisture gradients and method-specific sample-to-lot validity; seed processing vs seed quality. Existing lot/custody, energy, work quality and process models retained.",
+      "gates": [
+        "Compare recipe-based, stateful and decorative providers separately, including native receipt and no double drying effect.",
+        "Water/dry-solid/energy accounting and spatial drying/cooling benchmark; measure actual conditions independently.",
+        "Sample identity, method, representative scope, chain of custody, transformed lot invalidation and commercial acceptance tested independently."
+      ]
+    },
+    {
+      "id": "DA02",
+      "title": "Animal presentation versus husbandry and custody",
+      "priority": "P1",
+      "material": true,
+      "tracks": [
+        "G03",
+        "G17",
+        "G26",
+        "G35"
+      ],
+      "packages": [
+        "P01",
+        "P04",
+        "P05",
+        "P10",
+        "P12",
+        "P13"
+      ],
+      "owners": [
+        "M02",
+        "M06",
+        "M09",
+        "M12",
+        "M14"
+      ],
+      "existing_operations": [
+        "animal_transport",
+        "herd_trade",
+        "feed_deliver",
+        "pasture_grazing_forecast",
+        "observe_aquatic_cohort",
+        "manual_rideable_trailer_loading",
+        "enforce_player_visibility_projection"
+      ],
+      "sources": [
+        "S191",
+        "S205",
+        "S937",
+        "S1014",
+        "S1019",
+        "S1020"
+      ],
+      "novelty": "A herd may be rendered elsewhere while native husbandry still owns feeding, reproduction and production. Visual fence is not collision or physical containment. Identity, subgroup/individual evidence, welfare and custody must be kept distinct.",
+      "gates": [
+        "Native cluster vs projected herd and juvenile membership, recall/reload/multiplayer.",
+        "No feed, manure, animal or asset-transfer effect inferred from a visual movement.",
+        "No real virtual-fence control; separately review welfare, legal and failure conditions."
+      ]
+    },
+    {
+      "id": "DA03",
+      "title": "Presence-scoped automation and roleplay lifecycle",
+      "priority": "P0",
+      "material": true,
+      "tracks": [
+        "G02",
+        "G03",
+        "G25",
+        "G26",
+        "G35"
+      ],
+      "packages": [
+        "P01",
+        "P02",
+        "P04",
+        "P05",
+        "P08",
+        "P12"
+      ],
+      "owners": [
+        "M06",
+        "M09",
+        "M10",
+        "M14"
+      ],
+      "existing_operations": [
+        "claim_job",
+        "permission_revocation_mid_job",
+        "explicit_replan_handback",
+        "reserve_activity_for_player",
+        "schedule_authorized_time_off",
+        "contract_accept_authorized"
+      ],
+      "sources": [
+        "S1013"
+      ],
+      "novelty": "Existing permission model requires a provider-specific presence predicate and actual disconnect/AFK lifecycle; never simulate input to evade roleplay policy. A farm online rule is not a general offline product requirement.",
+      "gates": [
+        "Last eligible farm player leaves during job; distinguish pause/stop/remaining cargo and reserved space.",
+        "Reconnect does not resume automatically; fresh native owner and authority reconciliation.",
+        "No spoofed activity, bypass, or interference with the mod’s selected economy/animal/vehicle rules."
+      ]
+    },
+    {
+      "id": "DA04",
+      "title": "Maintenance isolation and hazardous facility work authorization",
+      "priority": "P0_real_world_only",
+      "material": true,
+      "tracks": [
+        "G09",
+        "G20",
+        "G21",
+        "G30",
+        "G37"
+      ],
+      "packages": [
+        "P04",
+        "P10",
+        "P13",
+        "P17"
+      ],
+      "owners": [
+        "M06",
+        "M09",
+        "M12",
+        "M16"
+      ],
+      "existing_operations": [
+        "repair",
+        "workshop",
+        "rescue_service",
+        "connect_conveyor_chain",
+        "monitor_conveyor_backpressure",
+        "permission_revocation_mid_job"
+      ],
+      "sources": [
+        "S1021",
+        "S1022"
+      ],
+      "novelty": "Task/vehicle lease is not proof of physical energy isolation or safe entry. Facility safety permits/interlocks, occupancy, independent hardware and competent-person authorization must be explicit; no real command path.",
+      "gates": [
+        "External safety permit and physical isolation evidence have distinct authority, state and validity from game tasks.",
+        "Reject real execution/export-as-command when scope, isolation, occupancy or authorization unknown; FAE can only emit reviewed proposals.",
+        "No operational entry, rescue, dust or ignition procedures implemented; jurisdiction-specific independent assessment."
+      ]
+    }
+  ],
+  "candidate_operation_refinements": [
+    {
+      "id": "DA-OP01",
+      "name": "plan_postharvest_conditioning",
+      "intent": "planning",
+      "finding": "DA01",
+      "related_legacy_operation": "recipe_schedule",
+      "constraint": "Compare separate native provider semantics; no automatic start.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DA-OP02",
+      "name": "observe_conditioned_lot_state",
+      "intent": "observation",
+      "finding": "DA01",
+      "related_legacy_operation": "review_quality_lot",
+      "constraint": "Read condition and scope, preserve native measurement basis.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DA-OP03",
+      "name": "request_qualified_drying_operation",
+      "intent": "physical_or_abstract_provider",
+      "finding": "DA01",
+      "related_legacy_operation": "trace_material_transformation",
+      "constraint": "Provider-specific receipt for actual native action, not conversion between unmeasured volume and mass.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DA-OP04",
+      "name": "plan_storage_aeration_and_cooling",
+      "intent": "planning",
+      "finding": "DA01",
+      "related_legacy_operation": "energy_management",
+      "constraint": "Distinct purpose, energy and storage-state constraints.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DA-OP05",
+      "name": "collect_and_bind_quality_sample",
+      "intent": "observation_and_custody",
+      "finding": "DA01",
+      "related_legacy_operation": "review_quality_lot",
+      "constraint": "Provenance-qualified sample; game provider unknown, real sampling not automated.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DA-OP06",
+      "name": "review_scoped_grade_or_seed_quality",
+      "intent": "verification",
+      "finding": "DA01",
+      "related_legacy_operation": "review_quality_lot",
+      "constraint": "Method, sample, lot revision and uncertainty; no certification.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DA-OP07",
+      "name": "request_seed_processing_recipe",
+      "intent": "process",
+      "finding": "DA01",
+      "related_legacy_operation": "seed_treat",
+      "constraint": "Existing recipe execution and capacity; no inference of germination.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DA-OP08",
+      "name": "observe_herd_projection_and_husbandry",
+      "intent": "observation",
+      "finding": "DA02",
+      "related_legacy_operation": "pasture_grazing_forecast",
+      "constraint": "Read presentation and underlying native cluster separately.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DA-OP09",
+      "name": "request_provider_pasture_turnout_or_recall",
+      "intent": "player_directed_provider_action",
+      "finding": "DA02",
+      "related_legacy_operation": "animal_transport",
+      "constraint": "Visual-only provider cannot produce transport or feed receipts.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DA-OP10",
+      "name": "revalidate_presence_scoped_job_authority",
+      "intent": "authority",
+      "finding": "DA03",
+      "related_legacy_operation": "permission_revocation_mid_job",
+      "constraint": "Native presence and policy revision; no bypass or synthetic input.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DA-OP11",
+      "name": "review_external_maintenance_isolation_scope",
+      "intent": "verification_real_world_proposal_only",
+      "finding": "DA04",
+      "related_legacy_operation": "repair",
+      "constraint": "Read evidence only; no authorization to enter, energize or operate.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    }
+  ],
+  "next_review": "Reconcile overlay into canonical crosswalk/acceptance register only after semantic review; no new packages. Independently framed pass B must seek disjoint topics/source families, followed by two no-material-finding broad passes per original rule.",
+  "closure": {
+    "successive_zero_material_passes": 0,
+    "saturated": false,
+    "prior_five_partial_tracks": [
+      "G01",
+      "G02",
+      "G03",
+      "G30",
+      "G38"
+    ],
+    "other_tracks_reopened_for_scope_review": [
+      "G09",
+      "G14",
+      "G16",
+      "G17",
+      "G20",
+      "G21",
+      "G22",
+      "G25",
+      "G26",
+      "G28",
+      "G35",
+      "G37"
+    ],
+    "controller_submissions": 0,
+    "production_gates_closed": 0
+  },
+  "evidence_overlay": {
+    "path": "experiments/discovery-a-quality-results.json",
+    "sha256": "b9bb512247270adcfd43606f6ea35dbb184f0ce9044b6f304b1fc7c773721c25",
+    "script": "experiments/discovery_a_quality_oracle.py",
+    "script_sha256": "b66ecb9061e58298231712c3dd32b469ed421a68d151d8fb2cd437b2cc10c081",
+    "kind": "numerical_reference",
+    "status": "executed_twice_identical_bytes",
+    "candidate_packages": [
+      "P04",
+      "P10",
+      "P13",
+      "P17"
+    ],
+    "historical_index": "registers/experiment-evidence-inventory.json (v0.38 immutable snapshot; include this additional evidence at next consolidation)"
+  }
+}

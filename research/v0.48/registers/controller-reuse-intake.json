@@ -1,0 +1,104 @@
+{
+  "version": "0.25",
+  "status": "proposed_not_submitted",
+  "policy": {
+    "max_active_default": 1,
+    "ready_requires_all_dependencies_closed": true,
+    "require_immutable_evidence_and_scope": true,
+    "existing_work_dedupe_key": "requirement + canonical owner + artifact contract",
+    "authorization": "read_only_research; implementation or repository writes require separate authority",
+    "preserve_existing_controller_queue": true
+  },
+  "tasks": [
+    {
+      "id": "FAE-R01",
+      "goal": "Resolve repository census and immutable identities",
+      "depends_on": [],
+      "owner": "Praetor/M18",
+      "acceptance": "Reuse 60-entry public census and 10 candidate immutable snapshots; resolve or explicitly accept exclusion of private/local corpus; reconcile canonical repo/module paths; no repo writes",
+      "state": "proposed_ready_access_blocker",
+      "budget": "one bounded tranche; stop with evidence or explicit access/technical blocker"
+    },
+    {
+      "id": "FAE-R02",
+      "goal": "Extract selected public APIs and dependency closures",
+      "depends_on": [
+        "FAE-R01"
+      ],
+      "owner": "M18",
+      "acceptance": "Consume v0.25 and v0.34 evidence (30 + 17 pinned reads); only qualify required components; record resolved dependency, license, feature and platform closure; no repeated reconnaissance.",
+      "state": "blocked",
+      "budget": "one bounded tranche; stop with evidence or explicit access/technical blocker"
+    },
+    {
+      "id": "FAE-R03",
+      "goal": "Semantic overlap adjudication",
+      "depends_on": [
+        "FAE-R02"
+      ],
+      "owner": "M01–M18 owners",
+      "acceptance": "Adjudicate existing L01–L17 and RQ01–RQ09, starting with Archeion/Golusoris byte compatibility if prioritized. Preserve independent oracles; no duplicate tasks or automatic extraction.",
+      "state": "blocked",
+      "budget": "one bounded tranche; stop with evidence or explicit access/technical blocker"
+    },
+    {
+      "id": "FAE-R04",
+      "goal": "Minimal independent integration spikes",
+      "depends_on": [
+        "FAE-R03"
+      ],
+      "owner": "M18 + upstream owners",
+      "acceptance": "Platform/license/performance and fallback spike with exact scope receipts; qualify selected dependencies only; do not run the whole fleet or modify shared repos without authority",
+      "state": "blocked",
+      "budget": "one bounded tranche; stop with evidence or explicit access/technical blocker"
+    },
+    {
+      "id": "FAE-R05",
+      "goal": "Reconcile with expanded biomimetics and game census",
+      "depends_on": [
+        "FAE-R03"
+      ],
+      "owner": "M08/M11/M18",
+      "acceptance": "Map 20 Watts hypotheses and Rhizomorph interfaces, game-specific evidence and no-duplication ownership; no hard steer",
+      "state": "blocked",
+      "budget": "one bounded tranche; stop with evidence or explicit access/technical blocker"
+    },
+    {
+      "id": "FAE-R06",
+      "goal": "Final cross-project reuse decisions",
+      "depends_on": [
+        "FAE-R04",
+        "FAE-R05"
+      ],
+      "owner": "Praetor",
+      "acceptance": "Evidence-backed dependency shortlist, blockers and accepted deferrals; no architecture freeze until independent FAE frontier gates reviewed",
+      "state": "blocked",
+      "budget": "one bounded tranche; stop with evidence or explicit access/technical blocker"
+    }
+  ],
+  "evidence_update": {
+    "archive": "v0.25",
+    "file": "registers/fleet-qualification.json",
+    "census_scope": "60 unique public repositories; private/local unresolved; no final census closure",
+    "selected_pinned_reads": 30,
+    "admitted_dependencies": 0,
+    "controller_tasks_submitted": 0,
+    "next_bounded_action": "FAE-R01: obtain or explicitly accept missing repository inventory; no repeat of completed public census; after R01, FAE-R02 starts from Q001–Q030 rather than redoing them."
+  },
+  "biomimetic_evidence_update": {
+    "archive": "v0.28",
+    "ownership": "registers/biomimetic-transfer-ownership.json",
+    "mechanisms": "registers/biomimetics-mechanisms.json",
+    "receipts": 3,
+    "next": "FAE-R05 consumes this evidence after its prerequisite, do not duplicate Candidates 001/005/013 or submit new work packages."
+  },
+  "qualification_followup": {
+    "archive": "v0.34",
+    "register": "registers/fleet-qualification-followup.json",
+    "reuse_prior_receipts": 30,
+    "additional_receipts": 17,
+    "new_dispositions": 9,
+    "new_tasks": 0,
+    "next": "R01 remains access blocker; R02 consumes these 47 pinned reads (not unique whole files); R03 reviews the single Archeion/Golusoris canonicalization candidate with upstream owner, only if prioritized; R04 run actual selected builds on supported toolchains; R05 retains v0.28 evidence. No repeat census or clone search of these exact snapshots."
+  }
+}

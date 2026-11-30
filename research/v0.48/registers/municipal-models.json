@@ -1,0 +1,217 @@
+{
+  "version": "0.20",
+  "scope": "Candidate model and effect families only; no runtime or dependency selection",
+  "families": [
+    {
+      "id": "MU-M01",
+      "family": "directed_arc_service",
+      "owner": "M03/M04/M05/M08",
+      "sources": [
+        "S769",
+        "S772",
+        "S774",
+        "S779"
+      ],
+      "gate": "Separate traversal vs observed directional service; compare exact and scalable algorithms",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "MU-M02",
+      "family": "weather_surface_state",
+      "owner": "M02/M11/M12/M14",
+      "sources": [
+        "S757",
+        "S781",
+        "S782"
+      ],
+      "gate": "Identify provider and test weather epoch, temperature, condition and uncertainty",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "MU-M03",
+      "family": "snow_inventory_and_disposal",
+      "owner": "M06/M08/M12/M14",
+      "sources": [
+        "S758",
+        "S771",
+        "S492"
+      ],
+      "gate": "Mass/volume/custody, destination, no assumed density or removal",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "MU-M04",
+      "family": "winter_depot_stock",
+      "owner": "M06/M08",
+      "sources": [
+        "S770",
+        "S777",
+        "S778"
+      ],
+      "gate": "Refill capacity, stock, fleet and depot sensitivity",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "MU-M05",
+      "family": "salt_and_runoff",
+      "owner": "M11/M12/M14",
+      "sources": [
+        "S772",
+        "S783"
+      ],
+      "gate": "Provider-specific material accounting; shadow unless supported",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "MU-M06",
+      "family": "boom_mower_geometry",
+      "owner": "M03/M04/M05/M06",
+      "sources": [
+        "S755",
+        "S756"
+      ],
+      "gate": "Swept arm/tool geometry, slopes, obstacles, actual swath",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "MU-M07",
+      "family": "non_owned_access",
+      "owner": "M01/M06/M09/M14",
+      "sources": [
+        "S755",
+        "S759",
+        "S760",
+        "S404"
+      ],
+      "gate": "Separate capability from scoped authority",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "MU-M08",
+      "family": "ecological_verges",
+      "owner": "M05/M11/M12",
+      "sources": [
+        "S784",
+        "S785",
+        "S786"
+      ],
+      "gate": "Clear/operational/habitat zones, observed cut quality and regrowth",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "MU-M09",
+      "family": "green_infrastructure",
+      "owner": "M03/M06/M12",
+      "sources": [
+        "S787"
+      ],
+      "gate": "Condition observation, sediment custody, capacity and repair",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "MU-M10",
+      "family": "street_sweeping",
+      "owner": "M06/M12/M14",
+      "sources": [
+        "S762",
+        "S787"
+      ],
+      "gate": "Actual collection vs cosmetic effect, disposition and authorization",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "MU-M11",
+      "family": "municipal_contracts",
+      "owner": "M06/M08/M10/M14",
+      "sources": [
+        "S755",
+        "S404"
+      ],
+      "gate": "Native settlement vs receipt reconciliation",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "MU-M12",
+      "family": "game_emergency_missions",
+      "owner": "M06/M07/M08/M09/M14",
+      "sources": [
+        "S132",
+        "S764"
+      ],
+      "gate": "Game-only optional jobs, real provider evidence and crew roles",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "MU-M13",
+      "family": "preemption_and_handover",
+      "owner": "M06/M07/M09/M10",
+      "sources": [
+        "S132"
+      ],
+      "gate": "Observe state, release only scoped lease, reconcile before resumption",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "MU-M14",
+      "family": "creative_and_leisure",
+      "owner": "M06/M09/M14/M17",
+      "sources": [
+        "S131",
+        "S765",
+        "S766",
+        "S768"
+      ],
+      "gate": "Default non-work, native play preserved and explicit opt-in",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "MU-M15",
+      "family": "icephobic_biomimetics",
+      "owner": "M11/M15/M18",
+      "sources": [
+        "S788",
+        "S789"
+      ],
+      "gate": "Matched industrial controls, abrasion and freeze-thaw; no presumed benefit",
+      "status": "candidate_not_runtime_validated"
+    }
+  ],
+  "effect_conflicts": [
+    {
+      "effect": "snow_depth_weather_compaction",
+      "rule": "One effect owner and scoped authority; observed evidence, explicit unsupported/shadow; no blind replay or silent overwrite."
+    },
+    {
+      "effect": "surface_treatment_and_inventory",
+      "rule": "One effect owner and scoped authority; observed evidence, explicit unsupported/shadow; no blind replay or silent overwrite."
+    },
+    {
+      "effect": "vegetation_effect_and_land_access",
+      "rule": "One effect owner and scoped authority; observed evidence, explicit unsupported/shadow; no blind replay or silent overwrite."
+    },
+    {
+      "effect": "road_graph_closures_and_map_edits",
+      "rule": "One effect owner and scoped authority; observed evidence, explicit unsupported/shadow; no blind replay or silent overwrite."
+    },
+    {
+      "effect": "physical_material_custody_and_disposal",
+      "rule": "One effect owner and scoped authority; observed evidence, explicit unsupported/shadow; no blind replay or silent overwrite."
+    },
+    {
+      "effect": "native_mission_and_background_settlement",
+      "rule": "One effect owner and scoped authority; observed evidence, explicit unsupported/shadow; no blind replay or silent overwrite."
+    },
+    {
+      "effect": "emergency_mission_and_player_input",
+      "rule": "One effect owner and scoped authority; observed evidence, explicit unsupported/shadow; no blind replay or silent overwrite."
+    },
+    {
+      "effect": "collectible_unlock_and_leisure_state",
+      "rule": "One effect owner and scoped authority; observed evidence, explicit unsupported/shadow; no blind replay or silent overwrite."
+    },
+    {
+      "effect": "creative_placement_and_permissions",
+      "rule": "One effect owner and scoped authority; observed evidence, explicit unsupported/shadow; no blind replay or silent overwrite."
+    }
+  ]
+}

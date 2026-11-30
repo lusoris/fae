@@ -1,0 +1,85 @@
+{
+  "version": "0.28",
+  "scope": "Candidate ownership and evidence routing; no new tasks or repositories",
+  "routes": [
+    {
+      "mechanisms": [
+        "B03"
+      ],
+      "canonical_research": "20 Watts Candidate 001 adaptive topology; Candidate 013 deficit-capability routing",
+      "fae": "Farm route/utility topology fixtures, flow/custody and availability constraints",
+      "other": "Rhizomorph building-control interface only when defined",
+      "status": "held"
+    },
+    {
+      "mechanisms": [
+        "B12"
+      ],
+      "canonical_research": "20 Watts Candidate 013; C-207 cited biological observation",
+      "fae": "Joint machine/material/time/resource service feasibility; PID/MPC and scheduling baselines",
+      "status": "held"
+    },
+    {
+      "mechanisms": [
+        "B13"
+      ],
+      "canonical_research": "20 Watts generic sparse adaptation, memory, energy and ablation research",
+      "fae": "Domain datasets, latency and duty cycles",
+      "status": "reference_only"
+    },
+    {
+      "mechanisms": [
+        "B14"
+      ],
+      "canonical_research": "20 Watts Candidate 005-style containment stress (not new candidate)",
+      "fae": "Physical infrastructure maintenance evidence, native fault recovery; never claim biological repair for software or vice versa",
+      "status": "held"
+    },
+    {
+      "mechanisms": [
+        "B05",
+        "B12"
+      ],
+      "canonical_research": "Rhizomorph planned local facility-control interfaces",
+      "fae": "Farm-specific thermal/contaminant and service models; native simulation provider",
+      "status": "planned_not_dependency"
+    },
+    {
+      "mechanisms": [
+        "B06",
+        "B07",
+        "B08",
+        "B10",
+        "B11",
+        "B16",
+        "B17",
+        "B18",
+        "B20"
+      ],
+      "canonical_research": "FAE domain-specific physics and operation models; Tornus only for existing qualified geometry primitives",
+      "fae": "Physical fixtures and measurable quality; consult G38 before generic extraction",
+      "status": "candidate"
+    }
+  ],
+  "project_file_receipts": [
+    {
+      "repo": "tekmora/20-watts-was-enough",
+      "path": "research/audits/2026-08-05-fungal-networks-resource-allocation.md",
+      "blob_sha": "c9a13687f5a0a4ef72a7503a718d42c0ba0e00fc",
+      "scope": "lines 1–95; mutable default branch, blob identity only"
+    },
+    {
+      "repo": "tekmora/20-watts-was-enough",
+      "path": "experiments/candidates/013-deficit-capability-routing.md",
+      "blob_sha": "a1432a13f34e7de0a176d250886914a453667e3c",
+      "scope": "lines 1–95; mutable default branch, blob identity only"
+    },
+    {
+      "repo": "lusoris/rhizomorph",
+      "path": "docs/fungal-mapping.md",
+      "blob_sha": "4124afbdc7db3c20ebc7f85edbfba6d2f61eb073",
+      "scope": "lines 1–95; mutable default branch, blob identity only"
+    }
+  ],
+  "controller_tasks_submitted": 0
+}

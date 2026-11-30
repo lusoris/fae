@@ -1,0 +1,37 @@
+{
+  "scope": "Synthetic models; not game networking, security proof, real visibility, or viewer study",
+  "projection": {
+    "traces": 500,
+    "packets": 25960,
+    "accepted": 1244,
+    "rejected": 24716,
+    "resyncs": 1082,
+    "wrong_scope_or_epoch_rejected": 1000,
+    "incorrect_accepted_states": 0
+  },
+  "camera": {
+    "scenarios": 80,
+    "steps_per_scenario": 240,
+    "switch_cost": 3.0,
+    "hysteresis": 2.0,
+    "minimum_dwell_steps": 4,
+    "aggregate": {
+      "greedy": {
+        "utility": 224151.90914394578,
+        "cuts": 9644,
+        "net_score": 195219.90914394578,
+        "fallback_steps": 721
+      },
+      "hysteresis": {
+        "utility": 208401.73822094186,
+        "cuts": 3415,
+        "net_score": 198156.73822094186,
+        "fallback_steps": 721
+      }
+    },
+    "offline_no_dwell_upper_bound": 210215.53712436857,
+    "forced_short_transitions": 945,
+    "dp_bruteforce_checks": 20,
+    "manual_and_unavailable_tests": "passed"
+  }
+}

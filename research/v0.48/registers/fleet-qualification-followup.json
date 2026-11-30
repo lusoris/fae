@@ -1,0 +1,373 @@
+{
+  "version": "0.34",
+  "date": "2026-11-29",
+  "scope": "Selected immutable file reads at four previously inspected revisions; local actual archive source census; not all repository contents, toolchain build, or semantic equivalence proof",
+  "selected_revisions": {
+    "tekmora/Aegis-OS": "d7c34fba59bb4b2191d3e70813a50da3a670173a",
+    "plurano/golusoris": "ad7f580171c06bf021ef7d9e47b4d48b18da1582",
+    "tekmora/knowledge": "370409751e7cf888ac6ee1834618e387f76803b5",
+    "plurano/cistula": "eefc8fd726fce921f3d0af283e7ffad76e96def8"
+  },
+  "receipts": [
+    {
+      "id": "Q031",
+      "source_id": "S991",
+      "repository": "tekmora/Aegis-OS",
+      "commit": "d7c34fba59bb4b2191d3e70813a50da3a670173a",
+      "path": "crates/aegis-tellus/src/lib.rs",
+      "blob_sha": "21310705d899ebcacf7611a22f8566bca88e0324",
+      "observation": "Energy and SCI model; simulated/measured wattage separated; functional-unit fallback and deferral policy specific to Aegis.",
+      "url": "https://github.com/tekmora/Aegis-OS/blob/d7c34fba59bb4b2191d3e70813a50da3a670173a/crates/aegis-tellus/src/lib.rs"
+    },
+    {
+      "id": "Q032",
+      "source_id": "S992",
+      "repository": "tekmora/Aegis-OS",
+      "commit": "d7c34fba59bb4b2191d3e70813a50da3a670173a",
+      "path": "crates/aegis-tellus-rapl/src/lib.rs",
+      "blob_sha": "d1045f288d6ec413fddc360312a88b01032717f3",
+      "observation": "RAPL reading-document evaluator; no counter reading or sudo itself; reference profile only.",
+      "url": "https://github.com/tekmora/Aegis-OS/blob/d7c34fba59bb4b2191d3e70813a50da3a670173a/crates/aegis-tellus-rapl/src/lib.rs"
+    },
+    {
+      "id": "Q033",
+      "source_id": "S993",
+      "repository": "tekmora/Aegis-OS",
+      "commit": "d7c34fba59bb4b2191d3e70813a50da3a670173a",
+      "path": "crates/aegis-athena/src/lib.rs",
+      "blob_sha": "dc479bcd3348b266e96e8c73239dbf46bfbca649",
+      "observation": "Lifecycle, fixed promotion gate and checkpoint ledger; in-memory model, no update effect.",
+      "url": "https://github.com/tekmora/Aegis-OS/blob/d7c34fba59bb4b2191d3e70813a50da3a670173a/crates/aegis-athena/src/lib.rs"
+    },
+    {
+      "id": "Q034",
+      "source_id": "S994",
+      "repository": "tekmora/Aegis-OS",
+      "commit": "d7c34fba59bb4b2191d3e70813a50da3a670173a",
+      "path": "crates/aegis-janus-lifecycle/src/lib.rs",
+      "blob_sha": "5f844b09dea473d1ee8b70420a0c6d4b8926cd68",
+      "observation": "A/B OS lifecycle and rollback model; no signature checking, installation or actual reboot.",
+      "url": "https://github.com/tekmora/Aegis-OS/blob/d7c34fba59bb4b2191d3e70813a50da3a670173a/crates/aegis-janus-lifecycle/src/lib.rs"
+    },
+    {
+      "id": "Q035",
+      "source_id": "S995",
+      "repository": "tekmora/Aegis-OS",
+      "commit": "d7c34fba59bb4b2191d3e70813a50da3a670173a",
+      "path": "crates/aegis-vulcan/src/lib.rs",
+      "blob_sha": "f7a2f3eec9a7341c3a16e3c733f6aa5dac5b84d9",
+      "observation": "DMA validation slice, not DMA transport; recorded target power/latency not measured.",
+      "url": "https://github.com/tekmora/Aegis-OS/blob/d7c34fba59bb4b2191d3e70813a50da3a670173a/crates/aegis-vulcan/src/lib.rs"
+    },
+    {
+      "id": "Q036",
+      "source_id": "S996",
+      "repository": "tekmora/Aegis-OS",
+      "commit": "d7c34fba59bb4b2191d3e70813a50da3a670173a",
+      "path": "crates/aegis-minerva/src/lib.rs",
+      "blob_sha": "9bc4a3687d372d0a197abe8cbb2beb64aea8a524",
+      "observation": "Bounded expert router, replay and constraint admission; not inference, solver or proof of power/latency.",
+      "url": "https://github.com/tekmora/Aegis-OS/blob/d7c34fba59bb4b2191d3e70813a50da3a670173a/crates/aegis-minerva/src/lib.rs"
+    },
+    {
+      "id": "Q037",
+      "source_id": "S997",
+      "repository": "tekmora/Aegis-OS",
+      "commit": "d7c34fba59bb4b2191d3e70813a50da3a670173a",
+      "path": "crates/aegis-calliope/src/lib.rs",
+      "blob_sha": "1ae915088f7535a309988dc31bb9906719a70735",
+      "observation": "Media descriptor, plugin slots and quarantine; measured/declared types separate; no thread scheduling or media capture.",
+      "url": "https://github.com/tekmora/Aegis-OS/blob/d7c34fba59bb4b2191d3e70813a50da3a670173a/crates/aegis-calliope/src/lib.rs"
+    },
+    {
+      "id": "Q038",
+      "source_id": "S998",
+      "repository": "plurano/golusoris",
+      "commit": "ad7f580171c06bf021ef7d9e47b4d48b18da1582",
+      "path": "capabilities.yaml",
+      "blob_sha": "dd83e2e08294522279041f122a895b32b58cabe1",
+      "observation": "Existing package capability inventory with AST, JCS, receipt and bounded Git utility entries; inspect schema before adopting.",
+      "url": "https://github.com/plurano/golusoris/blob/ad7f580171c06bf021ef7d9e47b4d48b18da1582/capabilities.yaml"
+    },
+    {
+      "id": "Q039",
+      "source_id": "S999",
+      "repository": "plurano/golusoris",
+      "commit": "ad7f580171c06bf021ef7d9e47b4d48b18da1582",
+      "path": "core/crypto/receipt/receipt.go",
+      "blob_sha": "3249fe092b1df0fe51bb9041b16aca472b70d4f7",
+      "observation": "Ed25519 command receipt Sign/Verify/VerifyOutput; not a physical operation ledger; inspect exact signed payload and trust policy.",
+      "url": "https://github.com/plurano/golusoris/blob/ad7f580171c06bf021ef7d9e47b4d48b18da1582/core/crypto/receipt/receipt.go"
+    },
+    {
+      "id": "Q040",
+      "source_id": "S1000",
+      "repository": "tekmora/knowledge",
+      "commit": "370409751e7cf888ac6ee1834618e387f76803b5",
+      "path": "tools/knowledge-registry/p1-src03-acquisition-runner/contract.go",
+      "blob_sha": "b31ce42b40ff03f17bd09c1208845bda7dc5714b",
+      "observation": "First source in three-file exact selected top-level block comparison; same 12 blocks.",
+      "url": "https://github.com/tekmora/knowledge/blob/370409751e7cf888ac6ee1834618e387f76803b5/tools/knowledge-registry/p1-src03-acquisition-runner/contract.go"
+    },
+    {
+      "id": "Q041",
+      "source_id": "S1001",
+      "repository": "tekmora/knowledge",
+      "commit": "370409751e7cf888ac6ee1834618e387f76803b5",
+      "path": "tools/knowledge-registry/source-acquisition-runner-v3/contract.go",
+      "blob_sha": "8f09ae31e6b0ef89b55cd0e169769965f26f9687",
+      "observation": "Second source in exact selected top-level block comparison; same 12 blocks.",
+      "url": "https://github.com/tekmora/knowledge/blob/370409751e7cf888ac6ee1834618e387f76803b5/tools/knowledge-registry/source-acquisition-runner-v3/contract.go"
+    },
+    {
+      "id": "Q042",
+      "source_id": "S1002",
+      "repository": "tekmora/knowledge",
+      "commit": "370409751e7cf888ac6ee1834618e387f76803b5",
+      "path": "tools/knowledge-registry/source-acquisition-plan-enumerator/contract.go",
+      "blob_sha": "7c63ab209808715b99eb51cab65c438025d9ab26",
+      "observation": "Third source; source explicitly records copied canonicalization machinery; same 12 blocks.",
+      "url": "https://github.com/tekmora/knowledge/blob/370409751e7cf888ac6ee1834618e387f76803b5/tools/knowledge-registry/source-acquisition-plan-enumerator/contract.go"
+    },
+    {
+      "id": "Q043",
+      "source_id": "S1003",
+      "repository": "tekmora/Aegis-OS",
+      "commit": "d7c34fba59bb4b2191d3e70813a50da3a670173a",
+      "path": "crates/aegis-tellus/src/rapl.rs",
+      "blob_sha": "49e8459cc797e668fb0119513467a45c9e396dda",
+      "observation": "Typed counter range, interval, wrap and energy delta; domain-specific plausibility limit; no hardware validation.",
+      "url": "https://github.com/tekmora/Aegis-OS/blob/d7c34fba59bb4b2191d3e70813a50da3a670173a/crates/aegis-tellus/src/rapl.rs"
+    },
+    {
+      "id": "Q044",
+      "source_id": "S1004",
+      "repository": "tekmora/Aegis-OS",
+      "commit": "d7c34fba59bb4b2191d3e70813a50da3a670173a",
+      "path": "crates/aegis-athena/src/pareto.rs",
+      "blob_sha": "085e77c782888dab595293fa668bf2d6af5074d6",
+      "observation": "Fixed four-metric promotion gate (latency, memory, carbon, retention), not arbitrary Pareto frontier solver.",
+      "url": "https://github.com/tekmora/Aegis-OS/blob/d7c34fba59bb4b2191d3e70813a50da3a670173a/crates/aegis-athena/src/pareto.rs"
+    },
+    {
+      "id": "Q045",
+      "source_id": "S1005",
+      "repository": "plurano/golusoris",
+      "commit": "ad7f580171c06bf021ef7d9e47b4d48b18da1582",
+      "path": "core/codec/jcs/jcs.go",
+      "blob_sha": "ed7b41793e0e4d29c589d4b4b5bbc76fa28e20c5",
+      "observation": "RFC 8785 text canonicalization candidate, UTF-16 ordering, iterative depth bound 10000; not established equivalent to Archeion format.",
+      "url": "https://github.com/plurano/golusoris/blob/ad7f580171c06bf021ef7d9e47b4d48b18da1582/core/codec/jcs/jcs.go"
+    },
+    {
+      "id": "Q046",
+      "source_id": "S1006",
+      "repository": "plurano/cistula",
+      "commit": "eefc8fd726fce921f3d0af283e7ffad76e96def8",
+      "path": "tests/test_files.py",
+      "blob_sha": "42e403aaeaa4e1a46477263dd4c8da2c552f7cb6",
+      "observation": "Inspected tests for duplicates, invalid numbers, strict parsing, writes and sync ordering; tests not executed.",
+      "url": "https://github.com/plurano/cistula/blob/eefc8fd726fce921f3d0af283e7ffad76e96def8/tests/test_files.py"
+    },
+    {
+      "id": "Q047",
+      "source_id": "S1007",
+      "repository": "plurano/cistula",
+      "commit": "eefc8fd726fce921f3d0af283e7ffad76e96def8",
+      "path": "src/cistula/digest.py",
+      "blob_sha": "b24720e51e5619283ea7156f78c585dbf14a6bc0",
+      "observation": "File, bytes and text SHA-256 public functions; no need for a new Python hashing wrapper.",
+      "url": "https://github.com/plurano/cistula/blob/eefc8fd726fce921f3d0af283e7ffad76e96def8/src/cistula/digest.py"
+    }
+  ],
+  "clone_observation": {
+    "files": [
+      "Q040",
+      "Q041",
+      "Q042"
+    ],
+    "method": "Exact text equality of selected top-level unindented func blocks, extraction by regex, not Go parser; same name and text including signature, ignoring no characters other than terminal newline; all callers/dependencies not analyzed",
+    "matched_block_counts": [
+      25,
+      26,
+      23
+    ],
+    "common_identical_blocks": [
+      {
+        "name": "validSHA256",
+        "characters_without_final_newline": 240
+      },
+      {
+        "name": "canonicalJSON",
+        "characters_without_final_newline": 537
+      },
+      {
+        "name": "validateCanonicalInput",
+        "characters_without_final_newline": 2893
+      },
+      {
+        "name": "marshalCanonicalJSON",
+        "characters_without_final_newline": 316
+      },
+      {
+        "name": "normalizeCanonicalInput",
+        "characters_without_final_newline": 1109
+      },
+      {
+        "name": "documentJSON",
+        "characters_without_final_newline": 151
+      },
+      {
+        "name": "parseStrictJSON",
+        "characters_without_final_newline": 587
+      },
+      {
+        "name": "parseJSONValue",
+        "characters_without_final_newline": 1785
+      },
+      {
+        "name": "normalizeJSONNumber",
+        "characters_without_final_newline": 560
+      },
+      {
+        "name": "canonicalBinary64",
+        "characters_without_final_newline": 623
+      },
+      {
+        "name": "validateEscapedUnicode",
+        "characters_without_final_newline": 948
+      },
+      {
+        "name": "parseHexQuad",
+        "characters_without_final_newline": 477
+      }
+    ],
+    "status": "candidate only; no AST/semantic equivalence, signature migration or replacement",
+    "possible_owner": "Golusoris JCS with Archeion-specific adapter or separate versioned format after byte-level comparison"
+  },
+  "local_screen": {
+    "result": "experiments/python-reuse-screen-results.json",
+    "files": 36,
+    "function_definitions": 278,
+    "exact_function_groups": 0,
+    "direct_call_sites": 16,
+    "fixture": "3 trusted artificial files, one exact duplicate group, changed literal excluded, one direct call; passed",
+    "deterministic_rerun": true
+  },
+  "dispositions": [
+    {
+      "id": "RQ01",
+      "subject": "Archeion canonical JSON and Golusoris JCS",
+      "evidence": [
+        "Q038",
+        "Q040",
+        "Q041",
+        "Q042",
+        "Q045"
+      ],
+      "disposition": "upstream_candidate_single_semantic_review",
+      "gate": "Compare historical byte/signature fixtures, Unicode ordering, numbers, depth/node/size/cycle constraints; retain versioned encoders if incompatible. No source replacement.",
+      "admitted": false
+    },
+    {
+      "id": "RQ02",
+      "subject": "Golusoris capability/AST/Git primitives",
+      "evidence": [
+        "Q038"
+      ],
+      "disposition": "reuse_existing_registry_for_software_discovery",
+      "gate": "Review schema and supported interfaces; FAE machinery capabilities remain separate. No new general registry.",
+      "admitted": false
+    },
+    {
+      "id": "RQ03",
+      "subject": "Golusoris signed command receipts",
+      "evidence": [
+        "Q039"
+      ],
+      "disposition": "candidate_go_evidence_adapter",
+      "gate": "Check signer/key trust, output/command/source/policy scope and format; not a physical or native game receipt.",
+      "admitted": false
+    },
+    {
+      "id": "RQ04",
+      "subject": "Tellus and RAPL energy primitives",
+      "evidence": [
+        "Q031",
+        "Q032",
+        "Q043"
+      ],
+      "disposition": "candidate_upstream_extraction_if_second_consumer",
+      "gate": "Reuse counter arithmetic or schema if justified; distinct CPU telemetry, wall power, machinery fuel and facility energy; counter reset/multiple wrap and calibration.",
+      "admitted": false
+    },
+    {
+      "id": "RQ05",
+      "subject": "Athena lifecycle / fixed promotion gate",
+      "evidence": [
+        "Q033",
+        "Q044"
+      ],
+      "disposition": "pattern_and_possible_shared_primitive",
+      "gate": "Compare bounded lifecycle/typed objectives; fixed four metric gate not a general multiobjective optimizer or FAE physical approval.",
+      "admitted": false
+    },
+    {
+      "id": "RQ06",
+      "subject": "Janus A/B lifecycle",
+      "evidence": [
+        "Q034"
+      ],
+      "disposition": "reference_only",
+      "gate": "Save migration cannot equate OS slot rollback with reversal of physical work or native saves.",
+      "admitted": false
+    },
+    {
+      "id": "RQ07",
+      "subject": "Minerva expert routing",
+      "evidence": [
+        "Q036"
+      ],
+      "disposition": "research_overlap_with_20_watts",
+      "gate": "Coordinate existing candidates; source is admission/model not measured inference or routing performance.",
+      "admitted": false
+    },
+    {
+      "id": "RQ08",
+      "subject": "Vulcan DMA / Calliope media",
+      "evidence": [
+        "Q035",
+        "Q037"
+      ],
+      "disposition": "optional_reference_only",
+      "gate": "No hardware/capture proof; no dependency until measured bottleneck and platform compatibility.",
+      "admitted": false
+    },
+    {
+      "id": "RQ09",
+      "subject": "Cistula static research helpers",
+      "evidence": [
+        "Q046",
+        "Q047"
+      ],
+      "disposition": "qualify_selected_tooling",
+      "gate": "Keep independent oracles and transport benchmark primitive operations; do not replace Popen benchmark with synchronous run. Test parser limits, Linux/Windows semantics, timeout and digest equivalence.",
+      "admitted": false
+    }
+  ],
+  "blockers": [
+    "Private/local corpus and wetbulb/thrustworthy/engineering drafts unresolved; no repeated global search",
+    "Current environment Go 1.23.2 vs required 1.26/1.27.4; no Cargo/rustc on PATH",
+    "Public raw GitHub download attempt failed DNS; no upstream source checkout or builds",
+    "License and resolved dependency closure and platform tests outstanding",
+    "No changes to upstream or controller queue"
+  ],
+  "counts": {
+    "new_pinned_file_receipts": 17,
+    "prior_pinned_file_receipts": 30,
+    "selected_repositories": 4,
+    "new_dispositions": 9,
+    "dependencies_admitted": 0,
+    "controller_tasks_submitted": 0
+  }
+}

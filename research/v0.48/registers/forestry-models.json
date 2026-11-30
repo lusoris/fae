@@ -1,0 +1,117 @@
+{
+  "version": "0.18",
+  "families": [
+    {
+      "id": "FM01",
+      "family": "stand_inventory",
+      "scope": "tree identity, observation and uncertainty",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "FM02",
+      "family": "growth_and_regeneration",
+      "scope": "regional growth, planting and mortality",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "FM03",
+      "family": "bucking",
+      "scope": "length/diameter/grade/kerf and demand",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "FM04",
+      "family": "felling_and_delimbing",
+      "scope": "grip/cut observations, lineage and work envelope",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "FM05",
+      "family": "forwarding",
+      "scope": "load-dependent routing, soil and access",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "FM06",
+      "family": "cable_extraction",
+      "scope": "setup and work-cycle, no real rigging admission",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "FM07",
+      "family": "crane_and_grapple",
+      "scope": "configuration space and physical grasp",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "FM08",
+      "family": "landing_design",
+      "scope": "pile layout and queues",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "FM09",
+      "family": "log_loading",
+      "scope": "irregular packing, restraint and partial loads",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "FM10",
+      "family": "mill_conversion",
+      "scope": "timber genealogy and products",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "FM11",
+      "family": "forest_ecology",
+      "scope": "habitat and water/soil constraints",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "FM12",
+      "family": "forest_economics",
+      "scope": "contracts, grades, supply and investments",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "FM13",
+      "family": "interop",
+      "scope": "StanForD reporting with schema mapping",
+      "status": "candidate_not_runtime_validated"
+    }
+  ],
+  "effect_conflicts": [
+    {
+      "effect": "tree growth",
+      "rule": "single provider; verify authority, observed effects, optional shortcuts and version"
+    },
+    {
+      "effect": "split/deletion",
+      "rule": "single provider; verify authority, observed effects, optional shortcuts and version"
+    },
+    {
+      "effect": "log quality",
+      "rule": "single provider; verify authority, observed effects, optional shortcuts and version"
+    },
+    {
+      "effect": "object custody",
+      "rule": "single provider; verify authority, observed effects, optional shortcuts and version"
+    },
+    {
+      "effect": "terrain compaction",
+      "rule": "single provider; verify authority, observed effects, optional shortcuts and version"
+    },
+    {
+      "effect": "mill conversion",
+      "rule": "single provider; verify authority, observed effects, optional shortcuts and version"
+    },
+    {
+      "effect": "sale/settlement",
+      "rule": "single provider; verify authority, observed effects, optional shortcuts and version"
+    },
+    {
+      "effect": "regeneration",
+      "rule": "single provider; verify authority, observed effects, optional shortcuts and version"
+    }
+  ]
+}

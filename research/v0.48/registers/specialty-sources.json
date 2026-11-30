@@ -1,0 +1,241 @@
+{
+  "version": "0.16",
+  "status": "screening, not full-text appraisal or runtime validation",
+  "sources": [
+    {
+      "id": "S612",
+      "title": "Precision Farming 3.0 official release announcement",
+      "url": "https://www.farming-simulator.com/newsArticle.php?country=si&lang=en&news_id=613",
+      "evidence": "Official 2025 announcement describes tramlines, catch crop rewards, PWM; same source family as S08, not independent evidence."
+    },
+    {
+      "id": "S613",
+      "title": "Precision Farming current ModHub listing",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=318936&title=fs2025",
+      "evidence": "Lists retrofit WeedSeeker2, variable rate control and equipment; version 1.5.1.0 shown on retrieved listing; no runtime validation."
+    },
+    {
+      "id": "S614",
+      "title": "GIANTS ExtendedSprayer LUADOC",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=78&class=666&version=engine",
+      "evidence": "Documented nitrogen offsets, exact-amount and precision spraying checks; discover installed provider before control."
+    },
+    {
+      "id": "S615",
+      "title": "GIANTS ExtendedSprayerEffects LUADOC",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=78&class=667&version=engine",
+      "evidence": "Source removes manual section action registration in auto-control branch, associates effects with sections; visuals are not application receipts."
+    },
+    {
+      "id": "S616",
+      "title": "GIANTS PlaceableVine LUADOC",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=78&class=769&version=script",
+      "evidence": "Vine segment lifecycle, fruit type, growth checks, prepare and harvest functions; direct calls are not authorized physical operations by themselves."
+    },
+    {
+      "id": "S617",
+      "title": "GIANTS PlaceableGreenhouse LUADOC",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=78&class=727&version=engine",
+      "evidence": "Plant placements and visual stages tied to production events; not proof of physiological climate simulation."
+    },
+    {
+      "id": "S618",
+      "title": "GIANTS PlaceableBeehive LUADOC",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=78&class=709&version=engine",
+      "evidence": "Influence implementation is quadratic in normalized distance (despite linear wording in docs), cut off outside radius; separate honey production and time adjustment."
+    },
+    {
+      "id": "S619",
+      "title": "GIANTS Mulcher LUADOC",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=78&class=701&version=script",
+      "evidence": "Fruit requirements, weed replacement integration and stone-dependent wear; no promise arbitrary weed removal."
+    },
+    {
+      "id": "S620",
+      "title": "Beans and Alpacas launch announcement",
+      "url": "https://www.farming-simulator.com/newsArticle.php?campaignIndex=0&country=gb&lang=en&news_id=716",
+      "evidence": "October 27 2026 release; coffee/banana plant health, fungicide, manual banana harvest, rails, dry/rainy seasons; same official family as earlier DLC entries."
+    },
+    {
+      "id": "S621",
+      "title": "GIANTS banana cultivation preview",
+      "url": "https://farming-simulator.com/newsArticle.php?campaignIndex=10&country=gb&lang=en&news_id=700",
+      "evidence": "Native row layout, harvest, washing, transport, regrowth; official preview not installed verification."
+    },
+    {
+      "id": "S622",
+      "title": "GIANTS Catua\u00ed production preview",
+      "url": "https://www.farming-simulator.com/newsArticle.php?campaignIndex=7&country=gb&lang=en&news_id=699",
+      "evidence": "Banana and coffee product recipes and new construction materials; test DLC adapters legally."
+    },
+    {
+      "id": "S623",
+      "title": "Auto Grove ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=371695&title=fs2025",
+      "evidence": "Author describes whole-field vines, olives, coffee and rice layout and native placeables; test ownership, terrain and geometry; not code reuse permission."
+    },
+    {
+      "id": "S624",
+      "title": "Orchards and Greenhouses ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=346995&title=fs2025",
+      "evidence": "Orchards are production points; water/fertilizer/compost and fruit output; separate from per-tree robotics."
+    },
+    {
+      "id": "S625",
+      "title": "Hydroponics Greenhouse ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?country=se&filter=console&lang=en&mod_id=306035",
+      "evidence": "Water/fertilizer recipe and advertised production multiplier; not a nutrient solution or climate model."
+    },
+    {
+      "id": "S626",
+      "title": "Multi Greenhouse Pack ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?filter=console&mod_id=376383&title=fs2025",
+      "evidence": "Multiple abstract production recipes, fertilizer conversions and parallel lines; material semantics and compatibility need testing."
+    },
+    {
+      "id": "S627",
+      "title": "Deep Tillage No Weeds After Sowing ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=376635",
+      "evidence": "Author describes server-side weed removal on cultivated ground after sowing; potential effect conflict; no proof of real agronomy."
+    },
+    {
+      "id": "S628",
+      "title": "Neighbors On The Fields ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=352835",
+      "evidence": "NPC fieldwork with disappearing harvested crop and automatic refill; distinguish ambient actors from conserved logistics; contracting follow-up."
+    },
+    {
+      "id": "S629",
+      "title": "Autonomous robotic pruning in orchards and vineyards review (2025)",
+      "url": "https://doi.org/10.1016/j.atech.2025.101283",
+      "evidence": "Pruning perception, manipulation, diverse canopies; review not universal operational performance."
+    },
+    {
+      "id": "S630",
+      "title": "Automated apple harvesting robot field evaluation (2023 online)",
+      "url": "https://doi.org/10.1002/rob.22268",
+      "evidence": "Reported 82.4% vs 65.2% success at two orchards with differing canopy structure; approximate 6 s cycle in study, not transferable to FS."
+    },
+    {
+      "id": "S631",
+      "title": "Dual-arm robotic apple harvesting (2024)",
+      "url": "https://doi.org/10.1016/j.compag.2024.109586",
+      "evidence": "Coordinated manipulator planning and orchard trial; not direct vehicle adapter."
+    },
+    {
+      "id": "S632",
+      "title": "Robotic weeding modalities review (2026)",
+      "url": "https://doi.org/10.3390/s26102925",
+      "evidence": "Separates sensing and actuation; timing, geometry, soil, selectivity and plant damage matter."
+    },
+    {
+      "id": "S633",
+      "title": "Hybrid robotic weeding systematic review (2026)",
+      "url": "https://doi.org/10.3390/agronomy16191928",
+      "evidence": "109 eligible studies from 248 identified; heterogeneous maturity, stronger field evidence for mechanical-chemical than mechanical-laser integration; no universal ranking."
+    },
+    {
+      "id": "S634",
+      "title": "Mechanical weeding technology review (2024)",
+      "url": "https://doi.org/10.3389/fpls.2024.1361002",
+      "evidence": "Crop detection, implement types and working performance; reference for candidate operation models."
+    },
+    {
+      "id": "S635",
+      "title": "Precision smart sprayer dye-based field evaluation (2026)",
+      "url": "https://doi.org/10.1007/s11119-026-10425-7",
+      "evidence": "Links detection, tracking, independent nozzles and field deposition; small plot, not general crop treatment recommendations."
+    },
+    {
+      "id": "S636",
+      "title": "CropAndWeed dataset AIT record (2023)",
+      "url": "https://publications.ait.ac.at/en/datasets/cropandweed-dataset/",
+      "evidence": "74 species, over 8k images and about 112k instances, masks and stems; dataset not downloaded."
+    },
+    {
+      "id": "S637",
+      "title": "CropAndWeed license",
+      "url": "https://github.com/cropandweed/cropandweed-dataset/blob/main/LICENCE",
+      "evidence": "Noncommercial, no dataset redistribution, commercial derivative restrictions; obtain permission before use in donation-supported release; license wording also contains unrelated dataset name."
+    },
+    {
+      "id": "S638",
+      "title": "PhenoBench paper (2024)",
+      "url": "https://doi.org/10.1109/TPAMI.2024.3419548",
+      "evidence": "Plant and leaf instance segmentation and unseen field benchmark; candidate real-perception evaluation."
+    },
+    {
+      "id": "S639",
+      "title": "PhenoBench dataset",
+      "url": "https://www.phenobench.org/dataset.html",
+      "evidence": "Pixel masks, visibility and instance annotations; inspect data rights and exact version before acquisition."
+    },
+    {
+      "id": "S640",
+      "title": "Autonomous Greenhouse Challenge second edition dataset (2020)",
+      "url": "https://doi.org/10.4121/uuid:88d22c60-21b3-4ea8-90db-20249a5be2a7",
+      "evidence": "CC0 listed; six compartments including grower reference, tomato climate/irrigation/resources; no dataset acquired, note site and crop specificity."
+    },
+    {
+      "id": "S641",
+      "title": "GreenLight platform (2025)",
+      "url": "https://doi.org/10.5281/zenodo.17590755",
+      "evidence": "Dynamic greenhouse and crop models, linked 2020 lighting/heat research; inspect code/data license and validate model version."
+    },
+    {
+      "id": "S642",
+      "title": "Greenhouse supervisory MPC (2020)",
+      "url": "https://doi.org/10.1109/ACCESS.2020.3037222",
+      "evidence": "Water-energy-crop photosynthesis optimization with external weather uncertainty; reference, not selected controller."
+    },
+    {
+      "id": "S643",
+      "title": "IPM Decisions model integration (2026)",
+      "url": "https://doi.org/10.1093/insilicoplants/diag006",
+      "evidence": "Model catalogue for different crops, pests and regions; provider pattern and provenance; not real treatment permission."
+    },
+    {
+      "id": "S644",
+      "title": "MISFITS disease forecasting (2022)",
+      "url": "https://www.sciencedirect.com/science/article/pii/S0301479722009380",
+      "evidence": "Nine regional services, phenology and weather-based grape downy mildew risk prediction; scope-specific, not a prescription."
+    },
+    {
+      "id": "S645",
+      "title": "Diversification second-order meta-analysis (2020)",
+      "url": "https://doi.org/10.1126/sciadv.aba1715",
+      "evidence": "98 meta-analyses and 5160 studies in review; context-dependent ecological outcomes, not universal bonuses."
+    },
+    {
+      "id": "S646",
+      "title": "InVEST crop pollination model",
+      "url": "https://storage.googleapis.com/releases.naturalcapitalproject.org/invest-userguide/latest/croppollination.html",
+      "evidence": "Wild pollinator nesting, seasonal floral resources, distance, guilds and crop dependence; index not measured abundance or guaranteed yield."
+    },
+    {
+      "id": "S647",
+      "title": "USDA NRCS RUSLE2",
+      "url": "https://www.nrcs.usda.gov/resources/tech-tools/water-erosion-rusle2",
+      "evidence": "Rill/interrill erosion from rainfall/runoff; not gully erosion or detailed flood simulation; database context matters."
+    },
+    {
+      "id": "S648",
+      "title": "IPCC 2019 refinement AFOLU volume 4",
+      "url": "https://www.ipcc-nggip.iges.or.jp/public/2019rf/vol4.html",
+      "evidence": "Inventory methodology for land, livestock, manure, N2O and soil carbon; use with 2006 guidelines and corrections, not certified farm footprint."
+    },
+    {
+      "id": "S649",
+      "title": "Optical sensor variable-rate maize nitrogen meta-analysis (2026)",
+      "url": "https://doi.org/10.1007/s11119-026-10447-1",
+      "evidence": "25 studies, 235 paired comparisons; context-dependent N use and economic outcomes; not a fertilizer rate recommendation."
+    },
+    {
+      "id": "S650",
+      "title": "Digital agriculture economic and environmental review (2024)",
+      "url": "https://doi.org/10.1016/j.atech.2024.100441",
+      "evidence": "136 papers and 28 documents; maps, guidance, controlled traffic and variable-rate methods; heterogeneity prevents universal savings assumptions."
+    }
+  ],
+  "existing_url_matches": []
+}

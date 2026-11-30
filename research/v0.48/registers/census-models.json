@@ -1,0 +1,142 @@
+{
+  "version": "0.30",
+  "scope": "Proposed refinements, not installed coverage or qualified implementations",
+  "families": [
+    {
+      "id": "IC-M01",
+      "family": "package_descriptor",
+      "owner": "M01/M02/M14",
+      "sources": [
+        "S947"
+      ],
+      "gate": "IC01/IC04/IC06",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "IC-M02",
+      "family": "store_registry",
+      "owner": "M02/M14",
+      "sources": [
+        "S939",
+        "S940"
+      ],
+      "gate": "IC07/IC08",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "IC-M03",
+      "family": "type_specializations",
+      "owner": "M02/M14",
+      "sources": [
+        "S941"
+      ],
+      "gate": "IC09",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "IC-M04",
+      "family": "config_variant_constraints",
+      "owner": "M01/M02/M14",
+      "sources": [
+        "S942",
+        "S943"
+      ],
+      "gate": "IC08/IC15",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "IC-M05",
+      "family": "material_crop_identity",
+      "owner": "M01/M02/M14",
+      "sources": [
+        "S944",
+        "S193"
+      ],
+      "gate": "IC02/IC10",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "IC-M06",
+      "family": "instance_lifecycle",
+      "owner": "M02/M14",
+      "sources": [
+        "S99",
+        "S945"
+      ],
+      "gate": "IC11",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "IC-M07",
+      "family": "unit_acceptance",
+      "owner": "M02/M09/M14",
+      "sources": [
+        "S70"
+      ],
+      "gate": "IC13",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "IC-M08",
+      "family": "map_and_domain_inventory",
+      "owner": "M02/M14",
+      "sources": [
+        "S210",
+        "S945"
+      ],
+      "gate": "IC12",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "IC-M09",
+      "family": "applicability_partition",
+      "owner": "M01/M09",
+      "sources": [
+        "S939",
+        "S941"
+      ],
+      "gate": "IC03/IC14",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "IC-M10",
+      "family": "context_invalidation",
+      "owner": "M02/M09/M14",
+      "sources": [
+        "S940",
+        "S944"
+      ],
+      "gate": "IC19",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "IC-M11",
+      "family": "private_local_acquisition",
+      "owner": "M02/M10/M17",
+      "sources": [
+        "S947"
+      ],
+      "gate": "IC16/IC17/IC20",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "IC-M12",
+      "family": "installed_release_receipt",
+      "owner": "M01/M02",
+      "sources": [
+        "S946"
+      ],
+      "gate": "IC04/IC05",
+      "status": "candidate_not_runtime_validated"
+    }
+  ],
+  "installed_scope": {
+    "game_build": null,
+    "map": null,
+    "active_mods": null,
+    "asset_count": null,
+    "applicable_pairs": null,
+    "runtime_observations": 0,
+    "status": "not_available"
+  }
+}

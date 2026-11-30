@@ -1,0 +1,606 @@
+{
+  "version": "0.2",
+  "scope": "seed inventory, not installed census or supported functionality",
+  "status": "unverified_in_game",
+  "denominator": "discover installed assets and applicable operation/configuration pairs at runtime; record tested successes and untested/unsupported separately",
+  "control_modes": [
+    "manual",
+    "assisted",
+    "cooperative",
+    "autonomous",
+    "supervisor",
+    "spectator"
+  ],
+  "families": [
+    {
+      "id": "mobility",
+      "operations": [
+        {
+          "id": "road_drive",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "free_space",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "reverse",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "park",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "follow",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "rail_drive",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "water_transit",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "flight",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "tow_recover",
+          "status": "unverified_in_game",
+          "evidence": []
+        }
+      ]
+    },
+    {
+      "id": "configuration",
+      "operations": [
+        {
+          "id": "attach",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "detach",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "fold",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "unfold",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "raise_lower",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "pto",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "mode_select",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "pipe_cover",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "tool_change",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "engine_start_stop",
+          "status": "unverified_in_game",
+          "evidence": []
+        }
+      ]
+    },
+    {
+      "id": "bulk_liquid",
+      "operations": [
+        {
+          "id": "load_bulk",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "unload_bulk",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "moving_transfer",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "pump_liquid",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "hose_connect",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "conveyor_transfer",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "refill",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "charge",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "battery_swap",
+          "status": "unverified_in_game",
+          "evidence": []
+        }
+      ]
+    },
+    {
+      "id": "objects",
+      "operations": [
+        {
+          "id": "pallet_pick_place",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "bale_pick_place",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "log_pick_place",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "container_transport",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "animal_transport",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "low_loader",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "bucket_dig_dump",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "crane_grapple",
+          "status": "unverified_in_game",
+          "evidence": []
+        }
+      ]
+    },
+    {
+      "id": "fieldwork",
+      "operations": [
+        {
+          "id": "plow",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "cultivate",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "mulch",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "stone_remove",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "roll",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "seed",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "plant",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "spray",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "weed",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "fertilize",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "lime",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "irrigate",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "harvest",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "mow",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "ted",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "windrow",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "bale",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "wrap",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "compact",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "cover_silo",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "scout",
+          "status": "unverified_in_game",
+          "evidence": []
+        }
+      ]
+    },
+    {
+      "id": "forestry",
+      "operations": [
+        {
+          "id": "plant_tree",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "fell",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "buck",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "forward",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "winch",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "chip",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "stump_remove",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "deliver_timber",
+          "status": "unverified_in_game",
+          "evidence": []
+        }
+      ]
+    },
+    {
+      "id": "livestock_aquaculture",
+      "operations": [
+        {
+          "id": "feed_mix",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "feed_deliver",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "water_bedding",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "collect_products",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "manure_slurry",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "shear",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "herd_trade",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "fish_feed",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "fish_harvest",
+          "status": "unverified_in_game",
+          "evidence": []
+        }
+      ]
+    },
+    {
+      "id": "production",
+      "operations": [
+        {
+          "id": "recipe_schedule",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "input_delivery",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "output_pickup",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "warehouse",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "fermentation",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "biogas",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "energy_management",
+          "status": "unverified_in_game",
+          "evidence": []
+        }
+      ]
+    },
+    {
+      "id": "infrastructure",
+      "operations": [
+        {
+          "id": "gate",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "scale",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "wash",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "repair",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "refuel",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "workshop",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "construction_delivery",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "earthwork",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "landscape",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "build_demolish",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "rescue_service",
+          "status": "unverified_in_game",
+          "evidence": []
+        }
+      ]
+    },
+    {
+      "id": "commerce",
+      "operations": [
+        {
+          "id": "contract",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "lease",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "buy_sell",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "market_delivery",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "inter_farm_transaction",
+          "status": "unverified_in_game",
+          "evidence": []
+        }
+      ]
+    },
+    {
+      "id": "player_creator",
+      "operations": [
+        {
+          "id": "claim_job",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "manual_guidance",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "cooperative_control",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "handover",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "spectate",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "stream",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "replay",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "free_play",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "leisure_fishing",
+          "status": "unverified_in_game",
+          "evidence": []
+        },
+        {
+          "id": "collectibles",
+          "status": "unverified_in_game",
+          "evidence": []
+        }
+      ]
+    }
+  ]
+}
