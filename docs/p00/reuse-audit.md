@@ -12,13 +12,20 @@ Before fae writes a module, it checks whether a maintained project already
 does the job. Each candidate gets one receipt with one decision: `reuse`,
 `adapt`, `external_reference`, `reject` or `unknown`.
 
-Short answer: one component is marked for reuse (Python helpers for the
-repository tools), four projects are design references only, and the two
-incumbent FS25 mods are benchmarks whose open problems become fae's
-acceptance targets. No receipt marks code for reuse inside the game, so the
-in-game modules are written in fae.
+Status: partial, not yet the reuse gate.
 
-- Checked: 2026-11-30. Each candidate was read at the commit named in its receipt.
+Short answer: no published receipt marks a component for reuse yet. Three
+fleet projects are design references only (`external_reference`). Two are
+`unknown`: `plurano/cistula` waits for its test suite to run, and
+`vidiko/alveus` has no framework code yet. The two incumbent FS25 mods are
+benchmarks whose open problems become fae's acceptance targets. Only one of
+the seven comparison classes in REUSE-FIRST is fully compared (see
+[Comparison classes](#comparison-classes)), so this audit does not yet decide
+that the in-game modules must be written in fae.
+
+- Checked: 2026-11-30. Each fleet candidate was read at the commit named in
+  its receipt. The incumbents were judged from repository metadata and issue
+  trackers, not from their source.
 - Receipts: [receipts/](receipts/), one JSON file per candidate, keys from
   [handoff/registries/reuse-receipt-template.json](../../handoff/registries/reuse-receipt-template.json).
 - Test: [tests/test_p00_receipts.py](../../tests/test_p00_receipts.py) checks
@@ -30,22 +37,40 @@ in-game modules are written in fae.
 python3 -I -m unittest discover -s tests -p test_p00_receipts.py -v
 ```
 
-The test reads only files in this repository. It checks receipt keys against
-the template, the decision vocabulary, full 40-digit commit ids, module ids
-against [handoff/registries/modules.json](../../handoff/registries/modules.json),
-the incumbent issue counts, and the absence of account ids, home paths and
-email addresses. Planted defects (a missing key, a short commit id, an
-unknown module, a wrong count, a changed table row) must fail it.
+The test reads only files in this repository. It checks:
 
-The receipts themselves were written by reading each candidate's licence,
-manifests, README and source at the pinned commit. No candidate was built
-and no candidate test suite was run, so every test command in the receipts
-is marked `not run (read-only audit)`.
+- the set of published receipts, their keys against the template, the
+  decision vocabulary, full 40-digit commit ids, and module ids against
+  [handoff/registries/modules.json](../../handoff/registries/modules.json);
+- that `reuse`, `adapt` and `external_reference` name a module, and that
+  `reuse` records a test command that ran and passed;
+- the incumbent clusters: integer issue numbers and counts, no repeated
+  cluster, issue or row, and every row and open count against the published
+  issue snapshot;
+- that the decision table (licence included), the cluster rows, the module
+  coverage table, the count tables and the comparison classes match the
+  receipts and add up;
+- the absence of account ids, home paths and email addresses.
+
+Each check has a planted defect that must fail it. The Why and Pain point
+columns paraphrase receipt fields and are not compared.
+
+The fleet receipts were written by reading each candidate's licence,
+manifests, README and source at the pinned commit. The incumbent receipts
+come from repository metadata, release tags and issue trackers; their source
+was not read. No candidate was built and no candidate test suite was run, so
+every test command in the receipts is marked `not run`.
 
 ## How candidates were found
 
 All repositories of the four fleet organisations were screened by
-description, language, fork and archive state against the module list.
+description, language, fork and archive state against the module list. The
+organisation counts come from
+`gh repo list <org> --visibility public --limit 1000 --json name --jq length`
+and the same command with `--visibility private`, recounted on 2026-11-30
+with equal results; they change as repositories are added. The screening
+rows are not published: a list of the public rows would name the private
+repositories by difference, and those names are withheld.
 
 | Organisation | Public | Private |
 | :--- | ---: | ---: |
@@ -71,13 +96,23 @@ private ones.
 
 | Repository | Commit | Modules | Decision | Licence | Why |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `plurano/cistula` | `eefc8fd726fc` | M18 | reuse | EUPL-1.2 | Standard-library Python helpers (`sha256_file`, strict `read_json`, atomic writes, `run` with a time limit) that fae's repository tools now repeat |
+| `plurano/cistula` | `eefc8fd726fc` | M18 | unknown | EUPL-1.2 | Standard-library Python helpers (`sha256_file`, strict `read_json`, atomic writes, `run` with a time limit) that fae's repository tools now repeat; `reuse` waits until its test suite passes at the pinned commit |
 | `plurano/amussis` | `9464d245ee03` | M09 | external_reference | EUPL-1.2 | Risk-levelled decision gate with approval and an operator stop; a Rust, Wasm and Go library that cannot load in the game's Lua |
 | `lusoris/rhizomorph` | `d476b00849de` | M07, M10 | external_reference | EUPL-1.2 | Lease lifecycle (issue, renew, expire) and priority arbitration of competing commands; a building-automation Rust kernel |
 | `tekmora/epitrop` | `6e337a033d1b` | M08, M10 | external_reference | EUPL-1.2 | Bounded acyclic task graph and an append-only event log rebuilt by replay; Go `internal/` packages, not importable |
 | `vidiko/alveus` | `2beedfa62682` | none | unknown | EUPL-1.2 | No framework code yet; its clean-room attestation checker is a lead for repository tooling |
 | `Stephan-S/FS25_AutoDrive` | `8fc6741a4e5c` | M02, M04, M06, M07, M08, M10, M14 | external_reference | MIT | Incumbent route-driving mod; benchmark only |
 | `Courseplay/Courseplay_FS25` | `518b0ea1467c` | M02, M04, M05, M06, M07, M10, M14 | external_reference | GPL-3.0 | Incumbent fieldwork mod; benchmark only |
+
+Published receipts by decision:
+
+| Decision | Receipts |
+| :--- | ---: |
+| `external_reference` | 5 |
+| `unknown` | 2 |
+| `reuse` | 0 |
+| `adapt` | 0 |
+| `reject` | 0 |
 
 Held-back receipts, by visibility and decision:
 
@@ -91,8 +126,9 @@ The visibility of every named repository was checked on the forge on
 
 ## Licence decisions
 
-- `reuse` of `plurano/cistula`: EUPL-1.2, the same licence as fae. Adoption
-  still needs the steps under "Unresolved" before any tool imports it.
+- `plurano/cistula` (`unknown`): EUPL-1.2, the same licence as fae, so a
+  later `reuse` raises no licence question. Adoption still needs the steps
+  under "Unresolved" before any tool imports it.
 - `external_reference`: fae reads the design and writes its own code. No code
   is copied, so the candidate's licence places no terms on fae.
 - Incumbents (MIT, GPL-3.0): benchmark only. Their code is not read or
@@ -107,9 +143,27 @@ The visibility of every named repository was checked on the forge on
 | M08 planning | `tekmora/epitrop` (task graph) |
 | M09 validation | `plurano/amussis` (permission gate, operator stop) |
 | M10 runtime | `lusoris/rhizomorph` (leases), `tekmora/epitrop` (journal replay) |
-| M18 lab | `plurano/cistula` (reuse) |
+| M18 lab | `plurano/cistula` (`unknown` until its tests run) |
 
-The published receipts offer no candidate for M01 to M06 or M11 to M17.
+No fleet candidate in a published receipt: M01, M02, M03, M04, M05, M06, M11, M12, M13, M14, M15, M16, M17.
+
+The incumbent receipts name modules too, but only as benchmarks.
+
+## Comparison classes
+
+[handoff/controller/REUSE-FIRST.md](../../handoff/controller/REUSE-FIRST.md)
+lists the classes a decision compares before fae writes new code. This audit
+compares the first in full and the incumbents in part.
+
+| Class | Status | Source or next step |
+| :--- | :--- | :--- |
+| existing user implementation | compared | the four fleet organisations, screened above |
+| native documented functionality | not compared | `handoff/evidence/recovered-early/10-sources.md` S74 (built-in steering assist and AI workers) |
+| AutoDrive and Courseplay | partial | metadata, releases and issue trackers; behaviour not measured, source not read |
+| forks of AutoDrive and Courseplay | not compared | `handoff/evidence/recovered-early/10-sources.md` S304, S305 |
+| installed mods | not compared | ModHub entries S75 and S280 in the same file; the census in [docs/p01/fs25-census.md](../p01/fs25-census.md) compares no mod |
+| established external references | not compared | `handoff/evidence/recovered-early/10-sources.md` |
+| clean new implementation | not compared | decided per module once the classes above are compared |
 
 ## Leads not yet receipted
 
@@ -125,9 +179,15 @@ The published receipts offer no candidate for M01 to M06 or M11 to M17.
 The incumbents' issue trackers show where players get stuck. fae treats each
 cluster as an acceptance target: a fae feature in that area ships with a test
 for the failure. The summaries are paraphrased. Issue numbers refer to each
-incumbent's own tracker. The receipts' `files_and_lines` rows point into the
-audit's issue snapshot, which is not published because it holds third-party
-issue titles.
+incumbent's own tracker.
+
+Each receipt's `files_and_lines` rows point into its issue snapshot:
+`issues.tsv:N` is line N of [issues/incumbent-autodrive.tsv](issues/incumbent-autodrive.tsv)
+or [issues/incumbent-courseplay.tsv](issues/incumbent-courseplay.tsv). The
+snapshots hold all 143 and 167 issues fetched on 2026-11-30, sorted by
+comment count, with the number, state, comment count and creation date of
+each. Titles and labels are removed. One AutoDrive line is blank because an
+issue title ended in a line break; line numbers are kept as fetched.
 
 | Incumbent | Cluster | Issues | Open | Issue numbers | Pain point |
 | :--- | :--- | ---: | ---: | :--- | :--- |
@@ -163,9 +223,12 @@ per month) and none after that, while issues kept arriving.
 
 ## Unresolved
 
+- Five comparison classes are not compared and one is partial (see
+  [Comparison classes](#comparison-classes)). Until they are, the audit is not
+  the reuse gate for any module.
 - No candidate test suite was run. The receipts record each test command as
-  `not run (read-only audit)`; adopting `plurano/cistula` starts with running
-  its suite at the pinned commit.
+  `not run`; `plurano/cistula` moves to `reuse` only after its suite passes at
+  the pinned commit, recorded in its receipt.
 - `plurano/cistula` is alpha (0.1.0). Before a tool imports it, fae needs an
   exact version pin with a hash in a lock file (HISS-11) and an install step,
   because the tools run today as `python3 -I` on the standard library alone.

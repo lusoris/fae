@@ -42,12 +42,13 @@
     "COVERAGE_FILE='$(ENV)/coverage' '$(ENV)/bin/python' -m coverage run -m pytest (Makefile:227): not run (read-only audit)"
   ],
   "benchmark_receipts": [],
-  "decision": "reuse",
+  "decision": "unknown",
   "adaptation_or_overlap": "FAE's Python repository tooling (handoff verify, research import checks, census and receipt tools under M18) repeats sha256, strict JSON reading and atomic writes; call cistula's read_json (duplicate keys refused), sha256_file, write_json and run (mandatory time limit, group kill) instead of new copies, pinned by hash.",
   "risks": [
     "alpha, first release 0.1.0 (pyproject.toml:15, pyproject.toml:24): pin exact version and hash",
     "adding a dependency to FAE tools that today run python3 -I on the standard library needs a hashed lock (HISS-11) and an install step",
-    "README states public (README.md:15); verify visibility at adoption time"
+    "README states public (README.md:15); verify visibility at adoption time",
+    "decision held at unknown: reuse needs verified tests (handoff/controller/REUSE-FIRST.md:10) and the pytest suite has not run at the pinned commit; the receipt moves to reuse only with that run recorded as passed"
   ],
-  "reviewer": "author: claude-fae frontier session (claude-opus-5-5), 2026-11-30, written from digest.md per ANSWER fae-p00-lane-route-2 c; no independent second review"
+  "reviewer": "author: claude-fae frontier session (claude-opus-5-5), 2026-11-30, written from digest.md per ANSWER fae-p00-lane-route-2 c; no independent second review; decision changed from reuse to unknown on 2026-11-30 in PR review because no test had run"
 }
