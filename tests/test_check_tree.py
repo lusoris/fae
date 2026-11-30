@@ -19,6 +19,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
+from scandir_probe import counting_scandir
 from tool_loader import load_tool
 
 check = load_tool("tools/research_import/check_tree.py")
@@ -139,6 +140,45 @@ class NegativeTests(unittest.TestCase):
             code, _, _ = fixture.run()
         self.assertEqual(code, 2)
 
+    def test_row_escaping_prefix_exits_two(self) -> None:
+        """A receipt name with a ``..`` part is rejected, even when its suffix is pending."""
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Fixture(pathlib.Path(tmp), FILES, FILES)
+            with fixture.receipt.open("a", encoding="utf-8") as handle:
+                handle.write(f"{PREFIX}../outside.py\t3\t{'0' * 64}\n")
+            code, summary, _ = fixture.run("--pending", ".py")
+        self.assertEqual((code, summary), (2, {}))
+
+    def test_bad_pending_suffix_exits_two(self) -> None:
+        """An empty ``--pending`` suffix is refused instead of making extensionless members pending."""
+        files = dict(FILES, LICENSE=b"text\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            code, summary, _ = Fixture(pathlib.Path(tmp), files, FILES).run("--pending", "")
+        self.assertEqual((code, summary), (2, {}))
+
+    def test_symlinked_root_exits_two(self) -> None:
+        """A ``--tree`` that is a symlink to a matching folder is refused, never followed."""
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Fixture(pathlib.Path(tmp), FILES, FILES)
+            real = fixture.tree.with_name("real")
+            fixture.tree.rename(real)
+            fixture.tree.symlink_to(real, target_is_directory=True)
+            code, summary, _ = fixture.run()
+        self.assertEqual((code, summary), (2, {}))
+
+    def test_file_swapped_for_symlink_after_listing_exits_two(self) -> None:
+        """A listed regular file replaced by a symlink before it is hashed is a read error, not read through."""
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Fixture(pathlib.Path(tmp), FILES, FILES)
+            listed = check.list_tree(fixture.tree)
+            outside = pathlib.Path(tmp, "outside.md")
+            outside.write_bytes(FILES["README.md"])
+            (fixture.tree / "README.md").unlink()
+            (fixture.tree / "README.md").symlink_to(outside)
+            with mock.patch.object(check, "list_tree", return_value=listed):
+                code, summary, _ = fixture.run()
+        self.assertEqual((code, summary), (2, {}))
+
 
 class BoundaryTests(unittest.TestCase):
     """Edges: pending suffixes, empty receipt, size-only change."""
@@ -190,6 +230,26 @@ class BoundaryTests(unittest.TestCase):
                 code, _, _ = fixture.run()
         self.assertEqual(code, 2)
         self.assertEqual(len(reads), 1)
+
+    def test_walk_counts_entries_inside_one_wide_folder(self) -> None:
+        """Past the entry bound the walk stops inside a single wide folder; it never lists that folder in full."""
+        tree = {f"f{j:02}.md": b"x\n" for j in range(50)}
+        seen = []
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Fixture(pathlib.Path(tmp), {}, tree)
+            with mock.patch.object(check, "MAX_ROWS", 3), mock.patch.object(os, "scandir", counting_scandir(seen)):
+                code, _, _ = fixture.run()
+        self.assertEqual(code, 2)
+        self.assertLessEqual(len(seen), 4)
+
+    @unittest.skipIf(os.name == "nt", "Windows file names cannot hold a tab or newline")
+    def test_extra_name_with_tab_and_newline_prints_one_field(self) -> None:
+        """A tree file named with a tab and a newline prints as one escaped field on one line."""
+        tree = dict(FILES, **{"x\ty\nz.md": b"x\n"})
+        with tempfile.TemporaryDirectory() as tmp:
+            code, _, lines = Fixture(pathlib.Path(tmp), FILES, tree).run()
+        self.assertEqual(code, 1)
+        self.assertEqual(lines, ["extra\tx\\ty\\nz.md"])
 
     def test_size_change_differs(self) -> None:
         """One byte appended changes the size and is reported as differs."""

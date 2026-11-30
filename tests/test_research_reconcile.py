@@ -120,6 +120,20 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIsNone(report)
 
+    def test_member_name_with_tab_is_refused(self) -> None:
+        """A member name holding a tab would split its receipt row, so it exits 2 and writes no receipt."""
+        archive = self.fx.archive({"R/a\tb.md": SHARED})
+        code, report, members = self.fx.run(archive)
+        self.assertEqual((code, report, members), (2, None, None))
+
+    def test_write_members_refuses_record_breaks(self) -> None:
+        """The receipt writer refuses a name with a tab, CR or LF instead of writing a broken row."""
+        out = self.fx.tmp / "members.tsv"
+        for name in ("R/a\tb.md", "R/a\rb.md", "R/a\nb.md"):
+            with self.subTest(name=repr(name)), self.assertRaises(ValueError):
+                reconcile.write_members([{"name": name, "bytes": 1, "sha256": "0" * 64}], out)
+        self.assertFalse(out.exists())
+
     def test_manifest_hash_mismatch_is_reported(self) -> None:
         """A changed member and a missing listed member are both named."""
         archive = self.fx.archive({

@@ -9,7 +9,9 @@ row per member: name, bytes, sha256), checks the archive's own
 ``manifest.json`` hash list against the actual members, and compares
 every file under ``handoff/evidence/`` with the archive by content hash
 and by file name. Identifier overlap uses the handoff index pattern, so
-shared identifiers are counted, never merged.
+shared identifiers are counted, never merged. A member name must be a
+plain relative path (no root, backslash, colon, NUL, tab, CR, LF, empty,
+``.`` or ``..`` part) or the run exits 2 before any receipt is written.
 
 Usage:
     python3 -I tools/research_import/reconcile.py --archive <zip>
@@ -54,13 +56,20 @@ def handoff_id_pattern() -> re.Pattern:
     return build_index.ID
 
 
-def safe_name(info: zipfile.ZipInfo) -> bool:
-    """Return True when a member name is relative, plain and not a link."""
-    name = info.filename
-    parts = name.split("/")
-    if name.startswith("/") or "\\" in name or stat.S_ISLNK(info.external_attr >> 16):
+def plain_rel(name: str) -> bool:
+    """Return True when ``name`` is a plain relative POSIX path that stays one receipt field.
+
+    Refused: a leading ``/``, a backslash, NUL, tab, CR or LF anywhere, and an
+    empty, ``.``, ``..`` or colon-holding part.
+    """
+    if not name or name.startswith("/") or any(ch in name for ch in "\\\0\t\r\n"):
         return False
-    return all(part not in (".", "..") and ":" not in part for part in parts)
+    return all(part not in ("", ".", "..") and ":" not in part for part in name.split("/"))
+
+
+def safe_name(info: zipfile.ZipInfo) -> bool:
+    """Return True when a member name (folder slash aside) is a plain relative path and not a link."""
+    return not stat.S_ISLNK(info.external_attr >> 16) and plain_rel(info.filename.removesuffix("/"))
 
 
 def file_sha256(path: pathlib.Path) -> str:
@@ -187,7 +196,10 @@ def reconcile(archive: pathlib.Path, handoff: pathlib.Path) -> tuple:
 
 
 def write_members(members: list, out: pathlib.Path) -> None:
-    """Write the member receipt as TSV: name, bytes, sha256."""
+    """Write the member receipt as TSV: name, bytes, sha256; ValueError before writing if a name holds a tab, CR or LF."""
+    broken = [r["name"] for r in members if any(ch in r["name"] for ch in "\t\r\n")]
+    if broken:
+        raise ValueError(f"member name would break a receipt row: {broken[0]!r}")
     lines = [RECEIPT_HEADER] + [f"{r['name']}\t{r['bytes']}\t{r['sha256']}" for r in members]
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
