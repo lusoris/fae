@@ -175,6 +175,7 @@ def masked(fn: Callable, home_re: re.Pattern[str]) -> Callable:
 
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
+        """Call the tool; mask a str result and turn any error into a masked RuntimeError."""
         try:
             result = fn(*args, **kwargs)
         except Exception as exc:
@@ -231,6 +232,7 @@ def scene_bridge(original: Callable, prefix: Path | None, home: Path, root: Path
     """Wrap an upstream bridge: serve the open scene's file only when it lies inside root."""
 
     def bridge(code, *args, **kwargs):
+        """Call the upstream bridge; convert or refuse the reply to the scene-path query."""
         reply = original(code, *args, **kwargs)
         if not isinstance(code, str) or code.strip() != SCENE_CODE:
             return reply
@@ -262,9 +264,11 @@ def narrow(tools: dict[str, Callable]) -> dict[str, Callable]:
     shot, events = tools["viewport_screenshot"], tools["get_events"]
 
     def viewport_screenshot(width: int = 1280, height: int = 720):
+        """Call the upstream screenshot in render mode; the upstream text replaces this."""
         return shot(mode="render", width=width, height=height)
 
     def get_events(limit: int = 50, since: int = 0):
+        """Call the upstream event read with clear=False; the upstream text replaces this."""
         return events(limit=limit, since=since, clear=False)
 
     viewport_screenshot.__doc__ = (shot.__doc__ or "") + RENDER_NOTE
@@ -293,6 +297,7 @@ def _guarded(name: str, original: Callable, allowed: tuple[str, ...], prefix, ho
 
     @functools.wraps(original)
     def wrapper(*args, **kwargs):
+        """Refuse an action off the allow-list or a mod path outside the root; else call the tool."""
         try:
             bound = signature.bind(*args, **kwargs)
         except TypeError as exc:

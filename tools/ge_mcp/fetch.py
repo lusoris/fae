@@ -109,6 +109,7 @@ def tree_state(checkout: Path, run: Runner) -> tuple[str, set[str]]:
 
 
 def _names(label: str, names: list[str]) -> str:
+    """Format a label with at most MAX_NAMES names and a count of the rest."""
     shown = names[:MAX_NAMES]
     more = f" (+{len(names) - len(shown)} more)" if len(names) > len(shown) else ""
     return f"{label} {shown}{more}"

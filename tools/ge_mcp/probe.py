@@ -24,7 +24,6 @@ import sys
 import time
 from collections.abc import Iterable
 from pathlib import Path
-from types import ModuleType
 
 HERE = Path(__file__).resolve().parent
 ROOT = Path(__file__).resolve().parents[2]
@@ -43,16 +42,10 @@ class ProbeError(Exception):
     """A usage error: tool name off the allow-list, bad --args, bad --timeout, no mcp client."""
 
 
-def _load(name: str) -> ModuleType:
-    spec = importlib.util.spec_from_file_location(f"ge_mcp_{name}", HERE / f"{name}.py")
-    if spec is None or spec.loader is None:
-        raise ImportError(f"cannot load tools/ge_mcp/{name}.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-fetch = _load("fetch")
+# tools/ge_mcp is no package on sys.path: bootstrap fetch.py, then use its load_sibling.
+_FETCH = importlib.util.spec_from_file_location("ge_mcp_fetch", HERE / "fetch.py")
+fetch = importlib.util.module_from_spec(_FETCH)
+_FETCH.loader.exec_module(fetch)
 launch = fetch.load_sibling("launch")
 
 
@@ -82,6 +75,7 @@ def parse_call(name: str, args_json: str, allow: Iterable[str]) -> dict:
 
 
 def _mcp_client() -> tuple:
+    """Import the mcp client classes; raise ProbeError when this python has no mcp package."""
     try:
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
@@ -91,6 +85,7 @@ def _mcp_client() -> tuple:
 
 
 def _hint(tool) -> bool | None:
+    """Return the tool's readOnlyHint, or None when it carries no annotations."""
     return tool.annotations.readOnlyHint if tool.annotations is not None else None
 
 
@@ -162,6 +157,7 @@ def run_probe(client: tuple, call: str | None, arguments: dict, timeout: int) ->
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
+    """Parse --call, --args and --timeout; exit 2 on a usage error."""
     parser = argparse.ArgumentParser(prog="probe.py", description="List and optionally call the ge-mcp launcher tools.")
     parser.add_argument("--call", default=None, help="tool to call after the listing check (default: list only)")
     parser.add_argument("--args", default="{}", help="tool arguments as a JSON object")

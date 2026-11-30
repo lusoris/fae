@@ -60,6 +60,7 @@ def stub_poller(box: pathlib.Path, stop: threading.Event, seen: list[str]) -> No
 
 class StubReplay(unittest.TestCase):
     def setUp(self) -> None:
+        """Skip without the pinned checkout and venv; set up the mailbox folder and the stub poller."""
         self.python = fetch.venv_python(ROOT)
         if not (fetch.checkout_dir(ROOT) / ".git").exists() or not self.python.exists():
             self.skipTest("no upstream checkout or venv under .cache/ge-mcp (run tools/ge_mcp/fetch.py)")
@@ -69,12 +70,14 @@ class StubReplay(unittest.TestCase):
         self.thread = threading.Thread(target=stub_poller, args=(self.box, self.stop, self.seen), daemon=True)
 
     def tearDown(self) -> None:
+        """Stop the stub poller and remove the mailbox folder."""
         self.stop.set()
         if self.thread.is_alive():
             self.thread.join(5)
         self.tmp.cleanup()
 
     def probe(self, *argv: str, appdata: str | None = None) -> tuple[int, dict | None, str]:
+        """Run probe.py under the venv python with AppData on the mailbox; return code, report, stderr."""
         env = {key: value for key, value in os.environ.items() if not key.startswith(("FAE_GE_", "GE_"))}
         env["FAE_GE_APPDATA"] = str(self.box) if appdata is None else appdata
         done = subprocess.run([str(self.python), "-I", str(ROOT / "tools" / "ge_mcp" / "probe.py"), *argv],
@@ -83,6 +86,7 @@ class StubReplay(unittest.TestCase):
         return done.returncode, report, done.stderr
 
     def test_listing_and_ping_through_stub(self) -> None:
+        """The real launcher lists the allow-list and ping_editor reaches the stub mailbox once."""
         self.thread.start()
         rc, report, err = self.probe("--call", "ping_editor")
         self.assertEqual(rc, 0, err)
@@ -92,6 +96,7 @@ class StubReplay(unittest.TestCase):
         self.assertEqual(self.seen, [PING_LUA])
 
     def test_unset_appdata_stops_launcher(self) -> None:
+        """Empty AppData stops the launcher before any tool is listed."""
         self.thread.start()
         rc, report, _ = self.probe("--call", "ping_editor", appdata="")
         self.assertEqual(rc, 1)
@@ -100,6 +105,7 @@ class StubReplay(unittest.TestCase):
         self.assertEqual(self.seen, [])
 
     def test_off_list_tool_never_reaches_mailbox(self) -> None:
+        """Off-list tools exit 2 in the probe and never reach the mailbox."""
         self.thread.start()
         for name in ("run_lua", "batch_ops", "read_script", "list_foliage_layers"):
             with self.subTest(name=name):
@@ -109,6 +115,7 @@ class StubReplay(unittest.TestCase):
         self.assertEqual(self.seen, [])
 
     def test_unanswered_mailbox_ends_on_deadline(self) -> None:
+        """With no poller the call ends on the deadline after a clean listing."""
         rc, report, _ = self.probe("--call", "ping_editor", "--timeout", "5")
         self.assertEqual(rc, 1)
         self.assertEqual(report["problems"], ["timeout after 5 s"])

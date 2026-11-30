@@ -36,7 +36,6 @@ import sys
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from types import ModuleType
 
 HERE = Path(__file__).resolve().parent
 ROOT = Path(__file__).resolve().parents[2]
@@ -66,16 +65,10 @@ class EditorError(Exception):
     """A refusal: settings, checkout, scene, scripts or unit state are wrong."""
 
 
-def _load(name: str) -> ModuleType:
-    spec = importlib.util.spec_from_file_location(f"ge_mcp_{name}", HERE / f"{name}.py")
-    if spec is None or spec.loader is None:
-        raise ImportError(f"cannot load tools/ge_mcp/{name}.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-fetch = _load("fetch")
+# Load fetch.py by path once; fetch.load_sibling is the one loader for the other siblings.
+_FETCH = importlib.util.spec_from_file_location("ge_mcp_fetch", HERE / "fetch.py")
+fetch = importlib.util.module_from_spec(_FETCH)
+_FETCH.loader.exec_module(fetch)
 launch = fetch.load_sibling("launch")
 pinlib = fetch.pinlib
 
@@ -152,6 +145,7 @@ def proton_path(environ: Mapping[str, str], home: Path) -> Path:
 
 
 def _sha(path: Path) -> str | None:
+    """Return the file's sha256, or None when it is missing or a symlink."""
     return pinlib.sha256_file(path) if path.is_file() and not path.is_symlink() else None
 
 
@@ -300,6 +294,7 @@ def cmd_status(environ: Mapping[str, str], root: Path, run: Runner, pin: dict) -
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
+    """Parse the install, start, stop and status commands; exit 2 on a usage error."""
     parser = argparse.ArgumentParser(prog="editor.py", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("install", help="copy the pinned poller and the autoload wrapper into AppData/scripts")
