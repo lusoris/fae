@@ -12,10 +12,12 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import pathlib
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
 
 from tool_loader import load_tool
 
@@ -119,6 +121,16 @@ class NegativeTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(summary, {})
 
+    def test_duplicate_row_exits_two(self) -> None:
+        """A name listed twice is rejected, even when the later row matches the tree."""
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Fixture(pathlib.Path(tmp), FILES, FILES)
+            rows = fixture.receipt.read_text(encoding="utf-8").splitlines()
+            stale = f"{PREFIX}README.md\t1\t{'0' * 64}"
+            fixture.receipt.write_text("\n".join([rows[0], stale, *rows[1:]]) + "\n", encoding="utf-8")
+            code, summary, _ = fixture.run()
+        self.assertEqual((code, summary), (2, {}))
+
     def test_wrong_header_exits_two(self) -> None:
         """A receipt without the reconcile header is rejected."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -154,6 +166,30 @@ class BoundaryTests(unittest.TestCase):
             code, summary, _ = Fixture(pathlib.Path(tmp), {}, {}).run()
         self.assertEqual(code, 0)
         self.assertEqual(summary["members"], 0)
+
+    def test_name_with_line_separator_is_one_row(self) -> None:
+        """A member name holding U+2028 stays one receipt row and matches its file."""
+        files = dict(FILES, **{"notes\u2028b.md": b"b\n"})
+        with tempfile.TemporaryDirectory() as tmp:
+            code, summary, lines = Fixture(pathlib.Path(tmp), files, files).run()
+        self.assertEqual((code, summary.get("matched")), (0, 4))
+        self.assertEqual(lines, [])
+
+    def test_walk_stops_at_bound_before_reading_every_folder(self) -> None:
+        """Past the entry bound the walk stops after the first folder; it never lists the whole tree first."""
+        tree = {f"d{i}/f{j}.md": b"x\n" for i in range(3) for j in range(3)}
+        reads, real = [], os.scandir
+
+        def counting(path="."):
+            reads.append(path)
+            return real(path)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Fixture(pathlib.Path(tmp), {}, tree)
+            with mock.patch.object(check, "MAX_ROWS", 2), mock.patch.object(os, "scandir", counting):
+                code, _, _ = fixture.run()
+        self.assertEqual(code, 2)
+        self.assertEqual(len(reads), 1)
 
     def test_size_change_differs(self) -> None:
         """One byte appended changes the size and is reported as differs."""

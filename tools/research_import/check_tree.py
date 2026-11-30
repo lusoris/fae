@@ -30,22 +30,29 @@ MAX_ROWS = 20_000
 MAX_LISTED = 20
 
 
-def load_reconcile():
-    """Import the sibling reconcile.py from this tracked folder (reused, not copied)."""
+def load_siblings() -> tuple:
+    """Import the sibling reconcile.py and tree_walk.py from this tracked folder (reused, not copied)."""
     sys.path.insert(0, str(HERE))
     try:
         import reconcile  # noqa: PLC0415  (path set above)
+        import tree_walk  # noqa: PLC0415  (path set above)
     finally:
         sys.path.pop(0)
-    return reconcile
+    return reconcile, tree_walk
 
 
-reconcile = load_reconcile()
+reconcile, tree_walk = load_siblings()
 
 
 def read_members(path: pathlib.Path, prefix: str) -> dict:
-    """Return {path below prefix: (bytes, sha256)} from a receipt TSV."""
-    lines = path.read_text(encoding="utf-8").splitlines()
+    """Return {path below prefix: (bytes, sha256)} from a receipt TSV.
+
+    Rows split on the ``\\n`` the writer emits only, so a member name that
+    holds another line-break character stays one row; a repeated name fails.
+    """
+    lines = path.read_text(encoding="utf-8").split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
     if not lines or lines[0] != reconcile.RECEIPT_HEADER:
         raise ValueError(f"{path}: header is not {reconcile.RECEIPT_HEADER!r}")
     if len(lines) - 1 > MAX_ROWS:
@@ -56,6 +63,8 @@ def read_members(path: pathlib.Path, prefix: str) -> dict:
         rel = name[len(prefix):]
         if not name.startswith(prefix) or not rel or not size.isdigit() or len(digest) != 64:
             raise ValueError(f"{path}:{number}: bad row or name outside prefix {prefix!r}")
+        if rel in members:
+            raise ValueError(f"{path}:{number}: duplicate name {name!r}")
         members[rel] = (int(size), digest)
     return members
 
@@ -63,9 +72,7 @@ def read_members(path: pathlib.Path, prefix: str) -> dict:
 def list_tree(tree: pathlib.Path) -> tuple:
     """Return (regular files, symlinks) under ``tree`` as relative POSIX paths."""
     files, links = set(), []
-    for count, path in enumerate(sorted(tree.rglob("*")), 1):
-        if count > MAX_ROWS:
-            raise ValueError(f"{tree}: more than {MAX_ROWS} entries")
+    for path in tree_walk.entries(tree, MAX_ROWS):
         rel = path.relative_to(tree).as_posix()
         if path.is_symlink():
             links.append(rel)

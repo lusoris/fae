@@ -12,10 +12,12 @@ tree, symlink, oversize file, private extra terms, masking).
 from __future__ import annotations
 
 import io
+import os
 import pathlib
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
 
 from tool_loader import load_tool
 
@@ -148,7 +150,60 @@ class BoundaryTests(unittest.TestCase):
         compiled = scan.compile_patterns(merged)
         hits = scan.scan_text("f.md", "Zebedee wrote to mailbox-7 and " + PLANTED["email"] + "\n", compiled)
         self.assertEqual(sorted(h[0] for h in hits), ["email", "email", "person"])
-        self.assertEqual(scan.PATTERNS["email"], merged["email"].split("|mailbox")[0])
+        self.assertEqual(merged[:len(scan.PATTERNS)], list(scan.PATTERNS.items()))
+        self.assertEqual(merged[len(scan.PATTERNS):], [("person", "(?i)zebedee"), ("email", "mailbox-\\d+")])
+
+    def test_extra_rules_compile_independently(self) -> None:
+        """Two extra rules of one class keep their own groups, so the second backreference still matches."""
+        with tempfile.TemporaryDirectory() as tmp:
+            extra = pathlib.Path(tmp, "extra.tsv")
+            extra.write_text("pair\t(ab)\\1\npair\t(cd)\\1\n", encoding="utf-8")
+            compiled = scan.compile_patterns(scan.merge_extra(scan.PATTERNS, scan.load_extra(extra)))
+        hits = scan.scan_text("f.md", "abab and cdcd\n", compiled)
+        self.assertEqual([h[0] for h in hits], ["pair", "pair"])
+
+    def test_list_files_stops_at_bound_before_reading_every_folder(self) -> None:
+        """Past the file bound the listing stops after the first folder; it never sorts the whole tree first."""
+        reads, real = [], os.scandir
+
+        def counting(path="."):
+            reads.append(path)
+            return real(path)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for i in range(3):
+                pathlib.Path(tmp, f"d{i}").mkdir()
+                for j in range(3):
+                    pathlib.Path(tmp, f"d{i}", f"f{j}.md").write_text("x\n", encoding="utf-8")
+            with mock.patch.object(scan, "MAX_FILES", 2), mock.patch.object(os, "scandir", counting):
+                with self.assertRaises(ValueError):
+                    scan.list_files(pathlib.Path(tmp))
+        self.assertEqual(len(reads), 1)
+
+    @unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() != 0,
+                         "needs a non-root POSIX user: root reads mode-000 folders, Windows has no chmod 0")
+    def test_unreadable_folder_exits_two(self) -> None:
+        """A folder the scanner cannot read is a read error (exit 2), never a clean pass."""
+        with tempfile.TemporaryDirectory() as tmp:
+            locked = pathlib.Path(tmp, "locked")
+            locked.mkdir()
+            (locked / "a.md").write_text(PLANTED["email"], encoding="utf-8")
+            locked.chmod(0)
+            try:
+                code, _, stderr = run_main(["--tree", tmp])
+            finally:
+                locked.chmod(0o700)
+        self.assertEqual(code, 2)
+        self.assertIn("content_scan:", stderr)
+
+    def test_term_spanning_lines_is_caught(self) -> None:
+        """A private term split across a line break is caught at the line where it starts."""
+        with tempfile.TemporaryDirectory() as tmp:
+            extra = pathlib.Path(tmp, "extra.tsv")
+            extra.write_text("person\tAlfa\\s+Bravo\n", encoding="utf-8")
+            compiled = scan.compile_patterns(scan.merge_extra(scan.PATTERNS, scan.load_extra(extra)))
+        hits = scan.scan_text("f.md", "intro\nAlfa\nBravo wrote\n\n  local fun" + "ction f(x)\n", compiled)
+        self.assertEqual([(h[0], h[2]) for h in hits], [("person", 2), ("lua_code", 5)])
 
     def test_sensitive_match_is_masked(self) -> None:
         """A sensitive match prints its first 3 characters and length only."""
