@@ -6,7 +6,9 @@ A tag or a branch can move to other code after review; a 40-character commit
 id cannot. Each `uses:` line under .github/workflows names either a local
 action (`./...`) or `owner/repo[/path]@<40 lowercase hex>` followed by a
 version comment such as `# v7.0.1`. The reader is an allow-list: any other
-shape is a fault. Planted lines show each refusal.
+shape is a fault, and so is any other spelling of a `uses` key (quoted, in a
+flow mapping, with the value on the next line, escaped or as a complex key).
+Comment lines are skipped. Planted lines show each refusal.
 """
 
 from __future__ import annotations
@@ -20,9 +22,26 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 USES = re.compile(r"^\s*(?:-\s+)?uses:\s*(?P<ref>\S+)(?P<rest>.*)$")
 PINNED = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$")
 VERSION_COMMENT = re.compile(r"^\s+#\s+v\d+(?:\.\d+)*\S*$")
+OTHER_USES = re.compile(r"""\buses\b["']?\s*:""")
+ESCAPED_KEY = re.compile(r"""(?:^\s*(?:-\s+)?|[{,]\s*)"[^"\n]*\\[^"\n]*"\s*:""")
+COMPLEX_KEY = re.compile(r"^\s*(?:-\s+)?\?(?:\s|$)")
+COMMENT = re.compile(r"^\s*#")
 MAX_FILES = 64
 MAX_LINES = 5000
 PIN = "3d3c42e5aac5ba805825da76410c181273ba90b1"
+
+
+def workflow_files() -> list[pathlib.Path]:
+    """Return the workflow files of this repository; more than MAX_FILES is an error, not a silent cut."""
+    files = sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")])
+    if len(files) > MAX_FILES:
+        raise ValueError(f"{len(files)} workflow files, more than the bound of {MAX_FILES}")
+    return files
+
+
+def unsupported_uses(line: str) -> bool:
+    """Return whether a line that is not a plain `uses:` line still names or may hide a `uses` key."""
+    return bool(OTHER_USES.search(line) or ESCAPED_KEY.search(line) or COMPLEX_KEY.match(line))
 
 
 def pin_faults(text: str, name: str) -> tuple[list[str], int]:
@@ -33,8 +52,13 @@ def pin_faults(text: str, name: str) -> tuple[list[str], int]:
     faults = []
     count = 0
     for number, line in enumerate(lines, start=1):
+        if COMMENT.match(line):
+            continue
         match = USES.match(line)
         if match is None:
+            if unsupported_uses(line):
+                faults.append(f"{name}:{number}: unsupported uses form; "
+                              "write `uses: owner/repo@<commit>  # v<version>`")
             continue
         count += 1
         ref = match["ref"]
@@ -52,9 +76,8 @@ class WorkflowPinTest(unittest.TestCase):
 
     def test_every_workflow_action_is_pinned(self) -> None:
         """Every workflow of this repository passes, and holds at least one uses: line."""
-        files = sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")])
+        files = workflow_files()
         self.assertTrue(files, "no workflow files found")
-        self.assertLessEqual(len(files), MAX_FILES)
         faults: list[str] = []
         total = 0
         for path in files:
@@ -107,6 +130,31 @@ class WorkflowPinTest(unittest.TestCase):
         faults, count = pin_faults(at_bound + "\n", "edge.yml")
         self.assertEqual((len(faults), count), (1, 0))
         self.assertIn("more than the bound", faults[0])
+
+    def test_other_uses_forms_are_refused(self) -> None:
+        """A quoted, flow-mapped, split, spaced, escaped or complex `uses` key is a fault next to a pinned line."""
+        pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
+        for form in ('      - "uses": actions/checkout@v7', "      - {uses: actions/checkout@v7}",
+                     f"      - {{uses: actions/checkout@{PIN}}}  # v7.0.1", "      - 'uses': actions/checkout@v7",
+                     "      - !!str uses: actions/checkout@v7", "      - uses:\n          actions/checkout@v7",
+                     "      - uses : actions/checkout@v7", r'      - "\u0075ses": actions/checkout@v7',
+                     "      - ? uses\n        : actions/checkout@v7"):
+            with self.subTest(form=form):
+                faults, count = pin_faults(form + "\n" + pinned, "bad.yml")
+                self.assertEqual(count, 1)
+                self.assertEqual(len(faults), 1, faults)
+                self.assertIn("unsupported uses form", faults[0])
+
+    def test_prose_and_comments_naming_uses_pass(self) -> None:
+        """A step name using the word and a comment line holding `uses:` are no fault."""
+        text = ("      - name: Show which runner the job uses\n"
+                "        # uses: actions/checkout@v7 was the old line\n"
+                f"        uses: actions/checkout@{PIN}  # v7.0.1\n")
+        self.assertEqual(pin_faults(text, "ok.yml"), ([], 1))
+
+    def test_workflow_file_bound(self) -> None:
+        """The workflow list of this repository stays within MAX_FILES."""
+        self.assertLessEqual(len(workflow_files()), MAX_FILES)
 
 
 if __name__ == "__main__":

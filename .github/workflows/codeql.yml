@@ -7,16 +7,18 @@
 # extractor. Both jobs are required checks in the declared branch ruleset
 # (.github/rulesets/main.json, rendered by praetorctl sync). The workflow
 # takes the hosted gate shape of the REUSE workflow: it runs on pull requests
-# to main once they are ready for review (a draft stops in the first step), on
-# merge groups, on every main commit and once a week.
+# to main and lts-* branches once they are ready for review (a draft stops in
+# the first step), on merge groups, on every main and lts-* commit and once a
+# week. The branch filters cover every ruleset branch
+# (tests/test_required_triggers.py).
 name: Code scanning
 
 'on':
   pull_request:
-    branches: ['main']
+    branches: ['main', 'lts-*']
     types: [opened, synchronize, reopened, ready_for_review]
   push:
-    branches: ['main']
+    branches: ['main', 'lts-*']
   merge_group:
     types: [checks_requested]
   schedule:
