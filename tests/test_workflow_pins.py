@@ -9,14 +9,15 @@ local action's action.yml or action.yaml under .github/actions names either
 `# v7.0.1`, or a local action or workflow inside those two folders, whose own
 `uses:` lines this test reads too. The reader is an allow-list: any other
 shape is a fault, and so is any other spelling of a `uses` key (quoted, in a
-flow mapping, with the value on the next line, escaped, as a complex key or as
-an alias). Comment lines, the body of a `|` or `>` block scalar and a line
-that holds one complete key or value (plain, quoted, an empty flow mapping or a
-one-line flow list of names) are not read for keys. The first line the reader
-cannot read that way may open a quote or a flow node that ends on a later
-line, so it ends these exemptions for the rest of the file: from there every
-line is read, and so is a comment line that holds a quote. Planted lines show
-each refusal.
+flow mapping, with the value on the next line, escaped, as a complex key with
+or without properties or in flow, or as an alias). Comment lines, the body of a
+`|` or `>` block scalar (with or without an indentation digit or properties)
+and a line that holds one complete key or value (plain, quoted, an empty flow
+mapping or a one-line flow list of names) are not read for keys. The first line
+the reader cannot read that way may open a quote or a flow node that ends on a
+later line, so it ends these exemptions for the rest of the file: from there
+every line is read, and so is a comment line that holds a quote. Planted lines
+show each refusal.
 """
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ PINNED = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_./-]+)?@[0-
 VERSION_COMMENT = re.compile(r"^\s+#\s+v\d+(?:\.\d+)*\S*$")
 OTHER_USES = re.compile(r"""\buses\b["']?\s*:""")
 ESCAPED_KEY = re.compile(r"""(?:^\s*(?:-\s+)*|[{,\[]\s*)(?:[!&]\S*\s+)*"[^"\n]*\\[^"\n]*"\s*:""")
-COMPLEX_KEY = re.compile(r"^\s*(?:-\s+)?\?(?:\s|$)")
+COMPLEX_KEY = re.compile(r"(?:^\s*(?:-\s+)*|[{,\[]\s*)(?:[!&]\S*\s+)*\?")
 ALIAS_KEY = re.compile(r"""(?:^\s*(?:-\s+)*|[{,\[]\s*)\*[^\s\[\]{},]+\s*:""")
 SQ = r"'(?:[^'\n]|'')*'"
 DQ = r'"(?:[^"\\\n]|\\.)*"'
@@ -45,7 +46,10 @@ FLOW_ITEM = rf"(?:{SQ}|{DQ}|{FLOW_PLAIN})"
 VALUE = rf"(?:{SQ}|{DQ}|\[\s*(?:{FLOW_ITEM}\s*(?:,\s*{FLOW_ITEM}\s*)*)?\]|\{{\s*\}}|{PLAIN})"
 KEY = r"""(?:(?!uses:)[A-Za-z0-9_-]+|'(?!uses')[A-Za-z0-9_-]+'|"(?!uses")[A-Za-z0-9_-]+")"""
 NODE = re.compile(rf"^ *(?:-\s+)*(?:{KEY}:(?:\s+{VALUE})?|{VALUE})(?:\s+#.*)?\s*$")
-BLOCK = re.compile(r"^ *(?:-\s+)*(?!uses:)(?P<key>[A-Za-z0-9_-]+):\s+(?:[!&]\S*\s+)*[|>][+-]?(?:\s+#.*)?\s*$")
+BLOCK_HEADER = r"[|>](?:[1-9][+-]?|[+-][1-9]?)?"
+BLOCK = re.compile(
+    rf"^ *(?:-\s+)*(?!uses:)(?P<key>[A-Za-z0-9_-]+):\s+(?:[!&]\S*\s+)*(?P<header>{BLOCK_HEADER})(?:\s+#.*)?\s*$"
+)
 OPENERS = re.compile(r"""['"\[{]""")
 QUOTE = re.compile(r"""['"]""")
 SEGMENT = r"[A-Za-z0-9_-][A-Za-z0-9_.-]*"
@@ -75,15 +79,16 @@ def action_files(root: pathlib.Path = ACTIONS) -> list[pathlib.Path]:
 
 def unsupported_uses(line: str) -> bool:
     """Return whether a line that is not a plain `uses:` line still names or may hide a `uses` key."""
-    return bool(OTHER_USES.search(line) or ESCAPED_KEY.search(line) or COMPLEX_KEY.match(line)
+    return bool(OTHER_USES.search(line) or ESCAPED_KEY.search(line) or COMPLEX_KEY.search(line)
                 or ALIAS_KEY.search(line))
 
 
-def body_end(lines: list[str], start: int, column: int) -> int:
+def body_end(lines: list[str], start: int, column: int, step: int = 0) -> int:
     """Return the index of the first line after a block scalar body that starts at index start under a key at column.
 
-    The body ends at the first non-blank line indented to the key's column or less, or less than its first line."""
-    content = 0
+    The body ends at the first non-blank line indented to the key's column or less, or below its explicit step or first
+    line."""
+    content = column + step if step else 0
     for index in range(start, len(lines)):
         line = lines[index]
         if not line.strip():
@@ -102,7 +107,7 @@ def line_fault(line: str, closed: bool) -> bool:
     After that, a comment line may close an open quote, so one that holds a quote is read too."""
     if COMMENT.match(line):
         return not closed and bool(QUOTE.search(line)) and unsupported_uses(line)
-    if closed and NODE.match(line):
+    if closed and (NODE.match(line) or BLOCK.match(line)):
         return False
     return unsupported_uses(line)
 
@@ -140,7 +145,8 @@ def pin_faults(text: str, name: str) -> tuple[list[str], int]:
             faults.append(f"{name}:{number}: unsupported uses form; write `uses: owner/repo@<commit>  # v<version>`")
         block = BLOCK.match(line) if closed else None
         if block is not None:
-            skip = body_end(lines, number, block.start("key"))
+            step = next((int(ch) for ch in block["header"] if ch.isdigit()), 0)
+            skip = body_end(lines, number, block.start("key"), step)
         elif closed and not COMMENT.match(line) and not NODE.match(line) and OPENERS.search(line):
             closed = False
     return faults, count
@@ -248,15 +254,21 @@ class WorkflowPinTest(unittest.TestCase):
         self.assertIn("more than the bound", faults[0])
 
     def test_other_uses_forms_are_refused(self) -> None:
-        """A quoted, flow-mapped, split, spaced, escaped (also tagged, anchored or listed) or complex `uses` key is a
-        fault next to a pinned line."""
+        """A quoted, flow-mapped, split, spaced, escaped or complex `uses` key (also with properties, nested dashes
+        or in flow) is a fault next to a pinned line."""
         pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
         for form in ('      - "uses": actions/checkout@v7', "      - {uses: actions/checkout@v7}",
                      f"      - {{uses: actions/checkout@{PIN}}}  # v7.0.1", "      - 'uses': actions/checkout@v7",
                      "      - !!str uses: actions/checkout@v7", "      - uses:\n          actions/checkout@v7",
                      "      - uses : actions/checkout@v7", r'      - "\u0075ses": actions/checkout@v7',
                      r'      - !!str "\u0075ses": actions/checkout@v7', r'      - &k "\u0075ses": actions/checkout@v7',
-                     r'      - ["\u0075ses": actions/checkout@v7]', "      - ? uses\n        : actions/checkout@v7"):
+                     r'      - ["\u0075ses": actions/checkout@v7]', "      - ? uses\n        : actions/checkout@v7",
+                     "      - &s ? uses\n        : actions/checkout@v7",
+                     "      - !!map ? |-\n          uses\n        : actions/checkout@v7",
+                     r'      - {? "\u0075ses": actions/checkout@v7}',
+                     r'      - {?"\u0075ses": actions/checkout@v7}',
+                     "      - [? uses\n        : actions/checkout@v7]",
+                     "      - - ? uses\n          : actions/checkout@v7"):
             with self.subTest(form=form):
                 faults, count = pin_faults(form + "\n" + pinned, "bad.yml")
                 self.assertEqual(count, 1)
@@ -288,6 +300,8 @@ class WorkflowPinTest(unittest.TestCase):
         for extra in ("      - run: |\n          echo 'uses: actions/checkout@v7'\n",
                       "      - run: |\n          uses: actions/checkout@v7\n\n          echo done\n",
                       "      - run: >-  # folded\n          uses: actions/checkout@v7\n",
+                      "      - run: |2  # uses: actions/checkout@v7\n            echo a\n"
+                      "          uses: actions/checkout@v7\n",
                       "      - name: 'list uses: entries'\n        run: true\n",
                       '      - name: "list \\"uses\\": entries"\n',
                       "      - run: make  # uses: entries\n",
@@ -296,15 +310,16 @@ class WorkflowPinTest(unittest.TestCase):
                 self.assertEqual(pin_faults(pinned + extra + pinned, "ok.yml"), ([], 2))
 
     def test_skipped_text_ends_where_yaml_ends_it(self) -> None:
-        """A block scalar ends at its key's column or at a line shallower than its first line; a `uses` key opens
-        no skipped body."""
+        """A block scalar ends at its key's column, below an explicit indent digit or below its first line; a `uses`
+        key opens no skipped body."""
         pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
         late = "bad.yml:4: actions/checkout@v7 is not pinned to a full commit id"
+        early = "bad.yml:3: actions/checkout@v7 is not pinned to a full commit id"
         cases = (("      - run: |\n          echo a\n        uses: actions/checkout@v7\n", ([late], 2)),
                  ("      - run: |\n            echo a\n          uses: actions/checkout@v7\n", ([late], 2)),
+                 ("      - run: |4\n          uses: actions/checkout@v7\n", ([early], 2)),
                  ("      - uses: |\n          uses: actions/checkout@v7\n",
-                  (["bad.yml:2: | is not pinned to a full commit id",
-                    "bad.yml:3: actions/checkout@v7 is not pinned to a full commit id"], 3)))
+                  (["bad.yml:2: | is not pinned to a full commit id", early], 3)))
         for text, want in cases:
             with self.subTest(text=text):
                 self.assertEqual(pin_faults(pinned + text, "bad.yml"), want)
