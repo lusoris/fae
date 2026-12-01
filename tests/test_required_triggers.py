@@ -44,6 +44,7 @@ FLOW_ITEM = re.compile(r"""^(?P<quote>['"]?)(?P<value>!?[A-Za-z0-9_.*/-]+)(?P=qu
 GROUP = re.compile(r"^  group:(?P<rest>.*)$")
 GROUP_KEYS = ("github.event.pull_request.number", "github.event.pull_request.head.sha")
 LITERAL = re.compile(r"'(?:[^']|'')*'")
+DOUBLE_QUOTED = re.compile(r'"[^"]*"')
 REQUIRED_TYPES = ("opened", "synchronize", "reopened", "ready_for_review", "edited")
 UNTYPED = "pull_request lists no types; the default types miss ready_for_review, edited"
 MAX_RULES = 64
@@ -222,13 +223,17 @@ def group_faults(text: str, name: str) -> list[str]:
     """Return why the concurrency group of a workflow may let one pull request's run cancel another's.
 
     Each key counts only as a whole name inside a `${{ }}` expression, outside its string literals: literal text
-    outside an expression is the same for every pull request."""
+    outside an expression is the same for every pull request. GitHub expressions quote strings with single quotes
+    and throw an error on a double-quoted one (Actions expressions reference, Literals), so that is a fault too."""
     group = concurrency_group(text.splitlines())
     if group is None:
         return [f"{name}: no top-level concurrency group; name the pull request number and head commit"]
-    refs = " ".join(LITERAL.sub("''", span) for span in EXPRESSION.findall(group))
-    return [f"{name}: concurrency group misses {key}" for key in GROUP_KEYS
-            if not re.search(rf"(?<![\w.-]){re.escape(key)}(?![\w.-])", refs)]
+    spans = [LITERAL.sub("''", span) for span in EXPRESSION.findall(group)]
+    double = f"{name}: concurrency group expression holds a double-quoted string, which GitHub refuses"
+    faults = [double] if any('"' in span for span in spans) else []
+    refs = " ".join(DOUBLE_QUOTED.sub('""', span) for span in spans)
+    return faults + [f"{name}: concurrency group misses {key}" for key in GROUP_KEYS
+                     if not re.search(rf"(?<![\w.-]){re.escape(key)}(?![\w.-])", refs)]
 
 
 TYPES = "    types: [opened, synchronize, reopened, ready_for_review, edited]"
@@ -346,6 +351,22 @@ class RequiredTriggerTest(unittest.TestCase):
                  ("${{ github.event.pull_request.numbers }}-${{ github.event.pull_request.head.sha }}", [number]),
                  ("${{ github.workflow }}-${{ format('{0}-{1}', github.event.pull_request.number, "
                   "github.event.pull_request.head.sha) }}", []))
+        for group, want in cases:
+            with self.subTest(group=group):
+                self.assertEqual(group_faults(f"{GOOD}concurrency:\n  group: {group}\n", "bad.yml"), want)
+
+    def test_double_quoted_strings_in_group_expressions_are_refused(self) -> None:
+        """GitHub throws an error on a double-quoted string inside an expression, so the group check faults it and
+        counts no key inside it; a double quote inside a single-quoted literal or outside the expression passes."""
+        quoted = "bad.yml: concurrency group expression holds a double-quoted string, which GitHub refuses"
+        number = "bad.yml: concurrency group misses github.event.pull_request.number"
+        cases = (('${{ "github.event.pull_request.number" }}-${{ github.event.pull_request.head.sha }}',
+                  [quoted, number]),
+                 ('${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}-${{ "x" }}',
+                  [quoted]),
+                 ("${{ format('\"{0}\"-{1}', github.event.pull_request.number, "
+                  "github.event.pull_request.head.sha) }}", []),
+                 ('"${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}"', []))
         for group, want in cases:
             with self.subTest(group=group):
                 self.assertEqual(group_faults(f"{GOOD}concurrency:\n  group: {group}\n", "bad.yml"), want)
