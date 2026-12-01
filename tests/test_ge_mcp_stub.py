@@ -65,16 +65,16 @@ class StubReplay(unittest.TestCase):
         if not (fetch.checkout_dir(ROOT) / ".git").exists() or not self.python.exists():
             self.skipTest("no upstream checkout or venv under .cache/ge-mcp (run tools/ge_mcp/fetch.py)")
         self.tmp = tempfile.TemporaryDirectory(prefix="ge-stub-")
+        self.addCleanup(self.tmp.cleanup)
         self.box = pathlib.Path(self.tmp.name)
         self.stop, self.seen = threading.Event(), []
         self.thread = threading.Thread(target=stub_poller, args=(self.box, self.stop, self.seen), daemon=True)
 
     def tearDown(self) -> None:
-        """Stop the stub poller and remove the mailbox folder."""
+        """Stop the stub poller."""
         self.stop.set()
         if self.thread.is_alive():
             self.thread.join(5)
-        self.tmp.cleanup()
 
     def probe(self, *argv: str, appdata: str | None = None) -> tuple[int, dict | None, str]:
         """Run probe.py under the venv python with AppData on the mailbox; return code, report, stderr."""

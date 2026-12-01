@@ -19,6 +19,7 @@ import asyncio
 import builtins
 import importlib.util
 import json
+import math
 import os
 import re
 import sys
@@ -35,19 +36,28 @@ if GROUP is None:
 HERE = Path(__file__).resolve().parent
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_TIMEOUT = 30
-MAX_LEAVES = 100
 # Upstream tools report a failure in the result text, not as an MCP error:
 # a leading [ERR], [ERROR] or [BLOCKED] tag; the same tag on the line after
 # a leading [OK] (helpers.call_helper and snippets.py prefix the Lua
-# helper's own "[ERR] ..." reply that way); or a line that opens with one of
-# the pinned code's no-answer sentences (bridge.py deadline, core.py ping,
-# scene.py save check, the scene-filename lookups and the scene-file read
-# in hygiene.py, terrain.py and fields.py).
+# helper's own "[ERR] ..." reply that way); one of the untagged failure
+# heads from get_events (core.py) or read_log (vision.py) at the start of
+# that text (never on later lines, which hold raw editor log lines); or a
+# line that opens with one of the pinned code's no-answer sentences
+# (bridge.py deadline, core.py ping, scene.py save check, the
+# scene-filename lookups and the scene-file read in hygiene.py, terrain.py
+# and fields.py).
 RESULT_ERROR_TAGS = ("[ERR]", "[ERROR]", "[BLOCKED]")
 RESULT_OK_TAG = "[OK]"
+RESULT_FAIL_HEADS = (
+    "Could not read events (is the poller loaded?).",
+    "Unexpected event payload:",
+    "Event capture is NOT armed in the poller",
+    "editor_log.txt not found at ",
+)
 RESULT_NO_ANSWER = re.compile(r"^(?:No response within \d+s\.|Bridge not (?:responding|answering)\b"
                               r"|Could not get the scene filename from the editor\."
-                              r"|Scene file not found on disk: |Failed to parse map i3d: )", re.M)
+                              r"|Scene file not found on disk: |Failed to parse map i3d: )", re.MULTILINE)
+NONFINITE_ERR = "--args holds NaN or Infinity; JSON numbers must be finite"
 
 
 class ProbeError(Exception):
@@ -59,6 +69,7 @@ _FETCH = importlib.util.spec_from_file_location("ge_mcp_fetch", HERE / "fetch.py
 fetch = importlib.util.module_from_spec(_FETCH)
 _FETCH.loader.exec_module(fetch)
 launch = fetch.load_sibling("launch")
+MAX_LEAVES = launch.MAX_LEAVES
 
 
 def check_listing(tools: list[tuple[str, bool | None]], allow: Iterable[str]) -> list[str]:
@@ -73,12 +84,25 @@ def check_listing(tools: list[tuple[str, bool | None]], allow: Iterable[str]) ->
     return problems
 
 
+def _reject_constant(_token: str) -> float:
+    """Refuse JSON NaN, Infinity and -Infinity tokens in --args."""
+    raise ProbeError(NONFINITE_ERR)
+
+
+def _finite_float(raw: str) -> float:
+    """Decode one JSON float token; refuse a number that overflows to Infinity."""
+    value = float(raw)
+    if not math.isfinite(value):
+        raise ProbeError(NONFINITE_ERR)
+    return value
+
+
 def parse_call(name: str, args_json: str, allow: Iterable[str]) -> dict:
-    """Refuse a tool off the allow-list; decode ``args_json`` to a JSON object."""
+    """Refuse a tool off the allow-list or non-finite numbers; decode ``args_json`` to a JSON object."""
     if name not in set(allow):
         raise ProbeError(f"{name} is not on the fae allow-list")
     try:
-        arguments = json.loads(args_json)
+        arguments = json.loads(args_json, parse_constant=_reject_constant, parse_float=_finite_float)
     except ValueError as exc:
         raise ProbeError(f"--args is not valid JSON: {exc}") from exc
     if not isinstance(arguments, dict):
@@ -123,8 +147,9 @@ async def _session(client: tuple, call: str | None, arguments: dict, report: dic
 def result_failed(text: str | None) -> bool:
     """True when the tool's text says it failed.
 
-    That is an upstream error tag first, an error tag on the line after a
-    leading ``[OK]`` line, or a line that opens with a no-answer sentence.
+    That is an upstream error tag or untagged failure head first (or right
+    after a leading ``[OK]`` line), or a line that opens with a no-answer
+    sentence.
     """
     if text is None:
         return False
@@ -132,7 +157,11 @@ def result_failed(text: str | None) -> bool:
     first, _, rest = head.partition("\n")
     if first.strip() == RESULT_OK_TAG:
         head = rest.lstrip()
-    return head.startswith(RESULT_ERROR_TAGS) or RESULT_NO_ANSWER.search(text) is not None
+    return (
+        head.startswith(RESULT_ERROR_TAGS)
+        or head.startswith(RESULT_FAIL_HEADS)
+        or RESULT_NO_ANSWER.search(text) is not None
+    )
 
 
 def leaves(exc: BaseException) -> list[BaseException]:
@@ -152,7 +181,7 @@ def leaves(exc: BaseException) -> list[BaseException]:
 def failure(exc: BaseException, timeout: int, elapsed: float) -> list[str]:
     """Name a session failure: a timeout when the deadline passed or a leaf is a timeout, else each leaf."""
     found = leaves(exc)
-    if elapsed >= timeout or any(isinstance(leaf, TimeoutError) for leaf in found):
+    if elapsed >= timeout or any(isinstance(leaf, (TimeoutError, asyncio.TimeoutError)) for leaf in found):
         return [f"timeout after {timeout} s"]
     named = [f"session failed: {type(leaf).__name__}: {leaf}" for leaf in found]
     return named or [f"session failed: {type(exc).__name__}: {exc} (nested past {MAX_LEAVES} levels)"]
@@ -174,30 +203,6 @@ def run_probe(client: tuple, call: str | None, arguments: dict, timeout: int) ->
     report["result_failed"] = result_failed(report["result_text"])
     report["ok"] = not report["problems"] and not report["is_error"] and not report["result_failed"]
     return report
-
-
-def mask_json(value, home_re: re.Pattern[str]):
-    """Return a copy of a decoded JSON value with every string in it, keys included, masked.
-
-    Walks containers without recursion and gives up after MAX_LEAVES of them,
-    returning a marker instead of a partly masked value.
-    """
-    top = [value]
-    stack: list = [top]
-    for _ in range(MAX_LEAVES):
-        if not stack:
-            break
-        box = stack.pop()
-        for key, item in list(box.items() if isinstance(box, dict) else enumerate(box)):
-            if isinstance(item, str):
-                box[key] = launch.mask(item, home_re)
-            elif isinstance(item, dict):
-                box[key] = {launch.mask(str(name), home_re): inner for name, inner in item.items()}
-                stack.append(box[key])
-            elif isinstance(item, list):
-                box[key] = list(item)
-                stack.append(box[key])
-    return f"<masked: nested past {MAX_LEAVES} containers>" if stack else top[0]
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -223,7 +228,7 @@ def main(argv: list[str] | None = None) -> int:
     report = run_probe(client, args.call, arguments, args.timeout)
     home_re = launch.home_pattern(Path.home())
     report["problems"] = [launch.mask(problem, home_re) for problem in report["problems"]]
-    report["arguments"] = mask_json(report["arguments"], home_re)
+    report["arguments"] = launch.mask_json(report["arguments"], home_re)
     if report["result_text"] is not None:
         report["result_text"] = launch.mask(report["result_text"], home_re)
     print(json.dumps(report, indent=2, sort_keys=True))

@@ -779,9 +779,9 @@ class Lifecycle(Fixture):
         """The runtime folder is /run/user/<uid>; a platform without a POSIX uid is refused."""
         if hasattr(os, "getuid"):
             self.assertEqual(editor.user_runtime(), pathlib.Path("/run/user") / str(os.getuid()))
-        with mock.patch.object(editor.os, "getuid", None, create=True):
-            with self.assertRaisesRegex(editor.EditorError, "POSIX user id"):
-                editor.user_runtime()
+        with mock.patch.object(editor.os, "getuid", None, create=True), \
+                self.assertRaisesRegex(editor.EditorError, "POSIX user id"):
+            editor.user_runtime()
 
     def test_stop_runs_without_a_pin(self) -> None:
         """stop needs no pin.json, so a missing pin never keeps the editor running."""
@@ -856,6 +856,26 @@ class Failures(Fixture):
         self.assertNotIn(str(self.base), self.raw)
         scripts = self.appdata / "scripts"
         self.assertEqual(sorted(path.name for path in scripts.iterdir()), ["ge_mcp_poller.lua"])
+
+    def test_masks_non_ascii_and_wine_home_before_json(self) -> None:
+        """main masks the report before JSON encoding, so non-ASCII and Wine backslash home paths become ~."""
+        home = self.base / "home" / "renée"
+        wine_home = "Z:" + str(home).replace("/", "\\") + "\\repo\\s.i3d"
+        linux_home = f"{home}/repo/s.i3d"
+
+        def failing(argv, cwd, timeout):
+            """Fail with an error holding both the Linux and the Wine backslash forms of the non-ASCII home."""
+            raise OSError(f"cannot open {linux_home} or {wine_home}")
+
+        rc, report = self.main(["stop"], run=failing, home=home)
+        self.assertEqual(rc, 1)
+        self.assertFalse(report["ok"])
+        self.assertNotIn("renée", report["error"])
+        self.assertNotIn(str(self.base), report["error"])
+        self.assertNotIn("ren\\u00e9e", self.raw)
+        self.assertNotIn(str(self.base), self.raw)
+        self.assertIn("~/repo/s.i3d", report["error"])
+        self.assertIn("~\\repo\\s.i3d", report["error"])
 
     def test_systemctl_timeout_is_a_json_refusal(self) -> None:
         """A systemctl call past its deadline is a JSON refusal, not a traceback."""
@@ -938,6 +958,16 @@ class StatusStop(Fixture):
         self.log.write_text(OLD_ARMED + "\n" + "y" * BIG + "\n" + STOPPED + "\n", encoding="utf-8")
         rc, report = self.main(["status"], run=Units(active=True))
         self.assertEqual((rc, report["last_armed"]), (0, STOPPED))
+
+    def test_status_refuses_directory_log(self) -> None:
+        """When editor_log.txt is a folder (IsADirectoryError), status exits 1 with ok false, not last_armed null."""
+        self.log.unlink()
+        self.log.mkdir()
+        rc, report = self.main(["status"], run=Units(active=True))
+        self.assertEqual(rc, 1)
+        self.assertFalse(report["ok"])
+        self.assertNotIn("last_armed", report)
+        self.assertTrue(report["error"])
 
     def test_stop(self) -> None:
         """Stop stops the unit, checks it is gone and reports that it was active."""

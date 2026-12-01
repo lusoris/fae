@@ -28,7 +28,9 @@ import py_compile
 import stat
 import sys
 import tempfile
+import types
 import unittest
+from unittest import mock
 
 from tool_loader import ROOT, load_tool
 
@@ -133,10 +135,11 @@ def list_splines(query=""):
 def spline_info(spline):
     return call_helper("splineInfo", spline)
 ''',
-    "terrain": '''from ..bridge import bridge
+    "terrain": '''from ..bridge import bridge, TOOL_CALLS
 
 
 def terrain_stats(spline, step=2.0):
+    TOOL_CALLS.append(("terrain_stats", spline, step))
     return f"terrain_stats spline={spline} step={step}"
 
 
@@ -229,6 +232,16 @@ class FakeServer:
         return decorate
 
 
+def _restore_bytecode(flag: bool) -> None:
+    """Restore sys.dont_write_bytecode to ``flag``."""
+    sys.dont_write_bytecode = flag
+
+
+def _restore_path(saved: list[str]) -> None:
+    """Restore sys.path in place from ``saved``."""
+    sys.path[:] = saved
+
+
 class Fixture(unittest.TestCase):
     """Fake tree, fake home with the repo root inside it, fake Wine prefix."""
 
@@ -236,9 +249,12 @@ class Fixture(unittest.TestCase):
         """Build the fake tree, a home holding the repo root and a Wine prefix with c: and z: links."""
         drop_ge_modules()
         self.saved_path = list(sys.path)
+        self.addCleanup(_restore_path, self.saved_path)
         self.saved_no_pyc = sys.dont_write_bytecode
+        self.addCleanup(_restore_bytecode, self.saved_no_pyc)
         sys.dont_write_bytecode = True
         self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
         self.base = pathlib.Path(self.tmp.name).resolve()
         self.src = write_tree(self.base, GROUPS)
         self.home = self.base / "home" / "user"
@@ -257,11 +273,8 @@ class Fixture(unittest.TestCase):
             self.skipTest(f"symlinks unavailable here, the Wine prefix fixture needs them: {exc}")
 
     def tearDown(self) -> None:
-        """Forget the fake modules and restore sys.path and the bytecode flag."""
+        """Forget the fake modules imported during the test."""
         drop_ge_modules()
-        sys.path[:] = self.saved_path
-        sys.dont_write_bytecode = self.saved_no_pyc
-        self.tmp.cleanup()
 
     def load(self, allow=None):
         """Load the fake tree's tools for ``allow``, the launcher allow-list by default."""
@@ -397,7 +410,7 @@ class Positive(Fixture):
         self.assertIsNone(launch.find_prefix(self.root))
 
     def test_mask_home_forms_and_steam_id(self) -> None:
-        """mask replaces the home in host and Z: forms and masks Steam ids."""
+        """mask replaces the home in host and Z: forms and masks all three textual Steam id forms."""
         home_re = launch.home_pattern(self.home)
         linux = f"{self.home}/repo/a.i3d"
         z_back = "Z:" + str(self.home).replace("/", "\\") + "\\repo"
@@ -406,6 +419,91 @@ class Positive(Fixture):
         self.assertEqual(launch.mask(z_back, home_re), "~\\repo")
         self.assertEqual(launch.mask(z_fwd, home_re), "~/repo")
         self.assertEqual(launch.mask(f"owner {FAKE_STEAM_ID}.", home_re), "owner <steam-id>.")
+        self.assertEqual(launch.mask("player STEAM_0:1:52345 joined.", home_re), "player <steam-id> joined.")
+        self.assertEqual(launch.mask("account [U:1:104691] active.", home_re), "account <steam-id> active.")
+
+    def test_wine_path_and_shot_bridge_rewrite(self) -> None:
+        """wine_path picks the longest matching drive; shot_bridge rewrites under Wine and leaves native unchanged."""
+        shot = self.appdata / "mcp_shot.png"
+        self.assertEqual(launch.wine_path(shot, self.prefix), "C:/users/steamuser/AppData/Local/GE/mcp_shot.png")
+        outside = self.root / "scenes" / "shot.png"
+        want_z = "Z:/" + outside.resolve(strict=False).relative_to("/").as_posix()
+        self.assertEqual(launch.wine_path(outside, self.prefix), want_z)
+        self.load()
+        host_shot = str(shot).replace("\\", "/")
+        lua = f'renderScreenshot("{host_shot}", 1280, 720, 1.0, "srgb") return "rendered"'
+        wrapped = launch.shot_bridge(self.stub().bridge, self.appdata, self.prefix)
+        self.assertEqual(wrapped(lua, timeout=30.0), {"ok": True, "result": "pong"})
+        want_lua = (
+            'renderScreenshot("C:/users/steamuser/AppData/Local/GE/mcp_shot.png", '
+            '1280, 720, 1.0, "srgb") return "rendered"'
+        )
+        self.assertEqual(self.stub().CALLS, [want_lua])
+        self.stub().CALLS.clear()
+        native = launch.shot_bridge(self.stub().bridge, self.appdata, None)
+        self.assertEqual(native(lua, timeout=30.0), {"ok": True, "result": "pong"})
+        self.assertEqual(self.stub().CALLS, [lua])
+        self.stub().CALLS.clear()
+        self.assertEqual(wrapped('return "pong"'), {"ok": True, "result": "pong"})
+        self.assertEqual(self.stub().CALLS, ['return "pong"'])
+
+    def test_main_composes_scene_shot_and_mailbox_bridges(self) -> None:
+        """main patches ge_mcp.bridge with scene_bridge -> shot_bridge -> mailbox_bridge."""
+        pin_path = self.base / "pin.json"
+        pin_path.write_text(json.dumps(fixture_pin(self.src)), encoding="utf-8")
+        fake_mcp, fake_server_mod = types.ModuleType("mcp"), types.ModuleType("mcp.server")
+        fake_fastmcp_mod, fake_types_mod = types.ModuleType("mcp.server.fastmcp"), types.ModuleType("mcp.types")
+        runs: list[str] = []
+
+        class StubMCP(FakeServer):
+            """Stand in for FastMCP in launch.main without stdio."""
+
+            def __init__(self, _name: str) -> None:
+                """Initialize FakeServer."""
+                super().__init__()
+
+            def run(self, *, transport: str) -> None:
+                """Record the transport without blocking."""
+                runs.append(transport)
+
+        fake_fastmcp_mod.FastMCP = StubMCP
+        fake_types_mod.ToolAnnotations = lambda **kw: kw
+        mods = {"mcp": fake_mcp, "mcp.server": fake_server_mod,
+                "mcp.server.fastmcp": fake_fastmcp_mod, "mcp.types": fake_types_mod}
+        env = {"FAE_GE_APPDATA": str(self.appdata)}
+        with mock.patch.dict(sys.modules, mods), mock.patch.dict(os.environ, env, clear=False), \
+                mock.patch.object(launch, "CHECKOUT", self.src), mock.patch.object(launch, "HERE", self.base), \
+                mock.patch.object(launch, "ROOT", self.root), \
+                mock.patch.object(launch.Path, "home", return_value=self.home):
+            self.assertEqual(launch.main(), 0)
+            hooked = sys.modules["ge_mcp.bridge"].bridge
+            host_shot = str(self.appdata / "mcp_shot.png").replace("\\", "/")
+            lua = f'renderScreenshot("{host_shot}", 64, 64, 1.0, "srgb")'
+            self.assertEqual(hooked(lua), {"ok": True, "result": "pong"})
+            self.assertEqual(
+                self.stub().CALLS[-1],
+                'renderScreenshot("C:/users/steamuser/AppData/Local/GE/mcp_shot.png", 64, 64, 1.0, "srgb")',
+            )
+            lock = self.appdata / launch.MAILBOX_LOCK
+            self.assertTrue(lock.is_file())
+            lock.unlink()
+            lock.mkdir()
+            self.assertEqual(hooked(lua), {"ok": False, "result": launch.MAILBOX_LOCK_ERR + "IsADirectoryError"})
+        self.assertEqual(runs, ["stdio"])
+
+    def test_mask_json_steam_id_int(self) -> None:
+        """mask_json masks SteamID64 ints at top level, in lists and in nested dicts, leaving other values as is."""
+        home_re = launch.home_pattern(self.home)
+        steam_int = 76561197960287930
+        self.assertEqual(launch.mask_json(steam_int, home_re), "<steam-id>")
+        payload = {"ids": [steam_int, 42, 7656119, True], "nested": {"id": steam_int, "ok": False, "ratio": 1.5}}
+        masked_payload = launch.mask_json(payload, home_re)
+        self.assertEqual(
+            masked_payload,
+            {"ids": ["<steam-id>", 42, 7656119, True], "nested": {"id": "<steam-id>", "ok": False, "ratio": 1.5}},
+        )
+        self.assertIs(masked_payload["ids"][3], True)
+        self.assertEqual(payload["ids"][0], steam_int)
 
     def test_masked_keeps_metadata(self) -> None:
         """A masked tool keeps the signature, name and docstring clients see."""
@@ -732,6 +830,66 @@ class Negative(Fixture):
             with self.subTest(limit=limit):
                 self.assertEqual(built["get_events"](limit=limit), launch.EVENTS_LIMIT_ERR)
 
+    def test_terrain_stats_bad_step_never_reaches_upstream(self) -> None:
+        """A zero, negative, sub-0.5, non-finite, bool or non-numeric terrain_stats step is refused before upstream."""
+        tools, _ = self.load()
+        built = launch.build(tools, self.prefix, self.home, self.root, shot_lock=self.shot_lock)
+        bad_steps = (0, -1, 0.49, float("nan"), float("inf"), float("-inf"), True, "2")
+        for step in bad_steps:
+            with self.subTest(step=step):
+                out = built["terrain_stats"]("road1", step=step)
+                self.assertEqual(out, "[ERR] fae launcher: terrain_stats step must be a finite number of 0.5 m or more")
+                self.assertEqual(out, launch.TERRAIN_STEP_ERR)
+        self.assertEqual(self.stub().TOOL_CALLS, [])
+
+    def test_shot_bridge_refuses_unmapped_or_unsafe_target(self) -> None:
+        """shot_bridge refuses without calling original when no Wine drive maps the target or characters are unsafe."""
+        self.load()
+        no_drive = self.base / "empty-prefix"
+        (no_drive / "dosdevices").mkdir(parents=True)
+        os.symlink("../drive_c", no_drive / "dosdevices" / "c:")
+        outside_appdata = self.base / "unmapped-appdata"
+        outside_appdata.mkdir()
+        host_shot = str(outside_appdata / "mcp_shot.png").replace("\\", "/")
+        lua = f'renderScreenshot("{host_shot}", 64, 64, 1.0, "srgb")'
+        reply = launch.shot_bridge(self.stub().bridge, outside_appdata, no_drive)(lua)
+        want_err = "[ERR] fae launcher: the screenshot target has no Wine drive path"
+        self.assertEqual(reply, {"ok": False, "result": want_err})
+        self.assertEqual(self.stub().CALLS, [])
+        for bad_name in ('bad"quote', "bad\\slash", "bad\nctrl", "bad\x7fdel"):
+            with self.subTest(name=bad_name):
+                self.assertIsNone(launch.wine_path(self.prefix / "drive_c" / bad_name / "mcp_shot.png", self.prefix))
+
+    def test_exclusive_lock_nofollow_fallback(self) -> None:
+        """With NOFOLLOW=0, exclusive_lock refuses symlinks, reparse points, dirs and swaps, and locks files."""
+        target = self.base / "regular.txt"
+        target.write_text("keep\n", encoding="utf-8")
+        link = self.appdata / "nofollow-link.lock"
+        dangling = self.appdata / "nofollow-dangling.lock"
+        folder = self.appdata / "nofollow-dir.lock"
+        regular = self.appdata / "nofollow-ok.lock"
+        os.symlink(target, link)
+        os.symlink(self.base / "missing.txt", dangling)
+        folder.mkdir()
+        with mock.patch.object(launch, "NOFOLLOW", 0):
+            for bad in (link, dangling, folder):
+                with self.subTest(path=bad.name), self.assertRaises(OSError), launch.exclusive_lock(bad, 0):
+                    self.fail("bad lock path succeeded")
+            self.assertEqual(target.read_text(encoding="utf-8"), "keep\n")
+            self.assertFalse((self.base / "missing.txt").exists())
+            with launch.exclusive_lock(regular, 0), self.assertRaises(launch.LockBusy), \
+                    launch.exclusive_lock(regular, 0):
+                self.fail("held lock taken twice")
+            with launch.exclusive_lock(regular, 0):
+                pass
+            reparse = types.SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_file_attributes=0x400)
+            with mock.patch.object(os, "lstat", return_value=reparse), self.assertRaises(OSError), \
+                    launch.exclusive_lock(regular, 0):
+                self.fail("reparse point accepted")
+            with mock.patch.object(os.path, "samestat", return_value=False), self.assertRaises(OSError), \
+                    launch.exclusive_lock(regular, 0):
+                self.fail("swapped inode accepted")
+
     def test_screenshot_busy_lock_is_an_error(self) -> None:
         """A screenshot lock held by another launcher gives an error text; upstream never runs."""
         tools, _ = self.load()
@@ -800,6 +958,42 @@ class Boundary(Fixture):
         built = launch.build(tools, self.prefix, self.home, self.root, shot_lock=self.shot_lock)
         self.assertEqual(built["get_events"](0), "get_events limit=0 since=0 clear=False")
 
+    def test_terrain_stats_valid_steps_pass(self) -> None:
+        """terrain_stats keeps upstream parameters and docstring note, and passes 0.5, 2.0 and int 4 through."""
+        tools, _ = self.load()
+        built = launch.build(tools, self.prefix, self.home, self.root, shot_lock=self.shot_lock)
+        sig = inspect.signature(built["terrain_stats"])
+        self.assertEqual(list(sig.parameters), ["spline", "step"])
+        self.assertEqual(sig.parameters["step"].default, 2.0)
+        self.assertTrue((built["terrain_stats"].__doc__ or "").endswith(launch.TERRAIN_NOTE))
+        self.assertEqual(built["terrain_stats"]("road1", 0.5), "terrain_stats spline=road1 step=0.5")
+        self.assertEqual(built["terrain_stats"]("road1"), "terrain_stats spline=road1 step=2.0")
+        self.assertEqual(built["terrain_stats"]("road1", 4), "terrain_stats spline=road1 step=4")
+        self.assertEqual(
+            self.stub().TOOL_CALLS,
+            [("terrain_stats", "road1", 0.5), ("terrain_stats", "road1", 2.0), ("terrain_stats", "road1", 4)],
+        )
+
+    def test_mask_steam_id_non_matches_unchanged(self) -> None:
+        """Out-of-range Steam2 universes, unbracketed Steam3 and 16-digit numbers are left unchanged."""
+        home_re = launch.home_pattern(self.home)
+        for sample in ("id STEAM_9:1:5.", "id U:1:5.", "number 7656119012345678."):
+            with self.subTest(sample=sample):
+                self.assertEqual(launch.mask(sample, home_re), sample)
+
+    def test_setup_skip_restores_interpreter_state_and_tempdir(self) -> None:
+        """A skipTest in Fixture.setUp still restores sys.dont_write_bytecode, sys.path and removes self.tmp."""
+        case = AllowListPins("test_allow_equals_expected")
+        before_path = list(sys.path)
+        sys.dont_write_bytecode = False
+        result = unittest.TestResult()
+        with mock.patch.object(os, "symlink", side_effect=OSError("symlinks disabled")):
+            case.run(result)
+        self.assertEqual(len(result.skipped), 1)
+        self.assertIs(sys.dont_write_bytecode, False)
+        self.assertEqual(sys.path, before_path)
+        self.assertFalse(pathlib.Path(case.tmp.name).exists())
+
     def test_game_dir_empty_is_none(self) -> None:
         """An empty FAE_GE_GAME_DIR means no game folder; a set one is returned."""
         env = {"FAE_GE_APPDATA": str(self.appdata), "FAE_GE_GAME_DIR": ""}
@@ -862,9 +1056,9 @@ class Boundary(Fixture):
         with launch.exclusive_lock(lock, 0):
             for wait_s in (0.0, 0.12, 1.0):
                 sleeps.clear()
-                with self.subTest(wait_s=wait_s), self.assertRaises(launch.LockBusy):
-                    with launch.exclusive_lock(lock, wait_s, sleep=sleep, clock=lambda: now[0]):
-                        self.fail("the held lock was taken twice")
+                with self.subTest(wait_s=wait_s), self.assertRaises(launch.LockBusy), \
+                        launch.exclusive_lock(lock, wait_s, sleep=sleep, clock=lambda: now[0]):
+                    self.fail("the held lock was taken twice")
                 self.assertLessEqual(len(sleeps), math.ceil(wait_s / launch.LOCK_POLL_S) + 1)
                 self.assertLessEqual(sum(sleeps), wait_s + 1e-9)
                 self.assertEqual(bool(sleeps), wait_s > 0)

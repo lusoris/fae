@@ -4,8 +4,8 @@
 
 ``fetch`` (the default) clones the commit in tools/ge_mcp/pin.json into the
 git-ignored .cache/ge-mcp/src under a byte-preserving git policy (no
-line-ending or filter conversion), checks every file against the pin, and builds
-.cache/ge-mcp/venv from the hashed lock tools/ge_mcp/requirements.txt. It
+line-ending or filter conversion), checks every file against the pin, and syncs
+.cache/ge-mcp/venv to the hashed lock tools/ge_mcp/requirements.txt. It
 never installs or runs upstream code. ``check`` repeats the checks only.
 ``pin`` rewrites the pin from a reviewed checkout, and refuses one whose
 tracked files differ from the commit. Stdlib only; every subprocess call goes
@@ -234,7 +234,7 @@ def ensure_venv(root: Path, run: Runner) -> None:
 
 
 def cmd_fetch(root: Path, run: Runner) -> None:
-    """Clone or update the pinned commit under the byte policy, verify it, then build the venv from the hashed lock.
+    """Clone or update the pinned commit under the byte policy, verify it, then sync the venv to the hashed lock.
 
     A checkout that fails the pin (for one, a cache an older fetch wrote with
     converted line endings) is rewritten from the commit once, with a note on
@@ -257,9 +257,9 @@ def cmd_fetch(root: Path, run: Runner) -> None:
         verify(checkout, pin, run)
     ensure_venv(root, run)
     lock = root / "tools" / "ge_mcp" / "requirements.txt"
-    install = ["uv", "pip", "install", "--python", str(venv_python(root)), "--require-hashes",
-               "--only-binary", ":all:", "-r", str(lock)]
-    _call(run, install, root, UV_TIMEOUT)
+    sync = ["uv", "pip", "sync", "--python", str(venv_python(root)), "--require-hashes",
+            "--only-binary", ":all:", str(lock)]
+    _call(run, sync, root, UV_TIMEOUT)
 
 
 def cmd_check(root: Path, run: Runner) -> None:

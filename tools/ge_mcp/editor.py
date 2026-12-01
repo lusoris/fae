@@ -34,7 +34,7 @@ in the Steam libraries, default ``Proton 10.0``). A systemd user service
 inherits the user manager's environment, so the unit runs ``env -i``
 first: only WINEPREFIX, PROTONPATH and the variables in ``PASS_ENV``
 reach the editor. Every run prints one JSON report with the home folder
-masked. Exit 0 on success, 1 on a refusal, a failed wait or a failed
+and Steam ids masked. Exit 0 on success, 1 on a refusal, a failed wait or a failed
 file or systemctl call, 2 on a usage error.
 """
 
@@ -61,7 +61,7 @@ WRAPPER = HERE / "editor" / "fae_ge_mcp_autoload.lua"
 ARMED = "[GE-MCP] bridge armed"
 PLAYING = "loop playing=true"
 APPDATA_NAME = re.compile(r"^GIANTS Editor 64bit (\d+(?:\.\d+){1,3})$")
-VDF_PATH = re.compile(r'^\s*"path"\s*"([^"\r\n]+)"', re.M)
+VDF_PATH = re.compile(r'^\s*"path"\s*"([^"\r\n]+)"', re.MULTILINE)
 PASS_ENV = (
     "HOME", "PATH", "USER", "LANG", "DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR",
     "VK_DRIVER_FILES", "DXVK_FILTER_DEVICE_NAME", "VKD3D_FILTER_DEVICE_NAME", "PROTON_LOG", "PROTON_LOG_DIR",
@@ -365,7 +365,7 @@ def armed_lines(log: Path) -> list[str]:
                 if handle.read(1):
                     raise EditorError(f"editor log is larger than {MAX_CHUNKS * CHUNK} bytes; "
                                       "the next editor.py start moves it aside")
-    except OSError:
+    except FileNotFoundError:
         return []
     if ARMED.encode() in rest:
         found.append(rest)
@@ -514,7 +514,8 @@ def main(
         report, rc = {"ok": True, **dispatch(args, ctx)}, 0
     except (EditorError, pinlib.PinError, fetch.FetchError, OSError) as exc:
         report, rc = {"ok": False, "error": str(exc)}, 1
-    print(launch.mask(json.dumps(report, indent=2, sort_keys=True), launch.home_pattern(home)))
+    masked = launch.mask_json(report, launch.home_pattern(home))
+    print(json.dumps(masked, indent=2, sort_keys=True))
     return rc
 
 

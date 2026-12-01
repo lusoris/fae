@@ -30,9 +30,10 @@ every MCP client, because the server enforces it.
 1. **Fetch.** Run `python3 -I tools/ge_mcp/fetch.py` from the repository
    root. [fetch.py](fetch.py) clones the commit pinned in
    [pin.json](pin.json) into the git-ignored `.cache/ge-mcp/src` and checks
-   every file's size and sha256 against the pin. It then builds
-   `.cache/ge-mcp/venv` from the hashed lock [requirements.txt](requirements.txt)
-   (`uv pip install --require-hashes --only-binary :all:`). It never runs
+   every file's size and sha256 against the pin. It then syncs
+   `.cache/ge-mcp/venv` to the hashed lock [requirements.txt](requirements.txt)
+   (`uv pip sync --require-hashes --only-binary :all:`, removing packages the
+   lock does not list). It never runs
    upstream code. The clone lands in a temporary sibling folder and moves
    into place only when it succeeded, so a failed clone leaves nothing
    behind (`test_failed_clone_leaves_no_partial`). An existing folder that
@@ -105,9 +106,13 @@ every MCP client, because the server enforces it.
      while another run holds it, from any checkout and with or without
      `XDG_RUNTIME_DIR` (`test_held_lock_refuses_install_start_and_stop`,
      `test_lock_is_shared_without_xdg_runtime_dir_and_across_checkouts`).
-     `status` only reads and takes no lock. `stop` needs no pin, so a
-     broken checkout never keeps the editor running
-     (`test_stop_runs_without_a_pin`).
+     `status` only reads and takes no lock; a missing `editor_log.txt` reports
+     `last_armed` null, while any other log read error (such as a folder at the
+     log path) is a refusal (`test_status_refuses_directory_log`). `stop` needs
+     no pin, so a broken checkout never keeps the editor running
+     (`test_stop_runs_without_a_pin`). Every `editor.py` report is masked with
+     `launch.mask_json` before JSON encoding, so non-ASCII and Wine backslash
+     home paths become `~` (`test_masks_non_ascii_and_wine_home_before_json`).
    - A `systemctl is-active` answer without a state word, as without a
      user bus, is a refusal, never a stopped unit
      (`test_query_without_a_state_word_refused`).
@@ -162,32 +167,47 @@ stop the editor unit:
 python3 -I tools/ge_mcp/editor.py stop
 ```
 
-[probe.py](probe.py) refuses a tool off the allow-list before any process
-starts. It checks that the server lists exactly the allow-list, with
-`readOnlyHint` true on every tool, and prints one JSON report. It keeps the
-tool list when a call later times out (`test_timeout_after_listing_keeps_listing`).
-The upstream tools report failures as text, not as MCP errors, so the probe
-also fails a call whose text starts with `[ERR]`, `[ERROR]` or `[BLOCKED]`,
-carries such a tag on the line after a leading `[OK]` (the upstream helper
-wrapper's shape), or carries an upstream no-answer or scene-file sentence
-(`test_error_tag_in_text_is_not_ok`, `test_bridge_timeout_text_is_not_ok`,
-`test_scene_file_refusals_are_not_ok`).
+[probe.py](probe.py) refuses a tool off the allow-list or non-finite numbers
+(`NaN`, `Infinity`, `-Infinity` or float overflow) in `--args` before any
+process starts (`test_parse_call_refuses_non_finite_numbers`). It checks that
+the server lists exactly the allow-list, with `readOnlyHint` true on every
+tool, and prints one JSON report. It keeps the tool list when a call later
+times out (`test_timeout_after_listing_keeps_listing`). The upstream tools
+report failures as text, not as MCP errors, so the probe also fails a call
+whose text starts (or starts after a leading `[OK]` line) with `[ERR]`,
+`[ERROR]`, `[BLOCKED]` or one of the untagged `get_events` and `read_log`
+failure heads (`Could not read events (is the poller loaded?).`,
+`Unexpected event payload:`, `Event capture is NOT armed in the poller`,
+`editor_log.txt not found at `), or carries an upstream no-answer or
+scene-file sentence (`test_error_tag_in_text_is_not_ok`,
+`test_untagged_upstream_failure_heads_are_not_ok`,
+`test_bridge_timeout_text_is_not_ok`, `test_scene_file_refusals_are_not_ok`).
+The untagged heads are checked at the start of the text only, so log lines
+inside a successful `read_log` reply never fail the call
+(`test_read_log_body_and_empty_events_stay_ok`).
 
 On Python 3.10 the probe takes exception groups from the
 `exceptiongroup` backport the lock pins
 (`test_exception_group_alias_falls_back_to_the_backport`).
 
 The report masks the home folder and Steam ids in `problems`,
-`result_text` and the echoed `arguments`, keys included, in Linux and in
-Wine drive form (`test_main_masks_the_echoed_arguments`).
+`result_text` and the echoed `arguments`, keys and integer SteamID64s
+included, in Linux and in Wine drive form
+(`test_main_masks_the_echoed_arguments`, `test_mask_json_steam_id_int`).
 
 ## 5. Allow-list
 
 The 15 tools come from `ALLOW` in [launch.py](launch.py); the "group" column
 is the upstream module under `ge_mcp/tools/`. Every text result and every
 error message is masked before it leaves the server: the home folder becomes
-`~`, in Linux and Wine drive form, and any Steam id becomes `<steam-id>`
-(`test_mask_home_forms_and_steam_id`, `test_masked_error_hides_home`).
+`~`, in Linux and Wine drive form, and the three textual Steam id forms —
+SteamID64 (`\b7656119\d{10}\b`), Steam2 (`\bSTEAM_[0-5]:[01]:\d+\b`) and
+Steam3 (`\[U:1:\d+\]`) — become `<steam-id>`
+(`test_mask_home_forms_and_steam_id`, `test_mask_steam_id_non_matches_unchanged`,
+`test_masked_error_hides_home`). JSON masking (`launch.mask_json`) also
+replaces an integer (not a `bool`) whose decimal text matches SteamID64 with
+`"<steam-id>"` (`test_mask_json_steam_id_int`). A bare 32-bit account number
+is not masked because it cannot be told from other numbers.
 
 | Tool | Group | Reads | fae guard |
 | :--- | :--- | :--- | :--- |
@@ -199,13 +219,13 @@ error message is masked before it leaves the server: the home folder becomes
 | `node_info` | nodes | one scene node | masked |
 | `list_splines` | splines | splines in the open scene | masked |
 | `spline_info` | splines | one spline's geometry | masked |
-| `terrain_stats` | terrain | height and slope inside a closed spline | masked |
+| `terrain_stats` | terrain | height and slope inside a closed spline | `step` must be a finite int or float of 0.5 m or more (`test_terrain_stats_bad_step_never_reaches_upstream`, `test_terrain_stats_valid_steps_pass`) |
 | `audit_ops` | hygiene | scene, file references, textures, collisions, lights | actions `scene`, `file_refs`, `textures`, `collisions`, `lights` only; scene-file hook for `file_refs` and `textures` |
 | `i3d_query` | hygiene | the saved scene file | scene-file hook |
 | `traffic_ops` | traffic | traffic splines | actions `list`, `validate` only |
 | `mod_ops` | assets | `modDesc.xml` and its file references | actions `desc`, `validate`, `placeable_validate` only; a given `path` must lie inside the checkout; an empty `path` is refused (`test_empty_mod_path_never_reaches_upstream`), and for `desc` and `validate` the folder's `modDesc.xml` must resolve inside the checkout too (`test_moddesc_symlink_out_of_root_is_refused`) |
 | `read_log` | vision | `editor_log.txt` | masked |
-| `viewport_screenshot` | vision | engine render of the viewport | `mode` forced to `render`, one call at a time across launchers (`test_viewport_fixed_to_render`, `test_screenshot_holds_its_lock_for_the_whole_call`) |
+| `viewport_screenshot` | vision | engine render of the viewport | `mode` forced to `render`, one call at a time across launchers, render target rewritten to its Wine drive path under Proton (`test_viewport_fixed_to_render`, `test_screenshot_holds_its_lock_for_the_whole_call`, `test_wine_path_and_shot_bridge_rewrite`) |
 
 **Scene-file hook.** `i3d_query` and `audit_ops` (`file_refs`, `textures`)
 read the saved scene file. They first ask the editor for the scene
@@ -224,7 +244,10 @@ upstream function runs (`test_guard_refusals_never_reach_tool`).
 **Mailbox lock.** The editor serves one request file at a time. The
 launcher wraps every editor call in an exclusive lock on
 `mcp_mailbox.fae.lock` in the editor AppData folder (mode 0600, never
-followed through a symlink). A call waits up to `MAILBOX_WAIT_S` (150 s),
+followed through a symlink; where `os.O_NOFOLLOW` is absent on Windows,
+`exclusive_lock` checks `lstat` for symlinks and reparse points before opening
+and verifies `samestat` after opening, `test_exclusive_lock_nofollow_fallback`).
+A call waits up to `MAILBOX_WAIT_S` (150 s),
 longer than the upstream bridge deadline
 (`test_lock_wait_covers_upstream_deadline`), in bounded polls
 (`test_lock_wait_is_bounded`). A lock that stays busy, or a lock path that
@@ -233,11 +256,18 @@ editor (`test_mailbox_busy_reaches_tools_as_error`,
 `test_mailbox_lock_refuses_odd_paths`). Every fae run of the launcher takes
 the lock; another program that writes the mailbox does not (R1).
 
-**Screenshot lock.** Upstream `viewport_screenshot` removes, requests and
-reads one fixed image file in the editor AppData folder, and only the
-request goes through the mailbox lock. The launcher holds a second lock,
-`mcp_screenshot.fae.lock` next to the mailbox lock, around the whole call,
-so two launchers never read each other's image
+**Screenshot lock and Wine target path.** Upstream `viewport_screenshot`
+removes, requests and reads one fixed image file (`mcp_shot.png`) in the editor
+AppData folder, and only the request goes through the mailbox lock. Under
+Proton (`prefix` found), `shot_bridge` rewrites that Linux host path in the
+`renderScreenshot` call to its longest-matching `<LETTER>:/...` Wine drive path
+from `<prefix>/dosdevices`, refusing without calling the editor when no drive
+maps the target or the path holds `"`, `\` or a control character; on native
+Windows (`prefix` is `None`) calls pass unchanged, and the host path stays what
+upstream polls and reads (`test_wine_path_and_shot_bridge_rewrite`,
+`test_shot_bridge_refuses_unmapped_or_unsafe_target`). The launcher holds a
+second lock, `mcp_screenshot.fae.lock` next to the mailbox lock, around the
+whole call, so two launchers never read each other's image
 (`test_screenshot_holds_its_lock_for_the_whole_call`). It is its own file
 because the call's editor request takes the mailbox lock. A busy lock, or a
 lock path that is no regular file, reaches the tool as an error text and
@@ -304,7 +334,7 @@ order:
 - **R3**: the poller loads upstream helper Lua, which defines writer
   functions, into the editor state. No allow-listed tool calls them.
 - **R4**: the venv packages (`mcp` and its dependencies) are hash-checked
-  at install time only. A local process of the same user that changes files
+  when `fetch.py` syncs the venv, not at launcher start. A local process of the same user that changes files
   in `.cache/ge-mcp/venv`, or adds a `.pth` file there, runs code in the
   launcher. This is the same trust boundary as R1.
 - **R5**: the editor runs every `AlwaysLoaded` script in its

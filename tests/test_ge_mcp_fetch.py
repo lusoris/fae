@@ -41,6 +41,15 @@ fetch = load_tool("tools/ge_mcp/fetch.py")
 probe = load_tool("tools/ge_mcp/probe.py")
 pinlib = fetch.pinlib
 
+EXC_GROUP = getattr(builtins, "ExceptionGroup", None)
+BASE_EXC_GROUP = getattr(builtins, "BaseExceptionGroup", None)
+if EXC_GROUP is None or BASE_EXC_GROUP is None:
+    try:
+        from exceptiongroup import BaseExceptionGroup as BASE_EXC_GROUP
+        from exceptiongroup import ExceptionGroup as EXC_GROUP
+    except ImportError:
+        EXC_GROUP = BASE_EXC_GROUP = None
+
 COMMIT = "ab" * 20
 OTHER = "cd" * 20
 FILES = {"LICENSE": "MIT fixture\n", "ge_mcp/__init__.py": "", "ge_mcp/tools/core.py": "def ping_editor():\n    return 1\n"}
@@ -163,7 +172,7 @@ class Positive(Fixture):
         self.assertEqual(json.dumps(built, indent=2) + "\n", self.pin_file.read_text(encoding="utf-8"))
 
     def test_cmd_fetch_fresh_order_and_flags(self) -> None:
-        """A fresh fetch clones, checks out the pin, verifies, builds the venv and installs with hashes only."""
+        """A fresh fetch clones, checks out the pin, verifies, builds the venv and syncs it with hashes only."""
         clone_into = self.root / "seed"
         self.checkout.rename(clone_into)
         targets = []
@@ -179,27 +188,31 @@ class Positive(Fixture):
         run = self.runner(extra={("git", "clone"): clone})
         fetch.cmd_fetch(self.root, run)
         self.assertEqual(run.heads(), ["git clone --no-checkout", "git config core.autocrlf", "git checkout --detach",
-                                       "git rev-parse HEAD", "git ls-files -z", "uv venv --clear", "uv pip install"])
+                                       "git rev-parse HEAD", "git ls-files -z", "uv venv --clear", "uv pip sync"])
         self.assertEqual(run.calls[-2][0], ["uv", "venv", "--clear", "--force", str(fetch.venv_dir(self.root))])
         [(target, empty, src_existed)] = targets
         self.assertEqual((target.parent, empty, src_existed), (self.checkout.parent, True, False))
         self.assertTrue(target.name.startswith(fetch.PARTIAL_PREFIX))
         self.assertEqual(self.cache_entries(), ["src"])
-        install = run.calls[-1][0]
-        self.assertIn("--require-hashes", install)
-        self.assertEqual(install[install.index("--only-binary") + 1], ":all:")
-        self.assertEqual(install[install.index("--python") + 1], str(fetch.venv_python(self.root)))
+        lock = self.root / "tools" / "ge_mcp" / "requirements.txt"
+        self.assertEqual(
+            run.calls[-1][0],
+            ["uv", "pip", "sync", "--python", str(fetch.venv_python(self.root)),
+             "--require-hashes", "--only-binary", ":all:", str(lock)],
+        )
+        self.assertNotIn("uv pip install", run.heads())
         self.assertEqual(run.calls[1][0], ["git", "config", "core.autocrlf", "false"])
         self.assertEqual(run.calls[2][0][-1], COMMIT)
         self.assertEqual((self.checkout / ".git" / "info" / "attributes").read_text(encoding="utf-8"), fetch.BYTE_POLICY)
 
     def test_cmd_fetch_existing_checkout_and_venv(self) -> None:
-        """An existing checkout that is its own repository is fetched, not cloned, and a complete venv is reused."""
+        """An existing checkout that is its own repository is fetched, not cloned, and a complete venv is synced."""
         self.make_venv()
         run = self.runner()
         fetch.cmd_fetch(self.root, run)
         self.assertEqual(run.heads(), ["git rev-parse --show-toplevel", "git fetch --no-tags", "git config core.autocrlf",
-                                       "git checkout --detach", "git rev-parse HEAD", "git ls-files -z", "uv pip install"])
+                                       "git checkout --detach", "git rev-parse HEAD", "git ls-files -z", "uv pip sync"])
+        self.assertNotIn("uv pip install", run.heads())
         self.assertEqual(run.calls[1][0][-1], COMMIT)
 
     def test_main_check_and_pin(self) -> None:
@@ -215,8 +228,11 @@ class Positive(Fixture):
         self.assertEqual(probe.check_listing([(name, True) for name in ALLOW], probe.launch.ALLOW), [])
 
     def test_parse_call_accepts_allowed(self) -> None:
-        """An allowed tool with a JSON object argument is accepted."""
+        """An allowed tool with a JSON object argument and finite numbers is accepted."""
         self.assertEqual(probe.parse_call("audit_ops", '{"action": "scene"}', probe.launch.ALLOW), {"action": "scene"})
+        self.assertEqual(probe.parse_call("get_events", '{"a":1.5}', probe.launch.ALLOW), {"a": 1.5})
+        self.assertEqual(probe.parse_call("get_events", '{"limit":10}', probe.launch.ALLOW), {"limit": 10})
+        self.assertEqual(probe.parse_call("get_events", '{"a":-0.0}', probe.launch.ALLOW), {"a": -0.0})
 
 
 def fake_client(tools, result=None, hang=False):
@@ -226,7 +242,6 @@ def fake_client(tools, result=None, hang=False):
     class Session:
         def __init__(self, read, write):
             """Accept the stream pair like the mcp ClientSession."""
-            pass
 
         async def __aenter__(self):
             """Enter the session."""
@@ -238,7 +253,7 @@ def fake_client(tools, result=None, hang=False):
 
         async def initialize(self):
             """Finish the handshake."""
-            return None
+            return
 
         async def list_tools(self):
             """Return the scripted tool listing."""
@@ -339,6 +354,33 @@ class ProbeSession(unittest.TestCase):
             report = self.call_text(text)
             self.assertEqual((report["ok"], report["result_failed"]), (True, False), text)
 
+    def test_untagged_upstream_failure_heads_are_not_ok(self) -> None:
+        """Untagged get_events and read_log failure heads at the start of the text fail the call."""
+        heads = (
+            "Could not read events (is the poller loaded?).\nmailbox error",
+            "Unexpected event payload:\n<bad>",
+            ("Event capture is NOT armed in the poller -- reload ge_mcp_poller.lua "
+             "from the editor's Scripts menu (latest seq=4)."),
+            "editor_log.txt not found at C:/AppData/editor_log.txt",
+        )
+        for text in heads:
+            with self.subTest(text=text):
+                report = self.call_text(text)
+                self.assertEqual((report["ok"], report["result_failed"]), (False, True), text)
+
+    def test_read_log_body_and_empty_events_stay_ok(self) -> None:
+        """Failure tags or heads on later lines of read_log, and a clean empty events reply, do not fail."""
+        log_ok = (
+            "3 error/warning line(s) in the log; showing last 3\n"
+            "[ERR] shader compile warning\n"
+            "editor_log.txt not found at C:/AppData/editor_log.txt\n"
+            "Unexpected event payload: raw"
+        )
+        for text in (log_ok, "No editor events. (armed; latest seq=3)", "Editor events (latest seq=3):\n[1] open"):
+            with self.subTest(text=text[:30]):
+                report = self.call_text(text)
+                self.assertEqual((report["ok"], report["result_failed"]), (True, False), text)
+
     def test_timeout_reported(self) -> None:
         """A session that hangs before the listing ends on the deadline."""
         client, _ = fake_client([], hang=True)
@@ -365,13 +407,15 @@ class ProbeSession(unittest.TestCase):
 
     def test_group_failure_names_leaves(self) -> None:
         """A nested exception group is reported by its leaf errors."""
+        if EXC_GROUP is None:
+            self.skipTest("no builtin ExceptionGroup or exceptiongroup backport")
         client, _ = fake_client([tool(name) for name in ALLOW])
         session_cls, params, stdio = client
 
         class Broken(session_cls):
             async def initialize(self):
                 """Fail with a nested exception group."""
-                raise ExceptionGroup("task group", [ExceptionGroup("inner", [OSError("pipe closed")])])
+                raise EXC_GROUP("task group", [EXC_GROUP("inner", [OSError("pipe closed")])])
 
         report = probe.run_probe((Broken, params, stdio), None, {}, 5)
         self.assertEqual(report["problems"], ["session failed: OSError: pipe closed"])
@@ -379,15 +423,17 @@ class ProbeSession(unittest.TestCase):
 
     def test_group_with_interrupt_is_raised(self) -> None:
         """A group holding a KeyboardInterrupt is raised, not reported."""
+        if BASE_EXC_GROUP is None:
+            self.skipTest("no builtin BaseExceptionGroup or exceptiongroup backport")
         client, _ = fake_client([tool(name) for name in ALLOW])
         session_cls, params, stdio = client
 
         class Interrupted(session_cls):
             async def initialize(self):
                 """Fail with a group that holds a KeyboardInterrupt."""
-                raise BaseExceptionGroup("task group", [KeyboardInterrupt()])
+                raise BASE_EXC_GROUP("task group", [KeyboardInterrupt()])
 
-        with self.assertRaises(BaseExceptionGroup):
+        with self.assertRaises(BASE_EXC_GROUP):
             probe.run_probe((Interrupted, params, stdio), None, {}, 5)
 
     def test_session_params(self) -> None:
@@ -416,38 +462,48 @@ class ProbeSession(unittest.TestCase):
                 """Fail with a plain error."""
                 raise RuntimeError("planted")
 
-        saved = builtins.BaseExceptionGroup
-        del builtins.BaseExceptionGroup
+        has_builtin = hasattr(builtins, "BaseExceptionGroup")
+        if has_builtin:
+            saved = builtins.BaseExceptionGroup
+            del builtins.BaseExceptionGroup
         try:
             report = probe.run_probe((Broken, params, stdio), None, {}, 5)
         finally:
-            builtins.BaseExceptionGroup = saved
+            if has_builtin:
+                builtins.BaseExceptionGroup = saved
         self.assertEqual(report["problems"], ["session failed: RuntimeError: planted"])
 
     def test_exception_group_alias_falls_back_to_the_backport(self) -> None:
         """Without a builtin BaseExceptionGroup (Python 3.10) probe.py takes the backport's class."""
+        if BASE_EXC_GROUP is None:
+            self.skipTest("no builtin BaseExceptionGroup or exceptiongroup backport")
 
         class Backport(BaseException):
             """Stand in for exceptiongroup.BaseExceptionGroup."""
 
         fake = types.ModuleType("exceptiongroup")
         fake.BaseExceptionGroup = Backport
-        saved = builtins.BaseExceptionGroup
-        del builtins.BaseExceptionGroup
+        has_builtin = hasattr(builtins, "BaseExceptionGroup")
+        if has_builtin:
+            saved = builtins.BaseExceptionGroup
+            del builtins.BaseExceptionGroup
         try:
             with mock.patch.dict(sys.modules, {"exceptiongroup": fake}):
                 fresh = load_tool("tools/ge_mcp/probe.py")
         finally:
-            builtins.BaseExceptionGroup = saved
+            if has_builtin:
+                builtins.BaseExceptionGroup = saved
+            sys.modules["probe"] = probe
         self.assertIs(fresh.GROUP, Backport)
-        self.assertIs(probe.GROUP, BaseExceptionGroup)
+        self.assertIs(probe.GROUP, BASE_EXC_GROUP)
 
     def test_main_masks_the_echoed_arguments(self) -> None:
-        """--args echoed in the report is masked like problems and result_text, Wine drive form included."""
+        """--args echoed in the report is masked like problems and result_text, Wine form and int SteamID64 included."""
         home = pathlib.Path("/home/planted-user")
         steam = "7656119" + "0123456789"
+        steam_int = 76561197960287930
         args = json.dumps({
-            "path": f"{home}/x.i3d", "id": steam, "wine": r"Z:\home\planted-user\y.i3d",
+            "path": f"{home}/x.i3d", "id": steam, "int_id": steam_int, "wine": r"Z:\home\planted-user\y.i3d",
             "list": [f"{home}/a"], f"{home}/key": {"deep": f"{home}/b"},
         })
         client, _ = fake_client([tool(name) for name in ALLOW])
@@ -457,6 +513,7 @@ class ProbeSession(unittest.TestCase):
             probe.main(["--call", "ping_editor", "--args", args, "--timeout", "5"])
         self.assertNotIn("planted-user", out.getvalue())
         self.assertNotIn(steam, out.getvalue())
+        self.assertNotIn(str(steam_int), out.getvalue())
         self.assertIn("<steam-id>", out.getvalue())
 
 
@@ -659,6 +716,18 @@ class Negative(Fixture):
             with self.subTest(name=name, args=args), self.assertRaises(probe.ProbeError):
                 probe.parse_call(name, args, probe.launch.ALLOW)
 
+    def test_parse_call_refuses_non_finite_numbers(self) -> None:
+        """NaN, Infinity, -Infinity and overflow in --args raise ProbeError and exit 2 before starting a process."""
+        bad_args = ('{"limit":NaN}', '{"a":[Infinity]}', '{"a":{"b":-Infinity}}', '{"a":1e999}')
+        with mock.patch.object(probe, "run_probe", side_effect=AssertionError("started")), \
+                mock.patch.object(probe, "_mcp_client", side_effect=AssertionError("client")):
+            for raw in bad_args:
+                with self.subTest(raw=raw):
+                    with self.assertRaises(probe.ProbeError):
+                        probe.parse_call("get_events", raw, probe.launch.ALLOW)
+                    with contextlib.redirect_stderr(io.StringIO()):
+                        self.assertEqual(probe.main(["--call", "get_events", "--args", raw]), 2)
+
     def test_probe_main_refuses_before_any_process(self) -> None:
         """Usage errors exit 2 before any client or launcher process starts."""
         with mock.patch.object(probe, "run_probe", side_effect=AssertionError("started")), \
@@ -738,20 +807,24 @@ class Boundary(Fixture):
 
     def test_leaves_bounded_and_flattened(self) -> None:
         """leaves flattens nested groups and stops below MAX_LEAVES."""
-        many = ExceptionGroup("many", [ValueError(str(index)) for index in range(probe.MAX_LEAVES + 50)])
+        if EXC_GROUP is None:
+            self.skipTest("no builtin ExceptionGroup or exceptiongroup backport")
+        many = EXC_GROUP("many", [ValueError(str(index)) for index in range(probe.MAX_LEAVES + 50)])
         self.assertEqual(len(probe.leaves(many)), probe.MAX_LEAVES - 1)
-        nested = ExceptionGroup("a", [ValueError("1"), ExceptionGroup("b", [KeyError("2")])])
+        nested = EXC_GROUP("a", [ValueError("1"), EXC_GROUP("b", [KeyError("2")])])
         self.assertEqual([type(leaf) for leaf in probe.leaves(nested)], [ValueError, KeyError])
         self.assertEqual(probe.leaves(ValueError("x"))[0].args, ("x",))
 
     def test_failure_timeout_edges(self) -> None:
         """failure reports a timeout at the deadline or for a TimeoutError leaf, else one session error."""
+        if EXC_GROUP is None:
+            self.skipTest("no builtin ExceptionGroup or exceptiongroup backport")
         self.assertEqual(probe.failure(ValueError("x"), 5, 5.0), ["timeout after 5 s"])
         self.assertEqual(probe.failure(ValueError("x"), 5, 4.99), ["session failed: ValueError: x"])
-        self.assertEqual(probe.failure(ExceptionGroup("g", [TimeoutError()]), 5, 0.1), ["timeout after 5 s"])
+        self.assertEqual(probe.failure(EXC_GROUP("g", [TimeoutError()]), 5, 0.1), ["timeout after 5 s"])
         deep = ValueError("leaf")
         for _ in range(probe.MAX_LEAVES + 1):
-            deep = ExceptionGroup("g", [deep])
+            deep = EXC_GROUP("g", [deep])
         self.assertEqual(len(probe.failure(deep, 5, 0.1)), 1)
         self.assertTrue(probe.failure(deep, 5, 0.1)[0].startswith("session failed: ExceptionGroup"))
 
@@ -775,7 +848,8 @@ class Boundary(Fixture):
                 self.assertEqual("uv venv --clear" in run.heads(), rebuilt)
                 if rebuilt:
                     self.assertIn("--force", next(argv for argv, _, _ in run.calls if argv[:2] == ["uv", "venv"]))
-                self.assertEqual(run.heads()[-1], "uv pip install")
+                self.assertEqual(run.heads()[-1], "uv pip sync")
+                self.assertNotIn("uv pip install", run.heads())
 
     def test_byte_policy_bytes_and_fixture_bytes_are_lf(self) -> None:
         """The byte policy file and the fixture files hold LF bytes even under a CRLF text-mode default."""
@@ -814,20 +888,20 @@ class Boundary(Fixture):
             fetch.file_digests(path, 40)
 
     def test_mask_json_masks_keys_items_and_values(self) -> None:
-        """mask_json masks strings at every level, keeps other values and leaves the input unchanged."""
+        """mask_json masks strings and SteamID64 ints at every level, keeps other values and leaves input unchanged."""
         home_re = probe.launch.home_pattern(pathlib.Path("/home/u"))
         value = {"/home/u/k": ["/home/u/v", 3, None, {"x": "/home/u/w"}], "n": 1.5}
-        self.assertEqual(probe.mask_json(value, home_re), {"~/k": ["~/v", 3, None, {"x": "~/w"}], "n": 1.5})
+        self.assertEqual(probe.launch.mask_json(value, home_re), {"~/k": ["~/v", 3, None, {"x": "~/w"}], "n": 1.5})
         self.assertEqual(value["/home/u/k"][0], "/home/u/v")
-        self.assertEqual(probe.mask_json("/home/u", home_re), "~")
+        self.assertEqual(probe.launch.mask_json("/home/u", home_re), "~")
 
     def test_mask_json_stops_past_max_leaves(self) -> None:
         """A value nested deeper than MAX_LEAVES containers becomes a marker, never a partly masked value."""
         home_re = probe.launch.home_pattern(pathlib.Path("/home/u"))
         deep = "/home/u/x"
-        for _ in range(probe.MAX_LEAVES + 5):
+        for _ in range(probe.launch.MAX_LEAVES + 5):
             deep = [deep]
-        self.assertTrue(probe.mask_json(deep, home_re).startswith("<masked: nested past"))
+        self.assertTrue(probe.launch.mask_json(deep, home_re).startswith("<masked: nested past"))
 
 
 class LineEndings(unittest.TestCase):
@@ -927,7 +1001,7 @@ class RealPin(unittest.TestCase):
             self.skipTest("no upstream checkout at .cache/ge-mcp/src (run tools/ge_mcp/fetch.py fetch)")
         pin_file = ROOT / "tools" / "ge_mcp" / "pin.json"
         pin = fetch.read_pin(ROOT)
-        built = fetch.build_pin(checkout, pin, pin["tag"], pin["commit"], "2026-11-30", fetch.subprocess_run)
+        built = fetch.build_pin(checkout, pin, pin["tag"], pin["commit"], pin["reviewed"], fetch.subprocess_run)
         self.assertEqual((json.dumps(built, indent=2) + "\n").encode("utf-8"), pin_file.read_bytes())
         fetch.cmd_check(ROOT, fetch.subprocess_run)
 

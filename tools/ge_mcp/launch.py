@@ -15,10 +15,11 @@ read-only boundary is the tool set this launcher registers:
 - a cross-process lock (``mcp_mailbox.fae.lock`` in the editor AppData
   folder) around every bridge call, so two launchers never overwrite each
   other's request in the one shared mailbox;
-- ``viewport_screenshot`` fixed to render mode and ``get_events`` fixed to
-  ``clear=False``;
-- every text result and error masked: home folder -> ``~``, Steam id ->
-  ``<steam-id>``.
+- ``viewport_screenshot`` fixed to render mode (with its target path mapped to
+  a Wine drive path under Proton), ``get_events`` fixed to ``clear=False``,
+  and ``terrain_stats`` bounded to ``step >= 0.5``;
+- every text result, error and JSON report masked: home folder -> ``~``,
+  Steam ids -> ``<steam-id>``.
 
 Before import, the git-ignored checkout under ``.cache/ge-mcp/src`` must
 match ``tools/ge_mcp/pin.json`` byte for byte, and upstream modules load
@@ -72,9 +73,14 @@ ACTIONS: dict[str, tuple[str, ...]] = {
     "traffic_ops": ("list", "validate"),
 }
 
+MAX_LEAVES = 100
+NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+DRIVE_LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 SCENE_CODE = "return getSceneFilename()"
-STEAM_ID = re.compile(r"\b7656119\d{10}\b")
-DRIVE = re.compile(r"^([A-Za-z]):[\\/](.*)$", re.S)
+STEAM_ID64 = re.compile(r"\b7656119\d{10}\b")
+STEAM_ID = re.compile(r"\b7656119\d{10}\b|\bSTEAM_[0-5]:[01]:\d+\b|\[U:1:\d+\]")
+DRIVE = re.compile(r"^([A-Za-z]):[\\/](.*)$", re.DOTALL)
 NEVER = re.compile(r"(?!)")
 OUTSIDE = "fae launcher: the open scene is outside the fae checkout; only fae-owned scenes are served"
 MOD_PATH_ERR = "[ERR] fae launcher: mod_ops reads fae-owned files inside the checkout only"
@@ -82,6 +88,8 @@ MOD_DESC_ACTIONS = ("desc", "validate")
 RENDER_NOTE = "\n\n(fae launcher: mode is always render; window capture is not served.)"
 EVENTS_NOTE = "\n\n(fae launcher: clear is always False; the editor event buffer is never wiped.)"
 EVENTS_LIMIT_ERR = "[ERR] fae launcher: get_events limit must be an integer of 0 or more"
+TERRAIN_NOTE = "\n\n(fae launcher: step must be a finite number of 0.5 m or more.)"
+TERRAIN_STEP_ERR = "[ERR] fae launcher: terrain_stats step must be a finite number of 0.5 m or more"
 # The upstream mailbox is one request and one response file shared by every
 # client of the editor; the launcher serialises its bridge calls across
 # processes with this lock file next to it. The wait covers the upstream
@@ -96,9 +104,11 @@ MAILBOX_LOCK_ERR = "[ERR] fae launcher: cannot take the editor mailbox lock: "
 # file; only the request goes through the mailbox lock. This second lock
 # spans the whole call. It is its own file because the call's editor request
 # takes the mailbox lock.
+SHOT_FILE = "mcp_shot.png"
 SHOT_LOCK = "mcp_screenshot.fae.lock"
 SHOT_BUSY = "[ERR] fae launcher: screenshot busy: "
 SHOT_LOCK_ERR = "[ERR] fae launcher: cannot take the screenshot lock: "
+SHOT_WINE_ERR = "[ERR] fae launcher: the screenshot target has no Wine drive path"
 
 
 class LaunchError(Exception):
@@ -256,6 +266,32 @@ def _acquire(fd: int, wait_s: float, sleep: Callable[[float], None], clock: Call
     raise LockBusy(f"another process held the lock for {wait_s:g} s")
 
 
+def _is_link_stat(st: os.stat_result) -> bool:
+    """True when lstat describes a symlink or a Windows reparse point."""
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & REPARSE_POINT)
+
+
+def _open_lock_fd(path: Path) -> int:
+    """Open path 0600 as a regular file without following a symlink or reparse point."""
+    if NOFOLLOW == 0:
+        with contextlib.suppress(FileNotFoundError):
+            if _is_link_stat(os.lstat(path)):
+                raise OSError(f"lock path is a symlink or reparse point: {path.name}")
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | NOFOLLOW, 0o600)
+    try:
+        fd_stat = os.fstat(fd)
+        if NOFOLLOW == 0:
+            after = os.lstat(path)
+            if _is_link_stat(after) or not os.path.samestat(fd_stat, after):
+                raise OSError(f"lock path changed on open: {path.name}")
+        if not stat.S_ISREG(fd_stat.st_mode):
+            raise OSError(f"lock path is not a regular file: {path.name}")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
 @contextlib.contextmanager
 def exclusive_lock(
     path: Path, wait_s: float, sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic
@@ -267,10 +303,8 @@ def exclusive_lock(
     holds it for the whole wait (wait_s 0 = one try), OSError when it cannot
     be opened or locked.
     """
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    fd = _open_lock_fd(path)
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise OSError(f"lock path is not a regular file: {path.name}")
         _acquire(fd, wait_s, sleep, clock)
         try:
             yield
@@ -290,8 +324,41 @@ def home_pattern(home: Path) -> re.Pattern[str]:
 
 
 def mask(text: str, home_re: re.Pattern[str]) -> str:
-    """Replace the home folder with ~ and every Steam id with <steam-id>."""
+    """Replace the home folder with ~ and every textual Steam id with <steam-id>."""
     return STEAM_ID.sub("<steam-id>", home_re.sub("~", text))
+
+
+def _is_steam_id64(value: object) -> bool:
+    """True when value is an int (not a bool) whose decimal text is a SteamID64."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return False
+    return 7656119_0000000000 <= value <= 7656119_9999999999 and STEAM_ID64.fullmatch(int.__str__(value)) is not None
+
+
+def mask_json(value, home_re: re.Pattern[str]):
+    """Return a copy of a decoded JSON value with every string, key and SteamID64 int masked.
+
+    Walks containers without recursion and gives up after MAX_LEAVES of them,
+    returning a marker instead of a partly masked value.
+    """
+    top = [value]
+    stack: list = [top]
+    for _ in range(MAX_LEAVES):
+        if not stack:
+            break
+        box = stack.pop()
+        for key, item in list(box.items() if isinstance(box, dict) else enumerate(box)):
+            if isinstance(item, str):
+                box[key] = mask(item, home_re)
+            elif _is_steam_id64(item):
+                box[key] = "<steam-id>"
+            elif isinstance(item, dict):
+                box[key] = {mask(str(name), home_re): inner for name, inner in item.items()}
+                stack.append(box[key])
+            elif isinstance(item, list):
+                box[key] = list(item)
+                stack.append(box[key])
+    return f"<masked: nested past {MAX_LEAVES} containers>" if stack else top[0]
 
 
 def masked(fn: Callable, home_re: re.Pattern[str]) -> Callable:
@@ -302,7 +369,7 @@ def masked(fn: Callable, home_re: re.Pattern[str]) -> Callable:
         """Call the tool; mask a str result and turn any error into a masked RuntimeError."""
         try:
             result = fn(*args, **kwargs)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - mask every tool error text before FastMCP serialises it
             raise RuntimeError(mask(f"{type(exc).__name__}: {exc}", home_re)) from None
         if isinstance(result, str):
             return mask(result, home_re)
@@ -372,6 +439,59 @@ def scene_bridge(original: Callable, prefix: Path | None, home: Path, root: Path
     return bridge
 
 
+def _unsafe_wine(text: str) -> bool:
+    """True when text holds a quote, backslash, control character or UTF-16 surrogate."""
+    for ch in text:
+        code = ord(ch)
+        if ch in '"\\' or code < 0x20 or 0x7F <= code <= 0x9F or 0xD800 <= code <= 0xDFFF:
+            return True
+    return False
+
+
+def wine_path(host: Path, prefix: Path | None) -> str | None:
+    """Map a host path to its longest-matching <LETTER>:/... Wine drive path, or None."""
+    if prefix is None:
+        return None
+    dosdevices = prefix / "dosdevices"
+    resolved = host.resolve(strict=False)
+    best: tuple[str, Path] | None = None
+    best_len = 0
+    for ch in DRIVE_LETTERS:
+        entry = dosdevices / f"{ch}:"
+        if not entry.is_symlink():
+            continue
+        try:
+            target = entry.resolve(strict=False)
+        except (OSError, RuntimeError):
+            continue
+        if target != resolved and resolved.is_relative_to(target) and len(target.parts) > best_len:
+            best = (ch.upper(), target)
+            best_len = len(target.parts)
+    if best is None:
+        return None
+    letter, base = best
+    result = f"{letter}:/{resolved.relative_to(base).as_posix()}"
+    return None if _unsafe_wine(result) else result
+
+
+def shot_bridge(original: Callable, appdata: Path, prefix: Path | None) -> Callable:
+    """Wrap an upstream bridge: rewrite the renderScreenshot host path to its Wine drive path."""
+    shot = appdata / SHOT_FILE
+    host_shot = str(shot).replace("\\", "/")
+    needle = f'renderScreenshot("{host_shot}"'
+
+    def bridge(code, *args, **kwargs):
+        """Pass calls through on native Windows; under Wine rewrite the screenshot path or refuse."""
+        if prefix is None or not isinstance(code, str) or needle not in code:
+            return original(code, *args, **kwargs)
+        mapped = wine_path(shot, prefix)
+        if mapped is None:
+            return {"ok": False, "result": SHOT_WINE_ERR}
+        return original(code.replace(needle, f'renderScreenshot("{mapped}"'), *args, **kwargs)
+
+    return bridge
+
+
 def mailbox_bridge(original: Callable, lock_path: Path, wait_s: float = MAILBOX_WAIT_S) -> Callable:
     """Wrap an upstream bridge: one request at a time in the editor mailbox across launchers."""
 
@@ -410,9 +530,19 @@ def patch_bridges(original: Callable, hook: Callable[[Callable], Callable]) -> l
     return patched
 
 
+def _bad_step(step: object) -> bool:
+    """True when step is not a finite int or float of 0.5 or more."""
+    if isinstance(step, bool) or not isinstance(step, (int, float)):
+        return True
+    try:
+        return not math.isfinite(step) or step < 0.5
+    except OverflowError:
+        return True
+
+
 def narrow(tools: dict[str, Callable], *, shot_lock: Path, wait_s: float = MAILBOX_WAIT_S) -> dict[str, Callable]:
-    """Pin viewport_screenshot to render mode and get_events to clear=False."""
-    shot, events = tools["viewport_screenshot"], tools["get_events"]
+    """Pin viewport_screenshot to render mode, get_events to clear=False, and terrain_stats step >= 0.5."""
+    shot, events, terrain = tools["viewport_screenshot"], tools["get_events"], tools["terrain_stats"]
 
     def viewport_screenshot(width: int = 1280, height: int = 720):
         """Call the upstream screenshot in render mode under the screenshot lock; the upstream text replaces this."""
@@ -432,12 +562,21 @@ def narrow(tools: dict[str, Callable], *, shot_lock: Path, wait_s: float = MAILB
             return EVENTS_LIMIT_ERR
         return events(limit=limit, since=since, clear=False)
 
+    def terrain_stats(spline: str, step: float = 2.0):
+        """Call the upstream terrain scan when step is a finite number of 0.5 m or more."""
+        if _bad_step(step):
+            return TERRAIN_STEP_ERR
+        return terrain(spline=spline, step=step)
+
     viewport_screenshot.__doc__ = (shot.__doc__ or "") + RENDER_NOTE
     get_events.__doc__ = (events.__doc__ or "") + EVENTS_NOTE
-    out = dict(tools)
-    out["viewport_screenshot"] = viewport_screenshot
-    out["get_events"] = get_events
-    return out
+    terrain_stats.__doc__ = (terrain.__doc__ or "") + TERRAIN_NOTE
+    return {
+        **tools,
+        "viewport_screenshot": viewport_screenshot,
+        "get_events": get_events,
+        "terrain_stats": terrain_stats,
+    }
 
 
 def _mod_path(bound: inspect.BoundArguments, prefix: Path | None, home: Path, root: Path) -> str | None:
@@ -544,7 +683,9 @@ def main() -> int:
             prefix, lock = find_prefix(appdata), appdata / MAILBOX_LOCK
             patch_bridges(
                 upstream_bridge(CHECKOUT),
-                lambda original: scene_bridge(mailbox_bridge(original, lock), prefix, home, ROOT),
+                lambda original: scene_bridge(
+                    shot_bridge(mailbox_bridge(original, lock), appdata, prefix), prefix, home, ROOT
+                ),
             )
             server = FastMCP("ge-mcp")
             hints = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
