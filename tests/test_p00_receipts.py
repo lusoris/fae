@@ -1,0 +1,813 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+"""Tests for the P00 reuse receipts and their summary page.
+
+Checks every JSON file under docs/p00/receipts against the receipt template,
+the module registry and the published issue snapshots under docs/p00/issues,
+and checks that the tables in docs/p00/reuse-audit.md match the receipts, the
+audited screening breakdown and the comparison classes of REUSE-FIRST.md.
+Planted defects show that each check fails when it should. Planted private
+values are assembled at run time, so no line of this file holds one whole.
+"""
+
+from __future__ import annotations
+
+import collections
+import copy
+import hashlib
+import json
+import pathlib
+import re
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+RECEIPTS = ROOT / "docs" / "p00" / "receipts"
+SNAPSHOTS = ROOT / "docs" / "p00" / "issues"
+RUNS = ROOT / "docs" / "p00" / "runs"
+DOC = ROOT / "docs" / "p00" / "reuse-audit.md"
+TEMPLATE = ROOT / "handoff" / "registries" / "reuse-receipt-template.json"
+MODULES = ROOT / "handoff" / "registries" / "modules.json"
+REUSE_FIRST = ROOT / "handoff" / "controller" / "REUSE-FIRST.md"
+
+DECISIONS = frozenset({"reuse", "adapt", "external_reference", "reject", "unknown"})
+NEEDS_MODULE = frozenset({"reuse", "adapt", "external_reference"})
+EXPECTED_STEMS = frozenset({
+    "incumbent-autodrive", "incumbent-courseplay", "lusoris__rhizomorph", "plurano__amussis",
+    "plurano__cistula", "tekmora__epitrop", "vidiko__alveus",
+})
+TOTAL_RECEIPTS = 14
+MAX_RECEIPTS = 64
+MAX_LOGS = 64
+MAX_LIST = 1000
+MAX_SNAPSHOT_LINES = 2000
+COMMIT = re.compile(r"[0-9a-f]{40}")
+ISSUE_ROW = re.compile(r"issues\.tsv:([1-9][0-9]*)")
+FILE_ROW = re.compile(r"[\w./@+-]+:[1-9][0-9]*(?:-[1-9][0-9]*)?")
+SNAPSHOT_HEADER = "number\tstate\tcomments\tcreated"
+SNAPSHOT_ROW = re.compile(r"([1-9][0-9]*)\t(open|closed)\t([0-9]+)\t([0-9]{4}-[0-9]{2}-[0-9]{2})")
+SNAPSHOT_BLANKS = {"incumbent-autodrive": (68,), "incumbent-courseplay": ()}
+SNAPSHOT_TOTALS = re.compile(r"The snapshots hold all ([0-9]+) and ([0-9]+) issues fetched on")
+LICENCE = re.compile(r"[A-Za-z0-9.+-]+")
+RAN_AND_PASSED = re.compile(
+    r"(.+?) \(([\w./@+-]+:[1-9][0-9]*)\): passed \(([1-9][0-9]*) tests?\), "
+    r"log (runs/[\w.-]+\.log) sha256:([0-9a-f]{64})"
+)
+NEVER_PUBLISH = re.compile(
+    r"7656119[0-9]{10}"
+    r"|/home/[^\s/]+|/Users/[^\s/]+|(?<![A-Za-z0-9])(?i:[a-z]:[\\/]+users[\\/]+)"
+    r"|(?i:%userprofile%)|(?i:steamuser)"
+    r"|(?<![\w~/.-])~/|\$\{?HOME\b|(?<![\w.:/-])/root(?:/|\b)"
+    r"|[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z0-9.-]+"
+)
+DECISION_ROW = re.compile(
+    r"^\| `([\w.-]+/[\w.-]+)` \| `([0-9a-f]{40})` \| ([^|]+?) \| (\w+) \| ([^|]+?) \|", re.M
+)
+CLUSTER_ROW = re.compile(
+    r"^\| (\w+) \| `(\w+)` \| ([0-9]+) \| ([0-9]+) \| ([0-9, ]+) \|", re.M
+)
+COVERAGE_ROW = re.compile(r"^\| (M[0-9]{2}) [^|]*\| ([^|]*) \|$", re.M)
+UNCOVERED = re.compile(r"^No fleet candidate in a published receipt: ((?:M[0-9]{2}, )*M[0-9]{2})\.$", re.M)
+ORG_ROW = re.compile(r"^\| (lusoris|plurano|tekmora|vidiko|Total) \| ([0-9]+) \| ([0-9]+) \|$", re.M)
+VERDICT_ROW = re.compile(r"^\| (deep|reject|unknown) \([^|)]*\) \| ([0-9]+) \| ([0-9]+) \|$", re.M)
+HELD_ROW = re.compile(r"^\| (public|private) \| ([0-9]+) \| ([0-9]+) \| ([0-9]+) \|$", re.M)
+COUNT_ROW = re.compile(r"^\| `(\w+)` \| ([0-9]+) \|$", re.M)
+CLASS_ROW = re.compile(r"^\| ([a-zA-Z][^|`]*?) \| (compared|partial|not compared) \| [^|]+ \|$", re.M)
+# The audited breakdown behind the page's count tables, recounted on 2026-11-30: organisation
+# counts from `gh repo list` per visibility, verdicts from the withheld screening file, held-back
+# counts from the withheld receipts. A recount that changes them updates these and the page.
+SCREENED_ORGS = {"lusoris": (21, 26), "plurano": (11, 7), "tekmora": (9, 11), "vidiko": (10, 2)}
+SCREENING_VERDICTS = {"deep": (10, 4), "reject": (39, 31), "unknown": (2, 11)}
+HELD_BACK = {"public": (2, 0, 1), "private": (3, 1, 0)}
+HELD_HEADING = "| Visibility | reject | external_reference | unknown |"
+# Each "Compare alternatives" item of REUSE-FIRST.md and the page classes it stands for.
+REUSE_FIRST_CLASSES = {
+    "existing user implementation": ("existing user implementation",),
+    "native documented functionality": ("native documented functionality",),
+    "AD, CP, forks and installed mods": (
+        "AutoDrive and Courseplay", "forks of AutoDrive and Courseplay", "installed mods"),
+    "established external references": ("established external references",),
+    "clean new implementation only for justified gaps": ("clean new implementation",),
+}
+COMPARE_LINE = re.compile(r"^- Compare alternatives: ([^.\n]+)\.", re.M)
+WORDS = ("no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve")
+STATUS_PARTIAL = "Status: partial, not yet the reuse gate."
+INCUMBENTS = {"AutoDrive": "incumbent-autodrive", "Courseplay": "incumbent-courseplay"}
+
+
+def joined(*parts: str) -> str:
+    """Assemble a planted value at run time, so no line of this file holds it whole."""
+    return "".join(parts)
+
+
+def word(n: int) -> str:
+    """Spell a small count as the page does; larger counts stay digits."""
+    return WORDS[n] if 0 <= n < len(WORDS) else str(n)
+
+
+def flat(text: str) -> str:
+    """Return page text with every run of whitespace, line breaks included, as one space."""
+    return " ".join(text.split())
+
+
+def unique_object(pairs: list) -> dict:
+    """Build a JSON object, refusing a key that appears twice."""
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"duplicate key: {key}")
+        out[key] = value
+    return out
+
+
+def load_json(path: pathlib.Path):
+    """Read one JSON file with duplicate keys refused."""
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
+
+
+def receipts() -> dict:
+    """Return {file stem: receipt} for every published receipt."""
+    files = sorted(RECEIPTS.glob("*.json"))
+    if not files or len(files) > MAX_RECEIPTS:
+        raise ValueError(f"expected 1 to {MAX_RECEIPTS} receipts, found {len(files)}")
+    return {path.stem: load_json(path) for path in files}
+
+
+def run_logs() -> dict:
+    """Return {"runs/<name>.log": sha256} for every committed candidate test log; empty when none."""
+    if not RUNS.is_dir():
+        return {}
+    files = sorted(RUNS.glob("*.log"))
+    if len(files) > MAX_LOGS:
+        raise ValueError(f"more than {MAX_LOGS} test logs under {RUNS.name}/")
+    return {f"runs/{path.name}": hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
+
+
+def read_snapshot(stem: str) -> list:
+    """Return the lines of one published issue snapshot (LF only, final LF required), line 1 first."""
+    text = (SNAPSHOTS / f"{stem}.tsv").read_text(encoding="utf-8")
+    if "\r" in text or not text.endswith("\n"):
+        raise ValueError(f"snapshot {stem}: CR present or final LF missing")
+    lines = text[:-1].split("\n")
+    if len(lines) > MAX_SNAPSHOT_LINES:
+        raise ValueError(f"snapshot {stem}: more than {MAX_SNAPSHOT_LINES} lines")
+    return lines
+
+
+def set_problems(recs: dict) -> list:
+    """Problems with the set of published receipt files."""
+    if set(recs) == EXPECTED_STEMS:
+        return []
+    return [f"published receipts differ from the expected set: missing {sorted(EXPECTED_STEMS - set(recs))}, "
+            f"extra {sorted(set(recs) - EXPECTED_STEMS)}"]
+
+
+def licence(rec: dict) -> str:
+    """Return the SPDX identifier that starts a receipt's licence field, or an empty string."""
+    field = rec.get("license_and_provenance")
+    hit = LICENCE.match(field) if isinstance(field, str) else None
+    return hit.group(0) if hit else ""
+
+
+def clusters_of(rec: dict) -> list:
+    """Return the incumbent issue clusters of one receipt."""
+    found = rec.get("benchmark_receipts")
+    if not isinstance(found, list):
+        return []
+    return [c for c in found[:MAX_LIST] if isinstance(c, dict) and "cluster" in c]
+
+
+def numbers_of(cluster: dict) -> list:
+    """Return a cluster's issue numbers, or an empty list when they are not a list."""
+    numbers = cluster.get("issue_numbers")
+    return numbers if isinstance(numbers, list) else []
+
+
+def type_problems(rec: dict, template: dict) -> list:
+    """Each field has its template type, for every receipt: a list, a string, or a string or null where
+    the template holds null. List items are strings, except benchmark entries, which are objects."""
+    out = []
+    for key, proto in template.items():
+        if key not in rec:
+            continue
+        value = rec[key]
+        if isinstance(proto, list):
+            item = dict if key == "benchmark_receipts" else str
+            if not isinstance(value, list) or len(value) > MAX_LIST or not all(isinstance(v, item) for v in value):
+                out.append(f"{key} must be a list of at most {MAX_LIST} {item.__name__} items")
+        elif proto is None or isinstance(proto, str):
+            if not isinstance(value, str) and not (proto is None and value is None):
+                out.append(f"{key} must be a string{' or null' if proto is None else ''}")
+        else:
+            out.append(f"template field {key} has a type this test does not check")
+    rows = rec.get("files_and_lines")
+    if isinstance(rows, list) and not all(isinstance(r, str) and FILE_ROW.fullmatch(r) for r in rows[:MAX_LIST]):
+        out.append("files_and_lines rows must be <path>:<line> or <path>:<first>-<last>")
+    return out
+
+
+def reuse_problems(rec: dict, logs: dict) -> list:
+    """A reuse receipt needs a test command that ran and passed, its log committed under runs/, and that
+    log's sha256; text that says the command was not run never counts."""
+    if rec.get("decision") != "reuse":
+        return []
+    tests = rec.get("test_commands_and_results")
+    for entry in (tests if isinstance(tests, list) else [])[:MAX_LIST]:
+        hit = RAN_AND_PASSED.fullmatch(entry) if isinstance(entry, str) and "not run" not in entry else None
+        if hit and logs.get(hit.group(4)) == hit.group(5):
+            return []
+    return ["decision reuse needs a test command that ran and passed, with its log under runs/ and its sha256"]
+
+
+def identity_problems(rec: dict, stem: str) -> list:
+    """Problems with candidate_id and repo against the file name."""
+    out = []
+    if rec.get("candidate_id") != "P00-" + stem.replace("__", "-"):
+        out.append(f"candidate_id {rec.get('candidate_id')!r} does not match file {stem}")
+    repo = rec.get("repo")
+    if stem.startswith("incumbent-"):
+        if not isinstance(repo, str) or repo.count("/") != 1:
+            out.append(f"incumbent repo {repo!r} is not owner/name")
+    elif repo != stem.replace("__", "/"):
+        out.append(f"repo {repo!r} does not match file {stem}")
+    return out
+
+
+def cluster_problems(rec: dict) -> list:
+    """Problems with incumbent issue clusters and their snapshot rows; numbers must be exact integers."""
+    clusters = clusters_of(rec)
+    out = []
+    names = [repr(c["cluster"]) for c in clusters]
+    if len(set(names)) != len(names):
+        out.append("a cluster name appears twice")
+    for c in clusters:
+        numbers = c.get("issue_numbers")
+        if not isinstance(numbers, list) or not all(type(n) is int and n > 0 for n in numbers):
+            out.append(f"cluster {c['cluster']}: issue_numbers must be positive integers")
+            continue
+        if len(set(numbers)) != len(numbers) or type(c.get("count")) is not int or c["count"] != len(numbers):
+            out.append(f"cluster {c['cluster']}: count {c.get('count')!r} != {len(set(numbers))} distinct issues")
+        opened = c.get("open_count")
+        if type(opened) is not int or not 0 <= opened <= len(numbers):
+            out.append(f"cluster {c['cluster']}: open_count {opened!r} is not an integer in 0..{len(numbers)}")
+    if clusters:
+        rows = rec.get("files_and_lines")
+        cited = sum(len(numbers_of(c)) for c in clusters)
+        shaped = isinstance(rows, list) and all(isinstance(r, str) and ISSUE_ROW.fullmatch(r) for r in rows)
+        if not shaped or len(rows) != cited:
+            out.append(f"files_and_lines must be {cited} issues.tsv:<line> rows, one per cited issue")
+        elif len(set(rows)) != len(rows):
+            out.append("files_and_lines repeats a row")
+    return out
+
+
+def snapshot_states(rec: dict, lines: list) -> tuple:
+    """Return ({issue number: state} for the receipt's rows, problems) from a published snapshot."""
+    states, out = {}, []
+    rows = rec.get("files_and_lines")
+    for row in (rows if isinstance(rows, list) else [])[:MAX_LIST]:
+        hit = ISSUE_ROW.fullmatch(row) if isinstance(row, str) else None
+        line = int(hit.group(1)) if hit else 0
+        parsed = SNAPSHOT_ROW.fullmatch(lines[line - 1]) if 2 <= line <= len(lines) else None
+        if not parsed:
+            out.append(f"row {row!r} is not an issue line of the snapshot")
+        elif int(parsed.group(1)) in states:
+            out.append(f"two rows name issue {parsed.group(1)}")
+        else:
+            states[int(parsed.group(1))] = parsed.group(2)
+    return states, out
+
+
+def snapshot_problems(rec: dict, lines: list) -> list:
+    """Problems between an incumbent receipt and its published issue snapshot."""
+    if not lines or lines[0] != SNAPSHOT_HEADER:
+        return ["snapshot line 1 is not the header number, state, comments, created"]
+    out = []
+    hit = NEVER_PUBLISH.search("\n".join(lines))
+    if hit:
+        out.append(f"never-publish value of length {len(hit.group(0))} in the snapshot")
+    states, problems = snapshot_states(rec, lines)
+    out += problems
+    clusters = clusters_of(rec)
+    cited = {n for c in clusters for n in numbers_of(c) if type(n) is int}
+    if set(states) != cited:
+        out.append(f"snapshot rows name {len(set(states) - cited)} uncited issues "
+                   f"and miss {len(cited - set(states))} cited ones")
+    for c in clusters:
+        numbers = [n for n in numbers_of(c) if type(n) is int]
+        if not set(numbers) <= set(states):
+            continue
+        opened = sum(1 for n in set(numbers) if states[n] == "open")
+        if c.get("open_count") != opened:
+            out.append(f"cluster {c['cluster']}: open_count {c.get('open_count')!r} != {opened} open in the snapshot")
+    return out
+
+
+def snapshot_totals(text: str) -> dict:
+    """Return {incumbent stem: issue total the page states}; empty when the page states none or two."""
+    hits = SNAPSHOT_TOTALS.findall(flat(text))
+    return dict(zip(INCUMBENTS.values(), (int(n) for n in hits[0]))) if len(hits) == 1 else {}
+
+
+def snapshot_shape_problems(lines: list, total: int | None, blanks: tuple | None) -> list:
+    """Every snapshot row, cited or not: four fields, unique issue numbers, sorted by comment count (most
+    first) then issue number, blank lines only where documented, and the issue total the page states."""
+    if not lines or lines[0] != SNAPSHOT_HEADER:
+        return ["snapshot line 1 is not the header number, state, comments, created"]
+    out, keys = [], []
+    for index, line in enumerate(lines[1:MAX_SNAPSHOT_LINES], start=2):
+        hit = SNAPSHOT_ROW.fullmatch(line) if line else None
+        if hit:
+            keys.append((-int(hit.group(3)), int(hit.group(1))))
+        elif line:
+            out.append(f"snapshot line {index} is not number, state, comments, created")
+    found = tuple(index for index, line in enumerate(lines, start=1) if not line)
+    if found != blanks:
+        out.append(f"blank snapshot lines {found} are not the documented {blanks}")
+    if len({n for _, n in keys}) != len(keys):
+        out.append("the snapshot names an issue twice")
+    if keys != sorted(keys):
+        out.append("the snapshot is not sorted by comment count, then issue number")
+    if len(keys) != total:
+        out.append(f"the snapshot holds {len(keys)} issues, the page states {total}")
+    return out
+
+
+def receipt_problems(rec: dict, stem: str, template: dict, modules: set, logs: dict) -> list:
+    """Return every problem found in one receipt; empty means it passes."""
+    out = [f"missing key: {k}" for k in template if k not in rec]
+    out += [f"extra key: {k}" for k in rec if k not in template]
+    out += type_problems(rec, template)
+    if rec.get("schema") != "handoff-v1":
+        out.append(f"schema {rec.get('schema')!r} is not handoff-v1")
+    if rec.get("decision") not in DECISIONS:
+        out.append(f"decision {rec.get('decision')!r} not in {sorted(DECISIONS)}")
+    if not isinstance(rec.get("commit"), str) or not COMMIT.fullmatch(rec["commit"]):
+        out.append(f"commit {rec.get('commit')!r} is not 40 lowercase hex digits")
+    ids = rec.get("module_ids")
+    if not isinstance(ids, list) or any(not isinstance(m, str) or m not in modules for m in ids):
+        out.append(f"module_ids {ids!r} not all in modules.json")
+    elif rec.get("decision") in NEEDS_MODULE and not ids:
+        out.append(f"decision {rec.get('decision')} names no module")
+    out += reuse_problems(rec, logs)
+    for key in ("license_and_provenance", "reviewer"):
+        if not isinstance(rec.get(key), str) or not rec[key].strip():
+            out.append(f"{key} is empty")
+    hit = NEVER_PUBLISH.search(json.dumps(rec, ensure_ascii=False))
+    if hit:
+        out.append(f"never-publish value of length {len(hit.group(0))}")
+    return out + identity_problems(rec, stem) + cluster_problems(rec)
+
+
+def section(text: str, heading: str) -> str:
+    """Return one level-2 section of the page, heading included; empty when it is missing."""
+    start = text.find(f"\n{heading}\n")
+    if start < 0:
+        return ""
+    end = text.find("\n## ", start + 1)
+    return text[start:] if end < 0 else text[start:end]
+
+
+def decision_problems(text: str, recs: dict) -> list:
+    """Mismatches between the decision table (full commit and licence included) and the receipts."""
+    want = {
+        r["repo"]: (r["commit"], ", ".join(r["module_ids"]) or "none", r["decision"], licence(r))
+        for r in recs.values()
+    }
+    rows = DECISION_ROW.findall(text)
+    got = {repo: (commit, mods, decision, lic) for repo, commit, mods, decision, lic in rows}
+    out = ["decision table names a repository twice"] if len(rows) != len(got) else []
+    out += [f"decision row missing: {repo}" for repo in sorted(set(want) - set(got))]
+    out += [f"decision row without receipt: {repo}" for repo in sorted(set(got) - set(want))]
+    out += [f"decision row differs: {repo} {got[repo]} != {want[repo]}"
+            for repo in sorted(set(want) & set(got)) if got[repo] != want[repo]]
+    return out
+
+
+def cluster_row_problems(text: str, recs: dict) -> list:
+    """Mismatches between the incumbent cluster rows and the receipts, duplicates kept."""
+    want = collections.Counter()
+    for label, stem in INCUMBENTS.items():
+        for c in clusters_of(recs.get(stem, {})):
+            want[(label, c["cluster"], c.get("count"), c.get("open_count"), tuple(numbers_of(c)))] += 1
+    got = collections.Counter()
+    for label, cluster, count, opened, numbers in CLUSTER_ROW.findall(text):
+        nums = tuple(int(n) for n in numbers.replace(" ", "").split(",") if n)
+        got[(label, cluster, int(count), int(opened), nums)] += 1
+    out = [f"incumbent cluster row differs from receipt: {k[0]} {k[1]}" for k in sorted(got - want, key=repr)]
+    out += [f"receipt cluster has no matching row: {k[0]} {k[1]}" for k in sorted(want - got, key=repr)]
+    for name, rows in (("page", got), ("receipts", want)):
+        keys = [k[:2] for k in rows.elements()]
+        if len(set(keys)) != len(keys):
+            out.append(f"the {name} name an incumbent cluster twice")
+    return out
+
+
+def coverage_problems(text: str, recs: dict, modules: set) -> list:
+    """Mismatches between the module coverage section and the fleet receipts' module ids."""
+    body = section(text, "## Module coverage")
+    want = collections.defaultdict(set)
+    for stem, rec in recs.items():
+        if not stem.startswith("incumbent-"):
+            for module in rec.get("module_ids") or []:
+                want[module].add(rec.get("repo"))
+    rows = COVERAGE_ROW.findall(body)
+    got = {module: set(re.findall(r"`([\w.-]+/[\w.-]+)`", cell)) for module, cell in rows}
+    out = ["module coverage names a module twice"] if len(rows) != len(got) else []
+    out += [f"module coverage row differs: {m}" for m in sorted(set(want) | set(got)) if want.get(m) != got.get(m)]
+    gaps = ", ".join(sorted(modules - set(want)))
+    if UNCOVERED.findall(body) != [gaps]:
+        out.append(f"uncovered module list is not: {gaps}")
+    return out
+
+
+def labelled(pattern: re.Pattern, text: str) -> tuple:
+    """Return (row count, {label: counts}) for one count table; a repeated label leaves fewer keys."""
+    rows = pattern.findall(text)
+    return len(rows), {row[0]: tuple(int(n) for n in row[1:]) for row in rows}
+
+
+def count_problems(text: str, recs: dict) -> list:
+    """The screening and held-back tables equal the audited breakdown, label by label, with the held-back
+    heading and prose; the published-decision counts equal the receipts."""
+    total = tuple(sum(v[i] for v in SCREENED_ORGS.values()) for i in (0, 1))
+    tables = (("organisation", ORG_ROW, {**SCREENED_ORGS, "Total": total}),
+              ("screening verdict", VERDICT_ROW, SCREENING_VERDICTS), ("held-back", HELD_ROW, HELD_BACK))
+    out = []
+    for name, pattern, want in tables:
+        rows, got = labelled(pattern, text)
+        if rows != len(want) or got != want:
+            out.append(f"{name} rows differ from the audited breakdown or repeat a label")
+    if tuple(sum(v[i] for v in SCREENING_VERDICTS.values()) for i in (0, 1)) != total:
+        out.append("screening verdicts do not add up to the organisation totals")
+    if HELD_HEADING not in text.splitlines():
+        out.append(f"held-back table heading is not {HELD_HEADING}")
+    if sum(map(sum, HELD_BACK.values())) != TOTAL_RECEIPTS - len(recs):
+        out.append(f"held-back counts do not add up to {TOTAL_RECEIPTS} minus {len(recs)} published")
+    public, private = (sum(HELD_BACK[k]) for k in ("public", "private"))
+    if f"{word(public)} cover public repositories and {word(private)} cover private ones" not in flat(text):
+        out.append("the held-back prose does not match the held-back table")
+    want = collections.Counter(r.get("decision") for r in recs.values())
+    rows = COUNT_ROW.findall(text)
+    got = {decision: int(n) for decision, n in rows}
+    if len(rows) != len(DECISIONS) or set(got) != DECISIONS or any(got[d] != want[d] for d in DECISIONS):
+        out.append("published decision counts differ from the receipts")
+    return out
+
+
+def reuse_first_problems(reuse_first: str) -> list:
+    """The "Compare alternatives" items of REUSE-FIRST.md are exactly the keys of REUSE_FIRST_CLASSES."""
+    lines = COMPARE_LINE.findall(reuse_first)
+    items = lines[0].split("; ") if len(lines) == 1 else []
+    if len(items) != len(set(items)) or set(items) != set(REUSE_FIRST_CLASSES):
+        return [f"REUSE-FIRST comparison items {items} differ from REUSE_FIRST_CLASSES; update it and the page"]
+    return []
+
+
+def class_sentence_problems(text: str, got: dict) -> list:
+    """The short answer and the Unresolved list state the class counts of the comparison table."""
+    count = collections.Counter(got.values())
+    done, part, none = count["compared"], count["partial"], count["not compared"]
+    lead = "None" if done == 0 else word(done).capitalize()
+    partial = f"{word(part)} {'is' if part == 1 else 'are'} partial"
+    want = (
+        f"{lead} of the {word(len(got))} comparison classes in REUSE-FIRST {'is' if done < 2 else 'are'} "
+        f"fully compared; {partial}",
+        f"{word(none).capitalize()} comparison {'class is' if none == 1 else 'classes are'} not compared and "
+        f"{partial}",
+    )
+    return [f"the page does not state: {s}" for s in want if s not in flat(text)]
+
+
+def comparison_problems(text: str, reuse_first: str) -> list:
+    """Every REUSE-FIRST comparison class has one status row; an open class needs the partial status line;
+    the fleet screening is not compared while it left repositories unknown; the prose counts match."""
+    out = reuse_first_problems(reuse_first)
+    rows = CLASS_ROW.findall(section(text, "## Comparison classes"))
+    got = dict(rows)
+    if len(rows) != len(got) or set(got) != {c for cs in REUSE_FIRST_CLASSES.values() for c in cs}:
+        out.append("comparison classes table must list each REUSE-FIRST class once")
+    if any(status != "compared" for status in got.values()) and STATUS_PARTIAL not in text:
+        out.append("a comparison class is open but the page lacks the partial status line")
+    public, private = labelled(VERDICT_ROW, text)[1].get("unknown", (0, 0))
+    if public + private and got.get("existing user implementation") == "compared":
+        out.append("existing user implementation is compared while the screening left repositories unknown")
+    stated = f"{public} public and {private} private repositories stay unknown at screening"
+    if public + private and stated not in text:
+        out.append(f"the existing user implementation row does not state: {stated}")
+    return out + class_sentence_problems(text, got)
+
+
+def doc_problems(text: str, recs: dict, modules: set, snaps: dict, reuse_first: str) -> list:
+    """Return mismatches between the summary page and the receipts, snapshots and REUSE-FIRST, and
+    inconsistent page counts."""
+    out = decision_problems(text, recs) + cluster_row_problems(text, recs)
+    out += coverage_problems(text, recs, modules) + count_problems(text, recs)
+    out += comparison_problems(text, reuse_first)
+    totals = snapshot_totals(text)
+    for stem, lines in snaps.items():
+        out += [f"{stem}: {p}" for p in snapshot_shape_problems(lines, totals.get(stem), SNAPSHOT_BLANKS.get(stem))]
+    hit = NEVER_PUBLISH.search(text)
+    if hit:
+        out.append(f"never-publish value of length {len(hit.group(0))} in the page")
+    return out
+
+
+def duplicate_first_cluster(rec: dict) -> None:
+    """Plant: replace the second cluster with a copy of the first and trim rows to the cited count."""
+    clusters = rec["benchmark_receipts"]
+    clusters[1] = copy.deepcopy(clusters[0])
+    cited = sum(len(numbers_of(c)) for c in clusters_of(rec))
+    del rec["files_and_lines"][cited:]
+
+
+def replaced(text: str, *pairs: tuple) -> str:
+    """Plant: apply each (old, new) replacement once; old must be present."""
+    for old, new in pairs:
+        if old not in text:
+            raise AssertionError(f"plant target missing: {old!r}")
+        text = text.replace(old, new, 1)
+    return text
+
+
+class ReceiptTests(unittest.TestCase):
+    """The published receipts, their issue snapshots and the summary page."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        """Load the template, module ids, receipts, snapshots, test logs, page and REUSE-FIRST once."""
+        cls.template = load_json(TEMPLATE)
+        cls.modules = {m["id"] for m in load_json(MODULES)}
+        cls.recs = receipts()
+        cls.snaps = {stem: read_snapshot(stem) for stem in INCUMBENTS.values()}
+        cls.logs = run_logs()
+        cls.text = DOC.read_text(encoding="utf-8")
+        cls.reuse_first = REUSE_FIRST.read_text(encoding="utf-8")
+
+    def problems(self, rec: dict, stem: str = "plurano__cistula", logs: dict | None = None) -> list:
+        """Check one receipt, and an incumbent receipt against its snapshot too."""
+        out = receipt_problems(rec, stem, self.template, self.modules, self.logs if logs is None else logs)
+        return out + (snapshot_problems(rec, self.snaps[stem]) if stem in self.snaps else [])
+
+    def page(self, text: str, recs: dict | None = None, snaps: dict | None = None,
+             reuse_first: str | None = None) -> list:
+        """Check page text against the receipts, snapshots and REUSE-FIRST (the published ones by default)."""
+        return doc_problems(text, self.recs if recs is None else recs, self.modules,
+                            self.snaps if snaps is None else snaps,
+                            self.reuse_first if reuse_first is None else reuse_first)
+
+    def test_every_receipt_passes(self) -> None:
+        """Every published receipt has no problems."""
+        for stem, rec in self.recs.items():
+            with self.subTest(receipt=stem):
+                self.assertEqual(self.problems(rec, stem), [])
+
+    def test_published_set_is_exact(self) -> None:
+        """The published receipts are exactly the expected files; a removed one is reported."""
+        self.assertEqual(set_problems(self.recs), [])
+        fewer = {k: v for k, v in self.recs.items() if k != "vidiko__alveus"}
+        self.assertNotEqual(set_problems(fewer), [])
+        self.assertNotEqual(set_problems({**self.recs, "plurano__other": {}}), [])
+
+    def test_page_matches_receipts(self) -> None:
+        """The page tables equal the receipts, snapshots, audited breakdown and REUSE-FIRST classes."""
+        self.assertEqual(self.page(self.text), [])
+
+    def test_page_lists_every_incumbent_cluster(self) -> None:
+        """The page has one cluster row per incumbent cluster."""
+        clusters = sum(len(clusters_of(self.recs[stem])) for stem in INCUMBENTS.values())
+        self.assertEqual(len(CLUSTER_ROW.findall(self.text)), clusters)
+        self.assertGreater(clusters, 0)
+
+    def test_planted_receipt_defects_fail(self) -> None:
+        """Each planted receipt defect is reported, field types and private values included."""
+        base = self.recs["plurano__cistula"]
+        plants = {
+            "missing key": lambda r: r.pop("risks"),
+            "extra key": lambda r: r.update(note="x"),
+            "schema": lambda r: r.update(schema="handoff-v2"),
+            "decision": lambda r: r.update(decision="maybe"),
+            "short commit": lambda r: r.update(commit=r["commit"][:39]),
+            "upper-case commit": lambda r: r.update(commit=r["commit"].upper()),
+            "unknown module": lambda r: r.update(module_ids=["M99"]),
+            "module id not a string": lambda r: r.update(module_ids=[{"id": "M18"}]),
+            "adapt without module": lambda r: r.update(decision="adapt", module_ids=[]),
+            "reuse without a passed test": lambda r: r.update(decision="reuse"),
+            "empty reviewer": lambda r: r.update(reviewer=" "),
+            "candidate id": lambda r: r.update(candidate_id="P00-plurano-other"),
+            "repo": lambda r: r.update(repo="plurano/other"),
+            "evidence rows null": lambda r: r.update(files_and_lines=None),
+            "evidence row without a line": lambda r: r["files_and_lines"].__setitem__(0, "README.md"),
+            "risks a string": lambda r: r.update(risks="none"),
+            "api contract a number": lambda r: r.update(api_contract=5),
+            "benchmark entry a string": lambda r: r["benchmark_receipts"].append("x"),
+            "account id": lambda r: r["risks"].append("owner " + joined("7656119", "0" * 10)),
+            "email": lambda r: r["risks"].append("mail " + joined("someone", "@", "example.org")),
+        }
+        homes = (joined("/ho", "me/someone/x"), joined("~", "/private/file"), joined("$", "HOME/private/file"),
+                 joined("${", "HOME}/x"), joined("/ro", "ot/.ssh"), joined("c:", "\\users\\someone"),
+                 joined("C:", "\\Users\\someone"), joined("%USER", "PROFILE%\\x"),
+                 joined("C:", "/Users/someone/private"), joined("c:", "/users/someone"), joined("/Us", "ers/someone"))
+        plants.update({f"home path {h}": (lambda r, h=h: r["risks"].append(f"see {h}")) for h in homes})
+        for name, plant in plants.items():
+            with self.subTest(plant=name):
+                rec = copy.deepcopy(base)
+                plant(rec)
+                self.assertNotEqual(self.problems(rec), [])
+
+    def test_planted_reuse_claims_fail(self) -> None:
+        """A reuse claim fails unless the command ran and passed and its committed log has the recorded sha256."""
+        log, sha = "runs/cistula-pytest.log", hashlib.sha256(b"12 passed\n").hexdigest()
+        ran = f"python -m pytest (Makefile:227): passed (12 tests), log {log} sha256:{sha}"
+        claims = {
+            "not run, then passed": "python -m pytest (Makefile:227): not run (read-only audit): passed",
+            "passed without a log": "python -m pytest (Makefile:227): passed (12 tests)",
+            "not run inside a well-formed claim": ran.replace("python -m pytest", "python -m pytest, not run,"),
+            "log not committed": ran.replace(log, "runs/other.log"),
+            "log sha256 differs": ran.replace(sha, "0" * 64),
+            "no tests": ran.replace("(12 tests)", "(0 tests)"),
+            "no source line": ran.replace(" (Makefile:227)", ""),
+        }
+        for name, claim in claims.items():
+            with self.subTest(claim=name):
+                rec = copy.deepcopy(self.recs["plurano__cistula"])
+                rec.update(decision="reuse", test_commands_and_results=[claim])
+                self.assertNotEqual(self.problems(rec, logs={log: sha}), [])
+
+    def test_planted_cluster_defects_fail(self) -> None:
+        """Each planted incumbent cluster defect is reported, snapshot rows included."""
+        stem = "incumbent-autodrive"
+        base = self.recs[stem]
+        self.assertEqual(base["benchmark_receipts"][0]["open_count"], 1)
+        rows = set(base["files_and_lines"])
+        uncited = next(f"issues.tsv:{n}" for n in range(2, len(self.snaps[stem]) + 1)
+                       if self.snaps[stem][n - 1] and f"issues.tsv:{n}" not in rows)
+        plants = {
+            "count": lambda r: r["benchmark_receipts"][0].update(count=99),
+            "open above count": lambda r: r["benchmark_receipts"][0].update(open_count=99),
+            "negative open": lambda r: r["benchmark_receipts"][0].update(open_count=-1),
+            "open count true": lambda r: r["benchmark_receipts"][0].update(open_count=True),
+            "issue number true": lambda r: r["benchmark_receipts"][0]["issue_numbers"].__setitem__(0, True),
+            "open count off by one": lambda r: r["benchmark_receipts"][0].update(open_count=2),
+            "repeated issue": lambda r: r["benchmark_receipts"][0]["issue_numbers"].append(
+                r["benchmark_receipts"][0]["issue_numbers"][0]),
+            "row dropped": lambda r: r["files_and_lines"].pop(),
+            "row not a snapshot line": lambda r: r["files_and_lines"].__setitem__(0, "README.md:1"),
+            "repeated row": lambda r: r["files_and_lines"].__setitem__(1, r["files_and_lines"][0]),
+            "row of an uncited issue": lambda r: r["files_and_lines"].__setitem__(0, uncited),
+            "row past the snapshot": lambda r: r["files_and_lines"].__setitem__(0, "issues.tsv:9999"),
+            "duplicate cluster": duplicate_first_cluster,
+        }
+        for name, plant in plants.items():
+            with self.subTest(plant=name):
+                rec = copy.deepcopy(base)
+                plant(rec)
+                self.assertNotEqual(self.problems(rec, stem), [])
+
+    def test_planted_snapshot_defects_fail(self) -> None:
+        """A changed header or a never-publish value in the snapshot is reported."""
+        stem = "incumbent-courseplay"
+        rec, lines = self.recs[stem], self.snaps[stem]
+        self.assertEqual(snapshot_problems(rec, lines), [])
+        self.assertNotEqual(snapshot_problems(rec, ["number\tstate"] + lines[1:]), [])
+        planted = "1\topen\t0\t2026-01-01 " + joined("/ho", "me/someone")
+        self.assertNotEqual(snapshot_problems(rec, lines + [planted]), [])
+        flipped = [line.replace("\tclosed\t", "\topen\t") for line in lines]
+        self.assertNotEqual(snapshot_problems(rec, flipped), [], "states drive the open counts")
+
+    def test_planted_snapshot_shape_defects_fail(self) -> None:
+        """An uncited snapshot row removed, added, malformed, repeated or reordered, a blank line added or a
+        changed page total is reported."""
+        stem = "incumbent-autodrive"
+        lines = self.snaps[stem]
+        cited = {int(row.split(":")[1]) for row in self.recs[stem]["files_and_lines"]}
+        self.assertNotIn(len(lines), cited, "the last row is uncited, so removing it moves no cited row")
+        first = next(n for n in range(len(lines) - 1, 1, -1)
+                     if {n, n + 1}.isdisjoint(cited) and lines[n - 1] and lines[n])
+        number = lines[first - 1].split("\t")[0]
+        swapped = list(lines)
+        swapped[first - 1], swapped[first] = lines[first], lines[first - 1]
+        plants = {
+            "row removed": lines[:-1],
+            "row added": lines + ["9999\topen\t0\t2026-11-30"],
+            "malformed row": lines[:first - 1] + [f"{number}\topen\tmany\t2026-10-13"] + lines[first:],
+            "repeated issue": lines[:first] + [f"{number}\topen\t0\t2026-10-16"] + lines[first + 1:],
+            "rows out of order": swapped,
+            "blank line added": lines + [""],
+        }
+        for name, planted in plants.items():
+            with self.subTest(plant=name):
+                self.assertNotEqual(self.page(self.text, snaps={**self.snaps, stem: planted}), [])
+        self.assertNotEqual(self.page(replaced(self.text, ("all 143 and 167", "all 144 and 167"))), [])
+
+    def test_boundaries_pass(self) -> None:
+        """Values at the edge of each rule pass."""
+        rec = copy.deepcopy(self.recs["vidiko__alveus"])
+        self.assertEqual(rec["module_ids"], [])
+        self.assertEqual(self.problems(rec, "vidiko__alveus"), [], "unknown may name no module")
+        rec["commit"] = "0" * 40
+        self.assertEqual(self.problems(rec, "vidiko__alveus"), [], "40 hex digits is the exact length")
+        rec["risks"].append("version 1.25.1.0, https://example.org/home, https://example.org/root/x, "
+                            + joined("docs/root/x, http://users/list and a~", "/b"))
+        self.assertEqual(self.problems(rec, "vidiko__alveus"), [], "versions and URL paths are not home paths")
+        elsewhere = joined("/export", "/users/someone/project")
+        self.assertIsNone(NEVER_PUBLISH.search(elsewhere), "the page states this limit: other home folders pass")
+        log, sha = "runs/cistula-pytest.log", hashlib.sha256(b"12 passed\n").hexdigest()
+        cistula = copy.deepcopy(self.recs["plurano__cistula"])
+        cistula["decision"] = "reuse"
+        cistula["test_commands_and_results"] = [
+            f"python -m pytest (Makefile:227): passed (12 tests), log {log} sha256:{sha}"]
+        self.assertEqual(self.problems(cistula, logs={log: sha}), [], "reuse with a logged passing run passes")
+
+    def test_planted_decision_and_cluster_rows_fail(self) -> None:
+        """Each planted decision-table or cluster-row defect on the page is reported."""
+        commit = self.recs["plurano__cistula"]["commit"]
+        row = f"| `plurano/cistula` | `{commit}` | M18 | unknown | EUPL-1.2 |"
+        cluster = "| AutoDrive | `parking_and_service` | 7 | 5 |"
+        other = next(line for line in self.text.splitlines() if line.startswith("| AutoDrive | `steering"))
+        late = commit[:39] + ("1" if commit[39] == "0" else "0")
+        plants = {
+            "decision changed": replaced(self.text, (row, row.replace("| unknown |", "| adapt |"))),
+            "commit changed after its twelfth digit": replaced(self.text, (row, row.replace(commit, late))),
+            "commit shortened to twelve digits": replaced(self.text, (row, row.replace(commit, commit[:12]))),
+            "licence changed": replaced(self.text, (row, row.replace("| EUPL-1.2 |", "| MIT |"))),
+            "row removed": replaced(self.text, (row, "| removed |")),
+            "count changed": replaced(self.text, (cluster, cluster.replace("| 7 | 5 |", "| 7 | 4 |"))),
+            "cluster row duplicated": replaced(self.text, (other, next(
+                line for line in self.text.splitlines() if line.startswith(cluster)))),
+            "account id": self.text + "\nowner " + joined("7656119", "0" * 10) + "\n",
+            "home path": self.text + "\nsee " + joined("~", "/notes") + "\n",
+        }
+        for name, text in plants.items():
+            with self.subTest(plant=name):
+                self.assertNotEqual(self.page(text), [])
+        found = self.page(plants["count changed"])
+        self.assertIn("incumbent cluster row differs from receipt: AutoDrive parking_and_service", found)
+        recs = copy.deepcopy(self.recs)
+        recs["plurano__cistula"]["commit"] = late
+        self.assertNotEqual(self.page(self.text, recs), [], "a receipt commit changed after its twelfth digit")
+
+    def test_duplicate_cluster_in_receipt_and_page_fails(self) -> None:
+        """A cluster duplicated in both the receipt and the page, replacing another, is reported."""
+        recs = copy.deepcopy(self.recs)
+        first, second = recs["incumbent-autodrive"]["benchmark_receipts"][:2]
+        lines = self.text.splitlines()
+        first_row = next(line for line in lines if f"| `{first['cluster']}` |" in line)
+        second_row = next(line for line in lines if f"| `{second['cluster']}` |" in line)
+        duplicate_first_cluster(recs["incumbent-autodrive"])
+        text = self.text.replace(second_row, first_row)
+        self.assertNotEqual(self.page(text, recs), [])
+        self.assertNotEqual(self.problems(recs["incumbent-autodrive"], "incumbent-autodrive"), [])
+
+    def test_planted_count_and_coverage_defects_fail(self) -> None:
+        """Each planted count, breakdown, coverage or comparison-class defect on the page is reported."""
+        plants = {
+            "held-back count": (("| public | 2 | 0 | 1 |", "| public | 2 | 0 | 2 |"),),
+            "held-back counts redistributed": (("| public | 2 | 0 | 1 |", "| public | 1 | 1 | 1 |"),),
+            "held-back heading changed": ((HELD_HEADING, "| Visibility | external_reference | reject | unknown |"),),
+            "held-back prose": (("three cover public", "two cover public"),),
+            "organisation count": (("| lusoris | 21 | 26 |", "| lusoris | 22 | 26 |"),),
+            "organisation counts redistributed": (("| lusoris | 21 | 26 |", "| lusoris | 22 | 26 |"),
+                                                  ("| plurano | 11 | 7 |", "| plurano | 10 | 7 |")),
+            "verdict count": (("| 39 | 31 |", "| 38 | 31 |"),),
+            "verdict label repeated": (("| deep (read", "| reject (read"),),
+            "decision count": (("| `unknown` | 2 |", "| `unknown` | 3 |"),),
+            "coverage row": (("| M18 lab | `plurano/cistula`", "| M18 lab | `plurano/amussis`"),),
+            "uncovered list": ((": M01, M02,", ": M02,"),),
+            "comparison class removed": (("| installed mods |", "| installed modules |"),),
+            "partial status removed": ((STATUS_PARTIAL, "Status: complete."),),
+            "class counts in the short answer": (("two are partial", "one is partial"),),
+            "class counts in Unresolved": (("not compared and two", "not compared and one"),),
+            "unknown repositories in the class row": (("2 public and 11 private repositories stay",
+                                                       "2 public and 10 private repositories stay"),),
+            "fleet screening compared": (("| existing user implementation | partial |",
+                                          "| existing user implementation | compared |"),),
+        }
+        for name, pairs in plants.items():
+            with self.subTest(plant=name):
+                self.assertNotEqual(self.page(replaced(self.text, *pairs)), [])
+        found = self.page(replaced(self.text, *plants["fleet screening compared"]))
+        self.assertIn("existing user implementation is compared while the screening left repositories unknown", found)
+        fewer = {k: v for k, v in self.recs.items() if k != "vidiko__alveus"}
+        text = "\n".join(line for line in self.text.splitlines() if "`vidiko/alveus`" not in line)
+        self.assertNotEqual(self.page(text, fewer) + set_problems(fewer), [])
+
+    def test_planted_reuse_first_changes_fail(self) -> None:
+        """A comparison item added to, renamed in or dropped from REUSE-FIRST.md is reported."""
+        self.assertEqual(reuse_first_problems(self.reuse_first), [])
+        plants = {
+            "item added": ("established external references;", "established external references; vendor samples;"),
+            "item renamed": ("native documented functionality;", "native functionality;"),
+            "item dropped": ("native documented functionality; ", ""),
+        }
+        for name, pair in plants.items():
+            with self.subTest(plant=name):
+                self.assertNotEqual(self.page(self.text, reuse_first=replaced(self.reuse_first, pair)), [])
+
+    def test_duplicate_json_key_is_refused(self) -> None:
+        """A JSON object with a repeated key is refused."""
+        with self.assertRaises(ValueError):
+            json.loads('{"decision": "reuse", "decision": "reject"}', object_pairs_hook=unique_object)
+
+
+if __name__ == "__main__":
+    unittest.main()

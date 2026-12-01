@@ -1,0 +1,52 @@
+{
+  "schema": "handoff-v1",
+  "status": "screened",
+  "candidate_id": "P00-incumbent-autodrive",
+  "module_ids": ["M02", "M04", "M06", "M07", "M08", "M10", "M14"],
+  "repo": "Stephan-S/FS25_AutoDrive",
+  "commit": "8fc6741a4e5c4cd6dca1104076de124280355563",
+  "files_and_lines": [
+    "issues.tsv:5", "issues.tsv:13", "issues.tsv:22", "issues.tsv:133", "issues.tsv:60", "issues.tsv:69", "issues.tsv:105",
+    "issues.tsv:3", "issues.tsv:6", "issues.tsv:16", "issues.tsv:20", "issues.tsv:42", "issues.tsv:65", "issues.tsv:98", "issues.tsv:50",
+    "issues.tsv:8", "issues.tsv:21", "issues.tsv:23", "issues.tsv:53", "issues.tsv:66", "issues.tsv:67", "issues.tsv:82", "issues.tsv:136", "issues.tsv:14", "issues.tsv:96",
+    "issues.tsv:2", "issues.tsv:10", "issues.tsv:11", "issues.tsv:75", "issues.tsv:128", "issues.tsv:85", "issues.tsv:112",
+    "issues.tsv:31", "issues.tsv:18", "issues.tsv:26", "issues.tsv:74", "issues.tsv:52", "issues.tsv:72", "issues.tsv:107", "issues.tsv:114", "issues.tsv:64",
+    "issues.tsv:9", "issues.tsv:19", "issues.tsv:92", "issues.tsv:61", "issues.tsv:130", "issues.tsv:134",
+    "issues.tsv:48", "issues.tsv:55", "issues.tsv:70", "issues.tsv:86", "issues.tsv:54", "issues.tsv:83",
+    "issues.tsv:27", "issues.tsv:73", "issues.tsv:79", "issues.tsv:144", "issues.tsv:120", "issues.tsv:44",
+    "issues.tsv:4", "issues.tsv:28", "issues.tsv:46", "issues.tsv:43", "issues.tsv:45", "issues.tsv:51", "issues.tsv:78", "issues.tsv:80", "issues.tsv:110", "issues.tsv:33",
+    "issues.tsv:24", "issues.tsv:34", "issues.tsv:36", "issues.tsv:104", "issues.tsv:12", "issues.tsv:95", "issues.tsv:115", "issues.tsv:108",
+    "issues.tsv:17", "issues.tsv:84", "issues.tsv:124", "issues.tsv:109", "issues.tsv:106", "issues.tsv:141",
+    "issues.tsv:40", "issues.tsv:77", "issues.tsv:103", "issues.tsv:90", "issues.tsv:102", "issues.tsv:88", "issues.tsv:117"
+  ],
+  "api_contract": null,
+  "license_and_provenance": "MIT per repository metadata (meta.json license); benchmark only, no code read or copied; inputs are issue titles, labels, counts and release tags",
+  "dependencies_and_features": [],
+  "test_commands_and_results": [],
+  "benchmark_receipts": [
+    {"cluster": "steering_oscillation_and_road_departure", "issue_numbers": [526, 486, 396, 580, 168, 558, 551], "count": 7, "open_count": 1, "summary": "Vehicles with steered axles or loaders oscillate until they leave the road, cut corners, stutter on custom waypoints or jump to nearby routes."},
+    {"cluster": "savegame_route_and_settings_persistence", "issue_numbers": [208, 169, 160, 154, 211, 345, 59, 431], "count": 8, "open_count": 0, "summary": "Savegames crash on load, server settings and route manager entries vanish on save, waypoints disappear, parking and last cargo are forgotten."},
+    {"cluster": "load_and_unload_point_handling", "issue_numbers": [15, 165, 415, 490, 492, 501, 618, 620, 97, 6], "count": 10, "open_count": 5, "summary": "Load and unload positions at silos, conveyors and triggers are missed or misdetected; second trailers stay empty and automatic target choice fails."},
+    {"cluster": "pallet_and_autoload_integration", "issue_numbers": [522, 316, 430, 108, 550, 274, 605], "count": 7, "open_count": 2, "summary": "Pallet, log and autoload trailer cycles fail to pick up or deliver, and cargo selection options are missing in the interface."},
+    {"cluster": "combine_unload_coordination", "issue_numbers": [509, 315, 142, 48, 472, 609, 562, 95, 190], "count": 9, "open_count": 3, "summary": "Unloaders serving harvesters lack pipe-offset settings, dismissal, support for new harvesters and forage choppers, or simply do not unload them."},
+    {"cluster": "cp_interop_handoff", "issue_numbers": [65, 89, 607, 528, 564, 592], "count": 6, "open_count": 3, "summary": "Handover between this mod, the course-based fieldwork mod and the built-in helper stalls at refill points or leaves no turning room."},
+    {"cluster": "collision_and_obstacle_awareness", "issue_numbers": [299, 570, 565, 414, 525, 37], "count": 6, "open_count": 2, "summary": "Trucks miss other vehicles, ignore pedestrians and traffic lights, cannot pass under bridges, and unloaders leave field limits into obstacles."},
+    {"cluster": "path_finding_and_route_calculation", "issue_numbers": [239, 617, 566, 616, 326, 261], "count": 6, "open_count": 3, "summary": "Route calculation is slow or fails, forces one approach direction on two-way roads, and lacks rerouting or crop-aware field paths."},
+    {"cluster": "patch_breakage_and_maintenance_gaps", "issue_numbers": [374, 287, 289, 245, 285, 467, 555, 578, 581, 584], "count": 10, "open_count": 2, "summary": "Game patches break detection and waypoints; Lua errors hit dedicated servers and recording; users asked whether the mod was abandoned."},
+    {"cluster": "route_editor_usability", "issue_numbers": [574, 27, 101, 543, 279, 621, 192, 563], "count": 8, "open_count": 4, "summary": "Route editing lacks curve drawing, walking edits, waypoint moves, nested folders and documentation; field points fail in multiplayer editor mode."},
+    {"cluster": "speed_limits_and_waypoint_attributes", "issue_numbers": [173, 195, 469, 573, 556, 568], "count": 6, "open_count": 1, "summary": "Users repeatedly ask for speed limits, triggers and stop flags on waypoints or route sections; several requests were declined."},
+    {"cluster": "parking_and_service", "issue_numbers": [119, 324, 503, 561, 333, 554, 229], "count": 7, "open_count": 5, "summary": "Parking leaves implements and drives off, lacks priorities and shared spots, and refuel, repair and recharge at chosen places are missing."},
+    {"tags": ["3.0.1.4", "3.0.1.2", "3.0.1.0", "3.0.0.8", "3.0.0.6", "3.0.0.4", "3.0.0.2", "3.0.0.0"], "first_date": "2024-12-25", "last_date": "2026-10-05", "releases_per_month": 0.38}
+  ],
+  "decision": "external_reference",
+  "adaptation_or_overlap": "FAE plans road and yard routes from a versioned world topology with reservation-based conflict checks, a stable local tracker and journalled persistence instead of hand-drawn waypoint graphs with per-mode heuristics.",
+  "risks": [
+    "do not ship a path tracker without damping for steered axles and articulated loaders; oscillation off the road is the top driving complaint",
+    "do not store routes and server settings where a save or patch can drop them silently",
+    "do not detect load and unload points by fixed positions alone; triggers, conveyors and second trailers are missed",
+    "do not drive without vehicle, pedestrian and clearance awareness on shared roads",
+    "do not depend on another mod's helper for handover without a defined contract",
+    "eight tags in about 21 months with a gap from 2025-04-18 to 2025-12-03 left users asking whether the mod was dead (374)"
+  ],
+  "reviewer": "author: claude-fae frontier session (claude-opus-5-5), 2026-11-30, written from issues.tsv, releases.json and meta.json per ANSWER fae-p00-lane-route-2 c; no independent second review"
+}

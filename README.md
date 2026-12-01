@@ -39,6 +39,10 @@ state them then.
 - [research/v0.48/README.md](research/v0.48/README.md): the v0.48 research
   text itself, byte for byte (Markdown and JSON; the Python experiments
   follow later, see the import record).
+- [docs/adr/0001-giants-editor-mcp.md](docs/adr/0001-giants-editor-mcp.md):
+  a proposal, not yet adopted, for which GIANTS Editor MCP server fae would
+  use as development tooling, and why only its read-only tools. Nothing in
+  the tree runs it yet.
 
 `handoff/` is evidence and stays byte-identical to its manifest, with one
 recorded exception: `handoff/AGENTS.md` was rewritten in the terse agent

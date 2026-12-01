@@ -1,0 +1,54 @@
+{
+  "schema": "handoff-v1",
+  "status": "screened",
+  "candidate_id": "P00-plurano-amussis",
+  "module_ids": ["M09"],
+  "repo": "plurano/amussis",
+  "commit": "9464d245ee03903d09620a5db2c72006d53562ce",
+  "files_and_lines": [
+    "LICENSE:1",
+    "Cargo.toml:2",
+    "Cargo.toml:9",
+    "Cargo.toml:10",
+    "Cargo.toml:18",
+    "Cargo.toml:21",
+    "Cargo.toml:47",
+    "README.md:30",
+    "README.md:32",
+    "README.md:37",
+    "README.md:39",
+    "README.md:43",
+    "README.md:56",
+    "crates/amussis-decision/src/engine.rs:191",
+    "crates/amussis-decision/src/engine.rs:216",
+    "crates/amussis-decision/src/engine.rs:335",
+    "crates/amussis-decision/src/engine.rs:500",
+    "crates/amussis-decision/src/engine.rs:572",
+    "crates/amussis-decision/src/engine.rs:733",
+    "crates/amussis-decision/src/intent.rs:46",
+    "crates/amussis-decision/src/killswitch.rs:192",
+    "bindings/go/decision/decision.go:341",
+    "bindings/go/decision/decision.go:564",
+    "bindings/go/decision/decision.go:638",
+    "Makefile:42",
+    "Makefile:45"
+  ],
+  "api_contract": "Rust crate amussis-decision 0.2.0 (Cargo.toml:18): pub struct DecisionEngine<H: LedgerHasher, S: RecordSigner, K: LedgerSink, C: Clock> (engine.rs:191); pub fn decide(&mut self, intent: &ActionIntent) -> InterceptorOutcome (engine.rs:572); pub fn halt(&mut self, operator: &MakerId, level: RiskLevel) -> Result<(), LedgerError> (engine.rs:335); pub fn verify_ledger(&mut self) -> Result<(), LedgerError> (engine.rs:500). Go binding package decision: func New(ctx context.Context, config Config) (*Engine, error) (decision.go:341); func (e *Engine) Decide(ctx context.Context, proposal []byte) (Outcome, error) (decision.go:564); func (e *Engine) Halt(ctx context.Context, by string, level Level) error (decision.go:638)",
+  "license_and_provenance": "EUPL-1.2: LICENSE (LICENSE:1), workspace licence field (Cargo.toml:21), SPDX header (Cargo.toml:2); LICENSES/ also carries MIT.txt and Unicode-3.0.txt for third-party parts",
+  "dependencies_and_features": [
+    "members crates/amussis-decision, crates/amussis-decision-wasm (Cargo.toml:9-10); unsafe_code forbid (Cargo.toml:47)",
+    "WebAssembly module with three host functions clock, signer, sink; Go binding runs it without cgo (README.md:39)"
+  ],
+  "test_commands_and_results": [
+    "make verify-all (Makefile:42; verify chain incl. verify-rust, verify-wasm, verify-go at Makefile:45): not run (read-only audit); digest lists no separate test command"
+  ],
+  "benchmark_receipts": [],
+  "decision": "external_reference",
+  "adaptation_or_overlap": "Risk-levelled decision gate with second-person approval, tamper-evident log and kill switch (README.md:30-32, engine.rs:572 decide, engine.rs:335 halt): a design reference for FAE M09 permission checks before a plan step acts and for an operator stop; FAE re-implements the small subset it needs in Lua, no dependency.",
+  "risks": [
+    "Rust crate plus Wasm module and Go binding (README.md:39): none of them loads inside the FS25 Lua runtime",
+    "built for agent and operating-system actions with signed ledger records; the signing and ledger rotation surface is far larger than an in-game permission check needs",
+    "visibility not stated in the digest; release badge and documentation site (README.md:43) suggest public, verify before naming it in public FAE docs"
+  ],
+  "reviewer": "author: claude-fae frontier session (claude-opus-5-5), 2026-11-30, written from digest.md per ANSWER fae-p00-lane-route-2 c; no independent second review"
+}
