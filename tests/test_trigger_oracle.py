@@ -209,7 +209,9 @@ def _structural_variants() -> list[str]:
         GOOD.replace("    branches:", "    \tbranches:", 1),
         GOOD.replace(pr_block, "  pull_request: {branches: [main]}", 1),
         GOOD.replace("  schedule:", "  pull_request:\n    paths: ['x']\n  schedule:", 1),
+        GOOD.replace("'on':\n", "'on':\n    workflow_dispatch:\n", 1),
         f"{GOOD}'on':\n  push:\n",
+        f"{GOOD}on:\n  push:\n",
         GOOD.replace("'on':", "on:", 1),
     ]
 

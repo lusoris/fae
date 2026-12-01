@@ -11,16 +11,18 @@ wait for the check forever. The reader is an allow-list over the top-level
 `pull_request_target` trigger, any filter other than a one-line `branches` or
 `types` list, a list item other than a plain or quoted name (a quoted comma,
 an unmatched quote or an escape would read differently in YAML), a filter not
-indented by four spaces, a negated pattern, a branch list that misses a ruleset
-branch, a missing type list or a type list that misses one of opened,
-synchronize, reopened, ready_for_review and edited is a fault. A pull request
-marked ready for review must start the check that its draft run stopped, and a
-base change must check the new base, so the list names those two types beside
-the three default types. The top-level concurrency group of such a workflow
-names the pull request number and its head commit as expression references
-(`${{ github.event.pull_request.number }}`, not literal text), so two pull
-requests from one head commit (to main and to an lts-* branch) never cancel
-each other's required runs. Planted texts show each refusal.
+indented by four spaces, a child of another event not indented by four spaces
+or mixing list items and keys, a second top-level on key, a negated pattern, a
+branch list that misses a ruleset branch, a missing type list or a type list
+that misses one of opened, synchronize, reopened, ready_for_review and edited
+is a fault. A pull request marked ready for review must start the check that
+its draft run stopped, and a base change must check the new base, so the list
+names those two types beside the three default types. The top-level concurrency
+group of such a workflow names the pull request number and its head commit as
+expression references (`${{ github.event.pull_request.number }}`, not literal
+text), so two pull requests from one head commit (to main and to an lts-*
+branch) never cancel each other's required runs. Planted texts show each
+refusal.
 """
 
 from __future__ import annotations
@@ -102,16 +104,19 @@ def holds_check(text: str, context: str) -> bool:
 
 
 def on_lines(lines: list[str], name: str) -> tuple[list[tuple[int, str]], list[str]]:
-    """Return the numbered lines of the top-level `on:` mapping and the fault of an inline `on:` value."""
+    """Return the numbered lines of the top-level `on:` mapping and any inline or duplicate `on:` faults."""
     block = []
     faults = []
-    inside = False
+    inside = seen = False
     for number, line in enumerate(lines, start=1):
         if not line.strip() or COMMENT.match(line):
             continue
         top = TOP_KEY.match(line)
         if top is not None:
             inside = top["key"].strip("'\"") == "on"
+            if inside and seen:
+                faults.append(f"{name}:{number}: second top-level on key; YAML keeps only the last one")
+            seen = seen or inside
             if inside and top["rest"].strip() and not COMMENT.match(top["rest"]):
                 faults.append(f"{name}:{number}: inline on: value; write the triggers as a mapping")
             continue
@@ -164,28 +169,42 @@ def trigger_fault(line: str, where: str) -> tuple[str | None, str | None]:
     return event, None
 
 
+def child_fault(
+    line: str, indent: int, event: str | None, kind: str | None, where: str,
+) -> tuple[str | None, str | None]:
+    """Return the child kind under another event and any layout fault for a non-event `on:` line."""
+    if event is None or indent < 2 or indent == 3:
+        return kind, f"{where}: unsupported on: layout; indent events by two spaces"
+    current = "list" if line[indent:].startswith("- ") else "key"
+    chosen = current if kind is None else kind
+    if indent != 4 or current != chosen:
+        return chosen, (f"{where}: unsupported on: layout; indent each child of {event} by four spaces, "
+                        "all list items or all keys")
+    return chosen, None
+
+
 def trigger_faults(text: str, branches: list[str], name: str) -> list[str]:
     """Return why a workflow may not start on a pull request to every ruleset branch."""
     lines = text.splitlines()
     if len(lines) > MAX_LINES:
         return [f"{name}: {len(lines)} lines, more than the bound of {MAX_LINES}"]
     block, faults = on_lines(lines, name)
-    event = None
+    event = kind = None
     seen = typed = False
     for number, line in block:
         where = f"{name}:{number}"
         indent = len(line) - len(line.lstrip(" "))
-        fault = None
         if indent == 2:
             event, fault = trigger_fault(line, where)
+            kind = None
             seen = seen or event == "pull_request"
         elif event == "pull_request":
             match = FILTER.match(line) if indent == 4 else None
             typed = typed or (match is not None and match["key"] == "types")
             fault = (f"{where}: unsupported pull_request layout; indent each filter by four spaces" if match is None
                      else filter_fault(match["key"], match["rest"], branches, where))
-        elif indent < 2 or indent == 3:
-            fault = f"{where}: unsupported on: layout; indent events by two spaces"
+        else:
+            kind, fault = child_fault(line, indent, event, kind, where)
         if fault is not None:
             faults.append(fault)
     if not seen:
@@ -388,6 +407,28 @@ class RequiredTriggerTest(unittest.TestCase):
                      "jobs:\n  a:\n"):
             with self.subTest(text=text):
                 self.assertTrue(trigger_faults(text, ["main"], "bad.yml"))
+
+    def test_other_event_layouts_and_second_on_key_are_refused(self) -> None:
+        """Unaligned or mixed children under another event, a pre-event child and a second `on` key are faults."""
+        schedule_child = ("bad.yml:7: unsupported on: layout; indent each child of schedule by four spaces, "
+                          "all list items or all keys")
+        push_child = ("bad.yml:9: unsupported on: layout; indent each child of push by four spaces, "
+                      "all list items or all keys")
+        second = "bad.yml:11: second top-level on key; YAML keeps only the last one"
+        before = "bad.yml:2: unsupported on: layout; indent events by two spaces"
+        cases = (
+            (GOOD.replace("  merge_group:", "    merge_group:", 1), [schedule_child]),
+            (GOOD.replace("  merge_group:", "     merge_group:", 1), [schedule_child]),
+            (GOOD.replace("  merge_group:", "        merge_group:", 1), [schedule_child]),
+            (GOOD.replace("  merge_group:", "  push:\n    branches: ['main']\n    - main", 1), [push_child]),
+            (f"{GOOD}'on':\n  push:\n", [second]),
+            (f"{GOOD}on:\n  push:\n", [second]),
+            (GOOD.replace("'on':\n", "'on':\n    workflow_dispatch:\n", 1), [before]),
+        )
+        for text, want in cases:
+            with self.subTest(text=text):
+                self.assertEqual(trigger_faults(text, ["main", "lts-*"], "bad.yml"), want)
+        self.assertEqual(trigger_faults(GOOD, ["main", "lts-*"], "x.yml"), [])
 
     def test_job_names_with_expressions_match_their_checks(self) -> None:
         """An expression in a job name stands for any non-empty text; a plain name and a job id match exactly."""
