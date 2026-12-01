@@ -36,6 +36,10 @@ state them then.
   cumulative research archive v0.48, verified and reconciled against the
   handoff evidence. It supersedes the v0.48 gap in the handoff's recovery
   notes.
+- [docs/adr/0001-giants-editor-mcp.md](docs/adr/0001-giants-editor-mcp.md):
+  a proposal, not yet adopted, for which GIANTS Editor MCP server fae would
+  use as development tooling, and why only its read-only tools. Nothing in
+  the tree runs it yet.
 
 `handoff/` is evidence and stays byte-identical to its manifest, with one
 recorded exception: `handoff/AGENTS.md` was rewritten in the terse agent

@@ -1,0 +1,49 @@
+{
+  "schema": "handoff-v1",
+  "status": "screened",
+  "candidate_id": "P00-tekmora-epitrop",
+  "module_ids": ["M08", "M10"],
+  "repo": "tekmora/epitrop",
+  "commit": "6e337a033d1bab5b6750bc53b660ea9741317c6b",
+  "files_and_lines": [
+    "LICENSE:1",
+    "go.mod:1",
+    "go.mod:3",
+    "go.mod:11",
+    "README.md:22",
+    "README.md:24",
+    "README.md:28",
+    "README.md:30",
+    "README.md:52",
+    "README.md:57",
+    "internal/graph/types.go:105",
+    "internal/graph/event.go:29",
+    "internal/graph/frontier.go:8",
+    "internal/graph/stage.go:59",
+    "internal/eventlog/types.go:227",
+    "internal/eventlog/replay.go:137",
+    "internal/eventlog/after.go:24",
+    "Makefile:24",
+    ".github/workflows/ci.yml:85"
+  ],
+  "api_contract": "No importable Go API for another module: the task graph and event log live under internal/ (Go refuses imports of internal/ from outside the module). As written: func New(maxDepth int) (*Graph, error) (internal/graph/types.go:105); func (g *Graph) ApplyStage(events []Event) (*Graph, error) (internal/graph/event.go:29); func Frontier(snap Snapshot) []SnapshotNode (internal/graph/frontier.go:8); func Open(dir string, signer *corereceipt.Signer, limits Limits) (*Writer, error) (internal/eventlog/types.go:227); func Replay(ctx context.Context, dir string, pubKeyHex string, limits Limits, reducer Reducer) (State, error) (internal/eventlog/replay.go:137)",
+  "license_and_provenance": "EUPL-1.2: LICENSE (LICENSE:1); LICENSES/ carries Apache-2.0.txt, EUPL-1.2.txt and MIT.txt",
+  "dependencies_and_features": [
+    "Go module github.com/tekmora/epitrop, go 1.27.4 (go.mod:1, go.mod:3)",
+    "MCP go-sdk v1.8.0 (go.mod:11), OpenTelemetry, Prometheus and about 70 indirect modules (go.mod:22 onward)"
+  ],
+  "test_commands_and_results": [
+    "go test -race -v ./... (.github/workflows/ci.yml:85): not run (read-only audit)",
+    "go test -v -race ./... (Makefile:24): not run (read-only audit)"
+  ],
+  "benchmark_receipts": [],
+  "decision": "external_reference",
+  "adaptation_or_overlap": "Acyclic task graph with bounded depth, staged apply and deterministic ready frontier (README.md:57, internal/graph) plus an append-only signed event log rebuilt by replay (README.md:52, internal/eventlog) match FAE M08 task-graph planning and M10 journal recovery as designs; FAE writes its own small journal and graph in its runtime, no dependency.",
+  "risks": [
+    "status early, milestones 0.1 to 0.6 planned (README.md:30)",
+    "graph and event log are internal/ packages: not importable even from Go",
+    "agent-runtime domain (control plane, sandboxed jobs, model catalog, README.md:24) and a large dependency tree far beyond an FS25 mod",
+    "visibility not stated in the digest; verify before naming it in public FAE docs"
+  ],
+  "reviewer": "author: claude-fae frontier session (claude-opus-5-5), 2026-11-30, written from digest.md per ANSWER fae-p00-lane-route-2 c; no independent second review"
+}

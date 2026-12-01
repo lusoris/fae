@@ -1,0 +1,39 @@
+{
+  "schema": "handoff-v1",
+  "status": "screened",
+  "candidate_id": "P00-vidiko-alveus",
+  "module_ids": [],
+  "repo": "vidiko/alveus",
+  "commit": "2beedfa62682a38f96dcfa207c3645a71e20387f",
+  "files_and_lines": [
+    "LICENSE:1",
+    "README.md:3",
+    "README.md:24",
+    "README.md:32",
+    "README.md:34",
+    "README.md:41",
+    "Makefile:26",
+    "Makefile:29",
+    "tools/cleanroom/attestation.py:286",
+    "tools/cleanroom/attestation.py:353",
+    "tools/cleanroom/attestation.py:444"
+  ],
+  "api_contract": null,
+  "license_and_provenance": "EUPL-1.2: LICENSE (LICENSE:1), README SPDX header (README.md:3); LICENSES/ holds EUPL-1.2.txt and MIT.txt",
+  "dependencies_and_features": [
+    "no package manifest; Makefile build and test print not applicable (Makefile:26, Makefile:29)"
+  ],
+  "test_commands_and_results": [
+    "no declared test command in the digest; Makefile test target prints not applicable (Makefile:26); not run (read-only audit)"
+  ],
+  "benchmark_receipts": [],
+  "decision": "unknown",
+  "adaptation_or_overlap": "Planned clean-room media framework with no framework code yet (README.md:32, README.md:34, README.md:41): nothing for an FAE module to call; its clean-room attestation checker (tools/cleanroom/attestation.py:286, :353, :444; policy badge README.md:24) is a candidate for FAE repository tooling, outside M01-M18.",
+  "risks": [
+    "planning stage, no release (README.md:34): no API to depend on",
+    "domain is media containers and codecs, unrelated to FS25 field operations",
+    "attestation tool reuse would need its template and policy read first; only function names are in the digest",
+    "repository visibility not stated in the digest; verify before naming it in public FAE docs"
+  ],
+  "reviewer": "author: claude-fae frontier session (claude-opus-5-5), 2026-11-30, written from digest.md per ANSWER fae-p00-lane-route-2 c; no independent second review"
+}

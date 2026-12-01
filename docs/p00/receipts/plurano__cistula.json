@@ -1,0 +1,54 @@
+{
+  "schema": "handoff-v1",
+  "status": "screened",
+  "candidate_id": "P00-plurano-cistula",
+  "module_ids": ["M18"],
+  "repo": "plurano/cistula",
+  "commit": "eefc8fd726fce921f3d0af283e7ffad76e96def8",
+  "files_and_lines": [
+    "LICENSE:1",
+    "pyproject.toml:14",
+    "pyproject.toml:15",
+    "pyproject.toml:18",
+    "pyproject.toml:19",
+    "pyproject.toml:22",
+    "pyproject.toml:24",
+    "README.md:15",
+    "README.md:19",
+    "README.md:24",
+    "README.md:25",
+    "README.md:26",
+    "README.md:40",
+    "README.md:42",
+    "README.md:46",
+    "src/cistula/digest.py:20",
+    "src/cistula/files.py:108",
+    "src/cistula/files.py:140",
+    "src/cistula/files.py:181",
+    "src/cistula/files.py:400",
+    "src/cistula/files.py:413",
+    "src/cistula/process.py:236",
+    "Makefile:10",
+    "Makefile:227"
+  ],
+  "api_contract": "Python package cistula 0.1.0 (pyproject.toml:14-15), stdlib only: def sha256_file(path: str | os.PathLike[str]) -> str (digest.py:20); def read_json(path: _Path, *, unique_keys: bool = True, finite_numbers: bool = True) -> JsonValue (files.py:140); def loads_json(text: str, *, unique_keys: bool = True, finite_numbers: bool = True) -> JsonValue (files.py:108); def read_json_lines(path: _Path, *, unique_keys: bool = True, finite_numbers: bool = True) -> list[JsonValue] (files.py:181); def write_text_atomic(path: _Path, text: str, *, durable: bool = True, parents: bool = False) -> None (files.py:400); def write_json( (files.py:413, signature continues past the index row); def run( (process.py:236, signature continues past the index row: time limit required, README.md:40)",
+  "license_and_provenance": "EUPL-1.2: LICENSE (LICENSE:1), LICENSES/EUPL-1.2.txt, project licence field (pyproject.toml:19)",
+  "dependencies_and_features": [
+    "dependencies = [] (pyproject.toml:22); standard library only, no network (README.md:19)",
+    "requires-python >=3.11 (pyproject.toml:18); gate runs 3.11 to 3.15 (Makefile:10)",
+    "modules process, files, digest (README.md:24-26)"
+  ],
+  "test_commands_and_results": [
+    "COVERAGE_FILE='$(ENV)/coverage' '$(ENV)/bin/python' -m coverage run -m pytest (Makefile:227): not run (read-only audit)"
+  ],
+  "benchmark_receipts": [],
+  "decision": "unknown",
+  "adaptation_or_overlap": "FAE's Python repository tooling (handoff verify, research import checks, census and receipt tools under M18) repeats sha256, strict JSON reading and atomic writes; call cistula's read_json (duplicate keys refused), sha256_file, write_json and run (mandatory time limit, group kill) instead of new copies, pinned by hash.",
+  "risks": [
+    "alpha, first release 0.1.0 (pyproject.toml:15, pyproject.toml:24): pin exact version and hash",
+    "adding a dependency to FAE tools that today run python3 -I on the standard library needs a hashed lock (HISS-11) and an install step",
+    "README states public (README.md:15); verify visibility at adoption time",
+    "decision held at unknown: reuse needs verified tests (handoff/controller/REUSE-FIRST.md:10) and the pytest suite has not run at the pinned commit; the receipt moves to reuse only with that run recorded as passed"
+  ],
+  "reviewer": "author: claude-fae frontier session (claude-opus-5-5), 2026-11-30, written from digest.md per ANSWER fae-p00-lane-route-2 c; no independent second review; decision changed from reuse to unknown on 2026-11-30 in PR review because no test had run"
+}
