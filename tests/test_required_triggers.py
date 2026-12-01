@@ -17,9 +17,10 @@ synchronize, reopened, ready_for_review and edited is a fault. A pull request
 marked ready for review must start the check that its draft run stopped, and a
 base change must check the new base, so the list names those two types beside
 the three default types. The top-level concurrency group of such a workflow
-names the pull request number and its head commit, so two pull requests from
-one head commit (to main and to an lts-* branch) never cancel each other's
-required runs. Planted texts show each refusal.
+names the pull request number and its head commit as expression references
+(`${{ github.event.pull_request.number }}`, not literal text), so two pull
+requests from one head commit (to main and to an lts-* branch) never cancel
+each other's required runs. Planted texts show each refusal.
 """
 
 from __future__ import annotations
@@ -42,6 +43,7 @@ FLOW_LIST = re.compile(r"^\s*\[(?P<items>[^\]\[]*)\]\s*(?:#.*)?$")
 FLOW_ITEM = re.compile(r"""^(?P<quote>['"]?)(?P<value>!?[A-Za-z0-9_.*/-]+)(?P=quote)$""")
 GROUP = re.compile(r"^  group:(?P<rest>.*)$")
 GROUP_KEYS = ("github.event.pull_request.number", "github.event.pull_request.head.sha")
+LITERAL = re.compile(r"'(?:[^']|'')*'")
 REQUIRED_TYPES = ("opened", "synchronize", "reopened", "ready_for_review", "edited")
 UNTYPED = "pull_request lists no types; the default types miss ready_for_review, edited"
 MAX_RULES = 64
@@ -217,11 +219,16 @@ def concurrency_group(lines: list[str]) -> str | None:
 
 
 def group_faults(text: str, name: str) -> list[str]:
-    """Return why the concurrency group of a workflow may let one pull request's run cancel another's."""
+    """Return why the concurrency group of a workflow may let one pull request's run cancel another's.
+
+    Each key counts only as a whole name inside a `${{ }}` expression, outside its string literals: literal text
+    outside an expression is the same for every pull request."""
     group = concurrency_group(text.splitlines())
     if group is None:
         return [f"{name}: no top-level concurrency group; name the pull request number and head commit"]
-    return [f"{name}: concurrency group misses {key}" for key in GROUP_KEYS if key not in group]
+    refs = " ".join(LITERAL.sub("''", span) for span in EXPRESSION.findall(group))
+    return [f"{name}: concurrency group misses {key}" for key in GROUP_KEYS
+            if not re.search(rf"(?<![\w.-]){re.escape(key)}(?![\w.-])", refs)]
 
 
 TYPES = "    types: [opened, synchronize, reopened, ready_for_review, edited]"

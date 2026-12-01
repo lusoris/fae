@@ -10,7 +10,13 @@ local action's action.yml or action.yaml under .github/actions names either
 `uses:` lines this test reads too. The reader is an allow-list: any other
 shape is a fault, and so is any other spelling of a `uses` key (quoted, in a
 flow mapping, with the value on the next line, escaped, as a complex key or as
-an alias). Comment lines are skipped. Planted lines show each refusal.
+an alias). Comment lines, the body of a `|` or `>` block scalar and a line
+that holds one complete key or value (plain, quoted, an empty flow mapping or a
+one-line flow list of names) are not read for keys. The first line the reader
+cannot read that way may open a quote or a flow node that ends on a later
+line, so it ends these exemptions for the rest of the file: from there every
+line is read, and so is a comment line that holds a quote. Planted lines show
+each refusal.
 """
 
 from __future__ import annotations
@@ -28,9 +34,20 @@ USES = re.compile(r"^\s*(?:-\s+)?uses:\s*(?P<ref>\S+)(?P<rest>.*)$")
 PINNED = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$")
 VERSION_COMMENT = re.compile(r"^\s+#\s+v\d+(?:\.\d+)*\S*$")
 OTHER_USES = re.compile(r"""\buses\b["']?\s*:""")
-ESCAPED_KEY = re.compile(r"""(?:^\s*(?:-\s+)?|[{,]\s*)"[^"\n]*\\[^"\n]*"\s*:""")
+ESCAPED_KEY = re.compile(r"""(?:^\s*(?:-\s+)*|[{,\[]\s*)(?:[!&]\S*\s+)*"[^"\n]*\\[^"\n]*"\s*:""")
 COMPLEX_KEY = re.compile(r"^\s*(?:-\s+)?\?(?:\s|$)")
 ALIAS_KEY = re.compile(r"""(?:^\s*(?:-\s+)*|[{,\[]\s*)\*[^\s\[\]{},]+\s*:""")
+SQ = r"'(?:[^'\n]|'')*'"
+DQ = r'"(?:[^"\\\n]|\\.)*"'
+PLAIN = r"""(?:[^\s\-?:,\[\]{}#&*!|>'"%@`]|[-?:](?=\S))(?:[^:\n]|:(?=\S))*?"""
+FLOW_PLAIN = r"""(?:[^\s\-?:,\[\]{}#&*!|>'"%@`]|[-?:](?=[^\s,\[\]{}]))(?:[^:,\[\]{}#'"\n]|:(?=[^\s,\[\]{}]))*"""
+FLOW_ITEM = rf"(?:{SQ}|{DQ}|{FLOW_PLAIN})"
+VALUE = rf"(?:{SQ}|{DQ}|\[\s*(?:{FLOW_ITEM}\s*(?:,\s*{FLOW_ITEM}\s*)*)?\]|\{{\s*\}}|{PLAIN})"
+KEY = r"""(?:(?!uses:)[A-Za-z0-9_-]+|'(?!uses')[A-Za-z0-9_-]+'|"(?!uses")[A-Za-z0-9_-]+")"""
+NODE = re.compile(rf"^ *(?:-\s+)*(?:{KEY}:(?:\s+{VALUE})?|{VALUE})(?:\s+#.*)?\s*$")
+BLOCK = re.compile(r"^ *(?:-\s+)*(?!uses:)(?P<key>[A-Za-z0-9_-]+):\s+(?:[!&]\S*\s+)*[|>][+-]?(?:\s+#.*)?\s*$")
+OPENERS = re.compile(r"""['"\[{]""")
+QUOTE = re.compile(r"""['"]""")
 SEGMENT = r"[A-Za-z0-9_-][A-Za-z0-9_.-]*"
 LOCAL = re.compile(rf"^\./\.github/(?:actions/{SEGMENT}(?:/{SEGMENT})*|workflows/{SEGMENT}\.ya?ml)$")
 COMMENT = re.compile(r"^\s*#")
@@ -62,32 +79,70 @@ def unsupported_uses(line: str) -> bool:
                 or ALIAS_KEY.search(line))
 
 
+def body_end(lines: list[str], start: int, column: int) -> int:
+    """Return the index of the first line after a block scalar body that starts at index start under a key at column.
+
+    The body ends at the first non-blank line indented to the key's column or less, or less than its first line."""
+    content = 0
+    for index in range(start, len(lines)):
+        line = lines[index]
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent <= column or indent < content:
+            return index
+        content = content or indent
+    return len(lines)
+
+
+def line_fault(line: str, closed: bool) -> bool:
+    """Return whether a line that is not a plain `uses:` line names or may hide a `uses` key.
+
+    While every earlier line was read as complete (closed), a comment line or one complete key or value hides none.
+    After that, a comment line may close an open quote, so one that holds a quote is read too."""
+    if COMMENT.match(line):
+        return not closed and bool(QUOTE.search(line)) and unsupported_uses(line)
+    if closed and NODE.match(line):
+        return False
+    return unsupported_uses(line)
+
+
+def ref_fault(ref: str, rest: str) -> str | None:
+    """Return why the reference of one `uses:` line is refused, or None when it passes."""
+    if ref.startswith("./"):
+        return None if LOCAL.match(ref) else f"{ref} is a local action outside .github/actions and .github/workflows"
+    if not PINNED.match(ref):
+        return f"{ref} is not pinned to a full commit id"
+    if not VERSION_COMMENT.match(rest):
+        return f"{ref} carries no version comment"
+    return None
+
+
 def pin_faults(text: str, name: str) -> tuple[list[str], int]:
     """Return the pin faults of one workflow text and how many `uses:` lines it holds."""
     lines = text.splitlines()
     if len(lines) > MAX_LINES:
         return [f"{name}: {len(lines)} lines, more than the bound of {MAX_LINES}"], 0
     faults = []
-    count = 0
+    count = skip = 0
+    closed = True
     for number, line in enumerate(lines, start=1):
-        if COMMENT.match(line):
+        if number <= skip:
             continue
-        match = USES.match(line)
-        if match is None:
-            if unsupported_uses(line):
-                faults.append(f"{name}:{number}: unsupported uses form; "
-                              "write `uses: owner/repo@<commit>  # v<version>`")
+        match = None if COMMENT.match(line) else USES.match(line)
+        if match is not None:
+            count += 1
+            fault = ref_fault(match["ref"], match["rest"])
+            if fault is not None:
+                faults.append(f"{name}:{number}: {fault}")
             continue
-        count += 1
-        ref = match["ref"]
-        if ref.startswith("./"):
-            if not LOCAL.match(ref):
-                faults.append(f"{name}:{number}: {ref} is a local action outside .github/actions and .github/workflows")
-            continue
-        if not PINNED.match(ref):
-            faults.append(f"{name}:{number}: {ref} is not pinned to a full commit id")
-        elif not VERSION_COMMENT.match(match["rest"]):
-            faults.append(f"{name}:{number}: {ref} carries no version comment")
+        if line_fault(line, closed):
+            faults.append(f"{name}:{number}: unsupported uses form; write `uses: owner/repo@<commit>  # v<version>`")
+        block = BLOCK.match(line) if closed else None
+        if block is not None:
+            skip = body_end(lines, number, block.start("key"))
+        elif closed and not COMMENT.match(line) and not NODE.match(line) and OPENERS.search(line):
+            closed = False
     return faults, count
 
 
