@@ -626,6 +626,41 @@ class NegativeTests(unittest.TestCase):
         self.assertIn("bob…(len 15)", stderr)
         self.assertNotIn("mple", stdout + stderr)
 
+    @unittest.skipUnless(hasattr(signal, "setitimer"), "--extra needs POSIX setitimer")
+    def test_error_naming_a_quoted_name_is_masked(self) -> None:
+        """An exit-2 message naming a folder whose name holds a quote (on POSIX, a backslash too) masks that name."""
+        names = {"O'Brien": ("O'Brien", "Brien"), 'Say"Hi': ('Say"Hi', 'y"Hi'), "a'b\"c": ("a'b\"c", "b\"c")}
+        if os.sep == "/":
+            names["back\\slash"] = ("back\\\\slash", "slash")
+        for name, (regex, tail) in names.items():
+            for parts in ((name,), (name, "sub")):
+                with self.subTest(name=name, inside=len(parts) > 1), tempfile.TemporaryDirectory() as tmp:
+                    rules = pathlib.Path(tmp, "private.tsv")
+                    rules.write_text(f"person\t^{regex}$\n", encoding="utf-8")
+                    code, stdout, stderr = run_main(["--tree", str(pathlib.Path(tmp, *parts)), "--extra", str(rules)])
+                    self.assertEqual(code, 2)
+                    self.assertIn("content_scan:", stderr)
+                    self.assertNotIn(tail, stdout + stderr)
+
+    @unittest.skipUnless(hasattr(signal, "setitimer"), "masking runs under a CPU deadline")
+    def test_error_text_keeps_a_quoted_name_whole(self) -> None:
+        """``error_text`` masks a name holding a quote: bare or quoted, last or inside a path, and in an ``OSError``."""
+        masks = scan.compile_patterns(scan.merge_extra(scan.PATTERNS, [("person", "^O'Brien$")]))
+        path = "/srv/O'Brien"
+        cases = {"bare last": ValueError(f"--tree: {path}"), "bare inside": ValueError(f"--tree: {path}/sub: no"),
+                 "quoted last": ValueError(f"--tree: {path!r}"), "quoted inside": ValueError(f"{path + '/sub'!r}"),
+                 "os error": FileNotFoundError(2, "No such file or directory", path),
+                 "os error two paths": OSError(18, "Invalid cross-device link", "/a", None, f"{path}/b")}
+        for case, exc in cases.items():
+            with self.subTest(case=case):
+                text = scan.error_text(exc, masks)
+                self.assertNotIn("Brien", text)
+                self.assertIn("…(len 7)", text)
+        for lone in ("'", '""', "'O'"):
+            with self.subTest(boundary=lone):
+                self.assertEqual(scan.error_text(ValueError(lone), masks), lone)
+        self.assertEqual(scan.error_text(ValueError("--tree: /srv/O'Briens"), masks), "--tree: /srv/O'Briens")
+
     @unittest.skipUnless(hasattr(os, "link"), "needs hard links")
     def test_out_naming_extra_file_is_refused(self) -> None:
         """An ``--out`` naming the ``--extra`` rule file, by path, by ``..`` or by hard link, exits 2; the rules stay."""

@@ -53,7 +53,9 @@ same relative to a folder descriptor the caller pinned and checked, so a
 folder swapped in its path after the check is never written into.
 ``write_new`` creates a file that must not exist yet and syncs it.
 ``MAX_RECEIPT_BYTES`` is the largest member receipt ``reconcile.py`` writes
-and ``check_tree.py`` reads, one bound for both.
+and ``check_tree.py`` reads, one bound for both. ``MAX_FOLDERS`` bounds the
+distinct folders a receipt's names imply, counted by ``folder_count``, one
+bound and one count for both as well.
 """
 
 from __future__ import annotations
@@ -73,6 +75,7 @@ import unicodedata
 
 CHUNK = 1024 * 1024
 MAX_RECEIPT_BYTES = 8 * 1024 * 1024
+MAX_FOLDERS = 80_000
 OPEN_FLAGS = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
               | getattr(os, "O_BINARY", 0) | getattr(os, "O_CLOEXEC", 0))
 DIR_FLAGS = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
@@ -104,16 +107,19 @@ def same_file(a, b) -> bool:
 
 
 def path_names(path: pathlib.Path) -> set:
-    """Return the case-folded absolute name of ``path`` and the same name with every link in it resolved."""
+    """Return the NFC, case-folded absolute name of ``path`` and the same name with every link in it resolved."""
     absolute = os.path.abspath(path)
-    return {os.path.normcase(name).casefold() for name in (absolute, os.path.realpath(absolute))}
+    return {unicodedata.normalize("NFC", os.path.normcase(name)).casefold()
+            for name in (absolute, os.path.realpath(absolute))}
 
 
 def same_target(first: pathlib.Path, second: pathlib.Path) -> bool:
     """Return True when two paths name one file: equal names (as given or with links resolved) or one existing file.
 
     Case folding refuses ``a.tsv`` against ``A.tsv`` even on a case-sensitive
-    disk. Resolving links catches two not-yet-existing outputs reached
+    disk, and NFC refuses a composed accented letter against its base letter
+    plus a combining accent, which a normalization-blind disk keeps as one
+    name. Resolving links catches two not-yet-existing outputs reached
     through a symlinked folder; the identity check catches hard links.
     """
     if path_names(first) & path_names(second):
@@ -122,6 +128,19 @@ def same_target(first: pathlib.Path, second: pathlib.Path) -> bool:
         return os.path.samefile(first, second)
     except OSError:
         return False
+
+
+def folder_count(names: list) -> int:
+    """Return the number of distinct folders above the sorted ``names``, counted without building them.
+
+    A name adds each folder it does not share with the name before it; two
+    names share exactly the folders whose ``/`` lies in their common prefix.
+    """
+    count, previous = 0, ""
+    for name in names:
+        count += name.count("/") - os.path.commonprefix([previous, name]).count("/")
+        previous = name
+    return count
 
 
 def check_root(tree: pathlib.Path):

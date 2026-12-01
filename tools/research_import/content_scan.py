@@ -218,7 +218,10 @@ MAX_PRINTED = 20
 SCAN_SECONDS = 10.0
 RUN_SECONDS = 600.0
 MAX_DEPTH = 4096
-PIECE_SPLITS = (re.compile(r"[/\\'\"]|: "), re.compile(r"[/\\'\"\s]|: "))
+SEPARATORS = re.escape("".join(sorted({"/", os.sep, os.altsep or "/"})))
+PIECE_SPLITS = (re.compile(f"[{SEPARATORS}]|: "), re.compile(f"[{SEPARATORS}\\s]|: "),
+                re.compile(r"[/\\'\"]|: "), re.compile(r"[/\\'\"\s]|: "))
+QUOTES = ("'", '"')
 BOMS = ((codecs.BOM_UTF32_LE, "utf-32"), (codecs.BOM_UTF32_BE, "utf-32"), (codecs.BOM_UTF8, "utf-8-sig"),
         (codecs.BOM_UTF16_LE, "utf-16"), (codecs.BOM_UTF16_BE, "utf-16"))
 
@@ -645,20 +648,39 @@ def run(args: argparse.Namespace, compiled: list, extra: list) -> tuple:
     return result
 
 
+def piece_spans(piece: str, masks: list, shift: int) -> list:
+    """Return the spans of ``masks`` in ``piece``, also tried with a quote cut off its start, its end or both.
+
+    A quoted path keeps its quote on its first and last piece
+    (``"dir/name"``), so a rule anchored to the whole name is tried
+    without that quote as well.
+    """
+    lead = 1 if piece.startswith(QUOTES) else 0
+    tail = 1 if len(piece) > lead and piece.endswith(QUOTES) else 0
+    spans = []
+    for start, end in dict.fromkeys(((0, len(piece)), (lead, len(piece)), (0, len(piece) - tail),
+                                     (lead, len(piece) - tail))):
+        spans += find_spans(piece[start:end], masks, shift + start)
+    return spans
+
+
 def message_spans(text: str, masks: list) -> list:
     """Return the span of every match of ``masks`` in ``text`` and in each piece of it between separators.
 
     A message quotes a name inside a path or after ``: ``, so a rule
     anchored to a whole name (``^name$``), which matches in the name scan,
-    is tried on each piece too: pieces between path separators, quotes and
-    ``: ``, then pieces between those and white space.
+    is tried on each piece too: pieces between this system's path
+    separators and ``: ``, then between those and white space, so a name
+    holding a quote (or, on POSIX, a backslash) stays whole; then the same
+    with ``/``, ``\\`` and quotes all as separators. Each piece is also
+    tried with a quote cut off either end (see ``piece_spans``).
     """
     spans = find_spans(text, masks)
     for splitter in PIECE_SPLITS:
         cursor = 0
         for cut in [*splitter.finditer(text), None]:
             end = len(text) if cut is None else cut.start()
-            spans += find_spans(text[cursor:end], masks, cursor)
+            spans += piece_spans(text[cursor:end], masks, cursor)
             cursor = end if cut is None else cut.end()
     return spans
 
@@ -676,9 +698,24 @@ def masked(text: str, masks: list) -> str:
         return f"error message withheld: masking it passed the {SCAN_SECONDS} s deadline (check --extra rules)"
 
 
+def exc_text(exc: Exception) -> str:
+    """Return ``exc`` as text; an ``OSError`` path is written as it is, not quoted and escaped as ``str`` does.
+
+    ``str`` of an ``OSError`` quotes its path and may escape a quote,
+    backslash or hidden character in it, so a rule anchored to a name
+    would no longer see that name whole; ``masked`` escapes the text once
+    it is masked.
+    """
+    if not isinstance(exc, OSError) or exc.filename is None or not exc.strerror:
+        return str(exc)
+    paths = [name for name in (exc.filename, exc.filename2) if name is not None]
+    shown = [os.fsdecode(name) if isinstance(name, (str, bytes, os.PathLike)) else str(name) for name in paths]
+    return f"[Errno {exc.errno}] {exc.strerror}: {' -> '.join(shown)}"
+
+
 def error_text(exc: Exception, masks: list) -> str:
-    """Return ``exc`` as one escaped line masked by ``masks`` (see ``masked``)."""
-    return masked(str(exc), masks)
+    """Return ``exc`` (see ``exc_text``) as one escaped line masked by ``masks`` (see ``masked``)."""
+    return masked(exc_text(exc), masks)
 
 
 class MaskedParser(argparse.ArgumentParser):

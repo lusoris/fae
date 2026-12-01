@@ -32,7 +32,7 @@ once its bytes are in, and the pin is checked again at the end, so a
 receipt replaced during either read or during the run is an error. Folder
 checks bisect the sorted receipt names (the names below ``a`` are the run
 from ``a/`` to ``a0``), so no set of every folder prefix is ever built; a
-receipt implying more than ``MAX_FOLDERS`` distinct folders is an error.
+receipt implying more than ``tree_walk.MAX_FOLDERS`` distinct folders is an error.
 The walk may list every receipt file and folder plus ``MAX_ROWS`` more
 entries, so a full receipt with its folders is never cut short.
 
@@ -73,7 +73,6 @@ from pathlib import PurePosixPath
 
 HERE = pathlib.Path(__file__).resolve().parent
 MAX_ROWS = 20_000
-MAX_FOLDERS = 4 * MAX_ROWS
 MAX_LISTED = 20
 RUN_SECONDS = 600.0
 PENDING_SUFFIX = re.compile(r"\.[A-Za-z0-9]+")
@@ -181,19 +180,6 @@ def below(names: list, folder: str) -> range:
     return range(bisect.bisect_left(names, folder + "/"), bisect.bisect_left(names, folder + "0"))
 
 
-def folder_count(names: list) -> int:
-    """Return the number of distinct folders above the sorted ``names``, counted without building them.
-
-    A name adds each folder it does not share with the name before it; two
-    names share exactly the folders whose ``/`` lies in their common prefix.
-    """
-    count, previous = 0, ""
-    for name in names:
-        count += name.count("/") - os.path.commonprefix([previous, name]).count("/")
-        previous = name
-    return count
-
-
 def matches(tree: pathlib.Path, rel: str, expected: tuple, listed, digests: dict) -> bool:
     """Return True when the listed file ``rel``, read below ``tree`` from one checked handle, has the expected size and sha256.
 
@@ -249,9 +235,9 @@ def run(args: argparse.Namespace) -> dict:
     if bad:
         raise ValueError(f"--pending wants a dot and letters or digits, got {bad!r}")
     members, pin = read_members(args.members, args.prefix)
-    folders = folder_count(sorted(members))
-    if folders > MAX_FOLDERS:
-        raise ValueError(f"{args.members}: the receipt names more than {MAX_FOLDERS} folders")
+    folders = tree_walk.folder_count(sorted(members))
+    if folders > tree_walk.MAX_FOLDERS:
+        raise ValueError(f"{args.members}: the receipt names more than {tree_walk.MAX_FOLDERS} folders")
     limit = len(members) + folders + MAX_ROWS
     pairs = tree_walk.entries(args.tree, limit)
     result, digests = compare(members, args.tree, tuple(args.pending), list_tree(args.tree, pairs))
@@ -292,7 +278,7 @@ def main(argv: list | None = None) -> int:
             masks = load_masks(args.extra)
             result = run(args)
     except (OSError, ValueError) as exc:
-        print(f"check_tree: {shown_text(str(exc), masks)}", file=sys.stderr)
+        print(f"check_tree: {content_scan.error_text(exc, masks)}", file=sys.stderr)
         return 2
     summary = {key: (len(value) if isinstance(value, list) else value) for key, value in result.items()}
     print(json.dumps(summary, sort_keys=True))

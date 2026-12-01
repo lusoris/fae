@@ -243,7 +243,7 @@ class NegativeTests(unittest.TestCase):
             with mock.patch.object(os, "scandir", hooked_scandir(swap, at=2)):
                 code, summary, _ = fixture.run()
         self.assertEqual((code, summary), (2, {}))
-        self.assertIn("'sub'", fixture.stderr)
+        self.assertIn(": sub\n", fixture.stderr)
 
     def test_file_added_during_check_exits_two(self) -> None:
         """A file added after its folder was listed fails the run; a changed tree never reports a match."""
@@ -614,18 +614,12 @@ class FolderBoundTests(unittest.TestCase):
         self.assertLess(peak, 16 * 1024 * 1024)
 
     def test_receipt_over_the_folder_bound_exits_two(self) -> None:
-        """A receipt implying more than MAX_FOLDERS distinct folders is refused before the tree is walked."""
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(check, "MAX_FOLDERS", 1, create=True):
+        """A receipt implying more than tree_walk.MAX_FOLDERS distinct folders is refused before the tree is walked."""
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(check.tree_walk, "MAX_FOLDERS", 1):
             fixture = Fixture(pathlib.Path(tmp), FILES, FILES)
             code, summary, _ = fixture.run()
         self.assertEqual((code, summary), (2, {}))
         self.assertIn("more than 1 folders", fixture.stderr)
-
-    def test_folder_count_counts_each_folder_once(self) -> None:
-        """Sorted names sharing folders count each distinct folder once."""
-        names = sorted(["a/b/c.md", "a/b/d.md", "a/e.md", "f.md", "g/h/i/j.md", "g/k.md"])
-        self.assertEqual(check.folder_count(names), 5)
-        self.assertEqual(check.folder_count([]), 0)
 
     def test_blocked_and_extra_folders_follow_the_bisection(self) -> None:
         """A file where a folder belongs blocks only the names below it; a look-alike name sorting nearby is not blocked."""
@@ -744,6 +738,21 @@ class PrefixAndMaskTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("check_tree:", stderr)
         self.assertNotIn("Zebedee", stderr)
+
+    @unittest.skipUnless(hasattr(signal, "setitimer"), "--extra needs POSIX setitimer")
+    def test_extra_rules_mask_a_quoted_name_in_error_text(self) -> None:
+        """With ``--extra``, an error naming a private folder whose name holds a quote masks the whole name."""
+        names = {"O'Brien": ("O'Brien", "Brien"), 'Say"Hi': ('Say"Hi', 'y"Hi'), "a'b\"c": ("a'b\"c", "b\"c")}
+        for name, (regex, tail) in names.items():
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                fixture = Fixture(pathlib.Path(tmp), FILES, FILES)
+                rules = pathlib.Path(tmp, "private.tsv")
+                rules.write_text(f"person\t^{regex}$\n", encoding="utf-8")
+                code, _, stderr = run_check(["--members", str(pathlib.Path(tmp, name, "m.tsv")), "--tree",
+                                             str(fixture.tree), "--prefix", PREFIX, "--extra", str(rules)])
+                self.assertEqual(code, 2)
+                self.assertIn("check_tree:", stderr)
+                self.assertNotIn(tail, stderr)
 
     @unittest.skipUnless(hasattr(signal, "setitimer"), "--extra needs POSIX setitimer")
     def test_extra_load_error_hides_its_path(self) -> None:

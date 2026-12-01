@@ -234,8 +234,9 @@ def safe_name(info: zipfile.ZipInfo) -> bool:
 def empty_folder(info: zipfile.ZipInfo) -> bool:
     """Return True when a folder entry is stored with no data: no bytes, no compressed stream, CRC 0.
 
-    Folder entries are never read, so one with data or a stream (even an
-    empty deflate stream) is refused instead of left unchecked.
+    Folder entries are opened (so ``zipfile`` checks their local header) but
+    never read, so one with data or a stream (even an empty deflate stream)
+    is refused instead of left unchecked.
     """
     return info.compress_type == zipfile.ZIP_STORED and info.file_size == info.compress_size == info.CRC == 0
 
@@ -304,7 +305,9 @@ def read_members(source, pattern: re.Pattern | None = None, budget: Budget | Non
     Each member is streamed and hashed; only the archive's own
     ``manifest.json`` and, one at a time, text members searched for
     identifiers are held whole. ValueError on unsafe, repeated or oversized
-    input. Names repeat when equal after NFC composition and case folding,
+    input, or on file names implying more than ``tree_walk.MAX_FOLDERS``
+    folders (``check_tree.py`` refuses such a receipt). Names repeat when
+    equal after NFC composition and case folding,
     so two members that a case-blind disk would write to one file are
     refused.
     """
@@ -314,12 +317,16 @@ def read_members(source, pattern: re.Pattern | None = None, budget: Budget | Non
         infos = zf.infolist()
         if len(infos) > MAX_ENTRIES:
             raise ValueError(f"too many members: {len(infos)}")
-        wanted = common_root([info.filename for info in infos if not info.is_dir()]) + "manifest.json"
+        file_names = sorted(info.filename for info in infos if not info.is_dir())
+        if tree_walk.folder_count(file_names) > tree_walk.MAX_FOLDERS:
+            raise ValueError(f"the file members name more than {tree_walk.MAX_FOLDERS} folders")
+        wanted = common_root(file_names) + "manifest.json"
         for info in infos:
             key = member_key(info, names)
             if info.is_dir():
                 if not empty_folder(info):
                     raise ValueError(f"{info.filename}: a folder entry must be stored with no data")
+                zf.open(info).close()
                 continue
             files.add(key)
             if info.file_size > MAX_MEMBER_BYTES:

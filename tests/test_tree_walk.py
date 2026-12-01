@@ -86,6 +86,12 @@ class PositiveTests(unittest.TestCase):
         """Letters outside ASCII are names, not controls, and stay as they are."""
         self.assertEqual(walk.tsv_field("émile/Grüße.md"), "émile/Grüße.md")
 
+    def test_folder_count_counts_each_folder_once(self) -> None:
+        """Sorted names sharing folders count each distinct folder once; no names count none."""
+        names = sorted(["a/b/c.md", "a/b/d.md", "a/e.md", "f.md", "g/h/i/j.md", "g/k.md"])
+        self.assertEqual(walk.folder_count(names), 5)
+        self.assertEqual(walk.folder_count([]), 0)
+
     def test_write_atomic_replaces_whole_file(self) -> None:
         """An atomic write replaces the old content and leaves no temporary file."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -202,6 +208,14 @@ class NegativeTests(unittest.TestCase):
             self.assertTrue(walk.same_target(first, pathlib.Path(tmp, "OUT.tsv")))
             self.assertTrue(walk.same_target(first, linked))
             self.assertFalse(walk.same_target(first, pathlib.Path(tmp, "missing.tsv")))
+
+    def test_same_target_by_unicode_form_before_outputs_exist(self) -> None:
+        """Absent composed and decomposed names (in any case) name one target; the name without the accent does not."""
+        with tempfile.TemporaryDirectory() as tmp:
+            composed = pathlib.Path(tmp, "caf\u00e9.tsv")
+            self.assertTrue(walk.same_target(composed, pathlib.Path(tmp, "cafe\u0301.tsv")))
+            self.assertTrue(walk.same_target(pathlib.Path(tmp, "CAF\u00c9.tsv"), pathlib.Path(tmp, "cafe\u0301.tsv")))
+            self.assertFalse(walk.same_target(composed, pathlib.Path(tmp, "cafe.tsv")))
 
     @unittest.skipUnless(SYMLINKS, NO_SYMLINKS)
     def test_same_target_through_a_symlinked_folder_before_outputs_exist(self) -> None:

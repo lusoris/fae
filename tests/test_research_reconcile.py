@@ -12,6 +12,7 @@ folder, budgets at their edge).
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import io
 import itertools
@@ -62,6 +63,22 @@ def corrupt_member(path: pathlib.Path, offset: int) -> None:
     data = bytearray(path.read_bytes())
     data[info.header_offset + 30 + len(info.filename.encode()) + len(info.extra) + offset] ^= 0xFF
     path.write_bytes(bytes(data))
+
+
+def name_fits(folder: pathlib.Path, name: str) -> bool:
+    """Return True when ``folder`` takes a file named ``name`` (made, then removed), False when it is too long.
+
+    Only ``ENAMETOOLONG`` answers False; any other error is raised.
+    """
+    probe = folder / name
+    try:
+        probe.touch(exist_ok=False)
+    except OSError as exc:
+        if exc.errno == errno.ENAMETOOLONG:
+            return False
+        raise
+    probe.unlink()
+    return True
 
 
 class Fixture:
@@ -117,6 +134,11 @@ class Fixture:
     def listing(self) -> list:
         """Return the sorted names in the output folder."""
         return sorted(p.name for p in self.tmp.iterdir())
+
+    def outputs(self) -> dict:
+        """Return the bytes of members.tsv and report.json, None for one that is absent."""
+        return {name: (self.tmp / name).read_bytes() if (self.tmp / name).exists() else None
+                for name in ("members.tsv", "report.json")}
 
     def old_pair(self) -> None:
         """Write an earlier receipt and report."""
@@ -287,6 +309,29 @@ class ReconcileTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "R/d/: a folder entry must be stored with no data"):
                     reconcile.read_members(archive)
 
+    def test_members_naming_more_folders_than_the_tree_check_takes_are_refused(self) -> None:
+        """File names implying more than tree_walk.MAX_FOLDERS folders exit 2: check_tree.py refuses that receipt."""
+        archive = self.fx.archive({"R/a/x.md": SHARED, "R/b/y.md": CHANGED, "R/b/": b""})
+        with mock.patch.object(reconcile.tree_walk, "MAX_FOLDERS", 3):
+            self.assertEqual([row["name"] for row in reconcile.read_members(archive)[0]], ["R/a/x.md", "R/b/y.md"])
+        with mock.patch.object(reconcile.tree_walk, "MAX_FOLDERS", 2):
+            with self.assertRaisesRegex(ValueError, "more than 2 folders"):
+                reconcile.read_members(archive)
+            self.assertEqual(self.fx.run(archive), (2, None, None))
+
+    def test_folder_entry_with_a_broken_local_header_is_refused(self) -> None:
+        """A stored empty folder whose local header names another entry exits 2: opening it checks that header."""
+        archive = self.fx.archive({"R/d/": b"", "R/a.md": SHARED}, name="header.zip")
+        with zipfile.ZipFile(archive) as zf:
+            start = zf.getinfo("R/d/").header_offset + 30
+        raw = bytearray(archive.read_bytes())
+        self.assertEqual(raw[start:start + 4], b"R/d/")
+        raw[start:start + 4] = b"R/e/"
+        archive.write_bytes(bytes(raw))
+        with self.assertRaises(zipfile.BadZipFile):
+            reconcile.read_members(archive)
+        self.assertEqual(self.fx.run(archive), (2, None, None))
+
     def test_duplicate_member_names_are_refused(self) -> None:
         """An archive holding one member name twice exits 2 and writes no receipt the checker would reject."""
         archive = self.fx.tmp / "dup.zip"
@@ -434,12 +479,12 @@ class ReconcileTests(unittest.TestCase):
 
     @unittest.skipUnless(hasattr(os, "link"), "needs hard links")
     def test_paths_naming_one_file_are_refused(self) -> None:
-        """``--members``, ``--out`` and ``--archive`` naming one file, by path, ``..`` or hard link, exit 2."""
+        """``--members``, ``--out`` and ``--archive`` naming one file (path, ``..``, Unicode form, hard link) exit 2."""
         archive = self.fx.archive({"R/a.md": SHARED})
         before = archive.read_bytes()
         os.link(archive, self.fx.tmp / "alias.zip")
         cases = [("same.tsv", "same.tsv"), (archive.name, "report.json"),
-                 ("members.tsv", "alias.zip"), ("sub/../x.tsv", "x.tsv")]
+                 ("members.tsv", "alias.zip"), ("sub/../x.tsv", "x.tsv"), ("caf\u00e9.tsv", "cafe\u0301.tsv")]
         for members, out in cases:
             with self.subTest(members=members, out=out):
                 code = self.fx.run_with(archive, self.fx.tmp / members, self.fx.tmp / out)
@@ -699,10 +744,31 @@ class ReconcileTests(unittest.TestCase):
         """An output name that fits the folder publishes: its staging names hold a tag, not the name."""
         archive = self.fx.archive({"R/a.md": SHARED})
         name = "m" * 236 + ".tsv"
+        if not name_fits(self.fx.tmp, name):
+            self.skipTest(f"the test folder's file system takes no {len(name)}-byte name")
         self.assertEqual(self.fx.run_with(archive, self.fx.tmp / name, self.fx.tmp / "report.json"), 0)
         self.assertEqual(self.fx.listing(), [reconcile.LOCK, "handoff", name, "report.json", "research.zip"])
         step = reconcile.step_names(name, RUN)
         self.assertEqual({len(step["staged"]), len(step["backup"])}, {56})
+
+    @CAN_PUBLISH
+    def test_long_output_name_skips_where_the_folder_takes_no_such_name(self) -> None:
+        """A folder refusing the 240-byte name (a short-name file system) skips the long-name test, never fails it."""
+        too_long = OSError(errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG))
+        with mock.patch.object(pathlib.Path, "touch", side_effect=too_long), self.assertRaises(unittest.SkipTest):
+            self.test_long_output_name_publishes()
+        self.assertEqual(self.fx.listing(), ["handoff", "research.zip"])
+
+    def test_name_fits_probes_and_leaves_no_file(self) -> None:
+        """name_fits answers True and leaves no probe file, False on a too-long name; any other error is raised."""
+        self.assertTrue(name_fits(self.fx.tmp, "probe.tsv"))
+        self.assertEqual(self.fx.listing(), ["handoff"])
+        too_long = OSError(errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG))
+        with mock.patch.object(pathlib.Path, "touch", side_effect=too_long):
+            self.assertFalse(name_fits(self.fx.tmp, "m" * 236 + ".tsv"))
+        denied = PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+        with mock.patch.object(pathlib.Path, "touch", side_effect=denied), self.assertRaises(PermissionError):
+            name_fits(self.fx.tmp, "probe.tsv")
 
     @CAN_PUBLISH
     def test_plan_present_refuses_a_second_run(self) -> None:
@@ -760,7 +826,11 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual(json.loads(report.read_text())["receipt"], {"bytes": len(data), "sha256": sha(data)})
 
     def kill_and_recover(self, had_old: bool) -> int:
-        """Kill a run at each file system call in turn, recover after each; return how many kill points were tried."""
+        """Kill a run at each file system call in turn, recover after each; return how many kill points were tried.
+
+        A kill that left no plan has nothing to put back: --recover must then
+        keep both outputs byte for byte as the kill left them.
+        """
         archive = self.fx.archive({"R/a.md": SHARED})
         for kill_at in range(1, 41):
             if had_old:
@@ -768,11 +838,14 @@ class ReconcileTests(unittest.TestCase):
             code = run_killed(self.fx, archive, kill_at)
             planned = (self.fx.tmp / reconcile.PLAN).exists()
             want = "old" if planned else ("new" if code == 0 else "any")
+            before = None if planned else self.fx.outputs()
             with self.subTest(kill_at=kill_at, want=want):
                 self.assertIn(code, (0, 9))
                 self.assertEqual(self.fx.recover()[0], 0)
                 self.assertEqual(self.fx.recover(), (0, "reconcile: nothing to recover\n"))
                 self.assert_pair_whole(had_old, want)
+                if before is not None:
+                    self.assertEqual(self.fx.outputs(), before, "with no plan left, --recover must keep the outputs")
                 pair = ["members.tsv", "report.json"] if (self.fx.tmp / "members.tsv").exists() else []
                 self.assertEqual(self.fx.listing(), sorted([reconcile.LOCK, "handoff", "research.zip", *pair]))
             if code == 0:
