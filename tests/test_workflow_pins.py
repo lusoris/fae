@@ -193,13 +193,15 @@ class WorkflowPinTest(unittest.TestCase):
         self.assertIn("more than the bound", faults[0])
 
     def test_other_uses_forms_are_refused(self) -> None:
-        """A quoted, flow-mapped, split, spaced, escaped or complex `uses` key is a fault next to a pinned line."""
+        """A quoted, flow-mapped, split, spaced, escaped (also tagged, anchored or listed) or complex `uses` key is a
+        fault next to a pinned line."""
         pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
         for form in ('      - "uses": actions/checkout@v7', "      - {uses: actions/checkout@v7}",
                      f"      - {{uses: actions/checkout@{PIN}}}  # v7.0.1", "      - 'uses': actions/checkout@v7",
                      "      - !!str uses: actions/checkout@v7", "      - uses:\n          actions/checkout@v7",
                      "      - uses : actions/checkout@v7", r'      - "\u0075ses": actions/checkout@v7',
-                     "      - ? uses\n        : actions/checkout@v7"):
+                     r'      - !!str "\u0075ses": actions/checkout@v7', r'      - &k "\u0075ses": actions/checkout@v7',
+                     r'      - ["\u0075ses": actions/checkout@v7]', "      - ? uses\n        : actions/checkout@v7"):
             with self.subTest(form=form):
                 faults, count = pin_faults(form + "\n" + pinned, "bad.yml")
                 self.assertEqual(count, 1)
@@ -224,6 +226,45 @@ class WorkflowPinTest(unittest.TestCase):
                 "        # uses: actions/checkout@v7 was the old line\n"
                 f"        uses: actions/checkout@{PIN}  # v7.0.1\n")
         self.assertEqual(pin_faults(text, "ok.yml"), ([], 1))
+
+    def test_uses_text_in_values_and_comments_passes(self) -> None:
+        """`uses:` inside a block scalar, a quoted value, a list of strings or a trailing comment is no key."""
+        pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
+        for extra in ("      - run: |\n          echo 'uses: actions/checkout@v7'\n",
+                      "      - run: |\n          uses: actions/checkout@v7\n\n          echo done\n",
+                      "      - run: >-  # folded\n          uses: actions/checkout@v7\n",
+                      "      - name: 'list uses: entries'\n        run: true\n",
+                      '      - name: "list \\"uses\\": entries"\n',
+                      "      - run: make  # uses: entries\n",
+                      "      - with:\n          args: [\"uses: x\", 'uses: y', plain]\n"):
+            with self.subTest(extra=extra):
+                self.assertEqual(pin_faults(pinned + extra + pinned, "ok.yml"), ([], 2))
+
+    def test_skipped_text_ends_where_yaml_ends_it(self) -> None:
+        """A block scalar ends at its key's column or at a line shallower than its first line; a `uses` key opens
+        no skipped body."""
+        pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
+        late = "bad.yml:4: actions/checkout@v7 is not pinned to a full commit id"
+        cases = (("      - run: |\n          echo a\n        uses: actions/checkout@v7\n", ([late], 2)),
+                 ("      - run: |\n            echo a\n          uses: actions/checkout@v7\n", ([late], 2)),
+                 ("      - uses: |\n          uses: actions/checkout@v7\n",
+                  (["bad.yml:2: | is not pinned to a full commit id",
+                    "bad.yml:3: actions/checkout@v7 is not pinned to a full commit id"], 3)))
+        for text, want in cases:
+            with self.subTest(text=text):
+                self.assertEqual(pin_faults(pinned + text, "bad.yml"), want)
+
+    def test_text_after_an_unread_line_gets_no_exemption(self) -> None:
+        """After a line that may open a multi-line quote or flow node, a block key, a quoted value and a comment
+        line holding a quote are read for `uses` keys, since the quote may close there and a key follow it."""
+        for text in ('      - {name: "a\n         # b", uses: actions/checkout@v7}\n',
+                     '      - {name: "a\n         run: |\n           ", uses: actions/checkout@v7}\n',
+                     "      - {a: \"x\n         name: '\", uses: actions/checkout@v7, b: '\n         '}\n"):
+            with self.subTest(text=text):
+                faults, count = pin_faults(text, "bad.yml")
+                self.assertEqual(count, 0)
+                self.assertEqual(len(faults), 1, faults)
+                self.assertIn("unsupported uses form", faults[0])
 
     def test_workflow_file_bound(self) -> None:
         """The workflow list of this repository stays within MAX_FILES."""

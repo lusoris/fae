@@ -325,6 +325,24 @@ class RequiredTriggerTest(unittest.TestCase):
                          ["bad.yml: concurrency group misses github.event.pull_request.number"])
         self.assertEqual(len(group_faults(GOOD, "bad.yml")), 1)
 
+    def test_group_keys_must_sit_in_expressions(self) -> None:
+        """A key named as literal text, in a string literal or as part of a longer name is a fault; an expression
+        reference passes."""
+        number = "bad.yml: concurrency group misses github.event.pull_request.number"
+        sha = "bad.yml: concurrency group misses github.event.pull_request.head.sha"
+        cases = (("github.event.pull_request.number-github.event.pull_request.head.sha", [number, sha]),
+                 ("${{ 'github.event.pull_request.number' }}-${{ 'github.event.pull_request.head.sha' }}",
+                  [number, sha]),
+                 ("${{ github.workflow }}-github.event.pull_request.number-github.event.pull_request.head.sha",
+                  [number, sha]),
+                 ("${{ github.event.pull_request.number }}-github.event.pull_request.head.sha", [sha]),
+                 ("${{ github.event.pull_request.numbers }}-${{ github.event.pull_request.head.sha }}", [number]),
+                 ("${{ github.workflow }}-${{ format('{0}-{1}', github.event.pull_request.number, "
+                  "github.event.pull_request.head.sha) }}", []))
+        for group, want in cases:
+            with self.subTest(group=group):
+                self.assertEqual(group_faults(f"{GOOD}concurrency:\n  group: {group}\n", "bad.yml"), want)
+
     def test_filters_at_other_depths_are_refused(self) -> None:
         """A pull_request filter indented by other than four spaces is a fault, not a line the reader skips."""
         layout = "unsupported pull_request layout; indent each filter by four spaces"
