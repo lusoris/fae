@@ -6,13 +6,15 @@ name: REUSE
 
 'on':
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
   push:
     branches: ['main']
   merge_group:
 concurrency:
+  # One group per pull request head: an event for an older head cannot cancel
+  # the run of a newer one.
   group: >-
-    ${{ github.workflow }}-${{ github.event.pull_request.number ||
+    ${{ github.workflow }}-${{ github.event.pull_request.head.sha ||
     github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 

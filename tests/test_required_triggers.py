@@ -9,9 +9,13 @@ or to fewer event types never starts for some of those pull requests, and they
 wait for the check forever. The reader is an allow-list over the top-level
 `on:` mapping: an inline `on:` or `pull_request:` value, a
 `pull_request_target` trigger, any filter other than a one-line `branches` or
-`types` list, a negated pattern, a branch list that misses a ruleset branch or
-a type list that misses opened, synchronize or reopened is a fault. Planted
-texts show each refusal.
+`types` list, a filter not indented by four spaces, a negated pattern, a
+branch list that misses a ruleset branch, a missing type list or a type list
+that misses one of opened, synchronize, reopened, ready_for_review and edited is
+a fault. A pull request marked ready for review must start the check that its
+draft run stopped, and a base change must check the new base, so the list
+names those two types beside the three default types. Planted texts show each
+refusal.
 """
 
 from __future__ import annotations
@@ -31,7 +35,8 @@ FILTER = re.compile(r"^    (?P<key>[A-Za-z_-]+):(?P<rest>.*)$")
 JOB_ID = re.compile(r"^  (?P<id>[A-Za-z0-9_-]+):\s*(?:#.*)?$")
 JOB_NAME = re.compile(r"^    name:\s*(?P<name>.+?)\s*$")
 FLOW_LIST = re.compile(r"^\s*\[(?P<items>[^\]\[]*)\]\s*(?:#.*)?$")
-REQUIRED_TYPES = ("opened", "synchronize", "reopened")
+REQUIRED_TYPES = ("opened", "synchronize", "reopened", "ready_for_review", "edited")
+UNTYPED = "pull_request lists no types; the default types miss ready_for_review, edited"
 MAX_RULES = 64
 
 
@@ -150,7 +155,7 @@ def trigger_faults(text: str, branches: list[str], name: str) -> list[str]:
         return [f"{name}: {len(lines)} lines, more than the bound of {MAX_LINES}"]
     block, faults = on_lines(lines, name)
     event = None
-    seen = False
+    seen = typed = False
     for number, line in block:
         where = f"{name}:{number}"
         indent = len(line) - len(line.lstrip(" "))
@@ -158,9 +163,10 @@ def trigger_faults(text: str, branches: list[str], name: str) -> list[str]:
         if indent == 2:
             event, fault = trigger_fault(line, where)
             seen = seen or event == "pull_request"
-        elif indent == 4 and event == "pull_request":
-            match = FILTER.match(line)
-            fault = (f"{where}: unsupported pull_request layout" if match is None
+        elif event == "pull_request":
+            match = FILTER.match(line) if indent == 4 else None
+            typed = typed or (match is not None and match["key"] == "types")
+            fault = (f"{where}: unsupported pull_request layout; indent each filter by four spaces" if match is None
                      else filter_fault(match["key"], match["rest"], branches, where))
         elif indent < 2 or indent == 3:
             fault = f"{where}: unsupported on: layout; indent events by two spaces"
@@ -168,13 +174,16 @@ def trigger_faults(text: str, branches: list[str], name: str) -> list[str]:
             faults.append(fault)
     if not seen:
         faults.append(f"{name}: no pull_request trigger")
+    elif not typed:
+        faults.append(f"{name}: {UNTYPED}")
     return faults
 
 
+TYPES = "    types: [opened, synchronize, reopened, ready_for_review, edited]"
 GOOD = """'on':
   pull_request:
     branches: ['main', 'lts-*']
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
   schedule:
     - cron: '41 4 * * 3'
   merge_group:
@@ -202,12 +211,17 @@ class RequiredTriggerTest(unittest.TestCase):
         self.assertEqual(sorted(set(contexts) - held), [], "required checks no workflow holds")
         self.assertEqual(faults, [])
 
-    def test_full_filters_and_no_filter_pass(self) -> None:
-        """Branch and type lists naming every ruleset branch and default type pass, and so does no filter."""
+    def test_full_filters_pass(self) -> None:
+        """A full type list passes with a branch list naming every ruleset branch and with no branch list."""
         self.assertEqual(trigger_faults(GOOD, ["main", "lts-*"], "ok.yml"), [])
-        bare = "'on':\n  pull_request:\n    types: [opened, synchronize, reopened]\n  push:\n"
+        bare = f"'on':\n  pull_request:\n{TYPES}\n  push:\n"
         self.assertEqual(trigger_faults(bare, ["main", "lts-*"], "ok.yml"), [])
-        self.assertEqual(trigger_faults("on:\n  pull_request:\n", ["main"], "ok.yml"), [])
+
+    def test_missing_type_list_is_refused(self) -> None:
+        """A pull_request trigger without a type list is a fault: the default types miss ready_for_review, edited."""
+        for text in ("'on':\n  pull_request:\n", "'on':\n  pull_request:\n    branches: ['main']\n"):
+            with self.subTest(text=text):
+                self.assertEqual(trigger_faults(text, ["main"], "bad.yml"), [f"bad.yml: {UNTYPED}"])
 
     def test_main_only_filter_is_refused(self) -> None:
         """A pull_request branch list without lts-* is a fault while the ruleset includes lts-*."""
@@ -216,15 +230,28 @@ class RequiredTriggerTest(unittest.TestCase):
                          ["bad.yml:3: pull_request branches miss lts-*"])
 
     def test_skipping_filters_are_refused(self) -> None:
-        """Path, ignore and negated filters, block lists and short type lists are faults."""
-        for line in ("    paths: ['tools/**']", "    paths-ignore: ['docs/**']", "    branches-ignore: ['lts-old']",
-                     "    branches: ['main', 'lts-*', '!lts-old']", "    branches:", "    tags: ['v*']",
-                     "    types: [opened]", "    types: [closed]"):
+        """Path, ignore and negated filters and block lists are faults, and so is a type list short of one type."""
+        cases = [("    branches: ['main', 'lts-*']", "bad.yml:3: ", line) for line in (
+            "    paths: ['tools/**']", "    paths-ignore: ['docs/**']", "    branches-ignore: ['lts-old']",
+            "    branches: ['main', 'lts-*', '!lts-old']", "    branches:", "    tags: ['v*']")]
+        cases += [(TYPES, "bad.yml:4: ", line) for line in (
+            "    types: [opened]", "    types: [closed]", "    types: [opened, synchronize, reopened]",
+            "    types: [opened, synchronize, reopened, ready_for_review]")]
+        for old, where, line in cases:
             with self.subTest(line=line):
-                text = GOOD.replace("    types: [opened, synchronize, reopened, ready_for_review]", line)
-                faults = trigger_faults(text, ["main", "lts-*"], "bad.yml")
+                faults = trigger_faults(GOOD.replace(old, line), ["main", "lts-*"], "bad.yml")
                 self.assertEqual(len(faults), 1, faults)
-                self.assertTrue(faults[0].startswith("bad.yml:4: "), faults)
+                self.assertTrue(faults[0].startswith(where), faults)
+
+    def test_filters_at_other_depths_are_refused(self) -> None:
+        """A pull_request filter indented by other than four spaces is a fault, not a line the reader skips."""
+        layout = "unsupported pull_request layout; indent each filter by four spaces"
+        cases = (("    branches: ['main', 'lts-*']", "      branches: ['main']", [f"bad.yml:3: {layout}"]),
+                 (TYPES, f"{TYPES}\n     paths: ['tools/**']", [f"bad.yml:5: {layout}"]),
+                 (TYPES, f"  {TYPES}", [f"bad.yml:4: {layout}", f"bad.yml: {UNTYPED}"]))
+        for old, new, want in cases:
+            with self.subTest(new=new):
+                self.assertEqual(trigger_faults(GOOD.replace(old, new), ["main", "lts-*"], "bad.yml"), want)
 
     def test_other_trigger_shapes_are_refused(self) -> None:
         """Inline values, pull_request_target, a sequence of events and a missing pull_request are faults."""

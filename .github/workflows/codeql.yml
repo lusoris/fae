@@ -9,14 +9,18 @@
 # takes the hosted gate shape of the REUSE workflow: it runs on pull requests
 # to main and lts-* branches once they are ready for review (a draft stops in
 # the first step), on merge groups, on every main and lts-* commit and once a
-# week. The branch filters cover every ruleset branch
+# week. The branch filters cover every ruleset branch, and the type list adds
+# ready_for_review and edited (a base change) to the default types
 # (tests/test_required_triggers.py).
 name: Code scanning
 
 'on':
   pull_request:
+    # GitHub runs a pull_request workflow from the merge commit, so a base and
+    # head without this file never report the required checks: cut each lts-*
+    # branch from a main commit that holds it.
     branches: ['main', 'lts-*']
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
   push:
     branches: ['main', 'lts-*']
   merge_group:
@@ -27,21 +31,28 @@ name: Code scanning
 permissions: {}
 
 concurrency:
-  # A newer run of the same pull request replaces the older one; a push or
+  # A newer run for the same pull request head replaces the older one, so an
+  # event for an older head cannot cancel the run of a newer one; a push or
   # scheduled run gets its own group, so every main commit gets its analysis.
   group: >-
-    ${{ github.workflow }}-${{ github.event.pull_request.number ||
+    ${{ github.workflow }}-${{ github.event.pull_request.head.sha ||
     github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   analyze:
     name: CodeQL (${{ matrix.language }})
+    # Linux only: with build-mode none CodeQL reads the workflow and Python
+    # source without building it, so a macOS or Windows run reads the same
+    # files and finds the same results.
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
       contents: read
-      security-events: write  # the findings go to the forge's code scanning
+      # The findings go to the forge's code scanning. A pull request from a
+      # fork gets a read-only token, and code scanning still takes its upload
+      # from a pull_request run.
+      security-events: write
     strategy:
       fail-fast: false
       matrix:

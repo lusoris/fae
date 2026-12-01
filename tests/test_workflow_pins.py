@@ -3,28 +3,36 @@
 """Tests that every action a workflow uses is pinned to a full commit id.
 
 A tag or a branch can move to other code after review; a 40-character commit
-id cannot. Each `uses:` line under .github/workflows names either a local
-action (`./...`) or `owner/repo[/path]@<40 lowercase hex>` followed by a
-version comment such as `# v7.0.1`. The reader is an allow-list: any other
+id cannot. Each `uses:` line of a workflow under .github/workflows and of a
+local action's action.yml or action.yaml under .github/actions names either
+`owner/repo[/path]@<40 lowercase hex>` followed by a version comment such as
+`# v7.0.1`, or a local action or workflow inside those two folders, whose own
+`uses:` lines this test reads too. The reader is an allow-list: any other
 shape is a fault, and so is any other spelling of a `uses` key (quoted, in a
-flow mapping, with the value on the next line, escaped or as a complex key).
-Comment lines are skipped. Planted lines show each refusal.
+flow mapping, with the value on the next line, escaped, as a complex key or as
+an alias). Comment lines are skipped. Planted lines show each refusal.
 """
 
 from __future__ import annotations
 
+import itertools
 import pathlib
 import re
+import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
+ACTIONS = ROOT / ".github" / "actions"
 USES = re.compile(r"^\s*(?:-\s+)?uses:\s*(?P<ref>\S+)(?P<rest>.*)$")
 PINNED = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$")
 VERSION_COMMENT = re.compile(r"^\s+#\s+v\d+(?:\.\d+)*\S*$")
 OTHER_USES = re.compile(r"""\buses\b["']?\s*:""")
 ESCAPED_KEY = re.compile(r"""(?:^\s*(?:-\s+)?|[{,]\s*)"[^"\n]*\\[^"\n]*"\s*:""")
 COMPLEX_KEY = re.compile(r"^\s*(?:-\s+)?\?(?:\s|$)")
+ALIAS_KEY = re.compile(r"""(?:^\s*(?:-\s+)*|[{,\[]\s*)\*[^\s\[\]{},]+\s*:""")
+SEGMENT = r"[A-Za-z0-9_-][A-Za-z0-9_.-]*"
+LOCAL = re.compile(rf"^\./\.github/(?:actions/{SEGMENT}(?:/{SEGMENT})*|workflows/{SEGMENT}\.ya?ml)$")
 COMMENT = re.compile(r"^\s*#")
 MAX_FILES = 64
 MAX_LINES = 5000
@@ -39,9 +47,19 @@ def workflow_files() -> list[pathlib.Path]:
     return files
 
 
+def action_files(root: pathlib.Path = ACTIONS) -> list[pathlib.Path]:
+    """Return the local action metadata files under root; more than MAX_FILES is an error, not a silent cut."""
+    found = itertools.islice(itertools.chain(root.rglob("action.yml"), root.rglob("action.yaml")), MAX_FILES + 1)
+    files = sorted(found)
+    if len(files) > MAX_FILES:
+        raise ValueError(f"more than {MAX_FILES} local action files under {root}")
+    return files
+
+
 def unsupported_uses(line: str) -> bool:
     """Return whether a line that is not a plain `uses:` line still names or may hide a `uses` key."""
-    return bool(OTHER_USES.search(line) or ESCAPED_KEY.search(line) or COMPLEX_KEY.match(line))
+    return bool(OTHER_USES.search(line) or ESCAPED_KEY.search(line) or COMPLEX_KEY.match(line)
+                or ALIAS_KEY.search(line))
 
 
 def pin_faults(text: str, name: str) -> tuple[list[str], int]:
@@ -63,6 +81,8 @@ def pin_faults(text: str, name: str) -> tuple[list[str], int]:
         count += 1
         ref = match["ref"]
         if ref.startswith("./"):
+            if not LOCAL.match(ref):
+                faults.append(f"{name}:{number}: {ref} is a local action outside .github/actions and .github/workflows")
             continue
         if not PINNED.match(ref):
             faults.append(f"{name}:{number}: {ref} is not pinned to a full commit id")
@@ -75,24 +95,65 @@ class WorkflowPinTest(unittest.TestCase):
     """Pin rules for the uses: lines of the workflows."""
 
     def test_every_workflow_action_is_pinned(self) -> None:
-        """Every workflow of this repository passes, and holds at least one uses: line."""
+        """Every workflow and local action of this repository passes, and they hold at least one uses: line."""
         files = workflow_files()
         self.assertTrue(files, "no workflow files found")
         faults: list[str] = []
         total = 0
-        for path in files:
-            found, count = pin_faults(path.read_text(encoding="utf-8"), path.name)
+        for path in [*files, *action_files()]:
+            found, count = pin_faults(path.read_text(encoding="utf-8"), path.relative_to(ROOT).as_posix())
             faults.extend(found)
             total += count
         self.assertGreater(total, 0, "no uses: line found; the check would pass vacuously")
         self.assertEqual(faults, [])
 
     def test_pinned_and_local_actions_pass(self) -> None:
-        """A full commit id with a version comment and a local action are accepted."""
+        """A full commit id with a version comment, a local action and a local workflow are accepted."""
         text = (f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
                 f"        uses: github/codeql-action/init@{PIN}  # v4.39.5\n"
-                "      - uses: ./.github/actions/setup\n")
-        self.assertEqual(pin_faults(text, "ok.yml"), ([], 3))
+                "      - uses: ./.github/actions/setup\n"
+                "      - uses: ./.github/actions/a/b\n"
+                "    uses: ./.github/workflows/reuse.yml\n")
+        self.assertEqual(pin_faults(text, "ok.yml"), ([], 5))
+
+    def test_local_refs_outside_the_folders_are_refused(self) -> None:
+        """A local reference outside .github/actions and .github/workflows, through .. or a hidden name is a fault."""
+        for ref in ("./tools/act", "./.github/actions/../x", "./.github/actions/.hidden", "./x",
+                    "./.github/workflows/sub/x.yml", "./.github/actions/"):
+            with self.subTest(ref=ref):
+                faults, count = pin_faults(f"      - uses: {ref}\n", "bad.yml")
+                self.assertEqual(count, 1)
+                self.assertEqual(faults, [f"bad.yml:1: {ref} is a local action outside .github/actions and "
+                                          ".github/workflows"])
+
+    def test_local_action_metadata_is_scanned(self) -> None:
+        """Action metadata under the actions folder is found as action.yml and action.yaml, nested or not."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            self.assertEqual(action_files(root / "missing"), [])
+            (root / "setup").mkdir()
+            (root / "setup" / "action.yml").write_text("runs:\n  steps:\n    - uses: actions/checkout@v7\n",
+                                                       encoding="utf-8")
+            (root / "a" / "b").mkdir(parents=True)
+            (root / "a" / "b" / "action.yaml").write_text("runs:\n  using: node24\n", encoding="utf-8")
+            files = action_files(root)
+            self.assertEqual([path.relative_to(root).as_posix() for path in files],
+                             ["a/b/action.yaml", "setup/action.yml"])
+            self.assertEqual(pin_faults(files[1].read_text(encoding="utf-8"), "setup/action.yml"),
+                             (["setup/action.yml:3: actions/checkout@v7 is not pinned to a full commit id"], 1))
+
+    def test_action_file_bound(self) -> None:
+        """MAX_FILES action files are read; one more is an error, not a silent cut."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            for index in range(MAX_FILES + 1):
+                (root / f"a{index}").mkdir()
+            for index in range(MAX_FILES):
+                (root / f"a{index}" / "action.yml").write_text("", encoding="utf-8")
+            self.assertEqual(len(action_files(root)), MAX_FILES)
+            (root / f"a{MAX_FILES}" / "action.yaml").write_text("", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                action_files(root)
 
     def test_tag_and_branch_are_refused(self) -> None:
         """A tag or a branch name in place of a commit id is a fault."""
@@ -144,6 +205,18 @@ class WorkflowPinTest(unittest.TestCase):
                 self.assertEqual(count, 1)
                 self.assertEqual(len(faults), 1, faults)
                 self.assertIn("unsupported uses form", faults[0])
+
+    def test_alias_keys_are_refused(self) -> None:
+        """An alias in key position may stand for a `uses` key, so it is a fault; an anchor on a value is none."""
+        pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
+        for form in ("      - *k : actions/checkout@v7", "      *k: x", "    {*k : x}", "    - [*k : x]"):
+            with self.subTest(form=form):
+                faults, count = pin_faults(form + "\n" + pinned, "bad.yml")
+                self.assertEqual(count, 1)
+                self.assertEqual(len(faults), 1, faults)
+                self.assertIn("unsupported uses form", faults[0])
+        self.assertEqual(pin_faults("      - name: &k uses\n" + pinned, "ok.yml"), ([], 1))
+        self.assertEqual(pin_faults("    - cron: '41 4 * * 3'\n" + pinned, "ok.yml"), ([], 1))
 
     def test_prose_and_comments_naming_uses_pass(self) -> None:
         """A step name using the word and a comment line holding `uses:` are no fault."""
