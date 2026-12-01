@@ -7,7 +7,10 @@ they keep, deadlines fire), negative (reparse points, failed writes, swapped
 files, trees and files changed before the recheck, same-target names, also
 through a symlinked folder, a platform without a no-follow walk) and
 boundary (a caller's own timer and handler survive a deadline, the entry
-bound, a stopped alarm).
+bound, a stopped alarm) and durability (a timer firing while it is
+stopped, staged text synced before its rename). Tests that need a successful walk are skipped,
+with the reason named, where ``NO_FOLLOW_WALK`` is false; the refusal test
+runs everywhere.
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ from tool_loader import load_tool
 walk = load_tool("tools/research_import/tree_walk.py")
 
 HAS_TIMERS = hasattr(signal, "setitimer") and hasattr(signal, "SIGVTALRM")
+WALK = unittest.skipUnless(walk.NO_FOLLOW_WALK, walk.NO_WALK_REASON)
 
 
 class PositiveTests(unittest.TestCase):
@@ -41,8 +45,8 @@ class PositiveTests(unittest.TestCase):
             "a\x7fb": "a\\u007fb",
             "a\x85b": "a\\u0085b",
             "a\x0bb\x0cc": "a\\u000bb\\u000cc",
-            "a b c": "a\\u2028b\\u2029c",
-            "a‮b⁦c": "a\\u202eb\\u2066c",
+            "a\u2028b\u2029c": "a\\u2028b\\u2029c",
+            "a\u202eb\u2066c": "a\\u202eb\\u2066c",
             "a\tb\nc\rd\\e": "a\\tb\\nc\\rd\\\\e",
         }
         for raw, want in cases.items():
@@ -139,6 +143,7 @@ class NegativeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 walk.entries(link, 10)
 
+    @WALK
     def test_recheck_catches_same_size_rewrite(self) -> None:
         """A file rewritten in place at the same size, with its listing unchanged, fails the digest recheck."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -154,6 +159,7 @@ class NegativeTests(unittest.TestCase):
                 walk.recheck(tree, 10, after, digests)
         self.assertIn("changed during the run", str(caught.exception))
 
+    @WALK
     def test_recheck_catches_changed_listing(self) -> None:
         """A file added after the first listing fails the recheck before any file is hashed."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -164,6 +170,7 @@ class NegativeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 walk.recheck(tree, 10, before)
 
+    @WALK
     def test_open_regular_refuses_swapped_file(self) -> None:
         """A listed file replaced by another file of equal bytes is refused below the root and by path alone."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -245,6 +252,7 @@ class BoundaryTests(unittest.TestCase):
         self.assertGreater(cpu_left, 90)
         self.assertEqual(handlers, (keep, keep))
 
+    @WALK
     def test_entries_stop_at_bound(self) -> None:
         """A tree with more entries than the bound raises instead of listing past it; exactly the bound passes."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -264,6 +272,7 @@ class BoundaryTests(unittest.TestCase):
             time.sleep(0.4)
         self.assertEqual(left, 0)
 
+    @WALK
     def test_entries_carry_listed_identity(self) -> None:
         """Each listed entry carries the status seen at listing time, so later reads can check identity."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -271,6 +280,76 @@ class BoundaryTests(unittest.TestCase):
             pairs = walk.entries(pathlib.Path(tmp), 10)
             self.assertEqual([p.name for p, _ in pairs], ["a.md"])
             self.assertEqual(pairs[0][1].st_ino, os.lstat(pathlib.Path(tmp, "a.md")).st_ino)
+
+
+class DurabilityTests(unittest.TestCase):
+    """A deadline that fires while it is stopped restores the caller; staged text is synced before its rename."""
+
+    @unittest.skipUnless(HAS_TIMERS, "deadlines need POSIX setitimer")
+    def test_timer_firing_while_stopped_restores_the_caller(self) -> None:
+        """A deadline whose timer fires as it is being stopped still gives back the caller's handler and timer."""
+
+        def caller(*_args) -> None:
+            return None
+
+        real, fired = signal.setitimer, []
+
+        def fire_on_stop(which, seconds, interval=0.0):
+            found = real(which, seconds, interval)
+            if which == signal.ITIMER_REAL and seconds == 0 and not fired:
+                fired.append(which)
+                raise TimeoutError("fired while being stopped")
+            return found
+
+        previous = signal.signal(signal.SIGALRM, caller)
+        try:
+            real(signal.ITIMER_REAL, 100)
+            with (mock.patch.object(signal, "setitimer", fire_on_stop), self.assertRaises(TimeoutError),
+                  walk.deadline(5, "the probe", "real")):
+                pass
+            handler, left = signal.getsignal(signal.SIGALRM), signal.getitimer(signal.ITIMER_REAL)[0]
+        finally:
+            real(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
+        self.assertEqual(len(fired), 1)
+        self.assertIs(handler, caller)
+        self.assertGreater(left, 90)
+
+    def test_staged_text_is_synced_before_its_rename(self) -> None:
+        """``write_atomic`` and ``write_at`` sync the staged file before the rename that publishes it."""
+        real_sync, real_replace = os.fsync, os.replace
+
+        def by_path(path: pathlib.Path) -> None:
+            walk.write_atomic(path, "text\n")
+
+        def by_folder(path: pathlib.Path) -> None:
+            fd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+            try:
+                walk.write_at(fd, path.name, "text\n")
+            finally:
+                os.close(fd)
+
+        def recorder(events: list) -> tuple:
+            def sync(fd) -> None:
+                events.append("fsync")
+                real_sync(fd)
+
+            def replace(*args, **named) -> None:
+                events.append("replace")
+                real_replace(*args, **named)
+
+            return sync, replace
+
+        for write in (by_path, by_folder):
+            events = []
+            sync, replace = recorder(events)
+            with self.subTest(write=write.__name__), tempfile.TemporaryDirectory() as tmp:
+                path = pathlib.Path(tmp, "out.txt")
+                with mock.patch.object(os, "fsync", sync), mock.patch.object(os, "replace", replace):
+                    write(path)
+                self.assertEqual(path.read_text(encoding="utf-8"), "text\n")
+                self.assertEqual(events.count("replace"), 1)
+                self.assertIn("fsync", events[:events.index("replace")])
 
 
 if __name__ == "__main__":

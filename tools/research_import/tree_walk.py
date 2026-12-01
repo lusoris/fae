@@ -33,24 +33,37 @@ command-line paths name one file (by normalised, case-folded path, by the
 same path with its folders' links resolved, or by file identity), so a
 tool can refuse to write an output over one of its own inputs.
 
+``entries`` and ``recheck`` can start below the root (``below``): each
+folder on the way is opened relative to the last without following links,
+so a symlinked ancestor of the listed folder is refused, not followed;
+``check_below`` returns the status of such a folder the same way.
+
 ``deadline`` bounds a block in wall-clock or CPU time with ``setitimer``
-and restores the caller's own timer and handler afterwards; ``stop_alarm``
-ends a wall-clock deadline early, before a step that must not be cut in
-half. ``tsv_field``
+and restores the caller's own timer and handler afterwards, also when the
+timer fires while it is being stopped; ``stop_alarm`` ends a wall-clock
+deadline early, before a step that must not be cut in half. ``tsv_field``
 escapes every control, format, private-use, unassigned and separator
 character other than space (zero-width and tag characters included), so a
 printed name cannot forge or hide output or break a UTF-8 write.
 ``write_atomic`` and ``stage_text`` write through a temporary file in the
 destination folder that takes the old file's permission bits (or the
-umask default), so a failed write leaves the previous file whole.
+umask default) and is synced to disk before it is renamed, so a failed
+write or a power loss leaves the previous file whole. ``write_at`` does the
+same relative to a folder descriptor the caller pinned and checked, so a
+folder swapped in its path after the check is never written into.
+``write_new`` creates a file that must not exist yet and syncs it.
+``MAX_RECEIPT_BYTES`` is the largest member receipt ``reconcile.py`` writes
+and ``check_tree.py`` reads, one bound for both.
 """
 
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import os
 import pathlib
+import secrets
 import signal
 import stat
 import tempfile
@@ -59,9 +72,12 @@ import time
 import unicodedata
 
 CHUNK = 1024 * 1024
+MAX_RECEIPT_BYTES = 8 * 1024 * 1024
 OPEN_FLAGS = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
               | getattr(os, "O_BINARY", 0) | getattr(os, "O_CLOEXEC", 0))
 DIR_FLAGS = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+             | getattr(os, "O_CLOEXEC", 0))
+NEW_FLAGS = (os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
              | getattr(os, "O_CLOEXEC", 0))
 NO_FOLLOW_WALK = (os.scandir in os.supports_fd and os.open in os.supports_dir_fd
                   and hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW"))
@@ -162,7 +178,9 @@ def open_folder(root_fd: int, tree: pathlib.Path, parts: tuple, listed):
     """Yield a scandir iterator over the folder ``parts`` below the root, checked to be the folder that was listed.
 
     The folder descriptor stays open until the block ends, because each
-    listed entry's ``stat`` is taken relative to it.
+    listed entry's ``stat`` is taken relative to it. ``listed`` None (the
+    starting folder of a walk below the root) skips the identity check; the
+    no-follow opens still refuse a link on the way.
     """
     if not parts:
         with os.scandir(root_fd) as listing:
@@ -170,7 +188,7 @@ def open_folder(root_fd: int, tree: pathlib.Path, parts: tuple, listed):
         return
     fd = open_below(root_fd, parts, DIR_FLAGS)
     try:
-        if not same_file(os.fstat(fd), listed):
+        if listed is not None and not same_file(os.fstat(fd), listed):
             raise ValueError(f"{tree.joinpath(*parts)}: changed between listing and reading")
         with os.scandir(fd) as listing:
             yield listing
@@ -178,11 +196,16 @@ def open_folder(root_fd: int, tree: pathlib.Path, parts: tuple, listed):
         os.close(fd)
 
 
-def entries(tree: pathlib.Path, limit: int) -> list:
-    """Return sorted ``(path, status)`` for everything below ``tree``; ValueError past ``limit``."""
+def entries(tree: pathlib.Path, limit: int, below: tuple = (), below_info=None) -> list:
+    """Return sorted ``(path, status)`` for everything below ``tree`` (or below its folder ``below``); ValueError past ``limit``.
+
+    ``below`` names a folder under the root by its parts; each is opened
+    relative to the last without following links. ``below_info``, when
+    given, is that folder's status from ``check_below`` and must still match.
+    """
     found = []
     with open_root(tree) as root_fd:
-        stack = [((), None)]
+        stack = [(tuple(below), below_info)]
         for _ in range(limit + 2):
             if not stack:
                 return sorted(found, key=lambda pair: pair[0])
@@ -198,25 +221,45 @@ def entries(tree: pathlib.Path, limit: int) -> list:
     raise ValueError(f"{tree}: more than {limit} entries")
 
 
+def check_below(tree: pathlib.Path, parts: tuple):
+    """Return the status of the real folder ``parts`` below ``tree``, opened one name at a time without following links.
+
+    FileNotFoundError when a part is absent; OSError (``ELOOP`` or
+    ``ENOTDIR``) when a part is a link or not a folder.
+    """
+    with open_root(tree) as root_fd:
+        fd = open_below(root_fd, tuple(parts), DIR_FLAGS)
+        try:
+            return os.fstat(fd)
+        finally:
+            os.close(fd)
+
+
 def snapshot(pairs: list) -> frozenset:
     """Return a comparable record of a listing: path, type, identity, size, change and status-change time per entry."""
     return frozenset((str(path), info.st_mode, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns,
                       info.st_ctime_ns) for path, info in pairs)
 
 
-def recheck(tree: pathlib.Path, limit: int, before: frozenset, digests: dict | None = None) -> None:
-    """List ``tree`` again and hash each file in ``digests`` again; ValueError if anything changed.
+def recheck(tree: pathlib.Path, limit: int, before: frozenset, digests: dict | None = None,
+            below: tuple = (), below_info=None) -> None:
+    """List ``tree`` (or its folder ``below``) again and hash each file in ``digests`` again; ValueError if anything changed.
 
     ``digests`` maps a read file's path to ``(listed status, sha256 hex)``;
-    each file is reopened below the root without following links.
+    each file is reopened below the root without following links. With
+    digests the listing is taken once more after the hashing, so a file
+    added while the files were hashed fails the run too.
     """
-    if snapshot(entries(tree, limit)) != before:
-        raise ValueError(f"{tree}: changed during the run")
+    changed = f"{tree.joinpath(*below)}: changed during the run"
+    if snapshot(entries(tree, limit, below, below_info)) != before:
+        raise ValueError(changed)
     for path, (listed, digest) in (digests or {}).items():
         handle, _ = open_regular(path, listed, tree)
         with handle:
             if handle_digest(handle, listed.st_size) != (listed.st_size, digest):
-                raise ValueError(f"{tree}: changed during the run")
+                raise ValueError(changed)
+    if digests and snapshot(entries(tree, limit, below, below_info)) != before:
+        raise ValueError(changed)
 
 
 def open_regular(path: pathlib.Path, listed=None, root: pathlib.Path | None = None) -> tuple:
@@ -319,11 +362,13 @@ def deadline(seconds: float, what: str, clock: str = "real"):
         yield
     finally:
         try:
-            signal.setitimer(which, 0)
+            try:
+                signal.setitimer(which, 0)
+            finally:
+                signal.signal(signum, previous)
         finally:
-            signal.signal(signum, previous)
-        if old_delay:
-            signal.setitimer(which, max(old_delay - (now() - started), 1e-6), old_interval)
+            if old_delay:
+                signal.setitimer(which, max(old_delay - (now() - started), 1e-6), old_interval)
 
 
 def stop_alarm() -> None:
@@ -343,10 +388,10 @@ def discard(path: str) -> None:
         os.unlink(path)
 
 
-def target_mode(path: pathlib.Path) -> int:
+def target_mode(path, dir_fd: int | None = None) -> int:
     """Return the permission bits a replacement of ``path`` keeps: the old regular file's, else 0o666 less the umask."""
     try:
-        info = os.lstat(path)
+        info = os.stat(path, dir_fd=dir_fd, follow_symlinks=False)
     except FileNotFoundError:
         info = None
     if info is not None and stat.S_ISREG(info.st_mode):
@@ -356,8 +401,45 @@ def target_mode(path: pathlib.Path) -> int:
     return 0o666 & ~mask
 
 
+def set_mode(fd: int, name, mode: int) -> None:
+    """Set the permission bits of an open file, by descriptor where the platform allows it."""
+    os.chmod(fd if os.chmod in os.supports_fd else name, mode)
+
+
+def fill(fd: int, data: bytes) -> None:
+    """Write all of ``data`` to ``fd``, then sync it to disk; OSError on a write that makes no progress."""
+    view = memoryview(data)
+    for _ in range(len(data) + 1):
+        if not view:
+            break
+        written = os.write(fd, view)
+        if written <= 0:
+            raise OSError(errno.EIO, "write made no progress")
+        view = view[written:]
+    os.fsync(fd)
+
+
+def write_new(name, data: bytes, mode: int, dir_fd: int | None = None) -> None:
+    """Create ``name`` (relative to ``dir_fd`` when given), which must not exist yet, with ``data`` and ``mode``, synced.
+
+    No link is followed and an existing file is never opened; on failure the
+    file this call created is removed.
+    """
+    fd = os.open(name, NEW_FLAGS, 0o600, dir_fd=dir_fd)
+    try:
+        try:
+            set_mode(fd, name, mode)
+            fill(fd, data)
+        finally:
+            os.close(fd)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(name, dir_fd=dir_fd)
+        raise
+
+
 def stage_text(path: pathlib.Path, text: str) -> str:
-    """Write ``text`` to a new temporary file beside ``path``, with the mode ``path`` keeps, and return its name.
+    """Write ``text`` to a new temporary file beside ``path``, with the mode ``path`` keeps, synced, and return its name.
 
     Nothing is left on failure.
     """
@@ -365,9 +447,11 @@ def stage_text(path: pathlib.Path, text: str) -> str:
     mode = target_mode(path)
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
-            os.chmod(handle.fileno() if os.chmod in os.supports_fd else tmp, mode)
-            handle.write(text)
+        try:
+            set_mode(fd, tmp, mode)
+            fill(fd, text.encode("utf-8"))
+        finally:
+            os.close(fd)
     except BaseException:
         discard(tmp)
         raise
@@ -381,4 +465,22 @@ def write_atomic(path: pathlib.Path, text: str) -> None:
         os.replace(tmp, path)
     except BaseException:
         discard(tmp)
+        raise
+
+
+def write_at(folder_fd: int, name: str, text: str) -> None:
+    """Replace ``name`` in the folder open as ``folder_fd`` with ``text`` in one rename made relative to that descriptor.
+
+    The temporary file is created and renamed relative to the descriptor,
+    so a folder swapped into the output path after the caller checked the
+    descriptor is never written into. On failure the previous file stays
+    whole and the temporary file is removed.
+    """
+    tmp = f".{name}.{secrets.token_hex(8)}.tmp"
+    write_new(tmp, text.encode("utf-8"), target_mode(name, folder_fd), folder_fd)
+    try:
+        os.replace(tmp, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp, dir_fd=folder_fd)
         raise

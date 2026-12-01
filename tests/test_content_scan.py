@@ -5,8 +5,13 @@
 Sensitive-looking fixture values are assembled at run time from parts, so
 this file itself holds no identifier, address, home path or token that a
 scanner would flag. Classes: positive (each class is caught), negative
-(clean prose and look-alikes pass, bad input exits 2) and boundary (empty
-tree, symlink, oversize file, private extra terms, masking).
+(clean prose and look-alikes pass, bad input exits 2), boundary (empty
+tree, symlink, oversize file, private extra terms, masking), pattern reach
+(marks of every script, Lua after form feeds and values, top-level
+folders), extra masks (message pieces, class names, per-name deadlines),
+out folder (identity, pinned folder) and every platform. Every class that
+walks a tree is skipped, with the reason named, where
+``tree_walk.NO_FOLLOW_WALK`` is false; the last class runs everywhere.
 """
 
 from __future__ import annotations
@@ -29,6 +34,7 @@ from scandir_probe import blocking_scandir, counting_scandir, hooked_scandir
 from tool_loader import load_tool
 
 scan = load_tool("tools/research_import/content_scan.py")
+WALK = unittest.skipUnless(scan.tree_walk.NO_FOLLOW_WALK, scan.tree_walk.NO_WALK_REASON)
 
 PLANTED = {
     "steamid64": "owner " + "7656119" + "8" * 10,
@@ -95,6 +101,7 @@ def run_extra_code(root: pathlib.Path, text: str, rule: str) -> tuple:
     return run_main(["--tree", str(root / "tree"), "--extra", str(extra)])
 
 
+@WALK
 class PositiveTests(unittest.TestCase):
     """Every built-in class catches its planted value."""
 
@@ -322,6 +329,7 @@ class PositiveTests(unittest.TestCase):
                 self.assertEqual(scan.scan_text("f.md", text + "\n", compiled)[1], {"email": 1})
 
 
+@WALK
 class NegativeTests(unittest.TestCase):
     """Clean text passes; bad input is a usage error."""
 
@@ -707,6 +715,7 @@ class NegativeTests(unittest.TestCase):
                 self.assertIn("bad regex", stderr)
 
 
+@WALK
 class BoundaryTests(unittest.TestCase):
     """Edges: empty tree, unscannable files, private terms, masking."""
 
@@ -1011,10 +1020,186 @@ class BoundaryTests(unittest.TestCase):
             scan.report([(bad, None)], result)
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp, "hits.tsv")
-            scan.write_out(path, result)
+            folder = os.open(tmp, os.O_RDONLY)
+            try:
+                scan.write_out(folder, path.name, result)
+            finally:
+                os.close(folder)
             written = path.read_text(encoding="utf-8")
         self.assertNotIn(chr(27), out.getvalue() + written)
         self.assertIn("per\\u001bson\ta.md\t1", written)
+
+
+def burn_cpu(seconds: float) -> None:
+    """Spend ``seconds`` of process CPU time in a bounded loop."""
+    end = time.process_time() + seconds
+    for _ in range(10**9):
+        if time.process_time() >= end:
+            return
+
+
+def extra_file(root: pathlib.Path, rule: str) -> pathlib.Path:
+    """Write one ``--extra`` rule file under ``root``; return its path."""
+    path = root / "extra.tsv"
+    path.write_text(rule, encoding="utf-8")
+    return path
+
+
+@WALK
+class PatternReachTests(unittest.TestCase):
+    """Rules reach marks of every script, form feeds, statements after a value, ``/users/`` and top-level folders."""
+
+    def test_email_with_any_combining_mark_is_caught(self) -> None:
+        """A domain holding a Thai (Mn) or Devanagari (Mc) mark is still an address."""
+        for mark in ("\u0e31", "\u093f"):
+            with self.subTest(mark=hex(ord(mark))):
+                code, stdout = scan_one("mail bob" + "@" + "ex" + mark + "ample.org\n")
+                self.assertEqual(code, 1)
+                self.assertIn("email\t1", stdout)
+
+    def test_lua_after_form_feed_value_or_end_is_caught(self) -> None:
+        """Lua after a form feed, a vertical tab, a closing value or ``end`` is code; so is ``/users/`` and a hidden address."""
+        local, func = "loc" + "al", "func" + "tion"
+        cases = {
+            "\f" + local + " x = 1": "lua_code",
+            "\v" + local + " x = 1": "lua_code",
+            "x = 1 " + func + " foo() end": "lua_code",
+            "end " + func + " foo() end": "lua_code",
+            "path /us" + "ers/bob/x": "home_path",
+            "bob\u200b" + "@" + "example.com": "email",
+        }
+        for text, cls in cases.items():
+            with self.subTest(text=ascii(text)):
+                code, stdout = scan_one(text + "\n")
+                self.assertEqual(code, 1)
+                self.assertIn(f"{cls}\t1", stdout)
+
+    def test_top_level_root_folder_is_a_home_path(self) -> None:
+        """A folder named ``root`` at the top of the tree is a home path, as the leading ``/`` counts as a boundary."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pathlib.Path(tmp, "root").mkdir()
+            pathlib.Path(tmp, "root", "x.txt").write_text(CLEAN, encoding="utf-8")
+            code, stdout, _ = run_main(["--tree", tmp])
+        self.assertEqual(code, 1)
+        self.assertIn("home_path\t", stdout)
+        self.assertNotIn("home_path\t0", stdout)
+
+
+@WALK
+@unittest.skipUnless(hasattr(signal, "setitimer"), "--extra needs POSIX setitimer")
+class ExtraMaskTests(unittest.TestCase):
+    """``--extra`` rules mask every piece of a message, and a class name that a rule matches is refused."""
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root reads a folder whatever its mode")
+    def test_unreadable_private_folder_is_masked_in_the_error(self) -> None:
+        """A read error naming a folder that a whole-name ``^term$`` rule matches prints it masked."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            locked = root / "tree" / "Zebedee"
+            locked.mkdir(parents=True)
+            (locked / "a.md").write_text(CLEAN, encoding="utf-8")
+            extra = extra_file(root, "person\t^Zebedee$\n")
+            locked.chmod(0)
+            try:
+                code, stdout, stderr = run_main(["--tree", str(root / "tree"), "--extra", str(extra)])
+            finally:
+                locked.chmod(0o700)
+        self.assertEqual(code, 2)
+        self.assertIn("content_scan:", stderr)
+        self.assertNotIn("Zebedee", stdout + stderr)
+
+    def test_class_name_matched_by_a_rule_exits_two(self) -> None:
+        """A class that its own rule or a built-in rule matches is refused by line number, the class never printed."""
+        for line in ("Zebedee\tZebedee\n", "192." + "168.1.20\tZebedee\n"):
+            with self.subTest(line=line.split("\t")[1]), tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                (root / "tree").mkdir()
+                (root / "tree" / "a.md").write_text(CLEAN, encoding="utf-8")
+                extra = extra_file(root, line)
+                code, stdout, stderr = run_main(["--tree", str(root / "tree"), "--extra", str(extra)])
+                self.assertEqual((code, stdout), (2, ""))
+                self.assertIn("extra.tsv:1: a loaded rule matches this class name", stderr)
+                self.assertNotIn(line.split("\t")[0], stderr)
+
+    def test_names_get_their_own_deadline(self) -> None:
+        """Each name has its own CPU deadline: ten names at 30 ms each pass a 0.1 s per-name deadline."""
+        real = scan.path_hits
+
+        def slow(*args, **named):
+            burn_cpu(0.03)
+            return real(*args, **named)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for index in range(10):
+                pathlib.Path(tmp, f"n{index}.md").write_text(CLEAN, encoding="utf-8")
+            with mock.patch.object(scan, "SCAN_SECONDS", 0.1), mock.patch.object(scan, "path_hits", slow):
+                code, _, stderr = run_main(["--tree", tmp])
+        self.assertEqual(code, 0, stderr)
+
+
+@WALK
+class OutFolderTests(unittest.TestCase):
+    """``--out`` is judged by folder identity and written into the folder that was checked."""
+
+    def test_out_through_an_alias_of_the_tree_is_refused(self) -> None:
+        """An ``--out`` folder that names miss (resolve made lexical here) but that is the tree is refused, nothing written."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "tree").mkdir()
+            (root / "tree" / "a.md").write_text(CLEAN, encoding="utf-8")
+            os.symlink(root / "tree", root / "alias", target_is_directory=True)
+            with mock.patch.object(pathlib.Path, "resolve", lambda self, strict=False: pathlib.Path(os.path.abspath(self))):
+                code, _, stderr = run_main(["--tree", str(root / "tree"), "--out", str(root / "alias" / "hits.tsv")])
+            written = (root / "tree" / "hits.tsv").exists()
+        self.assertEqual(code, 2)
+        self.assertIn("--out is inside the scanned tree", stderr)
+        self.assertFalse(written)
+
+    def test_out_folder_repointed_into_the_tree_after_the_check(self) -> None:
+        """``--out`` re-pointed at the tree after it was checked still lands in the folder that was checked."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "tree").mkdir()
+            (root / "tree" / "a.md").write_text(CLEAN, encoding="utf-8")
+            (root / "real_out").mkdir()
+            os.symlink(root / "real_out", root / "outdir", target_is_directory=True)
+            real = scan.tree_walk.recheck
+
+            def recheck_then_repoint(*args, **named):
+                found = real(*args, **named)
+                (root / "outdir").unlink()
+                os.symlink(root / "tree", root / "outdir", target_is_directory=True)
+                return found
+
+            with mock.patch.object(scan.tree_walk, "recheck", recheck_then_repoint):
+                code, _, stderr = run_main(["--tree", str(root / "tree"), "--out", str(root / "outdir" / "hits.tsv")])
+            landed = ((root / "real_out" / "hits.tsv").exists(), (root / "tree" / "hits.tsv").exists())
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(landed, (True, False))
+
+
+class EveryPlatformTests(unittest.TestCase):
+    """Argument errors are masked and a missing safe walk is refused with its reason; this class runs everywhere."""
+
+    def test_argument_error_is_masked(self) -> None:
+        """A stray argument holding a mail address exits 2 with the usage line and the address masked."""
+        address = "bob" + chr(64) + "exa" + "mple.org"
+        err = io.StringIO()
+        with redirect_stderr(err), self.assertRaises(SystemExit) as caught:
+            scan.main(["--tree", ".", address])
+        self.assertEqual(caught.exception.code, 2)
+        self.assertIn("usage:", err.getvalue())
+        self.assertIn("unrecognized arguments", err.getvalue())
+        self.assertNotIn("mple", err.getvalue())
+
+    def test_walk_refused_without_descriptor_support(self) -> None:
+        """Without descriptor-relative no-follow opens the scan exits 2 and names why."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pathlib.Path(tmp, "a.md").write_text(CLEAN, encoding="utf-8")
+            with mock.patch.object(scan.tree_walk, "NO_FOLLOW_WALK", False, create=True):
+                code, _, stderr = run_main(["--tree", tmp])
+        self.assertEqual(code, 2)
+        self.assertIn("refused on this platform", stderr)
 
 
 if __name__ == "__main__":
