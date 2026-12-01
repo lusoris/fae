@@ -9,13 +9,17 @@ or to fewer event types never starts for some of those pull requests, and they
 wait for the check forever. The reader is an allow-list over the top-level
 `on:` mapping: an inline `on:` or `pull_request:` value, a
 `pull_request_target` trigger, any filter other than a one-line `branches` or
-`types` list, a filter not indented by four spaces, a negated pattern, a
-branch list that misses a ruleset branch, a missing type list or a type list
-that misses one of opened, synchronize, reopened, ready_for_review and edited is
-a fault. A pull request marked ready for review must start the check that its
-draft run stopped, and a base change must check the new base, so the list
-names those two types beside the three default types. Planted texts show each
-refusal.
+`types` list, a list item other than a plain or quoted name (a quoted comma,
+an unmatched quote or an escape would read differently in YAML), a filter not
+indented by four spaces, a negated pattern, a branch list that misses a ruleset
+branch, a missing type list or a type list that misses one of opened,
+synchronize, reopened, ready_for_review and edited is a fault. A pull request
+marked ready for review must start the check that its draft run stopped, and a
+base change must check the new base, so the list names those two types beside
+the three default types. The top-level concurrency group of such a workflow
+names the pull request number and its head commit, so two pull requests from
+one head commit (to main and to an lts-* branch) never cancel each other's
+required runs. Planted texts show each refusal.
 """
 
 from __future__ import annotations
@@ -35,6 +39,9 @@ FILTER = re.compile(r"^    (?P<key>[A-Za-z_-]+):(?P<rest>.*)$")
 JOB_ID = re.compile(r"^  (?P<id>[A-Za-z0-9_-]+):\s*(?:#.*)?$")
 JOB_NAME = re.compile(r"^    name:\s*(?P<name>.+?)\s*$")
 FLOW_LIST = re.compile(r"^\s*\[(?P<items>[^\]\[]*)\]\s*(?:#.*)?$")
+FLOW_ITEM = re.compile(r"""^(?P<quote>['"]?)(?P<value>!?[A-Za-z0-9_.*/-]+)(?P=quote)$""")
+GROUP = re.compile(r"^  group:(?P<rest>.*)$")
+GROUP_KEYS = ("github.event.pull_request.number", "github.event.pull_request.head.sha")
 REQUIRED_TYPES = ("opened", "synchronize", "reopened", "ready_for_review", "edited")
 UNTYPED = "pull_request lists no types; the default types miss ready_for_review, edited"
 MAX_RULES = 64
@@ -111,11 +118,17 @@ def on_lines(lines: list[str], name: str) -> tuple[list[tuple[int, str]], list[s
 
 
 def flow_items(rest: str) -> list[str] | None:
-    """Return the items of a one-line `[a, 'b']` list, or None for any other shape."""
+    """Return the items of a one-line `[a, 'b']` list of plain or quoted names, or None for any other shape.
+
+    An item is letters, digits and `_.*/-` with an optional leading `!`, bare or in a matching pair of quotes. A
+    quoted comma, an unmatched quote, an escape, an empty item or any other character makes the list unreadable.
+    """
     listed = FLOW_LIST.match(rest)
     if listed is None:
         return None
-    return [item.strip().strip("'\"") for item in listed["items"].split(",") if item.strip()]
+    matches = [FLOW_ITEM.match(item.strip()) for item in listed["items"].split(",")]
+    values = [match["value"] for match in matches if match is not None]
+    return values if len(values) == len(matches) else None
 
 
 def filter_fault(key: str, rest: str, branches: list[str], where: str) -> str | None:
@@ -124,7 +137,7 @@ def filter_fault(key: str, rest: str, branches: list[str], where: str) -> str | 
         return f"{where}: pull_request filter {key} may skip pull requests to ruleset branches"
     items = flow_items(rest)
     if items is None:
-        return f"{where}: write the pull_request {key} list on one line as [...]"
+        return f"{where}: write the pull_request {key} list on one line as [...] of plain or quoted names"
     if any(item.startswith("!") for item in items):
         return f"{where}: a negated pattern in pull_request {key} may skip pull requests"
     need = branches if key == "branches" else list(REQUIRED_TYPES)
@@ -177,6 +190,38 @@ def trigger_faults(text: str, branches: list[str], name: str) -> list[str]:
     elif not typed:
         faults.append(f"{name}: {UNTYPED}")
     return faults
+
+
+def concurrency_group(lines: list[str]) -> str | None:
+    """Return the top-level concurrency group, a folded `>-` value joined by spaces, or None without one."""
+    parts: list[str] = []
+    inside = folded = False
+    for line in lines:
+        top = TOP_KEY.match(line)
+        if top is not None:
+            if parts:
+                break
+            inside = top["key"] == "concurrency"
+            continue
+        if not inside or COMMENT.match(line):
+            continue
+        group = GROUP.match(line)
+        if group is not None:
+            folded = group["rest"].strip() in (">", ">-")
+            parts.append("" if folded else group["rest"].strip())
+        elif folded and line.startswith("    "):
+            parts.append(line.strip())
+        else:
+            folded = False
+    return " ".join(part for part in parts if part) if parts else None
+
+
+def group_faults(text: str, name: str) -> list[str]:
+    """Return why the concurrency group of a workflow may let one pull request's run cancel another's."""
+    group = concurrency_group(text.splitlines())
+    if group is None:
+        return [f"{name}: no top-level concurrency group; name the pull request number and head commit"]
+    return [f"{name}: concurrency group misses {key}" for key in GROUP_KEYS if key not in group]
 
 
 TYPES = "    types: [opened, synchronize, reopened, ready_for_review, edited]"
@@ -242,6 +287,43 @@ class RequiredTriggerTest(unittest.TestCase):
                 faults = trigger_faults(GOOD.replace(old, line), ["main", "lts-*"], "bad.yml")
                 self.assertEqual(len(faults), 1, faults)
                 self.assertTrue(faults[0].startswith(where), faults)
+
+    def test_unreadable_list_items_are_refused(self) -> None:
+        """A quoted comma, an escape, an unmatched or a doubled quote in a list item is a fault; plain names pass."""
+        layout = "write the pull_request branches list on one line as [...] of plain or quoted names"
+        old = "    branches: ['main', 'lts-*']"
+        for line in ("    branches: ['main, lts-*']", "    branches: ['main', 'lts-*', \"\\u0021main\"]",
+                     "    branches: ['main', 'lts-*]", "    branches: ['main', 'lts-*', 'it''s']"):
+            with self.subTest(line=line):
+                faults = trigger_faults(GOOD.replace(old, line), ["main", "lts-*"], "bad.yml")
+                self.assertEqual(faults, [f"bad.yml:3: {layout}"])
+        plain = GOOD.replace(old, "    branches: [main, \"lts-*\"]")
+        self.assertEqual(trigger_faults(plain, ["main", "lts-*"], "ok.yml"), [])
+
+    def test_concurrency_groups_name_pull_request_and_head(self) -> None:
+        """Each workflow holding a required check groups its runs by pull request number and head commit."""
+        _, contexts = ruleset_targets(json.loads(RULESET.read_text(encoding="utf-8")))
+        faults: list[str] = []
+        for path in workflow_files():
+            text = path.read_text(encoding="utf-8")
+            if any(holds_check(text, context) for context in contexts):
+                faults.extend(group_faults(text, path.name))
+        self.assertEqual(faults, [])
+
+    def test_concurrency_group_shapes(self) -> None:
+        """A folded or one-line group naming both keys passes; a head-only group or no group is a fault."""
+        both = ("concurrency:\n  # one group per pull request and head\n  group: >-\n"
+                "    ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{\n"
+                "    github.event.pull_request.head.sha || github.run_id }}\n  cancel-in-progress: true\n")
+        self.assertEqual(group_faults(GOOD + both, "ok.yml"), [])
+        inline = ("concurrency:\n  group: ${{ github.event.pull_request.number }}-"
+                  "${{ github.event.pull_request.head.sha }}\n")
+        self.assertEqual(group_faults(GOOD + inline, "ok.yml"), [])
+        head = ("concurrency:\n  group: >-\n    ${{ github.workflow }}-${{ github.event.pull_request.head.sha ||\n"
+                "    github.run_id }}\n")
+        self.assertEqual(group_faults(GOOD + head, "bad.yml"),
+                         ["bad.yml: concurrency group misses github.event.pull_request.number"])
+        self.assertEqual(len(group_faults(GOOD, "bad.yml")), 1)
 
     def test_filters_at_other_depths_are_refused(self) -> None:
         """A pull_request filter indented by other than four spaces is a fault, not a line the reader skips."""

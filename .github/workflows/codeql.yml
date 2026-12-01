@@ -31,12 +31,15 @@ name: Code scanning
 permissions: {}
 
 concurrency:
-  # A newer run for the same pull request head replaces the older one, so an
-  # event for an older head cannot cancel the run of a newer one; a push or
-  # scheduled run gets its own group, so every main commit gets its analysis.
+  # One group per pull request number and head commit: a newer run for the
+  # same pull request head replaces the older one, an event for an older head
+  # cannot cancel the run of a newer one, and two pull requests from one head
+  # commit (to main and to an lts-* branch) keep their own runs. A push or
+  # scheduled run gets its own group, so every main commit gets its analysis
+  # (tests/test_required_triggers.py).
   group: >-
-    ${{ github.workflow }}-${{ github.event.pull_request.head.sha ||
-    github.run_id }}
+    ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{
+    github.event.pull_request.head.sha || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
