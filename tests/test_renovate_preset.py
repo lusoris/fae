@@ -25,7 +25,7 @@ def extends_fleet_preset(config: dict) -> bool:
         raise ValueError(f"renovate extends must be a list, got {type(extends).__name__}")
     if len(extends) > MAX_EXTENDS:
         raise ValueError(f"renovate extends holds {len(extends)} entries, more than {MAX_EXTENDS}")
-    return any(isinstance(ref, str) and REFERENCE.match(ref) is not None for ref in extends)
+    return any(isinstance(ref, str) and REFERENCE.fullmatch(ref) is not None for ref in extends)
 
 
 class Positive(unittest.TestCase):
@@ -50,6 +50,12 @@ class Negative(unittest.TestCase):
         """A string in place of the extends list is an error, not a pass."""
         with self.assertRaises(ValueError):
             extends_fleet_preset({"extends": "github>plurano/horistes"})
+
+    def test_reference_with_trailing_newline_is_refused(self) -> None:
+        """A reference with a trailing newline is outside the allow-list, with or without a #ref pin."""
+        for ref in ("github>plurano/horistes\n", "github>plurano/horistes#v1\n"):
+            with self.subTest(ref=ref):
+                self.assertFalse(extends_fleet_preset({"extends": [ref]}))
 
 
 class Boundary(unittest.TestCase):
