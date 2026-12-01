@@ -1,0 +1,307 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+"""Differential PyYAML oracle for the line-based workflow `on:` trigger reader.
+
+Soundness property: whenever `trigger_faults(text, branches, name)` returns
+`[]`, `yaml.safe_load(text)` succeeds and its `on` mapping (key `"on"`, or
+`True` because PyYAML reads a bare `on` as a YAML 1.1 boolean) holds a
+`pull_request` mapping whose keys are a subset of `{branches, types}`; `types`
+is present, a list of strings holding `opened`, `synchronize`, `reopened`,
+`ready_for_review` and `edited`; `branches`, when present, is a list of strings
+holding every ruleset branch and no item starting with `!`.
+
+Two PR 25 review rounds exposed unverified assumptions in the line-based reader
+where accepted text disagreed with YAML:
+1. Review 6128687652: assuming every `pull_request` filter sat at four spaces
+   and skipping lines indented deeper than four spaces below `  pull_request:`,
+   which let a deeper `paths:` filter escape.
+2. Review 6131744587: assuming comma-splitting a flow list and stripping outer
+   quotes matched YAML flow sequences, which read `['main, lts-*']` as two
+   branch names while YAML reads one string, and misread unmatched quotes and
+   YAML escapes.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable
+import json
+import re
+import sys
+import unittest
+import unittest.mock
+
+try:
+    import yaml
+except ImportError:
+    yaml = None  # type: ignore[assignment]
+
+import test_required_triggers as reader
+from test_required_triggers import GOOD, RULESET, ruleset_targets, holds_check, trigger_faults
+from test_workflow_pins import workflow_files
+
+MISSING_YAML = "PyYAML is required for the trigger oracle: install python-yaml / pip install pyyaml"
+BRANCHES_LINE = "    branches: ['main', 'lts-*']"
+ALLOWED_PR_KEYS = frozenset({"branches", "types"})
+Reader = Callable[[str, list[str], str], list[str]]
+
+
+def _on_mapping(doc: object) -> tuple[dict[object, object] | None, str | None]:
+    """Return the parsed top-level `on` mapping of `doc`, or `(None, fault)`."""
+    if not isinstance(doc, dict):
+        return None, f"workflow document is {type(doc).__name__}, not a mapping"
+    on_keys = [key for key in doc if (type(key) is str and key == "on") or key is True]
+    if not on_keys:
+        return None, "missing top-level on mapping"
+    if len(on_keys) > 1:
+        return None, "multiple top-level on keys ('on' and bare on)"
+    triggers = doc[on_keys[0]]
+    if not isinstance(triggers, dict):
+        return None, f"on value is {type(triggers).__name__}, not a mapping"
+    return triggers, None
+
+
+def _types_faults(pr: dict[object, object]) -> list[str]:
+    """Return faults for the `types` entry of a parsed `pull_request` mapping."""
+    if "types" not in pr:
+        return ["pull_request mapping misses types"]
+    types = pr["types"]
+    if not isinstance(types, list) or not all(type(item) is str for item in types):
+        return ["pull_request types is not a list of strings"]
+    missing = [item for item in reader.REQUIRED_TYPES if item not in types]
+    return [f"pull_request types miss {', '.join(missing)}"] if missing else []
+
+
+def _branches_faults(pr: dict[object, object], branches: list[str]) -> list[str]:
+    """Return faults for the optional `branches` entry of a parsed `pull_request` mapping."""
+    if "branches" not in pr:
+        return []
+    items = pr["branches"]
+    if not isinstance(items, list) or not all(type(item) is str for item in items):
+        return ["pull_request branches is not a list of strings"]
+    faults: list[str] = []
+    if any(item.startswith("!") for item in items):
+        faults.append("pull_request branches hold a negated pattern")
+    missing = [branch for branch in branches if branch not in items]
+    if missing:
+        faults.append(f"pull_request branches miss {', '.join(missing)}")
+    return faults
+
+
+def yaml_faults(text: str, branches: list[str]) -> list[str]:
+    """Return why PyYAML disagrees that `text` starts on every pull request to `branches`."""
+    if yaml is None:
+        raise AssertionError(MISSING_YAML)
+    try:
+        doc = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        detail = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+        return [f"YAMLError ({type(exc).__name__}): {detail}"]
+    triggers, fault = _on_mapping(doc)
+    if fault is not None or triggers is None:
+        return [fault or "missing top-level on mapping"]
+    if "pull_request" not in triggers:
+        return ["on mapping holds no pull_request key"]
+    pr = triggers["pull_request"]
+    if not isinstance(pr, dict):
+        return [f"pull_request value is {type(pr).__name__}, not a mapping"]
+    disallowed = [key for key in pr if not (type(key) is str and key in ALLOWED_PR_KEYS)]
+    faults: list[str] = []
+    if disallowed:
+        joined = ", ".join(repr(key) for key in disallowed)
+        faults.append(f"pull_request mapping holds disallowed keys: {joined}")
+    faults.extend(_types_faults(pr))
+    faults.extend(_branches_faults(pr, branches))
+    return faults
+
+
+def disagreements(texts: Iterable[str], branches: list[str], read: Reader = trigger_faults) -> list[str]:
+    """Return one diagnostic line per text accepted by `read` that fails `yaml_faults`."""
+    found: list[str] = []
+    for text in texts:
+        if read(text, branches, "x.yml") == []:
+            faults = yaml_faults(text, branches)
+            if faults:
+                found.append(f"{repr(text)[:120]}: {faults}")
+    return found
+
+
+def _reindented_on_variants() -> list[str]:
+    """Return `GOOD` with each line of the `on:` block re-indented by 1, 2, 3, 4 and 6 spaces."""
+    lines = GOOD.splitlines()
+    stop = lines.index("jobs:")
+    variants: list[str] = []
+    for index in range(stop):
+        for extra in (1, 2, 3, 4, 6):
+            changed = list(lines)
+            changed[index] = f"{' ' * extra}{lines[index]}"
+            variants.append("\n".join(changed) + "\n")
+    return variants
+
+
+def _inserted_filter_variants() -> list[str]:
+    """Return `GOOD` with skipping filters inserted below `  pull_request:` at indents 2..8."""
+    filters = (
+        "paths: ['tools/**']",
+        "paths-ignore: ['docs/**']",
+        "branches-ignore: ['main']",
+        "tags: ['v*']",
+    )
+    return [
+        GOOD.replace("  pull_request:\n", f"  pull_request:\n{' ' * indent}{item}\n", 1)
+        for item in filters
+        for indent in range(2, 9)
+    ]
+
+
+def _branch_item_variants() -> list[str]:
+    """Return `GOOD` with `branches:` flow-list item variants."""
+    items = (
+        "'main, lts-*'",
+        '"main", "lts-*"',
+        "main, 'lts-*'",
+        '\'main\', \'lts-*\', "!main"',
+        "'main', 'lts-*'",
+        "'main' , 'lts-*'",
+        "'main',,'lts-*'",
+        "'it''s', 'main', 'lts-*'",
+        "'main', 'lts-*', !lts-old",
+        "'main', 'lts-*'  # note",
+        '\'main\', "lts-\\x2a"',
+        "'main', 'lts-*",
+    )
+    variants = [GOOD.replace(BRANCHES_LINE, f"    branches: [{item}]", 1) for item in items]
+    variants.append(GOOD.replace(BRANCHES_LINE, f"{BRANCHES_LINE}  # note", 1))
+    return variants
+
+
+def _type_item_variants() -> list[str]:
+    """Return `GOOD` with `types:` flow-list item variants where applicable."""
+    items = (
+        "'opened, synchronize', reopened, ready_for_review, edited",
+        '"opened", "synchronize", "reopened", "ready_for_review", "edited"',
+        "opened, 'synchronize', reopened, 'ready_for_review', edited",
+        '\'opened\', \'synchronize\', \'reopened\', \'ready_for_review\', \'edited\', "!closed"',
+        "'opened', 'synchronize', 'reopened', 'ready_for_review', 'edited'",
+        "'opened' , 'synchronize', 'reopened', 'ready_for_review', 'edited'",
+        "'opened',,'synchronize', 'reopened', 'ready_for_review', 'edited'",
+        "'open''ed', synchronize, reopened, ready_for_review, edited",
+        "'it''s', 'opened', 'synchronize', 'reopened', 'ready_for_review', 'edited'",
+        "'opened', 'synchronize', 'reopened', 'ready_for_review', 'edited', !closed",
+        "'opened', 'synchronize', 'reopened', 'ready_for_review', 'edited'  # note",
+        '\'opened\', \'synchronize\', \'reopened\', \'ready_for_review\', "edit\\x65d"',
+        "'opened', 'synchronize', 'reopened', 'ready_for_review', 'edited",
+    )
+    variants = [GOOD.replace(reader.TYPES, f"    types: [{item}]", 1) for item in items]
+    variants.append(GOOD.replace(reader.TYPES, f"{reader.TYPES}  # note", 1))
+    return variants
+
+
+def _structural_variants() -> list[str]:
+    """Return structural YAML variants of `GOOD`."""
+    pr_block = f"  pull_request:\n{BRANCHES_LINE}\n{reader.TYPES}"
+    return [
+        GOOD.replace("  pull_request:", "  pull_request: &pr", 1),
+        GOOD.replace("  pull_request:\n", "  push: &pr\n    paths: ['x']\n  pull_request:\n    <<: *pr\n", 1),
+        GOOD.replace("  pull_request:\n", "  pull_request:\n    <<: *pr\n", 1),
+        f"---\n{GOOD}",
+        GOOD.replace("\n", "\r\n"),
+        GOOD.replace("    branches:", "\tbranches:", 1),
+        GOOD.replace("    branches:", "    \tbranches:", 1),
+        GOOD.replace(pr_block, "  pull_request: {branches: [main]}", 1),
+        GOOD.replace("  schedule:", "  pull_request:\n    paths: ['x']\n  schedule:", 1),
+        f"{GOOD}'on':\n  push:\n",
+        GOOD.replace("'on':", "on:", 1),
+    ]
+
+
+def corpus() -> list[str]:
+    """Return deterministic variants of `GOOD` for branches `['main', 'lts-*']`."""
+    combined = [
+        *_reindented_on_variants(),
+        *_inserted_filter_variants(),
+        *_branch_item_variants(),
+        *_type_item_variants(),
+        *_structural_variants(),
+    ]
+    return list(dict.fromkeys(combined))
+
+
+def _planted_reader_a(text: str, branches: list[str], name: str) -> list[str]:
+    """Drop lines indented deeper than four spaces below `  pull_request:` before `trigger_faults`."""
+    kept: list[str] = []
+    in_pr = False
+    for line in text.splitlines(keepends=True):
+        stripped = line.lstrip(" ")
+        indent = len(line) - len(stripped)
+        if stripped.strip() and not reader.COMMENT.match(line):
+            if indent <= 2:
+                in_pr = indent == 2 and stripped.startswith("pull_request:")
+            elif in_pr and indent > 4:
+                continue
+        kept.append(line)
+    return trigger_faults("".join(kept), branches, name)
+
+
+class TriggerOracleTest(unittest.TestCase):
+    """Differential checks comparing `trigger_faults` against PyYAML `safe_load`."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        """Fail closed when PyYAML is not importable instead of skipping."""
+        if yaml is None:
+            raise AssertionError(MISSING_YAML)
+
+    def test_required_check_workflows_agree_with_yaml(self) -> None:
+        """Every workflow holding a required check of the ruleset has zero oracle disagreements."""
+        branches, contexts = ruleset_targets(json.loads(RULESET.read_text(encoding="utf-8")))
+        checked = 0
+        for path in workflow_files():
+            text = path.read_text(encoding="utf-8")
+            if any(holds_check(text, context) for context in contexts):
+                checked += 1
+                with self.subTest(workflow=path.name):
+                    self.assertEqual(disagreements([text], branches), [])
+        self.assertGreater(checked, 0, "no required-check workflow found")
+
+    def test_corpus_agrees_with_yaml_and_is_not_vacuous(self) -> None:
+        """The reader accepts >= 5 corpus texts, refuses >= 50, and never disagrees with PyYAML."""
+        branches = ["main", "lts-*"]
+        texts = corpus()
+        accepted = sum(1 for text in texts if trigger_faults(text, branches, "x.yml") == [])
+        refused = len(texts) - accepted
+        self.assertGreaterEqual(accepted, 5, f"expected >= 5 accepted texts, got {accepted}")
+        self.assertGreaterEqual(refused, 50, f"expected >= 50 refused texts, got {refused}")
+        self.assertEqual(disagreements(texts, branches), [])
+
+    def test_planted_reader_a_catches_deep_pull_request_filter(self) -> None:
+        """Dropping lines indented > 4 spaces below `  pull_request:` disagrees on `      paths: ['tools/**']`."""
+        found = disagreements(corpus(), ["main", "lts-*"], read=_planted_reader_a)
+        self.assertTrue(found)
+        self.assertTrue(any("      paths: ['tools/**']" in item for item in found), found)
+
+    def test_planted_reader_b_catches_quoted_comma_item(self) -> None:
+        """Splitting flow items on commas before quote matching disagrees on `'main, lts-*'`."""
+        lax_item = re.compile(r"""^(?P<quote>['"]?)(?P<value>[^'"]*)['"]?$""")
+        with unittest.mock.patch.object(reader, "FLOW_ITEM", lax_item):
+            found = disagreements(corpus(), ["main", "lts-*"])
+        self.assertTrue(found)
+        self.assertTrue(any("'main, lts-*'" in item for item in found), found)
+
+    def test_yaml_faults_on_good_and_skipping_variants(self) -> None:
+        """`yaml_faults` accepts `GOOD` and rejects missing types, `paths:`, and negated branches."""
+        branches = ["main", "lts-*"]
+        self.assertEqual(yaml_faults(GOOD, branches), [])
+        without_types = GOOD.replace(f"{reader.TYPES}\n", "", 1)
+        with_paths = GOOD.replace("  pull_request:\n", "  pull_request:\n    paths: ['x']\n", 1)
+        with_negated = GOOD.replace("['main', 'lts-*']", "['main', 'lts-*', '!lts-old']", 1)
+        for label, candidate in (("no_types", without_types), ("paths", with_paths), ("negated", with_negated)):
+            with self.subTest(case=label):
+                self.assertTrue(yaml_faults(candidate, branches))
+        with unittest.mock.patch.object(sys.modules[__name__], "yaml", None):
+            with self.assertRaises(AssertionError) as ctx:
+                self.setUpClass()
+            self.assertEqual(str(ctx.exception), MISSING_YAML)
+
+
+if __name__ == "__main__":
+    unittest.main()
