@@ -270,20 +270,21 @@ class WorkflowPinTest(unittest.TestCase):
                      "      - [? uses\n        : actions/checkout@v7]",
                      "      - - ? uses\n          : actions/checkout@v7"):
             with self.subTest(form=form):
-                faults, count = pin_faults(form + "\n" + pinned, "bad.yml")
-                self.assertEqual(count, 1)
-                self.assertEqual(len(faults), 1, faults)
-                self.assertIn("unsupported uses form", faults[0])
+                self._assert_one_unsupported_form(form + "\n" + pinned)
+
+    def _assert_one_unsupported_form(self, text: str) -> None:
+        """Assert `text` holds one pinned `uses` value and exactly one unsupported-form fault."""
+        faults, count = pin_faults(text, "bad.yml")
+        self.assertEqual(count, 1)
+        self.assertEqual(len(faults), 1, faults)
+        self.assertIn("unsupported uses form", faults[0])
 
     def test_alias_keys_are_refused(self) -> None:
         """An alias in key position may stand for a `uses` key, so it is a fault; an anchor on a value is none."""
         pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
         for form in ("      - *k : actions/checkout@v7", "      *k: x", "    {*k : x}", "    - [*k : x]"):
             with self.subTest(form=form):
-                faults, count = pin_faults(form + "\n" + pinned, "bad.yml")
-                self.assertEqual(count, 1)
-                self.assertEqual(len(faults), 1, faults)
-                self.assertIn("unsupported uses form", faults[0])
+                self._assert_one_unsupported_form(form + "\n" + pinned)
         self.assertEqual(pin_faults("      - name: &k uses\n" + pinned, "ok.yml"), ([], 1))
         self.assertEqual(pin_faults("    - cron: '41 4 * * 3'\n" + pinned, "ok.yml"), ([], 1))
 
