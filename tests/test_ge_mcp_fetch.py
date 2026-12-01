@@ -19,6 +19,7 @@ reuse, the committed .mcp.json shape).
 from __future__ import annotations
 
 import asyncio
+import builtins
 import contextlib
 import functools
 import hashlib
@@ -73,7 +74,7 @@ def write_files(base: pathlib.Path) -> None:
     for rel, body in FILES.items():
         path = base / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(body, encoding="utf-8")
+        path.write_bytes(body.encode("utf-8"))
 
 
 def make_pin(checkout: pathlib.Path) -> dict:
@@ -179,7 +180,7 @@ class Positive(Fixture):
         fetch.cmd_fetch(self.root, run)
         self.assertEqual(run.heads(), ["git clone --no-checkout", "git config core.autocrlf", "git checkout --detach",
                                        "git rev-parse HEAD", "git ls-files -z", "uv venv --clear", "uv pip install"])
-        self.assertEqual(run.calls[-2][0], ["uv", "venv", "--clear", str(fetch.venv_dir(self.root))])
+        self.assertEqual(run.calls[-2][0], ["uv", "venv", "--clear", "--force", str(fetch.venv_dir(self.root))])
         [(target, empty, src_existed)] = targets
         self.assertEqual((target.parent, empty, src_existed), (self.checkout.parent, True, False))
         self.assertTrue(target.name.startswith(fetch.PARTIAL_PREFIX))
@@ -405,6 +406,59 @@ class ProbeSession(unittest.TestCase):
         self.assertEqual(seen["command"], str(fetch.venv_python(ROOT)))
         self.assertEqual(seen["args"], ["-I", str(ROOT / "tools" / "ge_mcp" / "launch.py")])
 
+    def test_failure_without_builtin_exception_group_is_reported(self) -> None:
+        """With no builtin BaseExceptionGroup a session failure is still reported, never a NameError."""
+        client, _ = fake_client([tool(name) for name in ALLOW])
+        session_cls, params, stdio = client
+
+        class Broken(session_cls):
+            async def initialize(self):
+                """Fail with a plain error."""
+                raise RuntimeError("planted")
+
+        saved = builtins.BaseExceptionGroup
+        del builtins.BaseExceptionGroup
+        try:
+            report = probe.run_probe((Broken, params, stdio), None, {}, 5)
+        finally:
+            builtins.BaseExceptionGroup = saved
+        self.assertEqual(report["problems"], ["session failed: RuntimeError: planted"])
+
+    def test_exception_group_alias_falls_back_to_the_backport(self) -> None:
+        """Without a builtin BaseExceptionGroup (Python 3.10) probe.py takes the backport's class."""
+
+        class Backport(BaseException):
+            """Stand in for exceptiongroup.BaseExceptionGroup."""
+
+        fake = types.ModuleType("exceptiongroup")
+        fake.BaseExceptionGroup = Backport
+        saved = builtins.BaseExceptionGroup
+        del builtins.BaseExceptionGroup
+        try:
+            with mock.patch.dict(sys.modules, {"exceptiongroup": fake}):
+                fresh = load_tool("tools/ge_mcp/probe.py")
+        finally:
+            builtins.BaseExceptionGroup = saved
+        self.assertIs(fresh.GROUP, Backport)
+        self.assertIs(probe.GROUP, BaseExceptionGroup)
+
+    def test_main_masks_the_echoed_arguments(self) -> None:
+        """--args echoed in the report is masked like problems and result_text, Wine drive form included."""
+        home = pathlib.Path("/home/planted-user")
+        steam = "7656119" + "0123456789"
+        args = json.dumps({
+            "path": f"{home}/x.i3d", "id": steam, "wine": r"Z:\home\planted-user\y.i3d",
+            "list": [f"{home}/a"], f"{home}/key": {"deep": f"{home}/b"},
+        })
+        client, _ = fake_client([tool(name) for name in ALLOW])
+        out = io.StringIO()
+        with mock.patch.object(probe, "_mcp_client", return_value=client), \
+                mock.patch.object(probe.Path, "home", return_value=home), contextlib.redirect_stdout(out):
+            probe.main(["--call", "ping_editor", "--args", args, "--timeout", "5"])
+        self.assertNotIn("planted-user", out.getvalue())
+        self.assertNotIn(steam, out.getvalue())
+        self.assertIn("<steam-id>", out.getvalue())
+
 
 class Negative(Fixture):
     def test_verify_refuses_drift(self) -> None:
@@ -614,6 +668,35 @@ class Negative(Fixture):
                 with self.subTest(argv=argv):
                     self.assertEqual(probe.main(argv), 2)
 
+    def test_byte_policy_write_failure_is_a_fetch_error(self) -> None:
+        """An unwritable .git/info is a FetchError with context, never a raw OSError."""
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            self.skipTest("root writes read-only folders")
+        info = self.checkout / ".git" / "info"
+        info.mkdir(parents=True, exist_ok=True)
+        info.chmod(0o555)
+        try:
+            with self.assertRaisesRegex(fetch.FetchError, r"writing \.git/info/attributes failed"):
+                fetch.byte_policy(self.checkout, self.runner())
+        finally:
+            info.chmod(0o755)
+
+    def test_symlinked_venv_is_refused(self) -> None:
+        """A symlink in place of the venv folder is refused before uv runs."""
+        target = self.root / "elsewhere"
+        target.mkdir()
+        venv = fetch.venv_dir(self.root)
+        venv.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            venv.symlink_to(target, target_is_directory=True)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f"no symlink here: {exc}")
+        run = self.runner()
+        with self.assertRaisesRegex(fetch.FetchError, "is a symlink"):
+            fetch.ensure_venv(self.root, run)
+        self.assertEqual(run.calls, [])
+        self.assertTrue(target.is_dir())
+
 
 class Boundary(Fixture):
     def test_ls_files_nul_edges(self) -> None:
@@ -681,7 +764,7 @@ class Boundary(Fixture):
         self.assertTrue(out.startswith("git version "), out)
 
     def test_venv_reused_only_when_complete(self) -> None:
-        """A venv folder missing its interpreter or pyvenv.cfg is rebuilt with --clear; a complete one is reused."""
+        """A venv folder missing its interpreter or pyvenv.cfg is rebuilt with --clear --force; a complete one is reused."""
         for label, python, cfg, rebuilt in (("empty", False, False, True), ("no cfg", True, False, True),
                                             ("no python", False, True, True), ("complete", True, True, False)):
             with self.subTest(case=label):
@@ -690,7 +773,27 @@ class Boundary(Fixture):
                 run = self.runner()
                 fetch.cmd_fetch(self.root, run)
                 self.assertEqual("uv venv --clear" in run.heads(), rebuilt)
+                if rebuilt:
+                    self.assertIn("--force", next(argv for argv, _, _ in run.calls if argv[:2] == ["uv", "venv"]))
                 self.assertEqual(run.heads()[-1], "uv pip install")
+
+    def test_byte_policy_bytes_and_fixture_bytes_are_lf(self) -> None:
+        """The byte policy file and the fixture files hold LF bytes even under a CRLF text-mode default."""
+        real = pathlib.Path.write_text
+
+        def crlf(path, data, encoding=None, errors=None, newline=None):
+            """Write the way a Windows text-mode default would."""
+            return real(path, data, encoding=encoding, errors=errors, newline="\r\n")
+
+        base = self.root / "lf"
+        with mock.patch.object(pathlib.Path, "write_text", crlf):
+            write_files(base)
+            fetch.byte_policy(self.checkout, self.runner())
+        for rel, body in FILES.items():
+            with self.subTest(file=rel):
+                self.assertEqual((base / rel).read_bytes(), body.encode("utf-8"))
+        attributes = self.checkout / ".git" / "info" / "attributes"
+        self.assertEqual(attributes.read_bytes(), fetch.BYTE_POLICY.encode("utf-8"))
 
     def test_file_digests_widths_and_size_change(self) -> None:
         """file_digests gives git's sha1 or sha256 blob id with the plain sha256, and refuses a size change mid-read."""
@@ -709,6 +812,22 @@ class Boundary(Fixture):
         with mock.patch.object(pathlib.Path, "stat", short_stat), \
                 self.assertRaisesRegex(fetch.FetchError, "changed size while it was hashed"):
             fetch.file_digests(path, 40)
+
+    def test_mask_json_masks_keys_items_and_values(self) -> None:
+        """mask_json masks strings at every level, keeps other values and leaves the input unchanged."""
+        home_re = probe.launch.home_pattern(pathlib.Path("/home/u"))
+        value = {"/home/u/k": ["/home/u/v", 3, None, {"x": "/home/u/w"}], "n": 1.5}
+        self.assertEqual(probe.mask_json(value, home_re), {"~/k": ["~/v", 3, None, {"x": "~/w"}], "n": 1.5})
+        self.assertEqual(value["/home/u/k"][0], "/home/u/v")
+        self.assertEqual(probe.mask_json("/home/u", home_re), "~")
+
+    def test_mask_json_stops_past_max_leaves(self) -> None:
+        """A value nested deeper than MAX_LEAVES containers becomes a marker, never a partly masked value."""
+        home_re = probe.launch.home_pattern(pathlib.Path("/home/u"))
+        deep = "/home/u/x"
+        for _ in range(probe.MAX_LEAVES + 5):
+            deep = [deep]
+        self.assertTrue(probe.mask_json(deep, home_re).startswith("<masked: nested past"))
 
 
 class LineEndings(unittest.TestCase):

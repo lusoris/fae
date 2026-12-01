@@ -18,9 +18,9 @@ previous ``editor_log.txt`` moves to ``editor_log.fae-prev.txt``, so every
 armed line read after that comes from this start. A failed wait stops the
 unit again. ``stop`` stops the unit; ``status`` reports the unit, the
 installed scripts and the last armed line. ``install``, ``start`` and
-``stop`` take one lifecycle lock (``fae-giants-editor.lock`` in
-``XDG_RUNTIME_DIR``, else ``.cache/ge-mcp``) and refuse while another holds
-it.
+``stop`` take one lifecycle lock per user (``fae-giants-editor.lock`` in
+``/run/user/<uid>``) and refuse while another holds it or without that
+folder.
 
 Trust boundary: the editor runs every ``AlwaysLoaded`` script in
 ``AppData/scripts`` unchecked, and that folder is writable by the same
@@ -77,6 +77,7 @@ MAX_CHUNKS = 64
 LOG_NAME = "editor_log.txt"
 PREV_LOG_NAME = "editor_log.fae-prev.txt"
 LOCK_NAME = "fae-giants-editor.lock"
+USER_RUNTIME_BASE = Path("/run/user")
 INSTALLED = {"poller": "ok", "wrapper": "ok"}
 # systemctl is-active prints one state word; an unknown or collected unit
 # prints "inactive". No word at all (no user bus, a failed query) is no answer.
@@ -268,37 +269,65 @@ def stop_if_active(run: Runner, root: Path) -> bool:
     return True
 
 
-def stop_after_failure(run: Runner, root: Path) -> str:
-    """Stop the unit after a failed start, best effort; return the outcome for the refusal text."""
+def send_stop(run: Runner, root: Path) -> str:
+    """Send one systemctl stop while the unit state is unknown; return the outcome text."""
     try:
-        return f"{UNIT} stopped" if stop_if_active(run, root) else f"{UNIT} is not running"
+        rc, _, err = systemctl(run, ["systemctl", "--user", "stop", f"{UNIT}.service"], root)
+    except fetch.FetchError as exc:
+        return f"systemctl stop failed too: {exc}"
+    if rc != 0:
+        return f"systemctl stop failed too (rc {rc}): {err.strip()[:200]}"
+    return "systemctl stop sent, state unverified"
+
+
+def stop_after_failure(run: Runner, root: Path) -> str:
+    """Stop the unit after a failed start, best effort; return the outcome for the refusal text.
+
+    An unknown unit state still sends one stop, so a failed query never
+    leaves the editor running.
+    """
+    try:
+        active = unit_active(run, root)
+    except (EditorError, fetch.FetchError) as exc:
+        return f"{UNIT} state unknown ({exc}); {send_stop(run, root)}"
+    if not active:
+        return f"{UNIT} is not running"
+    try:
+        stop_unit(run, root)
     except (EditorError, fetch.FetchError) as exc:
         return f"stopping {UNIT} failed too: {exc}"
+    return f"{UNIT} stopped"
 
 
-def lock_path(environ: Mapping[str, str], root: Path) -> Path:
-    """Return the lifecycle lock file: in XDG_RUNTIME_DIR, else next to the checkout."""
-    runtime = environ.get("XDG_RUNTIME_DIR", "")
-    if runtime and Path(runtime).is_dir():
-        return Path(runtime) / LOCK_NAME
-    folder = fetch.checkout_dir(root).parent
-    folder.mkdir(parents=True, exist_ok=True)
-    return folder / LOCK_NAME
+def user_runtime() -> Path:
+    """Return /run/user/<uid>, the runtime folder systemd creates for the user session."""
+    getuid = getattr(os, "getuid", None)
+    if getuid is None:
+        raise EditorError("install, start and stop need a POSIX user id for the lifecycle lock (systemd user session)")
+    return USER_RUNTIME_BASE / str(getuid())
 
 
-def hold_lifecycle(stack: contextlib.ExitStack, environ: Mapping[str, str], root: Path) -> None:
+def lock_path(runtime: Path) -> Path:
+    """Return the lifecycle lock file: one per user, whatever the checkout or the environment."""
+    if not runtime.is_dir():
+        raise EditorError(f"no user runtime folder {runtime}; install, start and stop need a systemd user session")
+    return runtime / LOCK_NAME
+
+
+def hold_lifecycle(stack: contextlib.ExitStack, runtime: Path) -> None:
     """Take the lifecycle lock for the rest of the command, without waiting; a held lock refuses."""
     try:
-        stack.enter_context(launch.exclusive_lock(lock_path(environ, root), 0))
+        stack.enter_context(launch.exclusive_lock(lock_path(runtime), 0))
     except launch.LockBusy as exc:
         raise EditorError(f"another editor.py install, start or stop is running ({exc})") from exc
 
 
 def unit_argv(plan: Mapping[str, object], environ: Mapping[str, str]) -> list[str]:
-    """Build the systemd-run argv: env -i, then WINEPREFIX, PROTONPATH and the set PASS_ENV names, then umu-run."""
+    """Build the systemd-run argv: --expand-environment=no (systemd 254 and later) so a $ stays literal, then
+    env -i, then WINEPREFIX, PROTONPATH and the set PASS_ENV names, then umu-run."""
     passed = [f"{name}={environ[name]}" for name in PASS_ENV if environ.get(name)]
     return [
-        "systemd-run", "--user", "--quiet", "--collect", f"--unit={UNIT}",
+        "systemd-run", "--user", "--quiet", "--collect", "--expand-environment=no", f"--unit={UNIT}",
         str(plan["env"]), "-i", f"WINEPREFIX={plan['prefix']}", f"PROTONPATH={plan['proton']}", *passed,
         str(plan["umu"]), str(plan["exe"]), str(plan["scene_win"]),
     ]
@@ -359,6 +388,8 @@ def wait_armed(log: Path, wait_s: int, ctx: Mapping[str, object], alive: Callabl
         if armed:
             if PLAYING not in armed[-1]:
                 raise EditorError(f"the poller armed with the update loop stopped: {armed[-1]}")
+            if not alive():
+                raise EditorError(f"{UNIT} exited after the poller armed; read {LOG_NAME} and journalctl --user -u {UNIT}")
             return armed[-1]
         if not alive():
             raise EditorError(f"{UNIT} exited before the poller armed; read {LOG_NAME} and journalctl --user -u {UNIT}")
@@ -402,15 +433,15 @@ def cmd_start(args: argparse.Namespace, ctx: Mapping[str, object]) -> dict:
             raise EditorError(f"{UNIT} is already running; pass --restart to stop it first")
         stop_unit(run, root)
     log = rotate_log(plan["appdata"])
-    rc, _, err = systemctl(run, unit_argv(plan, environ), root)
-    if rc != 0:
-        raise EditorError(f"systemd-run failed (rc {rc}): {err.strip()[:200]}")
     try:
+        rc, _, err = systemctl(run, unit_argv(plan, environ), root)
+        if rc != 0:
+            raise EditorError(f"systemd-run failed (rc {rc}): {err.strip()[:200]}")
         armed = wait_armed(log, args.wait, ctx, lambda: unit_active(run, root))
         after = installed_state(plan["appdata"], ctx["pin"])
         if after != INSTALLED:
             raise EditorError(f"editor scripts changed during the start ({after})")
-    except (EditorError, fetch.FetchError) as exc:
+    except (EditorError, fetch.FetchError, OSError) as exc:
         raise EditorError(f"{exc}; {stop_after_failure(run, root)}") from exc
     return {"unit": UNIT, "scene": str(plan["scene"]), "armed": armed}
 
@@ -452,7 +483,7 @@ def dispatch(args: argparse.Namespace, ctx: Mapping[str, object]) -> dict:
     root, run = ctx["root"], ctx["run"]
     with contextlib.ExitStack() as stack:
         if args.command != "status":
-            hold_lifecycle(stack, ctx["environ"], root)
+            hold_lifecycle(stack, ctx.get("runtime") or user_runtime())
         if args.command == "stop":
             return {"unit": UNIT, "stopped": True, "was_active": stop_if_active(run, root)}
         pin = pinlib.load_pin(root / "tools" / "ge_mcp" / "pin.json")
@@ -472,12 +503,13 @@ def main(
     sleep: Callable[[float], None] = time.sleep,
     home: Path | None = None,
     clock: Callable[[], float] = time.monotonic,
+    runtime: Path | None = None,
 ) -> int:
     """Parse, run one subcommand, print one masked JSON report."""
     args = parse_args(argv)
     home = Path.home() if home is None else home
     ctx = {"environ": os.environ if environ is None else environ, "root": root, "run": run, "sleep": sleep,
-           "clock": clock, "home": home}
+           "clock": clock, "home": home, "runtime": runtime}
     try:
         report, rc = {"ok": True, **dispatch(args, ctx)}, 0
     except (EditorError, pinlib.PinError, fetch.FetchError, OSError) as exc:

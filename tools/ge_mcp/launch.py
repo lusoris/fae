@@ -78,8 +78,10 @@ DRIVE = re.compile(r"^([A-Za-z]):[\\/](.*)$", re.S)
 NEVER = re.compile(r"(?!)")
 OUTSIDE = "fae launcher: the open scene is outside the fae checkout; only fae-owned scenes are served"
 MOD_PATH_ERR = "[ERR] fae launcher: mod_ops reads fae-owned files inside the checkout only"
+MOD_DESC_ACTIONS = ("desc", "validate")
 RENDER_NOTE = "\n\n(fae launcher: mode is always render; window capture is not served.)"
 EVENTS_NOTE = "\n\n(fae launcher: clear is always False; the editor event buffer is never wiped.)"
+EVENTS_LIMIT_ERR = "[ERR] fae launcher: get_events limit must be an integer of 0 or more"
 # The upstream mailbox is one request and one response file shared by every
 # client of the editor; the launcher serialises its bridge calls across
 # processes with this lock file next to it. The wait covers the upstream
@@ -89,6 +91,14 @@ MAILBOX_WAIT_S = 150.0
 LOCK_POLL_S = 0.05
 MAILBOX_BUSY = "[ERR] fae launcher: editor mailbox busy: "
 MAILBOX_LOCK_ERR = "[ERR] fae launcher: cannot take the editor mailbox lock: "
+
+# Upstream viewport_screenshot removes, requests and reads one fixed image
+# file; only the request goes through the mailbox lock. This second lock
+# spans the whole call. It is its own file because the call's editor request
+# takes the mailbox lock.
+SHOT_LOCK = "mcp_screenshot.fae.lock"
+SHOT_BUSY = "[ERR] fae launcher: screenshot busy: "
+SHOT_LOCK_ERR = "[ERR] fae launcher: cannot take the screenshot lock: "
 
 
 class LaunchError(Exception):
@@ -400,16 +410,26 @@ def patch_bridges(original: Callable, hook: Callable[[Callable], Callable]) -> l
     return patched
 
 
-def narrow(tools: dict[str, Callable]) -> dict[str, Callable]:
+def narrow(tools: dict[str, Callable], *, shot_lock: Path, wait_s: float = MAILBOX_WAIT_S) -> dict[str, Callable]:
     """Pin viewport_screenshot to render mode and get_events to clear=False."""
     shot, events = tools["viewport_screenshot"], tools["get_events"]
 
     def viewport_screenshot(width: int = 1280, height: int = 720):
-        """Call the upstream screenshot in render mode; the upstream text replaces this."""
-        return shot(mode="render", width=width, height=height)
+        """Call the upstream screenshot in render mode under the screenshot lock; the upstream text replaces this."""
+        stack = contextlib.ExitStack()
+        try:
+            stack.enter_context(exclusive_lock(shot_lock, wait_s))
+        except LockBusy as exc:
+            return SHOT_BUSY + str(exc)
+        except OSError as exc:
+            return SHOT_LOCK_ERR + type(exc).__name__
+        with stack:
+            return shot(mode="render", width=width, height=height)
 
     def get_events(limit: int = 50, since: int = 0):
-        """Call the upstream event read with clear=False; the upstream text replaces this."""
+        """Call the upstream event read with clear=False; a limit that is no int of 0 or more is refused."""
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
+            return EVENTS_LIMIT_ERR
         return events(limit=limit, since=since, clear=False)
 
     viewport_screenshot.__doc__ = (shot.__doc__ or "") + RENDER_NOTE
@@ -421,12 +441,19 @@ def narrow(tools: dict[str, Callable]) -> dict[str, Callable]:
 
 
 def _mod_path(bound: inspect.BoundArguments, prefix: Path | None, home: Path, root: Path) -> str | None:
-    """Check and convert mod_ops' path in place; return the refusal text or None."""
-    raw = bound.arguments.get("path", "")
-    if raw == "":
-        return None
-    path = host_path(str(raw), prefix, home)
+    """Check and convert mod_ops' path in place; return the refusal text or None.
+
+    An empty path is refused: upstream then walks up from the open scene,
+    which can leave the checkout. desc and validate read <path>/modDesc.xml,
+    so that file, symlinks resolved, must lie inside the checkout too.
+    """
+    raw = str(bound.arguments.get("path", ""))
+    if raw.strip() == "":
+        return MOD_PATH_ERR
+    path = host_path(raw, prefix, home)
     if path is None or not inside(path, root):
+        return MOD_PATH_ERR
+    if bound.arguments.get("action") in MOD_DESC_ACTIONS and not inside(path / "modDesc.xml", root):
         return MOD_PATH_ERR
     bound.arguments["path"] = str(path.resolve(strict=False))
     return None
@@ -466,10 +493,10 @@ def guard_actions(
     return out
 
 
-def build(tools: dict[str, Callable], prefix, home: Path, root: Path) -> dict[str, Callable]:
+def build(tools: dict[str, Callable], prefix, home: Path, root: Path, *, shot_lock: Path) -> dict[str, Callable]:
     """Compose narrow -> guard_actions -> masked (masking outermost) over every tool."""
     home_re = home_pattern(home)
-    guarded = guard_actions(narrow(tools), ACTIONS, prefix, home, root)
+    guarded = guard_actions(narrow(tools, shot_lock=shot_lock), ACTIONS, prefix, home, root)
     return {name: masked(fn, home_re) for name, fn in guarded.items()}
 
 
@@ -521,7 +548,7 @@ def main() -> int:
             )
             server = FastMCP("ge-mcp")
             hints = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
-            register(server, build(tools, prefix, home, ROOT), hints)
+            register(server, build(tools, prefix, home, ROOT, shot_lock=appdata / SHOT_LOCK), hints)
         except LaunchError as exc:
             return _fail(exc, home)
         server.run(transport="stdio")

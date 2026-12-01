@@ -126,8 +126,11 @@ def byte_policy(checkout: Path, run: Runner) -> None:
     global ``core.autocrlf=true``. Runs before every checkout.
     """
     info = checkout / ".git" / "info"
-    info.mkdir(parents=True, exist_ok=True)
-    (info / "attributes").write_text(BYTE_POLICY, encoding="utf-8")
+    try:
+        info.mkdir(parents=True, exist_ok=True)
+        (info / "attributes").write_bytes(BYTE_POLICY.encode("utf-8"))
+    except OSError as exc:
+        raise FetchError(f"writing .git/info/attributes failed: {exc}") from exc
     _call(run, ["git", "config", "core.autocrlf", "false"], checkout, GIT_TIMEOUT)
 
 
@@ -221,6 +224,15 @@ def venv_ready(root: Path) -> bool:
     return venv_python(root).is_file() and (venv_dir(root) / "pyvenv.cfg").is_file()
 
 
+def ensure_venv(root: Path, run: Runner) -> None:
+    """Build the venv unless it is complete; a partial folder is replaced, a symlink in its place refused."""
+    venv = venv_dir(root)
+    if venv.is_symlink():
+        raise FetchError(f"{venv.name} in .cache/ge-mcp is a symlink; remove it and run fetch again")
+    if not venv_ready(root):
+        _call(run, ["uv", "venv", "--clear", "--force", str(venv)], root, UV_TIMEOUT)
+
+
 def cmd_fetch(root: Path, run: Runner) -> None:
     """Clone or update the pinned commit under the byte policy, verify it, then build the venv from the hashed lock.
 
@@ -243,8 +255,7 @@ def cmd_fetch(root: Path, run: Runner) -> None:
         print(f"ge-mcp fetch: {exc}; rematerializing the checkout once under the byte policy", file=sys.stderr)
         rematerialize(checkout, pin["commit"], run)
         verify(checkout, pin, run)
-    if not venv_ready(root):
-        _call(run, ["uv", "venv", "--clear", str(venv_dir(root))], root, UV_TIMEOUT)
+    ensure_venv(root, run)
     lock = root / "tools" / "ge_mcp" / "requirements.txt"
     install = ["uv", "pip", "install", "--python", str(venv_python(root)), "--require-hashes",
                "--only-binary", ":all:", "-r", str(lock)]

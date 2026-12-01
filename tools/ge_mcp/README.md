@@ -38,7 +38,9 @@ every MCP client, because the server enforces it.
    behind (`test_failed_clone_leaves_no_partial`). An existing folder that
    is not the top of its own git checkout is refused with a hint to remove
    it (`test_existing_checkout_must_be_its_own_repository`). An incomplete
-   venv is rebuilt with `uv venv --clear` (`test_venv_reused_only_when_complete`).
+   venv is rebuilt with `uv venv --clear --force`
+   (`test_venv_reused_only_when_complete`), and a symlink in its
+   place is refused (`test_symlinked_venv_is_refused`).
    The fae tools run only `git`, `uv`, `systemctl` and `systemd-run`
    (`test_runner_refuses_other_programs`).
 2. **Environment.** Set two variables:
@@ -88,13 +90,24 @@ every MCP client, because the server enforces it.
      when the unit exits (`test_exited_unit_stops_the_wait_early`). A
      failed start stops the unit again and names that outcome
      (`test_timeout_stops_the_unit`,
-     `test_script_change_during_start_stops_the_unit`).
-   - `install`, `start` and `stop` hold one lifecycle lock,
-     `fae-giants-editor.lock` in `XDG_RUNTIME_DIR` (else in
-     `.cache/ge-mcp`), and refuse while another run holds it
-     (`test_held_lock_refuses_install_start_and_stop`). `status` only reads
-     and takes no lock. `stop` needs no pin, so a broken checkout never
-     keeps the editor running (`test_stop_runs_without_a_pin`).
+     `test_script_change_during_start_stops_the_unit`). An armed line from
+     a unit that already exited is a failed start
+     (`test_armed_line_from_an_exited_unit_is_refused`). When the cleanup
+     cannot read the unit state, it still sends the stop
+     (`test_unknown_state_after_failed_start_still_sends_stop`).
+     A failed or timed-out `systemd-run` and an unreadable script file go
+     through the same cleanup (`test_systemd_run_timeout_stops_the_unit`,
+     `test_failed_systemd_run_goes_through_cleanup`,
+     `test_unreadable_script_after_arm_stops_the_unit`).
+   - `install`, `start` and `stop` hold one lifecycle lock per user,
+     `fae-giants-editor.lock` in `/run/user/<uid>`, refuse without that
+     folder (`test_lock_path_refuses_a_missing_runtime_folder`) and refuse
+     while another run holds it, from any checkout and with or without
+     `XDG_RUNTIME_DIR` (`test_held_lock_refuses_install_start_and_stop`,
+     `test_lock_is_shared_without_xdg_runtime_dir_and_across_checkouts`).
+     `status` only reads and takes no lock. `stop` needs no pin, so a
+     broken checkout never keeps the editor running
+     (`test_stop_runs_without_a_pin`).
    - A `systemctl is-active` answer without a state word, as without a
      user bus, is a refusal, never a stopped unit
      (`test_query_without_a_state_word_refused`).
@@ -160,6 +173,14 @@ wrapper's shape), or carries an upstream no-answer or scene-file sentence
 (`test_error_tag_in_text_is_not_ok`, `test_bridge_timeout_text_is_not_ok`,
 `test_scene_file_refusals_are_not_ok`).
 
+On Python 3.10 the probe takes exception groups from the
+`exceptiongroup` backport the lock pins
+(`test_exception_group_alias_falls_back_to_the_backport`).
+
+The report masks the home folder and Steam ids in `problems`,
+`result_text` and the echoed `arguments`, keys included, in Linux and in
+Wine drive form (`test_main_masks_the_echoed_arguments`).
+
 ## 5. Allow-list
 
 The 15 tools come from `ALLOW` in [launch.py](launch.py); the "group" column
@@ -171,7 +192,7 @@ error message is masked before it leaves the server: the home folder becomes
 | Tool | Group | Reads | fae guard |
 | :--- | :--- | :--- | :--- |
 | `ping_editor` | core | poller liveness | masked |
-| `get_events` | core | editor event buffer | `clear` forced to `False` (`test_get_events_fixed_to_no_clear`) |
+| `get_events` | core | editor event buffer | `clear` forced to `False`, a limit that is no int of 0 or more refused (`test_get_events_fixed_to_no_clear`, `test_negative_event_limit_never_reaches_upstream`) |
 | `get_selection` | nodes | selected scene nodes | masked |
 | `get_scene_tree` | nodes | open scene graph | masked |
 | `find_nodes` | nodes | open scene graph | masked |
@@ -182,23 +203,23 @@ error message is masked before it leaves the server: the home folder becomes
 | `audit_ops` | hygiene | scene, file references, textures, collisions, lights | actions `scene`, `file_refs`, `textures`, `collisions`, `lights` only; scene-file hook for `file_refs` and `textures` |
 | `i3d_query` | hygiene | the saved scene file | scene-file hook |
 | `traffic_ops` | traffic | traffic splines | actions `list`, `validate` only |
-| `mod_ops` | assets | `modDesc.xml` and its file references | actions `desc`, `validate`, `placeable_validate` only; a given `path` must lie inside the checkout; scene-file hook when `path` is empty |
+| `mod_ops` | assets | `modDesc.xml` and its file references | actions `desc`, `validate`, `placeable_validate` only; a given `path` must lie inside the checkout; an empty `path` is refused (`test_empty_mod_path_never_reaches_upstream`), and for `desc` and `validate` the folder's `modDesc.xml` must resolve inside the checkout too (`test_moddesc_symlink_out_of_root_is_refused`) |
 | `read_log` | vision | `editor_log.txt` | masked |
-| `viewport_screenshot` | vision | engine render of the viewport | `mode` forced to `render` (`test_viewport_fixed_to_render`) |
+| `viewport_screenshot` | vision | engine render of the viewport | `mode` forced to `render`, one call at a time across launchers (`test_viewport_fixed_to_render`, `test_screenshot_holds_its_lock_for_the_whole_call`) |
 
-**Scene-file hook.** `i3d_query`, `audit_ops` (`file_refs`, `textures`) and
-`mod_ops` without a `path` read the saved scene file or its mod folder. They
-first ask the editor for the scene filename. The launcher wraps that query in every group module
-that holds the upstream `bridge` function (`patch_bridges`). It converts the
-editor's Windows path to the host path through the Wine prefix and answers
-only when the file lies inside this checkout. Otherwise the tool gets a
-refusal (`test_scene_inside_root_reaches_tool_as_host_path`,
+**Scene-file hook.** `i3d_query` and `audit_ops` (`file_refs`, `textures`)
+read the saved scene file. They first ask the editor for the scene
+filename. The launcher wraps that query in every group module that holds
+the upstream `bridge` function (`patch_bridges`). It converts the editor's
+Windows path to the host path through the Wine prefix and answers only when
+the file lies inside this checkout. Otherwise the tool gets a refusal
+(`test_scene_inside_root_reaches_tool_as_host_path`,
 `test_scene_hook_refuses_foreign_scenes`). The upstream helper module holds
 its own reference to `bridge`, so the launcher replaces every module
 attribute that is the upstream function, not a fixed list of names
 (`test_patch_bridges_patches_every_bridge_name`,
-`test_helper_path_goes_through_hook`). Action routing is refused before
-the upstream function runs (`test_guard_refusals_never_reach_tool`).
+`test_helper_path_goes_through_hook`). Action routing is refused before the
+upstream function runs (`test_guard_refusals_never_reach_tool`).
 
 **Mailbox lock.** The editor serves one request file at a time. The
 launcher wraps every editor call in an exclusive lock on
@@ -211,6 +232,17 @@ is no regular file, reaches the tool as an error text and never the
 editor (`test_mailbox_busy_reaches_tools_as_error`,
 `test_mailbox_lock_refuses_odd_paths`). Every fae run of the launcher takes
 the lock; another program that writes the mailbox does not (R1).
+
+**Screenshot lock.** Upstream `viewport_screenshot` removes, requests and
+reads one fixed image file in the editor AppData folder, and only the
+request goes through the mailbox lock. The launcher holds a second lock,
+`mcp_screenshot.fae.lock` next to the mailbox lock, around the whole call,
+so two launchers never read each other's image
+(`test_screenshot_holds_its_lock_for_the_whole_call`). It is its own file
+because the call's editor request takes the mailbox lock. A busy lock, or a
+lock path that is no regular file, reaches the tool as an error text and
+never runs the screenshot (`test_screenshot_busy_lock_is_an_error`,
+`test_screenshot_lock_refuses_a_folder`).
 
 ## 6. Excluded tools
 
@@ -281,6 +313,10 @@ order:
   checks the installed scripts against the pin before each start and again
   once the poller armed, and stops the unit on a mismatch; `status`
   reports them. A change between two checks is the R1 boundary again.
+- **R6**: `mod_ops` `validate` checks that the files a `modDesc.xml`
+  inside the checkout names exist. A name with `../` reaches outside the
+  checkout, so the answer tells whether such a file exists, never its
+  content. The `modDesc.xml` files in the checkout are fae's own.
 
 ## 10. Windows note
 

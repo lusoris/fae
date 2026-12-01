@@ -24,6 +24,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -125,6 +126,30 @@ class Units:
         return [" ".join(argv[:3]) for argv, _ in self.calls]
 
 
+class TimeoutOnRun(Units):
+    """systemd-run starts the unit, then times out on the client side."""
+
+    def __call__(self, argv, cwd, timeout):
+        """Mark the unit active and raise TimeoutExpired for systemd-run; else as Units."""
+        if argv[0] == "systemd-run":
+            self.calls.append((list(argv), timeout))
+            self.active = True
+            raise subprocess.TimeoutExpired(argv, timeout)
+        return super().__call__(argv, cwd, timeout)
+
+
+class NoStateAfterRun(Units):
+    """systemd-run starts the unit; every later is-active query fails without a state word."""
+
+    def __call__(self, argv, cwd, timeout):
+        """Answer is-active with the no-bus failure once systemd-run ran; else as Units."""
+        started = any(call[0][0] == "systemd-run" for call in self.calls)
+        if started and argv[:3] == ["systemctl", "--user", "is-active"]:
+            self.calls.append((list(argv), timeout))
+            return (1, "", NO_BUS)
+        return super().__call__(argv, cwd, timeout)
+
+
 class Sleeper:
     """Fake sleep and clock: each sleep moves the clock; call number ``at`` appends ``line`` to the log.
 
@@ -189,6 +214,8 @@ class Fixture(unittest.TestCase):
         self.log = self.appdata / editor.LOG_NAME
         self.log.write_text(f"old line\n{OLD_ARMED}\n", encoding="utf-8")
         self.env = {"FAE_GE_APPDATA": str(self.appdata), "DISPLAY": ":0", "FAE_PLANTED_SECRET": "planted"}
+        self.runtime = self.base / "run"
+        self.runtime.mkdir()
 
     def tearDown(self) -> None:
         """Remove the temporary folder."""
@@ -206,7 +233,8 @@ class Fixture(unittest.TestCase):
         sleep = Sleeper() if sleep is None else sleep
         with contextlib.redirect_stdout(out), mock.patch.object(editor.shutil, "which", side_effect=WHICH.get):
             rc = editor.main(argv, environ=self.env if env is None else env, root=self.root,
-                             run=run or Units(), sleep=sleep, home=home or self.home, clock=sleep.clock)
+                             run=run or Units(), sleep=sleep, home=home or self.home, clock=sleep.clock,
+                             runtime=self.runtime)
         self.raw = out.getvalue()
         return rc, json.loads(self.raw)
 
@@ -319,13 +347,23 @@ class Start(Fixture):
         rc, report = self.start(run, Sleeper(self.log, NEW_ARMED, at=2))
         self.assertEqual((rc, report["armed"], report["unit"]), (0, NEW_ARMED, editor.UNIT))
         argv = next(argv for argv, _ in run.calls if argv[0] == "systemd-run")
-        self.assertEqual(argv[:7], ["systemd-run", "--user", "--quiet", "--collect", f"--unit={editor.UNIT}", ENV, "-i"])
+        self.assertEqual(argv[:8], ["systemd-run", "--user", "--quiet", "--collect", "--expand-environment=no",
+                                    f"--unit={editor.UNIT}", ENV, "-i"])
         self.assertIn(f"WINEPREFIX={self.prefix}", argv)
         self.assertIn(f"PROTONPATH={self.proton}", argv)
         self.assertIn("DISPLAY=:0", argv)
         self.assertEqual(argv[-3:], [UMU, str(self.exe), "Z:" + str(self.scene).replace("/", "\\")])
         self.assertFalse([word for word in argv if "PLANTED" in word or "FAE_GE_APPDATA" in word or "--setenv" in word])
         self.assertEqual({timeout for _, timeout in run.calls}, {editor.SYSTEMCTL_TIMEOUT})
+
+    def test_unit_argv_keeps_dollar_signs_literal(self) -> None:
+        """systemd-run gets --expand-environment=no, so a $ in a path or variable stays literal."""
+        plan = {"env": ENV, "prefix": "/p$HOME", "proton": "/q", "umu": UMU, "exe": "/e", "scene_win": "Z:\\a${b}c"}
+        argv = editor.unit_argv(plan, {"DISPLAY": ":$0"})
+        self.assertEqual(argv.index("--expand-environment=no"), 4)
+        self.assertIn("WINEPREFIX=/p$HOME", argv)
+        self.assertIn("DISPLAY=:$0", argv)
+        self.assertEqual(argv[-1], "Z:\\a${b}c")
 
     def test_unit_environment_is_only_the_allow_list(self) -> None:
         """The unit command runs env -i, so a variable the user manager holds never reaches the editor.
@@ -386,7 +424,8 @@ class Start(Fixture):
         rc, _ = self.start(run, Sleeper(self.log, NEW_ARMED), "--restart")
         self.assertEqual(rc, 0)
         self.assertEqual(run.heads(), ["systemctl --user is-active", "systemctl --user stop",
-                                       "systemctl --user is-active", "systemd-run --user --quiet"])
+                                       "systemctl --user is-active", "systemd-run --user --quiet",
+                                       "systemctl --user is-active"])
 
     def test_stop_that_leaves_unit_active_refused(self) -> None:
         """A stop that leaves the unit active is refused."""
@@ -562,6 +601,13 @@ class Wait(Fixture):
             editor.parse_args(["start", "--scene", "x.i3d", "--wait", "1"])
         self.assertEqual(caught.exception.code, 2)
 
+    def test_wait_armed_checks_the_unit_after_the_armed_line(self) -> None:
+        """wait_armed refuses an armed line when the unit is gone."""
+        log = self.base / "x.log"
+        log.write_text(NEW_ARMED + "\n", encoding="utf-8")
+        with self.assertRaisesRegex(editor.EditorError, "exited after the poller armed"):
+            editor.wait_armed(log, 10, Sleeper().ctx(), lambda: False)
+
 
 class FailedStart(Fixture):
     """A start that fails after systemd-run stops the unit again and names the outcome."""
@@ -613,13 +659,66 @@ class FailedStart(Fixture):
         self.assertIn(f"stopping {editor.UNIT} failed too", report["error"])
         self.assertIn("still active after systemctl stop", report["error"])
 
+    def test_armed_line_from_an_exited_unit_is_refused(self) -> None:
+        """An armed line whose unit already exited is no success."""
+        self.install()
+        run = Units()
+        run.run_rc_kills = True
+        rc, report = self.start(run, Sleeper(self.log, NEW_ARMED))
+        self.assertEqual(rc, 1)
+        self.assertIn("exited after the poller armed", report["error"])
+        self.assertIn(f"{editor.UNIT} is not running", report["error"])
+
+    def test_unknown_state_after_failed_start_still_sends_stop(self) -> None:
+        """A failed start whose is-active query fails still sends systemctl stop and says so."""
+        self.install()
+        run = NoStateAfterRun()
+        rc, report = self.start(run, Sleeper())
+        self.assertEqual(rc, 1)
+        self.assertIn("systemctl --user stop", run.heads())
+        self.assertIn("state unknown", report["error"])
+        self.assertIn("systemctl stop sent, state unverified", report["error"])
+
+    def test_systemd_run_timeout_stops_the_unit(self) -> None:
+        """A systemd-run timeout after the unit started still stops it."""
+        self.install()
+        run = TimeoutOnRun()
+        rc, report = self.start(run, Sleeper())
+        self.assertEqual(rc, 1)
+        self.assertIn("systemctl --user stop", run.heads())
+        self.assertIn(f"{editor.UNIT} stopped", report["error"])
+        self.assertFalse(run.active)
+
+    def test_unreadable_script_after_arm_stops_the_unit(self) -> None:
+        """A script that turns unreadable during the start stops the unit."""
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            self.skipTest("root reads mode-0 files")
+        self.install()
+        poller = self.appdata / "scripts" / "ge_mcp_poller.lua"
+        run = Units()
+        try:
+            rc, report = self.start(run, Sleeper(self.log, NEW_ARMED, then=lambda: poller.chmod(0)))
+        finally:
+            poller.chmod(0o644)
+        self.assertEqual(rc, 1)
+        self.assertIn("systemctl --user stop", run.heads())
+        self.assertIn(f"{editor.UNIT} stopped", report["error"])
+
+    def test_failed_systemd_run_goes_through_cleanup(self) -> None:
+        """A systemd-run with a non-zero exit keeps its text and reports the unit state."""
+        self.install()
+        rc, report = self.start(Units(run_rc=1), Sleeper())
+        self.assertEqual(rc, 1)
+        self.assertIn("systemd-run failed (rc 1): unit failed", report["error"])
+        self.assertIn(f"{editor.UNIT} is not running", report["error"])
+
 
 class Lifecycle(Fixture):
     """The lifecycle lock, stop before the pin loads, systemctl state words."""
 
     def held(self):
         """Hold the lifecycle lock the way a second editor.py run would."""
-        return editor.launch.exclusive_lock(editor.lock_path(self.env, self.root), 0)
+        return editor.launch.exclusive_lock(editor.lock_path(self.runtime), 0)
 
     def test_held_lock_refuses_install_start_and_stop(self) -> None:
         """install, start and stop refuse while another run holds the lock, before any systemd call or copy."""
@@ -636,6 +735,22 @@ class Lifecycle(Fixture):
                     self.assertIn("another editor.py install, start or stop is running", report["error"])
                     self.assertEqual(run.calls, [])
 
+    def test_lock_is_shared_without_xdg_runtime_dir_and_across_checkouts(self) -> None:
+        """A run without XDG_RUNTIME_DIR and a run from a second checkout both meet the held lock."""
+        repo2 = self.base / "repo2"
+        with self.held():
+            for environ, root in (({}, self.root), (self.env, repo2)):
+                with self.subTest(root=root.name, xdg=bool(environ)):
+                    run = Units(active=True)
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out):
+                        rc = editor.main(["stop"], environ=environ, root=root, run=run, home=self.home,
+                                         runtime=self.runtime)
+                    self.assertEqual(rc, 1)
+                    self.assertIn("another editor.py install, start or stop is running",
+                                  json.loads(out.getvalue())["error"])
+                    self.assertEqual(run.calls, [])
+
     def test_status_runs_while_the_lock_is_held(self) -> None:
         """status only reads, so it takes no lock and runs while another run holds it."""
         with self.held():
@@ -648,14 +763,25 @@ class Lifecycle(Fixture):
         self.assertEqual(self.main(["stop"], run=Units())[0], 0)
 
     def test_lock_path(self) -> None:
-        """The lock lives in XDG_RUNTIME_DIR when that is a folder, else next to the checkout."""
-        runtime = self.base / "run"
-        runtime.mkdir()
-        self.assertEqual(editor.lock_path({"XDG_RUNTIME_DIR": str(runtime)}, self.root), runtime / editor.LOCK_NAME)
-        fallback = editor.fetch.checkout_dir(self.root).parent / editor.LOCK_NAME
-        for environ in ({}, {"XDG_RUNTIME_DIR": ""}, {"XDG_RUNTIME_DIR": str(self.base / "gone")}):
-            with self.subTest(environ=environ):
-                self.assertEqual(editor.lock_path(environ, self.root), fallback)
+        """The lock lives in the user runtime folder, whatever the environment or checkout."""
+        self.assertEqual(editor.lock_path(self.runtime), self.runtime / editor.LOCK_NAME)
+
+    def test_lock_path_refuses_a_missing_runtime_folder(self) -> None:
+        """Without the user runtime folder install, start and stop refuse before any systemd call."""
+        self.runtime.rmdir()
+        run = Units(active=True)
+        rc, report = self.main(["stop"], run=run)
+        self.assertEqual(rc, 1)
+        self.assertIn("no user runtime folder", report["error"])
+        self.assertEqual(run.calls, [])
+
+    def test_user_runtime(self) -> None:
+        """The runtime folder is /run/user/<uid>; a platform without a POSIX uid is refused."""
+        if hasattr(os, "getuid"):
+            self.assertEqual(editor.user_runtime(), pathlib.Path("/run/user") / str(os.getuid()))
+        with mock.patch.object(editor.os, "getuid", None, create=True):
+            with self.assertRaisesRegex(editor.EditorError, "POSIX user id"):
+                editor.user_runtime()
 
     def test_stop_runs_without_a_pin(self) -> None:
         """stop needs no pin.json, so a missing pin never keeps the editor running."""

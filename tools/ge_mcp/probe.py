@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import builtins
 import importlib.util
 import json
 import os
@@ -24,6 +25,12 @@ import sys
 import time
 from collections.abc import Iterable
 from pathlib import Path
+
+# Python 3.10 has no builtin exception groups; its client stack raises the
+# backport's, which the lock pins for Python < 3.11.
+GROUP = getattr(builtins, "BaseExceptionGroup", None)
+if GROUP is None:
+    from exceptiongroup import BaseExceptionGroup as GROUP
 
 HERE = Path(__file__).resolve().parent
 ROOT = Path(__file__).resolve().parents[2]
@@ -135,7 +142,7 @@ def leaves(exc: BaseException) -> list[BaseException]:
         if not stack:
             break
         current = stack.pop()
-        if isinstance(current, BaseExceptionGroup):
+        if isinstance(current, GROUP):
             stack.extend(reversed(current.exceptions))
         else:
             found.append(current)
@@ -158,7 +165,7 @@ def run_probe(client: tuple, call: str | None, arguments: dict, timeout: int) ->
     start = time.monotonic()
     try:
         asyncio.run(asyncio.wait_for(_session(client, call, arguments, report), timeout))
-    except BaseExceptionGroup as group:
+    except GROUP as group:
         if any(isinstance(leaf, (KeyboardInterrupt, SystemExit)) for leaf in leaves(group)):
             raise
         report["problems"] = report["problems"] + failure(group, timeout, time.monotonic() - start)
@@ -167,6 +174,30 @@ def run_probe(client: tuple, call: str | None, arguments: dict, timeout: int) ->
     report["result_failed"] = result_failed(report["result_text"])
     report["ok"] = not report["problems"] and not report["is_error"] and not report["result_failed"]
     return report
+
+
+def mask_json(value, home_re: re.Pattern[str]):
+    """Return a copy of a decoded JSON value with every string in it, keys included, masked.
+
+    Walks containers without recursion and gives up after MAX_LEAVES of them,
+    returning a marker instead of a partly masked value.
+    """
+    top = [value]
+    stack: list = [top]
+    for _ in range(MAX_LEAVES):
+        if not stack:
+            break
+        box = stack.pop()
+        for key, item in list(box.items() if isinstance(box, dict) else enumerate(box)):
+            if isinstance(item, str):
+                box[key] = launch.mask(item, home_re)
+            elif isinstance(item, dict):
+                box[key] = {launch.mask(str(name), home_re): inner for name, inner in item.items()}
+                stack.append(box[key])
+            elif isinstance(item, list):
+                box[key] = list(item)
+                stack.append(box[key])
+    return f"<masked: nested past {MAX_LEAVES} containers>" if stack else top[0]
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -192,6 +223,7 @@ def main(argv: list[str] | None = None) -> int:
     report = run_probe(client, args.call, arguments, args.timeout)
     home_re = launch.home_pattern(Path.home())
     report["problems"] = [launch.mask(problem, home_re) for problem in report["problems"]]
+    report["arguments"] = mask_json(report["arguments"], home_re)
     if report["result_text"] is not None:
         report["result_text"] = launch.mask(report["result_text"], home_re)
     print(json.dumps(report, indent=2, sort_keys=True))

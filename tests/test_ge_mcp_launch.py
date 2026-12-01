@@ -248,6 +248,7 @@ class Fixture(unittest.TestCase):
         self.prefix = self.base / "prefix"
         self.appdata = self.prefix / "drive_c" / "users" / "steamuser" / "AppData" / "Local" / "GE"
         self.appdata.mkdir(parents=True)
+        self.shot_lock = self.appdata / launch.SHOT_LOCK
         (self.prefix / "dosdevices").mkdir()
         try:
             os.symlink("../drive_c", self.prefix / "dosdevices" / "c:")
@@ -297,7 +298,8 @@ class AllowListPins(Fixture):
         """register hands exactly the pinned set to the server."""
         tools, _ = self.load()
         server = FakeServer()
-        names = launch.register(server, launch.build(tools, self.prefix, self.home, self.root), object())
+        built = launch.build(tools, self.prefix, self.home, self.root, shot_lock=self.shot_lock)
+        names = launch.register(server, built, object())
         self.assertEqual({name for name, _, _ in server.calls}, EXPECTED)
         self.assertEqual(names, sorted(EXPECTED))
 
@@ -315,7 +317,8 @@ class Positive(Fixture):
         """register adds the tools in sorted order with one shared annotation object."""
         tools, _ = self.load()
         server, hints = FakeServer(), object()
-        names = launch.register(server, launch.build(tools, self.prefix, self.home, self.root), hints)
+        built = launch.build(tools, self.prefix, self.home, self.root, shot_lock=self.shot_lock)
+        names = launch.register(server, built, hints)
         self.assertEqual(names, sorted(names))
         self.assertTrue(all(annotations is hints for _, annotations, _ in server.calls))
 
@@ -432,7 +435,7 @@ class Positive(Fixture):
 
     def test_build_masks_home_end_to_end(self) -> None:
         """build masks the home in the scene path a tool returns."""
-        tools = launch.build(self.hooked(), self.prefix, self.home, self.root)
+        tools = launch.build(self.hooked(), self.prefix, self.home, self.root, shot_lock=self.shot_lock)
         self.stub().SCENE = self.z_form(self.root / "scenes" / "map.i3d")
         result = tools["i3d_query"](".//Shape")
         self.assertEqual(result, "scene:~/repo/scenes/map.i3d")
@@ -448,6 +451,29 @@ class Positive(Fixture):
         self.assertEqual((sys.pycache_prefix, sys.dont_write_bytecode), saved)
         self.assertEqual(list(self.src.rglob("__pycache__")), [])
 
+    def test_screenshot_holds_its_lock_for_the_whole_call(self) -> None:
+        """The screenshot lock is held while the upstream screenshot runs and free again after."""
+        tools, _ = self.load()
+        free = []
+
+        def shot(mode="window", width=1280, height=720):
+            """Stand in for upstream: record whether the screenshot lock is free during the call."""
+            fd = os.open(self.shot_lock, os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                got = launch._try_lock(fd)
+                free.append(got)
+                if got:
+                    launch._unlock(fd)
+            finally:
+                os.close(fd)
+            return ("image", mode, width, height)
+
+        narrowed = launch.narrow({**tools, "viewport_screenshot": shot}, shot_lock=self.shot_lock)
+        self.assertEqual(narrowed["viewport_screenshot"](), ("image", "render", 1280, 720))
+        self.assertEqual(free, [False])
+        with launch.exclusive_lock(self.shot_lock, 0):
+            pass
+
 
 class Negative(Fixture):
     """What the launcher refuses."""
@@ -456,7 +482,8 @@ class Negative(Fixture):
         """No writer or GIANTS-material tool is registered."""
         tools, _ = self.load()
         server = FakeServer()
-        launch.register(server, launch.build(tools, self.prefix, self.home, self.root), object())
+        built = launch.build(tools, self.prefix, self.home, self.root, shot_lock=self.shot_lock)
+        launch.register(server, built, object())
         registered = {name for name, _, _ in server.calls}
         self.assertTrue(registered.isdisjoint(FORBIDDEN))
 
@@ -697,6 +724,57 @@ class Negative(Fixture):
             tools, _ = self.load()
         self.assertEqual(tools["ping_editor"](), "pong")
 
+    def test_negative_event_limit_never_reaches_upstream(self) -> None:
+        """A negative, bool or non-integer get_events limit is refused before upstream runs."""
+        tools, _ = self.load()
+        built = launch.build(tools, self.prefix, self.home, self.root, shot_lock=self.shot_lock)
+        for limit in (-1, -50, "5", True):
+            with self.subTest(limit=limit):
+                self.assertEqual(built["get_events"](limit=limit), launch.EVENTS_LIMIT_ERR)
+
+    def test_screenshot_busy_lock_is_an_error(self) -> None:
+        """A screenshot lock held by another launcher gives an error text; upstream never runs."""
+        tools, _ = self.load()
+        calls = []
+
+        def shot(mode="window", width=1280, height=720):
+            """Stand in for upstream: record the call."""
+            calls.append(mode)
+            return ("image", mode, width, height)
+
+        narrowed = launch.narrow({**tools, "viewport_screenshot": shot}, shot_lock=self.shot_lock, wait_s=0)
+        with launch.exclusive_lock(self.shot_lock, 0):
+            out = narrowed["viewport_screenshot"]()
+        self.assertTrue(isinstance(out, str) and out.startswith(launch.SHOT_BUSY), out)
+        self.assertEqual(calls, [])
+
+    def test_empty_mod_path_never_reaches_upstream(self) -> None:
+        """mod_ops without a path, or with a blank one, is refused for every allowed action."""
+        tools, _ = self.load()
+        guarded = launch.guard_actions(tools, launch.ACTIONS, self.prefix, self.home, self.root)
+        refused = [
+            guarded["mod_ops"]("desc", ""),
+            guarded["mod_ops"]("validate"),
+            guarded["mod_ops"]("placeable_validate", "  "),
+        ]
+        self.assertEqual(refused, [launch.MOD_PATH_ERR] * 3)
+        self.assertEqual(self.stub().TOOL_CALLS, [])
+
+    def test_moddesc_symlink_out_of_root_is_refused(self) -> None:
+        """desc and validate refuse a mod folder inside the root whose modDesc.xml links out of it."""
+        outside = self.base / "outside"
+        outside.mkdir()
+        (outside / "modDesc.xml").write_bytes(b"<modDesc/>")
+        mod = self.root / "mods" / "evil"
+        mod.mkdir()
+        os.symlink(outside / "modDesc.xml", mod / "modDesc.xml")
+        tools, _ = self.load()
+        guarded = launch.guard_actions(tools, launch.ACTIONS, self.prefix, self.home, self.root)
+        for action in ("desc", "validate"):
+            with self.subTest(action=action):
+                self.assertEqual(guarded["mod_ops"](action, str(mod)), launch.MOD_PATH_ERR)
+        self.assertEqual(self.stub().TOOL_CALLS, [])
+
 
 class Boundary(Fixture):
     """Fixed wrapper signatures, defaults and edges."""
@@ -704,7 +782,7 @@ class Boundary(Fixture):
     def test_viewport_fixed_to_render(self) -> None:
         """viewport_screenshot takes only width and height and always renders."""
         tools, _ = self.load()
-        built = launch.build(tools, self.prefix, self.home, self.root)
+        built = launch.build(tools, self.prefix, self.home, self.root, shot_lock=self.shot_lock)
         self.assertEqual(list(inspect.signature(built["viewport_screenshot"]).parameters), ["width", "height"])
         self.assertEqual(built["viewport_screenshot"](), ("image", "render", 1280, 720))
         self.assertEqual(built["viewport_screenshot"](width=64, height=32), ("image", "render", 64, 32))
@@ -712,9 +790,15 @@ class Boundary(Fixture):
     def test_get_events_fixed_to_no_clear(self) -> None:
         """get_events takes only limit and since and never clears."""
         tools, _ = self.load()
-        built = launch.build(tools, self.prefix, self.home, self.root)
+        built = launch.build(tools, self.prefix, self.home, self.root, shot_lock=self.shot_lock)
         self.assertEqual(list(inspect.signature(built["get_events"]).parameters), ["limit", "since"])
         self.assertEqual(built["get_events"](5, 2), "get_events limit=5 since=2 clear=False")
+
+    def test_get_events_limit_zero_passes(self) -> None:
+        """limit 0 is the smallest limit that reaches upstream."""
+        tools, _ = self.load()
+        built = launch.build(tools, self.prefix, self.home, self.root, shot_lock=self.shot_lock)
+        self.assertEqual(built["get_events"](0), "get_events limit=0 since=0 clear=False")
 
     def test_game_dir_empty_is_none(self) -> None:
         """An empty FAE_GE_GAME_DIR means no game folder; a set one is returned."""
@@ -802,6 +886,21 @@ class Boundary(Fixture):
         self.assertEqual(launch.host_path("~\\repo\\mods", self.prefix, self.home), self.root / "mods")
         self.assertIsNone(launch.host_path("   ", self.prefix, self.home))
         self.assertEqual(launch.host_path("C:/users", self.prefix, self.home), self.prefix / "drive_c" / "users")
+
+    def test_screenshot_lock_refuses_a_folder(self) -> None:
+        """A folder in place of the screenshot lock file is an error text, never a screenshot."""
+        tools, _ = self.load()
+        self.shot_lock.mkdir()
+        narrowed = launch.narrow(tools, shot_lock=self.shot_lock, wait_s=0)
+        self.assertEqual(narrowed["viewport_screenshot"](), launch.SHOT_LOCK_ERR + "IsADirectoryError")
+
+    def test_moddesc_inside_root_passes(self) -> None:
+        """A mod folder whose real modDesc.xml lies inside the root reaches the tool."""
+        mod = self.root / "mods" / "fae"
+        (mod / "modDesc.xml").write_bytes(b"<modDesc/>")
+        tools, _ = self.load()
+        guarded = launch.guard_actions(tools, launch.ACTIONS, self.prefix, self.home, self.root)
+        self.assertEqual(guarded["mod_ops"]("desc", str(mod)), f"mod_ops action=desc path={mod}")
 
 
 class RealPin(unittest.TestCase):
