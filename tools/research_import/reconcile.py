@@ -73,16 +73,20 @@ installs the plan (schema ``fae.research.import-publish/3``: the run
 and, per target, whether it existed and its staged and backup names)
 through a synced temporary file renamed into place, and syncs the
 folder. Then it hard-links each existing target to
-``.reconcile.<run>.<tag>.publish-old``, renames the staged files into
-place, syncs the folder and removes the plan:
+``.reconcile.<run>.<tag>.publish-old`` and syncs the folder, so every
+backup is on disk before a target is replaced, renames the staged files
+into place, syncs the folder and removes the plan:
 removing the plan is the commit. The deadline stays armed until the
 commit, so a deadline that falls during the links or renames rolls the
 pair back and exits 2. A failure before the commit puts every target back
-from its backup (or removes a target that did not exist) and removes the
-plan; after the commit the run removes its own backups. A run killed
+from its backup (or removes a target that did not exist), syncs the
+folder and only then removes the plan (a put back or folder sync that
+fails keeps the plan for ``--recover``); after the commit the run removes
+its own backups. A run killed
 before the commit leaves the plan behind; ``--recover`` (under the same
 lock) checks that the plan names exactly the two outputs it is given and
-the staging names derived from them, puts the earlier pair back, and then
+the staging names derived from them, puts the earlier pair back and syncs
+the folder before it removes the plan, and then
 removes the staged files, backups and plan temporary files that only this
 tool leaves (its exact name patterns for those two outputs, regular files
 only). A normal run never removes a file by name pattern. Every clean-up
@@ -715,7 +719,11 @@ def calm() -> None:
 
 
 def roll_back(fd: int, steps: list) -> list:
-    """Stop the deadline and put every target back (see ``restore``); return the names that could not be put back."""
+    """Stop the deadline, put every target back (see ``restore``) and sync the folder; return the names not put back.
+
+    A folder sync that fails returns every name, so the caller keeps the
+    plan and ``--recover`` can put the pair back again.
+    """
     calm()
     stuck = []
     for step in steps:
@@ -724,6 +732,14 @@ def roll_back(fd: int, steps: list) -> list:
         except OSError as exc:
             print(f"error: could not put back {step['target']} ({tree_walk.tsv_field(str(exc))})", file=sys.stderr)
             stuck.append(step["target"])
+    if stuck:
+        return stuck
+    try:
+        os.fsync(fd)
+    except OSError as exc:
+        print(f"error: the output folder could not be synced after the put back ({tree_walk.tsv_field(str(exc))})",
+              file=sys.stderr)
+        return [step["target"] for step in steps]
     return stuck
 
 
@@ -779,6 +795,7 @@ def publish(fd: int, outputs: list, still) -> None:
         for step in steps:
             if step["old"]:
                 os.link(step["target"], step["backup"], src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+        os.fsync(fd)
         for step in steps:
             os.replace(step["staged"], step["target"], src_dir_fd=fd, dst_dir_fd=fd)
         os.fsync(fd)

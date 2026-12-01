@@ -19,6 +19,7 @@ import itertools
 import json
 import os
 import pathlib
+import stat
 import tempfile
 import time
 import unittest
@@ -54,6 +55,62 @@ def flaky_replace(fail_on: int):
         real(src, dst, *args, **kwargs)
 
     return replace
+
+
+@contextlib.contextmanager
+def traced(events: list, fail_replace: int = 0, fail_sync: bool = False):
+    """Record link, replace, unlink and folder sync calls in ``events`` as (call, name) pairs, in order.
+
+    ``fail_replace`` makes that ``os.replace`` call (1-based) raise OSError; ``fail_sync`` then makes the first
+    folder sync after it raise OSError too. A call that raises records nothing, a planted failure records a
+    ``*-failed`` pair.
+    """
+    real = {name: getattr(os, name) for name in ("link", "replace", "unlink", "fsync")}
+    state = {"replaced": 0, "failed": False, "sync_failed": False}
+
+    def link(src, dst, *args, **kwargs) -> None:
+        """Make the real hard link, then record it."""
+        real["link"](src, dst, *args, **kwargs)
+        events.append(("link", dst))
+
+    def replace(src, dst, *args, **kwargs) -> None:
+        """Count the rename, raise on the planted one, else rename for real and record it."""
+        state["replaced"] += 1
+        if state["replaced"] == fail_replace:
+            state["failed"] = True
+            events.append(("replace-failed", dst))
+            raise OSError(5, "planted rename failure")
+        real["replace"](src, dst, *args, **kwargs)
+        events.append(("replace", dst))
+
+    def unlink(path, *args, **kwargs) -> None:
+        """Remove the file for real, then record it."""
+        real["unlink"](path, *args, **kwargs)
+        events.append(("unlink", os.fspath(path)))
+
+    def fsync(fd) -> None:
+        """Sync a file silently; record a folder sync, or raise on the planted one after a failed rename."""
+        if not stat.S_ISDIR(os.fstat(fd).st_mode):
+            real["fsync"](fd)
+            return
+        if fail_sync and state["failed"] and not state["sync_failed"]:
+            state["sync_failed"] = True
+            events.append(("sync-failed", ""))
+            raise OSError(5, "planted folder sync failure")
+        real["fsync"](fd)
+        events.append(("sync", ""))
+
+    with mock.patch.object(os, "link", link), mock.patch.object(os, "replace", replace), \
+            mock.patch.object(os, "unlink", unlink), mock.patch.object(os, "fsync", fsync):
+        yield
+
+
+def plan_removal_synced(events: list) -> bool:
+    """Return True when a folder sync falls between the last put-back step and the removal of the plan."""
+    plan = max(i for i, event in enumerate(events) if event == ("unlink", reconcile.PLAN))
+    put_back = [i for i, (call, name) in enumerate(events[:plan])
+                if call in ("replace", "unlink") and name != reconcile.PLAN]
+    return bool(put_back) and ("sync", "") in events[max(put_back) + 1:plan]
 
 
 def corrupt_member(path: pathlib.Path, offset: int) -> None:
@@ -465,6 +522,35 @@ class ReconcileTests(unittest.TestCase):
             code, _, _ = self.fx.run(archive)
         self.assertEqual(code, 2)
         self.assertEqual(self.fx.listing(), [reconcile.LOCK, "handoff", "research.zip"])
+
+    @CAN_PUBLISH
+    def test_roll_back_syncs_the_folder_before_the_plan_is_removed(self) -> None:
+        """A failed target rename puts the earlier pair back and syncs the folder before the plan goes."""
+        archive = self.fx.archive({"R/a.md": SHARED})
+        whole = [reconcile.LOCK, "handoff", "members.tsv", "report.json", "research.zip"]
+        for fail_at in (2, 3):
+            self.fx.old_pair()
+            events = []
+            with self.subTest(fail_at=fail_at):
+                with traced(events, fail_replace=fail_at):
+                    self.assertEqual(self.fx.run(archive)[0], 2)
+                self.assertTrue(plan_removal_synced(events), events)
+                self.assertEqual(self.fx.outputs(), {"members.tsv": b"old members\n", "report.json": b"old report\n"})
+                self.assertEqual(self.fx.listing(), whole)
+
+    @CAN_PUBLISH
+    def test_failed_folder_sync_after_a_roll_back_keeps_the_plan(self) -> None:
+        """A folder sync that fails after the roll back keeps the plan, so --recover can finish the put back."""
+        archive = self.fx.archive({"R/a.md": SHARED})
+        self.fx.old_pair()
+        events = []
+        with traced(events, fail_replace=3, fail_sync=True):
+            self.assertEqual(self.fx.run(archive)[0], 2)
+        self.assertIn(("sync-failed", ""), events)
+        self.assertIn(reconcile.PLAN, self.fx.listing())
+        self.assertEqual(self.fx.recover(), (0, "reconcile: put back 2 outputs\n"))
+        self.assertEqual(self.fx.outputs(), {"members.tsv": b"old members\n", "report.json": b"old report\n"})
+        self.assertEqual(self.fx.listing(), [reconcile.LOCK, "handoff", "members.tsv", "report.json", "research.zip"])
 
     @CAN_PUBLISH
     def test_out_that_is_a_folder_keeps_earlier_receipt(self) -> None:
@@ -975,6 +1061,42 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual((self.fx.tmp / "members.tsv").read_text(encoding="utf-8"), "old members\n")
         self.assertEqual((self.fx.tmp / "report.json").read_text(encoding="utf-8"), "old report\n")
         self.assertEqual(self.fx.listing(), [reconcile.LOCK, "handoff", "members.tsv", "report.json", "research.zip"])
+
+    @CAN_PUBLISH
+    def test_backup_links_are_synced_before_the_first_target_rename(self) -> None:
+        """With an earlier pair, the folder is synced after both backup links and before a target is replaced."""
+        archive = self.fx.archive({"R/a.md": SHARED})
+        self.fx.old_pair()
+        events = []
+        with traced(events):
+            self.assertEqual(self.fx.run(archive)[0], 0)
+        calls = [call for call, _ in events]
+        last_link = max(i for i, call in enumerate(calls) if call == "link")
+        first_rename = min(i for i, (call, name) in enumerate(events)
+                           if call == "replace" and name in ("members.tsv", "report.json"))
+        self.assertEqual(calls.count("link"), 2)
+        self.assertLess(last_link, first_rename)
+        self.assertIn(("sync", ""), events[last_link + 1:first_rename])
+
+    @CAN_PUBLISH
+    def test_recover_syncs_the_folder_before_the_plan_is_removed(self) -> None:
+        """--recover after a run stopped between the two target renames syncs the folder before the plan goes."""
+        self.fx.old_pair()
+        fd = os.open(self.fx.tmp, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            pair = [("members.tsv", "new members\n"), ("report.json", "new report\n")]
+            steps = reconcile.stage(fd, pair, RUN, lambda: None)
+            for step in steps:
+                os.link(step["target"], step["backup"], src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+            os.replace(steps[0]["staged"], steps[0]["target"], src_dir_fd=fd, dst_dir_fd=fd)
+        finally:
+            os.close(fd)
+        events = []
+        with traced(events):
+            self.assertEqual(self.fx.recover(), (0, "reconcile: put back 2 outputs\n"))
+        self.assertTrue(plan_removal_synced(events), events)
+        self.assertEqual(self.fx.outputs(), {"members.tsv": b"old members\n", "report.json": b"old report\n"})
+        self.assertEqual(self.fx.listing(), [reconcile.LOCK, "handoff", "members.tsv", "report.json"])
 
     # boundary
 
