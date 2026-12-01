@@ -217,6 +217,12 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual({key for row in rows for key in row}, {"name", "bytes", "sha256"})
         self.assertEqual(manifest, self.manifest({}))
 
+    def test_stored_empty_folder_entry_stays_out_of_the_receipt(self) -> None:
+        """A folder entry stored with no data is accepted and gives no receipt row."""
+        archive = self.fx.archive({"R/d/": b"", "R/a.md": SHARED})
+        rows = reconcile.read_members(archive)[0]
+        self.assertEqual([row["name"] for row in rows], ["R/a.md"])
+
     @CAN_PUBLISH
     def test_evidence_bytes_are_kept_only_for_recent_text(self) -> None:
         """Only recent text evidence is read whole (for identifiers); every other evidence file is hashed as it streams."""
@@ -256,6 +262,31 @@ class ReconcileTests(unittest.TestCase):
         self.assertFalse((self.fx.tmp / "report.json").exists())
         self.assertFalse((self.fx.tmp / "members.tsv").exists())
 
+    def test_member_name_cut_at_a_nul_is_refused(self) -> None:
+        """A stored name with a NUL after a plain name exits 2: the ZIP reader would keep only the part before it."""
+        archive = self.fx.archive({"R/a.md": SHARED, "R/b.mdQQQQ": CHANGED}, name="nul.zip")
+        raw = archive.read_bytes()
+        self.assertEqual(raw.count(b"QQQQ"), 2)
+        archive.write_bytes(raw.replace(b"QQQQ", b"\0.sh"))
+        with self.assertRaisesRegex(ValueError, "unsafe member name"):
+            reconcile.read_members(archive)
+        code, report, members = self.fx.run(archive)
+        self.assertEqual((code, report, members), (2, None, None))
+
+    def test_folder_entry_holding_data_is_refused(self) -> None:
+        """A folder entry is never read, so one holding bytes or a compressed stream (even an empty one) is refused."""
+        cases = (("bytes", b"hidden payload", zipfile.ZIP_STORED), ("stream", b"", zipfile.ZIP_DEFLATED))
+        for label, data, method in cases:
+            with self.subTest(entry=label):
+                archive = self.fx.tmp / f"{label}.zip"
+                with zipfile.ZipFile(archive, "w") as zf:
+                    zf.writestr("R/a.md", SHARED)
+                    folder = zipfile.ZipInfo("R/d/")
+                    folder.compress_type = method
+                    zf.writestr(folder, data)
+                with self.assertRaisesRegex(ValueError, "R/d/: a folder entry must be stored with no data"):
+                    reconcile.read_members(archive)
+
     def test_duplicate_member_names_are_refused(self) -> None:
         """An archive holding one member name twice exits 2 and writes no receipt the checker would reject."""
         archive = self.fx.tmp / "dup.zip"
@@ -287,11 +318,17 @@ class ReconcileTests(unittest.TestCase):
             code, _, _ = self.fx.run(archive)
         self.assertEqual(code, 2)
 
+    @CAN_PUBLISH
     def test_corrupt_lzma_or_zstandard_member_exits_2(self) -> None:
-        """A member whose LZMA or Zstandard data is corrupt exits 2 with an error line, not a traceback."""
-        methods = [(zipfile.ZIP_LZMA, 20)]
+        """A member whose LZMA or Zstandard data is corrupt exits 2 with an error line, not a traceback.
+
+        Each codec runs only where this Python has it; a build with neither skips.
+        """
+        methods = [(zipfile.ZIP_LZMA, 20)] if reconcile.LZMA_ERRORS else []
         if reconcile.ZSTD_ERRORS:
             methods.append((zipfile.ZIP_ZSTANDARD, 9))
+        if not methods:
+            self.skipTest("this Python has neither lzma nor zstd")
         for method, offset in methods:
             with self.subTest(method=method):
                 archive = self.fx.archive({"R/a.md": bytes(range(256)) * 64}, name="packed.zip", method=method)
@@ -551,6 +588,39 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual((code, report), (2, None))
         self.assertEqual(self.fx.listing(), [reconcile.LOCK, "handoff", "research.zip"])
 
+    @CAN_PUBLISH
+    def test_input_changed_while_evidence_is_hashed_again_exits_2(self) -> None:
+        """A file added to an earlier set, or an archive rewrite, while a later set is hashed again exits 2."""
+        self.fx.evidence("recent/a.md", SHARED)
+        archive = self.fx.archive({"R/a.md": SHARED})
+        first = self.fx.handoff / "evidence" / reconcile.EVIDENCE_SETS[0]
+
+        def rewrite_archive() -> None:
+            before = os.stat(archive)
+            time.sleep(0.05)
+            data = bytearray(archive.read_bytes())
+            data[-1] ^= 0xFF
+            with open(archive, "r+b") as handle:
+                handle.write(bytes(data))
+            os.utime(archive, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+        def add_to_first_set() -> None:
+            (first / "late.md").write_bytes(CHANGED)
+
+        for change in (add_to_first_set, rewrite_archive):
+            real, calls = reconcile.recheck_set, []
+
+            def hook(handoff, record, real=real, calls=calls, change=change) -> None:
+                real(handoff, record)
+                calls.append(record["parts"])
+                if len(calls) == 2:
+                    change()
+
+            with self.subTest(change=change.__name__), mock.patch.object(reconcile, "recheck_set", side_effect=hook):
+                code, report, _ = self.fx.run(archive)
+                self.assertEqual((code, report), (2, None))
+                self.assertEqual(self.fx.listing(), [reconcile.LOCK, "handoff", "research.zip"])
+
     @unittest.skipUnless(hasattr(os, "symlink"), "needs symlinks")
     def test_symlinked_archive_or_evidence_is_refused(self) -> None:
         """An archive named through a symlink, and a symlink inside an evidence set, exit 2."""
@@ -609,9 +679,9 @@ class ReconcileTests(unittest.TestCase):
     def test_reserved_or_unportable_output_names_are_refused(self) -> None:
         """An output named like the lock, the plan, a staging file, ``report.json.``, ``..`` or a device exits 2, run or recover."""
         archive = self.fx.archive({"R/a.md": SHARED})
-        names = (reconcile.LOCK, reconcile.PLAN, ".Reconcile.Publish", f".x.{RUN}.publish-new",
-                 f".report.json.{RUN.upper()}.PUBLISH-OLD", f"..reconcile.publish.{RUN}.tmp", "report.json.", "..",
-                 "CON", "a\u200b.json")
+        names = (reconcile.LOCK, reconcile.PLAN, ".Reconcile.Publish", reconcile.step_names("x", RUN)["staged"],
+                 reconcile.step_names("report.json", RUN)["backup"].upper(), f"..reconcile.publish.{RUN}.tmp",
+                 "report.json.", "..", "CON", "a\u200b.json")
         for name in names:
             with self.subTest(name=repr(name)):
                 self.assertEqual(self.fx.run_with(archive, self.fx.tmp / "members.tsv", self.fx.tmp / name), 2)
@@ -620,9 +690,19 @@ class ReconcileTests(unittest.TestCase):
 
     def test_archive_named_like_a_leftover_in_the_output_folder_is_refused(self) -> None:
         """An archive in the output folder carrying a staging name exits 2, so no later --recover can remove it."""
-        archive = self.fx.archive({"R/a.md": SHARED}, name=f".members.tsv.{RUN}.publish-new")
+        archive = self.fx.archive({"R/a.md": SHARED}, name=reconcile.step_names("members.tsv", RUN)["staged"])
         self.assertEqual(self.fx.run(archive)[0], 2)
         self.assertTrue(archive.exists())
+
+    @CAN_PUBLISH
+    def test_long_output_name_publishes(self) -> None:
+        """An output name that fits the folder publishes: its staging names hold a tag, not the name."""
+        archive = self.fx.archive({"R/a.md": SHARED})
+        name = "m" * 236 + ".tsv"
+        self.assertEqual(self.fx.run_with(archive, self.fx.tmp / name, self.fx.tmp / "report.json"), 0)
+        self.assertEqual(self.fx.listing(), [reconcile.LOCK, "handoff", name, "report.json", "research.zip"])
+        step = reconcile.step_names(name, RUN)
+        self.assertEqual({len(step["staged"]), len(step["backup"])}, {56})
 
     @CAN_PUBLISH
     def test_plan_present_refuses_a_second_run(self) -> None:
@@ -658,13 +738,22 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual((self.fx.tmp / "report.json").read_text(encoding="utf-8"), "old report\n")
         self.assertEqual(self.fx.run(archive)[0], 0)
 
-    def assert_pair_whole(self, had_old: bool) -> None:
-        """Assert the output folder holds the earlier pair, or the new pair whose report names its receipt."""
+    def assert_pair_whole(self, had_old: bool, want: str) -> None:
+        """Assert the output folder holds the earlier pair (none when there was none) or the new pair.
+
+        ``want`` is ``old`` when the killed run left its plan (it never
+        committed, so --recover must put the earlier outputs back), ``new``
+        when the run finished and ``any`` otherwise. The new pair is whole
+        when its report names its receipt.
+        """
         members, report = self.fx.tmp / "members.tsv", self.fx.tmp / "report.json"
-        if had_old and members.read_text(encoding="utf-8") == "old members\n":
+        earlier = members.read_text(encoding="utf-8") == "old members\n" if had_old else not members.exists()
+        self.assertTrue(earlier or want != "old", "a plan was left: --recover must put back the earlier outputs")
+        self.assertTrue(not earlier or want != "new", "a finished run must keep its new pair")
+        if earlier and had_old:
             self.assertEqual(report.read_text(encoding="utf-8"), "old report\n")
             return
-        if not had_old and not members.exists():
+        if earlier:
             self.assertFalse(report.exists())
             return
         data = members.read_bytes()
@@ -677,11 +766,13 @@ class ReconcileTests(unittest.TestCase):
             if had_old:
                 self.fx.old_pair()
             code = run_killed(self.fx, archive, kill_at)
-            with self.subTest(kill_at=kill_at):
+            planned = (self.fx.tmp / reconcile.PLAN).exists()
+            want = "old" if planned else ("new" if code == 0 else "any")
+            with self.subTest(kill_at=kill_at, want=want):
                 self.assertIn(code, (0, 9))
                 self.assertEqual(self.fx.recover()[0], 0)
                 self.assertEqual(self.fx.recover(), (0, "reconcile: nothing to recover\n"))
-                self.assert_pair_whole(had_old)
+                self.assert_pair_whole(had_old, want)
                 pair = ["members.tsv", "report.json"] if (self.fx.tmp / "members.tsv").exists() else []
                 self.assertEqual(self.fx.listing(), sorted([reconcile.LOCK, "handoff", "research.zip", *pair]))
             if code == 0:
@@ -706,13 +797,15 @@ class ReconcileTests(unittest.TestCase):
     @CAN_PUBLISH
     def test_recover_refuses_a_plan_it_did_not_write(self) -> None:
         """A truncated plan, one naming other targets or one whose staging names are not derived from the run exits 2 and stays."""
-        step = {"target": "members.tsv", "old": False, "staged": "handoff", "backup": f".members.tsv.{RUN}.publish-old"}
-        good = {"target": "report.json", "old": False, "staged": f".report.json.{RUN}.publish-new",
-                "backup": f".report.json.{RUN}.publish-old"}
+        step = {**reconcile.step_names("members.tsv", RUN), "old": False, "staged": "handoff"}
+        good = {**reconcile.step_names("report.json", RUN), "old": False}
+        named = {"target": "members.tsv", "old": False, "staged": f".members.tsv.{RUN}.publish-new",
+                 "backup": f".members.tsv.{RUN}.publish-old"}
         bodies = [b'{"schema": "fae.research.import-pub',
                   json.dumps({"schema": reconcile.PLAN_SCHEMA, "run": RUN,
                               "steps": [{**good, "target": "../members.tsv"}, good]}).encode(),
                   json.dumps({"schema": reconcile.PLAN_SCHEMA, "run": RUN, "steps": [step, good]}).encode(),
+                  json.dumps({"schema": reconcile.PLAN_SCHEMA, "run": RUN, "steps": [named, good]}).encode(),
                   json.dumps({"schema": reconcile.PLAN_SCHEMA, "run": "x" * 16, "steps": []}).encode()]
         for body in bodies:
             with self.subTest(body=body[:40]):
@@ -725,13 +818,13 @@ class ReconcileTests(unittest.TestCase):
     def test_only_exact_leftovers_are_removed_and_only_by_recover(self) -> None:
         """A normal run leaves every other file alone; --recover removes only this tool's exact staging and plan leftovers."""
         archive = self.fx.archive({"R/a.md": SHARED})
-        litter = [f".members.tsv.{RUN}.publish-new", f".report.json.{RUN}.publish-old",
-                  f"..reconcile.publish.{RUN}.tmp"]
-        kept = [".members.tsv.publish-old", f".members.tsv.{RUN.upper()}.publish-old", f".other.txt.{RUN}.publish-new",
-                f".members.tsv.{RUN}.publish-new.bak"]
+        names = {target: reconcile.step_names(target, RUN) for target in ("members.tsv", "report.json", "other.txt")}
+        litter = [names["members.tsv"]["staged"], names["report.json"]["backup"], f"..reconcile.publish.{RUN}.tmp"]
+        kept = [".members.tsv.publish-old", names["members.tsv"]["backup"].upper(), names["other.txt"]["staged"],
+                names["members.tsv"]["staged"] + ".bak", f".members.tsv.{RUN}.publish-new"]
         for name in litter + kept:
             (self.fx.tmp / name).write_text("x\n", encoding="utf-8")
-        (self.fx.tmp / f".report.json.{RUN[::-1]}.publish-new").mkdir()
+        (self.fx.tmp / reconcile.step_names("report.json", RUN[::-1])["staged"]).mkdir()
         self.assertEqual(self.fx.run(archive)[0], 0)
         self.assertTrue(all((self.fx.tmp / name).exists() for name in litter + kept))
         self.assertEqual(self.fx.recover(), (0, "reconcile: removed 3 leftover files\n"))
@@ -742,7 +835,7 @@ class ReconcileTests(unittest.TestCase):
     @unittest.skipUnless(hasattr(os, "link"), "needs hard links")
     def test_restore_from_a_backup_that_is_the_target_itself(self) -> None:
         """Putting back a target whose backup is a second name of the same file leaves the target and drops the backup."""
-        target, backup = self.fx.tmp / "members.tsv", self.fx.tmp / f".members.tsv.{RUN}.publish-old"
+        target, backup = self.fx.tmp / "members.tsv", self.fx.tmp / reconcile.step_names("members.tsv", RUN)["backup"]
         target.write_text("old members\n", encoding="utf-8")
         os.link(target, backup)
         fd = os.open(self.fx.tmp, os.O_RDONLY)

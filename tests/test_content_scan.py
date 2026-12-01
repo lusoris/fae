@@ -695,8 +695,27 @@ class NegativeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             code, _, stderr = run_extra_code(pathlib.Path(tmp), CLEAN, "person\t(Zebedee\n")
         self.assertEqual(code, 2)
-        self.assertIn("extra.tsv:1: bad regex at position 0", stderr)
+        self.assertIn("--extra:1: bad regex at position 0", stderr)
         self.assertNotIn("Zebedee", stderr)
+
+    @unittest.skipUnless(hasattr(signal, "setitimer"), "--extra needs POSIX setitimer")
+    def test_extra_load_error_hides_its_path(self) -> None:
+        """An ``--extra`` file that cannot load exits 2 naming ``--extra``, never its folder: no rule masks it yet."""
+        cases = {"bad line": b"person\tZebedee\nno tab\n", "bad regex": b"person\tZebedee\nperson\t(x\n",
+                 "too big": b"person\tZebedee\n" * 4, "not utf-8": b"person\tZebedee\xff\n", "missing": None}
+        for case, raw in cases.items():
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                (root / "tree").mkdir()
+                extra = root / "Zebedee" / "rules.tsv"
+                extra.parent.mkdir()
+                if raw is not None:
+                    extra.write_bytes(raw)
+                with mock.patch.object(scan, "MAX_EXTRA_BYTES", 40, create=True):
+                    code, _, stderr = run_main(["--tree", str(root / "tree"), "--extra", str(extra)])
+                self.assertEqual(code, 2)
+                self.assertIn("--extra", stderr)
+                self.assertNotIn("Zebedee", stderr)
 
     def test_slow_error_masking_is_withheld(self) -> None:
         """An error message whose masking passes the CPU deadline is withheld, not printed unmasked."""
@@ -1118,7 +1137,7 @@ class ExtraMaskTests(unittest.TestCase):
                 extra = extra_file(root, line)
                 code, stdout, stderr = run_main(["--tree", str(root / "tree"), "--extra", str(extra)])
                 self.assertEqual((code, stdout), (2, ""))
-                self.assertIn("extra.tsv:1: a loaded rule matches this class name", stderr)
+                self.assertIn("--extra:1: a loaded rule matches this class name", stderr)
                 self.assertNotIn(line.split("\t")[0], stderr)
 
     def test_names_get_their_own_deadline(self) -> None:

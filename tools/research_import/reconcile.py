@@ -17,7 +17,9 @@ Input checks (each exits 2 before any output is touched):
   streamed and hashed and its sha256 is taken from that one handle, and a
   change to the file during the run (identity, size or times, also checked
   again just before publishing) fails it. A member that does not
-  decompress (deflate, bzip2, LZMA or Zstandard) fails it too.
+  decompress (deflate, bzip2, LZMA or Zstandard) fails it too. A folder
+  entry is never read, so it must be stored with no data (no bytes, no
+  compressed stream, CRC 0); any other folder entry fails it.
 - A member name must be a plain relative path that every common disk
   stores as itself: no root, backslash, control, format (bidi, zero-width),
   surrogate or line-separator character, no ``<>:"|?*``, empty, ``.`` or
@@ -26,7 +28,9 @@ Input checks (each exits 2 before any output is touched):
   ``COM1`` to ``COM9``, ``LPT1`` to ``LPT9`` and their superscript-digit
   forms, alone or before an extension, in any case). Names must stay apart
   after NFC normalisation and case folding, and no file member may sit
-  where another member needs a folder (``R/a`` beside ``R/a/b``).
+  where another member needs a folder (``R/a`` beside ``R/a/b``). The rule
+  binds the name as stored: the ZIP reader cuts a name at its first NUL,
+  so a stored name it shortened that way fails it.
 - ``manifest.json`` must be an object with a ``file_hashes`` object that
   maps names to strings, and no JSON object in it may repeat a key.
 - ``--handoff`` must be a real folder. Each evidence set is reached from
@@ -35,7 +39,9 @@ Input checks (each exits 2 before any output is touched):
   ``evidence`` folder or set is refused, as is a link or special file in a
   set; an absent set is empty. Each file read must be the file listed
   (identity, size and times, before and after the read), and every set is
-  listed and hashed again just before publishing.
+  listed and hashed again just before publishing, then listed once more,
+  and the archive is checked after that, so a change to the archive or to
+  a set while a later set is hashed fails the run too.
 - One byte budget (MAX_TOTAL_BYTES) covers the archive members and all
   evidence sets together; only one ``manifest.json`` body and one text
   file at a time are held in memory.
@@ -59,13 +65,16 @@ reads any input, so a second run or a ``--recover`` on that folder exits
 2 instead of interleaving, and an older run can never publish over a
 newer one. It refuses to start while a plan ``.reconcile.publish`` is
 present and names ``--recover``. It stages both texts as
-``.<name>.<run>.publish-new`` (``<run>`` is 16 random hex digits, the
-files created exclusively and synced), checks the inputs again, installs
-the plan (schema ``fae.research.import-publish/2``: the run and, per
-target, whether it existed and its staged and backup names) through a
-synced temporary file renamed into place, and syncs the folder. Then it
-hard-links each existing target to ``.<name>.<run>.publish-old``, renames
-the staged files into place, syncs the folder and removes the plan:
+``.reconcile.<run>.<tag>.publish-new`` (``<run>`` is 16 random hex
+digits and ``<tag>`` the first 16 hex digits of the SHA-256 of the
+output name, so a staging name is 56 bytes however long the output name
+is; the files created exclusively and synced), checks the inputs again,
+installs the plan (schema ``fae.research.import-publish/3``: the run
+and, per target, whether it existed and its staged and backup names)
+through a synced temporary file renamed into place, and syncs the
+folder. Then it hard-links each existing target to
+``.reconcile.<run>.<tag>.publish-old``, renames the staged files into
+place, syncs the folder and removes the plan:
 removing the plan is the commit. The deadline stays armed until the
 commit, so a deadline that falls during the links or renames rolls the
 pair back and exits 2. A failure before the commit puts every target back
@@ -149,12 +158,12 @@ READ_ERRORS = (ValueError, OSError, zipfile.BadZipFile, RuntimeError, NotImpleme
                *LZMA_ERRORS, *ZSTD_ERRORS)
 LOCK = ".reconcile.lock"
 PLAN = ".reconcile.publish"
-PLAN_SCHEMA = "fae.research.import-publish/2"
+PLAN_SCHEMA = "fae.research.import-publish/3"
 RUN_ID = re.compile(r"[0-9a-f]{16}")
-STEP_TAIL = re.compile(r"[0-9a-f]{16}\.publish-(?:new|old)")
+STEP_NAME = re.compile(r"\.reconcile\.[0-9a-f]{16}\.([0-9a-f]{16})\.publish-(?:new|old)")
 PLAN_TMP = re.compile(r"\.\.reconcile\.publish\.[0-9a-f]{16}\.tmp")
-RESERVED = re.compile(r"\.reconcile\.(?:lock|publish)|\..+\.[0-9a-f]{16}\.publish-(?:new|old)"
-                      r"|\.\.reconcile\.publish\.[0-9a-f]{16}\.tmp", re.IGNORECASE | re.DOTALL)
+RESERVED = re.compile(r"\.reconcile\.(?:lock|publish)|\.reconcile\.[0-9a-f]{16}\.[0-9a-f]{16}\.publish-(?:new|old)"
+                      r"|\.\.reconcile\.publish\.[0-9a-f]{16}\.tmp", re.IGNORECASE)
 BUSY = f"another run holds {LOCK} in the output folder; wait until it ends"
 STOPPED = (f"{PLAN} exists in the output folder: an earlier run stopped before it finished; "
            "run again with --recover to put the earlier pair back")
@@ -213,8 +222,22 @@ def fold_key(name: str) -> str:
 
 
 def safe_name(info: zipfile.ZipInfo) -> bool:
-    """Return True when a member name (folder slash aside) is a plain relative path and not a link."""
-    return not stat.S_ISLNK(info.external_attr >> 16) and plain_rel(info.filename.removesuffix("/"))
+    """Return True when a member name (folder slash aside) is a plain relative path and not a link.
+
+    The stored spelling binds: a name the ZIP reader changed in reading (cut
+    at a NUL) differs from ``orig_filename`` and is refused.
+    """
+    return (not stat.S_ISLNK(info.external_attr >> 16) and info.orig_filename == info.filename
+            and plain_rel(info.filename.removesuffix("/")))
+
+
+def empty_folder(info: zipfile.ZipInfo) -> bool:
+    """Return True when a folder entry is stored with no data: no bytes, no compressed stream, CRC 0.
+
+    Folder entries are never read, so one with data or a stream (even an
+    empty deflate stream) is refused instead of left unchecked.
+    """
+    return info.compress_type == zipfile.ZIP_STORED and info.file_size == info.compress_size == info.CRC == 0
 
 
 def check_shape(names: dict, files: set) -> None:
@@ -295,6 +318,8 @@ def read_members(source, pattern: re.Pattern | None = None, budget: Budget | Non
         for info in infos:
             key = member_key(info, names)
             if info.is_dir():
+                if not empty_folder(info):
+                    raise ValueError(f"{info.filename}: a folder entry must be stored with no data")
                 continue
             files.add(key)
             if info.file_size > MAX_MEMBER_BYTES:
@@ -430,13 +455,26 @@ def recheck_set(handoff: pathlib.Path, record: dict) -> None:
     raise appeared
 
 
-def still_same(handoff: pathlib.Path, checks: dict) -> None:
-    """Raise ValueError when the archive or an evidence set changed since the run read it."""
-    archive, info = checks["archive"]
+def check_archive(archive: pathlib.Path, info) -> None:
+    """Raise ValueError when the archive's identity, size or times differ from the status ``info`` recorded."""
     if pin(os.lstat(archive)) != pin(info):
         raise ValueError(f"{archive.name}: changed during the run")
+
+
+def still_same(handoff: pathlib.Path, checks: dict) -> None:
+    """Raise ValueError when the archive or an evidence set changed since the run read it.
+
+    The evidence sets are hashed again, then each set is listed once more
+    and the archive checked last, so a change to the archive or to an
+    earlier set while a later set is hashed fails the run too.
+    """
+    archive, info = checks["archive"]
+    check_archive(archive, info)
     for record in checks["evidence"]:
         recheck_set(handoff, record)
+    for record in checks["evidence"]:
+        recheck_set(handoff, dict(record, digests=None))
+    check_archive(archive, info)
 
 
 def compare_set(rows: list, by_sha: dict, by_base: dict, root: str) -> dict:
@@ -615,9 +653,19 @@ def hold_lock(fd: int):
         os.close(lock)
 
 
+def target_tag(target: str) -> str:
+    """Return the 16 hex digits that stand for ``target`` in its staging names: the start of its name's SHA-256."""
+    return hashlib.sha256(os.fsencode(target)).hexdigest()[:16]
+
+
 def step_names(target: str, run: str) -> dict:
-    """Return the names one publish step of run ``run`` uses for ``target``: the target, staged file and backup."""
-    return {"target": target, "staged": f".{target}.{run}.publish-new", "backup": f".{target}.{run}.publish-old"}
+    """Return the names one publish step of run ``run`` uses for ``target``: the target, staged file and backup.
+
+    The staged and backup names hold the run and the tag of the target,
+    not the target itself, so they stay 56 bytes for any output name.
+    """
+    stem = f".reconcile.{run}.{target_tag(target)}"
+    return {"target": target, "staged": f"{stem}.publish-new", "backup": f"{stem}.publish-old"}
 
 
 def discard_at(fd: int, name: str) -> None:
@@ -783,7 +831,8 @@ def leftover(name: str, targets: list) -> bool:
     """Return True for a name only this tool's publish leaves for ``targets``: a staged file, a backup, a plan's temporary file."""
     if PLAN_TMP.fullmatch(name):
         return True
-    return any(name.startswith(f".{target}.") and STEP_TAIL.fullmatch(name[len(target) + 2:]) for target in targets)
+    step = STEP_NAME.fullmatch(name)
+    return bool(step) and step.group(1) in {target_tag(target) for target in targets}
 
 
 def sweep(fd: int, targets: list) -> int:

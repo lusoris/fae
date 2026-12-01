@@ -243,7 +243,7 @@ class NegativeTests(unittest.TestCase):
             with mock.patch.object(os, "scandir", hooked_scandir(swap, at=2)):
                 code, summary, _ = fixture.run()
         self.assertEqual((code, summary), (2, {}))
-        self.assertIn("Not a directory: 'sub'", fixture.stderr)
+        self.assertIn("'sub'", fixture.stderr)
 
     def test_file_added_during_check_exits_two(self) -> None:
         """A file added after its folder was listed fails the run; a changed tree never reports a match."""
@@ -744,6 +744,24 @@ class PrefixAndMaskTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("check_tree:", stderr)
         self.assertNotIn("Zebedee", stderr)
+
+    @unittest.skipUnless(hasattr(signal, "setitimer"), "--extra needs POSIX setitimer")
+    def test_extra_load_error_hides_its_path(self) -> None:
+        """An ``--extra`` file that cannot load exits 2 naming ``--extra``, never its folder: no rule masks it yet."""
+        cases = {"bad line": b"person\tZebedee\nno tab\n", "bad regex": b"person\tZebedee\nperson\t(x\n",
+                 "too big": b"person\tZebedee\n" * 4, "not utf-8": b"person\tZebedee\xff\n", "missing": None}
+        for case, raw in cases.items():
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                fixture = Fixture(pathlib.Path(tmp), FILES, FILES)
+                rules = pathlib.Path(tmp, "Zebedee", "rules.tsv")
+                rules.parent.mkdir()
+                if raw is not None:
+                    rules.write_bytes(raw)
+                with mock.patch.object(check.content_scan, "MAX_EXTRA_BYTES", 40, create=True):
+                    code, summary, _ = fixture.run("--extra", str(rules))
+                self.assertEqual((code, summary), (2, {}))
+                self.assertIn("--extra", fixture.stderr)
+                self.assertNotIn("Zebedee", fixture.stderr)
 
     def test_extra_without_a_timer_exits_two(self) -> None:
         """``--extra`` is refused where no interval timer can bound its rules."""

@@ -239,35 +239,55 @@ tree_walk = load_tree_walk()
 def load_extra(path: pathlib.Path) -> list:
     """Read ``class<TAB>regex`` lines from a private file of at most MAX_EXTRA_BYTES; ``#`` starts a comment.
 
-    Each error names the line, never its class or regex. A class outside
-    ``CLASS`` or in ``RESERVED_CLASSES`` raises ValueError, since it would
-    reach the terminal and the TSV rows; so does a rule naming the reserved
+    Each error names ``--extra`` and the line, never the file's path, its
+    class or its regex: the rules are not loaded yet, so nothing masks a
+    private folder name in the path. A class outside ``CLASS`` or in
+    ``RESERVED_CLASSES`` raises ValueError, since it would reach the
+    terminal and the TSV rows; so does a rule naming the reserved
     ``fae_url_path`` group (its matches would be dropped as web addresses,
     so the rule would never fire), a regex that does not compile and a
     class that a loaded rule matches (``check_labels``).
     """
     pairs = []
-    lines = tree_walk.read_regular(path, MAX_EXTRA_BYTES).decode("utf-8").splitlines()
+    lines = read_extra(path)
     if len(lines) > MAX_EXTRA:
-        raise ValueError(f"{path}: more than {MAX_EXTRA} lines")
+        raise ValueError(f"--extra: more than {MAX_EXTRA} lines")
     for number, line in enumerate(lines, 1):
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         cls, sep, regex = line.partition("\t")
         cls = cls.strip()
         if not sep or not regex:
-            raise ValueError(f"{path}:{number}: want class<TAB>regex")
+            raise ValueError(f"--extra:{number}: want class<TAB>regex")
         if not CLASS.fullmatch(cls) or cls in RESERVED_CLASSES:
-            raise ValueError(f"{path}:{number}: a class is 1 to 64 letters, digits, '_', '.' or '-', not 'unscanned'")
+            raise ValueError(f"--extra:{number}: a class is 1 to 64 letters, digits, '_', '.' or '-', not 'unscanned'")
         if URL_SKIP in regex:
-            raise ValueError(f"{path}:{number}: the group name {URL_SKIP} is reserved for the scanner")
-        check_rule(path, number, cls, regex)
+            raise ValueError(f"--extra:{number}: the group name {URL_SKIP} is reserved for the scanner")
+        check_rule(number, cls, regex)
         pairs.append((cls, regex, number))
-    check_labels(path, pairs)
+    check_labels(pairs)
     return [(cls, regex) for cls, regex, _ in pairs]
 
 
-def check_labels(path: pathlib.Path, pairs: list) -> None:
+def read_extra(path: pathlib.Path) -> list:
+    """Return the lines of the ``--extra`` file; a read error raises ValueError naming ``--extra``, never the path.
+
+    A deadline (TimeoutError) passes through unchanged: its text names the
+    run, not the file.
+    """
+    try:
+        return tree_walk.read_regular(path, MAX_EXTRA_BYTES).decode("utf-8").splitlines()
+    except TimeoutError:
+        raise
+    except OSError as exc:
+        raise ValueError(f"--extra: cannot read it ({exc.strerror or type(exc).__name__})") from None
+    except UnicodeDecodeError:
+        raise ValueError("--extra: not UTF-8 text") from None
+    except ValueError as exc:
+        raise ValueError(f"--extra: {str(exc).rpartition(': ')[2]}") from None
+
+
+def check_labels(pairs: list) -> None:
     """Raise ValueError naming the line of the first ``--extra`` class that a loaded rule matches.
 
     Class names are printed and written unmasked, so a class holding a
@@ -278,17 +298,17 @@ def check_labels(path: pathlib.Path, pairs: list) -> None:
     with tree_walk.deadline(SCAN_SECONDS, "checking the --extra class names (check --extra rules)", "cpu"):
         for cls, _, number in pairs:
             if find_spans(cls, rules):
-                raise ValueError(f"{path}:{number}: a loaded rule matches this class name; pick a neutral one")
+                raise ValueError(f"--extra:{number}: a loaded rule matches this class name; pick a neutral one")
 
 
-def check_rule(path: pathlib.Path, number: int, cls: str, regex: str) -> None:
+def check_rule(number: int, cls: str, regex: str) -> None:
     """Compile one ``--extra`` rule; on failure raise ValueError naming its line and regex position, not its text."""
     try:
         compile_patterns([(cls, regex)])
     except ValueError as exc:
         where = getattr(exc.__cause__, "pos", None)
         at = f" at position {where}" if where is not None else f" ({type(exc.__cause__).__name__})"
-        raise ValueError(f"{path}:{number}: bad regex{at}") from exc
+        raise ValueError(f"--extra:{number}: bad regex{at}") from exc
 
 
 def merge_extra(table: dict, pairs: list) -> list:
