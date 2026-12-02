@@ -7,9 +7,6 @@ __pycache__/
 # Local research archive imports (handoff/tools/import_archive.py); the
 # archives stay local, docs/research/ carries their hashes.
 /handoff/imports/
-# Lane returns (agy-run.sh writes .tmp/lane-return.md); judged returns move
-# to .workingdir/evidence/.
-.tmp/
 
 # BEGIN praetor private artifacts (praetorctl adopt)
 .workingdir/
