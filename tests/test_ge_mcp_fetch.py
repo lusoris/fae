@@ -1106,8 +1106,10 @@ class Negative(Fixture):
         except (OSError, NotImplementedError) as exc:
             self.skipTest(f"no symlink here: {exc}")
         run = self.runner()
-        with self.assertRaisesRegex(fetch.FetchError, "is a symlink"):
+        with self.assertRaises(fetch.FetchError) as caught:
             fetch.ensure_venv(self.root, run)
+        self.assertEqual(str(caught.exception),
+                         f"{venv}: venv resolves outside its expected location; remove the link and run fetch again")
         self.assertEqual(run.calls, [])
         self.assertTrue(target.is_dir())
 
@@ -1207,6 +1209,20 @@ class Boundary(Fixture):
         rc, out, err = fetch.subprocess_run(["git", "--version"], self.root, 30)
         self.assertEqual((rc, err), (0, ""))
         self.assertTrue(out.startswith("git version "), out)
+
+    def test_git_environment_discovery_refuses_command_failure(self) -> None:
+        """A failed discovery names the Git command and prevents the intended Git operation."""
+        command = ["git", "rev-parse", "--local-env-vars"]
+        response = subprocess.CompletedProcess(command, 7, "", "planted discovery failure\n")
+        fetch.git_local_env_vars.cache_clear()
+        with mock.patch.object(fetch.subprocess, "run", return_value=response) as run, \
+                self.assertRaises(fetch.FetchError) as caught:
+            fetch.subprocess_run(["git", "rev-parse", "HEAD"], self.root, 30)
+        self.assertEqual(str(caught.exception), "git rev-parse --local-env-vars: exit 7: planted discovery failure")
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0], command)
+        self.assertEqual(run.call_args.kwargs["timeout"], fetch.GIT_TIMEOUT)
+        self.assertLessEqual(run.call_args.kwargs["env"].keys(), {"PATH", "SystemRoot"})
 
     def test_venv_reused_only_when_complete(self) -> None:
         """Create in an empty directory and reuse a complete venv."""
@@ -1383,20 +1399,14 @@ class LineEndings(unittest.TestCase):
         done = subprocess.run(["git", *args], cwd=cwd, env=self.env, capture_output=True, text=True, timeout=60, check=True)
         return done.stdout
 
-    def runner(self, argv, cwd, timeout):
+    def runner(self, argv, cwd, timeout, *, git_env=None):
         """Run git for real with the pin URL pointed at the local upstream; stand in for uv."""
         if argv[0] == "uv":
             return (0, "", "")
         argv = [str(self.upstream) if word == self.repo else word for word in argv]
         if argv[1] == "clone":
             argv[2:2] = ["-c", "core.autocrlf=true"]
-        real_run = subprocess.run
-
-        def isolated_run(argv, **kwargs):
-            """Keep the original fixture isolation while exercising the production runner."""
-            return real_run(argv, env=self.env, **kwargs)
-
-        with mock.patch.object(fetch.subprocess, "run", side_effect=isolated_run):
+        with mock.patch.object(fetch.os, "environ", self.env if git_env is None else git_env):
             return fetch.subprocess_run(argv, cwd, timeout)
 
     def test_fresh_fetch_keeps_pinned_bytes(self) -> None:
@@ -1407,6 +1417,28 @@ class LineEndings(unittest.TestCase):
         self.assertEqual(self.git(["config", "core.autocrlf"], checkout).strip(), "false")
         self.assertEqual(sorted(entry.name for entry in checkout.parent.iterdir()),
                          [probe.launch.SYNC_RECEIPT, "src", probe.launch.SYNC_LOCK])
+
+    def test_fresh_fetch_ignores_alternate_index(self) -> None:
+        """A caller's alternate index stays absent while fresh fetch and ordinary check succeed."""
+        alternate = self.root / "alternate-index"
+        self._fetch_with_git_env(GIT_INDEX_FILE=str(alternate))
+        self.assertFalse(alternate.exists())
+
+    def test_fresh_fetch_ignores_another_git_dir(self) -> None:
+        """A caller's repository keeps its HEAD and index while fresh fetch and check succeed."""
+        other = self.root.parent / "other"
+        self.git(["clone", "-q", str(self.upstream), str(other)], self.root)
+        git_dir = other / ".git"
+        before = (self.git(["rev-parse", "HEAD"], other), (git_dir / "index").read_bytes())
+        self._fetch_with_git_env(GIT_DIR=str(git_dir))
+        self.assertEqual((self.git(["rev-parse", "HEAD"], other), (git_dir / "index").read_bytes()), before)
+
+    def _fetch_with_git_env(self, **overrides: str) -> None:
+        """Inject repository selectors into the production runner's isolated fixture environment."""
+        runner = functools.partial(self.runner, git_env={**self.env, **overrides})
+        fetch.cmd_fetch(self.root, runner)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(fetch.main(["check"], self.root, self.runner), 0)
 
     def test_checkout_refuses_ignored_file_from_next_pin(self) -> None:
         """A real Git checkout preserves ignored local bytes at the incoming path."""
@@ -1505,6 +1537,26 @@ class LineEndings(unittest.TestCase):
 
     def test_fetch_refuses_linked_venv_before_checkout_mutations(self) -> None:
         """A linked venv leaves the prior HEAD, receipt, and attributes untouched."""
+        self._assert_linked_venv_refused()
+
+    def test_fetch_refuses_venv_indirection_without_symlink_type(self) -> None:
+        """Model a junction with real path indirection and a false is_symlink result."""
+        self._assert_linked_venv_refused(hide_link_type=True)
+
+    def test_fetch_refuses_venv_resolution_error_before_locking(self) -> None:
+        """An inaccessible venv location reports the underlying error before any lock or command."""
+        venv = fetch.venv_dir(self.root)
+        run = mock.Mock(side_effect=self.runner)
+        with mock.patch.object(fetch.os.path, "realpath", side_effect=PermissionError("planted resolve failure")), \
+                mock.patch.object(fetch, "_venv_sync_lock") as lock, self.assertRaises(fetch.FetchError) as caught:
+            fetch.cmd_fetch(self.root, run)
+        self.assertEqual(str(caught.exception),
+                         f"{venv}: cannot resolve venv location: planted resolve failure; remove the link and run fetch again")
+        lock.assert_not_called()
+        run.assert_not_called()
+
+    def _assert_linked_venv_refused(self, *, hide_link_type: bool = False) -> None:
+        """Check the same cache state before and after each linked-venv refusal."""
         fetch.cmd_fetch(self.root, self.runner)
         checkout = fetch.checkout_dir(self.root)
         venv = fetch.venv_dir(self.root)
@@ -1527,9 +1579,11 @@ class LineEndings(unittest.TestCase):
         pin["commit"] = self.git(["rev-parse", "HEAD"], self.upstream).strip()
         pin_path.write_text(json.dumps(pin), encoding="utf-8")
         run = mock.Mock(side_effect=self.runner)
-        with self.assertRaises(fetch.FetchError) as caught:
+        link_check = mock.patch.object(pathlib.Path, "is_symlink", return_value=False)
+        with (link_check if hide_link_type else contextlib.nullcontext()), self.assertRaises(fetch.FetchError) as caught:
             fetch.cmd_fetch(self.root, run)
-        self.assertEqual(str(caught.exception), "venv in .cache/ge-mcp is a symlink; remove it and run fetch again")
+        self.assertEqual(str(caught.exception),
+                         f"{venv}: venv resolves outside its expected location; remove the link and run fetch again")
         self.assertEqual(self.git(["rev-parse", "HEAD"], checkout), old_head)
         self.assertEqual((receipt.read_bytes(), attributes.read_bytes()), (receipt_bytes, attributes_bytes))
         run.assert_not_called()
@@ -1601,6 +1655,9 @@ class LineEndings(unittest.TestCase):
         checkout = fetch.checkout_dir(self.root)
         commit, tracked = fetch.tree_state(checkout, self.runner)
         self.assertTrue(tracked)
+        path = checkout / "LICENSE"
+        path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+        converted = {"LICENSE": self.git(["rev-parse", "HEAD:LICENSE"], checkout).strip()}
 
         def interrupted(argv, cwd, timeout):
             """Run the first mutation for real and raise before any subsequent command can run."""
@@ -1611,8 +1668,85 @@ class LineEndings(unittest.TestCase):
             return result
 
         with self.assertRaisesRegex(fetch.FetchError, r"cannot run git: planted interruption\Z"):
-            fetch.rematerialize(checkout, commit, interrupted, {})
+            fetch.rematerialize(checkout, commit, interrupted, converted)
         self.assertEqual(fetch.tree_state(checkout, self.runner), (commit, tracked))
+
+    def test_repair_preserves_unrelated_save_after_attribute_checks(self) -> None:
+        """Rewrite a converted LICENSE and preserve an unrelated save immediately before checkout-index."""
+        fetch.cmd_fetch(self.root, self.runner)
+        checkout = fetch.checkout_dir(self.root)
+        attributes = checkout / ".git" / "info" / "attributes"
+        attributes.write_bytes(attributes.read_bytes() + b"LICENSE text eol=crlf\n")
+        path = checkout / "LICENSE"
+        pinned = path.read_bytes()
+        path.write_bytes(pinned.replace(b"\n", b"\r\n"))
+        unrelated = checkout / "ge_mcp" / "tools" / "core.py"
+        edited = b"concurrent save\n"
+
+        def save_before_repair(argv, cwd, timeout):
+            """Insert the save after rematerialize has checked paths and attributes."""
+            if argv[1] == "checkout-index":
+                unrelated.write_bytes(edited)
+            return self.runner(argv, cwd, timeout)
+
+        with self.assertRaisesRegex(fetch.FetchError, r"cannot complete checkout repair: checkout has local edits: .*\Z"):
+            fetch.cmd_fetch(self.root, save_before_repair)
+        self.assertEqual(unrelated.read_bytes(), edited)
+        self.assertEqual(path.read_bytes(), pinned)
+
+    def test_post_checkout_conversion_repairs_only_named_path(self) -> None:
+        """A conversion discovered by verification rewrites just the pinned file with changed line endings."""
+        fetch.cmd_fetch(self.root, self.runner)
+        checkout = fetch.checkout_dir(self.root)
+        path = checkout / "LICENSE"
+        pinned = path.read_bytes()
+        repairs = []
+
+        def convert_after_detach(argv, cwd, timeout):
+            """Model conversion during detach and record the repair's exact scope."""
+            result = self.runner(argv, cwd, timeout)
+            if argv[1:3] == ["checkout", "--detach"]:
+                path.write_bytes(pinned.replace(b"\n", b"\r\n"))
+            if argv[1] == "checkout-index":
+                repairs.append(argv[2:])
+            return result
+
+        fetch.cmd_fetch(self.root, convert_after_detach)
+        self.assertEqual(repairs, [["--force", "--ignore-skip-worktree-bits", "--", "LICENSE"]])
+        self.assertEqual(path.read_bytes(), pinned)
+        fetch.cmd_check(self.root, self.runner)
+
+    def test_post_checkout_verification_refuses_unpinned_entry_without_repair(self) -> None:
+        """Propagate the original verification error, including when a conversion is also present."""
+        fetch.cmd_fetch(self.root, self.runner)
+        checkout = fetch.checkout_dir(self.root)
+        path = checkout / "LICENSE"
+        pinned = path.read_bytes()
+        extra = checkout / "extra"
+        extra.write_bytes(b"unpinned\n")
+        for contents in (pinned, pinned.replace(b"\n", b"\r\n")):
+            with self.subTest(contents=contents):
+                path.write_bytes(pinned)
+                run = self._post_checkout_write(path, contents)
+                with self.assertRaises(fetch.FetchError) as caught:
+                    fetch.cmd_fetch(self.root, run)
+                with self.assertRaises(fetch.FetchError) as ordinary:
+                    fetch.cmd_check(self.root, self.runner)
+                self.assertIs(type(caught.exception), fetch.FetchError)
+                self.assertEqual(str(caught.exception), str(ordinary.exception))
+                self.assertEqual(path.read_bytes(), contents)
+                self.assertFalse(any(call.args[0][1] == "checkout-index" for call in run.call_args_list))
+
+    def _post_checkout_write(self, path: pathlib.Path, contents: bytes) -> mock.Mock:
+        """Record Git commands and change the selected file just after detach."""
+        def write_after_detach(argv, cwd, timeout):
+            """Complete a real Git command before introducing the post-checkout bytes."""
+            result = self.runner(argv, cwd, timeout)
+            if argv[1:3] == ["checkout", "--detach"]:
+                path.write_bytes(contents)
+            return result
+
+        return mock.Mock(side_effect=write_after_detach)
 
     def test_interrupted_crlf_repair_retries_and_preserves_a_later_edit(self) -> None:
         """Persist the verified blob before flipping policy and reject new bytes on retry."""

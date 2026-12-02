@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime
+import functools
 import hashlib
 import importlib.util
 import json
@@ -65,6 +66,15 @@ class FetchError(Exception):
     """A fetch, check or pin step failed; the message says which and why."""
 
 
+class CheckoutConversions(FetchError):
+    """Verification found only pinned files written with CRLF conversion."""
+
+    def __init__(self, message: str, paths: dict[str, str]) -> None:
+        """Keep the original verification message and the converted path/blob pairs."""
+        super().__init__(message)
+        self.paths = paths
+
+
 def load_sibling(name: str) -> ModuleType:
     """Load tools/ge_mcp/<name>.py by path; tools/ge_mcp is not a package on sys.path."""
     spec = importlib.util.spec_from_file_location(f"ge_mcp_{name}", HERE / f"{name}.py")
@@ -95,6 +105,23 @@ def venv_python(root: Path) -> Path:
     return venv_dir(root) / "bin" / "python"
 
 
+@functools.lru_cache(maxsize=1)
+def git_local_env_vars() -> frozenset[str]:
+    """Cache Git's list of repository-local environment names, without inherited Git settings."""
+    argv = ["git", "rev-parse", "--local-env-vars"]
+    env = {name: os.environ[name] for name in ("PATH", "SystemRoot") if name in os.environ}
+    try:
+        done = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=GIT_TIMEOUT, check=False)
+    except (OSError, subprocess.TimeoutExpired, UnicodeError) as exc:
+        raise FetchError(f"git rev-parse --local-env-vars: cannot discover repository environment: {exc}") from exc
+    names = done.stdout.split()
+    if done.returncode:
+        raise FetchError(f"git rev-parse --local-env-vars: exit {done.returncode}: {done.stderr.strip()}")
+    if not names or any(not re.fullmatch(r"GIT_[A-Z0-9_]+", name) for name in names):
+        raise FetchError("git rev-parse --local-env-vars: invalid repository environment names")
+    return frozenset(names)
+
+
 def subprocess_run(argv: list[str], cwd: Path, timeout: float) -> tuple[int, str | bytes, str]:
     """Run ``argv`` in ``cwd`` with a deadline; return (rc, stdout, stderr).
 
@@ -106,13 +133,17 @@ def subprocess_run(argv: list[str], cwd: Path, timeout: float) -> tuple[int, str
     """
     if not argv or argv[0] not in PROGRAMS:
         raise FetchError(f"refusing to run {argv[:1]!r}: the runner starts only {sorted(PROGRAMS)}")
+    env = None
+    if argv[0] == "git":
+        local = git_local_env_vars()
+        env = {name: value for name, value in os.environ.items() if name not in local}
     if argv[0] == "git" and ("-z" in argv or argv[1:3] == ["cat-file", "blob"]):
-        raw = subprocess.run(argv, cwd=cwd, capture_output=True, timeout=timeout, check=False)
+        raw = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, timeout=timeout, check=False)
         # Git path bytes use the filesystem encoding. fsdecode preserves CR
         # and round-trips undecodable POSIX filename bytes via surrogateescape.
         out = os.fsdecode(raw.stdout) if "-z" in argv else raw.stdout
         return raw.returncode, out, os.fsdecode(raw.stderr)
-    done = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False)
+    done = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout, check=False)
     return done.returncode, done.stdout, done.stderr
 
 
@@ -210,11 +241,12 @@ def verify_byte_policy(checkout: Path, paths: Collection[str], run: Runner) -> N
 
 
 def rematerialize(checkout: Path, commit: str, run: Runner, converted: dict[str, str]) -> None:
-    """Recheck the worktree and rewrite tracked files under the byte policy from the intact index."""
-    refuse_local_edits(checkout, commit, run, converted, use_checkout_policy=False)
-    _, paths = tree_state(checkout, run)
+    """Rewrite only pending conversions; a concurrent save to a converted path can still be lost."""
+    paths = refuse_local_edits(checkout, commit, run, converted, use_checkout_policy=False)
     verify_byte_policy(checkout, paths, run)
-    _call(run, ["git", "checkout-index", "--force", "--all", "--ignore-skip-worktree-bits"], checkout, GIT_TIMEOUT)
+    for path in sorted(paths):
+        argv = ["git", "checkout-index", "--force", "--ignore-skip-worktree-bits", "--", path]
+        _call(run, argv, checkout, GIT_TIMEOUT)
 
 
 def read_pin(root: Path) -> dict:
@@ -245,8 +277,8 @@ def _names(label: str, names: list[str]) -> str:
     return f"{label} {shown}{more}"
 
 
-def verify(checkout: Path, pin: dict, run: Runner) -> None:
-    """Refuse the checkout unless HEAD, the tracked set and every byte match the pin."""
+def verify(checkout: Path, pin: dict, run: Runner, *, find_conversions: bool = False) -> None:
+    """Check the pin and optionally identify a failure caused solely by byte-policy conversions."""
     head, tracked = tree_state(checkout, run)
     if head != pin.get("commit"):
         raise FetchError(f"checkout HEAD {head} != pinned commit {pin.get('commit')}")
@@ -257,7 +289,12 @@ def verify(checkout: Path, pin: dict, run: Runner) -> None:
     try:
         pinlib.verify_tree(checkout, pin)
     except pinlib.PinError as exc:
-        raise FetchError(f"checkout differs from the pin: {exc}") from exc
+        message = f"checkout differs from the pin: {exc}"
+        if find_conversions:
+            paths = _verification_conversions(checkout, pin, run)
+            if paths:
+                raise CheckoutConversions(message, paths) from exc
+        raise FetchError(message) from exc
 
 
 def clone_fresh(root: Path, checkout: Path, pin: dict, run: Runner) -> None:
@@ -303,11 +340,28 @@ def venv_ready(root: Path) -> bool:
     return venv_python(root).is_file() and (venv_dir(root) / "pyvenv.cfg").is_file()
 
 
+def _realpath_allow_missing(path: Path) -> str:
+    """Resolve existing components strictly and permit a missing suffix."""
+    for entry in (path, *path.parents):
+        try:
+            entry.lstat()
+        except FileNotFoundError:
+            continue
+        return os.path.join(os.path.realpath(entry, strict=True), *path.relative_to(entry).parts)
+    raise FileNotFoundError(f"no existing ancestor of {path}")
+
+
 def refuse_linked_venv(root: Path) -> None:
     """Refuse a linked cache venv before choosing a lock or changing cache state."""
     venv = venv_dir(root)
-    if venv.is_symlink():
-        raise FetchError(f"{venv.name} in .cache/ge-mcp is a symlink; remove it and run fetch again")
+    hint = "remove the link and run fetch again"
+    try:
+        actual = _realpath_allow_missing(venv)
+        expected = os.path.join(_realpath_allow_missing(venv.parent), venv.name)
+    except (OSError, RuntimeError) as exc:
+        raise FetchError(f"{venv}: cannot resolve venv location: {exc}; {hint}") from exc
+    if actual != expected:
+        raise FetchError(f"{venv}: venv resolves outside its expected location; {hint}")
 
 
 def ensure_venv(root: Path, run: Runner) -> None:
@@ -368,16 +422,14 @@ def update_existing(checkout: Path, pin: dict, run: Runner) -> None:
     recorded = _read_repair_journal(journal)
     converted = refuse_local_edits(checkout, "HEAD", run, recorded)
     _call(run, ["git", "fetch", "--no-tags", "origin", pin["commit"]], checkout, GIT_TIMEOUT)
-    if converted != recorded:
-        data = json.dumps(converted, sort_keys=True).encode("ascii") + b"\n"
-        if len(data) > MAX_METADATA_BYTES:
-            raise FetchError(f"{journal}: cache metadata exceeds {MAX_METADATA_BYTES} bytes")
-        _publish(journal, data, mode=0o600)
+    if converted and converted != recorded:
+        _write_repair_journal(journal, converted)
     byte_policy(checkout, run)
-    if converted:
+    if converted or recorded:
         # Finish repairing the old index before checking out a possibly different pin.
-        print("ge-mcp fetch: rematerializing the checkout once under the byte policy", file=sys.stderr)
-        rematerialize(checkout, "HEAD", run, converted)
+        if converted:
+            print("ge-mcp fetch: rematerializing the checkout once under the byte policy", file=sys.stderr)
+            rematerialize(checkout, "HEAD", run, converted)
         try:
             refuse_local_edits(checkout, "HEAD", run, {}, use_checkout_policy=False)
             journal.unlink()
@@ -385,13 +437,24 @@ def update_existing(checkout: Path, pin: dict, run: Runner) -> None:
             raise FetchError(f"cannot complete checkout repair: {exc}") from exc
     _detach(checkout, pin, run)
     try:
-        verify(checkout, pin, run)
-    except FetchError as exc:
-        if converted:
-            raise
+        verify(checkout, pin, run, find_conversions=not (converted or recorded))
+    except CheckoutConversions as exc:
         print(f"ge-mcp fetch: {exc}; rematerializing the checkout once under the byte policy", file=sys.stderr)
-        rematerialize(checkout, pin["commit"], run, {})
+        _write_repair_journal(journal, exc.paths)
+        rematerialize(checkout, pin["commit"], run, exc.paths)
         verify(checkout, pin, run)
+        try:
+            journal.unlink()
+        except OSError as cleanup:
+            raise FetchError(f"cannot complete checkout repair: {cleanup}") from cleanup
+
+
+def _write_repair_journal(path: Path, converted: dict[str, str]) -> None:
+    """Persist verified conversions before attempting to repair their files."""
+    data = json.dumps(converted, sort_keys=True).encode("ascii") + b"\n"
+    if len(data) > MAX_METADATA_BYTES:
+        raise FetchError(f"{path}: cache metadata exceeds {MAX_METADATA_BYTES} bytes")
+    _publish(path, data, mode=0o600)
 
 
 def cmd_fetch(root: Path, run: Runner) -> None:
@@ -417,6 +480,7 @@ def sync_venv(root: Path, run: Runner) -> None:
 @contextlib.contextmanager
 def _venv_sync_lock(root: Path) -> Iterator[ModuleType]:
     """Exclude launchers and other fetches while changing the cache checkout or venv."""
+    refuse_linked_venv(root)
     launch = load_sibling("launch")
     try:
         with launch.exclusive_lock(venv_dir(root).parent / launch.SYNC_LOCK, launch.SYNC_WAIT_S):
@@ -481,13 +545,7 @@ def _checkout_uses_crlf(eol: str, eolattr: str, autocrlf: str, default_eol: str)
 
 def _crlf_paths(checkout: Path, run: Runner) -> frozenset[str]:
     """Find LF index files with CRLF on disk that the current checkout policy could produce."""
-    listing = _call(run, ["git", "ls-files", "--eol", "-z"], checkout, GIT_TIMEOUT)
-    candidates = {}
-    for entry in listing.split("\0"):
-        info, sep, path = entry.partition("\t")
-        eolinfo = info.split(maxsplit=2)
-        if sep and len(eolinfo) == 3 and eolinfo[:2] == ["i/lf", "w/crlf"]:
-            candidates[path] = eolinfo[2].removeprefix("attr/").rstrip()
+    candidates = _crlf_candidates(checkout, run)
     if not candidates:
         return frozenset()
     autocrlf = _call(run, ["git", "config", "--type=bool-or-str", "--default=false", "--get", "core.autocrlf"],
@@ -506,6 +564,61 @@ def _crlf_paths(checkout: Path, run: Runner) -> frozenset[str]:
         if _checkout_uses_crlf(fields[5], candidates[path], autocrlf, default_eol):
             converted.add(path)
     return frozenset(converted)
+
+
+def _crlf_candidates(checkout: Path, run: Runner) -> dict[str, str]:
+    """Return LF index paths seen with CRLF on disk and Git's interpreted EOL attributes."""
+    listing = _call(run, ["git", "ls-files", "--eol", "-z"], checkout, GIT_TIMEOUT)
+    candidates = {}
+    for entry in listing.split("\0"):
+        info, sep, path = entry.partition("\t")
+        eolinfo = info.split(maxsplit=2)
+        if sep and len(eolinfo) == 3 and eolinfo[:2] == ["i/lf", "w/crlf"]:
+            candidates[path] = eolinfo[2].removeprefix("attr/").rstrip()
+    return candidates
+
+
+def _conversion_fingerprints(checkout: Path, pin: dict, run: Runner) -> tuple[dict, dict[str, str]]:
+    """Find candidate CRLF fingerprints whose original Git blobs match the committed pin."""
+    candidates = _crlf_candidates(checkout, run)
+    if not candidates:
+        return {}, {}
+    blobs = committed_blobs(checkout, pin["commit"], run)
+    files, paths = {}, {}
+    for rel in sorted(candidates.keys() & blobs.keys() & pin["files"].keys()):
+        want = pin["files"][rel]
+        if not isinstance(want, dict):
+            continue
+        blob, _ = blobs[rel]
+        expected = _output(run, ["git", "cat-file", "blob", blob], checkout, GIT_TIMEOUT)
+        if not isinstance(expected, bytes):
+            raise FetchError(f"{rel}: expected raw Git blob bytes")
+        if len(expected) != want.get("size") or hashlib.sha256(expected).hexdigest() != want.get("sha256"):
+            continue
+        crlf = expected.replace(b"\n", b"\r\n")
+        files[rel] = {"size": len(crlf), "sha256": hashlib.sha256(crlf).hexdigest()}
+        paths[rel] = blob
+    return files, paths
+
+
+def _verification_conversions(checkout: Path, pin: dict, run: Runner) -> dict[str, str]:
+    """Name conversion differences only when the rest of the pin still verifies."""
+    try:
+        files, paths = _conversion_fingerprints(checkout, pin, run)
+        if not paths:
+            return {}
+        licence = pin.get("license")
+        if isinstance(licence, dict):
+            rel = licence.get("file")
+            if isinstance(rel, str) and rel in files and licence.get("sha256") == pin["files"][rel]["sha256"]:
+                licence = {**licence, "sha256": files[rel]["sha256"]}
+        adjusted = {**pin, "files": {**pin["files"], **files}, "license": licence}
+        pinlib.verify_tree(checkout, adjusted)
+        if _staged_changes(checkout, pin["commit"], run):
+            return {}
+    except (FetchError, pinlib.PinError):
+        return {}
+    return paths
 
 
 def _blob_conversion(
@@ -562,7 +675,7 @@ def refuse_local_edits(
         converted = _blob_conversion(checkout, rel, entry, run, rel in recorded or rel in crlf_paths, filemode)
         if converted is None:
             changed.add(rel)
-        elif converted or rel in recorded:
+        elif converted:
             repairs[rel] = entry[0]
     if changed:
         raise FetchError(

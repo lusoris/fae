@@ -59,7 +59,12 @@ every MCP client, because the server enforces it.
    `test_fetch_refuses_nonmatching_effective_attributes_before_checkout`).
    Before disabling checkout conversion, fetch records affected paths and
    their verified blob IDs in `.cache/ge-mcp/checkout-repair.json`.
-   Repair restores the files from the existing index. If interrupted,
+   Repair restores only the verified conversion paths from the existing
+   index. A concurrent save to one of those paths can still be overwritten.
+   An unrelated verification failure stops fetch without a repair
+   (`test_repair_preserves_unrelated_save_after_attribute_checks`,
+   `test_post_checkout_verification_refuses_unpinned_entry_without_repair`).
+   If interrupted,
    the next fetch accepts only the pinned or verified CRLF bytes for those
    paths and preserves later edits by refusing the repair
    (`test_binary_cr_removal_is_a_local_edit`, `test_converted_cache_is_rematerialized`,
@@ -73,10 +78,17 @@ every MCP client, because the server enforces it.
    it (`test_existing_checkout_must_be_its_own_repository`). Fetch uses
    `uv venv --no-clear` to create the venv in an absent or empty folder.
    If a nonempty folder holds an incomplete venv, move it aside and rerun
-   fetch. Fetch refuses a symlink in the venv's place before changing the
-   checkout (`test_non_venv_directory_is_preserved`,
+   fetch. Fetch resolves the cache and venv paths before taking a lock or
+   changing the checkout. It refuses a symlink or junction that redirects
+   the venv (`test_non_venv_directory_is_preserved`,
    `test_pyvenv_cfg_alone_does_not_authorize_rebuilding`,
-   `test_fetch_refuses_linked_venv_before_checkout_mutations`).
+   `test_fetch_refuses_linked_venv_before_checkout_mutations`,
+   `test_fetch_refuses_venv_indirection_without_symlink_type`).
+   Fetch asks Git for its repository-local environment names once, then
+   removes those variables from each Git subprocess so an inherited
+   `GIT_DIR` or `GIT_INDEX_FILE` cannot redirect the operation
+   (`test_fresh_fetch_ignores_another_git_dir`,
+   `test_fresh_fetch_ignores_alternate_index`).
    The fae tools run only `git`, `uv`, `systemctl` and `systemd-run`
    (`test_runner_refuses_other_programs`).
 2. **Environment.** Set two variables:
@@ -304,7 +316,10 @@ backslash-escaped Windows or Wine form
 
 The seven tools come from `ALLOW` in [launch.py](launch.py). The "group" column
 names the upstream module under `ge_mcp/tools/`. The launcher masks tool
-results, errors and formatted log messages before emission. The home folder (and,
+results, errors and log messages before emission. It masks exception string
+arguments, OS error filenames and logging string arguments before formatting
+and masks the rendered text again
+(`test_mask_home_before_exception_and_log_formatting`). The home folder (and,
 for a non-root concrete `Path` that is or lies under a symlink, its physical
 `os.path.realpath` target, longer alternative first, keeping the logical
 pattern if resolving fails and leaving bare `PurePath` inputs lexical)

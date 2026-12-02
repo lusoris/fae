@@ -820,6 +820,56 @@ class Positive(Fixture):
                     f"open ~/map.i3d ~/map.i3d {other}/map.i3d",
                 )
 
+    def test_mask_home_before_exception_and_log_formatting(self) -> None:
+        """Mask raw exception and log values on POSIX and Windows before repr escapes them."""
+        cases = (
+            (pathlib.PurePosixPath(r"/srv/team\alice"), r"/srv/team\alice/map.i3d", "~/map.i3d"),
+            (pathlib.PureWindowsPath(r"C:\Users\alice"), r"C:\Users\alice\map.i3d", r"~\map.i3d"),
+        )
+        for home, path, safe in cases:
+            with self.subTest(home=home):
+                self._assert_masked_exception_and_logs(home, path, safe)
+        other = "/srv/team/alice/map.i3d"
+        self._assert_masked_exception_and_logs(cases[0][0], other, other)
+
+    def _assert_masked_exception_and_logs(self, home: pathlib.PurePath, path: str, safe: str) -> None:
+        """Check tool, SDK, startup and logging output along with unchanged exception fields."""
+        pattern = launch.home_pattern(home)
+        error = FileNotFoundError(2, "No such file or directory", path, None, path + ".tmp")
+        expected = f"[Errno 2] No such file or directory: {safe!r} -> {safe + '.tmp'!r}"
+        original_args = error.args
+
+        def fail() -> None:
+            """Raise the same exception the log and launcher will also render."""
+            raise error
+
+        with self.assertRaises(RuntimeError) as caught:
+            launch.masked(fail, pattern)()
+        self.assertEqual(str(caught.exception), f"FileNotFoundError: {expected}")
+        self.assertEqual(Negative._call_masked_server(pattern, error), expected)
+        string_args = ValueError("open", path)
+        self.assertEqual(launch.mask_exception(string_args, pattern), str(ValueError("open", safe)))
+        self.assertEqual(string_args.args, ("open", path))
+        with contextlib.ExitStack() as lifetime, mock.patch.object(launch.Path, "home", return_value=home), \
+                mock.patch.object(launch.os.path, "samefile", side_effect=error), \
+                self.assertRaises(launch.LaunchError) as startup:
+            launch._mcp_server(lifetime)
+        self.assertEqual(str(startup.exception), "ge-mcp launcher must run inside the cache venv; "
+                         f"use the interpreter under .cache/ge-mcp/venv: {expected}")
+        stream = io.StringIO()
+        logger = logging.getLogger("fixture.mask")
+        with mock.patch.object(logging.getLogger(), "handlers", [logging.StreamHandler(stream)]), launch.mask_logs(pattern):
+            logger.error("open %r", path)
+            logger.error("open %(path)r", {"path": path})
+            try:
+                fail()
+            except FileNotFoundError:
+                logger.exception("open %r failed", path)
+        lines = stream.getvalue().splitlines()
+        self.assertEqual(lines[:3], [f"open {safe!r}", f"open {safe!r}", f"open {safe!r} failed"])
+        self.assertEqual(lines[-1], f"FileNotFoundError: {expected}")
+        self.assertEqual((error.args, error.filename, error.filename2), (original_args, path, path + ".tmp"))
+
     def test_mask_longer_home_alternative_in_logs_and_tool_results(self) -> None:
         """Use the longest logical or physical match without leaving its trailing component."""
         for index, (logical, physical) in enumerate((("Renée", "Renée-data"), ("Renée-data", "Renée"))):
@@ -1760,7 +1810,7 @@ raise AssertionError("watchdog returned with a live worker")
             if slot == 1:
                 events.append("new1:enter")
                 first_entered.set()
-                release_first.wait(timeout=5.0)
+                release_first.wait()
                 events.append("new1:exit")
                 return f"new1:{lines}"
             second_started.set()
@@ -1775,10 +1825,10 @@ raise AssertionError("watchdog returned with a live worker")
         self.assertTrue((wrapped_log.__doc__ or "").endswith(launch.LOG_NOTE))
         self.assertIn("Pause the first mode='new'", wrapped_log.__doc__ or "")
         out: dict[str, str] = {}
-        t1 = threading.Thread(target=lambda: out.__setitem__("n1", wrapped_log(lines=10, mode="new")))
-        t2 = threading.Thread(target=lambda: out.__setitem__("n2", wrapped_log()))
-        t_tail = threading.Thread(target=lambda: out.__setitem__("tail", wrapped_log(lines=25, mode="tail")))
-        t_err = threading.Thread(target=lambda: out.__setitem__("err", wrapped_log(lines=15, mode="errors")))
+        t1 = threading.Thread(target=lambda: out.__setitem__("n1", wrapped_log(lines=10, mode="new")), daemon=True)
+        t2 = threading.Thread(target=lambda: out.__setitem__("n2", wrapped_log()), daemon=True)
+        t_tail = threading.Thread(target=lambda: out.__setitem__("tail", wrapped_log(lines=25, mode="tail")), daemon=True)
+        t_err = threading.Thread(target=lambda: out.__setitem__("err", wrapped_log(lines=15, mode="errors")), daemon=True)
         t1.start()
         try:
             self.assertTrue(first_entered.wait(timeout=5.0), "first read_log worker did not enter")
@@ -1802,43 +1852,51 @@ raise AssertionError("watchdog returned with a live worker")
         self.assertEqual((out.get("n1"), out.get("n2")), ("new1:10", "new2:60"))
         self.assertLess(events.index("new1:exit"), events.index("new2:enter"))
 
-    def test_read_log_cancelled_request_keeps_lock_until_worker_returns(self) -> None:
-        """Cancelling an async read_log(mode='new') call keeps log_lock held until the worker returns."""
-        tools, _ = self.load()
-        entered, release, second_ran = threading.Event(), threading.Event(), threading.Event()
-        calls = 0
+    def test_serialised_log_blocks_second_thread_at_lock(self) -> None:
+        """Two direct read_log calls contend for the wrapper lock without the async semaphore."""
+        entered, release, acquiring, second_ran = (threading.Event() for _ in range(4))
+        lock = threading.Lock()
+
+        class ObservedLock:
+            """Signal when the second thread reaches the lock's acquire call."""
+
+            def acquire(self, *, timeout: float) -> bool:
+                """Expose the acquire attempt before waiting on the real lock."""
+                if threading.current_thread() is second:
+                    acquiring.set()
+                return lock.acquire(timeout=timeout)
+
+            def release(self) -> None:
+                """Release the underlying lock."""
+                lock.release()
 
         def fake_read_log(lines: int = 60, mode: str = "new") -> str:
-            """Hold call 1 until release; mark second_ran when call 2 enters."""
-            nonlocal calls
-            calls += 1
-            if calls == 1:
+            """Hold the first call until cleanup releases it."""
+            if lines == 1:
                 entered.set()
-                release.wait(timeout=5.0)
-                return f"first:{lines}:{mode}"
-            second_ran.set()
-            return f"second:{lines}:{mode}"
+                release.wait()
+            else:
+                second_ran.set()
+            return f"{lines}:{mode}"
 
-        built = launch.build(
-            {**tools, "read_log": fake_read_log}, self.prefix, self.home, self.root, shot_lock=self.shot_lock
-        )
-
-        async def run_cancel() -> str:
-            """Cancel call 1 mid-flight, start call 2, verify it waits on log_lock, then release."""
-            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
-                adapted = launch.async_tools({"read_log": built["read_log"]}, executor)
-                first = asyncio.create_task(adapted["read_log"](mode="new"))
-                self.assertTrue(await _await_event(entered))
-                first.cancel()
-                with self.assertRaises(asyncio.CancelledError):
-                    await first
-                second = asyncio.create_task(adapted["read_log"](mode="new"))
-                await asyncio.sleep(0.05)
-                self.assertFalse(second_ran.is_set())
-                release.set()
-                return await asyncio.wait_for(second, timeout=5.0)
-
-        self.assertEqual(asyncio.run(run_cancel()), "second:60:new")
+        with mock.patch.object(launch.threading, "Lock", return_value=ObservedLock()):
+            wrapped = launch._serialised_log(fake_read_log)
+        first = threading.Thread(target=wrapped, kwargs={"lines": 1}, daemon=True)
+        second = threading.Thread(target=wrapped, daemon=True)
+        first.start()
+        try:
+            self.assertTrue(entered.wait(5.0), "first read_log worker did not enter")
+            second.start()
+            self.assertTrue(acquiring.wait(5.0), "second read_log worker did not attempt the lock")
+            self.assertTrue(lock.locked())
+            self.assertFalse(second_ran.is_set())
+        finally:
+            release.set()
+            for thread in (first, second):
+                if thread.ident is not None:
+                    thread.join(5.0)
+        self.assertFalse(first.is_alive())
+        self.assertFalse(second.is_alive())
         self.assertTrue(second_ran.is_set())
 
 

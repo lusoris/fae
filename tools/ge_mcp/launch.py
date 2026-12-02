@@ -363,7 +363,7 @@ def _import_group(group: str) -> ModuleType:
     try:
         return importlib.import_module(f"ge_mcp.tools.{group}")
     except ImportError as exc:
-        raise LaunchError(f"cannot import ge_mcp.tools.{group}: {exc}") from exc
+        raise LaunchError(f"cannot import ge_mcp.tools.{group}: {mask_exception(exc)}") from exc
 
 
 @contextlib.contextmanager
@@ -398,7 +398,7 @@ def upstream_bridge() -> Callable:
     try:
         module = importlib.import_module("ge_mcp.bridge")
     except ImportError as exc:
-        raise LaunchError(f"cannot import ge_mcp.bridge: {exc}") from exc
+        raise LaunchError(f"cannot import ge_mcp.bridge: {mask_exception(exc)}") from exc
     fn = getattr(module, "bridge", None)
     if not callable(fn):
         raise LaunchError("ge_mcp.bridge.bridge is missing or not callable")
@@ -877,6 +877,43 @@ def mask(text: str, home_re: HomePattern) -> str:
     return STEAM_ID.sub(_mask_steam_id, text)
 
 
+def _mask_string(value, home_re: HomePattern):
+    """Mask a string value and preserve other values for their formatter."""
+    return mask(value, home_re) if isinstance(value, str) else value
+
+
+def _diagnostic_home() -> HomePattern:
+    """Get the current home pattern even if the OS cannot resolve a home folder."""
+    home: PurePath = PurePath("/")
+    with contextlib.suppress(OSError, RuntimeError):
+        home = Path.home()
+    return home_pattern(home)
+
+
+def mask_exception(exc: BaseException, home_re: HomePattern | None = None) -> str:
+    """Render a masked exception without modifying it or constructing its original type."""
+    if home_re is None:
+        home_re = _diagnostic_home()
+    args = tuple(_mask_string(value, home_re) for value in exc.args)
+    if isinstance(exc, OSError) and (exc.filename is not None or exc.filename2 is not None):
+        first = _mask_string(exc.filename, home_re)
+        second = _mask_string(exc.filename2, home_re)
+        text = str(OSError(exc.errno, _mask_string(exc.strerror, home_re), first,
+                           getattr(exc, "winerror", None), second))
+    elif args == exc.args:
+        text = str(exc)
+    elif isinstance(exc, OSError):
+        text = str(OSError(*args))
+    elif isinstance(exc, KeyError):
+        text = str(KeyError(*args))
+    elif isinstance(getattr(exc, "exceptions", None), tuple):
+        count = len(exc.exceptions)
+        text = f"{args[0]} ({count} sub-exception{'s' if count != 1 else ''})"
+    else:
+        text = str(BaseException(*args))
+    return mask(text, home_re)
+
+
 def _is_steam_id64(value: object) -> bool:
     """True for a non-boolean integer in the SteamID64 masking range."""
     if isinstance(value, bool) or not isinstance(value, int):
@@ -919,7 +956,7 @@ def masked(fn: Callable, home_re: HomePattern) -> Callable:
         try:
             result = fn(*args, **kwargs)
         except Exception as exc:  # noqa: BLE001 - mask every tool error text before FastMCP serialises it
-            raise RuntimeError(mask(f"{type(exc).__name__}: {exc}", home_re)) from None
+            raise RuntimeError(f"{type(exc).__name__}: {mask_exception(exc, home_re)}") from None
         if isinstance(result, str):
             return mask(result, home_re)
         return result
@@ -1137,7 +1174,7 @@ class Mailbox:
             wait_s = self.wait_s if busy_s is None else min(busy_s, self.wait_s)
             stack.enter_context(exclusive_lock(self.lock_path, wait_s, sleep=self.sleep, clock=self.clock))
         except LockBusy as exc:
-            yield MAILBOX_BUSY + str(exc)
+            yield MAILBOX_BUSY + mask_exception(exc)
             return
         except OSError as exc:
             yield MAILBOX_LOCK_ERR + type(exc).__name__
@@ -1438,7 +1475,7 @@ def narrow(
         try:
             stack.enter_context(exclusive_lock(shot_lock, wait_s, sleep=shutdown.sleep if shutdown else time.sleep))
         except LockBusy as exc:
-            return SHOT_BUSY + str(exc)
+            return SHOT_BUSY + mask_exception(exc)
         except OSError as exc:
             return SHOT_LOCK_ERR + type(exc).__name__
         with stack:
@@ -1491,7 +1528,7 @@ def _guarded(name: str, original: Callable, allowed: tuple[str, ...], prefix, ho
         try:
             bound = signature.bind(*args, **kwargs)
         except TypeError as exc:
-            return "[ERR] fae launcher: " + str(exc)
+            return "[ERR] fae launcher: " + mask_exception(exc, home_pattern(home))
         bound.apply_defaults()
         if bound.arguments.get("action") not in allowed:
             return f"[ERR] fae launcher allows {name} actions: " + ", ".join(allowed)
@@ -1632,7 +1669,7 @@ def masking_server(base: type, home_re: HomePattern, shutdown: Shutdown | None =
                 return await super().call_tool(name, arguments)
             except Exception as exc:  # noqa: BLE001 - mask validation and dispatch errors before MCP serialises them
                 detail = _validation_text(exc)
-                text = f"Error executing tool {name}: {detail}" if detail is not None else str(exc)
+                text = f"Error executing tool {name}: {detail}" if detail is not None else mask_exception(exc, home_re)
                 raise RuntimeError(mask(text, home_re)) from None
 
         async def get_prompt(self, name, arguments=None):
@@ -1656,9 +1693,23 @@ class MaskLog(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         """Replace raw message fields with masked text and retain the record."""
+        if isinstance(record.args, Mapping):
+            record.args = {key: _mask_string(value, self.home_re) for key, value in record.args.items()}
+        elif record.args:
+            record.args = tuple(_mask_string(value, self.home_re) for value in record.args)
+        if isinstance(record.msg, BaseException):
+            record.msg = mask_exception(record.msg, self.home_re)
         fields = [record.getMessage()]
         if record.exc_info:
-            fields.append(logging.Formatter().formatException(record.exc_info))
+            _, exc, trace = record.exc_info
+            for _ in range(MAX_ERROR_PARTS):
+                if trace is None:
+                    break
+                code = trace.tb_frame.f_code
+                fields.append(f'  File "{code.co_filename}", line {trace.tb_lineno}, in {code.co_name}')
+                trace = trace.tb_next
+            if exc is not None:
+                fields.append(f"{type(exc).__name__}: {_exception_text(exc, self.home_re)}")
         elif record.exc_text:
             fields.append(record.exc_text)
         if record.stack_info:
@@ -1788,7 +1839,7 @@ def register(server, tools: dict[str, Callable], annotations, log_annotations) -
     return names
 
 
-def _exception_text(exc: BaseException) -> str:
+def _exception_text(exc: BaseException, home_re: HomePattern) -> str:
     """Describe ordinary errors and group leaves in a bounded list without their tracebacks."""
     pending = [exc]
     parts = []
@@ -1796,7 +1847,7 @@ def _exception_text(exc: BaseException) -> str:
         if not pending:
             break
         current = pending.pop()
-        parts.append(str(current) or type(current).__name__)
+        parts.append(mask_exception(current, home_re) or type(current).__name__)
         # Both the Python 3.11 group and the pinned 3.10 backport expose this tuple.
         children = getattr(current, "exceptions", ())
         if isinstance(children, tuple):
@@ -1807,7 +1858,8 @@ def _exception_text(exc: BaseException) -> str:
 def _fail(exc: BaseException, home: PurePath) -> int:
     """Print one masked line to stderr and return the launcher failure status."""
     try:
-        detail = mask(_exception_text(exc), home_pattern(home))
+        home_re = home_pattern(home)
+        detail = mask(_exception_text(exc, home_re), home_re)
     except Exception:  # noqa: BLE001 - malformed exceptions must not escape the reporting boundary
         detail = type(exc).__name__
     with contextlib.suppress(OSError, ValueError):
@@ -1872,7 +1924,7 @@ def _mcp_server(lifetime: contextlib.ExitStack) -> tuple:
     try:
         same = os.path.samefile(sys.prefix, expected)
     except OSError as exc:
-        raise LaunchError(f"{message}: {exc}") from exc
+        raise LaunchError(f"{message}: {mask_exception(exc)}") from exc
     if not same:
         raise LaunchError(message)
     try:
@@ -1882,7 +1934,7 @@ def _mcp_server(lifetime: contextlib.ExitStack) -> tuple:
         from mcp.server.fastmcp import FastMCP
         from mcp.types import ToolAnnotations
     except (LockBusy, OSError, ImportError) as exc:
-        raise LaunchError(f"cannot start the ge-mcp venv: {exc}") from exc
+        raise LaunchError(f"cannot start the ge-mcp venv: {mask_exception(exc)}") from exc
     return FastMCP, ToolAnnotations
 
 

@@ -66,12 +66,16 @@ project-scoped stdio tooling, read-only by default:
    pinned commit into a git-ignored cache and refuses any other `HEAD`.
    Fetch places the marked byte-policy block last in `.git/info/attributes`,
    preserves local lines, and checks the effective attributes with Git.
-   A journal of verified path and blob pairs
-   lets a later fetch resume interrupted CRLF conversion repair.
+   A journal of verified path and blob pairs lets a later fetch resume
+   interrupted CRLF conversion repair. Repair rewrites only the paths
+   with verified conversion differences. Git subprocesses omit the
+   repository-local environment variables reported by Git.
 2. **Hash-pinned dependencies.** `mcp` and its dependencies install into a
    dedicated virtual environment with `uv pip sync --require-hashes --only-binary :all:`.
    Fetch creates the virtual environment in an absent or empty folder
    and preserves nonempty incomplete environments for manual recovery.
+   Fetch resolves the cache and venv locations before locking or modifying
+   the cache and refuses a venv redirected by a symlink or junction.
    The launcher checks that its interpreter prefix and the cache venv
    refer to the same directory and verifies the dependency receipt under
    the lock beside the resolved venv.
@@ -127,7 +131,9 @@ project-scoped stdio tooling, read-only by default:
    leaves the server, in its Linux form and in its Wine drive form (`Z:` with
    either slash), and any Steam id with `<steam-id>`. Home path components
    are compared after Unicode NFD normalization and case folding. A
-   native POSIX component can contain a literal backslash.
+   native POSIX component can contain a literal backslash. Exception
+   arguments, OS error filenames and logging string arguments are masked
+   before formatting, and the launcher masks the resulting text again.
    Uncaught launcher and background-thread exceptions also pass through
    the masking diagnostic.
 8. **Scene paths converted for the Linux host.** Under Proton the editor
