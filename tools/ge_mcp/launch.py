@@ -88,8 +88,12 @@ FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
 INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 DRIVE_LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 SCENE_CODE = "return getSceneFilename()"
-STEAM_ID64 = re.compile(r"\b7656119\d{10}\b")
-STEAM_ID = re.compile(r"\b7656119\d{10}\b|\bSTEAM_[0-5]:[01]:\d+\b|\[U:1:\d+\]")
+STEAM_ID64 = re.compile(r"(?<!\d)7656119\d{10}(?!\d)")
+STEAM_ID = re.compile(r"(?<!\d)7656119\d{10}(?!\d)|(?<![A-Za-z0-9])STEAM_[0-5]:[01]:\d+(?!\d)|\[U:1:\d+\]")
+# A bare 32-bit Steam account id cannot be told from other numbers; as the 1-10
+# digit folder name after a Steam userdata component (/, \ or JSON-escaped \\)
+# it is identifiable, so mask replaces the digits and keeps userdata + separator.
+STEAM_USERDATA = re.compile(r"(?<![A-Za-z0-9_])(userdata(?:\\\\|[\\/]))\d{1,10}(?![0-9])", re.IGNORECASE)
 DRIVE = re.compile(r"^([A-Za-z]):[\\/](.*)$", re.DOTALL)
 NEVER = re.compile(r"(?!)")
 OUTSIDE = "fae launcher: the open scene is outside the fae checkout; only fae-owned scenes are served"
@@ -411,8 +415,10 @@ def home_pattern(home: PurePath) -> re.Pattern[str]:
 
 
 def mask(text: str, home_re: re.Pattern[str]) -> str:
-    """Replace the home folder with ~ and every textual Steam id with <steam-id>."""
-    return STEAM_ID.sub("<steam-id>", home_re.sub("~", text))
+    """Replace the home folder with ~ and textual Steam ids (userdata/<id> included) with <steam-id>."""
+    text = home_re.sub("~", text)
+    text = STEAM_USERDATA.sub(r"\1<steam-id>", text)
+    return STEAM_ID.sub("<steam-id>", text)
 
 
 def _is_steam_id64(value: object) -> bool:

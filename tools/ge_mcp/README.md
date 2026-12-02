@@ -217,16 +217,26 @@ is the upstream module under `ge_mcp/tools/`. Every text result and every
 error message is masked before it leaves the server: the home folder becomes
 `~`, in Linux form and with any drive letter in raw or backslash-escaped
 Windows or Wine form, and the three textual Steam id forms —
-SteamID64 (`\b7656119\d{10}\b`), Steam2 (`\bSTEAM_[0-5]:[01]:\d+\b`) and
+SteamID64 (`(?<!\d)7656119\d{10}(?!\d)`),
+Steam2 (`(?<![A-Za-z0-9])STEAM_[0-5]:[01]:\d+(?!\d)`) and
 Steam3 (`\[U:1:\d+\]`) — become `<steam-id>`
 (`test_mask_home_forms_and_steam_id`,
+`test_mask_adjacent_steam_ids_and_userdata`,
 `test_mask_home_in_escaped_windows_form`,
 `test_mask_escaped_form_non_matches_unchanged`,
 `test_mask_steam_id_non_matches_unchanged`,
-`test_masked_error_hides_home`). JSON masking (`launch.mask_json`) also
+`test_mask_steam_id_and_userdata_non_matches`,
+`test_mask_steam_id_and_userdata_boundaries`,
+`test_masked_error_hides_home`). After the home substitution, a 1-to-10-digit
+folder name after a Steam `userdata` path component
+(`(?<![A-Za-z0-9_])(userdata(?:\\\\|[\\/]))\d{1,10}(?![0-9])`,
+case-insensitive, in `/`, `\` and JSON-escaped `\\` forms) also has its digits
+replaced with `<steam-id>`, keeping `userdata` and the separator. JSON masking
+(`launch.mask_json`) also
 replaces an integer (not a `bool`) whose decimal text matches SteamID64 with
 `"<steam-id>"` (`test_mask_json_steam_id_int`). A bare 32-bit account number
-is not masked because it cannot be told from other numbers.
+cannot be told from other numbers, so it is masked only as the folder name
+after `userdata`.
 
 | Tool | Group | Reads | fae guard |
 | :--- | :--- | :--- | :--- |

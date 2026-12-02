@@ -466,6 +466,39 @@ class Positive(Fixture):
         self.assertEqual(launch.mask("player STEAM_0:1:52345 joined.", home_re), "player <steam-id> joined.")
         self.assertEqual(launch.mask("account [U:1:104691] active.", home_re), "account <steam-id> active.")
 
+    def test_mask_adjacent_steam_ids_and_userdata(self) -> None:
+        """mask and mask_json hide word-adjacent SteamID64/Steam2 tokens and userdata/<id> paths."""
+        home_re = launch.home_pattern(self.home)
+        acct = "12345678"
+        self.assertEqual(launch.mask(f"steam_{FAKE_STEAM_ID}", home_re), "steam_<steam-id>")
+        self.assertEqual(launch.mask(f"id{FAKE_STEAM_ID}", home_re), "id<steam-id>")
+        self.assertEqual(launch.mask(f"{FAKE_STEAM_ID}x", home_re), "<steam-id>x")
+        self.assertEqual(launch.mask(f"{FAKE_STEAM_ID}.log", home_re), "<steam-id>.log")
+        self.assertEqual(launch.mask(f"steam_{FAKE_STEAM_ID}.log", home_re), "steam_<steam-id>.log")
+        for sample in (f"steam_{FAKE_STEAM_ID}.log", f"id{FAKE_STEAM_ID}", f"{FAKE_STEAM_ID}x"):
+            match = launch.STEAM_ID64.search(sample)
+            self.assertIsNotNone(match, sample)
+            self.assertEqual(match.group(0), FAKE_STEAM_ID)
+        self.assertEqual(launch.mask("_STEAM_0:1:5", home_re), "_<steam-id>")
+        self.assertEqual(launch.mask("STEAM_0:1:5x", home_re), "<steam-id>x")
+        self.assertEqual(
+            launch.mask(f"{self.home}/.steam/root/userdata/{acct}/config", home_re),
+            "~/.steam/root/userdata/<steam-id>/config",
+        )
+        self.assertEqual(
+            launch.mask(rf"C:\Steam\userdata\{acct}\config", home_re),
+            r"C:\Steam\userdata\<steam-id>\config",
+        )
+        self.assertEqual(
+            launch.mask(rf"C:\Steam\UserData\{acct}\config", home_re),
+            r"C:\Steam\UserData\<steam-id>\config",
+        )
+        self.assertEqual(
+            launch.mask(rf"C:\\Steam\\userdata\\{acct}\\config", home_re),
+            r"C:\\Steam\\userdata\\<steam-id>\\config",
+        )
+        self.assertEqual(launch.mask_json({"s": f"x_{FAKE_STEAM_ID}"}, home_re), {"s": "x_<steam-id>"})
+
     def test_mask_home_in_escaped_windows_form(self) -> None:
         """mask hides escaped OSError filenames and raw drive paths on C:, D: or Z:, taking the drive with ~."""
         win_home = pathlib.PureWindowsPath(r"C:\Users\renée")
@@ -950,6 +983,34 @@ class Negative(Fixture):
         token = object()
         self.assertIs(launch.masked(lambda: token, launch.home_pattern(self.home))(), token)
 
+    def test_mask_steam_id_and_userdata_non_matches(self) -> None:
+        """16/18-digit 7656119 runs, non-digit userdata children and prefixed userdata stay unchanged."""
+        home_re = launch.home_pattern(self.home)
+        sixteen = "7656119012345678"
+        eighteen_tail = f"{FAKE_STEAM_ID}0"
+        eighteen_head = f"7{FAKE_STEAM_ID}"
+        samples = (
+            sixteen,
+            f"id_{sixteen}.log",
+            eighteen_tail,
+            f"id_{eighteen_tail}.log",
+            eighteen_head,
+            "STEAM_9:1:5",
+            "xSTEAM_0:1:5",
+            "userdata/abc",
+            "~/.steam/root/userdata/anonymous/config",
+            r"C:\Steam\userdata\shared\config",
+            r"C:\\Steam\\userdata\\default\\config",
+            "myuserdata/123",
+            "_userdata/123",
+            r"C:\myuserdata\123\config",
+        )
+        for sample in samples:
+            with self.subTest(sample=sample):
+                self.assertEqual(launch.mask(sample, home_re), sample)
+        for run in (sixteen, eighteen_tail, eighteen_head):
+            self.assertIsNone(launch.STEAM_ID64.search(run), run)
+
     def test_planted_bytecode_is_ignored(self) -> None:
         """A planted unchecked-hash pyc runs in a plain import but not under source_only_imports."""
         core = self.src / "ge_mcp" / "tools" / "core.py"
@@ -1176,6 +1237,26 @@ class Boundary(Fixture):
         for sample in ("id STEAM_9:1:5.", "id U:1:5.", "number 7656119012345678."):
             with self.subTest(sample=sample):
                 self.assertEqual(launch.mask(sample, home_re), sample)
+
+    def test_mask_steam_id_and_userdata_boundaries(self) -> None:
+        """SteamID64 matches at string ends; userdata masks 1-10 digits after home sub and skips 11 digits."""
+        home_re = launch.home_pattern(self.home)
+        ten = "4294967295"
+        eleven = "12345678901"
+        self.assertEqual(launch.mask(f"{FAKE_STEAM_ID} end", home_re), "<steam-id> end")
+        self.assertEqual(launch.mask(f"start {FAKE_STEAM_ID}", home_re), "start <steam-id>")
+        self.assertEqual(launch.mask(FAKE_STEAM_ID, home_re), "<steam-id>")
+        self.assertIsNotNone(launch.STEAM_ID64.search(FAKE_STEAM_ID))
+        self.assertEqual(launch.mask("userdata/0/config", home_re), "userdata/<steam-id>/config")
+        self.assertEqual(launch.mask(f"userdata/{ten}/config", home_re), "userdata/<steam-id>/config")
+        self.assertEqual(launch.mask(f"userdata/{ten}", home_re), "userdata/<steam-id>")
+        self.assertEqual(launch.mask(f"userdata/{eleven}/config", home_re), f"userdata/{eleven}/config")
+        self.assertEqual(
+            launch.mask(f"userdata/{ten}/{eleven} userdata/{eleven}/x", home_re),
+            f"userdata/<steam-id>/{eleven} userdata/{eleven}/x",
+        )
+        userdata_home = launch.home_pattern(pathlib.PurePosixPath("/home/userdata"))
+        self.assertEqual(launch.mask("/home/userdata/123/repo", userdata_home), "~/123/repo")
 
     def test_setup_skip_restores_interpreter_state_and_tempdir(self) -> None:
         """A skipTest in Fixture.setUp still restores sys.dont_write_bytecode, sys.path and removes self.tmp."""
