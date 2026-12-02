@@ -49,15 +49,15 @@ FLOW_PLAIN = r"""(?:[^\s\-?:,\[\]{}#&*!|>'"%@`]|[-?:](?=[^\s,\[\]{}]))(?:[^:,\[\
 FLOW_ITEM = rf"(?:{SQ}|{DQ}|{FLOW_PLAIN})"
 VALUE = rf"(?:{SQ}|{DQ}|\[\s*(?:{FLOW_ITEM}\s*(?:,\s*{FLOW_ITEM}\s*)*)?\]|\{{\s*\}}|{PLAIN})"
 KEY = r"""(?:(?!uses:)[A-Za-z0-9_-]+|'(?!uses')[A-Za-z0-9_-]+'|"(?!uses")[A-Za-z0-9_-]+")"""
-NODE = re.compile(rf"^ *(?:-\s+)*(?:{KEY}:(?:\s+{VALUE})?|{VALUE})(?:\s+#.*)?\s*$")
+NODE = re.compile(rf"^ *(?:-\s+)*(?:{KEY}:(?:\s+{VALUE})?|{VALUE})(?:\s+#.*)?\s*")
 BLOCK_HEADER = r"[|>](?:[1-9][+-]?|[+-][1-9]?)?"
 BLOCK = re.compile(
-    rf"^ *(?:-\s+)*(?!uses:)(?P<key>[A-Za-z0-9_-]+):\s+(?:[!&]\S*\s+)*(?P<header>{BLOCK_HEADER})(?:\s+#.*)?\s*$"
+    rf"^ *(?:-\s+)*(?!uses:)(?P<key>[A-Za-z0-9_-]+):\s+(?:[!&]\S*\s+)*(?P<header>{BLOCK_HEADER})(?:\s+#.*)?\s*"
 )
 OPENERS = re.compile(r"""['"\[{]""")
 QUOTE = re.compile(r"""['"]""")
 SEGMENT = r"[A-Za-z0-9_-][A-Za-z0-9_.-]*"
-LOCAL = re.compile(rf"^\./\.github/(?:actions/{SEGMENT}(?:/{SEGMENT})*|workflows/{SEGMENT}\.ya?ml)$")
+LOCAL = re.compile(rf"^\./\.github/(?:actions/{SEGMENT}(?:/{SEGMENT})*|workflows/{SEGMENT}\.ya?ml)")
 COMMENT = re.compile(r"^\s*#")
 MAX_FILES = 64
 MAX_LINES = 5000
@@ -135,7 +135,7 @@ def line_fault(lines: list[str], index: int, closed: bool) -> bool:
     if COMMENT.match(line):
         if closed or not QUOTE.search(line):
             return False
-    elif closed and (NODE.match(line) or BLOCK.match(line)):
+    elif closed and (NODE.fullmatch(line) or BLOCK.fullmatch(line)):
         return False
     if unsupported_uses(line):
         return True
@@ -146,7 +146,7 @@ def line_fault(lines: list[str], index: int, closed: bool) -> bool:
 def ref_fault(ref: str, rest: str) -> str | None:
     """Return why the reference of one `uses:` line is refused, or None when it passes."""
     if ref.startswith("./"):
-        return None if LOCAL.match(ref) else f"{ref} is a local action outside .github/actions and .github/workflows"
+        return None if LOCAL.fullmatch(ref) else f"{ref} is a local action outside .github/actions and .github/workflows"
     if not PINNED.fullmatch(ref):
         return f"{ref} is not pinned to a full commit id"
     if not VERSION_COMMENT.fullmatch(rest):
@@ -174,11 +174,11 @@ def pin_faults(text: str, name: str) -> tuple[list[str], int]:
             continue
         if line_fault(lines, number - 1, closed):
             faults.append(f"{name}:{number}: unsupported uses form; write `uses: owner/repo@<commit>  # v<version>`")
-        block = BLOCK.match(line) if closed else None
+        block = BLOCK.fullmatch(line) if closed else None
         if block is not None:
             step = next((int(ch) for ch in block["header"] if ch.isdigit()), 0)
             skip = body_end(lines, number, block.start("key"), step)
-        elif closed and not COMMENT.match(line) and not NODE.match(line) and OPENERS.search(line):
+        elif closed and not COMMENT.match(line) and not NODE.fullmatch(line) and OPENERS.search(line):
             closed = False
     return faults, count
 
