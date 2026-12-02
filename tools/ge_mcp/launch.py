@@ -18,8 +18,10 @@ read-only boundary is the tool set this launcher registers:
 - ``viewport_screenshot`` fixed to render mode (with its target path mapped to
   a Wine drive path under Proton), ``get_events`` fixed to ``clear=False``,
   and ``terrain_stats`` bounded to ``step >= 0.5``;
-- every text result, error and JSON report masked: home folder -> ``~``,
-  Steam ids -> ``<steam-id>``.
+- synchronous tools dispatched on at most ``TOOL_WORKERS`` worker threads so
+  the asyncio loop stays responsive while a bridge call waits;
+- every text result, validation error, tool error and JSON report masked:
+  home folder -> ``~``, Steam ids -> ``<steam-id>``.
 
 Before import, the git-ignored checkout under ``.cache/ge-mcp/src`` must
 match ``tools/ge_mcp/pin.json`` byte for byte, and upstream modules load
@@ -29,6 +31,8 @@ from source only (no ``__pycache__`` bytecode read or written). See
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
 import contextlib
 import ctypes
 import functools
@@ -132,6 +136,12 @@ SHOT_LOCK = "mcp_screenshot.fae.lock"
 SHOT_BUSY = "[ERR] fae launcher: screenshot busy: "
 SHOT_LOCK_ERR = "[ERR] fae launcher: cannot take the screenshot lock: "
 SHOT_WINE_ERR = "[ERR] fae launcher: the screenshot target has no Wine drive path"
+SHOT_PREFIX_ERR = (
+    "[ERR] fae launcher: no Wine prefix found above FAE_GE_APPDATA; "
+    "set it to the AppData path under the prefix's drive_c, not a link to it from outside"
+)
+# HISS-06 scalar upper bound on the worker pool running synchronous tools off the event loop.
+TOOL_WORKERS = 4
 
 
 class LaunchError(Exception):
@@ -403,12 +413,16 @@ def _open_lock_fd(path: Path) -> int:
 def exclusive_lock(
     path: Path, wait_s: float, sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic
 ) -> Iterator[None]:
-    """Hold an exclusive cross-process lock on path for the block; wait up to wait_s.
+    """Hold an exclusive lock on path across processes and threads; wait up to wait_s.
 
     The lock file is created 0600 on POSIX, never followed through a symlink
-    or reparse point, never deleted, and must be a regular file. Raises
-    LockBusy when another process holds it for the whole wait (wait_s 0 = one
-    try), OSError when it cannot be opened or locked.
+    or reparse point, never deleted, and must be a regular file. Every call
+    opens its own descriptor: POSIX flock(2) treats separately opened file
+    descriptors independently even within one process, and Win32 LockFile
+    keeps a region locked against a second handle of the same process, so
+    two threads exclude each other without an extra in-process lock. Raises
+    LockBusy when held for the whole wait (wait_s 0 = one try), OSError when
+    it cannot be opened or locked.
     """
     fd = _open_lock_fd(path)
     try:
@@ -633,16 +647,22 @@ def wine_path(host: Path, prefix: Path | None) -> str | None:
     return None if _unsafe_wine(result) else result
 
 
-def shot_bridge(original: Callable, appdata: Path, prefix: Path | None) -> Callable:
+def shot_bridge(
+    original: Callable, appdata: Path, prefix: Path | None, *, native: bool = os.name == "nt"
+) -> Callable:
     """Wrap an upstream bridge: rewrite the renderScreenshot host path to its Wine drive path."""
     shot = appdata / SHOT_FILE
     host_shot = str(shot).replace("\\", "/")
     needle = f'renderScreenshot("{host_shot}"'
 
     def bridge(code, *args, **kwargs):
-        """Pass calls through on native Windows; under Wine rewrite the screenshot path or refuse."""
-        if prefix is None or not isinstance(code, str) or needle not in code:
+        """Pass non-screenshot or native Windows calls through; under Wine rewrite the path or refuse."""
+        if not isinstance(code, str) or needle not in code:
             return original(code, *args, **kwargs)
+        if prefix is None:
+            if native:
+                return original(code, *args, **kwargs)
+            return {"ok": False, "result": SHOT_PREFIX_ERR}
         mapped = wine_path(shot, prefix)
         if mapped is None:
             return {"ok": False, "result": SHOT_WINE_ERR}
@@ -809,6 +829,44 @@ def build(tools: dict[str, Callable], prefix, home: Path, root: Path, *, shot_lo
     return {name: masked(fn, home_re) for name, fn in guarded.items()}
 
 
+def masking_server(base: type, home_re: re.Pattern[str]) -> type:
+    """Return a subclass of base whose call_tool masks every raised error text."""
+
+    class MaskingServer(base):
+        """Server subclass masking exceptions raised before or outside tool wrappers."""
+
+        async def call_tool(self, name, arguments):
+            """Await super().call_tool and re-raise any Exception as a masked RuntimeError."""
+            try:
+                return await super().call_tool(name, arguments)
+            except Exception as exc:  # noqa: BLE001 - mask validation and dispatch errors before MCP serialises them
+                raise RuntimeError(mask(str(exc), home_re)) from None
+
+    return MaskingServer
+
+
+def _async_tool(fn: Callable, executor) -> Callable:
+    """Wrap one sync tool in a coroutine running fn in executor."""
+
+    @functools.wraps(fn)
+    async def adapter(*args, **kwargs):
+        """Await fn in executor.
+
+        A cancelled request cancels the awaiting future only; a running worker
+        keeps going, so the lock it holds stays held until the call returns
+        (a still-queued call never starts).
+        """
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(executor, functools.partial(fn, *args, **kwargs))
+
+    return adapter
+
+
+def async_tools(tools: dict[str, Callable], executor) -> dict[str, Callable]:
+    """Wrap tools in async executor adapters; a cancelled request leaves any running worker's lock held until return."""
+    return {name: _async_tool(fn, executor) for name, fn in tools.items()}
+
+
 def register(server, tools: dict[str, Callable], annotations) -> list[str]:
     """Register exactly the allow-list on server; refuse any other tool set."""
     extra, missing = sorted(set(tools) - set(ALLOW)), sorted(set(ALLOW) - set(tools))
@@ -848,21 +906,30 @@ def main() -> int:
     from mcp.types import ToolAnnotations
 
     with source_only_imports():
+        executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=TOOL_WORKERS, thread_name_prefix="ge-mcp-tool"
+        )
         try:
-            tools, _ = load_tools(CHECKOUT, ALLOW)
-            prefix, lock = find_prefix(appdata), appdata / MAILBOX_LOCK
-            patch_bridges(
-                upstream_bridge(CHECKOUT),
-                lambda original: scene_bridge(
-                    shot_bridge(mailbox_bridge(original, lock), appdata, prefix), prefix, home, ROOT
-                ),
-            )
-            server = FastMCP("ge-mcp")
-            hints = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
-            register(server, build(tools, prefix, home, ROOT, shot_lock=appdata / SHOT_LOCK), hints)
-        except LaunchError as exc:
-            return _fail(exc, home)
-        server.run(transport="stdio")
+            try:
+                tools, _ = load_tools(CHECKOUT, ALLOW)
+                prefix, lock = find_prefix(appdata), appdata / MAILBOX_LOCK
+                patch_bridges(
+                    upstream_bridge(CHECKOUT),
+                    lambda original: scene_bridge(
+                        shot_bridge(mailbox_bridge(original, lock), appdata, prefix), prefix, home, ROOT
+                    ),
+                )
+                server = masking_server(FastMCP, home_pattern(home))("ge-mcp")
+                hints = ToolAnnotations(
+                    readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False
+                )
+                built = build(tools, prefix, home, ROOT, shot_lock=appdata / SHOT_LOCK)
+                register(server, async_tools(built, executor), hints)
+            except LaunchError as exc:
+                return _fail(exc, home)
+            server.run(transport="stdio")
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
     return 0
 
 

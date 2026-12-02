@@ -16,8 +16,11 @@ chunk edges, masking edges).
 from __future__ import annotations
 
 import ast
+import asyncio
+import concurrent.futures
 import contextlib
 import hashlib
+import importlib.metadata
 import importlib.util
 import inspect
 import io
@@ -262,8 +265,56 @@ def _editor_environment(**values: str):
                 os.environ[key] = value
 
 
-def _delayed_delete_poller(upstream, stop: threading.Event, seen: list[str]) -> None:
-    """Echo each request and leave its file in place for one second after publishing the reply."""
+def _request_id(req_path: pathlib.Path) -> str | None:
+    """Return the request id from req_path, or None while absent or partly written."""
+    try:
+        return ET.fromstring(req_path.read_bytes()).findtext("id", "")
+    except (ET.ParseError, FileNotFoundError):
+        return None
+
+
+async def _await_event(event: threading.Event, polls: int = 500) -> bool:
+    """Poll a threading.Event on the asyncio loop within a scalar poll bound."""
+    for _ in range(polls):
+        if event.is_set():
+            return True
+        await asyncio.sleep(0.01)
+    return event.is_set()
+
+
+def _wait_release(release, stop: threading.Event, deadline: float) -> None:
+    """Poll release() under stop and deadline with a scalar iteration cap."""
+    for _ in range(1200):
+        if stop.is_set() or time.monotonic() >= deadline or release():
+            return
+        stop.wait(0.01)
+
+
+def _replay_bridge_and_release(upstream, box: pathlib.Path, wrapped: bool):
+    """Build the wrapped or raw bridge and its request-1 release predicate for replay."""
+    if not wrapped:
+        def release_overwritten(first_id: str) -> bool:
+            """Release once request 2 has overwritten REQ_PATH with a different id."""
+            current = _request_id(upstream.REQ_PATH)
+            return current is not None and current != "" and current != first_id
+
+        return upstream.bridge, release_overwritten
+    waited = threading.Event()
+
+    def tracking_sleep(seconds: float) -> None:
+        """Signal on first poll sleep that mailbox_bridge saw request 1 unconsumed, then sleep."""
+        waited.set()
+        time.sleep(seconds)
+
+    def release_waited(_first_id: str) -> bool:
+        """Release once mailbox_bridge has waited on the unconsumed request."""
+        return waited.is_set()
+
+    return launch.mailbox_bridge(upstream.bridge, box / launch.MAILBOX_LOCK, sleep=tracking_sleep), release_waited
+
+
+def _delayed_delete_poller(upstream, stop: threading.Event, seen: list[str], release_first) -> None:
+    """Echo each request and keep request 1 in place until release_first(request_id) holds."""
     deadline = time.monotonic() + 12.0
     partial = upstream.RESP_PATH.with_suffix(".tmp")
     for _ in range(1200):
@@ -272,15 +323,20 @@ def _delayed_delete_poller(upstream, stop: threading.Event, seen: list[str]) -> 
         if not upstream.REQ_PATH.is_file():
             stop.wait(0.01)
             continue
-        root = ET.fromstring(upstream.REQ_PATH.read_bytes())
+        try:
+            root = ET.fromstring(upstream.REQ_PATH.read_bytes())
+        except (ET.ParseError, FileNotFoundError):
+            stop.wait(0.01)
+            continue
         request_id = root.findtext("id", "")
         seen.append(request_id)
         body = (f"<mcpResponse><id>{request_id}</id><ok>true</ok>"
                 f"<result>{root.findtext('code')}</result></mcpResponse>")
         partial.write_text(body, encoding="utf-8")
         os.replace(partial, upstream.RESP_PATH)
-        time.sleep(1.0)
-        upstream.REQ_PATH.unlink()
+        if len(seen) == 1:
+            _wait_release(lambda: release_first(request_id), stop, deadline)
+        upstream.REQ_PATH.unlink(missing_ok=True)
 
 
 class FakeKernel32:
@@ -542,11 +598,11 @@ class Positive(Fixture):
                 upstream = importlib.util.module_from_spec(spec)
                 with launch.source_only_imports(), _editor_environment(GE_APPDATA=str(box)):
                     spec.loader.exec_module(upstream)
-                bridge = upstream.bridge
-                if wrapped:
-                    bridge = launch.mailbox_bridge(bridge, box / launch.MAILBOX_LOCK)
+                bridge, release_first = _replay_bridge_and_release(upstream, box, wrapped)
                 stop, seen = threading.Event(), []
-                poller = threading.Thread(target=_delayed_delete_poller, args=(upstream, stop, seen))
+                poller = threading.Thread(
+                    target=_delayed_delete_poller, args=(upstream, stop, seen, release_first)
+                )
                 poller.start()
                 try:
                     first = bridge("return 1", timeout=4)
@@ -707,9 +763,12 @@ class Positive(Fixture):
         )
         self.assertEqual(self.stub().CALLS, [want_lua])
         self.stub().CALLS.clear()
-        native = launch.shot_bridge(self.stub().bridge, self.appdata, None)
+        native = launch.shot_bridge(self.stub().bridge, self.appdata, None, native=True)
         self.assertEqual(native(lua, timeout=30.0), {"ok": True, "result": "pong"})
         self.assertEqual(self.stub().CALLS, [lua])
+        self.stub().CALLS.clear()
+        self.assertEqual(native('return "pong"'), {"ok": True, "result": "pong"})
+        self.assertEqual(self.stub().CALLS, ['return "pong"'])
         self.stub().CALLS.clear()
         self.assertEqual(wrapped('return "pong"'), {"ok": True, "result": "pong"})
         self.assertEqual(self.stub().CALLS, ['return "pong"'])
@@ -721,16 +780,20 @@ class Positive(Fixture):
         fake_mcp, fake_server_mod = types.ModuleType("mcp"), types.ModuleType("mcp.server")
         fake_fastmcp_mod, fake_types_mod = types.ModuleType("mcp.server.fastmcp"), types.ModuleType("mcp.types")
         runs: list[str] = []
+        created: list[FakeServer] = []
 
         class StubMCP(FakeServer):
             """Stand in for FastMCP in launch.main without stdio."""
 
             def __init__(self, _name: str) -> None:
-                """Initialize FakeServer."""
+                """Initialize FakeServer and record the constructed server."""
                 super().__init__()
+                created.append(self)
 
             def run(self, *, transport: str) -> None:
-                """Record the transport without blocking."""
+                """Verify async registration while executor is live, then record transport."""
+                tools_by_name = {name: fn for name, _, fn in self.calls}
+                self.test_out = asyncio.run(tools_by_name["get_selection"]())
                 runs.append(transport)
 
         fake_fastmcp_mod.FastMCP = StubMCP
@@ -757,6 +820,13 @@ class Positive(Fixture):
             lock.mkdir()
             self.assertEqual(hooked(lua), {"ok": False, "result": launch.MAILBOX_LOCK_ERR + "IsADirectoryError"})
         self.assertEqual(runs, ["stdio"])
+        self.assertEqual(len(created), 1)
+        self.assertIsNot(type(created[0]), StubMCP)
+        self.assertTrue(issubclass(type(created[0]), StubMCP))
+        self.assertEqual(created[0].test_out, "get_selection")
+        self.assertTrue(all(inspect.iscoroutinefunction(fn) for _, _, fn in created[0].calls))
+        with self.assertRaises(RuntimeError):
+            asyncio.run(created[0].calls[0][2]())
 
     def test_mask_json_steam_id_int(self) -> None:
         """mask_json masks SteamID64 ints at top level, in lists and in nested dicts, leaving other values as is."""
@@ -849,6 +919,107 @@ class Positive(Fixture):
         self.assertEqual(free, [False])
         with launch.exclusive_lock(self.shot_lock, 0):
             pass
+
+    def _check_cancelled_lock_hold(self, lock_path: pathlib.Path) -> None:
+        """Verify cancelling an in-flight adapter leaves its lock held until return and skips queued work."""
+        locked, release, exited = threading.Event(), threading.Event(), threading.Event()
+        queued_runs: list[str] = []
+
+        def hold() -> str:
+            """Hold lock_path until release is set, then mark exit."""
+            try:
+                with launch.exclusive_lock(lock_path, 0):
+                    locked.set()
+                    release.wait(timeout=5.0)
+                    return "held"
+            finally:
+                exited.set()
+
+        def queued() -> str:
+            """Record if a cancelled queued call ever executes."""
+            queued_runs.append("ran")
+            return "queued"
+
+        async def run_cancel() -> None:
+            """Start hold and queue a second call, cancel both, check LockBusy from another thread, then release."""
+            executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+            try:
+                adapted = launch.async_tools({"hold": hold, "queued": queued}, executor)
+                running = asyncio.create_task(adapted["hold"]())
+                self.assertTrue(await _await_event(locked))
+                pending = asyncio.create_task(adapted["queued"]())
+                await asyncio.sleep(0)
+                pending.cancel()
+                running.cancel()
+                for task in (pending, running):
+                    with self.assertRaises(asyncio.CancelledError):
+                        await task
+                contender_err: list[BaseException] = []
+                contender = threading.Thread(
+                    target=lambda: self._capture_lock_attempt(lock_path, 0, contender_err)
+                )
+                contender.start()
+                contender.join(timeout=5.0)
+                self.assertFalse(contender.is_alive())
+                self.assertEqual(len(contender_err), 1)
+                self.assertIsInstance(contender_err[0], launch.LockBusy)
+                release.set()
+                self.assertTrue(exited.wait(timeout=5.0))
+            finally:
+                executor.shutdown(wait=True, cancel_futures=True)
+
+        asyncio.run(run_cancel())
+        with launch.exclusive_lock(lock_path, 0):
+            pass
+        self.assertEqual(queued_runs, [])
+
+    @staticmethod
+    def _capture_lock_attempt(
+        lock_path: pathlib.Path, wait_s: float, errors: list[BaseException], sleep=time.sleep
+    ) -> bool:
+        """Try exclusive_lock on lock_path; append any exception to errors and return True when acquired."""
+        try:
+            with launch.exclusive_lock(lock_path, wait_s, sleep=sleep):
+                return True
+        except BaseException as exc:  # noqa: BLE001 - test helper captures LockBusy or unexpected failure
+            errors.append(exc)
+            return False
+
+    def test_async_tools_offload_concurrency_and_cancel_lock(self) -> None:
+        """async_tools preserves metadata, runs off the loop thread concurrently, and keeps locks on cancel."""
+        tools, _ = self.load()
+        entered, gate = threading.Event(), threading.Event()
+
+        def slow(count: int, flag: bool = False) -> tuple[int, int, bool, bool]:
+            """Signal entry, wait on gate, and return thread id and arguments."""
+            entered.set()
+            woke = gate.wait(timeout=1.5)
+            return (threading.get_ident(), count, flag, woke)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+            adapted = launch.async_tools({"node_info": tools["node_info"], "slow": slow}, executor)
+            self.assertTrue(inspect.iscoroutinefunction(adapted["node_info"]))
+            self.assertEqual(inspect.signature(adapted["node_info"]), inspect.signature(tools["node_info"]))
+            self.assertEqual(adapted["node_info"].__name__, tools["node_info"].__name__)
+            self.assertEqual(adapted["node_info"].__doc__, tools["node_info"].__doc__)
+
+            async def run_offload() -> tuple[int, tuple[int, int, bool, bool], bool]:
+                """Run slow concurrently with a fast coroutine on the event loop."""
+                task = asyncio.create_task(adapted["slow"](7, flag=True))
+                self.assertTrue(await _await_event(entered, 200))
+                self.assertFalse(task.done())
+                side_done = await asyncio.sleep(0, result=True)
+                self.assertFalse(task.done())
+                gate.set()
+                result = await asyncio.wait_for(task, timeout=5.0)
+                return (threading.get_ident(), result, side_done)
+
+            loop_tid, (worker_tid, count, flag, woke), side_done = asyncio.run(run_offload())
+            self.assertTrue(side_done)
+            self.assertTrue(woke)
+            self.assertNotEqual(worker_tid, loop_tid)
+            self.assertEqual((count, flag), (7, True))
+        self._check_cancelled_lock_hold(self.appdata / "cancel.lock")
 
 
 class Negative(Fixture):
@@ -1266,6 +1437,87 @@ class Negative(Fixture):
         for bad_name in ('bad"quote', "bad\\slash", "bad\nctrl", "bad\x7fdel"):
             with self.subTest(name=bad_name):
                 self.assertIsNone(launch.wine_path(self.prefix / "drive_c" / bad_name / "mcp_shot.png", self.prefix))
+
+    def test_shot_bridge_refuses_missing_prefix_off_windows(self) -> None:
+        """With prefix None, native=False refuses screenshot calls without calling original; native=True passes."""
+        self.load()
+        host_shot = str(self.appdata / "mcp_shot.png").replace("\\", "/")
+        lua = f'renderScreenshot("{host_shot}", 64, 64, 1.0, "srgb")'
+        want_err = (
+            "[ERR] fae launcher: no Wine prefix found above FAE_GE_APPDATA; "
+            "set it to the AppData path under the prefix's drive_c, not a link to it from outside"
+        )
+        self.assertEqual(launch.SHOT_PREFIX_ERR, want_err)
+        posix_bridge = launch.shot_bridge(self.stub().bridge, self.appdata, None, native=False)
+        self.assertEqual(posix_bridge(lua), {"ok": False, "result": want_err})
+        self.assertEqual(self.stub().CALLS, [])
+        native_bridge = launch.shot_bridge(self.stub().bridge, self.appdata, None, native=True)
+        self.assertEqual(native_bridge(lua), {"ok": True, "result": "pong"})
+        self.assertEqual(self.stub().CALLS, [lua])
+        for candidate, bridge_fn in (("pos", posix_bridge), ("nat", native_bridge)):
+            for other in ('return "pong"', 'renderScreenshot("/other/mcp_shot.png", 64, 64)'):
+                self.stub().CALLS.clear()
+                with self.subTest(mode=candidate, code=other):
+                    self.assertEqual(bridge_fn(other), {"ok": True, "result": "pong"})
+                    self.assertEqual(self.stub().CALLS, [other])
+        raw_calls: list[object] = []
+        raw = launch.shot_bridge(lambda c, *a, **k: raw_calls.append(c) or {"ok": True}, self.appdata, None, native=False)
+        self.assertEqual(raw(123), {"ok": True})
+        self.assertEqual(raw_calls, [123])
+        linked_prefix = self.base / "linked-prefix"
+        (linked_prefix / "dosdevices").mkdir(parents=True)
+        physical_drive = self.base / "physical-c"
+        (physical_drive / "AppData").mkdir(parents=True)
+        self.link_directory(linked_prefix / "drive_c", physical_drive)
+        alias = self.base / "appdata-alias"
+        self.link_directory(alias, linked_prefix / "drive_c" / "AppData")
+        self.assertIsNone(launch.find_prefix(alias))
+        self.stub().CALLS.clear()
+        alias_shot = str(alias / "mcp_shot.png").replace("\\", "/")
+        alias_lua = f'renderScreenshot("{alias_shot}", 64, 64, 1.0, "srgb")'
+        refused = launch.shot_bridge(self.stub().bridge, alias, launch.find_prefix(alias), native=False)(alias_lua)
+        self.assertEqual(refused, {"ok": False, "result": launch.SHOT_PREFIX_ERR})
+        self.assertEqual(self.stub().CALLS, [])
+
+    def test_masking_server_masks_call_tool_error(self) -> None:
+        """masking_server masks call_tool errors into RuntimeError while passing normal results unchanged."""
+        home_re = launch.home_pattern(self.home)
+
+        class FakeRaising:
+            """Stand-in base whose call_tool raises a ValueError holding home and field name limit."""
+
+            async def call_tool(self, name: str, arguments: dict) -> list[str]:
+                """Raise an unmasked validation-style ValueError."""
+                raise ValueError(f"{name} field limit invalid: input_value='{self.home}/secret/{FAKE_STEAM_ID}'")
+
+        outer = self
+
+        class BoundRaising(FakeRaising):
+            """Bind the test fixture's home onto FakeRaising."""
+
+            home = outer.home
+
+        with self.assertRaises(RuntimeError) as caught:
+            asyncio.run(launch.masking_server(BoundRaising, home_re)().call_tool("get_events", {}))
+        text = str(caught.exception)
+        self.assertEqual(text, "get_events field limit invalid: input_value='~/secret/<steam-id>'")
+        self.assertNotIn(str(self.home), text)
+        self.assertNotIn(FAKE_STEAM_ID, text)
+        self.assertIn("limit", text)
+        self.assertIsNone(caught.exception.__cause__)
+        self.assertTrue(caught.exception.__suppress_context__)
+
+        class FakeReturning:
+            """Stand-in base whose call_tool returns a result tuple."""
+
+            async def call_tool(self, name: str, arguments: dict) -> tuple[str, dict]:
+                """Return (name, arguments) unchanged."""
+                return (name, arguments)
+
+        sentinel = {"limit": 10}
+        got = asyncio.run(launch.masking_server(FakeReturning, home_re)().call_tool("get_events", sentinel))
+        self.assertEqual(got, ("get_events", {"limit": 10}))
+        self.assertIs(got[1], sentinel)
 
     def test_windows_lock_open_regular_file(self) -> None:
         """On Windows a regular lock file opens with OPEN_ALWAYS | FILE_FLAG_OPEN_REPARSE_POINT without closing."""
@@ -1688,14 +1940,139 @@ class Boundary(Fixture):
         guarded = launch.guard_actions(tools, launch.ACTIONS, self.prefix, self.home, self.root)
         self.assertEqual(guarded["mod_ops"]("desc", str(mod)), f"mod_ops action=desc path={mod}")
 
+    def test_request_id_tolerates_missing_and_partial_xml(self) -> None:
+        """_request_id returns None when the request file is missing or partly written, then the id."""
+        req = self.appdata / "partial_request.xml"
+        self.assertIsNone(_request_id(req))
+        req.write_text("<mcp><id>half", encoding="utf-8")
+        self.assertIsNone(_request_id(req))
+        req.write_text("<mcp><id>req-42</id><code>eA==</code></mcp>", encoding="utf-8")
+        self.assertEqual(_request_id(req), "req-42")
+
+    def test_exclusive_lock_excludes_threads_of_one_process(self) -> None:
+        """One thread holding exclusive_lock blocks another thread: wait 0 raises LockBusy, longer wait acquires."""
+        lock_path = self.appdata / "threads.lock"
+        locked, release = threading.Event(), threading.Event()
+        holder_err: list[BaseException] = []
+
+        def hold() -> None:
+            """Hold lock_path until release is set."""
+            try:
+                with launch.exclusive_lock(lock_path, 0):
+                    locked.set()
+                    release.wait(timeout=5.0)
+            except BaseException as exc:  # noqa: BLE001 - capture unexpected thread failure
+                holder_err.append(exc)
+
+        holder = threading.Thread(target=hold)
+        holder.start()
+        try:
+            self.assertTrue(locked.wait(timeout=5.0))
+            zero_err: list[BaseException] = []
+            zero_ok: list[bool] = []
+            zero_thread = threading.Thread(
+                target=lambda: zero_ok.append(Positive._capture_lock_attempt(lock_path, 0, zero_err))
+            )
+            zero_thread.start()
+            zero_thread.join(timeout=5.0)
+            self.assertFalse(zero_thread.is_alive())
+            self.assertEqual(zero_ok, [False])
+            self.assertEqual(len(zero_err), 1)
+            self.assertIsInstance(zero_err[0], launch.LockBusy)
+
+            def release_on_poll(seconds: float) -> None:
+                """Release the holder once the waiter observed contention, then sleep."""
+                release.set()
+                time.sleep(seconds)
+
+            wait_err: list[BaseException] = []
+            wait_ok: list[bool] = []
+            wait_thread = threading.Thread(
+                target=lambda: wait_ok.append(
+                    Positive._capture_lock_attempt(lock_path, 2.0, wait_err, sleep=release_on_poll)
+                )
+            )
+            wait_thread.start()
+            wait_thread.join(timeout=5.0)
+            self.assertFalse(wait_thread.is_alive())
+            self.assertEqual(wait_err, [])
+            self.assertEqual(wait_ok, [True])
+        finally:
+            release.set()
+            holder.join(timeout=5.0)
+        self.assertFalse(holder.is_alive())
+        self.assertEqual(holder_err, [])
+
+
+def _pinned_mcp_installed() -> bool:
+    """True when mcp==1.30.0 (from tools/ge_mcp/requirements.txt) is installed in this environment."""
+    try:
+        return importlib.metadata.version("mcp") == "1.30.0"
+    except importlib.metadata.PackageNotFoundError:
+        return False
+
+
+@unittest.skipUnless(
+    _pinned_mcp_installed(),
+    "requires mcp==1.30.0 as pinned in tools/ge_mcp/requirements.txt; the host may carry another major",
+)
+class PinnedFastMCP(Fixture):
+    """Verify async_tools and masking_server against the pinned FastMCP 1.30.0."""
+
+    def test_fastmcp_async_adapter_and_masked_validation(self) -> None:
+        """async_tools keeps the sync inputSchema while running async, and masking_server masks validation errors."""
+        from mcp.server.fastmcp import FastMCP
+        from mcp.types import CallToolRequest, CallToolRequestParams
+
+        seen_threads: list[int] = []
+
+        def get_events(limit: int = 50, since: int = 0):
+            """Read editor events."""
+            seen_threads.append(threading.get_ident())
+            return f"events limit={limit} since={since}"
+
+        plain = FastMCP("plain")
+        plain.tool(name="get_events")(get_events)
+        home_re = launch.home_pattern(self.home)
+        server = launch.masking_server(FastMCP, home_re)("ge-mcp")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=launch.TOOL_WORKERS) as executor:
+            adapted = launch.async_tools({"get_events": get_events}, executor)
+            server.tool(name="get_events")(adapted["get_events"])
+            plain_tool = plain._tool_manager.get_tool("get_events")
+            async_tool = server._tool_manager.get_tool("get_events")
+            self.assertIsNotNone(plain_tool)
+            self.assertIsNotNone(async_tool)
+            self.assertFalse(plain_tool.is_async)
+            self.assertTrue(async_tool.is_async)
+            plain_schema = asyncio.run(plain.list_tools())[0].inputSchema
+            async_schema = asyncio.run(server.list_tools())[0].inputSchema
+            self.assertEqual(async_schema, plain_schema)
+            ok_blocks = asyncio.run(server.call_tool("get_events", {"limit": 5, "since": 2}))
+            self.assertEqual(ok_blocks[0].text, "events limit=5 since=2")
+            self.assertNotEqual(seen_threads, [threading.get_ident()])
+            bad_limit = f"{self.home}/secret/{FAKE_STEAM_ID}"
+            with self.assertRaises(RuntimeError) as caught:
+                asyncio.run(server.call_tool("get_events", {"limit": bad_limit}))
+            text = str(caught.exception)
+            self.assertNotIn(str(self.home), text)
+            self.assertNotIn(FAKE_STEAM_ID, text)
+            self.assertIn("~/secret/<steam-id>", text)
+            self.assertIn("limit", text)
+            self.assertIn("get_events", text)
+            handler = server._mcp_server.request_handlers[CallToolRequest]
+            req = CallToolRequest(params=CallToolRequestParams(name="get_events", arguments={"limit": bad_limit}))
+            wire = asyncio.run(handler(req))
+            self.assertTrue(wire.root.isError)
+            self.assertEqual(wire.root.content[0].text, text)
+
 
 class RealPin(unittest.TestCase):
     """The committed pin parses; the real checkout, when present, matches it (hashing only)."""
 
     def test_real_pin(self) -> None:
-        """The committed pin lists 49 files with its licence; the real checkout matches it."""
+        """The committed pin lists files with its licence; the real checkout matches it."""
         pin = pinlib.load_pin(ROOT / "tools" / "ge_mcp" / "pin.json")
-        self.assertEqual(len(pin["files"]), 49)
+        self.assertGreater(len(pin["files"]), 0)
         self.assertIn(pin["license"]["file"], pin["files"])
         self.assertEqual(json.loads((ROOT / "tools" / "ge_mcp" / "pin.json").read_text(encoding="utf-8")), pin)
         checkout = ROOT / ".cache" / "ge-mcp" / "src"

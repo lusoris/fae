@@ -258,6 +258,9 @@ Steam3 (`\[U:1:\d+\]`) — become `<steam-id>`
 `test_mask_steam_id64_upper_bound`,
 `test_mask_steam_id64_upper_prefix_requires_17_digits`,
 `test_masked_error_hides_home`).
+Argument validation errors raised before a tool runs are masked the same way
+(`test_masking_server_masks_call_tool_error`,
+`test_fastmcp_async_adapter_and_masked_validation`).
 The public individual desktop range is `76561197960265728` through
 `76561202255233023`, from `(1 << 56) | (1 << 52) | (1 << 32)` plus a 32-bit
 account ID (`test_steam_id64_public_individual_range_constants`).
@@ -289,7 +292,13 @@ after `userdata`.
 | `traffic_ops` | traffic | traffic splines | actions `list`, `validate` only |
 | `mod_ops` | assets | `modDesc.xml` and its file references | actions `desc`, `validate`, `placeable_validate` only; a given `path` must lie inside the checkout; an empty `path` is refused (`test_empty_mod_path_never_reaches_upstream`), and for `desc` and `validate` the folder's `modDesc.xml` must resolve inside the checkout too (`test_moddesc_symlink_out_of_root_is_refused`) |
 | `read_log` | vision | `editor_log.txt` | masked |
-| `viewport_screenshot` | vision | engine render of the viewport | `mode` forced to `render`, one call at a time across launchers, render target rewritten to its Wine drive path under Proton (`test_viewport_fixed_to_render`, `test_screenshot_holds_its_lock_for_the_whole_call`, `test_wine_path_and_shot_bridge_rewrite`) |
+| `viewport_screenshot` | vision | engine render of the viewport | `mode` forced to `render`, one call at a time across launchers, render target rewritten to its Wine drive path under Proton and refused outside Windows without a Wine prefix (`test_viewport_fixed_to_render`, `test_screenshot_holds_its_lock_for_the_whole_call`, `test_wine_path_and_shot_bridge_rewrite`, `test_shot_bridge_refuses_missing_prefix_off_windows`) |
+
+**Worker threads.** Tools run through `async_tools` on at most `TOOL_WORKERS`
+(4) worker threads, so the server keeps answering while a tool waits, and the
+cross-launcher locks also exclude threads of one launcher
+(`test_async_tools_offload_concurrency_and_cancel_lock`,
+`test_exclusive_lock_excludes_threads_of_one_process`).
 
 **Scene-file hook.** `i3d_query` and `audit_ops` (`file_refs`, `textures`)
 read the saved scene file. They first ask the editor for the scene
@@ -338,9 +347,13 @@ Proton (`prefix` found), `shot_bridge` rewrites that Linux host path in the
 `renderScreenshot` call to its longest-matching `<LETTER>:/...` Wine drive path
 from `<prefix>/dosdevices`, refusing without calling the editor when no drive
 maps the target or the path holds `"`, `\` or a control character; on native
-Windows (`prefix` is `None`) calls pass unchanged, and the host path stays what
-upstream polls and reads (`test_wine_path_and_shot_bridge_rewrite`,
-`test_shot_bridge_refuses_unmapped_or_unsafe_target`). The launcher holds a
+Windows (`prefix` is `None` with `native=True`) calls pass unchanged, and the
+host path stays what upstream polls and reads
+(`test_wine_path_and_shot_bridge_rewrite`,
+`test_shot_bridge_refuses_unmapped_or_unsafe_target`). Outside Windows, when
+no Wine prefix is found above `FAE_GE_APPDATA` (such as an alias outside the
+prefix into a symlinked `drive_c`), `shot_bridge` refuses without calling the
+editor (`test_shot_bridge_refuses_missing_prefix_off_windows`). The launcher holds a
 second lock, `mcp_screenshot.fae.lock` next to the mailbox lock, around the
 whole call, so two launchers never read each other's image
 (`test_screenshot_holds_its_lock_for_the_whole_call`). It is its own file
