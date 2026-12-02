@@ -10,7 +10,9 @@ sha256 value regexes, plus a MEL category, non-future entry date and non-expired
 .standards.yaml carries no HISS-12 text. Temporary fixtures replay gitleaks dir.
 
 The workflow check compares the entire parsed secrets.yml with the expected model below.
-The checkout action's commit may vary if it is 40 lowercase hex digits. The pin checker checks its version comment.
+It checks trigger and concurrency policy on a rendering of the model, with the input used for diagnostics on YAML
+errors. The model accepts any checkout commit with 40 lowercase hex digits. The repository pin assertion separately
+checks the version comment and the pin's source spelling. Text edits use the test-owned workflow fixture.
 Update the expected model in the same change whenever the fixed parsed values in secrets.yml change.
 """
 
@@ -29,12 +31,23 @@ import unittest
 from unittest import mock
 
 from test_required_triggers import RULESET, group_faults, ruleset_targets, trigger_faults
-from test_workflow_pins import MAX_LINES, MAX_NODES, SCALAR_KEY_TAGS, YAML_TAG, _yaml_fault, inspect_workflow, yaml
+from test_workflow_pins import (
+    MAX_LINES,
+    MAX_NODES,
+    SCALAR_KEY_TAGS,
+    YAML_TAG,
+    _yaml_fault,
+    compose_workflow,
+    guard_numeric_scalar,
+    pin_faults,
+    yaml,
+)
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 GITLEAKS_PATH = ROOT / ".gitleaks.toml"
 STANDARDS_PATH = ROOT / ".standards.yaml"
 SECRETS_WORKFLOW_PATH = ROOT / ".github" / "workflows" / "secrets.yml"
+SECRETS_WORKFLOW_NAME = ".github/workflows/secrets.yml"
 
 INTERVALS = {"B": 3, "C": 10, "D": 120}
 ALLOWED_TOP_KEYS = frozenset({"title", "extend", "allowlists"})
@@ -165,6 +178,108 @@ EXPECTED_WORKFLOW = {
         },
     },
 }
+# Independent source text for mutation tests. The live workflow may use different YAML spelling.
+SECRETS_WORKFLOW_FIXTURE = r"""# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+---
+# Enforces .gitleaks.toml allow-list expiry and scope before scanning history.
+name: Secret scan
+
+'on':
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+  push:
+    branches: ['main']
+  merge_group:
+
+permissions: {}
+
+concurrency:
+  # One group per pull request number and head commit: an event for an older
+  # head cannot cancel the run of a newer one, and two pull requests from one
+  # head commit keep their own runs (tests/test_required_triggers.py).
+  group: >-
+    ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{
+    github.event.pull_request.head.sha || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Stop on a draft pull request
+        if: github.event.pull_request.draft == true
+        shell: bash
+        env:
+          TITLE: Gate not run on a draft
+          MESSAGE: >-
+            The gate did not run because the pull request is a draft.
+            It runs when the pull request is marked ready for review.
+        run: |
+          echo "::error title=$TITLE::$MESSAGE"
+          echo "$MESSAGE" >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+
+      - name: Check out the source
+        if: github.event.pull_request.draft != true
+        # yamllint disable-line rule:line-length
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install gitleaks v8.30.1
+        if: github.event.pull_request.draft != true
+        shell: bash
+        env:
+          ARCHIVE_SHA256: >-
+            551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          set -euo pipefail
+          archive="gitleaks_8.30.1_linux_x64.tar.gz"
+          checksums="gitleaks_8.30.1_checksums.txt"
+          base="https://github.com/gitleaks/gitleaks/releases/download/v8.30.1"
+          work_dir="$(mktemp -d "${RUNNER_TEMP}/gitleaks.XXXXXX")"
+          bin_dir="${work_dir}/bin"
+          mkdir -p "${bin_dir}"
+          curl --proto '=https' --tlsv1.2 -fsSL \
+            --connect-timeout 15 --max-time 120 \
+            -o "${work_dir}/${archive}" "${base}/${archive}"
+          curl --proto '=https' --tlsv1.2 -fsSL \
+            --connect-timeout 15 --max-time 120 \
+            -o "${work_dir}/${checksums}" "${base}/${checksums}"
+          grep -Fx -- "${ARCHIVE_SHA256}  ${archive}" \
+            "${work_dir}/${checksums}" >/dev/null
+          (
+            cd "${work_dir}"
+            printf '%s  %s\n' "${ARCHIVE_SHA256}" "${archive}" | sha256sum -c -
+          )
+          tar --no-same-owner -xzf "${work_dir}/${archive}" \
+            -C "${bin_dir}" gitleaks
+          chmod 0755 "${bin_dir}/gitleaks"
+          "${bin_dir}/gitleaks" version
+          printf '%s\n' "${bin_dir}" >> "${GITHUB_PATH}"
+
+      - name: Check secret exception scope and expiry
+        if: github.event.pull_request.draft != true
+        shell: bash
+        env:
+          FAE_REQUIRE_GITLEAKS: '1'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/fae-test"
+          "$RUNNER_TEMP/fae-test/bin/python" -m pip install --require-hashes -r requirements-test.txt
+          "$RUNNER_TEMP/fae-test/bin/python" -I -B -m unittest discover -s tests -p 'test_secret_scope.py'
+
+      - name: Scan git history with gitleaks
+        if: github.event.pull_request.draft != true
+        shell: bash
+        run: |
+          gitleaks git --config .gitleaks.toml --redact --exit-code 1 --no-banner .
+"""
 DELETED_HISS12_ENTRY = (
     "  - rule: HISS-12\n"
     "    path: research/v0.48/manifest.json\n"
@@ -553,9 +668,10 @@ def workflow_key(key: yaml.Node, at_root: bool) -> str:
 
 
 def workflow_scalar(node: yaml.ScalarNode, constructor: yaml.constructor.SafeConstructor) -> object:
-    """Construct a safe scalar, reporting malformed values at the scalar's source line."""
+    """Construct a supported scalar within the numeric bound, reporting errors at its source line."""
     if node.tag not in WORKFLOW_SCALAR_TAGS:
         raise yaml.constructor.ConstructorError(None, None, f"unsupported scalar tag {node.tag!r}", node.start_mark)
+    guard_numeric_scalar(node, role="value")
     try:
         return constructor.construct_object(node)
     except (AttributeError, IndexError, KeyError, OverflowError, TypeError, ValueError) as exc:
@@ -620,15 +736,19 @@ def value_difference(expected: object, found: object) -> str:
 def compare_mapping(
     expected: dict, found: dict, path: str, pending: list, faults: list[str],
 ) -> None:
-    """Report extra and missing keys and queue shared keys for comparison in sorted order."""
-    for key in sorted(found.keys() - expected.keys()):
+    """Report extra keys in source order and missing and shared keys in model order."""
+    for key in found:
+        if key in expected:
+            continue
         name = key if len(key) <= 80 and re.fullmatch(r"[A-Za-z0-9_-]+", key) else short_value(key)
         faults.append(f"secrets.yml: {path}: unexpected key {name}")
-    for key in sorted(expected.keys() - found.keys()):
-        faults.append(f"secrets.yml: {path}: missing key {key}")
-    for key in sorted(expected.keys() & found.keys(), reverse=True):
-        child_path = key if path == "workflow" else f"{path}.{key}"
-        pending.append((expected[key], found[key], child_path))
+    for key in expected:
+        if key not in found:
+            faults.append(f"secrets.yml: {path}: missing key {key}")
+    for key in reversed(expected):
+        if key in found:
+            child_path = key if path == "workflow" else f"{path}.{key}"
+            pending.append((expected[key], found[key], child_path))
 
 
 def workflow_model_faults(value: object) -> list[str]:
@@ -651,9 +771,8 @@ def workflow_model_faults(value: object) -> list[str]:
             if len(expected) != len(found):
                 noun = "steps" if path == "jobs.secrets.steps" else "items"
                 faults.append(prefix + f"expected {len(expected)} {noun}, found {len(found)}")
-            else:
-                for index in range(len(expected) - 1, -1, -1):
-                    pending.append((expected[index], found[index], f"{path}[{index}]"))
+            for index in range(min(len(expected), len(found)) - 1, -1, -1):
+                pending.append((expected[index], found[index], f"{path}[{index}]"))
         elif expected != found:
             faults.append(prefix + value_difference(expected, found))
     if pending:
@@ -661,14 +780,28 @@ def workflow_model_faults(value: object) -> list[str]:
     return faults
 
 
+def workflow_policy_text() -> str:
+    """Render the model's triggers and concurrency in the layout accepted by the policy readers."""
+    lines = ["'on':"]
+    for event, filters in EXPECTED_WORKFLOW["on"].items():
+        lines.append(f"  {event}:")
+        if filters is not None:
+            for key, items in filters.items():
+                values = ", ".join(json.dumps(item) for item in items)
+                lines.append(f"    {key}: [{values}]")
+    lines.append("concurrency:")
+    for key, value in EXPECTED_WORKFLOW["concurrency"].items():
+        lines.append(f"  {key}: {value}")
+    return "\n".join(lines) + "\n"
+
+
 def secrets_workflow_faults(text: str, branches: list[str]) -> list[str]:
-    """Combine the bounded model and pin checks with the existing raw trigger and group checks."""
+    """Compare bounded YAML with the model and check policy on its rendering or on invalid input."""
     lines = text.splitlines()
     if len(lines) > MAX_LINES:
         return [f"secrets.yml: {len(lines)} lines exceed bound of {MAX_LINES}"]
     name = "secrets.yml"
-    faults, _, documents = inspect_workflow(text, ".github/workflows/secrets.yml")
-    value = None
+    faults, documents = compose_workflow(text, SECRETS_WORKFLOW_NAME)
     if documents is not None:
         if len(documents) != 1:
             faults.append(f"{name}: workflow: expected one YAML document")
@@ -676,14 +809,13 @@ def secrets_workflow_faults(text: str, branches: list[str]) -> list[str]:
             try:
                 value = workflow_value(documents[0])
             except yaml.YAMLError as exc:
-                faults.append(_yaml_fault(text, ".github/workflows/secrets.yml", exc))
+                faults.append(_yaml_fault(text, SECRETS_WORKFLOW_NAME, exc))
                 documents = None
             else:
                 faults.extend(workflow_model_faults(value))
-    if documents is None or (isinstance(value, dict) and "on" in value):
-        faults.extend(trigger_faults(text, branches, name))
-    if documents is None or (isinstance(value, dict) and "concurrency" in value):
-        faults.extend(group_faults(text, name))
+    policy_text = text if documents is None else workflow_policy_text()
+    faults.extend(trigger_faults(policy_text, branches, name))
+    faults.extend(group_faults(policy_text, name))
     if len(faults) > MAX_WORKFLOW_FAULTS:
         return faults[:MAX_WORKFLOW_FAULTS] + [f"{name}: {len(faults) - MAX_WORKFLOW_FAULTS} more faults omitted"]
     return faults
@@ -826,40 +958,190 @@ class GitleaksReplayTests(unittest.TestCase):
                     self.fail("expected failure when gitleaks is absent and FAE_REQUIRE_GITLEAKS=1")
 
 
+def _quote_fixture_scalar(node: yaml.ScalarNode) -> tuple[int, int, str]:
+    """Make a single-quoted replacement over the scalar's source span."""
+    return node.start_mark.index, node.end_mark.index, "'" + node.value.replace("'", "''") + "'"
+
+
+def _has_fixture_block_header(node: yaml.Node) -> bool:
+    """Identify a block collection or folded scalar that starts at a mapping entry."""
+    if isinstance(node, (yaml.MappingNode, yaml.SequenceNode)):
+        return not node.flow_style
+    return isinstance(node, yaml.ScalarNode) and node.style == ">"
+
+
+def _fixture_reformats(text: str, root: yaml.Node) -> dict[str, str]:
+    """Build independent comment, key-quote, and value-quote rewrites of the fixture."""
+    edits: dict[str, list[tuple[int, int, str]]] = {
+        "comments on block headers": [],
+        "quoted mapping keys": [],
+        "quoted string values": [],
+    }
+    pending = [root]
+    for _ in range(MAX_NODES):
+        if not pending:
+            break
+        node = pending.pop()
+        if isinstance(node, yaml.MappingNode):
+            for key, value in node.value:
+                if key.style is None:
+                    edits["quoted mapping keys"].append(_quote_fixture_scalar(key))
+                if _has_fixture_block_header(value):
+                    end = text.index("\n", key.end_mark.index)
+                    edits["comments on block headers"].append((end, end, " # layout comment"))
+                pending.append(value)
+        elif isinstance(node, yaml.SequenceNode):
+            pending.extend(node.value)
+        elif node.tag == f"{YAML_TAG}str" and node.style is None and node.start_mark.line == node.end_mark.line:
+            edits["quoted string values"].append(_quote_fixture_scalar(node))
+    if pending:
+        raise ValueError(f"fixture reformat exceeds {MAX_NODES} node visits")
+    rewritten = {}
+    for name, changes in edits.items():
+        result = text
+        for start, end, replacement in sorted(changes, reverse=True):
+            result = result[:start] + replacement + result[end:]
+        rewritten[name] = result
+    return rewritten
+
+
 class SecretsWorkflowTests(unittest.TestCase):
-    """Test the model against the live workflow and in-memory edits."""
+    """Test the live workflow and exercise the model with edits to a test-owned fixture."""
 
     def test_repository_secrets_workflow_enforces_expiry_before_scan(self) -> None:
         """Check the live workflow's triggers, pins, runner, draft guards, checksum, provisioning, and step order."""
         branches, _ = ruleset_targets(json.loads(RULESET.read_text(encoding="utf-8")))
         text = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
         self.assertEqual(secrets_workflow_faults(text, branches), [])
+        self.assertEqual(workflow_model_faults(workflow_value(self._workflow_document(text))), [])
+        self.assertEqual(pin_faults(text, SECRETS_WORKFLOW_NAME)[0], [])
         self.assertIn("        # yamllint disable-line rule:line-length\n        uses: actions/checkout@", text)
         self.assertNotIn("          # yamllint", text)
 
+    def _workflow_document(self, text: str) -> yaml.Node:
+        """Return the sole composed document of a workflow fixture or repository file."""
+        faults, documents = compose_workflow(text, SECRETS_WORKFLOW_NAME)
+        self.assertEqual(faults, [])
+        if documents is None:
+            self.fail("expected a composed workflow")
+        self.assertEqual(len(documents), 1)
+        return documents[0]
+
     def _assert_workflow_edit(self, original: str, replacement: str, expected: list[str]) -> None:
-        """Edit a copy of the live workflow and assert the resulting exact fault list."""
-        base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
+        """Edit one occurrence in the test fixture and assert the exact fault list."""
+        base = SECRETS_WORKFLOW_FIXTURE
         self.assertEqual(base.count(original), 1)
         planted = base.replace(original, replacement, 1)
         self.assertNotEqual(base, planted)
         self.assertEqual(secrets_workflow_faults(planted, ["main", "lts-*"]), expected)
 
     def _step_fixture(self, name: str, following: str | None = None) -> str:
-        """Slice one live step for a text edit in a fixture."""
-        base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
+        """Slice one step of the test-owned fixture for a text edit."""
+        base = SECRETS_WORKFLOW_FIXTURE
         start = base.index(f"      - name: {name}\n")
         end = base.index(f"      - name: {following}\n", start + 1) if following else len(base)
         return base[start:end].rstrip("\n") + "\n"
 
     def _checkout_ref(self) -> tuple[str, int]:
         """Find the reference and line number used in checkout pin fixtures."""
-        lines = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8").splitlines()
+        lines = SECRETS_WORKFLOW_FIXTURE.splitlines()
         for number in range(min(len(lines), MAX_LINES)):
             match = re.fullmatch(r"        uses: (actions/checkout@[0-9a-f]{40})[ \t]+# v\S+", lines[number])
             if match is not None:
                 return match[1], number + 1
-        self.fail("the live workflow holds no checkout pin to replace")
+        self.fail("the workflow fixture holds no checkout pin to replace")
+
+    def test_secrets_workflow_fixture_passes(self) -> None:
+        """Accept the test-owned fixture under the repository ruleset and pin policy."""
+        branches, _ = ruleset_targets(json.loads(RULESET.read_text(encoding="utf-8")))
+        self.assertEqual(secrets_workflow_faults(SECRETS_WORKFLOW_FIXTURE, branches), [])
+        self.assertEqual(pin_faults(SECRETS_WORKFLOW_FIXTURE, SECRETS_WORKFLOW_NAME)[0], [])
+
+    def test_secrets_workflow_accepts_comment_after_group_indicator(self) -> None:
+        """Accept an inline comment after the folded concurrency group indicator."""
+        self._assert_workflow_edit("  group: >-\n", "  group: >- # One group per PR head\n", [])
+
+    def test_secrets_workflow_accepts_quoted_pull_request_key(self) -> None:
+        """Accept a quoted spelling of the pull request event key."""
+        self._assert_workflow_edit("  pull_request:\n", "  'pull_request':\n", [])
+
+    def test_secrets_workflow_accepts_bare_root_on(self) -> None:
+        """Treat the YAML 1.1 boolean spelling on as a string key at the root."""
+        self._assert_workflow_edit("'on':\n", "on:\n", [])
+
+    def test_secrets_workflow_refuses_nested_boolean_key(self) -> None:
+        """Report a boolean-resolved on key inside the job at its source line."""
+        original = "    timeout-minutes: 10\n"
+        line = SECRETS_WORKFLOW_FIXTURE[:SECRETS_WORKFLOW_FIXTURE.index(original)].count("\n") + 1
+        self._assert_workflow_edit(original, "    on: true\n" + original, [
+            f"{SECRETS_WORKFLOW_NAME}:{line}: YAML error: expected a string key",
+        ])
+
+    def test_secrets_workflow_accepts_semantic_reformats(self) -> None:
+        """Prove each layout rewrite preserves the parsed value and produces no workflow faults."""
+        text = SECRETS_WORKFLOW_FIXTURE
+        root = self._workflow_document(text)
+        value = workflow_value(root)
+        reformats = _fixture_reformats(text, root)
+        reformats["bare root on"] = text.replace("'on':\n", "on:\n", 1)
+        filters = value["on"]["pull_request"]["types"]
+        flow = f"    types: [{', '.join(filters)}]\n"
+        block = "    types:\n" + "".join(f"      - {event}\n" for event in filters)
+        reformats["block types list"] = text.replace(flow, block, 1)
+        for name, reformatted in reformats.items():
+            with self.subTest(reformat=name):
+                self.assertNotEqual(reformatted, text)
+                self.assertEqual(workflow_value(self._workflow_document(reformatted)), value)
+                self.assertEqual(secrets_workflow_faults(reformatted, ["main", "lts-*"]), [])
+
+    def test_secrets_workflow_rendered_policy_passes_repository_ruleset(self) -> None:
+        """Pass both existing policy readers on the model rendering using the repository ruleset."""
+        branches, _ = ruleset_targets(json.loads(RULESET.read_text(encoding="utf-8")))
+        text = workflow_policy_text()
+        self.assertEqual(trigger_faults(text, branches, "secrets.yml"), [])
+        self.assertEqual(group_faults(text, "secrets.yml"), [])
+
+    def test_secrets_workflow_checks_rendered_policy_against_branches(self) -> None:
+        """Report a missing ruleset branch even when the workflow matches the restricted model."""
+        events = EXPECTED_WORKFLOW["on"]
+        filtered = {**events, "pull_request": {"branches": ["main"], **events["pull_request"]}}
+        with mock.patch.dict(EXPECTED_WORKFLOW, {"on": filtered}):
+            self._assert_workflow_edit("  pull_request:\n", "  'pull_request':\n    branches: ['main']\n", [
+                "secrets.yml:3: pull_request branches miss lts-*",
+            ])
+
+    def test_secrets_workflow_bounds_numeric_values(self) -> None:
+        """Construct a 64-character sexagesimal value and refuse a 65-character one at its source line."""
+        original = "timeout-minutes: 10"
+        at_bound = "1" + ":02" * 21
+        over_bound = "1" + at_bound
+        self.assertEqual((len(at_bound), len(over_bound)), (64, 65))
+        line = SECRETS_WORKFLOW_FIXTURE[:SECRETS_WORKFLOW_FIXTURE.index(original)].count("\n") + 1
+        self._assert_workflow_edit(original, f"timeout-minutes: {at_bound}", [
+            "secrets.yml: jobs.secrets.timeout-minutes: expected 10, found 22680576085814393491525423728813559322",
+        ])
+        self._assert_workflow_edit(original, f"timeout-minutes: {over_bound}", [
+            f"{SECRETS_WORKFLOW_NAME}:{line}: YAML error: numeric value exceeds 64 characters",
+        ])
+
+    def test_secrets_workflow_reports_extra_keys_in_source_order(self) -> None:
+        """Report unexpected permission keys in the order they occur in the workflow."""
+        self._assert_workflow_edit("permissions: {}\n", "permissions:\n  z: read\n  a: read\n  m: read\n", [
+            "secrets.yml: permissions: unexpected key z",
+            "secrets.yml: permissions: unexpected key a",
+            "secrets.yml: permissions: unexpected key m",
+        ])
+
+    def test_secrets_workflow_compares_shared_steps_after_length_fault(self) -> None:
+        """Report a missing final step and a fault in an earlier step in path order."""
+        fixture = SECRETS_WORKFLOW_FIXTURE
+        scan = self._step_fixture(SCAN_STEP_NAME)
+        self.assertTrue(fixture.endswith(scan))
+        planted = fixture.removesuffix(scan).replace("fetch-depth: 0", "fetch-depth: 1", 1)
+        self.assertEqual(secrets_workflow_faults(planted, ["main", "lts-*"]), [
+            "secrets.yml: jobs.secrets.steps: expected 5 steps, found 4",
+            "secrets.yml: jobs.secrets.steps[1].with.fetch-depth: expected 0, found 1",
+        ])
 
     def test_secrets_workflow_accepts_checkout_pin_rotation(self) -> None:
         """Accept a different 40-hex commit when the action is still actions/checkout."""
@@ -877,9 +1159,11 @@ class SecretsWorkflowTests(unittest.TestCase):
             (tag, [f".github/workflows/secrets.yml:{line}: {tag} is not pinned to a full commit id"]),
             (other, []),
         )
-        for replacement, pin_faults in cases:
+        for replacement, expected_pins in cases:
             with self.subTest(ref=replacement):
-                self._assert_workflow_edit(ref, replacement, [*pin_faults, f"{slot}, found {replacement!r}"])
+                self._assert_workflow_edit(ref, replacement, [f"{slot}, found {replacement!r}"])
+                planted = SECRETS_WORKFLOW_FIXTURE.replace(ref, replacement, 1)
+                self.assertEqual(pin_faults(planted, SECRETS_WORKFLOW_NAME)[0], expected_pins)
 
     def test_secrets_workflow_refuses_checkout_ref(self) -> None:
         """Reject checkout of a different ref before the scope check."""
@@ -906,8 +1190,20 @@ class SecretsWorkflowTests(unittest.TestCase):
             f"        if: {NON_DRAFT_IF}\n"
             '        run: echo LC_ALL=C >> "$GITHUB_ENV"\n\n'
         )
+        scope_start = 'python3 -m venv "$RUNNER_TEMP/fae-test"\n'
+        extra_run = 'echo LC_ALL=C >> "$GITHUB_ENV"'
+        scan_start = SCAN_STEP_CMD + "\n"
+        scope = "secrets.yml: jobs.secrets.steps[3]"
+        scan = "secrets.yml: jobs.secrets.steps[4]"
         self._assert_workflow_edit(scope_header, extra_step + scope_header, [
             "secrets.yml: jobs.secrets.steps: expected 5 steps, found 6",
+            f"{scope}: missing key shell",
+            f"{scope}: missing key env",
+            f"{scope}.name: expected {SCOPE_STEP_NAME!r}, found 'Set locale'",
+            f"{scope}.run: line 1: expected {scope_start!r}, found {extra_run!r}",
+            f"{scan}: unexpected key env",
+            f"{scan}.name: expected {SCAN_STEP_NAME!r}, found {SCOPE_STEP_NAME!r}",
+            f"{scan}.run: line 1: expected {scan_start!r}, found {scope_start!r}",
         ])
 
     def test_secrets_workflow_accepts_quoted_draft_step_name(self) -> None:
@@ -1056,8 +1352,14 @@ class SecretsWorkflowTests(unittest.TestCase):
     def test_secrets_workflow_refuses_missing_scope(self) -> None:
         """Reject a missing scope step or an environment that no longer demands gitleaks."""
         scope = self._step_fixture(SCOPE_STEP_NAME, SCAN_STEP_NAME)
+        scope_start = 'python3 -m venv "$RUNNER_TEMP/fae-test"\n'
+        scan_start = SCAN_STEP_CMD + "\n"
+        path = "secrets.yml: jobs.secrets.steps[3]"
         self._assert_workflow_edit(scope + "\n", "", [
             "secrets.yml: jobs.secrets.steps: expected 5 steps, found 4",
+            f"{path}: missing key env",
+            f"{path}.name: expected {SCOPE_STEP_NAME!r}, found {SCAN_STEP_NAME!r}",
+            f"{path}.run: line 1: expected {scope_start!r}, found {scan_start!r}",
         ])
         self._assert_workflow_edit("FAE_REQUIRE_GITLEAKS: '1'", "FAE_REQUIRE_GITLEAKS: '0'", [
             "secrets.yml: jobs.secrets.steps[3].env.FAE_REQUIRE_GITLEAKS: expected '1', found '0'",
@@ -1089,13 +1391,13 @@ class SecretsWorkflowTests(unittest.TestCase):
         second = "secrets.yml: jobs.secrets.steps[2]"
         third = "secrets.yml: jobs.secrets.steps[3]"
         self._assert_workflow_edit(install + "\n" + scope, scope + "\n" + install, [
+            f"{second}.name: expected {INSTALL_STEP_NAME!r}, found {SCOPE_STEP_NAME!r}",
             f"{second}.env: unexpected key FAE_REQUIRE_GITLEAKS",
             f"{second}.env: missing key ARCHIVE_SHA256",
-            f"{second}.name: expected {INSTALL_STEP_NAME!r}, found {SCOPE_STEP_NAME!r}",
             f"{second}.run: line 1: expected {install_start!r}, found {scope_start!r}",
+            f"{third}.name: expected {SCOPE_STEP_NAME!r}, found {INSTALL_STEP_NAME!r}",
             f"{third}.env: unexpected key ARCHIVE_SHA256",
             f"{third}.env: missing key FAE_REQUIRE_GITLEAKS",
-            f"{third}.name: expected {SCOPE_STEP_NAME!r}, found {INSTALL_STEP_NAME!r}",
             f"{third}.run: line 1: expected {scope_start!r}, found {install_start!r}",
         ])
 
@@ -1122,24 +1424,38 @@ class SecretsWorkflowTests(unittest.TestCase):
         checkout = self._step_fixture(CHECKOUT_STEP_NAME, INSTALL_STEP_NAME)
         first = "secrets.yml: jobs.secrets.steps[0]"
         second = "secrets.yml: jobs.secrets.steps[1]"
-        self._assert_workflow_edit(stop + "\n", "", [
-            "secrets.yml: jobs.secrets.steps: expected 5 steps, found 4",
-        ])
-        self._assert_workflow_edit(stop + "\n" + checkout, checkout + "\n" + stop, [
+        third = "secrets.yml: jobs.secrets.steps[2]"
+        checkout_first = [
             f"{first}: unexpected key uses",
             f"{first}: unexpected key with",
+            f"{first}: missing key shell",
             f"{first}: missing key env",
             f"{first}: missing key run",
-            f"{first}: missing key shell",
-            f"{first}.if: expected {DRAFT_STEP_IF!r}, found {NON_DRAFT_IF!r}",
             f"{first}.name: expected {DRAFT_STEP_NAME!r}, found {CHECKOUT_STEP_NAME!r}",
+            f"{first}.if: expected {DRAFT_STEP_IF!r}, found {NON_DRAFT_IF!r}",
+        ]
+        self._assert_workflow_edit(stop + "\n", "", [
+            "secrets.yml: jobs.secrets.steps: expected 5 steps, found 4",
+            *checkout_first,
+            f"{second}: unexpected key shell",
             f"{second}: unexpected key env",
             f"{second}: unexpected key run",
-            f"{second}: unexpected key shell",
             f"{second}: missing key uses",
             f"{second}: missing key with",
-            f"{second}.if: expected {NON_DRAFT_IF!r}, found {DRAFT_STEP_IF!r}",
+            f"{second}.name: expected {CHECKOUT_STEP_NAME!r}, found {INSTALL_STEP_NAME!r}",
+            f"{third}.name: expected {INSTALL_STEP_NAME!r}, found {SCOPE_STEP_NAME!r}",
+            f"{third}.env: unexpected key FAE_REQUIRE_GITLEAKS",
+            "secrets.yml: 5 more faults omitted",
+        ])
+        self._assert_workflow_edit(stop + "\n" + checkout, checkout + "\n" + stop, [
+            *checkout_first,
+            f"{second}: unexpected key shell",
+            f"{second}: unexpected key env",
+            f"{second}: unexpected key run",
+            f"{second}: missing key uses",
+            f"{second}: missing key with",
             f"{second}.name: expected {CHECKOUT_STEP_NAME!r}, found {DRAFT_STEP_NAME!r}",
+            f"{second}.if: expected {NON_DRAFT_IF!r}, found {DRAFT_STEP_IF!r}",
         ])
 
     def test_secrets_workflow_requires_draft_exit_and_runner(self) -> None:
@@ -1169,7 +1485,7 @@ class SecretsWorkflowTests(unittest.TestCase):
 
     def test_secrets_workflow_refuses_duplicate_guards(self) -> None:
         """Keep the marked parser fault for a duplicate draft or non-draft guard."""
-        base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
+        base = SECRETS_WORKFLOW_FIXTURE
         for name, guard, duplicate in (
             (DRAFT_STEP_NAME, DRAFT_STEP_IF, "false"),
             (SCAN_STEP_NAME, NON_DRAFT_IF, "always()"),
@@ -1183,11 +1499,11 @@ class SecretsWorkflowTests(unittest.TestCase):
 
     def test_secrets_workflow_refuses_empty_or_excess_steps(self) -> None:
         """Reject zero steps and an oversized step list through the same model check."""
-        base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
+        base = SECRETS_WORKFLOW_FIXTURE
         original = base[base.index("    steps:\n"):]
         oversized = 33
-        for count, replacement in ((0, "    steps: []\n"),
-                                   (oversized, "    steps:\n" + "      - name: x\n" * oversized)):
+        extras = "      - name: x\n" * (oversized - len(EXPECTED_WORKFLOW["jobs"]["secrets"]["steps"]))
+        for count, replacement in ((0, "    steps: []\n"), (oversized, original + extras)):
             with self.subTest(count=count):
                 self._assert_workflow_edit(original, replacement, [
                     f"secrets.yml: jobs.secrets.steps: expected 5 steps, found {count}",

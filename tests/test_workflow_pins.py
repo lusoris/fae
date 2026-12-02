@@ -18,10 +18,10 @@ Scalar keys support string, integer, float, boolean, and null tags. A key with
 the YAML value tag is read as a string only if its scalar text is exactly `=`.
 Keys resolve by PyYAML's YAML 1.1 rules, so `1e3` is a string key and
 `1.0e+3` a float key. Duplicate scalar identities pair the resolved tag with
-the constructed value's canonical string. Numeric key text is limited to
-64 characters before construction. The reader bounds input lines and composed
-nodes. An event pre-pass limits collection nesting before composing. The word
-`uses` can occur in comments and scalar content.
+the constructed value's canonical string. The shared scalar guard limits
+integer and float text to 64 characters before construction. The reader
+bounds input lines and composed nodes. An event pre-pass limits collection
+nesting before composing. The word `uses` can occur in comments and scalar content.
 
 GitHub Actions accepts anchors and aliases in workflows (GitHub Changelog,
 2025-09-18, "Actions: YAML anchors and non-public workflow templates", and
@@ -62,10 +62,10 @@ MAX_LINES = 5000
 PIN = "3d3c42e5aac5ba805825da76410c181273ba90b1"
 MAX_NODES = 10_000
 MAX_DEPTH = 64
-MAX_NUMERIC_KEY_CHARS = 64
+MAX_NUMERIC_SCALAR_CHARS = 64
 YAML_TAG = "tag:yaml.org,2002:"
 SCALAR_KEY_TAGS = frozenset(f"{YAML_TAG}{tag}" for tag in ("str", "int", "float", "bool", "null"))
-NUMERIC_KEY_TAGS = frozenset((f"{YAML_TAG}int", f"{YAML_TAG}float"))
+NUMERIC_SCALAR_TAGS = frozenset((f"{YAML_TAG}int", f"{YAML_TAG}float"))
 ANCHOR_ALIAS_FAULT = "anchors and aliases are not allowed"
 UNSUPPORTED_USES = "unsupported uses form; write `uses: owner/repo@<commit>  # v<version>`"
 YAML_BREAK = re.compile(r"\r\n|[\r\n\x85\u2028\u2029]")
@@ -74,6 +74,14 @@ MISSING_YAML = (
     "PyYAML is required to run the workflow pin oracle tests; install it in an active virtual environment with "
     "`python3 -m pip install --require-hashes -r requirements-test.txt` or from a distribution package"
 )
+
+
+def guard_numeric_scalar(node: yaml.ScalarNode, *, role: str) -> None:
+    """Reject oversized integer and float text at the scalar's source mark."""
+    if node.tag in NUMERIC_SCALAR_TAGS and len(node.value) > MAX_NUMERIC_SCALAR_CHARS:
+        raise yaml.constructor.ConstructorError(
+            None, None, f"numeric {role} exceeds {MAX_NUMERIC_SCALAR_CHARS} characters", node.start_mark,
+        )
 
 
 if yaml is not None:
@@ -186,10 +194,7 @@ if yaml is not None:
                 key.tag = f"{YAML_TAG}str"
             if key.tag not in SCALAR_KEY_TAGS:
                 raise yaml.constructor.ConstructorError(None, None, f"unsupported scalar key tag {key.tag!r}", mark)
-            if key.tag in NUMERIC_KEY_TAGS and len(key.value) > MAX_NUMERIC_KEY_CHARS:
-                raise yaml.constructor.ConstructorError(
-                    None, None, f"numeric key exceeds {MAX_NUMERIC_KEY_CHARS} characters", mark,
-                )
+            guard_numeric_scalar(key, role="key")
             try:
                 value = self.construct_object(key)
             except (AttributeError, IndexError, KeyError, OverflowError, TypeError, ValueError) as exc:
@@ -363,24 +368,32 @@ def _yaml_fault(text: str, name: str, error: yaml.YAMLError) -> str:
     return f"{name}:{line}: YAML error: {reason}"
 
 
-def inspect_workflow(text: str, name: str) -> tuple[list[str], int, list[yaml.Node] | None]:
-    """Return pin faults, the accepted uses count, and the bounded trees, if composed."""
+def compose_workflow(text: str, name: str) -> tuple[list[str], list[yaml.Node] | None]:
+    """Return YAML trees within the line, depth, and node limits, or a fault."""
     if yaml is None:
         raise AssertionError(MISSING_YAML)
     lines = text.splitlines()
     if len(lines) > MAX_LINES:
-        return [f"{name}: {len(lines)} lines, more than the bound of {MAX_LINES}"], 0, None
-    faults: list[str] = []
-    count = 0
-    roots: list[yaml.Node] = []
+        return [f"{name}: {len(lines)} lines, more than the bound of {MAX_LINES}"], None
     try:
         _check_depth(text)
         with closing(_compose_documents(text)) as documents:
-            for root in documents:
-                found, read = _walk_uses(text, root, name)
-                faults.extend(found)
-                count += read
-                roots.append(root)
+            return [], list(documents)
+    except yaml.YAMLError as exc:
+        return [_yaml_fault(text, name, exc)], None
+
+
+def inspect_workflow(text: str, name: str) -> tuple[list[str], int, list[yaml.Node] | None]:
+    """Return pin faults, the accepted uses count, and the bounded trees, if composed."""
+    faults, roots = compose_workflow(text, name)
+    if roots is None:
+        return faults, 0, None
+    count = 0
+    try:
+        for root in roots:
+            found, read = _walk_uses(text, root, name)
+            faults.extend(found)
+            count += read
     except yaml.YAMLError as exc:
         return [_yaml_fault(text, name, exc)], 0, None
     return faults, count, roots
