@@ -79,6 +79,7 @@ PASS_ENV = (
     "VK_DRIVER_FILES", "DXVK_FILTER_DEVICE_NAME", "VKD3D_FILTER_DEVICE_NAME", "PROTON_LOG", "PROTON_LOG_DIR",
 )
 DEFAULT_PROTON = "Proton 10.0"
+PROTON_NOT_FOUND = "FAE_GE_PROTON was not found in the Steam libraries; install it or set FAE_GE_PROTONPATH"
 DEFAULT_WAIT = 240
 MAX_WAIT = 3600
 POLL_S = 2
@@ -102,18 +103,14 @@ ACTIVE_STATES = frozenset({"active", "reloading", "activating", "deactivating", 
 READY_STATES = frozenset({"active", "reloading", "refreshing"})
 INACTIVE_STATES = frozenset({"inactive", "failed"})
 
-class EditorError(Exception):
-    """A refusal: settings, checkout, scene, scripts or unit state are wrong."""
-
-
 class Terminated(BaseException):
     """SIGTERM arrived during start or its cleanup; outcome holds the stop result."""
 
     outcome: str = ""
 
-    def __str__(self) -> str:
+    def diagnostic(self) -> str:
         """Return one line naming the termination and, once known, the unit stop outcome."""
-        head = super().__str__() or "editor start terminated by SIGTERM"
+        head = "editor start terminated by SIGTERM"
         return " ".join((f"{head}; {self.outcome}" if self.outcome else head).splitlines())
 
 
@@ -127,6 +124,10 @@ pinlib = fetch.pinlib
 Runner = fetch.Runner
 
 
+class EditorError(pinlib.DiagnosticError):
+    """A refusal: settings, checkout, scene, scripts or unit state are wrong."""
+
+
 def appdata_from_env(environ: Mapping[str, str]) -> Path:
     """Return the editor AppData folder from FAE_GE_APPDATA, as the launcher reads it.
 
@@ -136,17 +137,17 @@ def appdata_from_env(environ: Mapping[str, str]) -> Path:
     try:
         return launch.require_appdata(environ)
     except launch.LaunchError as exc:
-        raise EditorError(str(exc)) from exc
+        raise EditorError(exc.diagnostic) from exc
 
 
 def editor_exe(prefix: Path, appdata: Path) -> Path:
     """Return editor.exe of the version the AppData folder name carries."""
     match = APPDATA_NAME.fullmatch(appdata.name)
     if match is None:
-        raise EditorError(f"AppData folder name {appdata.name!r} carries no editor version")
+        raise EditorError("FAE_GE_APPDATA folder name carries no editor version")
     exe = prefix / "drive_c" / "Program Files" / "GIANTS Software" / f"GIANTS_Editor_{match.group(1)}" / "editor.exe"
     if not exe.is_file():
-        raise EditorError(f"no editor.exe for version {match.group(1)} in the Wine prefix")
+        raise EditorError("no editor.exe for the AppData version in the Wine prefix")
     return exe
 
 
@@ -173,7 +174,7 @@ def fae_scene(raw: str, root: Path) -> Path:
         resolved = Path(raw).expanduser().absolute().resolve(strict=False)
         exists = resolved.is_file()
     except (OSError, RuntimeError) as exc:
-        raise EditorError(f"cannot resolve the scene file: {exc}") from exc
+        raise EditorError(f"cannot resolve the scene file: {pinlib.error_kind(exc)}") from exc
     if resolved.suffix.lower() != ".i3d":
         raise EditorError("the scene must be an .i3d file")
     if not exists:
@@ -215,11 +216,9 @@ def proton_path(environ: Mapping[str, str], home: Path) -> Path:
         candidate = library / "steamapps" / "common" / name
         if (candidate / "proton").is_file():
             return candidate
-    message = f"no {name} in the Steam libraries; install it or set FAE_GE_PROTONPATH"
     if ignored:
-        entry = "entry" if ignored == 1 else "entries"
-        message += f" (ignored {ignored} relative library {entry})"
-    raise EditorError(message)
+        raise EditorError(f"{PROTON_NOT_FOUND} (relative library entries ignored: {ignored})")
+    raise EditorError(PROTON_NOT_FOUND)
 
 
 def _sha(path: Path) -> str | None:
@@ -231,7 +230,7 @@ def installed_state(appdata: Path, pin: dict) -> dict[str, str]:
     """Compare the installed poller and wrapper with the pin and the repo file."""
     scripts = appdata / "scripts"
     want = {
-        "poller": pin["files"].get(POLLER_REL, {}).get("sha256"),
+        "poller": pin["files"].get(POLLER_REL, {}).get("sha256", "").lower(),
         "wrapper": pinlib.sha256_file(WRAPPER),
     }
     names = {"poller": Path(POLLER_REL).name, "wrapper": WRAPPER.name}
@@ -267,28 +266,28 @@ def _copy(data: bytes, target: Path) -> None:
 def cmd_install(appdata: Path, checkout: Path, pin: dict) -> dict:
     """Verify and capture the pinned poller, then install it and the fae wrapper.
 
-    A failed copy is a refusal that names the scripts already copied; nothing is rolled back.
+    A failed copy reports how many scripts were already copied.
     """
     if POLLER_REL not in pin["files"]:
         raise EditorError(f"pin.json does not list {POLLER_REL}")
     try:
         poller = launch._pinned_bytes(checkout, pin, POLLER_REL, "poller")
     except launch.LaunchError as exc:
-        raise EditorError(f"checkout differs from pin.json: {exc}") from exc
+        raise EditorError(f"checkout differs from pin.json: {exc.diagnostic}") from exc
     scripts = appdata / "scripts"
-    copied: list[str] = []
+    copied = 0
     try:
         scripts.mkdir(exist_ok=True)
         poller_name = Path(POLLER_REL).name
         _copy(poller, scripts / poller_name)
-        copied.append(poller_name)
+        copied += 1
         _copy(WRAPPER.read_bytes(), scripts / WRAPPER.name)
-        copied.append(WRAPPER.name)
+        copied += 1
     except OSError as exc:
-        raise EditorError(f"copying into AppData/scripts failed after copying {copied}: {exc}") from exc
+        raise EditorError(f"copying into AppData/scripts failed after copying {copied} of 2 scripts: {pinlib.error_kind(exc)}") from exc
     state = installed_state(appdata, pin)
     if state != INSTALLED:
-        raise EditorError(f"installed scripts do not match after the copy: {state}")
+        raise EditorError("installed scripts do not match after the copy")
     return {"installed": state}
 
 
@@ -296,7 +295,7 @@ def systemctl(run: Runner, argv: list[str], root: Path, timeout: float = SYSTEMC
     """Run one systemctl or systemd-run call with its deadline; a timeout or start failure raises FetchError."""
     rc, out, err = fetch.guarded(run, argv, root, timeout)
     if not isinstance(out, str):
-        raise fetch.FetchError(f"{argv[0]}: expected text output")
+        raise fetch.FetchError(f"{fetch.command_label(argv)}: expected text output")
     return rc, out, err
 
 
@@ -306,11 +305,11 @@ def unit_state(run: Runner, root: Path, timeout: float = SYSTEMCTL_TIMEOUT) -> s
     Any other answer (no state word: no user bus, a failed query) raises, so
     a query error is never read as a stopped unit.
     """
-    rc, out, err = systemctl(run, ["systemctl", "--user", "is-active", f"{UNIT}.service"], root, timeout)
+    rc, out, _ = systemctl(run, ["systemctl", "--user", "is-active", f"{UNIT}.service"], root, timeout)
     state = (out.strip().splitlines() or [""])[0].strip()
     if state in ACTIVE_STATES or state in INACTIVE_STATES:
         return state
-    raise EditorError(f"systemctl is-active gave no unit state (rc {rc}, stdout {state[:40]!r}): {err.strip()[:200]}")
+    raise EditorError(f"systemctl is-active gave no unit state (rc {rc})")
 
 
 def unit_active(run: Runner, root: Path) -> bool:
@@ -320,12 +319,14 @@ def unit_active(run: Runner, root: Path) -> bool:
 
 def query_budget(
     deadline: float, clock: Callable[[], float], *,
-    exhausted: str = "the --wait budget ran out before the unit state query; pass a longer --wait",
+    preparation_wait: int | None = None,
 ) -> float:
     """Return the seconds left until deadline (capped at SYSTEMCTL_TIMEOUT), or raise when none remain."""
     remaining = float(deadline - clock())
     if not remaining > 0:
-        raise EditorError(exhausted)
+        if preparation_wait is not None:
+            raise EditorError(f"editor start preparation timed out after {preparation_wait} s; pass a longer --wait")
+        raise EditorError("the --wait budget ran out before the unit state query; pass a longer --wait")
     return min(float(SYSTEMCTL_TIMEOUT), remaining)
 
 
@@ -333,9 +334,9 @@ def stop_unit(
     run: Runner, root: Path, *, timeout: float = SYSTEMCTL_TIMEOUT, verify_budget: Callable[[], float] | None = None,
 ) -> None:
     """Stop the unit and recalculate any startup budget before verifying its state."""
-    rc, _, err = systemctl(run, ["systemctl", "--user", "stop", f"{UNIT}.service"], root, timeout)
+    rc, _, _ = systemctl(run, ["systemctl", "--user", "stop", f"{UNIT}.service"], root, timeout)
     if rc != 0:
-        raise EditorError(f"systemctl stop failed (rc {rc}): {err.strip()[:200]}")
+        raise EditorError(f"systemctl stop failed (rc {rc})")
     if unit_state(run, root, SYSTEMCTL_TIMEOUT if verify_budget is None else verify_budget()) in ACTIVE_STATES:
         raise EditorError(f"{UNIT} is still active after systemctl stop")
 
@@ -351,11 +352,11 @@ def stop_if_active(run: Runner, root: Path) -> bool:
 def send_stop(run: Runner, root: Path) -> str:
     """Send one systemctl stop while the unit state is unknown; return the outcome text."""
     try:
-        rc, _, err = systemctl(run, ["systemctl", "--user", "stop", f"{UNIT}.service"], root)
+        rc, _, _ = systemctl(run, ["systemctl", "--user", "stop", f"{UNIT}.service"], root)
     except fetch.FetchError as exc:
-        return f"systemctl stop failed too: {exc}"
+        return f"systemctl stop failed too: {exc.diagnostic}"
     if rc != 0:
-        return f"systemctl stop failed too (rc {rc}): {err.strip()[:200]}"
+        return f"systemctl stop failed too (rc {rc})"
     return "systemctl stop sent, state unverified"
 
 
@@ -368,13 +369,13 @@ def stop_after_failure(run: Runner, root: Path) -> str:
     try:
         active = unit_active(run, root)
     except (EditorError, fetch.FetchError) as exc:
-        return f"{UNIT} state unknown ({exc}); {send_stop(run, root)}"
+        return f"{UNIT} state unknown ({exc.diagnostic}); {send_stop(run, root)}"
     if not active:
         return f"{UNIT} is not running"
     try:
         stop_unit(run, root)
     except (EditorError, fetch.FetchError) as exc:
-        return f"stopping {UNIT} failed too: {exc}"
+        return f"stopping {UNIT} failed too: {exc.diagnostic}"
     return f"{UNIT} stopped"
 
 
@@ -389,7 +390,7 @@ def user_runtime() -> Path:
 def lock_path(runtime: Path) -> Path:
     """Return the lifecycle lock file: one per user, whatever the checkout or the environment."""
     if not runtime.is_dir():
-        raise EditorError(f"no user runtime folder {runtime}; install, start and stop need a systemd user session")
+        raise EditorError("no user runtime folder; install, start and stop need a systemd user session")
     return runtime / LOCK_NAME
 
 
@@ -398,7 +399,7 @@ def hold_lifecycle(stack: contextlib.ExitStack, runtime: Path) -> None:
     try:
         stack.enter_context(launch.exclusive_lock(lock_path(runtime), 0))
     except launch.LockBusy as exc:
-        raise EditorError(f"another editor.py install, start or stop is running ({exc})") from exc
+        raise EditorError("another editor.py install, start or stop is running") from exc
 
 
 def unit_argv(plan: Mapping[str, object], environ: Mapping[str, str]) -> list[str]:
@@ -438,10 +439,10 @@ def _open_regular(path: Path, name: str) -> BinaryIO | None:
     except FileNotFoundError:
         return None
     except IsADirectoryError as exc:
-        raise EditorError(f"{name} is not a regular file") from exc
+        raise EditorError(f"{name} is not a regular file: {pinlib.error_kind(exc)}") from exc
     except PermissionError as exc:
         if path.is_dir():
-            raise EditorError(f"{name} is not a regular file") from exc
+            raise EditorError(f"{name} is not a regular file: {pinlib.error_kind(exc)}") from exc
         raise
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -502,7 +503,7 @@ def last_armed_line(log: Path) -> str | None:
                 for record in _scan_armed(handle, os.fstat(handle.fileno()).st_size):
                     last = record
     except OSError as exc:
-        raise EditorError(f"cannot read {LOG_NAME}: {exc}") from exc
+        raise EditorError(f"cannot read {LOG_NAME}: {pinlib.error_kind(exc)}") from exc
     return last
 
 
@@ -525,11 +526,11 @@ def wait_armed(
             break
         if armed:
             if PLAYING not in armed[-1]:
-                raise EditorError(f"the poller armed with the update loop stopped: {armed[-1]}")
+                raise EditorError("the poller armed with the update loop stopped")
             word = query()
             if word not in READY_STATES:
                 raise EditorError(
-                    f"{UNIT} is {word} after the poller armed; read {LOG_NAME} and journalctl --user -u {UNIT}"
+                    f"{UNIT} is not ready after the poller armed; read {LOG_NAME} and journalctl --user -u {UNIT}"
                 )
             return armed[-1]
         if poll and query() not in ACTIVE_STATES:
@@ -554,7 +555,7 @@ def start_plan(environ: Mapping[str, str], root: Path, scene_raw: str, home: Pat
     umu = str(Path(umu).absolute())
     env = str(Path(env).absolute())
     if "=" in umu:
-        raise EditorError(f"the umu-run path holds '='; env -i would read it as a variable: {umu}")
+        raise EditorError("the umu-run path holds '='; env -i would read it as a variable")
     return {
         "appdata": appdata, "prefix": prefix, "exe": editor_exe(prefix, appdata), "scene": scene,
         "scene_win": windows_path(scene, prefix), "proton": proton_path(environ, home), "umu": umu, "env": env,
@@ -636,10 +637,10 @@ def cmd_start(args: argparse.Namespace, ctx: Mapping[str, object], deadline: flo
     if state is None:
         raise EditorError(f"pre-start installed script check timed out after {args.wait} s; pass a longer --wait")
     if state != INSTALLED:
-        raise EditorError(f"editor scripts not installed as pinned ({state}); run: editor.py install")
+        raise EditorError("editor scripts not installed as pinned; run editor.py install")
     preparation_budget = functools.partial(
         query_budget, deadline, clock,
-        exhausted=f"editor start preparation timed out after {args.wait} s; pass a longer --wait",
+        preparation_wait=args.wait,
     )
     if unit_state(run, root, preparation_budget()) in ACTIVE_STATES:
         if not args.restart:
@@ -656,9 +657,9 @@ def cmd_start(args: argparse.Namespace, ctx: Mapping[str, object], deadline: flo
     with _start_signals() as guard:
         timeout = preparation_budget()
         try:
-            rc, _, err = systemctl(run, argv, root, timeout)
+            rc, _, _ = systemctl(run, argv, root, timeout)
             if rc != 0:
-                raise EditorError(f"systemd-run failed (rc {rc}): {err.strip()[:200]}")
+                raise EditorError(f"systemd-run failed (rc {rc})")
             armed = wait_armed(log, args.wait, ctx, query, deadline=deadline)
             after = _read_before(functools.partial(installed_state, plan["appdata"], ctx["pin"]),
                                  deadline, clock, "ge-mcp-editor-scripts")
@@ -666,17 +667,17 @@ def cmd_start(args: argparse.Namespace, ctx: Mapping[str, object], deadline: flo
                 raise EditorError(f"post-start installed script check exceeded the {args.wait} s --wait budget; "
                                   "pass a longer --wait")
             if after != INSTALLED:
-                raise EditorError(f"editor scripts changed during the start ({after})")
+                raise EditorError("editor scripts changed during the start")
             word = query()
             if clock() >= deadline:
                 raise EditorError("the --wait budget ran out during the unit state query; pass a longer --wait")
             if word not in READY_STATES:
                 raise EditorError(
-                    f"{UNIT} exited during the start ({word}); read {LOG_NAME} and journalctl --user -u {UNIT}"
+                    f"{UNIT} is not ready during the start; read {LOG_NAME} and journalctl --user -u {UNIT}"
                 )
         except (EditorError, fetch.FetchError, OSError) as exc:
             outcome = _cleanup(run, root, guard, exc)
-            raise EditorError(f"{exc}; {outcome}") from exc
+            raise EditorError(f"{_failure_detail(exc)}; {outcome}") from exc
         except BaseException as exc:
             _cleanup(run, root, guard, exc)
             raise
@@ -698,29 +699,15 @@ WAIT_MIN_ERROR = f"--wait must be at least {POLL_S} s"
 WAIT_MAX_ERROR = f"--wait must be at most {MAX_WAIT} s"
 
 
-class _MaskedArgumentParser(argparse.ArgumentParser):
-    """Keep normal usage formatting and mask argument details on exit."""
-
-    def __init__(self, *args, values: tuple[str, ...], **kwargs) -> None:
-        """Retain the input tokens for value-free usage errors, including errors from subparsers."""
-        super().__init__(*args, **kwargs)
-        self.values = values
+class _ValueFreeArgumentParser(argparse.ArgumentParser):
+    """Emit fixed usage diagnostics for the editor and its subcommands."""
 
     def error(self, message: str) -> None:
-        """Redact raw and argparse repr spellings of every supplied token."""
-        # These messages are fixed text without an argv value.
-        if message in (f"argument --wait: {WAIT_TYPE_ERROR}", WAIT_MIN_ERROR, WAIT_MAX_ERROR):
-            super().error(message)
-        forms = {form for value in self.values for form in (value, repr(value)[1:-1]) if form}
-        if forms:
-            # Match longer forms first, in one pass so a token cannot rewrite <value>.
-            pattern = "|".join(re.escape(form) for form in sorted(forms, key=len, reverse=True))
-            message = re.sub(pattern, "<value>", message)
-        super().error(message)
-
-    def exit(self, status: int = 0, message: str | None = None) -> None:
-        """Mask the final usage diagnostic with the logical home, without filesystem reads."""
-        super().exit(status, launch.mask(message, launch._diagnostic_home()) if message is not None else None)
+        """Keep the three fixed wait errors and use one diagnostic for other usage errors."""
+        for fixed in (f"argument --wait: {WAIT_TYPE_ERROR}", WAIT_MIN_ERROR, WAIT_MAX_ERROR):
+            if message == fixed:
+                super().error(fixed)
+        self.exit(2, "editor.py: invalid arguments; see --help\n")
 
 
 def _wait_seconds(value: str) -> int:
@@ -733,10 +720,8 @@ def _wait_seconds(value: str) -> int:
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
     """Parse the install, start, stop and status commands; exit 2 on a usage error."""
-    values = tuple(sys.argv[1:] if argv is None else argv)
-    parser_type = functools.partial(_MaskedArgumentParser, values=values)
-    parser = parser_type(prog="editor.py", description=__doc__.splitlines()[0])
-    sub = parser.add_subparsers(dest="command", required=True, parser_class=parser_type)
+    parser = _ValueFreeArgumentParser(prog="editor.py", description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("install", help="copy the pinned poller and the autoload wrapper into AppData/scripts")
     start = sub.add_parser("start", help="start the editor unit with a fae-owned scene")
     start.add_argument("--scene", required=True, help=".i3d file inside this checkout")
@@ -744,7 +729,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     start.add_argument("--wait", type=_wait_seconds, default=DEFAULT_WAIT, help="seconds to wait for the armed poller")
     sub.add_parser("stop", help="stop the editor unit")
     sub.add_parser("status", help="report unit, scripts and the last armed line")
-    args = parser.parse_args(values)
+    args = parser.parse_args(argv)
     wait = getattr(args, "wait", POLL_S)
     if wait < POLL_S:
         parser.error(WAIT_MIN_ERROR)
@@ -778,6 +763,23 @@ def dispatch(args: argparse.Namespace, ctx: Mapping[str, object], deadline: floa
         return cmd_status(ctx["environ"], root, run, pin)
 
 
+def _failure_detail(exc: BaseException) -> str:
+    """Return a checked diagnostic or describe an OS failure without its arguments."""
+    if isinstance(exc, pinlib.DiagnosticError):
+        return pinlib.checked_diagnostic(exc)
+    return f"filesystem or process operation failed: {pinlib.error_kind(exc)}"
+
+
+def _command_failure(exc: BaseException, command: str) -> str:
+    """Render a checked refusal or name the editor command and OS failure."""
+    label = {"install": "install", "start": "start", "stop": "stop", "status": "status"}.get(command, "command")
+    if isinstance(exc, pinlib.DiagnosticError):
+        if pinlib.os_error_cause(exc) is None:
+            return exc.diagnostic
+        return f"editor.py {label}: {pinlib.checked_diagnostic(exc)}"
+    return f"editor.py {label}: {_failure_detail(exc)}"
+
+
 def main(
     argv: list[str] | None = None,
     environ: Mapping[str, str] | None = None,
@@ -796,27 +798,28 @@ def main(
     try:
         startup = _read_before(resolve, deadline, clock, "ge-mcp-editor-home")
     except (OSError, RuntimeError):
-        return _home_refusal("could not resolve the home folder")
+        return _home_refusal()
     if startup is None:
-        return _home_refusal(f"resolving the home folder timed out after {wait} s")
+        return _home_refusal(wait)
     home, home_re = startup
     if not home_re.resolved:
-        return _home_refusal("could not resolve the home folder")
+        return _home_refusal()
     ctx = {"environ": os.environ if environ is None else environ, "root": root, "run": run, "sleep": sleep,
            "clock": clock, "home": home, "runtime": runtime}
     try:
         report, rc = {"ok": True, **dispatch(args, ctx, deadline)}, 0
     except (EditorError, pinlib.PinError, fetch.FetchError, OSError) as exc:
-        report, rc = {"ok": False, "error": str(exc)}, 1
+        report, rc = {"ok": False, "error": _command_failure(exc, args.command)}, 1
     except Terminated as exc:
-        report, rc = {"ok": False, "error": str(exc)}, SIGTERM_EXIT
+        report, rc = {"ok": False, "error": exc.diagnostic()}, SIGTERM_EXIT
     masked = launch.mask_json(report, home_re)
     print(json.dumps(masked, indent=2, sort_keys=True))
     return rc
 
 
-def _home_refusal(error: str) -> int:
+def _home_refusal(wait: int | None = None) -> int:
     """Report a fixed diagnostic before there is a resolved home pattern."""
+    error = "could not resolve the home folder" if wait is None else f"resolving the home folder timed out after {wait} s"
     print(json.dumps({"ok": False, "error": error}, indent=2, sort_keys=True))
     return 1
 

@@ -390,7 +390,7 @@ class Install(Fixture):
         appdata = self.appdata.with_name(self.appdata.name + "\n")
         with self.assertRaises(editor.EditorError) as caught:
             editor.editor_exe(self.prefix, appdata)
-        self.assertEqual(str(caught.exception), f"AppData folder name {appdata.name!r} carries no editor version")
+        self.assertEqual(str(caught.exception), "FAE_GE_APPDATA folder name carries no editor version")
 
     def test_copies_pinned_bytes(self) -> None:
         """Install copies the pinned poller and the committed wrapper byte for byte, nothing else."""
@@ -1001,7 +1001,7 @@ class Start(Fixture):
         self.install()
         rc, report = self.start(Units(run_rc=1), Sleeper())
         self.assertEqual(rc, 1)
-        self.assertIn("systemd-run failed (rc 1): unit failed", report["error"])
+        self.assertIn("systemd-run failed (rc 1)", report["error"])
 
 
 class Wait(Fixture):
@@ -1124,7 +1124,7 @@ class Wait(Fixture):
     def test_last_armed_line_wins(self) -> None:
         """The last armed line decides, so a later stopped loop is an error."""
         editor.rotate_log(self.appdata)
-        with self.assertRaisesRegex(editor.EditorError, "listener id=8"):
+        with self.assertRaisesRegex(editor.EditorError, "the poller armed with the update loop stopped"):
             self.wait(4, Sleeper(self.log, NEW_ARMED + "\n" + STOPPED))
 
     def test_exited_unit_stops_the_wait_early(self) -> None:
@@ -1168,9 +1168,8 @@ class Wait(Fixture):
         cases = (
             (["start", "--scene", "x", "--wait", token], "usage: editor.py start",
              "editor.py start: error: argument --wait: --wait must be a whole number of seconds"),
-            ([token], "usage: editor.py ", "editor.py: error: argument command: invalid choice: '<value>' "
-             "(choose from 'install', 'start', 'stop', 'status')"),
-            (["status", token], "usage: editor.py ", "editor.py: error: unrecognized arguments: <value>"),
+            ([token], "", "editor.py: invalid arguments; see --help"),
+            (["status", token], "", "editor.py: invalid arguments; see --help"),
         )
         for argv, usage, diagnostic in cases:
             with self.subTest(argv=argv):
@@ -1183,13 +1182,28 @@ class Wait(Fixture):
                 mock.patch.object(editor.launch, "resolve_startup_home") as resolve:
             editor.main(argv, environ=self.env, root=self.root, run=run, home=home, runtime=self.runtime)
         self.assertEqual(caught.exception.code, 2)
-        self.assertTrue(err.getvalue().startswith(usage))
+        if usage:
+            self.assertTrue(err.getvalue().startswith(usage))
+        else:
+            self.assertEqual(err.getvalue(), diagnostic + "\n")
         self.assertEqual(err.getvalue().splitlines()[-1], diagnostic)
         self.assertNotIn(str(home.parent), err.getvalue())
         self.assertNotIn("private", err.getvalue())
         self.assertNotIn("user", err.getvalue())
         self.assertEqual(run.calls, [])
         resolve.assert_not_called()
+
+    def test_usage_does_not_render_a_partial_argv_value(self) -> None:
+        """Argparse's attached option value must stay out even when HOME uses a symlink."""
+        physical = self.base / "physical"
+        physical.mkdir()
+        logical = self.base / "logical"
+        self.symlink(logical, physical)
+        with mock.patch.object(editor.launch.Path, "home", return_value=logical):
+            self._assert_value_free_usage(
+                ["start", "--scene", "map.i3d", f"--restart={physical}"], logical, "",
+                "editor.py: invalid arguments; see --help",
+            )
 
     def test_wait_upper_bound_and_overflow_are_usage_errors(self) -> None:
         """--wait MAX_WAIT is accepted; MAX_WAIT + 1 and 1 followed by 400 zeros exit 2 without touching the unit."""
@@ -1308,7 +1322,7 @@ class Wait(Fixture):
         """wait_armed refuses an armed line when the unit is gone."""
         log = self.base / "x.log"
         log.write_text(NEW_ARMED + "\n", encoding="utf-8")
-        with self.assertRaisesRegex(editor.EditorError, "is inactive after the poller armed"):
+        with self.assertRaisesRegex(editor.EditorError, "is not ready after the poller armed"):
             editor.wait_armed(log, 10, Sleeper().ctx(), lambda: "inactive")
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "POSIX mkfifo is required to test a named pipe at the log path")
@@ -1475,14 +1489,14 @@ class Wait(Fixture):
                 self.assertTrue(all(stamp < wait_s for stamp in query_times))
 
     def test_wait_armed_requires_ready_state_after_arm(self) -> None:
-        """After an armed playing line, only READY_STATES succeed; transition and stopped words raise naming the word."""
+        """After an armed playing line, only READY_STATES allow a successful start."""
         log = self.base / "ready.log"
         log.write_text(NEW_ARMED + "\n", encoding="utf-8")
         for word in ("deactivating", "activating", "inactive", "failed"):
-            with self.subTest(word=word), self.assertRaisesRegex(
-                editor.EditorError, rf"{re.escape(editor.UNIT)} is {word} after the poller armed"
-            ):
+            with self.subTest(word=word), self.assertRaises(editor.EditorError) as caught:
                 editor.wait_armed(log, 10, Sleeper().ctx(), lambda w=word: w)
+            self.assertEqual(str(caught.exception), f"{editor.UNIT} is not ready after the poller armed; "
+                             f"read {editor.LOG_NAME} and journalctl --user -u {editor.UNIT}")
         for word in ("active", "reloading", "refreshing"):
             with self.subTest(word=word):
                 self.assertEqual(editor.wait_armed(log, 10, Sleeper().ctx(), lambda w=word: w), NEW_ARMED)
@@ -1575,7 +1589,6 @@ class FailedStart(Fixture):
         rc, report = self.start(run, Sleeper(self.log, NEW_ARMED, then=tamper))
         self.assertEqual(rc, 1)
         self.assertIn("editor scripts changed during the start", report["error"])
-        self.assertIn("'poller': 'differs'", report["error"])
         self.assertIn(f"{editor.UNIT} stopped", report["error"])
         self.assertFalse(run.active)
 
@@ -1595,7 +1608,7 @@ class FailedStart(Fixture):
         run.run_rc_kills = True
         rc, report = self.start(run, Sleeper(self.log, NEW_ARMED))
         self.assertEqual(rc, 1)
-        self.assertIn("is inactive after the poller armed", report["error"])
+        self.assertIn("is not ready after the poller armed", report["error"])
         self.assertIn(f"{editor.UNIT} is not running", report["error"])
 
     def test_exit_during_post_arm_script_check_is_refused(self) -> None:
@@ -1625,7 +1638,7 @@ class FailedStart(Fixture):
                     rc, report = self.start(run, Sleeper(self.log, NEW_ARMED))
                 self.assertEqual(calls, 2)
                 self.assertEqual(rc, 1)
-                self.assertIn(f"{editor.UNIT} exited during the start ({post_word})", report["error"])
+                self.assertIn(f"{editor.UNIT} is not ready during the start", report["error"])
                 self.assertIn(want_outcome, report["error"])
                 self.assertEqual(run.heads()[-2:], want_tail)
                 self.assertFalse(run.active)
@@ -1670,7 +1683,7 @@ class FailedStart(Fixture):
         self.install()
         rc, report = self.start(Units(run_rc=1), Sleeper())
         self.assertEqual(rc, 1)
-        self.assertIn("systemd-run failed (rc 1): unit failed", report["error"])
+        self.assertIn("systemd-run failed (rc 1)", report["error"])
         self.assertIn(f"{editor.UNIT} is not running", report["error"])
 
     def test_interrupt_during_wait_stops_the_unit(self) -> None:
@@ -1962,7 +1975,7 @@ class Lifecycle(Fixture):
 
     def test_failed_stop_refused(self) -> None:
         """A stop with a non-zero exit or a unit still active afterwards is refused."""
-        cases = ((Units(active=True, stop_rc=1), "systemctl stop failed (rc 1): stop refused"),
+        cases = ((Units(active=True, stop_rc=1), "systemctl stop failed (rc 1)"),
                  (Units(active=True, stop_works=False), "still active after systemctl stop"))
         for run, text in cases:
             with self.subTest(text=text):
@@ -1981,8 +1994,7 @@ class Lifecycle(Fixture):
                 run = Units(no_bus=True)
                 rc, report = self.main(argv, run=run)
                 self.assertEqual(rc, 1)
-                self.assertIn("systemctl is-active gave no unit state (rc 1", report["error"])
-                self.assertIn("Failed to connect to user scope bus", report["error"])
+                self.assertEqual(report["error"], "systemctl is-active gave no unit state (rc 1)")
                 self.assertNotIn("systemd-run --user --quiet", run.heads())
 
     def test_state_words(self) -> None:
@@ -2001,8 +2013,48 @@ class Lifecycle(Fixture):
 class Failures(Fixture):
     """Operational failures still end in one masked JSON report."""
 
+    @unittest.skipUnless(os.name == "posix", "a newline in a home component requires POSIX filenames")
+    def test_status_oserror_omits_filename_with_newline(self) -> None:
+        """An unreadable installed poller produces the same refusal for an escaped filename."""
+        home = self.base / "a\nb"
+        home.mkdir()
+        scripts = home / "scripts"
+        scripts.mkdir()
+        target = scripts / pathlib.Path(editor.POLLER_REL).name
+        target.touch()
+        digest = editor.pinlib.sha256_file
+
+        def unreadable(path):
+            """Refuse the installed poller and hash the other input normally."""
+            if path == target:
+                raise PermissionError(errno.EACCES, "planted path text", str(target))
+            return digest(path)
+
+        with mock.patch.object(editor.pinlib, "sha256_file", side_effect=unreadable):
+            result = self.main(["status"], env={"FAE_GE_APPDATA": str(home)}, home=home)
+        self.assertEqual(result, (1, {"ok": False, "error":
+            "editor.py status: filesystem or process operation failed: PermissionError (EACCES)"}))
+
+    def test_status_refuses_invalid_pin_entries(self) -> None:
+        """Invalid metadata fails while loading the pin, before status queries systemd."""
+        rel = editor.POLLER_REL
+        template = self.pin["files"]
+        cases = (None, [], "value", {"size": 1}, {"sha256": "a" * 64, "size": True},
+                 {"sha256": "g" * 64, "size": 1}, {"sha256": "a" * 64, "size": -1})
+        expected = f"pin.json entry {rel} must be an object with a 64-hex sha256 and a non-negative integer size"
+        path = self.root / "tools/ge_mcp/pin.json"
+        for entry in cases:
+            with self.subTest(entry=entry):
+                path.write_text(json.dumps({**self.pin, "files": {**template, rel: entry}}), encoding="utf-8")
+                with self.assertRaises(editor.pinlib.PinError) as caught:
+                    editor.pinlib.load_pin(path)
+                self.assertEqual(str(caught.exception), expected)
+                run = Units()
+                self.assertEqual(self.main(["status"], run=run), (1, {"ok": False, "error": expected}))
+                self.assertEqual(run.calls, [])
+
     def test_copy_failure_names_what_was_copied(self) -> None:
-        """A copy that fails after the poller landed is a masked JSON refusal that says the poller was copied."""
+        """A copy that fails after the poller landed reports a partial copy."""
         real = os.replace
 
         def flaky(source, target):
@@ -2014,14 +2066,14 @@ class Failures(Fixture):
         with mock.patch.object(editor.os, "replace", side_effect=flaky):
             rc, report = self.main(["install"], home=self.base)
         self.assertEqual(rc, 1)
-        self.assertIn("after copying ['ge_mcp_poller.lua']", report["error"])
-        self.assertIn("Permission denied", report["error"])
+        self.assertEqual(report["error"], "editor.py install: copying into AppData/scripts failed after copying "
+                                          "1 of 2 scripts: PermissionError (EACCES)")
         self.assertNotIn(str(self.base), self.raw)
         scripts = self.appdata / "scripts"
         self.assertEqual(sorted(path.name for path in scripts.iterdir()), ["ge_mcp_poller.lua"])
 
     def test_masks_non_ascii_and_wine_home_before_json(self) -> None:
-        """main masks the report before JSON encoding, so non-ASCII and Wine backslash home paths become ~."""
+        """An OS failure leaves non-ASCII and Wine paths out of the report."""
         home = self.base / "home" / "renée"
         home.mkdir()
         wine_home = "Z:" + str(home).replace("/", "\\") + "\\repo\\s.i3d"
@@ -2038,8 +2090,8 @@ class Failures(Fixture):
         self.assertNotIn(str(self.base), report["error"])
         self.assertNotIn("ren\\u00e9e", self.raw)
         self.assertNotIn(str(self.base), self.raw)
-        self.assertIn("~/repo/s.i3d", report["error"])
-        self.assertIn("~\\repo\\s.i3d", report["error"])
+        self.assertEqual(report["error"], "editor.py stop: systemctl --user is-active: cannot start the command: "
+                                          "OSError (UNKNOWN_ERRNO)")
 
     def test_systemctl_timeout_is_a_json_refusal(self) -> None:
         """A systemctl call past its deadline is a JSON refusal, not a traceback."""
@@ -2059,7 +2111,8 @@ class Failures(Fixture):
 
         rc, report = self.main(["status"], run=missing)
         self.assertEqual(rc, 1)
-        self.assertIn("cannot run systemctl", report["error"])
+        self.assertEqual(report["error"], "editor.py status: systemctl --user is-active: cannot start the command: "
+                                          "FileNotFoundError (ENOENT)")
 
 
 class SymlinkHomeMask(Fixture):
@@ -2174,7 +2227,7 @@ class SymlinkHomeMask(Fixture):
                 self.assertEqual(editor.launch.mask(f"{real}/x.i3d", home_re), f"{real}/x.i3d")
 
     def test_editor_main_masks_symlink_home_physical_path(self) -> None:
-        """editor.main with home set to a symlink masks physical home paths in error reports."""
+        """An OS failure leaves physical home paths out of the report after symlink resolution."""
         real, link = self._symlink_home()
         wine_real = "Z:" + str(real).replace("/", "\\") + "\\repo\\s.i3d"
 
@@ -2184,8 +2237,8 @@ class SymlinkHomeMask(Fixture):
 
         rc, report = self.main(["stop"], run=failing, home=link)
         self.assertEqual(rc, 1)
-        self.assertIn("~/repo/s.i3d", report["error"])
-        self.assertIn(r"~\repo\s.i3d", report["error"])
+        self.assertEqual(report["error"], "editor.py stop: systemctl --user is-active: cannot start the command: "
+                                          "OSError (UNKNOWN_ERRNO)")
         self.assertNotIn(str(real), self.raw)
         self.assertNotIn(str(link), self.raw)
 
@@ -2254,7 +2307,7 @@ class Proton(Fixture):
         """A relative library alone cannot supply Proton and is counted in the error."""
         write_files(self.home, {".steam/root/steamapps/libraryfolders.vdf": vdf([pathlib.Path("lib2")])})
         with _chdir(self.base), self.assertRaisesRegex(
-            editor.EditorError, r"no Proton .* in the Steam libraries.*ignored 1 relative library entry"
+            editor.EditorError, r"relative library entries ignored: 1"
         ):
             editor.proton_path({}, self.home)
 
@@ -2287,7 +2340,7 @@ class Proton(Fixture):
 
     def test_unknown_name_refused(self) -> None:
         """A Proton name found in no library is refused."""
-        with self.assertRaisesRegex(editor.EditorError, "no Proton 9.0 in the Steam libraries"):
+        with self.assertRaisesRegex(editor.EditorError, "FAE_GE_PROTON was not found in the Steam libraries"):
             editor.proton_path({"FAE_GE_PROTON": "Proton 9.0"}, self.home)
 
     def test_library_cap(self) -> None:
@@ -2376,7 +2429,7 @@ class Exe(Fixture):
     def test_missing_exe_refused(self) -> None:
         """A missing editor.exe for that version is refused."""
         self.exe.unlink()
-        with self.assertRaisesRegex(editor.EditorError, "no editor.exe for version 10.0.14"):
+        with self.assertRaisesRegex(editor.EditorError, "no editor.exe for the AppData version in the Wine prefix"):
             editor.editor_exe(self.prefix, self.appdata)
 
 

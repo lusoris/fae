@@ -39,6 +39,7 @@ import asyncio
 import concurrent.futures
 import contextlib
 import ctypes
+import errno
 import functools
 import hashlib
 import importlib
@@ -187,14 +188,7 @@ MAX_BRIDGE_FUNCTIONS = 128
 # HISS-02 scalar upper bound on exception-chain links walked in _validation_text.
 MAX_CAUSES = 8
 VALIDATION_WITHHELD = "validation failed; details withheld"
-
-
-class LaunchError(Exception):
-    """The launcher refuses to start: environment, checkout or tool set is wrong."""
-
-
-class LockBusy(Exception):
-    """Another process held the lock for the whole wait."""
+VENV_REQUIRED = "ge-mcp launcher must run inside the cache venv; use the interpreter under .cache/ge-mcp/venv"
 
 
 class Shutdown:
@@ -337,6 +331,14 @@ def _load_pinlib() -> ModuleType:
 pinlib = _load_pinlib()
 
 
+class LaunchError(pinlib.DiagnosticError):
+    """The launcher refuses to start: environment, checkout or tool set is wrong."""
+
+
+class LockBusy(pinlib.DiagnosticError):
+    """Another process held the lock for the whole wait."""
+
+
 def require_appdata(environ: Mapping[str, str]) -> Path:
     """Return the editor AppData folder from FAE_GE_APPDATA; refuse an unset or missing folder."""
     raw = environ.get("FAE_GE_APPDATA", "")
@@ -344,7 +346,7 @@ def require_appdata(environ: Mapping[str, str]) -> Path:
         raise LaunchError("FAE_GE_APPDATA is unset or empty; set it to the editor's AppData folder")
     appdata = Path(raw)
     if not appdata.is_dir():
-        raise LaunchError(f"FAE_GE_APPDATA is not an existing folder: {raw}")
+        raise LaunchError("FAE_GE_APPDATA is not an existing folder")
     return appdata
 
 
@@ -356,7 +358,7 @@ def require_env(environ: Mapping[str, str]) -> tuple[Path, Path | None]:
         return appdata, None
     game = Path(game_raw)
     if not game.is_dir():
-        raise LaunchError(f"FAE_GE_GAME_DIR is not an existing folder: {game_raw}")
+        raise LaunchError("FAE_GE_GAME_DIR is not an existing folder")
     return appdata, game
 
 
@@ -365,7 +367,7 @@ def _import_group(group: str, home_re: HomePattern) -> ModuleType:
     try:
         return importlib.import_module(f"ge_mcp.tools.{group}")
     except ImportError as exc:
-        raise LaunchError(f"cannot import ge_mcp.tools.{group}: {mask_exception(exc, home_re)}") from exc
+        raise LaunchError(f"cannot import an allow-listed ge_mcp tool module: {pinlib.error_kind(exc)}") from exc
 
 
 @contextlib.contextmanager
@@ -390,7 +392,7 @@ def load_tools(allow: Mapping[str, str], home_re: HomePattern) -> tuple[dict[str
             modules[group] = _import_group(group, home_re)
         fn = getattr(modules[group], name, None)
         if not callable(fn):
-            raise LaunchError(f"tool {name} is missing or not callable in ge_mcp.tools.{group}")
+            raise LaunchError("an allow-listed ge_mcp tool is missing or not callable")
         tools[name] = fn
     return tools, modules
 
@@ -400,7 +402,7 @@ def upstream_bridge(home_re: HomePattern) -> Callable:
     try:
         module = importlib.import_module("ge_mcp.bridge")
     except ImportError as exc:
-        raise LaunchError(f"cannot import ge_mcp.bridge: {mask_exception(exc, home_re)}") from exc
+        raise LaunchError(f"cannot import ge_mcp.bridge: {pinlib.error_kind(exc)}") from exc
     fn = getattr(module, "bridge", None)
     if not callable(fn):
         raise LaunchError("ge_mcp.bridge.bridge is missing or not callable")
@@ -409,15 +411,7 @@ def upstream_bridge(home_re: HomePattern) -> Callable:
 
 def _open_regular(path: Path) -> BinaryIO:
     """Open a regular file in binary mode without blocking on a FIFO."""
-    flags = os.O_RDONLY | NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-    fd = os.open(path, flags)
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise OSError("expected a regular file")
-        return os.fdopen(fd, "rb")
-    except BaseException:
-        os.close(fd)
-        raise
+    return pinlib.open_regular(path)
 
 
 def _pinned_bytes(checkout: Path, pin: dict, rel: str, kind: str) -> bytes:
@@ -429,8 +423,8 @@ def _pinned_bytes(checkout: Path, pin: dict, rel: str, kind: str) -> bytes:
         with _open_regular(checkout / rel) as handle:
             data = handle.read(record["size"] + 1)
     except OSError as exc:
-        raise LaunchError(f"{rel}: cannot read pinned {kind}") from exc
-    if len(data) != record["size"] or hashlib.sha256(data).hexdigest() != record.get("sha256"):
+        raise LaunchError(f"{rel}: cannot read pinned {kind}: {pinlib.error_kind(exc)}") from exc
+    if len(data) != record["size"] or hashlib.sha256(data).hexdigest() != str(record.get("sha256", "")).lower():
         raise LaunchError(f"{rel}: {kind} changed during verification")
     return data
 
@@ -464,7 +458,7 @@ class SnapshotLoader(importlib.abc.SourceLoader):
     def get_data(self, path: str) -> bytes:
         """Serve the verified in-memory source for exactly its original path."""
         if path != self.filename:
-            raise FileNotFoundError(path)
+            raise FileNotFoundError("source is outside the pinned module snapshot")
         return self.data
 
 
@@ -481,7 +475,7 @@ class SnapshotFinder(importlib.abc.MetaPathFinder):
             source = rel.removesuffix("/__init__.py") if package else rel.removesuffix(".py")
             name = source.replace("/", ".")
             if name in self.sources:
-                raise LaunchError(f"ambiguous pinned Python module: {name}")
+                raise LaunchError(f"ambiguous pinned Python module from {rel}")
             data = _pinned_bytes(checkout, pin, rel, "Python source")
             self.sources[name] = (SnapshotLoader(str(checkout / rel), data), package)
 
@@ -490,7 +484,7 @@ class SnapshotFinder(importlib.abc.MetaPathFinder):
         if not _upstream_module(fullname):
             return None
         if fullname not in self.sources:
-            raise ModuleNotFoundError(f"{fullname} is not in the upstream snapshot", name=fullname)
+            raise ModuleNotFoundError("requested ge_mcp module is not in the upstream snapshot", name=fullname)
         loader, package = self.sources[fullname]
         return importlib.util.spec_from_file_location(
             fullname, loader.filename, loader=loader, submodule_search_locations=[] if package else None
@@ -503,7 +497,7 @@ def requirements_bytes(root: Path) -> bytes:
         with _open_regular(root / "tools" / "ge_mcp" / "requirements.txt") as handle:
             data = handle.read(MAX_REQUIREMENTS_BYTES + 1)
     except OSError as exc:
-        raise LaunchError("cannot read ge-mcp requirements.txt") from exc
+        raise LaunchError(f"cannot read ge-mcp requirements.txt: {pinlib.error_kind(exc)}") from exc
     if not 0 < len(data) <= MAX_REQUIREMENTS_BYTES:
         raise LaunchError("ge-mcp requirements.txt has an invalid size")
     return data
@@ -684,18 +678,18 @@ def _open_lock_fd_windows(path: Path, kernel32=None) -> int:
         None,
     )
     if handle in (None, -1, INVALID_HANDLE_VALUE):
-        raise _win_oserror(f"cannot open lock path: {path.name}")
+        raise _win_oserror("cannot open lock path")
     try:
         info = _ByHandleFileInformation()
         if not dll.GetFileInformationByHandle(handle, ctypes.pointer(info)):
-            raise _win_oserror(f"cannot inspect lock handle: {path.name}")
+            raise _win_oserror("cannot inspect lock handle")
         if info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY):
-            raise OSError(f"lock path is a reparse point or directory: {path.name}")
+            raise OSError("lock path is a reparse point or directory")
         import msvcrt
 
         fd = msvcrt.open_osfhandle(handle, os.O_RDWR)
         if fd < 0:
-            raise OSError(f"open_osfhandle failed for lock path: {path.name}")
+            raise OSError("open_osfhandle failed for lock path")
         return fd
     except BaseException:
         dll.CloseHandle(handle)
@@ -707,11 +701,11 @@ def _open_lock_fd(path: Path) -> int:
     if os.name == "nt":
         return _open_lock_fd_windows(path)
     if NOFOLLOW == 0:
-        raise OSError(f"no atomic no-follow open on this platform: {os.name}")
+        raise OSError("no atomic no-follow open on this platform")
     fd = os.open(path, os.O_RDWR | os.O_CREAT | NOFOLLOW, 0o600)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise OSError(f"lock path is not a regular file: {path.name}")
+            raise OSError("lock path is not a regular file")
     except BaseException:
         os.close(fd)
         raise
@@ -773,7 +767,8 @@ def home_start_error(home_re: HomePattern | None, *, program: str) -> str | None
     """Refuse an unresolved or disallowed home without disclosing any path."""
     if home_re is not None and home_re.resolved and home_re.paths and all(_allowed_home(path) for path in home_re.paths):
         return None
-    return (f"ge-mcp {program}: refusing to start: the home folder must resolve within the startup deadline. "
+    label = "ge-mcp probe" if program == "probe" else "ge-mcp launcher"
+    return (f"{label}: refusing to start: the home must resolve to an existing folder within the startup deadline. "
             "The logical and resolved paths must be absolute, have at least one component beyond the root, "
             "use only ASCII letters, digits, '.', '_', '-' and space in path components, and must not contain "
             "a userdata folder. Set HOME on POSIX or USERPROFILE on Windows to an existing folder that meets these rules")
@@ -896,6 +891,7 @@ def home_pattern(home: PurePath) -> HomePattern:
     if candidates and isinstance(home, Path):
         try:
             physical = Path(os.path.realpath(home, strict=True))
+            resolved = stat.S_ISDIR(physical.stat().st_mode)
         except (OSError, RuntimeError):
             resolved = False
             physical = home
@@ -1049,6 +1045,8 @@ def masked(fn: Callable, home_re: HomePattern) -> Callable:
         try:
             result = fn(*args, **kwargs)
         except Exception as exc:  # noqa: BLE001 - mask every tool error text before FastMCP serialises it
+            if pinlib.os_error_cause(exc) is not None:
+                raise RuntimeError(f"fae launcher tool: {pinlib.error_kind(exc)}") from None
             raise RuntimeError(f"{type(exc).__name__}: {mask_exception(exc, home_re)}") from None
         if isinstance(result, str):
             return mask(result, home_re)
@@ -1267,10 +1265,10 @@ class Mailbox:
             wait_s = self.wait_s if busy_s is None else min(busy_s, self.wait_s)
             stack.enter_context(exclusive_lock(self.lock_path, wait_s, sleep=self.sleep, clock=self.clock))
         except LockBusy as exc:
-            yield MAILBOX_BUSY + str(exc)
+            yield MAILBOX_BUSY + exc.diagnostic
             return
         except OSError as exc:
-            yield MAILBOX_LOCK_ERR + type(exc).__name__
+            yield MAILBOX_LOCK_ERR + pinlib.error_kind(exc)
             return
         with stack:
             self.local.held = True
@@ -1288,8 +1286,7 @@ class Mailbox:
                 return {"ok": False, "result": MAILBOX_UNCONSUMED + f"{consume_s:g} s"}
             _mailbox_entry(self.temp)
         except OSError as exc:
-            entry = Path(exc.filename).name if exc.filename is not None else "request or temporary file"
-            return {"ok": False, "result": MAILBOX_ENTRY_ERR + entry}
+            return {"ok": False, "result": MAILBOX_ENTRY_ERR + pinlib.error_kind(exc)}
         if self.shutdown is not None:
             self.shutdown.check()
         return self.original(code, *args, **kwargs)
@@ -1313,7 +1310,7 @@ def _mailbox_entry(path: Path) -> bool:
     except FileNotFoundError:
         return False
     if not stat.S_ISREG(mode):
-        raise OSError(None, "expected a regular mailbox file", path)
+        raise OSError(errno.EINVAL, "expected a regular mailbox file")
     return True
 
 
@@ -1354,7 +1351,7 @@ def patch_bridges(original: Callable, hook: Callable[[Callable], Callable]) -> l
 def _references_bridge(tool: Callable, original: Callable) -> bool:
     """Follow global function references within the pinned upstream, including helper aliases."""
     if not isinstance(tool, FunctionType):
-        raise LaunchError(f"cannot classify upstream callable {tool!r} as a tool function")
+        raise LaunchError("cannot classify an upstream callable as a tool function")
     pending = [tool]
     seen = {tool}
     for _ in range(MAX_BRIDGE_FUNCTIONS):
@@ -1369,7 +1366,7 @@ def _references_bridge(tool: Callable, original: Callable) -> bool:
                 seen.add(target)
                 pending.append(target)
     if pending:
-        raise LaunchError(f"cannot classify {tool.__name__}: too many upstream function references")
+        raise LaunchError("cannot classify upstream tool: too many upstream function references")
     return False
 
 
@@ -1568,9 +1565,9 @@ def narrow(
         try:
             stack.enter_context(exclusive_lock(shot_lock, wait_s, sleep=shutdown.sleep if shutdown else time.sleep))
         except LockBusy as exc:
-            return SHOT_BUSY + str(exc)
+            return SHOT_BUSY + exc.diagnostic
         except OSError as exc:
-            return SHOT_LOCK_ERR + type(exc).__name__
+            return SHOT_LOCK_ERR + pinlib.error_kind(exc)
         with stack:
             return shot(mode="render", width=width, height=height)
 
@@ -1623,7 +1620,7 @@ def _guarded(
         try:
             bound = signature.bind(*args, **kwargs)
         except TypeError as exc:
-            return "[ERR] fae launcher: " + mask_exception(exc, home_re)
+            return f"[ERR] fae launcher: cannot bind tool arguments: {pinlib.error_kind(exc)}"
         bound.apply_defaults()
         if bound.arguments.get("action") not in allowed:
             return f"[ERR] fae launcher allows {name} actions: " + ", ".join(allowed)
@@ -1631,7 +1628,12 @@ def _guarded(
             refusal = _mod_path(bound, prefix, home, root)
             if refusal is not None:
                 return refusal
-        return original(*bound.args, **bound.kwargs)
+        try:
+            return original(*bound.args, **bound.kwargs)
+        except Exception as exc:
+            if pinlib.os_error_cause(exc) is None:
+                raise
+            raise LaunchError(f"fae launcher tool: {pinlib.error_kind(exc)}") from exc
 
     return wrapper
 
@@ -1763,6 +1765,8 @@ def masking_server(base: type, home_re: HomePattern, shutdown: Shutdown | None =
             try:
                 return await super().call_tool(name, arguments)
             except Exception as exc:  # noqa: BLE001 - mask validation and dispatch errors before MCP serialises them
+                if pinlib.os_error_cause(exc) is not None:
+                    raise RuntimeError(f"fae launcher tool: {pinlib.error_kind(exc)}") from None
                 detail = _validation_text(exc)
                 text = f"Error executing tool {name}: {detail}" if detail is not None else mask_exception(exc, home_re)
                 raise RuntimeError(mask(text, home_re)) from None
@@ -1804,7 +1808,7 @@ class MaskLog(logging.Filter):
                 fields.append(f'  File "{code.co_filename}", line {trace.tb_lineno}, in {code.co_name}')
                 trace = trace.tb_next
             if exc is not None:
-                fields.append(f"{type(exc).__name__}: {_exception_text(exc, self.home_re)}")
+                fields.append(f"{type(exc).__name__}: {_exception_text(exc, self.home_re, include_masked_text=True)}")
         elif record.exc_text:
             fields.append(record.exc_text)
         if record.stack_info:
@@ -1925,7 +1929,7 @@ def register(server, tools: dict[str, Callable], annotations, log_annotations) -
     """Register exactly the allow-list on server; refuse any other tool set."""
     extra, missing = sorted(set(tools) - set(ALLOW)), sorted(set(ALLOW) - set(tools))
     if extra or missing:
-        raise LaunchError(f"tool set differs from the allow-list: extra {extra}, missing {missing}")
+        raise LaunchError(f"tool set differs from the allow-list: {len(extra)} extra, {len(missing)} missing")
     names = sorted(tools)
     for name in names:
         hints = log_annotations if name == "read_log" else annotations
@@ -1934,7 +1938,7 @@ def register(server, tools: dict[str, Callable], annotations, log_annotations) -
     return names
 
 
-def _exception_text(exc: BaseException, home_re: HomePattern) -> str:
+def _exception_text(exc: BaseException, home_re: HomePattern, *, include_masked_text: bool = False) -> str:
     """Describe ordinary errors and group leaves in a bounded list without their tracebacks."""
     pending = [exc]
     parts = []
@@ -1942,7 +1946,12 @@ def _exception_text(exc: BaseException, home_re: HomePattern) -> str:
         if not pending:
             break
         current = pending.pop()
-        parts.append(mask_exception(current, home_re) or type(current).__name__)
+        if include_masked_text:
+            parts.append(mask_exception(current, home_re) or type(current).__name__)
+        elif isinstance(current, (LaunchError, pinlib.PinError)):
+            parts.append(pinlib.checked_diagnostic(current))
+        else:
+            parts.append(pinlib.error_kind(current))
         # Both the Python 3.11 group and the pinned 3.10 backport expose this tuple.
         children = getattr(current, "exceptions", ())
         if isinstance(children, tuple):
@@ -1950,14 +1959,27 @@ def _exception_text(exc: BaseException, home_re: HomePattern) -> str:
     return ": ".join(parts)
 
 
-def _fail(exc: BaseException, home_re: HomePattern) -> int:
-    """Print one masked line to stderr and return the launcher failure status."""
+def _print_failure(detail: str, home_re: HomePattern) -> None:
+    """Mask a launcher diagnostic and keep it on one stderr line."""
     try:
-        detail = mask(_exception_text(exc, home_re), home_re)
+        line = " ".join(mask(detail, home_re).splitlines())
+    except Exception:  # noqa: BLE001 - malformed diagnostics must not escape the reporting boundary
+        line = "diagnostic unavailable"
+    with contextlib.suppress(OSError, ValueError):
+        print(f"ge-mcp launch: {line}", file=sys.stderr)
+
+
+def _fail(exc: BaseException, home_re: HomePattern) -> int:
+    """Report one launcher failure and return its exit status."""
+    try:
+        if pinlib.os_error_cause(exc) is not None:
+            detail = (pinlib.checked_diagnostic(exc) if isinstance(exc, (LaunchError, pinlib.PinError))
+                      else pinlib.error_kind(exc))
+        else:
+            detail = _exception_text(exc, home_re)
     except Exception:  # noqa: BLE001 - malformed exceptions must not escape the reporting boundary
         detail = type(exc).__name__
-    with contextlib.suppress(OSError, ValueError):
-        print(f"ge-mcp launch: {' '.join(detail.splitlines())}", file=sys.stderr)
+    _print_failure(detail, home_re)
     return 1
 
 
@@ -1966,7 +1988,12 @@ def _install_exception_hooks(home_re: HomePattern | None = None) -> None:
 
     def report(_kind, exc: BaseException, _traceback) -> None:
         """Use the startup pattern, or a lexical fallback if startup has yet to resolve it."""
-        _fail(exc, home_re if home_re is not None else _diagnostic_home())
+        startup_pattern = home_re if home_re is not None else _diagnostic_home()
+        try:
+            detail = _exception_text(exc, startup_pattern, include_masked_text=True)
+        except Exception:  # noqa: BLE001 - malformed exceptions must not escape the hook
+            detail = type(exc).__name__
+        _print_failure(detail, startup_pattern)
 
     def report_thread(args: threading.ExceptHookArgs) -> None:
         """Mask an uncaught thread exception while keeping the default silence for SystemExit."""
@@ -2012,21 +2039,22 @@ def _server_tools(
 def _mcp_server(lifetime: contextlib.ExitStack, home_re: HomePattern) -> tuple:
     """Import the MCP dependency only after verifying the completed sync under its lock."""
     expected = ROOT / ".cache" / "ge-mcp" / "venv"
-    message = "ge-mcp launcher must run inside the cache venv; use the interpreter under .cache/ge-mcp/venv"
     try:
         same = os.path.samefile(sys.prefix, expected)
     except OSError as exc:
-        raise LaunchError(f"{message}: {mask_exception(exc, home_re)}") from exc
+        raise LaunchError(f"{VENV_REQUIRED}: {pinlib.error_kind(exc)}") from exc
     if not same:
-        raise LaunchError(message)
+        raise LaunchError(VENV_REQUIRED)
     try:
         cache = expected.resolve(strict=True).parent
         lifetime.enter_context(file_lock(cache / SYNC_LOCK, 0, shared=True))
         verify_requirements(ROOT, cache)
         from mcp.server.fastmcp import FastMCP
         from mcp.types import ToolAnnotations
-    except (LockBusy, OSError, ImportError) as exc:
-        raise LaunchError(f"cannot start the ge-mcp venv: {mask_exception(exc, home_re)}") from exc
+    except LockBusy as exc:
+        raise LaunchError(f"cannot start the ge-mcp venv: {exc.diagnostic}") from exc
+    except (OSError, ImportError) as exc:
+        raise LaunchError(f"cannot start the ge-mcp venv: {pinlib.error_kind(exc)}") from exc
     return FastMCP, ToolAnnotations
 
 

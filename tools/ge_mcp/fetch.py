@@ -39,13 +39,13 @@ import sys
 import tempfile
 from collections.abc import Callable, Collection, Iterator
 from pathlib import Path
+from subprocess import TimeoutExpired
 from types import ModuleType
 
 HERE = Path(__file__).resolve().parent
 ROOT = Path(__file__).resolve().parents[2]
 GIT_TIMEOUT = 300
 UV_TIMEOUT = 600
-MAX_NAMES = 10
 COMMIT = re.compile(r"[0-9a-f]{40}")
 BYTE_ATTRIBUTES = ("text", "eol", "ident", "filter", "working-tree-encoding", "crlf")
 BYTE_POLICY = "* " + " ".join(f"-{name}" for name in BYTE_ATTRIBUTES) + "\n"
@@ -56,13 +56,38 @@ POLICY_MARKER = re.compile(rb"^(?:" + BYTE_POLICY_BEGIN + rb"|" + BYTE_POLICY_EN
 REPAIR_JOURNAL = "checkout-repair.json"
 MAX_METADATA_BYTES = 4 * 1024 * 1024
 PROGRAMS = frozenset({"git", "uv", "systemctl", "systemd-run"})
+COMMAND_LABELS = {
+    ("git", "rev-parse"): "git rev-parse", ("git", "ls-files"): "git ls-files",
+    ("git", "ls-tree"): "git ls-tree", ("git", "cat-file"): "git cat-file",
+    ("git", "clone"): "git clone", ("git", "fetch"): "git fetch",
+    ("git", "clone", "--no-checkout"): "git clone --no-checkout",
+    ("git", "config"): "git config", ("git", "check-attr"): "git check-attr",
+    ("git", "checkout"): "git checkout", ("git", "checkout-index"): "git checkout-index",
+    ("git", "diff"): "git diff", ("uv", "venv"): "uv venv", ("uv", "pip"): "uv pip sync",
+    ("systemctl", "--user", "is-active"): "systemctl --user is-active",
+    ("systemctl", "--user", "stop"): "systemctl stop",
+    ("systemd-run",): "systemd-run",
+}
 REGULAR_MODES = frozenset({"100644", "100755"})
 PARTIAL_PREFIX = "src.partial-"
 
 Runner = Callable[[list[str], Path, float], tuple[int, str | bytes, str]]
 
 
-class FetchError(Exception):
+def load_sibling(name: str) -> ModuleType:
+    """Load tools/ge_mcp/<name>.py by path; tools/ge_mcp is not a package on sys.path."""
+    spec = importlib.util.spec_from_file_location(f"ge_mcp_{name}", HERE / f"{name}.py")
+    if spec is None or spec.loader is None:
+        raise ImportError("cannot load a ge-mcp sibling module")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+pinlib = load_sibling("pinlib")
+
+
+class FetchError(pinlib.DiagnosticError):
     """A fetch, check or pin step failed; the message says which and why."""
 
 
@@ -73,19 +98,6 @@ class CheckoutConversions(FetchError):
         """Keep the original verification message and the converted path/blob pairs."""
         super().__init__(message)
         self.paths = paths
-
-
-def load_sibling(name: str) -> ModuleType:
-    """Load tools/ge_mcp/<name>.py by path; tools/ge_mcp is not a package on sys.path."""
-    spec = importlib.util.spec_from_file_location(f"ge_mcp_{name}", HERE / f"{name}.py")
-    if spec is None or spec.loader is None:
-        raise ImportError(f"cannot load tools/ge_mcp/{name}.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-pinlib = load_sibling("pinlib")
 
 
 def checkout_dir(root: Path) -> Path:
@@ -112,11 +124,11 @@ def git_local_env_vars() -> frozenset[str]:
     env = git_environment()
     try:
         done = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=GIT_TIMEOUT, check=False)
-    except (OSError, subprocess.TimeoutExpired, UnicodeError) as exc:
-        raise FetchError(f"git rev-parse --local-env-vars: cannot discover repository environment: {exc}") from exc
+    except (OSError, TimeoutExpired, UnicodeError) as exc:
+        raise FetchError(f"git rev-parse --local-env-vars: cannot discover repository environment: {pinlib.error_kind(exc)}") from exc
     names = done.stdout.split()
     if done.returncode:
-        raise FetchError(f"git rev-parse --local-env-vars: exit {done.returncode}: {done.stderr.strip()}")
+        raise FetchError(f"git rev-parse --local-env-vars: exit {done.returncode}")
     if not names or any(not re.fullmatch(r"GIT_[A-Z0-9_]+", name) for name in names):
         raise FetchError("git rev-parse --local-env-vars: invalid repository environment names")
     return frozenset(names)
@@ -140,7 +152,7 @@ def subprocess_run(argv: list[str], cwd: Path, timeout: float) -> tuple[int, str
     even if a caller changes.
     """
     if not argv or argv[0] not in PROGRAMS:
-        raise FetchError(f"refusing to run {argv[:1]!r}: the runner starts only {sorted(PROGRAMS)}")
+        raise FetchError("refusing to run a program outside the ge-mcp runner allow-list")
     env = git_environment(git_local_env_vars()) if argv[0] == "git" else None
     if argv[0] == "git" and ("-z" in argv or argv[1:3] == ["cat-file", "blob"]):
         raw = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, timeout=timeout, check=False)
@@ -152,22 +164,38 @@ def subprocess_run(argv: list[str], cwd: Path, timeout: float) -> tuple[int, str
     return done.returncode, done.stdout, done.stderr
 
 
+def command_label(argv: list[str]) -> str:
+    """Select a fixed program and subcommand label without rendering command arguments."""
+    for width in (3, 2, 1):
+        label = COMMAND_LABELS.get(tuple(argv[:width]))
+        if label is not None:
+            return label
+    return "ge-mcp command"
+
+
+def _failure_detail(exc: FetchError | OSError) -> str:
+    """Render a checked fetch refusal or a filesystem failure class and errno."""
+    if isinstance(exc, FetchError):
+        return pinlib.checked_diagnostic(exc)
+    return f"filesystem operation failed: {pinlib.error_kind(exc)}"
+
+
 def guarded(run: Runner, argv: list[str], cwd: Path, timeout: float) -> tuple[int, str | bytes, str]:
     """Run one command through ``run``; a timeout or a start failure raises FetchError with context."""
-    what = " ".join(argv[:3])
+    what = command_label(argv)
     try:
         return run(argv, cwd, timeout)
-    except subprocess.TimeoutExpired as exc:
+    except TimeoutExpired as exc:
         raise FetchError(f"{what}: timed out after {timeout:g} s") from exc
     except OSError as exc:
-        raise FetchError(f"{what}: cannot run {argv[0]}: {exc}") from exc
+        raise FetchError(f"{what}: cannot start the command: {pinlib.error_kind(exc)}") from exc
 
 
 def _output(run: Runner, argv: list[str], cwd: Path, timeout: float) -> str | bytes:
     """Run one command through ``run``; return stdout or raise FetchError with context."""
-    rc, out, err = guarded(run, argv, cwd, timeout)
+    rc, out, _ = guarded(run, argv, cwd, timeout)
     if rc != 0:
-        raise FetchError(f"{' '.join(argv[:3])}: exit {rc}: {err.strip()}")
+        raise FetchError(f"{command_label(argv)}: exit {rc}")
     return out
 
 
@@ -175,7 +203,7 @@ def _call(run: Runner, argv: list[str], cwd: Path, timeout: float) -> str:
     """Run a command expected to produce text, including decoded Git paths."""
     out = _output(run, argv, cwd, timeout)
     if not isinstance(out, str):
-        raise FetchError(f"{' '.join(argv[:3])}: expected text output")
+        raise FetchError(f"{command_label(argv)}: expected text output")
     return out
 
 
@@ -183,17 +211,17 @@ def _read_metadata(path: Path) -> bytes | None:
     """Read bounded bytes from an optional regular cache metadata file."""
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
     if path.is_symlink():
-        raise FetchError(f"{path}: refusing symlinked cache metadata")
+        raise FetchError("refusing symlinked cache metadata")
     try:
         fd = os.open(path, flags | getattr(os, "O_BINARY", 0))
     except FileNotFoundError:
         return None
     with os.fdopen(fd, "rb") as handle:
         if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-            raise FetchError(f"{path}: expected regular cache metadata")
+            raise FetchError("expected regular cache metadata")
         data = handle.read(MAX_METADATA_BYTES + 1)
     if len(data) > MAX_METADATA_BYTES:
-        raise FetchError(f"{path}: cache metadata exceeds {MAX_METADATA_BYTES} bytes")
+        raise FetchError(f"cache metadata exceeds {MAX_METADATA_BYTES} bytes")
     return data
 
 
@@ -222,12 +250,12 @@ def byte_policy(checkout: Path, run: Runner) -> None:
         previous = _read_metadata(attributes)
         updated = _policy_attributes(previous or b"")
         if len(updated) > MAX_METADATA_BYTES:
-            raise FetchError(f"{attributes}: cache metadata exceeds {MAX_METADATA_BYTES} bytes")
+            raise FetchError(f".git/info/attributes exceeds {MAX_METADATA_BYTES} bytes")
         if updated != previous:
             mode = 0o644 if previous is None else stat.S_IMODE(attributes.stat().st_mode)
             _publish(attributes, updated, mode=mode)
     except OSError as exc:
-        raise FetchError(f"writing .git/info/attributes failed: {exc}") from exc
+        raise FetchError(f"writing .git/info/attributes failed: {pinlib.error_kind(exc)}") from exc
     _call(run, ["git", "config", "core.autocrlf", "false"], checkout, GIT_TIMEOUT)
 
 
@@ -237,12 +265,12 @@ def verify_byte_policy(checkout: Path, paths: Collection[str], run: Runner) -> N
         argv = ["git", "check-attr", "-z", "--all", "--", path]
         fields = _call(run, argv, checkout, GIT_TIMEOUT).split("\0")
         if fields[-1] or (len(fields) - 1) % 3 or any(rel != path for rel in fields[:-1:3]):
-            raise FetchError(f"{path}: unexpected git check-attr output")
+            raise FetchError("unexpected git check-attr output")
         values = dict(zip(fields[1::3], fields[2::3], strict=True))
         for attr in BYTE_ATTRIBUTES:
             actual = values.get(attr, "unspecified")
             if actual != "unset":
-                raise FetchError(f"{path}: ge-mcp byte policy mismatch for {attr}: expected unset, got {actual}")
+                raise FetchError("git check-attr found a ge-mcp byte policy mismatch; expected conversion attributes to be unset")
 
 
 def rematerialize(
@@ -254,9 +282,8 @@ def rematerialize(
     for path in sorted(paths):
         argv = ["git", "checkout-index", "--force", "--ignore-skip-worktree-bits", "--", path]
         _call(run, argv, checkout, GIT_TIMEOUT)
-        if report_restored:
-            name = path.replace("\r", r"\r").replace("\n", r"\n")
-            print(f"ge-mcp fetch: restored pinned line endings (only CR bytes differed): {name}", file=sys.stderr)
+    if report_restored:
+        print(f"ge-mcp fetch: restored pinned line endings (files: {len(paths)})", file=sys.stderr)
 
 
 def read_pin(root: Path) -> dict:
@@ -264,7 +291,7 @@ def read_pin(root: Path) -> dict:
     try:
         pin = pinlib.load_pin(root / "tools" / "ge_mcp" / "pin.json")
     except pinlib.PinError as exc:
-        raise FetchError(str(exc)) from exc
+        raise FetchError(exc.diagnostic) from exc
     commit = pin.get("commit")
     if not isinstance(commit, str) or not COMMIT.fullmatch(commit):
         raise FetchError("pin commit is not a 40-digit lowercase hex sha")
@@ -280,31 +307,23 @@ def tree_state(checkout: Path, run: Runner) -> tuple[str, set[str]]:
     return head, {name for name in listing.split("\0") if name}
 
 
-def _names(label: str, names: list[str]) -> str:
-    """Format a label with at most MAX_NAMES names and a count of the rest."""
-    shown = names[:MAX_NAMES]
-    more = f" (+{len(names) - len(shown)} more)" if len(names) > len(shown) else ""
-    return f"{label} {shown}{more}"
-
-
 def verify(checkout: Path, pin: dict, run: Runner, *, find_conversions: bool = False) -> None:
     """Check the pin and optionally identify a failure caused solely by byte-policy conversions."""
     head, tracked = tree_state(checkout, run)
     if head != pin.get("commit"):
-        raise FetchError(f"checkout HEAD {head} != pinned commit {pin.get('commit')}")
+        raise FetchError("checkout HEAD differs from the pinned commit")
     pinned = set(pin["files"])
-    missing, extra = sorted(pinned - tracked), sorted(tracked - pinned)
+    missing, extra = pinned - tracked, tracked - pinned
     if missing or extra:
-        raise FetchError(f"tracked files differ from the pin: {_names('missing', missing)}, {_names('extra', extra)}")
+        raise FetchError(f"tracked files differ from the pin: {len(missing)} missing, {len(extra)} extra")
     try:
         pinlib.verify_tree(checkout, pin)
     except pinlib.PinError as exc:
-        message = f"checkout differs from the pin: {exc}"
         if find_conversions:
             paths = _verification_conversions(checkout, pin, run)
             if paths:
-                raise CheckoutConversions(message, paths) from exc
-        raise FetchError(message) from exc
+                raise CheckoutConversions(f"checkout differs from the pin: {exc.diagnostic}", paths) from exc
+        raise FetchError(f"checkout differs from the pin: {exc.diagnostic}") from exc
 
 
 def clone_fresh(root: Path, checkout: Path, pin: dict, run: Runner) -> None:
@@ -316,7 +335,7 @@ def clone_fresh(root: Path, checkout: Path, pin: dict, run: Runner) -> None:
         checkout.parent.mkdir(parents=True, exist_ok=True)
         partial = Path(tempfile.mkdtemp(prefix=PARTIAL_PREFIX, dir=checkout.parent))
     except OSError as exc:
-        raise FetchError(f"cannot prepare clone cache {checkout.parent}: {exc.strerror or exc}") from exc
+        raise FetchError(f"cannot prepare clone cache: {pinlib.error_kind(exc)}") from exc
     try:
         _call(run, ["git", "clone", "--no-checkout", pin["repo"], str(partial)], root, GIT_TIMEOUT)
         checkout_pin(partial, pin, run)
@@ -324,16 +343,16 @@ def clone_fresh(root: Path, checkout: Path, pin: dict, run: Runner) -> None:
         try:
             os.rename(partial, checkout)
         except OSError as exc:
-            raise FetchError(f"cannot move the finished clone to {checkout.name}: {exc}") from exc
+            raise FetchError(f"cannot publish the finished clone: {pinlib.error_kind(exc)}") from exc
     except BaseException as exc:
         try:
             shutil.rmtree(partial)
         except OSError as cleanup:
             absent = isinstance(cleanup, FileNotFoundError) and cleanup.filename is not None
             if not (absent and Path(cleanup.filename) == partial):
-                detail = f"cannot remove incomplete clone {partial.name}: {cleanup}"
+                detail = f"cannot remove incomplete clone: {pinlib.error_kind(cleanup)}"
                 if isinstance(exc, FetchError):
-                    raise FetchError(f"{exc}; {detail}") from exc
+                    raise FetchError(f"{exc.diagnostic}; {detail}") from exc
                 print(f"ge-mcp fetch: {detail}", file=sys.stderr)
         raise
 
@@ -344,14 +363,13 @@ def check_existing(checkout: Path, run: Runner) -> None:
     Fetches before this check could leave a folder an interrupted clone
     wrote; git would then work on the enclosing repository instead.
     """
-    hint = "; remove it and run fetch again"
     if checkout.is_symlink() or not checkout.is_dir():
-        raise FetchError(f"{checkout.name} exists but is not a folder{hint}")
+        raise FetchError("ge-mcp checkout exists but is not a folder; remove it and run fetch again")
     if not (checkout / ".git").is_dir():
-        raise FetchError(f"{checkout.name} has no .git folder (an interrupted clone?){hint}")
+        raise FetchError("ge-mcp checkout has no .git folder; remove it and run fetch again")
     top = _call(run, ["git", "rev-parse", "--show-toplevel"], checkout, GIT_TIMEOUT).strip()
     if Path(top).resolve() != checkout.resolve():
-        raise FetchError(f"{checkout.name} is not the top of its own git repository{hint}")
+        raise FetchError("ge-mcp checkout is not the top of its own git repository; remove it and run fetch again")
 
 
 def venv_ready(root: Path) -> bool:
@@ -367,20 +385,19 @@ def _realpath_allow_missing(path: Path) -> str:
         except FileNotFoundError:
             continue
         return os.path.join(os.path.realpath(entry, strict=True), *path.relative_to(entry).parts)
-    raise FileNotFoundError(f"no existing ancestor of {path}")
+    raise FileNotFoundError("no existing ancestor of the cache venv")
 
 
 def refuse_linked_venv(root: Path) -> None:
     """Refuse a linked cache venv before choosing a lock or changing cache state."""
     venv = venv_dir(root)
-    hint = "remove the link and run fetch again"
     try:
         actual = _realpath_allow_missing(venv)
         expected = os.path.join(_realpath_allow_missing(venv.parent), venv.name)
     except (OSError, RuntimeError) as exc:
-        raise FetchError(f"{venv}: cannot resolve venv location: {exc}; {hint}") from exc
+        raise FetchError(f"cannot resolve the cache venv location: {pinlib.error_kind(exc)}; remove the link and run fetch again") from exc
     if actual != expected:
-        raise FetchError(f"{venv}: venv resolves outside its expected location; {hint}")
+        raise FetchError("venv resolves outside its expected location; remove the link and run fetch again")
 
 
 def ensure_venv(root: Path, run: Runner) -> None:
@@ -393,9 +410,9 @@ def ensure_venv(root: Path, run: Runner) -> None:
     if venv.is_dir() and not has_config:
         with os.scandir(venv) as entries:
             if next(entries, None) is not None:
-                raise FetchError(f"{venv} is not a virtual environment")
+                raise FetchError("the cache venv is not a virtual environment")
     if has_config:
-        raise FetchError(f"{venv} is incomplete; move the folder aside and run fetch again")
+        raise FetchError("the cache venv is incomplete; move the folder aside and run fetch again")
     # uv must refuse files that arrive after our check, including when a TTY is available.
     _call(run, ["uv", "venv", "--no-clear", str(venv)], root, UV_TIMEOUT)
 
@@ -428,7 +445,7 @@ def _read_repair_journal(path: Path) -> dict[str, str]:
             return {}
         entries = json.loads(data, object_pairs_hook=_unique_entries)
     except (OSError, ValueError, RecursionError) as exc:
-        raise FetchError(f"cannot read checkout repair journal: {exc}") from exc
+        raise FetchError(f"cannot read checkout repair journal: {pinlib.error_kind(exc)}") from exc
     if not isinstance(entries, dict) or not entries or any(not isinstance(blob, str) for blob in entries.values()):
         raise FetchError("invalid checkout repair journal")
     return entries
@@ -453,26 +470,26 @@ def update_existing(checkout: Path, pin: dict, run: Runner) -> None:
             refuse_local_edits(checkout, "HEAD", run, {}, use_checkout_policy=False)
             journal.unlink()
         except (FetchError, OSError) as exc:
-            raise FetchError(f"cannot complete checkout repair: {exc}") from exc
+            raise FetchError(f"cannot complete checkout repair: {_failure_detail(exc)}") from exc
     _detach(checkout, pin, run)
     try:
         verify(checkout, pin, run, find_conversions=not (converted or recorded))
     except CheckoutConversions as exc:
-        print(f"ge-mcp fetch: {exc}; rematerializing the checkout once under the byte policy", file=sys.stderr)
+        print("ge-mcp fetch: rematerializing the checkout once under the byte policy", file=sys.stderr)
         _write_repair_journal(journal, exc.paths)
         rematerialize(checkout, pin["commit"], run, exc.paths, report_restored=True)
         verify(checkout, pin, run)
         try:
             journal.unlink()
         except OSError as cleanup:
-            raise FetchError(f"cannot complete checkout repair: {cleanup}") from cleanup
+            raise FetchError(f"cannot complete checkout repair: {pinlib.error_kind(cleanup)}") from cleanup
 
 
 def _write_repair_journal(path: Path, converted: dict[str, str]) -> None:
     """Persist verified conversions before attempting to repair their files."""
     data = json.dumps(converted, sort_keys=True).encode("ascii") + b"\n"
     if len(data) > MAX_METADATA_BYTES:
-        raise FetchError(f"{path}: cache metadata exceeds {MAX_METADATA_BYTES} bytes")
+        raise FetchError(f"cache metadata exceeds {MAX_METADATA_BYTES} bytes")
     _publish(path, data, mode=0o600)
 
 
@@ -505,9 +522,11 @@ def _venv_sync_lock(root: Path) -> Iterator[ModuleType]:
         with launch.exclusive_lock(venv_dir(root).parent / launch.SYNC_LOCK, launch.SYNC_WAIT_S):
             yield launch
     except launch.LockBusy as exc:
-        raise FetchError(f"cannot sync the ge-mcp venv: stop any running launcher or concurrent fetch ({exc})") from exc
+        raise FetchError(
+            f"cannot sync the ge-mcp venv: stop any running launcher or concurrent fetch ({exc.diagnostic})"
+        ) from exc
     except (OSError, launch.LaunchError) as exc:
-        raise FetchError(f"cannot sync the ge-mcp venv: {exc}") from exc
+        raise FetchError(f"cannot sync the ge-mcp venv: {pinlib.error_kind(exc)}") from exc
 
 
 def _sync_venv(root: Path, run: Runner, launch: ModuleType) -> None:
@@ -545,10 +564,10 @@ def committed_blobs(checkout: Path, commit: str, run: Runner) -> dict[str, tuple
         meta, _, rel = entry.partition("\t")
         parts = meta.split(" ")
         if len(parts) != 3 or not rel:
-            raise FetchError(f"git ls-tree gave an entry it does not document: {entry[:80]!r}")
+            raise FetchError("git ls-tree gave an invalid entry")
         mode, kind, blob = parts
         if mode not in REGULAR_MODES or kind != "blob":
-            raise FetchError(f"{rel}: entry {mode} {kind} at {commit} is not a regular file")
+            raise FetchError("git ls-tree returned a non-regular file entry")
         blobs[rel] = (blob, mode)
     return blobs
 
@@ -577,7 +596,7 @@ def _crlf_paths(checkout: Path, run: Runner) -> frozenset[str]:
         argv = ["git", "check-attr", "-z", "text", "eol", "--", path]
         fields = _call(run, argv, checkout, GIT_TIMEOUT).split("\0")
         if len(fields) != 7 or fields[:2] != [path, "text"] or fields[3:5] != [path, "eol"] or fields[-1]:
-            raise FetchError(f"{path}: unexpected git check-attr output")
+            raise FetchError("unexpected git check-attr output")
         # Git's interpreted eolattr distinguishes text from the literal text=set
         # (both render as "set" in check-attr) and accounts for the legacy crlf attribute.
         if _checkout_uses_crlf(fields[5], candidates[path], autocrlf, default_eol):
@@ -611,8 +630,11 @@ def _conversion_fingerprints(checkout: Path, pin: dict, run: Runner) -> tuple[di
         blob, _ = blobs[rel]
         expected = _output(run, ["git", "cat-file", "blob", blob], checkout, GIT_TIMEOUT)
         if not isinstance(expected, bytes):
-            raise FetchError(f"{rel}: expected raw Git blob bytes")
-        if len(expected) != want.get("size") or hashlib.sha256(expected).hexdigest() != want.get("sha256"):
+            raise FetchError("git cat-file did not return raw Git blob bytes")
+        want_hash = want.get("sha256")
+        if not isinstance(want_hash, str) or len(expected) != want.get("size"):
+            continue
+        if hashlib.sha256(expected).hexdigest() != want_hash.lower():
             continue
         crlf = expected.replace(b"\n", b"\r\n")
         files[rel] = {"size": len(crlf), "sha256": hashlib.sha256(crlf).hexdigest()}
@@ -629,7 +651,9 @@ def _verification_conversions(checkout: Path, pin: dict, run: Runner) -> dict[st
         licence = pin.get("license")
         if isinstance(licence, dict):
             rel = licence.get("file")
-            if isinstance(rel, str) and rel in files and licence.get("sha256") == pin["files"][rel]["sha256"]:
+            licence_hash = licence.get("sha256")
+            if (isinstance(rel, str) and rel in files and isinstance(licence_hash, str)
+                    and licence_hash.lower() == pin["files"][rel]["sha256"].lower()):
                 licence = {**licence, "sha256": files[rel]["sha256"]}
         adjusted = {**pin, "files": {**pin["files"], **files}, "license": licence}
         pinlib.verify_tree(checkout, adjusted)
@@ -657,14 +681,14 @@ def _blob_conversion(
             return None
         expected = _output(run, ["git", "cat-file", "blob", blob], checkout, GIT_TIMEOUT)
         if not isinstance(expected, bytes):
-            raise FetchError(f"{rel}: expected raw Git blob bytes")
+            raise FetchError("git cat-file did not return raw Git blob bytes")
         # A CRLF conversion can at most double the byte count; read one byte
         # past that limit to detect larger files without reading them in full.
         with path.open("rb") as handle:
             actual = handle.read(2 * len(expected) + 1)
         return True if actual == expected.replace(b"\n", b"\r\n") else None
     except OSError as exc:
-        raise FetchError(f"{rel}: cannot read tracked file: {exc}") from exc
+        raise FetchError(f"cannot read a tracked file: {pinlib.error_kind(exc)}") from exc
 
 
 def _staged_changes(checkout: Path, commit: str, run: Runner) -> set[str]:
@@ -698,7 +722,7 @@ def refuse_local_edits(
             repairs[rel] = entry[0]
     if changed:
         raise FetchError(
-            f"checkout has local edits: {_names('paths', sorted(changed))}; "
+            f"checkout has local edits (files: {len(changed)}); "
             "restore them by hand or delete .cache/ge-mcp/src to discard them, then run fetch again"
         )
     return repairs
@@ -724,7 +748,7 @@ def file_digests(path: Path, width: int) -> tuple[str, str, int]:
             blob.update(block)
             seen += len(block)
     if seen != size:
-        raise FetchError(f"{path.name} changed size while it was hashed")
+        raise FetchError("a tracked file changed size while it was hashed")
     return plain.hexdigest(), blob.hexdigest(), size
 
 
@@ -739,25 +763,25 @@ def build_pin(checkout: Path, pin_old: dict, tag: str, commit: str, reviewed: st
     blobs = committed_blobs(checkout, commit, run)
     if set(blobs) != tracked:
         staged, dropped = sorted(tracked - set(blobs)), sorted(set(blobs) - tracked)
-        raise FetchError(f"index differs from {commit}: {_names('added', staged)}, {_names('removed', dropped)}")
+        raise FetchError(f"index differs from the reviewed commit: {len(staged)} added, {len(dropped)} removed")
     staged = sorted(_staged_changes(checkout, commit, run))
     if staged:
-        raise FetchError(f"index differs from {commit}: {_names('staged changes', staged)}")
+        raise FetchError(f"index differs from the reviewed commit: {len(staged)} staged changes")
     files = {}
     for rel, (expected, _) in sorted(blobs.items()):
         path = checkout / rel
         try:
             if path.is_symlink() or not path.is_file():
-                raise FetchError(f"{rel}: tracked entry is not a regular file")
+                raise FetchError("a tracked entry is not a regular file")
             sha256, blob, size = file_digests(path, len(expected))
         except OSError as exc:
-            raise FetchError(f"{rel}: cannot read tracked file: {exc}") from exc
+            raise FetchError(f"cannot read a tracked file: {pinlib.error_kind(exc)}") from exc
         if blob != expected:
-            raise FetchError(f"{rel}: working file differs from {commit}; pin only a clean checkout")
+            raise FetchError("a working file differs from the reviewed commit; pin only a clean checkout")
         files[rel] = {"sha256": sha256, "size": size}
     licence = pin_old["license"]
     if licence["file"] not in files:
-        raise FetchError(f"license file {licence['file']} is not tracked at {commit}")
+        raise FetchError("the pin license file is not tracked at the reviewed commit")
     return {
         "schema": 1,
         "name": pin_old["name"],
@@ -788,9 +812,10 @@ def _publish(out: Path, data: bytes, *, mode: int = 0o644) -> None:
                 tmp.unlink(missing_ok=True)
             except OSError as cleanup_exc:
                 raise FetchError(
-                    f"writing {out} failed: {exc} (removing {tmp.name} failed: {cleanup_exc})"
+                    f"writing ge-mcp metadata failed: {pinlib.error_kind(exc)}; "
+                    f"removing temporary metadata failed: {pinlib.error_kind(cleanup_exc)}"
                 ) from exc
-        raise FetchError(f"writing {out} failed: {exc}") from exc
+        raise FetchError(f"writing ge-mcp metadata failed: {pinlib.error_kind(exc)}") from exc
 
 
 def cmd_pin(root: Path, tag: str, commit: str, reviewed: str, out: Path, run: Runner) -> None:
@@ -802,14 +827,30 @@ def cmd_pin(root: Path, tag: str, commit: str, reviewed: str, out: Path, run: Ru
         raise FetchError("no checkout at .cache/ge-mcp/src; run fetch first")
     head, _ = tree_state(checkout, run)
     if head != commit:
-        raise FetchError(f"checkout HEAD {head} != --commit {commit}; check out the reviewed commit first")
-    text = json.dumps(build_pin(checkout, read_pin(root), tag, commit, reviewed, run), indent=2) + "\n"
-    _publish(out, text.encode("utf-8"))
+        raise FetchError("checkout HEAD differs from --commit; check out the reviewed commit first")
+    pin = build_pin(checkout, read_pin(root), tag, commit, reviewed, run)
+    try:
+        pinlib._pin_files(pin)
+    except pinlib.PinError as exc:
+        raise FetchError(exc.diagnostic) from exc
+    text = json.dumps(pin, indent=2) + "\n"
+    data = text.encode("utf-8")
+    if len(data) > pinlib.MAX_PIN_BYTES:
+        raise FetchError(f"pin.json exceeds {pinlib.MAX_PIN_BYTES} bytes")
+    _publish(out, data)
+
+
+class _ValueFreeArgumentParser(argparse.ArgumentParser):
+    """Emit one fixed usage diagnostic for fetch and its subcommands."""
+
+    def error(self, message: str) -> None:
+        """Refuse invalid arguments without rendering their values."""
+        self.exit(2, "fetch.py: invalid arguments; see --help\n")
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
     """Parse the fetch, check and pin subcommands; no subcommand means fetch."""
-    parser = argparse.ArgumentParser(prog="fetch.py", description="Fetch, check or re-pin the ge-mcp upstream.")
+    parser = _ValueFreeArgumentParser(prog="fetch.py", description="Fetch, check or re-pin the ge-mcp upstream.")
     sub = parser.add_subparsers(dest="command")
     sub.add_parser("fetch", help="clone the pinned commit, check it, build the venv (default)")
     sub.add_parser("check", help="check the existing checkout against the pin")
@@ -833,8 +874,8 @@ def main(argv: list[str] | None = None, root: Path = ROOT, run: Runner = subproc
         else:
             out = args.out or root / "tools" / "ge_mcp" / "pin.json"
             cmd_pin(root, args.tag, args.commit, args.reviewed, out, run)
-    except FetchError as exc:
-        print(f"ge-mcp fetch: {exc}", file=sys.stderr)
+    except (FetchError, OSError) as exc:
+        print(f"ge-mcp fetch: {_failure_detail(exc)}", file=sys.stderr)
         return 2
     print(f"ge-mcp fetch: {command} ok", file=sys.stderr)
     return 0

@@ -70,8 +70,8 @@ project-scoped stdio tooling, read-only by default:
    interrupted CRLF conversion repair. Before detach, a CRLF-only save with
    conversion disabled and no matching journal entry is preserved. If the
    first verification after detach finds only exact LF-to-CRLF replacements
-   and no earlier repair ran or was pending, fetch restores and reports each
-   repaired path. Git discovers repository-local variable names with global
+   and no earlier repair ran or was pending, fetch restores the matching files
+   and reports a repair count. Git discovers repository-local variable names with global
    and system config disabled. Each subsequent Git subprocess omits the
    reported names from the caller's environment.
 2. **Hash-pinned dependencies.** `mcp` and its dependencies install into a
@@ -131,23 +131,27 @@ project-scoped stdio tooling, read-only by default:
    scenes. Event and log history use their own verified scene checkpoint.
    Tools that read saved files also require the resolved path to be inside fae.
 7. **Home folder masked in results.** The launcher and probe resolve the
-   home once at startup with strict resolution and a deadline. The logical
-   and resolved paths must be absolute with a component beyond the root,
+   home once at startup with strict resolution and a deadline. The resolved
+   home must be an existing folder. The logical and resolved paths must be
+   absolute with a component beyond the root,
    must use only ASCII letters, digits, `.`, `_`, `-` and space in path
    components, and must not contain a `userdata` folder, ignoring case.
-   The refusal names the rule without exposing the path. Non-ASCII homes
+   Local refusals name the rule without exposing a user path. An OS failure
+   reports the exception class and symbolic errno. Non-ASCII homes
    are refused because the masker cannot cover every escaped or normalised
    spelling (`test_home_start_refuses_disallowed_components`,
-   `test_home_start_refuses_userdata`, `test_home_start_refuses_symlink_loop`).
+   `test_home_start_refuses_userdata`, `test_home_start_refuses_symlink_loop`,
+   `test_home_start_refuses_regular_file`).
    The masker is the second barrier. It masks Steam IDs before replacing the
    startup home spellings with `~` in Linux, Windows and Wine forms, comparing
    path components after Unicode NFD normalisation and case folding
    (`test_mask_steam_ids_before_home`,
    `test_home_start_accepts_and_masks_unc_child`). Tool results, logs and
-   exceptions reuse that pattern after a home symlink retarget. Exception
-   arguments, OS error filenames and logging string arguments are masked
-   before formatting, and rendered text is masked again. Uncaught launcher
-   and background-thread exceptions use the startup pattern once it exists
+   non-OSError upstream tool errors reuse that pattern after a home symlink
+   retarget. Logs and exception hooks mask exception arguments, OS error
+   filenames and logging string arguments before formatting, then mask the
+   rendered text again. Uncaught launcher and background-thread exceptions
+   use the startup pattern once it exists
    (`test_tool_error_masks_physical_home_after_symlink_retarget`,
    `test_uncaught_process_and_daemon_thread_errors_are_masked`).
 8. **Scene paths converted for the Linux host.** Under Proton the editor
@@ -162,8 +166,9 @@ project-scoped stdio tooling, read-only by default:
    refusal. The required `path` for `mod_ops` goes through the same conversion
    and checkout check.
 9. **Pin checked at every start.** Before any upstream import the launcher
-   compares the size and sha256 of every pinned file (`tools/ge_mcp/pin.json`)
-   and refuses any file, folder or symlink the pin does not explain. It then
+   loads a bounded regular pin file, checks its relative POSIX names and
+   file metadata, compares the size and SHA-256 of every pinned file, and
+   refuses any file, folder or symlink the pin does not explain. It then
    imports upstream modules from source only, with no bytecode read or
    written. Neither a planted module nor a stale `.pyc` can then run instead
    of the reviewed bytes.

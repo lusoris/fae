@@ -19,6 +19,7 @@ import ast
 import asyncio
 import concurrent.futures
 import contextlib
+import errno
 import hashlib
 import importlib.metadata
 import importlib.util
@@ -458,7 +459,7 @@ class Fixture(unittest.TestCase):
         """Sync fixture dependency bytes with a stub uv and return the receipt path."""
         cache = fetch.venv_dir(self.root).parent
         cache.mkdir(parents=True, exist_ok=True)
-        returncode = (rc, "", "planted sync failure")
+        returncode = (rc, "", "uv pip sync: exit 1")
 
         def uv(argv, cwd, timeout):
             """Model successful venv creation and a configurable dependency sync result."""
@@ -849,8 +850,8 @@ class Positive(Fixture):
 
         with self.assertRaises(RuntimeError) as caught:
             launch.masked(fail, pattern)()
-        self.assertEqual(str(caught.exception), f"FileNotFoundError: {expected}")
-        self.assertEqual(Negative._call_masked_server(pattern, error), expected)
+        self.assertEqual(str(caught.exception), "fae launcher tool: FileNotFoundError (ENOENT)")
+        self.assertEqual(Negative._call_masked_server(pattern, error), "fae launcher tool: FileNotFoundError (ENOENT)")
         string_args = ValueError("open", path)
         self.assertEqual(launch.mask_exception(string_args, pattern), str(ValueError("open", safe)))
         self.assertEqual(string_args.args, ("open", path))
@@ -859,7 +860,7 @@ class Positive(Fixture):
                 self.assertRaises(launch.LaunchError) as startup:
             launch._mcp_server(lifetime, pattern)
         self.assertEqual(str(startup.exception), "ge-mcp launcher must run inside the cache venv; "
-                         f"use the interpreter under .cache/ge-mcp/venv: {expected}")
+                         "use the interpreter under .cache/ge-mcp/venv: FileNotFoundError (ENOENT)")
         stream = io.StringIO()
         logger = logging.getLogger("fixture.mask")
         with mock.patch.object(logging.getLogger(), "handlers", [logging.StreamHandler(stream)]), launch.mask_logs(pattern):
@@ -1025,7 +1026,7 @@ class Positive(Fixture):
         self.assertIn(launch.HELPER_MARKER, injection)
         lock.unlink()
         lock.mkdir()
-        self.assertEqual(hooked(lua), {"ok": False, "result": launch.MAILBOX_LOCK_ERR + "IsADirectoryError"})
+        self.assertEqual(hooked(lua), {"ok": False, "result": launch.MAILBOX_LOCK_ERR + "IsADirectoryError (EISDIR)"})
 
     def _check_dependency_lock(self) -> None:
         """A running launcher allows another POSIX reader but refuses dependency sync."""
@@ -1279,7 +1280,7 @@ with api["snapshot_imports"](checkout, pin):
     original = api["upstream_bridge"](home_re)
     bridge = api["mailbox_bridge"](original, appdata / api["MAILBOX_LOCK"], 0)
     reply = bridge("return 1", timeout=1)
-assert reply == {"ok": False, "result": api["MAILBOX_ENTRY_ERR"] + api["MAILBOX_TEMP"]}, reply
+assert reply == {"ok": False, "result": api["MAILBOX_ENTRY_ERR"] + "OSError (EINVAL)"}, reply
 """
         child = self.child(script, str(launch.CHECKOUT), str(self.appdata), timeout=4)
         self.assertEqual(child.returncode, 0, (child.stdout, child.stderr))
@@ -1971,7 +1972,7 @@ class HomeStartup(unittest.TestCase):
             with self.subTest(program=program, home=home):
                 rc, stderr, upstream_calls = self.run_startup(program, home)
                 self.assertEqual(stderr,
-                                 f"ge-mcp {program}: refusing to start: the home folder must resolve within the "
+                                 f"ge-mcp {program}: refusing to start: the home must resolve to an existing folder within the "
                                  "startup deadline. The logical and resolved paths must be absolute, have at least "
                                  "one component beyond the root, use only ASCII letters, digits, '.', '_', '-' and "
                                  "space in path components, and must not contain a userdata folder. Set HOME on "
@@ -2033,6 +2034,13 @@ class HomeStartup(unittest.TestCase):
             self.assertEqual(os.path.realpath(home), str(physical.resolve()))
             self.assert_home_refused(home, physical.name)
 
+    def test_home_start_refuses_regular_file(self) -> None:
+        """Both entry points require the strictly resolved home to be a directory."""
+        with tempfile.TemporaryDirectory() as folder:
+            home = pathlib.Path(folder) / "not-a-home-folder"
+            home.touch()
+            self.assert_home_refused(home, home.name)
+
     def test_home_start_refuses_unresolved_physical_home(self) -> None:
         """A missing real path cannot authorize startup through the logical fallback."""
         with tempfile.TemporaryDirectory() as folder:
@@ -2086,7 +2094,7 @@ class Negative(Fixture):
     """What the launcher refuses."""
 
     def test_tool_error_masks_physical_home_after_symlink_retarget(self) -> None:
-        """Tool errors and bind diagnostics keep masking the physical home chosen at startup."""
+        """Upstream tool errors use the frozen pattern and binding errors use fixed text."""
         home, new_target = self.base / "home-alias", self.base / "new-target"
         new_target.mkdir()
         self.link_directory(home, self.home)
@@ -2098,15 +2106,15 @@ class Negative(Fixture):
 
         def ping_editor():
             """Raise an error naming the previously resolved physical home."""
-            raise OSError(f"could not open {path}")
+            raise ValueError(f"could not open {path}")
 
         tools, _ = self.load()
         built = launch.build({**tools, "ping_editor": ping_editor}, self.prefix, logical, self.root,
                              shot_lock=self.shot_lock, home_re=pattern)
         with self.assertRaises(RuntimeError) as caught:
             built["ping_editor"]()
-        self.assertEqual(str(caught.exception), "OSError: could not open ~/private.txt")
-        expected = "[ERR] fae launcher: got an unexpected keyword argument '~/private.txt'"
+        self.assertEqual(str(caught.exception), "ValueError: could not open ~/private.txt")
+        expected = "[ERR] fae launcher: cannot bind tool arguments: TypeError"
         self.assertEqual(built["mod_ops"]("desc", **{path: ""}), expected)
 
     def test_writers_and_giants_tools_never_registered(self) -> None:
@@ -2179,14 +2187,14 @@ class Negative(Fixture):
                 pinlib.verify_tree(self.src, pin)
 
     def test_verify_tree_refuses_symlinked_pinned_folder(self) -> None:
-        """A pinned folder replaced by a symlink is refused and named."""
+        """Replacing a pinned folder with a symlink fails verification."""
         pin = fixture_pin(self.src)
         real = self.base / "real-tools"
         (self.src / "ge_mcp" / "tools").rename(real)
         os.symlink(real, self.src / "ge_mcp" / "tools")
         with self.assertRaises(pinlib.PinError) as caught:
             pinlib.verify_tree(self.src, pin)
-        self.assertIn("ge_mcp/tools", str(caught.exception))
+        self.assertEqual(str(caught.exception), "checkout holds 1 unpinned entries")
 
     def test_verify_tree_unreadable_file_is_pin_error(self) -> None:
         """An OSError while checking a pinned file becomes a PinError with rel only, never the checkout path."""
@@ -2204,12 +2212,12 @@ class Negative(Fixture):
         patches = (
             ("sha256", mock.patch.object(pinlib, "sha256_file",
                                          side_effect=PermissionError(13, "Permission denied", str(target))),
-             "LICENSE: cannot read: Permission denied"),
+             "LICENSE: cannot read: PermissionError (EACCES)"),
             ("no_strerror", mock.patch.object(pinlib, "sha256_file",
                                               side_effect=PermissionError(f"leaked {target}")),
-             "LICENSE: cannot read: PermissionError"),
+             "LICENSE: cannot read: PermissionError (UNKNOWN_ERRNO)"),
             ("stat", mock.patch.object(pathlib.Path, "stat", deny_stat),
-             "LICENSE: cannot read: Permission denied"),
+             "LICENSE: cannot read: PermissionError (EACCES)"),
         )
         for label, patcher, want in patches:
             with self.subTest(case=label):
@@ -2231,13 +2239,13 @@ class Negative(Fixture):
         env = {"FAE_GE_APPDATA": str(self.appdata), "FAE_GE_GAME_DIR": ""}
         cases = (
             (mock.patch.object(pinlib, "sha256_file", return_value="0" * 64),
-             f"ge-mcp launch: LICENSE: sha256 {'0' * 64} != pinned {pin['files']['LICENSE']['sha256']}\n"),
+             "ge-mcp launch: LICENSE: sha256 differs from the pin\n"),
             (mock.patch.object(pinlib, "sha256_file",
                                side_effect=PermissionError(13, "Permission denied", str(target))),
-             "ge-mcp launch: LICENSE: cannot read: Permission denied\n"),
+             "ge-mcp launch: LICENSE: cannot read: PermissionError (EACCES)\n"),
             (mock.patch.object(pinlib, "sha256_file",
                                side_effect=PermissionError(13, f"Permission denied at {target}", str(target))),
-             "ge-mcp launch: LICENSE: cannot read: Permission denied at ~/repo/.cache/ge-mcp/src/LICENSE\n"),
+             "ge-mcp launch: LICENSE: cannot read: PermissionError (EACCES)\n"),
         )
         for patcher, want_err in cases:
             with self.subTest(want=want_err[:40]):
@@ -2428,7 +2436,7 @@ class Negative(Fixture):
         requirements.write_bytes(b"# changed fixture lock\n")
         self._assert_dependency_refusal()
         receipt = self.dependency_sync()
-        with self.assertRaisesRegex(fetch.FetchError, "planted sync failure"):
+        with self.assertRaisesRegex(fetch.FetchError, "uv pip sync: exit 1"):
             self.dependency_sync(rc=1)
         self.assertFalse(receipt.exists())
         self.assertTrue(fetch.venv_ready(self.root))
@@ -2495,7 +2503,7 @@ class Negative(Fixture):
             with mock.patch.object(os.path, "samefile", side_effect=OSError("planted stat failure")), \
                     contextlib.ExitStack() as lifetime, self.assertRaises(launch.LaunchError) as caught:
                 launch._mcp_server(lifetime, self.home_re)
-            self.assertEqual(str(caught.exception), f"{message}: planted stat failure")
+            self.assertEqual(str(caught.exception), f"{message}: OSError (UNKNOWN_ERRNO)")
 
     def test_symlinked_venv_uses_its_physical_lock_and_receipt(self) -> None:
         """A linked cache environment and linked prefix both use the real venv's dependency files."""
@@ -2525,8 +2533,8 @@ class Negative(Fixture):
         verify.assert_called_once_with(self.root, physical_cache)
         self.assertFalse((cache / launch.SYNC_RECEIPT).exists())
 
-    def test_main_masks_exception_group_from_server_run(self) -> None:
-        """A grouped broken pipe masks the startup physical home even after its symlink is retargeted."""
+    def test_main_omits_exception_group_values_from_server_run(self) -> None:
+        """A grouped broken pipe omits startup and transport exception arguments."""
         if sys.version_info < (3, 11):
             self.skipTest("the built-in exception group requires Python 3.11")
         self.write_launch_pin_and_lock(b"# fixture lock\n")
@@ -2557,7 +2565,7 @@ class Negative(Fixture):
                 mock.patch.object(launch, "_mcp_server", return_value=(BrokenStdio, dict)), \
                 contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(launch.main(), 1)
-        self.assertEqual(err.getvalue(), "ge-mcp launch: stdio task group (1 sub-exception): ~/repo/pipe closed\n")
+        self.assertEqual(err.getvalue(), "ge-mcp launch: ExceptionGroup: BrokenPipeError (UNKNOWN_ERRNO)\n")
 
     def test_uncaught_process_and_daemon_thread_errors_are_masked(self) -> None:
         """The launcher hooks mask both uncaught exception paths without printing a traceback."""
@@ -2624,7 +2632,7 @@ class Negative(Fixture):
                     else:
                         request.unlink()
                 expected = launch.MAILBOX_UNCONSUMED + "0.12 s" if kind == "file" else (
-                    launch.MAILBOX_ENTRY_ERR + launch.MAILBOX_REQUEST
+                    launch.MAILBOX_ENTRY_ERR + "OSError (EINVAL)"
                 )
                 self.assertEqual(reply, {"ok": False, "result": expected})
                 self.assertEqual(stub.CALLS, [])
@@ -2653,17 +2661,80 @@ class Negative(Fixture):
         link, folder = self.appdata / "link.lock", self.appdata / "dir.lock"
         os.symlink(target, link)
         folder.mkdir()
-        cases = [(link, launch.MAILBOX_LOCK_ERR + "OSError"), (folder, launch.MAILBOX_LOCK_ERR + "IsADirectoryError")]
+        cases = [(link, launch.MAILBOX_LOCK_ERR + "OSError (ELOOP)"), (folder, launch.MAILBOX_LOCK_ERR + "IsADirectoryError (EISDIR)")]
         if hasattr(os, "mkfifo"):
             fifo = self.appdata / "fifo.lock"
             os.mkfifo(fifo)
-            cases.append((fifo, launch.MAILBOX_LOCK_ERR + "OSError"))
+            cases.append((fifo, launch.MAILBOX_LOCK_ERR + "OSError (UNKNOWN_ERRNO)"))
         for path, expected in cases:
             with self.subTest(path=path.name):
                 self.assertEqual(launch.mailbox_bridge(self.stub().bridge, path, 0)("return 1"),
                                  {"ok": False, "result": expected})
         self.assertEqual(target.read_text(encoding="utf-8"), "keep\n")
         self.assertEqual(self.stub().CALLS, [])
+
+    def test_appdata_refusal_omits_raw_logical_spelling(self) -> None:
+        """A missing AppData folder cannot expose an interior dot component in HOME."""
+        self._assert_folder_refusal("FAE_GE_APPDATA", "FAE_GE_APPDATA is not an existing folder")
+
+    def test_game_folder_refusal_omits_raw_logical_spelling(self) -> None:
+        """A missing game folder cannot expose an interior dot component in HOME."""
+        self._assert_folder_refusal("FAE_GE_GAME_DIR", "FAE_GE_GAME_DIR is not an existing folder")
+
+    def _assert_folder_refusal(self, variable: str, expected: str) -> None:
+        """Exercise launcher startup with a real home and a missing configured folder."""
+        home = self.base / "qa"
+        home.mkdir()
+        missing = f"{self.base}/./qa/missing"
+        values = {"FAE_GE_APPDATA": str(self.appdata), "FAE_GE_GAME_DIR": "", variable: missing}
+        with _editor_environment(**values), mock.patch.object(launch.Path, "home", return_value=home), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(launch.main(), 1)
+        self.assertEqual(err.getvalue(), f"ge-mcp launch: {expected}\n")
+
+    def test_tool_oserror_reply_omits_filename(self) -> None:
+        """Direct and caused OS errors produce the same fixed tool reply."""
+        def failing():
+            """Raise an OS error with a filename that is not covered by the home pattern."""
+            raise PermissionError(errno.EACCES, "planted error text", str(self.base / "private"))
+
+        def wrapped():
+            """Preserve the OS error as the cause of an upstream exception."""
+            try:
+                failing()
+            except PermissionError as exc:
+                raise RuntimeError("planted wrapper text") from exc
+
+        for tool in (failing, wrapped):
+            with self.subTest(tool=tool.__name__), self.assertRaises(RuntimeError) as caught:
+                launch.masked(tool, self.home_re)()
+            self.assertEqual(str(caught.exception), "fae launcher tool: PermissionError (EACCES)")
+
+    def test_startup_oserror_omits_filename(self) -> None:
+        """The startup failure sink omits an OS error's filename and wrapper text."""
+        failure = PermissionError(errno.EACCES, "planted error text", str(self.base / "private"))
+        wrapped = RuntimeError("planted wrapper text")
+        wrapped.__cause__ = failure
+        for exc in (failure, wrapped):
+            with self.subTest(error=type(exc).__name__), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(launch._fail(exc, self.home_re), 1)
+                self.assertEqual(err.getvalue(), "ge-mcp launch: PermissionError (EACCES)\n")
+
+    def test_wrapped_oserror_in_action_and_server_reply(self) -> None:
+        """Both the action guard and the server dispatch recognise an OS cause."""
+        def action(action):
+            """Fail before any upstream action can return a result."""
+            try:
+                raise FileNotFoundError(errno.ENOENT, "planted error text", str(self.base / "private"))
+            except FileNotFoundError as exc:
+                raise RuntimeError("planted wrapper text") from exc
+
+        wrapped = launch._guarded("audit_ops", action, ("scene",), None, self.home, self.root, self.home_re)
+        with self.assertRaises(launch.LaunchError) as caught:
+            wrapped("scene")
+        expected = "fae launcher tool: FileNotFoundError (ENOENT)"
+        self.assertEqual(str(caught.exception), expected)
+        self.assertEqual(self._call_masked_server(self.home_re, caught.exception), expected)
 
     def test_require_appdata_refusals(self) -> None:
         """Unset, empty, missing or file AppData is refused."""
@@ -3042,7 +3113,7 @@ class WindowsLockOpen(unittest.TestCase):
             with self.subTest(case=label), _stub_msvcrt(lambda *_a: self.fail("open_osfhandle called")):
                 with self.assertRaises(OSError) as caught:
                     launch._open_lock_fd_windows(lock, kernel32=kernel32)
-                self.assertIn(lock.name, str(caught.exception))
+                self.assertEqual(str(caught.exception), "lock path is a reparse point or directory")
                 self.assertEqual(kernel32.closed, [100])
         bad_open = FakeKernel32({}, open_handle=launch.INVALID_HANDLE_VALUE)
         with mock.patch.object(launch.ctypes, "get_last_error", return_value=5, create=True), \
@@ -3073,14 +3144,14 @@ class WindowsLockOpen(unittest.TestCase):
             with self.assertRaises(OSError) as caught:
                 launch._open_lock_fd_windows(lock, kernel32=kernel32)
         self.assertTrue(lock.is_file() and not lock.is_symlink())
-        self.assertIn(lock.name, str(caught.exception))
+        self.assertEqual(str(caught.exception), "lock path is a reparse point or directory")
         self.assertEqual(kernel32.closed, [100])
 
     def test_open_lock_fd_fails_closed_without_nofollow(self) -> None:
         """Outside Windows, NOFOLLOW=0 raises OSError before opening or creating any lock file."""
         lock = self.appdata / "no-nofollow.lock"
         with mock.patch.object(launch, "NOFOLLOW", 0), mock.patch.object(launch.os, "name", "java"):
-            with self.assertRaisesRegex(OSError, "no atomic no-follow open on this platform: java"):
+            with self.assertRaisesRegex(OSError, "no atomic no-follow open on this platform"):
                 fd = launch._open_lock_fd(lock)
                 os.close(fd)
         self.assertFalse(lock.exists())
@@ -3385,7 +3456,7 @@ class Boundary(Fixture):
         tools, _ = self.load()
         self.shot_lock.mkdir()
         narrowed = launch.narrow(tools, shot_lock=self.shot_lock, wait_s=0)
-        self.assertEqual(narrowed["viewport_screenshot"](), launch.SHOT_LOCK_ERR + "IsADirectoryError")
+        self.assertEqual(narrowed["viewport_screenshot"](), launch.SHOT_LOCK_ERR + "IsADirectoryError (EISDIR)")
 
     def test_moddesc_inside_root_passes(self) -> None:
         """A mod folder whose real modDesc.xml lies inside the root reaches the tool."""

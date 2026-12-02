@@ -50,8 +50,8 @@ every MCP client, because the server enforces it.
    worktree in a temporary sibling folder before publishing `src`
    (`test_fresh_clone_publishes_only_after_checkout_and_verification`). A
    failed clone leaves nothing behind unless cleanup fails, in which case
-   fetch names the remaining folder after the clone error
-   (`test_failed_clone_leaves_no_partial`, `test_failed_clone_names_partial_when_cleanup_fails`).
+   fetch reports the cleanup failure after the clone error
+   (`test_failed_clone_leaves_no_partial`, `test_failed_clone_reports_cleanup_failure`).
    Checkout refuses to overwrite an ignored file that the new pin tracks
    (`test_checkout_refuses_ignored_file_from_next_pin`).
    Fetch keeps local lines in their original order, atomically places
@@ -71,8 +71,8 @@ every MCP client, because the server enforces it.
    pending, has one overwrite case. If the rest of the checkout verifies
    and the index has no staged changes, a pinned text file whose saved
    bytes equal the pinned bytes with every LF replaced by CRLF is restored
-   and reported on stderr by path. No other local edit qualifies for a
-   rewrite (`test_post_checkout_conversion_repairs_only_named_path`,
+   and included in the repair count on stderr. No other local edit qualifies
+   for a rewrite (`test_post_checkout_conversion_repairs_only_named_path`,
    `test_post_checkout_crlf_and_content_edit_is_preserved`,
    `test_post_checkout_verification_refuses_unpinned_entry_without_repair`,
    `test_repair_preserves_unrelated_save_after_attribute_checks`).
@@ -154,9 +154,9 @@ every MCP client, because the server enforces it.
      seconds (`POLL_S` = 2 s to `MAX_WAIT` = 3600 s, default `DEFAULT_WAIT` =
      240 s; values outside `2..3600` exit 2 before touching the unit,
      `test_wait_below_poll_interval_is_a_usage_error`,
-     `test_wait_upper_bound_and_overflow_are_usage_errors`). Usage diagnostics
-     replace supplied values and mask the configured logical home before any
-     filesystem lookup (`test_invalid_wait_masks_home_in_usage_error`).
+     `test_wait_upper_bound_and_overflow_are_usage_errors`). Usage
+     diagnostics use fixed text before any filesystem lookup
+     (`test_usage_does_not_render_a_partial_argv_value`).
      Strict home resolution shares the `--wait` deadline for start and gets
      `DEFAULT_WAIT` for install, stop and status. A resolution timeout
      returns exit 1 and a JSON error before any systemd call
@@ -230,11 +230,10 @@ every MCP client, because the server enforces it.
      no pin, so a broken checkout never keeps the editor running
      (`test_stop_runs_without_a_pin`). After home resolution, every
      `editor.py` report is masked with `launch.mask_json` using the pattern
-     from that resolution before JSON encoding. Non-ASCII home paths,
-     Wine backslash spellings and the physical home path become `~`
-     (`test_masks_non_ascii_and_wine_home_before_json`,
-     `test_editor_main_masks_symlink_home_physical_path`,
-     `test_editor_main_masks_symlink_home_start_report`).
+     from that resolution before JSON encoding. The masker covers non-ASCII
+     home paths, Wine spellings and the physical home path in successful reports
+     (`test_editor_main_masks_symlink_home_start_report`). Error reports omit
+     user paths (`test_status_oserror_omits_filename_with_newline`).
    - A `systemctl is-active` answer without a state word, as without a
      user bus, is a refusal, never a stopped unit
      (`test_query_without_a_state_word_refused`).
@@ -315,7 +314,7 @@ deeply nested `--args` JSON with exit 2 before any process starts
 (`test_parse_call_refuses_deeply_nested_args`). It checks that
 the server lists exactly the allow-list in one page, with `readOnlyHint` true on every
 tool, and prints one JSON report (`test_paginated_listing_refuses_even_exact_first_page`).
-The probe masks the entire report and usage errors
+The probe masks its JSON report and uses fixed text for argparse errors
 (`test_main_masks_unexpected_tool_names`, `test_main_masks_usage_errors`).
 It keeps the tool list when a call later
 times out (`test_timeout_after_listing_keeps_listing`). The upstream tools
@@ -351,15 +350,14 @@ backslash-escaped Windows or Wine form
 
 The seven tools come from `ALLOW` in [launch.py](launch.py). The "group" column
 names the upstream module under `ge_mcp/tools/`. The launcher masks tool
-results, errors and log messages before emission. It masks exception string
-arguments, OS error filenames and logging string arguments before formatting
-and masks the rendered text again
+results and log messages before emission. Logs and exception hooks mask
+exception string arguments, OS error filenames and logging string arguments
+before formatting, then mask the rendered text again
 (`test_mask_home_before_exception_and_log_formatting`). The launcher and
 probe resolve the home once at startup with `os.path.realpath(..., strict=True)`
-under a 5-second deadline. They refuse missing homes, symlink loops and
-resolution timeouts. Both the logical and resolved home paths must be
-absolute with a component beyond the root, must use only ASCII letters,
-digits, `.`, `_`, `-` and space in path components, and must not contain a
+under a 5-second deadline. The resolved home must be an existing folder.
+Both the logical and resolved home paths must be absolute with a component
+beyond the root. Their components may contain ASCII letters, digits, `.`, `_`, `-` and space, and may not include a
 `userdata` folder, ignoring case. The refusal names the rule and omits the
 path. Non-ASCII homes, such as a home with an accented user name, are
 refused because the masker cannot cover every escaped or normalised spelling
@@ -367,12 +365,17 @@ refused because the masker cannot cover every escaped or normalised spelling
 `test_home_start_refuses_disallowed_components`,
 `test_home_start_refuses_disallowed_physical_home`,
 `test_home_start_refuses_unresolved_physical_home`,
+`test_home_start_refuses_regular_file`,
 `test_home_start_refuses_symlink_loop`,
 `test_home_start_refuses_anchor_only_and_relative_paths`,
 `test_home_start_refuses_userdata`).
-The masker is the second barrier. Every later diagnostic uses the startup
-pattern, so retargeting a home symlink leaves its original physical spelling
-covered (`test_tool_error_masks_physical_home_after_symlink_retarget`).
+Launcher, editor, fetch and probe diagnostics omit user paths. They name the rule,
+variable or command. OS failures report the exception class and symbolic errno.
+A diagnostic may identify a repository file or a validated pin-relative name.
+The masker is a second barrier for logs and tracebacks. It also masks residual
+upstream tool and SDK error text outside the OSError path. This text can contain
+upstream values. The masker retains the original physical home spelling when a
+home symlink is retargeted (`test_tool_error_masks_physical_home_after_symlink_retarget`).
 The masker chooses the longest matching spelling and substitutes `~` in
 Linux, Windows (including UNC) and Wine paths, including backslash-escaped
 forms. It compares components after Unicode NFD normalisation and case
@@ -398,10 +401,10 @@ Steam3 (`\[U:1:\d+\]`) — become `<steam-id>`
 `test_mask_steam_id64_upper_bound`,
 `test_mask_steam_id64_upper_prefix_requires_17_digits`,
 `test_masked_error_hides_home`, `test_mask_unicode_home_in_logs_and_tool_results`).
-Launcher failures exit with status 1 and one masked stderr line. Uncaught
-main-thread and background-thread exceptions use the startup pattern once
-resolved. Earlier failures use the configured logical home
-(`test_main_masks_exception_group_from_server_run`,
+Launcher failures exit with status 1 and one diagnostic on stderr. Uncaught
+main-thread and background-thread exceptions use the startup mask once
+resolved and the configured logical home before then
+(`test_main_omits_exception_group_values_from_server_run`,
 `test_uncaught_process_and_daemon_thread_errors_are_masked`).
 Argument validation errors raised before a tool runs are reported by field and
 message only, without the input value, and then masked
@@ -594,10 +597,17 @@ above.
 [launch.py](launch.py) runs these checks before any upstream import, in this
 order:
 
-1. **Pin check.** `pinlib.verify_tree` compares every pinned file's size and
+1. **Pin check.** The loader reads at most 4 MiB plus one overflow byte
+   from a regular file. It checks each file key for safe relative POSIX
+   components and each entry for a 64-digit hexadecimal SHA-256 and a
+   non-negative integer size
+   (`test_load_pin_refuses_fifo_without_waiting`,
+   `test_status_refuses_invalid_pin_entries`).
+   `pinlib.verify_tree` compares every pinned file's size and
    sha256 (`test_verify_tree_refuses_tampering`,
    `test_verify_tree_refuses_changed_bytes`) and wraps read `OSError`s as
-   `PinError`s that name only the relative path
+   `PinError`s that name the validated pin-relative file, exception class
+   and symbolic errno
    (`test_verify_tree_unreadable_file_is_pin_error`,
    `test_main_unreadable_pinned_file_is_masked_refusal`,
    `test_main_check_unreadable_pinned_file_exit_2`). It refuses any entry

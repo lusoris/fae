@@ -66,18 +66,6 @@ RESULT_NO_ANSWER = re.compile(r"^(?:No response within \d+s\.|Bridge not (?:resp
 NONFINITE_ERR = "--args holds NaN or Infinity; JSON numbers must be finite"
 
 
-class ProbeError(Exception):
-    """A usage error: tool name off the allow-list, bad --args, bad --timeout, no mcp client."""
-
-
-class ProbeParser(argparse.ArgumentParser):
-    """Route argparse errors through the same masking as other usage errors."""
-
-    def error(self, message: str) -> None:
-        """Raise a usage error without writing unmasked arguments to stderr."""
-        raise ProbeError(message)
-
-
 # tools/ge_mcp is no package on sys.path: bootstrap fetch.py, then use its load_sibling.
 _FETCH = importlib.util.spec_from_file_location("ge_mcp_fetch", HERE / "fetch.py")
 fetch = importlib.util.module_from_spec(_FETCH)
@@ -86,15 +74,30 @@ launch = fetch.load_sibling("launch")
 MAX_LEAVES = launch.MAX_LEAVES
 
 
+class ProbeError(fetch.pinlib.DiagnosticError):
+    """A usage error: tool name off the allow-list, bad --args, bad --timeout, no mcp client."""
+
+
+class ProbeParser(argparse.ArgumentParser):
+    """Emit one fixed usage diagnostic for probe."""
+
+    def error(self, message: str) -> None:
+        """Raise a usage error without writing unmasked arguments to stderr."""
+        raise ProbeError("invalid arguments; see --help")
+
+
 def check_listing(tools: list[tuple[str, bool | None]], allow: Iterable[str]) -> list[str]:
-    """Return problems: names missing from or extra to ``allow``, duplicates, readOnlyHint not True."""
+    """Report missing, unexpected or duplicate tools and incorrect read-only hints."""
     allowed = set(allow)
     names = [name for name, _ in tools]
     problems = [f"missing tool {name}" for name in sorted(allowed - set(names))]
-    problems += [f"extra tool {name}" for name in sorted(set(names) - allowed)]
+    extra = set(names) - allowed
+    if extra:
+        problems.append(f"tool listing has {len(extra)} unexpected names")
     if len(names) != len(set(names)):
         problems.append("duplicate tool names in the listing")
-    problems += [f"{name}: readOnlyHint is {hint}, not true" for name, hint in sorted(tools, key=str) if hint is not True]
+    if any(hint is not True for _, hint in tools):
+        problems.append("tool listing has a readOnlyHint other than true")
     return problems
 
 
@@ -114,13 +117,13 @@ def _finite_float(raw: str) -> float:
 def parse_call(name: str, args_json: str, allow: Iterable[str]) -> dict:
     """Refuse a tool off the allow-list, non-finite numbers or deep nesting; decode ``args_json`` to a JSON object."""
     if name not in set(allow):
-        raise ProbeError(f"{name} is not on the fae allow-list")
+        raise ProbeError("requested tool is not on the fae allow-list")
     try:
         arguments = json.loads(args_json, parse_constant=_reject_constant, parse_float=_finite_float)
     except RecursionError as exc:
         raise ProbeError("--args is nested too deeply") from exc
     except ValueError as exc:
-        raise ProbeError(f"--args is not valid JSON: {exc}") from exc
+        raise ProbeError("--args is not valid JSON") from exc
     if not isinstance(arguments, dict):
         raise ProbeError("--args must be a JSON object")
     return arguments
@@ -132,7 +135,7 @@ def _mcp_client() -> tuple:
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
     except ImportError as exc:
-        raise ProbeError(f"no mcp client here ({exc}); run probe with .cache/ge-mcp/venv python") from exc
+        raise ProbeError(f"cannot import the mcp client: {fetch.pinlib.error_kind(exc)}; run probe with the cache venv Python") from exc
     return ClientSession, StdioServerParameters, stdio_client
 
 
@@ -206,8 +209,8 @@ def failure(exc: BaseException, timeout: int, elapsed: float) -> list[str]:
     timed_out = elapsed >= timeout or has_timeout(exc)
     prefix = [f"timeout after {timeout} s"] if timed_out else []
     if not found:
-        return prefix + [f"session failed: {type(exc).__name__}: {exc} (nested past {MAX_LEAVES} levels)"]
-    named = [f"session failed: {type(leaf).__name__}: {leaf}" for leaf in found if not isinstance(leaf, TIMEOUTS)]
+        return prefix + [f"session failed: {fetch.pinlib.error_kind(exc)} (nested past {MAX_LEAVES} levels)"]
+    named = [f"session failed: {fetch.pinlib.error_kind(leaf)}" for leaf in found if not isinstance(leaf, TIMEOUTS)]
     return prefix + named
 
 
@@ -263,7 +266,7 @@ def main(argv: list[str] | None = None) -> int:
         arguments = parse_call(args.call, args_json, launch.ALLOW) if args.call is not None else {}
         client = _mcp_client()
     except ProbeError as exc:
-        print(f"ge-mcp probe: {launch.mask(str(exc), home_re)}", file=sys.stderr)
+        print(f"ge-mcp probe: {launch.mask(exc.diagnostic, home_re)}", file=sys.stderr)
         return 2
     report = run_probe(client, args.call, arguments, args.timeout)
     masked_report = launch.mask_json(report, home_re)

@@ -121,7 +121,9 @@ def tree_listing(names=None) -> str:
 def require_subprocess_imports(nodes: tuple[ast.AST, ...]) -> None:
     """Require a visible subprocess binding for the environment guard."""
     for node in nodes:
-        if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "subprocess":
+        if (isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "subprocess"
+                and not (node.level == 0 and node.module == "subprocess"
+                         and [(name.name, name.asname) for name in node.names] == [("TimeoutExpired", None)])):
             raise AssertionError(f"line {node.lineno}: subprocess must be imported as 'import subprocess'")
         if isinstance(node, ast.Import) and any(
             name.name.split(".")[0] == "subprocess" and (name.name != "subprocess" or name.asname is not None)
@@ -130,11 +132,24 @@ def require_subprocess_imports(nodes: tuple[ast.AST, ...]) -> None:
             raise AssertionError(f"line {node.lineno}: subprocess must be imported as 'import subprocess'")
 
 
+def require_direct_subprocess(nodes: tuple[ast.AST, ...], calls: dict, attributes: dict) -> None:
+    """Reject uses of the subprocess module that could hide a call from the env guard."""
+    for node in nodes:
+        if not (isinstance(node, ast.Name) and node.id == "subprocess" and isinstance(node.ctx, ast.Load)):
+            continue
+        member = attributes.get(node)
+        if member not in calls:
+            name = "subprocess" if member is None else f"subprocess.{member.attr}"
+            raise AssertionError(f"line {node.lineno}: {name} must be called directly")
+
+
 def implicit_subprocess_environments(source: str) -> list[int]:
     """Require direct subprocess calls and return call lines missing an explicit env."""
     nodes = tuple(ast.walk(ast.parse(source)))
     require_subprocess_imports(nodes)
     calls = {node.func: node for node in nodes if isinstance(node, ast.Call)}
+    attributes = {node.value: node for node in nodes if isinstance(node, ast.Attribute)}
+    require_direct_subprocess(nodes, calls, attributes)
     spawn_methods = {"run", "Popen", "call", "check_call", "check_output"}
     spawners = (
         node for node in nodes if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
@@ -142,12 +157,189 @@ def implicit_subprocess_environments(source: str) -> list[int]:
     )
     missing_env = []
     for spawner in spawners:
-        if spawner not in calls:
-            raise AssertionError(f"line {spawner.lineno}: subprocess.{spawner.attr} must be called directly")
         call = calls[spawner]
         if all(keyword.arg != "env" for keyword in call.keywords):
             missing_env.append(call.lineno)
     return sorted(missing_env)
+
+
+# Literal identifiers, numeric fields and checked pin names are scoped to
+# their producer. Checked diagnostics only compose text from those sources.
+DIAGNOSTIC_VALUES = {
+    "editor.py": {
+        "_home_refusal": ("error",),  # Fixed home rule and an optional numeric wait.
+        "_open_regular": ("name", "pinlib.error_kind(exc)"),  # LOG_NAME or VDF_NAME.
+        "_wait_seconds": ("WAIT_TYPE_ERROR",),
+        "appdata_from_env": ("exc.diagnostic",),  # Checked launcher AppData refusal.
+        "armed_lines": ("MAX_CHUNKS * CHUNK",),
+        "cmd_install": ("POLLER_REL", "exc.diagnostic", "copied", "pinlib.error_kind(exc)"),
+        "cmd_start": ("args.wait", "UNIT", "rc", "LOG_NAME", "_failure_detail(exc)", "outcome"),  # Checked stop result.
+        "dispatch": ("args.wait",),
+        "fae_scene": ("pinlib.error_kind(exc)",),
+        "last_armed_line": ("LOG_NAME", "pinlib.error_kind(exc)"),
+        "main": ("_command_failure(exc, args.command)", "exc.diagnostic()"),  # Checked failure or SIGTERM outcome.
+        "proton_path": ("PROTON_NOT_FOUND", "ignored"),
+        "query_budget": ("preparation_wait",),
+        "stop_unit": ("rc", "UNIT"),
+        "systemctl": ("fetch.command_label(argv)",),  # Fixed program/subcommand labels.
+        "unit_argv": ("key",),  # Literal host-path field name.
+        "unit_state": ("rc",),
+        "wait_armed": ("ARMED", "wait_s", "UNIT", "LOG_NAME"),
+    },
+    "launch.py": {
+        "SnapshotFinder.__init__": ("rel",),  # Validated pin key.
+        "_ToolAdmission.reserve": ("TOOL_BUSY",),
+        "_acquire": ("wait_s",),
+        "_guarded.wrapper": ("pinlib.error_kind(exc)",),
+        "_import_group": ("pinlib.error_kind(exc)",),
+        "_mailbox_entry": ("errno.EINVAL",),
+        "_mcp_server": ("VENV_REQUIRED", "pinlib.error_kind(exc)", "exc.diagnostic"),  # Checked lock wait.
+        "_pinned_bytes": ("rel", "kind", "pinlib.error_kind(exc)"),  # Validated pin key or literal, and fixed label.
+        "_print_failure": ("line",),  # Checked startup diagnostics and masked exception-hook output.
+        "helper_snapshot": ("HELPERS_REL",),
+        "main": ("error",),  # Fixed home startup rule.
+        "masked.wrapper": (
+            "pinlib.error_kind(exc)", "type(exc).__name__",
+            "mask_exception(exc, home_re)",  # Preserve masked upstream non-OSError tool diagnostics.
+        ),
+        # Preserve masked non-OSError dispatch and validation errors from the SDK.
+        "masking_server.MaskingServer.call_tool": ("mask(text, home_re)", "pinlib.error_kind(exc)"),
+        "register": ("len(extra)", "len(missing)"),
+        "requirements_bytes": ("pinlib.error_kind(exc)",),
+        "upstream_bridge": ("pinlib.error_kind(exc)",),
+    },
+    "probe.py": {
+        "_finite_float": ("NONFINITE_ERR",),
+        "_mcp_client": ("fetch.pinlib.error_kind(exc)",),
+        "_reject_constant": ("NONFINITE_ERR",),
+        "main": ("error", "launch.mask(exc.diagnostic, home_re)"),  # Fixed home and checked usage rules.
+    },
+    "pinlib.py": {
+        "_check_file": ("rel", "size", "want.get('size')", "error_kind(exc)"),  # Validated key and integer size.
+        "_pin_files": ("MAX_ENTRIES", "rel"),  # Name has passed the ASCII and component checks.
+        "extra_entries": ("MAX_ENTRIES",),
+        "extra_entries.refuse": ("error_kind(exc)",),
+        "load_pin": ("MAX_PIN_BYTES", "error_kind(exc)"),
+        "open_regular": ("errno.EINVAL",),
+        "verify_tree": ("rel", "len(extra)"),  # The license name is already in the validated file list.
+    },
+    "fetch.py": {
+        "_blob_conversion": ("pinlib.error_kind(exc)",),
+        "_call": ("command_label(argv)",),
+        "_output": ("command_label(argv)", "rc"),
+        "_publish": ("pinlib.error_kind(exc)", "pinlib.error_kind(cleanup_exc)"),
+        "_read_metadata": ("MAX_METADATA_BYTES",),
+        "_read_repair_journal": ("pinlib.error_kind(exc)",),
+        "_venv_sync_lock": ("exc.diagnostic", "pinlib.error_kind(exc)"),  # Checked lock wait.
+        "_write_repair_journal": ("MAX_METADATA_BYTES",),
+        "build_pin": ("len(staged)", "len(dropped)", "pinlib.error_kind(exc)"),
+        "byte_policy": ("MAX_METADATA_BYTES", "pinlib.error_kind(exc)"),
+        "clone_fresh": ("pinlib.error_kind(exc)", "exc.diagnostic", "detail"),  # Checked failure and cleanup errno.
+        "cmd_pin": ("pinlib.MAX_PIN_BYTES", "exc.diagnostic"),  # Checked pin metadata refusal.
+        "git_local_env_vars": ("done.returncode", "pinlib.error_kind(exc)"),
+        "guarded": ("what", "timeout", "pinlib.error_kind(exc)"),  # Fixed command label and numeric deadline.
+        "main": ("command", "_failure_detail(exc)"),  # Literal subcommand choices and checked failure.
+        "read_pin": ("exc.diagnostic",),  # Checked pin read or metadata refusal.
+        "refuse_linked_venv": ("pinlib.error_kind(exc)",),
+        "refuse_local_edits": ("len(changed)",),
+        "rematerialize": ("len(paths)",),
+        "update_existing": ("_failure_detail(exc)", "pinlib.error_kind(cleanup)"),
+        "verify": ("len(missing)", "len(extra)", "exc.diagnostic"),  # Checked pin verification refusal.
+    },
+}
+
+def diagnostic_messages(tree: ast.AST):
+    """Yield the tracked diagnostic builders and the functions that contain them."""
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    for node in ast.walk(tree):
+        for message in message_arguments(node):
+            owner = node
+            names = []
+            for _ in range(len(parents)):
+                owner = parents.get(owner)
+                if owner is None:
+                    break
+                if isinstance(owner, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                    names.append(owner.name)
+            yield ".".join(reversed(names)), message
+
+
+def message_arguments(node: ast.AST) -> tuple:
+    """Collect constructor messages, literal error fields and stderr print arguments."""
+    if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call):
+        return tuple(node.exc.args[:1])
+    if isinstance(node, ast.Dict):
+        return tuple(value for key, value in zip(node.keys, node.values)
+                     if isinstance(key, ast.Constant) and key.value == "error")
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "print"
+            and any(key.arg == "file" and ast.unparse(key.value) == "sys.stderr" for key in node.keywords)):
+        return tuple(node.args)
+    return ()
+
+
+def diagnostic_parts(message: ast.expr):
+    """Walk message formatting iteratively and yield expressions that need explicit approval."""
+    pending = [message]
+    for _ in range(sum(1 for _ in ast.walk(message))):
+        if not pending:
+            break
+        node = pending.pop()
+        if isinstance(node, ast.Constant):
+            continue
+        if isinstance(node, ast.JoinedStr):
+            pending.extend(reversed(node.values))
+        elif isinstance(node, ast.FormattedValue):
+            yield node.value
+            if node.format_spec is not None:
+                pending.append(node.format_spec)
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mod)):
+            pending.extend(reversed((node.left, node.right)))
+        elif isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "format":
+            pending.extend(reversed((node.func.value, *node.args, *(key.value for key in node.keywords))))
+        elif isinstance(node, (ast.Tuple, ast.List)):
+            pending.extend(reversed(node.elts))
+        elif isinstance(node, ast.Dict):
+            pending.extend(reversed(node.values))
+        else:
+            yield node
+
+
+def diagnostic_findings(source: str, approved: dict[str, tuple[str, ...]]) -> list[str]:
+    """Report each diagnostic expression missing from its function's source allow-list."""
+    findings = []
+    for owner, message in diagnostic_messages(ast.parse(source)):
+        allowed = approved.get(owner, ())
+        for node in diagnostic_parts(message):
+            segment = ast.get_source_segment(source, node)
+            if segment not in allowed:
+                findings.append(f"line {node.lineno}: unapproved diagnostic value {segment}")
+    return sorted(findings)
+
+
+class DiagnosticSources(unittest.TestCase):
+    """Source checks for locally constructed diagnostic messages."""
+
+    def test_diagnostics_use_only_approved_values(self) -> None:
+        """Check each raise, JSON error field and stderr print in the five entry modules."""
+        for name in ("editor.py", "launch.py", "probe.py", "pinlib.py", "fetch.py"):
+            approved = DIAGNOSTIC_VALUES[name]
+            source = (ROOT / "tools" / "ge_mcp" / name).read_text(encoding="utf-8")
+            with self.subTest(file=name):
+                self.assertEqual(diagnostic_findings(source, approved), [])
+
+    def test_diagnostic_guard_refuses_planted_values(self) -> None:
+        """Reject path-bearing expressions across message styles and diagnostic surfaces."""
+        cases = (
+            ('raise EditorError(f"cannot read {path}")', "path"),
+            ('raise PinError(str(exc))', "str(exc)"),
+            ('print(f"command failed {err}", file=sys.stderr)', "err"),
+            ('raise LaunchError("could not open %s" % path)', "path"),
+            ('raise FetchError("could not open {}".format(path))', "path"),
+            ('report = {"error": "could not open " + path}', "path"),
+        )
+        for source, value in cases:
+            with self.subTest(source=source):
+                self.assertEqual(diagnostic_findings(source, {}), [f"line 1: unapproved diagnostic value {value}"])
 
 
 class Fixture(unittest.TestCase):
@@ -379,12 +571,12 @@ class ProbeSession(unittest.TestCase):
         self.assertEqual(sorted(report), ["arguments", "call", "is_error", "ok", "problems", "result_failed", "result_text", "tools"])
 
     def test_planted_listing_blocks_call(self) -> None:
-        """A listing with run_lua blocks the call and names the extra tool."""
+        """An unexpected listing entry blocks the call."""
         client, calls = fake_client([tool(name) for name in ALLOW] + [tool("run_lua")])
         report = probe.run_probe(client, "ping_editor", {}, 5)
         self.assertEqual(calls, [])
         self.assertFalse(report["ok"])
-        self.assertIn("extra tool run_lua", report["problems"])
+        self.assertIn("tool listing has 1 unexpected names", report["problems"])
 
     def test_paginated_listing_refuses_even_exact_first_page(self) -> None:
         """A continuation cursor, including the empty string, blocks the tool call."""
@@ -526,7 +718,7 @@ class ProbeSession(unittest.TestCase):
                 raise EXC_GROUP("task group", [EXC_GROUP("inner", [OSError("pipe closed")])])
 
         report = probe.run_probe((Broken, params, stdio), None, {}, 5)
-        self.assertEqual(report["problems"], ["session failed: OSError: pipe closed"])
+        self.assertEqual(report["problems"], ["session failed: OSError (UNKNOWN_ERRNO)"])
         self.assertFalse(report["ok"])
 
     def test_group_with_interrupt_is_raised(self) -> None:
@@ -578,7 +770,7 @@ class ProbeSession(unittest.TestCase):
         if EXC_GROUP is None:
             self.skipTest("no builtin ExceptionGroup or exceptiongroup backport")
         many = EXC_GROUP("task group", [ValueError(str(i)) for i in range(150)])
-        want = [f"session failed: ValueError: {i}" for i in range(99)]
+        want = (["session failed: ValueError"] * 99)
         self.assertEqual(len(probe.failure(many, 5, 0.1)), 99)
         self.assertEqual(probe.failure(many, 5, 0.1), want)
         client, _ = fake_client([tool(name) for name in ALLOW])
@@ -631,7 +823,7 @@ class ProbeSession(unittest.TestCase):
         finally:
             if has_builtin:
                 builtins.BaseExceptionGroup = saved
-        self.assertEqual(report["problems"], ["session failed: RuntimeError: planted"])
+        self.assertEqual(report["problems"], ["session failed: RuntimeError"])
 
     def test_exception_group_alias_falls_back_to_the_backport(self) -> None:
         """Without a builtin BaseExceptionGroup (Python 3.10) probe.py takes the backport's class."""
@@ -686,7 +878,7 @@ class ProbeSession(unittest.TestCase):
                 setattr(builtins, name, value)
             sys.modules["probe"] = probe
         self.assertFalse(report["ok"])
-        self.assertEqual(report["problems"], ["session failed: RuntimeError: planted"])
+        self.assertEqual(report["problems"], ["session failed: RuntimeError"])
 
     def test_main_masks_the_echoed_arguments(self) -> None:
         """--args echoed in the report is masked like problems and result_text, Wine form and int SteamID64 included."""
@@ -711,7 +903,7 @@ class ProbeSession(unittest.TestCase):
         self.assertIn("<steam-id>", out.getvalue())
 
     def test_main_masks_unexpected_tool_names(self) -> None:
-        """A synthetic SteamID64 is hidden in the listing as well as the problems."""
+        """Mask a synthetic SteamID64 in the listing and count the unexpected tool."""
         steam = "7656119" + "0123456789"
         name = f"planted_{steam}"
         client, _ = fake_client([tool(tool_name) for tool_name in ALLOW + [name]])
@@ -720,17 +912,24 @@ class ProbeSession(unittest.TestCase):
             self.assertEqual(probe.main([]), 1)
         report = json.loads(out.getvalue())
         self.assertIn("planted_<steam-id>", report["tools"])
-        self.assertIn("extra tool planted_<steam-id>", report["problems"])
+        self.assertIn("tool listing has 1 unexpected names", report["problems"])
 
     def test_main_masks_usage_errors(self) -> None:
-        """Both argparse and semantic errors hide the same synthetic SteamID64."""
-        steam = "7656119" + "0123456789"
-        name = f"planted_{steam}"
-        for argv in (["--call", name], ["--timeout", steam + "x"], ["--" + name]):
+        """Both argparse and semantic errors omit the supplied values."""
+        name = "planted_76561190123456789"
+        cases = ((["--call", name], "requested tool is not on the fae allow-list"),
+                 (["--timeout", name], "invalid arguments; see --help"),
+                 (["--" + name], "invalid arguments; see --help"))
+        for argv, message in cases:
             with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()) as err:
                 self.assertEqual(probe.main(argv), 2)
-                self.assertIn("<steam-id>", err.getvalue())
-                self.assertNotIn(steam, err.getvalue())
+                self.assertEqual(err.getvalue(), f"ge-mcp probe: {message}\n")
+
+    def test_probe_usage_omits_attached_option_value(self) -> None:
+        """A partial argv value is never rendered by the probe parser."""
+        with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(probe.main([f"--timeout={folder}/./qa"]), 2)
+        self.assertEqual(err.getvalue(), "ge-mcp probe: invalid arguments; see --help\n")
 
     def test_probe_main_refuses_args_without_call(self) -> None:
         """Explicit arguments require a call even when they are malformed or empty JSON."""
@@ -772,18 +971,65 @@ class ProbeSession(unittest.TestCase):
 
 
 class Negative(Fixture):
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "pin FIFO coverage requires os.mkfifo")
+    def test_load_pin_refuses_fifo_without_waiting(self) -> None:
+        """A pin FIFO with no writer must fail before the subprocess deadline."""
+        path = self.pin_file.with_name("fifo-pin")
+        os.mkfifo(path)
+        script = (
+            "import pathlib, runpy, sys\n"
+            "api = runpy.run_path(sys.argv[1])\n"
+            "try:\n"
+            "    api['load_pin'](pathlib.Path(sys.argv[2]))\n"
+            "except api['PinError'] as exc:\n"
+            "    print(exc)\n"
+            "    sys.exit(2)\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", script, str(ROOT / "tools/ge_mcp/pinlib.py"), str(path)],
+            env=os.environ.copy(), capture_output=True, text=True, timeout=5, check=False,
+        )
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (2, "cannot read pin.json as a regular file: OSError (EINVAL)\n", ""))
+
+    def test_pin_read_error_omits_filename_and_strerror(self) -> None:
+        """A pin read error names the rule, class and errno without exception arguments."""
+        failure = PermissionError(errno.EACCES, "planted error text", str(self.pin_file))
+        with mock.patch.object(pinlib.os, "open", side_effect=failure), self.assertRaises(pinlib.PinError) as caught:
+            pinlib.load_pin(self.pin_file)
+        self.assertEqual(str(caught.exception), "cannot read pin.json as a regular file: PermissionError (EACCES)")
+
+    def test_load_pin_refuses_unsafe_names(self) -> None:
+        """Reject every forbidden component or character before using any pin name."""
+        for rel in ("/root", "dir//file", "./file", "dir/../file", "dir/", "private\nfile", "foo\\bar", "café", ""):
+            with self.subTest(rel=rel):
+                self.pin_file.write_text(json.dumps({**self.pin, "files": {rel: self.pin["files"]["LICENSE"]}}),
+                                         encoding="utf-8")
+                with self.assertRaises(pinlib.PinError) as caught:
+                    pinlib.load_pin(self.pin_file)
+                self.assertEqual(str(caught.exception),
+                                 "pin.json file names must be relative POSIX names with safe ASCII components")
+
+    def test_load_pin_refuses_oversized_file(self) -> None:
+        """Refuse a pin above the byte cap before reading its contents."""
+        with self.pin_file.open("wb") as handle:
+            handle.truncate(pinlib.MAX_PIN_BYTES + 1)
+        with self.assertRaises(pinlib.PinError) as caught:
+            pinlib.load_pin(self.pin_file)
+        self.assertEqual(str(caught.exception), f"pin.json exceeds {pinlib.MAX_PIN_BYTES} bytes")
+
     def test_verify_refuses_drift(self) -> None:
         """Another HEAD, an extra tracked file or a missing one is refused and named."""
         extra = sorted(FILES) + ["ge_mcp/evil.py"]
         missing = sorted(FILES)[1:]
         for label, run, needle in (
-            ("head", self.runner(head=OTHER), OTHER),
-            ("extra", self.runner(names=extra), "ge_mcp/evil.py"),
-            ("missing", self.runner(names=missing), "missing ['LICENSE']"),
+            ("head", self.runner(head=OTHER), "checkout HEAD differs from the pinned commit"),
+            ("extra", self.runner(names=extra), "tracked files differ from the pin: 0 missing, 1 extra"),
+            ("missing", self.runner(names=missing), "tracked files differ from the pin: 1 missing, 0 extra"),
         ):
             with self.subTest(case=label), self.assertRaises(fetch.FetchError) as caught:
                 fetch.verify(self.checkout, self.pin, run)
-            self.assertIn(needle, str(caught.exception))
+            self.assertEqual(str(caught.exception), needle)
 
     def test_verify_refuses_changed_bytes(self) -> None:
         """A tracked file whose bytes differ from the pin is refused."""
@@ -798,7 +1044,7 @@ class Negative(Fixture):
         run = self.runner()
         err = io.StringIO()
         with contextlib.redirect_stderr(err), self.assertRaisesRegex(
-            fetch.FetchError, r"cannot complete checkout repair: checkout has local edits: .*again\Z"
+            fetch.FetchError, r"cannot complete checkout repair: checkout has local edits .*again\Z"
         ):
             fetch.cmd_fetch(self.root, run)
         self.assertEqual(run.heads().count("git checkout-index --force"), 1)
@@ -808,14 +1054,14 @@ class Negative(Fixture):
         self.assertIn("rematerializing", err.getvalue())
 
     def test_pin_reports_unreadable_tracked_file_and_keeps_old_pin(self) -> None:
-        """PermissionError on LICENSE returns exit 2 with the relative path and leaves the old pin byte-for-byte."""
+        """PermissionError on a tracked file returns exit 2 and preserves the old pin."""
         before = self.pin_file.read_bytes()
         argv = ["pin", "--tag", "v0.0.1", "--commit", COMMIT, "--reviewed", "2026-11-30", "--out", str(self.pin_file)]
         err = io.StringIO()
         with mock.patch.object(fetch, "file_digests", side_effect=PermissionError("fixture denied")), \
                 contextlib.redirect_stderr(err):
             self.assertEqual(fetch.main(argv, root=self.root, run=self.runner()), 2)
-        self.assertEqual(err.getvalue(), "ge-mcp fetch: LICENSE: cannot read tracked file: fixture denied\n")
+        self.assertEqual(err.getvalue(), "ge-mcp fetch: cannot read a tracked file: PermissionError (UNKNOWN_ERRNO)\n")
         self.assertEqual(self.pin_file.read_bytes(), before)
 
     def assert_clone_cache_denied(self) -> None:
@@ -824,8 +1070,7 @@ class Negative(Fixture):
         with contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(fetch.main(["fetch"], root=self.root, run=run), 2)
         self.assertEqual(err.getvalue(),
-                         f"ge-mcp fetch: cannot prepare clone cache {self.checkout.parent}: "
-                         f"{os.strerror(errno.EACCES)}\n")
+                         "ge-mcp fetch: cannot prepare clone cache: PermissionError (EACCES)\n")
         self.assertEqual(run.calls, [])
 
     @unittest.skipUnless(os.name == "posix", "a read-only cache requires POSIX directory modes")
@@ -871,7 +1116,7 @@ class Negative(Fixture):
                 self.assertEqual(self.cache_entries(), [])
                 self.assertEqual(run.heads(), ["git clone --no-checkout"])
 
-    def test_failed_clone_names_partial_when_cleanup_fails(self) -> None:
+    def test_failed_clone_reports_cleanup_failure(self) -> None:
         """Preserve the exact clone failure first and identify the remaining partial folder."""
         shutil.rmtree(self.checkout)
         run = self.runner(extra={("git", "clone"): (128, "", "fatal: early EOF")})
@@ -886,8 +1131,8 @@ class Negative(Fixture):
             fetch.cmd_fetch(self.root, run)
         partial = pathlib.Path(run.calls[0][0][-1])
         self.assertTrue(partial.is_dir())
-        self.assertEqual(str(caught.exception), "git clone --no-checkout: exit 128: fatal: early EOF; "
-                         f"cannot remove incomplete clone {partial.name}: fixture cleanup denied")
+        self.assertEqual(str(caught.exception), "git clone --no-checkout: exit 128; "
+                         "cannot remove incomplete clone: PermissionError (UNKNOWN_ERRNO)")
 
     def test_existing_checkout_must_be_its_own_repository(self) -> None:
         """A src without .git, a src that is a file, or a src inside another repository is refused before any fetch."""
@@ -932,16 +1177,16 @@ class Negative(Fixture):
             (checkout / "ge_mcp" / "tools" / "core.py").write_text("def ping_editor():\n    return 2\n", encoding="utf-8")
 
         cases = (
-            ("edited", edit, {}, "ge_mcp/tools/core.py: working file differs"),
+            ("edited", edit, {}, "a working file differs from the reviewed commit; pin only a clean checkout"),
             ("added", None, {("git", "ls-files", "-z"): (0, listing(sorted(FILES) + ["new.py"]), "")},
-             "index differs .* added \\['new.py'\\]"),
+             "index differs from the reviewed commit: 1 added, 0 removed"),
             ("removed", None, {("git", "ls-files", "-z"): (0, listing(sorted(FILES)[1:]), "")},
-             "removed \\['LICENSE'\\]"),
+             "index differs from the reviewed commit: 0 added, 1 removed"),
             ("symlink", None, {("git", "ls-tree"): (0, tree_listing() + f"120000 blob {blob}\tlink\0", "")},
-             "link: entry 120000 blob .* is not a regular file"),
+             "git ls-tree returned a non-regular file entry"),
             ("gitlink", None, {("git", "ls-tree"): (0, tree_listing() + f"160000 commit {OTHER}\tsub\0", "")},
-             "sub: entry 160000 commit"),
-            ("garbled", None, {("git", "ls-tree"): (0, "garbage\0", "")}, "does not document"),
+             "git ls-tree returned a non-regular file entry"),
+            ("garbled", None, {("git", "ls-tree"): (0, "garbage\0", "")}, "git ls-tree gave an invalid entry"),
         )
         for label, plant, extra, needle in cases:
             with self.subTest(case=label):
@@ -962,17 +1207,17 @@ class Negative(Fixture):
         mode = folder.stat().st_mode
         folder.chmod(0o111)
         try:
-            with self.assertRaisesRegex(pinlib.PinError, "cannot list ge_mcp"):
+            with self.assertRaisesRegex(pinlib.PinError, "cannot list checkout entries"):
                 pinlib.verify_tree(self.checkout, self.pin)
         finally:
             folder.chmod(mode)
 
-    def test_git_failure_carries_stderr(self) -> None:
-        """A failed git call is refused with its stderr."""
+    def test_git_failure_omits_stderr(self) -> None:
+        """A failed git call reports its fixed command label and exit code."""
         run = self.runner(extra={("git", "rev-parse", "HEAD"): (128, "", "fatal: not a git repository")})
         with self.assertRaises(fetch.FetchError) as caught:
             fetch.cmd_check(self.root, run)
-        self.assertIn("fatal: not a git repository", str(caught.exception))
+        self.assertEqual(str(caught.exception), "git rev-parse: exit 128")
 
     def test_runner_exceptions_wrapped(self) -> None:
         """A timeout or a missing git becomes a FetchError."""
@@ -1008,8 +1253,7 @@ class Negative(Fixture):
         with mock.patch.object(fetch.os, attr, side_effect=OSError(reason)), \
                 self.assertRaises(fetch.FetchError) as caught:
             fetch.cmd_pin(self.root, "v0.0.1", COMMIT, "2026-11-30", out, self.runner())
-        self.assertIn(str(out), str(caught.exception))
-        self.assertIn(reason, str(caught.exception))
+        self.assertEqual(str(caught.exception), "writing ge-mcp metadata failed: OSError (UNKNOWN_ERRNO)")
         self.assertEqual(out.read_bytes(), old_bytes)
         self.assertEqual(list(out.parent.glob(f".{out.name}.*.tmp")), [])
 
@@ -1036,7 +1280,7 @@ class Negative(Fixture):
         with mock.patch.object(fetch.os, "replace", side_effect=vanish_then_fail), \
                 self.assertRaises(fetch.FetchError) as vanished:
             fetch.cmd_pin(self.root, "v0.0.1", COMMIT, "2026-11-30", out, self.runner())
-        self.assertIn("lost temp", str(vanished.exception))
+        self.assertEqual(str(vanished.exception), "writing ge-mcp metadata failed: OSError (UNKNOWN_ERRNO)")
         self.assertNotIn("removing", str(vanished.exception))
         self.assertEqual(out.read_bytes(), old_bytes)
 
@@ -1044,8 +1288,8 @@ class Negative(Fixture):
                 mock.patch.object(pathlib.Path, "unlink", side_effect=PermissionError("unlink denied")), \
                 self.assertRaises(fetch.FetchError) as cleanup_err:
             fetch.cmd_pin(self.root, "v0.0.1", COMMIT, "2026-11-30", out, self.runner())
-        self.assertIn("disk full", str(cleanup_err.exception))
-        self.assertIn("unlink denied", str(cleanup_err.exception))
+        self.assertEqual(str(cleanup_err.exception), "writing ge-mcp metadata failed: OSError (UNKNOWN_ERRNO); "
+                                                    "removing temporary metadata failed: PermissionError (UNKNOWN_ERRNO)")
         for leftover in out.parent.glob(f".{out.name}.*.tmp"):
             os.unlink(leftover)
 
@@ -1105,19 +1349,19 @@ class Negative(Fixture):
         stderr = err.getvalue()
         self.assertEqual(rc, 2)
         self.assertTrue(stderr.startswith("ge-mcp fetch:"), stderr)
-        self.assertIn("LICENSE: cannot read: Permission denied", stderr)
+        self.assertIn("LICENSE: cannot read: PermissionError (EACCES)", stderr)
         self.assertNotIn("Traceback", stderr)
         self.assertNotIn(str(self.checkout), stderr)
 
     def test_check_listing_flags(self) -> None:
-        """Extra, missing, duplicate and not-read-only tools are each named."""
+        """Detect extra and missing tools, duplicates and incorrect tool hints."""
         clean = [(name, True) for name in ALLOW]
         cases = {
-            "run_lua": (clean + [("run_lua", True)], "extra tool run_lua"),
-            "giants": (clean + [("list_foliage_layers", True)], "extra tool list_foliage_layers"),
+            "run_lua": (clean + [("run_lua", True)], "tool listing has 1 unexpected names"),
+            "giants": (clean + [("list_foliage_layers", True)], "tool listing has 1 unexpected names"),
             "missing": (clean[1:], f"missing tool {ALLOW[0]}"),
-            "false": (clean[:-1] + [(ALLOW[-1], False)], f"{ALLOW[-1]}: readOnlyHint is False, not true"),
-            "none": (clean[:-1] + [(ALLOW[-1], None)], f"{ALLOW[-1]}: readOnlyHint is None, not true"),
+            "false": (clean[:-1] + [(ALLOW[-1], False)], "tool listing has a readOnlyHint other than true"),
+            "none": (clean[:-1] + [(ALLOW[-1], None)], "tool listing has a readOnlyHint other than true"),
             "duplicate": (clean + [clean[0]], "duplicate tool names in the listing"),
         }
         for label, (tools, problem) in cases.items():
@@ -1181,7 +1425,7 @@ class Negative(Fixture):
         with mock.patch.object(fetch.os, "replace", side_effect=PermissionError("Permission denied")), \
                 self.assertRaises(fetch.FetchError) as caught:
             fetch.byte_policy(self.checkout, run)
-        self.assertEqual(str(caught.exception), f"writing {attributes} failed: Permission denied")
+        self.assertEqual(str(caught.exception), "writing ge-mcp metadata failed: PermissionError (UNKNOWN_ERRNO)")
         self.assertEqual(attributes.read_bytes(), original)
         self.assertEqual(list(attributes.parent.iterdir()), [attributes])
         self.assertEqual(run.calls, [])
@@ -1217,7 +1461,7 @@ class Negative(Fixture):
         with self.assertRaises(fetch.FetchError) as caught:
             fetch.ensure_venv(self.root, run)
         self.assertEqual(str(caught.exception),
-                         f"{venv}: venv resolves outside its expected location; remove the link and run fetch again")
+                         "venv resolves outside its expected location; remove the link and run fetch again")
         self.assertEqual(run.calls, [])
         self.assertTrue(target.is_dir())
 
@@ -1263,15 +1507,12 @@ class Boundary(Fixture):
                 fetch.guarded(hang, argv, self.root, timeout)
             self.assertEqual(str(caught.exception), f"systemctl --user is-active: timed out after {want}")
 
-    def test_verify_caps_names(self) -> None:
-        """A refusal lists at most MAX_NAMES names and counts the rest."""
+    def test_verify_counts_unexpected_names(self) -> None:
+        """A refusal counts unexpected tracked names without displaying them."""
         extra = sorted(FILES) + [f"x{index:02d}.py" for index in range(11)]
         with self.assertRaises(fetch.FetchError) as caught:
             fetch.verify(self.checkout, self.pin, self.runner(names=extra))
-        message = str(caught.exception)
-        self.assertIn("x09.py", message)
-        self.assertNotIn("x10.py", message)
-        self.assertIn("(+1 more)", message)
+        self.assertEqual(str(caught.exception), "tracked files differ from the pin: 0 missing, 11 extra")
 
     def test_leaves_bounded_and_flattened(self) -> None:
         """leaves flattens nested groups and stops below MAX_LEAVES."""
@@ -1288,13 +1529,13 @@ class Boundary(Fixture):
         if EXC_GROUP is None:
             self.skipTest("no builtin ExceptionGroup or exceptiongroup backport")
         mixed = EXC_GROUP("g", [TimeoutError(), OSError("pipe closed")])
-        want_mixed = ["timeout after 5 s", "session failed: OSError: pipe closed"]
+        want_mixed = ["timeout after 5 s", "session failed: OSError (UNKNOWN_ERRNO)"]
         self.assertEqual(probe.failure(mixed, 5, 5.0), want_mixed)
         self.assertEqual(probe.failure(mixed, 5, 0.1), want_mixed)
         self.assertEqual(probe.failure(TimeoutError(), 5, 5.0), ["timeout after 5 s"])
         self.assertEqual(probe.failure(EXC_GROUP("g", [TimeoutError()]), 5, 0.1), ["timeout after 5 s"])
-        self.assertEqual(probe.failure(ValueError("x"), 5, 5.0), ["timeout after 5 s", "session failed: ValueError: x"])
-        self.assertEqual(probe.failure(ValueError("x"), 5, 4.99), ["session failed: ValueError: x"])
+        self.assertEqual(probe.failure(ValueError("x"), 5, 5.0), ["timeout after 5 s", "session failed: ValueError"])
+        self.assertEqual(probe.failure(ValueError("x"), 5, 4.99), ["session failed: ValueError"])
         deep = ValueError("leaf")
         for _ in range(probe.MAX_LEAVES + 1):
             deep = EXC_GROUP("g", [deep])
@@ -1308,7 +1549,7 @@ class Boundary(Fixture):
         errors = [ValueError(str(index)) for index in range(100)]
         group = EXC_GROUP("outer", [*errors, EXC_GROUP("inner", [TimeoutError()])])
         report = probe.failure(group, 5, 0.1)
-        self.assertEqual(report, ["timeout after 5 s", *[f"session failed: ValueError: {i}" for i in range(99)]])
+        self.assertEqual(report, ["timeout after 5 s", *(["session failed: ValueError"] * 99)])
 
     def test_subprocess_run_real(self) -> None:
         """subprocess_run returns exit code, stdout and stderr of a real allowed program."""
@@ -1326,7 +1567,7 @@ class Boundary(Fixture):
         with mock.patch.object(fetch.subprocess, "run", return_value=response) as run, \
                 self.assertRaises(fetch.FetchError) as caught:
             fetch.subprocess_run(["git", "rev-parse", "HEAD"], self.root, 30)
-        self.assertEqual(str(caught.exception), "git rev-parse --local-env-vars: exit 7: planted discovery failure")
+        self.assertEqual(str(caught.exception), "git rev-parse --local-env-vars: exit 7")
         run.assert_called_once()
         self.assertEqual(run.call_args.args[0], command)
         self.assertEqual(run.call_args.kwargs["timeout"], fetch.GIT_TIMEOUT)
@@ -1385,6 +1626,15 @@ class Boundary(Fixture):
                     implicit_subprocess_environments(source)
                 self.assertEqual(str(caught.exception), f"line {line}: subprocess.run must be called directly")
 
+    def test_subprocess_environment_guard_refuses_module_values(self) -> None:
+        """Reject module aliases, reflection and module arguments while accepting a direct call."""
+        for use in ('child = subprocess\nchild.run(["git", "--version"])',
+                    'getattr(subprocess, "run")(["git"])', 'submit(subprocess)', 'return subprocess'):
+            with self.subTest(use=use), self.assertRaises(AssertionError) as caught:
+                implicit_subprocess_environments(f"import subprocess\n{use}")
+            self.assertEqual(str(caught.exception), "line 2: subprocess must be called directly")
+        self.assertEqual(implicit_subprocess_environments("import subprocess\nsubprocess.run([], env={})"), [])
+
     def test_venv_reused_only_when_complete(self) -> None:
         """Create in an empty directory and reuse a complete venv."""
         for label, python, cfg, created in (("empty", False, False, True), ("complete", True, True, False)):
@@ -1406,7 +1656,7 @@ class Boundary(Fixture):
         run = self.runner()
         with self.assertRaises(fetch.FetchError) as caught:
             fetch.ensure_venv(self.root, run)
-        self.assertEqual(str(caught.exception), f"{venv} is not a virtual environment")
+        self.assertEqual(str(caught.exception), "the cache venv is not a virtual environment")
         self.assertEqual(notes.read_bytes(), b"keep these bytes\r\n")
         self.assertEqual(run.calls, [])
 
@@ -1421,7 +1671,7 @@ class Boundary(Fixture):
         run = self.runner()
         with self.assertRaises(fetch.FetchError) as caught:
             fetch.ensure_venv(self.root, run)
-        self.assertEqual(str(caught.exception), f"{venv} is incomplete; move the folder aside and run fetch again")
+        self.assertEqual(str(caught.exception), "the cache venv is incomplete; move the folder aside and run fetch again")
         self.assertEqual((cfg.read_bytes(), notes.read_bytes(), run.calls), (before, b"keep notes\n", []))
 
     def test_venv_creation_refuses_late_files_without_clearing(self) -> None:
@@ -1439,7 +1689,7 @@ class Boundary(Fixture):
         run = self.runner(extra={("uv", "venv"): late_file})
         with self.assertRaises(fetch.FetchError) as caught:
             fetch.ensure_venv(self.root, run)
-        self.assertEqual(str(caught.exception), "uv venv --no-clear: exit 2: directory is not empty")
+        self.assertEqual(str(caught.exception), "uv venv: exit 2")
         self.assertEqual(notes.read_bytes(), b"late data\n")
 
     def test_absent_venv_is_created(self) -> None:
@@ -1617,7 +1867,7 @@ class LineEndings(unittest.TestCase):
         path.write_bytes(b"local")
         with self.assertRaises(fetch.FetchError) as caught:
             fetch.checkout_pin(self.upstream, pin, self.runner)
-        self.assertRegex(str(caught.exception), rf"(?s).*\b{re.escape(name)}\b.*\Z")
+        self.assertEqual(str(caught.exception), "git checkout: exit 1")
         self.assertEqual(path.read_bytes(), b"local")
         self.assertEqual(self.git(["rev-parse", "HEAD"], self.upstream).strip(), start)
         path.unlink()
@@ -1667,12 +1917,12 @@ class LineEndings(unittest.TestCase):
         build = functools.partial(fetch.build_pin, checkout, pin, pin["tag"], pin["commit"], pin["reviewed"], self.runner)
         self.assertEqual(build(), pin)
         (checkout / "LICENSE").write_bytes(b"MIT fixturE\n")
-        with self.assertRaisesRegex(fetch.FetchError, "LICENSE: working file differs"):
+        with self.assertRaisesRegex(fetch.FetchError, "a working file differs from the reviewed commit; pin only a clean checkout"):
             build()
         (checkout / "LICENSE").write_bytes(FILES["LICENSE"].encode("utf-8"))
         (checkout / "new.py").write_bytes(b"planted\n")
         self.git(["add", "new.py"], checkout)
-        with self.assertRaisesRegex(fetch.FetchError, "index differs .* added \\['new.py'\\]"):
+        with self.assertRaisesRegex(fetch.FetchError, "index differs from the reviewed commit: 1 added, 0 removed"):
             build()
 
     def test_pin_refuses_staged_blob_or_mode_with_restored_worktree(self) -> None:
@@ -1695,7 +1945,7 @@ class LineEndings(unittest.TestCase):
                     self.git(["update-index", "--chmod=+x", "LICENSE"], checkout)
                 with self.assertRaises(fetch.FetchError) as caught:
                     fetch.cmd_pin(self.root, pin["tag"], pin["commit"], pin["reviewed"], out, self.runner)
-                self.assertEqual(str(caught.exception), f"index differs from {pin['commit']}: staged changes ['LICENSE']")
+                self.assertEqual(str(caught.exception), "index differs from the reviewed commit: 1 staged changes")
                 self.assertEqual((path.read_bytes(), out.read_bytes()), (original, b"old pin\n"))
 
     def test_fetch_refuses_linked_venv_before_checkout_mutations(self) -> None:
@@ -1714,7 +1964,8 @@ class LineEndings(unittest.TestCase):
                 mock.patch.object(fetch, "_venv_sync_lock") as lock, self.assertRaises(fetch.FetchError) as caught:
             fetch.cmd_fetch(self.root, run)
         self.assertEqual(str(caught.exception),
-                         f"{venv}: cannot resolve venv location: planted resolve failure; remove the link and run fetch again")
+                         "cannot resolve the cache venv location: PermissionError (UNKNOWN_ERRNO); "
+                         "remove the link and run fetch again")
         lock.assert_not_called()
         run.assert_not_called()
 
@@ -1746,7 +1997,7 @@ class LineEndings(unittest.TestCase):
         with (link_check if hide_link_type else contextlib.nullcontext()), self.assertRaises(fetch.FetchError) as caught:
             fetch.cmd_fetch(self.root, run)
         self.assertEqual(str(caught.exception),
-                         f"{venv}: venv resolves outside its expected location; remove the link and run fetch again")
+                         "venv resolves outside its expected location; remove the link and run fetch again")
         self.assertEqual(self.git(["rev-parse", "HEAD"], checkout), old_head)
         self.assertEqual((receipt.read_bytes(), attributes.read_bytes()), (receipt_bytes, attributes_bytes))
         run.assert_not_called()
@@ -1776,7 +2027,7 @@ class LineEndings(unittest.TestCase):
         edited = license_file.read_bytes().replace(b"\n", b"\r\n")
         license_file.write_bytes(edited)
         run = mock.Mock(side_effect=self.runner)
-        with self.assertRaisesRegex(fetch.FetchError, r"checkout has local edits: paths \['LICENSE'\]; .*again\Z"):
+        with self.assertRaisesRegex(fetch.FetchError, r"checkout has local edits \(files: 1\); .*again\Z"):
             fetch.cmd_fetch(self.root, run)
         self.assertEqual(license_file.read_bytes(), edited)
         self.assertFalse(any(call.args[0][1] == "fetch" for call in run.call_args_list))
@@ -1808,7 +2059,7 @@ class LineEndings(unittest.TestCase):
                     blob = self.git(["rev-parse", "HEAD:LICENSE"], checkout).strip()
                     self.assertEqual(fetch.refuse_local_edits(checkout, "HEAD", self.runner), {"LICENSE": blob})
                 else:
-                    with self.assertRaisesRegex(fetch.FetchError, r"checkout has local edits: paths \['LICENSE'\]; .*again\Z"):
+                    with self.assertRaisesRegex(fetch.FetchError, r"checkout has local edits \(files: 1\); .*again\Z"):
                         fetch.refuse_local_edits(checkout, "HEAD", self.runner)
                 self.assertEqual(path.read_bytes(), edited)
 
@@ -1830,7 +2081,7 @@ class LineEndings(unittest.TestCase):
                 raise InterruptedError("planted interruption")
             return result
 
-        with self.assertRaisesRegex(fetch.FetchError, r"cannot run git: planted interruption\Z"):
+        with self.assertRaisesRegex(fetch.FetchError, r"git checkout-index: cannot start the command: InterruptedError \(UNKNOWN_ERRNO\)\Z"):
             fetch.rematerialize(checkout, commit, interrupted, converted)
         self.assertEqual(fetch.tree_state(checkout, self.runner), (commit, tracked))
 
@@ -1852,13 +2103,18 @@ class LineEndings(unittest.TestCase):
                 unrelated.write_bytes(edited)
             return self.runner(argv, cwd, timeout)
 
-        with self.assertRaisesRegex(fetch.FetchError, r"cannot complete checkout repair: checkout has local edits: .*\Z"):
+        with self.assertRaisesRegex(fetch.FetchError, r"cannot complete checkout repair: checkout has local edits .*\Z"):
             fetch.cmd_fetch(self.root, save_before_repair)
         self.assertEqual(unrelated.read_bytes(), edited)
         self.assertEqual(path.read_bytes(), pinned)
 
     def test_post_checkout_conversion_repairs_only_named_path(self) -> None:
-        """Report and restore a concurrent EOL-only save after detach under the verified byte policy."""
+        """Restore a verified EOL-only save even when the pinned hash uses uppercase hex."""
+        pin_path = self.root / "tools/ge_mcp/pin.json"
+        pin = fetch.read_pin(self.root)
+        digest = pin["files"]["LICENSE"]["sha256"]
+        pin["files"]["LICENSE"]["sha256"] = digest.upper()
+        pin_path.write_text(json.dumps(pin), encoding="utf-8")
         fetch.cmd_fetch(self.root, self.runner)
         checkout = fetch.checkout_dir(self.root)
         path = checkout / "LICENSE"
@@ -1869,7 +2125,7 @@ class LineEndings(unittest.TestCase):
         repairs = [call.args[0][2:] for call in run.call_args_list if call.args[0][1] == "checkout-index"]
         self.assertEqual(repairs, [["--force", "--ignore-skip-worktree-bits", "--", "LICENSE"]])
         notices = [line for line in err.getvalue().splitlines() if "restored pinned line endings" in line]
-        self.assertEqual(notices, ["ge-mcp fetch: restored pinned line endings (only CR bytes differed): LICENSE"])
+        self.assertEqual(notices, ["ge-mcp fetch: restored pinned line endings (files: 1)"])
         self.assertEqual(path.read_bytes(), pinned)
         fetch.cmd_check(self.root, self.runner)
 
@@ -1953,11 +2209,11 @@ class LineEndings(unittest.TestCase):
                 raise InterruptedError("planted interruption")
             return self.runner(argv, cwd, timeout)
 
-        with self.assertRaisesRegex(fetch.FetchError, r"git checkout-index --force: cannot run git: planted interruption\Z"):
+        with self.assertRaisesRegex(fetch.FetchError, r"git checkout-index: cannot start the command: InterruptedError \(UNKNOWN_ERRNO\)\Z"):
             fetch.cmd_fetch(self.root, interrupted)
         edited = b"local edit\r\n"
         path.write_bytes(edited)
-        with self.assertRaisesRegex(fetch.FetchError, r"checkout has local edits: paths \['LICENSE'\]; .*again\Z"):
+        with self.assertRaisesRegex(fetch.FetchError, r"checkout has local edits \(files: 1\); .*again\Z"):
             fetch.cmd_fetch(self.root, self.runner)
         self.assertEqual(path.read_bytes(), edited)
         self.assertTrue(journal.is_file())
@@ -1981,7 +2237,7 @@ class LineEndings(unittest.TestCase):
         self.assertIn(b"\r\n", text.read_bytes())
         unchanged = checkout / self.binary_rel
         unchanged.chmod(unchanged.stat().st_mode | stat.S_IXUSR)
-        with self.assertRaisesRegex(fetch.FetchError, r"local edits:.*demo\.png"):
+        with self.assertRaisesRegex(fetch.FetchError, r"local edits \(files: 1\)"):
             fetch.cmd_fetch(self.root, self.runner)
         self.assertTrue(unchanged.stat().st_mode & stat.S_IXUSR)
         self.assertIn(b"\r\n", text.read_bytes())
@@ -2000,7 +2256,7 @@ class LineEndings(unittest.TestCase):
         target = checkout / self.binary_rel
         target.chmod(target.stat().st_mode | stat.S_IXUSR)
         run = mock.Mock(side_effect=self.runner)
-        with self.assertRaisesRegex(fetch.FetchError, r"local edits:.*demo\.png"):
+        with self.assertRaisesRegex(fetch.FetchError, r"local edits \(files: 1\)"):
             fetch.cmd_fetch(self.root, run)
         self.assertTrue(target.stat().st_mode & stat.S_IXUSR)
         self.assertFalse(any(call.args[0][:2] == ["git", "fetch"] for call in run.call_args_list))
@@ -2011,7 +2267,7 @@ class LineEndings(unittest.TestCase):
         path = fetch.checkout_dir(self.root) / self.binary_rel
         edited = self.binary.replace(b"\r\n", b"\n", 1)
         path.write_bytes(edited)
-        with self.assertRaisesRegex(fetch.FetchError, "local edits.*demo.png"):
+        with self.assertRaisesRegex(fetch.FetchError, r"local edits \(files: 1\)"):
             fetch.cmd_fetch(self.root, self.runner)
         self.assertEqual(path.read_bytes(), edited)
 
@@ -2024,7 +2280,7 @@ class LineEndings(unittest.TestCase):
             with self.subTest(edited=edited):
                 path.write_bytes(edited)
                 run = mock.Mock(side_effect=self.runner)
-                with self.assertRaisesRegex(fetch.FetchError, r"local edits.*LICENSE.*restore.*\.cache/ge-mcp/src"):
+                with self.assertRaisesRegex(fetch.FetchError, r"local edits \(files: 1\).*restore.*\.cache/ge-mcp/src"):
                     fetch.cmd_fetch(self.root, run)
                 self.assertEqual(path.read_bytes(), edited)
                 read_only = {"rev-parse", "ls-files", "diff", "ls-tree", "cat-file", "check-attr"}
@@ -2101,7 +2357,7 @@ class LineEndings(unittest.TestCase):
         run = mock.Mock(side_effect=self.runner)
         with mock.patch.object(fetch, "_publish", side_effect=append_rule), self.assertRaises(fetch.FetchError) as caught:
             fetch.cmd_fetch(self.root, run)
-        self.assertEqual(str(caught.exception), "LICENSE: ge-mcp byte policy mismatch for eol: expected unset, got crlf")
+        self.assertEqual(str(caught.exception), "git check-attr found a ge-mcp byte policy mismatch; expected conversion attributes to be unset")
         self.assertFalse(any(call.args[0][1] in {"checkout-index", "checkout"} for call in run.call_args_list))
 
     @unittest.skipUnless(os.name == "posix", "a carriage return is only allowed in POSIX filenames")
