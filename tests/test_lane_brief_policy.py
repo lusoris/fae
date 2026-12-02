@@ -19,7 +19,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from types import MappingProxyType
 from unittest import mock
 
@@ -149,10 +149,10 @@ def policy_verdict(policy: Mapping[str, object], brief_text: str) -> tuple[int, 
 
     Resolves the brief's stage from the first `task:` line among the first 20 lines of
     `brief_text` (`^task:\\s*([A-Za-z0-9_-]+)` on the stripped line), returning `(0, [])`
-    when satisfied or when `required_by_stage` is undeclared, `(1, missing)` with missing
-    substrings in config order when the whole `brief_text` lacks any required string, and
-    `(2, [])` when no `task:` line resolves in the first 20 lines while `required_by_stage`
-    is declared.
+    when satisfied or when `required_by_stage` is undeclared or an empty mapping.
+    Returns `(1, missing)` with missing substrings in config order when the whole
+    `brief_text` lacks any required string, and `(2, [])` when no `task:` line resolves
+    in the first 20 lines and `required_by_stage` is a nonempty mapping.
 
     A `task:` label without a `required_by_stage` entry is unconfigured locally, while
     the launcher refuses labels outside its stage table with rc 2 and its router labels
@@ -481,9 +481,12 @@ class LaneBriefPolicyTest(unittest.TestCase):
         with self.subTest(check="fix-only policy"):
             policy = {"required_by_stage": {"fix": [DISCOVER_SNIPPET]}}
             self.assertEqual(policy_verdict(policy, brief_text), (0, []))
+        with self.subTest(check="fix-fast policy"):
+            policy = {"required_by_stage": {"fix-fast": [DISCOVER_SNIPPET]}}
+            self.assertEqual(policy_verdict(policy, brief_text), (1, [DISCOVER_SNIPPET]))
 
     def test_fixture_cap_is_64_paths(self) -> None:
-        """Accept 64 Markdown fixtures and report the exact error for 65."""
+        """Accept 64 Markdown fixtures and stop enumeration when the 65th is found."""
         with tempfile.TemporaryDirectory() as directory:
             folder = pathlib.Path(directory)
             for number in range(1, 65):
@@ -491,9 +494,21 @@ class LaneBriefPolicyTest(unittest.TestCase):
             self.assertEqual(len(bounded_fixture_paths(folder, MAX_FIXTURES)), 64)
 
             (folder / "fixture-65.md").touch()
+            expected_error = f"{folder}: expected at most 64 Markdown fixtures"
             with self.assertRaises(AssertionError) as raised:
                 bounded_fixture_paths(folder, MAX_FIXTURES)
-            self.assertEqual(str(raised.exception), f"{folder}: expected at most 64 Markdown fixtures")
+            self.assertEqual(str(raised.exception), expected_error)
+
+            def fixture_paths() -> Iterator[pathlib.Path]:
+                """Yield 65 fixture paths and fail on the next request."""
+                for number in range(1, 66):
+                    yield folder / f"fixture-{number}.md"
+                raise AssertionError("enumerated past the cap")
+
+            with self.assertRaises(AssertionError) as raised:
+                with mock.patch.object(pathlib.Path, "glob", return_value=fixture_paths()):
+                    bounded_fixture_paths(folder, MAX_FIXTURES)
+            self.assertEqual(str(raised.exception), expected_error)
 
     def test_boundary_fixtures_and_verdict_edge_cases(self) -> None:
         """Replay the stage window, whole-brief search, near misses, missing-item order, and case sensitivity."""
@@ -660,11 +675,16 @@ class LaneBriefPolicyTest(unittest.TestCase):
                     resolve_checker("")
 
     def test_configured_checker_distinguishes_unset_and_empty(self) -> None:
-        """An absent checker setting disables replay and an empty setting raises."""
+        """Distinguish a missing setting, an empty setting, and a valid checker path."""
         self.assertIsNone(configured_checker({}))
         with self.assertRaises(AssertionError) as raised:
             configured_checker({CHECKER_ENV: ""})
         self.assertEqual(str(raised.exception), "FAE_LANE_BRIEF_CHECKER='' must name a regular file")
+        with tempfile.TemporaryDirectory() as directory:
+            checker = pathlib.Path(directory) / "checker.py"
+            checker.touch()
+            raw = str(checker)
+            self.assertEqual(configured_checker({CHECKER_ENV: raw}), resolve_checker(raw))
 
     def test_checker_captures_invalid_utf8_as_bytes(self) -> None:
         """Run the checker with the required arguments and preserve its status and non-UTF-8 output."""
