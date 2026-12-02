@@ -15,8 +15,12 @@ import os
 import pathlib
 import re
 import tempfile
-import threading
 import unittest
+
+try:
+    from bounded_read import drain_fifo_reader, read_text_within
+except ModuleNotFoundError:  # pragma: no cover
+    from tests.bounded_read import drain_fifo_reader, read_text_within  # type: ignore[no-redef]
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CONFIG = ROOT / "renovate.json"
@@ -54,25 +58,7 @@ def extends_fleet_preset(config: dict) -> bool:
 
 def read_config(path: pathlib.Path, deadline_s: float = READ_DEADLINE_S) -> str:
     """Return the UTF-8 text of path, read within deadline_s seconds and at most MAX_CONFIG_BYTES."""
-    result: dict = {}
-
-    def read() -> None:
-        try:
-            with path.open("rb") as handle:
-                result["data"] = handle.read(MAX_CONFIG_BYTES + 1)
-        except OSError as error:
-            result["error"] = error
-
-    reader = threading.Thread(target=read, name=f"read {path.name}", daemon=True)
-    reader.start()
-    reader.join(deadline_s)
-    if reader.is_alive():
-        raise TimeoutError(f"{path.name}: read did not finish within {deadline_s} s")
-    if "error" in result:
-        raise result["error"]
-    if len(result["data"]) > MAX_CONFIG_BYTES:
-        raise ValueError(f"{path.name}: more than {MAX_CONFIG_BYTES} bytes")
-    return result["data"].decode("utf-8")
+    return read_text_within(path, deadline_s=deadline_s, max_bytes=MAX_CONFIG_BYTES)
 
 
 class Positive(unittest.TestCase):
@@ -125,10 +111,7 @@ class Negative(unittest.TestCase):
             os.mkfifo(pipe)
             with self.assertRaises(TimeoutError):
                 read_config(pipe, deadline_s=0.2)
-            try:
-                os.close(os.open(pipe, os.O_WRONLY | os.O_NONBLOCK))
-            except OSError:
-                pass  # the reader has not opened the pipe yet; it is a daemon thread and ends with the process
+            drain_fifo_reader(pipe)
 
 
 class Boundary(unittest.TestCase):

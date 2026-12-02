@@ -18,12 +18,19 @@ folded block scalars skipped as comments).
 
 from __future__ import annotations
 
+import ast
 import itertools
+import pathlib
 import sys
 import unittest
 from collections.abc import Callable, Hashable, Iterable
 from typing import NamedTuple
 from unittest import mock
+
+try:
+    from bounded_read import read_text_within
+except ModuleNotFoundError:  # pragma: no cover
+    from tests.bounded_read import read_text_within  # type: ignore[no-redef]
 
 try:
     import test_required_triggers
@@ -45,11 +52,23 @@ GroupReader = Callable[[str, str], list[str]]
 GOOD = test_required_triggers.GOOD
 CONCURRENCY_LAYOUT = test_required_triggers.CONCURRENCY_LAYOUT
 WORKFLOWS = test_required_triggers.ROOT / ".github" / "workflows"
+TESTS_DIR = test_required_triggers.ROOT / "tests"
+BOUNDED_READ_FILES = (
+    TESTS_DIR / "bounded_read.py",
+    TESTS_DIR / "test_renovate_preset.py",
+    TESTS_DIR / "test_required_triggers.py",
+    TESTS_DIR / "test_group_oracle.py",
+)
+FORBIDDEN_READ_ATTRS = frozenset({"read_text", "read_bytes", "open"})
+READ_DEADLINE_S = 10.0
+MAX_WORKFLOW_BYTES = 1024 * 1024
+MAX_AST_NODES = 20_000
 MAX_NODES = 10_000
 MAX_TEXTS = 10_000
 
 ORACLE_YAML_ERROR = "oracle.yml: invalid YAML"
 ORACLE_DUPLICATE_KEY = "oracle.yml: duplicate YAML mapping key"
+ORACLE_MERGE_KEY = "oracle.yml: YAML 1.1 << merge key is not supported"
 ORACLE_MISSING_CONCURRENCY = "oracle.yml: missing top-level concurrency mapping"
 ORACLE_MISSING_GROUP = "oracle.yml: missing concurrency group"
 ORACLE_NON_STRING_GROUP = "oracle.yml: concurrency group is not a string"
@@ -100,6 +119,18 @@ PLACEMENTS = (
     "concurrency:\n{entry}!!str &c concurrency:\n  group: x\n",
     "---\nconcurrency:\n{entry}",
     "? concurrency\n:\n{entry}",
+    'run-name: "\nconcurrency:\n{entry}name: "\n',
+    "name: a\nname: b\nconcurrency:\n{entry}",
+    "name: a\n'name': b\nconcurrency:\n{entry}",
+    "env:\n  A: 1\n  A: 2\nconcurrency:\n{entry}",
+    "name: a: b\nconcurrency:\n{entry}",
+    "env:\n  A: [x\nconcurrency:\n{entry}",
+    'env:\n  A: "\nconcurrency:\n{entry}  B: "\n',
+    "env:\n  A: [1, # ]\nconcurrency:\n{entry}",
+    "env:\n  A: x\n    y: 1\nconcurrency:\n{entry}",
+    "env:\n  SCRIPT: |-\n    concurrency:\n      group: x\nconcurrency:\n{entry}",
+    "concurrency:\n  <<: {{group: x}}\n{entry}",
+    "base: &b\n  group: x\nconcurrency:\n  <<: *b\n",
 )
 
 
@@ -191,11 +222,15 @@ class _DuplicateKeyError(_BaseConstructorError):  # type: ignore[misc,valid-type
     """Raised by `_UniqueKeyLoader` when a YAML mapping repeats a key."""
 
 
+class _MergeKeyError(_BaseConstructorError):  # type: ignore[misc,valid-type]
+    """Raised by `_UniqueKeyLoader` when a YAML mapping uses the YAML 1.1 `<<` merge key."""
+
+
 class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
-    """PyYAML `SafeLoader` subclass that refuses duplicate mapping keys and oversized mappings."""
+    """PyYAML `SafeLoader` subclass that refuses merge keys, duplicate mapping keys, and oversized mappings."""
 
     def construct_mapping(self, node: object, deep: bool = False) -> dict[object, object]:
-        """Construct a YAML mapping while rejecting unhashable, oversized, or duplicate keys."""
+        """Construct a YAML mapping while rejecting merge, unhashable, oversized, or duplicate keys."""
         if not isinstance(node, yaml.MappingNode):
             raise yaml.constructor.ConstructorError(
                 None, None, f"expected a mapping node, but found {getattr(node, 'id', type(node))}",
@@ -206,6 +241,12 @@ class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
                 "while constructing a mapping", node.start_mark,
                 f"mapping exceeds {MAX_NODES} entries", node.start_mark,
             )
+        for key_node, _ in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                raise _MergeKeyError(
+                    "while constructing a mapping", node.start_mark,
+                    "found unsupported YAML 1.1 '<<' merge key", key_node.start_mark,
+                )
         self.flatten_mapping(node)
         if len(node.value) > MAX_NODES:
             raise yaml.constructor.ConstructorError(
@@ -230,12 +271,30 @@ class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
         return mapping
 
 
+def load_unique_yaml(text: str) -> object:
+    """Load `text` with `_UniqueKeyLoader`, raising `AssertionError(MISSING_YAML)` when PyYAML is absent."""
+    if yaml is None:
+        raise AssertionError(MISSING_YAML)
+    return yaml.load(text, Loader=_UniqueKeyLoader)
+
+
+def oracle_decoded_group(text: str) -> str | None:
+    """Return the decoded string at `document['concurrency']['group']` via `_UniqueKeyLoader`, or `None`."""
+    document = load_unique_yaml(text)
+    if not isinstance(document, dict) or not isinstance(document.get("concurrency"), dict):
+        return None
+    group = document["concurrency"].get("group")
+    return group if isinstance(group, str) else None
+
+
 def oracle_group_faults(text: str) -> list[str]:
-    """Load `text` with `_UniqueKeyLoader` and return YAML, schema, or expression faults."""
+    """Load `text` with `_UniqueKeyLoader` and return YAML, merge-key, schema, or expression faults."""
     if yaml is None:
         raise AssertionError(MISSING_YAML)
     try:
-        document = yaml.load(text, Loader=_UniqueKeyLoader)
+        document = load_unique_yaml(text)
+    except _MergeKeyError:
+        return [ORACLE_MERGE_KEY]
     except _DuplicateKeyError:
         return [ORACLE_DUPLICATE_KEY]
     except yaml.YAMLError:
@@ -249,6 +308,40 @@ def oracle_group_faults(text: str) -> list[str]:
     if not isinstance(group, str):
         return [ORACLE_NON_STRING_GROUP]
     return test_required_triggers.group_expression_faults(group, "oracle.yml")
+
+
+def _read_text(path: pathlib.Path) -> str:
+    """Read `path` within `READ_DEADLINE_S` seconds and at most `MAX_WORKFLOW_BYTES` bytes."""
+    return read_text_within(path, deadline_s=READ_DEADLINE_S, max_bytes=MAX_WORKFLOW_BYTES)
+
+
+def _raw_read_calls_in_source(source: str, filename: str) -> list[tuple[int, str]]:
+    """Return `(lineno, call_label)` pairs for raw `read_text`, `read_bytes`, `open(`, or `.open(` calls."""
+    tree = ast.parse(source, filename=filename)
+    nodes = list(itertools.islice(ast.walk(tree), MAX_AST_NODES + 1))
+    if len(nodes) > MAX_AST_NODES:
+        raise ValueError(f"{filename}: AST exceeds {MAX_AST_NODES} nodes")
+    hits: list[tuple[int, str]] = []
+    for node in nodes:
+        if not isinstance(node, ast.Call):
+            continue
+        if isinstance(node.func, ast.Name) and node.func.id in FORBIDDEN_READ_ATTRS:
+            hits.append((node.lineno, f"{node.func.id}("))
+        elif isinstance(node.func, ast.Attribute) and node.func.attr in FORBIDDEN_READ_ATTRS:
+            hits.append((node.lineno, f".{node.func.attr}("))
+    return sorted(hits)
+
+
+def unbounded_read_faults(paths: Iterable[pathlib.Path] = BOUNDED_READ_FILES) -> list[str]:
+    """Return `file:line` faults for raw file-read calls outside `bounded_read.py`."""
+    faults: list[str] = []
+    for path in paths:
+        calls = _raw_read_calls_in_source(_read_text(path), path.name)
+        if path.name == "bounded_read.py":
+            continue
+        for lineno, label in calls:
+            faults.append(f"{path.name}:{lineno}: raw {label} call outside bounded_read.py")
+    return faults
 
 
 def _group_entries(value: str) -> tuple[str, ...]:
@@ -273,7 +366,17 @@ def _group_entries(value: str) -> tuple[str, ...]:
         f"  group: >-\n    # {value}\n",
         f"  group: >-\n    x\n    # {value}\n",
         f"  group: >-\n    x\n\n    {value}\n",
+        f"  group: >-\n    x\n\n\n    {value}\n",
+        f"  group: >-\n\n    {value}\n",
+        f'  group: >-\n    {value}\n\n    # ${{{{ "x" }}}}\n',
+        f"  group: >-\n    x\n\n    # {value}\n",
         f"  group: >-\n    x\n      {value}\n",
+        f"  group: >-\n      {value}\n",
+        f"  group: >-\n    {value}\n    \tz\n",
+        f"  group: >-\n    \t{value}\n",
+        f"  group: >-\n    x\n  \n    {value}\n",
+        f"  group: >-\n    x\n    \n    {value}\n",
+        f"  group: >-\n    x\n      \n    {value}\n",
         f"  group: >-\n    x\n  # note\n    {value}\n",
         f"  group: x\n    {value}\n",
         f"  group: &g {value}\n",
@@ -284,14 +387,47 @@ def _group_entries(value: str) -> tuple[str, ...]:
     )
 
 
+def _extra_corpus_texts() -> tuple[str, ...]:
+    """Return fixed G1-G4 workflow shapes including end-of-text chomping, split expressions, and control chars."""
+    split_blank = (
+        f"{GOOD}concurrency:\n  group: >-\n"
+        "    ${{ github.event.pull_request.number }}-${{\n\n"
+        "    github.event.pull_request.head.sha }}\n"
+    )
+    split_more_indented = (
+        f"{GOOD}concurrency:\n  group: >-\n"
+        "    ${{ github.event.pull_request.number }}-${{\n"
+        "      github.event.pull_request.head.sha }}\n"
+    )
+    eof_shapes = tuple(
+        f"{GOOD}concurrency:\n  group: {header}\n    {value}{ending}"
+        for header in (">", ">-")
+        for value in VALUES
+        for ending in ("\n", "")
+    )
+    bad_chars = tuple(
+        f"{GOOD}concurrency:\n  group: {K}{bad}z\n"
+        for bad in ("\x01", "\x07", "\v", "\r", "\x85", "\u2028", "\u2029", "\ufeff")
+    ) + (f"{GOOD}concurrency:\n  group: >-\n    {K}\x07\n",)
+    merges = (
+        f"{GOOD}concurrency:\n  <<: {{group: x}}\n  group: {K}\n",
+        f"{GOOD}base: &b\n  group: {K}\nconcurrency:\n  <<: *b\n",
+    )
+    return (split_blank, split_more_indented, *eof_shapes, *bad_chars, *merges)
+
+
 def corpus() -> list[str]:
-    """Generate a bounded cartesian corpus of `GOOD + block` concurrency-group shapes."""
+    """Generate a bounded corpus of `GOOD + block` concurrency-group and whole-workflow shapes."""
     forms = tuple(entry for value in VALUES for entry in _group_entries(value))
     texts: list[str] = []
     for entry, placement in itertools.product(forms, PLACEMENTS):
         if len(texts) >= MAX_TEXTS:
             raise ValueError(f"corpus exceeds {MAX_TEXTS} texts")
         texts.append(GOOD + placement.format(entry=entry))
+    for extra in _extra_corpus_texts():
+        if len(texts) >= MAX_TEXTS:
+            raise ValueError(f"corpus exceeds {MAX_TEXTS} texts")
+        texts.append(extra)
     return texts
 
 
@@ -326,6 +462,16 @@ def must_accept() -> list[str]:
         f"concurrency:\n    # indent 4 note\n  group: {K}\n",
         f"concurrency:\n# indent 0 note\n    # indent 4 note\n  group: {K}\n",
         f"concurrency:\n  cancel-in-progress: true\n  group: {K}\n",
+        f"concurrency:\n  group: >-\n    x\n\n    {K}\n",
+        f"concurrency:\n  group: >-\n    x\n\n\n    {K}\n",
+        f"concurrency:\n  group: >-\n\n    {K}\n",
+        f"concurrency:\n  group: >-\n    x\n      {K}\n",
+        f"concurrency:\n  group: >-\n    {K}\n    \tz\n",
+        f"concurrency:\n  group: >-\n    x\n  \n    {K}\n",
+        f"concurrency:\n  group: >-\n    x\n    \n    {K}\n",
+        f"concurrency:\n  group: >\n    {K}",
+        f"concurrency:\n  group: >-\n    {K}",
+        f"env:\n  SCRIPT: |-\n    concurrency:\n      group: x\nconcurrency:\n  group: {K}\n",
     )
     return [GOOD + block for block in blocks]
 
@@ -340,17 +486,28 @@ class GroupOracleTest(unittest.TestCase):
             raise AssertionError(MISSING_YAML)
 
     def test_corpus_has_no_disagreements(self) -> None:
-        """On every generated corpus text, `group_faults == []` implies `oracle_group_faults == []`."""
+        """On every corpus text, `group_faults == []` implies `oracle_group_faults == []` and equal decoded groups."""
         texts = corpus()
         accepted = refused = oracle_refused = 0
+        group_mismatches: list[tuple[int, str | None, str | None]] = []
         for index, text in enumerate(texts):
-            if test_required_triggers.group_faults(text, f"corpus-{index}.yml"):
+            reader_faults = test_required_triggers.group_faults(text, f"corpus-{index}.yml")
+            oracle_faults = oracle_group_faults(text)
+            if reader_faults:
                 refused += 1
             else:
                 accepted += 1
-            if oracle_group_faults(text):
+            if oracle_faults:
                 oracle_refused += 1
+            if not reader_faults and not oracle_faults:
+                reader_group, layout_faults = test_required_triggers.concurrency_group(
+                    text.splitlines(), f"corpus-{index}.yml", final_newline=text.endswith("\n")
+                )
+                yaml_group = oracle_decoded_group(text)
+                if layout_faults or reader_group != yaml_group:
+                    group_mismatches.append((index, reader_group, yaml_group))
         self.assertEqual(disagreements(texts), [])
+        self.assertEqual(group_mismatches, [])
         self.assertGreater(accepted, 0)
         self.assertGreater(refused, 0)
         self.assertGreater(oracle_refused, 0)
@@ -363,7 +520,7 @@ class GroupOracleTest(unittest.TestCase):
             ("secrets.yml", SECRETS_CONCURRENCY),
         )
         for filename, block in verbatim_pairs:
-            workflow_text = (WORKFLOWS / filename).read_text(encoding="utf-8")
+            workflow_text = _read_text(WORKFLOWS / filename)
             with self.subTest(workflow=filename):
                 self.assertIn(block, workflow_text)
                 self.assertEqual(test_required_triggers.group_faults(workflow_text, filename), [])
@@ -372,6 +529,35 @@ class GroupOracleTest(unittest.TestCase):
             with self.subTest(index=index):
                 self.assertEqual(test_required_triggers.group_faults(text, f"accept-{index}.yml"), [])
                 self.assertEqual(oracle_group_faults(text), [])
+                reader_group, _ = test_required_triggers.concurrency_group(
+                    text.splitlines(), f"accept-{index}.yml", final_newline=text.endswith("\n")
+                )
+                self.assertEqual(reader_group, oracle_decoded_group(text))
+
+    def test_repository_workflows_are_valid_unique_key_yaml_and_match_decoded_group(self) -> None:
+        """Every `workflow_files()` workflow loads with `_UniqueKeyLoader` and decodes the same group in both readers."""
+        files = test_required_triggers.workflow_files()
+        self.assertGreater(len(files), 0)
+        for path in files:
+            text = _read_text(path)
+            with self.subTest(workflow=path.name):
+                document = load_unique_yaml(text)
+                self.assertIsInstance(document, dict)
+                reader_group, faults = test_required_triggers.concurrency_group(
+                    text.splitlines(), path.name, final_newline=text.endswith("\n")
+                )
+                self.assertEqual(faults, [])
+                self.assertEqual(reader_group, oracle_decoded_group(text))
+
+    def test_test_modules_use_bounded_reads_only(self) -> None:
+        """`bounded_read.py` holds `.open(`, and the three test modules hold no raw file-read calls."""
+        self.assertTrue(_raw_read_calls_in_source(_read_text(TESTS_DIR / "bounded_read.py"), "bounded_read.py"))
+        self.assertEqual(unbounded_read_faults(), [])
+        sample = "p.read_text()\np.read_bytes()\nopen('x')\np.open()\n"
+        self.assertEqual(
+            _raw_read_calls_in_source(sample, "planted.py"),
+            [(1, ".read_text("), (2, ".read_bytes("), (3, "open("), (4, ".open(")],
+        )
 
     def test_planted_cases(self) -> None:
         """Planted cases P1 and P3-P6 are refused with exact fault lists by both readers; P2 is accepted by both."""
@@ -394,6 +580,14 @@ class GroupOracleTest(unittest.TestCase):
         self.assertEqual(
             oracle_group_faults(f"{GOOD}concurrency:\n  group: {K}\n'concurrency':\n  group: x\n"),
             [ORACLE_DUPLICATE_KEY],
+        )
+        self.assertEqual(
+            oracle_group_faults(f"{GOOD}concurrency:\n  <<: {{group: x}}\n  group: {K}\n"),
+            [ORACLE_MERGE_KEY],
+        )
+        self.assertEqual(
+            oracle_group_faults(f"{GOOD}base: &b\n  group: {K}\nconcurrency:\n  <<: *b\n"),
+            [ORACLE_MERGE_KEY],
         )
         self.assertEqual(oracle_group_faults(GOOD), [ORACLE_MISSING_CONCURRENCY])
         self.assertEqual(oracle_group_faults(f"concurrency: {K}\n"), [ORACLE_MISSING_CONCURRENCY])
