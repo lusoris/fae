@@ -17,10 +17,12 @@ import pathlib
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from typing import NamedTuple
 from unittest.mock import patch
 
 from tool_loader import load_tool
 import test_required_triggers
+import test_workflow_pins
 
 pr_body = load_tool("tools/pr_body/check.py")
 
@@ -179,6 +181,14 @@ class Positive(unittest.TestCase):
         code, _, err = run_body(make_body(items=items))
         self.assertEqual(code, 0, err)
 
+    def test_unticked_verify_all_na_without_commit_passes(self) -> None:
+        """An unticked verify-all line with `n/a: <reason>` and no commit token needs no head commit."""
+        items = default_items()
+        items[0] = f"- [ ] Local verification passed: `{pr_body.VERIFY_ALL_KEY}` — n/a: docs only"
+        code, _, err = run_body(make_body(items=items))
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("names no commit", err)
+
     def test_inline_triple_backticks_do_not_open_fence(self) -> None:
         """A single-line ```code``` span in prose does not swallow later headings as an open fence."""
         body = make_body(description="Checked ```make verify-all``` output formatting.")
@@ -229,6 +239,48 @@ class Positive(unittest.TestCase):
                     )
                     code, _, err = run_body(make_body(description=desc))
                     self.assertEqual(code, 0, err)
+
+    def test_colon_stem_na_variants_indented_headings_and_uppercase_head_pass(self) -> None:
+        """Colon-suffixed stem, valid n/a forms, 3-space ## headings and uppercase head prefix pass."""
+        items = default_items(f" (rc 0 at {HEAD[:7].upper()})")
+        items[2] = "- [x] 3D Tests included: suite"
+        items[3] = "- [ ] Agent contexts in sync: `compile-context` n/a: x"
+        items[4] = "- [ ] Commit messages adhere to Conventional Commits format — n/a: x"
+        code, _, err = run_body(make_body(items=items))
+        self.assertEqual(code, 0, err)
+        for na_item in (
+            "- [ ] 3D Tests included: n/a: x",
+            "- [ ] 3D Tests included n/a: x",
+        ):
+            with self.subTest(na_item=na_item):
+                alt = default_items()
+                alt[2] = na_item
+                code_na, _, err_na = run_body(make_body(items=alt))
+                self.assertEqual(code_na, 0, err_na)
+        indented_tpl = (
+            "# Pull Request\n\n"
+            "   ## Description\n\n"
+            "   ## Pre-Merge Verification Checklist\n\n"
+            f"- [ ] Local verification passed: `{pr_body.VERIFY_ALL_KEY}`\n"
+        )
+        indented_body = (
+            "   ## Description\n\n"
+            "Body with 3-space indented headings.\n\n"
+            "   ## Pre-Merge Verification Checklist\n\n"
+            f"- [x] Local verification passed: `{pr_body.VERIFY_ALL_KEY}` (rc 0 at {HEAD[:7]})\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tpl_path = pathlib.Path(tmp) / "template.md"
+            tpl_path.write_text(indented_tpl, encoding="utf-8")
+            headings, parsed_items = pr_body.parse_template(tpl_path)
+            self.assertEqual(headings, ("Description", "Pre-Merge Verification Checklist"))
+            self.assertEqual(len(parsed_items), 1)
+            code_ind, _, err_ind = run_body(indented_body, template=tpl_path)
+            self.assertEqual(code_ind, 0, err_ind)
+        code_body_ind, _, err_body_ind = run_body(
+            make_body().replace("\n## ", "\n   ## ")
+        )
+        self.assertEqual(code_body_ind, 0, err_body_ind)
 
 
 class Negative(unittest.TestCase):
@@ -554,6 +606,97 @@ class Negative(unittest.TestCase):
                 self.assertNotIn("unclosed code fence", err_dup)
                 self.assertIn("heading ## Description is repeated", err_dup)
 
+    def test_word_extended_stem_counts_as_missing_item(self) -> None:
+        """Ticked lines extending a word-ending stem with word chars fail as missing that item."""
+        cases = (
+            (2, "- [x] 3D Tests includedness", "3D Tests included"),
+            (
+                0,
+                f"- [x] Local verification passedly: `{pr_body.VERIFY_ALL_KEY}` (rc 0 at {HEAD[:7]})",
+                "Local verification passed",
+            ),
+        )
+        for index, line, stem in cases:
+            with self.subTest(stem=stem):
+                items = default_items()
+                items[index] = line
+                code, _, err = run_body(make_body(items=items))
+                self.assertEqual(code, 1)
+                self.assertIn(f"checklist item {stem} is missing", err)
+
+    def test_uppercase_mixed_case_and_underscored_stale_commits_fail(self) -> None:
+        """Uppercase, mixed-case and underscore-bounded stale hex tokens beside HEAD fail R4."""
+        for token, expected in (
+            ("DEADBEE", "deadbee"),
+            ("DeadBee", "deadbee"),
+            ("_deadbee1_", "deadbee1"),
+        ):
+            with self.subTest(token=token):
+                items = default_items(f" (rc 0 at {HEAD[:7]}, prior {token})")
+                code, _, err = run_body(make_body(items=items))
+                self.assertEqual(code, 1)
+                self.assertIn(
+                    f"make verify-all line names {expected}, but the head is {HEAD[:12]}",
+                    err,
+                )
+
+    def test_na_after_words_and_unticked_verify_all_stale_commit_fail(self) -> None:
+        """Words right before `n/a:` fail R3, and an unticked verify-all `n/a:` with a stale SHA fails R4."""
+        for index, line, stem in (
+            (3, "- [ ] Agent contexts in sync: not n/a: reason", "Agent contexts in sync"),
+            (
+                2,
+                "- [ ] 3D Tests included (Positive, Negative, Boundary) for public APIs n/a: x",
+                "3D Tests included",
+            ),
+        ):
+            with self.subTest(line=line):
+                items = default_items()
+                items[index] = line
+                code, _, err = run_body(make_body(items=items))
+                self.assertEqual(code, 1)
+                self.assertIn(
+                    f"checklist item {stem} is not ticked; tick it or state n/a: <reason>",
+                    err,
+                )
+        items_unticked = default_items()
+        items_unticked[0] = (
+            f"- [ ] Local verification passed: `{pr_body.VERIFY_ALL_KEY}` "
+            "— n/a: docs only, ran at deadbee"
+        )
+        code_stale, _, err_stale = run_body(make_body(items=items_unticked))
+        self.assertEqual(code_stale, 1)
+        self.assertIn(
+            f"make verify-all line names deadbee, but the head is {HEAD[:12]}",
+            err_stale,
+        )
+        self.assertNotIn("names no commit", err_stale)
+
+    def test_r2_checks_description_by_name_and_four_space_heading_is_ignored(self) -> None:
+        """R2 checks ## Description even after an earlier template heading; 4-space ## is not a heading."""
+        tpl_text = (
+            "## Context\n\n"
+            "## Description\n\n"
+            "## Pre-Merge Verification Checklist\n\n"
+            f"- [ ] Local verification passed: `{pr_body.VERIFY_ALL_KEY}`\n"
+        )
+        empty_desc_body = (
+            "## Context\n\nFilled context.\n\n"
+            "## Description\n\n"
+            "## Pre-Merge Verification Checklist\n\n"
+            f"- [x] Local verification passed: `{pr_body.VERIFY_ALL_KEY}` (rc 0 at {HEAD[:7]})\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tpl_path = pathlib.Path(tmp) / "template.md"
+            tpl_path.write_text(tpl_text, encoding="utf-8")
+            code, _, err = run_body(empty_desc_body, template=tpl_path)
+            self.assertEqual(code, 1)
+            self.assertIn("Description section holds no text", err)
+        four_space_body = make_body().replace("## Description", "    ## Description", 1)
+        code_4s, _, err_4s = run_body(four_space_body)
+        self.assertEqual(code_4s, 1)
+        self.assertIn("heading ## Description is missing", err_4s)
+
 
 class Boundary(unittest.TestCase):
     """Exact token lengths, input size caps, CLI errors and bad templates."""
@@ -688,13 +831,51 @@ class Boundary(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertIn("names no commit", err)
 
-    def test_uppercase_and_mixed_case_head_tokens_do_not_bind(self) -> None:
-        """Upper-case and mixed-case hex prefixes never count as head tokens."""
-        for token in (HEAD[:7].upper(), HEAD[:12].upper(), "Efcf1f5"):
-            with self.subTest(token=token):
-                code, _, err = run_body(make_body(items=default_items(f" (rc 0 at {token})")))
+    def test_uppercase_and_mixed_case_head_token_boundaries(self) -> None:
+        """7-char and 40-char uppercase hex tokens are recognised for head binding and stale checks."""
+        for good in (HEAD[:7].upper(), HEAD[:12].upper(), "Efcf1f5", HEAD.upper()):
+            with self.subTest(good=good):
+                code, _, err = run_body(make_body(items=default_items(f" (rc 0 at {good})")))
+                self.assertEqual(code, 0, err)
+        for stale_tok in ("ABCDEF1", "A" * 40):
+            with self.subTest(stale=len(stale_tok)):
+                code_s, _, err_s = run_body(
+                    make_body(items=default_items(f" (rc 0 at {HEAD[:7]}, {stale_tok})"))
+                )
+                self.assertEqual(code_s, 1)
+                self.assertIn(f"names {stale_tok.lower()}", err_s)
+        for non_token in (HEAD[:6].upper(), HEAD.upper() + "0"):
+            with self.subTest(non_token=len(non_token)):
+                code_n, _, err_n = run_body(
+                    make_body(items=default_items(f" (rc 0 at {non_token})"))
+                )
+                self.assertEqual(code_n, 1)
+                self.assertIn("names no commit", err_n)
+
+    def test_stem_boundary_followers(self) -> None:
+        """A checklist stem followed by end-of-line, `:` or space groups; `_` or digit does not."""
+        for ok_line in (
+            "- [x] 3D Tests included",
+            "- [x] 3D Tests included: unit suite",
+            "- [x] 3D Tests included unit suite",
+        ):
+            with self.subTest(ok_line=ok_line):
+                items = default_items()
+                items[2] = ok_line
+                code, _, err = run_body(make_body(items=items))
+                self.assertEqual(code, 0, err)
+        for bad_line in ("- [x] 3D Tests included_extra", "- [x] 3D Tests included2"):
+            with self.subTest(bad_line=bad_line):
+                items = default_items()
+                items[2] = bad_line
+                code, _, err = run_body(make_body(items=items))
                 self.assertEqual(code, 1)
-                self.assertIn("names no commit", err)
+                self.assertIn("checklist item 3D Tests included is missing", err)
+        code_u, _, err_u = run_body(
+            make_body(items=default_items(f" (rc 0 at 1234567_, head {HEAD[:7]})"))
+        )
+        self.assertEqual(code_u, 1)
+        self.assertIn("names 1234567", err_u)
 
     def test_line_count_bound_2000_and_2001(self) -> None:
         """A 2000-line body is read; a 2001-line body exits 2."""
@@ -762,6 +943,39 @@ class Boundary(unittest.TestCase):
                     self.assertEqual(code, 2)
                     self.assertTrue(err.startswith("pr-body: "), err)
 
+    def test_deeply_nested_and_surrogate_event_json_exit_2_without_traceback(self) -> None:
+        """Event JSON nested 100000 levels or holding a lone surrogate in body or sha exits 2 cleanly."""
+        nested = "[" * 100000 + "]" * 100000
+        surrogate_body = '{"pull_request": {"body": "\\ud800", "head": {"sha": "' + HEAD + '"}}}'
+        surrogate_sha = '{"pull_request": {"body": "ok", "head": {"sha": "\\ud800"}}}'
+        cases = (
+            ("nested", nested, "invalid JSON"),
+            ("body_surrogate", surrogate_body, "pull_request.body"),
+            ("sha_surrogate", surrogate_sha, "pull_request.head.sha"),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            event_path = pathlib.Path(tmp) / "event.json"
+            for label, raw_json, needle in cases:
+                with self.subTest(case=label):
+                    event_path.write_bytes(raw_json.encode("ascii"))
+                    code, out, err = run_cli(["--event", str(event_path)])
+                    self.assertEqual(code, 2, err)
+                    self.assertEqual(out, "")
+                    self.assertTrue(err.startswith("pr-body: "), err)
+                    self.assertNotIn("Traceback", err)
+                    self.assertIn(needle, err)
+
+    def _assert_bad_templates_exit_2(self, bad_templates: tuple[str, ...]) -> None:
+        """Write each candidate template to a temporary file and assert CLI exits 2."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tpl = pathlib.Path(tmp) / "template.md"
+            for index, text in enumerate(bad_templates):
+                with self.subTest(case=index):
+                    tpl.write_text(text, encoding="utf-8")
+                    code, _, err = run_body(make_body(), template=tpl)
+                    self.assertEqual(code, 2, err)
+                    self.assertTrue(err.startswith("pr-body: "), err)
+
     def test_bad_templates_exit_2(self) -> None:
         """A template missing/repeating/misordering ## headings or holding an unclosed fence/comment exits 2."""
         real = pr_body.DEFAULT_TEMPLATE.read_text(encoding="utf-8")
@@ -769,17 +983,12 @@ class Boundary(unittest.TestCase):
             "# Pull Request\nNo level-two headings here.\n",
             real + "\n## Description\n",
             f"## Pre-Merge Verification Checklist\n\n- [ ] Check: `{pr_body.VERIFY_ALL_KEY}`\n\n## Description\n",
+            f"## Notes\n\n## Pre-Merge Verification Checklist\n\n- [ ] Check: `{pr_body.VERIFY_ALL_KEY}`\n\n## Description\n",
+            f"## Notes\n\n## Pre-Merge Verification Checklist\n\n- [ ] Check: `{pr_body.VERIFY_ALL_KEY}`\n",
             real + "\n```python\nx = 1\n",
             real + "\n<!-- unclosed\n",
         )
-        with tempfile.TemporaryDirectory() as tmp:
-            tpl = pathlib.Path(tmp) / "template.md"
-            for index, text in enumerate(bad_templates):
-                with self.subTest(case=index):
-                    tpl.write_text(text, encoding="utf-8")
-                    code, _, err = run_body(make_body(), template=tpl)
-                    self.assertEqual(code, 2)
-                    self.assertTrue(err.startswith("pr-body: "), err)
+        self._assert_bad_templates_exit_2(bad_templates)
 
     def test_template_item_rules_exit_2(self) -> None:
         """Templates with 0 or 2 head-bound items, repeated/prefix stems or an empty stem exit 2."""
@@ -792,14 +1001,201 @@ class Boundary(unittest.TestCase):
             real + "- [ ] Commit messages adhere to Conventional Commits format strictly\n",
             real + "- [ ] : x\n",
         )
-        with tempfile.TemporaryDirectory() as tmp:
-            tpl = pathlib.Path(tmp) / "template.md"
-            for index, text in enumerate(bad_templates):
-                with self.subTest(case=index):
-                    tpl.write_text(text, encoding="utf-8")
-                    code, _, err = run_body(make_body(), template=tpl)
-                    self.assertEqual(code, 2, err)
-                    self.assertTrue(err.startswith("pr-body: "), err)
+        self._assert_bad_templates_exit_2(bad_templates)
+
+
+class WorkflowStep(NamedTuple):
+    """Parsed step fields from .github/workflows/pr-body.yml."""
+
+    name: str
+    step_id: str
+    step_if: str
+    uses: str
+    with_map: dict[str, str]
+    env_map: dict[str, str]
+    run_text: str
+
+
+def _workflow_permissions(lines: list[str]) -> dict[str, str]:
+    """Extract the top-level permissions mapping from a workflow file."""
+    perms: dict[str, str] = {}
+    inside = False
+    for line in lines:
+        if not line.strip() or line.lstrip(" ").startswith("#"):
+            continue
+        if not line.startswith(" "):
+            inside = line.strip() == "permissions:"
+            if line.startswith("permissions:") and line.strip() != "permissions:":
+                perms["_inline"] = line
+            continue
+        if inside:
+            indent = len(line) - len(line.lstrip(" "))
+            key, sep, val = line.strip().partition(":")
+            if indent != 2 or not sep or not val.strip():
+                perms["_malformed"] = line
+            else:
+                perms[key.strip()] = val.strip()
+    return perms
+
+
+def _apply_step_key(
+    key: str,
+    val: str,
+    fields: dict[str, str],
+    run_lines: list[str],
+) -> str:
+    """Apply an 8-space step key-value pair and return the next parser mode."""
+    if key in ("with", "env") and not val:
+        return key
+    if key == "run":
+        if val in ("|", "|-", "|+", ">", ">-", ">+"):
+            return "run"
+        run_lines.append(val)
+        return ""
+    fields[key] = val
+    return ""
+
+
+def _parse_step(raw_lines: list[str]) -> WorkflowStep:
+    """Parse one 6-space `- ` workflow step item into a WorkflowStep."""
+    norm = ["        " + raw_lines[0][8:], *raw_lines[1:]]
+    fields: dict[str, str] = {}
+    submaps: dict[str, dict[str, str]] = {"with": {}, "env": {}}
+    run_lines: list[str] = []
+    mode = ""
+    for line in norm:
+        indent = len(line) - len(line.lstrip(" "))
+        if mode == "run" and (not line.strip() or indent >= 10):
+            run_lines.append(line[10:] if indent >= 10 else "")
+            continue
+        if mode == "run":
+            mode = ""
+        if not line.strip() or line.lstrip(" ").startswith("#"):
+            continue
+        if indent == 8 and ":" in line:
+            key, _, val = line[8:].partition(":")
+            mode = _apply_step_key(key.strip(), val.strip(), fields, run_lines)
+        elif indent == 10 and mode in submaps and ":" in line:
+            sub_k, _, sub_v = line[10:].partition(":")
+            submaps[mode][sub_k.strip()] = sub_v.strip()
+    return WorkflowStep(
+        name=fields.get("name", ""),
+        step_id=fields.get("id", ""),
+        step_if=fields.get("if", ""),
+        uses=fields.get("uses", ""),
+        with_map=submaps["with"],
+        env_map=submaps["env"],
+        run_text="\n".join(run_lines),
+    )
+
+
+def _parse_workflow_steps(lines: list[str]) -> tuple[list[WorkflowStep], list[str]]:
+    """Verify job-level draft guard and parse steps under `    steps:`."""
+    faults: list[str] = []
+    runs_on = [i for i, line in enumerate(lines) if line.startswith("    runs-on:")]
+    if len(runs_on) != 1 or runs_on[0] == 0:
+        faults.append("expected exactly one runs-on line after job-level if")
+    elif lines[runs_on[0] - 1] != "    if: github.event.pull_request.draft != true":
+        faults.append("missing job-level draft condition before runs-on")
+    if "    steps:" not in lines:
+        return [], [*faults, "missing steps: block"]
+    steps_idx = lines.index("    steps:")
+    buckets: list[list[str]] = []
+    for step_line in lines[steps_idx + 1 :]:
+        if "draft" in step_line.lower():
+            faults.append("step mentions draft")
+        if step_line.startswith("      - "):
+            buckets.append([step_line])
+        elif buckets:
+            buckets[-1].append(step_line)
+    return [_parse_step(bucket) for bucket in buckets], faults
+
+
+def _is_pinned_checkout(step: WorkflowStep, ref_expr: str, step_if: str = "") -> bool:
+    """Return whether step is an actions/checkout step with ref_expr, step_if and no persisted creds."""
+    expected_with = {"ref": ref_expr, "persist-credentials": "false"}
+    return (
+        step.step_if == step_if
+        and step.uses.startswith("actions/checkout@")
+        and step.with_map == expected_with
+    )
+
+
+def _contains_all(haystack: str, needles: tuple[str, ...]) -> bool:
+    """Return whether haystack contains every substring in needles."""
+    return all(needle in haystack for needle in needles)
+
+
+def _step_run_and_if_faults(steps: list[WorkflowStep]) -> list[str]:
+    """Check that no step run block interpolates ${{ and only bootstrap steps carry if:."""
+    faults = [
+        f"step {i} run block contains ${{{{ expression"
+        for i, step in enumerate(steps)
+        if "${{" in step.run_text
+    ]
+    faults.extend(
+        f"step {i} carries unexpected if: {step.step_if}"
+        for i, step in enumerate(steps)
+        if step.step_if and i not in (2, 3)
+    )
+    return faults
+
+
+def _step_faults(steps: list[WorkflowStep]) -> list[str]:
+    """Check base checkout, bootstrap fallback/warning, API body read and check invocation."""
+    faults = _step_run_and_if_faults(steps)
+    if len(steps) != 6:
+        return [*faults, f"expected 6 steps, found {len(steps)}"]
+    boot = "steps.base.outputs.present != 'true'"
+    api_env = {
+        "GH_TOKEN": "${{ github.token }}",
+        "REPO": "${{ github.repository }}",
+        "NUMBER": "${{ github.event.pull_request.number }}",
+    }
+    head_env = {"HEAD_SHA": "${{ github.event.pull_request.head.sha }}"}
+    base_needles = ("test -f tools/pr_body/check.py", "present=true", "present=false", "GITHUB_OUTPUT")
+    warn_needles = (
+        "::warning title=PR body bootstrap::",
+        "the base revision has no tools/pr_body/check.py;",
+        "checking with the pull request revision",
+    )
+    api_needles = (
+        'timeout 60 gh api "repos/${REPO}/pulls/${NUMBER}"',
+        '--jq \'.body // ""\'',
+        '> "${RUNNER_TEMP}/pr-body.md"',
+    )
+    chk_needles = (
+        "python3 -I tools/pr_body/check.py",
+        '--body-file "${RUNNER_TEMP}/pr-body.md"',
+        '--head "${HEAD_SHA}"',
+    )
+    checks = (
+        (_is_pinned_checkout(steps[0], "${{ github.event.pull_request.base.sha }}"), "step 0 base checkout"),
+        (steps[1].step_id == "base" and _contains_all(steps[1].run_text, base_needles), "step 1 base probe"),
+        (_is_pinned_checkout(steps[2], "${{ github.event.pull_request.head.sha }}", boot), "step 2 bootstrap checkout"),
+        (steps[3].step_if == boot and _contains_all(steps[3].run_text, warn_needles), "step 3 bootstrap warning"),
+        (steps[4].env_map == api_env and _contains_all(steps[4].run_text, api_needles), "step 4 API body read"),
+        (steps[5].env_map == head_env and _contains_all(steps[5].run_text, chk_needles), "step 5 check command"),
+    )
+    faults.extend(msg for ok, msg in checks if not ok)
+    return faults
+
+
+def pr_body_workflow_faults(text: str, name: str = "pr-body.yml") -> list[str]:
+    """Return workflow contract faults for pr-body.yml or a planted mutation."""
+    faults = list(test_required_triggers.trigger_faults(text, ["main", "lts-*"], name))
+    faults.extend(test_required_triggers.group_faults(text, name))
+    pin_errs, _ = test_workflow_pins.pin_faults(text, name)
+    faults.extend(pin_errs)
+    if "pull_request.body" in text:
+        faults.append("workflow references pull_request.body")
+    lines = text.splitlines()
+    if _workflow_permissions(lines) != {"contents": "read", "pull-requests": "read"}:
+        faults.append("permissions must equal contents: read and pull-requests: read")
+    steps, job_faults = _parse_workflow_steps(lines)
+    faults.extend(job_faults)
+    faults.extend(_step_faults(steps))
+    return faults
 
 
 class TemplateSync(unittest.TestCase):
@@ -826,28 +1222,51 @@ class TemplateSync(unittest.TestCase):
             ),
         )
 
-    def test_workflow_avoids_body_interpolation_and_isolates_concurrency(self) -> None:
-        """pr-body.yml reads $GITHUB_EVENT_PATH, skips drafts at job level only, and isolates PR concurrency."""
+    def test_workflow_base_checkout_api_body_and_no_run_expressions(self) -> None:
+        """pr-body.yml satisfies base checkout, bootstrap warning, API body read, permissions and no run ${{."""
         wf_path = pr_body.ROOT / ".github" / "workflows" / "pr-body.yml"
         text = wf_path.read_text(encoding="utf-8")
-        self.assertNotIn("pull_request.body", text)
-        self.assertIn('python3 -I tools/pr_body/check.py --event "$GITHUB_EVENT_PATH"', text)
-        self.assertEqual(
-            test_required_triggers.trigger_faults(text, ["main", "lts-*"], wf_path.name),
-            [],
+        self.assertEqual(pr_body_workflow_faults(text, wf_path.name), [])
+
+    def test_workflow_planted_mutations_are_refused(self) -> None:
+        """Planted copies of pr-body.yml missing base ref, bootstrap guard, permissions, API timeout, flags or safe run fail."""
+        wf_path = pr_body.ROOT / ".github" / "workflows" / "pr-body.yml"
+        good = wf_path.read_text(encoding="utf-8")
+        mutations = (
+            (
+                "missing_base_ref",
+                good.replace("          ref: ${{ github.event.pull_request.base.sha }}\n", "", 1),
+            ),
+            (
+                "missing_bootstrap_checkout_if",
+                good.replace("        if: steps.base.outputs.present != 'true'\n", "", 1),
+            ),
+            (
+                "missing_bootstrap_warning_if",
+                "".join(good.rsplit("        if: steps.base.outputs.present != 'true'\n", 1)),
+            ),
+            ("missing_contents_read", good.replace("  contents: read\n", "", 1)),
+            ("missing_pull_requests_read", good.replace("  pull-requests: read\n", "", 1)),
+            ("missing_timeout_gh_api", good.replace("timeout 60 gh api", "gh api", 1)),
+            ("missing_body_file", good.replace("--body-file", "--event", 1)),
+            ("missing_head_flag", good.replace('--head "${HEAD_SHA}"', "", 1)),
+            (
+                "expression_in_run_block",
+                good.replace(
+                    '--head "${HEAD_SHA}"',
+                    '--head "${{ github.event.pull_request.head.sha }}"',
+                    1,
+                ),
+            ),
+            (
+                "expression_in_inline_run",
+                good.replace("        id: base\n        run: |\n", "        id: base\n        run: echo ${{ github.token }}\n      - name: extra\n        run: |\n", 1),
+            ),
         )
-        self.assertEqual(test_required_triggers.group_faults(text, wf_path.name), [])
-        lines = text.splitlines()
-        runs_on = [i for i, line in enumerate(lines) if line.startswith("    runs-on:")]
-        self.assertEqual(len(runs_on), 1)
-        self.assertGreater(runs_on[0], 0)
-        self.assertEqual(
-            lines[runs_on[0] - 1], "    if: github.event.pull_request.draft != true"
-        )
-        steps_idx = lines.index("    steps:")
-        for step_line in lines[steps_idx + 1 :]:
-            self.assertNotIn("draft", step_line.lower())
-            self.assertFalse(step_line.lstrip(" -").startswith("if:"), step_line)
+        for label, mutated in mutations:
+            with self.subTest(mutation=label):
+                self.assertNotEqual(mutated, good, label)
+                self.assertTrue(pr_body_workflow_faults(mutated, "bad.yml"), label)
 
 
 if __name__ == "__main__":

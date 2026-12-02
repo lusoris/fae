@@ -12,15 +12,16 @@ the root. This allow-list check normalises CRLF and lone CR to LF, enforces a
 65536-byte UTF-8 and 2000-line bound, rejects empty bodies (R0), strips ``` and
 ~~~ code fences and `<!-- ... -->` HTML comments together in one pass while
 keeping line numbers and flagging unclosed fences or unterminated comments,
-requires each template `## ` heading once in order on visible lines (R1),
-requires non-blank prose under the first template heading (R2), requires every
-checklist item derived from `- [ ] ` lines under `## Pre-Merge Verification
-Checklist` in the template (matched by leading stem, case-folded after
-collapsing whitespace) to be ticked or marked `n/a: <reason>` (R3), and
-requires every ticked line of the head-bound (`make verify-all`) checklist item
-to name a 7-to-40 lowercase hex prefix of the 40-hex head commit with no stale
-commit reference — any hex token with `a`-`f` or a 7-to-40 digit token in an
-explicit commit position (R4).
+requires each template `## ` heading (indented zero to three spaces) once in
+order on visible lines (R1), requires non-blank prose under `## Description`
+(R2), requires every checklist item derived from `- [ ] ` lines under
+`## Pre-Merge Verification Checklist` in the template (matched by leading stem
+without extending a trailing word character, case-folded after collapsing
+whitespace) to be ticked or marked `n/a: <reason>` after the stem with no word
+between the stem or previous punctuation and `n/a:` (R3), and checks every line
+of the head-bound (`make verify-all`) checklist item for stale commit tokens
+while requiring every ticked line to name a 7-to-40 hex prefix (case-folded to
+lowercase, alphanumeric-bounded) of the 40-hex head commit (R4).
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ from typing import NamedTuple, NoReturn
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 DEFAULT_TEMPLATE = ROOT / ".github" / "pull_request_template.md"
+DESCRIPTION_HEADING = "Description"
 CHECKLIST_HEADING = "Pre-Merge Verification Checklist"
 VERIFY_ALL_KEY = "make verify-all"
 
@@ -44,19 +46,27 @@ MAX_RAW_BODY_BYTES = MAX_BODY_BYTES * 2
 MAX_EVENT_BYTES = 16 * 1024 * 1024
 
 HEAD_RE = re.compile(r"[0-9a-f]{40}")
+HEADING_RE = re.compile(r"^ {0,3}## (.*)\Z")
 FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)\Z")
 FENCE_CLOSE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*\Z")
 INLINE_CODE_SPAN_RE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 TEMPLATE_ITEM_RE = re.compile(r"^\s*- \[ \](?: ([^\r\n]*))?\Z")
 CHECKLIST_LINE_RE = re.compile(r"^\s*[-*] \[( |x|X)\] ([^\r\n]+)\Z")
-NA_REASON_RE = re.compile(r"(?<![A-Za-z0-9])n/a:\s*\S", re.IGNORECASE)
-HEX_TOKEN_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
+ASCII_WORD_CHARS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
+)
+# Matched only in the text after the checklist stem: n/a: counts only when
+# nothing but whitespace stands between it and either the start of that text or
+# the previous non-word, non-space character, followed by a non-blank reason,
+# refusing preceding words (not n/a:) and embedded words (plan/a:).
+NA_REASON_RE = re.compile(r"(?:\A|[^\w\s])\s*n/a:\s*\S", re.IGNORECASE)
+HEX_TOKEN_RE = re.compile(r"(?<![0-9A-Za-z])[0-9A-Fa-f]{7,40}(?![0-9A-Za-z])")
 HEX_LETTERS = frozenset("abcdef")
 # A 7-40 digit token counts as a commit reference only in an explicit commit
 # position: directly after at, @, commit, head, or sha (case-insensitive,
 # optional colon) or alone inside backticks; other digit runs stay ignored.
 DIGIT_COMMIT_LABEL_RE = re.compile(
-    r"(?:\b(?i:at|commit|head|sha)(?:\s+(?::\s*)?|:\s*)|(?<!@)@\s*(?::\s*)?)([0-9]{7,40})\b"
+    r"(?:\b(?i:at|commit|head|sha)(?:\s+(?::\s*)?|:\s*)|(?<!@)@\s*(?::\s*)?)([0-9]{7,40})(?![0-9A-Za-z])"
 )
 DIGIT_COMMIT_TOKEN_RE = re.compile(r"[0-9]{7,40}")
 
@@ -209,10 +219,11 @@ def section_lines(plain_lines: list[str], heading: str) -> list[str] | None:
     collected: list[str] = []
     inside = False
     for line in plain_lines:
-        if line.startswith("## "):
+        match = HEADING_RE.match(line)
+        if match is not None:
             if inside:
                 break
-            if line[3:].rstrip(" ") == heading:
+            if match.group(1).rstrip(" ") == heading:
                 inside = True
         elif inside:
             collected.append(line)
@@ -264,13 +275,23 @@ def parse_template(
     plain, syntax_findings = strip_fences_and_comments(lines)
     if syntax_findings:
         raise InputError(f"{path}: {syntax_findings[0]}")
-    headings = [line[3:].rstrip(" ") for line in plain if line.startswith("## ")]
+    headings = [
+        match.group(1).rstrip(" ")
+        for line in plain
+        if (match := HEADING_RE.match(line)) is not None
+    ]
     if any(not h for h in headings) or len(headings) < 2:
         raise InputError(f"{path}: template lacks required ## headings")
     if len(set(headings)) != len(headings):
         raise InputError(f"{path}: template repeats a ## heading")
-    if CHECKLIST_HEADING not in headings or headings[0] == CHECKLIST_HEADING:
-        raise InputError(f"{path}: template lacks ## {CHECKLIST_HEADING} after description")
+    if (
+        DESCRIPTION_HEADING not in headings
+        or CHECKLIST_HEADING not in headings
+        or headings.index(DESCRIPTION_HEADING) > headings.index(CHECKLIST_HEADING)
+    ):
+        raise InputError(
+            f"{path}: template lacks ## {DESCRIPTION_HEADING} before ## {CHECKLIST_HEADING}"
+        )
     checklist = section_lines(plain, CHECKLIST_HEADING) or []
     items = parse_checklist_items(path, checklist)
     return tuple(headings), items
@@ -278,7 +299,11 @@ def parse_template(
 
 def check_r1_headings(plain_lines: list[str], expected: tuple[str, ...]) -> list[str]:
     """R1: each template `## ` heading occurs once in order outside fences and comments."""
-    seen = [line[3:].rstrip(" ") for line in plain_lines if line.startswith("## ")]
+    seen = [
+        match.group(1).rstrip(" ")
+        for line in plain_lines
+        if (match := HEADING_RE.match(line)) is not None
+    ]
     positions: dict[str, list[int]] = {heading: [] for heading in expected}
     for index, heading in enumerate(seen):
         if heading in positions:
@@ -299,14 +324,44 @@ def check_r1_headings(plain_lines: list[str], expected: tuple[str, ...]) -> list
     return findings
 
 
-def check_r2_description(plain_lines: list[str], first_heading: str) -> list[str]:
-    """R2: first template section holds non-blank text outside fences and comments."""
-    section = section_lines(plain_lines, first_heading)
+def check_r2_description(
+    plain_lines: list[str], heading: str = DESCRIPTION_HEADING
+) -> list[str]:
+    """R2: Description section holds non-blank text outside fences and comments."""
+    section = section_lines(plain_lines, heading)
     if section is None:
         return []
     if not any(line.strip() for line in section):
         return ["Description section holds no text"]
     return []
+
+
+def _stem_matches(folded_line: str, folded_stem: str) -> bool:
+    """Return whether folded_line begins with folded_stem without extending a word."""
+    if not folded_line.startswith(folded_stem):
+        return False
+    if folded_stem[-1] not in ASCII_WORD_CHARS:
+        return True
+    rest = folded_line[len(folded_stem) :]
+    return not rest or rest[0] not in ASCII_WORD_CHARS
+
+
+def _after_stem(text: str, folded_stem: str) -> str:
+    """Return the slice of text following the prefix that folds to folded_stem."""
+    target = len(folded_stem)
+    folded_len = 0
+    in_space = True
+    for idx, ch in enumerate(text):
+        if ch.isspace():
+            if not in_space:
+                folded_len += 1
+                in_space = True
+            continue
+        in_space = False
+        folded_len += len(ch.casefold())
+        if folded_len >= target:
+            return text[idx + 1 :]
+    return ""
 
 
 def group_checklist(
@@ -322,7 +377,7 @@ def group_checklist(
             continue
         folded_line = fold_ws(match.group(2))
         for stem, folded_stem in folded_pairs:
-            if folded_line.startswith(folded_stem):
+            if _stem_matches(folded_line, folded_stem):
                 grouped[stem].append((match.group(1), match.group(2)))
                 break
     return grouped
@@ -339,8 +394,10 @@ def check_r3_checklist(
         if not entries:
             findings.append(f"checklist item {item.stem} is missing")
             continue
+        folded_stem = fold_ws(item.stem)
         for mark, text in entries:
-            accepted = mark in ("x", "X") or bool(NA_REASON_RE.search(text))
+            tail = _after_stem(text, folded_stem)
+            accepted = mark in ("x", "X") or bool(NA_REASON_RE.search(tail))
             if not accepted:
                 findings.append(
                     f"checklist item {item.stem} is not ticked; tick it or state n/a: <reason>"
@@ -350,11 +407,11 @@ def check_r3_checklist(
 
 def commit_tokens(text: str) -> list[str]:
     """Return commit reference tokens in appearance order from a checklist line."""
-    positioned: list[tuple[int, str]] = [
-        (match.start(), match.group(0))
-        for match in HEX_TOKEN_RE.finditer(text)
-        if HEX_LETTERS.intersection(match.group(0))
-    ]
+    positioned: list[tuple[int, str]] = []
+    for match in HEX_TOKEN_RE.finditer(text):
+        lowered = match.group(0).lower()
+        if HEX_LETTERS.intersection(lowered):
+            positioned.append((match.start(), lowered))
     for match in DIGIT_COMMIT_LABEL_RE.finditer(text):
         positioned.append((match.start(1), match.group(1)))
     for match in INLINE_CODE_SPAN_RE.finditer(text):
@@ -368,15 +425,13 @@ def commit_tokens(text: str) -> list[str]:
 def check_r4_head(
     plain_lines: list[str], head: str, items: tuple[ChecklistItem, ...]
 ) -> list[str]:
-    """R4: ticked lines of the head-bound item name a head prefix and no stale commit ref."""
+    """R4: head-bound item has no stale commit ref, and ticked lines name a head prefix."""
     grouped = group_checklist(plain_lines, items)
     findings: list[str] = []
     for item in items:
         if not item.head_bound:
             continue
         for mark, text in grouped[item.stem]:
-            if mark not in ("x", "X"):
-                continue
             tokens = commit_tokens(text)
             has_head = any(head.startswith(tok) for tok in tokens)
             stale = [tok for tok in tokens if not head.startswith(tok)]
@@ -385,7 +440,7 @@ def check_r4_head(
                     f"{VERIFY_ALL_KEY} line names {tok}, but the head is {head[:12]}; "
                     "re-run and restate it for the head"
                 )
-            if not has_head and not stale:
+            if mark in ("x", "X") and not has_head and not stale:
                 findings.append(
                     f"{VERIFY_ALL_KEY} line names no commit; state the head commit "
                     f'the run used (e.g. "rc 0 at {head[:7]}")'
@@ -408,7 +463,7 @@ def check_body(
     plain, syntax_findings = strip_fences_and_comments(lines)
     findings = list(syntax_findings)
     findings.extend(check_r1_headings(plain, headings))
-    findings.extend(check_r2_description(plain, headings[0]))
+    findings.extend(check_r2_description(plain, DESCRIPTION_HEADING))
     findings.extend(check_r3_checklist(plain, items))
     findings.extend(check_r4_head(plain, head, items))
     return findings
@@ -419,7 +474,7 @@ def load_event(path: pathlib.Path) -> tuple[str, str]:
     text = read_bounded_utf8(path, MAX_EVENT_BYTES)
     try:
         payload = json.loads(text)
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, RecursionError) as exc:
         raise InputError(f"{path}: invalid JSON ({exc})") from exc
     if not isinstance(payload, dict):
         raise InputError(f"{path}: event JSON root must be an object")
@@ -434,7 +489,17 @@ def load_event(path: pathlib.Path) -> tuple[str, str]:
     head_obj = pr.get("head")
     if not isinstance(head_obj, dict) or not isinstance(head_obj.get("sha"), str):
         raise InputError(f"{path}: event JSON pull_request.head.sha missing")
-    return ("" if body is None else body), head_obj["sha"]
+    body_text = "" if body is None else body
+    head_sha = head_obj["sha"]
+    for field, value in (
+        ("pull_request.body", body_text),
+        ("pull_request.head.sha", head_sha),
+    ):
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise InputError(f"{path}: {field} is not valid UTF-8 ({exc})") from exc
+    return body_text, head_sha
 
 
 def parse_cli(argv: list[str] | None) -> tuple[str, str, pathlib.Path]:

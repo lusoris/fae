@@ -26,16 +26,17 @@ commit prefix before updating the pull request body.
 
 Input and usage errors exit with code `2`:
 
-- Unreadable files, invalid UTF-8, invalid event JSON, missing
+- Unreadable files, invalid UTF-8, invalid or deeply nested event JSON, lone
+  UTF-16 surrogates in `pull_request.body` or `pull_request.head.sha`, missing
   `pull_request.body` or `pull_request.head.sha` keys, or a head SHA that is
   not 40 lowercase hex characters.
 - A body above 65,536 UTF-8 bytes or 2,000 lines after normalising CRLF and
   lone CR to LF.
 - A template holding an unclosed code fence or unterminated HTML comment,
-  missing or repeating `## ` headings, lacking
-  `## Pre-Merge Verification Checklist` after the description heading, or having
-  `- [ ] ` checklist items with an empty stem, a repeated or case-folded-prefix
-  stem, or other than one `make verify-all` item.
+  missing or repeating `## ` headings, lacking `## Description` before
+  `## Pre-Merge Verification Checklist`, or having `- [ ] ` checklist items
+  with an empty stem, a repeated or case-folded-prefix stem, or other than one
+  `make verify-all` item.
 
 Body findings exit with code `1`:
 
@@ -47,7 +48,8 @@ Body findings exit with code `1`:
   together in one pass, so neither opens inside the other and lines inside
   either never count toward headings, description text, checklist items, or
   head binding.
-- Any `## ` heading from the template (`Description`,
+- Any `## ` heading (indented zero to three spaces; four spaces are not a
+  heading) from the template (`Description`,
   `Pre-Merge Verification Checklist`) missing, repeated, or out of order
   outside code fences and HTML comments. Extra `## ` headings between or after
   them are allowed, and commented-out `## ` headings are ignored.
@@ -56,27 +58,41 @@ Body findings exit with code `1`:
   it are stripped.
 - Any checklist item from the template's `- [ ] ` lines (named by its stem up to
   the first `:` or ` (`, matched at the start of the body's checklist item text
-  case-folded after collapsing whitespace) missing outside code fences and HTML
-  comments under `## Pre-Merge Verification Checklist`, or left unticked
-  without `n/a: <reason>`. Keep the template's item text at the start of the
-  line and write details or the reason after it, for example
+  case-folded after collapsing whitespace without extending a trailing word
+  character) missing outside code fences and HTML comments under
+  `## Pre-Merge Verification Checklist`, or left unticked without
+  `n/a: <reason>` in the text after the stem where only whitespace stands
+  between `n/a:` and either the start of that text or the previous non-word,
+  non-space character. Keep the template's item text at the start of the line
+  and write details or the reason after it, for example
   `- [ ] 3D Tests included: n/a: no public API changed`; a reworded or
   commented-out item counts as missing.
-- A ticked line of the head-bound (`make verify-all`) checklist item outside
-  HTML comments that names no commit reference matching a 7-to-40 lowercase hex
-  prefix of the head commit, or that names another commit reference not
-  matching the head (any 7-to-40 lowercase hex token containing `a`-`f`, or a
-  7-to-40 digit token directly after `at`, `@`, `commit`, `head`, or `sha` with
-  an optional colon or alone in backticks; other digit runs stay ignored).
+- Any line of the head-bound (`make verify-all`) checklist item outside HTML
+  comments that names a stale commit reference not matching a 7-to-40 hex
+  prefix of the head commit (any 7-to-40 hex token in either case between
+  alphanumeric boundaries containing `a`-`f` after lower-casing, or a 7-to-40
+  digit token directly after `at`, `@`, `commit`, `head`, or `sha` with an
+  optional colon and trailing alphanumeric boundary or alone in backticks;
+  other digit runs stay ignored), or a ticked line that names no commit
+  reference matching the head.
 
 ## Workflow
 
-[.github/workflows/pr-body.yml](../../.github/workflows/pr-body.yml) runs
-`python3 -I tools/pr_body/check.py --event "$GITHUB_EVENT_PATH"` on
+[.github/workflows/pr-body.yml](../../.github/workflows/pr-body.yml) runs on
 `pull_request` events (`opened`, `synchronize`, `reopened`,
-`ready_for_review`, `edited`) targeting `main` and `lts-*`. It reads the body
-from the Actions event file rather than workflow expression or shell
-interpolation. The check is advisory because the job-level
+`ready_for_review`, `edited`) targeting `main` and `lts-*`. It checks out the
+base revision (`github.event.pull_request.base.sha`) to run the base checker
+against the base template, falling back to `github.event.pull_request.head.sha`
+with an explicit `::warning` annotation only while the base revision has no
+`tools/pr_body/check.py` (bootstrap). It fetches the live pull request body
+from the GitHub REST API with a 60-second deadline into
+`$RUNNER_TEMP/pr-body.md` and runs `tools/pr_body/check.py` with `--body-file`
+and `--head`, passing workflow values via `env:` rather than `run:`
+expressions. The job runs once per pull request event on a Linux runner
+because it checks forge data, not platform behaviour; `check.py` is
+standard-library Python with no platform branch, and
+`tests/test_pr_body_check.py` runs on every platform the repository gates run
+on. The check is advisory because the job-level
 `if: github.event.pull_request.draft != true` condition keeps it out of the
 derived required checks, and
 [.github/rulesets/main.json](../../.github/rulesets/main.json) does not list it.
