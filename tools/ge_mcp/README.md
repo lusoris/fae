@@ -91,7 +91,12 @@ every MCP client, because the server enforces it.
      when the unit exits (`test_exited_unit_stops_the_wait_early`). A
      failed start stops the unit again and names that outcome
      (`test_timeout_stops_the_unit`,
-     `test_script_change_during_start_stops_the_unit`). An armed line from
+     `test_script_change_during_start_stops_the_unit`). An interrupted or
+     terminated start stops the unit too, exiting 143 on `SIGTERM`
+     (`test_interrupt_during_wait_stops_the_unit`,
+     `test_interrupt_after_arm_before_pin_check_stops_the_unit`,
+     `test_sigterm_during_wait_stops_the_unit`,
+     `test_sigterm_handler_restored_after_success`). An armed line from
      a unit that already exited is a failed start
      (`test_armed_line_from_an_exited_unit_is_refused`). When the cleanup
      cannot read the unit state, it still sends the stop

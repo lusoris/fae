@@ -15,8 +15,8 @@ editor in the systemd user unit ``fae-giants-editor`` with one ``.i3d``
 scene inside this checkout, then waits for a fresh ``[GE-MCP] bridge
 armed`` line with the update loop playing. Before the unit starts, the
 previous ``editor_log.txt`` moves to ``editor_log.fae-prev.txt``, so every
-armed line read after that comes from this start. A failed wait stops the
-unit again. ``stop`` stops the unit; ``status`` reports the unit, the
+armed line read after that comes from this start. A failed, interrupted or
+terminated start stops the unit again. ``stop`` stops the unit; ``status`` reports the unit, the
 installed scripts and the last armed line. ``install``, ``start`` and
 ``stop`` take one lifecycle lock per user (``fae-giants-editor.lock`` in
 ``/run/user/<uid>``) and refuse while another holds it or without that
@@ -35,7 +35,7 @@ inherits the user manager's environment, so the unit runs ``env -i``
 first: only WINEPREFIX, PROTONPATH and the variables in ``PASS_ENV``
 reach the editor. Every run prints one JSON report with the home folder
 and Steam ids masked. Exit 0 on success, 1 on a refusal, a failed wait or a failed
-file or systemctl call, 2 on a usage error.
+file or systemctl call, 2 on a usage error, 143 on SIGTERM during start.
 """
 
 from __future__ import annotations
@@ -48,9 +48,11 @@ import math
 import os
 import re
 import shutil
+import signal
 import sys
+import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -70,6 +72,7 @@ DEFAULT_PROTON = "Proton 10.0"
 DEFAULT_WAIT = 240
 POLL_S = 2
 SYSTEMCTL_TIMEOUT = 60
+SIGTERM_EXIT = 143
 MAX_LIBRARIES = 32
 MAX_READ = 8 * 1024 * 1024
 CHUNK = 1024 * 1024
@@ -89,6 +92,17 @@ Runner = Callable[[list[str], Path, int], tuple[int, str, str]]
 
 class EditorError(Exception):
     """A refusal: settings, checkout, scene, scripts or unit state are wrong."""
+
+
+class Terminated(BaseException):
+    """SIGTERM arrived while start waited for the unit; outcome holds the stop result."""
+
+    outcome: str = ""
+
+    def __str__(self) -> str:
+        """Return one line naming the termination and, once known, the unit stop outcome."""
+        head = super().__str__() or "editor start terminated by SIGTERM"
+        return " ".join((f"{head}; {self.outcome}" if self.outcome else head).splitlines())
 
 
 # Load fetch.py by path once; fetch.load_sibling is the one loader for the other siblings.
@@ -417,12 +431,31 @@ def start_plan(environ: Mapping[str, str], root: Path, scene_raw: str, home: Pat
     }
 
 
+def _on_sigterm(_signum: int, _frame: object) -> None:
+    """Turn SIGTERM into Terminated so cmd_start stops the unit."""
+    raise Terminated("editor start terminated by SIGTERM")
+
+
+@contextlib.contextmanager
+def _sigterm_guard() -> Iterator[None]:
+    """Raise Terminated on SIGTERM in the main thread and restore the previous handler."""
+    sig = getattr(signal, "SIGTERM", None) if threading.current_thread() is threading.main_thread() else None
+    previous = signal.getsignal(sig) if sig is not None else None
+    try:
+        if sig is not None:
+            signal.signal(sig, _on_sigterm)
+        yield
+    finally:
+        if sig is not None:
+            signal.signal(sig, signal.SIG_DFL if previous is None else previous)
+
+
 def cmd_start(args: argparse.Namespace, ctx: Mapping[str, object]) -> dict:
     """Start the editor unit with a fae-owned scene and wait for the armed poller.
 
     The scripts are checked against the pin before the start and again
-    after the poller armed; a failed wait or a changed script stops the
-    unit, and the refusal names that outcome.
+    after the poller armed; a failed, interrupted or terminated start
+    stops the unit, and a refusal names that outcome.
     """
     environ, root, run = ctx["environ"], ctx["root"], ctx["run"]
     plan = start_plan(environ, root, args.scene, ctx["home"])
@@ -435,15 +468,21 @@ def cmd_start(args: argparse.Namespace, ctx: Mapping[str, object]) -> dict:
         stop_unit(run, root)
     log = rotate_log(plan["appdata"])
     try:
-        rc, _, err = systemctl(run, unit_argv(plan, environ), root)
-        if rc != 0:
-            raise EditorError(f"systemd-run failed (rc {rc}): {err.strip()[:200]}")
-        armed = wait_armed(log, args.wait, ctx, lambda: unit_active(run, root))
-        after = installed_state(plan["appdata"], ctx["pin"])
-        if after != INSTALLED:
-            raise EditorError(f"editor scripts changed during the start ({after})")
+        with _sigterm_guard():
+            rc, _, err = systemctl(run, unit_argv(plan, environ), root)
+            if rc != 0:
+                raise EditorError(f"systemd-run failed (rc {rc}): {err.strip()[:200]}")
+            armed = wait_armed(log, args.wait, ctx, lambda: unit_active(run, root))
+            after = installed_state(plan["appdata"], ctx["pin"])
+            if after != INSTALLED:
+                raise EditorError(f"editor scripts changed during the start ({after})")
     except (EditorError, fetch.FetchError, OSError) as exc:
         raise EditorError(f"{exc}; {stop_after_failure(run, root)}") from exc
+    except BaseException as exc:
+        outcome = stop_after_failure(run, root)
+        if isinstance(exc, Terminated):
+            exc.outcome = outcome
+        raise
     return {"unit": UNIT, "scene": str(plan["scene"]), "armed": armed}
 
 
@@ -515,6 +554,8 @@ def main(
         report, rc = {"ok": True, **dispatch(args, ctx)}, 0
     except (EditorError, pinlib.PinError, fetch.FetchError, OSError) as exc:
         report, rc = {"ok": False, "error": str(exc)}, 1
+    except Terminated as exc:
+        report, rc = {"ok": False, "error": str(exc)}, SIGTERM_EXIT
     masked = launch.mask_json(report, launch.home_pattern(home))
     print(json.dumps(masked, indent=2, sort_keys=True))
     return rc

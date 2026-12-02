@@ -12,8 +12,8 @@ Classes: positive (install copies the pinned bytes, start rotates the log,
 builds the unit argv and returns the fresh armed line, stop runs without a
 pin), negative (tampered checkout, foreign scenes, a running unit, missing
 scripts, a stopped loop, a held lifecycle lock, a systemctl query without
-a state word, failed systemd calls are refused; a failed start stops the
-unit), boundary (wrapper header, symlinked scripts, the log size cap, the
+a state word, failed systemd calls are refused; a failed, interrupted or terminated start
+stops the unit), boundary (wrapper header, symlinked scripts, the log size cap, the
 wait deadline, armed lines from before the start, the library cap,
 argument limits). Tests that need a symlink skip with the reason where the
 platform or user may not create one.
@@ -28,9 +28,11 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -610,7 +612,7 @@ class Wait(Fixture):
 
 
 class FailedStart(Fixture):
-    """A start that fails after systemd-run stops the unit again and names the outcome."""
+    """A start that fails, is interrupted or is terminated after systemd-run stops the unit again."""
 
     def test_timeout_stops_the_unit(self) -> None:
         """A wait past its deadline stops the unit and says so."""
@@ -711,6 +713,94 @@ class FailedStart(Fixture):
         self.assertEqual(rc, 1)
         self.assertIn("systemd-run failed (rc 1): unit failed", report["error"])
         self.assertIn(f"{editor.UNIT} is not running", report["error"])
+
+    def test_interrupt_during_wait_stops_the_unit(self) -> None:
+        """Ctrl-C during the armed-line wait stops the unit and re-raises KeyboardInterrupt."""
+        self.install()
+        run = Units()
+
+        def interrupt() -> None:
+            """Stand in for Ctrl-C while start waits for the armed line."""
+            raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.start(run, Sleeper(self.log, NEW_ARMED, then=interrupt))
+        self.assertEqual(run.heads()[-2:], ["systemctl --user stop", "systemctl --user is-active"])
+        self.assertFalse(run.active)
+
+    def test_interrupt_after_arm_before_pin_check_stops_the_unit(self) -> None:
+        """Ctrl-C from the post-arm installed_state check stops the unit and re-raises KeyboardInterrupt."""
+        self.install()
+        run = Units()
+        real = editor.installed_state
+        calls = 0
+
+        def interrupt_on_second(appdata, pin):
+            """Pass the pre-start check, then raise KeyboardInterrupt on the post-arm check."""
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise KeyboardInterrupt
+            return real(appdata, pin)
+
+        with mock.patch.object(editor, "installed_state", side_effect=interrupt_on_second), \
+                self.assertRaises(KeyboardInterrupt):
+            self.start(run, Sleeper(self.log, NEW_ARMED))
+        self.assertEqual(calls, 2)
+        self.assertEqual(run.heads()[-2:], ["systemctl --user stop", "systemctl --user is-active"])
+        self.assertFalse(run.active)
+
+    def test_sigterm_during_wait_stops_the_unit(self) -> None:
+        """SIGTERM during the wait stops the unit, restores the handler and exits 143 with a one-line refusal."""
+        if os.name == "nt" or not hasattr(signal, "SIGTERM"):
+            self.skipTest("POSIX SIGTERM self-delivery needs a POSIX host")
+        self.install()
+        saved = signal.getsignal(signal.SIGTERM)
+        self.addCleanup(signal.signal, signal.SIGTERM, saved)
+        prior_calls: list[int] = []
+
+        def prior(signum: int, _frame: object) -> None:
+            """Stand in for the caller's previous SIGTERM handler."""
+            prior_calls.append(signum)
+
+        signal.signal(signal.SIGTERM, prior)
+        before = signal.getsignal(signal.SIGTERM)
+        run = Units()
+        rc, report = self.start(run, Sleeper(self.log, NEW_ARMED, then=lambda: os.kill(os.getpid(), signal.SIGTERM)))
+        self.assertEqual(signal.getsignal(signal.SIGTERM), before)
+        self.assertEqual(prior_calls, [])
+        self.assertEqual(rc, 143)
+        self.assertFalse(report["ok"])
+        self.assertNotIn("\n", report["error"])
+        self.assertIn("terminated", report["error"])
+        self.assertIn(f"{editor.UNIT} stopped", report["error"])
+        self.assertEqual(run.heads()[-2:], ["systemctl --user stop", "systemctl --user is-active"])
+        self.assertFalse(run.active)
+
+    def test_sigterm_handler_restored_after_success(self) -> None:
+        """A normal successful start leaves the SIGTERM handler unchanged, and a worker thread needs none."""
+        if not hasattr(signal, "SIGTERM"):
+            self.skipTest("platform has no SIGTERM")
+        self.install()
+        saved = signal.getsignal(signal.SIGTERM)
+        self.addCleanup(signal.signal, signal.SIGTERM, saved)
+
+        def prior(_signum: int, _frame: object) -> None:
+            """Stand in for a caller-installed SIGTERM handler."""
+
+        signal.signal(signal.SIGTERM, prior)
+        before = signal.getsignal(signal.SIGTERM)
+        rc, report = self.start(Units(), Sleeper(self.log, NEW_ARMED))
+        self.assertEqual((rc, report["armed"]), (0, NEW_ARMED))
+        self.assertEqual(signal.getsignal(signal.SIGTERM), before)
+        worker_rc: list[int] = []
+        thread = threading.Thread(target=lambda: worker_rc.append(
+            self.start(Units(), Sleeper(self.log, NEW_ARMED))[0]))
+        thread.start()
+        thread.join(timeout=10)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(worker_rc, [0])
+        self.assertEqual(signal.getsignal(signal.SIGTERM), before)
 
 
 class Lifecycle(Fixture):
