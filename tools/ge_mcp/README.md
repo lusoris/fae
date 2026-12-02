@@ -21,7 +21,7 @@ fae uses the editor for three development jobs:
   [docs/p01/fs25-census.md](../../docs/p01/fs25-census.md).
 
 The upstream server can also write scenes and run any Lua in the editor. The
-launcher [launch.py](launch.py) registers 15 inspection tools and nothing
+launcher [launch.py](launch.py) registers seven inspection tools and nothing
 else, so the tool list is the read-only boundary (section 5). It holds for
 every MCP client, because the server enforces it.
 
@@ -458,7 +458,7 @@ plus the planted-registration runs in the pull request evidence):
   stay off until fae ships iterative helpers with a node budget. This includes
   terrain calls at previously permitted step sizes
   (`test_terrain_stats_bad_step_never_reaches_upstream`,
-  `test_terrain_stats_valid_steps_pass`,
+  `test_terrain_stats_unserved_at_previous_steps`,
   `test_fastmcp_raw_limit_and_step_before_pydantic_coercion`).
 - **Snippet tools**: `list_snippets` and its siblings, which serve the
   upstream snippet library. fae does not use it.

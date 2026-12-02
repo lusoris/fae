@@ -5,19 +5,20 @@
 The upstream server's mailbox runs any Lua the client sends, so the only
 read-only boundary is the tool set this launcher registers:
 
-- 15 inspection tools (``ALLOW``); writers, ``run_lua`` and every tool that
-  serves GIANTS material (scripts, schemas, API text, foliage layers) are
-  never registered;
-- action allow-lists for the three action-routed tools (``ACTIONS``), and a
-  checkout-root guard on the one ``mod_ops`` path argument;
+- 7 inspection tools (``ALLOW``); writers, ``run_lua``, every tool that
+  serves GIANTS material (scripts, schemas, API text, foliage layers) and
+  every tool whose pinned Lua reaches a recursive scene helper are never
+  registered;
+- an action allow-list for the one action-routed tool, ``mod_ops``
+  (``ACTIONS``), and a checkout-root guard on its one path argument;
 - ownership checks that verify scene files inside this checkout and bracket
   live scene reads with matching scene queries under one mailbox lock;
 - a cross-process lock (``mcp_mailbox.fae.lock`` in the editor AppData
   folder) around every bridge call, so two launchers never overwrite each
   other's request in the one shared mailbox;
 - ``viewport_screenshot`` fixed to render mode (with its target path mapped to
-  a Wine drive path under Proton), ``get_events`` fixed to ``clear=False``,
-  and ``terrain_stats`` bounded to ``step >= 0.5``;
+  a Wine drive path under Proton) and ``get_events`` fixed to
+  ``clear=False``;
 - editor events and log lines scoped to a verified scene checkpoint;
 - synchronous tools dispatched on at most ``TOOL_WORKERS`` worker threads so
   the asyncio loop stays responsive while a bridge call waits, and editor

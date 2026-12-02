@@ -2447,7 +2447,7 @@ class Boundary(Fixture):
         built = launch.build(tools, self.prefix, self.home, self.root, shot_lock=self.shot_lock)
         self.assertEqual(built["get_events"](0), "get_events limit=0 since=0 clear=False")
 
-    def test_terrain_stats_valid_steps_pass(self) -> None:
+    def test_terrain_stats_unserved_at_previous_steps(self) -> None:
         """Even steps previously eligible for serving cannot reach a terrain helper."""
         upstream, _ = self.load({"terrain_stats": "terrain"})
         served, _ = self.load()
