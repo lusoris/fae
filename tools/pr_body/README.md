@@ -56,13 +56,13 @@ Body findings exit with code `1`:
     and do not stop its closing backtick string from closing.
   - An unescaped backtick string may close on a later line of the same
     paragraph (consecutive non-blank lines in which no following line starts a
-    list item, ATX heading, block quote, thematic break, or code fence, never
-    crossing a blank line, list item line, or heading). `<!--` inside a matched
-    code span is literal text; precedence between a matched code span and
-    `<!--` is leftmost first, and an opener with no closer of equal length is
-    literal text. Code span content converts line endings to spaces and strips
-    one leading and one trailing space when both are present and the content is
-    not all spaces.
+    list item, ATX heading, block quote, thematic break, code fence, or `<!--`
+    HTML comment block, never crossing a blank line, list item line, or
+    heading). `<!--` inside a matched code span is literal text; precedence
+    between a matched code span and `<!--` is leftmost first, and an opener
+    with no closer of equal length is literal text. Code span content converts
+    line endings to spaces and strips one leading and one trailing space when
+    both are present and the content is not all spaces.
 - Any `## ` heading (indented zero to three spaces; four spaces are not a
   heading) from the template (`Description`,
   `Pre-Merge Verification Checklist`) missing, repeated, or out of order
@@ -82,24 +82,23 @@ Body findings exit with code `1`:
   and write details or the reason after it, for example
   `- [ ] 3D Tests included: n/a: no public API changed`; a reworded or
   commented-out item counts as missing.
-  - Each `- [ ]` or `- [x]` (or `* [ ]` / `* [x]`) checklist entry holds its
-    item line plus the stripped plain continuation lines rendered inside its
-    list item. The content column is the column of the `-` or `*` marker plus
-    two after `expandtabs(4)`. A following line belongs to the entry when it is
-    indented to at least the content column (after any number of blank lines,
-    which stay as paragraph breaks inside the entry) and is not a checklist
-    task line, or when it is a lazy continuation line (non-blank, directly
-    following a non-blank line of the entry, and not starting a list item, ATX
-    heading, block quote, thematic break, or code fence). Whitespace-only and
-    comment-only lines are blank, a blank line before a line indented less than
-    the content column ends the entry, and nested task items start entries of
-    their own. Stems, `n/a:` tails, and commit tokens read the whole entry
-    text, so wrapped stems and continuation-line notes match.
-  - Known limit: because comments are stripped before grouping checklist items,
-    a checklist line followed immediately by `<!-- c --> rc 0 at abcdef0`
-    leaves ` rc 0 at abcdef0` as a lazy continuation of the entry, whereas
-    CommonMark renders `<!-- c --> rc 0 at abcdef0` outside the list item as an
-    HTML block.
+  - Each `- [ ]` or `- [x]` (or `* [ ]` / `* [x]`) checklist entry pairs raw
+    and stripped plain section lines by index, reading indent and block starts
+    from the raw line and blankness and entry text from the plain line. The
+    content column is the raw column of the `-` or `*` marker plus two after
+    `expandtabs(4)`. A following line that is not a checklist task line belongs
+    to the entry when its raw indent after `expandtabs(4)` is at least the
+    content column (after any number of raw blank lines, which stay as
+    paragraph breaks inside the entry), or when it is a lazy continuation line:
+    its plain form is non-blank, the previous line of the entry is non-blank in
+    its plain form, no blank line came between, and the raw line starts no list
+    item, ATX heading, block quote, thematic break, code fence, or `<!--` HTML
+    comment block (indented zero to three spaces). Any other non-blank raw line
+    below the content column (including a fence or HTML comment line whose
+    plain form is blank) ends the entry, a blank line before a line indented
+    below the content column ends the entry, and nested task items start
+    entries of their own. Stems, `n/a:` tails, and commit tokens read the whole
+    entry text, so wrapped stems and continuation-line notes match.
 - Any head-bound (`make verify-all`) checklist entry whose stripped text names
   a stale commit reference not matching a 7-to-40 hex prefix of the head commit
   (any 7-to-40 hex token in either case between alphanumeric boundaries

@@ -95,6 +95,26 @@ DEADBEE_FINDING = (
     f"make verify-all line names deadbee, but the head is {HEAD[:12]}; "
     "re-run and restate it for the head"
 )
+CHECKLIST_FENCE_COMMENT_CASES: tuple[tuple[str, bool], ...] = (
+    ("\n```\n```\n  ", False),
+    ("\n~~~\n~~~\n  ", False),
+    ("\n ```\n ```\n  ", False),
+    ("\n<!-- c -->\n  ", False),
+    ("\n<!-- c --> ", False),
+    ("\n <!-- c -->\n  ", False),
+    ("\n <!-- c --> ", False),
+    ("\n<!--\nhidden\n-->\n  ", False),
+    ("\n\n<!-- c -->\n  ", False),
+    ("\n  ```\n  ```\n  ", True),
+    ("\n    ```\n    ```\n  ", True),
+    ("\n  <!-- c -->\n  ", True),
+    ("\n  <!-- c --> ", True),
+    ("\n   <!-- c --> ", True),
+    ("\n  <!--\n  hidden\n  -->\n  ", True),
+    ("\nfoo <!-- c -->\n", True),
+    ("\n```\n```\n", False),
+    ("\n  ```\n  ```\n", False),
+)
 
 
 def body_findings(body: str, head: str = HEAD) -> list[str]:
@@ -111,6 +131,13 @@ def body_findings(body: str, head: str = HEAD) -> list[str]:
         if not line.startswith("pr-body: "):
             raise AssertionError(f"missing pr-body prefix: {line!r}")
     return [line.removeprefix("pr-body: ") for line in lines]
+
+
+def verify_item_findings(item0: str) -> list[str]:
+    """Return `body_findings` for `default_items()` with `items[0]` set to `item0`."""
+    items = default_items()
+    items[0] = item0
+    return body_findings(make_body(items=items))
 
 
 class Positive(unittest.TestCase):
@@ -362,6 +389,20 @@ class Positive(unittest.TestCase):
         plain, syntax = pr_body.strip_fences_and_comments(["a ``x <!-- y --> `z"])
         self.assertEqual(syntax, [])
         self.assertEqual(plain, ["a ``x  `z"])
+
+    def test_indented_fences_and_comments_stay_inside_checklist_entry(self) -> None:
+        """Fences and comments indented to the content column or after inline text keep X inside."""
+        for suffix, inside in CHECKLIST_FENCE_COMMENT_CASES:
+            if not inside:
+                continue
+            with self.subTest(suffix=suffix):
+                self.assertEqual(
+                    verify_item_findings(f"{VERIFY_LINE}{suffix}rc 0 at {HEAD[:7]}"), []
+                )
+                self.assertEqual(
+                    verify_item_findings(f"{VERIFY_LINE}{suffix}rc 0 at deadbee"),
+                    [DEADBEE_FINDING],
+                )
 
 
 class Negative(unittest.TestCase):
@@ -834,6 +875,23 @@ class Negative(unittest.TestCase):
             [f"unterminated HTML comment at line {heading_line}"],
         )
 
+    def test_unindented_fences_and_comments_end_checklist_entry(self) -> None:
+        """Fences and HTML comment blocks below the content column put trailing text outside."""
+        for suffix, inside in CHECKLIST_FENCE_COMMENT_CASES:
+            if inside:
+                continue
+            with self.subTest(suffix=suffix):
+                self.assertEqual(
+                    verify_item_findings(
+                        f"{VERIFY_LINE} rc 0 at {HEAD[:7]}{suffix}rc 0 at deadbee"
+                    ),
+                    [],
+                )
+                self.assertEqual(
+                    verify_item_findings(f"{VERIFY_LINE}{suffix}rc 0 at {HEAD[:7]}"),
+                    [NO_COMMIT_FINDING],
+                )
+
 
 class Boundary(unittest.TestCase):
     """Exact token lengths, input size caps, CLI errors and bad templates."""
@@ -1189,6 +1247,25 @@ class Boundary(unittest.TestCase):
                 r4_items = default_items()
                 r4_items[0] = f"{VERIFY_LINE} rc 0 at {HEAD[:7]} {span}"
                 self.assertEqual(body_findings(make_body(items=r4_items)), [stale_7654321])
+
+    def test_fence_and_comment_checklist_entry_boundaries(self) -> None:
+        """Unindented text after fences/comments and same-line text after `<!--` stay outside."""
+        for suffix in ("\n```\n```\n", "\n  ```\n  ```\n", "\n  <!-- c -->\n"):
+            with self.subTest(suffix=suffix):
+                self.assertEqual(
+                    verify_item_findings(f"{VERIFY_LINE}{suffix}rc 0 at deadbee"),
+                    [NO_COMMIT_FINDING],
+                )
+        self.assertEqual(
+            verify_item_findings(f"{VERIFY_LINE}\n<!-- c --> rc 0 at {HEAD[:7]}"),
+            [NO_COMMIT_FINDING],
+        )
+        comment_para = make_body(after="a `x\n<!-- `")
+        comment_line = len(comment_para.splitlines())
+        self.assertEqual(
+            body_findings(comment_para),
+            [f"unterminated HTML comment at line {comment_line}"],
+        )
 
 
 class WorkflowStep(NamedTuple):

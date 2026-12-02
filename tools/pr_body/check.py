@@ -54,6 +54,7 @@ ATX_HEADING_RE = re.compile(r"^ {0,3}#{1,6}( |\Z)")
 LIST_MARKER_RE = re.compile(r"^\s*([-*+]|[0-9]{1,9}[.)])( |\Z)")
 BLOCK_QUOTE_RE = re.compile(r"^ {0,3}>")
 THEMATIC_BREAK_RE = re.compile(r"^ {0,3}([-*_])( *\1){2,} *\Z")
+HTML_COMMENT_BLOCK_RE = re.compile(r"^ {0,3}<!--")
 FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)\Z")
 FENCE_CLOSE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*\Z")
 TEMPLATE_ITEM_RE = re.compile(r"^\s*- \[ \](?: ([^\r\n]*))?\Z")
@@ -178,12 +179,13 @@ def _close_fence_matches(line: str, open_char: str, open_len: int) -> bool:
 
 
 def _starts_new_block(line: str) -> bool:
-    """Return whether `line` starts a list item, heading, quote, break or fence."""
+    """Return whether `line` starts a list item, heading, quote, break, fence or comment."""
     return (
         LIST_MARKER_RE.match(line) is not None
         or ATX_HEADING_RE.match(line) is not None
         or BLOCK_QUOTE_RE.match(line) is not None
         or THEMATIC_BREAK_RE.match(line) is not None
+        or HTML_COMMENT_BLOCK_RE.match(line) is not None
         or _fence_open(line) is not None
     )
 
@@ -393,20 +395,24 @@ def extract_stem(text: str) -> str:
     return text[:cut].strip()
 
 
+def section_bounds(plain_lines: list[str], heading: str) -> tuple[int, int] | None:
+    """Return `(start, end)` slice bounds under the first `## <heading>`."""
+    start = -1
+    for idx, line in enumerate(plain_lines):
+        match = HEADING_RE.match(line)
+        if match is None:
+            continue
+        if start >= 0:
+            return start, idx
+        if match.group(1).rstrip(" ") == heading:
+            start = idx + 1
+    return (start, len(plain_lines)) if start >= 0 else None
+
+
 def section_lines(plain_lines: list[str], heading: str) -> list[str] | None:
     """Return lines under the first `## <heading>` up to the next `## ` line."""
-    collected: list[str] = []
-    inside = False
-    for line in plain_lines:
-        match = HEADING_RE.match(line)
-        if match is not None:
-            if inside:
-                break
-            if match.group(1).rstrip(" ") == heading:
-                inside = True
-        elif inside:
-            collected.append(line)
-    return collected if inside else None
+    bounds = section_bounds(plain_lines, heading)
+    return None if bounds is None else plain_lines[bounds[0] : bounds[1]]
 
 
 def parse_checklist_items(
@@ -549,25 +555,32 @@ def _line_indent(line: str) -> int:
     return len(expanded) - len(expanded.lstrip())
 
 
-def _collect_checklist_entries(section: list[str]) -> list[tuple[str, str]]:
+def _collect_checklist_entries(
+    raw_section: list[str], plain_section: list[str]
+) -> list[tuple[str, str]]:
     """Collect `(mark, entry_text)` checklist items and their continuation lines."""
     entries: list[tuple[str, str]] = []
     mark = ""
     content_col = 0
     entry_lines: list[str] = []
     blanks = 0
-    for line in section:
-        if entry_lines and not line.strip():
+    for raw, plain in zip(raw_section, plain_section, strict=True):
+        if entry_lines and not raw.strip():
             blanks += 1
             continue
-        item_match = CHECKLIST_LINE_RE.match(line)
+        item_match = CHECKLIST_LINE_RE.match(plain)
         if entry_lines and item_match is None:
-            by_indent = _line_indent(line) >= content_col
-            by_lazy = blanks == 0 and not _starts_new_block(line)
+            by_indent = _line_indent(raw) >= content_col
+            by_lazy = (
+                bool(plain.strip())
+                and bool(entry_lines[-1].strip())
+                and blanks == 0
+                and not _starts_new_block(raw)
+            )
             if by_indent or by_lazy:
                 entry_lines.extend([""] * blanks)
                 blanks = 0
-                entry_lines.append(line.lstrip())
+                entry_lines.append(plain.lstrip())
                 continue
         if entry_lines:
             entries.append((mark, "\n".join(entry_lines)))
@@ -575,7 +588,7 @@ def _collect_checklist_entries(section: list[str]) -> list[tuple[str, str]]:
             blanks = 0
         if item_match is not None:
             mark = item_match.group(1)
-            content_col = _line_indent(line) + 2
+            content_col = _line_indent(raw) + 2
             entry_lines = [item_match.group(2)]
     if entry_lines:
         entries.append((mark, "\n".join(entry_lines)))
@@ -583,13 +596,19 @@ def _collect_checklist_entries(section: list[str]) -> list[tuple[str, str]]:
 
 
 def group_checklist(
-    plain_lines: list[str], items: tuple[ChecklistItem, ...]
+    raw_lines: list[str],
+    plain_lines: list[str],
+    items: tuple[ChecklistItem, ...],
 ) -> dict[str, list[tuple[str, str]]]:
     """Group body checklist entries `(mark, text)` under matching template stems."""
-    section = section_lines(plain_lines, CHECKLIST_HEADING) or []
+    if len(raw_lines) != len(plain_lines):
+        raise ValueError("raw_lines and plain_lines must have equal length")
+    bounds = section_bounds(plain_lines, CHECKLIST_HEADING)
+    raw_section = [] if bounds is None else raw_lines[bounds[0] : bounds[1]]
+    plain_section = [] if bounds is None else plain_lines[bounds[0] : bounds[1]]
     folded_pairs = [(item.stem, fold_ws(item.stem)) for item in items]
     grouped: dict[str, list[tuple[str, str]]] = {item.stem: [] for item in items}
-    for mark, entry_text in _collect_checklist_entries(section):
+    for mark, entry_text in _collect_checklist_entries(raw_section, plain_section):
         folded_entry = fold_ws(entry_text)
         for stem, folded_stem in folded_pairs:
             if _stem_matches(folded_entry, folded_stem):
@@ -599,10 +618,12 @@ def group_checklist(
 
 
 def check_r3_checklist(
-    plain_lines: list[str], items: tuple[ChecklistItem, ...]
+    raw_lines: list[str],
+    plain_lines: list[str],
+    items: tuple[ChecklistItem, ...],
 ) -> list[str]:
     """R3: every template checklist item exists and is ticked or `n/a: <reason>`."""
-    grouped = group_checklist(plain_lines, items)
+    grouped = group_checklist(raw_lines, plain_lines, items)
     findings: list[str] = []
     for item in items:
         entries = grouped[item.stem]
@@ -637,10 +658,13 @@ def commit_tokens(text: str) -> list[str]:
 
 
 def check_r4_head(
-    plain_lines: list[str], head: str, items: tuple[ChecklistItem, ...]
+    raw_lines: list[str],
+    plain_lines: list[str],
+    head: str,
+    items: tuple[ChecklistItem, ...],
 ) -> list[str]:
     """R4: head-bound entries have no stale commit ref, and ticked ones name a head prefix."""
-    grouped = group_checklist(plain_lines, items)
+    grouped = group_checklist(raw_lines, plain_lines, items)
     findings: list[str] = []
     for item in items:
         if not item.head_bound:
@@ -678,8 +702,8 @@ def check_body(
     findings = list(syntax_findings)
     findings.extend(check_r1_headings(plain, headings))
     findings.extend(check_r2_description(plain, DESCRIPTION_HEADING))
-    findings.extend(check_r3_checklist(plain, items))
-    findings.extend(check_r4_head(plain, head, items))
+    findings.extend(check_r3_checklist(lines, plain, items))
+    findings.extend(check_r4_head(lines, plain, head, items))
     return findings
 
 
