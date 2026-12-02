@@ -1,6 +1,6 @@
-# Fixture: fix brief with module-form runner only
+# Fixture: fix brief with module-form runner only. The task header intentionally omits the space after the colon.
 
-task: fix
+task:fix
 label: fixture-fix-module-only
 
 Run `python3 -I -m unittest tests.test_workflow_pins`.

@@ -583,10 +583,11 @@ class LaneBriefPolicyTest(unittest.TestCase):
         self.assertEqual(faults, [])
 
     def test_launcher_replay_requires_exact_missing_lines(self) -> None:
-        """Reject rc-1 output with a missing final newline or duplicated lines."""
+        """Reject rc-1 output with a missing final newline, duplicated lines, or incorrect text."""
         for case, output in (
             ("missing newline", "print(*missing, sep='\\n', end='')"),
             ("duplicated lines", "print(*missing, *missing, sep='\\n')"),
+            ("wrong text", "print('wrong requirement')"),
         ):
             with self.subTest(case=case):
                 faults = self._stub_checker_faults(
