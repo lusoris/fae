@@ -1074,6 +1074,165 @@ class Failures(Fixture):
         self.assertIn("cannot run systemctl", report["error"])
 
 
+class SymlinkHomeMask(Fixture):
+    """Masking of logical and physical home paths when the home folder is a symlink."""
+
+    def _symlink_home(self) -> tuple[pathlib.Path, pathlib.Path]:
+        """Create <tmp>/real/u and symlink <tmp>/link/u -> <tmp>/real/u; return (real, link)."""
+        real = self.base / "real" / "u"
+        real.mkdir(parents=True)
+        link = self.base / "link" / "u"
+        link.parent.mkdir()
+        self.symlink(link, real)
+        return real, link
+
+    def test_mask_symlink_home_logical_physical_and_wine(self) -> None:
+        """home_pattern(Path(link)) masks both logical and physical Linux, Wine and escaped home paths."""
+        real, link = self._symlink_home()
+        home_re = editor.launch.home_pattern(pathlib.Path(str(link)))
+        self.assertEqual(editor.launch.mask(f"{link}/x.i3d", home_re), "~/x.i3d")
+        self.assertEqual(editor.launch.mask(f"{real}/x.i3d", home_re), "~/x.i3d")
+        wine_real = "Z:" + str(real).replace("/", "\\") + "\\x"
+        wine_link = "Z:" + str(link).replace("/", "\\") + "\\x"
+        self.assertEqual(editor.launch.mask(wine_real, home_re), r"~\x")
+        self.assertEqual(editor.launch.mask(wine_link, home_re), r"~\x")
+        self.assertEqual(editor.launch.mask("z:" + str(real) + "/x", home_re), "~/x")
+        masked_err = editor.launch.mask(str(OSError(2, "No such file", wine_real)), home_re)
+        self.assertIn(r"'~\\x'", masked_err)
+        self.assertNotIn(str(real), masked_err)
+        self.assertNotIn(str(real).replace("/", r"\\"), masked_err)
+        var_home = self.base / "var" / "home" / "u"
+        var_home.mkdir(parents=True)
+        home_root = self.base / "ostree-home"
+        self.symlink(home_root, self.base / "var" / "home")
+        ostree_re = editor.launch.home_pattern(home_root / "u")
+        self.assertEqual(editor.launch.mask(f"{home_root}/u/x.i3d", ostree_re), "~/x.i3d")
+        self.assertEqual(editor.launch.mask(f"{var_home}/x.i3d", ostree_re), "~/x.i3d")
+
+    def test_mask_symlink_home_leaves_longer_leaf_names_unchanged(self) -> None:
+        """Sibling paths with longer leaf names (<tmp>/real/u2/x, <tmp>/real/uu/x) stay unmasked."""
+        real, link = self._symlink_home()
+        home_re = editor.launch.home_pattern(link)
+        samples = (
+            f"{real.parent}/u2/x",
+            f"{real.parent}/uu/x",
+            f"{link.parent}/u2/x",
+            f"{link.parent}/uu/x",
+            "Z:" + str(real.parent / "u2" / "x").replace("/", "\\"),
+            "Z:" + str(real.parent / "uu" / "x").replace("/", "\\"),
+        )
+        for sample in samples:
+            with self.subTest(sample=sample):
+                self.assertEqual(editor.launch.mask(sample, home_re), sample)
+
+    def test_mask_symlink_home_longer_first_and_non_symlink_unchanged(self) -> None:
+        """Longer home alternative matches first with no -data tail; non-symlink homes match existing output."""
+        real_data = self.base / "real" / "u-data"
+        real_data.mkdir(parents=True)
+        short_link = self.base / "u"
+        self.symlink(short_link, real_data)
+        re_cross = editor.launch.home_pattern(short_link)
+        self.assertEqual(editor.launch.mask(f"{real_data}/x", re_cross), "~/x")
+        self.assertEqual(editor.launch.mask(f"{short_link}/x", re_cross), "~/x")
+        same_dir = self.base / "h"
+        phys_long = same_dir / "u-data"
+        phys_long.mkdir(parents=True)
+        log_short = same_dir / "u"
+        self.symlink(log_short, phys_long)
+        re_same = editor.launch.home_pattern(log_short)
+        self.assertEqual(editor.launch.mask(f"{phys_long}/x", re_same), "~/x")
+        self.assertEqual(editor.launch.mask(f"{log_short}/x", re_same), "~/x")
+        self.assertEqual(editor.launch.mask("Z:" + str(phys_long).replace("/", "\\") + "\\x", re_same), r"~\x")
+        phys_short = self.base / "h2" / "u"
+        phys_short.mkdir(parents=True)
+        log_long = self.base / "h2" / "u-link"
+        self.symlink(log_long, phys_short)
+        re_rev = editor.launch.home_pattern(log_long)
+        self.assertEqual(editor.launch.mask(f"{log_long}/x", re_rev), "~/x")
+        self.assertEqual(editor.launch.mask(f"{phys_short}/x", re_rev), "~/x")
+        root_link = self.base / "root-home"
+        self.symlink(root_link, pathlib.Path("/"))
+        re_root = editor.launch.home_pattern(root_link)
+        self.assertEqual(editor.launch.mask(f"{root_link}/x", re_root), "~/x")
+        self.assertEqual(editor.launch.mask("/etc/hosts", re_root), "/etc/hosts")
+        plain = self.base / "plain" / "u"
+        plain.mkdir(parents=True)
+        plain_re = editor.launch.home_pattern(plain)
+        pure_re = editor.launch.home_pattern(pathlib.PurePosixPath(str(plain)))
+        self.assertEqual(plain_re.pattern, pure_re.pattern)
+        existing = (
+            f"{plain}/repo/a.i3d",
+            "Z:" + str(plain).replace("/", "\\") + "\\repo",
+            "z:" + str(plain) + "/repo",
+            f"{plain}2/x",
+            f"{plain}-old/x",
+            f"at {plain}.",
+            "owner 76561190123456789 and userdata/12345/config",
+        )
+        for sample in existing:
+            with self.subTest(sample=sample):
+                self.assertEqual(editor.launch.mask(sample, plain_re), editor.launch.mask(sample, pure_re))
+
+    def test_home_pattern_realpath_errors_fall_back_to_logical(self) -> None:
+        """When os.path.realpath raises OSError or RuntimeError, home_pattern keeps the logical pattern."""
+        real, link = self._symlink_home()
+        pure_re = editor.launch.home_pattern(pathlib.PurePosixPath(str(link)))
+        for exc in (OSError(40, "Too many levels of symbolic links"), RuntimeError("Symlink loop")):
+            with self.subTest(exc=type(exc).__name__):
+                with mock.patch.object(editor.launch.os.path, "realpath", side_effect=exc):
+                    home_re = editor.launch.home_pattern(link)
+                self.assertEqual(home_re.pattern, pure_re.pattern)
+                self.assertEqual(editor.launch.mask(f"{link}/x.i3d", home_re), "~/x.i3d")
+                self.assertEqual(editor.launch.mask(f"{real}/x.i3d", home_re), f"{real}/x.i3d")
+
+    def test_editor_main_masks_symlink_home_physical_path(self) -> None:
+        """editor.main with home set to a symlink masks physical home paths in both error and start reports."""
+        real, link = self._symlink_home()
+        wine_real = "Z:" + str(real).replace("/", "\\") + "\\repo\\s.i3d"
+
+        def failing(argv, cwd, timeout):
+            """Fail with an error holding both Linux and Wine forms of the physical home path."""
+            raise OSError(f"cannot open {real}/repo/s.i3d or {wine_real}")
+
+        rc, report = self.main(["stop"], run=failing, home=link)
+        self.assertEqual(rc, 1)
+        self.assertIn("~/repo/s.i3d", report["error"])
+        self.assertIn(r"~\repo\s.i3d", report["error"])
+        self.assertNotIn(str(real), self.raw)
+        self.assertNotIn(str(link), self.raw)
+        self.install()
+        with tempfile.TemporaryDirectory() as link_tmp:
+            link_home = pathlib.Path(link_tmp).resolve() / "u"
+            self.symlink(link_home, self.base)
+            sym_scene = link_home / "repo" / ".cache" / "fae-scenes" / "s.i3d"
+            env = {**self.env, "FAE_GE_PROTONPATH": str(self.proton)}
+            rc2, report2 = self.main(
+                ["start", "--scene", str(sym_scene), "--wait", "10"],
+                run=Units(),
+                sleep=Sleeper(self.log, NEW_ARMED),
+                env=env,
+                home=link_home,
+            )
+        self.assertEqual((rc2, report2["scene"]), (0, "~/repo/.cache/fae-scenes/s.i3d"))
+        self.assertNotIn(str(self.base), self.raw)
+        self.assertNotIn(str(link_home), self.raw)
+
+    def test_home_pattern_pure_path_stays_lexical(self) -> None:
+        """PurePath inputs match only the logical path, leave the physical path unchanged and never call realpath."""
+        real, link = self._symlink_home()
+        pure_posix = editor.launch.home_pattern(pathlib.PurePosixPath(str(link)))
+        self.assertEqual(editor.launch.mask(f"{link}/x.i3d", pure_posix), "~/x.i3d")
+        self.assertEqual(editor.launch.mask(f"{real}/x.i3d", pure_posix), f"{real}/x.i3d")
+        wine_real = "Z:" + str(real).replace("/", "\\") + "\\x.i3d"
+        self.assertEqual(editor.launch.mask(wine_real, pure_posix), wine_real)
+        with mock.patch.object(
+            editor.launch.os.path, "realpath", side_effect=AssertionError("PurePath touched the file system")
+        ):
+            editor.launch.home_pattern(pathlib.PurePosixPath(str(link)))
+            pure_win = editor.launch.home_pattern(pathlib.PureWindowsPath(r"C:\Users\u"))
+        self.assertEqual(editor.launch.mask(r"C:\Users\u\x.i3d", pure_win), r"~\x.i3d")
+
+
 @contextlib.contextmanager
 def _chdir(target: pathlib.Path):
     """Change the working directory to ``target`` for the block and restore the previous one after."""

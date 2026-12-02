@@ -404,13 +404,35 @@ def exclusive_lock(
         os.close(fd)
 
 
+def _home_parts(path: PurePath) -> tuple[str, ...]:
+    """Return the non-anchor path components of path."""
+    return tuple(part for part in path.parts if part not in ("/", "\\", path.anchor))
+
+
 def home_pattern(home: PurePath) -> re.Pattern[str]:
-    """Match the home folder in Linux, Windows or Wine form, on any drive letter, raw or backslash-escaped."""
-    parts = [part for part in home.parts if part not in ("/", "\\", home.anchor)]
-    if not parts:
+    """Match the home folder in Linux, Windows or Wine form, on any drive letter, raw or backslash-escaped.
+
+    When ``home`` is a non-root concrete ``Path``, ``os.path.realpath`` resolves it
+    once and the pattern matches both the physical and logical paths, longer
+    alternative first. If resolving raises ``OSError`` or ``RuntimeError``, the
+    logical pattern is kept: a path the editor cannot resolve either cannot appear
+    in resolved form. Bare ``PurePath`` inputs stay purely lexical.
+    """
+    logical = _home_parts(home)
+    if not logical:
         return NEVER
+    candidates = [logical]
+    if isinstance(home, Path):
+        try:
+            physical = _home_parts(Path(os.path.realpath(home)))
+        except (OSError, RuntimeError):
+            physical = ()
+        if physical and tuple(p.lower() for p in physical) != tuple(p.lower() for p in logical):
+            candidates.append(physical)
+            candidates.sort(key=lambda parts: (len("/".join(parts)), len(parts)), reverse=True)
     sep = r"(?:\\\\|[\\/])"
-    body = sep + sep.join(re.escape(part) for part in parts)
+    bodies = [sep + sep.join(re.escape(part) for part in parts) for parts in candidates]
+    body = bodies[0] if len(bodies) == 1 else "(?:" + "|".join(bodies) + ")"
     return re.compile(r"(?:(?<![A-Za-z0-9_])[A-Za-z]:)?" + body + r"(?![A-Za-z0-9_])", re.IGNORECASE)
 
 

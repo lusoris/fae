@@ -121,7 +121,9 @@ every MCP client, because the server enforces it.
      no pin, so a broken checkout never keeps the editor running
      (`test_stop_runs_without_a_pin`). Every `editor.py` report is masked with
      `launch.mask_json` before JSON encoding, so non-ASCII and Wine backslash
-     home paths become `~` (`test_masks_non_ascii_and_wine_home_before_json`).
+     home paths, and the physical path when the home folder is or lies under a
+     symlink, become `~` (`test_masks_non_ascii_and_wine_home_before_json`,
+     `test_editor_main_masks_symlink_home_physical_path`).
    - A `systemctl is-active` answer without a state word, as without a
      user bus, is a refusal, never a stopped unit
      (`test_query_without_a_state_word_refused`).
@@ -203,20 +205,26 @@ On Python 3.10 the probe takes exception groups from the
 without it (`test_exception_group_alias_falls_back_to_the_backport`,
 `test_probe_loads_without_exception_group_backport`).
 
-The report masks the home folder and Steam ids in `problems`,
+The report masks the home folder (including its physical `realpath` target when
+the home folder is or lies under a symlink) and Steam ids in `problems`,
 `result_text` and the echoed `arguments`, keys and integer SteamID64s
 included, in Linux form and with any drive letter in raw or
 backslash-escaped Windows or Wine form
 (`test_main_masks_the_echoed_arguments`,
-`test_mask_home_in_escaped_windows_form`, `test_mask_json_steam_id_int`).
+`test_mask_home_in_escaped_windows_form`, `test_mask_json_steam_id_int`,
+`test_mask_symlink_home_logical_physical_and_wine`).
 
 ## 5. Allow-list
 
 The 15 tools come from `ALLOW` in [launch.py](launch.py); the "group" column
 is the upstream module under `ge_mcp/tools/`. Every text result and every
-error message is masked before it leaves the server: the home folder becomes
-`~`, in Linux form and with any drive letter in raw or backslash-escaped
-Windows or Wine form, and the three textual Steam id forms —
+error message is masked before it leaves the server: the home folder (and,
+for a non-root concrete `Path` that is or lies under a symlink, its physical
+`os.path.realpath` target, longer alternative first, keeping the logical
+pattern if resolving fails and leaving bare `PurePath` inputs lexical)
+becomes `~`, in Linux form and with any drive letter in raw or
+backslash-escaped Windows or Wine form, and the three textual Steam id
+forms —
 SteamID64 (`(?<!\d)7656119\d{10}(?!\d)`),
 Steam2 (`(?<![A-Za-z0-9])STEAM_[0-5]:[01]:\d+(?!\d)`) and
 Steam3 (`\[U:1:\d+\]`) — become `<steam-id>`
@@ -224,6 +232,11 @@ Steam3 (`\[U:1:\d+\]`) — become `<steam-id>`
 `test_mask_adjacent_steam_ids_and_userdata`,
 `test_mask_home_in_escaped_windows_form`,
 `test_mask_escaped_form_non_matches_unchanged`,
+`test_mask_symlink_home_logical_physical_and_wine`,
+`test_mask_symlink_home_leaves_longer_leaf_names_unchanged`,
+`test_mask_symlink_home_longer_first_and_non_symlink_unchanged`,
+`test_home_pattern_realpath_errors_fall_back_to_logical`,
+`test_home_pattern_pure_path_stays_lexical`,
 `test_mask_steam_id_non_matches_unchanged`,
 `test_mask_steam_id_and_userdata_non_matches`,
 `test_mask_steam_id_and_userdata_boundaries`,
