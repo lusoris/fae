@@ -46,7 +46,11 @@ every MCP client, because the server enforces it.
    (`test_runner_refuses_other_programs`).
 2. **Environment.** Set two variables:
    - `FAE_GE_APPDATA` (required): the editor's AppData folder, the one that
-     holds `editor_log.txt`. Under Proton it lies inside the Wine prefix.
+     holds `editor_log.txt`. Under Proton this path may be a symlink into the
+     Wine prefix. The launcher checks lexical ancestors first, which keeps
+     a symlinked `drive_c` working, then checks the resolved ancestors.
+     For `editor.py start`, use the name `GIANTS Editor 64bit <version>`
+     for the symlink so the editor version can be read from it.
    - `FAE_GE_GAME_DIR` (optional): the Farming Simulator 25 install folder.
 
    The launcher refuses to start when `FAE_GE_APPDATA` is unset, empty or
@@ -235,7 +239,7 @@ pattern if resolving fails and leaving bare `PurePath` inputs lexical)
 becomes `~`, in Linux form and with any drive letter in raw or
 backslash-escaped Windows or Wine form, and the three textual Steam id
 forms —
-SteamID64 (`(?<!\d)7656119\d{10}(?!\d)`),
+SteamID64 (candidates match `(?<!\d)76561(?:19|20)\d{10}(?!\d)`),
 Steam2 (`(?<![A-Za-z0-9])STEAM_[0-5]:[01]:\d+(?!\d)`) and
 Steam3 (`\[U:1:\d+\]`) — become `<steam-id>`
 (`test_mask_home_forms_and_steam_id`,
@@ -250,14 +254,21 @@ Steam3 (`\[U:1:\d+\]`) — become `<steam-id>`
 `test_mask_steam_id_non_matches_unchanged`,
 `test_mask_steam_id_and_userdata_non_matches`,
 `test_mask_steam_id_and_userdata_boundaries`,
-`test_masked_error_hides_home`). After the home substitution, a 1-to-10-digit
-folder name after a Steam `userdata` path component
+`test_mask_steam_id64_upper_bound`,
+`test_mask_steam_id64_upper_prefix_requires_17_digits`,
+`test_masked_error_hides_home`).
+The public individual desktop range is `76561197960265728` through
+`76561202255233023`, from `(1 << 56) | (1 << 52) | (1 << 32)` plus a 32-bit
+account ID (`test_steam_id64_public_individual_range_constants`).
+Masking keeps the entire legacy `7656119` range and leaves `7656120`
+candidates above the maximum unchanged. After the home substitution, a
+1-to-10-digit folder name after a Steam `userdata` path component
 (`(?<![A-Za-z0-9_])(userdata(?:\\\\|[\\/]))\d{1,10}(?![0-9])`,
 case-insensitive, in `/`, `\` and JSON-escaped `\\` forms) also has its digits
 replaced with `<steam-id>`, keeping `userdata` and the separator. JSON masking
-(`launch.mask_json`) also
-replaces an integer (not a `bool`) whose decimal text matches SteamID64 with
-`"<steam-id>"` (`test_mask_json_steam_id_int`). A bare 32-bit account number
+(`launch.mask_json`) applies the same SteamID64 masking range to integers and
+preserves booleans (`test_mask_json_steam_id_int`,
+`test_mask_json_steam_id64_upper_bound`). A bare 32-bit account number
 cannot be told from other numbers, so it is masked only as the folder name
 after `userdata`.
 

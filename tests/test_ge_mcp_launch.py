@@ -393,6 +393,13 @@ class Fixture(unittest.TestCase):
         launch.patch_bridges(self.stub().bridge, lambda b: launch.scene_bridge(b, use, self.home, self.root))
         return tools
 
+    def link_directory(self, link: pathlib.Path, target: pathlib.Path) -> None:
+        """Create a directory symlink, or skip with the platform's reason."""
+        try:
+            link.symlink_to(target, target_is_directory=True)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f"directory symlinks unavailable here: {exc}")
+
 
 class AllowListPins(Fixture):
     """The allow-list is pinned by literals here; a planted writer or GIANTS tool turns these red."""
@@ -575,6 +582,32 @@ class Positive(Fixture):
         self.assertEqual((appdata, game), (self.appdata, None))
         self.assertEqual(launch.find_prefix(self.appdata), self.prefix)
         self.assertIsNone(launch.find_prefix(self.root))
+
+    def test_find_prefix_resolves_appdata_symlink(self) -> None:
+        """An AppData alias outside the prefix finds the prefix of its target."""
+        appdata = self.base / "ge-appdata"
+        self.link_directory(appdata, self.appdata)
+        self.assertEqual(launch.find_prefix(appdata), self.prefix)
+
+    def test_find_prefix_keeps_symlinked_drive_c(self) -> None:
+        """A drive_c symlink to a folder outside the prefix still identifies its lexical prefix."""
+        prefix = self.base / "linked-prefix"
+        (prefix / "dosdevices").mkdir(parents=True)
+        physical_drive = self.base / "elsewhere-c"
+        (physical_drive / "AppData").mkdir(parents=True)
+        drive = prefix / "drive_c"
+        self.link_directory(drive, physical_drive)
+        self.assertEqual(launch.find_prefix(drive / "AppData"), prefix)
+
+    def test_find_prefix_prefers_lexical_prefix(self) -> None:
+        """When an AppData symlink crosses prefixes, its lexical prefix wins."""
+        other = self.base / "other-prefix"
+        (other / "dosdevices").mkdir(parents=True)
+        drive = other / "drive_c"
+        drive.mkdir()
+        appdata = drive / "AppData"
+        self.link_directory(appdata, self.appdata)
+        self.assertEqual(launch.find_prefix(appdata), other)
 
     def test_mask_home_forms_and_steam_id(self) -> None:
         """mask replaces the home in host and Z: forms and masks all three textual Steam id forms."""
@@ -763,6 +796,17 @@ class Positive(Fixture):
         tools = self.hooked()
         scene = self.root / "scenes" / "map.i3d"
         self.stub().SCENE = self.z_form(scene)
+        self.assertEqual(tools["i3d_query"](".//Shape"), f"scene:{scene}")
+
+    def test_scene_hook_uses_prefix_from_appdata_symlink(self) -> None:
+        """The scene hook maps C: through the prefix found via an AppData symlink."""
+        appdata = self.base / "ge-appdata"
+        self.link_directory(appdata, self.appdata)
+        self.link_directory(self.prefix / "drive_c" / "repo", self.root)
+        scene = self.root / "scenes" / "map.i3d"
+        scene.write_text("<i3D/>\n", encoding="utf-8")
+        tools = self.hooked(launch.find_prefix(appdata))
+        self.stub().SCENE = r"C:\repo\scenes\map.i3d"
         self.assertEqual(tools["i3d_query"](".//Shape"), f"scene:{scene}")
 
     def test_build_masks_home_end_to_end(self) -> None:
@@ -1396,6 +1440,82 @@ class Boundary(Fixture):
         for sample in ("id STEAM_9:1:5.", "id U:1:5.", "number 7656119012345678."):
             with self.subTest(sample=sample):
                 self.assertEqual(launch.mask(sample, home_re), sample)
+
+    def test_mask_steam_id64_upper_bound(self) -> None:
+        """Mask through the last account ID even beside letters or punctuation."""
+        home_re = launch.home_pattern(self.home)
+        cases = (
+            ("76561199999999999", "<steam-id>"),
+            ("76561200000000000", "<steam-id>"),
+            ("76561202255233022", "<steam-id>"),
+            ("76561202255233023", "<steam-id>"),
+            ("76561202255233024", "76561202255233024"),
+            ("76561209999999999", "76561209999999999"),
+        )
+        for value, expected in cases:
+            with self.subTest(value=value):
+                self.assertIsNotNone(launch.STEAM_ID64.fullmatch(value))
+                self.assertEqual(launch.mask(value, home_re), expected)
+                self.assertEqual(launch.mask(f"id_{value}.log", home_re), f"id_{expected}.log")
+                self.assertEqual(launch.mask(f"x {value}.", home_re), f"x {expected}.")
+        self.assertEqual(
+            launch.mask("76561202255233024 76561202255233023", home_re),
+            "76561202255233024 <steam-id>",
+        )
+
+    def test_mask_steam_id64_upper_prefix_requires_17_digits(self) -> None:
+        """Skip short and long runs even when their first seven digits match."""
+        home_re = launch.home_pattern(self.home)
+        for run in ("7656120225523302", "765612022552330230"):
+            with self.subTest(run=run):
+                self.assertIsNone(launch.STEAM_ID64.search(run))
+                self.assertEqual(launch.mask(run, home_re), run)
+                self.assertEqual(launch.mask(f"id_{run}.log", home_re), f"id_{run}.log")
+                self.assertEqual(launch.mask(f"x {run}.", home_re), f"x {run}.")
+
+    def test_mask_json_steam_id64_upper_bound(self) -> None:
+        """Apply the same range to JSON integers, strings, keys and list entries."""
+        home_re = launch.home_pattern(self.home)
+        for value in (76561199999999999, 76561200000000000, 76561202255233022, 76561202255233023):
+            with self.subTest(value=value):
+                payload = {str(value): [value, str(value)], "int": value, "str": str(value)}
+                self.assertEqual(
+                    launch.mask_json(payload, home_re),
+                    {"<steam-id>": ["<steam-id>", "<steam-id>"], "int": "<steam-id>", "str": "<steam-id>"},
+                )
+        above = launch.mask_json(76561202255233024, home_re)
+        self.assertIs(type(above), int)
+        self.assertEqual(above, 76561202255233024)
+        self.assertIs(launch.mask_json(True, home_re), True)
+
+    def test_steam_id64_public_individual_range_constants(self) -> None:
+        """Pin the first and last public individual SteamID64 for the desktop instance."""
+        self.assertEqual(launch.STEAM_ID64_MIN, 76561197960265728)
+        self.assertEqual(launch.STEAM_ID64_MAX, 76561202255233023)
+
+    def test_find_prefix_symlink_outside_any_prefix(self) -> None:
+        """An existing AppData target outside any prefix yields None."""
+        appdata = self.base / "ge-appdata"
+        self.link_directory(appdata, self.root)
+        self.assertIsNone(launch.find_prefix(appdata))
+
+    def test_find_prefix_dangling_symlink(self) -> None:
+        """A dangling AppData alias without a prefix yields None."""
+        appdata = self.base / "ge-appdata"
+        self.link_directory(appdata, self.base / "missing")
+        self.assertIsNone(launch.find_prefix(appdata))
+
+    def test_find_prefix_symlink_loop(self) -> None:
+        """A self-referential AppData alias yields None without raising."""
+        appdata = self.base / "ge-appdata"
+        self.link_directory(appdata, appdata)
+        self.assertIsNone(launch.find_prefix(appdata))
+
+    def test_find_prefix_handles_resolve_errors(self) -> None:
+        """Handle both filesystem errors and the loop exception older Python releases raise."""
+        for error in (OSError("cannot resolve path"), RuntimeError("symlink loop")):
+            with self.subTest(error=type(error).__name__), mock.patch.object(pathlib.Path, "resolve", side_effect=error):
+                self.assertIsNone(launch.find_prefix(self.base / "ge-appdata"))
 
     def test_mask_steam_id_and_userdata_boundaries(self) -> None:
         """SteamID64 matches at string ends; userdata masks 1-10 digits after home sub and skips 11 digits."""

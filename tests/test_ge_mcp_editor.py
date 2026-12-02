@@ -1341,6 +1341,22 @@ class Proton(Fixture):
 
 
 class Exe(Fixture):
+    def test_wine_prefix_resolves_appdata_symlink(self) -> None:
+        """An AppData alias outside the prefix uses the prefix of its target."""
+        appdata = self.base / self.appdata.name
+        self.symlink(appdata, self.appdata)
+        self.assertEqual(editor.wine_prefix(appdata), self.prefix)
+
+    def test_wine_prefix_refuses_dangling_appdata_symlink(self) -> None:
+        """A dangling AppData alias reports the Wine prefix requirement exactly."""
+        appdata = self.base / self.appdata.name
+        self.symlink(appdata, self.base / "missing")
+        with self.assertRaises(editor.EditorError) as caught:
+            editor.wine_prefix(appdata)
+        self.assertEqual(
+            str(caught.exception), "FAE_GE_APPDATA is not inside a Wine prefix (drive_c next to dosdevices)"
+        )
+
     def test_version_from_appdata_name(self) -> None:
         """The editor.exe path follows the version in the AppData folder name."""
         self.assertEqual(editor.editor_exe(self.prefix, self.appdata), self.exe)

@@ -88,8 +88,12 @@ FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
 INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 DRIVE_LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 SCENE_CODE = "return getSceneFilename()"
-STEAM_ID64 = re.compile(r"(?<!\d)7656119\d{10}(?!\d)")
-STEAM_ID = re.compile(r"(?<!\d)7656119\d{10}(?!\d)|(?<![A-Za-z0-9])STEAM_[0-5]:[01]:\d+(?!\d)|\[U:1:\d+\]")
+# SteamID64 is universe << 56 | type << 52 | instance << 32 | account ID.
+# Public universe, individual type and desktop instance are each 1. The account ID is 32 bits.
+STEAM_ID64_MIN = 0x0110000100000000
+STEAM_ID64_MAX = STEAM_ID64_MIN + 0xFFFFFFFF
+STEAM_ID64 = re.compile(r"(?<!\d)76561(?:19|20)\d{10}(?!\d)")
+STEAM_ID = re.compile(STEAM_ID64.pattern + r"|(?<![A-Za-z0-9])STEAM_[0-5]:[01]:\d+(?!\d)|\[U:1:\d+\]")
 # A bare 32-bit Steam account id cannot be told from other numbers; as the 1-10
 # digit folder name after a Steam userdata component (/, \ or JSON-escaped \\)
 # it is identifiable, so mask replaces the digits and keeps userdata + separator.
@@ -449,18 +453,31 @@ def home_pattern(home: PurePath) -> re.Pattern[str]:
     return re.compile(r"(?:(?<![A-Za-z0-9_])[A-Za-z]:)?" + body + r"(?![A-Za-z0-9_])", re.IGNORECASE)
 
 
+def _steam_id64_value(value: int) -> bool:
+    """Accept the legacy 7656119 range through the last public individual SteamID64."""
+    return 7656119_0000000000 <= value <= STEAM_ID64_MAX
+
+
+def _mask_steam_id(match: re.Match[str]) -> str:
+    """Mask a Steam ID match after checking numeric candidates against the range."""
+    token = match.group(0)
+    if token.isdecimal() and not _steam_id64_value(int(token)):
+        return token
+    return "<steam-id>"
+
+
 def mask(text: str, home_re: re.Pattern[str]) -> str:
     """Replace the home folder with ~ and textual Steam ids (userdata/<id> included) with <steam-id>."""
     text = home_re.sub("~", text)
     text = STEAM_USERDATA.sub(r"\1<steam-id>", text)
-    return STEAM_ID.sub("<steam-id>", text)
+    return STEAM_ID.sub(_mask_steam_id, text)
 
 
 def _is_steam_id64(value: object) -> bool:
-    """True when value is an int (not a bool) whose decimal text is a SteamID64."""
+    """True for a non-boolean integer in the SteamID64 masking range."""
     if isinstance(value, bool) or not isinstance(value, int):
         return False
-    return 7656119_0000000000 <= value <= 7656119_9999999999 and STEAM_ID64.fullmatch(int.__str__(value)) is not None
+    return _steam_id64_value(value)
 
 
 def mask_json(value, home_re: re.Pattern[str]):
@@ -506,12 +523,26 @@ def masked(fn: Callable, home_re: re.Pattern[str]) -> Callable:
     return wrapper
 
 
-def find_prefix(appdata: Path) -> Path | None:
-    """Return the Wine prefix that holds appdata (parent of drive_c with dosdevices), or None."""
-    for parent in appdata.absolute().parents:
+def _prefix_above(path: Path) -> Path | None:
+    """Find the nearest drive_c ancestor with a dosdevices directory beside it."""
+    parents = path.parents
+    for index in range(len(parents)):
+        parent = parents[index]
         if parent.name.lower() == "drive_c" and (parent.parent / "dosdevices").is_dir():
             return parent.parent
     return None
+
+
+def find_prefix(appdata: Path) -> Path | None:
+    """Find the Wine prefix above AppData, checking lexical ancestors first."""
+    lexical = _prefix_above(appdata.absolute())
+    if lexical is not None:
+        return lexical
+    try:
+        resolved = appdata.resolve(strict=False)
+    except (OSError, RuntimeError):
+        return None
+    return _prefix_above(resolved)
 
 
 def _drive_path(letter: str, rest: str, prefix: Path | None, text: str) -> Path | None:
