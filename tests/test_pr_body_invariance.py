@@ -2,17 +2,18 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Sweep inline-comment and code-span line-break invariance in verification items.
 
-Two relations hold for every corpus item. An inline comment wrapped over
-continuation lines gives the same findings as the single-line comment at the
-same insertion point. A code span whose inner space becomes a line break and
-two spaces gives the same findings as the single-line item.
+An inline comment wrapped over continuation lines gives the same findings as
+the single-line comment at the same insertion point, including when the item
+text starts on a separate continuation. A code span whose inner space becomes
+a line break and two spaces gives the same findings as the single-line item.
 
 The corpus includes a head match, a stale commit, a comment-split commit, a
 code-span commit, a markup refusal, an autolink, a numeric token and a test
 count. Comment insertions inside code spans or autolinks change the syntax of
 the single-line control, so those positions are counted and skipped.
-The ten items yield 1,581 wrapped comment comparisons at 527 positions
-and 14 code-span comparisons. The sweep skips 233 comment positions.
+The ten items yield 527 comparisons per wrapped comment form, 30 comparisons
+with separate continuations and 14 code-span comparisons. The insertion sweep
+skips 233 comment positions.
 """
 
 from __future__ import annotations
@@ -89,11 +90,11 @@ class VerificationLineBreakInvariance(unittest.TestCase):
                 self.assertEqual(findings, expected)
 
     def test_comment_wraps_preserve_findings(self) -> None:
-        """Compare 1,581 wraps at 527 positions, including both endpoints."""
+        """Compare each of three distinct wraps at 527 positions, including both endpoints."""
         positions = sum(len(item) - len(CHECKBOX) + 1 for item, _, _ in self.cases)
         self.assertLessEqual(positions * (1 + len(WRAPPED_COMMENTS)), MAX_CASES)
         skipped = {"code span": 0, "autolink": 0}
-        compared = 0
+        compared = dict.fromkeys(WRAPPED_COMMENTS, 0)
         for item_index, (item, _, tokens) in enumerate(self.cases):
             protected = {}
             for token in tokens:
@@ -104,15 +105,32 @@ class VerificationLineBreakInvariance(unittest.TestCase):
                 if point in protected:
                     skipped[protected[point]] += 1
                     continue
-                compared += 1
                 left, right = item[:point], item[point:]
                 single = verify_item_findings(left + INLINE_COMMENT + right)
                 for form in WRAPPED_COMMENTS:
+                    compared[form] += 1
                     with self.subTest(item=item_index, insertion_point=point, form=form):
                         self.assertEqual(verify_item_findings(left + form + right), single)
         self.assertLess(sum(skipped.values()), MAX_SKIPPED_POSITIONS, skipped)
-        self.assertEqual(compared, 527)
+        self.assertEqual(compared, {form: 527 for form in WRAPPED_COMMENTS})
+        self.assertEqual(len(set(WRAPPED_COMMENTS)), 3)
         self.assertEqual(skipped, {"code span": 207, "autolink": 26})
+
+    def test_comment_wraps_keep_separate_continuations_missing(self) -> None:
+        """Compare three comment wraps per item when its text starts on a separate line."""
+        self.assertLessEqual(len(self.cases) * (1 + len(WRAPPED_COMMENTS)), MAX_CASES)
+        compared = 0
+        missing = ["checklist item Local verification passed is missing"]
+        for item_index, (item, _, _) in enumerate(self.cases):
+            continuation = "\n  " + item.removeprefix(CHECKBOX)
+            single = verify_item_findings(CHECKBOX + INLINE_COMMENT + continuation)
+            with self.subTest(item=item_index, form=INLINE_COMMENT):
+                self.assertEqual(single, missing)
+            for form in WRAPPED_COMMENTS:
+                compared += 1
+                with self.subTest(item=item_index, form=form):
+                    self.assertEqual(verify_item_findings(CHECKBOX + form + continuation), single)
+        self.assertEqual(compared, 30)
 
     def test_code_span_wraps_preserve_findings(self) -> None:
         """Compare 14 continuations, one per inner space in the corpus's code spans."""

@@ -1342,43 +1342,59 @@ def _join_entry(mark: str, lines: list[_EntryLine]) -> _ChecklistEntry:
     return _ChecklistEntry(mark, "".join(parts), spans, markup)
 
 
+def _logical_task_opening(document: _Document, start: int, end: int) -> tuple[str, int]:
+    """Return the visible opening line and the index after its last physical line."""
+    parts = [document.plain[start]]
+    opening_end = start + 1
+    for idx in range(opening_end, end):
+        if idx not in document.comment_lines:
+            break
+        parts.append(document.plain[idx][document.blocks[idx].offset :])
+        opening_end = idx + 1
+    return "".join(parts), opening_end
+
+
+def _task_opening_lines(document: _Document, start: int, end: int, skip: int) -> list[_EntryLine]:
+    """Project the opening lines, removing the marker and its padding across them."""
+    lines: list[_EntryLine] = []
+    for idx in range(start, end):
+        lines.append(_entry_line(document, idx, skip))
+        width = len(document.plain[idx]) - document.blocks[idx].offset
+        skip = max(0, skip - width)
+    return lines
+
+
 def _collect_checklist_entries(
     document: _Document, section: tuple[int, int]
 ) -> list[_ChecklistEntry]:
-    """Join visible lines by task container.
+    """Start entries from visible markers and text on logical task opening lines.
 
-    Recover a stripped opener from its raw marker when its inline comment wraps
-    and there is visible continuation text.
+    Append later lines owned by each task within the section and preserve
+    their line breaks outside inline comments.
     """
-    entries: dict[int, tuple[str, list[_EntryLine]]] = {}
-    for idx in range(*section):
+    start, end = section
+    entries: dict[int, tuple[str, int, list[_EntryLine]]] = {}
+    for idx in range(start, end):
         block = document.blocks[idx]
         task = block.task
         if task is None:
             continue
-        skip = 0
         if task == idx:
-            plain = document.plain[idx]
-            match = TASK_CONTENT_RE.fullmatch(plain, block.offset)
+            # A hidden marker creates no entry. An opener reduced to "- [x] "
+            # leaves the item missing even with text on a separate continuation.
+            # Text after the closer can complete the opener, including after
+            # a second wrapped comment on the same logical line.
+            opening, opening_end = _logical_task_opening(document, idx, end)
+            match = TASK_CONTENT_RE.fullmatch(opening, block.offset)
             if match:
-                entries[task] = (match.group(1), [])
                 skip = match.start(2) - block.offset
-            # A wrapped inline comment can leave only the marker on the opening line.
-            # Keep the raw mark and let the normal join supply the visible text.
-            # A marker alone or followed by one space still leaves the required
-            # item missing when its text starts on an indented continuation.
-            elif idx + 1 in document.comment_lines:
-                raw_match = TASK_CONTENT_RE.fullmatch(document.raw[idx], block.offset)
-                if raw_match:
-                    entries[task] = (raw_match.group(1), [])
-                    skip = len(plain) - block.offset
-        if task in entries:
-            entries[task][1].append(_entry_line(document, idx, skip))
-    return [
-        _join_entry(mark, lines)
-        for mark, lines in entries.values()
-        if lines[0].text or any(line.text.strip() for line in lines[1:])
-    ]
+                lines = _task_opening_lines(document, idx, opening_end, skip)
+                entries[task] = (match.group(1), opening_end, lines)
+        elif task in entries:
+            _, opening_end, lines = entries[task]
+            if idx >= opening_end:
+                lines.append(_entry_line(document, idx, 0))
+    return [_join_entry(mark, lines) for mark, _, lines in entries.values()]
 
 
 def group_checklist(

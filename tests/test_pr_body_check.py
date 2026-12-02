@@ -2425,18 +2425,45 @@ class WrappedSpanCommentAndHtmlStart(unittest.TestCase):
         )
 
     def test_leading_wrapped_comment_preserves_verification_item(self) -> None:
-        """Match inline-comment controls and keep the verdict for a separate continuation."""
+        """Accept verification text after one or two comments on the logical opening line."""
         marker = "- [x] "
-        text = default_items()[0].removeprefix(marker)
-        single = verify_item_findings(marker + "<!-- c -->" + text)
-        self.assertEqual(single, [])
-        self.assertEqual(verify_item_findings(marker + "<!--\n  c -->" + text), single)
+        text = f"Local verification passed: rc 0 at {HEAD[:7]}"
+        for comments in (
+            "<!-- c -->",
+            "<!--\n  c -->",
+            "<!-- c --> <!-- d -->",
+            "<!--\n  c --> <!--\n  d -->",
+            "<!--\n  c --><!--\n  d -->",
+        ):
+            with self.subTest(comments=comments):
+                self.assertEqual(verify_item_findings(marker + comments + text), [])
+
+    def test_leading_wrapped_comment_keeps_separate_continuation_missing(self) -> None:
+        """Report a missing item when its text starts after a break outside the comment."""
+        marker = "- [x] "
+        text = f"Local verification passed: rc 0 at {HEAD[:7]}"
         missing = ["checklist item Local verification passed is missing"]
         continuation = "\n  " + text
-        bare = verify_item_findings(marker + continuation)
-        self.assertEqual(bare, missing)
+        self.assertEqual(verify_item_findings(marker + continuation), missing)
         self.assertEqual(verify_item_findings(marker.rstrip() + continuation), missing)
-        self.assertEqual(verify_item_findings(marker + "<!-- c -->" + continuation), bare)
+        self.assertEqual(verify_item_findings(marker + "<!-- c -->" + continuation), missing)
+        self.assertEqual(verify_item_findings(marker + "<!--\n  c -->" + continuation), missing)
+
+    def test_hidden_checkbox_leaves_verification_item_missing(self) -> None:
+        """Ignore a checkbox hidden before a visible prefix and a second comment."""
+        text = f"Local verification passed: rc 0 at {HEAD[:7]}"
+        self.assertEqual(
+            verify_item_findings(f"note <!--\n- [x] hidden --> prefix <!--\n  c -->{text}"),
+            ["checklist item Local verification passed is missing"],
+        )
+
+    def test_visible_checkbox_mark_wins_after_comment_removal(self) -> None:
+        """Read an unticked marker split by a comment after a hidden ticked marker."""
+        text = f"Local verification passed: rc 0 at {HEAD[:7]}"
+        self.assertEqual(
+            verify_item_findings(f"note <!--\n- [x] hidden -->[<!--\n  c --> ] {text}"),
+            ["checklist item Local verification passed is not ticked; tick it or state n/a: <reason>"],
+        )
 
     def test_leading_comment_without_visible_text_leaves_item_missing(self) -> None:
         """Leave a comment-only task uncollected and report the required item missing."""
