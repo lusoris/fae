@@ -137,6 +137,16 @@ every MCP client, because the server enforces it.
      the folder the command runs in and passed on as an absolute path,
      `test_relative_protonpath_becomes_absolute`), or from the folder named
      by `FAE_GE_PROTON` (default `Proton 10.0`) in the Steam libraries.
+     Relative Steam library entries are ignored. If no Proton is found, the
+     error reports how many relative entries were ignored, if any
+     (`test_relative_library_is_skipped_for_absolute_library`,
+     `test_only_relative_library_reports_ignored_entry`). `umu-run` and `env`
+     found on `PATH` are passed to the unit as absolute paths. The `umu-run`
+     path is checked for `=` after it is made absolute
+     (`test_relative_commands_become_absolute`,
+     `test_relative_umu_path_with_equals_in_cwd_refused`). The unit command is
+     refused if any of the `env`, `umu-run`, Wine prefix, Proton or `editor.exe`
+     paths is relative (`test_unit_argv_refuses_each_relative_host_path`).
 
    The upstream manual route still works: copy the poller into the
    `scripts` folder and start it from **Scripts → GE-MCP Bridge** in each

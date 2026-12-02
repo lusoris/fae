@@ -184,11 +184,19 @@ def proton_path(environ: Mapping[str, str], home: Path) -> Path:
             raise EditorError("FAE_GE_PROTONPATH holds no proton script")
         return path
     name = environ.get("FAE_GE_PROTON", "") or DEFAULT_PROTON
+    ignored = 0
     for library in steam_libraries(home / ".steam" / "root" / "steamapps" / "libraryfolders.vdf"):
+        if not library.is_absolute():
+            ignored += 1
+            continue
         candidate = library / "steamapps" / "common" / name
         if (candidate / "proton").is_file():
             return candidate
-    raise EditorError(f"no {name} in the Steam libraries; install it or set FAE_GE_PROTONPATH")
+    message = f"no {name} in the Steam libraries; install it or set FAE_GE_PROTONPATH"
+    if ignored:
+        entry = "entry" if ignored == 1 else "entries"
+        message += f" (ignored {ignored} relative library {entry})"
+    raise EditorError(message)
 
 
 def _sha(path: Path) -> str | None:
@@ -340,8 +348,14 @@ def hold_lifecycle(stack: contextlib.ExitStack, runtime: Path) -> None:
 
 
 def unit_argv(plan: Mapping[str, object], environ: Mapping[str, str]) -> list[str]:
-    """Build the systemd-run argv: --expand-environment=no (systemd 254 and later) so a $ stays literal, then
-    env -i, then WINEPREFIX, PROTONPATH and the set PASS_ENV names, then umu-run."""
+    """Require absolute host paths and build the systemd-run argv.
+
+    --expand-environment=no (systemd 254 and later) keeps $ literal. Pass
+    env -i, WINEPREFIX, PROTONPATH and the set PASS_ENV names, then umu-run.
+    """
+    for key in ("env", "umu", "prefix", "proton", "exe"):
+        if not os.path.isabs(str(plan[key])):
+            raise EditorError(f"the unit's {key} path must be absolute")
     passed = [f"{name}={environ[name]}" for name in PASS_ENV if environ.get(name)]
     return [
         "systemd-run", "--user", "--quiet", "--collect", "--expand-environment=no", f"--unit={UNIT}",
@@ -544,6 +558,8 @@ def start_plan(environ: Mapping[str, str], root: Path, scene_raw: str, home: Pat
         raise EditorError("umu-run is not on PATH")
     if env is None:
         raise EditorError("env is not on PATH; the unit needs env -i to drop the user manager's environment")
+    umu = str(Path(umu).absolute())
+    env = str(Path(env).absolute())
     if "=" in umu:
         raise EditorError(f"the umu-run path holds '='; env -i would read it as a variable: {umu}")
     return {

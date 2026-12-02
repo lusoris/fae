@@ -391,6 +391,13 @@ class Start(Fixture):
         self.assertIn("DISPLAY=:$0", argv)
         self.assertEqual(argv[-1], "Z:\\a${b}c")
 
+    def test_unit_argv_refuses_each_relative_host_path(self) -> None:
+        """Any relative host path is refused with its plan key in the error."""
+        paths = {"env": ENV, "umu": UMU, "prefix": self.prefix, "proton": self.proton, "exe": self.exe}
+        for key in paths:
+            with self.subTest(key=key), self.assertRaisesRegex(editor.EditorError, rf"\b{key}\b.*must be absolute"):
+                editor.unit_argv({**paths, "scene_win": "Z:\\s.i3d", key: "relative/path"}, {})
+
     def test_unit_environment_is_only_the_allow_list(self) -> None:
         """The unit command runs env -i, so a variable the user manager holds never reaches the editor.
 
@@ -423,6 +430,28 @@ class Start(Fixture):
         self.assertEqual(rc, 1)
         self.assertIn("holds '='", report["error"])
         self.assertNotIn("systemd-run --user --quiet", run.heads())
+
+    def test_relative_commands_become_absolute(self) -> None:
+        """Commands found through a relative PATH entry become absolute strings in the plan."""
+        if self.no_symlink is not None:
+            self.skipTest(self.no_symlink)
+        with _chdir(self.base), mock.patch.dict(WHICH, {"umu-run": "bin/umu-run", "env": "bin/env"}), \
+                mock.patch.object(editor.shutil, "which", side_effect=WHICH.get):
+            plan = editor.start_plan(self.env, self.root, str(self.scene), self.home)
+        self.assertEqual(plan["umu"], str(self.base / "bin" / "umu-run"))
+        self.assertEqual(plan["env"], str(self.base / "bin" / "env"))
+
+    def test_relative_umu_path_with_equals_in_cwd_refused(self) -> None:
+        """The absolute umu-run path can contain '=' even when the PATH result does not."""
+        self.install()
+        run = Units()
+        cwd = self.base / "a=b"
+        cwd.mkdir()
+        with _chdir(cwd), mock.patch.dict(WHICH, {"umu-run": "bin/umu-run"}):
+            rc, report = self.start(run, Sleeper())
+        self.assertEqual(rc, 1)
+        self.assertIn("holds '='", report["error"])
+        self.assertEqual(run.calls, [])
 
     def test_missing_env_refused(self) -> None:
         """Start without env(1) on PATH is refused before any systemd call."""
@@ -1248,6 +1277,22 @@ class Proton(Fixture):
     def test_found_in_second_library(self) -> None:
         """Proton is found in the second Steam library."""
         self.assertEqual(editor.proton_path({}, self.home), self.proton)
+
+    def test_relative_library_is_skipped_for_absolute_library(self) -> None:
+        """An earlier relative library is ignored even when it contains Proton."""
+        relative = pathlib.Path("relative-lib")
+        write_files(self.base / relative, {f"steamapps/common/{editor.DEFAULT_PROTON}/proton": "#!/bin/sh\n"})
+        write_files(self.home, {".steam/root/steamapps/libraryfolders.vdf": vdf([relative, self.base / "lib2"])})
+        with _chdir(self.base):
+            self.assertEqual(editor.proton_path({}, self.home), self.proton)
+
+    def test_only_relative_library_reports_ignored_entry(self) -> None:
+        """A relative library alone cannot supply Proton and is counted in the error."""
+        write_files(self.home, {".steam/root/steamapps/libraryfolders.vdf": vdf([pathlib.Path("lib2")])})
+        with _chdir(self.base), self.assertRaisesRegex(
+            editor.EditorError, r"no Proton .* in the Steam libraries.*ignored 1 relative library entry"
+        ):
+            editor.proton_path({}, self.home)
 
     def test_explicit_path_wins_and_is_checked(self) -> None:
         """FAE_GE_PROTONPATH wins and must hold a proton script."""
