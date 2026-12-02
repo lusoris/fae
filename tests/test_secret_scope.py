@@ -71,7 +71,14 @@ GITLEAKS_INSTALL_HINT = (
     "or the gitleaks v8.30.1 release archive binary"
 )
 HEX64_VALUE = re.compile(r"\b[0-9a-f]{64}\b")
-SCOPE_STEP_CMD = "python3 -I -B -m unittest discover -s tests -p 'test_secret_scope.py'"
+SCOPE_STEP_NAME = "Check secret exception scope and expiry"
+SCOPE_DISCOVERY_ARGS = "-I -B -m unittest discover -s tests -p 'test_secret_scope.py'"
+SCOPE_STEP_RUN = (
+    "        run: |\n"
+    '          python3 -m venv "$RUNNER_TEMP/fae-test"\n'
+    '          "$RUNNER_TEMP/fae-test/bin/python" -m pip install --require-hashes -r requirements-test.txt\n'
+    f'          "$RUNNER_TEMP/fae-test/bin/python" {SCOPE_DISCOVERY_ARGS}'
+)
 SCAN_STEP_CMD = "gitleaks git --config .gitleaks.toml --redact --exit-code 1 --no-banner ."
 DRAFT_STOP_HEADER = (
     "      - name: Stop on a draft pull request\n"
@@ -503,10 +510,10 @@ def has_all_markers(text: str, markers: tuple[str, ...]) -> bool:
 
 
 def secrets_step_faults(steps: list[str]) -> list[str]:
-    """Return step-content and step-ordering faults for the secrets.yml job steps."""
+    """Check secrets.yml step content, scope dependency provisioning, and step order."""
     checkout = step_index(steps, "uses: actions/checkout@")
     install = step_index(steps, "gitleaks_8.30.1_linux_x64.tar.gz")
-    scope = step_index(steps, SCOPE_STEP_CMD)
+    scope = step_index(steps, f"      - name: {SCOPE_STEP_NAME}\n")
     scan = step_index(steps, SCAN_STEP_CMD)
     faults: list[str] = []
     if checkout is None or not has_all_markers(steps[checkout], ("fetch-depth: 0", "persist-credentials: false")):
@@ -515,8 +522,13 @@ def secrets_step_faults(steps: list[str]) -> list[str]:
         faults.append("secrets.yml: install step must fetch v8.30.1 archive and checksums, verify sha256sum -c and set PATH")
     elif HEX64_VALUE.search(steps[install]) is None:
         faults.append("secrets.yml: install step must carry the expected 64-hex archive sha256")
-    if scope is None or "FAE_REQUIRE_GITLEAKS: '1'" not in steps[scope]:
+    if scope is None or not has_all_markers(steps[scope], (SCOPE_DISCOVERY_ARGS, "FAE_REQUIRE_GITLEAKS: '1'")):
         faults.append("secrets.yml: scope step must run test_secret_scope.py with FAE_REQUIRE_GITLEAKS: '1'")
+    elif not steps[scope].rstrip("\n").endswith(f"\n{SCOPE_STEP_RUN}"):
+        faults.append(
+            "secrets.yml: scope step must create its virtual environment, install requirements-test.txt "
+            "with --require-hashes, and run discovery with the virtual environment Python"
+        )
     if scan is None:
         faults.append("secrets.yml: missing full-history gitleaks git step")
     order = (checkout, install, scope, scan)
@@ -722,26 +734,36 @@ class SecretsWorkflowTests(unittest.TestCase):
                     self.assertTrue(any(token in fault for fault in faults), faults)
 
     def test_repository_secrets_workflow_enforces_expiry_before_scan(self) -> None:
-        """The repository secrets.yml passes trigger, pin, runner, draft-stop, checksum and step-ordering checks."""
+        """Check the live workflow's triggers, pins, runner, draft guards, checksum, provisioning, and step order."""
         branches, _ = ruleset_targets(json.loads(RULESET.read_text(encoding="utf-8")))
         text = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
         self.assertEqual(secrets_workflow_faults(text, branches), [])
         self.assertIn("        # yamllint disable-line rule:line-length\n        uses: actions/checkout@", text)
         self.assertNotIn("          # yamllint", text)
 
+    def test_secrets_workflow_requires_venv_provisioning_for_scope(self) -> None:
+        """Reject plain python3 and a virtual environment without the hash-checked install."""
+        base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
+        scope = workflow_steps(base.splitlines())[3]
+        header, run, _ = scope.partition("\n        run: |\n")
+        self.assertEqual(run, "\n        run: |\n")
+        cases = (f"          python3 {SCOPE_DISCOVERY_ARGS}\n",
+                 '          python3 -m venv "$RUNNER_TEMP/fae-test"\n'
+                 f'          "$RUNNER_TEMP/fae-test/bin/python" {SCOPE_DISCOVERY_ARGS}\n')
+        expected = ["secrets.yml: scope step must create its virtual environment, install requirements-test.txt "
+                    "with --require-hashes, and run discovery with the virtual environment Python"]
+        for body in cases:
+            with self.subTest(body=body):
+                planted = base.replace(scope, header + run + body, 1)
+                self.assertEqual(secrets_workflow_faults(planted, ["main", "lts-*"]), expected)
+
     def test_secrets_workflow_refuses_missing_or_misordered_steps(self) -> None:
         """Removing the scope check, FAE_REQUIRE_GITLEAKS, fetch-depth or sha256sum, or swapping steps, fails."""
         branches = ["main", "lts-*"]
         base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
-        scope_block = (
-            "      - name: Check secret exception scope and expiry\n"
-            "        if: github.event.pull_request.draft != true\n"
-            "        shell: bash\n"
-            "        env:\n"
-            "          FAE_REQUIRE_GITLEAKS: '1'\n"
-            "        run: |\n"
-            f"          {SCOPE_STEP_CMD}\n"
-        )
+        steps = workflow_steps(base.splitlines())
+        self.assertEqual(len(steps), 5)
+        scope_block = steps[3].rstrip("\n") + "\n"
         scan_block = (
             "      - name: Scan git history with gitleaks\n"
             "        if: github.event.pull_request.draft != true\n"
@@ -765,8 +787,6 @@ class SecretsWorkflowTests(unittest.TestCase):
             ("scan_before_scope", swapped, ("step order must be checkout < install < scope < scan, got (1, 2, 4, 3)",)),
         )
         self._assert_planted_faults(base, branches, mutations)
-        steps = workflow_steps(base.splitlines())
-        self.assertEqual(len(steps), 5)
         self.assertEqual(
             secrets_step_faults([steps[0], steps[1], steps[3], steps[2], steps[4]]),
             ["secrets.yml: step order must be checkout < install < scope < scan, got (1, 3, 2, 4)"],

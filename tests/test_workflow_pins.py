@@ -16,11 +16,12 @@ directives at their source lines.
 
 Scalar keys support string, integer, float, boolean, and null tags. A key with
 the YAML value tag is read as a string only if its scalar text is exactly `=`.
-Integer duplicate identities combine the integer tag with the constructed
-value's decimal string. Numeric key text is limited to 64 characters before
-construction. The reader bounds input lines and composed nodes. An event
-pre-pass limits collection nesting before composing. The word `uses` can occur
-in comments and scalar content.
+Keys resolve by PyYAML's YAML 1.1 rules, so `1e3` is a string key and
+`1.0e+3` a float key. Duplicate scalar identities pair the resolved tag with
+the constructed value's canonical string. Numeric key text is limited to
+64 characters before construction. The reader bounds input lines and composed
+nodes. An event pre-pass limits collection nesting before composing. The word
+`uses` can occur in comments and scalar content.
 
 GitHub Actions accepts anchors and aliases in workflows (GitHub Changelog,
 2025-09-18, "Actions: YAML anchors and non-public workflow templates", and
@@ -32,6 +33,7 @@ position.
 from __future__ import annotations
 
 import itertools
+import math
 import pathlib
 import re
 import sys
@@ -131,14 +133,14 @@ if yaml is not None:
             self._check_collection_tag(yaml.MappingNode, "map")
             mapping = super().compose_mapping_node(anchor)
             spellings: set[str] = set()
-            resolved: set[tuple[str, object]] = set()
+            resolved: set[tuple[str, str]] = set()
             for position, (key, _) in enumerate(mapping.value):
                 mark = mapping.pin_key_marks[position]
                 if key.tag == f"{YAML_TAG}merge":
                     raise yaml.composer.ComposerError(None, None, "merge key is not allowed", mark)
                 if not isinstance(key, yaml.ScalarNode):
                     continue
-                identity = self._scalar_identity(key, mark)
+                identity = self._scalar_identity(key)
                 if key.value in spellings or identity in resolved:
                     raise yaml.composer.ComposerError(None, None, f"duplicate scalar key {key.value!r}", mark)
                 spellings.add(key.value)
@@ -159,8 +161,9 @@ if yaml is not None:
             if tag != f"{YAML_TAG}{expected}":
                 raise yaml.composer.ComposerError(None, None, f"unsupported collection tag {tag!r}", event.start_mark)
 
-        def _scalar_identity(self, key: yaml.ScalarNode, mark: yaml.Mark) -> tuple[str, object]:
-            """Normalize value-tagged equals and use decimal strings for constructed integer identities."""
+        def _scalar_identity(self, key: yaml.ScalarNode) -> tuple[str, str]:
+            """Normalize value-tagged equals and pair the resolved tag with canonical scalar text."""
+            mark = key.start_mark
             if key.tag == f"{YAML_TAG}value" and key.value == "=":
                 key.tag = f"{YAML_TAG}str"
             if key.tag not in SCALAR_KEY_TAGS:
@@ -171,9 +174,19 @@ if yaml is not None:
                 )
             try:
                 value = self.construct_object(key)
-                return key.tag, str(value) if key.tag == f"{YAML_TAG}int" else value
             except (AttributeError, IndexError, KeyError, OverflowError, TypeError, ValueError) as exc:
                 raise yaml.constructor.ConstructorError(None, None, str(exc), mark) from exc
+            if key.tag == f"{YAML_TAG}float":
+                if math.isnan(value):
+                    return key.tag, "nan"
+                if math.isinf(value):
+                    return key.tag, "inf" if value > 0 else "-inf"
+                return key.tag, repr(0.0 if value == 0.0 else value)
+            if key.tag == f"{YAML_TAG}bool":
+                return key.tag, "true" if value else "false"
+            if key.tag == f"{YAML_TAG}null":
+                return key.tag, "null"
+            return key.tag, str(value)
 
 
 def _check_depth(text: str) -> None:
@@ -876,6 +889,10 @@ class WorkflowPinTest(unittest.TestCase):
         self.assertEqual(pin_faults("? {a: 1}\n: x\n", "ok.yml"), ([], 0))
         self.assertEqual(pin_faults("step: !!map {a: !!seq [x]}\n", "ok.yml"), ([], 0))
 
+    def test_non_specific_collection_tags_are_allowed(self) -> None:
+        """Resolve non-specific tags on a mapping and its nested sequence to their default tags."""
+        self.assertEqual(pin_faults("step: ! {items: ! [one]}\n", "ok.yml"), ([], 0))
+
     def test_duplicate_scalar_key_is_refused_at_second_occurrence(self) -> None:
         """Equivalent scalar spellings in one mapping fault, and names repeated across mappings pass."""
         self._assert_yaml_error('name: first\n"name": last\n', 2, "duplicate scalar key 'name'")
@@ -900,20 +917,81 @@ class WorkflowPinTest(unittest.TestCase):
             with self.subTest(first=first, second=second):
                 self._assert_yaml_error(f"{first}: first\n{second}: second\n", 2, f"duplicate scalar key {second!r}")
 
-    def test_integer_key_identities_hash_the_decimal_strings(self) -> None:
-        """Each of 200 distinct integer keys returns its decimal-string identity and a distinct hash."""
+    def test_integer_key_identities_are_distinct_decimal_strings(self) -> None:
+        """Each of 200 distinct integer keys returns its own decimal-string identity."""
         count = 200
         values = [str(index * sys.hash_info.modulus) for index in range(count)]
         loader = _PinLoader("".join(f"{value}: ok\n" for value in values))
         try:
             mapping = loader.get_single_node()
             self.assertEqual(len(mapping.value), count)
-            identities = [loader._scalar_identity(key, key.start_mark) for key, _ in mapping.value]
+            identities = [loader._scalar_identity(key) for key, _ in mapping.value]
         finally:
             loader.dispose()
         self.assertEqual(len(set(identities)), count)
-        self.assertEqual(len({hash(identity) for identity in identities}), count)
         self.assertEqual(identities, [(f"{YAML_TAG}int", value) for value in values])
+
+    def _key_identity(self, spelling: str) -> tuple[str, str]:
+        """Return the identity of a single composed key using the pin loader."""
+        loader = _PinLoader(f"{spelling}: ok\n")
+        try:
+            [(key, _)] = loader.get_single_node().value
+            return loader._scalar_identity(key)
+        finally:
+            loader.dispose()
+
+    def test_key_identities_use_canonical_text_for_every_supported_tag(self) -> None:
+        """Return the expected tag and an exact string for every supported scalar key type."""
+        cases = (("text", "str", "text"), ("0x10", "int", "16"), ("1.00", "float", "1.0"),
+                 ("YES", "bool", "true"), ("OFF", "bool", "false"), ("~", "null", "null"),
+                 (".Inf", "float", "inf"), ("-.INF", "float", "-inf"), ("-0.0", "float", "0.0"))
+        for spelling, tag, expected in cases:
+            with self.subTest(spelling=spelling):
+                identity = self._key_identity(spelling)
+                self.assertIs(type(identity[1]), str)
+                self.assertEqual(identity, (f"{YAML_TAG}{tag}", expected))
+
+    def test_nan_key_identity_uses_a_sentinel_without_float_repr(self) -> None:
+        """Use the NaN sentinel for all accepted casings without calling repr on the float."""
+        with mock.patch(f"{__name__}.repr", create=True, side_effect=AssertionError("NaN must use its sentinel")):
+            for spelling in (".nan", ".NaN", ".NAN"):
+                with self.subTest(spelling=spelling):
+                    self.assertEqual(self._key_identity(spelling), (f"{YAML_TAG}float", "nan"))
+
+    def test_equivalent_float_keys_are_duplicates(self) -> None:
+        """Refuse equivalent float spellings at the second key, including NaN and signed zero."""
+        cases = (("1.0", "1.00"), ("1.0e+3", "1000.0"), (".inf", ".Inf"),
+                 ("-.inf", "-.INF"), (".nan", ".NaN"), ("0.0", "-0.0"))
+        for first, second in cases:
+            with self.subTest(first=first, second=second):
+                self._assert_yaml_error(f"{first}: a\n{second}: b\n", 2, f"duplicate scalar key {second!r}")
+
+    def test_distinct_float_keys_and_scalar_tags_are_allowed(self) -> None:
+        """Keep distinct float values and integer, float, boolean, or string tags distinct.
+
+        PyYAML's YAML 1.1 resolver reads `1e3` and `1.0e3` as strings, so they
+        do not collide with the float key `1000.0`.
+        """
+        for text in ("2147483647.0: a\n4294967294.0: b\n", "1: a\n1.0: b\ntrue: c\n",
+                     "'1e3': a\n1000.0: b\n", "!!str 1e3: a\n1000.0: b\n",
+                     "1e3: a\n1000.0: b\n", "1.0e3: a\n1000.0: b\n"):
+            with self.subTest(text=text):
+                self.assertEqual(pin_faults(text, "ok.yml"), ([], 0))
+
+    def test_explicit_scalar_validation_faults_use_the_node_line(self) -> None:
+        """Report tag, construction, and length faults on the key line below the explicit marker."""
+        cases = (
+            ("!!timestamp 2026-01-02", "unsupported scalar key tag 'tag:yaml.org,2002:timestamp'"),
+            ("!!int nope", "invalid literal for int() with base 10: 'nope'"),
+            ("1" * 65, "numeric key exceeds 64 characters"),
+        )
+        for key, reason in cases:
+            with self.subTest(key=key):
+                self._assert_yaml_error(f"?\n  {key}\n: ok\n", 2, reason)
+
+    def test_explicit_duplicate_key_fault_uses_the_marker_line(self) -> None:
+        """Report a duplicate key on the explicit marker line even when its node is below it."""
+        self._assert_yaml_error("name: first\n?\n  name\n: second\n", 2, "duplicate scalar key 'name'")
 
     def test_invalid_scalar_key_construction_is_a_yaml_fault(self) -> None:
         """Report a refused key tag or an invalid integer value on the key line."""
