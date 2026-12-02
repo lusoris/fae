@@ -67,12 +67,12 @@ CLUSTER_ROW = re.compile(
 )
 COVERAGE_ROW = re.compile(r"^\| (M[0-9]{2}) [^|]*\| ([^|]*) \|$", re.M)
 UNCOVERED = re.compile(r"^No fleet candidate in a published receipt: ((?:M[0-9]{2}, )*M[0-9]{2})\.$", re.M)
-TABLE_ALIGNMENT = re.compile(r"\|(?:[ \t]*:?-{3,}:?[ \t]*\|)+")
+TABLE_DELIMITER_CELL = re.compile(r":?-+:?")
 ORG_ROW = re.compile(r"\| ([^|]+?) \| ([0-9]+) \| ([0-9]+) \|")
 VERDICT_ROW = re.compile(r"\| ([^|]+?) \([^|)]*\) \| ([0-9]+) \| ([0-9]+) \|")
 HELD_ROW = re.compile(r"\| ([^|]+?) \| ([0-9]+) \| ([0-9]+) \| ([0-9]+) \|")
 COUNT_ROW = re.compile(r"\| `([^|`]+)` \| ([0-9]+) \|")
-CLASS_ROW = re.compile(r"\| ([^|]+?) \| (compared|partial|not compared) \| [^|]+ \|")
+CLASS_ROW = re.compile(r"\| ([^|]+?) \| (compared|partial|not compared) \| ([^|]+) \|")
 # The audited breakdown behind the page's count tables, recounted on 2026-11-30: organisation
 # counts from `gh repo list` per visibility, verdicts from the withheld screening file, held-back
 # counts from the withheld receipts. A recount that changes them updates these and the page.
@@ -425,46 +425,63 @@ def coverage_problems(text: str, recs: dict, modules: set) -> list:
     return out
 
 
-def table_rows(text: str, name: str, heading: str, pattern: re.Pattern, labels: set) -> tuple:
-    """Read the pipe-prefixed block below the heading, skipping its initial alignment row.
+def delimiter_cell_count(line: str) -> int:
+    """Count the delimiter cells, allowing optional outer pipes, or return zero for an invalid delimiter."""
+    cells = line.strip().removeprefix("|").removesuffix("|").split("|")
+    return len(cells) if all(TABLE_DELIMITER_CELL.fullmatch(cell.strip()) for cell in cells) else 0
 
-    Return cells by expected label, with findings for a missing heading, malformed rows and label mismatches.
+
+def row_label_cell(line: str) -> str:
+    """Read the first cell of a malformed row, trimming whitespace and backticks."""
+    return line.strip().removeprefix("|").partition("|")[0].strip().strip("`")
+
+
+def table_rows(text: str, name: str, heading: str, pattern: re.Pattern, labels: set) -> tuple:
+    """Require one heading and a delimiter with the same width, then read rows up to a blank line or EOF.
+
+    Every body line must match the row pattern. This is stricter than GFM, which can end a table
+    at the start of another block. Return every parsed row with an expected label, keeping repeats.
+    Check label presence and repetition even when a row is malformed.
     """
     lines = text.splitlines()
-    try:
-        start = lines.index(heading) + 1
-    except ValueError:
-        return {}, [f"{name} table heading is not {heading}"]
-    got, out = {}, []
-    for index in range(start, len(lines)):
+    heading_count = lines.count(heading)
+    if heading_count != 1:
+        return [], [f"{name} table: expected one heading {heading!r}, found {heading_count}"]
+    start = lines.index(heading) + 1
+    width = heading.count("|") - 1
+    if start == len(lines) or delimiter_cell_count(lines[start]) != width:
+        return [], [f"{name} table: expected a {width}-cell delimiter row immediately after the heading"]
+    rows, out, seen = [], [], set()
+    for index in range(start + 1, len(lines)):
         line = lines[index]
-        if not line.startswith("|"):
+        if not line.strip():
             break
-        if index == start and TABLE_ALIGNMENT.fullmatch(line):
-            continue
         hit = pattern.fullmatch(line)
         if not hit:
-            cell = line.split("|", 2)[1].strip().strip("`")
+            cell = row_label_cell(line)
             out.append(f"{name} table: malformed row for {cell!r}")
-            continue
-        label, *values = hit.groups()
-        if label not in labels:
-            out.append(f"{name} table: unexpected label {label!r}")
-            continue
-        if label in got:
-            out.append(f"{name} table: repeated label {label!r}")
-        got[label] = tuple(values)
-    out += [f"{name} table: missing label {label!r}" for label in sorted(labels - got.keys())]
-    return got, out
+            label = cell.partition(" (")[0] if pattern is VERDICT_ROW else cell
+        else:
+            label, *values = hit.groups()
+            if label in labels:
+                rows.append((label, tuple(values)))
+            else:
+                out.append(f"{name} table: unexpected label {label!r}")
+        if label:
+            if label in seen:
+                out.append(f"{name} table: repeated label {label!r}")
+            seen.add(label)
+    out += [f"{name} table: missing label {label!r}" for label in sorted(labels - seen)]
+    return rows, out
 
 
 def count_table(text: str, name: str, heading: str, pattern: re.Pattern, want: dict) -> tuple:
-    """Return counts by expected label and findings for table rows or numeric mismatches."""
+    """Check every parsed count row before returning counts by expected label and findings."""
     rows, out = table_rows(text, name, heading, pattern, set(want))
-    got = {label: tuple(map(int, cells)) for label, cells in rows.items()}
+    counts_by_row = [(label, tuple(map(int, cells))) for label, cells in rows]
     out += [f"{name} table: {label!r} counts {counts} differ from {want[label]}"
-            for label, counts in got.items() if counts != want[label]]
-    return got, out
+            for label, counts in counts_by_row if counts != want[label]]
+    return dict(counts_by_row), out
 
 
 def count_problems(text: str, recs: dict) -> tuple:
@@ -513,21 +530,25 @@ def class_sentence_problems(text: str, got: dict) -> list:
 
 
 def comparison_problems(text: str, reuse_first: str, unknown: tuple) -> list:
-    """Check class rows, partial status, unknown screening counts and prose for a complete class set."""
+    """Check class rows, partial status, unknown counts in the existing user implementation source,
+    and the page's class counts when all classes are present.
+    """
     out = reuse_first_problems(reuse_first)
     labels = {c for cs in REUSE_FIRST_CLASSES.values() for c in cs}
     rows, problems = table_rows(section(text, "## Comparison classes"), "comparison classes",
                                CLASS_HEADING, CLASS_ROW, labels)
     out += problems
-    got = {label: status for label, (status,) in rows.items()}
+    got = {label: status for label, (status, _) in rows}
     if any(status != "compared" for status in got.values()) and STATUS_PARTIAL not in text:
         out.append("a comparison class is open but the page lacks the partial status line")
     public, private = unknown
-    if public + private and got.get("existing user implementation") == "compared":
-        out.append("existing user implementation is compared while the screening left repositories unknown")
-    stated = f"{public} public and {private} private repositories stay unknown at screening"
-    if public + private and stated not in text:
-        out.append(f"the existing user implementation row does not state: {stated}")
+    if public + private:
+        existing_user = "existing user implementation"
+        if got.get(existing_user) == "compared":
+            out.append("existing user implementation is compared while the screening left repositories unknown")
+        stated = f"{public} public and {private} private repositories stay unknown at screening"
+        if any(stated not in source for label, (_, source) in rows if label == existing_user):
+            out.append(f"the existing user implementation row does not state: {stated}")
     if len(got) == len(labels):
         out += class_sentence_problems(text, got)
     return out
@@ -824,24 +845,107 @@ class ReceiptTests(unittest.TestCase):
                                  [f"{name} table: malformed row for {short.split('|', 2)[1].strip()!r}"])
             with self.subTest(table=name, plant="missing heading"):
                 self.assertEqual(self.page(replaced(self.text, (f"{heading}\n", ""))),
-                                 [f"{name} table heading is not {heading}"])
+                                 [f"{name} table: expected one heading {heading!r}, found 0"])
 
     def test_published_decision_and_class_tables_check_every_row(self) -> None:
         """Check extra decision and class rows, including a bare decision and an invalid class status."""
         decision_end = "| `reject` | 0 |\n\n"
         class_start = "| installed mods |"
         plants = (
-            (decision_end, "| `reject` | 0 |\n| other | 0 |\n\n", "published decision table: malformed row for 'other'"),
-            (decision_end, "| `reject` | 0 |\n| `other` | 0 |\n\n", "published decision table: unexpected label 'other'"),
-            (class_start, f"| other | partial | source |\n{class_start}", "comparison classes table: unexpected label 'other'"),
-            (class_start, f"| installed mods | pending | source |\n{class_start}",
-             "comparison classes table: malformed row for 'installed mods'"),
-            (f"{COUNT_HEADING}\n", "", f"published decision table heading is not {COUNT_HEADING}"),
-            (f"{CLASS_HEADING}\n", "", f"comparison classes table heading is not {CLASS_HEADING}"),
+            (decision_end, "| `reject` | 0 |\n| other | 0 |\n\n", ["published decision table: malformed row for 'other'"]),
+            (decision_end, "| `reject` | 0 |\n| `other` | 0 |\n\n", ["published decision table: unexpected label 'other'"]),
+            (class_start, f"| other | partial | source |\n{class_start}", ["comparison classes table: unexpected label 'other'"]),
+            (class_start, f"| installed mods | pending | source |\n{class_start}", [
+                "comparison classes table: malformed row for 'installed mods'",
+                "comparison classes table: repeated label 'installed mods'",
+            ]),
+            (f"{COUNT_HEADING}\n", "", [f"published decision table: expected one heading {COUNT_HEADING!r}, found 0"]),
+            (f"{CLASS_HEADING}\n", "", [f"comparison classes table: expected one heading {CLASS_HEADING!r}, found 0"]),
         )
         for old, new, expected in plants:
-            with self.subTest(finding=expected):
-                self.assertEqual(self.page(replaced(self.text, (old, new))), [expected])
+            with self.subTest(plant=new, anchor=old):
+                self.assertEqual(self.page(replaced(self.text, (old, new))), expected)
+
+    def test_table_heading_must_be_unique_in_its_scope(self) -> None:
+        """Count both organisation headings across the page and class headings within their section."""
+        org_end = "| Total | 51 | 46 |\n\n"
+        leads = "## Leads not yet receipted\n\n"
+        duplicate = f"{ORG_HEADING}\n| :--- | ---: | ---: |\n| lusoris | 99 | 26 |\n\n"
+        for anchor in (org_end, leads):
+            with self.subTest(anchor=anchor):
+                self.assertEqual(self.page(replaced(self.text, (anchor, anchor + duplicate))),
+                                 [f"organisation table: expected one heading {ORG_HEADING!r}, found 2"])
+        class_table = f"{CLASS_HEADING}\n| :--- | :--- | :--- |\n| installed mods | compared | source |\n\n"
+        self.assertEqual(self.page(replaced(self.text, (leads, leads + class_table))), [])
+        self.assertEqual(self.page(replaced(self.text, (leads, class_table + leads))),
+                         [f"comparison classes table: expected one heading {CLASS_HEADING!r}, found 2"])
+
+    def test_table_block_ends_at_first_blank_line(self) -> None:
+        """Report malformed lines within the table, and accept a paragraph after a blank line."""
+        org_end = "| Total | 51 | 46 |\n"
+        middle = "| lusoris | 21 | 26 |\n"
+        plants = ((org_end, "other | 1 | 0 |", "other"), (middle, "other | 1 | 0 |", "other"),
+                  (org_end, "other", "other"), (org_end, "> other", "> other"))
+        for anchor, line, label in plants:
+            with self.subTest(anchor=anchor, row=line):
+                text = replaced(self.text, (anchor, f"{anchor}{line}\n"))
+                self.assertEqual(self.page(text), [f"organisation table: malformed row for {label!r}"])
+        self.assertEqual(self.page(replaced(self.text, (org_end, org_end + "\nA separate paragraph.\n"))), [])
+
+    def test_table_delimiter_is_required_after_heading(self) -> None:
+        """Require a three-cell organisation delimiter immediately after the heading and only there."""
+        delimiter = "| :--- | ---: | ---: |\n"
+        first_row = "| lusoris | 21 | 26 |\n"
+        start = f"{ORG_HEADING}\n{delimiter}{first_row}"
+        missing_delimiter = "organisation table: expected a 3-cell delimiter row immediately after the heading"
+        plants = (
+            ("missing", first_row, missing_delimiter),
+            ("short", f"| --- |\n{first_row}", missing_delimiter),
+            ("long", f"| --- | --- | --- | --- |\n{first_row}", missing_delimiter),
+            ("displaced", first_row + delimiter, missing_delimiter),
+            ("repeated", delimiter * 2 + first_row, "organisation table: malformed row for ':---'"),
+        )
+        for name, body_start, expected in plants:
+            with self.subTest(plant=name):
+                text = replaced(self.text, (start, f"{ORG_HEADING}\n{body_start}"))
+                self.assertEqual(self.page(text), [expected])
+        optional_pipes = f"{ORG_HEADING}\n:- | -: | -:\n{first_row}"
+        self.assertEqual(self.page(replaced(self.text, (start, optional_pipes))), [])
+
+    def test_count_table_checks_each_repeated_row(self) -> None:
+        """Compare counts on both occurrences of a repeated verdict, even when both differ."""
+        reject = "| reject (no module overlap, fork or archived) | 39 | 31 |"
+        wrong = f"{reject.replace('39', '38')}\n{reject.replace('31', '30')}"
+        repeated = "screening verdict table: repeated label 'reject'"
+        self.assertEqual(self.page(replaced(self.text, (reject, wrong))), [
+            repeated,
+            "screening verdict table: 'reject' counts (38, 31) differ from (39, 31)",
+            "screening verdict table: 'reject' counts (39, 30) differ from (39, 31)",
+        ])
+        self.assertEqual(self.page(replaced(self.text, (reject, f"{reject}\n{reject}"))), [repeated])
+
+    def test_table_reads_labels_from_malformed_rows(self) -> None:
+        """Report a malformed row without marking its label missing, including a verdict with an explanation."""
+        plants = (
+            ("| lusoris | 21 | 26 |", "organisation table: malformed row for 'lusoris'"),
+            ("| deep (read in full or noted as a lead) | 10 | 4 |",
+             "screening verdict table: malformed row for 'deep (read in full or noted as a lead)'"),
+        )
+        for row, expected in plants:
+            with self.subTest(row=row):
+                self.assertEqual(self.page(replaced(self.text, (row, row.removesuffix(" |")))), [expected])
+
+    def test_unknown_counts_belong_to_existing_user_source(self) -> None:
+        """Require unknown counts in the existing user implementation source, regardless of other occurrences."""
+        stated = "2 public and 11 private repositories stay unknown at screening"
+        mods = "| installed mods | not compared | "
+        leads = "## Leads not yet receipted"
+        without = replaced(self.text, (f"; {stated} |", " |"))
+        for anchor, new in ((mods, f"{mods}{stated}; "), (leads, f"{stated}.\n\n{leads}")):
+            with self.subTest(destination=anchor):
+                self.assertEqual(self.page(replaced(without, (anchor, new))),
+                                 [f"the existing user implementation row does not state: {stated}"])
+                self.assertEqual(self.page(replaced(self.text, (anchor, new))), [])
 
     def test_planted_count_and_coverage_defects_fail(self) -> None:
         """Check exact page findings for each edit and the findings from removing a published receipt."""
@@ -852,7 +956,7 @@ class ReceiptTests(unittest.TestCase):
              ("| public | 2 | 0 | 1 |", "| public | 2 | 0 | 2 |")),
             ("held-back counts redistributed", ["held-back table: 'public' counts (1, 1, 1) differ from (2, 0, 1)"],
              ("| public | 2 | 0 | 1 |", "| public | 1 | 1 | 1 |")),
-            ("held-back heading changed", [f"held-back table heading is not {HELD_HEADING}"],
+            ("held-back heading changed", [f"held-back table: expected one heading {HELD_HEADING!r}, found 0"],
              (HELD_HEADING, "| Visibility | external_reference | reject | unknown |")),
             ("held-back prose", ["the held-back prose does not match the held-back table"],
              ("three cover public", "two cover public")),
@@ -863,7 +967,9 @@ class ReceiptTests(unittest.TestCase):
             ("verdict count", ["screening verdict table: 'reject' counts (38, 31) differ from (39, 31)"],
              ("| 39 | 31 |", "| 38 | 31 |")),
             ("verdict label repeated", ["screening verdict table: repeated label 'reject'",
-                                        "screening verdict table: missing label 'deep'"], ("| deep (read", "| reject (read")),
+                                        "screening verdict table: missing label 'deep'",
+                                        "screening verdict table: 'reject' counts (10, 4) differ from (39, 31)"],
+             ("| deep (read", "| reject (read")),
             ("decision count", ["published decision table: 'unknown' counts (3,) differ from (2,)"],
              ("| `unknown` | 2 |", "| `unknown` | 3 |")),
             ("coverage row", ["module coverage row differs: M18"],
