@@ -11,6 +11,7 @@ checked-in Markdown fixtures under `tests/fixtures/lane_brief/`, verifies the sc
 
 from __future__ import annotations
 
+import importlib.util
 import itertools
 import os
 import pathlib
@@ -203,11 +204,13 @@ def _stub_list_fault(entries: object) -> str | None:
 
 
 def policy_shape_faults(policy: object) -> list[str]:
-    """Return schema faults when `policy` deviates from `.config/lane-brief.yaml` expectations."""
+    """Return policy schema faults with bounded key inspection and capped diagnostics."""
     if not isinstance(policy, dict):
         return [f"policy root must be a dict, got {type(policy).__name__}"]
-    top = set(policy.keys())
-    if not REQUIRED_TOP_KEYS <= top or not top <= REQUIRED_TOP_KEYS | OPTIONAL_TOP_KEYS:
+    allowed_top = REQUIRED_TOP_KEYS | OPTIONAL_TOP_KEYS
+    if len(policy) > len(allowed_top) + MAX_STAGE_ENTRIES or not (
+        REQUIRED_TOP_KEYS <= set(policy.keys()) <= allowed_top
+    ):
         found_top = sorted(str(key) for key in itertools.islice(policy, MAX_STAGE_ENTRIES))
         return [f"top-level keys must be {{'required_by_stage'}} and optionally "
                 f"{{'credential_stub_tests'}}, got {found_top!r}"]
@@ -218,7 +221,8 @@ def policy_shape_faults(policy: object) -> list[str]:
     stages = policy["required_by_stage"]
     if not isinstance(stages, dict):
         return [f"required_by_stage must be a dict, got {type(stages).__name__}"]
-    if set(stages.keys()) != {"impl", "fix"}:
+    stage_keys = {"impl", "fix"}
+    if len(stages) > len(stage_keys) + MAX_STAGE_ENTRIES or set(stages.keys()) != stage_keys:
         found_stages = sorted(str(key) for key in itertools.islice(stages, MAX_STAGE_ENTRIES))
         return [f"required_by_stage keys must be {{'fix', 'impl'}}, got {found_stages!r}"]
     faults: list[str] = []
@@ -292,6 +296,24 @@ class LaneBriefPolicyTest(unittest.TestCase):
         """Fail with `AssertionError(MISSING_YAML)` rather than skipping when PyYAML is absent."""
         if yaml is None:
             raise AssertionError(MISSING_YAML)
+
+    def test_root_resolves_symlinked_test_module(self) -> None:
+        """Find the repository when discovery imports a symlink outside it."""
+        with tempfile.TemporaryDirectory() as directory:
+            link = pathlib.Path(directory) / "tests" / pathlib.Path(__file__).name
+            link.parent.mkdir()
+            link.symlink_to(pathlib.Path(__file__).resolve())
+            name = f"_lane_brief_symlink_{link.parent.parent.name}"
+            spec = importlib.util.spec_from_file_location(name, link)
+            if spec is None or spec.loader is None:
+                raise RuntimeError(f"module loader unavailable for {link}")
+            linked_module = importlib.util.module_from_spec(spec)
+            sys.modules[name] = linked_module
+            try:
+                spec.loader.exec_module(linked_module)
+                self.assertEqual(linked_module.ROOT, ROOT)
+            finally:
+                del sys.modules[name]
 
     def test_policy_shape(self) -> None:
         """Positive replay of `.config/lane-brief.yaml` schema: exact root key, stages, and discover string."""
@@ -391,10 +413,12 @@ class LaneBriefPolicyTest(unittest.TestCase):
             self.assertEqual(_missing_yaml_outcome(load_policy), MISSING_YAML)
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / "policy.yaml"
-            path.write_text("[]\n", encoding="utf-8")
-            with self.assertRaises(AssertionError) as raised:
-                load_policy(path)
-            self.assertEqual(str(raised.exception), f"{path}: expected YAML mapping at root, got list")
+            for document in ("[]\n", "[1]\n"):
+                with self.subTest(document=document):
+                    path.write_text(document, encoding="utf-8")
+                    with self.assertRaises(AssertionError) as raised:
+                        load_policy(path)
+                    self.assertEqual(str(raised.exception), f"{path}: expected YAML mapping at root, got list")
         skipped = mock.Mock(side_effect=unittest.SkipTest("planted missing-YAML skip"))
         try:
             skip_outcome = _missing_yaml_outcome(skipped)
@@ -461,14 +485,64 @@ class LaneBriefPolicyTest(unittest.TestCase):
         stages = {"impl": [DISCOVER_SNIPPET], "fix": [DISCOVER_SNIPPET]}
         accepted: tuple[list[str], ...] = (
             [],
+            ["é"],
             ["tests/test_x.py"],
             ["tests.test_x"],
             ["tests.test_x"] * 32,
             ["x" * 200],
+            ["é" * 200],
         )
         for index, stubs in enumerate(accepted):
             with self.subTest(index=index):
                 self.assertEqual(policy_shape_faults({"required_by_stage": stages, "credential_stub_tests": stubs}), [])
+        self.assertEqual(
+            policy_shape_faults({"required_by_stage": stages, "credential_stub_tests": ["é" * 201]}),
+            ["credential_stub_tests entries must be non-empty strings up to 200 characters"],
+        )
+
+    def test_shape_caps_key_inspection_for_oversized_mappings(self) -> None:
+        """Bound schema key inspection and use only the first 64 diagnostic keys."""
+        key_reads: list[int] = []
+
+        class ObservedKeyDict(dict):
+            """Record schema key reads and bound the separate diagnostic iterator."""
+
+            def __iter__(self) -> Iterator[int | str]:
+                """Yield diagnostic keys in insertion order up to the cap."""
+                yield from itertools.islice(super().__iter__(), 64)
+                if len(self) > 64:
+                    raise AssertionError("diagnostic iterator exceeded the cap")
+
+            def keys(self) -> Iterator[int | str]:
+                """Expose all schema keys as an iterable within the inspection limit."""
+                key_reads.append(len(self))
+                if len(self) > 66:
+                    raise AssertionError("oversized mapping key read")
+                return iter(super().keys())
+
+        stages = ObservedKeyDict(impl=[DISCOVER_SNIPPET], fix=[DISCOVER_SNIPPET])
+        self.assertEqual(policy_shape_faults(ObservedKeyDict(required_by_stage=stages)), [])
+
+        sample = sorted(str(key) for key in range(64))
+        for size, expected_reads in ((66, [66]), (67, []), (10_000, [])):
+            oversized = ObservedKeyDict.fromkeys(range(size))
+            for position, candidate, expected in (
+                (
+                    "top",
+                    oversized,
+                    f"top-level keys must be {{'required_by_stage'}} and optionally "
+                    f"{{'credential_stub_tests'}}, got {sample!r}",
+                ),
+                (
+                    "stage",
+                    {"required_by_stage": oversized},
+                    f"required_by_stage keys must be {{'fix', 'impl'}}, got {sample!r}",
+                ),
+            ):
+                with self.subTest(position=position, size=size):
+                    key_reads.clear()
+                    self.assertEqual(policy_shape_faults(candidate), [expected])
+                    self.assertEqual(key_reads, expected_reads)
 
     def test_fixture_briefs_match_policy_verdict(self) -> None:
         """Positive, negative, and boundary replay of `tests/fixtures/lane_brief/` briefs via `policy_verdict`."""
@@ -536,6 +610,7 @@ class LaneBriefPolicyTest(unittest.TestCase):
         near_miss = _read_bounded_text(FIXTURES_DIR / "fix-near-miss.md", MAX_BRIEF_BYTES)
         self.assertIn(NEAR_MISS_SNIPPET, near_miss)
         self.assertIn(DOUBLE_SPACE_SNIPPET, near_miss)
+        self.assertIn("-m unittest DISCOVER -s tests", near_miss)
         self.assertNotIn(DISCOVER_SNIPPET, near_miss)
 
         for line_number in (STAGE_SCAN_LINES, STAGE_SCAN_LINES + 1):
@@ -548,16 +623,21 @@ class LaneBriefPolicyTest(unittest.TestCase):
                     if STAGE_LINE_RE.match(line.strip())
                 ]
                 self.assertEqual(task_lines, [(line_number, "task: fix")])
-        ordered_policy = {"required_by_stage": {"fix": ["first-token", "second-token", "third-token"]}}
+        ordered_policy = {"required_by_stage": {"fix": ["third-token", "second-token", "first-token"]}}
         self.assertEqual(
             policy_verdict(ordered_policy, "  task: fix  \nsecond-token\n"),
-            (1, ["first-token", "third-token"]),
+            (1, ["third-token", "first-token"]),
         )
         self.assertEqual(policy_verdict({}, "no task header anywhere\n"), (0, []))
         self.assertEqual(policy_verdict({"required_by_stage": {}}, "no task header anywhere\n"), (0, []))
         self.assertEqual(policy_verdict(ordered_policy, "task: FIX\n"), (0, []))
         self.assertEqual(policy_verdict({"REQUIRED_BY_STAGE": {"fix": [DISCOVER_SNIPPET]}}, "task: fix\n"), (0, []))
         self.assertEqual(policy_verdict(ordered_policy, "task: !fix\n"), (2, []))
+
+    def test_numbered_stage_keeps_digit_and_underscore(self) -> None:
+        """Apply the configured requirement for a task label containing a digit and underscore."""
+        policy = {"required_by_stage": {"fix_2": [DISCOVER_SNIPPET]}}
+        self.assertEqual(policy_verdict(policy, "task: fix_2\n"), (1, [DISCOVER_SNIPPET]))
 
     def test_policy_verdict_rejects_malformed_requirements(self) -> None:
         """Report exact diagnostics for a non-mapping stage table, a non-sequence, or a non-string entry."""
@@ -658,6 +738,7 @@ class LaneBriefPolicyTest(unittest.TestCase):
         self.assertRegex("ModuleNotFoundError: No module named 'tests'\n", MODULE_IMPORT_ERROR_RE)
         self.assertRegex("ModuleNotFoundError: No module named 'tests.tool_loader'\n", MODULE_IMPORT_ERROR_RE)
         self.assertNotRegex("ModuleNotFoundError: No module named 'tests.other'\n", MODULE_IMPORT_ERROR_RE)
+        self.assertNotRegex("ModuleNotFoundError: No module named 'testsXtool_loader'\n", MODULE_IMPORT_ERROR_RE)
         self.assertNotRegex("Prefix ModuleNotFoundError: No module named 'tests'\n", MODULE_IMPORT_ERROR_RE)
         self.assertNotRegex("ModuleNotFoundError: No module named 'Tests'\n", MODULE_IMPORT_ERROR_RE)
         self.assertNotRegex("ModuleNotFoundError: No module named'tests'\n", MODULE_IMPORT_ERROR_RE)
@@ -697,10 +778,8 @@ class LaneBriefPolicyTest(unittest.TestCase):
 
     def test_resolve_checker_makes_relative_path_absolute(self) -> None:
         """Resolve a relative checker path before replay changes the child's working directory."""
-        with tempfile.TemporaryDirectory(dir=pathlib.Path.cwd()) as directory:
-            path = pathlib.Path(directory) / "checker.py"
-            path.touch()
-            self.assertEqual(resolve_checker(os.path.relpath(path)), path.absolute())
+        raw = os.path.relpath(POLICY_PATH)
+        self.assertEqual(resolve_checker(raw), pathlib.Path(raw).absolute())
 
     def test_configured_checker_distinguishes_unset_and_empty(self) -> None:
         """Use the exact setting name and distinguish missing, empty, and valid paths."""
