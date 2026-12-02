@@ -74,6 +74,7 @@ Reported although safe
 - A name has a flagged write followed by a safe write before the call.
 - One function reuses a name another function assigned a flagged value.
 - An attribute on one object shares its final name with a flagged attribute on another.
+- A negative lookahead with '$' rejects a trailing newline, as in re.match(r"a(?!$)", "a\n").
 
 Examples of unchecked shapes
 
@@ -93,7 +94,6 @@ from __future__ import annotations
 
 import ast
 import collections
-import concurrent.futures
 import dataclasses
 import datetime
 import importlib.util
@@ -109,6 +109,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from typing import BinaryIO, Callable
 from unittest import mock
@@ -121,6 +122,7 @@ SCAN_DEADLINE_SECONDS = 30
 WORKER_REAP_SECONDS = 2
 MAX_WORKER_OUTPUT_BYTES = 64 * 1024 * 1024
 WORKER_READ_BYTES = 64 * 1024
+SUPERVISED_SCAN_SKIP_REASON = "supervised scan worker needs POSIX process groups (os.killpg) and select on pipes"
 MAX_FLAG_NODES = 64
 MAX_WALK_NODES = 4096
 MAX_FSTRING_CHARS = 65_536
@@ -871,9 +873,9 @@ def read_tracked_paths(stream: BinaryIO) -> list[str]:
     return paths
 
 
-def seconds_left(deadline: float) -> float:
+def seconds_left(deadline: float, clock: Callable[[], float] = time.monotonic) -> float:
     """Return the remaining monotonic budget, clamped to zero."""
-    return max(0, deadline - time.monotonic())
+    return max(0, deadline - clock())
 
 
 def tracked_python_paths(root: pathlib.Path, deadline: float) -> list[str]:
@@ -946,14 +948,16 @@ def scan_worker_main(root: pathlib.Path, deadline: float) -> None:
     print(json.dumps(result), flush=True)
 
 
-def read_worker_output(stream: BinaryIO, deadline: float, output: bytearray) -> None:
+def read_worker_output(
+    stream: BinaryIO, deadline: float, output: bytearray, clock: Callable[[], float]
+) -> None:
     """Read through EOF or raise on the shared deadline or output bound."""
     fd = stream.fileno()
     os.set_blocking(fd, False)
     with selectors.DefaultSelector() as selector:
         selector.register(fd, selectors.EVENT_READ)
         for _ in range(MAX_WORKER_OUTPUT_BYTES + 1):
-            remaining = seconds_left(deadline)
+            remaining = seconds_left(deadline, clock)
             if not remaining or not selector.select(remaining):
                 raise TimeoutError
             chunk = os.read(fd, WORKER_READ_BYTES)
@@ -962,7 +966,7 @@ def read_worker_output(stream: BinaryIO, deadline: float, output: bytearray) -> 
             output.extend(chunk)
             if len(output) > MAX_WORKER_OUTPUT_BYTES:
                 break
-    raise ValueError(f"scan worker output exceeds {MAX_WORKER_OUTPUT_BYTES} bytes")
+    raise ValueError(f"scan worker output exceeds {MAX_WORKER_OUTPUT_BYTES} bytes at {last_started_path(output)}")
 
 
 def last_started_path(output: bytearray) -> str:
@@ -995,33 +999,43 @@ def stop_scan_worker(process: subprocess.Popen[bytes]) -> None:
     process.wait(timeout=WORKER_REAP_SECONDS)
 
 
+def supervised_scan_supported() -> bool:
+    """Use os.killpg availability to identify platforms that support the supervisor."""
+    return hasattr(os, "killpg")
+
+
 def run_scan_worker(
-    argv: list[str], timeout: float = SCAN_DEADLINE_SECONDS
+    argv: list[str], timeout: float = SCAN_DEADLINE_SECONDS, *, clock: Callable[[], float] = time.monotonic
 ) -> bytes:
-    """Run one isolated worker with a budget for output and one final process wait."""
-    deadline = time.monotonic() + timeout
+    """Supervise output and exit within one deadline, then clean up the worker group."""
+    deadline = clock() + timeout
     process = subprocess.Popen(
         [*argv, str(deadline)], stdout=subprocess.PIPE, start_new_session=True
     )
-    assert process.stdout is not None
     output = bytearray()
-    with process.stdout:
+    deadline_error = None
+    cleanup = ""
+    try:
+        assert process.stdout is not None
+        with process.stdout:
+            read_worker_output(process.stdout, deadline, output, clock)
+            status = process.wait(timeout=seconds_left(deadline, clock))
+            if clock() >= deadline:
+                raise TimeoutError
+    except (TimeoutError, subprocess.TimeoutExpired) as exc:
+        deadline_error = exc
+    finally:
         try:
-            read_worker_output(process.stdout, deadline, output)
-            status = process.wait(timeout=seconds_left(deadline))
-        except (TimeoutError, subprocess.TimeoutExpired) as exc:
-            cleanup = ""
-            try:
-                stop_scan_worker(process)
-            except subprocess.TimeoutExpired:
-                cleanup = "; worker could not be reaped within the cleanup bound"
-            message = f"scan deadline ({timeout:g} s) exceeded at {last_started_path(output)}"
-            raise AssertionError(message + cleanup) from exc
-        except (KeyboardInterrupt, OSError, ValueError):
             stop_scan_worker(process)
-            raise
-        if status:
-            raise subprocess.CalledProcessError(status, argv)
+        except subprocess.TimeoutExpired:
+            if deadline_error is None:
+                raise
+            cleanup = "; worker could not be reaped within the cleanup bound"
+    if deadline_error is not None:
+        message = f"scan deadline ({timeout:g} s) exceeded at {last_started_path(output)}"
+        raise AssertionError(message + cleanup) from deadline_error
+    if status:
+        raise AssertionError(f"scan worker exited with status {status} at {last_started_path(output)}")
     return bytes(output)
 
 
@@ -1041,17 +1055,28 @@ def scan_repository(root: pathlib.Path) -> tuple[list[str], list[str]]:
 def apply_scan_exceptions(
     all_findings: list[str], exceptions: tuple[ScanException, ...], today: datetime.date
 ) -> list[str]:
-    """Consume each active site once and fail on expired or stale exceptions."""
-    remaining = all_findings
+    """Validate active sites before consuming findings, and reject expired or stale exceptions."""
+    active = []
+    seen = set()
     for entry in exceptions:  # HISS-02: bounded by len(exceptions).
         name = f"{entry.path} ({entry.rule})"
         if today > entry.expires:
             raise AssertionError(f"{name}: exception expired on {entry.expires}")
         if today < entry.entered:
             continue
+        for line in entry.sites:  # Bounded by len(entry.sites).
+            site = (entry.path, entry.rule, line)
+            if site in seen:
+                raise AssertionError(f"{name}: duplicate active exception site at line {line}")
+            seen.add(site)
+        active.append(entry)
+
+    remaining = all_findings
+    for entry in active:  # Bounded by len(exceptions).
         expected = collections.Counter(f"{entry.path}:{line}: {FINDING_MESSAGE}" for line in entry.sites)
         missing = expected - collections.Counter(remaining)
         if missing:
+            name = f"{entry.path} ({entry.rule})"
             raise AssertionError(f"{name}: unused exception sites: {', '.join(sorted(missing))}")
         unexempted = []
         for finding in remaining:  # Bounded by the number of input findings.
@@ -1580,11 +1605,9 @@ class PositiveTests(unittest.TestCase):
         )
         self.assertEqual(findings(source, "clean.py"), [])
 
-    def test_non_constant_pattern_and_self_module_are_clean(self) -> None:
-        """Non-constant re.match(name, s) and this test module itself produce no finding."""
+    def test_non_constant_pattern_is_clean(self) -> None:
+        """A re.match call with an unknown pattern name produces no finding."""
         self.assertEqual(findings("import re\nre.match(name, s)\n", "clean.py"), [])
-        path = pathlib.Path(__file__)
-        assert_scan_clean(self, path.parent, [path.name])
 
     def test_evaluated_multiline_flag_expressions_are_clean(self) -> None:
         """Known flags expressions whose evaluated int sets re.MULTILINE produce no finding."""
@@ -1947,21 +1970,28 @@ class BoundaryTests(unittest.TestCase):
             self.assertIn("over_one.py", str(ctx.exception))
             self.assertIn("over_two.py", str(ctx.exception))
 
-    def test_self_module_at_max_file_bytes_plus_one_is_rejected(self) -> None:
-        """The self scan caps its read and rejects a module one byte over its cap."""
+    def test_module_at_max_file_bytes_plus_one_is_rejected(self) -> None:
+        """A synthetic module one byte over the cap is rejected after a capped read."""
         stream = io.BytesIO(b"#" * (MAX_FILE_BYTES + 1))
         read = stream.read
 
         def bounded_read(size: int = -1) -> bytes:
             """Reject attempts to read past the capped prefix."""
             if not 0 <= size <= MAX_FILE_BYTES + 1:
-                raise AssertionError(f"self scan requested an invalid read size: {size}")
+                raise AssertionError(f"scan requested an invalid read size: {size}")
             return read(size)
 
-        with mock.patch.object(stream, "read", side_effect=bounded_read):
-            with mock.patch.object(os, "fdopen", return_value=stream):
-                with self.assertRaisesRegex(AssertionError, rf"exceeds {MAX_FILE_BYTES} bytes"):
-                    PositiveTests().test_non_constant_pattern_and_self_module_are_clean()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            path = "oversized.py"
+            (root / path).touch()
+            diagnostic = f"{path}: skipped (exceeds {MAX_FILE_BYTES} bytes)"
+            with (
+                mock.patch.object(stream, "read", side_effect=bounded_read),
+                mock.patch.object(os, "fdopen", return_value=stream),
+                self.assertRaisesRegex(AssertionError, re.escape(diagnostic) + r"\Z"),
+            ):
+                assert_scan_clean(self, root, [path])
 
     def _assert_fifo_is_refused(self, base: pathlib.Path, name: str) -> None:
         """Check nonblocking flags before delegating the open to the operating system."""
@@ -2115,6 +2145,17 @@ class BoundaryTests(unittest.TestCase):
         self.assertEqual(work["callables"], n)
 
 
+class ScanWorkerSupportTests(unittest.TestCase):
+    """Check the platform predicate without starting a worker."""
+
+    def test_process_group_support_requires_killpg(self) -> None:
+        """The predicate reflects host support and rejects an OS without os.killpg."""
+        self.assertEqual(supervised_scan_supported(), hasattr(os, "killpg"))
+        with mock.patch.dict(globals(), {"os": types.ModuleType("os_without_killpg")}):
+            self.assertFalse(supervised_scan_supported())
+
+
+@unittest.skipUnless(supervised_scan_supported(), SUPERVISED_SCAN_SKIP_REASON)
 class ScanWorkerTests(unittest.TestCase):
     """Cover worker output, the shared deadline, and pipe ownership after exit."""
 
@@ -2128,55 +2169,162 @@ class ScanWorkerTests(unittest.TestCase):
         self.assertEqual(run_scan_worker(self.stub('print("worker result")')), b"worker result\n")
 
     def test_worker_rejects_output_above_cap(self) -> None:
-        """An exact-size result is returned and one more byte fails closed."""
+        """One byte past the cap is rejected, with a path when progress is available."""
         with mock.patch.dict(globals(), {"MAX_WORKER_OUTPUT_BYTES": 2}):
             self.assertEqual(run_scan_worker(self.stub('print("a")')), b"a\n")
-            with self.assertRaisesRegex(ValueError, "worker output exceeds 2 bytes"):
+            with self.assertRaises(ValueError) as ctx:
                 run_scan_worker(self.stub('print("ab")'))
+        self.assertEqual(str(ctx.exception), "scan worker output exceeds 2 bytes at tracked path enumeration")
+
+        limit = len(b'START "a.py"\n')
+        with mock.patch.dict(globals(), {"MAX_WORKER_OUTPUT_BYTES": limit}):
+            self.assertEqual(run_scan_worker(self.stub('print(\'START "a.py"\')')), b'START "a.py"\n')
+            with self.assertRaises(ValueError) as ctx:
+                run_scan_worker(self.stub('print(\'START "a.py"\\nx\', end="")'))
+        self.assertEqual(str(ctx.exception), f"scan worker output exceeds {limit} bytes at 'a.py'")
+
+    def test_deadline_rejects_complete_result_after_final_wait(self) -> None:
+        """A complete result and a successful final wait can still miss the deadline."""
+        now = 0.0
+        wait = subprocess.Popen.wait
+
+        def finish_wait(process: subprocess.Popen[bytes], timeout: float) -> int:
+            """Advance the clock after the worker has exited successfully."""
+            nonlocal now
+            status = wait(process, timeout=timeout)
+            self.assertEqual(status, 0)
+            now = SCAN_DEADLINE_SECONDS + 0.5
+            return status
+
+        argv = self.stub('print(\'START "a.py"\\n[[], []]\')')
+        with mock.patch.object(subprocess.Popen, "wait", autospec=True, side_effect=finish_wait):
+            with self.assertRaises(AssertionError) as ctx:
+                run_scan_worker(argv, clock=lambda: now)
+        self.assertEqual(str(ctx.exception), f"scan deadline ({SCAN_DEADLINE_SECONDS} s) exceeded at 'a.py'")
+
+    def test_failed_worker_reports_status_and_reaps_group_child(self) -> None:
+        """A failed leader reports its progress and the runner kills its surviving group member."""
+        popen = subprocess.Popen
+        child = None
+
+        def launch(argv: list[str], *, stdout: int, start_new_session: bool) -> subprocess.Popen[bytes]:
+            """Use a group in this session so the test can own and reap both processes."""
+            nonlocal child
+            self.assertTrue(start_new_session)
+            leader = popen(argv, stdin=subprocess.PIPE, stdout=stdout, process_group=0)
+            self.addCleanup(self.reap_fixture, leader)
+            assert leader.stdin is not None
+            with leader.stdin:
+                child = popen(
+                    self.stub("import os, time; os.close(1); time.sleep(60)"),
+                    stdout=subprocess.DEVNULL,
+                    process_group=leader.pid,
+                )
+                self.addCleanup(self.reap_fixture, child)
+                self.assertEqual(os.getpgid(child.pid), leader.pid)
+            return leader
+
+        argv = self.stub('import sys; sys.stdin.buffer.read(1); print(\'START "a.py"\'); sys.exit(1)')
+        with mock.patch.object(subprocess, "Popen", side_effect=launch):
+            try:
+                with self.assertRaises(AssertionError) as ctx:
+                    run_scan_worker(argv)
+            finally:
+                assert child is not None
+                try:
+                    status = child.wait(timeout=WORKER_REAP_SECONDS)
+                except subprocess.TimeoutExpired:
+                    self.fail("failed worker left its group member running")
+        self.assertEqual(str(ctx.exception), "scan worker exited with status 1 at 'a.py'")
+        self.assertEqual(status, -signal.SIGKILL)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(child.pid, 0)
+
+    @staticmethod
+    def reap_fixture(process: subprocess.Popen[bytes]) -> None:
+        """Kill a fixture that is still running and reap it with a deadline."""
+        if process.poll() is None:
+            process.kill()
+        process.wait(timeout=WORKER_REAP_SECONDS)
+
+    def clock_after_progress(self, expire: Callable[[int, bytes], bool]) -> Callable[[], float]:
+        """Hold the clock at zero until a complete progress record and the selected read."""
+        now = 0.0
+        read = os.read
+        progress = bytearray()
+
+        def watch_read(fd: int, size: int) -> bytes:
+            """Record bytes read and reach the deadline at the requested boundary."""
+            nonlocal now
+            chunk = read(fd, size)
+            progress.extend(chunk)
+            if progress.endswith(b'START "a.py"\n') and expire(fd, chunk):
+                now = float(SCAN_DEADLINE_SECONDS)
+            return chunk
+
+        self.enterContext(mock.patch.object(os, "read", side_effect=watch_read))
+        return lambda: now
 
     def test_deadline_reports_last_started_path(self) -> None:
         """A worker sleeping after progress reports the last started path on timeout."""
         argv = self.stub(
             'import time; print(\'START "prior.py"\', flush=True); '
-            'print(\'START "a.py"\', flush=True); time.sleep(10)'
+            'print(\'START "a.py"\', flush=True); time.sleep(60)'
         )
-        with self.assertRaisesRegex(AssertionError, r"deadline \(1 s\) exceeded at 'a\.py'"):
-            run_scan_worker(argv, timeout=1)
+        clock = self.clock_after_progress(lambda _fd, chunk: bool(chunk))
+        with self.assertRaises(AssertionError) as ctx:
+            run_scan_worker(argv, clock=clock)
+        self.assertEqual(str(ctx.exception), f"scan deadline ({SCAN_DEADLINE_SECONDS} s) exceeded at 'a.py'")
 
     def test_deadline_reports_progress_after_stdout_closes(self) -> None:
         """A leader that closes stdout can still time out while the parent waits for exit."""
         argv = self.stub(
-            'import os, time; print(\'START "a.py"\', flush=True); os.close(1); time.sleep(10)'
+            'import os, time; print(\'START "a.py"\', flush=True); os.close(1); time.sleep(60)'
         )
-        with self.assertRaisesRegex(AssertionError, r"deadline \(1 s\) exceeded at 'a\.py'"):
-            run_scan_worker(argv, timeout=1)
+        clock = self.clock_after_progress(lambda _fd, chunk: not chunk)
+        with self.assertRaises(AssertionError) as ctx:
+            run_scan_worker(argv, clock=clock)
+        self.assertEqual(str(ctx.exception), f"scan deadline ({SCAN_DEADLINE_SECONDS} s) exceeded at 'a.py'")
 
-    def test_exited_worker_with_descendant_holding_pipe_returns_by_deadline(self) -> None:
-        """An exited leader and a descendant outside its group cannot stall cleanup."""
-        holder = (
-            'import pathlib, sys, time\n'
-            'hold = pathlib.Path(sys.argv[1])\n'
-            'for _ in range(700):\n'
-            '    if not hold.exists(): break\n'
-            '    time.sleep(0.1)\n'
-        )
-        leader = (
-            'import subprocess, sys; '
-            'subprocess.Popen([sys.executable, "-I", "-B", "-c", sys.argv[1], sys.argv[2]], '
-            'start_new_session=True, stderr=subprocess.DEVNULL); '
-            'print(\'START "a.py"\', flush=True)'
-        )
-        with tempfile.TemporaryDirectory() as tmp:
-            hold = pathlib.Path(tmp) / "hold"
-            hold.touch()
-            argv = self.stub(leader, holder, str(hold))
-            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as supervisor:
-                running = supervisor.submit(run_scan_worker, argv, 1)
-                try:
-                    with self.assertRaisesRegex(AssertionError, r"deadline \(1 s\) exceeded at 'a\.py'"):
-                        running.result(timeout=60)
-                finally:
-                    hold.unlink()
+    def test_exited_worker_with_external_holder_returns_by_deadline(self) -> None:
+        """An external writer holds the exited worker's pipe until the test releases it."""
+        popen = subprocess.Popen
+        read = os.read
+        read_fd, write_fd = os.pipe()
+        with os.fdopen(read_fd, "rb") as reader, os.fdopen(write_fd, "wb") as writer:
+            holder = popen(
+                self.stub("import sys; sys.stdin.buffer.read(1)"),
+                stdin=subprocess.PIPE, stdout=writer,
+            )
+            self.addCleanup(self.reap_fixture, holder)
+
+            def launch(argv: list[str], *, stdout: int, start_new_session: bool) -> subprocess.Popen[bytes]:
+                """Share the output pipe with the holder and wait for the fixture leader to exit."""
+                self.assertEqual(stdout, subprocess.PIPE)
+                leader = popen(argv, stdout=writer, start_new_session=start_new_session)
+                self.addCleanup(self.reap_fixture, leader)
+                leader.stdout = reader
+                writer.close()
+                self.assertEqual(leader.wait(timeout=SCAN_DEADLINE_SECONDS), 0)
+                return leader
+
+            def still_open(fd: int, chunk: bytes) -> bool:
+                """Verify the progress arrived and the holder still prevents EOF."""
+                self.assertTrue(chunk)
+                with self.assertRaises(BlockingIOError):
+                    read(fd, 1)
+                return True
+
+            clock = self.clock_after_progress(still_open)
+            argv = self.stub('print(\'START "a.py"\')')
+            assert holder.stdin is not None
+            with holder.stdin, mock.patch.object(subprocess, "Popen", side_effect=launch):
+                with self.assertRaises(AssertionError) as ctx:
+                    run_scan_worker(argv, clock=clock)
+            self.assertEqual(holder.wait(timeout=WORKER_REAP_SECONDS), 0)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(holder.pid, 0)
+        self.assertEqual(str(ctx.exception), f"scan deadline ({SCAN_DEADLINE_SECONDS} s) exceeded at 'a.py'")
 
 
 class OracleTests(unittest.TestCase):
@@ -2189,6 +2337,13 @@ class OracleTests(unittest.TestCase):
         self.assertIsNone(re.compile(r"a").fullmatch("a\n"))
         self.assertIsNone(re.compile(r"a\Z").match("a\n"))
         source = f'import re\nre.match({dollar_anchored!r}, "a\\n")\n'
+        self.assertEqual(findings(source, "oracle.py"), [f"oracle.py:2: {FINDING_MESSAGE}"])
+
+    def test_dollar_in_negative_lookahead_is_reported(self) -> None:
+        """A negative lookahead rejects the trailing newline but the lint reports it."""
+        negative_lookahead = r"a(?!$)"
+        self.assertIsNone(self.runtime_match(negative_lookahead, "a\n"))
+        source = 'import re\nre.match(r"a(?!$)", "a\\n")\n'
         self.assertEqual(findings(source, "oracle.py"), [f"oracle.py:2: {FINDING_MESSAGE}"])
 
     def test_cleared_multiline_and_inline_compile_match_before_trailing_newline(self) -> None:
@@ -2246,7 +2401,7 @@ class OracleTests(unittest.TestCase):
             (r"^a$  # end", "re.X", re.X, "a", False),
             ("(?x:^a$  # end\n)", "0", 0, "a", False),
             (r"(?x)^a  # ends with $", "0", 0, "a", True),
-            ("(?x)^a\\# (?m:\n$)", "0", 0, "a# ", True),
+            ("(?x)^a\\# (?m:\n$)", "0", 0, "a#", True),
             (r"(?x)^[#](?m:a$)", "0", 0, "#a", True),
             ("(?x:# (?m:\n)^a$", "0", 0, "a", False),
             (r"^a(?#price $)", "0", 0, "a", True),
@@ -2257,6 +2412,7 @@ class OracleTests(unittest.TestCase):
             with self.subTest(pattern=pattern, flags=flag_src):
                 compiled = re.compile(pattern, flag_val)
                 matches_trailing_nl = compiled.match(f"{sample}\n") is not None
+                self.assertTrue(matches_trailing_nl)
                 matches_mid_nl = compiled.match(f"{sample}\nb") is not None
                 non_multiline_end_anchor = matches_trailing_nl and not matches_mid_nl
                 source = f"import re\nre.match({pattern!r}, s, {flag_src})\n"
@@ -2336,6 +2492,25 @@ class ScanExceptionTests(unittest.TestCase):
         self.assertEqual(hits, self.listed_hits)
         self.assertEqual(apply_scan_exceptions(hits, (self.entry,), self.today), [])
 
+    def test_duplicate_active_sites_are_rejected(self) -> None:
+        """A repeated line in one active entry or shared between two entries is invalid."""
+        first = dataclasses.replace(self.entry, sites=(2,))
+        repeated = dataclasses.replace(self.entry, sites=(2, 2))
+        hits = [self.listed_hits[0]] * 2
+        for entries in ((repeated,), (first, self.entry)):
+            with self.subTest(entries=entries):
+                with self.assertRaises(AssertionError) as ctx:
+                    apply_scan_exceptions(hits + self.listed_hits[1:], entries, self.today)
+                self.assertEqual(
+                    str(ctx.exception), f"{self.entry.path} ({self.entry.rule}): duplicate active exception site at line 2"
+                )
+
+    def test_distinct_active_sites_in_separate_entries_are_consumed(self) -> None:
+        """Separate active entries can cover different lines in the same file."""
+        first = dataclasses.replace(self.entry, sites=(2,))
+        second = dataclasses.replace(self.entry, sites=(3,))
+        self.assertEqual(apply_scan_exceptions(self.listed_hits, (first, second), self.today), [])
+
     def test_exception_does_not_consume_sites_before_entry(self) -> None:
         """The three tracked findings remain on the day before the exception begins."""
         entry, = TRACKED_SCAN_EXCEPTIONS
@@ -2369,6 +2544,7 @@ class ScanExceptionTests(unittest.TestCase):
         )
 
 
+@unittest.skipUnless(supervised_scan_supported(), SUPERVISED_SCAN_SKIP_REASON)
 class RepoTests(unittest.TestCase):
     """Git-tracked Python files satisfy the '$' anchor rule with declared exceptions."""
 
