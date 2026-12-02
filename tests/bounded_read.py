@@ -1,6 +1,11 @@
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""Bounded UTF-8 file read helper with an explicit deadline and byte ceiling."""
+"""Read UTF-8 within an explicit deadline and byte ceiling.
+
+A killed reader that exhausts synchronous cleanup is handed to one daemon for
+a bounded number of additional wait attempts. A cleanup timeout or interrupt
+is propagated after the handoff.
+"""
 
 from __future__ import annotations
 
@@ -8,10 +13,12 @@ import errno
 import pathlib
 import subprocess
 import sys
+from threading import Thread
 
 DEFAULT_DEADLINE_S = 10.0
 DEFAULT_MAX_BYTES = 1024 * 1024
 REAP_DEADLINE_S = 5.0
+LATE_REAP_ATTEMPTS = 3
 
 # Child status 2 is a non-regular file, 3 is another OS error, and 4 is a value error.
 _READER = """\
@@ -67,13 +74,22 @@ except ValueError as error:
 """
 
 
+def _late_reap(reader: subprocess.Popen[bytes]) -> None:
+    """Try to reap a killed reader until a wait succeeds or the attempt limit is reached."""
+    for _ in range(LATE_REAP_ATTEMPTS):
+        try:
+            reader.wait(timeout=REAP_DEADLINE_S)
+        except subprocess.TimeoutExpired:
+            continue
+        return
+
+
 def _reap_reader(reader: subprocess.Popen[bytes], path: pathlib.Path) -> None:
     """Wait for a killed reader, then drain its pipes, with one retry for a failed wait.
 
     A cleanup timeout raises TimeoutError with the PID. If the first wait was
     interrupted, KeyboardInterrupt takes precedence over a retry timeout.
-    CPython 3.15.2 retains an unwaited POSIX reader for a later Popen call to
-    reap when it is waitable (Lib/subprocess.py:350, :1006, :1306).
+    Hand any reader still waiting for an exit status to one daemon.
     """
     try:
         try:
@@ -84,16 +100,15 @@ def _reap_reader(reader: subprocess.Popen[bytes], path: pathlib.Path) -> None:
             try:
                 reader.wait(timeout=REAP_DEADLINE_S)
             except subprocess.TimeoutExpired:
-                pass  # Preserve the interrupt; the finally block retains the reader.
+                pass  # Preserve the interrupt and let the daemon retry.
             raise
         # On Windows this also joins the pipe reader threads after the child exits.
         reader.communicate(timeout=REAP_DEADLINE_S)
     except subprocess.TimeoutExpired as error:
         raise TimeoutError(f"{path.name}: reader PID {reader.pid} cleanup exceeded {REAP_DEADLINE_S} s") from error
     finally:
-        active = getattr(subprocess, "_active", None)
-        if reader.returncode is None and active is not None:
-            active.append(reader)
+        if reader.returncode is None:
+            Thread(target=_late_reap, args=(reader,), daemon=True).start()
 
 
 def _communicate_reader(

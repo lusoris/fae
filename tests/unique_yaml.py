@@ -1,9 +1,20 @@
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""Shared safe YAML loader for workflow checks."""
+"""Load workflow YAML with bounded depth and collections, unique keys, and an allow-list of tags.
+
+Known limits. Anchors, aliases and YAML 1.1 merge keys are refused. Plain
+untagged scalars must agree in tag and value between the configured PyYAML
+loader and the YAML 1.2 core schema. The configured loader preserves YAML 1.2
+boolean spellings and treats untagged dates as strings. The schema used by
+GitHub Actions is unverified.
+
+YAML 1.2.2 (2021-10-01), section 10.3.2, Tag Resolution:
+https://yaml.org/spec/1.2.2/#1032-tag-resolution
+"""
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Hashable
 
@@ -22,7 +33,16 @@ MAX_DEPTH = 64
 TAG_PREFIX = "tag:yaml.org,2002:"
 BOOL_TAG = TAG_PREFIX + "bool"
 MERGE_TAG = TAG_PREFIX + "merge"
-BOOL_SPELLING = re.compile(r"^(?:true|True|TRUE|false|False|FALSE)\Z")
+BOOL_SPELLING = re.compile(r"(?:true|True|TRUE|false|False|FALSE)\Z")
+CORE_NULLS = frozenset(("", "~", "null", "Null", "NULL"))
+CORE_INTS = (
+    (re.compile(r"[-+]?[0-9]+"), 10),
+    (re.compile(r"0o[0-7]+"), 8),
+    (re.compile(r"0x[0-9a-fA-F]+"), 16),
+)
+CORE_FLOAT = re.compile(r"[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?")
+CORE_FLOAT_SPECIAL = re.compile(r"[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)")
+FLOAT_TAG = TAG_PREFIX + "float"
 
 _BaseConstructorError = yaml.constructor.ConstructorError if yaml is not None else ValueError
 _BaseSafeLoader = yaml.SafeLoader if yaml is not None else object
@@ -49,8 +69,43 @@ def _check_sequence_size(node: yaml.SequenceNode) -> None:
         )
 
 
+def _core_scalar(value: str) -> tuple[str, object]:
+    """Resolve a plain scalar using the YAML 1.2 core schema."""
+    if value in CORE_NULLS:
+        return TAG_PREFIX + "null", None
+    if BOOL_SPELLING.fullmatch(value):
+        return BOOL_TAG, value.lower() == "true"
+    for pattern, base in CORE_INTS:
+        if pattern.fullmatch(value):
+            return TAG_PREFIX + "int", int(value, base)
+    if CORE_FLOAT.fullmatch(value):
+        return FLOAT_TAG, float(value)
+    if CORE_FLOAT_SPECIAL.fullmatch(value):
+        return FLOAT_TAG, float(value.replace(".", "", 1))
+    return TAG_PREFIX + "str", value
+
+
+def _agrees_with_core(loader: _UniqueKeyLoader, node: yaml.ScalarNode) -> bool:
+    """Compare the configured PyYAML tag and scalar value with the core reading."""
+    tag, expected = _core_scalar(node.value)
+    if node.tag != tag:
+        return False
+    actual = loader.yaml_constructors[tag](loader, node)
+    return actual == expected or (tag == FLOAT_TAG and math.isnan(actual) and math.isnan(expected))
+
+
 class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
     """PyYAML `SafeLoader` with bounded collections, unique keys, and YAML 1.2 boolean spellings."""
+
+    def compose_scalar_node(self, anchor: str | None) -> yaml.ScalarNode:
+        """Check plain untagged scalars, leaving merge keys to the merge-key diagnostic."""
+        event = self.peek_event()
+        node = super().compose_scalar_node(anchor)
+        if event.tag is None and event.implicit[0] and node.tag != MERGE_TAG:
+            if not _agrees_with_core(self, node):
+                line = node.start_mark.line + 1
+                raise YAMLError(f"plain YAML scalar {node.value!r} disagrees with YAML 1.2 core at line {line}")
+        return node
 
     def construct_object(self, node: yaml.Node, deep: bool = False) -> object:
         """Check the tag and node kind before dispatching to a PyYAML constructor."""
@@ -127,7 +182,7 @@ if yaml is not None:
 
 
 def _check_depth(text: str) -> None:
-    """Bound collection depth from parser events before PyYAML's recursive composer runs."""
+    """Bound collection depth and reject aliases and anchors before composing."""
     starts = (yaml.MappingStartEvent, yaml.SequenceStartEvent)
     ends = (yaml.MappingEndEvent, yaml.SequenceEndEvent)
     # Allow stream/document markers and up to four events per source character.
@@ -136,6 +191,10 @@ def _check_depth(text: str) -> None:
     for count, event in enumerate(yaml.parse(text, Loader=_UniqueKeyLoader), 1):
         if count > event_limit:
             raise YAMLError("YAML parse event limit exceeded")
+        if isinstance(event, yaml.AliasEvent):
+            raise YAMLError(f"YAML aliases are unsupported at line {event.start_mark.line + 1}")
+        if getattr(event, "anchor", None) is not None:
+            raise YAMLError(f"YAML anchors are unsupported at line {event.start_mark.line + 1}")
         if isinstance(event, starts):
             depth += 1
             if depth > MAX_DEPTH:
