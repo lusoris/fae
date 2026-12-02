@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Load workflow YAML with bounded depth and collections, unique keys, and an allow-list of tags.
 
-Check event limits while composing a single parse of the document.
+Check event limits and explicit collection tags while composing a single
+parse of the document. Treat all float NaN keys in a mapping as duplicates
+of one another, preserving a lone NaN key in the result.
 
 Known limits. Anchors, aliases, the explicit non-specific tag `!` and YAML
 1.1 merge keys are refused. Plain untagged scalars must agree in tag and
@@ -48,6 +50,7 @@ CORE_FLOAT = re.compile(r"[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]
 CORE_FLOAT_SPECIAL = re.compile(r"[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)")
 FLOAT_TAG = TAG_PREFIX + "float"
 SIGNED_LEADING_DOT = re.compile(r"[-+]\.[0-9]+(?:[eE][-+][0-9]+)?\Z")
+_NAN_KEY = object()
 
 _BaseConstructorError = yaml.constructor.ConstructorError if yaml is not None else ValueError
 _BaseSafeLoader = yaml.SafeLoader if yaml is not None else object
@@ -99,6 +102,17 @@ def _agrees_with_core(loader: _UniqueKeyLoader, node: yaml.ScalarNode) -> bool:
     return actual == expected or (tag == FLOAT_TAG and math.isnan(actual) and math.isnan(expected))
 
 
+def _check_tag_kind(tag: str, actual: type[yaml.Node], mark: yaml.Mark) -> None:
+    """Refuse a tag outside the allow-list or attached to the wrong node kind."""
+    expected = NODE_KINDS.get(tag)
+    if expected is None:
+        raise yaml.constructor.ConstructorError(None, None, f"unsupported YAML tag {tag!r}", mark)
+    if actual is not expected:
+        raise yaml.constructor.ConstructorError(
+            None, None, f"expected a {expected.id} node, but found {actual.id}", mark
+        )
+
+
 class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
     """PyYAML `SafeLoader` with event and collection bounds and strict key and scalar checks."""
 
@@ -124,6 +138,9 @@ class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
         if getattr(event, "tag", None) == "!":
             raise YAMLError(f"explicit non-specific tag ! is unsupported at line {event.start_mark.line + 1}")
         if isinstance(event, (yaml.MappingStartEvent, yaml.SequenceStartEvent)):
+            if event.tag is not None:
+                kind = yaml.MappingNode if isinstance(event, yaml.MappingStartEvent) else yaml.SequenceNode
+                _check_tag_kind(event.tag, kind, event.start_mark)
             self._depth += 1
             if self._depth > MAX_DEPTH:
                 raise YAMLError(f"YAML collection depth exceeds {MAX_DEPTH}")
@@ -143,15 +160,7 @@ class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
 
     def construct_object(self, node: yaml.Node, deep: bool = False) -> object:
         """Check the tag and node kind before dispatching to a PyYAML constructor."""
-        kind = NODE_KINDS.get(node.tag)
-        if kind is None:
-            raise yaml.constructor.ConstructorError(
-                None, None, f"unsupported YAML tag {node.tag!r}", node.start_mark
-            )
-        if not isinstance(node, kind):
-            raise yaml.constructor.ConstructorError(
-                None, None, f"expected a {kind.id} node, but found {node.id}", node.start_mark
-            )
+        _check_tag_kind(node.tag, type(node), node.start_mark)
         return super().construct_object(node, deep=deep)
 
     def construct_sequence(self, node: yaml.Node, deep: bool = False) -> list[object]:
@@ -185,7 +194,8 @@ class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
                 raise yaml.constructor.ConstructorError(
                     "while constructing a mapping", node.start_mark, "found unhashable key", key_node.start_mark
                 )
-            typed_key = (type(key), key)
+            comparable = _NAN_KEY if isinstance(key, float) and math.isnan(key) else key
+            typed_key = (type(key), comparable)
             if typed_key in seen or key in mapping:
                 raise DuplicateKeyError(
                     "while constructing a mapping", node.start_mark, f"found duplicate key {key!r}", key_node.start_mark

@@ -288,6 +288,47 @@ class GroupOracleTest(unittest.TestCase):
                 self.assertEqual(group_faults(f"v: {source}", "tag.yml"),
                                  [f"tag.yml: invalid YAML: unsupported YAML tag {full_tag!r}"])
 
+    def test_collection_tags_are_checked_before_child_scalar_construction(self) -> None:
+        """Only a collection with a valid tag reaches its integer child."""
+        constructors = unique_yaml._UniqueKeyLoader.yaml_constructors
+        integer = unique_yaml.TAG_PREFIX + "int"
+        cases = (
+            ("!!seq [1]", [1], None),
+            ("!!map {n: 1}", {"n": 1}, None),
+            ("!local [1]", None, "unsupported YAML tag '!local'"),
+            ("!local {n: 1}", None, "unsupported YAML tag '!local'"),
+            ("!!map [1]", None, "expected a mapping node, but found sequence"),
+        )
+        for value, expected, problem in cases:
+            with self.subTest(value=value), mock.patch.dict(constructors):
+                construct_int = mock.Mock(wraps=constructors[integer])
+                constructors[integer] = construct_int
+                if problem is None:
+                    self.assertEqual(load_unique_yaml(f"v: {value}"), {"v": expected})
+                    self.assertGreater(construct_int.call_count, 0)
+                else:
+                    with self.assertRaises(YAMLError) as raised:
+                        load_unique_yaml(f"v: {value}")
+                    self.assertEqual(raised.exception.problem, problem)
+                    self.assertEqual(raised.exception.problem_mark.line + 1, 1)
+                    construct_int.assert_not_called()
+
+    def test_float_nan_keys_are_compared_for_duplicates(self) -> None:
+        """Keep a single float NaN key distinct from the string nan and refuse a second float NaN."""
+        mapping = load_unique_yaml("{!!float nan: first, nan: text}")
+        first, second = mapping
+        self.assertTrue(math.isnan(first))
+        self.assertEqual(mapping[first], "first")
+        self.assertEqual(second, "nan")
+        self.assertEqual(mapping[second], "text")
+        for source, line in (("{!!float nan: first, !!float nan: second}", 1),
+                             (".nan: first\n!!float NaN: second\n", 2)):
+            with self.subTest(source=source):
+                with self.assertRaises(unique_yaml.DuplicateKeyError) as raised:
+                    load_unique_yaml(source)
+                self.assertEqual(raised.exception.problem, "found duplicate key nan")
+                self.assertEqual(raised.exception.problem_mark.line + 1, line)
+
     def test_loader_refuses_explicit_non_specific_tags_on_all_nodes(self) -> None:
         """Refuse explicit ! on scalar keys, scalar values, sequences and mappings."""
         cases = (("{'010': first, ! 010: second}", 1), ("v:\n  ! plain", 2),
@@ -427,7 +468,7 @@ class BoundedReadTest(unittest.TestCase):
         reader.communicate.side_effect = [subprocess.TimeoutExpired("reader", 1), (b"", b"")]
         return reader
 
-    def _late_threads(self, threads: list[threading.Thread]):
+    def _reaper_threads(self, threads: list[threading.Thread], namespace: dict | None = None):
         """Capture real reaper threads so each test can join its own handoff."""
         def capture(**kwargs) -> threading.Thread:
             """Record the daemon and return it for the helper to start."""
@@ -435,9 +476,11 @@ class BoundedReadTest(unittest.TestCase):
             threads.append(thread)
             return thread
 
-        return mock.patch.object(bounded_read, "Thread", side_effect=capture, create=True)
+        if namespace is None:
+            namespace = vars(bounded_read)
+        return mock.patch.dict(namespace, {"Thread": mock.Mock(side_effect=capture)})
 
-    def _join_late_thread(self, threads: list[threading.Thread]) -> None:
+    def _join_reaper(self, threads: list[threading.Thread]) -> None:
         """Wait within a deadline for the single daemon started for the reader."""
         self.assertEqual(len(threads), 1)
         thread = threads[0]
@@ -445,10 +488,41 @@ class BoundedReadTest(unittest.TestCase):
         thread.join(timeout=5)
         self.assertFalse(thread.is_alive())
 
+    def _run_captured_reaper(self, thread_kwargs: dict) -> None:
+        """Run the captured target with an immediate handoff deadline."""
+        self.assertTrue(thread_kwargs["daemon"])
+        handoff, _ = thread_kwargs["args"]
+        thread_kwargs["target"](handoff, 0)
+
+    def test_reaper_start_failure_prevents_spawn_and_returns_last_slot(self) -> None:
+        """A failed reaper start raises before spawning a child and releases the final available slot."""
+        module = runpy.run_module(bounded_read.__name__, run_name="_isolated_bounded_read")
+        read = module["read_text_within"]
+        slots = module["_READER_SLOTS"]
+        for _ in range(module["MAX_OUTSTANDING_READERS"] - 1):
+            self.assertTrue(slots.acquire(timeout=0))
+        reader = self._stalled_reader()
+        reader.wait.side_effect = subprocess.TimeoutExpired("reader", 5)
+        with (
+            mock.patch.dict(read.__globals__, {"Thread": mock.Mock(
+                return_value=mock.Mock(start=mock.Mock(side_effect=RuntimeError("can't start new thread"))),
+            )}),
+            mock.patch.object(subprocess, "Popen", return_value=reader) as popen,
+            self.assertRaises(RuntimeError) as raised,
+        ):
+            read(pathlib.Path("workflow.yml"), deadline_s=0)
+        self.assertEqual(str(raised.exception), "can't start new thread")
+        with self.subTest("child was never spawned"):
+            popen.assert_not_called()
+        with self.subTest("slot was returned"):
+            self.assertTrue(slots.acquire(timeout=0))
+
     def test_outstanding_reader_bound_and_reaper_slot_reuse(self) -> None:
         """Admit eight stalled readers, refuse the ninth, then reuse a reaped reader's slot."""
-        bound = 8
-        slots = threading.BoundedSemaphore(bound)
+        module = runpy.run_module(bounded_read.__name__, run_name="_isolated_bounded_read")
+        read = module["read_text_within"]
+        bound = module["MAX_OUTSTANDING_READERS"]
+        self.assertEqual(bound, 8)
         stalled = [self._stalled_reader() for _ in range(bound)]
         for reader in stalled:
             reader.wait.side_effect = [subprocess.TimeoutExpired("reader", 5)] * 2 + [1]
@@ -457,29 +531,31 @@ class BoundedReadTest(unittest.TestCase):
         completed.communicate.side_effect = None
         completed.communicate.return_value = (b"ok", b"")
         path = pathlib.Path("workflow.yml")
+        thread = mock.Mock()
         with (
-            mock.patch.object(bounded_read, "_READER_SLOTS", slots, create=True),
-            mock.patch.object(bounded_read, "Thread") as thread,
+            mock.patch.dict(read.__globals__, {"Thread": thread}),
             mock.patch.object(
                 subprocess, "Popen", side_effect=[*stalled, completed, OSError("planted spawn failure"), completed],
             ) as popen,
         ):
             for _ in range(bound):
                 with self.assertRaises(TimeoutError) as raised:
-                    bounded_read.read_text_within(path, deadline_s=0)
+                    read(path, deadline_s=0)
                 self.assertEqual(str(raised.exception), "workflow.yml: reader PID 2468 cleanup exceeded 5.0 s")
             self.assertEqual(thread.call_count, bound)
             with self.assertRaises(TimeoutError) as raised:
-                bounded_read.read_text_within(path, deadline_s=0)
+                read(path, deadline_s=0)
             self.assertEqual(str(raised.exception), "workflow.yml: timed out waiting for a reader slot (limit 8)")
             self.assertEqual(popen.call_count, bound)
-            handoff = thread.call_args_list[0].kwargs
-            handoff["target"](*handoff.get("args", ()))
-            self.assertEqual(bounded_read.read_text_within(path, deadline_s=0), "ok")
+            self._run_captured_reaper(thread.call_args_list[0].kwargs)
+            self.assertEqual(read(path, deadline_s=0), "ok")
+            self._run_captured_reaper(thread.call_args.kwargs)
             with self.assertRaises(OSError) as raised:
-                bounded_read.read_text_within(path, deadline_s=0)
+                read(path, deadline_s=0)
             self.assertEqual(str(raised.exception), "planted spawn failure")
-            self.assertEqual(bounded_read.read_text_within(path, deadline_s=0), "ok")
+            self._run_captured_reaper(thread.call_args.kwargs)
+            self.assertEqual(read(path, deadline_s=0), "ok")
+            self._run_captured_reaper(thread.call_args.kwargs)
             self.assertEqual(popen.call_count, bound + 3)
 
     def test_cleanup_retries_wait_after_a_timeout(self) -> None:
@@ -495,11 +571,11 @@ class BoundedReadTest(unittest.TestCase):
 
         reader.wait.side_effect = wait
         threads = []
-        with self._late_threads(threads), mock.patch.object(subprocess, "Popen", return_value=reader):
+        with self._reaper_threads(threads), mock.patch.object(subprocess, "Popen", return_value=reader):
             with self.assertRaises(TimeoutError) as raised:
                 bounded_read.read_text_within(pathlib.Path("workflow.yml"), deadline_s=1)
+            self._join_reaper(threads)
         self.assertEqual(str(raised.exception), "workflow.yml: read did not finish within 1 s")
-        self.assertEqual(threads, [])
         deadline = bounded_read.REAP_DEADLINE_S
         self.assertEqual(reader.method_calls, [
             mock.call.communicate(timeout=1), mock.call.kill(),
@@ -508,57 +584,92 @@ class BoundedReadTest(unittest.TestCase):
         ])
 
     def test_cleanup_wait_timeout_names_pid_and_reaps_reader_in_daemon(self) -> None:
-        """Two exhausted waits report the PID and the daemon reaps with one blocking wait."""
+        """Two exhausted waits report the PID before the real daemon returns the last slot."""
+        module = runpy.run_module(bounded_read.__name__, run_name="_isolated_bounded_read")
+        read = module["read_text_within"]
+        slots = module["_READER_SLOTS"]
+        for _ in range(module["MAX_OUTSTANDING_READERS"] - 1):
+            self.assertTrue(slots.acquire(timeout=0))
         reader = self._stalled_reader()
+        deadline = module["REAP_DEADLINE_S"]
+        final_deadline = module["FINAL_REAP_DEADLINE_S"]
 
-        def wait(timeout: float | None = None) -> int:
-            """Set the exit status only when the daemon makes its blocking wait."""
-            if timeout is not None:
+        def wait(timeout: float) -> int:
+            """Set the exit status only during the daemon's final wait."""
+            if timeout == deadline:
                 raise subprocess.TimeoutExpired("reader", timeout)
             reader.returncode = 1
             return reader.returncode
 
         reader.wait.side_effect = wait
         threads = []
-        with self._late_threads(threads), mock.patch.object(subprocess, "Popen", return_value=reader):
+        with self._reaper_threads(threads, read.__globals__), mock.patch.object(subprocess, "Popen", return_value=reader):
             with self.assertRaises(TimeoutError) as raised:
-                bounded_read.read_text_within(pathlib.Path("workflow.yml"), deadline_s=1)
-            self._join_late_thread(threads)
+                read(pathlib.Path("workflow.yml"), deadline_s=1)
+            self._join_reaper(threads)
         self.assertEqual(str(raised.exception), "workflow.yml: reader PID 2468 cleanup exceeded 5.0 s")
         reader.kill.assert_called_once_with()
-        self.assertEqual(reader.wait.call_args_list, [mock.call(timeout=bounded_read.REAP_DEADLINE_S)] * 2 + [mock.call()])
+        self.assertEqual(reader.wait.call_args_list, [mock.call(timeout=deadline)] * 2 + [mock.call(timeout=final_deadline)])
         self.assertEqual(reader.returncode, 1)
         reader.stdout.close.assert_called_once_with()
         reader.stderr.close.assert_called_once_with()
+        self.assertTrue(slots.acquire(timeout=0))
 
     def test_cleanup_timeout_reaches_caller_before_daemon_reaps(self) -> None:
-        """The caller receives the timeout while the test still controls the reader's exit."""
+        """Check the timeout before running the captured handoff without a scheduling deadline."""
         reader = self._stalled_reader()
-        release = threading.Event()
-        caller = threading.current_thread()
+        deadline = bounded_read.REAP_DEADLINE_S
+        final_deadline = bounded_read.FINAL_REAP_DEADLINE_S
 
-        def wait(timeout: float | None = None) -> int:
-            """Exhaust bounded waits and let only the daemon wait for the test to release it."""
-            if timeout is not None:
+        def wait(timeout: float) -> int:
+            """Record the reader exit only on the final wait."""
+            if timeout == deadline:
                 raise subprocess.TimeoutExpired("reader", timeout)
-            self.assertIsNot(threading.current_thread(), caller)
-            self.assertTrue(release.wait(timeout=5.0))
+            self.assertEqual(timeout, final_deadline)
             reader.returncode = 1
             return reader.returncode
 
         reader.wait.side_effect = wait
-        threads = []
-        with self._late_threads(threads), mock.patch.object(subprocess, "Popen", return_value=reader):
-            try:
-                with self.assertRaises(TimeoutError) as raised:
-                    bounded_read.read_text_within(pathlib.Path("workflow.yml"), deadline_s=1)
-                self.assertEqual(str(raised.exception), "workflow.yml: reader PID 2468 cleanup exceeded 5.0 s")
-                self.assertIsNone(reader.returncode)
-            finally:
-                release.set()
-        self._join_late_thread(threads)
-        self.assertEqual(reader.wait.call_args_list, [mock.call(timeout=bounded_read.REAP_DEADLINE_S)] * 2 + [mock.call()])
+        with mock.patch.object(bounded_read, "Thread") as thread, mock.patch.object(subprocess, "Popen", return_value=reader):
+            with self.assertRaises(TimeoutError) as raised:
+                bounded_read.read_text_within(pathlib.Path("workflow.yml"), deadline_s=1)
+            self.assertEqual(str(raised.exception), "workflow.yml: reader PID 2468 cleanup exceeded 5.0 s")
+            self.assertIsNone(reader.returncode)
+            self.assertEqual(reader.wait.call_args_list, [mock.call(timeout=deadline)] * 2)
+            thread.return_value.start.assert_called_once_with()
+            self._run_captured_reaper(thread.call_args.kwargs)
+        self.assertEqual(reader.wait.call_args_list[-1], mock.call(timeout=final_deadline))
         self.assertEqual(reader.returncode, 1)
+
+    def test_expired_reaper_handoff_preserves_timeout_and_checks_final_reap(self) -> None:
+        """Expire the handoff during spawn and return the slot only after successful cleanup."""
+        for final_status in (1, subprocess.TimeoutExpired("reader", 60), OSError("planted final wait failure")):
+            with self.subTest(final_status=final_status):
+                module = runpy.run_module(bounded_read.__name__, run_name="_isolated_bounded_read")
+                read = module["read_text_within"]
+                slots = module["_READER_SLOTS"]
+                for _ in range(module["MAX_OUTSTANDING_READERS"] - 1):
+                    self.assertTrue(slots.acquire(timeout=0))
+                reader = self._stalled_reader()
+                reader.wait.side_effect = [subprocess.TimeoutExpired("reader", 5)] * 2 + [final_status]
+                thread = mock.Mock()
+
+                def spawn(*args, **kwargs) -> mock.Mock:
+                    """Expire the reaper's empty handoff immediately before returning the child."""
+                    handoff = thread.call_args.kwargs
+                    queue, _ = handoff["args"]
+                    handoff["target"](queue, 0)
+                    return reader
+
+                with (
+                    mock.patch.dict(read.__globals__, {"Thread": thread}),
+                    mock.patch.object(subprocess, "Popen", side_effect=spawn),
+                    self.assertRaises(TimeoutError) as raised,
+                ):
+                    read(pathlib.Path("workflow.yml"), deadline_s=0)
+                self.assertEqual(str(raised.exception), "workflow.yml: reader PID 2468 cleanup exceeded 5.0 s")
+                self.assertEqual(reader.wait.call_args_list[-1], mock.call(timeout=module["FINAL_REAP_DEADLINE_S"]))
+                self.assertEqual(slots.acquire(timeout=0), final_status == 1)
 
     def test_interrupt_during_cleanup_wait_propagates_after_retry(self) -> None:
         """A cleanup interrupt takes precedence and a timed-out retry leaves the reader to the daemon."""
@@ -567,13 +678,17 @@ class BoundedReadTest(unittest.TestCase):
         interrupt = KeyboardInterrupt("cleanup wait")
         reader.wait.side_effect = [interrupt, subprocess.TimeoutExpired("reader", 5), 1]
         threads = []
-        with self._late_threads(threads), mock.patch.object(subprocess, "Popen", return_value=reader):
+        with self._reaper_threads(threads), mock.patch.object(subprocess, "Popen", return_value=reader):
             with self.assertRaises(KeyboardInterrupt) as raised:
                 bounded_read.read_text_within(pathlib.Path("workflow.yml"), deadline_s=1)
-            self._join_late_thread(threads)
+            self._join_reaper(threads)
         self.assertIs(raised.exception, interrupt)
         self.assertEqual(str(raised.exception), "cleanup wait")
-        self.assertEqual(reader.wait.call_args_list, [mock.call(timeout=bounded_read.REAP_DEADLINE_S)] * 2 + [mock.call()])
+        self.assertEqual(reader.wait.call_args_list, [
+            mock.call(timeout=bounded_read.REAP_DEADLINE_S),
+            mock.call(timeout=bounded_read.REAP_DEADLINE_S),
+            mock.call(timeout=bounded_read.FINAL_REAP_DEADLINE_S),
+        ])
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "FIFO regression requires os.mkfifo")
     def test_fifo_is_refused_without_leaving_the_reader_alive(self) -> None:

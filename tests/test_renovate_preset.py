@@ -10,8 +10,9 @@ that follows the git ref-name rules. The local> form is refused: Renovate looks 
 local preset up on the platform it runs against, which is GitHub only when the
 repository is renovated on GitHub.
 
-The read deadline test uses a child waiting on an unset event. The separate
-non-regular file replay uses a FIFO where the platform supports `os.mkfifo`.
+The read deadline test starts a child whose wait on an unset event outlasts
+the read deadline. The non-regular file replay uses a FIFO where the platform
+supports `os.mkfifo`.
 """
 import json
 import os
@@ -129,7 +130,7 @@ class Negative(unittest.TestCase):
     def test_read_past_the_deadline_is_an_error(self) -> None:
         """Kill and reap a child waiting on an unset event before reporting the read timeout."""
         with (
-            mock.patch.object(bounded_read, "_READER", "import threading; threading.Event().wait()"),
+            mock.patch.object(bounded_read, "_READER", "import threading; threading.Event().wait(timeout=60)"),
             mock.patch.object(subprocess.Popen, "communicate", autospec=True,
                               side_effect=subprocess.Popen.communicate) as communicate,
             mock.patch.object(subprocess.Popen, "kill", autospec=True, side_effect=subprocess.Popen.kill) as kill,

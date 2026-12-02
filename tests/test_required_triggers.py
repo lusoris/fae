@@ -14,14 +14,19 @@ Require the following decoded workflow-level group template:
 ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha || github.run_id }}
 The checker compares context paths case-insensitively and ignores whitespace
 at the edges of each span's inner text and around `||`. A `concurrency` key
-on any job is a fault.
+on any job is a fault for workflows holding required checks. Among workflows
+using the template, compare effective workflow names with casefold. The effective
+name is the top-level string name or the repository-relative workflow path.
 
 Known limits. The group checker fails closed for every other shape, including
 scalar concurrency shorthand, another literal separator, literal prefixes
 or suffixes, a bare head SHA, a fallback outside the head SHA span, and
 different span orders or counts. It also refuses other contexts, bracket-index
 paths, whitespace inside dotted paths, other operators, expression literals
-and functions such as `format(...)`. Matrix jobs need an explicit name key.
+and functions such as `format(...)`. A job can receive credit only if its ID
+is a string, its value is a mapping with no `uses` key, its `strategy`
+is absent or a mapping, its `strategy.matrix` is absent or a mapping, and
+its `name` is absent or a string. Matrix jobs need an explicit name key.
 Job names support literal matrix axes and include entries, with no exclusions
 or dynamic values. Names with matrix references require at least one row,
 and every row must supply every referenced key. Branch coverage credits
@@ -50,9 +55,9 @@ except ModuleNotFoundError:  # pragma: no cover
     from tests.unique_yaml import MAX_DEPTH, MAX_NODES, DuplicateKeyError, YAMLError, load_unique_yaml, yaml  # type: ignore[no-redef]
 
 try:
-    from test_workflow_pins import MAX_LINES, ROOT, workflow_files
+    from test_workflow_pins import MAX_FILES, MAX_LINES, ROOT, WORKFLOWS, workflow_files
 except ModuleNotFoundError:  # pragma: no cover
-    from tests.test_workflow_pins import MAX_LINES, ROOT, workflow_files  # type: ignore[no-redef]
+    from tests.test_workflow_pins import MAX_FILES, MAX_LINES, ROOT, WORKFLOWS, workflow_files  # type: ignore[no-redef]
 
 RULESET = ROOT / ".github" / "rulesets" / "main.json"
 INCLUDE = re.compile(r"refs/heads/(?P<branch>[A-Za-z0-9_.*/-]+)")
@@ -152,10 +157,8 @@ def _matrix_key(key: object) -> str:
     return key.lower()
 
 
-def _matrix_inputs(matrix: object) -> tuple[dict, list[dict]]:
+def _matrix_inputs(matrix: dict) -> tuple[dict, list[dict]]:
     """Decode literal axes and include rows, rejecting exclude and dynamic values."""
-    if not isinstance(matrix, dict):
-        raise ValueError("matrix must be a mapping")
     axes = {}
     includes = []
     keys = set()
@@ -179,7 +182,7 @@ def _matrix_inputs(matrix: object) -> tuple[dict, list[dict]]:
     return axes, includes
 
 
-def _matrix_rows(matrix: object) -> list[dict]:
+def _matrix_rows(matrix: dict) -> list[dict]:
     """Return at most 256 literal rows, applying each include against the original axes."""
     axes, includes = _matrix_inputs(matrix)
     if math.prod(map(len, axes.values())) > MAX_MATRIX_JOBS or len(includes) > MAX_MATRIX_JOBS:
@@ -229,29 +232,45 @@ def name_pattern(name: str, rows: list[dict]) -> re.Pattern[str]:
     return re.compile(r"\A(?:" + "|".join(re.escape(candidate) for candidate in sorted(candidates)) + r")\Z")
 
 
+def _job_shape_fault(workflow: str, job_id: object, job: object) -> str | None:
+    """Return the first fault that prevents credit, naming the workflow and job."""
+    location = f"{workflow}: jobs.{job_id}"
+    if not isinstance(job_id, str):
+        return f"{location}: job ID must be a string"
+    if not isinstance(job, dict):
+        return f"{location}: job must be a mapping"
+    if "uses" in job:
+        return f"{location}: a reusable workflow's published name includes the called job, which this check cannot resolve"
+    strategy = job.get("strategy", {})
+    if not isinstance(strategy, dict):
+        return f"{location}: strategy must be a mapping to inspect it"
+    if "matrix" in strategy and not isinstance(strategy["matrix"], dict):
+        return f"{location}: strategy.matrix must be a mapping to inspect it"
+    if "name" in job and not isinstance(job["name"], str):
+        return f"{location}: name must be a string. Quote it"
+    if "matrix" in strategy and "name" not in job:
+        return f"{location}: a matrix job needs an explicit name"
+    return None
+
+
 def _job_patterns_and_faults(document: object, name: str = "<workflow>") -> tuple[list[re.Pattern[str]], list[str]]:
-    """Return check patterns and diagnostics for jobs with a matrix and no name key."""
+    """Return patterns from eligible jobs and one diagnostic per unsupported job shape."""
     jobs = document.get("jobs") if isinstance(document, dict) else None
     if not isinstance(jobs, dict):
         return [], []
     patterns = []
     faults = []
     for job_id, job in jobs.items():
-        if not isinstance(job, dict):
+        fault = _job_shape_fault(name, job_id, job)
+        if fault is not None:
+            faults.append(fault)
             continue
-        strategy = job.get("strategy")
-        has_matrix = isinstance(strategy, dict) and "matrix" in strategy
-        if has_matrix and "name" not in job:
-            faults.append(f"{name}: jobs.{job_id}: a matrix job needs an explicit name")
-            continue
-        if not isinstance(job_id, str):
-            continue
-        job_name = job.get("name")
         try:
-            rows = _matrix_rows(strategy["matrix"]) if has_matrix else []
-            if isinstance(job_name, str):
-                patterns.append(name_pattern(job_name, rows))
-            elif "name" not in job:
+            if "name" in job:
+                matrix = job.get("strategy", {}).get("matrix")
+                rows = _matrix_rows(matrix) if matrix is not None else []
+                patterns.append(name_pattern(job["name"], rows))
+            else:
                 patterns.append(re.compile(r"\A" + re.escape(job_id) + r"\Z"))
         except MissingMatrixKeyError as error:
             raise MissingMatrixKeyError(f"job {job_id}: {error}") from error
@@ -418,6 +437,51 @@ def trigger_and_group_faults(text: str, branches: list[str], name: str) -> list[
     return faults or (_trigger_faults(document, branches, name) + _group_faults(document, name))
 
 
+def _workflow_group_name(document: object, filename: str) -> str | None:
+    """Return the casefolded workflow name if its top-level group uses the template."""
+    if not isinstance(document, dict) or _concurrency_faults(document.get("concurrency"), filename):
+        return None
+    name = document.get("name")
+    if not isinstance(name, str):
+        name = (WORKFLOWS.relative_to(ROOT) / filename).as_posix()
+    return name.casefold()
+
+
+def required_workflow_faults(workflows: dict[str, str], branches: list[str], contexts: list[str]) -> list[str]:
+    """Check workflow texts keyed by filename for required check coverage and group collisions."""
+    if len(workflows) > MAX_FILES:
+        raise ValueError(f"{len(workflows)} workflow files, more than the bound of {MAX_FILES}")
+    held: set[str] = set()
+    faults: list[str] = []
+    group_owners: dict[str, list[str]] = {}
+    for filename, text in sorted(workflows.items()):
+        document, parse_faults = _parse_workflow(text, filename)
+        if parse_faults:
+            faults.extend(parse_faults)
+            continue
+        group_name = _workflow_group_name(document, filename)
+        if group_name is not None:
+            owners = group_owners.setdefault(group_name, [])
+            for other in owners:
+                faults.append(f"{other} and {filename}: concurrency groups collide for github.workflow {group_name!r}")
+            owners.append(filename)
+        try:
+            patterns, job_faults = _job_patterns_and_faults(document, filename)
+        except MissingMatrixKeyError as error:
+            faults.append(f"{filename}: {error}")
+            continue
+        faults.extend(job_faults)
+        found = {context for context in contexts if any(pattern.fullmatch(context) for pattern in patterns)}
+        if found:
+            held.update(found)
+            faults.extend(_trigger_faults(document, branches, filename))
+            faults.extend(_group_faults(document, filename))
+    missing = sorted(set(contexts) - held)
+    if missing:
+        faults.append(f"required checks no workflow holds: {', '.join(missing)}")
+    return faults
+
+
 TYPES = "    types: [opened, synchronize, reopened, ready_for_review, edited]"
 K = GROUP_TEMPLATE
 GOOD = """'on':
@@ -440,34 +504,68 @@ class RequiredTriggerTest(unittest.TestCase):
     """Trigger rules for the workflows that hold required checks."""
 
     def test_required_check_workflows_cover_branches_and_group_pull_requests(self) -> None:
-        """Require every required check to have a workflow and check each such workflow's triggers and group."""
+        """Check required coverage and group isolation in the live repository workflows."""
         branches, contexts = ruleset_targets(json.loads(_read_workflow_text(RULESET)))
         self.assertTrue(branches and contexts, "the ruleset names no branch or no required check")
-        held: set[str] = set()
+        workflows = {}
         faults: list[str] = []
         for path in workflow_files():
             try:
-                text = _read_workflow_text(path)
+                workflows[path.name] = _read_workflow_text(path)
             except (OSError, ValueError) as error:
                 faults.append(f"{path.name}: {error}")
-                continue
-            document, parse_faults = _parse_workflow(text, path.name)
-            if parse_faults:
-                faults.extend(parse_faults)
-                continue
-            try:
-                patterns, job_faults = _job_patterns_and_faults(document, path.name)
-            except MissingMatrixKeyError as error:
-                faults.append(f"{path.name}: {error}")
-                continue
-            faults.extend(job_faults)
-            found = {context for context in contexts if any(pattern.fullmatch(context) for pattern in patterns)}
-            if found:
-                held |= found
-                faults.extend(_trigger_faults(document, branches, path.name))
-                faults.extend(_group_faults(document, path.name))
-        self.assertEqual(faults, [])
-        self.assertEqual(sorted(set(contexts) - held), [], "required checks no workflow holds")
+        faults.extend(required_workflow_faults(workflows, branches, contexts))
+        if faults:
+            self.fail("\n".join(faults))
+
+    def test_codeql_rename_to_reuse_collides_in_repository_check(self) -> None:
+        """Rename only CodeQL and expect the repository check to name both colliding files."""
+        read_workflow = _read_workflow_text
+
+        def renamed(path: pathlib.Path) -> str:
+            """Keep the live workflows intact except for CodeQL's workflow name."""
+            text = read_workflow(path)
+            if path.name == "codeql.yml":
+                self.assertIn("\nname: Code scanning\n", text)
+                return text.replace("\nname: Code scanning\n", "\nname: REUSE\n", 1)
+            return text
+
+        with mock.patch(f"{__name__}._read_workflow_text", side_effect=renamed), self.assertRaises(AssertionError) as raised:
+            self.test_required_check_workflows_cover_branches_and_group_pull_requests()
+        reason = "codeql.yml and reuse.yml: concurrency groups collide for github.workflow 'reuse'"
+        self.assertEqual(str(raised.exception), reason)
+
+    def test_group_collision_uses_casefold_and_reports_each_pair(self) -> None:
+        """Report each matching pair, ignore other groups and check the file limit."""
+        group = f"concurrency:\n  group: {K}\n"
+        workflows = {"a.yml": "name: REUSE\n" + group, "b.yml": "name: Other\n" + group}
+        self.assertEqual(required_workflow_faults(workflows, [], []), [])
+        workflows["b.yml"] = "name: reuse\n" + group
+        workflows["c.yml"] = "name: Reuse\n" + group
+        workflows["d.yml"] = "name: REUSE\nconcurrency: {group: another}\n"
+        self.assertEqual(required_workflow_faults(workflows, [], []), [
+            "a.yml and b.yml: concurrency groups collide for github.workflow 'reuse'",
+            "a.yml and c.yml: concurrency groups collide for github.workflow 'reuse'",
+            "b.yml and c.yml: concurrency groups collide for github.workflow 'reuse'",
+        ])
+        with mock.patch(f"{__name__}.MAX_FILES", 4):
+            self.assertEqual(len(required_workflow_faults(workflows, [], [])), 3)
+            workflows["e.yml"] = "name: Untouched\n" + group
+            with self.assertRaises(ValueError) as raised:
+                required_workflow_faults(workflows, [], [])
+        self.assertEqual(str(raised.exception), "5 workflow files, more than the bound of 4")
+
+    def test_group_collision_uses_paths_for_missing_and_non_string_names(self) -> None:
+        """Missing and non-string names use their own repository-relative path."""
+        group = f"concurrency:\n  group: {K}\n"
+        workflows = {"a.yml": group, "b.yml": "name: 42\n" + group, "c.yml": "name: a.yml\n" + group}
+        self.assertEqual(required_workflow_faults(workflows, [], []), [])
+        workflows["c.yml"] = "name: .github/workflows/a.yml\n" + group
+        workflows["d.yml"] = "name: .github/workflows/b.yml\n" + group
+        self.assertEqual(required_workflow_faults(workflows, [], []), [
+            "a.yml and c.yml: concurrency groups collide for github.workflow '.github/workflows/a.yml'",
+            "b.yml and d.yml: concurrency groups collide for github.workflow '.github/workflows/b.yml'",
+        ])
 
     def test_combined_check_reports_a_duplicate_key_once(self) -> None:
         """Reject a repeated group key with exactly one parse fault."""
@@ -869,7 +967,57 @@ class RequiredTriggerTest(unittest.TestCase):
         self.assertFalse(any(pattern.fullmatch("build") for pattern in patterns))
         empty_matrix = source.replace("{version: [17, 21]}", "null")
         self.assertEqual(_job_patterns_and_faults(load_unique_yaml(empty_matrix), "matrix.yml"),
-                         ([], ["matrix.yml: jobs.build: a matrix job needs an explicit name"]))
+                         ([], ["matrix.yml: jobs.build: strategy.matrix must be a mapping to inspect it"]))
+
+    def test_job_shape_refuses_expression_or_non_mapping_strategy(self) -> None:
+        """An uninspectable strategy supplies neither a job ID nor a job name for credit."""
+        expression = '${{ fromJSON(\'{"matrix":{"v":[1,2]}}\') }}'
+        for value in (expression, "null", "[]"):
+            for name in ("", "    name: Build\n"):
+                with self.subTest(value=value, name=name):
+                    source = f"jobs:\n  build:\n{name}    strategy: {value}\n"
+                    self.assertEqual(_job_patterns_and_faults(load_unique_yaml(source), "shape.yml"),
+                                     ([], ["shape.yml: jobs.build: strategy must be a mapping to inspect it"]))
+
+    def test_job_shape_refuses_expression_or_non_mapping_matrix(self) -> None:
+        """Matrix shape is checked before name rendering or the unnamed-matrix rule."""
+        for value in ("${{ fromJSON(needs.make.outputs.matrix) }}", "null", "[]"):
+            for name in ("", "    name: Build\n"):
+                with self.subTest(value=value, name=name):
+                    source = f"jobs:\n  build:\n{name}    strategy:\n      matrix: {value}\n"
+                    self.assertEqual(_job_patterns_and_faults(load_unique_yaml(source), "shape.yml"),
+                                     ([], ["shape.yml: jobs.build: strategy.matrix must be a mapping to inspect it"]))
+
+    def test_job_shape_refuses_named_and_unnamed_reusable_calls(self) -> None:
+        """Any job-level uses key blocks credit, including an explicit null."""
+        for uses in ("./.github/workflows/lint.yml", "null"):
+            for name in ("", "name: REUSE lint, "):
+                with self.subTest(uses=uses, name=name):
+                    source = f"jobs: {{reuse: {{{name}uses: {uses}}}}}"
+                    reason = ("shape.yml: jobs.reuse: a reusable workflow's published name includes the called job, "
+                              "which this check cannot resolve")
+                    self.assertEqual(_job_patterns_and_faults(load_unique_yaml(source), "shape.yml"), ([], [reason]))
+
+    def test_job_shape_refuses_non_string_names_and_accepts_quoted_names(self) -> None:
+        """Reject number, boolean, collection and null names and credit the same quoted text."""
+        for value in ("42", "true", "[a]", "null"):
+            with self.subTest(value=value):
+                source = f"jobs: {{build: {{name: {value}, runs-on: x}}}}"
+                self.assertEqual(_job_patterns_and_faults(load_unique_yaml(source), "shape.yml"),
+                                 ([], ["shape.yml: jobs.build: name must be a string. Quote it"]))
+                quoted = source.replace(f"name: {value}", f"name: {value!r}")
+                patterns, faults = _job_patterns_and_faults(load_unique_yaml(quoted), "shape.yml")
+                self.assertEqual(faults, [])
+                self.assertEqual(len(patterns), 1)
+                self.assertIsNotNone(patterns[0].fullmatch(value))
+
+    def test_job_shape_refuses_non_string_ids_and_non_mapping_jobs(self) -> None:
+        """Report malformed jobs individually and still credit a sibling with no name or strategy."""
+        source = "jobs: {42: {name: Build}, broken: [x], plain: {runs-on: x}}"
+        patterns, faults = _job_patterns_and_faults(load_unique_yaml(source), "shape.yml")
+        self.assertEqual(faults, ["shape.yml: jobs.42: job ID must be a string", "shape.yml: jobs.broken: job must be a mapping"])
+        self.assertEqual(len(patterns), 1)
+        self.assertIsNotNone(patterns[0].fullmatch("plain"))
 
     def test_job_names_credit_only_declared_matrix_values(self) -> None:
         """Refuse an undeclared value even if another literal matrix row exists."""

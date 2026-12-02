@@ -3,11 +3,14 @@
 """Read UTF-8 within an explicit deadline and byte ceiling.
 
 At most eight readers can be outstanding. Waiting for a reader slot and
-collecting child output each use the supplied deadline. A spawn failure
-returns the slot. After a kill attempt, a reader still awaiting an exit
-status at the end of synchronous cleanup is handed to one daemon, which
-blocks until it reaps the reader and then returns the slot. A cleanup
-timeout or interrupt is propagated after the handoff.
+collecting child output each use the supplied deadline. Start a daemon
+before spawning the child and return the slot immediately if startup fails.
+After synchronous cleanup, the daemon receives the reader if it still lacks
+an exit status, or a signal to release the slot. The handoff wait allows the
+nonnegative read deadline plus four cleanup intervals, capped at
+`threading.TIMEOUT_MAX`. If it expires, the caller handles the final reap.
+The final reap waits up to 60 seconds and retains the slot if waiting fails.
+A cleanup timeout or interrupt propagates after the handoff.
 """
 
 from __future__ import annotations
@@ -16,13 +19,16 @@ import errno
 import pathlib
 import subprocess
 import sys
-from threading import BoundedSemaphore, Thread
+from queue import Empty, Full, Queue
+from threading import TIMEOUT_MAX, BoundedSemaphore, Thread
 
 DEFAULT_DEADLINE_S = 10.0
 DEFAULT_MAX_BYTES = 1024 * 1024
 REAP_DEADLINE_S = 5.0
+FINAL_REAP_DEADLINE_S = 60.0
 MAX_OUTSTANDING_READERS = 8
 _READER_SLOTS = BoundedSemaphore(MAX_OUTSTANDING_READERS)
+_HANDOFF_EXPIRED = object()
 
 # Child status 2 is a non-regular file, 3 is another OS error, and 4 is a value error.
 _READER = """\
@@ -101,10 +107,38 @@ def _reap_reader(reader: subprocess.Popen[bytes], path: pathlib.Path) -> None:
         raise TimeoutError(f"{path.name}: reader PID {reader.pid} cleanup exceeded {REAP_DEADLINE_S} s") from error
 
 
-def _wait_and_release_reader_slot(reader: subprocess.Popen[bytes]) -> None:
-    """Reap the reader in the daemon and return its slot after a successful wait."""
-    reader.wait()
+def _wait_and_release_reader_slot(reader: subprocess.Popen[bytes] | None) -> None:
+    """Return the slot once the child is reaped, or retain it if the final wait fails."""
+    if reader is not None:
+        try:
+            reader.wait(timeout=FINAL_REAP_DEADLINE_S)
+        except (subprocess.TimeoutExpired, OSError):
+            return
     _READER_SLOTS.release()
+
+
+def _reap_handoff(handoff: Queue, deadline_s: float) -> None:
+    """Receive the child or mark the handoff expired so the caller can clean up."""
+    try:
+        reader = handoff.get(timeout=deadline_s)
+    except Empty:
+        try:
+            handoff.put_nowait(_HANDOFF_EXPIRED)
+        except Full:
+            # The caller delivered the result between the timed get and the put.
+            reader = handoff.get_nowait()
+        else:
+            return
+    _wait_and_release_reader_slot(reader)
+
+
+def _finish_reader(handoff: Queue, reader: subprocess.Popen[bytes] | None) -> None:
+    """Send pending cleanup to the daemon or handle it if the daemon timed out."""
+    pending = reader if reader is not None and reader.returncode is None else None
+    try:
+        handoff.put_nowait(pending)
+    except Full:
+        _wait_and_release_reader_slot(pending)
 
 
 def _communicate_reader(
@@ -159,8 +193,15 @@ def read_text_within(
         raise ValueError(f"max_bytes must be non-negative, got {max_bytes}")
     if "\x00" in str(path):
         raise ValueError(f"{path.name!r}: embedded null byte")
+    handoff = Queue(maxsize=1)
+    handoff_deadline_s = min(max(0, deadline_s) + 4 * REAP_DEADLINE_S, TIMEOUT_MAX)
     if not _READER_SLOTS.acquire(timeout=deadline_s):
         raise TimeoutError(f"{path.name}: timed out waiting for a reader slot (limit {MAX_OUTSTANDING_READERS})")
+    try:
+        Thread(target=_reap_handoff, args=(handoff, handoff_deadline_s), daemon=True).start()
+    except BaseException:
+        _READER_SLOTS.release()
+        raise
     reader = None
     try:
         reader = subprocess.Popen(
@@ -171,10 +212,7 @@ def read_text_within(
         )
         data, stderr = _communicate_reader(reader, path, deadline_s)
     finally:
-        if reader is None or reader.returncode is not None:
-            _READER_SLOTS.release()
-        else:
-            Thread(target=_wait_and_release_reader_slot, args=(reader,), daemon=True).start()
+        _finish_reader(handoff, reader)
     if reader.returncode != 0:
         _raise_reader_error(reader.returncode, stderr, path)
     if len(data) > max_bytes:
