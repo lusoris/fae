@@ -41,15 +41,21 @@ Name expressions must be `${{ matrix.<key> }}` for a key present in every row.
 An unrenderable job earns no credit. Supported siblings remain eligible
 when the workflow passes the allow-list below.
 
-A workflow with a matching eligible job and valid workflow-level group
-must also pass a closed allow-list. The policy checks these candidates even
-when actionlint reports a finding, so each caller gets its own policy fault.
+A workflow with a matching eligible job and valid workflow name and group
+must also pass a closed allow-list. Candidacy uses strictly decoded job names
+and matrix values when strict construction succeeds. When it fails, source
+inspection preserves existing candidate shape diagnostics or reports the
+strict YAML fault for an otherwise lint-clean workflow. The policy checks
+candidates even when actionlint reports a finding.
 Triggers may be `pull_request`, `push`, `merge_group` or `schedule` (the
 live `codeql.yml` schedules its analysis).
 Every job must run steps on an untagged literal `runs-on` scalar label fully matching
 `[A-Za-z0-9][A-Za-z0-9._-]*`, with no job-level `uses`. A step `uses` must
-be a scalar fully matching `PINNED` from `test_workflow_pins`, a remote
-`owner/repo[/path]` at a 40-character lowercase hexadecimal commit SHA.
+be a scalar `owner/repo[/path]@sha`. The owner fully matches
+`[A-Za-z0-9][A-Za-z0-9-]*`. The repository and each slash-delimited path
+component fully match `[A-Za-z0-9_.-]+`, excluding `.` and `..`. The entire
+reference must also fully match `PINNED` from `test_workflow_pins`, including
+a 40-character lowercase hexadecimal commit SHA.
 Matrices must follow the literal limits above. Explicit YAML tags, including
 `!`, are refused using parser events and source marks. A refused shape removes
 the entire workflow's required credit and leaves its other diagnostics in place.
@@ -101,6 +107,8 @@ IDENTIFIER = r"[A-Za-z_][A-Za-z0-9_-]*"
 JOB_ID = re.compile(IDENTIFIER)
 MATRIX_REF = re.compile(rf"matrix\.({IDENTIFIER})", re.IGNORECASE | re.ASCII)
 RUNNER_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+ACTION_OWNER = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*")
+ACTION_COMPONENT = re.compile(r"[A-Za-z0-9_.-]+")
 ALLOWED_TRIGGERS = frozenset({"pull_request", "push", "merge_group", "schedule"})
 OUTSIDE_ALLOW_LIST = "outside the required-workflow allow-list"
 MAX_MATRIX_JOBS = 256
@@ -551,21 +559,30 @@ def _shape_fault(filename: str, path: tuple, node: yaml.Node, reason: str) -> st
 
 
 def _trigger_shape_fault(filename: str, path: tuple, key: yaml.Node | None, node: yaml.Node) -> str | None:
-    """Refuse events outside the trigger allow-list."""
-    if len(path) == 2 and key is not None:
-        trigger, mark = path[1], key
-    elif isinstance(node, yaml.ScalarNode):
-        trigger, mark = node.value, node
-    else:
-        return None  # Actionlint reports a malformed event list.
-    if trigger in ALLOWED_TRIGGERS:
-        return None
-    return _shape_fault(filename, path, mark, f"trigger {trigger} is {OUTSIDE_ALLOW_LIST}")
+    """Report refused events at their source marks using their scalar spellings."""
+    if isinstance(key, yaml.ScalarNode) and len(path) == 2:
+        if path[1] not in ALLOWED_TRIGGERS:
+            spelling = key.value
+            return f"{filename}:{key.start_mark.line + 1}: on.{spelling}: trigger {spelling} is {OUTSIDE_ALLOW_LIST}"
+    elif isinstance(node, yaml.ScalarNode) and node.value not in ALLOWED_TRIGGERS:
+        return _shape_fault(filename, path, node, f"trigger {node.value} is {OUTSIDE_ALLOW_LIST}")
+    return None
 
 
 def _scalar_matches(node: yaml.Node, pattern: re.Pattern[str]) -> bool:
     """Require a scalar YAML node whose entire value matches the pattern."""
     return isinstance(node, yaml.ScalarNode) and pattern.fullmatch(node.value) is not None
+
+
+def _is_pinned_remote_action(node: yaml.Node) -> bool:
+    """Check the remote-reference grammar before checking the shared SHA pin pattern."""
+    if not isinstance(node, yaml.ScalarNode):
+        return False
+    reference, _, _ = node.value.partition("@")
+    owner, *components = reference.split("/")
+    return (ACTION_OWNER.fullmatch(owner) is not None and bool(components)
+            and all(part not in (".", "..") and ACTION_COMPONENT.fullmatch(part) for part in components)
+            and PINNED.fullmatch(node.value) is not None)
 
 
 def _required_node_fault(
@@ -586,7 +603,7 @@ def _required_node_fault(
             if not _scalar_matches(node, RUNNER_LABEL):
                 return _shape_fault(filename, path, mark, "only a literal runner label is in the required-workflow allow-list")
         case ("jobs", _, "steps", int(), "uses"):
-            if not _scalar_matches(node, PINNED):
+            if not _is_pinned_remote_action(node):
                 return _shape_fault(filename, path, mark, "only remote actions are in the required-workflow allow-list")
         case ("jobs", job_id, "strategy", "matrix"):
             try:
@@ -633,17 +650,20 @@ def _workflow_match(
 
 
 def _inspect_workflow(
-    text: str, filename: str, contexts: list[str], lint_failed: bool
+    text: str, filename: str, contexts: list[str]
 ) -> tuple[object, list[str], str | None, set[str], list[str], list[str], list[str]]:
-    """Inspect marked YAML and use strict construction of the same tree for other workflows."""
+    """Prefer strict candidacy and retain source shape diagnostics when strict decoding fails."""
     source = YamlSource()
     document, parse_faults = _parse_workflow(text, filename, source)
-    match = _workflow_match(document, source, filename, contexts)
-    *_, shape_faults = match
     strict_needed = source.strict_tag_error is not None or (source.root is not None and bool(source.tags))
-    if not lint_failed and not shape_faults and strict_needed:
-        document, parse_faults = _workflow_yaml(partial(construct_strict_yaml, source), filename)
-        match = _workflow_match(document, source, filename, contexts)
+    strict_faults = []
+    if strict_needed:
+        strict_document, strict_faults = _workflow_yaml(partial(construct_strict_yaml, source), filename)
+        if not strict_faults:
+            document, parse_faults = strict_document, []
+    match = _workflow_match(document, source, filename, contexts)
+    if strict_faults and not match[-1]:
+        return None, strict_faults, None, set(), [], [], []
     return document, parse_faults, *match
 
 
@@ -661,7 +681,7 @@ def required_workflow_faults(workflows: dict[str, str], branches: list[str], con
         if lint_faults and not contexts:
             continue
         document, parse_faults, group_name, found, workflow_faults, job_faults, shape_faults = _inspect_workflow(
-            text, filename, contexts, bool(lint_faults),
+            text, filename, contexts,
         )
         if lint_faults:
             faults.extend(shape_faults)

@@ -632,38 +632,69 @@ class BoundedReadTest(unittest.TestCase):
         self.assertFalse(slots.acquire(timeout=0))
 
     def test_reaper_and_admission_return_one_slot_for_the_same_exit(self) -> None:
-        """Exercise either observation order without releasing an extra slot."""
+        """Return one slot whether admission polls during the wait or after it expires."""
         for admission_first in (True, False):
             with self.subTest(admission_first=admission_first):
-                module = self._isolated_reader_state(reaper=True)
-                module["PENDING_REAP_ROUNDS"] = 1
-                module["PENDING_REAP_STEP_S"] = 1.0
-                slots = module["_READER_SLOTS"]
-                module["_READER_SLOTS"] = mock.Mock(wraps=slots)
-                for _ in range(2):
-                    self.assertTrue(slots.acquire(timeout=0))
-                exiting, waiting = threading.Event(), threading.Event()
-                reader = self._reader_exiting_on(exiting, waiting)
-                module["_finish_reader"](reader)
-                try:
-                    self.assertTrue(waiting.wait(timeout=2))
-                    worker = module["_PENDING_REAPER"]
-                    if admission_first:
-                        reader.returncode = 1
-                        module["_poll_pending_readers"]()
-                        reader.poll.assert_called_once_with()
-                finally:
-                    exiting.set()
-                worker.join(timeout=2)
-                self.assertFalse(worker.is_alive())
-                if not admission_first:
-                    module["_poll_pending_readers"]()
-                module["_READER_SLOTS"].release.assert_called_once_with()
-                self.assertEqual(module["_PENDING_READERS"], set())
-                self.assertEqual(reader.returncode, 1)
-                for _ in range(module["MAX_OUTSTANDING_READERS"] - 1):
-                    self.assertTrue(slots.acquire(timeout=0))
-                self.assertFalse(slots.acquire(timeout=0))
+                self._assert_reaper_observation_order(admission_first)
+
+    def _assert_reaper_observation_order(self, admission_first: bool) -> None:
+        """Drive one deferred reaper window and verify both the returned and occupied slots."""
+        module = self._isolated_reader_state()
+        window = 1.0
+        module["PENDING_REAP_ROUNDS"] = 1
+        module["PENDING_REAP_WINDOW_S"] = module["PENDING_REAP_STEP_S"] = window
+        clock = mock.Mock(return_value=0.0)
+        module["monotonic"] = clock
+        slots = module["_READER_SLOTS"]
+        tracked = mock.Mock(wraps=slots)
+        module["_READER_SLOTS"] = tracked
+        for _ in range(2):
+            self.assertTrue(slots.acquire(timeout=0))
+        reader = self._stalled_reader()
+        pending = []
+
+        def deferred_thread(*, target, args, name, daemon):
+            """Capture the requested daemon and queue its callback when started."""
+            self.assertEqual((name, daemon), ("bounded-read-reaper", True))
+
+            def invoke() -> None:
+                """Run the callback only after the caller releases the pending lock."""
+                self.assertFalse(module["_PENDING_LOCK"].locked())
+                target(*args)
+
+            return mock.Mock(start=lambda: pending.append(invoke))
+
+        def wait(timeout: float) -> int:
+            """Poll from the caller during the wait or advance to its deadline."""
+            self.assertEqual(timeout, window)
+            self.assertEqual(module["_PENDING_READERS"], {reader})
+            tracked.release.assert_not_called()
+            if admission_first:
+                reader.returncode = 1
+                module["_poll_pending_readers"]()
+                return 1
+            clock.return_value += timeout
+            raise subprocess.TimeoutExpired("reader", timeout)
+
+        module["Thread"] = deferred_thread
+        reader.wait.side_effect = wait
+        module["_finish_reader"](reader)
+        reader.wait.assert_not_called()
+        (invoke,) = pending
+        invoke()
+        reader.wait.assert_called_once_with(timeout=window)
+        self.assertIsNone(module["_PENDING_REAPER"])
+        if not admission_first:
+            tracked.release.assert_not_called()
+            self.assertEqual(module["_PENDING_READERS"], {reader})
+            reader.returncode = 1
+            module["_poll_pending_readers"]()
+        reader.poll.assert_called_once_with()
+        tracked.release.assert_called_once_with()
+        self.assertEqual(module["_PENDING_READERS"], set())
+        for _ in range(module["MAX_OUTSTANDING_READERS"] - 1):
+            self.assertTrue(slots.acquire(timeout=0))
+        self.assertFalse(slots.acquire(timeout=0))
 
     def test_reaper_retains_the_slot_after_its_bounded_wait(self) -> None:
         """A child that never exits keeps its slot during and after the full wait window."""

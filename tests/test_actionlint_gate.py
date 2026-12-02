@@ -8,7 +8,6 @@ import hashlib
 import io
 import os
 import pathlib
-import shutil
 import stat
 import subprocess
 import tarfile
@@ -77,6 +76,17 @@ def _asset(binary: str, payload: bytes, *, symlink: bool = False) -> bytes:
             other = tarfile.TarInfo("unrelated")
             archive.addfile(other, io.BytesIO())
     return data.getvalue()
+
+
+def _seed_archive_cache(source: pathlib.Path, target: pathlib.Path) -> None:
+    """Seed a nonempty host archive only after a bounded read and size check."""
+    archive = gate._read_cache(source)
+    if len(archive) > gate.MAX_ARCHIVE_BYTES:
+        raise gate.ActionlintUnavailable(
+            f"actionlint cache archive {source.name} exceeds {gate.MAX_ARCHIVE_BYTES} bytes",
+        )
+    if archive:
+        target.write_bytes(archive)
 
 
 class ActionlintArchiveTest(unittest.TestCase):
@@ -245,10 +255,41 @@ class ActionlintArchiveTest(unittest.TestCase):
             for rc, stdout, expected in cases:
                 with self.subTest(rc=rc, stdout=stdout):
                     result = subprocess.CompletedProcess([], rc, stdout=stdout, stderr="first\nsecond\n")
-                    with (mock.patch.object(gate.subprocess, "run", return_value=result),
+                    with (mock.patch.object(gate.subprocess, "run", return_value=result) as run,
                           self.assertRaises(gate.ActionlintUnavailable) as raised):
                         gate.lint_workflows(self.folder, self.files, oracle.ACTIONLINT_CONFIG)
                     self.assertEqual(str(raised.exception), expected)
+                    self.assertEqual(run.call_args.kwargs.get("timeout"), gate.ACTIONLINT_TIMEOUT_S)
+
+    def test_process_timeout_reports_execution_failure(self) -> None:
+        """Keep the expired command and the 30-second execution deadline in the fault."""
+        expired = subprocess.TimeoutExpired("actionlint", gate.ACTIONLINT_TIMEOUT_S)
+        with (mock.patch.object(gate, "_verified_archive", return_value=b""),
+              mock.patch.object(gate, "_extract_binary"),
+              mock.patch.object(gate.subprocess, "run", side_effect=expired) as run,
+              self.assertRaises(gate.ActionlintUnavailable) as raised):
+            gate.lint_workflows(self.folder, self.files, oracle.ACTIONLINT_CONFIG)
+        self.assertEqual(run.call_args.kwargs.get("timeout"), 30.0)
+        self.assertEqual(str(raised.exception),
+                         "actionlint 1.7.12 execution failed: Command 'actionlint' timed out after 30.0 seconds")
+
+    def test_seed_cache_respects_the_archive_byte_limit(self) -> None:
+        """Copy a boundary-sized archive and refuse an oversized sparse file before writing."""
+        source = self.folder / "host.tar.gz"
+        target = self.folder / "seed.tar.gz"
+        with mock.patch.object(gate, "MAX_ARCHIVE_BYTES", 4):
+            _seed_archive_cache(source, target)
+            self.assertFalse(target.exists())
+            source.write_bytes(b"data")
+            _seed_archive_cache(source, target)
+        self.assertEqual(target.read_bytes(), b"data")
+        target.unlink()
+        with source.open("wb") as stream:
+            stream.truncate(gate.MAX_ARCHIVE_BYTES + 1)
+        with self.assertRaises(gate.ActionlintUnavailable) as raised:
+            _seed_archive_cache(source, target)
+        self.assertEqual(str(raised.exception), "actionlint cache archive host.tar.gz exceeds 16777216 bytes")
+        self.assertEqual(list(self.folder.iterdir()), [source])
 
 
 class ActionlintGrammarTest(unittest.TestCase):
@@ -260,8 +301,7 @@ class ActionlintGrammarTest(unittest.TestCase):
         source, _ = gate._archive_details()
         folder = pathlib.Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
         target = folder / source.name
-        if source.is_file():
-            shutil.copyfile(source, target)
+        _seed_archive_cache(source, target)
         cls.enterClassContext(mock.patch.object(gate, "_cache_path", return_value=target))
 
     def test_local_reusable_workflow_must_exist_at_the_staged_path(self) -> None:
@@ -358,6 +398,26 @@ class ActionlintGrammarTest(unittest.TestCase):
                     "required checks no workflow holds: REUSE lint",
                 ])
 
+    def test_numeric_trigger_fault_uses_its_source_spelling(self) -> None:
+        """Keep the hexadecimal spelling even when the decoded integer cannot be printed."""
+        peer = PR_WORKFLOW.replace("  pull_request:", "  workflow_dispatch:\n  pull_request:") + REUSE_JOB
+        with mock.patch.object(oracle, "_staged_workflow_findings", return_value={}):
+            self.assertEqual(oracle.required_workflow_faults(
+                {"pr.yml": PR_WORKFLOW + REUSE_JOB}, ["main"], ["REUSE lint"],
+            ), [])
+            for spelling in ("0x10", "0x" + "f" * 4000):
+                with self.subTest(digits=len(spelling) - 2):
+                    # Long plain scalars need the explicit mapping-key form in YAML.
+                    key = f"? {spelling}\n  : null" if len(spelling) > 1024 else f"{spelling}:"
+                    source = PR_WORKFLOW.replace("  pull_request:", f"  {key}\n  pull_request:") + REUSE_JOB
+                    self.assertEqual(oracle.required_workflow_faults(
+                        {"pr.yml": source, "zz.yml": peer}, ["main"], ["REUSE lint"],
+                    ), [
+                        f"pr.yml:2: on.{spelling}: trigger {spelling} is outside the required-workflow allow-list",
+                        "zz.yml:2: on.workflow_dispatch: trigger workflow_dispatch is outside the required-workflow allow-list",
+                        "required checks no workflow holds: REUSE lint",
+                    ])
+
     def test_required_workflow_refuses_explicit_yaml_tags(self) -> None:
         """Locate scalar tags even when actionlint validates the underlying scalar text."""
         for old, new, position in (
@@ -393,6 +453,29 @@ class ActionlintGrammarTest(unittest.TestCase):
             ), ["pr.yml: invalid YAML: unsupported YAML tag '!local'"])
         self.assertEqual([call.args for call in load.call_args_list], [(optional_unknown,), (optional_valid,)])
 
+    def test_matrix_tag_candidacy_uses_decoded_values(self) -> None:
+        """A tagged integer and a tagged string render different required check names."""
+        optional = f"on: push\nconcurrency: '{oracle.K}'\njobs:\n" + REUSE_JOB.replace(
+            "  reuse:\n    name: REUSE lint", "  lint:\n    name: Build ${{ matrix.n }}",
+        )
+        tag_faults = [
+            "audit.yml:8: jobs.lint.strategy.matrix.n[0]: explicit YAML tags are outside the required-workflow allow-list",
+            "audit.yml: write the triggers as a mapping under on:",
+        ]
+        for context, value, faults in (
+            ("Build 0x10", "16", []),
+            ("Build 0x10", "!!int 0x10", []),
+            ("Build 0x10", "!!str 0x10", tag_faults),
+            ("Build 16", "!!int 0x10", tag_faults),
+            ("Build 0x10", "!!bool yes", ["audit.yml: invalid YAML: invalid YAML 1.2 boolean 'yes'"]),
+        ):
+            with self.subTest(context=context, value=value):
+                required = PR_WORKFLOW + REUSE_JOB.replace("REUSE lint", context)
+                source = optional.rstrip() + f"\n    strategy: {{matrix: {{n: [{value}]}}}}\n"
+                self.assertEqual(oracle.required_workflow_faults(
+                    {"audit.yml": source, "reuse.yml": required}, ["main"], [context],
+                ), faults)
+
     def test_required_workflow_accepts_only_remote_step_actions(self) -> None:
         """Accept only SHA-pinned remote steps, including remote .github subpaths."""
         sha = "0123456789abcdef" * 2 + "01234567"
@@ -407,6 +490,12 @@ class ActionlintGrammarTest(unittest.TestCase):
             ],
             "uses: actions/checkout@v4": [],
             f"uses: actions/checkout@{sha[:-1]}": [],
+            f"uses: ./lint@{sha}": [],
+            f"uses: ../x@{sha}": [],
+            f"uses: acme/../x@{sha}": [],
+            f"uses: acme/tools/./lint@{sha}": [],
+            f"uses: -acme/tools@{sha}": [],
+            f"uses: .acme/tools@{sha}": [],
         }
         for step, lint_faults in invalid.items():
             with self.subTest(step=step):
@@ -416,7 +505,7 @@ class ActionlintGrammarTest(unittest.TestCase):
                     "pr.yml:9: jobs.reuse.steps[0].uses: only remote actions are in the required-workflow allow-list",
                     "required checks no workflow holds: REUSE lint",
                 ])
-        for action in ("actions/checkout", "github/codeql-action/init", "acme/tools/.github/actions/lint"):
+        for action in ("actions/checkout", "github/codeql-action/init", "acme/tools/.github/actions/lint", "acme/.github"):
             with self.subTest(action=action):
                 source = PR_WORKFLOW + REUSE_JOB.replace("run: echo ok", f"uses: {action}@{sha}")
                 self.assertEqual(oracle.required_workflow_faults({"pr.yml": source}, ["main"], ["REUSE lint"]), [])

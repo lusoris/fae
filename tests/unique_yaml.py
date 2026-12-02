@@ -12,7 +12,8 @@ Known limits. Anchors, aliases, the explicit non-specific tag `!` and YAML
 explicit tag events, including `!`, for workflow policy diagnostics. It reads
 explicitly tagged scalars as text and substitutes the default collection tag
 for a mismatched collection tag. The first strict tag error detected during
-composition is retained. Strict construction can reuse the same composed tree.
+composition is retained. Strict construction reuses the same composed tree
+and replaces the inspected keys only after decoding succeeds.
 Plain untagged scalars must agree in tag and value
 between the configured PyYAML loader and the YAML 1.2 core schema.
 The configured loader preserves YAML 1.2
@@ -308,15 +309,18 @@ def load_unique_yaml(text: str, *, source: YamlSource | None = None) -> object:
 
 
 def construct_strict_yaml(source: YamlSource) -> object:
-    """Decode the composed tree with strict tags or raise the tag error recorded during composition."""
+    """Decode the composed tree with strict tags and publish decoded keys on success."""
     if source.strict_tag_error is not None:
         raise source.strict_tag_error
     if source.root is None:
         return None
     loader = _UniqueKeyLoader("")
     loader._plain_scalars = source.plain_scalars
-    loader._keys = source.keys
+    keys: dict[yaml.Node, Hashable] = {}
+    loader._keys = keys
     try:
-        return loader.construct_document(source.root)
+        document = loader.construct_document(source.root)
     finally:
         loader.dispose()
+    source.keys = keys
+    return document
