@@ -30,6 +30,15 @@ except ModuleNotFoundError:  # pragma: no cover
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 POLICY_PATH = ROOT / ".config" / "lane-brief.yaml"
 FIXTURES_DIR = ROOT / "tests" / "fixtures" / "lane_brief"
+MODULE_FORM_PATH = pathlib.PurePosixPath("tests/tool_loader.py")
+
+
+def _dotted_module_name(path: pathlib.PurePosixPath) -> str:
+    """Convert a repository-relative Python file path to its dotted module name."""
+    return ".".join(path.with_suffix("").parts)
+
+
+MODULE_FORM_NAME = _dotted_module_name(MODULE_FORM_PATH)
 
 CHECKER_ENV = "FAE_LANE_BRIEF_CHECKER"
 CHECKER_SKIP_REASON = "launcher checker not configured: set FAE_LANE_BRIEF_CHECKER"
@@ -60,7 +69,8 @@ SITE_DISABLED_HINT = (
     "or to enable your virtual environment?"
 )
 MODULE_IMPORT_ERROR_RE = re.compile(
-    r"^ModuleNotFoundError: No module named 'tests(?:\.tool_loader)?'(?:" + re.escape(SITE_DISABLED_HINT) + r")?$",
+    rf"^ModuleNotFoundError: No module named '(?:{re.escape(MODULE_FORM_NAME.partition('.')[0])}"
+    rf"|{re.escape(MODULE_FORM_NAME)})'(?:{re.escape(SITE_DISABLED_HINT)})?$",
     re.MULTILINE,
 )
 
@@ -80,6 +90,7 @@ FIXTURE_CASES: tuple[tuple[str, int, tuple[str, ...]], ...] = (
     ("fix-task-line-20.md", 0, ()),
     ("fix-task-line-21.md", 2, ()),
     ("fix-competing-task.md", 1, (DISCOVER_SNIPPET,)),
+    ("review-competing-task.md", 0, ()),
 )
 
 
@@ -90,6 +101,13 @@ def _read_bounded_text(path: pathlib.Path, max_bytes: int) -> str:
     if len(raw) > max_bytes:
         raise ValueError(f"{path}: size exceeds {max_bytes} bytes")
     return raw.decode("utf-8")
+
+
+def _checked_module_name(path: pathlib.PurePosixPath) -> str:
+    """Derive the dotted module name after checking that the repository path names a file."""
+    if not (ROOT / path).is_file():
+        raise AssertionError(f"{path}: expected a repository module file")
+    return _dotted_module_name(path)
 
 
 def load_policy(path: pathlib.Path = POLICY_PATH) -> dict[str, object]:
@@ -439,14 +457,16 @@ class LaneBriefPolicyTest(unittest.TestCase):
 
     def test_isolated_mode_module_vs_discover_claim(self) -> None:
         """Negative and positive subprocess replay of `python3 -I` module failure vs `discover -s tests`."""
+        module_name = _checked_module_name(MODULE_FORM_PATH)
         module_run = subprocess.run(
-            [sys.executable, "-I", "-S", "-B", "-m", "unittest", "tests.tool_loader"],
+            [sys.executable, "-I", "-S", "-B", "-m", "unittest", module_name],
             cwd=ROOT,
             capture_output=True,
             text=True,
             timeout=SUBPROCESS_TIMEOUT_S,
             check=False,
         )
+        self.assertEqual(module_run.args[-1], MODULE_FORM_NAME)
         self.assertNotEqual(module_run.returncode, 0, module_run.stderr)
         self.assertRegex(module_run.stderr, MODULE_IMPORT_ERROR_RE)
 
@@ -463,6 +483,13 @@ class LaneBriefPolicyTest(unittest.TestCase):
         )
         self.assertEqual(discover_run.returncode, 0, discover_run.stderr)
         self.assertRegex(discover_run.stderr, r"(?m)^Ran 1 test in ")
+
+    def test_module_form_name_checks_repository_file(self) -> None:
+        """Derive the name for the real module and reject a typo with an exact diagnostic."""
+        self.assertEqual(_checked_module_name(MODULE_FORM_PATH), "tests.tool_loader")
+        with self.assertRaises(AssertionError) as raised:
+            _checked_module_name(pathlib.PurePosixPath("tests/tool_lodaer.py"))
+        self.assertEqual(str(raised.exception), "tests/tool_lodaer.py: expected a repository module file")
 
     def test_module_import_error_accepts_either_missing_module(self) -> None:
         """Replay both Python import failures, including when another `tests` package exists."""
