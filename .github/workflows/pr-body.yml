@@ -5,12 +5,11 @@
 # While the base revision has no tools/pr_body/check.py (bootstrap), the job
 # checks out github.event.pull_request.head.sha and prints an explicit
 # ::warning annotation naming the substitution. The pull_request type list
-# includes edited, so a body edit starts a run. Each run reads the current
-# pull request body from the GitHub API with a 60-second deadline into
-# RUNNER_TEMP, so a late run for an older edit event still checks the live
-# body. Run steps read workflow values from env:, never from expressions in
-# run: text. This check is advisory: the job-level
-# draft condition skips it on drafts, so the governance engine does not derive
+# includes edited, so a body edit starts a run. Each run reads the live body
+# and head from one GitHub API response with a 60-second deadline. If the
+# live head differs from the event head, the superseded run gives no body
+# verdict. Run steps read workflow values from env:. The job-level draft
+# condition skips this advisory check, so the governance engine does not derive
 # it as a required status check (only jobs that report on every pull request
 # are), and .github/rulesets/main.json stays unchanged. The job runs once per
 # pull request event on a Linux runner because it checks forge data, not
@@ -71,17 +70,18 @@ jobs:
           printf '::warning title=PR body bootstrap::%s%s\n' \
             'the base revision has no tools/pr_body/check.py; ' \
             'checking with the pull request revision'
-      - name: Read the current pull request body
+      - name: Read the current pull request body and head
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           NUMBER: ${{ github.event.pull_request.number }}
         run: |
           timeout 60 gh api "repos/${REPO}/pulls/${NUMBER}" \
-            --jq '.body // ""' > "${RUNNER_TEMP}/pr-body.md"
+            --jq '{pull_request: {body: .body, head: {sha: .head.sha}}}' \
+            > "${RUNNER_TEMP}/pr-event.json"
       - name: Check the pull request body
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           python3 -I tools/pr_body/check.py \
-            --body-file "${RUNNER_TEMP}/pr-body.md" --head "${HEAD_SHA}"
+            --event "${RUNNER_TEMP}/pr-event.json" --expect-head "${HEAD_SHA}"

@@ -1008,7 +1008,7 @@ def load_event(path: pathlib.Path) -> tuple[str, str]:
     text = read_bounded_utf8(path, MAX_EVENT_BYTES)
     try:
         payload = json.loads(text)
-    except (json.JSONDecodeError, RecursionError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise InputError(f"{path}: invalid JSON ({exc})") from exc
     if not isinstance(payload, dict):
         raise InputError(f"{path}: event JSON root must be an object")
@@ -1036,8 +1036,8 @@ def load_event(path: pathlib.Path) -> tuple[str, str]:
     return body_text, head_sha
 
 
-def parse_cli(argv: list[str] | None) -> tuple[str, str, pathlib.Path]:
-    """Parse CLI arguments and load raw body, head SHA and template path."""
+def parse_cli(argv: list[str] | None) -> tuple[str, str, pathlib.Path, str | None]:
+    """Load the body, head SHA, template path and optional expected head."""
     parser = _Parser(
         prog="check.py",
         description="Check a pull request body against the repository template.",
@@ -1046,33 +1046,47 @@ def parse_cli(argv: list[str] | None) -> tuple[str, str, pathlib.Path]:
     mode.add_argument("--body-file", type=pathlib.Path)
     mode.add_argument("--event", type=pathlib.Path)
     parser.add_argument("--head")
+    parser.add_argument("--expect-head", metavar="SHA", help="skip an event with a different head")
     parser.add_argument("--template", type=pathlib.Path, default=DEFAULT_TEMPLATE)
     args = parser.parse_args(argv)
     if args.event is not None:
         if args.head is not None:
             raise InputError("--head cannot be used with --event")
+        if args.expect_head is not None and HEAD_RE.fullmatch(args.expect_head) is None:
+            raise InputError("--expect-head must be exactly 40 lowercase hex characters")
         raw_body, head = load_event(args.event)
     else:
+        if args.expect_head is not None:
+            raise InputError("--expect-head requires --event")
         if args.head is None:
             raise InputError("--head is required with --body-file")
         raw_body = read_bounded_utf8(args.body_file, MAX_RAW_BODY_BYTES)
         head = args.head
     if HEAD_RE.fullmatch(head) is None:
         raise InputError("head must be exactly 40 lowercase hex characters")
-    return raw_body, head, args.template
+    return raw_body, head, args.template, args.expect_head
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI entry point: exit 0 on pass, 1 on findings, 2 on usage/input error."""
+    """Exit 0 on pass or supersession, 1 on findings, 2 on usage/input error."""
+    actions = os.environ.get("GITHUB_ACTIONS") == "true"
     try:
-        raw_body, head, template_path = parse_cli(argv)
+        raw_body, head, template_path, expect_head = parse_cli(argv)
+        if expect_head is not None and head != expect_head:
+            message = (
+                f"pr-body: superseded: live head {head[:12]}, run head {expect_head[:12]}; "
+                "the run for the live head checks the body"
+            )
+            print(message)
+            if actions:
+                print(f"::notice title=PR body::{message}")
+            return 0
         headings, items = parse_template(template_path)
         findings = check_body(raw_body, head, headings, items)
     except InputError as exc:
         print(f"pr-body: {exc}", file=sys.stderr)
         return 2
     if findings:
-        actions = os.environ.get("GITHUB_ACTIONS") == "true"
         for finding in findings:
             print(f"pr-body: {finding}", file=sys.stderr)
             if actions:

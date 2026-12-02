@@ -22,6 +22,12 @@ Every new commit changes `HEAD`. After each push, re-run verification on the
 new head commit and restate the `make verify-all` checklist line with that head
 commit prefix before updating the pull request body.
 
+Use `--event` to read `pull_request.body` and `pull_request.head.sha` from
+JSON. Add `--expect-head SHA` to check the body only if the file names that
+head. The expected SHA must be 40 lowercase hex characters. A superseded
+run prints a message and exits `0` without a body verdict. Use `--head`
+with `--body-file`.
+
 ## What the check refuses
 
 Input and usage errors exit with code `2`:
@@ -110,13 +116,14 @@ Body findings exit with code `1`:
 base revision (`github.event.pull_request.base.sha`) to run the base checker
 against the base template, falling back to `github.event.pull_request.head.sha`
 with an explicit `::warning` annotation only while the base revision has no
-`tools/pr_body/check.py` (bootstrap). It fetches the live pull request body
-from the GitHub REST API with a 60-second deadline into
-`$RUNNER_TEMP/pr-body.md` and runs `tools/pr_body/check.py` with `--body-file`
-and `--head`, passing workflow values via `env:` rather than `run:`
-expressions. The job runs once per pull request event on a Linux runner
-because it checks forge data, not platform behaviour; `check.py` is
-standard-library Python with no platform branch, and
+`tools/pr_body/check.py` (bootstrap). It fetches the live body and head from
+one GitHub REST API response with a 60-second deadline and saves them in
+`$RUNNER_TEMP/pr-event.json`. The JSON string preserves any trailing newline
+in the body. The workflow passes the file via `--event` and the run's head via
+`--expect-head`. If the heads differ, the superseded run emits a notice and
+gives no body verdict. Run steps get workflow values from `env:`. The job runs
+once per pull request event on a Linux runner because it checks forge data.
+`check.py` is standard-library Python with no platform branch, and
 `tests/test_pr_body_check.py` runs on every platform the repository gates run
 on. The check is advisory because the job-level
 `if: github.event.pull_request.draft != true` condition keeps it out of the

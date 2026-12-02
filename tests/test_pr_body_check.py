@@ -66,16 +66,25 @@ def make_body(
     return "\n".join(parts) + "\n"
 
 
-def run_cli(argv: list[str]) -> tuple[int, str, str]:
-    """Invoke pr_body.main(argv) and return (exit_code, stdout, stderr)."""
+def run_cli(argv: list[str], *, actions: bool = False) -> tuple[int, str, str]:
+    """Invoke the CLI with annotations opt-in and capture its output."""
     out = io.StringIO()
     err = io.StringIO()
-    with redirect_stdout(out), redirect_stderr(err):
+    with patch.dict(os.environ), redirect_stdout(out), redirect_stderr(err):
+        os.environ.pop("GITHUB_ACTIONS", None)
+        if actions:
+            os.environ["GITHUB_ACTIONS"] = "true"
         code = pr_body.main(argv)
     return code, out.getvalue(), err.getvalue()
 
 
-def run_body(body: str, head: str = HEAD, template: pathlib.Path | None = None) -> tuple[int, str, str]:
+def run_body(
+    body: str,
+    head: str = HEAD,
+    template: pathlib.Path | None = None,
+    *,
+    actions: bool = False,
+) -> tuple[int, str, str]:
     """Write body to a temporary file, run CLI --body-file, and return output."""
     with tempfile.TemporaryDirectory() as tmp:
         body_path = pathlib.Path(tmp) / "body.md"
@@ -83,7 +92,16 @@ def run_body(body: str, head: str = HEAD, template: pathlib.Path | None = None) 
         argv = ["--body-file", str(body_path), "--head", head]
         if template is not None:
             argv.extend(["--template", str(template)])
-        return run_cli(argv)
+        return run_cli(argv, actions=actions)
+
+
+def run_event(body: str, *args: str, head: str = HEAD, actions: bool = False) -> tuple[int, str, str]:
+    """Write an event fixture and invoke the CLI with its file path."""
+    payload = {"pull_request": {"body": body, "head": {"sha": head}}}
+    with tempfile.TemporaryDirectory() as tmp:
+        event_path = pathlib.Path(tmp) / "event.json"
+        event_path.write_text(json.dumps(payload), encoding="utf-8")
+        return run_cli(["--event", str(event_path), *args], actions=actions)
 
 
 VERIFY_LINE = f"- [x] Local verification passed: `{pr_body.VERIFY_ALL_KEY}`"
@@ -170,16 +188,7 @@ class Positive(unittest.TestCase):
 
     def test_event_json_and_actions_mode_pass_without_annotations(self) -> None:
         """A passing body in --event mode prints ok and emits no ::error under GITHUB_ACTIONS=true."""
-        payload = {"pull_request": {"body": make_body(), "head": {"sha": HEAD}}}
-        with tempfile.TemporaryDirectory() as tmp:
-            event_path = pathlib.Path(tmp) / "event.json"
-            event_path.write_text(json.dumps(payload), encoding="utf-8")
-            with patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
-                code, out, err = run_cli(["--event", str(event_path)])
-        self.assertEqual(code, 0, err)
-        self.assertEqual(out, f"pr-body: ok (head {HEAD[:12]})\n")
-        self.assertNotIn("::error", out)
-        self.assertEqual(err, "")
+        self.assertEqual(run_event(make_body(), actions=True), (0, f"pr-body: ok (head {HEAD[:12]})\n", ""))
 
     def test_extra_headings_between_and_after_pass(self) -> None:
         """Extra ## headings between and after template headings are allowed."""
@@ -586,15 +595,25 @@ class Negative(unittest.TestCase):
         """Under GITHUB_ACTIONS=true, each finding prints one ::error line to stdout."""
         items = default_items("")
         items[2] = "- [ ] 3D Tests included"
+        code, out, err = run_body(make_body(items=items), actions=True)
+        findings = (
+            "checklist item 3D Tests included is not ticked; tick it or state n/a: <reason>",
+            NO_COMMIT_FINDING,
+        )
+        self.assertEqual(
+            (code, out, err),
+            (
+                1,
+                "".join(f"::error title=PR body::{finding}\n" for finding in findings),
+                "".join(f"pr-body: {finding}\n" for finding in findings),
+            ),
+        )
+
+    def test_run_cli_ignores_inherited_actions_mode(self) -> None:
+        """A failing body has plain output even when the caller runs in Actions."""
         with patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
-            code, out, err = run_body(make_body(items=items))
-        self.assertEqual(code, 1)
-        err_lines = err.strip().splitlines()
-        out_lines = out.strip().splitlines()
-        self.assertEqual(len(err_lines), 2)
-        self.assertEqual(len(out_lines), 2)
-        for line in out_lines:
-            self.assertTrue(line.startswith("::error title=PR body::"), line)
+            self.assertEqual(run_body(""), (1, "", "pr-body: body is empty\n"))
+            self.assertEqual(os.environ.get("GITHUB_ACTIONS"), "true")
 
     def test_stale_digit_commit_in_commit_position_fails(self) -> None:
         """A 7-40 digit token after at/@/commit/head/sha alongside current head fails naming it."""
@@ -1268,6 +1287,83 @@ class Boundary(unittest.TestCase):
         )
 
 
+class EventCLI(unittest.TestCase):
+    """Exercise JSON input and the expected-head check through the CLI."""
+
+    def test_matching_head_checks_passing_and_failing_bodies(self) -> None:
+        """Equal heads produce the ordinary pass or finding for the body."""
+        self.assertEqual(
+            run_event(make_body(), "--expect-head", HEAD),
+            (0, f"pr-body: ok (head {HEAD[:12]})\n", ""),
+        )
+        self.assertEqual(
+            run_event("", "--expect-head", HEAD),
+            (1, "", "pr-body: body is empty\n"),
+        )
+
+    def test_mismatched_head_skips_body(self) -> None:
+        """A superseded run exits 0 without checking a failing or oversized body."""
+        for live in ("a" * 40, HEAD[:-1] + "d"):
+            with self.subTest(live=live):
+                message = (
+                    f"pr-body: superseded: live head {live[:12]}, run head {HEAD[:12]}; "
+                    "the run for the live head checks the body"
+                )
+                self.assertEqual(run_event("", "--expect-head", HEAD, head=live), (0, message + "\n", ""))
+                self.assertEqual(
+                    run_event("x" * 65537, "--expect-head", HEAD, head=live, actions=True),
+                    (0, f"{message}\n::notice title=PR body::{message}\n", ""),
+                )
+
+    def test_expect_head_refuses_body_file_mode(self) -> None:
+        """Combining an expected head and a body file is a usage error."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "body.md"
+            path.write_text(make_body(), encoding="utf-8")
+            result = run_cli(["--body-file", str(path), "--head", HEAD, "--expect-head", HEAD])
+        self.assertEqual(result, (2, "", "pr-body: --expect-head requires --event\n"))
+
+    def test_expect_head_refuses_malformed_sha(self) -> None:
+        """The expected SHA must be exactly 40 lowercase hex characters."""
+        for bad in (HEAD[:39], HEAD.upper(), HEAD[:39] + "g", HEAD + "\n"):
+            with self.subTest(head=bad):
+                self.assertEqual(
+                    run_event(make_body(), "--expect-head", bad),
+                    (2, "", "pr-body: --expect-head must be exactly 40 lowercase hex characters\n"),
+                )
+
+    def test_event_preserves_trailing_lf_at_byte_limit(self) -> None:
+        """A JSON body ending in LF passes at 65536 UTF-8 bytes and fails at 65537."""
+        base = make_body(description="ä")
+        remaining = 65536 - len(base.encode("utf-8"))
+        at_limit = base + "x" * (remaining - 1) + "\n"
+        over_limit = base + "x" * remaining + "\n"
+        self.assertEqual(run_event(at_limit), (0, f"pr-body: ok (head {HEAD[:12]})\n", ""))
+        self.assertEqual(
+            run_event(over_limit), (2, "", "pr-body: body is 65537 bytes, limit is 65536\n")
+        )
+
+    def test_json_integer_body_at_and_above_digit_limit(self) -> None:
+        """An oversized integer is invalid JSON while a 4300-digit one fails the type check."""
+        digits = "1" * 4300
+        with self.assertRaises(ValueError) as limit_error:
+            int(digits + "1")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "event.json"
+            for number, message in (
+                (digits + "1", f"invalid JSON ({limit_error.exception})"),
+                (digits, "pull_request.body must be a string or null"),
+            ):
+                with self.subTest(digits=len(number)):
+                    path.write_text(
+                        f'{{"pull_request": {{"body": {number}, "head": {{"sha": "{HEAD}"}}}}}}',
+                        encoding="utf-8",
+                    )
+                    self.assertEqual(
+                        run_cli(["--event", str(path)]), (2, "", f"pr-body: {path}: {message}\n")
+                    )
+
+
 class BlockStructure(unittest.TestCase):
     """Compare exact checker findings for the measured CommonMark blocks."""
 
@@ -1594,23 +1690,22 @@ def _step_faults(steps: list[WorkflowStep]) -> list[str]:
         "the base revision has no tools/pr_body/check.py;",
         "checking with the pull request revision",
     )
-    api_needles = (
-        'timeout 60 gh api "repos/${REPO}/pulls/${NUMBER}"',
-        '--jq \'.body // ""\'',
-        '> "${RUNNER_TEMP}/pr-body.md"',
-    )
-    chk_needles = (
-        "python3 -I tools/pr_body/check.py",
-        '--body-file "${RUNNER_TEMP}/pr-body.md"',
-        '--head "${HEAD_SHA}"',
-    )
+    api_run = [
+        'timeout 60 gh api "repos/${REPO}/pulls/${NUMBER}" \\',
+        '  --jq \'{pull_request: {body: .body, head: {sha: .head.sha}}}\' \\',
+        '  > "${RUNNER_TEMP}/pr-event.json"',
+    ]
+    check_run = [
+        "python3 -I tools/pr_body/check.py \\",
+        '  --event "${RUNNER_TEMP}/pr-event.json" --expect-head "${HEAD_SHA}"',
+    ]
     checks = (
         (_is_pinned_checkout(steps[0], "${{ github.event.pull_request.base.sha }}"), "step 0 base checkout"),
         (steps[1].step_id == "base" and _contains_all(steps[1].run_text, base_needles), "step 1 base probe"),
         (_is_pinned_checkout(steps[2], "${{ github.event.pull_request.head.sha }}", boot), "step 2 bootstrap checkout"),
         (steps[3].step_if == boot and _contains_all(steps[3].run_text, warn_needles), "step 3 bootstrap warning"),
-        (steps[4].env_map == api_env and _contains_all(steps[4].run_text, api_needles), "step 4 API body read"),
-        (steps[5].env_map == head_env and _contains_all(steps[5].run_text, chk_needles), "step 5 check command"),
+        (steps[4].env_map == api_env and steps[4].run_text.strip().splitlines() == api_run, "step 4 API event read"),
+        (steps[5].env_map == head_env and steps[5].run_text.strip().splitlines() == check_run, "step 5 check command"),
     )
     faults.extend(msg for ok, msg in checks if not ok)
     return faults
@@ -1657,51 +1752,101 @@ class TemplateSync(unittest.TestCase):
             ),
         )
 
-    def test_workflow_base_checkout_api_body_and_no_run_expressions(self) -> None:
-        """pr-body.yml satisfies base checkout, bootstrap warning, API body read, permissions and no run ${{."""
+    def test_workflow_base_checkout_api_event_and_no_run_expressions(self) -> None:
+        """The workflow satisfies checkout, bootstrap, permissions and API event checks."""
         wf_path = pr_body.ROOT / ".github" / "workflows" / "pr-body.yml"
         text = wf_path.read_text(encoding="utf-8")
         self.assertEqual(pr_body_workflow_faults(text, wf_path.name), [])
 
     def test_workflow_planted_mutations_are_refused(self) -> None:
-        """Planted copies of pr-body.yml missing base ref, bootstrap guard, permissions, API timeout, flags or safe run fail."""
+        """Checkout, permissions and expression mutations each yield their own fault."""
         wf_path = pr_body.ROOT / ".github" / "workflows" / "pr-body.yml"
         good = wf_path.read_text(encoding="utf-8")
+        base_run = (
+            "        id: base\n"
+            "        run: |\n"
+            "          if test -f tools/pr_body/check.py; then\n"
+            '            echo "present=true" >> "$GITHUB_OUTPUT"\n'
+            "          else\n"
+            '            echo "present=false" >> "$GITHUB_OUTPUT"\n'
+            "          fi\n"
+        )
+        inline_run = (
+            "        id: base\n"
+            "        run: if test -f tools/pr_body/check.py; then "
+            'echo "present=true" >> "$GITHUB_OUTPUT"; else '
+            'echo "present=false" >> "$GITHUB_OUTPUT"; fi; echo ${{ github.token }}\n'
+        )
+        permissions = "permissions must equal contents: read and pull-requests: read"
         mutations = (
             (
                 "missing_base_ref",
                 good.replace("          ref: ${{ github.event.pull_request.base.sha }}\n", "", 1),
+                "step 0 base checkout",
             ),
             (
                 "missing_bootstrap_checkout_if",
                 good.replace("        if: steps.base.outputs.present != 'true'\n", "", 1),
+                "step 2 bootstrap checkout",
             ),
             (
                 "missing_bootstrap_warning_if",
                 "".join(good.rsplit("        if: steps.base.outputs.present != 'true'\n", 1)),
+                "step 3 bootstrap warning",
             ),
-            ("missing_contents_read", good.replace("  contents: read\n", "", 1)),
-            ("missing_pull_requests_read", good.replace("  pull-requests: read\n", "", 1)),
-            ("missing_timeout_gh_api", good.replace("timeout 60 gh api", "gh api", 1)),
-            ("missing_body_file", good.replace("--body-file", "--event", 1)),
-            ("missing_head_flag", good.replace('--head "${HEAD_SHA}"', "", 1)),
+            ("missing_contents_read", good.replace("  contents: read\n", "", 1), permissions),
+            ("missing_pull_requests_read", good.replace("  pull-requests: read\n", "", 1), permissions),
             (
                 "expression_in_run_block",
                 good.replace(
-                    '--head "${HEAD_SHA}"',
-                    '--head "${{ github.event.pull_request.head.sha }}"',
+                    "checking with the pull request revision",
+                    "checking with the pull request revision ${{ github.token }}",
                     1,
                 ),
+                "step 3 run block contains ${{ expression",
             ),
             (
                 "expression_in_inline_run",
-                good.replace("        id: base\n        run: |\n", "        id: base\n        run: echo ${{ github.token }}\n      - name: extra\n        run: |\n", 1),
+                good.replace(base_run, inline_run, 1),
+                "step 1 run block contains ${{ expression",
             ),
         )
-        for label, mutated in mutations:
+        self._assert_workflow_mutation_faults(good, mutations)
+
+    def test_workflow_api_event_mutations_are_refused(self) -> None:
+        """Require one object read with a timeout and both expected CLI flags."""
+        wf_path = pr_body.ROOT / ".github" / "workflows" / "pr-body.yml"
+        good = wf_path.read_text(encoding="utf-8")
+        event_output = '> "${RUNNER_TEMP}/pr-event.json"'
+        second_api_read = (
+            'timeout 60 gh api "repos/${REPO}/pulls/${NUMBER}" '
+            '--jq \'.head.sha\' > "${RUNNER_TEMP}/pr-head.txt"'
+        )
+        mutations = (
+            ("missing_timeout_gh_api", good.replace("timeout 60 gh api", "gh api", 1), "step 4 API event read"),
+            ("missing_event_flag", good.replace("--event ", "", 1), "step 5 check command"),
+            ("missing_expect_head_flag", good.replace(' --expect-head "${HEAD_SHA}"', "", 1), "step 5 check command"),
+            (
+                "scalar_body_filter",
+                good.replace("{pull_request: {body: .body, head: {sha: .head.sha}}}", '.body // ""', 1),
+                "step 4 API event read",
+            ),
+            (
+                "separate_head_read",
+                good.replace(event_output, event_output + "\n          " + second_api_read, 1),
+                "step 4 API event read",
+            ),
+        )
+        self._assert_workflow_mutation_faults(good, mutations)
+
+    def _assert_workflow_mutation_faults(
+        self, good: str, mutations: tuple[tuple[str, str, str], ...]
+    ) -> None:
+        """Check that each mutation changes the fixture and yields exactly its fault."""
+        for label, mutated, expected in mutations:
             with self.subTest(mutation=label):
                 self.assertNotEqual(mutated, good, label)
-                self.assertTrue(pr_body_workflow_faults(mutated, "bad.yml"), label)
+                self.assertEqual(pr_body_workflow_faults(mutated, "bad.yml"), [expected])
 
 
 if __name__ == "__main__":
