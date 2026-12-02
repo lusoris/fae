@@ -101,13 +101,19 @@ Body findings exit with code `1`:
     text that continues an open paragraph stays text (CommonMark 0.31.2 section
     4.7). Raw HTML blocks other than comments also trigger a syntax finding
     inside an entry. Outside code spans, an unescaped `<` inside an entry must
-    open an HTML comment, open an absolute-URI autolink such as
+    open an allow-listed HTML comment, open an absolute-URI autolink such as
     `<https://example.com/run/1>` (CommonMark 0.31.2 section 6.5; backticks and
     backslashes inside the URI stay literal), or be followed by end of line or a
     character other than an ASCII letter, `/`, `?`, or `!` (CommonMark 0.31.2
-    section 6.6). Inline tags such as `<br>` or `<span>`, other raw HTML, and
-    email autolinks trigger the same finding; write `\<` for a literal `<`, or
-    use ordinary Markdown prose or an explicit fenced block at the reported line.
+    section 6.6). Inside an entry, an inline or block HTML comment is accepted
+    only when its body (the text between `<!--` and the first `-->`) does not
+    start with `>` or `->`, contains no `--`, and does not end with `-` (a
+    strict subset of HTML Living Standard section 13.1.6 Comments; `<!---->`
+    stays accepted), and a block comment carries only spaces or tabs after `-->`
+    on its closing line. Inline tags such as `<br>` or `<span>`, other raw
+    HTML, and email autolinks trigger the same finding; write `\<` for a literal
+    `<`, or use ordinary Markdown prose or an explicit fenced block at the
+    reported line.
 - Any head-bound (`make verify-all`) checklist entry whose stripped text names
   a stale commit reference not matching a 7-to-40 hex prefix of the head commit
   (any 7-to-40 hex token in either case between alphanumeric boundaries
@@ -116,6 +122,13 @@ Body findings exit with code `1`:
   trailing alphanumeric boundary or alone in a CommonMark-normalised code span;
   other digit runs stay ignored), or a ticked entry that names no commit
   reference matching the head.
+  - A head-bound (`make verify-all`) entry also refuses unescaped `*`, `~`, `[`,
+    `]`, `&`, or `$` in plain text outside code spans, backslash escapes, HTML
+    comments, and autolinks, and refuses any code span or accepted autolink
+    directly preceded or followed by an ASCII letter or digit (including the
+    character where scanning resumes after a multi-line code span closes);
+    escape the punctuation with `\` or separate the code span or autolink from
+    adjacent letters and digits with a space.
 
 ## Workflow
 

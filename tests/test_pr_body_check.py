@@ -163,6 +163,13 @@ def refused_syntax(line: int) -> str:
     return f"unsupported checklist syntax at line {line}; use Markdown prose or a fenced block"
 
 
+MARKUP_FINDING = (
+    "make verify-all line uses markup the checker does not read "
+    "(emphasis, strikethrough, link, entity, math, or a code span or autolink "
+    "joined to a letter or digit); escape it with \\ or separate it with a space"
+)
+
+
 class Positive(unittest.TestCase):
     """Valid pull request bodies pass through CLI and event modes."""
 
@@ -406,16 +413,19 @@ class Positive(unittest.TestCase):
 
     def test_indented_fences_and_comments_stay_inside_checklist_entry(self) -> None:
         """Fences and comments indented to the content column or after inline text keep X inside."""
+        tail_refused = ("\n  <!-- c --> ", "\n   <!-- c --> ")
         for suffix, inside in CHECKLIST_FENCE_COMMENT_CASES:
             if not inside:
                 continue
             with self.subTest(suffix=suffix):
+                refused = suffix in tail_refused
                 self.assertEqual(
-                    verify_item_findings(f"{VERIFY_LINE}{suffix}rc 0 at {HEAD[:7]}"), []
+                    verify_item_findings(f"{VERIFY_LINE}{suffix}rc 0 at {HEAD[:7]}"),
+                    [refused_syntax(11)] if refused else [],
                 )
                 self.assertEqual(
                     verify_item_findings(f"{VERIFY_LINE}{suffix}rc 0 at deadbee"),
-                    [DEADBEE_FINDING],
+                    [refused_syntax(11)] if refused else [DEADBEE_FINDING],
                 )
 
     def test_checklist_inline_allow_list_angles_and_autolinks_pass(self) -> None:
@@ -1300,15 +1310,16 @@ class Boundary(unittest.TestCase):
         self._assert_bad_templates_exit_2(bad_templates)
 
     def test_escaped_backtick_before_real_code_span_exposes_comment_text(self) -> None:
-        r"""Item 1 boundary: `\`x` <!-- deadbee --> y`` opens on the unescaped backtick, exposing `deadbee`."""
-        for suffix in (
-            rf" rc 0 at {HEAD[:7]} \`x` <!-- deadbee --> y`",
-            rf" rc 0 at {HEAD[:7]} \``<!-- deadbee -->`",
-        ):
+        r"""Item 1 boundary: `\`x` <!-- deadbee --> y`` joins `x` to a span; `\``<!-- deadbee -->`` exposes `deadbee`."""
+        cases = (
+            (rf" rc 0 at {HEAD[:7]} \`x` <!-- deadbee --> y`", [MARKUP_FINDING]),
+            (rf" rc 0 at {HEAD[:7]} \``<!-- deadbee -->`", [DEADBEE_FINDING]),
+        )
+        for suffix, expected in cases:
             with self.subTest(suffix=suffix):
                 items = default_items()
                 items[0] = VERIFY_LINE + suffix
-                self.assertEqual(body_findings(make_body(items=items)), [DEADBEE_FINDING])
+                self.assertEqual(body_findings(make_body(items=items)), expected)
 
     def test_checklist_continuation_stop_boundaries(self) -> None:
         """Item 2 boundary: blank+1-space, block quotes, ordered items and comment-blank lines end the entry."""
@@ -1517,13 +1528,14 @@ class BlockStructure(unittest.TestCase):
     def test_checklist_reference_definition_only_at_paragraph_start(self) -> None:
         """Accept reference-like continuation text (CommonMark 4.7) and refuse paragraph-starting definitions."""
         v_head = f"{VERIFY_LINE} rc 0 at {HEAD[:7]}"
-        for cont in (
-            "\n  Example `literal\n  [example]: /path`",
-            "\n  [example]: /path",
-            "\n[example]: /path",
-        ):
+        continuations = (
+            ("\n  Example `literal\n  [example]: /path`", []),
+            ("\n  [example]: /path", [MARKUP_FINDING]),
+            ("\n[example]: /path", [MARKUP_FINDING]),
+        )
+        for cont, expected in continuations:
             with self.subTest(continuation=cont):
-                self.assertEqual(verify_item_findings(v_head + cont), [])
+                self.assertEqual(verify_item_findings(v_head + cont), expected)
         for suffix, line in (
             ("\n\n  [example]: /path", 12),
             ("\n  - [x] note\n\n    [example]: /path", 13),
@@ -1708,12 +1720,12 @@ class BlockStructure(unittest.TestCase):
                 self.assertEqual(body_findings(make_body(items=items)), expected)
 
     def test_checklist_comment_block_masks_trailing_comments(self) -> None:
-        """Only text outside comments on an HTML block's closing line can bind the head."""
+        """Refuse non-whitespace tails on task-owned comment blocks at their closing line."""
         item = f"{VERIFY_LINE} rc 0 at {HEAD[:7]}"
         cases = (
-            ("<!-- c --> <!-- deadbee -->", []),
-            ("<!-- c --> <!-- z --> deadbee", [DEADBEE_FINDING]),
-            ("<!-- c --> <!-- deadbee", ["unterminated HTML comment at line 11"]),
+            ("<!-- c --> <!-- deadbee -->", [refused_syntax(11)]),
+            ("<!-- c --> <!-- z --> deadbee", [refused_syntax(11)]),
+            ("<!-- c --> <!-- deadbee", [refused_syntax(11)]),
         )
         for fragment, expected in cases:
             with self.subTest(fragment=fragment):
@@ -2061,6 +2073,146 @@ class TemplateSync(unittest.TestCase):
             with self.subTest(mutation=label):
                 self.assertNotEqual(mutated, good, label)
                 self.assertEqual(pr_body_workflow_faults(mutated, "bad.yml"), [expected])
+
+
+class CommentAndMarkupAllowList(unittest.TestCase):
+    """Verify inline/block HTML comment allow-lists and head-bound markup join checks."""
+
+    def test_inline_comment_allow_list_negative(self) -> None:
+        """Refuse checklist inline comments with `>`/`->` starts, `--` in any segment or trailing `-`."""
+        item = f"{VERIFY_LINE} rc 0 at {HEAD[:7]}"
+        bad_fragments = (
+            "ok <!-->deadbee-->",
+            "ok <!--->deadbee-->",
+            "ok <!-- a --!> deadbee -->",
+            "ok <!--deadbee<!---->",
+            "ok <!-- a -- b -->",
+            "ok <!-- a --->",
+        )
+        for fragment in bad_fragments:
+            with self.subTest(fragment=fragment):
+                self.assertEqual(verify_item_findings(f"{item}\n  {fragment}"), [refused_syntax(11)])
+                self.assertEqual(verify_item_findings(f"{item} {fragment}"), [refused_syntax(10)])
+        self.assertEqual(
+            verify_item_findings(f"{item} <!--\n  a -- b\n  -->"),
+            [refused_syntax(11)],
+        )
+
+    def test_inline_comment_allow_list_positive_and_boundary(self) -> None:
+        """Accept clean single-line, empty, two-line and leading-dash inline comments; refuse trailing `x-`."""
+        item = f"{VERIFY_LINE} rc 0 at {HEAD[:7]}"
+        self.assertEqual(verify_item_findings(f"{VERIFY_LINE} ok <!-- c --> rc"), [NO_COMMIT_FINDING])
+        for ok_fragment in (
+            f"{VERIFY_LINE} ok <!-- c --> rc 0 at {HEAD[:7]}",
+            f"{item} <!---->",
+            f"{item} <!--\n  hidden deadbee -->",
+            f"{item} <!--- x-->",
+            f"{item} <!-- - x -->",
+        ):
+            with self.subTest(ok_fragment=ok_fragment):
+                self.assertEqual(verify_item_findings(ok_fragment), [])
+        self.assertEqual(verify_item_findings(f"{item}\n  ok <!--x--->"), [refused_syntax(11)])
+
+    def test_task_block_comment_allow_list_negative(self) -> None:
+        """Refuse task-owned HTML comment blocks with disallowed bodies or non-whitespace closing tails."""
+        item = f"{VERIFY_LINE} rc 0 at {HEAD[:7]}"
+        bad_blocks = (
+            "  <!-->deadbee-->",
+            "  <!--->deadbee-->",
+            "  <!-- x --!> deadbee -->",
+            '  <!-- x --> <span title="<!--">deadbee</span><span title="-->">',
+            "  <!-- x --> <!-->deadbee-->",
+        )
+        for block_line in bad_blocks:
+            with self.subTest(block_line=block_line):
+                self.assertEqual(verify_item_findings(f"{item}\n\n{block_line}"), [refused_syntax(12)])
+                self.assertEqual(verify_item_findings(f"{item}\n{block_line}"), [refused_syntax(11)])
+        self.assertEqual(
+            verify_item_findings(f"{item}\n\n  <!--\n  a -- b\n  -->"),
+            [refused_syntax(13)],
+        )
+        self.assertEqual(
+            verify_item_findings(f"{item}\n\n  <!--\n  x--->"),
+            [refused_syntax(13)],
+        )
+
+    def test_task_block_comment_allow_list_positive_and_boundary(self) -> None:
+        """Keep whitespace-tail task comment blocks and non-task `_after_html_comment` behaviour."""
+        tail_refused = ("\n  <!-- c --> ", "\n   <!-- c --> ")
+        for suffix, inside in CHECKLIST_FENCE_COMMENT_CASES:
+            with self.subTest(suffix=suffix, inside=inside):
+                expected = (
+                    [refused_syntax(11)]
+                    if inside and suffix in tail_refused
+                    else ([] if inside else [NO_COMMIT_FINDING])
+                )
+                self.assertEqual(
+                    verify_item_findings(f"{VERIFY_LINE}{suffix}rc 0 at {HEAD[:7]}"),
+                    expected,
+                )
+        item = f"{VERIFY_LINE} rc 0 at {HEAD[:7]}"
+        for ws_tail in ("\n\n  <!-- c -->   ", "\n  <!-- c --> ", "\n   <!-- c --> "):
+            with self.subTest(ws_tail=ws_tail):
+                self.assertEqual(verify_item_findings(f"{item}{ws_tail}"), [])
+        b1 = "  <!-- x --!> deadbee -->"
+        self.assertEqual(body_findings(make_body(description=f"Summary.\n\n{b1}")), [])
+        self.assertEqual(body_findings(make_body(description=b1)), ["Description section holds no text"])
+        self.assertEqual(body_findings(make_body(description="<!-- c --> <!-- text -->")), ["Description section holds no text"])
+        self.assertEqual(body_findings(make_body(description="<!-- c --> <!-- z --> prose")), [])
+        self.assertEqual(
+            body_findings(make_body(description="Prose.\n<!-- c --> <!-- unclosed")),
+            ["unterminated HTML comment at line 7"],
+        )
+
+    def test_head_bound_markup_joins_negative(self) -> None:
+        """Refuse c1 markup characters and c2 alnum-joined code spans or autolinks in verify-all."""
+        item = f"{VERIFY_LINE} rc 0 at {HEAD[:7]}"
+        bad_fragments = (
+            "dead`bee`",
+            "`dead`bee",
+            "<https://x.y/dead>bee",
+            "x<https://x.y/dead>",
+            "dead~bee~",
+            "dead~~bee~~",
+            "dead*bee*",
+            "dead**bee**",
+            "[dead](x)bee",
+            "&#100;eadbee",
+            "$deadbee$",
+        )
+        for fragment in bad_fragments:
+            with self.subTest(fragment=fragment):
+                self.assertEqual(verify_item_findings(f"{item} {fragment}"), [MARKUP_FINDING])
+                self.assertEqual(verify_item_findings(f"{VERIFY_LINE} {fragment}"), [MARKUP_FINDING])
+        for multiline in (f"{item} `dead\n  `bee", f"{item} dead`\n  bee`"):
+            with self.subTest(multiline=multiline):
+                self.assertEqual(verify_item_findings(multiline), [MARKUP_FINDING])
+
+    def test_head_bound_markup_joins_positive_and_boundary(self) -> None:
+        """Allow underscores, escaped punctuation, spaced spans/autolinks and markup in other items."""
+        item = f"{VERIFY_LINE} rc 0 at {HEAD[:7]}"
+        for ok_fragment in (
+            "dead_bee_",
+            "_dead_bee",
+            r"dead\*bee\*",
+            "`code` ok",
+            "<https://x.y/run/1> ok",
+            r"\[x\]",
+            r"\[",
+        ):
+            with self.subTest(ok_fragment=ok_fragment):
+                self.assertEqual(verify_item_findings(f"{item} {ok_fragment}"), [])
+        self.assertEqual(verify_item_findings(rf"{item} \[x]"), [MARKUP_FINDING])
+        self.assertEqual(body_findings(make_body()), [])
+        hiss_items = default_items()
+        hiss_items[1] = "- [x] No new HISS / NASA Power-of-10 infractions (functions $\\le 60$ LOC)"
+        self.assertEqual(body_findings(make_body(items=hiss_items)), [])
+        non_head = default_items()
+        non_head[2] = "- [x] 3D Tests included: dead*bee* and dead**bee**"
+        self.assertEqual(body_findings(make_body(items=non_head)), [])
+        unticked = default_items()
+        unticked[0] = f"- [ ] Local verification passed: `{pr_body.VERIFY_ALL_KEY}` — n/a: docs *only*"
+        self.assertEqual(body_findings(make_body(items=unticked)), [MARKUP_FINDING])
 
 
 if __name__ == "__main__":
