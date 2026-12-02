@@ -7,9 +7,15 @@ merge invalidates), excusing every finding of that rule in the file instead of o
 Sourcery review 6111260304). Every secret exception therefore lives in .gitleaks.toml under [[allowlists]] with
 [extend] useDefault = true, condition = "AND", single-entry targetRules, anchored literal paths and anchored 64-hex
 sha256 value regexes, plus a MEL category, non-future entry date and non-expired expiry date in description;
-.standards.yaml carries no HISS-12 text. Temporary replay fixtures verify gitleaks dir behavior, and workflow checks
-verify .github/workflows/secrets.yml runs these checks before scanning git history.
+.standards.yaml carries no HISS-12 text. Temporary fixtures replay gitleaks dir.
+
+The workflow check requires exact workflow, jobs and job key sets, and exact scope and scan step mappings
+including their scripts and the scope environment. Every step forbids continue-on-error, working-directory
+and timeout-minutes. It also checks triggers, concurrency, action pins, runner and permissions, the draft
+stop step and later guards, checkout and install markers, and step order.
 """
+
+from __future__ import annotations
 
 import datetime
 import json
@@ -24,7 +30,7 @@ import unittest
 from unittest import mock
 
 from test_required_triggers import RULESET, group_faults, ruleset_targets, trigger_faults
-from test_workflow_pins import MAX_LINES, pin_faults
+from test_workflow_pins import MAX_LINES, YAML_TAG, inspect_workflow, yaml
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 GITLEAKS_PATH = ROOT / ".gitleaks.toml"
@@ -72,14 +78,17 @@ GITLEAKS_INSTALL_HINT = (
 )
 HEX64_VALUE = re.compile(r"\b[0-9a-f]{64}\b")
 SCOPE_STEP_NAME = "Check secret exception scope and expiry"
+SCAN_STEP_NAME = "Scan git history with gitleaks"
+NON_DRAFT_IF = "github.event.pull_request.draft != true"
 SCOPE_DISCOVERY_ARGS = "-I -B -m unittest discover -s tests -p 'test_secret_scope.py'"
 SCOPE_STEP_RUN = (
-    "        run: |\n"
-    '          python3 -m venv "$RUNNER_TEMP/fae-test"\n'
-    '          "$RUNNER_TEMP/fae-test/bin/python" -m pip install --require-hashes -r requirements-test.txt\n'
-    f'          "$RUNNER_TEMP/fae-test/bin/python" {SCOPE_DISCOVERY_ARGS}'
+    'python3 -m venv "$RUNNER_TEMP/fae-test"\n'
+    '"$RUNNER_TEMP/fae-test/bin/python" -m pip install --require-hashes -r requirements-test.txt\n'
+    f'"$RUNNER_TEMP/fae-test/bin/python" {SCOPE_DISCOVERY_ARGS}\n'
 )
 SCAN_STEP_CMD = "gitleaks git --config .gitleaks.toml --redact --exit-code 1 --no-banner ."
+PROTECTED_STEP_RUNS = {SCOPE_STEP_NAME: SCOPE_STEP_RUN, SCAN_STEP_NAME: SCAN_STEP_CMD + "\n"}
+FORBIDDEN_STEP_KEYS = {"continue-on-error", "working-directory", "timeout-minutes"}
 DRAFT_STOP_HEADER = (
     "      - name: Stop on a draft pull request\n"
     "        if: github.event.pull_request.draft == true\n"
@@ -478,13 +487,13 @@ def manifest_fixture_text(digest: str) -> str:
     return '{\n    "' + member + '": "' + digest + '"\n}\n'
 
 
-def workflow_steps(lines: list[str]) -> list[str]:
-    """Return the step blocks under `    steps:` of a single-job workflow."""
+def workflow_steps(lines: list[str], start: int | None = None) -> list[str]:
+    """Read raw step blocks from a parsed sequence line or the first `    steps:` header."""
     if len(lines) > MAX_LINES:
         raise ValueError(f"workflow line count {len(lines)} exceeds {MAX_LINES}")
     steps: list[list[str]] = []
-    in_steps = False
-    for line in lines:
+    in_steps = start is not None
+    for line in lines[start:]:
         if line == "    steps:":
             in_steps = True
         elif in_steps and line and not line.startswith("      ") and not line.startswith("#"):
@@ -496,11 +505,11 @@ def workflow_steps(lines: list[str]) -> list[str]:
     return ["\n".join(step) for step in steps]
 
 
-def step_index(steps: list[str], needle: str) -> int | None:
-    """Return the single step index containing needle, or None when absent or duplicated."""
+def step_index(steps: list[str], needle: str, excluded: tuple[int | None, ...] = ()) -> int | None:
+    """Find the only non-excluded step containing needle, or return None for zero or multiple matches."""
     if len(steps) > MAX_KEYS:
         raise ValueError(f"workflow step count {len(steps)} exceeds {MAX_KEYS}")
-    matches = [idx for idx, step in enumerate(steps) if needle in step]
+    matches = [idx for idx, step in enumerate(steps) if idx not in excluded and needle in step]
     return matches[0] if len(matches) == 1 else None
 
 
@@ -509,12 +518,10 @@ def has_all_markers(text: str, markers: tuple[str, ...]) -> bool:
     return all(marker in text for marker in markers)
 
 
-def secrets_step_faults(steps: list[str]) -> list[str]:
-    """Check secrets.yml step content, scope dependency provisioning, and step order."""
-    checkout = step_index(steps, "uses: actions/checkout@")
-    install = step_index(steps, "gitleaks_8.30.1_linux_x64.tar.gz")
-    scope = step_index(steps, f"      - name: {SCOPE_STEP_NAME}\n")
-    scan = step_index(steps, SCAN_STEP_CMD)
+def secrets_step_faults(steps: list[str], scope: int | None, scan: int | None) -> list[str]:
+    """Check checkout and install text markers and their order relative to parsed scope and scan steps."""
+    checkout = step_index(steps, "uses: actions/checkout@", (scope, scan))
+    install = step_index(steps, "gitleaks_8.30.1_linux_x64.tar.gz", (scope, scan))
     faults: list[str] = []
     if checkout is None or not has_all_markers(steps[checkout], ("fetch-depth: 0", "persist-credentials: false")):
         faults.append("secrets.yml: checkout step must set fetch-depth: 0 and persist-credentials: false")
@@ -522,23 +529,14 @@ def secrets_step_faults(steps: list[str]) -> list[str]:
         faults.append("secrets.yml: install step must fetch v8.30.1 archive and checksums, verify sha256sum -c and set PATH")
     elif HEX64_VALUE.search(steps[install]) is None:
         faults.append("secrets.yml: install step must carry the expected 64-hex archive sha256")
-    if scope is None or not has_all_markers(steps[scope], (SCOPE_DISCOVERY_ARGS, "FAE_REQUIRE_GITLEAKS: '1'")):
-        faults.append("secrets.yml: scope step must run test_secret_scope.py with FAE_REQUIRE_GITLEAKS: '1'")
-    elif not steps[scope].rstrip("\n").endswith(f"\n{SCOPE_STEP_RUN}"):
-        faults.append(
-            "secrets.yml: scope step must create its virtual environment, install requirements-test.txt "
-            "with --require-hashes, and run discovery with the virtual environment Python"
-        )
-    if scan is None:
-        faults.append("secrets.yml: missing full-history gitleaks git step")
     order = (checkout, install, scope, scan)
     if None not in order and list(order) != sorted(order):
         faults.append(f"secrets.yml: step order must be checkout < install < scope < scan, got {order}")
     return faults
 
 
-def draft_step_faults(steps: list[str]) -> list[str]:
-    """Return faults when step 0 is not the draft stop step or any later step lacks the non-draft guard."""
+def draft_step_faults(steps: list[str], check_later: bool = True) -> list[str]:
+    """Check the draft stop step text and optionally the later guard text after a YAML error."""
     step_count = len(steps)
     if step_count > MAX_KEYS:
         raise ValueError(f"workflow step count {step_count} exceeds {MAX_KEYS}")
@@ -555,7 +553,7 @@ def draft_step_faults(steps: list[str]) -> list[str]:
             "secrets.yml: steps[0] must be 'Stop on a draft pull request' with "
             "`if: github.event.pull_request.draft == true` and `exit 1`"
         )
-    for index in range(1, step_count):
+    for index in range(1, step_count if check_later else 1):
         step = steps[index]
         if NON_DRAFT_STEP_HEADER.match(step) is None or len(STEP_IF_KEY.findall(step)) != 1:
             faults.append(
@@ -564,22 +562,156 @@ def draft_step_faults(steps: list[str]) -> list[str]:
     return faults
 
 
+def yaml_string(node: yaml.Node | None) -> str | None:
+    """Return the decoded text of a YAML string scalar."""
+    if isinstance(node, yaml.ScalarNode) and node.tag == f"{YAML_TAG}str":
+        return node.value
+    return None
+
+
+def workflow_fields(node: yaml.Node, path: str, faults: list[str]) -> dict[str, yaml.Node] | None:
+    """Index a mapping by string keys, accepting PyYAML's implicit YAML 1.1 `on` at the root."""
+    if not isinstance(node, yaml.MappingNode):
+        faults.append(f"secrets.yml: {path}: expected mapping")
+        return None
+    fields = {}
+    for key, value in node.value:
+        name = yaml_string(key)
+        if (path == "workflow" and isinstance(key, yaml.ScalarNode) and key.value == "on"
+                and key.tag == f"{YAML_TAG}bool" and key.end_mark.index - key.start_mark.index == 2):
+            name = "on"
+        if name is None:
+            faults.append(f"secrets.yml: {path}: expected string key at line {key.start_mark.line + 1}")
+        else:
+            fields[name] = value
+    return fields
+
+
+def check_workflow_keys(fields: dict[str, yaml.Node], expected: set[str], path: str, faults: list[str]) -> None:
+    """Report each unexpected or missing key of a parsed mapping."""
+    faults.extend(f"secrets.yml: {path}: unexpected key {key}" for key in sorted(fields.keys() - expected))
+    faults.extend(f"secrets.yml: {path}: missing key {key}" for key in sorted(expected - fields.keys()))
+
+
+def workflow_step_nodes(
+    documents: list[yaml.Node], text: str, branches: list[str], faults: list[str],
+) -> yaml.SequenceNode | None:
+    """Check workflow and job structure, triggers, concurrency, permissions and runner, then return step nodes."""
+    if len(documents) != 1:
+        faults.append("secrets.yml: workflow: expected one YAML document")
+        return None
+    workflow = workflow_fields(documents[0], "workflow", faults)
+    if workflow is None:
+        return None
+    check_workflow_keys(workflow, {"name", "on", "permissions", "concurrency", "jobs"}, "workflow", faults)
+    if "on" in workflow:
+        faults.extend(trigger_faults(text, branches, "secrets.yml"))
+    if "concurrency" in workflow:
+        faults.extend(group_faults(text, "secrets.yml"))
+    permissions = workflow.get("permissions")
+    if permissions is not None and (not isinstance(permissions, yaml.MappingNode) or permissions.value):
+        faults.append("secrets.yml: permissions: expected empty mapping")
+    if "jobs" not in workflow:
+        return None
+    jobs = workflow_fields(workflow["jobs"], "jobs", faults)
+    if jobs is None:
+        return None
+    check_workflow_keys(jobs, {"secrets"}, "jobs", faults)
+    if "secrets" not in jobs:
+        return None
+    return secret_job_step_nodes(jobs["secrets"], faults)
+
+
+def secret_job_step_nodes(node: yaml.Node, faults: list[str]) -> yaml.SequenceNode | None:
+    """Check the secrets job's keys, runner and contents permission, and return its bounded step sequence."""
+    path = "jobs.secrets"
+    job = workflow_fields(node, path, faults)
+    if job is None:
+        return None
+    check_workflow_keys(job, {"name", "runs-on", "timeout-minutes", "permissions", "steps"}, path, faults)
+    if "runs-on" in job and yaml_string(job["runs-on"]) != "ubuntu-26.04":
+        faults.append(f"secrets.yml: {path}.runs-on: expected `runs-on: ubuntu-26.04`")
+    if "permissions" in job:
+        permissions = workflow_fields(job["permissions"], f"{path}.permissions", faults)
+        if permissions is not None and yaml_string(permissions.get("contents")) != "read":
+            faults.append(f"secrets.yml: {path}.permissions.contents: expected read")
+    steps = job.get("steps")
+    if steps is None:
+        return None
+    if not isinstance(steps, yaml.SequenceNode):
+        faults.append(f"secrets.yml: {path}.steps: expected sequence")
+        return None
+    if len(steps.value) > MAX_KEYS:
+        faults.append(f"secrets.yml: {path}.steps: step count exceeds {MAX_KEYS}")
+        return None
+    return steps
+
+
+def check_protected_step(name: str, fields: dict[str, yaml.Node], path: str, faults: list[str]) -> None:
+    """Require exact keys, scalar values, and the scope environment for the named step."""
+    expected = {"name": name, "if": NON_DRAFT_IF, "shell": "bash", "run": PROTECTED_STEP_RUNS[name]}
+    keys = set(expected) | ({"env"} if name == SCOPE_STEP_NAME else set())
+    check_workflow_keys(fields, keys, path, faults)
+    for key, value in expected.items():
+        if key in fields and yaml_string(fields[key]) != value:
+            faults.append(f"secrets.yml: {path}.{key}: unexpected value")
+    if name == SCOPE_STEP_NAME and "env" in fields:
+        env = workflow_fields(fields["env"], f"{path}.env", faults)
+        if env is not None:
+            check_workflow_keys(env, {"FAE_REQUIRE_GITLEAKS"}, f"{path}.env", faults)
+            if "FAE_REQUIRE_GITLEAKS" in env and yaml_string(env["FAE_REQUIRE_GITLEAKS"]) != "1":
+                faults.append(f"secrets.yml: {path}.env.FAE_REQUIRE_GITLEAKS: unexpected value")
+
+
+def check_parsed_steps(steps: list[yaml.Node], faults: list[str]) -> tuple[int | None, int | None]:
+    """Check step mappings, forbid execution overrides and return unique scope and scan indices."""
+    positions: dict[str, list[int]] = {name: [] for name in PROTECTED_STEP_RUNS}
+    for index, step in enumerate(steps):
+        path = f"jobs.secrets.steps[{index}]"
+        fields = workflow_fields(step, path, faults)
+        if fields is None:
+            continue
+        name = yaml_string(fields.get("name"))
+        if name is not None and name in positions:
+            if positions[name]:
+                faults.append(f"secrets.yml: {path}.name: duplicate step {name!r}")
+            positions[name].append(index)
+            check_protected_step(name, fields, path, faults)
+        else:
+            forbidden = fields.keys() & FORBIDDEN_STEP_KEYS
+            faults.extend(f"secrets.yml: {path}: unexpected key {key}" for key in sorted(forbidden))
+            if index != 0 and yaml_string(fields.get("if")) != NON_DRAFT_IF:
+                faults.append(f"secrets.yml: {path}.if: expected `{NON_DRAFT_IF}`")
+    for name, indices in positions.items():
+        if not indices:
+            faults.append(f"secrets.yml: jobs.secrets.steps: missing step {name!r}")
+    scope, scan = positions[SCOPE_STEP_NAME], positions[SCAN_STEP_NAME]
+    return scope[0] if len(scope) == 1 else None, scan[0] if len(scan) == 1 else None
+
+
 def secrets_workflow_faults(text: str, branches: list[str]) -> list[str]:
-    """Return faults when secrets.yml misses triggers, pins, draft guards, checksums or pre-scan expiry checks."""
+    """Combine pin and parsed policy faults with the remaining source-text checks for secrets.yml."""
     lines = text.splitlines()
     if len(lines) > MAX_LINES:
         return [f"secrets.yml: {len(lines)} lines exceed bound of {MAX_LINES}"]
-    faults = trigger_faults(text, branches, "secrets.yml") + group_faults(text, "secrets.yml")
-    pins, pin_count = pin_faults(text, ".github/workflows/secrets.yml")
-    faults.extend(pins)
+    faults, pin_count, documents = inspect_workflow(text, ".github/workflows/secrets.yml")
     if pin_count < 1:
         faults.append("secrets.yml: holds no pinned uses: line")
-    for required in ("permissions: {}", "    runs-on: ubuntu-26.04", "      contents: read"):
-        if required not in lines:
-            faults.append(f"secrets.yml: missing `{required.strip()}`")
-    steps = workflow_steps(lines)
-    faults.extend(draft_step_faults(steps))
-    faults.extend(secrets_step_faults(steps))
+    scope = scan = start = None
+    if documents is None:
+        faults.extend(trigger_faults(text, branches, "secrets.yml"))
+        faults.extend(group_faults(text, "secrets.yml"))
+    else:
+        parsed_steps = workflow_step_nodes(documents, text, branches, faults)
+        if parsed_steps is None:
+            return faults
+        scope, scan = check_parsed_steps(parsed_steps.value, faults)
+        start = parsed_steps.start_mark.line
+    steps = workflow_steps(lines, start)
+    if len(steps) > MAX_KEYS:
+        return [*faults, f"secrets.yml: jobs.secrets.steps: step count exceeds {MAX_KEYS}"]
+    faults.extend(draft_step_faults(steps, check_later=documents is None))
+    faults.extend(secrets_step_faults(steps, scope, scan))
     return faults
 
 
@@ -741,6 +873,133 @@ class SecretsWorkflowTests(unittest.TestCase):
         self.assertIn("        # yamllint disable-line rule:line-length\n        uses: actions/checkout@", text)
         self.assertNotIn("          # yamllint", text)
 
+    def _assert_workflow_edit(self, original: str, replacement: str, expected: list[str]) -> None:
+        """Edit a copy of the live workflow and assert the resulting exact fault list."""
+        base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
+        self.assertEqual(base.count(original), 1)
+        planted = base.replace(original, replacement, 1)
+        self.assertNotEqual(base, planted)
+        self.assertEqual(secrets_workflow_faults(planted, ["main", "lts-*"]), expected)
+
+    def test_secrets_workflow_refuses_extra_scope_environment(self) -> None:
+        """Reject a pip dry-run override in the scope step environment."""
+        env = "          FAE_REQUIRE_GITLEAKS: '1'\n"
+        self._assert_workflow_edit(env, env + "          PIP_DRY_RUN: '1'\n", [
+            "secrets.yml: jobs.secrets.steps[3].env: unexpected key PIP_DRY_RUN",
+        ])
+
+    def test_secrets_workflow_refuses_workflow_environment(self) -> None:
+        """Reject a workflow-wide pip index override."""
+        self._assert_workflow_edit("\njobs:\n", "\nenv:\n  PIP_INDEX_URL: https://example.invalid\n\njobs:\n", [
+            "secrets.yml: workflow: unexpected key env",
+        ])
+
+    def test_secrets_workflow_refuses_job_defaults(self) -> None:
+        """Reject job defaults that change the working directory."""
+        self._assert_workflow_edit("    timeout-minutes: 10\n",
+                                   "    timeout-minutes: 10\n    defaults: {run: {working-directory: x}}\n", [
+            "secrets.yml: jobs.secrets: unexpected key defaults",
+        ])
+
+    def test_secrets_workflow_requires_exact_workflow_and_job_keys(self) -> None:
+        """Reject missing workflow or job fields and a second job."""
+        extra_job = (
+            "jobs:\n"
+            "  extra:\n"
+            "    runs-on: ubuntu-26.04\n"
+            "    steps:\n"
+            "      - name: Extra step\n"
+            "        run: echo extra\n"
+        )
+        cases = (
+            ("\nname: Secret scan\n", "\n", "workflow: missing key name"),
+            ("    timeout-minutes: 10\n", "", "jobs.secrets: missing key timeout-minutes"),
+            ("jobs:\n", extra_job, "jobs: unexpected key extra"),
+        )
+        for original, replacement, fault in cases:
+            with self.subTest(fault=fault):
+                self._assert_workflow_edit(original, replacement, [f"secrets.yml: {fault}"])
+
+    def test_secrets_workflow_requires_exact_scope_values(self) -> None:
+        """Reject non-string environment values and a changed scope interpreter."""
+        scope_header = (
+            f"      - name: {SCOPE_STEP_NAME}\n"
+            "        if: github.event.pull_request.draft != true\n"
+            "        shell: bash\n"
+        )
+        cases = (
+            ("FAE_REQUIRE_GITLEAKS: '1'", "FAE_REQUIRE_GITLEAKS: 1", "env.FAE_REQUIRE_GITLEAKS"),
+            (scope_header, scope_header.replace("shell: bash", "shell: sh"), "shell"),
+        )
+        for original, replacement, key in cases:
+            with self.subTest(key=key):
+                self._assert_workflow_edit(original, replacement, [
+                    f"secrets.yml: jobs.secrets.steps[3].{key}: unexpected value",
+                ])
+
+    def test_secrets_workflow_refuses_continue_on_error(self) -> None:
+        """Reject a step setting that would let scope or scan fail without failing the job."""
+        for index, name in ((3, SCOPE_STEP_NAME), (4, SCAN_STEP_NAME)):
+            with self.subTest(step=index):
+                header = f"      - name: {name}\n        if: github.event.pull_request.draft != true\n"
+                self._assert_workflow_edit(header, header + "        continue-on-error: true\n", [
+                    f"secrets.yml: jobs.secrets.steps[{index}]: unexpected key continue-on-error",
+                ])
+
+    def test_secrets_workflow_refuses_forbidden_keys_on_other_steps(self) -> None:
+        """Reject the three forbidden keys even outside the scope and scan steps."""
+        cases = (
+            (0, "Stop on a draft pull request", "continue-on-error", "true"),
+            (1, "Check out the source", "working-directory", "x"),
+            (2, "Install gitleaks v8.30.1", "timeout-minutes", "1"),
+        )
+        for index, name, key, value in cases:
+            with self.subTest(key=key):
+                header = f"      - name: {name}\n"
+                guard = "        if: github.event.pull_request.draft " + ("== true\n" if index == 0 else "!= true\n")
+                self._assert_workflow_edit(header + guard, header + guard + f"        {key}: {value}\n", [
+                    f"secrets.yml: jobs.secrets.steps[{index}]: unexpected key {key}",
+                ])
+
+    def test_secrets_workflow_refuses_extra_scan_commands(self) -> None:
+        """Reject an additional command in the scan step even when the expected scan is present."""
+        command = f"          {SCAN_STEP_CMD}\n"
+        self._assert_workflow_edit(command, command + "          echo extra\n", [
+            "secrets.yml: jobs.secrets.steps[4].run: unexpected value",
+        ])
+
+    def test_secrets_workflow_refuses_extra_scope_commands(self) -> None:
+        """Reject a command appended to or prepended before the scope script."""
+        edits = (
+            (f'          "$RUNNER_TEMP/fae-test/bin/python" {SCOPE_DISCOVERY_ARGS}\n', False),
+            ('          python3 -m venv "$RUNNER_TEMP/fae-test"\n', True),
+        )
+        for command, prepend in edits:
+            with self.subTest(prepend=prepend):
+                extra = "          echo extra\n"
+                self._assert_workflow_edit(command, extra + command if prepend else command + extra, [
+                    "secrets.yml: jobs.secrets.steps[3].run: unexpected value",
+                ])
+
+    def test_secrets_workflow_accepts_scope_shell_after_run(self) -> None:
+        """Accept the scope step with its shell key moved below the unchanged script."""
+        base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
+        scope = workflow_steps(base.splitlines())[3].rstrip("\n") + "\n"
+        shell = "        shell: bash\n"
+        self.assertEqual(scope.count(shell), 1)
+        self._assert_workflow_edit(scope, scope.replace(shell, "", 1) + shell, [])
+
+    def test_secrets_workflow_accepts_scope_and_scan_names_after_run(self) -> None:
+        """Accept protected step mappings with their names after the scripts."""
+        base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
+        steps = workflow_steps(base.splitlines())
+        for index in (3, 4):
+            with self.subTest(step=index):
+                step = steps[index].rstrip("\n") + "\n"
+                header, guard, body = step.split("\n", 2)
+                moved = "      - " + guard.strip() + "\n" + body + "        " + header.split("- ", 1)[1] + "\n"
+                self._assert_workflow_edit(step, moved, [])
+
     def test_secrets_workflow_requires_venv_provisioning_for_scope(self) -> None:
         """Reject plain python3 and a virtual environment without the hash-checked install."""
         base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
@@ -750,8 +1009,7 @@ class SecretsWorkflowTests(unittest.TestCase):
         cases = (f"          python3 {SCOPE_DISCOVERY_ARGS}\n",
                  '          python3 -m venv "$RUNNER_TEMP/fae-test"\n'
                  f'          "$RUNNER_TEMP/fae-test/bin/python" {SCOPE_DISCOVERY_ARGS}\n')
-        expected = ["secrets.yml: scope step must create its virtual environment, install requirements-test.txt "
-                    "with --require-hashes, and run discovery with the virtual environment Python"]
+        expected = ["secrets.yml: jobs.secrets.steps[3].run: unexpected value"]
         for body in cases:
             with self.subTest(body=body):
                 planted = base.replace(scope, header + run + body, 1)
@@ -764,8 +1022,9 @@ class SecretsWorkflowTests(unittest.TestCase):
         steps = workflow_steps(base.splitlines())
         self.assertEqual(len(steps), 5)
         scope_block = steps[3].rstrip("\n") + "\n"
+        install_block = steps[2].rstrip("\n") + "\n"
         scan_block = (
-            "      - name: Scan git history with gitleaks\n"
+            f"      - name: {SCAN_STEP_NAME}\n"
             "        if: github.event.pull_request.draft != true\n"
             "        shell: bash\n"
             "        run: |\n"
@@ -773,13 +1032,15 @@ class SecretsWorkflowTests(unittest.TestCase):
         )
         swapped = base.replace(scope_block + "\n" + scan_block, scan_block + "\n" + scope_block)
         self.assertNotEqual(swapped, base)
-        scope_fault = "scope step must run test_secret_scope.py with FAE_REQUIRE_GITLEAKS: '1'"
         checkout_fault = "checkout step must set fetch-depth: 0 and persist-credentials: false"
         install_fault = "install step must fetch v8.30.1 archive and checksums, verify sha256sum -c and set PATH"
+        self._assert_workflow_edit(scope_block, "", [
+            f"secrets.yml: jobs.secrets.steps: missing step {SCOPE_STEP_NAME!r}",
+        ])
+        self._assert_workflow_edit("FAE_REQUIRE_GITLEAKS: '1'", "FAE_REQUIRE_GITLEAKS: '0'", [
+            "secrets.yml: jobs.secrets.steps[3].env.FAE_REQUIRE_GITLEAKS: unexpected value",
+        ])
         mutations = (
-            ("missing_scope_step", base.replace(scope_block, ""), (scope_fault,)),
-            ("disabled_require_env", base.replace("FAE_REQUIRE_GITLEAKS: '1'", "FAE_REQUIRE_GITLEAKS: '0'"),
-             (scope_fault,)),
             ("shallow_checkout", base.replace("fetch-depth: 0", "fetch-depth: 1"), (checkout_fault,)),
             ("persisted_credentials", base.replace("persist-credentials: false", "persist-credentials: true"),
              (checkout_fault,)),
@@ -787,8 +1048,10 @@ class SecretsWorkflowTests(unittest.TestCase):
             ("scan_before_scope", swapped, ("step order must be checkout < install < scope < scan, got (1, 2, 4, 3)",)),
         )
         self._assert_planted_faults(base, branches, mutations)
+        scope_before_install = base.replace(install_block + "\n" + scope_block, scope_block + "\n" + install_block, 1)
+        self.assertNotEqual(scope_before_install, base)
         self.assertEqual(
-            secrets_step_faults([steps[0], steps[1], steps[3], steps[2], steps[4]]),
+            secrets_workflow_faults(scope_before_install, branches),
             ["secrets.yml: step order must be checkout < install < scope < scan, got (1, 3, 2, 4)"],
         )
 

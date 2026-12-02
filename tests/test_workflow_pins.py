@@ -103,9 +103,27 @@ if yaml is not None:
             return name
 
         def parse_block_mapping_key(self) -> yaml.events.Event:
-            """Preserve the explicit key marker's position on the key's event."""
+            """Preserve the explicit marker on a block mapping key event."""
             token = self.peek_token()
-            event = super().parse_block_mapping_key()
+            return self._mark_explicit_key(token, super().parse_block_mapping_key())
+
+        def parse_flow_mapping_key(self, first: bool = False) -> yaml.events.Event:
+            """Preserve the explicit marker on a brace-delimited mapping key event."""
+            if not first and self.check_token(yaml.tokens.FlowEntryToken):
+                # The parent skips this comma before it inspects the key.
+                self.get_token()
+                first = True
+            token = self.peek_token()
+            return self._mark_explicit_key(token, super().parse_flow_mapping_key(first=first))
+
+        def parse_flow_sequence_entry_mapping_key(self) -> yaml.events.Event:
+            """Preserve the explicit marker on a mapping key event inside a flow sequence."""
+            token = self.peek_token()
+            return self._mark_explicit_key(token, super().parse_flow_sequence_entry_mapping_key())
+
+        @staticmethod
+        def _mark_explicit_key(token: yaml.tokens.Token, event: yaml.events.Event) -> yaml.events.Event:
+            """Record the scanner mark of a key token that consumes a source character."""
             if isinstance(token, yaml.tokens.KeyToken) and token.start_mark.index < token.end_mark.index:
                 event.explicit_key_mark = token.start_mark
             return event
@@ -345,15 +363,16 @@ def _yaml_fault(text: str, name: str, error: yaml.YAMLError) -> str:
     return f"{name}:{line}: YAML error: {reason}"
 
 
-def pin_faults(text: str, name: str) -> tuple[list[str], int]:
-    """Return one-based faults and the number of uses keys in the accepted form."""
+def inspect_workflow(text: str, name: str) -> tuple[list[str], int, list[yaml.Node] | None]:
+    """Return pin faults, the accepted uses count, and the bounded trees, if composed."""
     if yaml is None:
         raise AssertionError(MISSING_YAML)
     lines = text.splitlines()
     if len(lines) > MAX_LINES:
-        return [f"{name}: {len(lines)} lines, more than the bound of {MAX_LINES}"], 0
+        return [f"{name}: {len(lines)} lines, more than the bound of {MAX_LINES}"], 0, None
     faults: list[str] = []
     count = 0
+    roots: list[yaml.Node] = []
     try:
         _check_depth(text)
         with closing(_compose_documents(text)) as documents:
@@ -361,8 +380,15 @@ def pin_faults(text: str, name: str) -> tuple[list[str], int]:
                 found, read = _walk_uses(text, root, name)
                 faults.extend(found)
                 count += read
+                roots.append(root)
     except yaml.YAMLError as exc:
-        return [_yaml_fault(text, name, exc)], 0
+        return [_yaml_fault(text, name, exc)], 0, None
+    return faults, count, roots
+
+
+def pin_faults(text: str, name: str) -> tuple[list[str], int]:
+    """Return one-based faults and the number of uses keys in the accepted form."""
+    faults, count, _ = inspect_workflow(text, name)
     return faults, count
 
 
@@ -992,6 +1018,19 @@ class WorkflowPinTest(unittest.TestCase):
     def test_explicit_duplicate_key_fault_uses_the_marker_line(self) -> None:
         """Report a duplicate key on the explicit marker line even when its node is below it."""
         self._assert_yaml_error("name: first\n?\n  name\n: second\n", 2, "duplicate scalar key 'name'")
+
+    def test_explicit_flow_duplicate_key_fault_uses_the_marker_line(self) -> None:
+        """Report explicit flow duplicates at the marker and implicit duplicates at the key."""
+        for separator, line in ((", ?", 1), (",", 2)):
+            with self.subTest(separator=separator):
+                self._assert_yaml_error(f"{{name: first{separator}\n  name: second}}\n", line,
+                                        "duplicate scalar key 'name'")
+
+    def test_explicit_flow_uses_fault_uses_the_marker_line(self) -> None:
+        """Report an explicit uses key at its marker in either flow mapping syntax."""
+        for text in ("{?\n  uses: ./.github/actions/setup}\n", "[?\n  uses: ./.github/actions/setup]\n"):
+            with self.subTest(text=text):
+                self.assertEqual(pin_faults(text, "bad.yml"), ([f"bad.yml:1: {UNSUPPORTED_USES}"], 0))
 
     def test_invalid_scalar_key_construction_is_a_yaml_fault(self) -> None:
         """Report a refused key tag or an invalid integer value on the key line."""
