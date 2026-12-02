@@ -10,8 +10,8 @@ is present, a list of strings holding `opened`, `synchronize`, `reopened`,
 `ready_for_review` and `edited`; `branches`, when present, is a list of strings
 holding every ruleset branch and no item starting with `!`.
 
-Two PR 25 review rounds exposed unverified assumptions in the line-based reader
-where accepted text disagreed with YAML:
+Review rounds on PR 25 and PR 31 exposed unverified assumptions in the
+line-based reader where accepted text disagreed with YAML:
 1. Review 6128687652: assuming every `pull_request` filter sat at four spaces
    and skipping lines indented deeper than four spaces below `  pull_request:`,
    which let a deeper `paths:` filter escape.
@@ -19,6 +19,9 @@ where accepted text disagreed with YAML:
    quotes matched YAML flow sequences, which read `['main, lts-*']` as two
    branch names while YAML reads one string, and misread unmatched quotes and
    YAML escapes.
+3. Copilot review 6141882116: the reader assumed each trigger and filter key
+   appears once, while YAML keeps the last duplicate, which let a trailing bare
+   `  pull_request:` wipe the earlier filters.
 """
 
 from __future__ import annotations
@@ -209,6 +212,9 @@ def _structural_variants() -> list[str]:
         GOOD.replace("    branches:", "    \tbranches:", 1),
         GOOD.replace(pr_block, "  pull_request: {branches: [main]}", 1),
         GOOD.replace("  schedule:", "  pull_request:\n    paths: ['x']\n  schedule:", 1),
+        GOOD.replace("  schedule:", "  pull_request:\n  schedule:", 1),
+        GOOD.replace("  schedule:", f"{pr_block}\n  schedule:", 1),
+        GOOD.replace(reader.TYPES, f"{reader.TYPES}\n{reader.TYPES}", 1),
         GOOD.replace("'on':\n", "'on':\n    workflow_dispatch:\n", 1),
         f"{GOOD}'on':\n  push:\n",
         f"{GOOD}on:\n  push:\n",

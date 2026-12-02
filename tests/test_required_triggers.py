@@ -12,17 +12,17 @@ wait for the check forever. The reader is an allow-list over the top-level
 `types` list, a list item other than a plain or quoted name (a quoted comma,
 an unmatched quote or an escape would read differently in YAML), a filter not
 indented by four spaces, a child of another event not indented by four spaces
-or mixing list items and keys, a second top-level on key, a negated pattern, a
-branch list that misses a ruleset branch, a missing type list or a type list
-that misses one of opened, synchronize, reopened, ready_for_review and edited
-is a fault. A pull request marked ready for review must start the check that
-its draft run stopped, and a base change must check the new base, so the list
-names those two types beside the three default types. The top-level concurrency
-group of such a workflow names the pull request number and its head commit as
-expression references (`${{ github.event.pull_request.number }}`, not literal
-text), so two pull requests from one head commit (to main and to an lts-*
-branch) never cancel each other's required runs. Planted texts show each
-refusal.
+or mixing list items and keys, a second top-level on key, a repeated trigger or
+pull_request filter key, a negated pattern, a branch list that misses a ruleset
+branch, a missing type list or a type list that misses one of opened,
+synchronize, reopened, ready_for_review and edited is a fault. A pull request
+marked ready for review must start the check that its draft run stopped, and a
+base change must check the new base, so the list names those two types beside
+the three default types. The top-level concurrency group of such a workflow
+names the pull request number and its head commit as expression references
+(`${{ github.event.pull_request.number }}`, not literal text), so two pull
+requests from one head commit (to main and to an lts-* branch) never cancel
+each other's required runs. Planted texts show each refusal.
 """
 
 from __future__ import annotations
@@ -139,8 +139,12 @@ def flow_items(rest: str) -> list[str] | None:
     return values if len(values) == len(matches) else None
 
 
-def filter_fault(key: str, rest: str, branches: list[str], where: str) -> str | None:
-    """Return why one filter of the pull_request trigger may skip a pull request to a ruleset branch."""
+def filter_fault(key: str, rest: str, branches: list[str], seen: set[str], where: str) -> str | None:
+    """Return why one filter of the pull_request trigger is repeated or may skip a ruleset branch."""
+    repeated = key in seen
+    seen.add(key)
+    if repeated:
+        return f"{where}: repeated pull_request filter {key}; YAML keeps only the last one"
     if key not in ("branches", "types"):
         return f"{where}: pull_request filter {key} may skip pull requests to ruleset branches"
     items = flow_items(rest)
@@ -155,12 +159,16 @@ def filter_fault(key: str, rest: str, branches: list[str], where: str) -> str | 
     return None
 
 
-def trigger_fault(line: str, where: str) -> tuple[str | None, str | None]:
+def trigger_fault(line: str, events: set[str], where: str) -> tuple[str | None, str | None]:
     """Return the event a two-space `on:` line names and the fault of that line, if any."""
     match = TRIGGER.match(line)
     if match is None:
         return None, f"{where}: unsupported on: layout; write each event as `  <event>:`"
     event = match["key"]
+    repeated = event in events
+    events.add(event)
+    if repeated:
+        return event, f"{where}: repeated trigger {event}; YAML keeps only the last one"
     if event == "pull_request_target":
         return event, f"{where}: pull_request_target is not pull_request; required checks need pull_request"
     rest = match["rest"]
@@ -189,25 +197,27 @@ def trigger_faults(text: str, branches: list[str], name: str) -> list[str]:
     if len(lines) > MAX_LINES:
         return [f"{name}: {len(lines)} lines, more than the bound of {MAX_LINES}"]
     block, faults = on_lines(lines, name)
+    events: set[str] = set()
+    filters: set[str] = set()
     event = kind = None
-    seen = typed = False
+    typed = False
     for number, line in block:
         where = f"{name}:{number}"
         indent = len(line) - len(line.lstrip(" "))
         if indent == 2:
-            event, fault = trigger_fault(line, where)
+            event, fault = trigger_fault(line, events, where)
+            filters = set()
             kind = None
-            seen = seen or event == "pull_request"
         elif event == "pull_request":
             match = FILTER.match(line) if indent == 4 else None
             typed = typed or (match is not None and match["key"] == "types")
             fault = (f"{where}: unsupported pull_request layout; indent each filter by four spaces" if match is None
-                     else filter_fault(match["key"], match["rest"], branches, where))
+                     else filter_fault(match["key"], match["rest"], branches, filters, where))
         else:
             kind, fault = child_fault(line, indent, event, kind, where)
         if fault is not None:
             faults.append(fault)
-    if not seen:
+    if "pull_request" not in events:
         faults.append(f"{name}: no pull_request trigger")
     elif not typed:
         faults.append(f"{name}: {UNTYPED}")
@@ -429,6 +439,41 @@ class RequiredTriggerTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(trigger_faults(text, ["main", "lts-*"], "bad.yml"), want)
         self.assertEqual(trigger_faults(GOOD, ["main", "lts-*"], "x.yml"), [])
+
+    def test_repeated_triggers_are_refused(self) -> None:
+        """A repeated event under `on:` is a fault; `GOOD` and two distinct events with one `pull_request` pass."""
+        self.assertEqual(trigger_faults(GOOD, ["main", "lts-*"], "ok.yml"), [])
+        two_events = f"'on':\n  pull_request:\n{TYPES}\n  schedule:\n    - cron: '41 4 * * 3'\n"
+        self.assertEqual(trigger_faults(two_events, ["main", "lts-*"], "ok.yml"), [])
+        pr_block = f"  pull_request:\n    branches: ['main', 'lts-*']\n{TYPES}"
+        repeated_pr = "bad.yml:5: repeated trigger pull_request; YAML keeps only the last one"
+        repeated_early_pr = "bad.yml:3: repeated trigger pull_request; YAML keeps only the last one"
+        repeated_schedule = "bad.yml:7: repeated trigger schedule; YAML keeps only the last one"
+        cases = (
+            (GOOD.replace("  schedule:", "  pull_request:\n  schedule:", 1), [repeated_pr]),
+            (GOOD.replace("  schedule:", f"{pr_block}\n  schedule:", 1), [repeated_pr]),
+            (GOOD.replace("  pull_request:", "  pull_request:\n  pull_request:", 1), [repeated_early_pr]),
+            (GOOD.replace("  merge_group:", "  schedule:\n    - cron: '0 0 * * 0'\n  merge_group:", 1),
+             [repeated_schedule]),
+        )
+        for text, want in cases:
+            with self.subTest(text=text):
+                self.assertEqual(trigger_faults(text, ["main", "lts-*"], "bad.yml"), want)
+
+    def test_repeated_pull_request_filters_are_refused(self) -> None:
+        """Repeating `branches` or `types` under `pull_request:` is a fault; YAML keeps only the last key."""
+        branches_line = "    branches: ['main', 'lts-*']"
+        repeated_types = "bad.yml:5: repeated pull_request filter types; YAML keeps only the last one"
+        repeated_branches = "bad.yml:4: repeated pull_request filter branches; YAML keeps only the last one"
+        cases = (
+            (GOOD.replace(TYPES, f"{TYPES}\n{TYPES}", 1), [repeated_types]),
+            (GOOD.replace(TYPES, f"{TYPES}\n    types: [opened]", 1), [repeated_types]),
+            (GOOD.replace(branches_line, f"{branches_line}\n{branches_line}", 1), [repeated_branches]),
+            (GOOD.replace(branches_line, f"{branches_line}\n    branches: ['main']", 1), [repeated_branches]),
+        )
+        for text, want in cases:
+            with self.subTest(text=text):
+                self.assertEqual(trigger_faults(text, ["main", "lts-*"], "bad.yml"), want)
 
     def test_job_names_with_expressions_match_their_checks(self) -> None:
         """An expression in a job name stands for any non-empty text; a plain name and a job id match exactly."""
