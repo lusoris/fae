@@ -47,6 +47,7 @@ CHECKER_SKIP_REASON = "launcher checker not configured: set FAE_LANE_BRIEF_CHECK
 DISCOVER_SNIPPET = "-m unittest discover -s tests"
 NEAR_MISS_SNIPPET = "-m unittest discover -s test"
 DOUBLE_SPACE_SNIPPET = "-m unittest  discover -s tests"
+MODULE_FORM_PATTERN = r"-m\s*unittest\s+(?:-\S+\s+)*tests\b"
 
 STAGE_SCAN_LINES = 20
 SUBPROCESS_TIMEOUT_S = 60
@@ -55,16 +56,22 @@ MAX_BRIEF_BYTES = 1_048_576
 MAX_BRIEF_LINES = 10_000
 MAX_STAGE_ENTRIES = 64
 MAX_FIXTURES = 64
-# Top-level keys of `.config/lane-brief.yaml`: `required_by_stage` is required, and the
-# launcher (praetor tools/lanes/brief_stage.py, `LANE_BRIEF_KEYS` and
-# `credential_stub_modules`) also reads the optional `credential_stub_tests`. The
-# launcher's other keys are refused here until fae uses one. This test checks the list
-# shape only; the launcher validates each entry's module or path syntax.
+# The launcher (praetor tools/lanes/brief_stage.py) recognizes these
+# `LANE_BRIEF_KEYS`. Fae requires `required_by_stage` and accepts the other two keys
+# when present. For `credential_stub_tests` this check validates list shape and entry
+# lengths. The launcher's `credential_stub_modules` also validates module and path syntax.
 REQUIRED_TOP_KEYS = frozenset({"required_by_stage"})
-OPTIONAL_TOP_KEYS = frozenset({"credential_stub_tests"})
+OPTIONAL_TOP_KEYS = frozenset({"credential_stub_tests", "forbidden_by_stage"})
 MAX_STUB_ENTRIES = 32
 MAX_STUB_CHARS = 200
-STAGE_LINE_RE = re.compile(r"^task:\s*([A-Za-z0-9_-]+)")
+# Mirror the launcher's forbidden-stage, patterns-per-stage, pattern-character,
+# brief-character and outcome-stage constants in praetor tools/lanes/brief_stage.py.
+MAX_FORBIDDEN_STAGES = 8
+MAX_FORBIDDEN_PATTERNS = 16
+MAX_FORBIDDEN_PATTERN_CHARS = 200
+MAX_FORBIDDEN_BRIEF_CHARS = 65_536
+OUTCOME_STAGES = frozenset({"impl", "fix", "review", "audit", "research"})
+STAGE_LINE_RE = re.compile(r"task:\s*([A-Za-z0-9_-]+).*")
 # Python 3.15 appends a hint to this message when `-S` disables site initialization.
 SITE_DISABLED_HINT = (
     ". Site initialization is disabled, did you forget to add the site-packages directory to sys.path "
@@ -84,16 +91,33 @@ MISSING_YAML = (
 HYPHENATED_STAGE_FIXTURE = "fix-fast-no-command.md"
 FIXTURE_CASES: tuple[tuple[str, int, tuple[str, ...]], ...] = (
     ("fix-discover.md", 0, ()),
-    ("fix-module-only.md", 1, (DISCOVER_SNIPPET,)),
+    ("fix-module-only.md", 2, ("fix", MODULE_FORM_PATTERN, "-m unittest tests")),
+    ("fix-prose-and-module.md", 2, ("fix", MODULE_FORM_PATTERN, "-m unittest tests")),
+    ("fix-joined-module.md", 2, ("fix", MODULE_FORM_PATTERN, "-munittest tests")),
+    ("fix-testsuite-prefix.md", 0, ()),
     ("impl-discover.md", 0, ()),
-    ("impl-module-only.md", 1, (DISCOVER_SNIPPET,)),
+    ("impl-module-only.md", 2, ("impl", MODULE_FORM_PATTERN, "-m unittest tests")),
+    ("impl-verbose-module.md", 2, ("impl", MODULE_FORM_PATTERN, "-m unittest -v tests")),
+    ("impl-no-command.md", 1, (DISCOVER_SNIPPET,)),
     ("review-no-command.md", 0, ()),
+    ("review-module.md", 0, ()),
     ("fix-discover-late.md", 0, ()),
     ("fix-near-miss.md", 1, (DISCOVER_SNIPPET,)),
     ("fix-task-line-20.md", 0, ()),
     ("fix-task-line-21.md", 2, ()),
     ("fix-competing-task.md", 1, (DISCOVER_SNIPPET,)),
     ("review-competing-task.md", 0, ()),
+)
+STUB_DIAGNOSTICS = (
+    "if rc == 1:\n"
+    "    print(*expected, sep='\\n')\n"
+    "elif rc == 2:\n"
+    "    diagnostic = 'refusing: x'\n"
+    "    if len(expected) == 3:\n"
+    "        stage, pattern, matched_text = expected\n"
+    "        diagnostic = (f'refusing: {sys.argv[2]}: stage {stage} forbids {pattern} '\n"
+    "                      f'(forbidden_by_stage in {sys.argv[3]}/.config/lane-brief.yaml): {matched_text}')\n"
+    "    print(diagnostic)"
 )
 
 
@@ -144,41 +168,89 @@ def _stage_requirements(stages: Mapping[str, object], stage: str) -> Sequence[st
     return required
 
 
-def policy_verdict(policy: Mapping[str, object], brief_text: str) -> tuple[int, list[str]]:
-    """Mirror the launcher brief-stage checker contract stated in `.config/lane-brief.yaml`
-    (`agy-run.sh --check-brief` via `praetor tools/lanes/brief_stage.py`).
-
-    Resolves the brief's stage from the first `task:` line among the first 20 lines of
-    `brief_text` (`^task:\\s*([A-Za-z0-9_-]+)` on the stripped line), returning `(0, [])`
-    when satisfied or when `required_by_stage` is undeclared or an empty mapping.
-    Returns `(1, missing)` with missing substrings in config order when the whole
-    `brief_text` lacks any required string, and `(2, [])` when no `task:` line resolves
-    in the first 20 lines and `required_by_stage` is a nonempty mapping.
-
-    A `task:` label without a `required_by_stage` entry is unconfigured locally, while
-    the launcher refuses labels outside its stage table with rc 2 and its router labels
-    live outside this repository.
-    """
-    if len(brief_text.encode("utf-8")) > MAX_BRIEF_BYTES:
-        raise ValueError(f"brief exceeds {MAX_BRIEF_BYTES} bytes")
-    stages = policy.get("required_by_stage")
-    if stages is None:
-        return 0, []
-    if not isinstance(stages, Mapping):
-        raise ValueError(f"required_by_stage must be a mapping, got {type(stages).__name__}")
-    if not stages:
-        return 0, []
+def _brief_stage(brief_text: str) -> str | None:
+    """Return the first task label from the first 20 lines, enforcing the local line cap."""
     lines = brief_text.splitlines()
     if len(lines) > MAX_BRIEF_LINES:
         raise ValueError(f"brief line count {len(lines)} exceeds {MAX_BRIEF_LINES}")
-    stage: str | None = None
     for line in lines[:STAGE_SCAN_LINES]:
-        match = STAGE_LINE_RE.match(line.strip())
+        match = STAGE_LINE_RE.fullmatch(line.strip())
         if match is not None:
-            stage = match.group(1)
-            break
+            return match.group(1)
+    return None
+
+
+def _stage_pattern_list(stage: str, entries: object) -> tuple[re.Pattern[str], ...]:
+    """Compile the stage's bounded list of non-blank patterns, or raise its first validation fault."""
+    field = f"forbidden_by_stage.{stage}"
+    if not isinstance(entries, list) or not 1 <= len(entries) <= MAX_FORBIDDEN_PATTERNS:
+        raise ValueError(f"{field} must be a list of 1 to {MAX_FORBIDDEN_PATTERNS} patterns")
+    patterns = []
+    for pattern in entries:
+        if not isinstance(pattern, str) or not pattern.strip() or len(pattern) > MAX_FORBIDDEN_PATTERN_CHARS:
+            raise ValueError(f"{field} entries must be non-blank strings up to {MAX_FORBIDDEN_PATTERN_CHARS} characters")
+        try:
+            patterns.append(re.compile(pattern))
+        except (re.error, OverflowError) as exc:
+            raise ValueError(f"{field} entry is not a valid regex: {pattern!r}") from exc
+    return tuple(patterns)
+
+
+def _compile_forbidden_by_stage(
+    stages: object, allowed_stages: frozenset[str]
+) -> dict[str, tuple[re.Pattern[str], ...]]:
+    """Validate the bounded forbidden table and compile each allowed stage's patterns in order."""
+    if not isinstance(stages, Mapping):
+        raise ValueError("forbidden_by_stage must be a mapping")
+    if len(stages) > MAX_FORBIDDEN_STAGES:
+        raise ValueError(f"forbidden_by_stage must have at most {MAX_FORBIDDEN_STAGES} stages")
+    compiled = {}
+    for stage, entries in stages.items():
+        if stage not in allowed_stages:
+            raise ValueError(f"forbidden_by_stage stage {stage!r} must be one of {sorted(allowed_stages)!r}")
+        compiled[stage] = _stage_pattern_list(stage, entries)
+    return compiled
+
+
+def _forbidden_verdict(
+    stage: str, patterns: Sequence[re.Pattern[str]], brief_text: str
+) -> tuple[int, list[str]] | None:
+    """Refuse an oversized brief with patterns or return the first match in config order."""
+    if patterns and len(brief_text) > MAX_FORBIDDEN_BRIEF_CHARS:
+        return 2, [f"brief exceeds {MAX_FORBIDDEN_BRIEF_CHARS} characters"]
+    for pattern in patterns:
+        match = pattern.search(brief_text)
+        if match is not None:
+            return 2, [stage, pattern.pattern, match.group()[:120]]
+    return None
+
+
+def policy_verdict(policy: Mapping[str, object], brief_text: str) -> tuple[int, list[str]]:
+    """Replay the launcher's stage checks with local input bounds and structured diagnostics.
+
+    With either stage table declared, resolve the first task label within the first
+    20 lines and return `(2, [])` if no label resolves. Router labels are resolved
+    separately by the launcher.
+    For a stage with forbidden patterns, refuse text over 65,536 characters or
+    return `(2, [stage, pattern, matched_text])` for the first pattern that matches
+    anywhere in the brief, capping the matched text at 120 characters.
+    Then return `(1, missing)` for absent required substrings in config order.
+    Return `(0, [])` when both checks pass or neither table is declared.
+    """
+    if len(brief_text.encode("utf-8")) > MAX_BRIEF_BYTES:
+        raise ValueError(f"brief exceeds {MAX_BRIEF_BYTES} bytes")
+    if "required_by_stage" not in policy and "forbidden_by_stage" not in policy:
+        return 0, []
+    stages = policy.get("required_by_stage", {})
+    if not isinstance(stages, Mapping):
+        raise ValueError(f"required_by_stage must be a mapping, got {type(stages).__name__}")
+    forbidden = _compile_forbidden_by_stage(policy.get("forbidden_by_stage", {}), OUTCOME_STAGES)
+    stage = _brief_stage(brief_text)
     if stage is None:
         return 2, []
+    refusal = _forbidden_verdict(stage, forbidden.get(stage, ()), brief_text)
+    if refusal is not None:
+        return refusal
     missing = [item for item in _stage_requirements(stages, stage) if item not in brief_text]
     return (1, missing) if missing else (0, [])
 
@@ -203,6 +275,18 @@ def _stub_list_fault(entries: object) -> str | None:
     return None
 
 
+def _forbidden_policy_fault(stages: object) -> str | None:
+    """Return the first forbidden table fault for fae, or `None` when valid."""
+    try:
+        compiled = _compile_forbidden_by_stage(stages, frozenset({"impl", "fix"}))
+    except ValueError as exc:
+        return str(exc)
+    for stage, patterns in compiled.items():
+        if not any(pattern.pattern == MODULE_FORM_PATTERN for pattern in patterns):
+            return f"forbidden_by_stage.{stage} must hold {MODULE_FORM_PATTERN!r}"
+    return None
+
+
 def policy_shape_faults(policy: object) -> list[str]:
     """Return policy schema faults with bounded key inspection and capped diagnostics."""
     if not isinstance(policy, dict):
@@ -213,11 +297,15 @@ def policy_shape_faults(policy: object) -> list[str]:
     ):
         found_top = sorted(str(key) for key in itertools.islice(policy, MAX_STAGE_ENTRIES))
         return [f"top-level keys must be {{'required_by_stage'}} and optionally "
-                f"{{'credential_stub_tests'}}, got {found_top!r}"]
+                f"{{'credential_stub_tests', 'forbidden_by_stage'}}, got {found_top!r}"]
     if "credential_stub_tests" in policy:
         stub_fault = _stub_list_fault(policy["credential_stub_tests"])
         if stub_fault is not None:
             return [stub_fault]
+    if "forbidden_by_stage" in policy:
+        forbidden_fault = _forbidden_policy_fault(policy["forbidden_by_stage"])
+        if forbidden_fault is not None:
+            return [forbidden_fault]
     stages = policy["required_by_stage"]
     if not isinstance(stages, dict):
         return [f"required_by_stage must be a dict, got {type(stages).__name__}"]
@@ -273,11 +361,19 @@ def _run_checker(checker: pathlib.Path, brief: pathlib.Path) -> subprocess.Compl
 def launcher_replay_faults(checker: pathlib.Path) -> list[str]:
     """Return one diagnostic per fixture with a mismatched status or output."""
     faults: list[str] = []
-    for name, expected_rc, missing in FIXTURE_CASES:
-        completed = _run_checker(checker, FIXTURES_DIR / name)
+    for name, expected_rc, expected in FIXTURE_CASES:
+        brief = FIXTURES_DIR / name
+        completed = _run_checker(checker, brief)
         stdout_matches = not completed.stdout
         if expected_rc == 1:
-            expected_stdout = "".join(item + "\n" for item in missing).encode()
+            expected_stdout = "".join(item + "\n" for item in expected).encode()
+            stdout_matches = completed.stdout == expected_stdout
+        elif expected_rc == 2 and len(expected) == 3:
+            stage, pattern, matched_text = expected
+            expected_stdout = (
+                f"refusing: {brief}: stage {stage} forbids {pattern} "
+                f"(forbidden_by_stage in {POLICY_PATH}): {matched_text}\n"
+            ).encode()
             stdout_matches = completed.stdout == expected_stdout
         elif expected_rc == 2:
             stdout_matches = completed.stdout.startswith(b"refusing: ") and len(completed.stdout.splitlines()) == 1
@@ -316,12 +412,16 @@ class LaneBriefPolicyTest(unittest.TestCase):
                 del sys.modules[name]
 
     def test_policy_shape(self) -> None:
-        """Positive replay of `.config/lane-brief.yaml` schema: exact root key, stages, and discover string."""
+        """Check the repository schema and the exact required strings and forbidden patterns."""
         policy = load_policy()
         self.assertEqual(policy_shape_faults(policy), [])
         self.assertEqual(
             policy.get("required_by_stage"),
             {"impl": [DISCOVER_SNIPPET], "fix": [DISCOVER_SNIPPET]},
+        )
+        self.assertEqual(
+            policy.get("forbidden_by_stage"),
+            {"impl": [MODULE_FORM_PATTERN], "fix": [MODULE_FORM_PATTERN]},
         )
 
     def test_policy_size_cap_is_65536_bytes(self) -> None:
@@ -468,8 +568,8 @@ class LaneBriefPolicyTest(unittest.TestCase):
             (
                 "extra case variant of the root key",
                 {"required_by_stage": stages, "REQUIRED_BY_STAGE": stages},
-                ["top-level keys must be {'required_by_stage'} and optionally {'credential_stub_tests'}, "
-                 "got ['REQUIRED_BY_STAGE', 'required_by_stage']"],
+                ["top-level keys must be {'required_by_stage'} and optionally "
+                 "{'credential_stub_tests', 'forbidden_by_stage'}, got ['REQUIRED_BY_STAGE', 'required_by_stage']"],
             ),
             (
                 "tuple stub list",
@@ -500,6 +600,64 @@ class LaneBriefPolicyTest(unittest.TestCase):
             ["credential_stub_tests entries must be non-empty strings up to 200 characters"],
         )
 
+    def test_forbidden_shape_rejects_bad_tables(self) -> None:
+        """Report exact faults for a non-mapping, excess stages, or a stage fae does not forbid."""
+        required = {"impl": [DISCOVER_SNIPPET], "fix": [DISCOVER_SNIPPET]}
+        for forbidden, expected in (
+            (None, "forbidden_by_stage must be a mapping"),
+            (
+                dict.fromkeys(range(9), [MODULE_FORM_PATTERN]),
+                "forbidden_by_stage must have at most 8 stages",
+            ),
+            (
+                dict.fromkeys(range(8), [MODULE_FORM_PATTERN]),
+                "forbidden_by_stage stage 0 must be one of ['fix', 'impl']",
+            ),
+            (
+                {"review": [MODULE_FORM_PATTERN]},
+                "forbidden_by_stage stage 'review' must be one of ['fix', 'impl']",
+            ),
+        ):
+            with self.subTest(forbidden=forbidden):
+                candidate = {"required_by_stage": required, "forbidden_by_stage": forbidden}
+                self.assertEqual(policy_shape_faults(candidate), [expected])
+
+    def test_forbidden_shape_rejects_bad_patterns(self) -> None:
+        """Report exact faults for invalid list sizes, entries, regexes, or a missing module pattern."""
+        required = {"impl": [DISCOVER_SNIPPET], "fix": [DISCOVER_SNIPPET]}
+        invalid_list = "forbidden_by_stage.fix must be a list of 1 to 16 patterns"
+        invalid_entry = "forbidden_by_stage.fix entries must be non-blank strings up to 200 characters"
+        for entries, expected in (
+            ((MODULE_FORM_PATTERN,), invalid_list),
+            ([], invalid_list),
+            ([MODULE_FORM_PATTERN] * 17, invalid_list),
+            ([MODULE_FORM_PATTERN, 1], invalid_entry),
+            ([MODULE_FORM_PATTERN, ""], invalid_entry),
+            ([MODULE_FORM_PATTERN, " \t"], invalid_entry),
+            ([MODULE_FORM_PATTERN, "é" * 201], invalid_entry),
+            ([MODULE_FORM_PATTERN, "("], "forbidden_by_stage.fix entry is not a valid regex: '('"),
+            (
+                [MODULE_FORM_PATTERN, "x{99999999999999}"],
+                "forbidden_by_stage.fix entry is not a valid regex: 'x{99999999999999}'",
+            ),
+            (["x"], f"forbidden_by_stage.fix must hold {MODULE_FORM_PATTERN!r}"),
+        ):
+            with self.subTest(entries=entries):
+                candidate = {"required_by_stage": required, "forbidden_by_stage": {"fix": entries}}
+                self.assertEqual(policy_shape_faults(candidate), [expected])
+
+    def test_forbidden_shape_accepts_boundary_patterns(self) -> None:
+        """Accept both optional fields with one pattern in impl and 16 patterns in fix, each up to 200 characters."""
+        policy = {
+            "required_by_stage": {"impl": [DISCOVER_SNIPPET], "fix": [DISCOVER_SNIPPET]},
+            "credential_stub_tests": [],
+            "forbidden_by_stage": {
+                "impl": [MODULE_FORM_PATTERN],
+                "fix": [MODULE_FORM_PATTERN, *("é" * 200 for _ in range(15))],
+            },
+        }
+        self.assertEqual(policy_shape_faults(policy), [])
+
     def test_shape_caps_key_inspection_for_oversized_mappings(self) -> None:
         """Bound schema key inspection and use only the first 64 diagnostic keys."""
         key_reads: list[int] = []
@@ -516,7 +674,7 @@ class LaneBriefPolicyTest(unittest.TestCase):
             def keys(self) -> Iterator[int | str]:
                 """Expose all schema keys as an iterable within the inspection limit."""
                 key_reads.append(len(self))
-                if len(self) > 66:
+                if len(self) > 67:
                     raise AssertionError("oversized mapping key read")
                 return iter(super().keys())
 
@@ -524,19 +682,21 @@ class LaneBriefPolicyTest(unittest.TestCase):
         self.assertEqual(policy_shape_faults(ObservedKeyDict(required_by_stage=stages)), [])
 
         sample = sorted(str(key) for key in range(64))
-        for size, expected_reads in ((66, [66]), (67, []), (10_000, [])):
+        for size, top_reads, stage_reads in ((66, [66], [66]), (67, [67], []), (68, [], []), (10_000, [], [])):
             oversized = ObservedKeyDict.fromkeys(range(size))
-            for position, candidate, expected in (
+            for position, candidate, expected, expected_reads in (
                 (
                     "top",
                     oversized,
                     f"top-level keys must be {{'required_by_stage'}} and optionally "
-                    f"{{'credential_stub_tests'}}, got {sample!r}",
+                    f"{{'credential_stub_tests', 'forbidden_by_stage'}}, got {sample!r}",
+                    top_reads,
                 ),
                 (
                     "stage",
                     {"required_by_stage": oversized},
                     f"required_by_stage keys must be {{'fix', 'impl'}}, got {sample!r}",
+                    stage_reads,
                 ),
             ):
                 with self.subTest(position=position, size=size):
@@ -552,18 +712,17 @@ class LaneBriefPolicyTest(unittest.TestCase):
         on_disk = sorted(path.name for path in bounded_paths)
         shared_names = [name for name, _, _ in FIXTURE_CASES]
         self.assertEqual(on_disk, sorted([*shared_names, HYPHENATED_STAGE_FIXTURE]))
-        for name, expected_rc, expected_missing in FIXTURE_CASES:
+        for name, expected_rc, expected in FIXTURE_CASES:
             with self.subTest(fixture=name):
                 brief_text = _read_bounded_text(FIXTURES_DIR / name, MAX_BRIEF_BYTES)
-                rc, missing = policy_verdict(policy, brief_text)
-                self.assertEqual((rc, missing), (expected_rc, list(expected_missing)))
+                self.assertEqual(policy_verdict(policy, brief_text), (expected_rc, list(expected)))
 
     def test_local_reader_preserves_hyphenated_stage(self) -> None:
         """Replay the hyphenated label locally because the launcher refuses it as unknown."""
         brief_text = _read_bounded_text(FIXTURES_DIR / HYPHENATED_STAGE_FIXTURE, MAX_BRIEF_BYTES)
         lines = brief_text.splitlines()[:STAGE_SCAN_LINES]
         task_line = next((line for line in lines if line.lstrip().startswith("task:")), "")
-        match = STAGE_LINE_RE.match(task_line.strip())
+        match = STAGE_LINE_RE.fullmatch(task_line.strip())
         with self.subTest(check="stage reader"):
             self.assertEqual(match.group(1) if match is not None else None, "fix-fast")
         with self.subTest(check="repository policy"):
@@ -620,7 +779,7 @@ class LaneBriefPolicyTest(unittest.TestCase):
                 task_lines = [
                     (number, line.strip())
                     for number, line in enumerate(brief.splitlines()[:MAX_BRIEF_LINES], start=1)
-                    if STAGE_LINE_RE.match(line.strip())
+                    if STAGE_LINE_RE.fullmatch(line.strip())
                 ]
                 self.assertEqual(task_lines, [(line_number, "task: fix")])
         ordered_policy = {"required_by_stage": {"fix": ["third-token", "second-token", "first-token"]}}
@@ -629,7 +788,7 @@ class LaneBriefPolicyTest(unittest.TestCase):
             (1, ["third-token", "first-token"]),
         )
         self.assertEqual(policy_verdict({}, "no task header anywhere\n"), (0, []))
-        self.assertEqual(policy_verdict({"required_by_stage": {}}, "no task header anywhere\n"), (0, []))
+        self.assertEqual(policy_verdict({"required_by_stage": {}}, "no task header anywhere\n"), (2, []))
         self.assertEqual(policy_verdict(ordered_policy, "task: FIX\n"), (0, []))
         self.assertEqual(policy_verdict({"REQUIRED_BY_STAGE": {"fix": [DISCOVER_SNIPPET]}}, "task: fix\n"), (0, []))
         self.assertEqual(policy_verdict(ordered_policy, "task: !fix\n"), (2, []))
@@ -638,6 +797,52 @@ class LaneBriefPolicyTest(unittest.TestCase):
         """Apply the configured requirement for a task label containing a digit and underscore."""
         policy = {"required_by_stage": {"fix_2": [DISCOVER_SNIPPET]}}
         self.assertEqual(policy_verdict(policy, "task: fix_2\n"), (1, [DISCOVER_SNIPPET]))
+
+    def test_forbidden_brief_size_applies_only_to_stages_with_patterns(self) -> None:
+        """Accept 65,536 characters in fix and 65,537 in review, but refuse 65,537 in fix."""
+        policy = load_policy()
+        header = f"task: fix\n{DISCOVER_SNIPPET}\n"
+        at_cap = header + "é" * (65_536 - len(header))
+        self.assertEqual(len(at_cap), 65_536)
+        self.assertEqual(policy_verdict(policy, at_cap), (0, []))
+        self.assertEqual(policy_verdict(policy, at_cap + "é"), (2, ["brief exceeds 65536 characters"]))
+        review_header = "task: review\n"
+        review = review_header + "é" * (65_537 - len(review_header))
+        self.assertEqual(len(review), 65_537)
+        self.assertEqual(policy_verdict(policy, review), (0, []))
+
+    def test_forbidden_matches_stop_at_first_pattern_in_config_order(self) -> None:
+        """Report the first matching pattern even when another match appears earlier in the brief."""
+        brief = "task: fix\nmatch-earlier\nmatch-later"
+        for first, second in (("match-later", "match-earlier"), ("match-earlier", "match-later")):
+            with self.subTest(first=first):
+                policy = {"forbidden_by_stage": {"fix": [first, second]}}
+                self.assertEqual(policy_verdict(policy, brief), (2, ["fix", first, first]))
+
+    def test_forbidden_match_is_capped_at_120_characters(self) -> None:
+        """Preserve a 120-character match and truncate a 121-character match."""
+        pattern = "é+"
+        policy = {"forbidden_by_stage": {"fix": [pattern]}}
+        for length in (120, 121):
+            with self.subTest(length=length):
+                brief = "task: fix\nprose " + "é" * length
+                self.assertEqual(policy_verdict(policy, brief), (2, ["fix", pattern, "é" * 120]))
+
+    def test_forbidden_only_policy_requires_a_resolved_task_header(self) -> None:
+        """Refuse a missing task label even with only the forbidden table declared."""
+        for stages in ({}, {"fix": [MODULE_FORM_PATTERN]}):
+            with self.subTest(stages=stages):
+                policy = {"forbidden_by_stage": stages}
+                self.assertEqual(policy_verdict(policy, "no task header\n"), (2, []))
+                self.assertEqual(policy_verdict(policy, "task: fix\n"), (0, []))
+
+    def test_forbidden_replay_accepts_launcher_outcome_stages(self) -> None:
+        """Replay synthetic patterns for all five launcher outcome stages."""
+        for stage in ("impl", "fix", "review", "audit", "research"):
+            with self.subTest(stage=stage):
+                policy = {"forbidden_by_stage": {stage: ["blocked-text"]}}
+                brief = f"task: {stage}\nThe brief mentions blocked-text in prose.\n"
+                self.assertEqual(policy_verdict(policy, brief), (2, [stage, "blocked-text", "blocked-text"]))
 
     def test_policy_verdict_rejects_malformed_requirements(self) -> None:
         """Report exact diagnostics for a non-mapping stage table, a non-sequence, or a non-string entry."""
@@ -814,7 +1019,7 @@ class LaneBriefPolicyTest(unittest.TestCase):
 
     def _stub_checker_faults(self, body: str) -> list[str]:
         """Replay a temporary stub with the supplied body and a fixture-specific default exit status."""
-        cases = {name: (rc, missing) for name, rc, missing in FIXTURE_CASES}
+        cases = {name: (rc, expected) for name, rc, expected in FIXTURE_CASES}
         with tempfile.TemporaryDirectory() as directory:
             checker = pathlib.Path(directory) / "checker.py"
             checker.write_text(
@@ -822,7 +1027,7 @@ class LaneBriefPolicyTest(unittest.TestCase):
                 "import sys\n"
                 "sys.stdout.reconfigure(newline='\\n')\n"
                 "name = pathlib.Path(sys.argv[2]).name\n"
-                f"rc, missing = {cases!r}[name]\n"
+                f"rc, expected = {cases!r}[name]\n"
                 f"{body}\n"
                 "raise SystemExit(rc)\n",
                 encoding="utf-8",
@@ -846,11 +1051,8 @@ class LaneBriefPolicyTest(unittest.TestCase):
         )
 
     def test_launcher_replay_accepts_expected_diagnostics(self) -> None:
-        """Accept silent success, exact missing lines, and a single refusal line."""
-        faults = self._stub_checker_faults(
-            "if rc == 1:\n    print(*missing, sep='\\n')\n"
-            "elif rc == 2:\n    print('refusing: x')"
-        )
+        """Accept silent success, exact missing and forbidden lines, and one generic refusal line."""
+        faults = self._stub_checker_faults(STUB_DIAGNOSTICS)
         self.assertEqual(faults, [])
 
     def test_launcher_replay_requires_exact_missing_lines(self) -> None:
@@ -859,17 +1061,14 @@ class LaneBriefPolicyTest(unittest.TestCase):
         wrong_text = "?" * len(DISCOVER_SNIPPET)
         uppercase_text = DISCOVER_SNIPPET.upper()
         for case, output, stdout in (
-            ("missing newline", "print(*missing, sep='\\n', end='')", expected_line[:-1]),
-            ("duplicated lines", "print(*missing, *missing, sep='\\n')", expected_line * 2),
+            ("missing newline", "print(*expected, sep='\\n', end='')", expected_line[:-1]),
+            ("duplicated lines", "print(*expected, *expected, sep='\\n')", expected_line * 2),
             ("wrong text", "print('wrong requirement')", b"wrong requirement\n"),
             ("same-length wrong text", f"print({wrong_text!r})", (wrong_text + "\n").encode()),
             ("uppercase text", f"print({uppercase_text!r})", (uppercase_text + "\n").encode()),
         ):
             with self.subTest(case=case):
-                faults = self._stub_checker_faults(
-                    f"if rc == 1:\n    {output}\n"
-                    "elif rc == 2:\n    print('refusing: x')"
-                )
+                faults = self._stub_checker_faults(STUB_DIAGNOSTICS.replace("print(*expected, sep='\\n')", output))
                 self.assertEqual(
                     [fault.partition(":")[0] for fault in faults],
                     [name for name, rc, _ in FIXTURE_CASES if rc == 1],
@@ -879,9 +1078,24 @@ class LaneBriefPolicyTest(unittest.TestCase):
                     [f"{name}: rc=1 stdout={stdout!r} stderr=b''" for name, rc, _ in FIXTURE_CASES if rc == 1],
                 )
 
+    def test_launcher_replay_requires_exact_forbidden_line(self) -> None:
+        """Reject an altered forbidden field or missing newline only on forbidden rows."""
+        forbidden_rows = [name for name, rc, details in FIXTURE_CASES if rc == 2 and len(details) == 3]
+        for original, replacement in (
+            ("{sys.argv[2]}", "{name}"),
+            ("{stage}", "wrong-stage"),
+            ("{pattern}", "wrong-pattern"),
+            ("{sys.argv[3]}", "."),
+            ("{matched_text}", "wrong-match"),
+            ("print(diagnostic)", "print(diagnostic, end='' if len(expected) == 3 else '\\n')"),
+        ):
+            with self.subTest(original=original):
+                faults = self._stub_checker_faults(STUB_DIAGNOSTICS.replace(original, replacement))
+                self.assertEqual([fault.partition(":")[0] for fault in faults], forbidden_rows)
+
     def test_launcher_replay_isolates_each_output_check(self) -> None:
         """Fault each check alone: stderr, exit status, rc-0 stdout, rc-2 line count and rc-2 prefix."""
-        contract = "if rc == 1:\n    print(*missing, sep='\\n')\nelif rc == 2:\n    print('refusing: x')"
+        contract = STUB_DIAGNOSTICS
         every = [name for name, _, _ in FIXTURE_CASES]
         for case, body, expected in (
             ("stderr only", contract + "\nsys.stderr.write('warning\\n')", every),
@@ -898,17 +1112,17 @@ class LaneBriefPolicyTest(unittest.TestCase):
             ),
             (
                 "rc-2 prefix",
-                contract.replace("'refusing: x'", "'refused: x'"),
+                contract.replace("refusing: ", "refused: "),
                 [name for name, rc, _ in FIXTURE_CASES if rc == 2],
             ),
             (
                 "rc-2 prefix missing space",
-                contract.replace("'refusing: x'", "'refusing:x'"),
+                contract.replace("refusing: ", "refusing:"),
                 [name for name, rc, _ in FIXTURE_CASES if rc == 2],
             ),
             (
                 "uppercase rc-2 prefix",
-                contract.replace("'refusing: x'", "'REFUSING: x'"),
+                contract.replace("refusing: ", "REFUSING: "),
                 [name for name, rc, _ in FIXTURE_CASES if rc == 2],
             ),
         ):

@@ -7,8 +7,16 @@
 # "No module named 'tests.<name>'" when another `tests` package is
 # installed, and runs that package's module instead when it holds one of
 # the same name. Impl and fix briefs must run the suite in the discover form.
+# Impl and fix briefs must also omit the module form everywhere. The launcher
+# searches the whole brief, including prose. The presence check alone accepts
+# a brief that mentions discovery in prose but runs a module-form command.
 required_by_stage:
   impl:
     - "-m unittest discover -s tests"
   fix:
     - "-m unittest discover -s tests"
+forbidden_by_stage:
+  impl:
+    - '-m\s*unittest\s+(?:-\S+\s+)*tests\b'
+  fix:
+    - '-m\s*unittest\s+(?:-\S+\s+)*tests\b'
