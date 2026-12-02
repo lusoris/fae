@@ -1,0 +1,101 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+---
+# Code scanning: CodeQL analyses the Python and workflow code of this
+# repository and uploads its findings to the forge's code scanning. These are
+# the two languages of this repository CodeQL reads; it has no Lua or shell
+# extractor. Both jobs are required checks in the declared branch ruleset
+# (.github/rulesets/main.json, rendered by praetorctl sync). The workflow
+# takes the hosted gate shape of the REUSE workflow: it runs on pull requests
+# to main and lts-* branches once they are ready for review (a draft stops in
+# the first step), on merge groups, on every main and lts-* commit and once a
+# week. The branch filters cover every ruleset branch, and the type list adds
+# ready_for_review and edited (a base change) to the default types
+# (tests/test_required_triggers.py).
+name: Code scanning
+
+'on':
+  pull_request:
+    # GitHub runs a pull_request workflow from the merge commit, so a base and
+    # head without this file never report the required checks: cut each lts-*
+    # branch from a main commit that holds it.
+    branches: ['main', 'lts-*']
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+  push:
+    branches: ['main', 'lts-*']
+  merge_group:
+    types: [checks_requested]
+  schedule:
+    - cron: '41 4 * * 3'
+
+permissions: {}
+
+concurrency:
+  # One group per pull request number and head commit: a newer run for the
+  # same pull request head replaces the older one, an event for an older head
+  # cannot cancel the run of a newer one, and two pull requests from one head
+  # commit (to main and to an lts-* branch) keep their own runs. A push or
+  # scheduled run gets its own group, so every main commit gets its analysis
+  # (tests/test_required_triggers.py).
+  group: >-
+    ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{
+    github.event.pull_request.head.sha || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  analyze:
+    name: CodeQL (${{ matrix.language }})
+    # Linux only: with build-mode none CodeQL reads the workflow and Python
+    # source without building it, so a macOS or Windows run reads the same
+    # files and finds the same results.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # The findings go to the forge's code scanning. A pull request from a
+      # fork gets a read-only token, and code scanning still takes its upload
+      # from a pull_request run.
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: actions
+            build-mode: none
+          - language: python
+            build-mode: none
+    steps:
+      - name: Stop on a draft pull request
+        if: github.event.pull_request.draft == true
+        shell: bash
+        env:
+          TITLE: Gate not run on a draft
+          MESSAGE: >-
+            The gate did not run because the pull request is a draft.
+            It runs when the pull request is marked ready for review.
+        run: |
+          echo "::error title=$TITLE::$MESSAGE"
+          echo "$MESSAGE" >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+
+      - name: Check out the source
+        if: github.event.pull_request.draft != true
+        # yamllint disable-line rule:line-length
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialize CodeQL
+        if: github.event.pull_request.draft != true
+        # yamllint disable-line rule:line-length
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+
+      - name: Perform CodeQL analysis
+        if: github.event.pull_request.draft != true
+        # yamllint disable-line rule:line-length
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
+        with:
+          category: '/language:${{ matrix.language }}'

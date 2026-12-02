@@ -12,6 +12,20 @@ All changes must pass local verification before submitting:
 make verify-all
 ```
 
+### Test Dependencies
+
+`make test` (invoked by `make verify-all`) runs the workflow pin oracle tests
+in `tests/test_pin_oracle.py`, which require PyYAML and fail rather than skip
+when it is missing. Install the hash-pinned package from
+`requirements-test.txt` in an active virtual environment:
+
+```bash
+python3 -m pip install --require-hashes -r requirements-test.txt
+```
+
+Alternatively, install the distribution package (`python-yaml` on Arch Linux,
+`python3-yaml` on Debian and Ubuntu, or `python3-pyyaml` on Fedora).
+
 ### Modernized NASA JPL Power-of-10 Rules
 
 1. **Simple Control Flow (HISS-01)**: Recursion is strictly banned; call graph

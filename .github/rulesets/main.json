@@ -51,7 +51,16 @@
       "parameters": {
         "required_status_checks": [
           {
+            "context": "CodeQL (actions)"
+          },
+          {
+            "context": "CodeQL (python)"
+          },
+          {
             "context": "REUSE lint"
+          },
+          {
+            "context": "Secret scan"
           }
         ],
         "strict_required_status_checks_policy": true
