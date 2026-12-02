@@ -563,7 +563,12 @@ class RequiredTriggerTest(unittest.TestCase):
                 candidate = prefix + rich.replace("'on':", key, 1)
                 with self.subTest(prefix=prefix, key=key):
                     self.assertEqual(trigger_faults(candidate, ["main", "lts-*"], "ok.yml"), [])
-        scalar_children = GOOD.replace("  merge_group:", "  push:\n    branches: 'main'\n  release:\n    - published", 1)
+        scalar_children = GOOD.replace(
+            "    - cron: '41 4 * * 3'\n  merge_group:",
+            '    - cron: "41 4 * * 3"\n  push:\n    branches: \'main\'\n    tags: "v1"\n'
+            '  release:\n    - published\n    - "prereleased"',
+            1,
+        )
         self.assertEqual(trigger_faults(scalar_children, ["main", "lts-*"], "ok.yml"), [])
 
     def test_unsupported_top_level_lines_are_refused(self) -> None:
@@ -593,14 +598,20 @@ class RequiredTriggerTest(unittest.TestCase):
         """Non-pull_request inline event values and broken or escaped four-space key and list children are faults."""
         inline_push = "bad.yml:7: inline value of event push; leave it empty and write its filters as a mapping"
         bad_push = "bad.yml:8: unsupported child of push; use one plain or quoted value or a one-line [...] list"
+        bad_release = "bad.yml:8: unsupported child of release; use one plain or quoted value or a one-line [...] list"
         bad_sched = "bad.yml:6: unsupported child of schedule; use one plain or quoted value or a one-line [...] list"
         cases = (
             (GOOD.replace("  merge_group:", "  push: x\n    branches: [main]", 1), [inline_push]),
             (GOOD.replace("  merge_group:", "  push: {branches: [main]}", 1), [inline_push]),
             (GOOD.replace("  merge_group:", "  push:\n    branches: [main", 1), [bad_push]),
             (GOOD.replace("  merge_group:", "  push:\n    branches: x: y", 1), [bad_push]),
+            (GOOD.replace("  merge_group:", '  push:\n    branches: "ma\\x69n"', 1), [bad_push]),
+            (GOOD.replace("  merge_group:", '  push:\n    branches: "a\\"', 1), [bad_push]),
+            (GOOD.replace("  merge_group:", '  release:\n    - "pub\\x6cished"', 1), [bad_release]),
             (GOOD.replace("    - cron: '41 4 * * 3'", "    - cron: '41 4", 1), [bad_sched]),
             (GOOD.replace("    - cron: '41 4 * * 3'", '    - cron: "a\\"b"', 1), [bad_sched]),
+            (GOOD.replace("    - cron: '41 4 * * 3'", '    - cron: "a\\"', 1), [bad_sched]),
+            (GOOD.replace("    - cron: '41 4 * * 3'", '    - cron: "41\\x204 * * 3"', 1), [bad_sched]),
         )
         for text, want in cases:
             with self.subTest(text=text):

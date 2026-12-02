@@ -250,15 +250,23 @@ def _top_and_child_variants() -> list[str]:
             "  push:\n    branches: ['main', 'lts-*']\n  merge_group:\n  workflow_dispatch:",
             1,
         ),
+        GOOD.replace("  merge_group:", '  push:\n    branches: "main"\n  release:\n    - "published"', 1),
+        GOOD.replace("    - cron: '41 4 * * 3'", '    - cron: "41 4 * * 3"', 1),
+        GOOD.replace("  pull_request:\n", '  push:\n    branches: "a\\"\n  pull_request:\n', 1),
+        GOOD.replace("  pull_request:\n", '  push:\n    branches: "a\\"\n  pull_request:\n', 1).replace(
+            "    - cron: '41 4 * * 3'", '    - cron: " # "', 1
+        ),
         GOOD.replace("  merge_group:", "  push: x\n    branches: [main]", 1),
         GOOD.replace("  merge_group:", "  push: {branches: [main]}", 1),
         GOOD.replace("  merge_group:", "  push:\n    branches: [main", 1),
         GOOD.replace("  merge_group:", "  push:\n    branches: x: y", 1),
+        GOOD.replace("  merge_group:", '  push:\n    branches: "ma\\x69n"', 1),
         GOOD.replace("  merge_group:", "  push:\n    branches: *missing", 1),
         GOOD.replace("  merge_group:", "  push:\n    branches: [!lts-old]", 1),
         GOOD.replace("  merge_group:", "  push:\n    branches: -", 1),
         GOOD.replace("    - cron: '41 4 * * 3'", "    - cron: '41 4", 1),
         GOOD.replace("    - cron: '41 4 * * 3'", '    - cron: "a\\"b"', 1),
+        GOOD.replace("    - cron: '41 4 * * 3'", '    - cron: "a\\"', 1),
     ]
 
 
