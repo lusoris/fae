@@ -571,6 +571,25 @@ def secrets_workflow_faults(text: str, branches: list[str]) -> list[str]:
     return faults
 
 
+def gitleaks_dir_args(binary: str, report_path: pathlib.Path) -> list[str]:
+    """Return the redacted gitleaks dir argument list used by scan_fixture."""
+    return [
+        binary,
+        "dir",
+        "--config",
+        str(GITLEAKS_PATH),
+        "--no-banner",
+        "--redact",
+        "--report-format",
+        "json",
+        "--report-path",
+        str(report_path),
+        "--exit-code",
+        "1",
+        ".",
+    ]
+
+
 class GitleaksReplayTests(unittest.TestCase):
     """Replay tests that run gitleaks dir against temporary fixtures with the repository .gitleaks.toml."""
 
@@ -598,20 +617,7 @@ class GitleaksReplayTests(unittest.TestCase):
                 target.write_text(content, encoding="utf-8")
             report_path = tmp_root / "r.json"
             proc = subprocess.run(
-                [
-                    binary,
-                    "dir",
-                    "--config",
-                    str(GITLEAKS_PATH),
-                    "--no-banner",
-                    "--report-format",
-                    "json",
-                    "--report-path",
-                    str(report_path),
-                    "--exit-code",
-                    "1",
-                    ".",
-                ],
+                gitleaks_dir_args(binary, report_path),
                 cwd=fixture_dir,
                 capture_output=True,
                 text=True,
@@ -620,6 +626,14 @@ class GitleaksReplayTests(unittest.TestCase):
             )
             self.assertTrue(report_path.is_file(), f"gitleaks wrote no report (rc={proc.returncode}): {proc.stderr}")
             return proc.returncode, json.loads(report_path.read_text(encoding="utf-8"))
+
+    def test_scan_fixture_args_pass_bare_redact_once(self) -> None:
+        """The scan_fixture argument list holds bare --redact once without a percent value."""
+        args = gitleaks_dir_args("gitleaks", pathlib.Path("r.json"))
+        self.assertLessEqual(len(args), MAX_KEYS)
+        redact_args = [arg for arg in args[:MAX_KEYS] if arg.startswith("-") and "redact" in arg.lower()]
+        self.assertEqual(args.count("--redact"), 1, args)
+        self.assertEqual(redact_args, ["--redact"], args)
 
     def test_known_digest_at_allowlisted_path_is_allowed(self) -> None:
         """The known v0.48 manifest sha256 at research/v0.48/manifest.json exits 0 with an empty report."""
@@ -647,7 +661,7 @@ class GitleaksReplayTests(unittest.TestCase):
         self.assertEqual(findings[0]["File"], OTHER_REL_PATH)
 
     def test_planted_generic_api_key_assignment_is_reported(self) -> None:
-        """An assignment assembled at run time is reported with RuleID generic-api-key."""
+        """An assignment assembled at run time is reported as generic-api-key with Secret redacted."""
         lhs = "_".join(("api", "key"))
         value = "".join(PLANTED_VALUE_CHUNKS)
         rc, findings = self.scan_fixture({"settings.toml": f'{lhs} = "{value}"\n'})
@@ -655,6 +669,8 @@ class GitleaksReplayTests(unittest.TestCase):
         self.assertEqual(len(findings), 1, findings)
         self.assertEqual(findings[0]["RuleID"], "generic-api-key")
         self.assertEqual(findings[0]["File"], "settings.toml")
+        self.assertNotIn(value, json.dumps(findings))
+        self.assertEqual(findings[0]["Secret"], "REDACTED")
 
     def test_secrets_workflow_file_has_no_gitleaks_findings(self) -> None:
         """The repository .github/workflows/secrets.yml produces zero gitleaks findings."""
