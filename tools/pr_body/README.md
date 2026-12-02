@@ -123,12 +123,14 @@ Body findings exit with code `1`:
   other digit runs stay ignored), or a ticked entry that names no commit
   reference matching the head.
   - A head-bound (`make verify-all`) entry also refuses unescaped `*`, `~`, `[`,
-    `]`, `&`, or `$` in plain text outside code spans, backslash escapes, HTML
+    `&`, or `$` in plain text outside code spans, backslash escapes, HTML
     comments, and autolinks, and refuses any code span or accepted autolink
     directly preceded or followed by an ASCII letter or digit (including the
     character where scanning resumes after a multi-line code span closes);
     escape the punctuation with `\` or separate the code span or autolink from
-    adjacent letters and digits with a space.
+    adjacent letters and digits with a space. A `]` stays allowed because every
+    link, image, and footnote opens with an unescaped `[`, which the entry
+    refuses.
 
 ## Workflow
 

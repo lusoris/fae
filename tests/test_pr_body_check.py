@@ -2201,6 +2201,8 @@ class CommentAndMarkupAllowList(unittest.TestCase):
             "dead*bee*",
             "dead**bee**",
             "[dead](x)bee",
+            "[x] ok",
+            "[dead]: x",
             "&#100;eadbee",
             "$deadbee$",
         )
@@ -2223,10 +2225,11 @@ class CommentAndMarkupAllowList(unittest.TestCase):
             "<https://x.y/run/1> ok",
             r"\[x\]",
             r"\[",
+            r"\[x]",
+            "x] ok",
         ):
             with self.subTest(ok_fragment=ok_fragment):
                 self.assertEqual(verify_item_findings(f"{item} {ok_fragment}"), [])
-        self.assertEqual(verify_item_findings(rf"{item} \[x]"), [MARKUP_FINDING])
         self.assertEqual(body_findings(make_body()), [])
         hiss_items = default_items()
         hiss_items[1] = "- [x] No new HISS / NASA Power-of-10 infractions (functions $\\le 60$ LOC)"
