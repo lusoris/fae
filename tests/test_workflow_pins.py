@@ -393,6 +393,36 @@ class WorkflowPinTest(unittest.TestCase):
             with self.subTest(even=even):
                 self.assertEqual(pin_faults(even + pinned, "even.yml"), ([], 1))
 
+    def test_continued_scalar_column_zero_escape_reset(self) -> None:
+        """A trailing backslash continues onto column 0 without escaping its first character."""
+        pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
+        escaped_quote = (
+            "      - run:\n"
+            '          "echo \\\n'
+            '\\": 1"\n'
+        )
+        closing_col0 = (
+            "      - run:\n"
+            '          "echo \\\n'
+            '": 1"\n'
+        )
+        self.assertEqual(pin_faults(pinned + escaped_quote, "ok.yml"), ([], 1))
+        negative = pinned + closing_col0
+        echo_lines = [
+            number for number, line in enumerate(negative.splitlines(), start=1)
+            if line.strip() == '"echo \\'
+        ]
+        self.assertEqual(len(echo_lines), 1)
+        faults, count = pin_faults(negative, "bad.yml")
+        self.assertEqual(count, 1)
+        self.assertEqual(
+            faults,
+            [f"bad.yml:{echo_lines[0]}: unsupported uses form; write `uses: owner/repo@<commit>  # v<version>`"],
+        )
+        first_line = '  "a\\'
+        self.assertTrue(continued_key([first_line, '": x"'], 0, 2))
+        self.assertFalse(continued_key([first_line, '\\": x"'], 0, 2))
+
     def test_continued_key_scan_bound_and_inner_uses(self) -> None:
         """`continued_key` scans at most `MAX_LINES` lines, and `uses:` inside a continued value still faults."""
         at_bound = ['  "echo \\', *(["  more \\"] * (MAX_LINES - 2)), '  done"']
