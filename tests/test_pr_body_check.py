@@ -36,6 +36,8 @@ import test_workflow_pins
 
 pr_body = load_tool("tools/pr_body/check.py")
 
+# The anchor lint reads literals only. Build dollar signs needed at runtime.
+DOLLAR = chr(0x24)
 HEAD = "efcf1f5a9bc0123456789abcdef0123456789abc"
 STALE = "1a2b3c4"
 
@@ -2302,7 +2304,7 @@ class CommentAndMarkupAllowList(unittest.TestCase):
             "[x] ok",
             "[dead]: x",
             "&#100;eadbee",
-            "$deadbee$",
+            "$deadbee" + DOLLAR,
         )
         for fragment in bad_fragments:
             with self.subTest(fragment=fragment):

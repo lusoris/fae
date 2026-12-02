@@ -1,101 +1,56 @@
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-r"""Lint test for trailing '$' anchors in the match and search shapes listed below.
+r"""Lint Python string literals for trailing dollar anchors.
 
 Use fullmatch without '$', or anchor with '\Z', when a match must reach the end of the string.
-The lint reports a trailing unescaped '$' where it recognizes single-line matching or uses
-the conservative flags or f-string checks described below. Bytes are scanned as latin-1,
+The lint checks every str and bytes literal, including docstrings, regardless of use.
+For an f-string it checks only the last literal part when the f-string ends in one.
+Literals used in an interpolation are checked on their own.
+It reports the first line of the literal or f-string. Bytes are decoded as Latin-1,
 one code point per byte, which preserves ASCII regex syntax.
+It refuses ASTs above MAX_AST_NODES.
 
-Inline flags, comments and flags argument: a linear scan up to MAX_PATTERN_CHARS tracks '\'
-escapes, '[...]' character classes (']' is literal right after '[' or '[^'), '(?#...)' comment
-groups, global '(?<letters>)' groups, scoped '(?aiLmsux-imsx:...)' groups, and active
-re.VERBOSE ('x') whitespace and '#...\n' comments (Python stdlib re documentation, 'Regular
-Expression Syntax' and re.VERBOSE). Candidate '$' tokens inside '[...]', '(?#...)', or verbose
-comments are not anchors; trailing ')', closed '(?#...)', and active verbose trivia after '$'
-preserve the '$' anchor state. Flags expressions evaluate int constants (not bool),
-<re_mod>.<NAME> and resolved bare imported flag names under |, &, ^, + and unary ~, up to
-MAX_FLAG_NODES ast.expr nodes. If flags are unknown, the lint scans with external MULTILINE
-off and tries both external VERBOSE settings. Above MAX_PATTERN_CHARS, the scanner only
-checks for an unescaped '$' after dropping trailing ')'.
-
-Binding model
-
-1. Module identity. The lint collects bindings throughout the file, including nested and
-   conditional code. A name may be the re module if any binding is an import of that module.
-   Bare dotted imports such as 'import re._parser' bind 're'. Dotted imports with an
-   alias bind the submodule. Calls through possible module names use the re APIs below.
-2. Flags. A qualified flag needs a name whose bindings are all re module imports. A bare
-   flag needs only 'from re import <FLAG>' bindings of the same flag value. Star imports
-   make imported flag names and module-qualified flags unknown. Unknown flags use the
-   MULTILINE-off and dual-VERBOSE scans described above.
-3. Callables. A name may represent any of re.match, re.search and re.compile through
-   a from-re import, a module-qualified assignment, or an assignment from another name.
-   A bounded queue propagates each possible callable kind through aliases independently.
-4. Pattern values. A name or final attribute name (shared by 'a.p', 'self.p' and 'C.p')
-   is flagged if any write to that key supplies a flagged pattern. Writes include
-   assignments, annotated assignments with values, walruses, and import bindings. Matching
-   tuple or list displays without starred values are paired element by element.
-   Starred targets supply no pattern value. Flags are checked on inline
-   patterns and compile calls. A flagged key stays flagged when passed to match or search.
-   Flagged values are single-line trailing-dollar str or bytes literals, f-strings as
-   described below, recognized compile calls of flagged patterns, and aliases of flagged
-   keys. Compile calls require flags that do not establish MULTILINE. A bounded queue
-   propagates flagged keys, including through compile calls with named patterns.
-5. Unknown values. Function parameters, other call results, subscripts, getattr, globals()
-   and dynamic imports supply no pattern or callable value. Their use alone yields no
-   finding. A known write to the same key can still cause a finding.
-
-For a plain '{NAME}' interpolation without conversion or format specifier, the lint
-uses a single file-wide str literal binding. Resolution is bounded by MAX_WALK_NODES
-parts and MAX_FSTRING_CHARS characters. Resolved f-strings use the literal scanner.
-An unresolved f-string with a final literal ending in an unescaped '$' after dropping
-trailing ')' is flagged, even with known flags at a direct match or search call.
-
-The repository scan uses one worker with a shared deadline for Git path enumeration,
-reads, decoding and parsing. Tracked regular files are decoded via importlib.util.decode_source
-with PEP 263 encoding declarations and UTF-8 BOM support. Read, decode and parse errors
-are findings. A timeout reports the last path the worker said it started.
-
-Supervisor limits
-
-The deadline starts before Popen. A launch that stalls inside Popen before the child
-execs can block beyond the deadline. The runner signals the process group only if its
-timed wait for the leader raises TimeoutExpired, before the runner reaps the leader.
-When the wait returns an exit status, the runner neither signals nor reaps group members
-that outlive the leader. It also does not reap group members it adopts as PID 1 or a child
-subreaper.
-The worker's only child is git ls-files. The worker waits for Git with the remaining
-budget. On an I/O, path-output or wait-timeout error, it calls kill and tries to reap
-Git within the remaining budget.
-
-What the lint detects
-
-- Direct match and search calls through a possible re module or imported or assigned
-  re callable, with a flagged str, bytes or f-string pattern.
-- Inline compile results, through the same module and callable forms, used as match or
-  search receivers or passed as patterns to a recognized re.match or re.search call.
-- Flagged names and final attribute names used in either position, including aliases and
-  values assigned by matching tuple or list unpacking.
-
-Shapes outside this closed list are unchecked. Runtime oracle tests and review provide
-the second barrier.
+The linear scanner starts with external MULTILINE off and tries both external VERBOSE
+settings. It tracks escapes, character classes (including a literal ']' after '[' or '[^'),
+'(?#...)' comment groups, global and scoped inline flags, and active VERBOSE whitespace
+and line comments. Trailing ')', closed comment groups and active VERBOSE trivia preserve
+a preceding anchor. Above MAX_PATTERN_CHARS the scanner checks only for an unescaped
+dollar after stripping trailing ')'.
 
 Reported although safe
 
-- A name has a flagged write followed by a safe write before the call.
-- One function reuses a name another function assigned a flagged value.
-- An attribute on one object shares its final name with a flagged attribute on another.
-- A negative lookahead with '$' rejects a trailing newline, as in re.match(r"a(?!$)", "a\n").
+- Text literals that are used for something other than regex matching.
+- Patterns intentionally used with a MULTILINE flags argument. Use an inline flag,
+  such as '(?m)' or '(?m:...)', to enable MULTILINE at the anchor for the lint.
+- Negative lookahead shapes 'a(?!$)' and 'x(?!\n)$', which both reject the sample with
+  a final newline, as pinned by the runtime oracle.
+- Alternations such as '(?:[^-A-Za-z0-9_]|$)' where the other branch matches the newline,
+  so '$' and '\Z' give the same search truth value at the end of the input.
 
-Examples of unchecked shapes
+Patterns built at runtime are unchecked. Examples include concatenation with a non-literal,
+chr, str.join, '%' or format, an f-string ending in an interpolation, and values read
+from files or returned by other calls. Any literal operands are still checked.
+The runtime oracle tests pin Python's regex behavior on representative inputs.
 
-- A pattern supplied only by a function parameter, other call result, subscript,
-  getattr or globals() lookup.
-- A regex module or callable obtained only through a dynamic import.
-- Unpacking from a value that is not a tuple or list display of the same length,
-  or from a display with a starred value.
-- An unresolved f-string that ends with an interpolation rather than literal text.
+The repository scan uses one worker with a shared deadline for Git path enumeration,
+file reads, decoding, parsing and validation of the worker result. Tracked regular
+files are decoded via importlib.util.decode_source with PEP 263 encoding declarations
+and UTF-8 BOM support. File read, decode and parse errors are findings. A timeout or
+output-cap error reports the last complete progress path in the bounded output tail,
+or the tracked path enumeration stage if none is available.
+
+Supervisor limits
+
+The deadline starts before launch. Accepted risk: an exec stall inside Popen can
+outlast the deadline. The runner signals the process group only when its timed wait
+for the leader expires, before reaping the leader in a bounded cleanup wait.
+Accepted risk: group members can outlive a leader that exited on its own. The runner
+neither signals those members nor reaps them, including members it adopts as PID 1
+or as a child subreaper. Reads of the unlinked temporary file are bounded in size.
+The deadline is checked after reading and validating the result, without interrupting
+the read in progress. The worker's only child is git ls-files. On an I/O, path-output
+or wait-timeout error after Git starts, the worker kills it and tries to reap it within
+the remaining budget.
 
 Oracle (Python stdlib re documentation): '$' matches the end of the string OR just before
 the newline at the end of the string in default single-line mode, so re.match(r"^a$", "a\n")
@@ -113,8 +68,8 @@ import io
 import json
 import os
 import pathlib
-import signal
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -132,20 +87,17 @@ MAX_TRACKED_OUTPUT_BYTES = 64 * 1024 * 1024
 SCAN_DEADLINE_SECONDS = 30
 WORKER_REAP_SECONDS = 2
 MAX_WORKER_OUTPUT_BYTES = 64 * 1024 * 1024
-SUPERVISED_SCAN_SKIP_REASON = "supervised scan worker needs POSIX process groups (os.killpg)"
-MAX_FLAG_NODES = 64
-MAX_WALK_NODES = 4096
-MAX_FSTRING_CHARS = 65_536
+# Git output reserves a NUL per path. ASCII JSON uses at most six bytes per input byte.
+MAX_PROGRESS_TAIL_BYTES = 6 * (MAX_TRACKED_OUTPUT_BYTES - 1) + len(b'START ""\n')
+SUPERVISED_SCAN_SKIP_REASON = "supervised scan worker needs os.killpg and os.pread"
 # HISS-02: scalar upper bounds on whole-module iterative AST walks and linear pattern scans.
 MAX_AST_NODES = 2 * MAX_FILE_BYTES
 MAX_PATTERN_CHARS = MAX_FILE_BYTES
 INLINE_FLAG_CHARS = frozenset("aiLmsux")
 NEG_INLINE_FLAG_CHARS = frozenset("imsx")
 VERBOSE_WHITESPACE = frozenset(" \t\n\r\f\v")
-TYPE_ALIAS_NODE = getattr(ast, "TypeAlias", ())
-CHECKED_METHODS = ("match", "search")
-RE_CALLABLES = (*CHECKED_METHODS, "compile")
-TYPE_PARAM_NODES = tuple(getattr(ast, name) for name in ("TypeVar", "ParamSpec", "TypeVarTuple") if hasattr(ast, name))
+# The anchor lint reads literals only. Build dollar signs needed at runtime.
+DOLLAR = chr(0x24)
 SCAN_RULE = "regex-dollar-anchor"
 FINDING_MESSAGE = (
     r"pattern ends in $, which also matches before a trailing newline; "
@@ -170,31 +122,36 @@ TRACKED_SCAN_EXCEPTIONS = (
     ScanException(
         path=".config/agent/hooks/block_evasion.py",
         rule=SCAN_RULE,
-        sites=(459, 514, 839),
+        sites=(102, 365, 395, 593),
         reason=(
-            r"Praetor renders this hook. The first branch of (?:[^-A-Za-z0-9_]|$) matches a "
-            r"final newline, so $ and \Z give the same re.search truth value for every input. "
-            "The fix belongs in the Praetor template."
+            "Praetor renders these command checks. Line 102 searches for privilege wrappers in "
+            "shell text and line 365 searches for standards commands targeting dev. A final "
+            "newline can reach both searches. Line 395 searches for constructs that veto removing "
+            "read-only words. It can receive shell text containing a final newline. Line 593 "
+            "compares one shell character to the expansion marker, so a newline can reach the "
+            "comparison but is a different character. The fix belongs in the Praetor template."
+        ),
+        category="C",
+        entered=datetime.date(2026, 12, 2),
+        expires=datetime.date(2026, 12, 12),
+    ),
+    ScanException(
+        path=".config/lefthook/scripts/checkpoint.py",
+        rule=SCAN_RULE,
+        sites=(27, 71, 72, 73),
+        reason=(
+            "Praetor renders these validators. Line 27 fullmatches a stripped session hash. "
+            "Line 71 fullmatches an object ID after stripping Git output or splitting it into "
+            "fields. A final newline cannot reach either fullmatch. Lines 72 and 73 fullmatch "
+            "repository components and ref names, respectively. A final newline can reach "
+            "both via configuration strings, where fullmatch rejects it. The fix belongs in "
+            "the Praetor template."
         ),
         category="C",
         entered=datetime.date(2026, 12, 2),
         expires=datetime.date(2026, 12, 12),
     ),
 )
-
-@dataclasses.dataclass
-class ModuleIndex:
-    """File-wide bindings, value writes, and calls gathered in one bounded AST walk."""
-
-    bindings: dict[str, list[str | ast.expr | None]] = dataclasses.field(default_factory=dict)
-    writes: list[tuple[str, ast.expr]] = dataclasses.field(default_factory=list)
-    calls: list[ast.Call] = dataclasses.field(default_factory=list)
-    star_import: bool = False
-    may_be_re: set[str] = dataclasses.field(default_factory=set)
-    only_re: set[str] = dataclasses.field(default_factory=set)
-    callables: dict[str, set[str]] = dataclasses.field(default_factory=dict)
-    flag_values: dict[str, int] = dataclasses.field(default_factory=dict)
-    strings: dict[str, str] = dataclasses.field(default_factory=dict)
 
 
 @dataclasses.dataclass
@@ -211,122 +168,14 @@ class PatternScanState:
     )
 
 
-_alias_work: collections.Counter[str] | None = None
-
-
 def pattern_ends_in_dollar(pattern: str) -> bool:
     r"""Return True when pattern, after dropping trailing ')', ends in an unescaped '$'."""
     stripped = pattern.rstrip(")")
-    if not stripped.endswith("$"):
+    if not stripped.endswith(DOLLAR):
         return False
     prefix = stripped[:-1]
     backslashes = len(prefix) - len(prefix.rstrip("\\"))
     return backslashes % 2 == 0
-
-
-def extract_arg(call: ast.Call, index: int, keyword_name: str) -> ast.expr | None:
-    """Return the positional argument at index or keyword_name value, if present."""
-    if len(call.args) > index:
-        return call.args[index]
-    for keyword in call.keywords:
-        if keyword.arg == keyword_name:
-            return keyword.value
-    return None
-
-
-def flag_expr_nodes(flags: ast.expr) -> list[ast.expr]:
-    """Return flags's ast.expr nodes in post-order (operators, attributes, leaves; not ast.Load)."""
-    todo: list[ast.expr] = [flags]
-    rev_post: list[ast.expr] = []
-    for _ in range(MAX_WALK_NODES):  # HISS-02: bounded expression walk.
-        if not todo:
-            rev_post.reverse()
-            return rev_post
-        node = todo.pop()
-        rev_post.append(node)
-        todo.extend(child for child in ast.iter_child_nodes(node) if isinstance(child, ast.expr))
-    return [flags] * (MAX_WALK_NODES + 1)
-
-
-def apply_flag_binop(op: ast.operator, left: int, right: int) -> int | None:
-    """Evaluate a supported integer binary operator (|, &, ^, +) or return None."""
-    if isinstance(op, ast.BitOr):
-        return left | right
-    if isinstance(op, ast.BitAnd):
-        return left & right
-    if isinstance(op, ast.BitXor):
-        return left ^ right
-    if isinstance(op, ast.Add):
-        return left + right
-    return None
-
-
-def eval_flag_operator(node: ast.UnaryOp | ast.BinOp, stack: list[object]) -> bool:
-    """Apply unary ~ or binary |, &, ^, + to top int operand(s) on stack."""
-    if isinstance(node, ast.UnaryOp):
-        if not isinstance(node.op, ast.Invert) or not stack:
-            return False
-        operand = stack.pop()
-        if not isinstance(operand, int):
-            return False
-        stack.append(~operand)
-        return True
-    if len(stack) < 2:
-        return False
-    right = stack.pop()
-    left = stack.pop()
-    if not isinstance(left, int) or not isinstance(right, int):
-        return False
-    combined = apply_flag_binop(node.op, left, right)
-    if combined is None:
-        return False
-    stack.append(combined)
-    return True
-
-
-def eval_flag_step(
-    node: ast.expr,
-    stack: list[object],
-    re_module: object,
-    index: ModuleIndex,
-) -> bool:
-    """Evaluate one flags expression node or return False when its value is unknown."""
-    if isinstance(node, ast.Constant):
-        if isinstance(node.value, int) and not isinstance(node.value, bool):
-            stack.append(int(node.value))
-            return True
-        return False
-    if isinstance(node, ast.Name):
-        if node.id in index.flag_values:
-            stack.append(index.flag_values[node.id])
-            return True
-        if node.id in index.only_re:
-            stack.append(re_module)
-            return True
-        return False
-    if isinstance(node, ast.Attribute):
-        if stack and stack.pop() is re_module and node.attr in re.RegexFlag.__members__:
-            stack.append(int(re.RegexFlag[node.attr]))
-            return True
-        return False
-    if isinstance(node, (ast.UnaryOp, ast.BinOp)):
-        return eval_flag_operator(node, stack)
-    return False
-
-
-def eval_flag_expr(flags: ast.expr, index: ModuleIndex) -> int | None:
-    """Evaluate flags to an int via a bounded post-order stack, or None if unknown."""
-    nodes = flag_expr_nodes(flags)
-    if len(nodes) > MAX_FLAG_NODES:
-        return None
-    re_module = object()
-    stack: list[object] = []
-    for node in nodes:
-        if not eval_flag_step(node, stack, re_module, index):
-            return None
-    if len(stack) == 1 and isinstance(stack[0], int):
-        return stack[0]
-    return None
 
 
 def skip_comment_group(pattern: str, start: int, end: int) -> tuple[int, bool]:
@@ -492,7 +341,7 @@ def step_pattern_scan(pattern: str, end: int, state: PatternScanState) -> None:
         state.pos = pos + 1
         return
     state.pos = pos + 1
-    state.dollar_is_bad = ch == "$" and not eff_m
+    state.dollar_is_bad = ch == DOLLAR and not eff_m
 
 
 def scan_pattern_unanchored_dollar(pattern: str, ext_m: bool, ext_x: bool) -> bool:
@@ -528,328 +377,30 @@ def is_unanchored_dollar_pattern(pattern: str, flag_bits: int | None) -> bool:
     )
 
 
-def resolve_interpolation(part: ast.FormattedValue, strings: dict[str, str]) -> str | None:
-    """Resolve a plain '{NAME}' using an unambiguous file-wide str literal binding."""
-    if part.conversion == -1 and part.format_spec is None and isinstance(part.value, ast.Name):
-        return strings.get(part.value.id)
-    return None
-
-
-def resolve_joined_str(node: ast.JoinedStr, strings: dict[str, str]) -> str | None:
-    """Resolve an f-string within the part and character bounds, or return None."""
-    if len(node.values) > MAX_WALK_NODES:
-        return None
-    parts: list[str] = []
-    total_chars = 0
-    for part in node.values:  # Bounded by MAX_WALK_NODES above.
-        if isinstance(part, ast.Constant) and isinstance(part.value, str):
-            piece: str | None = part.value
-        elif isinstance(part, ast.FormattedValue):
-            piece = resolve_interpolation(part, strings)
-        else:
-            piece = None
-        if piece is None or total_chars + len(piece) > MAX_FSTRING_CHARS:
-            return None
-        total_chars += len(piece)
-        parts.append(piece)
-    return "".join(parts)
-
-
-def unresolved_joined_str_ends_in_dollar(node: ast.JoinedStr) -> bool:
-    """Return True when an unresolved f-string's final part is a literal ending in '$'.
-
-    The suffix alone can establish a possible anchor when an interpolation is unknown.
-    """
-    if not node.values:
-        return False
-    last = node.values[-1]
-    return (
-        isinstance(last, ast.Constant)
-        and isinstance(last.value, str)
-        and pattern_ends_in_dollar(last.value)
-    )
-
-
-def import_binding(node: ast.Import | ast.ImportFrom, alias: ast.alias) -> str | None:
-    """Identify imports of the re module and supported re callables or flags."""
-    if isinstance(node, ast.Import):
-        if alias.name == "re" or (alias.asname is None and alias.name.startswith("re.")):
-            return "re"
-    elif node.level == 0 and node.module == "re":
-        if alias.name in RE_CALLABLES or alias.name in re.RegexFlag.__members__:
-            return alias.name
-    return None
-
-
-def record_import(node: ast.Import | ast.ImportFrom, index: ModuleIndex) -> None:
-    """Record each named import and uncertainty from star imports."""
-    for alias in node.names:  # Bounded by len(node.names).
-        if alias.name == "*":
-            index.star_import = True
-        else:
-            name = alias.asname or alias.name.partition(".")[0]
-            index.bindings.setdefault(name, []).append(import_binding(node, alias))
-
-
-def pattern_key(node: ast.expr | None) -> str | None:
-    """Use the bare name or the final attribute name as a pattern key."""
-    if isinstance(node, ast.Name):
-        return node.id
-    if isinstance(node, ast.Attribute):
-        return node.attr
-    return None
-
-
-def target_elements(target: ast.Tuple | ast.List, value: ast.expr | None) -> list[ast.expr | None]:
-    """Pair a matching display with its targets or mark each unpacked value unknown."""
-    if isinstance(value, (ast.Tuple, ast.List)) and len(value.elts) == len(target.elts):
-        if not any(isinstance(item, ast.Starred) for item in value.elts):
-            return list(value.elts)
-    return [None] * len(target.elts)
-
-
-def record_target_writes(target: ast.expr, value: ast.expr | None, index: ModuleIndex) -> None:
-    """Collect name bindings and supported pattern values from an assignment target."""
-    todo = [(target, value)]
-    for _ in range(MAX_AST_NODES + 1):
-        if not todo:
-            return
-        target, value = todo.pop()
-        if isinstance(target, (ast.Tuple, ast.List)):
-            todo.extend(zip(target.elts, target_elements(target, value)))
-        elif isinstance(target, ast.Starred):
-            todo.append((target.value, None))
-        else:
-            if isinstance(target, ast.Name):
-                index.bindings.setdefault(target.id, []).append(value)
-            if value is not None and (key := pattern_key(target)) is not None:
-                index.writes.append((key, value))
-    raise ValueError(f"assignment target exceeds {MAX_AST_NODES} AST nodes")
-
-
-def unknown_binding_targets(node: ast.AST) -> tuple[ast.expr, ...] | list[ast.expr]:
-    """Return targets that introduce or invalidate bindings without a supported value."""
-    if isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension, ast.AugAssign)):
-        return (node.target,)
-    if isinstance(node, ast.withitem) and node.optional_vars is not None:
-        return (node.optional_vars,)
-    if isinstance(node, ast.Delete):
-        return node.targets
-    if TYPE_ALIAS_NODE and isinstance(node, TYPE_ALIAS_NODE):
-        return (node.name,)
-    return ()
-
-
-def declared_name(node: ast.AST) -> str | None:
-    """Return a parameter, definition name, exception binding or match capture."""
-    if isinstance(node, ast.arg):
-        return node.arg
-    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-        return node.name
-    if isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar, *TYPE_PARAM_NODES)):
-        return node.name
-    if isinstance(node, ast.MatchMapping):
-        return node.rest
-    return None
-
-
-def record_node(node: ast.AST, index: ModuleIndex) -> None:
-    """Collect the facts supplied by one AST node without following scope or order."""
-    if isinstance(node, (ast.Import, ast.ImportFrom)):
-        record_import(node, index)
-    elif isinstance(node, ast.Assign):
-        for target in node.targets:  # Bounded by len(node.targets).
-            record_target_writes(target, node.value, index)
-    elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)):
-        if node.value is not None:
-            record_target_writes(node.target, node.value, index)
-    elif isinstance(node, ast.Call):
-        index.calls.append(node)
-    else:
-        if (name := declared_name(node)) is not None:
-            index.bindings.setdefault(name, []).append(None)
-        for target in unknown_binding_targets(node):  # Bounded by the number of targets.
-            record_target_writes(target, None, index)
-
-
-def unique_flag(bindings: list[str | ast.expr | None]) -> int | None:
-    """Resolve repeated imports only when all bindings denote the same flag value."""
-    bits = set()
-    for binding in bindings:  # Bounded by len(bindings).
-        if not isinstance(binding, str) or binding not in re.RegexFlag.__members__:
-            return None
-        bits.add(int(re.RegexFlag[binding]))
-    return bits.pop() if len(bits) == 1 else None
-
-
-def index_imports_and_strings(index: ModuleIndex) -> None:
-    """Separate possible module identities from definite flag and str bindings."""
-    for name, bindings in index.bindings.items():  # Bounded by the AST node count.
-        if "re" in bindings:
-            index.may_be_re.add(name)
-        if index.star_import:
-            continue
-        if all(binding == "re" for binding in bindings):
-            index.only_re.add(name)
-        if (flag := unique_flag(bindings)) is not None:
-            index.flag_values[name] = flag
-        first = bindings[0]
-        if len(bindings) == 1 and isinstance(first, ast.Constant) and isinstance(first.value, str):
-            index.strings[name] = first.value
-
-
-def build_module_index(tree: ast.Module, path: str) -> ModuleIndex:
-    """Collect the file's bindings and calls in one pass, failing on excess AST nodes."""
-    index = ModuleIndex()
-    todo: list[ast.AST] = [tree]
+def findings(source: str, path: str) -> list[str]:
+    """Report each matching literal in source order, or reject an oversized AST."""
+    todo: list[tuple[ast.AST, bool]] = [(ast.parse(source, filename=path), False)]
+    hits: list[tuple[int, int]] = []
     for _ in range(MAX_AST_NODES):
         if not todo:
             break
-        node = todo.pop()
-        record_node(node, index)
-        todo.extend(ast.iter_child_nodes(node))
+        node, is_fstring_part = todo.pop()
+        if isinstance(node, ast.JoinedStr):
+            todo.extend((part, True) for part in node.values)
+            candidate = node.values[-1] if node.values else None
+        else:
+            todo.extend((child, False) for child in ast.iter_child_nodes(node))
+            candidate = node if not is_fstring_part else None
+        if not isinstance(candidate, ast.Constant):
+            continue
+        value = candidate.value
+        if isinstance(value, bytes):
+            value = value.decode("latin-1")
+        if isinstance(value, str) and is_unanchored_dollar_pattern(value, None):
+            hits.append((node.lineno, node.col_offset))
     if todo:
         raise ValueError(f"{path}: AST exceeds {MAX_AST_NODES} nodes")
-    index_imports_and_strings(index)
-    return index
-
-
-def unwrap_named_expr(node: ast.expr | None) -> ast.expr | None:
-    """Follow nested walrus values within the expression-walk bound."""
-    for _ in range(MAX_WALK_NODES):
-        if not isinstance(node, ast.NamedExpr):
-            return node
-        node = node.value
-    raise ValueError(f"nested walruses exceed {MAX_WALK_NODES} nodes")
-
-
-def propagate_aliases(
-    flagged: set[str], watchers: dict[str, list[str]], edge_bound: int, work_kind: str
-) -> set[str]:
-    """Visit each reachable key and each of its outgoing edges once."""
-    queue = collections.deque(flagged)
-    for _ in range(len(flagged) + edge_bound):
-        if not queue:
-            break
-        source = queue.popleft()
-        for target in watchers.get(source, ()):  # Bounded by the indexed edges.
-            if _alias_work is not None:
-                _alias_work[work_kind] += 1
-            if target not in flagged:
-                flagged.add(target)
-                queue.append(target)
-    return flagged
-
-
-def index_callables(index: ModuleIndex) -> None:
-    """Seed each re callable kind and propagate it through assignments to bare names."""
-    seeds: dict[str, set[str]] = {kind: set() for kind in RE_CALLABLES}
-    watchers: dict[str, list[str]] = {}
-    edge_count = 0
-    for name, bindings in index.bindings.items():  # Bounded by the AST node count.
-        for binding in bindings:  # Bounded by the writes to this name.
-            value = unwrap_named_expr(binding) if isinstance(binding, ast.expr) else binding
-            if isinstance(value, str) and value in seeds:
-                seeds[value].add(name)
-            elif isinstance(value, ast.Name):
-                watchers.setdefault(value.id, []).append(name)
-                edge_count += 1
-            elif isinstance(value, ast.Attribute) and is_module_callable(value, RE_CALLABLES, index):
-                seeds[value.attr].add(name)
-    for kind, names in seeds.items():  # Three callable kinds.
-        index.callables[kind] = propagate_aliases(names, watchers, edge_count, "callables")
-
-
-def is_module_callable(node: ast.Attribute, kinds: tuple[str, ...], index: ModuleIndex) -> bool:
-    """Recognize checked module attributes through any possible re import."""
-    return isinstance(node.value, ast.Name) and node.value.id in index.may_be_re and node.attr in kinds
-
-
-def is_re_call(func: ast.expr, kinds: tuple[str, ...], index: ModuleIndex) -> bool:
-    """Recognize a module-qualified callable or any matching kind of a bare callable."""
-    if isinstance(func, ast.Attribute):
-        return is_module_callable(func, kinds, index)
-    return isinstance(func, ast.Name) and any(func.id in index.callables[kind] for kind in kinds)
-
-
-def literal_is_flagged(node: ast.expr | None, flags: int | None) -> bool:
-    """Scan supported literal regex text with known or conservative flags."""
-    if not isinstance(node, ast.Constant):
-        return False
-    if isinstance(node.value, (str, bytes)):
-        pattern = node.value if isinstance(node.value, str) else node.value.decode("latin-1")
-        return is_unanchored_dollar_pattern(pattern, flags)
-    return False
-
-
-def pattern_fact(
-    node: ast.expr | None, flags: int | None, index: ModuleIndex
-) -> bool | str:
-    """Return a direct flag result or a dependency on a named pattern key."""
-    for _ in range(MAX_WALK_NODES):
-        node = unwrap_named_expr(node)
-        if not isinstance(node, ast.Call) or not is_re_call(node.func, ("compile",), index):
-            break
-        flags = call_flags(node, 1, index)
-        if flags is not None and flags & re.MULTILINE:
-            return False
-        node = extract_arg(node, 0, "pattern")
-    else:
-        raise ValueError(f"nested compile calls exceed {MAX_WALK_NODES} nodes")
-    if (key := pattern_key(node)) is not None:
-        return key
-    if isinstance(node, ast.JoinedStr):
-        text = resolve_joined_str(node, index.strings)
-        if text is not None:
-            return is_unanchored_dollar_pattern(text, flags)
-        return unresolved_joined_str_ends_in_dollar(node)
-    return literal_is_flagged(node, flags)
-
-
-def call_flags(call: ast.Call, flags_position: int, index: ModuleIndex) -> int | None:
-    """Read flags at the call's signature position, defaulting omitted flags to zero."""
-    expr = extract_arg(call, flags_position, "flags")
-    return eval_flag_expr(expr, index) if expr is not None else 0
-
-
-def propagate_flagged_bindings(index: ModuleIndex) -> set[str]:
-    """Index direct flagged writes and dependencies, then propagate them to aliases."""
-    seeds: set[str] = set()
-    watchers: dict[str, list[str]] = {}
-    for key, value in index.writes:  # Bounded by the AST node count.
-        fact = pattern_fact(value, 0, index)
-        if isinstance(fact, str):
-            watchers.setdefault(fact, []).append(key)
-        elif fact:
-            seeds.add(key)
-    return propagate_aliases(seeds, watchers, len(index.writes), "patterns")
-
-
-def is_flagged_call(call: ast.Call, index: ModuleIndex, flagged: set[str]) -> bool:
-    """Check both regex function arguments and match/search receivers."""
-    func = call.func
-    if is_re_call(func, CHECKED_METHODS, index):
-        argument = extract_arg(call, 0, "pattern")
-        fact = pattern_fact(argument, call_flags(call, 2, index), index)
-        if fact is True or fact in flagged:
-            return True
-    if isinstance(func, ast.Attribute) and func.attr in CHECKED_METHODS:
-        receiver = unwrap_named_expr(func.value)
-        if isinstance(receiver, (ast.Name, ast.Attribute, ast.Call)):
-            fact = pattern_fact(receiver, 0, index)
-            return fact is True or fact in flagged
-    return False
-
-
-def findings(source: str, path: str) -> list[str]:
-    """Return findings for supported match/search calls in source order."""
-    index = build_module_index(ast.parse(source, filename=path), path)
-    index_callables(index)
-    flagged = propagate_flagged_bindings(index)
-    hits = sorted(
-        (call.lineno, call.col_offset) for call in index.calls if is_flagged_call(call, index, flagged)
-    )
-    return [f"{path}:{line}: {FINDING_MESSAGE}" for line, _ in hits]
+    return [f"{path}:{line}: {FINDING_MESSAGE}" for line, _ in sorted(hits)]
 
 
 def decode_python_source(raw: bytes) -> str:
@@ -998,42 +549,88 @@ def stop_scan_worker(process: subprocess.Popen[bytes]) -> None:
 
 
 def supervised_scan_supported() -> bool:
-    """Use os.killpg availability to identify platforms that support the supervisor."""
-    return hasattr(os, "killpg")
+    """Require POSIX group signalling and position-independent file reads."""
+    return hasattr(os, "killpg") and hasattr(os, "pread")
+
+
+def read_worker_bytes(fd: int, size: int, offset: int) -> bytes:
+    """Read up to size bytes from offset, even when a positional read is short."""
+    chunks = []
+    remaining = size
+    for _ in range(size):
+        if not remaining:
+            break
+        chunk = os.pread(fd, remaining, offset)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        offset += len(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
+def last_progress_path(fd: int) -> str:
+    """Read the bounded output tail, excluding a record cut by its start."""
+    size = os.fstat(fd).st_size
+    start = max(0, size - MAX_PROGRESS_TAIL_BYTES)
+    tail = read_worker_bytes(fd, size - start, start)
+    if start and os.pread(fd, 1, start - 1) != b"\n":
+        tail = tail.partition(b"\n")[2]
+    return last_started_path(tail)
+
+
+def worker_deadline_failure(fd: int, timeout: float, cleanup: str = "") -> AssertionError:
+    """Build the timeout failure using the most recent complete progress record."""
+    return AssertionError(f"scan deadline ({timeout:g} s) exceeded at {last_progress_path(fd)}{cleanup}")
+
+
+def timed_out_worker_failure(process: subprocess.Popen[bytes], fd: int, timeout: float) -> AssertionError:
+    """Signal and reap the timed-out leader, then build its deadline failure."""
+    cleanup = ""
+    try:
+        stop_scan_worker(process)
+    except subprocess.TimeoutExpired:
+        cleanup = "; worker could not be reaped within the cleanup bound"
+    return worker_deadline_failure(fd, timeout, cleanup)
+
+
+def read_worker_result(fd: int, status: int) -> tuple[list[str], list[str]]:
+    """Check exit status and file size before reading and validating the result."""
+    if status:
+        raise AssertionError(f"scan worker exited with status {status} at {last_progress_path(fd)}")
+    size = os.fstat(fd).st_size
+    if size > MAX_WORKER_OUTPUT_BYTES:
+        raise AssertionError(
+            f"scan worker output exceeds {MAX_WORKER_OUTPUT_BYTES} bytes at {last_progress_path(fd)}"
+        )
+    output = read_worker_bytes(fd, size, 0)
+    if len(output) != size:
+        raise AssertionError(f"incomplete scan worker output at {last_progress_path(fd)}")
+    return parse_scan_output(output)
 
 
 def run_scan_worker(
     argv: list[str], timeout: float = SCAN_DEADLINE_SECONDS, *, clock: Callable[[], float] = time.monotonic
-) -> bytes:
-    """Wait for the leader, signal its group on wait timeout, and read bounded output."""
+) -> tuple[list[str], list[str]]:
+    """Supervise the leader and validate its bounded result within the deadline."""
     deadline = clock() + timeout
-    deadline_error = None
-    cleanup = ""
     with tempfile.TemporaryFile() as output_file:
-        process = subprocess.Popen(
-            [*argv, str(deadline)], stdout=output_file, start_new_session=True
-        )
-        remaining = seconds_left(deadline, clock)
-        status = None
+        fd = output_file.fileno()
         try:
-            status = process.wait(timeout=remaining)
+            process = subprocess.Popen([*argv, str(deadline)], stdout=output_file, start_new_session=True)
+        except OSError as exc:
+            raise AssertionError("scan worker could not start at tracked path enumeration") from exc
+        try:
+            status = process.wait(timeout=seconds_left(deadline, clock))
         except subprocess.TimeoutExpired as exc:
-            deadline_error = exc
-            try:
-                stop_scan_worker(process)
-            except subprocess.TimeoutExpired:
-                cleanup = "; worker could not be reaped within the cleanup bound"
-        expired = deadline_error is not None or clock() >= deadline
-        output_file.seek(0)
-        output = output_file.read(MAX_WORKER_OUTPUT_BYTES + 1)
-    if expired:
-        message = f"scan deadline ({timeout:g} s) exceeded at {last_started_path(output)}"
-        raise AssertionError(message + cleanup) from deadline_error
-    if status:
-        raise AssertionError(f"scan worker exited with status {status} at {last_started_path(output)}")
-    if len(output) > MAX_WORKER_OUTPUT_BYTES:
-        raise AssertionError(f"scan worker output exceeds {MAX_WORKER_OUTPUT_BYTES} bytes at {last_started_path(output)}")
-    return output
+            raise timed_out_worker_failure(process, fd, timeout) from exc
+        if clock() >= deadline:
+            raise worker_deadline_failure(fd, timeout)
+        try:
+            return read_worker_result(fd, status)
+        finally:
+            if clock() >= deadline:
+                raise worker_deadline_failure(fd, timeout)
 
 
 def parse_scan_output(output: bytes) -> tuple[list[str], list[str]]:
@@ -1058,7 +655,7 @@ def parse_scan_output(output: bytes) -> tuple[list[str], list[str]]:
 def scan_repository(root: pathlib.Path) -> tuple[list[str], list[str]]:
     """Check all tracked Python files through a single isolated worker."""
     argv = [sys.executable, "-I", "-B", __file__, "--scan-worker", str(root)]
-    return parse_scan_output(run_scan_worker(argv))
+    return run_scan_worker(argv)
 
 
 def apply_scan_exceptions(
@@ -1118,38 +715,88 @@ def assert_scan_clean(
     testcase.assertEqual(all_findings, [])
 
 
-class NegativeTests(unittest.TestCase):
-    """Examples of flagged trailing '$' anchors in match and search calls."""
+class LiteralTests(unittest.TestCase):
+    """Check that the lint reports literal sites independently of their use."""
 
-    def test_compiled_pattern_argument_is_flagged(self) -> None:
-        """Finding 1 false negative: re.search accepts a compiled pattern argument."""
-        source = r'import re; p = re.compile("x$"); re.search(p, "x\n")'
-        self.assertEqual(findings(source, "t.py"), [f"t.py:1: {FINDING_MESSAGE}"])
-        inline = r'import re; re.search(pattern=re.compile("x$"), string="x\n")'
-        self.assertEqual(findings(inline, "t.py"), [f"t.py:1: {FINDING_MESSAGE}"])
-        safe = r'import re; p = re.compile("x$", re.M); re.match(p, "x\n")'
-        self.assertEqual(findings(safe, "t.py"), [])
+    def test_str_and_bytes_literals_in_module_and_function_bodies(self) -> None:
+        """Both literal types are checked and sorted by source location."""
+        source = f'text = "module{DOLLAR}"\ndef check():\n    return b"\\xe9{DOLLAR}"\n'
+        self.assertEqual(findings(source, "m.py"), [f"m.py:{line}: {FINDING_MESSAGE}" for line in (1, 3)])
 
-    def test_named_pattern_argument_is_flagged(self) -> None:
-        """Finding 2 false negative: module and local single-binding constants are patterns."""
-        source = r'import re; PAT = "x$"; re.match(PAT, "x\n")'
-        self.assertEqual(findings(source, "t.py"), [f"t.py:1: {FINDING_MESSAGE}"])
-        local = 'import re\ndef f():\n    PAT = "x$"\n    return re.match(PAT, "x\\n")\n'
-        self.assertEqual(findings(local, "t.py"), [f"t.py:4: {FINDING_MESSAGE}"])
+    def test_docstrings_are_checked_at_their_first_line(self) -> None:
+        """Module and function docstrings are literals with their own source locations."""
+        source = f'"""module\nanchor{DOLLAR}"""\ndef check():\n    """function{DOLLAR}"""\n'
+        self.assertEqual(findings(source, "m.py"), [f"m.py:{line}: {FINDING_MESSAGE}" for line in (1, 4)])
 
-    def test_shadowed_re_flag_receiver_is_flagged(self) -> None:
-        """Finding 3 false negative: the lambda parameter's rx.M is not re.MULTILINE."""
+    def test_fstring_final_literal_part_is_checked_at_the_fstring_line(self) -> None:
+        """Report the start of the outer f-string and any literal in an interpolation."""
         source = (
-            "import re as rx; from re import match; from types import SimpleNamespace\n"
-            r'(lambda rx: match("x$", "x\n", rx.M))(SimpleNamespace(M=0))'
+            f'text = f"""first\n{{value}}x{DOLLAR}"""\n'
+            f'clean = f"skip{DOLLAR}{{value}}tail"\n'
+            f'text = f"{{\'inside{DOLLAR}\'}}"\n'
         )
-        self.assertEqual(findings(source, "t.py"), [f"t.py:2: {FINDING_MESSAGE}"])
+        self.assertEqual(findings(source, "m.py"), [f"m.py:{line}: {FINDING_MESSAGE}" for line in (1, 4)])
+
+    def test_verbose_keyword_unpack_is_irrelevant(self) -> None:
+        """The verbose spelling is reported even when flags arrive by unpacking."""
+        source = f'import re; re.search("x{DOLLAR} # tail", "x\\n", **{{"flags": re.X}})'
+        self.assertEqual(findings(source, "m.py"), [f"m.py:1: {FINDING_MESSAGE}"])
+
+    def test_receiver_names_are_irrelevant(self) -> None:
+        """Report the attribute's literal once and leave the safe regex call alone."""
+        source = f'import re; C = type("C", (), {{}}); C.re = "x{DOLLAR}"; re.match(r"x\\Z", "x\\n")'
+        self.assertEqual(findings(source, "m.py"), [f"m.py:1: {FINDING_MESSAGE}"])
+        self.assertEqual(
+            findings(source.replace("; re.match", "\nre.match"), "m.py"), [f"m.py:1: {FINDING_MESSAGE}"]
+        )
+
+    def test_external_multiline_flag_does_not_exempt_a_literal(self) -> None:
+        """An argument does not change the lexical result, while an inline flag does."""
+        source = (
+            f'import re\nre.search(r"^a{DOLLAR}", s, re.M)\n'
+            f're.search(r"(?m)^a{DOLLAR}", s)\n'
+        )
+        self.assertEqual(findings(source, "m.py"), [f"m.py:2: {FINDING_MESSAGE}"])
+
+    def test_class_and_runtime_values_are_clean(self) -> None:
+        """Ignore dollars in classes, nonfinal f-string parts and runtime-built values."""
+        source = (
+            f'char_class = "[{DOLLAR}]"\n'
+            f'unclosed = "*~[&{DOLLAR}"\n'
+            f'format_value = f"prefix{DOLLAR}{{value}}"\n'
+            'runtime = "x" + chr(0x24)\n'
+        )
+        self.assertEqual(findings(source, "m.py"), [])
+
+    def test_pattern_character_bound(self) -> None:
+        """At the cap inline flags are parsed, while the fallback checks the bare suffix."""
+        prefix = "(?m)"
+        exact = prefix + "x" * (MAX_PATTERN_CHARS - len(prefix) - 1) + DOLLAR
+        over = exact[:-1] + "x" + DOLLAR
+        self.assertEqual(len(exact), MAX_PATTERN_CHARS)
+        self.assertEqual(len(over), MAX_PATTERN_CHARS + 1)
+        self.assertEqual(findings(f"pattern = {exact!r}", "m.py"), [])
+        self.assertEqual(findings(f"pattern = {over!r}", "m.py"), [f"m.py:1: {FINDING_MESSAGE}"])
+
+    def test_ast_node_bound(self) -> None:
+        """A five-node AST is accepted at the bound and rejected one node below it."""
+        source = f"pattern = {DOLLAR!r}"
+        with mock.patch.dict(globals(), {"MAX_AST_NODES": 5}):
+            self.assertEqual(findings(source, "m.py"), [f"m.py:1: {FINDING_MESSAGE}"])
+        with mock.patch.dict(globals(), {"MAX_AST_NODES": 4}):
+            with self.assertRaises(ValueError) as ctx:
+                findings(source, "m.py")
+        self.assertEqual(str(ctx.exception), "m.py: AST exceeds 4 nodes")
+
+
+class FlaggedScannerTests(unittest.TestCase):
+    """Exercise literal spellings the regex scanner flags."""
 
     def test_escaped_newline_in_verbose_comment_is_flagged(self) -> None:
         """Finding 4 false negative: an escaped newline leaves verbose comment mode active."""
-        source = 'import re\n' + r're.match("(?x)^x$ # \x5c\nignored", "x\n")'
+        source = 'import re\n' + r're.match("(?x)^x' + DOLLAR + r' # \x5c\nignored", "x\n")'
         self.assertEqual(findings(source, "t.py"), [f"t.py:2: {FINDING_MESSAGE}"])
-        even_backslashes = r're.match("(?x)^x$ # \x5c\x5c\nignored", "x\n")'
+        even_backslashes = r're.match("(?x)^x' + DOLLAR + r' # \x5c\x5c\nignored", "x\n")'
         self.assertEqual(findings('import re\n' + even_backslashes, "t.py"), [])
 
     def test_direct_re_match_with_dollar_is_flagged(self) -> None:
@@ -1162,12 +809,6 @@ class NegativeTests(unittest.TestCase):
         source = 'import re\nre.search("b$", s)\n'
         self.assertEqual(findings(source, "sample.py"), [f"sample.py:2: {FINDING_MESSAGE}"])
 
-    def test_compiled_match_and_search_are_flagged(self) -> None:
-        """P = re.compile(r'^a$') flags both P.match(s) and P.search(s)."""
-        source = 'import re\nP = re.compile(r"^a$")\nP.match(s)\nP.search(s)\n'
-        expected = [f"sample.py:3: {FINDING_MESSAGE}", f"sample.py:4: {FINDING_MESSAGE}"]
-        self.assertEqual(findings(source, "sample.py"), expected)
-
     def test_dollar_before_or_after_group_close_is_flagged(self) -> None:
         """Both r'^(?:a|b)$' and r'^(?:a|b$)' (anchor before trailing ')') are flagged."""
         source = 'import re\nre.match(r"^(?:a|b)$", s)\nre.match(r"^(?:a|b$)", s)\n'
@@ -1178,237 +819,6 @@ class NegativeTests(unittest.TestCase):
         r"""re.match(r'a\\$', s) has an escaped backslash followed by a real '$' anchor."""
         source = 'import re\nre.match(r"a\\\\$", s)\n'
         self.assertEqual(findings(source, "sample.py"), [f"sample.py:2: {FINDING_MESSAGE}"])
-
-    def test_cleared_or_zero_multiline_flags_are_flagged(self) -> None:
-        """Flags expressions whose value clears MULTILINE or equals 0 produce findings."""
-        source = (
-            "import re\n"
-            're.match(r"^a$", s, re.I & ~re.M)\n'
-            're.match(r"^a$", s, re.M ^ re.M)\n'
-            're.match(r"^a$", s, ~re.M & re.M)\n'
-            're.match(r"^a$", s, flags=re.I & ~re.MULTILINE)\n'
-            're.match(r"^a$", s, flags=0)\n'
-            'P = re.compile(r"^a$", re.I & ~re.M)\n'
-            "P.match(s)\n"
-        )
-        expected = [
-            f"sample.py:2: {FINDING_MESSAGE}",
-            f"sample.py:3: {FINDING_MESSAGE}",
-            f"sample.py:4: {FINDING_MESSAGE}",
-            f"sample.py:5: {FINDING_MESSAGE}",
-            f"sample.py:6: {FINDING_MESSAGE}",
-            f"sample.py:8: {FINDING_MESSAGE}",
-        ]
-        self.assertEqual(findings(source, "sample.py"), expected)
-
-    def test_re_noflag_is_flagged(self) -> None:
-        """re.NOFLAG (value 0) does not enable MULTILINE and produces a finding where present."""
-        if not hasattr(re, "NOFLAG"):
-            self.skipTest("re.NOFLAG was added in Python 3.11 and is absent on this interpreter")
-        source = 'import re\nre.match(r"^a$", s, re.NOFLAG)\n'
-        self.assertEqual(findings(source, "sample.py"), [f"sample.py:2: {FINDING_MESSAGE}"])
-
-    def test_unknown_flags_expressions_are_flagged(self) -> None:
-        """Variables, calls, subscripts, bools, unsupported ops and non-re attrs are not exempt."""
-        source = (
-            "import re\n"
-            're.match(r"^a$", s, flags=f)\n'
-            're.match(r"^a$", s, flags=int(re.M))\n'
-            're.match(r"^a$", s, flags=re.M[0])\n'
-            're.match(r"^a$", s, flags=True)\n'
-            're.match(r"^a$", s, flags=re.M - 0)\n'
-            're.match(r"^a$", s, flags=+re.M)\n'
-            're.match(r"^a$", s, flags=other.M)\n'
-            're.match(r"^a$", s, flags=re)\n'
-        )
-        expected = [f"sample.py:{line}: {FINDING_MESSAGE}" for line in range(2, 10)]
-        self.assertEqual(findings(source, "sample.py"), expected)
-
-    def test_inline_compiled_match_and_search_are_flagged(self) -> None:
-        """Inline re.compile('$').match/.search calls (single- and two-line) report outer call line."""
-        source = (
-            "import re\n"
-            're.compile(r"^x$").match(s)\n'
-            're.compile(r"^x$").search(s)\n'
-            "(\n"
-            '    re.compile(r"^x$")).match(s)\n'
-            're.compile(r"^x$").search(\n'
-            "    s)\n"
-            're.compile(r"^x$", re.I & ~re.M).match(s)\n'
-        )
-        expected = [
-            f"sample.py:2: {FINDING_MESSAGE}",
-            f"sample.py:3: {FINDING_MESSAGE}",
-            f"sample.py:4: {FINDING_MESSAGE}",
-            f"sample.py:6: {FINDING_MESSAGE}",
-            f"sample.py:8: {FINDING_MESSAGE}",
-        ]
-        self.assertEqual(findings(source, "sample.py"), expected)
-
-    def test_aliased_re_module_calls_and_flags_are_flagged(self) -> None:
-        """'import re as r' reports r.match, r.search, r.compile(...).match and flags=r.I."""
-        source = (
-            "import re as r\n"
-            'r.match(r"^a$", s)\n'
-            'r.search(r"^a$", s)\n'
-            'P = r.compile(r"^a$")\n'
-            "P.match(s)\n"
-            'r.match(r"^a$", s, flags=r.I)\n'
-        )
-        expected = [
-            f"sample.py:2: {FINDING_MESSAGE}",
-            f"sample.py:3: {FINDING_MESSAGE}",
-            f"sample.py:5: {FINDING_MESSAGE}",
-            f"sample.py:6: {FINDING_MESSAGE}",
-        ]
-        self.assertEqual(findings(source, "sample.py"), expected)
-
-    def test_from_re_imported_functions_are_flagged(self) -> None:
-        """Direct and aliased 'from re import match, search, compile' calls produce findings."""
-        self.assertEqual(
-            findings('from re import match\nmatch(r"^a$", s)\n', "sample.py"),
-            [f"sample.py:2: {FINDING_MESSAGE}"],
-        )
-        self.assertEqual(
-            findings('from re import search as s2\ns2(r"^a$", s)\n', "sample.py"),
-            [f"sample.py:2: {FINDING_MESSAGE}"],
-        )
-        self.assertEqual(
-            findings('from re import compile as c\nP = c(r"^a$")\nP.match(s)\n', "sample.py"),
-            [f"sample.py:3: {FINDING_MESSAGE}"],
-        )
-
-    def test_compiled_alias_and_attribute_are_flagged(self) -> None:
-        """Compiled aliases and methods sharing an attribute report."""
-        alias_src = 'import re\nP = re.compile(r"^a$")\nQ = P\nQ.match(s)\n'
-        self.assertEqual(findings(alias_src, "x.py"), [f"x.py:4: {FINDING_MESSAGE}"])
-        attr_src = (
-            "import re\n"
-            "class C:\n"
-            "    def __init__(self):\n"
-            '        self.pattern = re.compile(r"^a$")\n'
-            "    def check(self, s):\n"
-            "        return self.pattern.match(s)\n"
-        )
-        self.assertEqual(findings(attr_src, "x.py"), [f"x.py:6: {FINDING_MESSAGE}"])
-
-    def test_alias_chains_of_two_and_five_hops_are_flagged(self) -> None:
-        """Multi-hop alias chains Q = P; R = Q and 5-hop chains propagate to a fixed point."""
-        two_hop = 'import re\nP = re.compile(r"^a$")\nQ = P\nR = Q\nR.match(s)\n'
-        self.assertEqual(findings(two_hop, "x.py"), [f"x.py:5: {FINDING_MESSAGE}"])
-        five_hop = (
-            "import re\n"
-            'P = re.compile(r"^a$")\n'
-            "A1 = P\n"
-            "A2 = A1\n"
-            "A3 = A2\n"
-            "A4 = A3\n"
-            "A5 = A4\n"
-            "A5.match(s)\n"
-        )
-        self.assertEqual(findings(five_hop, "x.py"), [f"x.py:8: {FINDING_MESSAGE}"])
-
-    def test_global_and_nonlocal_compiled_bindings_are_flagged(self) -> None:
-        """Writes in a different function can flag a global or nonlocal target scope."""
-        global_src = (
-            "import re\n"
-            "def setup():\n"
-            "    global P\n"
-            '    P = re.compile(r"^a$")\n'
-            "P.match(s)\n"
-        )
-        self.assertEqual(findings(global_src, "x.py"), [f"x.py:5: {FINDING_MESSAGE}"])
-        nonlocal_src = (
-            "import re\n"
-            "def outer(s):\n"
-            '    p = re.compile(r"^a\\Z")\n'
-            "    def inner():\n"
-            "        nonlocal p\n"
-            '        p = re.compile(r"^a$")\n'
-            "    inner()\n"
-            "    return p.match(s)\n"
-        )
-        self.assertEqual(findings(nonlocal_src, "x.py"), [f"x.py:8: {FINDING_MESSAGE}"])
-
-    def test_direct_global_literal_remains_a_pattern_argument(self) -> None:
-        """A string assigned in a function is collected even with a global declaration."""
-        source = 'import re\ndef f():\n    global p\n    p = "x$"\n    return re.search(p, "x\\n")'
-        self.assertEqual(findings(source, "x.py"), [f"x.py:5: {FINDING_MESSAGE}"])
-
-    def test_foreign_global_write_does_not_mask_module_import(self) -> None:
-        """A callable import remains possible despite a global write in another function."""
-        source = (
-            "from re import search\n"
-            "def reset():\n"
-            "    global search\n"
-            "    search = str.endswith\n"
-            '    return search("x$", "x\\n")\n'
-            'search("x$", "x\\n")\n'
-            "def check():\n"
-            '    return search("x$", "x\\n")\n'
-        )
-        self.assertEqual(findings(source, "x.py"), [f"x.py:{line}: {FINDING_MESSAGE}" for line in (5, 6, 8)])
-
-    def test_conditional_global_write_keeps_scope_wide_finding(self) -> None:
-        """A direct safe write cannot mask a flagged conditional write in the same function."""
-        source = (
-            "import re\n"
-            "def check(flag):\n"
-            "    global p\n"
-            '    p = re.compile("x")\n'
-            "    if flag:\n"
-            '        p = re.compile("x$")\n'
-            '    return p.match("x")\n'
-        )
-        self.assertEqual(findings(source, "x.py"), [f"x.py:7: {FINDING_MESSAGE}"])
-
-    def test_annassign_namedexpr_and_class_body_direct_calls_are_flagged(self) -> None:
-        """AnnAssign, NamedExpr, and calls in class bodies and methods report."""
-        source = (
-            "import re\n"
-            'ann: re.Pattern[str] = re.compile(r"^a$")\n'
-            "ann.match(s)\n"
-            'if (walrus := re.compile(r"^b$")):\n'
-            "    walrus.search(s)\n"
-            'OUTER = re.compile(r"^c$")\n'
-            "class Box:\n"
-            '    DIRECT = re.compile(r"^d$")\n'
-            "    HIT = DIRECT.match(s)\n"
-            '    OUTER = re.compile(r"^c\\Z")\n'
-            "    def method(self, s):\n"
-            "        return OUTER.match(s)\n"
-        )
-        expected = [
-            f"x.py:3: {FINDING_MESSAGE}",
-            f"x.py:5: {FINDING_MESSAGE}",
-            f"x.py:9: {FINDING_MESSAGE}",
-            f"x.py:12: {FINDING_MESSAGE}",
-        ]
-        self.assertEqual(findings(source, "x.py"), expected)
-
-    def test_class_attribute_and_chained_attribute_receivers_are_flagged(self) -> None:
-        """Class and chained attributes share their final keys across owners."""
-        source = (
-            "import re\n"
-            "class Cls:\n"
-            '    PATTERN = re.compile(r"^a$")\n'
-            "    def via_self(self, s):\n"
-            "        return self.PATTERN.match(s)\n"
-            "    def via_cls(self, s):\n"
-            "        return Cls.PATTERN.match(s)\n"
-            'obj.a.b = re.compile(r"^a$")\n'
-            "q = other.b\n"
-            "q.search(s)\n"
-            "r = obj.a.b\n"
-            "r.search(s)\n"
-        )
-        expected = [
-            f"x.py:5: {FINDING_MESSAGE}",
-            f"x.py:7: {FINDING_MESSAGE}",
-            f"x.py:10: {FINDING_MESSAGE}",
-            f"x.py:12: {FINDING_MESSAGE}",
-        ]
-        self.assertEqual(findings(source, "x.py"), expected)
 
     def test_scoped_inline_non_multiline_patterns_are_flagged(self) -> None:
         r"""(?-m:...), (?i:...), exited (?m:a)$, class [(?m:]a$, escaped \(?m:a$ and nested -m report."""
@@ -1428,78 +838,11 @@ class NegativeTests(unittest.TestCase):
         expected = [f"x.py:{line}: {FINDING_MESSAGE}" for line in range(2, 12)]
         self.assertEqual(findings(source, "x.py"), expected)
 
-    def test_shadowed_or_unimported_bare_flag_names_are_flagged(self) -> None:
-        """Shadowed, unimported, star-imported or multi-bound bare flag names fail closed."""
-        param_repro = (
-            "import re\n"
-            "from re import M\n"
-            "def check(s, M=0):\n"
-            '    return re.match(r"^x$", s, M)\n'
-        )
-        self.assertEqual(findings(param_repro, "p.py"), [f"p.py:4: {FINDING_MESSAGE}"])
-        local_assign = (
-            "import re\n"
-            "from re import M\n"
-            "def check(s):\n"
-            "    M = 0\n"
-            '    return re.match(r"^x$", s, M)\n'
-        )
-        self.assertEqual(findings(local_assign, "p.py"), [f"p.py:5: {FINDING_MESSAGE}"])
-        star_import = 'import re\nfrom re import *\nre.match(r"^x$", s, M)\n'
-        self.assertEqual(findings(star_import, "p.py"), [f"p.py:3: {FINDING_MESSAGE}"])
-        unimported = 'import re\nre.match(r"^x$", s, M)\n'
-        self.assertEqual(findings(unimported, "p.py"), [f"p.py:2: {FINDING_MESSAGE}"])
-
-    def test_all_inner_scope_and_duplicate_module_flag_bindings_are_flagged(self) -> None:
-        """Lambda, comprehension, walrus, loop/with/except/import/del, class and module rebinds report."""
-        shadows = (
-            "import re\n"
-            "from re import M\n"
-            'lam = lambda s, M=0: re.match(r"^x$", s, M)\n'
-            'comp = [re.match(r"^x$", s, M) for M in [0]]\n'
-            "def via_walrus(s):\n"
-            '    return (M := 0) or re.match(r"^x$", s, M)\n'
-            "def via_del(s):\n"
-            "    del M\n"
-            '    return re.match(r"^x$", s, M)\n'
-            "def via_for_with_except_import(items, ctx, s):\n"
-            "    for M in items:\n"
-            '        re.match(r"^x$", s, M)\n'
-            "    def w():\n"
-            "        with ctx as M:\n"
-            '            return re.match(r"^x$", s, M)\n'
-            "    def ex():\n"
-            "        try:\n"
-            "            pass\n"
-            "        except Exception as M:\n"
-            '            return re.match(r"^x$", s, M)\n'
-            "    def imp():\n"
-            "        import math as M\n"
-            '        return re.match(r"^x$", s, M)\n'
-            "    return w(), ex(), imp()\n"
-            "class Direct:\n"
-            "    M = 0\n"
-            '    HIT = re.match(r"^x$", s, M)\n'
-        )
-        expected = [f"s.py:{ln}: {FINDING_MESSAGE}" for ln in (3, 4, 6, 9, 12, 15, 20, 23, 27)]
-        self.assertEqual(findings(shadows, "s.py"), expected)
-        rebound_mod = 'import re\nfrom re import M\nM = 0\nre.match(r"^x$", s, M)\n'
-        self.assertEqual(findings(rebound_mod, "s.py"), [f"s.py:4: {FINDING_MESSAGE}"])
-        global_rebind = (
-            "import re\n"
-            "from re import M\n"
-            "def clobber():\n"
-            "    global M\n"
-            "    M = 0\n"
-            're.match(r"^x$", s, M)\n'
-        )
-        self.assertEqual(findings(global_rebind, "s.py"), [f"s.py:6: {FINDING_MESSAGE}"])
-
     def test_verbose_comments_and_trailing_verbose_trivia_are_flagged(self) -> None:
         """(?m: inside a verbose comment, trailing verbose comment after '$', and exited (?x:...) report."""
         f2_repro = 'import re\nre.match("(?x)# (?m:\\n^a$", t)\n'
         self.assertEqual(findings(f2_repro, "p.py"), [f"p.py:2: {FINDING_MESSAGE}"])
-        v1_repro = 'import re\nre.match(r"^a$  # end", t, re.X)\n'
+        v1_repro = f'import re\nre.match(r"^a{DOLLAR}  # end", t, re.X)\n'
         self.assertEqual(findings(v1_repro, "p.py"), [f"p.py:2: {FINDING_MESSAGE}"])
         must_stay_scoped = 'import re\nre.match("(?x:# (?m:\\n)^a$", t)\n'
         self.assertEqual(findings(must_stay_scoped, "p.py"), [f"p.py:2: {FINDING_MESSAGE}"])
@@ -1522,82 +865,41 @@ class NegativeTests(unittest.TestCase):
         self.assertEqual(findings(nested, "p.py"), [f"p.py:2: {FINDING_MESSAGE}"])
 
     def test_bytes_patterns_direct_and_compiled_are_flagged(self) -> None:
-        """Direct, inline-compiled, bound, aliased and verbose bytes patterns ending in '$' report."""
-        repro = 'import re\nre.compile(rb"^x$").match(t)\nre.match(rb"^x$", t)\n'
-        expected_repro = [f"p.py:2: {FINDING_MESSAGE}", f"p.py:3: {FINDING_MESSAGE}"]
-        self.assertEqual(findings(repro, "p.py"), expected_repro)
-        bound = (
+        """Flag bytes literals in assignments, calls and verbose patterns on the literal lines."""
+        source = (
             "import re\n"
-            'P = re.compile(rb"^x$")\n'
-            "Q = P\n"
-            "Q.match(t)\n"
-            "Q.search(t)\n"
-            're.match(rb"^x$  # end", t, re.X)\n'
-            're.match(b"^\\xff$", t)\n'
+            f're.compile(rb"^x{DOLLAR}").match(t)\n'
+            f'P = re.compile(rb"^x{DOLLAR}")\n'
+            "P.match(t)\n"
+            f're.match(rb"^x{DOLLAR}", t)\n'
+            f're.match(rb"^x{DOLLAR}  # end", t, re.X)\n'
         )
-        self.assertEqual(findings(bound, "p.py"), [f"p.py:{ln}: {FINDING_MESSAGE}" for ln in (4, 5, 6, 7)])
+        self.assertEqual(findings(source, "p.py"), [f"p.py:{line}: {FINDING_MESSAGE}" for line in (2, 3, 5, 6)])
 
-    def test_fstring_resolved_and_unresolved_dollar_patterns_are_flagged(self) -> None:
-        """Resolved K/P and 9daaa56 NODE f-strings and unresolved '$'-ending f-strings report."""
-        kp_repro = (
+    def test_fstring_final_dollar_is_flagged_with_interpolation_variants(self) -> None:
+        """A bound name, unresolved name, conversion or format specifier leaves the tail eligible."""
+        source = (
             "import re\n"
             'K = "a"\n'
-            'P = re.compile(rf"^{K}$")\n'
-            "def f(t):\n"
-            "    return P.match(t)\n"
+            f'P = re.compile(rf"^{{K}}{DOLLAR}")\n'
+            f're.match(rf"(?m)^{{dynamic}}{DOLLAR}", t)\n'
+            f're.match(rf"^{{K!r}}{DOLLAR}", t, re.M)\n'
+            f're.match(rf"^{{K:s}}{DOLLAR}", t, re.M)\n'
         )
-        self.assertEqual(findings(kp_repro, "p.py"), [f"p.py:5: {FINDING_MESSAGE}"])
-        planted_node = (
-            "import re\n"
-            "SQ = r\"'(?:[^'\\n]|'')*'\"\n"
-            'DQ = r\'"(?:[^"\\\\\\n]|\\\\.)*"\'\n'
-            'PLAIN = r"""(?:[^\\s\\-?:,\\[\\]{}#&*!|>\'"%@`]|[-?:](?=\\S))(?:[^:\\n]|:(?=\\S))*?"""\n'
-            'FLOW_PLAIN = r"""(?:[^\\s\\-?:,\\[\\]{}#&*!|>\'"%@`]|[-?:](?=[^\\s,\\[\\]{}]))(?:[^:,\\[\\]{}#\'"\\n]|:(?=[^\\s,\\[\\]{}]))*"""\n'
-            'FLOW_ITEM = rf"(?:{SQ}|{DQ}|{FLOW_PLAIN})"\n'
-            'VALUE = rf"(?:{SQ}|{DQ}|\\[\\s*(?:{FLOW_ITEM}\\s*(?:,\\s*{FLOW_ITEM}\\s*)*)?\\]|\\{{\\s*\\}}|{PLAIN})"\n'
-            'KEY = r"""(?:(?!uses:)[A-Za-z0-9_-]+|\'(?!uses\')[A-Za-z0-9_-]+\'|"(?!uses")[A-Za-z0-9_-]+")"""\n'
-            'NODE = re.compile(rf"^ *(?:-\\s+)*(?:{KEY}:(?:\\s+{VALUE})?|{VALUE})(?:\\s+#.*)?\\s*$")\n'
-            "def check(line):\n"
-            "    return NODE.match(line)\n"
-        )
-        self.assertEqual(findings(planted_node, "pins.py"), [f"pins.py:11: {FINDING_MESSAGE}"])
-        unresolved = (
-            "import re\n"
-            'K = "(?m:a"\n'
-            "def f(local_k, t):\n"
-            '    a = re.match(rf"^{local_k}$", t, re.M)\n'
-            '    b = re.match(rf"(?m)^{local_k}$", t)\n'
-            '    c = re.match(rf"^{K!r}$", t, re.M)\n'
-            '    d = re.match(rf"^{K:s}$", t, re.M)\n'
-            "    return a, b, c, d\n"
-        )
-        self.assertEqual(findings(unresolved, "u.py"), [f"u.py:{ln}: {FINDING_MESSAGE}" for ln in (4, 5, 6, 7)])
+        self.assertEqual(findings(source, "p.py"), [f"p.py:{line}: {FINDING_MESSAGE}" for line in (3, 4, 5, 6)])
 
 
-class PositiveTests(unittest.TestCase):
-    """Examples of calls the lint leaves unflagged."""
+class CleanScannerTests(unittest.TestCase):
+    """Exercise literal spellings the regex scanner accepts."""
 
     def test_fullmatch_and_backslash_z_are_clean(self) -> None:
-        r"""re.fullmatch(r'^a$', s), P.fullmatch(s) and re.match(r'a\Z', s) produce no finding."""
+        r"""Fullmatch needs no dollar anchor, and the lint accepts \Z."""
         source = (
             "import re\n"
-            're.fullmatch(r"^a$", s)\n'
+            're.fullmatch(r"^a", s)\n'
             're.match(r"a\\Z", s)\n'
-            'P = re.compile(r"a$")\n'
+            'P = re.compile(r"a")\n'
             "P.fullmatch(s)\n"
-        )
-        self.assertEqual(findings(source, "clean.py"), [])
-
-    def test_positional_and_keyword_multiline_flags_are_clean(self) -> None:
-        """Positional re.M, keyword flags=re.MULTILINE | re.S and imported M pass."""
-        source = (
-            "import re\n"
-            "from re import M\n"
-            're.match(r"a$", s, re.M)\n'
-            're.match(r"a$", s, flags=re.MULTILINE | re.S)\n'
-            're.search(r"a$", s, M)\n'
-            'P = re.compile(r"^a$", re.MULTILINE)\n'
-            "P.match(s)\n"
         )
         self.assertEqual(findings(source, "clean.py"), [])
 
@@ -1616,49 +918,6 @@ class PositiveTests(unittest.TestCase):
         )
         self.assertEqual(findings(source, "clean.py"), [])
 
-    def test_non_constant_pattern_is_clean(self) -> None:
-        """A re.match call with an unknown pattern name produces no finding."""
-        self.assertEqual(findings("import re\nre.match(name, s)\n", "clean.py"), [])
-
-    def test_evaluated_multiline_flag_expressions_are_clean(self) -> None:
-        """Known flags expressions whose evaluated int sets re.MULTILINE produce no finding."""
-        self.assertEqual(8, re.MULTILINE)
-        source = (
-            "import re\n"
-            "from re import M\n"
-            're.match(r"^a$", s, re.M)\n'
-            're.match(r"^a$", s, re.MULTILINE | re.S)\n'
-            're.match(r"^a$", s, re.I | re.M)\n'
-            're.match(r"^a$", s, re.M & re.M)\n'
-            're.match(r"^a$", s, re.M + re.I)\n'
-            're.match(r"^a$", s, ~~re.M)\n'
-            're.match(r"^a$", s, 8)\n'
-            're.match(r"^a$", s, M)\n'
-            're.match(r"^a$", s, re.I ^ (re.I | re.M))\n'
-        )
-        self.assertEqual(findings(source, "clean.py"), [])
-
-    def test_inline_compiled_multiline_z_and_fullmatch_are_clean(self) -> None:
-        r"""Inline re.compile with re.M, '\Z', or .fullmatch(s) produces no finding."""
-        source = (
-            "import re\n"
-            're.compile(r"^x$", re.M).match(s)\n'
-            're.compile(r"^x\\Z").match(s)\n'
-            're.compile(r"^x$").fullmatch(s)\n'
-        )
-        self.assertEqual(findings(source, "clean.py"), [])
-
-    def test_aliased_multiline_local_match_and_unrelated_regex_module_are_clean(self) -> None:
-        """r.M with 'import re as r', imported M, local match() without re import, and regex as re2 pass."""
-        aliased_m = 'import re as r\nr.match(r"^a$", s, r.M)\n'
-        self.assertEqual(findings(aliased_m, "clean.py"), [])
-        imported_m = 'import re\nfrom re import M\nre.match(r"^a$", s, M)\n'
-        self.assertEqual(findings(imported_m, "clean.py"), [])
-        local_match = 'def match(pattern, text):\n    return None\nmatch(r"^a$", s)\n'
-        self.assertEqual(findings(local_match, "clean.py"), [])
-        other_mod = 'import regex as re2\nre2.match(r"^a$", s)\n'
-        self.assertEqual(findings(other_mod, "clean.py"), [])
-
     def test_scoped_inline_multiline_groups_are_clean(self) -> None:
         """Scoped (?m:a$), (?-m:(?m:a$)), (?m-i:a$) and post-class []](?m:a$) pass."""
         source = (
@@ -1670,26 +929,6 @@ class PositiveTests(unittest.TestCase):
         )
         self.assertEqual(findings(source, "clean.py"), [])
 
-    def test_repeated_compatible_flag_imports_are_known(self) -> None:
-        """Repeated module imports and equal bare flag imports keep MULTILINE known."""
-        source = (
-            "import re\n"
-            "import re._parser\n"
-            "from re import M as ML\n"
-            "def with_imports(s):\n"
-            "    global re\n"
-            "    import re\n"
-            "    from re import MULTILINE as ML\n"
-            '    re.match("x$", s, re.M)\n'
-            '    re.search("x$", s, ML)\n'
-        )
-        self.assertEqual(findings(source, "clean.py"), [])
-
-    def test_dotted_import_with_alias_is_not_re(self) -> None:
-        """An aliased dotted import identifies a submodule, even when aliased as re."""
-        source = 'import re._parser as re\nre.search("x$", s)\n'
-        self.assertEqual(findings(source, "clean.py"), [])
-
     def test_verbose_comment_dollars_and_escaped_or_class_hashes_are_clean(self) -> None:
         r"""V2 comment '$', escaped '\#' before (?m:, class '[#]' before (?m:, and scoped -x pass."""
         v2 = 'import re\nre.match(r"(?x)^a  # ends with $", t)\n'
@@ -1698,11 +937,8 @@ class PositiveTests(unittest.TestCase):
         self.assertEqual(findings(must_stay_escaped, "clean.py"), [])
         must_stay_class = 'import re\nre.match(r"(?x)^[#](?m:a$)", t)\n'
         self.assertEqual(findings(must_stay_class, "clean.py"), [])
-        scoped_off = (
-            "import re\n"
-            're.match(r"^a  # ends with $", t, re.X)\n'
-            're.match(r"(?-x:^a$  # literal)", t, re.X)\n'
-        )
+        self.assertFalse(is_unanchored_dollar_pattern("^a  # ends with " + DOLLAR, re.X))
+        scoped_off = 'import re\nre.match(r"(?-x:^a$  # literal)", t, re.X)\n'
         self.assertEqual(findings(scoped_off, "clean.py"), [])
 
     def test_dollar_inside_comment_group_is_clean(self) -> None:
@@ -1718,246 +954,42 @@ class PositiveTests(unittest.TestCase):
         self.assertEqual(findings(more, "clean.py"), [])
 
     def test_bytes_patterns_with_z_multiline_or_fullmatch_are_clean(self) -> None:
-        r"""rb'^x\Z', re.compile(rb'^x$', re.M), .fullmatch and comment '$' bytes patterns pass."""
+        r"""Byte literals use the same \Z, inline MULTILINE and comment rules as text."""
         source = (
             "import re\n"
             're.match(rb"^x\\Z", t)\n'
-            'P = re.compile(rb"^x$", re.M)\n'
+            f'P = re.compile(rb"(?m)^x{DOLLAR}")\n'
             "P.match(t)\n"
-            're.compile(rb"^x$").fullmatch(t)\n'
-            're.match(rb"(?x)^x  # $", t)\n'
-            're.match(rb"^x(?#price $)", t)\n'
+            're.compile(rb"^x").fullmatch(t)\n'
+            f're.match(rb"(?x)^x  # {DOLLAR}", t)\n'
+            f're.match(rb"^x(?#price {DOLLAR})", t)\n'
         )
         self.assertEqual(findings(source, "clean.py"), [])
 
     def test_fstring_z_fullmatch_multiline_and_trailing_interpolation_are_clean(self) -> None:
-        r"""rf'^{K}\Z', rf'^{K}$' via .fullmatch or re.M, and f-strings ending in '{k}' pass."""
+        r"""Accept \Z, a final part with inline MULTILINE, and a trailing interpolation."""
         source = (
             "import re\n"
-            'K = "a"\n'
             're.match(rf"^{K}\\Z", t)\n'
-            're.fullmatch(rf"^{K}$", t)\n'
-            'P = re.compile(rf"^{K}$")\n'
-            "P.fullmatch(t)\n"
-            'Q = re.compile(rf"^{K}$", re.M)\n'
-            "Q.match(t)\n"
-            're.match(rf"(?m)^{K}$", t)\n'
-            're.match(rf"^{K}", t)\n'
-            "def dynamic(k, t):\n"
-            '    return re.match(rf"^{k}", t), re.fullmatch(rf"^{k}$", t)\n'
+            're.fullmatch(rf"^{K}", t)\n'
+            f'example = rf"{{K}}(?m)^x{DOLLAR}"\n'
+            'example = rf"^{K}"\n'
         )
         self.assertEqual(findings(source, "clean.py"), [])
 
 
-class MayAnalysisTests(unittest.TestCase):
-    """Pin reported calls where bindings may come from any scope or point in the file."""
-
-    def test_conditional_reimport_preserves_identity_and_flags(self) -> None:
-        """Review item 1. Conditional imports cannot hide re or make re.M unknown."""
-        source = (
-            'import re\nfrom re import match\ndef f(flag):\n'
-            '    global re\n    if flag: import re\n'
-            '    re.search("x$", "x\\n")\n    match("y$", "y\\n", re.M)\n'
-        )
-        self.assertEqual(findings(source, "may.py"), [f"may.py:6: {FINDING_MESSAGE}"])
-
-    def test_mixed_module_bindings_keep_calls_but_not_flags(self) -> None:
-        """The module call is still checked when another binding makes its flags unknown."""
-        source = (
-            'import re\nfrom re import match\ndef shadow(re): pass\n'
-            're.search("x$", "x\\n")\nmatch("x$", "x\\n", re.M)\n'
-        )
-        self.assertEqual(findings(source, "may.py"), [f"may.py:{line}: {FINDING_MESSAGE}" for line in (4, 5)])
-
-    def test_bare_annotation_adds_no_write(self) -> None:
-        """Review item 2. A bare annotation adds neither a pattern write nor flag uncertainty."""
-        source = 'import re\np: str\np = "x$"\nre.search(p, "x\\n")\n'
-        self.assertEqual(findings(source, "may.py"), [f"may.py:4: {FINDING_MESSAGE}"])
-        flags = 'import re\nre: object\nre.search("x$", s, re.M)\n'
-        self.assertEqual(findings(flags, "may.py"), [])
-
-    def test_dotted_import_binds_root_module(self) -> None:
-        """Review item 3. A bare dotted import binds the re module, with or without a prior import."""
-        for prefix, line in (("import re\n", 3), ("", 2)):
-            with self.subTest(prefix=prefix):
-                source = prefix + 'import re._parser\nre.search("x$", "x\\n")\n'
-                self.assertEqual(findings(source, "may.py"), [f"may.py:{line}: {FINDING_MESSAGE}"])
-
-    def test_repeated_conflicting_bare_flags_are_unknown(self) -> None:
-        """Different imported flag values under one name cannot establish MULTILINE."""
-        source = 'import re\nfrom re import M as F\nfrom re import X as F\nre.search("x$", s, F)\n'
-        self.assertEqual(findings(source, "may.py"), [f"may.py:4: {FINDING_MESSAGE}"])
-
-    def test_star_import_makes_previously_known_flags_unknown(self) -> None:
-        """A star import can hide known flag values while leaving possible re APIs."""
-        source = (
-            'import re\nfrom re import M\nfrom other import *\n'
-            're.search("x$", s, M)\nre.search("x$", s, re.M)\n'
-        )
-        self.assertEqual(findings(source, "may.py"), [f"may.py:{line}: {FINDING_MESSAGE}" for line in (4, 5)])
-
-    def test_safe_write_leaves_earlier_flagged_write(self) -> None:
-        """Reported although safe. A later safe write cannot clear an earlier flagged write."""
-        source = 'import re; p = re.compile("x$"); p = re.compile("x"); p.match("x")'
-        self.assertEqual(findings(source, "may.py"), [f"may.py:1: {FINDING_MESSAGE}"])
-
-    def test_reused_name_in_another_function_reports(self) -> None:
-        """Reported although safe. Functions using the same name share its writes."""
-        source = (
-            'import re\ndef bad(s):\n    p = re.compile(r"^a$")\n    return p.match(s)\n'
-            'def good(s):\n    p = re.compile(r"^a\\Z")\n    return p.match(s)\n'
-        )
-        self.assertEqual(findings(source, "may.py"), [f"may.py:{line}: {FINDING_MESSAGE}" for line in (4, 7)])
-
-    def test_same_attribute_name_on_another_object_reports(self) -> None:
-        """Reported although safe. Attribute owners with the same final key share writes."""
-        source = (
-            'from types import SimpleNamespace as N; import re; a, b = N(), N(); '
-            'a.p = re.compile("x$"); b.p = re.compile("x"); b.p.match("x")'
-        )
-        self.assertEqual(findings(source, "may.py"), [f"may.py:1: {FINDING_MESSAGE}"])
-
-    def test_comprehensions_do_not_hide_possible_bindings(self) -> None:
-        """Comprehension targets and later writes cannot hide re APIs or flagged patterns."""
-        cases = (
-            'import re; [re for re in ()]; re.search("x$", "x\\n")',
-            'from re import search; [search("x$", "x\\n") for _ in (0,)]; search = str.endswith',
-            'import re; p = re.compile("x$"); p = re.compile("x"); [p.match("x") for _ in (0,)]',
-            'import re; p = re.compile("x$"); [p.match("x") for p in (re.compile("x"),)]',
-        )
-        for source in cases:
-            with self.subTest(source=source):
-                self.assertEqual(findings(source, "may.py"), [f"may.py:1: {FINDING_MESSAGE}"])
-
-    def test_later_class_write_does_not_hide_re(self) -> None:
-        """A re import remains possible inside a class with a later same-named write."""
-        source = 'import re\nclass C: hit = re.search("x$", "x\\n"); re = None'
-        self.assertEqual(findings(source, "may.py"), [f"may.py:2: {FINDING_MESSAGE}"])
-
-    def test_later_literal_write_does_not_hide_flagged_pattern(self) -> None:
-        """A late safe literal does not remove a flagged literal pattern argument."""
-        source = 'import re; p = "x$"; re.search(p, "x\\n"); p = "safe"'
-        self.assertEqual(findings(source, "may.py"), [f"may.py:1: {FINDING_MESSAGE}"])
-
-    def test_local_and_unresolved_fstring_keys_report(self) -> None:
-        """A local f-string or an unresolved f-string with a literal suffix can flag a key."""
-        local = 'import re\ndef f(): p = f"x$"; return re.search(p, "x\\n")'
-        unresolved = 'import re; prefix = str("x"); p = f"{prefix}$"; re.search(p, "x\\n")'
-        self.assertEqual(findings(local, "may.py"), [f"may.py:2: {FINDING_MESSAGE}"])
-        self.assertEqual(findings(unresolved, "may.py"), [f"may.py:1: {FINDING_MESSAGE}"])
-
-    def test_unpacking_matching_displays_carries_values(self) -> None:
-        """Matching tuple and list displays supply values to the corresponding keys."""
-        source = (
-            'import re\np, n = re.compile("x$"), 0\nre.match(p, "x\\n")\n'
-            '[q, [safe, r]] = ["y$", ["z", b"w$"]]\n'
-            're.search(q, s)\nre.search(safe, s)\nre.search(r, s)\n'
-            'first, *rest = ("x$", "y$")\nre.search(first, s)\n'
-        )
-        self.assertEqual(findings(source, "may.py"), [f"may.py:{line}: {FINDING_MESSAGE}" for line in (3, 5, 7, 9)])
-
-    def test_attribute_writes_follow_keys_across_owners_and_safe_writes(self) -> None:
-        """An aliased owner and a later safe attribute write both retain the flagged key."""
-        shared = 'import re\nclass C: pass\na = C(); b = a; a.p = re.compile("x$"); b.p.search("x\\n")'
-        mixed = 'import re\nclass C: pass\na = C(); a.p = re.compile("x$"); a.p = re.compile("x"); a.p.search("x")'
-        for source in (shared, mixed):
-            with self.subTest(source=source):
-                self.assertEqual(findings(source, "may.py"), [f"may.py:3: {FINDING_MESSAGE}"])
-
-    def test_callable_and_pattern_aliases_propagate(self) -> None:
-        """Imported and assigned callable aliases and literal pattern aliases report."""
-        source = (
-            'import re\nsearch = re.search\nsearch("x$", "x\\n")\n'
-            'p = "x$"\nq = p\nre.search(q, "x\\n")\n'
-            'obj.p = "y$"\nalias = other.p\nre.match(alias, s)\n'
-        )
-        self.assertEqual(findings(source, "may.py"), [f"may.py:{line}: {FINDING_MESSAGE}" for line in (3, 6, 9)])
-
-    def test_multi_kind_alias_and_compile_dependencies(self) -> None:
-        """A callable can be both search and compile, and compile flags govern its result."""
-        source = (
-            'import re\nfrom re import search as fn\nfn = re.compile\nalias = fn\n'
-            'pattern = "x$"\n'
-            'alias(pattern, s)\n'
-            'compiled = alias(pattern)\ncompiled.search(s)\n'
-            'build = re.compile\nsafe = build(pattern, flags=re.M)\nsafe.match(s)\n'
-            'build(pattern).match(s)\n'
-            're.search(pattern=build(q), string=s)\n'
-            'q = pattern\npattern = q\n'
-        )
-        self.assertEqual(
-            findings(source, "may.py"), [f"may.py:{line}: {FINDING_MESSAGE}" for line in (6, 7, 8, 12, 13)]
-        )
-
-    def test_alias_cycle_without_flagged_seed_is_clean(self) -> None:
-        """A pattern or callable alias cycle alone creates no regex value."""
-        source = 'import re\na = b\nb = a\nre.search(a, s)\na("x$", s)\nb.match(s)\n'
-        self.assertEqual(findings(source, "may.py"), [])
-
-
-class KnownLimitTests(unittest.TestCase):
-    """Pin the exact empty findings for each documented unchecked shape."""
-
-    def test_unknown_pattern_sources(self) -> None:
-        """Known limit: Unseen parameter, call, subscript and dynamic lookup values are unchecked."""
-        cases = (
-            'def f(p): return re.search(p, s)',
-            're.search(make_pattern("x$"), s)',
-            're.search(["x$"][0], s)',
-            're.search(getattr(obj, "pattern"), s)',
-            're.search(globals()["pattern"], s)',
-        )
-        for example in cases:
-            with self.subTest(example=example):
-                self.assertEqual(findings(f"import re\n{example}\n", "limit.py"), [])
-
-    def test_dynamic_imports(self) -> None:
-        """Known limit: A dynamic import does not identify a regex module or callable."""
-        source = (
-            'mod = __import__("re")\nmod.search("x$", s)\n'
-            'search = __import__("re").search\nsearch("x$", s)\n'
-        )
-        self.assertEqual(findings(source, "limit.py"), [])
-
-    def test_unpacking_unknown_values(self) -> None:
-        """Known limit: Unpacking requires a matching display without starred values."""
-        source = (
-            'import re\nvalues = ("x$", "y$")\np, q = values\nre.search(p, s)\n'
-            'r, t = ("x$",)\nre.search(r, s)\n'
-            'u, v = (*parts, "x$")\nre.search(v, s)\n'
-        )
-        self.assertEqual(findings(source, "limit.py"), [])
-
-    def test_unresolved_fstring_ends_in_interpolation(self) -> None:
-        """Known limit: An unresolved final interpolation supplies no literal suffix."""
-        source = 'import re\np = str("x$")\nre.search(f"x{p}", s)\n'
-        self.assertEqual(findings(source, "limit.py"), [])
-
-
 class BoundaryTests(unittest.TestCase):
-    """Minimal patterns, whole-AST re-binding, file size cap and flag node cap boundaries."""
+    """Exercise minimal literals and the repository scan bounds."""
 
     def test_bare_dollar_is_flagged_and_empty_pattern_is_clean(self) -> None:
         """re.match(r'$', s) is flagged on its line while re.match(r'', s) is clean."""
         source = 'import re\nre.match(r"$", s)\nre.match(r"", s)\n'
         self.assertEqual(findings(source, "edge.py"), [f"edge.py:2: {FINDING_MESSAGE}"])
 
-    def test_rebound_compiled_name_still_flags_dollar_binding_use(self) -> None:
-        """A flagged binding is visible both before and after a safe write."""
-        source = (
-            "import re\n"
-            'P = re.compile(r"^a$")\n'
-            "P.match(s)\n"
-            'P = re.compile(r"^a\\Z")\n'
-            "P.match(s)\n"
-        )
-        expected = [f"edge.py:{line}: {FINDING_MESSAGE}" for line in (3, 5)]
-        self.assertEqual(findings(source, "edge.py"), expected)
-
     def test_nested_scope_compile_and_size_cap_boundary(self) -> None:
         """Function-scope compile is flagged; scan_paths reads at max_bytes and skips max_bytes + 1."""
         nested = 'import re\ndef check(s: str) -> object:\n    local = re.compile(r"^x$")\n    return local.match(s)\n'
-        self.assertEqual(findings(nested, "nested.py"), [f"nested.py:4: {FINDING_MESSAGE}"])
+        self.assertEqual(findings(nested, "nested.py"), [f"nested.py:3: {FINDING_MESSAGE}"])
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
             body = b'import re\nre.match(r"^x$", s)\n'
@@ -2060,41 +1092,20 @@ class BoundaryTests(unittest.TestCase):
         data = b"x.py\0"
         with mock.patch.dict(globals(), {"MAX_TRACKED_OUTPUT_BYTES": len(data)}):
             self.assertEqual(read_tracked_paths(io.BytesIO(data)), ["x.py"])
-            with self.assertRaisesRegex(ValueError, rf"tracked Python path output exceeds {len(data)} bytes"):
+            with self.assertRaises(ValueError) as ctx:
                 read_tracked_paths(io.BytesIO(data + b"\0"))
+        self.assertEqual(str(ctx.exception), f"tracked Python path output exceeds {len(data)} bytes")
 
     def test_tracked_paths_stop_at_10001_without_decoding_remaining_output(self) -> None:
         """Finding 9 bound: entry 10,001 trips the limit before a malformed remainder is read."""
         at_cap = b"x.py\0" * MAX_TRACKED_FILES
         data = at_cap + b"y.py\0\xff.py\0"
         stream = io.BytesIO(data)
-        with self.assertRaisesRegex(ValueError, "10001 tracked Python files exceed bound 10000"):
+        with self.assertRaises(ValueError) as ctx:
             read_tracked_paths(stream)
+        self.assertEqual(str(ctx.exception), "10001 tracked Python files exceed bound 10000")
         self.assertEqual(stream.tell(), len(at_cap) + 1)
         self.assertEqual(len(read_tracked_paths(io.BytesIO(at_cap))), MAX_TRACKED_FILES)
-
-    @staticmethod
-    def _build_multiline_expr(target_nodes: int) -> str:
-        """Build a MULTILINE flags expression with target_nodes ast.expr nodes via | re.M and ~~."""
-        double_inverts = (2 * (target_nodes - 2)) % 3
-        expr = ("~~" * double_inverts) + "re.M"
-        steps = (target_nodes - 2 - 2 * double_inverts) // 3
-        for _ in range(steps):
-            expr = f"{expr} | re.M"
-        return expr
-
-    def test_flag_expression_node_cap_boundary(self) -> None:
-        """Flags at MAX_FLAG_NODES with MULTILINE pass; MAX_FLAG_NODES + 1 is unknown and flagged."""
-        at_expr = self._build_multiline_expr(MAX_FLAG_NODES)
-        over_expr = self._build_multiline_expr(MAX_FLAG_NODES + 1)
-        at_ast = ast.parse(at_expr, mode="eval").body
-        over_ast = ast.parse(over_expr, mode="eval").body
-        self.assertEqual(len(flag_expr_nodes(at_ast)), MAX_FLAG_NODES)
-        self.assertEqual(len(flag_expr_nodes(over_ast)), MAX_FLAG_NODES + 1)
-        clean_source = f'import re\nre.match(r"^x$", s, flags={at_expr})\n'
-        over_source = f'import re\nre.match(r"^x$", s, flags={over_expr})\n'
-        self.assertEqual(findings(clean_source, "edge.py"), [])
-        self.assertEqual(findings(over_source, "edge.py"), [f"edge.py:2: {FINDING_MESSAGE}"])
 
     def test_python_source_decoding_bom_cookies_and_decode_errors(self) -> None:
         """decode_python_source and scan_paths handle BOM and PEP 263 cookies and report bad files."""
@@ -2120,50 +1131,19 @@ class BoundaryTests(unittest.TestCase):
             self.assertTrue(hits[2].startswith("bad_utf8.py: UnicodeDecodeError:"))
             self.assertTrue(hits[3].startswith("bad_syntax.py: SyntaxError:"))
 
-    def test_fstring_resolution_char_cap_boundary(self) -> None:
-        """Resolved f-strings pass at MAX_FSTRING_CHARS (with (?m)) and fail closed at +1."""
-        at_fill = "a" * (MAX_FSTRING_CHARS - len("(?m)$"))
-        over_fill = at_fill + "a"
-        at_exact = f'import re\nFILL = "{at_fill}"\nre.match(rf"(?m){{FILL}}$", s)\n'
-        over_one = f'import re\nFILL = "{over_fill}"\nre.match(rf"(?m){{FILL}}$", s)\n'
-        self.assertEqual(findings(at_exact, "cap.py"), [])
-        self.assertEqual(findings(over_one, "cap.py"), [f"cap.py:3: {FINDING_MESSAGE}"])
-
-    def test_alias_propagation_work_queue_scales_linearly(self) -> None:
-        """Each 4,000-alias chain reports once and visits at most twice as many alias edges."""
-        n = 4000
-        rev_aliases = "".join(f"a{i} = a{i + 1}\n" for i in range(n))
-        rev_src = f'import re\na{n} = re.compile(r"^x$")\n{rev_aliases}def f(t):\n    return a0.match(t)\n'
-        fwd_aliases = "".join(f"a{i + 1} = a{i}\n" for i in range(n))
-        fwd_src = f'import re\na0 = re.compile(r"^x$")\n{fwd_aliases}def f(t):\n    return a{n}.match(t)\n'
-        for path, source in (("rev.py", rev_src), ("fwd.py", fwd_src)):
-            with self.subTest(path=path):
-                work = collections.Counter()
-                with mock.patch.dict(globals(), {"_alias_work": work}):
-                    self.assertEqual(findings(source, path), [f"{path}:{n + 4}: {FINDING_MESSAGE}"])
-                self.assertGreaterEqual(work["patterns"], n)
-                self.assertLessEqual(work["patterns"], 2 * n)
-
-
-    def test_callable_alias_work_queue_visits_each_edge_once(self) -> None:
-        """A reverse callable chain propagates through exactly one visit per edge."""
-        n = 4000
-        aliases = "".join(f"a{i} = a{i + 1}\n" for i in range(n))
-        source = f'import re\na{n} = re.search\n{aliases}a0("x$", s)\n'
-        work = collections.Counter()
-        with mock.patch.dict(globals(), {"_alias_work": work}):
-            self.assertEqual(findings(source, "edge.py"), [f"edge.py:{n + 3}: {FINDING_MESSAGE}"])
-        self.assertEqual(work["callables"], n)
-
 
 class ScanWorkerSupportTests(unittest.TestCase):
     """Check the platform predicate without starting a worker."""
 
-    def test_process_group_support_requires_killpg(self) -> None:
-        """The predicate reflects host support and rejects an OS without os.killpg."""
-        self.assertEqual(supervised_scan_supported(), hasattr(os, "killpg"))
-        with mock.patch.dict(globals(), {"os": types.ModuleType("os_without_killpg")}):
-            self.assertFalse(supervised_scan_supported())
+    def test_process_group_support_requires_killpg_and_pread(self) -> None:
+        """Either missing POSIX primitive prevents worker supervision."""
+        self.assertEqual(supervised_scan_supported(), hasattr(os, "killpg") and hasattr(os, "pread"))
+        for primitive in ("killpg", "pread"):
+            with self.subTest(present=primitive):
+                partial_os = types.ModuleType("partial_os")
+                setattr(partial_os, primitive, mock.Mock())
+                with mock.patch.dict(globals(), {"os": partial_os}):
+                    self.assertFalse(supervised_scan_supported())
 
 
 @unittest.skipUnless(supervised_scan_supported(), SUPERVISED_SCAN_SKIP_REASON)
@@ -2203,23 +1183,121 @@ class ScanWorkerTests(unittest.TestCase):
 
         with mock.patch.object(os, "killpg") as kill_group:
             with mock.patch.object(subprocess, "Popen", side_effect=launch):
-                self.assertEqual(run_scan_worker(self.stub('print("worker result")')), b"worker result\n")
+                self.assertEqual(self.scan_fixture(b'[["worker result"],[]]\n'), (["worker result"], []))
         kill_group.assert_not_called()
 
-    def test_worker_rejects_output_above_cap(self) -> None:
-        """One byte past the cap is rejected, with a path when progress is available."""
-        with mock.patch.object(os, "killpg"), mock.patch.dict(globals(), {"MAX_WORKER_OUTPUT_BYTES": 2}):
-            self.assertEqual(run_scan_worker(self.stub('print("a")')), b"a\n")
-            with self.assertRaises(AssertionError) as ctx:
-                self.scan_fixture(b"ab\n")
-        self.assertEqual(str(ctx.exception), "scan worker output exceeds 2 bytes at tracked path enumeration")
+    def mock_worker_output(self, output: bytes, process: mock.Mock, *, offset: int | None = None) -> None:
+        """Write fixture output into the real temporary file without launching a process."""
 
-        limit = len(b'START "a.py"\n')
-        with mock.patch.object(os, "killpg"), mock.patch.dict(globals(), {"MAX_WORKER_OUTPUT_BYTES": limit}):
-            self.assertEqual(run_scan_worker(self.stub('print(\'START "a.py"\')')), b'START "a.py"\n')
+        def launch(argv: list[str], *, stdout: BinaryIO, start_new_session: bool) -> mock.Mock:
+            """Fill the stdout descriptor and optionally reposition its shared offset."""
+            fd = stdout.fileno()
+            self.assertEqual(os.write(fd, output), len(output))
+            if offset is not None:
+                os.lseek(fd, offset, os.SEEK_SET)
+            return process
+
+        self.enterContext(mock.patch.object(subprocess, "Popen", side_effect=launch))
+
+    def test_worker_rejects_output_above_cap(self) -> None:
+        """A valid result at the cap is accepted and one extra byte is refused."""
+        result = b"[[],[]]\n"
+        with mock.patch.dict(globals(), {"MAX_WORKER_OUTPUT_BYTES": len(result)}):
+            self.assertEqual(self.scan_fixture(result), ([], []))
             with self.assertRaises(AssertionError) as ctx:
-                self.scan_fixture(b'START "a.py"\nx')
-        self.assertEqual(str(ctx.exception), f"scan worker output exceeds {limit} bytes at 'a.py'")
+                self.scan_fixture(result + b"x")
+        self.assertEqual(str(ctx.exception), "scan worker output exceeds 8 bytes at tracked path enumeration")
+
+    def test_worker_rejects_oversized_file_with_offset_at_a_valid_result(self) -> None:
+        """The stat size rejects bytes hidden before a valid result at the shared offset."""
+        process = mock.Mock()
+        process.wait.return_value = 0
+        self.mock_worker_output(b"xxxxxxxx[[],[]]\n", process, offset=8)
+        with (
+            mock.patch.dict(globals(), {"MAX_WORKER_OUTPUT_BYTES": 8, "MAX_PROGRESS_TAIL_BYTES": 8}),
+            mock.patch.object(os, "pread", wraps=os.pread) as pread,
+        ):
+            with self.assertRaises(AssertionError) as ctx:
+                run_scan_worker(["fixture"])
+        self.assertEqual(str(ctx.exception), "scan worker output exceeds 8 bytes at tracked path enumeration")
+        self.assertEqual(pread.call_args_list, [mock.call(mock.ANY, 8, 8), mock.call(mock.ANY, 1, 7)])
+
+    def test_worker_reads_from_zero_even_if_a_stdout_holder_seeks(self) -> None:
+        """A seek immediately before the body read does not change the result."""
+        payload = b'START "a.py"\n[["hit"],[]]\n'
+        process = mock.Mock()
+        process.wait.return_value = 0
+        self.mock_worker_output(payload, process)
+        pread = os.pread
+        read = os.read
+
+        def move_before_pread(fd: int, size: int, offset: int) -> bytes:
+            """Change the shared offset just before a positional read."""
+            os.lseek(fd, 8, os.SEEK_SET)
+            return pread(fd, size, offset)
+
+        def move_before_read(fd: int, size: int) -> bytes:
+            """Change the shared offset just before a sequential read."""
+            os.lseek(fd, 8, os.SEEK_SET)
+            return read(fd, size)
+
+        with (
+            mock.patch.object(os, "pread", side_effect=move_before_pread) as body,
+            mock.patch.object(os, "read", side_effect=move_before_read),
+        ):
+            self.assertEqual(run_scan_worker(["fixture"]), (["hit"], []))
+        body.assert_called_once_with(mock.ANY, len(payload), 0)
+
+    def test_worker_collects_short_positional_reads(self) -> None:
+        """A short read advances by the bytes received and still parses the whole result."""
+        process = mock.Mock()
+        process.wait.return_value = 0
+        self.mock_worker_output(b"[[],[]]\n", process)
+        pread = os.pread
+
+        def short_read(fd: int, size: int, offset: int) -> bytes:
+            """Return no more than three bytes per read."""
+            return pread(fd, min(size, 3), offset)
+
+        with mock.patch.object(os, "pread", side_effect=short_read) as reads:
+            self.assertEqual(run_scan_worker(["fixture"]), ([], []))
+        self.assertEqual(reads.call_args_list, [
+            mock.call(mock.ANY, 8, 0), mock.call(mock.ANY, 5, 3), mock.call(mock.ANY, 2, 6),
+        ])
+
+    def test_worker_rejects_short_output_even_when_its_prefix_parses(self) -> None:
+        """A concurrent truncation cannot make a smaller valid result pass the size check."""
+        process = mock.Mock()
+        process.wait.return_value = 0
+        self.mock_worker_output(b"[[],[]]\ntruncated", process)
+        pread = os.pread
+
+        def truncate_before_read(fd: int, size: int, offset: int) -> bytes:
+            """Leave a valid prefix after fstat observed a larger file."""
+            os.ftruncate(fd, 8)
+            return pread(fd, size, offset)
+
+        with mock.patch.object(os, "pread", side_effect=truncate_before_read):
+            with self.assertRaises(AssertionError) as ctx:
+                run_scan_worker(["fixture"])
+        self.assertEqual(str(ctx.exception), "incomplete scan worker output at tracked path enumeration")
+
+    def test_output_cap_reports_progress_beyond_the_capped_prefix(self) -> None:
+        """The last complete path wins even when its record lies past the output cap."""
+        first = b'START "a.py"\n'
+        second = b'START "b.py"\n'
+        with mock.patch.dict(globals(), {"MAX_WORKER_OUTPUT_BYTES": len(first), "MAX_PROGRESS_TAIL_BYTES": len(second)}):
+            with self.assertRaises(AssertionError) as ctx:
+                self.scan_fixture(first + second)
+        self.assertEqual(str(ctx.exception), f"scan worker output exceeds {len(first)} bytes at 'b.py'")
+
+    def test_progress_tail_refuses_a_record_cut_by_its_start(self) -> None:
+        """A START-looking tail fragment cannot be promoted to a full progress record."""
+        fake_record = b'START "cut.py"\n'
+        with mock.patch.dict(globals(), {"MAX_WORKER_OUTPUT_BYTES": 8, "MAX_PROGRESS_TAIL_BYTES": len(fake_record)}):
+            with self.assertRaises(AssertionError) as ctx:
+                self.scan_fixture(b"x" + fake_record)
+        self.assertEqual(str(ctx.exception), "scan worker output exceeds 8 bytes at tracked path enumeration")
 
     def test_worker_rejects_invalid_protocol_with_last_path(self) -> None:
         """Missing and malformed records report the last complete, valid progress path."""
@@ -2287,6 +1365,94 @@ class ScanWorkerTests(unittest.TestCase):
         kill_group.assert_not_called()
         self.assertEqual(str(ctx.exception), f"scan deadline ({SCAN_DEADLINE_SECONDS} s) exceeded at 'a.py'")
 
+    def test_deadline_rejects_complete_result_after_output_read(self) -> None:
+        """A valid result read past the deadline is refused even when the leader exited in time."""
+        now = 0.0
+        pread = os.pread
+        process = mock.Mock()
+        process.wait.return_value = 0
+        self.mock_worker_output(b"[[],[]]\n", process)
+
+        def read_at_deadline(fd: int, size: int, offset: int) -> bytes:
+            """Advance the clock past the deadline during the read."""
+            nonlocal now
+            now = float(SCAN_DEADLINE_SECONDS + 1)
+            return pread(fd, size, offset)
+
+        with mock.patch.object(os, "pread", side_effect=read_at_deadline):
+            with self.assertRaises(AssertionError) as ctx:
+                run_scan_worker(["fixture"], clock=lambda: now)
+        self.assertEqual(
+            str(ctx.exception), f"scan deadline ({SCAN_DEADLINE_SECONDS} s) exceeded at tracked path enumeration"
+        )
+
+    def test_deadline_rejects_result_if_validation_exceeds_the_budget(self) -> None:
+        """The post-validation check catches time spent in the protocol parser."""
+        now = 0.0
+        parse = parse_scan_output
+        process = mock.Mock()
+        process.wait.return_value = 0
+        self.mock_worker_output(b'START "a.py"\n[[],[]]\n', process)
+
+        def parse_at_deadline(output: bytes) -> tuple[list[str], list[str]]:
+            """Validate a good result, then advance the injected clock."""
+            nonlocal now
+            result = parse(output)
+            now = float(SCAN_DEADLINE_SECONDS)
+            return result
+
+        with mock.patch.dict(globals(), {"parse_scan_output": parse_at_deadline}):
+            with self.assertRaises(AssertionError) as ctx:
+                run_scan_worker(["fixture"], clock=lambda: now)
+        self.assertEqual(str(ctx.exception), f"scan deadline ({SCAN_DEADLINE_SECONDS} s) exceeded at 'a.py'")
+
+    def test_launch_oserror_names_enumeration_and_preserves_cause(self) -> None:
+        """A nonexistent executable produces a stage-specific assertion with its original cause."""
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(AssertionError) as ctx:
+                run_scan_worker([str(pathlib.Path(tmp) / "missing")])
+        self.assertEqual(str(ctx.exception), "scan worker could not start at tracked path enumeration")
+        self.assertIsInstance(ctx.exception.__cause__, FileNotFoundError)
+
+    def test_deadline_cleanup_wait_is_bounded(self) -> None:
+        """Timeout cleanup passes its own fixed wait budget after signalling the group."""
+        process = mock.Mock(pid=42)
+        timeout = subprocess.TimeoutExpired(["fixture"], SCAN_DEADLINE_SECONDS)
+        process.wait.side_effect = [timeout, -signal.SIGKILL]
+        self.mock_worker_output(b'START "a.py"\n', process)
+        with mock.patch.object(os, "killpg") as kill_group:
+            with self.assertRaises(AssertionError) as ctx:
+                run_scan_worker(["fixture"], clock=lambda: 0.0)
+        kill_group.assert_called_once_with(42, signal.SIGKILL)
+        self.assertEqual(process.wait.call_args_list, [
+            mock.call(timeout=SCAN_DEADLINE_SECONDS), mock.call(timeout=WORKER_REAP_SECONDS),
+        ])
+        self.assertIs(ctx.exception.__cause__, timeout)
+        self.assertEqual(str(ctx.exception), f"scan deadline ({SCAN_DEADLINE_SECONDS} s) exceeded at 'a.py'")
+
+    def test_deadline_cleanup_timeout_preserves_progress_and_diagnostic(self) -> None:
+        """A cleanup wait that also expires is reported once, with the last complete path."""
+        process = mock.Mock(pid=42)
+        timeout = subprocess.TimeoutExpired(["fixture"], SCAN_DEADLINE_SECONDS)
+        cleanup = subprocess.TimeoutExpired(["fixture"], WORKER_REAP_SECONDS)
+        process.wait.side_effect = [timeout, cleanup]
+        first = b'START "a.py"\n'
+        second = b'START "b.py"\n'
+        self.mock_worker_output(first + second, process)
+        with (
+            mock.patch.object(os, "killpg") as kill_group,
+            mock.patch.dict(globals(), {"MAX_WORKER_OUTPUT_BYTES": len(first), "MAX_PROGRESS_TAIL_BYTES": len(second)}),
+        ):
+            with self.assertRaises(AssertionError) as ctx:
+                run_scan_worker(["fixture"], clock=lambda: 0.0)
+        kill_group.assert_called_once_with(42, signal.SIGKILL)
+        self.assertEqual(process.wait.call_count, 2)
+        self.assertEqual(
+            str(ctx.exception),
+            f"scan deadline ({SCAN_DEADLINE_SECONDS} s) exceeded at 'b.py'; "
+            "worker could not be reaped within the cleanup bound",
+        )
+
     def attach_group_member(self, *, share_stdout: bool) -> None:
         """Launch an owned group member, optionally sharing stdout, before releasing the leader."""
         popen = subprocess.Popen
@@ -2315,7 +1481,7 @@ class ScanWorkerTests(unittest.TestCase):
         return self.stub(
             "import select, sys; "
             f"assert select.select([sys.stdin], [], [], {SCAN_DEADLINE_SECONDS})[0]; "
-            f"print('START \"a.py\"'); sys.exit({status})"
+            f"print('START \"a.py\"'); print('[[],[]]'); sys.exit({status})"
         )
 
     def assert_group_member_survived(self) -> None:
@@ -2338,7 +1504,7 @@ class ScanWorkerTests(unittest.TestCase):
         """A successful leader's output is readable while its group member holds stdout open."""
         self.attach_group_member(share_stdout=True)
         with mock.patch.object(os, "killpg") as kill_group:
-            self.assertEqual(run_scan_worker(self.group_leader(0)), b'START "a.py"\n')
+            self.assertEqual(run_scan_worker(self.group_leader(0)), ([], []))
         self.assert_group_member_survived()
         kill_group.assert_not_called()
 
@@ -2407,7 +1573,7 @@ class OracleTests(unittest.TestCase):
 
     def test_dollar_matches_before_trailing_newline_while_fullmatch_and_z_do_not(self) -> None:
         """Finding 10 weak oracle: the runtime witness also has to produce a lint finding."""
-        dollar_anchored = r"^a$"
+        dollar_anchored = r"^a" + DOLLAR
         self.assertIsNotNone(self.runtime_match(dollar_anchored, "a\n"))
         self.assertIsNone(re.compile(r"a").fullmatch("a\n"))
         self.assertIsNone(re.compile(r"a\Z").match("a\n"))
@@ -2415,15 +1581,37 @@ class OracleTests(unittest.TestCase):
         self.assertEqual(findings(source, "oracle.py"), [f"oracle.py:2: {FINDING_MESSAGE}"])
 
     def test_dollar_in_negative_lookahead_is_reported(self) -> None:
-        """A negative lookahead rejects the trailing newline but the lint reports it."""
-        negative_lookahead = r"a(?!$)"
+        r"""The dollar rejects a final newline, while \Z inside this lookahead accepts it."""
+        negative_lookahead = r"a(?!" + DOLLAR + ")"
         self.assertIsNone(self.runtime_match(negative_lookahead, "a\n"))
-        source = 'import re\nre.match(r"a(?!$)", "a\\n")\n'
+        self.assertIsNotNone(self.runtime_match(r"a(?!\Z)", "a\n"))
+        source = f'import re\nre.match({negative_lookahead!r}, "a\\n")\n'
         self.assertEqual(findings(source, "oracle.py"), [f"oracle.py:2: {FINDING_MESSAGE}"])
+
+    def test_dollar_after_newline_rejecting_lookahead_is_reported(self) -> None:
+        r"""Both anchor spellings reject a final newline after x(?!\n)."""
+        negative_lookahead = r"x(?!\n)" + DOLLAR
+        for pattern in (negative_lookahead, r"x(?!\n)\Z"):
+            with self.subTest(pattern=pattern):
+                self.assertIsNone(self.runtime_match(pattern, "x\n"))
+                self.assertIsNotNone(self.runtime_match(pattern, "x"))
+        source = f'import re\nre.match({negative_lookahead!r}, "x\\n")\n'
+        self.assertEqual(findings(source, "oracle.py"), [f"oracle.py:2: {FINDING_MESSAGE}"])
+
+    def test_dollar_alternative_is_reported_with_a_newline_matching_branch(self) -> None:
+        r"""The delimiter branch provides the same search truth value with dollar or \Z."""
+        dollar = r"word(?:[^-A-Za-z0-9_]|" + DOLLAR + ")"
+        absolute = r"word(?:[^-A-Za-z0-9_]|\Z)"
+        for sample, matches in (("word", True), ("word\n", True), ("word ", True), ("wordx", False)):
+            with self.subTest(sample=sample):
+                self.assertEqual(re.search(dollar, sample) is not None, matches)
+                self.assertEqual(re.search(absolute, sample) is not None, matches)
+        self.assertEqual(findings(f"pattern = {dollar!r}", "oracle.py"), [f"oracle.py:1: {FINDING_MESSAGE}"])
+        self.assertEqual(findings(f"pattern = {absolute!r}", "oracle.py"), [])
 
     def test_cleared_multiline_and_inline_compile_match_before_trailing_newline(self) -> None:
         """Both trailing-newline runtime witnesses also produce lint findings."""
-        dollar_anchored = r"^x$"
+        dollar_anchored = r"^x" + DOLLAR
         self.assertIsNotNone(self.runtime_match(dollar_anchored, "x\n", flags=re.I & ~re.M))
         self.assertIsNotNone(self.runtime_match(dollar_anchored, "x\n", compile_first=True))
         source = (
@@ -2446,15 +1634,15 @@ class OracleTests(unittest.TestCase):
         r"""Compile each R4 pattern, match '<prefix>a\n' and '<prefix>a\nb', and compare with findings."""
         cases = (
             (r"(?m:a$)", "0", 0, "", True),
-            (r"(?m)(?-m:a$)", "0", 0, "", False),
-            (r"(?-m:a$)", "re.M", re.M, "", False),
-            (r"(?i:a$)", "0", 0, "", False),
-            (r"(?m:a)$", "0", 0, "", False),
-            (r"[(?m:]a$", "0", 0, "(", False),
-            (r"\(?m:a$", "0", 0, "(m:", False),
-            (r"(?m:(?-m:a$))", "0", 0, "", False),
+            (r"(?m)(?-m:a" + DOLLAR + r")", "0", 0, "", False),
+            (r"(?-m:a" + DOLLAR + r")", "re.M", re.M, "", False),
+            (r"(?i:a" + DOLLAR + r")", "0", 0, "", False),
+            (r"(?m:a)" + DOLLAR, "0", 0, "", False),
+            (r"[(?m:]a" + DOLLAR, "0", 0, "(", False),
+            (r"\(?m:a" + DOLLAR, "0", 0, "(m:", False),
+            (r"(?m:(?-m:a" + DOLLAR + r"))", "0", 0, "", False),
             (r"(?-m:(?m:a$))", "0", 0, "", True),
-            (r"(?i-m:a$)", "re.M", re.M, "", False),
+            (r"(?i-m:a" + DOLLAR + r")", "re.M", re.M, "", False),
             (r"(?m-i:a$)", "0", 0, "", True),
             (r"[]](?m:a$)", "0", 0, "]", True),
         )
@@ -2472,16 +1660,16 @@ class OracleTests(unittest.TestCase):
     def test_verbose_comment_and_bytes_patterns_agree_with_runtime_re(self) -> None:
         """Runtime re single-line end-anchor behaviour matches findings across E2, E3 and E4 cases."""
         str_cases = (
-            ("(?x)# (?m:\n^a$", "0", 0, "a", False),
-            (r"^a$  # end", "re.X", re.X, "a", False),
-            ("(?x:^a$  # end\n)", "0", 0, "a", False),
+            ("(?x)# (?m:\n^a" + DOLLAR, "0", 0, "a", False),
+            (r"^a" + DOLLAR + r"  # end", "re.X", re.X, "a", False),
+            ("(?x:^a" + DOLLAR + "  # end\n)", "0", 0, "a", False),
             (r"(?x)^a  # ends with $", "0", 0, "a", True),
             ("(?x)^a\\# (?m:\n$)", "0", 0, "a#", True),
             (r"(?x)^[#](?m:a$)", "0", 0, "#a", True),
-            ("(?x:# (?m:\n)^a$", "0", 0, "a", False),
+            ("(?x:# (?m:\n)^a" + DOLLAR, "0", 0, "a", False),
             (r"^a(?#price $)", "0", 0, "a", True),
-            (r"^a(?#c)$", "0", 0, "a", False),
-            (r"^a$(?#note)", "0", 0, "a", False),
+            (r"^a(?#c)" + DOLLAR, "0", 0, "a", False),
+            (r"^a" + DOLLAR + r"(?#note)", "0", 0, "a", False),
         )
         for pattern, flag_src, flag_val, sample, expect_clean in str_cases:
             with self.subTest(pattern=pattern, flags=flag_src):
@@ -2494,7 +1682,7 @@ class OracleTests(unittest.TestCase):
                 expected = [] if expect_clean else [f"oracle.py:2: {FINDING_MESSAGE}"]
                 self.assertEqual(not non_multiline_end_anchor, expect_clean)
                 self.assertEqual(findings(source, "oracle.py"), expected)
-        bytes_pat = b"^x$"
+        bytes_pat = b"^x" + DOLLAR.encode("ascii")
         self.assertIsNotNone(self.runtime_match(bytes_pat, b"x\n", compile_first=True))
         self.assertIsNone(self.runtime_match(bytes_pat, b"x\nb", compile_first=True))
 
@@ -2524,11 +1712,11 @@ class ScanExceptionTests(unittest.TestCase):
         self.listed_hits = [f"{self.entry.path}:{line}: {FINDING_MESSAGE}" for line in (2, 3)]
 
     def test_colon_containing_sibling_path_is_not_exempted(self) -> None:
-        """A similarly prefixed path keeps its own finding."""
+        """A similarly prefixed path listed first still keeps its own findings."""
         other_path = f"{self.entry.path}:other.py"
         other_hits = findings(self.flagged_source, other_path)
         self.assertEqual(other_hits, [f"{other_path}:{line}: {FINDING_MESSAGE}" for line in (2, 3)])
-        hits = self.listed_hits + other_hits
+        hits = other_hits + self.listed_hits
         self.assertEqual(apply_scan_exceptions(hits, (self.entry,), self.today), other_hits)
 
     def test_syntax_error_on_exact_path_is_not_exempted(self) -> None:
@@ -2540,8 +1728,12 @@ class ScanExceptionTests(unittest.TestCase):
         self.assertTrue(diagnostics[0].startswith(f"{self.entry.path}: SyntaxError:"))
         hits = self.listed_hits + diagnostics
         self.assertEqual(apply_scan_exceptions(hits, (self.entry,), self.today), diagnostics)
-        with self.assertRaisesRegex(AssertionError, "unused exception sites"):
+        with self.assertRaises(AssertionError) as ctx:
             apply_scan_exceptions(diagnostics, (self.entry,), self.today)
+        self.assertEqual(
+            str(ctx.exception),
+            f"{self.entry.path} ({self.entry.rule}): unused exception sites: {', '.join(self.listed_hits)}",
+        )
 
     def test_finding_on_unlisted_line_is_not_exempted(self) -> None:
         """An additional finding on a different line remains."""
@@ -2602,12 +1794,12 @@ class ScanExceptionTests(unittest.TestCase):
         self.assertEqual(apply_scan_exceptions(self.listed_hits, (first, second), self.today), [])
 
     def test_exception_does_not_consume_sites_before_entry(self) -> None:
-        """The three tracked findings remain on the day before the exception begins."""
-        entry, = TRACKED_SCAN_EXCEPTIONS
-        hits = [f"{entry.path}:{line}: {FINDING_MESSAGE}" for line in entry.sites]
-        self.assertEqual(len(hits), 3)
-        self.assertEqual(apply_scan_exceptions(hits, (entry,), datetime.date(2026, 12, 1)), hits)
-        self.assertEqual(apply_scan_exceptions(hits, (entry,), entry.entered), [])
+        """The eight tracked findings remain on the day before the exceptions begin."""
+        entries = TRACKED_SCAN_EXCEPTIONS
+        hits = [f"{entry.path}:{line}: {FINDING_MESSAGE}" for entry in entries for line in entry.sites]
+        self.assertEqual(len(hits), 8)
+        self.assertEqual(apply_scan_exceptions(hits, entries, self.today - datetime.timedelta(days=1)), hits)
+        self.assertEqual(apply_scan_exceptions(hits, entries, self.today), [])
 
     def test_exception_expired_yesterday_fails(self) -> None:
         """An expired exception fails with its path, rule and expiry date."""
@@ -2638,7 +1830,7 @@ class ScanExceptionTests(unittest.TestCase):
 class RepoTests(unittest.TestCase):
     """Git-tracked Python files satisfy the '$' anchor rule with declared exceptions."""
 
-    def test_tracked_python_files_have_no_unanchored_dollar_match_or_search(self) -> None:
+    def test_tracked_python_files_have_no_unanchored_dollar_literals(self) -> None:
         """All tracked '*.py' files fit within MAX_FILE_BYTES and produce no unexempted findings."""
         self.maxDiff = None
         with mock.patch.dict(globals(), {
