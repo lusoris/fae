@@ -18,12 +18,13 @@ keys and merge keys. The standalone trigger and group helpers use the same
 loader and their respective policies. Required-context holders must cover the
 ruleset branches and required pull_request event types, including edits and
 leaving draft.
-Scalar filters count as one-item lists. Branch coverage recognizes exact
-patterns, a slash-free star and a double star. Filter entries must decode
-as strings. The loader can reject ambiguous plain scalars before that check.
+Trigger coverage treats scalar filters as one-item lists. Branch coverage
+recognizes exact patterns, a slash-free star and a double star. Filter
+entries must decode as strings. The loader can reject ambiguous plain
+scalars before that check.
 
-Workflow concurrency is required. Its scalar or mapped group must use the
-template below after YAML decoding.
+Workflow concurrency is required. The group policy reads scalar declarations
+and mappings and requires the template below after YAML decoding.
 ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha || github.run_id }}
 Context paths are compared case-insensitively, with whitespace ignored at
 span edges and around `||`. Job-level concurrency is prohibited. Effective
@@ -34,33 +35,59 @@ Required context names match the complete decoded job name after rendering.
 Job IDs must decode as strings and match `[A-Za-z_][A-Za-z0-9_-]*` in full.
 Only unnamed non-matrix jobs fall back to their IDs. Reusable calls earn no
 credit. Matrix jobs need explicit names and a supported literal matrix.
-Axes and include rows use string keys and literal scalars with finite numbers. Each
-matrix supports at most 256 axis combinations, include entries and resolved
-rows, with dynamic values and exclusions outside the rendering policy.
+The name renderer supports axes and include rows with string keys and literal
+scalars with finite numbers. Each matrix supports at most 256 axis
+combinations, include entries and resolved rows, with dynamic values and
+exclusions outside the rendering policy.
 Name expressions must be `${{ matrix.<key> }}` for a key present in every row.
 An unrenderable job earns no credit. Supported siblings remain eligible
 when the workflow passes the allow-list below.
 
 A workflow with a matching eligible job and valid workflow name and group
-must also pass a closed allow-list. Candidacy uses strictly decoded job names
-and matrix values when strict construction succeeds. When it fails, source
-inspection preserves existing candidate shape diagnostics or reports the
-strict YAML fault for an otherwise lint-clean workflow. The policy checks
-candidates even when actionlint reports a finding.
-Triggers may be `pull_request`, `push`, `merge_group` or `schedule` (the
-live `codeql.yml` schedules its analysis).
-Every job must run steps on an untagged literal `runs-on` scalar label fully matching
-`[A-Za-z0-9][A-Za-z0-9._-]*`, with no job-level `uses`. A step `uses` must
-be a scalar `owner/repo[/path]@sha`. The owner fully matches
+must pass a closed key schema on the strictly decoded document, even when
+actionlint reports a finding. If strict decoding fails, source inspection
+can identify a candidate and report explicit tags. Other strict YAML faults
+are reported for lint-clean workflows. The group collision check also
+registers strictly decoded names and string groups from workflows with
+actionlint findings.
+
+The root allows string `name` and mappings `on`, `permissions`,
+`concurrency` and `jobs`. The `on` mapping allows `pull_request` with
+string sequences `branches` and `types`, `push` with a string sequence
+`branches`, null or mapped `merge_group` with a string sequence `types`,
+and `schedule` as a sequence of mappings with string `cron`.
+Workflow and job permissions allow string `contents` and `security-events`.
+Concurrency allows string `group` and `cancel-in-progress`.
+Jobs use identifier keys. A job allows string `name` and `runs-on`,
+mapped `permissions` and `strategy`, sequenced `steps` and integer
+`timeout-minutes`. Only `runs-on` and `steps` are required by the schema.
+Strategy allows boolean `fail-fast` and mapped `matrix`, which allows
+only the `include` sequence. Its rows allow string `language` and
+`build-mode`. A step allows string `name`, `if`, `shell`, `run` and
+`uses`, and mappings `with` and `env`. Step inputs allow string
+`build-mode`, `category` and `languages`, integer `fetch-depth` and
+boolean `persist-credentials`. Step environment keys allow string
+`ARCHIVE_SHA256`, `FAE_REQUIRE_GITLEAKS`, `MESSAGE` and `TITLE`.
+
+The schema compares decoded types exactly. Its diagnostics are
+`key is outside the required-workflow allow-list`,
+`<actual> is outside the required-workflow allow-list; the schema lists <expected>`
+and `required key <name> is missing`. Each includes a file, source line
+and path. Paths use dots for identifier key spellings, bracketed Python
+string reprs for other key spellings, brackets for sequence indices and
+`$` for the root. Key faults use the key's line, and type, missing-key
+and value faults use the value's line. Adding a key is a reviewed schema
+change with tests.
+
+A runner label must fully match `[A-Za-z0-9][A-Za-z0-9._-]*`.
+A step `uses` must be `owner/repo[/path]@sha`. The owner fully matches
 `[A-Za-z0-9][A-Za-z0-9-]*`. The repository and each slash-delimited path
 component fully match `[A-Za-z0-9_.-]+`, excluding `.` and `..`. The entire
 reference must also fully match `PINNED` from `test_workflow_pins`, including
 a 40-character lowercase hexadecimal commit SHA.
 Matrices must follow the literal limits above. Explicit YAML tags, including
-`!`, are refused using parser events and source marks. A refused shape removes
-the entire workflow's required credit and leaves its other diagnostics in place.
-A pull request that needs a refused shape must add it to the allow-list
-and include tests that pin how GitHub and actionlint treat it.
+`!`, are refused using parser events and source marks. A schema or explicit-tag
+fault removes the entire workflow's required credit.
 """
 
 from __future__ import annotations
@@ -74,6 +101,7 @@ import tempfile
 import unittest
 from collections.abc import Callable, Iterator
 from functools import partial
+from typing import NamedTuple
 from unittest import mock
 
 try:
@@ -109,7 +137,6 @@ MATRIX_REF = re.compile(rf"matrix\.({IDENTIFIER})", re.IGNORECASE | re.ASCII)
 RUNNER_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 ACTION_OWNER = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*")
 ACTION_COMPONENT = re.compile(r"[A-Za-z0-9_.-]+")
-ALLOWED_TRIGGERS = frozenset({"pull_request", "push", "merge_group", "schedule"})
 OUTSIDE_ALLOW_LIST = "outside the required-workflow allow-list"
 MAX_MATRIX_JOBS = 256
 REQUIRED_TYPES = ("opened", "synchronize", "reopened", "ready_for_review", "edited")
@@ -376,7 +403,7 @@ def _uncovered_branches(branches: list[str], patterns: set[str]) -> list[str]:
 def _filter_faults(key: object, items: object, branches: list[str], name: str) -> list[str]:
     """Require string entries and check coverage of all required branches or event types."""
     if key not in ("branches", "types"):
-        return [f"{name}: pull_request filter {key} may skip pull requests to ruleset branches"]
+        return [f"{name}: pull_request filter {_key_repr(key)} may skip pull requests to ruleset branches"]
     if isinstance(items, (str, int, float)):
         items = [items]
     if not isinstance(items, list):
@@ -514,7 +541,9 @@ def _workflow_group_policy(document: dict, filename: str) -> tuple[list[str], st
     faults = _top_level_group_faults(document, filename)
     if not isinstance(name, str) or "${{" in name:
         return [f"{filename}: workflow name must be a string without expressions", *faults], None
-    return faults, name.casefold()
+    concurrency = document.get("concurrency")
+    group = concurrency.get("group") if isinstance(concurrency, dict) else concurrency
+    return faults, name.casefold() if isinstance(group, str) else None
 
 
 def _staged_workflow_findings(workflows: dict[str, str]) -> dict[str, list[str]]:
@@ -535,7 +564,10 @@ def _staged_workflow_findings(workflows: dict[str, str]) -> dict[str, list[str]]
         return lint_workflows(folder, files, ACTIONLINT_CONFIG)
 
 
-def _source_nodes(source: YamlSource) -> Iterator[tuple[tuple, yaml.Node | None, yaml.Node]]:
+_SourcePath = tuple["yaml.ScalarNode | int", ...]
+
+
+def _source_nodes(source: YamlSource) -> Iterator[tuple[_SourcePath, yaml.ScalarNode | None, yaml.Node]]:
     """Walk nodes in source order within the loader's parse-event bound."""
     if source.root is None:
         return
@@ -546,83 +578,167 @@ def _source_nodes(source: YamlSource) -> Iterator[tuple[tuple, yaml.Node | None,
         path, key, node = pending.pop()
         yield path, key, node
         if isinstance(node, yaml.MappingNode):
-            pending.extend(((*path, source.keys[k]), k, v) for k, v in reversed(node.value))
+            pending.extend(((*path, k), k, value) for k, value in reversed(node.value))
         elif isinstance(node, yaml.SequenceNode):
             pending.extend(((*path, i), None, node.value[i]) for i in reversed(range(len(node.value))))
 
 
-def _shape_fault(filename: str, path: tuple, node: yaml.Node, reason: str) -> str:
+def _source_location(path: _SourcePath) -> str:
+    """Render marked scalar key spellings and sequence indices as a path."""
+    location = []
+    for part in path:
+        if isinstance(part, int):
+            location.append(f"[{part}]")
+        else:
+            spelling = part.value
+            location.append(f".{spelling}" if JOB_ID.fullmatch(spelling) else f"[{spelling!r}]")
+    return "".join(location).removeprefix(".") or "$"
+
+
+def _shape_fault(filename: str, path: _SourcePath, node: yaml.Node, reason: str) -> str:
     """Format the YAML path and marked source line of a refused shape."""
-    location = "".join(f".{part}" if isinstance(part, str) and JOB_ID.fullmatch(part)
-                       else f"[{_key_repr(part)}]" for part in path).removeprefix(".")
-    return f"{filename}:{node.start_mark.line + 1}: {location or '$'}: {reason}"
+    return f"{filename}:{node.start_mark.line + 1}: {_source_location(path)}: {reason}"
 
 
-def _trigger_shape_fault(filename: str, path: tuple, key: yaml.Node | None, node: yaml.Node) -> str | None:
-    """Report refused events at their source marks using their scalar spellings."""
-    if isinstance(key, yaml.ScalarNode) and len(path) == 2:
-        if path[1] not in ALLOWED_TRIGGERS:
-            spelling = key.value
-            return f"{filename}:{key.start_mark.line + 1}: on.{spelling}: trigger {spelling} is {OUTSIDE_ALLOW_LIST}"
-    elif isinstance(node, yaml.ScalarNode) and node.value not in ALLOWED_TRIGGERS:
-        return _shape_fault(filename, path, node, f"trigger {node.value} is {OUTSIDE_ALLOW_LIST}")
-    return None
-
-
-def _scalar_matches(node: yaml.Node, pattern: re.Pattern[str]) -> bool:
-    """Require a scalar YAML node whose entire value matches the pattern."""
-    return isinstance(node, yaml.ScalarNode) and pattern.fullmatch(node.value) is not None
-
-
-def _is_pinned_remote_action(node: yaml.Node) -> bool:
+def _is_pinned_remote_action(value: str) -> bool:
     """Check the remote-reference grammar before checking the shared SHA pin pattern."""
-    if not isinstance(node, yaml.ScalarNode):
-        return False
-    reference, _, _ = node.value.partition("@")
+    reference, _, _ = value.partition("@")
     owner, *components = reference.split("/")
     return (ACTION_OWNER.fullmatch(owner) is not None and bool(components)
             and all(part not in (".", "..") and ACTION_COMPONENT.fullmatch(part) for part in components)
-            and PINNED.fullmatch(node.value) is not None)
+            and PINNED.fullmatch(value) is not None)
 
 
-def _required_node_fault(
-    filename: str, path: tuple, key: yaml.Node | None, node: yaml.Node, document: dict
-) -> str | None:
-    """Check trigger, job, runner, step action and matrix shapes at their marked locations."""
-    mark = key or node
-    match path:
-        case ("on",) | ("on", _):
-            return _trigger_shape_fault(filename, path, key, node)
-        case ("jobs", job_id):
-            job = document["jobs"][job_id]
-            if isinstance(job, dict) and "uses" not in job and not {"runs-on", "steps"} <= job.keys():
-                return _shape_fault(filename, path, mark, "only jobs with runs-on and steps are in the required-workflow allow-list")
-        case ("jobs", _, "uses"):
-            return _shape_fault(filename, path, mark, f"reusable workflow calls are {OUTSIDE_ALLOW_LIST}")
-        case ("jobs", _, "runs-on"):
-            if not _scalar_matches(node, RUNNER_LABEL):
-                return _shape_fault(filename, path, mark, "only a literal runner label is in the required-workflow allow-list")
-        case ("jobs", _, "steps", int(), "uses"):
-            if not _is_pinned_remote_action(node):
-                return _shape_fault(filename, path, mark, "only remote actions are in the required-workflow allow-list")
-        case ("jobs", job_id, "strategy", "matrix"):
-            try:
-                _matrix_rows(document["jobs"][job_id]["strategy"]["matrix"])
-            except (ValueError, OverflowError) as error:
-                return _shape_fault(filename, path, mark, f"matrix is {OUTSIDE_ALLOW_LIST} ({error})")
+def _runner_value_fault(value: str) -> str | None:
+    """Require a literal label after the schema has checked the string type."""
+    if RUNNER_LABEL.fullmatch(value) is None:
+        return "only a literal runner label is in the required-workflow allow-list"
     return None
 
 
-def _required_shape_faults(document: dict, source: YamlSource, filename: str) -> list[str]:
-    """Report each rejected shape and each tagged node in marked source order."""
+def _action_value_fault(value: str) -> str | None:
+    """Require a remote, SHA-pinned action after the string type check."""
+    if not _is_pinned_remote_action(value):
+        return "only remote actions are in the required-workflow allow-list"
+    return None
+
+
+def _matrix_value_fault(value: dict) -> str | None:
+    """Retain the literal rendering limits, including for nonmatching sibling jobs."""
+    try:
+        _matrix_rows(value)
+    except (ValueError, OverflowError) as error:
+        return f"matrix is {OUTSIDE_ALLOW_LIST} ({error})"
+    return None
+
+
+class _Schema(NamedTuple):
+    """Declare decoded types, child keys or items, required keys and an optional value check."""
+
+    types: tuple[type, ...]
+    keys: dict[str, _Schema] | None = None
+    item: _Schema | None = None
+    required: tuple[str, ...] = ()
+    job: _Schema | None = None
+    check: Callable[[object], str | None] | None = None
+
+
+_STRING = _Schema((str,))
+_STRINGS = _Schema((list,), item=_STRING)
+_PERMISSIONS = _Schema((dict,), keys={"contents": _STRING, "security-events": _STRING})
+REQUIRED_WORKFLOW_SCHEMA = _Schema((dict,), keys={
+    "name": _STRING,
+    "on": _Schema((dict,), keys={
+        "pull_request": _Schema((dict,), keys={"branches": _STRINGS, "types": _STRINGS}),
+        "push": _Schema((dict,), keys={"branches": _STRINGS}),
+        "merge_group": _Schema((type(None), dict), keys={"types": _STRINGS}),
+        "schedule": _Schema((list,), item=_Schema((dict,), keys={"cron": _STRING})),
+    }),
+    "permissions": _PERMISSIONS,
+    "concurrency": _Schema((dict,), keys={"group": _STRING, "cancel-in-progress": _STRING}),
+    "jobs": _Schema((dict,), job=_Schema((dict,), required=("runs-on", "steps"), keys={
+        "name": _STRING,
+        "permissions": _PERMISSIONS,
+        "runs-on": _Schema((str,), check=_runner_value_fault),
+        "steps": _Schema((list,), item=_Schema((dict,), keys={
+            "name": _STRING,
+            "if": _STRING,
+            "shell": _STRING,
+            "run": _STRING,
+            "uses": _Schema((str,), check=_action_value_fault),
+            "with": _Schema((dict,), keys={
+                "build-mode": _STRING, "category": _STRING, "fetch-depth": _Schema((int,)),
+                "languages": _STRING, "persist-credentials": _Schema((bool,)),
+            }),
+            "env": _Schema((dict,), keys={
+                "ARCHIVE_SHA256": _STRING, "FAE_REQUIRE_GITLEAKS": _STRING, "MESSAGE": _STRING, "TITLE": _STRING,
+            }),
+        })),
+        "strategy": _Schema((dict,), keys={
+            "fail-fast": _Schema((bool,)),
+            "matrix": _Schema((dict,), check=_matrix_value_fault, keys={
+                "include": _Schema((list,), item=_Schema((dict,), keys={"language": _STRING, "build-mode": _STRING})),
+            }),
+        }),
+        "timeout-minutes": _Schema((int,)),
+    })),
+})
+_TYPE_NAMES = {dict: "mapping", list: "sequence", str: "string", int: "integer",
+               float: "float", bool: "boolean", type(None): "null"}
+
+
+def _child_schema(parent: _Schema, key: object) -> _Schema | None:
+    """Find a listed mapping key or accept a string job ID that fully matches the identifier."""
+    if type(key) is not str:
+        return None
+    if parent.job is not None and JOB_ID.fullmatch(key):
+        return parent.job
+    return parent.keys.get(key) if parent.keys is not None else None
+
+
+def _schema_value_faults(schema: _Schema, value: object) -> Iterator[str]:
+    """Report missing keys and the value-rule fault for a value of an accepted type."""
+    for name in schema.required:
+        if name not in value:
+            yield f"required key {name} is missing"
+    if schema.check is not None and (fault := schema.check(value)) is not None:
+        yield fault
+
+
+def _walk_schema(
+    document: dict | None, source: YamlSource, filename: str,
+) -> list[str]:
+    """Check decoded values in source order and report explicit tags even below rejected keys."""
     faults = []
+    accepted = {}
     for path, key, node in _source_nodes(source):
         for tagged_node in (key, node):
-            if tagged_node is not None and tagged_node in source.tags:
+            if tagged_node in source.tags:
                 faults.append(_shape_fault(filename, path, tagged_node, f"explicit YAML tags are {OUTSIDE_ALLOW_LIST}"))
-        fault = _required_node_fault(filename, path, key, node, document)
-        if fault is not None:
-            faults.append(fault)
+        if document is None:
+            continue
+        if not path:
+            schema, value = REQUIRED_WORKFLOW_SCHEMA, document
+        elif path[:-1] in accepted:
+            parent_schema, parent = accepted[path[:-1]]
+            index = source.keys[key] if key is not None else path[-1]
+            schema = parent_schema.item if key is None else _child_schema(parent_schema, index)
+            if schema is None:
+                faults.append(_shape_fault(filename, path, key, f"key is {OUTSIDE_ALLOW_LIST}"))
+                continue
+            value = parent[index]
+        else:
+            continue
+        actual = type(value)
+        if not any(actual is kind for kind in schema.types):
+            expected = " or ".join(_TYPE_NAMES[kind] for kind in schema.types)
+            faults.append(_shape_fault(
+                filename, path, node, f"{_TYPE_NAMES[actual]} is {OUTSIDE_ALLOW_LIST}; the schema lists {expected}",
+            ))
+            continue
+        for reason in _schema_value_faults(schema, value):
+            faults.append(_shape_fault(filename, path, node, reason))
+        accepted[path] = schema, value
     return faults
 
 
@@ -635,7 +751,7 @@ def _add_group_owner(owners: dict[str, list[str]], name: str, filename: str, fau
 
 
 def _workflow_match(
-    document: object, source: YamlSource, filename: str, contexts: list[str]
+    document: object, source: YamlSource, filename: str, contexts: list[str], *, strict: bool
 ) -> tuple[str | None, set[str], list[str], list[str], list[str]]:
     """Return the group owner, matching contexts and the workflow, job and shape faults."""
     if not isinstance(document, dict):
@@ -645,8 +761,8 @@ def _workflow_match(
     found = set() if workflow_faults else {
         context for context in contexts if any(pattern.fullmatch(context) for pattern in patterns)
     }
-    shape_faults = _required_shape_faults(document, source, filename) if found else []
-    return group_name, found, workflow_faults, job_faults, shape_faults
+    shape_faults = _walk_schema(document if strict else None, source, filename) if found else []
+    return group_name if strict else None, found, workflow_faults, job_faults, shape_faults
 
 
 def _inspect_workflow(
@@ -661,7 +777,7 @@ def _inspect_workflow(
         strict_document, strict_faults = _workflow_yaml(partial(construct_strict_yaml, source), filename)
         if not strict_faults:
             document, parse_faults = strict_document, []
-    match = _workflow_match(document, source, filename, contexts)
+    match = _workflow_match(document, source, filename, contexts, strict=not strict_faults)
     if strict_faults and not match[-1]:
         return None, strict_faults, None, set(), [], [], []
     return document, parse_faults, *match
@@ -678,18 +794,17 @@ def required_workflow_faults(workflows: dict[str, str], branches: list[str], con
     for filename, text in sorted(workflows.items()):
         lint_faults = findings.get(filename, [])
         faults.extend(lint_faults)
-        if lint_faults and not contexts:
-            continue
         document, parse_faults, group_name, found, workflow_faults, job_faults, shape_faults = _inspect_workflow(
             text, filename, contexts,
         )
+        if not lint_faults:
+            faults.extend(parse_faults)
+            faults.extend(workflow_faults)
+        if group_name is not None:
+            _add_group_owner(group_owners, group_name, filename, faults)
         if lint_faults:
             faults.extend(shape_faults)
             continue
-        faults.extend(parse_faults)
-        faults.extend(workflow_faults)
-        if group_name is not None:
-            _add_group_owner(group_owners, group_name, filename, faults)
         faults.extend(job_faults)
         faults.extend(shape_faults)
         if found:
@@ -773,6 +888,66 @@ class RequiredTriggerTest(unittest.TestCase):
         faults.extend(required_workflow_faults(workflows, branches, contexts))
         if faults:
             self.fail("\n".join(faults))
+
+    def test_live_required_workflows_pass_the_decoded_schema(self) -> None:
+        """Walk each live required workflow through the schema on its decoded YAML."""
+        for filename in ("codeql.yml", "reuse.yml", "secrets.yml"):
+            with self.subTest(filename=filename):
+                source = YamlSource()
+                text = _read_workflow_text(WORKFLOWS / filename)
+                self.assertEqual(_parse_workflow(text, filename, source)[1], [])
+                self.assertEqual(_walk_schema(construct_strict_yaml(source), source, filename), [])
+
+    def test_unlisted_job_fields_refuse_required_but_not_optional_workflows(self) -> None:
+        """Check job guards and continue-on-error against the live REUSE workflow."""
+        baseline = _read_workflow_text(WORKFLOWS / "reuse.yml")
+        contexts = ["REUSE lint"]
+        self.assertEqual(required_workflow_faults({"reuse.yml": baseline}, [], contexts), [])
+        for key, value in (("if", "github.event_name == 'push'"), ("continue-on-error", "true")):
+            with self.subTest(key=key):
+                text = baseline.replace("    runs-on:", f"    {key}: {value}\n    runs-on:", 1)
+                self.assertEqual(required_workflow_faults({"reuse.yml": text}, [], contexts), [
+                    f"reuse.yml:28: jobs.reuse.{key}: key is outside the required-workflow allow-list",
+                    "required checks no workflow holds: REUSE lint",
+                ])
+                optional = text.replace("name: REUSE\n", "name: Optional\n").replace("name: REUSE lint", "name: Extra")
+                self.assertEqual(required_workflow_faults({"optional.yml": optional, "reuse.yml": baseline},
+                                                          [], contexts), [])
+
+    def test_required_job_must_have_steps_and_an_integer_timeout(self) -> None:
+        """Refuse absent steps and boolean timeouts while accepting the live integer."""
+        baseline = _read_workflow_text(WORKFLOWS / "reuse.yml")
+        contexts = ["REUSE lint"]
+        missing = "required checks no workflow holds: REUSE lint"
+        no_steps = baseline.partition("    steps:")[0]
+        self.assertEqual(required_workflow_faults({"reuse.yml": no_steps}, [], contexts), [
+            'reuse.yml:26:3: "steps" section is missing in job "reuse" [syntax-check]',
+            "reuse.yml:27: jobs.reuse: required key steps is missing",
+            missing,
+        ])
+        boolean = baseline.replace("timeout-minutes: 10", "timeout-minutes: true")
+        self.assertEqual(required_workflow_faults({"reuse.yml": boolean}, [], contexts), [
+            'reuse.yml:29:22: expected scalar node for float value but found scalar node with "!!bool" tag '
+            '[syntax-check]',
+            "reuse.yml:29: jobs.reuse.timeout-minutes: boolean is outside the required-workflow allow-list; "
+            "the schema lists integer",
+            missing,
+        ])
+        self.assertEqual(required_workflow_faults({"reuse.yml": baseline}, [], contexts), [])
+
+    def test_required_schema_fault_does_not_render_a_large_integer_value(self) -> None:
+        """Report the numeric kind even when the value cannot be formatted in decimal."""
+        baseline = f"{GOOD}concurrency:\n  group: {K}\n"
+        spelling = "0x" + "f" * 4_000
+        edited = baseline.replace("ubuntu-latest", f"\n      {spelling}")
+        contexts = ["CodeQL (actions)"]
+        with mock.patch(f"{__name__}._staged_workflow_findings", return_value={}):
+            self.assertEqual(required_workflow_faults({"pr.yml": baseline}, [], contexts), [])
+            self.assertEqual(required_workflow_faults({"pr.yml": edited}, [], contexts), [
+                "pr.yml:12: jobs.analyze.runs-on: integer is outside the required-workflow allow-list; "
+                "the schema lists string",
+                "required checks no workflow holds: CodeQL (actions)",
+            ])
 
     def _assert_codeql_rename_collision(self, source: str, peer_source: str) -> None:
         """Rename the parsed CodeQL name and expect only the repository collision."""
@@ -880,17 +1055,18 @@ class RequiredTriggerTest(unittest.TestCase):
 
     def test_missing_matrix_key_preserves_sibling_credit(self) -> None:
         """Report a missing key in a later row and still credit a sibling in either job order."""
-        test = FIXTURE_JOB | {"name": "Test ${{ matrix.os }}"}
+        test = FIXTURE_JOB | {"name": "Test ${{ matrix.language }}"}
         build = FIXTURE_JOB | {"name": "Build"}
-        matrix = {"include": [{"os": "Linux"}, {"other": "macOS"}]}
+        matrix = {"include": [{"language": "Linux"}, {"build-mode": "none"}]}
         for ids in (("test", "build"), ("build", "test")):
             with self.subTest(ids=ids):
                 jobs = {"test": test | {"strategy": {"matrix": matrix}}, "build": build}
                 source = _workflow_source(jobs={job_id: jobs[job_id] for job_id in ids})
                 self.assertEqual(required_workflow_faults({"t.yml": source}, [], ["Build"]), [
-                    "t.yml: jobs.test: the job name names a matrix key the job matrix does not declare: os",
+                    "t.yml: jobs.test: the job name names a matrix key the job matrix does not declare: language",
                 ])
-        source = _workflow_source(jobs={"build": build, "test": test | {"strategy": {"matrix": {"os": ["Linux"]}}}})
+        matrix = {"include": [{"language": "Linux"}]}
+        source = _workflow_source(jobs={"build": build, "test": test | {"strategy": {"matrix": matrix}}})
         self.assertEqual(required_workflow_faults({"t.yml": source}, [], ["Build", "Test Linux"]), [])
 
     def test_group_collision_uses_casefold_and_reports_each_pair(self) -> None:

@@ -24,7 +24,7 @@ except ModuleNotFoundError:  # pragma: no cover
     from tests import actionlint_gate as gate  # type: ignore[no-redef]
     from tests import test_required_triggers as oracle  # type: ignore[no-redef]
 
-PR_WORKFLOW = f"on:\n  pull_request:\n{oracle.TYPES}\nconcurrency: '{oracle.K}'\njobs:\n"
+PR_WORKFLOW = f"on:\n  pull_request:\n{oracle.TYPES}\nconcurrency: {{group: '{oracle.K}'}}\njobs:\n"
 REUSE_JOB = "  reuse:\n    name: REUSE lint\n    runs-on: ubuntu-latest\n    steps: [{run: echo ok}]\n"
 BASE_JOB = "    runs-on: ubuntu-latest\n    steps: [{run: echo ok}]\n"
 BASE_WORKFLOW = "on: push\njobs:\n  build:\n" + BASE_JOB
@@ -38,6 +38,7 @@ JOB_FIELDS = (
     '"steps", "strategy", "timeout-minutes", "uses", "with"'
 )
 STRATEGY_FIELDS = '"fail-fast", "matrix", "max-parallel"'
+PULL_REQUEST_FIELDS = '"branches", "branches-ignore", "paths", "paths-ignore", "tags", "tags-ignore", "types", "workflows"'
 RUNNER_LABELS = (
     "windows-latest", "windows-latest-8-cores", "windows-2025", "windows-2025-vs2026", "windows-2022",
     "windows-11-arm", "ubuntu-slim", "ubuntu-latest", "ubuntu-latest-4-cores", "ubuntu-latest-8-cores",
@@ -304,18 +305,118 @@ class ActionlintGrammarTest(unittest.TestCase):
         _seed_archive_cache(source, target)
         cls.enterClassContext(mock.patch.object(gate, "_cache_path", return_value=target))
 
+    def test_expression_spelling_is_unlisted_in_matrices_and_include_rows(self) -> None:
+        """Check both matrix key positions beside a valid include row."""
+        baseline = PR_WORKFLOW + REUSE_JOB + "    strategy:\n      matrix:\n        include: [{language: one}]\n"
+        contexts = ["REUSE lint"]
+        self.assertEqual(oracle.required_workflow_faults({"pr.yml": baseline}, [], contexts), [])
+        key = "${{ 'axis' }}"
+        for text, line, path in (
+            (baseline + f'        "{key}": [one]\n', 13, "matrix"),
+            (baseline.replace("language: one", f'language: one, "{key}": one'), 12, "matrix.include[0]"),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(oracle.required_workflow_faults({"pr.yml": text}, [], contexts), [
+                    f"pr.yml:{line}: jobs.reuse.strategy.{path}[{key!r}]: key is outside the required-workflow allow-list",
+                    "required checks no workflow holds: REUSE lint",
+                ])
+
+    def test_required_runner_label_must_decode_as_a_string(self) -> None:
+        """Distinguish null, integer and boolean runners from the literal string baseline."""
+        baseline = PR_WORKFLOW + REUSE_JOB
+        contexts = ["REUSE lint"]
+        labels = ", ".join(f'"{label}"' for label in RUNNER_LABELS)
+        self.assertEqual(oracle.required_workflow_faults({"pr.yml": baseline}, [], contexts), [])
+        for spelling, kind in (("null", "null"), ("1", "integer"), ("true", "boolean")):
+            with self.subTest(runner=spelling):
+                source = baseline.replace("ubuntu-latest", spelling)
+                self.assertEqual(oracle.required_workflow_faults({"pr.yml": source}, [], contexts), [
+                    f'pr.yml:8:14: label "{spelling}" is unknown. available labels are {labels}. if it is a custom label '
+                    'for self-hosted runner, set list of labels in actionlint.yaml config file [runner-label]',
+                    f"pr.yml:8: jobs.reuse.runs-on: {kind} is outside the required-workflow allow-list; "
+                    "the schema lists string",
+                    "required checks no workflow holds: REUSE lint",
+                ])
+
+    def test_group_collision_includes_lint_rejected_and_optional_workflows(self) -> None:
+        """Keep each custom-runner finding and register both groups even without required contexts."""
+        baseline = PR_WORKFLOW + REUSE_JOB
+        build = baseline + "name: Build\n"
+        peer = baseline + "name: build\n"
+        invalid_runner = peer.replace("ubuntu-latest", "fleet-custom")
+        labels = ", ".join(f'"{label}"' for label in RUNNER_LABELS)
+        finding = (
+            f'b.yml:8:14: label "fleet-custom" is unknown. available labels are {labels}. if it is a custom label '
+            'for self-hosted runner, set list of labels in actionlint.yaml config file [runner-label]'
+        )
+        collision = "a.yml and b.yml: concurrency groups collide for github.workflow 'build'"
+        for contexts in ([], ["REUSE lint"]):
+            with self.subTest(contexts=contexts):
+                self.assertEqual(oracle.required_workflow_faults({"a.yml": build, "b.yml": peer}, [], contexts),
+                                 [collision])
+                self.assertEqual(oracle.required_workflow_faults({"a.yml": build, "b.yml": invalid_runner}, [], contexts),
+                                 [finding, collision])
+                distinct = invalid_runner.replace("name: build", "name: Other")
+                self.assertEqual(oracle.required_workflow_faults({"a.yml": build, "b.yml": distinct}, [], contexts),
+                                 [finding])
+
+    def test_oversized_numeric_filter_key_returns_faults_for_both_workflows(self) -> None:
+        """Render a large integer key in both entry points and continue inspecting the next workflow."""
+        baseline = PR_WORKFLOW + REUSE_JOB
+        contexts = ["REUSE lint"]
+        peer = baseline.replace("concurrency:", "  workflow_dispatch:\nconcurrency:")
+        self.assertEqual(oracle.required_workflow_faults({"a.yml": baseline}, [], contexts), [])
+        for spelling in ("0x10", "0x" + "f" * 4_000):
+            with self.subTest(digits=len(spelling) - 2):
+                source = baseline.replace(oracle.TYPES, f"{oracle.TYPES}\n    ? {spelling}\n    : [main]")
+                decoded_display = "16" if spelling == "0x10" else spelling
+                self.assertEqual(oracle.trigger_faults(source, [], "a.yml"), [
+                    f"a.yml: pull_request filter {decoded_display} may skip pull requests to ruleset branches",
+                ])
+                faults = oracle.required_workflow_faults({"a.yml": source, "z.yml": peer}, [], contexts)
+                self.assertEqual(faults, [
+                    f"a.yml:{_unknown_key('4:7', spelling, 'pull_request', PULL_REQUEST_FIELDS)}",
+                    f"a.yml:4: on.pull_request[{spelling!r}]: key is outside the required-workflow allow-list",
+                    "z.yml:4: on.workflow_dispatch: key is outside the required-workflow allow-list",
+                    "required checks no workflow holds: REUSE lint",
+                ])
+
+    def test_dotted_trigger_key_is_reported_as_one_path_component(self) -> None:
+        """Use brackets for a dotted key while rendering identifier trigger keys with dots."""
+        baseline = PR_WORKFLOW + REUSE_JOB
+        contexts = ["REUSE lint"]
+        self.assertEqual(oracle.required_workflow_faults({"pr.yml": baseline}, [], contexts), [])
+        lint = ('pr.yml:4:3: unknown Webhook event "a.b". see https://docs.github.com/en/actions/reference/'
+                'workflows-and-actions/events-that-trigger-workflows#webhook-events '
+                'for list of all Webhook event names [events]')
+        for key, path, lint_faults in (
+            ('"a.b": {}', "on['a.b']", [lint]),
+            ("workflow_dispatch:", "on.workflow_dispatch", []),
+        ):
+            with self.subTest(key=key):
+                source = baseline.replace("concurrency:", f"  {key}\nconcurrency:")
+                self.assertEqual(oracle.required_workflow_faults({"pr.yml": source}, [], contexts), [
+                    *lint_faults,
+                    f"pr.yml:4: {path}: key is outside the required-workflow allow-list",
+                    "required checks no workflow holds: REUSE lint",
+                ])
+
     def test_local_reusable_workflow_must_exist_at_the_staged_path(self) -> None:
         """Refuse the required caller even when actionlint can resolve the staged callee."""
         caller = PR_WORKFLOW + REUSE_JOB + "  call:\n    uses: ./.github/workflows/missing.yml\n"
-        callee = f"on: workflow_call\nconcurrency: '{oracle.K}'\njobs:\n  inner:\n" + BASE_JOB
-        refused = "pr.yml:11: jobs.call.uses: reusable workflow calls are outside the required-workflow allow-list"
+        callee = f"on: workflow_call\nconcurrency: {{group: '{oracle.K}'}}\njobs:\n  inner:\n" + BASE_JOB
+        refused = [
+            "pr.yml:11: jobs.call: required key runs-on is missing",
+            "pr.yml:11: jobs.call: required key steps is missing",
+            "pr.yml:11: jobs.call.uses: key is outside the required-workflow allow-list",
+        ]
         missing = "required checks no workflow holds: REUSE lint"
         self.assertEqual(oracle.required_workflow_faults(
             {"pr.yml": caller, "missing.yml": callee}, ["main"], ["REUSE lint"],
-        ), [refused, missing])
+        ), [*refused, missing])
         self.assertEqual(oracle.required_workflow_faults(
             {"pr.yml": caller, "missing.yml": callee}, ["main"], ["inner"],
-        ), ["missing.yml:1: on: trigger workflow_call is outside the required-workflow allow-list",
+        ), ["missing.yml:1: on: string is outside the required-workflow allow-list; the schema lists mapping",
              "missing.yml: write the triggers as a mapping under on:", "required checks no workflow holds: inner"])
         self.assertEqual(oracle.required_workflow_faults(
             {"pr.yml": caller, "missing.yml": callee}, ["main"], [],
@@ -328,7 +429,11 @@ class ActionlintGrammarTest(unittest.TestCase):
         reason = "The system cannot find the file specified." if os.name == "nt" else "no such file or directory"
         finding = ('pr.yml:11:11: could not read reusable workflow file for "./.github/workflows/missing.yml": '
                    f"open <staged workflow>: {reason} [workflow-call]")
-        refused = "pr.yml:11: jobs.call.uses: reusable workflow calls are outside the required-workflow allow-list"
+        refused = [
+            "pr.yml:11: jobs.call: required key runs-on is missing",
+            "pr.yml:11: jobs.call: required key steps is missing",
+            "pr.yml:11: jobs.call.uses: key is outside the required-workflow allow-list",
+        ]
         missing = "required checks no workflow holds: REUSE lint"
         staged_findings = oracle.lint_workflows
         staged_target_exists = False
@@ -348,7 +453,7 @@ class ActionlintGrammarTest(unittest.TestCase):
                 folder = lint_call.call_args.args[0].resolve()
                 normalized = [fault.replace(str(folder / "missing.yml"), "<staged workflow>") for fault in faults]
                 prefix = [] if staged_target_exists else [finding]
-                self.assertEqual(normalized, [*prefix, refused, missing])
+                self.assertEqual(normalized, [*prefix, *refused, missing])
 
     def test_each_required_caller_is_refused_when_actionlint_reports_one_lookup(self) -> None:
         """Report both calls when actionlint retains only the first failed lookup."""
@@ -359,8 +464,12 @@ class ActionlintGrammarTest(unittest.TestCase):
                 {"pr.yml": caller, "z.yml": caller}, ["main"], ["REUSE lint"],
             ), [
                 finding,
-                "pr.yml:11: jobs.call.uses: reusable workflow calls are outside the required-workflow allow-list",
-                "z.yml:11: jobs.call.uses: reusable workflow calls are outside the required-workflow allow-list",
+                "pr.yml:11: jobs.call: required key runs-on is missing",
+                "pr.yml:11: jobs.call: required key steps is missing",
+                "pr.yml:11: jobs.call.uses: key is outside the required-workflow allow-list",
+                "z.yml:11: jobs.call: required key runs-on is missing",
+                "z.yml:11: jobs.call: required key steps is missing",
+                "z.yml:11: jobs.call.uses: key is outside the required-workflow allow-list",
                 "required checks no workflow holds: REUSE lint",
             ])
 
@@ -368,7 +477,8 @@ class ActionlintGrammarTest(unittest.TestCase):
         """Reject workflow_call beside pull_request while retaining the PR filter diagnostic."""
         source = (PR_WORKFLOW + REUSE_JOB).replace(oracle.TYPES, "  workflow_call:")
         self.assertEqual(oracle.required_workflow_faults({"pr.yml": source}, ["main"], ["REUSE lint"]), [
-            "pr.yml:3: on.workflow_call: trigger workflow_call is outside the required-workflow allow-list",
+            "pr.yml:2: on.pull_request: null is outside the required-workflow allow-list; the schema lists mapping",
+            "pr.yml:3: on.workflow_call: key is outside the required-workflow allow-list",
             f"pr.yml: {oracle.UNTYPED}",
             "required checks no workflow holds: REUSE lint",
         ])
@@ -382,18 +492,18 @@ class ActionlintGrammarTest(unittest.TestCase):
                 self.assertEqual(oracle.required_workflow_faults({filename: scheduled}, ["main"], contexts), [])
         dispatched = (PR_WORKFLOW + REUSE_JOB).replace("concurrency:", "  workflow_dispatch:\nconcurrency:")
         self.assertEqual(oracle.required_workflow_faults({"pr.yml": dispatched}, ["main"], contexts), [
-            "pr.yml:4: on.workflow_dispatch: trigger workflow_dispatch is outside the required-workflow allow-list",
+            "pr.yml:4: on.workflow_dispatch: key is outside the required-workflow allow-list",
             "required checks no workflow holds: REUSE lint",
         ])
 
-    def test_required_trigger_fault_names_the_scalar_or_sequence_entry(self) -> None:
-        """Use the traversed YAML path and retain the event name for nonmapping triggers."""
-        jobs = f"concurrency: '{oracle.K}'\njobs:\n" + REUSE_JOB
-        for trigger, location in (("[pull_request, workflow_dispatch]", "on[1]"), ("workflow_dispatch", "on")):
+    def test_required_trigger_fault_reports_the_nonmapping_type(self) -> None:
+        """Report the decoded type at on for sequence and scalar trigger declarations."""
+        jobs = f"concurrency: {{group: '{oracle.K}'}}\njobs:\n" + REUSE_JOB
+        for trigger, kind in (("[pull_request, workflow_dispatch]", "sequence"), ("workflow_dispatch", "string")):
             with self.subTest(trigger=trigger):
                 source = f"on: {trigger}\n" + jobs
                 self.assertEqual(oracle.required_workflow_faults({"pr.yml": source}, ["main"], ["REUSE lint"]), [
-                    f"pr.yml:1: {location}: trigger workflow_dispatch is outside the required-workflow allow-list",
+                    f"pr.yml:1: on: {kind} is outside the required-workflow allow-list; the schema lists mapping",
                     "pr.yml: write the triggers as a mapping under on:",
                     "required checks no workflow holds: REUSE lint",
                 ])
@@ -413,8 +523,8 @@ class ActionlintGrammarTest(unittest.TestCase):
                     self.assertEqual(oracle.required_workflow_faults(
                         {"pr.yml": source, "zz.yml": peer}, ["main"], ["REUSE lint"],
                     ), [
-                        f"pr.yml:2: on.{spelling}: trigger {spelling} is outside the required-workflow allow-list",
-                        "zz.yml:2: on.workflow_dispatch: trigger workflow_dispatch is outside the required-workflow allow-list",
+                        f"pr.yml:2: on[{spelling!r}]: key is outside the required-workflow allow-list",
+                        "zz.yml:2: on.workflow_dispatch: key is outside the required-workflow allow-list",
                         "required checks no workflow holds: REUSE lint",
                     ])
 
@@ -434,6 +544,8 @@ class ActionlintGrammarTest(unittest.TestCase):
                 source = PR_WORKFLOW + REUSE_JOB.replace(old, new)
                 self.assertEqual(oracle.required_workflow_faults({"pr.yml": source}, ["main"], ["REUSE lint"]), [
                     f"pr.yml:{position}: explicit YAML tags are outside the required-workflow allow-list",
+                    *(["pr.yml:8: jobs.reuse.runs-on: null is outside the required-workflow allow-list; "
+                       "the schema lists string"] if "!!null" in new else []),
                     "required checks no workflow holds: REUSE lint",
                 ])
         quoted = PR_WORKFLOW + REUSE_JOB.replace("echo ok", '"echo !!str !"')
@@ -455,23 +567,27 @@ class ActionlintGrammarTest(unittest.TestCase):
 
     def test_matrix_tag_candidacy_uses_decoded_values(self) -> None:
         """A tagged integer and a tagged string render different required check names."""
-        optional = f"on: push\nconcurrency: '{oracle.K}'\njobs:\n" + REUSE_JOB.replace(
-            "  reuse:\n    name: REUSE lint", "  lint:\n    name: Build ${{ matrix.n }}",
+        optional = f"on: push\nconcurrency: {{group: '{oracle.K}'}}\njobs:\n" + REUSE_JOB.replace(
+            "  reuse:\n    name: REUSE lint", "  lint:\n    name: Build ${{ matrix.language }}",
         )
         tag_faults = [
-            "audit.yml:8: jobs.lint.strategy.matrix.n[0]: explicit YAML tags are outside the required-workflow allow-list",
-            "audit.yml: write the triggers as a mapping under on:",
+            "audit.yml:8: jobs.lint.strategy.matrix.include[0].language: explicit YAML tags are "
+            "outside the required-workflow allow-list",
         ]
+        on_fault = "audit.yml:1: on: string is outside the required-workflow allow-list; the schema lists mapping"
+        trigger_fault = "audit.yml: write the triggers as a mapping under on:"
+        int_fault = ("audit.yml:8: jobs.lint.strategy.matrix.include[0].language: integer is outside the "
+                     "required-workflow allow-list; the schema lists string")
         for context, value, faults in (
             ("Build 0x10", "16", []),
             ("Build 0x10", "!!int 0x10", []),
-            ("Build 0x10", "!!str 0x10", tag_faults),
-            ("Build 16", "!!int 0x10", tag_faults),
+            ("Build 0x10", "!!str 0x10", [on_fault, *tag_faults, trigger_fault]),
+            ("Build 16", "!!int 0x10", [on_fault, *tag_faults, int_fault, trigger_fault]),
             ("Build 0x10", "!!bool yes", ["audit.yml: invalid YAML: invalid YAML 1.2 boolean 'yes'"]),
         ):
             with self.subTest(context=context, value=value):
                 required = PR_WORKFLOW + REUSE_JOB.replace("REUSE lint", context)
-                source = optional.rstrip() + f"\n    strategy: {{matrix: {{n: [{value}]}}}}\n"
+                source = optional.rstrip() + f"\n    strategy: {{matrix: {{include: [{{language: {value}}}]}}}}\n"
                 self.assertEqual(oracle.required_workflow_faults(
                     {"audit.yml": source, "reuse.yml": required}, ["main"], [context],
                 ), faults)
@@ -503,6 +619,8 @@ class ActionlintGrammarTest(unittest.TestCase):
                 self.assertEqual(oracle.required_workflow_faults({"pr.yml": source}, ["main"], ["REUSE lint"]), [
                     *lint_faults,
                     "pr.yml:9: jobs.reuse.steps[0].uses: only remote actions are in the required-workflow allow-list",
+                    *(["pr.yml:9: jobs.reuse.steps[0].with.typo: key is outside the required-workflow allow-list"]
+                      if "typo" in step else []),
                     "required checks no workflow holds: REUSE lint",
                 ])
         for action in ("actions/checkout", "github/codeql-action/init", "acme/tools/.github/actions/lint", "acme/.github"):
@@ -526,63 +644,68 @@ class ActionlintGrammarTest(unittest.TestCase):
         source = PR_WORKFLOW + REUSE_JOB.replace("    runs-on: ubuntu-latest\n", "")
         self.assertEqual(oracle.required_workflow_faults({"pr.yml": source}, ["main"], ["REUSE lint"]), [
             'pr.yml:6:3: "runs-on" section is missing in job "reuse" [syntax-check]',
-            "pr.yml:6: jobs.reuse: only jobs with runs-on and steps are in the required-workflow allow-list",
+            "pr.yml:7: jobs.reuse: required key runs-on is missing",
             "required checks no workflow holds: REUSE lint",
         ])
 
     def test_required_workflow_runner_must_be_a_literal_scalar_label(self) -> None:
         """Refuse dynamic, structured and malformed runners while crediting literal labels."""
-        for runner, valid in (
-            ("${{ fromJSON(toJSON(null)) }}", False),
-            ("[ubuntu-latest]", False),
-            ("{group: g}", False),
-            ('"${{ \'ubuntu-latest\' }}"', False),
-            ('".ubuntu-latest"', False),
-            ('"ubuntu-latest\\n"', False),
-            ("ubuntu-26.04", True),
-            ('"ubuntu-latest"', True),
+        literal = "only a literal runner label is in the required-workflow allow-list"
+        suffix = "is outside the required-workflow allow-list; the schema lists string"
+        for runner, fault in (
+            ("${{ fromJSON(toJSON(null)) }}", literal),
+            ("[ubuntu-latest]", f"sequence {suffix}"),
+            ("{group: g}", f"mapping {suffix}"),
+            ('"${{ \'ubuntu-latest\' }}"', literal),
+            ('".ubuntu-latest"', literal),
+            ('"ubuntu-latest\\n"', literal),
+            ("ubuntu-26.04", None),
+            ('"ubuntu-latest"', None),
         ):
             with self.subTest(runner=runner), mock.patch.object(oracle, "_staged_workflow_findings", return_value={}):
                 source = PR_WORKFLOW + REUSE_JOB.replace("ubuntu-latest", runner)
                 self.assertEqual(oracle.required_workflow_faults({"pr.yml": source}, ["main"], ["REUSE lint"]), [
-                    "pr.yml:8: jobs.reuse.runs-on: only a literal runner label is in the required-workflow allow-list",
+                    f"pr.yml:8: jobs.reuse.runs-on: {fault}",
                     "required checks no workflow holds: REUSE lint",
-                ] if not valid else [])
+                ] if fault is not None else [])
 
     def test_required_workflow_refuses_an_unsupported_sibling_matrix(self) -> None:
         """Withhold credit even when the required job has no matrix of its own."""
         source = PR_WORKFLOW + REUSE_JOB + "  sibling:\n" + BASE_JOB
-        literal = "    strategy:\n      matrix: {os: [Linux]}\n"
+        literal = "    strategy:\n      matrix: {include: [{language: actions}]}\n"
         self.assertEqual(oracle.required_workflow_faults({"pr.yml": source + literal}, ["main"], ["REUSE lint"]), [
             "pr.yml: jobs.sibling: a matrix job needs an explicit name",
         ])
-        excluded = literal.replace("[Linux]", "[Linux, Windows], exclude: [{os: Windows}]")
+        excluded = literal.replace("[{language: actions}]", "[{language: actions}], exclude: [{language: actions}]")
         self.assertEqual(oracle.required_workflow_faults({"pr.yml": source + excluded}, ["main"], ["REUSE lint"]), [
             "pr.yml: jobs.sibling: a matrix job needs an explicit name",
             "pr.yml:14: jobs.sibling.strategy.matrix: matrix is outside the required-workflow allow-list "
             "(matrix must use literal lists and no exclusions)",
+            "pr.yml:14: jobs.sibling.strategy.matrix.exclude: key is outside the required-workflow allow-list",
             "required checks no workflow holds: REUSE lint",
         ])
 
-    def test_expression_job_id_earns_no_credit_but_its_sibling_does(self) -> None:
-        """Refuse the expression ID that actionlint accepts while crediting its valid sibling."""
+    def test_expression_job_id_withholds_sibling_credit(self) -> None:
+        """Refuse the expression ID that actionlint accepts and withhold the sibling's credit."""
         job = REUSE_JOB.replace("  reuse:", '  "bad ${{ \'id\' }}":', 1)
         sibling = "  _other-job:\n" + BASE_JOB
         self.assertEqual(oracle.required_workflow_faults(
             {"pr.yml": PR_WORKFLOW + job + sibling}, ["main"], ["REUSE lint", "_other-job"],
         ), [
             "pr.yml: jobs.bad ${{ 'id' }}: job ID must match [A-Za-z_][A-Za-z0-9_-]*",
-            "required checks no workflow holds: REUSE lint",
+            """pr.yml:6: jobs["bad ${{ 'id' }}"]: key is outside the required-workflow allow-list""",
+            "required checks no workflow holds: REUSE lint, _other-job",
         ])
 
-    def test_boolean_job_id_requires_quotes_and_preserves_sibling_credit(self) -> None:
+    def test_boolean_job_id_requires_quotes_for_sibling_credit(self) -> None:
         """Refuse the decoded boolean ID and credit both jobs once the ID is quoted."""
         source = PR_WORKFLOW + REUSE_JOB
         job = "  true: {runs-on: ubuntu-latest, steps: [{run: echo ok}]}\n"
         contexts = ["REUSE lint", "true"]
         self.assertEqual(oracle.required_workflow_faults({"pr.yml": source + job}, ["main"], contexts), [
             "pr.yml: jobs.True: job ID is not a string; quote it",
-            "required checks no workflow holds: true",
+            "pr.yml:10: jobs.true: key is outside the required-workflow allow-list",
+            "required checks no workflow holds: REUSE lint, true",
         ])
         quoted = job.replace("true:", '"true":', 1)
         self.assertEqual(oracle.required_workflow_faults({"pr.yml": source + quoted}, ["main"], contexts), [])
@@ -597,7 +720,8 @@ class ActionlintGrammarTest(unittest.TestCase):
         self.assertEqual(oracle.required_workflow_faults({"broken.yml": bad}, [], ["REUSE lint"]), [
             finding, "required checks no workflow holds: REUSE lint",
         ])
-        self.assertEqual(oracle.required_workflow_faults({"good.yml": source + "[{os: Linux}]\n"}, [], ["REUSE lint"]), [])
+        self.assertEqual(oracle.required_workflow_faults({"good.yml": source + "[{language: actions}]\n"},
+                                                        [], ["REUSE lint"]), [])
 
     def test_case_duplicate_job_id_never_contributes_required_credit(self) -> None:
         """Reject the entire duplicate-ID workflow while an independent sibling holds its check."""
