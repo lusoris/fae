@@ -55,6 +55,7 @@ import bisect
 import collections
 import concurrent.futures
 import dataclasses
+import datetime
 import importlib.util
 import io
 import pathlib
@@ -86,6 +87,34 @@ CHECKED_METHODS = ("match", "search")
 FINDING_MESSAGE = (
     r"pattern ends in $, which also matches before a trailing newline; "
     r"use fullmatch without $, or \Z"
+)
+
+
+@dataclasses.dataclass(frozen=True)
+class ScanException:
+    """One temporary path exception for the tracked-tree lint."""
+
+    path: str
+    rule: str
+    reason: str
+    category: str
+    entered: datetime.date
+    expires: datetime.date
+
+
+TRACKED_SCAN_EXCEPTIONS = (
+    ScanException(
+        path=".config/agent/hooks/block_evasion.py",
+        rule="regex-dollar-anchor",
+        reason=(
+            r"Praetor renders this hook. The first branch of (?:[^-A-Za-z0-9_]|$) matches a "
+            r"final newline, so $ and \Z give the same re.search truth value for every input. "
+            "The fix belongs in the Praetor template."
+        ),
+        category="C",
+        entered=datetime.date(2026, 12, 2),
+        expires=datetime.date(2026, 12, 12),
+    ),
 )
 
 Position = tuple[int, int]
@@ -1233,15 +1262,36 @@ def scan_paths(
     return all_findings, skipped
 
 
+def apply_scan_exceptions(
+    all_findings: list[str], exceptions: tuple[ScanException, ...], today: datetime.date
+) -> list[str]:
+    """Return unexempted findings and reject expired or unused entries by name."""
+    remaining = all_findings
+    for entry in exceptions:  # HISS-02: bounded by len(exceptions).
+        name = f"{entry.path} ({entry.rule})"
+        if today > entry.expires:
+            raise AssertionError(f"{name}: exception expired on {entry.expires}")
+        prefix = f"{entry.path}:"
+        unmatched = [finding for finding in remaining if not finding.startswith(prefix)]
+        if len(unmatched) == len(remaining):
+            raise AssertionError(f"{name}: unused exception (no findings)")
+        remaining = unmatched
+    return remaining
+
+
 def assert_scan_clean(
     testcase: unittest.TestCase,
     root: pathlib.Path,
     paths: list[str],
     max_bytes: int = MAX_FILE_BYTES,
+    *,
+    exceptions: tuple[ScanException, ...] = (),
 ) -> None:
-    """Assert that scanning paths under root produces neither skipped oversized files nor findings."""
+    """Require no oversized files or findings outside the supplied path exceptions."""
     all_findings, skipped = scan_paths(root, paths, max_bytes)
     testcase.assertEqual(skipped, [], "; ".join(skipped))
+    if exceptions:
+        all_findings = apply_scan_exceptions(all_findings, exceptions, datetime.date.today())
     testcase.assertEqual(all_findings, [])
 
 
@@ -2223,13 +2273,74 @@ class OracleTests(unittest.TestCase):
         self.assertIsNone(self.runtime_match(bytes_pat, b"x\nb", compile_first=True))
 
 
+class ScanExceptionTests(unittest.TestCase):
+    """Exercise path scope and entry lifetime on a temporary source tree."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = pathlib.Path(tmp.name)
+        self.today = datetime.date(2026, 12, 2)
+        self.entry = ScanException(
+            path=".config/agent/hooks/block_evasion.py",
+            rule="regex-dollar-anchor",
+            reason="Synthetic exception",
+            category="C",
+            entered=self.today - datetime.timedelta(days=10),
+            expires=self.today,
+        )
+        self.exempted_file = self.root / self.entry.path
+        self.exempted_file.parent.mkdir(parents=True)
+        self.flagged_source = 'import re\nre.search(r"^x$", s)\n'
+        self.exempted_file.write_text(self.flagged_source, encoding="utf-8")
+
+    def test_only_exact_path_is_exempted(self) -> None:
+        other_path = f"{self.entry.path}.extra.py"
+        (self.root / other_path).write_text(self.flagged_source, encoding="utf-8")
+        hits, skipped = scan_paths(self.root, [self.entry.path, other_path])
+        exempted_hit = f"{self.entry.path}:2: {FINDING_MESSAGE}"
+        other_hit = f"{other_path}:2: {FINDING_MESSAGE}"
+        self.assertEqual(skipped, [])
+        self.assertEqual(hits, [exempted_hit, other_hit])
+        self.assertEqual(apply_scan_exceptions(hits, (self.entry,), self.today), [other_hit])
+
+    def test_exception_is_valid_on_expiry_date(self) -> None:
+        hits, skipped = scan_paths(self.root, [self.entry.path])
+        self.assertEqual(skipped, [])
+        self.assertEqual(apply_scan_exceptions(hits, (self.entry,), self.today), [])
+
+    def test_exception_expired_yesterday_fails(self) -> None:
+        yesterday = self.today - datetime.timedelta(days=1)
+        expired = dataclasses.replace(self.entry, expires=yesterday)
+        hits, skipped = scan_paths(self.root, [expired.path])
+        self.assertEqual(skipped, [])
+        with self.assertRaises(AssertionError) as ctx:
+            apply_scan_exceptions(hits, (expired,), self.today)
+        self.assertEqual(
+            str(ctx.exception), f"{expired.path} ({expired.rule}): exception expired on {yesterday}"
+        )
+
+    def test_unused_exception_fails(self) -> None:
+        self.exempted_file.write_text('import re\nre.fullmatch(r"x", s)\n', encoding="utf-8")
+        hits, skipped = scan_paths(self.root, [self.entry.path])
+        self.assertEqual(skipped, [])
+        self.assertEqual(hits, [])
+        with self.assertRaises(AssertionError) as ctx:
+            apply_scan_exceptions(hits, (self.entry,), self.today)
+        self.assertEqual(
+            str(ctx.exception), f"{self.entry.path} ({self.entry.rule}): unused exception (no findings)"
+        )
+
+
 class RepoTests(unittest.TestCase):
-    """Every git-tracked Python file in the repository satisfies the '$' anchor rule."""
+    """Git-tracked Python files satisfy the '$' anchor rule with declared exceptions."""
 
     def test_tracked_python_files_have_no_unanchored_dollar_match_or_search(self) -> None:
-        """All tracked '*.py' files fit within MAX_FILE_BYTES and produce zero findings."""
+        """All tracked '*.py' files fit within MAX_FILE_BYTES and produce no unexempted findings."""
         self.maxDiff = None
-        assert_scan_clean(self, ROOT, tracked_python_paths(), MAX_FILE_BYTES)
+        assert_scan_clean(
+            self, ROOT, tracked_python_paths(), MAX_FILE_BYTES, exceptions=TRACKED_SCAN_EXCEPTIONS
+        )
 
 
 if __name__ == "__main__":
