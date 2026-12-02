@@ -32,14 +32,14 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
 ACTIONS = ROOT / ".github" / "actions"
-USES = re.compile(r"^\s*(?:-\s+)?uses:\s*(?P<ref>\S+)(?P<rest>.*)$")
-PINNED = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$")
-VERSION_COMMENT = re.compile(r"^\s+#\s+v\d+(?:\.\d+)*\S*$")
+USES = re.compile(r"\s*(?:-\s+)?uses:\s*(?P<ref>\S+)(?P<rest>.*)")
+PINNED = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}")
+VERSION_COMMENT = re.compile(r"\s+#\s+v\d+(?:\.\d+)*\S*")
 OTHER_USES = re.compile(r"""\buses\b["']?\s*:""")
 ESCAPED_KEY = re.compile(r"""(?:^\s*(?:-\s+)*|[{,\[]\s*)(?:[!&]\S*\s+)*"[^"\n]*\\[^"\n]*"\s*:""")
 # Double-quoted scalar opened where a key may start and continued with an odd trailing backslash run; `continued_key`
 # checks whether its closing quote is followed by `:`.
-CONTINUED_KEY = re.compile(r"""(?:^\s*(?:-\s+)*|[{,\[]\s*)(?:[!&]\S*\s+)*(?P<quote>"(?:[^"\\\r\n]|\\[^\r\n])*\\)$""")
+CONTINUED_KEY = re.compile(r"""(?:^\s*(?:-\s+)*|[{,\[]\s*)(?:[!&]\S*\s+)*(?P<quote>"(?:[^"\\\r\n]|\\[^\r\n])*\\)\Z""")
 COMPLEX_KEY = re.compile(r"(?:^\s*(?:-\s+)*|[{,\[]\s*)(?:[!&]\S*\s+)*\?")
 ALIAS_KEY = re.compile(r"""(?:^\s*(?:-\s+)*|[{,\[]\s*)\*[^\s\[\]{},]+\s*:""")
 SQ = r"'(?:[^'\n]|'')*'"
@@ -147,9 +147,9 @@ def ref_fault(ref: str, rest: str) -> str | None:
     """Return why the reference of one `uses:` line is refused, or None when it passes."""
     if ref.startswith("./"):
         return None if LOCAL.match(ref) else f"{ref} is a local action outside .github/actions and .github/workflows"
-    if not PINNED.match(ref):
+    if not PINNED.fullmatch(ref):
         return f"{ref} is not pinned to a full commit id"
-    if not VERSION_COMMENT.match(rest):
+    if not VERSION_COMMENT.fullmatch(rest):
         return f"{ref} carries no version comment"
     return None
 
@@ -165,7 +165,7 @@ def pin_faults(text: str, name: str) -> tuple[list[str], int]:
     for number, line in enumerate(lines, start=1):
         if number <= skip:
             continue
-        match = None if COMMENT.match(line) else USES.match(line)
+        match = None if COMMENT.match(line) else USES.fullmatch(line)
         if match is not None:
             count += 1
             fault = ref_fault(match["ref"], match["rest"])

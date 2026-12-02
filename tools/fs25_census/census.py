@@ -49,11 +49,11 @@ MANIFEST_KEYS = {
     "SizeOnDisk": "size_on_disk_bytes",
     "LastUpdated": "last_updated",
 }
-KV_LINE = re.compile(r'^\s*"([^"]+)"\s+"([^"]*)"\s*$')
-GAME_HEADER = re.compile(r"^Farming Simulator 25 \(([A-Za-z]+)\)\s*$")
-LOG_VERSION = re.compile(r"^\s+Version: (\d+\.\d+\.\d+\.\d+)(?: b(\d+))?\s*$")
-LOG_MODDESC = re.compile(r"^\s+ModDesc Version: (\d+)\s*$")
-LOG_TIME = re.compile(r"^\s+Time: (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s*$")
+KV_LINE = re.compile(r'\s*"([^"]+)"\s+"([^"]*)"\s*')
+GAME_HEADER = re.compile(r"Farming Simulator 25 \(([A-Za-z]+)\)\s*")
+LOG_VERSION = re.compile(r"\s+Version: (\d+\.\d+\.\d+\.\d+)(?: b(\d+))?\s*")
+LOG_MODDESC = re.compile(r"\s+ModDesc Version: (\d+)\s*")
+LOG_TIME = re.compile(r"\s+Time: (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s*")
 UNKNOWN = "unknown"
 
 
@@ -89,7 +89,7 @@ def parse_manifest(text: str) -> dict:
         if stripped == "}":
             depth -= 1
             continue
-        match = KV_LINE.match(line)
+        match = KV_LINE.fullmatch(line)
         if depth == 1 and match and match.group(1) in MANIFEST_KEYS:
             found[MANIFEST_KEYS[match.group(1)]] = match.group(2)
     if found.get("appid") != APPID:
@@ -201,7 +201,7 @@ def log_header(text: str) -> dict:
     """Read the game header block of log.txt through allow-listed patterns."""
     lines = text.splitlines()[:MAX_LINES]
     for index, line in enumerate(lines):
-        header = GAME_HEADER.match(line)
+        header = GAME_HEADER.fullmatch(line)
         if header:
             return header_fields(header.group(1), lines[index + 1 : index + 1 + MAX_HEADER_LINES])
     return {"game_header_found": False}
@@ -211,9 +211,9 @@ def header_fields(edition: str, block: list) -> dict:
     """Extract version, build, time and ModDesc version from a header block."""
     fields: dict = {"game_header_found": True, "edition": edition}
     for line in block:
-        version = LOG_VERSION.match(line)
-        moddesc = LOG_MODDESC.match(line)
-        stamp = LOG_TIME.match(line)
+        version = LOG_VERSION.fullmatch(line)
+        moddesc = LOG_MODDESC.fullmatch(line)
+        stamp = LOG_TIME.fullmatch(line)
         if version:
             fields["game_version"] = version.group(1)
             fields["game_build"] = version.group(2) or UNKNOWN
