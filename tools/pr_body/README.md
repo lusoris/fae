@@ -50,7 +50,10 @@ Body findings exit with code `1`:
   the first `:` or ` (`, matched at the start of the body's checklist item text
   case-folded after collapsing whitespace) missing under
   `## Pre-Merge Verification Checklist`, or left unticked without
-  `n/a: <reason>`.
+  `n/a: <reason>`. Keep the template's item text at the start of the line
+  and write details or the reason after it, for example
+  `- [ ] 3D Tests included: n/a: no public API changed`; a reworded item
+  counts as missing.
 - A ticked line of the head-bound (`make verify-all`) checklist item that names
   no 7-to-40 lowercase hex prefix of the head commit, or that names another hex
   commit token not matching the head.
