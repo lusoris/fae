@@ -53,6 +53,7 @@ import stat
 import sys
 import threading
 import time
+import unicodedata
 from collections.abc import Callable, Iterator, Mapping, Sequence, Set
 from pathlib import Path, PurePath
 from types import FunctionType, ModuleType, SimpleNamespace
@@ -167,8 +168,8 @@ SHOT_PREFIX_ERR = (
 )
 # HISS-06 scalar upper bound on the worker pool running synchronous tools off the event loop.
 TOOL_WORKERS = 4
-SHUTDOWN_WAIT_S = 5.0
-SHUTDOWN_FLUSH_S = 0.25
+SHUTDOWN_WAIT_S = 5.0  # Best-effort shutdown target, including the flush.
+SHUTDOWN_FLUSH_S = 0.25  # Time reserved in the target for a best-effort flush.
 MAX_STDIN_FRAMES = 2**31 - 1
 MAX_STDIN_FRAME_BYTES = 1024 * 1024
 MAX_PENDING_STDIN = 32
@@ -189,10 +190,12 @@ class LockBusy(Exception):
 class Shutdown:
     """Interrupt lock and reply polling when the stdio transport closes."""
 
-    def __init__(self) -> None:
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         """Create a stop signal shared by the server and its workers."""
         self.event = threading.Event()
         self.finished = threading.Event()
+        self.clock = clock
+        self.deadline: float | None = None
 
     def check(self) -> None:
         """Refuse to start another request after shutdown."""
@@ -205,37 +208,41 @@ class Shutdown:
         self.check()
 
     def join(self, executor: concurrent.futures.ThreadPoolExecutor) -> None:
-        """Signal active requests, cancel queued work and join the pool within the deadline."""
+        """Signal active requests, cancel queued work and wait for the pool up to the flush target."""
         self.event.set()
+        deadline = self.deadline if self.deadline is not None else self.clock() + SHUTDOWN_WAIT_S
         joiner = threading.Thread(
             target=executor.shutdown, kwargs={"wait": True, "cancel_futures": True}, daemon=True
         )
         joiner.start()
-        joiner.join(SHUTDOWN_WAIT_S - SHUTDOWN_FLUSH_S)
+        joiner.join(max(0.0, deadline - SHUTDOWN_FLUSH_S - self.clock()))
         if joiner.is_alive():
-            self._force_exit()
+            self._force_exit(deadline)
 
     def watch_eof(self) -> None:
-        """Start the shutdown deadline even if the SDK is blocked writing stdout."""
-        threading.Thread(target=self._watch, daemon=True, name="ge-mcp-eof-watchdog").start()
+        """Arm a best-effort watchdog independently of the SDK writer."""
+        deadline = self.clock() + SHUTDOWN_WAIT_S
+        self.deadline = deadline
+        threading.Thread(target=self._watch, args=(deadline,), daemon=True, name="ge-mcp-eof-watchdog").start()
 
-    def _watch(self) -> None:
-        """Wait for normal shutdown, then release process resources on expiry."""
-        if not self.finished.wait(SHUTDOWN_WAIT_S - SHUTDOWN_FLUSH_S):
-            self._force_exit()
+    def _watch(self, deadline: float) -> None:
+        """Allow normal shutdown until the time reserved for flushing."""
+        if not self.finished.wait(max(0.0, deadline - SHUTDOWN_FLUSH_S - self.clock())):
+            self._force_exit(deadline)
 
-    def _force_exit(self) -> None:
-        """Give streams a bounded flush and release locks by terminating the process."""
+    def _force_exit(self, deadline: float) -> None:
+        """Attempt a flush with the remaining time and exit if shutdown is still incomplete."""
         flusher = threading.Thread(target=self._flush, daemon=True)
         flusher.start()
-        flusher.join(SHUTDOWN_FLUSH_S)
-        os._exit(2)
+        flusher.join(min(SHUTDOWN_FLUSH_S, max(0.0, deadline - self.clock())))
+        if not self.finished.is_set():
+            os._exit(2)
 
     @staticmethod
     def _flush() -> None:
         """Report a stalled shutdown and attempt to flush both streams."""
         with contextlib.suppress(OSError, ValueError):
-            print("ge-mcp launch: transport or workers did not stop within the shutdown deadline", file=sys.stderr)
+            print("ge-mcp launch: transport or workers still running at the watchdog flush target", file=sys.stderr)
             sys.stderr.flush()
         with contextlib.suppress(OSError, ValueError):
             sys.stdout.flush()
@@ -253,6 +260,7 @@ class StdinLines:
 
     def _pump(self, fd: int, shutdown: Shutdown) -> None:
         """Forward input until EOF or a transport limit, then start the watchdog."""
+        diagnostic = None
         try:
             # A private descriptor lets a blocked daemon reader leave sys.stdin unlocked.
             with os.fdopen(os.dup(fd), "rb") as source:
@@ -261,16 +269,18 @@ class StdinLines:
                     if not data or shutdown.finished.is_set():
                         return
                     if len(data) > MAX_STDIN_FRAME_BYTES or not self.slots.acquire(blocking=False):
-                        logging.error("ge-mcp launch: stdio input frame or pending queue exceeds its limit")
+                        diagnostic = "ge-mcp launch: stdio input frame or pending queue exceeds its limit"
                         return
                     self.loop.call_soon_threadsafe(self.lines.put_nowait, data.decode("utf-8", errors="replace"))
         except (OSError, ValueError, RuntimeError):
-            logging.error("ge-mcp launch: stdio input closed unexpectedly")
+            diagnostic = "ge-mcp launch: stdio input closed unexpectedly"
         finally:
             if not shutdown.finished.is_set():
                 shutdown.watch_eof()
                 with contextlib.suppress(RuntimeError):
                     self.loop.call_soon_threadsafe(self.lines.put_nowait, None)
+            if diagnostic is not None:
+                logging.error(diagnostic)
 
     def __aiter__(self) -> StdinLines:
         """Supply the SDK with an asynchronous iterator over JSON-RPC lines."""
@@ -714,6 +724,13 @@ def _home_parts(path: PurePath) -> tuple[str, ...]:
     return tuple(part for part in path.parts if part not in ("/", "\\", path.anchor))
 
 
+def _home_component(part: str) -> str:
+    """Match the literal component and its composed and decomposed Unicode spellings."""
+    forms = {part, unicodedata.normalize("NFC", part), unicodedata.normalize("NFD", part)}
+    variants = [re.escape(form) for form in sorted(forms, key=lambda form: (-len(form), form))]
+    return variants[0] if len(variants) == 1 else "(?:" + "|".join(variants) + ")"
+
+
 def home_pattern(home: PurePath) -> re.Pattern[str]:
     """Match the home folder in Linux, Windows or Wine form, on any drive letter, raw or backslash-escaped.
 
@@ -737,9 +754,9 @@ def home_pattern(home: PurePath) -> re.Pattern[str]:
             candidates.sort(key=lambda parts: (len("/".join(parts)), len(parts)), reverse=True)
     sep = r"(?:\\\\|[\\/])"
     middle = r"[\\/]+"
-    bodies = [sep + middle.join(re.escape(part) for part in parts) for parts in candidates]
+    bodies = [sep + middle.join(_home_component(part) for part in parts) for parts in candidates]
     body = bodies[0] if len(bodies) == 1 else "(?:" + "|".join(bodies) + ")"
-    return re.compile(r"(?:(?<![A-Za-z0-9_])[A-Za-z]:)?" + body + r"(?![A-Za-z0-9_])", re.IGNORECASE)
+    return re.compile(r"(?:(?<![A-Za-z0-9_])[A-Za-z]:)?" + body + r"(?![\w\u0300-\u036f])", re.IGNORECASE)
 
 
 def _steam_id64_value(value: int) -> bool:
@@ -860,11 +877,23 @@ def host_path(raw: str, prefix: Path | None, home: Path, *, resolve_drive: bool 
     return None
 
 
+def _owned_path(path: Path, info: os.stat_result, root: Path) -> bool:
+    """Compare the resolved path and its ancestors to the checkout's filesystem identity."""
+    checkout = os.stat(root)
+    if not stat.S_ISDIR(checkout.st_mode):
+        return False
+    ancestors = path.parents
+    return os.path.samestat(info, checkout) or any(
+        os.path.samestat(os.stat(ancestors[index]), checkout) for index in range(len(ancestors))
+    )
+
+
 def inside(path: Path, root: Path) -> bool:
-    """True when path, symlinks resolved, lies inside root."""
+    """True when an existing path, symlinks resolved, lies inside the checkout."""
     try:
-        return path.resolve(strict=False).is_relative_to(root.resolve(strict=False))
-    except (OSError, RuntimeError):
+        resolved = path.resolve(strict=True)
+        return _owned_path(resolved, os.stat(resolved), root)
+    except (OSError, RuntimeError, ValueError):
         return False
 
 
@@ -878,8 +907,8 @@ def _scene_path(raw: str, prefix: Path | None, home: Path, root: Path) -> str | 
             return None
         resolved = path.resolve(strict=True)
         text = str(resolved)
-        if (text == text.strip() and resolved.is_relative_to(root.resolve(strict=True))
-                and stat.S_ISREG(os.stat(resolved).st_mode)):
+        info = os.stat(resolved)
+        if text == text.strip() and stat.S_ISREG(info.st_mode) and _owned_path(resolved, info, root):
             return text
     except (OSError, RuntimeError, ValueError):
         pass

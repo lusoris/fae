@@ -44,6 +44,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import contextlib
+import functools
 import importlib.util
 import itertools
 import json
@@ -59,7 +60,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, TypeVar
 
 HERE = Path(__file__).resolve().parent
 ROOT = Path(__file__).resolve().parents[2]
@@ -500,24 +501,31 @@ def last_armed_line(log: Path) -> str | None:
     return last
 
 
-def _scan_before(log: Path, deadline: float, clock: Callable[[], float]) -> list[str]:
-    """Wait for one log scan without tying cleanup to mounted filesystem I/O."""
-    result: concurrent.futures.Future[list[str]] = concurrent.futures.Future()
+_ReadResult = TypeVar("_ReadResult")
 
-    def scan() -> None:
-        """Publish the scan result or raise its failure on the lifecycle thread."""
+
+def _read_before(
+    read: Callable[[], _ReadResult], deadline: float, clock: Callable[[], float], name: str
+) -> _ReadResult | None:
+    """Wait for a filesystem read only until the deadline, allowing cleanup if it stalls."""
+    result: concurrent.futures.Future[_ReadResult] = concurrent.futures.Future()
+
+    def worker() -> None:
+        """Publish the result or raise the read failure on the lifecycle thread."""
         try:
-            result.set_result(armed_lines(log))
+            result.set_result(read())
         except BaseException as exc:
             result.set_exception(exc)
 
-    threading.Thread(target=scan, daemon=True, name="ge-mcp-editor-log").start()
+    if clock() >= deadline:
+        return None
+    threading.Thread(target=worker, daemon=True, name=name).start()
     try:
         return result.result(timeout=max(0.0, deadline - clock()))
     except TimeoutError:
         if result.done():
             return result.result(timeout=0)
-        return []
+        return None
 
 
 def wait_armed(
@@ -534,7 +542,7 @@ def wait_armed(
     for poll in range(math.ceil(wait_s / POLL_S) + 2):
         if clock() >= deadline:
             break
-        armed = _scan_before(log, deadline, clock)
+        armed = _read_before(functools.partial(armed_lines, log), deadline, clock, "ge-mcp-editor-log")
         if clock() >= deadline:
             break
         if armed:
@@ -647,7 +655,10 @@ def cmd_start(args: argparse.Namespace, ctx: Mapping[str, object]) -> dict:
                 raise EditorError(f"systemd-run failed (rc {rc}): {err.strip()[:200]}")
             deadline = clock() + args.wait
             armed = wait_armed(log, args.wait, ctx, query, deadline=deadline)
-            after = installed_state(plan["appdata"], ctx["pin"])
+            check = functools.partial(installed_state, plan["appdata"], ctx["pin"])
+            after = _read_before(check, deadline, clock, "ge-mcp-editor-scripts")
+            if after is None or clock() >= deadline:
+                raise EditorError("the --wait budget ran out during the installed script check; pass a longer --wait")
             if after != INSTALLED:
                 raise EditorError(f"editor scripts changed during the start ({after})")
             word = query()
@@ -674,10 +685,26 @@ def cmd_status(environ: Mapping[str, str], root: Path, run: Runner, pin: dict) -
     }
 
 
-def parse_args(argv: list[str] | None) -> argparse.Namespace:
+class _MaskedArgumentParser(argparse.ArgumentParser):
+    """Keep normal usage formatting and mask argument details on exit."""
+
+    def __init__(self, *args, home_re: re.Pattern[str], **kwargs) -> None:
+        """Use the same home pattern as runtime reports."""
+        super().__init__(*args, **kwargs)
+        self.home_re = home_re
+
+    def exit(self, status: int = 0, message: str | None = None) -> None:
+        """Redact the diagnostic that argparse sends to stderr."""
+        super().exit(status, launch.mask(message, self.home_re) if message is not None else None)
+
+
+def parse_args(argv: list[str] | None, home_re: re.Pattern[str] | None = None) -> argparse.Namespace:
     """Parse the install, start, stop and status commands; exit 2 on a usage error."""
-    parser = argparse.ArgumentParser(prog="editor.py", description=__doc__.splitlines()[0])
-    sub = parser.add_subparsers(dest="command", required=True)
+    if home_re is None:
+        home_re = launch.home_pattern(Path.home())
+    parser_type = functools.partial(_MaskedArgumentParser, home_re=home_re)
+    parser = parser_type(prog="editor.py", description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="command", required=True, parser_class=parser_type)
     sub.add_parser("install", help="copy the pinned poller and the autoload wrapper into AppData/scripts")
     start = sub.add_parser("start", help="start the editor unit with a fae-owned scene")
     start.add_argument("--scene", required=True, help=".i3d file inside this checkout")
@@ -726,8 +753,9 @@ def main(
     runtime: Path | None = None,
 ) -> int:
     """Parse, run one subcommand, print one masked JSON report."""
-    args = parse_args(argv)
     home = Path.home() if home is None else home
+    home_re = launch.home_pattern(home)
+    args = parse_args(argv, home_re)
     ctx = {"environ": os.environ if environ is None else environ, "root": root, "run": run, "sleep": sleep,
            "clock": clock, "home": home, "runtime": runtime}
     try:
@@ -736,7 +764,7 @@ def main(
         report, rc = {"ok": False, "error": str(exc)}, 1
     except Terminated as exc:
         report, rc = {"ok": False, "error": str(exc)}, SIGTERM_EXIT
-    masked = launch.mask_json(report, launch.home_pattern(home))
+    masked = launch.mask_json(report, home_re)
     print(json.dumps(masked, indent=2, sort_keys=True))
     return rc
 

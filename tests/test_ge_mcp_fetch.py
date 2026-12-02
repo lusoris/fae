@@ -144,10 +144,15 @@ class Fixture(unittest.TestCase):
             ("git", "rev-parse", "--show-toplevel"): (0, str(self.checkout) + "\n", ""),
             ("git", "ls-files", "-z"): (0, listing(sorted(FILES) if names is None else names), ""),
             ("git", "ls-files", "--eol", "-z"): (
-                0, listing(f"i/lf w/crlf attr/-text\t{rel}" for rel in FILES), ""
+                0, listing(f"i/lf w/crlf attr/text\t{rel}" for rel in FILES
+                           if (self.checkout / rel).is_file() and b"\r\n" in (self.checkout / rel).read_bytes()), ""
             ),
             ("git", "ls-tree"): (0, tree_listing(), ""),
             ("git", "config", "--bool"): (0, "true\n", ""),
+            ("git", "config", "--type=bool-or-str"): (0, "true\n", ""),
+            ("git", "config", "--default=native"): (0, "native\n", ""),
+            ("git", "check-attr"): lambda argv: (0, listing([argv[-1], "text", "set",
+                                                           argv[-1], "eol", "unspecified"]), ""),
         }
         for body in FILES.values():
             data = body.encode("utf-8")
@@ -205,7 +210,7 @@ class Positive(Fixture):
         fetch.cmd_fetch(self.root, run)
         self.assertEqual(run.heads(), ["git clone --no-checkout", "git config core.autocrlf", "git checkout --detach",
                                        "git rev-parse HEAD", "git ls-files -z", "uv venv --clear", "uv pip sync"])
-        self.assertEqual(run.calls[-2][0], ["uv", "venv", "--clear", "--force", str(fetch.venv_dir(self.root))])
+        self.assertEqual(run.calls[-2][0], ["uv", "venv", "--clear", str(fetch.venv_dir(self.root))])
         [(target, empty, src_existed)] = targets
         self.assertEqual((target.parent, empty, src_existed), (self.checkout.parent, True, False))
         self.assertTrue(target.name.startswith(fetch.PARTIAL_PREFIX))
@@ -726,7 +731,7 @@ class Negative(Fixture):
         err = io.StringIO()
         with contextlib.redirect_stderr(err), self.assertRaisesRegex(fetch.FetchError, "checkout differs from the pin"):
             fetch.cmd_fetch(self.root, run)
-        self.assertEqual(run.heads().count("git reset -q"), 1)
+        self.assertEqual(run.heads().count("git checkout-index --force"), 1)
         self.assertEqual(run.heads()[-2:], ["git rev-parse HEAD", "git ls-files -z"])
         self.assertFalse(any(head.startswith("uv ") for head in run.heads()))
         self.assertIn("rematerializing", err.getvalue())
@@ -1207,8 +1212,8 @@ class Boundary(Fixture):
         self.assertTrue(out.startswith("git version "), out)
 
     def test_venv_reused_only_when_complete(self) -> None:
-        """A venv folder missing its interpreter or pyvenv.cfg is rebuilt with --clear --force; a complete one is reused."""
-        for label, python, cfg, rebuilt in (("empty", False, False, True), ("no cfg", True, False, True),
+        """Create an empty venv, rebuild a recognized partial venv, and reuse a complete one."""
+        for label, python, cfg, rebuilt in (("empty", False, False, True),
                                             ("no python", False, True, True), ("complete", True, True, False)):
             with self.subTest(case=label):
                 shutil.rmtree(fetch.venv_dir(self.root), ignore_errors=True)
@@ -1217,9 +1222,38 @@ class Boundary(Fixture):
                 fetch.cmd_fetch(self.root, run)
                 self.assertEqual("uv venv --clear" in run.heads(), rebuilt)
                 if rebuilt:
-                    self.assertIn("--force", next(argv for argv, _, _ in run.calls if argv[:2] == ["uv", "venv"]))
+                    self.assertNotIn("--force", next(argv for argv, _, _ in run.calls if argv[:2] == ["uv", "venv"]))
                 self.assertEqual(run.heads()[-1], "uv pip sync")
                 self.assertNotIn("uv pip install", run.heads())
+
+    def test_non_venv_directory_is_preserved(self) -> None:
+        """Refuse a nonempty directory with no pyvenv.cfg before uv can clear it."""
+        venv = fetch.venv_dir(self.root)
+        venv.mkdir()
+        notes = venv / "notes.txt"
+        notes.write_bytes(b"keep these bytes\r\n")
+        run = self.runner()
+        with self.assertRaises(fetch.FetchError) as caught:
+            fetch.ensure_venv(self.root, run)
+        self.assertEqual(str(caught.exception), f"{venv} is not a virtual environment")
+        self.assertEqual(notes.read_bytes(), b"keep these bytes\r\n")
+        self.assertEqual(run.calls, [])
+
+    def test_absent_venv_is_created(self) -> None:
+        """An absent directory is passed to the uv stub for creation."""
+        venv = fetch.venv_dir(self.root)
+        self.assertFalse(venv.exists())
+
+        def create(argv):
+            """Record the target through FakeRunner and model uv creating the venv."""
+            self.assertEqual(argv[-1], str(venv))
+            self.make_venv()
+            return (0, "", "")
+
+        run = self.runner(extra={("uv", "venv"): create})
+        fetch.ensure_venv(self.root, run)
+        self.assertTrue(fetch.venv_ready(self.root))
+        self.assertEqual(run.calls, [(["uv", "venv", "--clear", str(venv)], self.root, fetch.UV_TIMEOUT)])
 
     def test_byte_policy_bytes_and_fixture_bytes_are_lf(self) -> None:
         """The byte policy file and the fixture files hold LF bytes even under a CRLF text-mode default."""
@@ -1429,10 +1463,74 @@ class LineEndings(unittest.TestCase):
         err = io.StringIO()
         with contextlib.redirect_stderr(err), mock.patch.object(fetch, "rematerialize", wraps=fetch.rematerialize) as rewrite:
             fetch.cmd_fetch(self.root, self.runner)
-        rewrite.assert_called_once_with(checkout, fetch.read_pin(self.root)["commit"], self.runner)
+        rewrite.assert_called_once()
+        self.assertEqual(rewrite.call_args.args[:3], (checkout, fetch.read_pin(self.root)["commit"], self.runner))
+        self.assertIn("LICENSE", rewrite.call_args.args[3])
         self.assertIn("rematerializing", err.getvalue())
         self.assertEqual((checkout / "LICENSE").read_bytes(), FILES["LICENSE"].encode("utf-8"))
         fetch.cmd_check(self.root, self.runner)
+
+    def test_crlf_only_edit_with_conversion_disabled_is_preserved(self) -> None:
+        """Refuse CRLF-only edits before fetch or checkout when the effective policy disables conversion."""
+        fetch.cmd_fetch(self.root, self.runner)
+        checkout = fetch.checkout_dir(self.root)
+        license_file = checkout / "LICENSE"
+        edited = license_file.read_bytes().replace(b"\n", b"\r\n")
+        license_file.write_bytes(edited)
+        run = mock.Mock(side_effect=self.runner)
+        with self.assertRaisesRegex(fetch.FetchError, r"checkout has local edits: paths \['LICENSE'\]; .*again\Z"):
+            fetch.cmd_fetch(self.root, run)
+        self.assertEqual(license_file.read_bytes(), edited)
+        self.assertFalse(any(call.args[0][1] == "fetch" for call in run.call_args_list))
+
+    def test_crlf_conversion_obeys_attribute_and_config_precedence(self) -> None:
+        """Exercise explicit EOL attributes, text conversion defaults, and per-path opt-outs in real Git."""
+        fetch.cmd_fetch(self.root, self.runner)
+        checkout = fetch.checkout_dir(self.root)
+        path = checkout / "LICENSE"
+        attrs = checkout / ".git" / "info" / "attributes"
+        edited = path.read_bytes().replace(b"\n", b"\r\n")
+        for autocrlf, eol, attributes, accepted in (
+            ("false", "lf", "eol=crlf", True),
+            ("false", "crlf", "text", True),
+            ("false", "crlf", "crlf", True),
+            ("false", "crlf", "", False),
+            ("false", "crlf", "text=set", False),
+            ("input", "crlf", "text", False),
+            ("true", "crlf", "text eol=lf", False),
+            ("true", "crlf", "-text eol=crlf", False),
+            ("true", "crlf", "-crlf", False),
+        ):
+            with self.subTest(autocrlf=autocrlf, eol=eol, attributes=attributes):
+                self.git(["config", "core.autocrlf", autocrlf], checkout)
+                self.git(["config", "core.eol", eol], checkout)
+                attrs.write_bytes(f"LICENSE {attributes}\n".encode())
+                path.write_bytes(edited)
+                if accepted:
+                    self.assertEqual(fetch.refuse_local_edits(checkout, "HEAD", self.runner), frozenset({"LICENSE"}))
+                else:
+                    with self.assertRaisesRegex(fetch.FetchError, r"checkout has local edits: paths \['LICENSE'\]; .*again\Z"):
+                        fetch.refuse_local_edits(checkout, "HEAD", self.runner)
+                self.assertEqual(path.read_bytes(), edited)
+
+    def test_rematerialize_interruption_preserves_index(self) -> None:
+        """An interruption after the first worktree rewrite operation leaves every indexed path intact."""
+        fetch.cmd_fetch(self.root, self.runner)
+        checkout = fetch.checkout_dir(self.root)
+        commit, tracked = fetch.tree_state(checkout, self.runner)
+        self.assertTrue(tracked)
+
+        def interrupted(argv, cwd, timeout):
+            """Run the first mutation for real and raise before any subsequent command can run."""
+            result = self.runner(argv, cwd, timeout)
+            if argv[1] in {"checkout-index", "rm", "reset"}:
+                self.assertEqual(result[0], 0, result[2])
+                raise InterruptedError("planted interruption")
+            return result
+
+        with self.assertRaisesRegex(fetch.FetchError, r"cannot run git: planted interruption\Z"):
+            fetch.rematerialize(checkout, commit, interrupted, frozenset())
+        self.assertEqual(fetch.tree_state(checkout, self.runner), (commit, tracked))
 
     @unittest.skipUnless(os.name == "posix", "requires POSIX executable mode bits")
     def test_crlf_repair_refuses_executable_bit_edit(self) -> None:
@@ -1491,10 +1589,14 @@ class LineEndings(unittest.TestCase):
                 with self.assertRaisesRegex(fetch.FetchError, r"local edits.*LICENSE.*restore.*\.cache/ge-mcp/src"):
                     fetch.cmd_fetch(self.root, run)
                 self.assertEqual(path.read_bytes(), edited)
-                read_only = {"rev-parse", "ls-files", "diff", "ls-tree", "cat-file"}
-                mode_query = ["git", "config", "--bool", "--default=true", "--get", "core.fileMode"]
+                read_only = {"rev-parse", "ls-files", "diff", "ls-tree", "cat-file", "check-attr"}
+                config_queries = (
+                    ["git", "config", "--bool", "--default=true", "--get", "core.fileMode"],
+                    ["git", "config", "--type=bool-or-str", "--default=false", "--get", "core.autocrlf"],
+                    ["git", "config", "--default=native", "--get", "core.eol"],
+                )
                 commands = [call.args[0] for call in run.call_args_list]
-                self.assertTrue(all(command[1] in read_only or command == mode_query for command in commands))
+                self.assertTrue(all(command[1] in read_only or command in config_queries for command in commands))
 
     def test_clean_cache_is_not_rematerialized(self) -> None:
         """A second fetch on an already clean checkout verifies without rewriting any tracked file."""

@@ -24,6 +24,7 @@ import base64
 import json
 import os
 import pathlib
+import select
 import shutil
 import subprocess
 import sys
@@ -225,36 +226,59 @@ class StubReplay(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "linux", "the backpressure fixture measures Linux pipe occupancy")
     def test_eof_exits_when_stdout_is_full_and_unread(self) -> None:
-        """An actual blocked SDK writer cannot keep the launcher alive after stdin EOF."""
+        """Exercise the best-effort watchdog with a real blocked SDK writer after stdin EOF."""
         if shutil.which("timeout") is None:
             self.skipTest("GNU timeout is needed to cap the launcher subprocess")
         self.thread = threading.Thread(target=stub_poller, args=(self.box, self.stop, self.seen, "x" * (512 * 1024)),
                                        daemon=True)
-        self.thread.start()
-        argv = ["timeout", "60", str(self.python), "-I", "-B", str(self.tools / "launch.py")]
+        argv = ["timeout", str(RUN_TIMEOUT + 30), str(self.python), "-I", "-B", str(self.tools / "launch.py")]
         with tempfile.TemporaryFile() as err:
             process = subprocess.Popen(argv, cwd=self.root, env=self.editor_environment(),
                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, pipesize=8192)
             try:
+                process.stdin.write(self._rpc("initialize", self._initialization(), 1))
+                process.stdin.flush()
+                self._read_pipe_initialization(process.stdout)
+                self.thread.start()
                 process.stdin.write(
-                    self._rpc("initialize", self._initialization(), 1)
-                    + self._rpc("notifications/initialized", {})
+                    self._rpc("notifications/initialized", {})
                     + self._rpc("tools/call", {"name": "ping_editor", "arguments": {}}, 2)
                 )
                 process.stdin.flush()
                 self._wait_for_full_stdout(process)
-                closed = time.monotonic()
                 process.stdin.close()
-                self.assertEqual(process.wait(timeout=65), 2)
-                self.assertLess(time.monotonic() - closed, 12)
+                self.assertEqual(process.wait(timeout=15), 2)
+                pending = os.read(process.stdout.fileno(), launch.MAX_STDIN_FRAME_BYTES)
+                self.assertTrue(pending)
+                self.assertNotIn(b"\n", pending, "the initialization reply was left in the pipe")
                 err.seek(0)
-                self.assertIn(b"did not stop within the shutdown deadline", err.read())
+                self.assertIn(b"still running at the watchdog flush target", err.read())
             finally:
                 process.stdin.close()
                 if process.poll() is None:
                     process.terminate()
                     process.wait(timeout=10)
                 process.stdout.close()
+
+    def _read_pipe_initialization(self, stdout) -> None:
+        """Consume just the initialization response within RUN_TIMEOUT, with no background reader."""
+        deadline = time.monotonic() + RUN_TIMEOUT
+        response = bytearray()
+        limit = launch.MAX_STDIN_FRAME_BYTES
+        for _ in range(limit):
+            remaining = deadline - time.monotonic()
+            if len(response) >= limit or remaining <= 0 or not select.select([stdout], [], [], remaining)[0]:
+                break
+            data = os.read(stdout.fileno(), limit - len(response))
+            if not data:
+                break
+            response.extend(data)
+            if response.endswith(b"\n"):
+                message = json.loads(response)
+                self.assertEqual(message.get("id"), 1)
+                self.assertIn("result", message)
+                return
+        self.fail("launcher did not send a complete initialization response")
 
     def _wait_for_full_stdout(self, process) -> None:
         """Wait for a full pipe without having the client read any stdout bytes."""
@@ -267,8 +291,7 @@ class StubReplay(unittest.TestCase):
         deadline = time.monotonic() + 10
         for _ in range(1000):
             fcntl.ioctl(process.stdout, termios.FIONREAD, count, True)
-            # The initialization reply uses a partial page. A large write
-            # can fill the pipe's page slots before its byte capacity.
+            # A large write can occupy every pipe page before reaching its byte capacity.
             if count[0] >= page and count[0] > size - page:
                 return
             if process.poll() is not None or time.monotonic() >= deadline:

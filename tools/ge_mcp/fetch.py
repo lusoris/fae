@@ -151,11 +151,10 @@ def byte_policy(checkout: Path, run: Runner) -> None:
     _call(run, ["git", "config", "core.autocrlf", "false"], checkout, GIT_TIMEOUT)
 
 
-def rematerialize(checkout: Path, commit: str, run: Runner) -> None:
-    """Rewrite every tracked file from the commit; a stale index would keep files git thinks unchanged."""
-    refuse_local_edits(checkout, commit, run)
-    _call(run, ["git", "rm", "-r", "-q", "--cached", "--ignore-unmatch", "."], checkout, GIT_TIMEOUT)
-    _call(run, ["git", "reset", "-q", "--hard", commit], checkout, GIT_TIMEOUT)
+def rematerialize(checkout: Path, commit: str, run: Runner, converted: frozenset[str]) -> None:
+    """Recheck the worktree and rewrite tracked files under the byte policy from the intact index."""
+    refuse_local_edits(checkout, commit, run, converted)
+    _call(run, ["git", "checkout-index", "--force", "--all", "--ignore-skip-worktree-bits"], checkout, GIT_TIMEOUT)
 
 
 def read_pin(root: Path) -> dict:
@@ -245,12 +244,16 @@ def venv_ready(root: Path) -> bool:
 
 
 def ensure_venv(root: Path, run: Runner) -> None:
-    """Build the venv unless it is complete; a partial folder is replaced, a symlink in its place refused."""
+    """Create an absent or empty venv, or rebuild an incomplete one identified by pyvenv.cfg."""
     venv = venv_dir(root)
     if venv.is_symlink():
         raise FetchError(f"{venv.name} in .cache/ge-mcp is a symlink; remove it and run fetch again")
     if not venv_ready(root):
-        _call(run, ["uv", "venv", "--clear", "--force", str(venv)], root, UV_TIMEOUT)
+        if venv.is_dir() and not (venv / "pyvenv.cfg").is_file():
+            with os.scandir(venv) as entries:
+                if next(entries, None) is not None:
+                    raise FetchError(f"{venv} is not a virtual environment")
+        _call(run, ["uv", "venv", "--clear", str(venv)], root, UV_TIMEOUT)
 
 
 def checkout_pin(checkout: Path, pin: dict, run: Runner) -> None:
@@ -262,14 +265,14 @@ def checkout_pin(checkout: Path, pin: dict, run: Runner) -> None:
 def update_existing(checkout: Path, pin: dict, run: Runner) -> None:
     """Preserve edits before updating an existing cache and repair converted text once."""
     check_existing(checkout, run)
-    refuse_local_edits(checkout, "HEAD", run)
+    converted = refuse_local_edits(checkout, "HEAD", run)
     _call(run, ["git", "fetch", "--no-tags", "origin", pin["commit"]], checkout, GIT_TIMEOUT)
     checkout_pin(checkout, pin, run)
     try:
         verify(checkout, pin, run)
     except FetchError as exc:
         print(f"ge-mcp fetch: {exc}; rematerializing the checkout once under the byte policy", file=sys.stderr)
-        rematerialize(checkout, pin["commit"], run)
+        rematerialize(checkout, pin["commit"], run, converted)
         verify(checkout, pin, run)
 
 
@@ -333,15 +336,46 @@ def committed_blobs(checkout: Path, commit: str, run: Runner) -> dict[str, tuple
     return blobs
 
 
-def _crlf_paths(checkout: Path, run: Runner) -> set[str]:
-    """Return paths Git identifies as LF text in the index and CRLF text on disk."""
+def _checkout_uses_crlf(eol: str, eolattr: str, autocrlf: str, default_eol: str) -> bool:
+    """Apply checkout EOL precedence using Git's interpreted attribute and explicit eol value."""
+    if eol == "crlf":
+        return eolattr in {"text eol=crlf", "text=auto eol=crlf"}
+    if eolattr not in {"", "text", "text=auto"} or eol == "lf":
+        return False
+    return autocrlf == "true" or (eolattr != "" and autocrlf != "input" and default_eol == "crlf")
+
+
+def _crlf_paths(checkout: Path, run: Runner) -> frozenset[str]:
+    """Find LF index files with CRLF on disk that the current checkout policy could produce."""
     listing = _call(run, ["git", "ls-files", "--eol", "-z"], checkout, GIT_TIMEOUT)
-    entries = (entry.partition("\t") for entry in listing.split("\0"))
-    return {path for info, separator, path in entries if separator and info.split()[:2] == ["i/lf", "w/crlf"]}
+    candidates = {}
+    for entry in listing.split("\0"):
+        info, sep, path = entry.partition("\t")
+        eolinfo = info.split(maxsplit=2)
+        if sep and len(eolinfo) == 3 and eolinfo[:2] == ["i/lf", "w/crlf"]:
+            candidates[path] = eolinfo[2].removeprefix("attr/").rstrip()
+    if not candidates:
+        return frozenset()
+    autocrlf = _call(run, ["git", "config", "--type=bool-or-str", "--default=false", "--get", "core.autocrlf"],
+                     checkout, GIT_TIMEOUT).strip().lower()
+    eol = _call(run, ["git", "config", "--default=native", "--get", "core.eol"],
+                checkout, GIT_TIMEOUT).strip().lower()
+    default_eol = ("crlf" if os.linesep == "\r\n" else "lf") if eol == "native" else eol
+    converted = set()
+    for path in sorted(candidates):
+        argv = ["git", "check-attr", "-z", "text", "eol", "--", path]
+        fields = _call(run, argv, checkout, GIT_TIMEOUT).split("\0")
+        if len(fields) != 7 or fields[:2] != [path, "text"] or fields[3:5] != [path, "eol"] or fields[-1]:
+            raise FetchError(f"{path}: unexpected git check-attr output")
+        # Git's interpreted eolattr distinguishes text from the literal text=set
+        # (both render as "set" in check-attr) and accounts for the legacy crlf attribute.
+        if _checkout_uses_crlf(fields[5], candidates[path], autocrlf, default_eol):
+            converted.add(path)
+    return frozenset(converted)
 
 
 def _matches_blob(
-    checkout: Path, rel: str, entry: tuple[str, str], run: Runner, crlf_paths: set[str], filemode: bool
+    checkout: Path, rel: str, entry: tuple[str, str], run: Runner, crlf_paths: frozenset[str], filemode: bool
 ) -> bool:
     """Compare Git mode and bytes, allowing Git's LF-to-CRLF checkout conversion for text."""
     path = checkout / rel
@@ -367,13 +401,15 @@ def _matches_blob(
         raise FetchError(f"{rel}: cannot read tracked file: {exc}") from exc
 
 
-def refuse_local_edits(checkout: Path, commit: str, run: Runner) -> None:
-    """Refuse staged edits or tracked worktree changes beyond CRLF conversion."""
+def refuse_local_edits(
+    checkout: Path, commit: str, run: Runner, converted: frozenset[str] | None = None
+) -> frozenset[str]:
+    """Refuse local edits and return the CRLF exceptions for rechecking after the byte policy changes."""
     checkout = checkout.resolve()
     diff = ["git", "diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", commit]
     changed = set(_call(run, diff, checkout, GIT_TIMEOUT).split("\0")) - {""}
     blobs = committed_blobs(checkout, commit, run)
-    crlf_paths = _crlf_paths(checkout, run)
+    crlf_paths = _crlf_paths(checkout, run) if converted is None else converted
     filemode = _call(run, ["git", "config", "--bool", "--default=true", "--get", "core.fileMode"],
                      checkout, GIT_TIMEOUT).strip() != "false"
     if not filemode:
@@ -385,6 +421,7 @@ def refuse_local_edits(checkout: Path, commit: str, run: Runner) -> None:
             f"checkout has local edits: {_names('paths', sorted(changed))}; "
             "restore them by hand or delete .cache/ge-mcp/src to discard them, then run fetch again"
         )
+    return crlf_paths
 
 
 def file_digests(path: Path, width: int) -> tuple[str, str, int]:

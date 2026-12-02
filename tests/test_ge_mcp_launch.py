@@ -25,6 +25,7 @@ import importlib.util
 import inspect
 import io
 import json
+import logging
 import math
 import os
 import pathlib
@@ -793,6 +794,24 @@ class Positive(Fixture):
         self.assertEqual(launch.mask("player STEAM_0:1:52345 joined.", home_re), "player <steam-id> joined.")
         self.assertEqual(launch.mask("account [U:1:104691] active.", home_re), "account <steam-id> active.")
 
+    def test_mask_unicode_home_in_logs_and_tool_results(self) -> None:
+        """Mask composed and decomposed home paths while retaining a different accented name."""
+        pattern = launch.home_pattern(pathlib.PurePosixPath("/Users/José"))
+        raw = "/Users/José/a /Users/Jose\u0301/b /Users/Jose\u0300/c /Users/Jose\u0301\u0300/d"
+        expected = "~/a ~/b /Users/Jose\u0300/c /Users/Jose\u0301\u0300/d"
+        stream = io.StringIO()
+        handler = logging.StreamHandler(stream)
+        handler.addFilter(launch.MaskLog(pattern))
+        record = logging.LogRecord("fixture", logging.WARNING, __file__, 1, "%s", (raw,), None)
+        handler.handle(record)
+        self.assertEqual(stream.getvalue(), expected + "\n")
+
+        def result() -> str:
+            """Return the same text through the registered tool wrapper."""
+            return raw
+
+        self.assertEqual(launch.masked(result, pattern)(), expected)
+
     def test_mask_adjacent_steam_ids_and_userdata(self) -> None:
         """mask and mask_json hide word-adjacent SteamID64/Steam2 tokens and userdata/<id> paths."""
         home_re = launch.home_pattern(self.home)
@@ -1145,7 +1164,7 @@ assert reply == {"ok": False, "result": api["MAILBOX_ENTRY_ERR"] + api["MAILBOX_
         self.assertFalse((self.appdata / launch.MAILBOX_REQUEST).exists())
 
     def test_shutdown_exits_with_stuck_mailbox_worker(self) -> None:
-        """A stuck worker cannot hold the mailbox or keep the process alive past shutdown."""
+        """A stuck worker triggers the best-effort exit and releases the mailbox in this replay."""
         lock = self.appdata / launch.MAILBOX_LOCK
         script = """
 from concurrent.futures import ThreadPoolExecutor
@@ -1159,7 +1178,7 @@ shutdown = api["Shutdown"]()
 entered = threading.Event()
 
 def stuck(_code):
-    \"\"\"Hold the mailbox past the shutdown deadline without participating in shutdown.\"\"\"
+    \"\"\"Hold the mailbox past the shutdown target without participating in shutdown.\"\"\"
     entered.set()
     threading.Event().wait(30)
 
@@ -1169,18 +1188,88 @@ pool.submit(bridge, "synthetic request")
 assert entered.wait(3)
 print("worker entered")
 shutdown.join(pool)
-raise AssertionError("bounded shutdown returned with a live worker")
+raise AssertionError("watchdog returned with a live worker")
 """
         child = self.child(script, str(lock), timeout=launch.SHUTDOWN_WAIT_S + 4)
         self.assertEqual((child.returncode, child.stdout), (2, "worker entered\n"), child.stderr)
-        self.assertIn("did not stop within the shutdown deadline", child.stderr)
+        self.assertIn("still running at the watchdog flush target", child.stderr)
         with launch.exclusive_lock(lock, 0):
             self.assertTrue(lock.is_file())
+
+    def test_input_watchdog_arms_before_terminal_diagnostics(self) -> None:
+        """EOF, an oversized frame and a read error arm before EOF delivery or a blocked log handler."""
+        blocked = threading.Event()
+        for data, error, diagnostic in (
+            (b"", None, False),
+            (b"x" * 5, None, True),
+            (None, OSError("planted read error"), True),
+        ):
+            with self.subTest(data=data, error=error):
+                order = []
+
+                def log(_record: logging.LogRecord) -> None:
+                    """Record entry and wait on a signal no test path sets."""
+                    order.append("diagnostic")
+                    blocked.wait(timeout=0.1)
+
+                logger, handler = logging.Logger("terminal-input-fixture"), logging.Handler()
+                logger.addHandler(handler)
+                pump = launch.StdinLines.__new__(launch.StdinLines)
+                pump.loop = mock.Mock()
+                pump.loop.call_soon_threadsafe.side_effect = lambda *_: order.append("EOF")
+                pump.lines = mock.Mock()
+                shutdown = launch.Shutdown()
+                source = mock.MagicMock()
+                source.__enter__.return_value.readline.side_effect = error
+                source.__enter__.return_value.readline.return_value = data
+                with mock.patch.object(launch.os, "dup", return_value=7), \
+                        mock.patch.object(launch.os, "fdopen", return_value=source), \
+                        mock.patch.object(launch, "MAX_STDIN_FRAME_BYTES", 4), \
+                        mock.patch.object(shutdown, "watch_eof", side_effect=lambda: order.append("armed")), \
+                        mock.patch.object(handler, "emit", side_effect=log), \
+                        mock.patch.object(launch.logging, "error", side_effect=logger.error):
+                    pump._pump(0, shutdown)
+                self.assertEqual(order, ["armed", "EOF"] + (["diagnostic"] if diagnostic else []))
+
+    def test_watchdog_rechecks_completion_after_using_remaining_flush_budget(self) -> None:
+        """One absolute target governs both waits, and finishing during the flush avoids the forced exit."""
+        for finishes_during_flush in (True, False):
+            with self.subTest(finishes_during_flush=finishes_during_flush):
+                now = 60.0
+                shutdown = launch.Shutdown(clock=lambda: now)
+
+                def elapsed(_seconds: float) -> bool:
+                    """Simulate timeout and some scheduler delay before the flush starts."""
+                    nonlocal now
+                    now = 64.875
+                    return False
+
+                def flush_wait(_seconds: float) -> None:
+                    """Mark completion between the initial wait and the forced-exit decision."""
+                    if finishes_during_flush:
+                        shutdown.finished.set()
+
+                with mock.patch.object(threading, "Thread") as thread, \
+                        mock.patch.object(shutdown.finished, "wait", side_effect=elapsed) as wait, \
+                        mock.patch.object(launch.os, "_exit") as exit_process:
+                    shutdown.watch_eof()
+                    watch = thread.call_args.kwargs
+                    self.assertEqual(watch["args"], (65.0,))
+                    now = 60.125
+                    flusher = thread.return_value
+                    flusher.join.side_effect = flush_wait
+                    watch["target"](*watch["args"])
+                wait.assert_called_once_with(4.625)
+                flusher.join.assert_called_once_with(0.125)
+                if finishes_during_flush:
+                    exit_process.assert_not_called()
+                else:
+                    exit_process.assert_called_once_with(2)
 
     def test_shutdown_interrupts_pinned_mailbox_and_joins_worker(self) -> None:
         """An unanswered 600-second pinned reply releases the mailbox before shutdown returns."""
         self.pinned_bridge_path()
-        shutdown = launch.Shutdown()
+        shutdown = launch.Shutdown(clock=lambda: 0.0)
         entered, can_exit = threading.Event(), threading.Event()
         sleep, join = shutdown.sleep, threading.Thread.join
 
@@ -1278,6 +1367,7 @@ raise AssertionError("bounded shutdown returned with a live worker")
         tools, _ = self.load()
         guarded = launch.guard_actions(tools, launch.ACTIONS, self.prefix, self.home, self.root)
         mod = self.root / "mods" / "fae"
+        (mod / "modDesc.xml").write_bytes(b"<modDesc/>")
         self.assertEqual(guarded["mod_ops"]("desc", str(mod)), f"mod_ops action=desc path={mod}")
         self.assertEqual(guarded["mod_ops"]("validate", path="~/repo/mods/fae"), f"mod_ops action=validate path={mod}")
         self.assertEqual(guarded["mod_ops"]("desc", self.z_form(mod)), f"mod_ops action=desc path={mod}")
@@ -1892,6 +1982,33 @@ class Negative(Fixture):
         with mock.patch.object(pathlib.Path, "resolve", autospec=True, side_effect=pathlib.Path.resolve) as resolve:
             self.assertEqual(launch._scene_path(str(scene), self.prefix, self.home, self.root), str(scene))
         resolve.assert_any_call(scene, strict=True)
+
+    def test_scene_and_path_guards_refuse_casefolded_checkout_sibling(self) -> None:
+        """Reject a real sibling even when lexical containment aliases its directory name."""
+        root, sibling = self.base / "fae", self.base / "FAE"
+        root.mkdir()
+        try:
+            sibling.mkdir()
+        except FileExistsError:
+            self.skipTest("fixture requires a case-sensitive directory")
+        for folder in (root, sibling):
+            (folder / "scenes").mkdir()
+            (folder / "scenes" / "map.i3d").touch()
+        nested, foreign = (folder / "scenes" / "map.i3d" for folder in (root, sibling))
+        missing = nested.with_name("missing.i3d")
+        original = pathlib.PurePath.is_relative_to
+
+        def casefolded(path, other) -> bool:
+            """Imitate a lexical comparison that folds case for distinct filesystem names."""
+            return original(pathlib.PurePosixPath(path.as_posix().casefold()), other.as_posix().casefold())
+
+        self.assertTrue(casefolded(foreign, root))
+        with mock.patch.object(pathlib.Path, "is_relative_to", new=casefolded):
+            for path, owned, scene in ((root, True, None), (nested, True, str(nested)),
+                                       (foreign, False, None), (missing, False, None)):
+                with self.subTest(path=path):
+                    self.assertIs(launch.inside(path, root), owned)
+                    self.assertEqual(launch._scene_path(str(path), None, self.home, root), scene)
 
     def test_failed_dependency_sync_blocks_launcher_start(self) -> None:
         """An importable venv with stale or invalidated sync evidence cannot reach server startup."""

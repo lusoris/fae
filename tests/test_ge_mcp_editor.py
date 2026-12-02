@@ -911,6 +911,18 @@ class Wait(Fixture):
             editor.parse_args(["start", "--scene", "x.i3d", "--wait", "1"])
         self.assertEqual(caught.exception.code, 2)
 
+    def test_invalid_wait_masks_home_in_usage_error(self) -> None:
+        """A subparser error keeps its usage and exit status while masking the supplied home path."""
+        err, run = io.StringIO(), Units()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as caught:
+            editor.main(["start", "--scene", str(self.scene), "--wait", f"{self.home}/x"],
+                        environ=self.env, root=self.root, run=run, home=self.home, runtime=self.runtime)
+        self.assertEqual(caught.exception.code, 2)
+        self.assertTrue(err.getvalue().startswith("usage: editor.py start"))
+        self.assertIn("invalid int value: '~/x'", err.getvalue())
+        self.assertNotIn(str(self.home), err.getvalue())
+        self.assertEqual(run.calls, [])
+
     def test_wait_upper_bound_and_overflow_are_usage_errors(self) -> None:
         """--wait MAX_WAIT is accepted; MAX_WAIT + 1 and 1 followed by 400 zeros exit 2 without touching the unit."""
         ok_args = editor.parse_args(["start", "--scene", "x.i3d", "--wait", str(editor.MAX_WAIT)])
@@ -1092,6 +1104,35 @@ class Wait(Fixture):
             [(argv[:3], timeout) for argv, timeout in run_fail.calls],
             failed_start_calls(),
         )
+
+    def test_stalled_post_arm_script_hash_times_out_and_stops(self) -> None:
+        """A stalled hash after readiness consumes only the remaining wait and still sends stop."""
+        if self.no_symlink is not None:
+            self.skipTest(self.no_symlink)
+        self.install()
+        run = Units()
+        entered, stalled = threading.Event(), threading.Event()
+        real = editor.installed_state
+
+        def verify(appdata, pin):
+            """Keep the pre-start hash normal and stall only the installed check after arming."""
+            if run.active:
+                entered.set()
+                stalled.wait(timeout=4)
+                return editor.INSTALLED
+            return real(appdata, pin)
+
+        sleeper = Sleeper(self.log, NEW_ARMED)
+        with mock.patch.object(editor, "installed_state", side_effect=verify):
+            rc, report = self.main(["start", "--scene", str(self.scene), "--wait", "2"], run=run, sleep=sleeper)
+        self.assertTrue(entered.is_set())
+        self.assertEqual(rc, 1)
+        self.assertEqual(
+            report["error"],
+            f"the --wait budget ran out during the installed script check; pass a longer --wait; {editor.UNIT} stopped",
+        )
+        self.assertEqual(run.heads()[-2:], ["systemctl --user stop", "systemctl --user is-active"])
+        self.assertFalse(run.active)
 
     def test_start_polls_again_before_two_second_deadline(self) -> None:
         """An arm at 0.2 s is observed at 1 s, leaving 1 s for each readiness query."""
