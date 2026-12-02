@@ -341,13 +341,14 @@ class LaneBriefPolicyTest(unittest.TestCase):
         self.assertEqual(policy_verdict(policy, at_cap), (0, []))
         over_cap = at_cap + "\n"
         self.assertEqual(len(over_cap.splitlines()), 10_001)
-        with self.assertRaisesRegex(ValueError, r"^brief line count 10001 exceeds 10000$"):
+        with self.assertRaises(ValueError) as raised:
             policy_verdict(policy, over_cap)
+        self.assertEqual(str(raised.exception), "brief line count 10001 exceeds 10000")
 
     def test_isolated_mode_module_vs_discover_claim(self) -> None:
         """Negative and positive subprocess replay of `python3 -I` module failure vs `discover -s tests`."""
         module_run = subprocess.run(
-            [sys.executable, "-I", "-B", "-m", "unittest", "tests.tool_loader"],
+            [sys.executable, "-I", "-S", "-B", "-m", "unittest", "tests.tool_loader"],
             cwd=ROOT,
             capture_output=True,
             text=True,

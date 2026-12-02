@@ -5,7 +5,8 @@
 # `python3 -I -m unittest tests.<name>` cannot import the repository's
 # test module: Python reports "No module named 'tests'", or
 # "No module named 'tests.<name>'" when another `tests` package is
-# installed. Impl and fix briefs must run the suite in the discover form.
+# installed, and runs that package's module instead when it holds one of
+# the same name. Impl and fix briefs must run the suite in the discover form.
 required_by_stage:
   impl:
     - "-m unittest discover -s tests"
