@@ -1,4 +1,4 @@
-# Fixture: brief with task header on line 21
+# Fixture: A fix header on line 21 is beyond the task window and the brief is refused.
 
 Preamble line 03.
 Preamble line 04.

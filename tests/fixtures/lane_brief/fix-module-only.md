@@ -1,4 +1,4 @@
-# Fixture: fix brief with module-form runner only. The task header intentionally omits the space after the colon.
+# Fixture: A no-space fix header still selects fix and rejects a module-only command.
 
 task:fix
 label: fixture-fix-module-only

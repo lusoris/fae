@@ -1,4 +1,4 @@
-# Fixture: impl brief with discover runner
+# Fixture: An impl brief with the discover-form command must pass.
 
 task: impl
 label: fixture-impl-discover

@@ -1,4 +1,4 @@
-# Fixture: fix brief with near-miss discover strings
+# Fixture: A fix brief still requires discovery when the command has a singular directory or an extra space.
 
 task: fix
 label: fixture-fix-near-miss

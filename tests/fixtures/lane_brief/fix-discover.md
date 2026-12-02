@@ -1,4 +1,4 @@
-# Fixture: fix brief with discover runner
+# Fixture: A fix brief with the discover-form command must pass.
 
 task: fix
 label: fixture-fix-discover

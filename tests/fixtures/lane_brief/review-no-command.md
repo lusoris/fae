@@ -1,4 +1,4 @@
-# Fixture: review brief without a test runner command
+# Fixture: A review brief passes without a test runner command.
 
 task: review
 label: fixture-review-no-command

@@ -20,6 +20,7 @@ import sys
 import tempfile
 import unittest
 from collections.abc import Callable, Mapping, Sequence
+from types import MappingProxyType
 from unittest import mock
 
 try:
@@ -70,7 +71,7 @@ SITE_DISABLED_HINT = (
 )
 MODULE_IMPORT_ERROR_RE = re.compile(
     rf"^ModuleNotFoundError: No module named '(?:{re.escape(MODULE_FORM_NAME.partition('.')[0])}"
-    rf"|{re.escape(MODULE_FORM_NAME)})'(?:{re.escape(SITE_DISABLED_HINT)})?$",
+    rf"|{re.escape(MODULE_FORM_NAME)})'(?:{re.escape(SITE_DISABLED_HINT)})?(?:\n(?s:.*))?\Z",
     re.MULTILINE,
 )
 
@@ -284,7 +285,7 @@ class LaneBriefPolicyTest(unittest.TestCase):
         )
 
     def test_policy_size_cap_is_65536_bytes(self) -> None:
-        """Load a policy at 65,536 bytes and refuse the same policy with one extra comment byte."""
+        """Load a 65,536-byte policy and read one extra byte to detect overflow."""
         policy = (
             "required_by_stage:\n"
             f"  impl: ['{DISCOVER_SNIPPET}']\n"
@@ -306,6 +307,9 @@ class LaneBriefPolicyTest(unittest.TestCase):
             with self.assertRaises(ValueError) as raised:
                 load_policy(path)
             self.assertEqual(str(raised.exception), f"{path}: size exceeds 65536 bytes")
+            with mock.patch.object(pathlib.Path, "open", mock.mock_open(read_data=policy)) as opened:
+                self.assertEqual(load_policy(path), expected)
+            opened.return_value.read.assert_called_once_with(65_537)
 
     def test_policy_size_cap_counts_utf8_bytes(self) -> None:
         """Count the cap in UTF-8 bytes: a two-byte comment at 65,536 bytes loads, one more byte is refused."""
@@ -335,7 +339,7 @@ class LaneBriefPolicyTest(unittest.TestCase):
             self.assertEqual(str(raised.exception), f"{path}: size exceeds 65536 bytes")
 
     def test_policy_shape_and_loader_refuse_planted_defects(self) -> None:
-        """Refuse malformed policies, including invalid stage entries, and report missing PyYAML."""
+        """Refuse malformed schema values and YAML roots, and distinguish missing-PyYAML outcomes."""
         stages = {"impl": [DISCOVER_SNIPPET], "fix": [DISCOVER_SNIPPET]}
         planted_bad_policies: tuple[object, ...] = (
             None,
@@ -367,6 +371,56 @@ class LaneBriefPolicyTest(unittest.TestCase):
         with mock.patch.object(sys.modules[__name__], "yaml", None):
             self.assertEqual(_missing_yaml_outcome(LaneBriefPolicyTest.setUpClass), MISSING_YAML)
             self.assertEqual(_missing_yaml_outcome(load_policy), MISSING_YAML)
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "policy.yaml"
+            path.write_text("[]\n", encoding="utf-8")
+            with self.assertRaises(AssertionError) as raised:
+                load_policy(path)
+            self.assertEqual(str(raised.exception), f"{path}: expected YAML mapping at root, got list")
+        skipped = mock.Mock(side_effect=unittest.SkipTest("planted missing-YAML skip"))
+        try:
+            skip_outcome = _missing_yaml_outcome(skipped)
+        except unittest.SkipTest as exc:
+            self.fail(f"missing-YAML helper propagated SkipTest: {exc}")
+        self.assertEqual(skip_outcome, "skipped: planted missing-YAML skip")
+        self.assertEqual(_missing_yaml_outcome(dict), "returned without an error")
+
+    def test_policy_shape_faults_preserve_types_and_order(self) -> None:
+        """Refuse mapping proxies, tuple lists, empty stage lists, and discover prefixes with suffixes."""
+        stages = {"impl": [DISCOVER_SNIPPET], "fix": [DISCOVER_SNIPPET]}
+        trailing_snippet = [DISCOVER_SNIPPET + "x"]
+        for case, policy, expected in (
+            (
+                "root mapping proxy",
+                MappingProxyType({"required_by_stage": stages}),
+                ["policy root must be a dict, got mappingproxy"],
+            ),
+            (
+                "stages mapping proxy",
+                {"required_by_stage": MappingProxyType(stages)},
+                ["required_by_stage must be a dict, got mappingproxy"],
+            ),
+            (
+                "tuple and empty stage lists",
+                {"required_by_stage": {"fix": [], "impl": (DISCOVER_SNIPPET,)}},
+                [
+                    "required_by_stage.impl must be a non-empty bounded list",
+                    "required_by_stage.fix must be a non-empty bounded list",
+                ],
+            ),
+            (
+                "discover prefix only",
+                {"required_by_stage": dict(stages, fix=trailing_snippet)},
+                [f"required_by_stage.fix must hold {DISCOVER_SNIPPET!r}, got {trailing_snippet!r}"],
+            ),
+            (
+                "tuple stub list",
+                {"required_by_stage": stages, "credential_stub_tests": ("tests.test_x",)},
+                ["credential_stub_tests must be a list of at most 32 entries"],
+            ),
+        ):
+            with self.subTest(case=case):
+                self.assertEqual(policy_shape_faults(policy), expected)
 
     def test_policy_shape_accepts_optional_credential_stub_tests(self) -> None:
         """Positive and boundary replay: the launcher's optional `credential_stub_tests` list passes the shape check."""
@@ -396,7 +450,7 @@ class LaneBriefPolicyTest(unittest.TestCase):
                 self.assertEqual((rc, missing), (expected_rc, list(expected_missing)))
 
     def test_boundary_fixtures_and_verdict_edge_cases(self) -> None:
-        """Boundary replay of the 20-line stage window, whole-brief search, near misses, and missing-item order."""
+        """Replay the stage window, whole-brief search, near misses, missing-item order, and case sensitivity."""
         late_lines = _read_bounded_text(FIXTURES_DIR / "fix-discover-late.md", MAX_BRIEF_BYTES).splitlines()
         self.assertNotIn(DISCOVER_SNIPPET, "\n".join(late_lines[:STAGE_SCAN_LINES]))
         self.assertIn(DISCOVER_SNIPPET, "\n".join(late_lines[STAGE_SCAN_LINES:]))
@@ -422,6 +476,20 @@ class LaneBriefPolicyTest(unittest.TestCase):
             (1, ["first-token", "third-token"]),
         )
         self.assertEqual(policy_verdict({}, "no task header anywhere\n"), (0, []))
+        self.assertEqual(policy_verdict({"required_by_stage": {}}, "no task header anywhere\n"), (0, []))
+        self.assertEqual(policy_verdict(ordered_policy, "task: FIX\n"), (0, []))
+
+    def test_policy_verdict_rejects_malformed_requirements(self) -> None:
+        """Report exact diagnostics for a non-mapping stage table, a non-sequence, or a non-string entry."""
+        for stages, expected in (
+            ([], "required_by_stage must be a mapping, got list"),
+            ({"fix": DISCOVER_SNIPPET}, "required_by_stage['fix'] must be a list or tuple"),
+            ({"fix": [1]}, "required_by_stage['fix'] entry must be str, got int"),
+        ):
+            with self.subTest(stages=stages):
+                with self.assertRaises(ValueError) as raised:
+                    policy_verdict({"required_by_stage": stages}, "task: fix\n")
+                self.assertEqual(str(raised.exception), expected)
 
     def test_stage_entry_cap_is_64_entries(self) -> None:
         """Boundary replay of the stage list cap with literal counts: 64 entries pass, 65 are refused."""
@@ -447,7 +515,7 @@ class LaneBriefPolicyTest(unittest.TestCase):
         self.assertEqual(policy_verdict(policy, at_cap), (0, []))
         for over_cap in (at_cap + "a", header + "\u00e9" * 524_288):
             with self.subTest(utf8_bytes=len(over_cap.encode("utf-8"))):
-                with self.assertRaisesRegex(ValueError, "brief exceeds 1048576 bytes"):
+                with self.assertRaisesRegex(ValueError, r"\Abrief exceeds 1048576 bytes\Z"):
                     policy_verdict(policy, over_cap)
 
     def test_brief_line_cap_is_10000_lines(self) -> None:
@@ -489,20 +557,26 @@ class LaneBriefPolicyTest(unittest.TestCase):
             check=False,
         )
         self.assertEqual(discover_run.returncode, 0, discover_run.stderr)
-        self.assertRegex(discover_run.stderr, r"(?m)^Ran 1 test in ")
+        self.assertRegex(discover_run.stderr, r"(?m)^Ran 1 test in [^\n]*(?:\n(?s:.*))?\Z")
 
     def test_module_form_name_checks_repository_file(self) -> None:
-        """Derive the name for the real module and reject a typo with an exact diagnostic."""
+        """Preserve dotted stems and reject missing paths and directories with exact diagnostics."""
         self.assertEqual(_checked_module_name(MODULE_FORM_PATH), "tests.tool_loader")
+        nested_path = pathlib.PurePosixPath("tests/helpers/module.part.py")
+        self.assertEqual(_dotted_module_name(nested_path), "tests.helpers.module.part")
         with self.assertRaises(AssertionError) as raised:
             _checked_module_name(pathlib.PurePosixPath("tests/tool_lodaer.py"))
         self.assertEqual(str(raised.exception), "tests/tool_lodaer.py: expected a repository module file")
+        with self.assertRaises(AssertionError) as raised:
+            _checked_module_name(pathlib.PurePosixPath("tests"))
+        self.assertEqual(str(raised.exception), "tests: expected a repository module file")
 
     def test_module_import_error_accepts_either_missing_module(self) -> None:
-        """Replay both Python import failures, including when another `tests` package exists."""
+        """Match both missing module names at the start of their diagnostic line."""
         self.assertRegex("ModuleNotFoundError: No module named 'tests'\n", MODULE_IMPORT_ERROR_RE)
         self.assertRegex("ModuleNotFoundError: No module named 'tests.tool_loader'\n", MODULE_IMPORT_ERROR_RE)
         self.assertNotRegex("ModuleNotFoundError: No module named 'tests.other'\n", MODULE_IMPORT_ERROR_RE)
+        self.assertNotRegex("Prefix ModuleNotFoundError: No module named 'tests'\n", MODULE_IMPORT_ERROR_RE)
 
     def test_module_import_error_accepts_site_disabled_hint(self) -> None:
         """Accept the Python 3.15 `-S` hint after either module name, and nothing else after the name."""
@@ -529,15 +603,29 @@ class LaneBriefPolicyTest(unittest.TestCase):
             self.assertEqual(resolve_checker(str(checker)), checker)
             for raw in ("", str(missing), str(folder)):
                 with self.subTest(raw=raw):
-                    with self.assertRaisesRegex(AssertionError, re.escape(f"{CHECKER_ENV}={raw!r}")):
+                    message = f"{CHECKER_ENV}={raw!r} must name a regular file"
+                    with self.assertRaisesRegex(AssertionError, rf"\A{re.escape(message)}\Z"):
                         resolve_checker(raw)
+            with mock.patch.object(pathlib.Path, "absolute", return_value=checker):
+                message = f"{CHECKER_ENV}='' must name a regular file"
+                with self.assertRaisesRegex(AssertionError, rf"\A{re.escape(message)}\Z"):
+                    resolve_checker("")
 
     def test_checker_captures_invalid_utf8_as_bytes(self) -> None:
-        """A checker's non-UTF-8 diagnostics preserve its return code and raw output."""
+        """Run the checker with the required arguments and preserve its status and non-UTF-8 output."""
         with tempfile.TemporaryDirectory() as directory:
             checker = pathlib.Path(directory) / "checker.py"
             checker.write_text("import sys\nsys.stderr.buffer.write(b'\\xff')\nraise SystemExit(2)\n", encoding="utf-8")
-            result = _run_checker(checker, FIXTURES_DIR / "fix-task-line-21.md")
+            brief = FIXTURES_DIR / "fix-task-line-21.md"
+            with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
+                result = _run_checker(checker, brief)
+            run.assert_called_once_with(
+                [sys.executable, "-I", "-B", str(checker), "required", str(brief), str(ROOT)],
+                cwd=ROOT,
+                capture_output=True,
+                timeout=60,
+                check=False,
+            )
         self.assertEqual(result.returncode, 2)
         self.assertEqual(result.stderr, b"\xff")
 
@@ -583,11 +671,14 @@ class LaneBriefPolicyTest(unittest.TestCase):
         self.assertEqual(faults, [])
 
     def test_launcher_replay_requires_exact_missing_lines(self) -> None:
-        """Reject rc-1 output with a missing final newline, duplicated lines, or incorrect text."""
-        for case, output in (
-            ("missing newline", "print(*missing, sep='\\n', end='')"),
-            ("duplicated lines", "print(*missing, *missing, sep='\\n')"),
-            ("wrong text", "print('wrong requirement')"),
+        """Reject rc-1 output with a missing newline, duplicate lines, or wrong text of either length."""
+        expected_line = (DISCOVER_SNIPPET + "\n").encode()
+        wrong_text = "?" * len(DISCOVER_SNIPPET)
+        for case, output, stdout in (
+            ("missing newline", "print(*missing, sep='\\n', end='')", expected_line[:-1]),
+            ("duplicated lines", "print(*missing, *missing, sep='\\n')", expected_line * 2),
+            ("wrong text", "print('wrong requirement')", b"wrong requirement\n"),
+            ("same-length wrong text", f"print({wrong_text!r})", (wrong_text + "\n").encode()),
         ):
             with self.subTest(case=case):
                 faults = self._stub_checker_faults(
@@ -597,6 +688,10 @@ class LaneBriefPolicyTest(unittest.TestCase):
                 self.assertEqual(
                     [fault.partition(":")[0] for fault in faults],
                     [name for name, rc, _ in FIXTURE_CASES if rc == 1],
+                )
+                self.assertEqual(
+                    faults,
+                    [f"{name}: rc=1 stdout={stdout!r} stderr=b''" for name, rc, _ in FIXTURE_CASES if rc == 1],
                 )
 
     def test_launcher_replay_isolates_each_output_check(self) -> None:

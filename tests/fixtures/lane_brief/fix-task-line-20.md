@@ -1,4 +1,4 @@
-# Fixture: brief with task header on line 20
+# Fixture: A fix header on line 20 is within the task window and its discover command passes.
 
 Preamble line 03.
 Preamble line 04.

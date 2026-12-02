@@ -1,4 +1,4 @@
-# Fixture: fix brief with discover runner after line 20
+# Fixture: A fix brief satisfies discovery with a command after the 20-line task window.
 
 task: fix
 label: fixture-fix-discover-late

@@ -1,4 +1,4 @@
-# Fixture: review brief whose second task header names fix
+# Fixture: An indented review header wins over a later fix header and needs no command.
 
   task: review
 task: fix
