@@ -79,9 +79,9 @@ observed before reading. Git can write more than the read byte bound before it e
 A Git descendant that keeps the output descriptor can still change bytes in place before
 the read or write after the second size check, and enumeration rejects a difference between
 the sizes observed by the two checks.
-On OSError, ValueError or a wait timeout from waiting, getting the output descriptor,
-checking sizes, reading the output, or parsing paths, the worker attempts to kill Git,
-then waits within the cleanup bound if the kill call returns. Closing the output file
+The worker handles OSError, ValueError and wait timeouts from the initial wait through
+the size recheck by calling kill(), then wait() with a cleanup timeout if kill() returns.
+Git has already exited when the size recheck detects a change. Closing the output file
 is outside that handler.
 
 Oracle (Python stdlib re documentation): '$' matches the end of the string OR just before
@@ -1426,10 +1426,21 @@ class GitCommandTests(unittest.TestCase):
         self.assertEqual(reads.call_args_list, [mock.call(fd, len(payload), 0), mock.call(fd, len(first), len(first))])
 
     def test_git_rejects_output_growth_before_first_read(self) -> None:
-        """An at-cap path passes unchanged and is refused after a one-byte or whole-path append."""
+        """An unchanged at-cap path passes.
+
+        A one-byte or whole-path append is refused. The handler calls kill() and
+        wait() after Git has exited.
+        """
         payload = b"a.py\0"
         popen = subprocess.Popen
         pread = os.pread
+        kill = popen.kill
+
+        def kill_after_exit(process: subprocess.Popen[bytes]) -> None:
+            """Check Git's exit status before calling the real kill()."""
+            self.assertEqual(process.returncode, 0)
+            kill(process)
+
         for suffix in (b"", b"x", b"b.py\0"):
             with self.subTest(suffix=suffix), tempfile.TemporaryFile(buffering=0) as output:
                 fd = output.fileno()
@@ -1446,7 +1457,7 @@ class GitCommandTests(unittest.TestCase):
                     mock.patch.object(tempfile, "TemporaryFile", return_value=output),
                     mock.patch.object(os, "pread", side_effect=append_before_read) as reads,
                     mock.patch.object(popen, "wait", autospec=True, side_effect=popen.wait) as waits,
-                    mock.patch.object(popen, "kill", autospec=True, side_effect=popen.kill) as kills,
+                    mock.patch.object(popen, "kill", autospec=True, side_effect=kill_after_exit) as kills,
                 ):
                     if suffix:
                         with self.assertRaises(ValueError) as ctx:
@@ -1465,6 +1476,39 @@ class GitCommandTests(unittest.TestCase):
                 else:
                     kills.assert_not_called()
                 self.assertEqual(waits.call_args_list, expected_waits)
+
+    def test_git_rejects_output_resize_during_path_parsing(self) -> None:
+        """Reject one-byte growth or shrinkage before the parser returns and accept an unchanged size."""
+        payload = b"a.py\0"
+        parse_paths = read_tracked_paths
+        for size in (len(payload) - 1, len(payload), len(payload) + 1):
+            with self.subTest(size=size), tempfile.TemporaryFile(buffering=0) as output:
+                self.assertEqual(output.write(payload), len(payload))
+                process = mock.Mock()
+                process.wait.return_value = 0
+
+                def resize_before_return(data: bytes) -> list[str]:
+                    """Parse the original bytes with the real parser, then resize the file before returning."""
+                    paths = parse_paths(data)
+                    output.truncate(size)
+                    return paths
+
+                parser = mock.Mock(side_effect=resize_before_return)
+                with (
+                    mock.patch.dict(globals(), {"read_tracked_paths": parser}),
+                    mock.patch.object(tempfile, "TemporaryFile", return_value=output),
+                    mock.patch.object(subprocess, "Popen", return_value=process),
+                ):
+                    expected_calls = [mock.call.wait(timeout=10.0)]
+                    if size == len(payload):
+                        self.assertEqual(tracked_python_paths(ROOT, 10.0, clock=lambda: 0.0), ["a.py"])
+                    else:
+                        with self.assertRaises(ValueError) as ctx:
+                            tracked_python_paths(ROOT, 10.0, clock=lambda: 0.0)
+                        self.assertEqual(str(ctx.exception), "tracked Python path output changed size")
+                        expected_calls.extend((mock.call.kill(), mock.call.wait(timeout=WORKER_REAP_SECONDS)))
+                parser.assert_called_once_with(payload)
+                self.assertEqual(process.mock_calls, expected_calls)
 
     def test_git_compares_raw_output_sizes(self) -> None:
         """With the parser stubbed, compare raw sizes even where the read bound truncates output."""
@@ -2319,7 +2363,9 @@ class ScanWorkerTests(unittest.TestCase):
         return json.loads(result.stdout)
 
     def test_tracked_python_paths_ignore_inherited_git_environment(self) -> None:
-        """Always enumerate A despite inherited Git settings pointing to B or no settings beyond PATH."""
+        """Enumerate A despite inherited Git overrides and use the default path when PATH is absent."""
+        self.enterContext(mock.patch.object(os, "environ", os.environ.copy()))
+        os.environ.pop("PATH", None)
         env = self.git_fixture_environment()
         with tempfile.TemporaryDirectory() as tmp:
             a, b = pathlib.Path(tmp) / "a", pathlib.Path(tmp) / "b"
@@ -2343,10 +2389,12 @@ class ScanWorkerTests(unittest.TestCase):
                     mock.patch.dict(os.environ, {**env, **overrides}, clear=True),
                 ):
                     self.assertEqual(tracked_python_paths(a, time.monotonic() + SCAN_DEADLINE_SECONDS), ["a.py"])
-            self.assertEqual(self.list_fixture_paths(a, {"PATH": env["PATH"]}), ["a.py"])
+            self.assertEqual(self.list_fixture_paths(a, {"PATH": env.get("PATH", os.defpath)}), ["a.py"])
 
     def test_tracked_python_paths_ignore_malformed_user_config(self) -> None:
-        """Validate malformed fixture configs and enumerate with each user config location planted."""
+        """Use the default path when PATH is absent and enumerate despite each malformed config."""
+        self.enterContext(mock.patch.object(os, "environ", os.environ.copy()))
+        os.environ.pop("PATH", None)
         env = self.git_fixture_environment()
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
@@ -2361,7 +2409,7 @@ class ScanWorkerTests(unittest.TestCase):
             self.run_fixture_git(root, env, "add", "--force", "--", "a.py")
             cases = (("HOME", home), ("XDG_CONFIG_HOME", xdg), ("USERPROFILE", home))
             for setting, directory in cases:  # Bounded by three user config location variables.
-                parent = {"PATH": env["PATH"], setting: str(directory)}
+                parent = {"PATH": env.get("PATH", os.defpath), setting: str(directory)}
                 with self.subTest(setting=setting), mock.patch.dict(os.environ, parent, clear=True):
                     control = dict(os.environ)
                     if setting == "USERPROFILE" and os.name != "nt":
@@ -2410,9 +2458,13 @@ class ScanWorkerTests(unittest.TestCase):
         self.assertEqual(scan_paths(root, paths), ([f"{name}:1: {FINDING_MESSAGE}"], []))
 
     def test_tracked_python_path_enumeration_includes_nested_files(self) -> None:
-        """List nested Python files under each pathspec setting and apply an exact '.py' suffix."""
+        """List nested paths under each pathspec setting and retain only exact '.py' suffixes.
+
+        The repository scan reports the finding in the final tracked path and ignores
+        the finding in the untracked path.
+        """
         env = self.git_fixture_environment()
-        tracked = ("pkg/sub/a.py", "top.py", "notes.txt")
+        tracked = ("pkg/sub/a.py", "top.py", "notes.txt", "z.py")
         suffix_cases = (".py", "x.PY", "py")
         pathspec_settings = (
             "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
@@ -2424,16 +2476,22 @@ class ScanWorkerTests(unittest.TestCase):
             (xdg / "git/ignore").write_text("notes.txt\n", encoding="utf-8")
             env["XDG_CONFIG_HOME"] = str(xdg)
             (root / "pkg/sub").mkdir(parents=True)
-            for name in (*tracked, *suffix_cases, "pkg/sub/b.py"):  # Bounded by the seven fixture paths.
+            for name in (*tracked, *suffix_cases):  # Bounded by the seven fixture paths.
                 (root / name).touch()
+            source = f'pattern = r"a{DOLLAR}"\n'
+            (root / "pkg/sub/b.py").write_text(source, encoding="utf-8")
+            (root / "z.py").write_text(source, encoding="utf-8")
             self.run_fixture_git(root, env, "init", "-q", "--template=")
 
             self.run_fixture_git(root, env, "add", "--force", "--", *tracked)
             for setting in pathspec_settings:  # Bounded by the four pathspec settings.
                 with self.subTest(setting=setting):
-                    self.assertEqual(self.list_fixture_paths(root, {**env, setting: "1"}), ["pkg/sub/a.py", "top.py"])
+                    self.assertEqual(
+                        self.list_fixture_paths(root, {**env, setting: "1"}), ["pkg/sub/a.py", "top.py", "z.py"],
+                    )
             self.run_fixture_git(root, env, "add", "--", *suffix_cases)
-            self.assertEqual(self.list_fixture_paths(root, env), [".py", "pkg/sub/a.py", "top.py"])
+            self.assertEqual(self.list_fixture_paths(root, env), [".py", "pkg/sub/a.py", "top.py", "z.py"])
+            self.assertEqual(scan_repository(root), ([f"z.py:1: {FINDING_MESSAGE}"], []))
 
     def test_failed_worker_reports_status_and_leaves_group_member(self) -> None:
         """A failed leader reports its status and leaves its surviving group member alone."""
