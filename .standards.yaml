@@ -40,11 +40,6 @@ exceptions:
     expires: "2027-02-28"
     category: D
   - rule: declared-linters
-    tool: gitleaks
-    reason: adoption scaffolds no CI job for gitleaks declared by facet "security:high"; run it in a workflow, or remove this entry
-    expires: "2027-02-28"
-    category: D
-  - rule: declared-linters
     tool: semgrep
     reason: adoption scaffolds no CI job for semgrep declared by profile "template-seed", facet "agent:sandboxed"; run it in a workflow, or remove this entry
     expires: "2027-02-28"

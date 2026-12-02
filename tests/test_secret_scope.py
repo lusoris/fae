@@ -5,20 +5,31 @@
 A HISS-12 entry in .standards.yaml matches on path and rule id only (or on a commit-bound fingerprint that a squash
 merge invalidates), excusing every finding of that rule in the file instead of one known non-secret digest (PR 12,
 Sourcery review 6111260304). Every secret exception therefore lives in .gitleaks.toml under [[allowlists]] with
-[extend] useDefault = true, condition = "AND", targetRules, anchored literal paths, anchored 64-hex sha256 value
-regexes, and a MEL category, entry date and non-expired expiry date in description; .standards.yaml carries no
-HISS-12 text. Planted configurations and the pre-fix HISS-12 block verify each refusal.
+[extend] useDefault = true, condition = "AND", single-entry targetRules, anchored literal paths and anchored 64-hex
+sha256 value regexes, plus a MEL category, non-future entry date and non-expired expiry date in description;
+.standards.yaml carries no HISS-12 text. Temporary replay fixtures verify gitleaks dir behavior, and workflow checks
+verify .github/workflows/secrets.yml runs these checks before scanning git history.
 """
 
 import datetime
+import json
+import os
 import pathlib
 import re
+import shutil
+import subprocess
+import tempfile
 import tomllib
 import unittest
+from unittest import mock
+
+from test_required_triggers import RULESET, group_faults, ruleset_targets, trigger_faults
+from test_workflow_pins import MAX_LINES, pin_faults
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 GITLEAKS_PATH = ROOT / ".gitleaks.toml"
 STANDARDS_PATH = ROOT / ".standards.yaml"
+SECRETS_WORKFLOW_PATH = ROOT / ".github" / "workflows" / "secrets.yml"
 
 INTERVALS = {"B": 3, "C": 10, "D": 120}
 ALLOWED_TOP_KEYS = frozenset({"title", "extend", "allowlists"})
@@ -36,13 +47,38 @@ STANDARDS_HISS12_FAULT = (
     "fingerprint entry binds one commit"
 )
 MAX_ALLOWLISTS = 64
-MAX_PATTERNS = 64
 MAX_KEYS = 32
 
 PLANTED_DIGEST = "a" * 64
 VALID_PATH = r"^research/v0\.48/manifest\.json$"
 VALID_DESCRIPTION = "manifest sha256 digest | category: D | entered: 2026-11-30 | expires: 2027-03-30"
 TODAY_SAMPLE = datetime.date(2026, 12, 1)
+MANIFEST_REL_PATH = "research/v0.48/manifest.json"
+OTHER_REL_PATH = "research/v0.48/other.json"
+MANIFEST_MEMBER_PARTS = ("research", "18-runtime-" + "api-evidence.md")
+KNOWN_DIGEST_PARTS = (
+    "400aea6836fece0546df03877029e5c4",
+    "6b3d50b651f77e05c89afd76be67f508",
+)
+OTHER_DIGEST_PARTS = (
+    "500aea6836fece0546df03877029e5c4",
+    "6b3d50b651f77e05c89afd76be67f508",
+)
+PLANTED_VALUE_CHUNKS = ("zx9Qm7Lp", "4vBn8kRt", "2wYc6hJf", "3gDs5pWz")
+GITLEAKS_TIMEOUT_S = 120
+GITLEAKS_INSTALL_HINT = (
+    "gitleaks not on PATH; install with mise use --global gitleaks@8.30.1 "
+    "or the gitleaks v8.30.1 release archive binary"
+)
+HEX64_VALUE = re.compile(r"\b[0-9a-f]{64}\b")
+SCOPE_STEP_CMD = "python3 -I -B -m unittest discover -s tests -p 'test_secret_scope.py'"
+SCAN_STEP_CMD = "gitleaks git --config .gitleaks.toml --redact --exit-code 1 --no-banner ."
+INSTALL_STEP_MARKERS = (
+    "gitleaks_8.30.1_linux_x64.tar.gz",
+    "gitleaks_8.30.1_checksums.txt",
+    "sha256sum -c",
+    "GITHUB_PATH",
+)
 DELETED_HISS12_ENTRY = (
     "  - rule: HISS-12\n"
     "    path: research/v0.48/manifest.json\n"
@@ -75,18 +111,17 @@ def is_sha256_regex(pattern: str) -> bool:
 
 
 def string_list_faults(item: dict, index: int, key: str, check, requirement: str) -> list[str]:
-    """Return the faults of a required non-empty list of strings on allowlists[index]."""
+    """Return the faults of a required single-entry string list on allowlists[index]."""
     where = f"allowlists[{index}].{key}"
     values = item.get(key)
-    if not isinstance(values, list) or not values:
-        return [f"{where}: must be a non-empty list ({requirement})"]
-    if len(values) > MAX_PATTERNS:
-        return [f"{where}: {len(values)} entries exceed bound of {MAX_PATTERNS}"]
-    return [
-        f"{where}: invalid entry {entry!r} ({requirement})"
-        for entry in values
-        if not isinstance(entry, str) or not check(entry)
-    ]
+    if not isinstance(values, list):
+        return [f"{where}: must be a single-entry list ({requirement}), got {type(values).__name__}"]
+    if len(values) != 1:
+        return [f"{where}: must hold exactly 1 entry ({requirement}), got {len(values)}"]
+    entry = values[0]
+    if not isinstance(entry, str) or not check(entry):
+        return [f"{where}: invalid entry {entry!r} ({requirement})"]
+    return []
 
 
 def description_faults(value: object, index: int, today: datetime.date) -> list[str]:
@@ -113,6 +148,8 @@ def description_faults(value: object, index: int, today: datetime.date) -> list[
             )
     elif expires <= entered:
         faults.append(f"{where}: category A expires {expires} must be after entered {entered}")
+    if entered > today:
+        faults.append(f"{where}: entered {entered} is after today {today}")
     if expires < today:
         faults.append(f"{where}: expired on {expires} (today is {today})")
     return faults
@@ -354,6 +391,305 @@ class SecretScopeTests(unittest.TestCase):
                 escaped = f"^{re.escape(literal)}$"
                 self.assertEqual(allowlist_faults(valid_config([valid_item(description=desc, paths=[escaped])]),
                                                   TODAY_SAMPLE), [])
+
+    def test_single_entry_scope_lists_pass(self) -> None:
+        """An allow-list item with exactly one targetRules, one paths and one regexes entry passes."""
+        item = valid_item()
+        self.assertEqual(len(item["targetRules"]), 1)
+        self.assertEqual(len(item["paths"]), 1)
+        self.assertEqual(len(item["regexes"]), 1)
+        self.assertEqual(allowlist_faults(valid_config([item]), TODAY_SAMPLE), [])
+
+    def test_empty_scope_lists_are_refused(self) -> None:
+        """An empty or non-list paths, targetRules or regexes field gives one fault naming the key."""
+        for key in ("paths", "targetRules", "regexes"):
+            with self.subTest(key=key):
+                faults = allowlist_faults(valid_config([valid_item(**{key: []})]), TODAY_SAMPLE)
+                self.assertEqual(len(faults), 1, faults)
+                self.assertIn(f"allowlists[0].{key}", faults[0])
+                self.assertIn("got 0", faults[0])
+        scalar_faults = allowlist_faults(valid_config([valid_item(paths=VALID_PATH)]), TODAY_SAMPLE)
+        self.assertEqual(len(scalar_faults), 1, scalar_faults)
+        self.assertIn("allowlists[0].paths", scalar_faults[0])
+
+    def test_multiple_paths_rules_or_regexes_are_refused(self) -> None:
+        """Two paths, two targetRules or two regexes each produce one fault naming the key and count 2."""
+        second_path = f"^{re.escape('docs/research/v048-members.tsv')}$"
+        cases = (
+            ("paths", [VALID_PATH, second_path]),
+            ("targetRules", ["generic-api-key", "github-pat"]),
+            ("regexes", [f"^{PLANTED_DIGEST}$", f"^{'b' * 64}$"]),
+        )
+        for key, values in cases:
+            with self.subTest(key=key):
+                faults = allowlist_faults(valid_config([valid_item(**{key: values})]), TODAY_SAMPLE)
+                self.assertEqual(len(faults), 1, faults)
+                self.assertIn(f"allowlists[0].{key}", faults[0])
+                self.assertIn("got 2", faults[0])
+
+    def test_entered_equal_to_today_passes(self) -> None:
+        """An entry whose entered date equals today passes at the boundary."""
+        desc_d = "manifest sha256 digest | category: D | entered: 2026-12-01 | expires: 2027-03-31"
+        desc_a = "manifest sha256 digest | category: A | entered: 2026-12-01 | expires: 2026-12-02"
+        for desc in (desc_d, desc_a):
+            with self.subTest(description=desc):
+                self.assertEqual(allowlist_faults(valid_config([valid_item(description=desc)]), TODAY_SAMPLE), [])
+
+    def test_future_entered_date_is_refused(self) -> None:
+        """An entered date one day after today produces one fault naming the item index and both dates."""
+        future_d = "manifest sha256 digest | category: D | entered: 2026-12-02 | expires: 2027-04-01"
+        faults = allowlist_faults(valid_config([valid_item(description=future_d)]), TODAY_SAMPLE)
+        self.assertEqual(len(faults), 1, faults)
+        self.assertIn("allowlists[0].description", faults[0])
+        self.assertIn("2026-12-02", faults[0])
+        self.assertIn("2026-12-01", faults[0])
+
+        second_faults = allowlist_faults(valid_config([valid_item(), valid_item(description=future_d)]), TODAY_SAMPLE)
+        self.assertEqual(len(second_faults), 1, second_faults)
+        self.assertIn("allowlists[1].description", second_faults[0])
+
+
+def manifest_fixture_text(digest: str) -> str:
+    """Build a minimal JSON object holding the v0.48 manifest line 293 key shape for digest."""
+    member = "/".join(MANIFEST_MEMBER_PARTS)
+    return '{\n    "' + member + '": "' + digest + '"\n}\n'
+
+
+def workflow_steps(lines: list[str]) -> list[str]:
+    """Return the step blocks under `    steps:` of a single-job workflow."""
+    if len(lines) > MAX_LINES:
+        raise ValueError(f"workflow line count {len(lines)} exceeds {MAX_LINES}")
+    steps: list[list[str]] = []
+    in_steps = False
+    for line in lines:
+        if line == "    steps:":
+            in_steps = True
+        elif in_steps and line and not line.startswith("      ") and not line.startswith("#"):
+            break
+        elif in_steps and line.startswith("      - "):
+            steps.append([line])
+        elif in_steps and steps:
+            steps[-1].append(line)
+    return ["\n".join(step) for step in steps]
+
+
+def step_index(steps: list[str], needle: str) -> int | None:
+    """Return the single step index containing needle, or None when absent or duplicated."""
+    if len(steps) > MAX_KEYS:
+        raise ValueError(f"workflow step count {len(steps)} exceeds {MAX_KEYS}")
+    matches = [idx for idx, step in enumerate(steps) if needle in step]
+    return matches[0] if len(matches) == 1 else None
+
+
+def has_all_markers(text: str, markers: tuple[str, ...]) -> bool:
+    """Return True when every marker substring appears in text."""
+    return all(marker in text for marker in markers)
+
+
+def secrets_step_faults(steps: list[str]) -> list[str]:
+    """Return step-content and step-ordering faults for the secrets.yml job steps."""
+    checkout = step_index(steps, "uses: actions/checkout@")
+    install = step_index(steps, "gitleaks_8.30.1_linux_x64.tar.gz")
+    scope = step_index(steps, SCOPE_STEP_CMD)
+    scan = step_index(steps, SCAN_STEP_CMD)
+    faults: list[str] = []
+    if checkout is None or not has_all_markers(steps[checkout], ("fetch-depth: 0", "persist-credentials: false")):
+        faults.append("secrets.yml: checkout step must set fetch-depth: 0 and persist-credentials: false")
+    if install is None or not has_all_markers(steps[install], INSTALL_STEP_MARKERS):
+        faults.append("secrets.yml: install step must fetch v8.30.1 archive and checksums, verify sha256sum -c and set PATH")
+    elif HEX64_VALUE.search(steps[install]) is None:
+        faults.append("secrets.yml: install step must carry the expected 64-hex archive sha256")
+    if scope is None or "FAE_REQUIRE_GITLEAKS: '1'" not in steps[scope]:
+        faults.append("secrets.yml: scope step must run test_secret_scope.py with FAE_REQUIRE_GITLEAKS: '1'")
+    if scan is None:
+        faults.append("secrets.yml: missing full-history gitleaks git step")
+    order = (checkout, install, scope, scan)
+    if None not in order and list(order) != sorted(order):
+        faults.append(f"secrets.yml: step order must be checkout < install < scope < scan, got {order}")
+    return faults
+
+
+def secrets_workflow_faults(text: str, branches: list[str]) -> list[str]:
+    """Return faults when secrets.yml misses triggers, pins, checksum verification or pre-scan expiry enforcement."""
+    lines = text.splitlines()
+    if len(lines) > MAX_LINES:
+        return [f"secrets.yml: {len(lines)} lines exceed bound of {MAX_LINES}"]
+    faults = trigger_faults(text, branches, "secrets.yml") + group_faults(text, "secrets.yml")
+    pins, pin_count = pin_faults(text, ".github/workflows/secrets.yml")
+    faults.extend(pins)
+    if pin_count < 1:
+        faults.append("secrets.yml: holds no pinned uses: line")
+    for required in ("permissions: {}", "    runs-on: ubuntu-24.04", "      contents: read"):
+        if required not in lines:
+            faults.append(f"secrets.yml: missing `{required.strip()}`")
+    faults.extend(secrets_step_faults(workflow_steps(lines)))
+    return faults
+
+
+class GitleaksReplayTests(unittest.TestCase):
+    """Replay tests that run gitleaks dir against temporary fixtures with the repository .gitleaks.toml."""
+
+    def resolve_gitleaks(self) -> str:
+        """Return the gitleaks binary on PATH, skipping unless FAE_REQUIRE_GITLEAKS=1 demands failure."""
+        binary = shutil.which("gitleaks", path=os.environ.get("PATH", ""))
+        if binary is not None:
+            return binary
+        if os.environ.get("FAE_REQUIRE_GITLEAKS") == "1":
+            self.fail(f"{GITLEAKS_INSTALL_HINT} (FAE_REQUIRE_GITLEAKS=1)")
+        self.skipTest(GITLEAKS_INSTALL_HINT)
+
+    def scan_fixture(self, files: dict[str, str]) -> tuple[int, list[dict]]:
+        """Write files into a TemporaryDirectory and run gitleaks dir with cwd set to the fixture root."""
+        binary = self.resolve_gitleaks()
+        if len(files) > MAX_KEYS:
+            raise ValueError(f"fixture file count {len(files)} exceeds {MAX_KEYS}")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = pathlib.Path(tmp)
+            fixture_dir = tmp_root / "fixture"
+            fixture_dir.mkdir()
+            for rel_path, content in files.items():
+                target = fixture_dir / rel_path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding="utf-8")
+            report_path = tmp_root / "r.json"
+            proc = subprocess.run(
+                [
+                    binary,
+                    "dir",
+                    "--config",
+                    str(GITLEAKS_PATH),
+                    "--no-banner",
+                    "--report-format",
+                    "json",
+                    "--report-path",
+                    str(report_path),
+                    "--exit-code",
+                    "1",
+                    ".",
+                ],
+                cwd=fixture_dir,
+                capture_output=True,
+                text=True,
+                timeout=GITLEAKS_TIMEOUT_S,
+                check=False,
+            )
+            self.assertTrue(report_path.is_file(), f"gitleaks wrote no report (rc={proc.returncode}): {proc.stderr}")
+            return proc.returncode, json.loads(report_path.read_text(encoding="utf-8"))
+
+    def test_known_digest_at_allowlisted_path_is_allowed(self) -> None:
+        """The known v0.48 manifest sha256 at research/v0.48/manifest.json exits 0 with an empty report."""
+        digest = "".join(KNOWN_DIGEST_PARTS)
+        rc, findings = self.scan_fixture({MANIFEST_REL_PATH: manifest_fixture_text(digest)})
+        self.assertEqual(rc, 0, findings)
+        self.assertEqual(findings, [])
+
+    def test_different_digest_at_allowlisted_path_is_reported(self) -> None:
+        """A different 64-hex value at research/v0.48/manifest.json with the same key shape is reported."""
+        digest = "".join(OTHER_DIGEST_PARTS)
+        rc, findings = self.scan_fixture({MANIFEST_REL_PATH: manifest_fixture_text(digest)})
+        self.assertEqual(rc, 1)
+        self.assertEqual(len(findings), 1, findings)
+        self.assertEqual(findings[0]["RuleID"], "generic-api-key")
+        self.assertEqual(findings[0]["File"], MANIFEST_REL_PATH)
+
+    def test_known_digest_at_other_path_is_reported(self) -> None:
+        """The known sha256 value at research/v0.48/other.json is reported as generic-api-key."""
+        digest = "".join(KNOWN_DIGEST_PARTS)
+        rc, findings = self.scan_fixture({OTHER_REL_PATH: manifest_fixture_text(digest)})
+        self.assertEqual(rc, 1)
+        self.assertEqual(len(findings), 1, findings)
+        self.assertEqual(findings[0]["RuleID"], "generic-api-key")
+        self.assertEqual(findings[0]["File"], OTHER_REL_PATH)
+
+    def test_planted_generic_api_key_assignment_is_reported(self) -> None:
+        """An assignment assembled at run time is reported with RuleID generic-api-key."""
+        lhs = "_".join(("api", "key"))
+        value = "".join(PLANTED_VALUE_CHUNKS)
+        rc, findings = self.scan_fixture({"settings.toml": f'{lhs} = "{value}"\n'})
+        self.assertEqual(rc, 1)
+        self.assertEqual(len(findings), 1, findings)
+        self.assertEqual(findings[0]["RuleID"], "generic-api-key")
+        self.assertEqual(findings[0]["File"], "settings.toml")
+
+    def test_secrets_workflow_file_has_no_gitleaks_findings(self) -> None:
+        """The repository .github/workflows/secrets.yml produces zero gitleaks findings."""
+        workflow_text = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
+        rc, findings = self.scan_fixture({".github/workflows/secrets.yml": workflow_text})
+        self.assertEqual(rc, 0, findings)
+        self.assertEqual(findings, [])
+
+    def test_missing_gitleaks_skips_without_require_env(self) -> None:
+        """With PATH patched to an empty directory and FAE_REQUIRE_GITLEAKS unset, replay skips with hint."""
+        digest = "".join(KNOWN_DIGEST_PARTS)
+        with tempfile.TemporaryDirectory() as empty_dir, mock.patch.dict(os.environ, {"PATH": empty_dir}):
+            os.environ.pop("FAE_REQUIRE_GITLEAKS", None)
+            try:
+                self.scan_fixture({MANIFEST_REL_PATH: manifest_fixture_text(digest)})
+            except unittest.SkipTest as skipped:
+                self.assertIn("gitleaks not on PATH;", str(skipped))
+            else:
+                self.fail("expected SkipTest when gitleaks is absent and FAE_REQUIRE_GITLEAKS is unset")
+
+    def test_missing_gitleaks_fails_when_require_env_is_set(self) -> None:
+        """With PATH patched to an empty directory and FAE_REQUIRE_GITLEAKS=1, replay fails instead of skipping."""
+        digest = "".join(KNOWN_DIGEST_PARTS)
+        env_patch = {"PATH": "", "FAE_REQUIRE_GITLEAKS": "1"}
+        with tempfile.TemporaryDirectory() as empty_dir:
+            env_patch["PATH"] = empty_dir
+            with mock.patch.dict(os.environ, env_patch):
+                try:
+                    self.scan_fixture({MANIFEST_REL_PATH: manifest_fixture_text(digest)})
+                except unittest.SkipTest as skipped:
+                    self.fail(f"FAE_REQUIRE_GITLEAKS=1 skipped instead of failing: {skipped}")
+                except AssertionError as error:
+                    self.assertIn("gitleaks not on PATH;", str(error))
+                else:
+                    self.fail("expected failure when gitleaks is absent and FAE_REQUIRE_GITLEAKS=1")
+
+
+class SecretsWorkflowTests(unittest.TestCase):
+    """Checks that .github/workflows/secrets.yml enforces expiry and scope before running gitleaks."""
+
+    def test_repository_secrets_workflow_enforces_expiry_before_scan(self) -> None:
+        """The repository secrets.yml passes trigger, pin, checksum and step-ordering checks."""
+        branches, _ = ruleset_targets(json.loads(RULESET.read_text(encoding="utf-8")))
+        text = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
+        self.assertEqual(secrets_workflow_faults(text, branches), [])
+
+    def test_secrets_workflow_refuses_missing_or_misordered_steps(self) -> None:
+        """Removing the scope check, FAE_REQUIRE_GITLEAKS, fetch-depth or sha256sum, or swapping steps, fails."""
+        branches = ["main", "lts-*"]
+        base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
+        scope_block = (
+            "      - name: Check secret exception scope and expiry\n"
+            "        shell: bash\n"
+            "        env:\n"
+            "          FAE_REQUIRE_GITLEAKS: '1'\n"
+            "        run: |\n"
+            f"          {SCOPE_STEP_CMD}\n"
+        )
+        scan_block = (
+            "      - name: Scan git history with gitleaks\n"
+            "        shell: bash\n"
+            "        run: |\n"
+            "          # yamllint disable-line rule:line-length\n"
+            f"          {SCAN_STEP_CMD}\n"
+        )
+        swapped = base.replace(scope_block + "\n" + scan_block, scan_block + "\n" + scope_block)
+        self.assertNotEqual(swapped, base)
+        mutations = (
+            ("missing_scope_step", base.replace(scope_block, "")),
+            ("disabled_require_env", base.replace("FAE_REQUIRE_GITLEAKS: '1'", "FAE_REQUIRE_GITLEAKS: '0'")),
+            ("shallow_checkout", base.replace("fetch-depth: 0", "fetch-depth: 1")),
+            ("persisted_credentials", base.replace("persist-credentials: false", "persist-credentials: true")),
+            ("missing_sha256sum", base.replace("sha256sum -c", "true")),
+            ("scan_before_scope", swapped),
+        )
+        for label, mutated in mutations:
+            with self.subTest(case=label):
+                self.assertTrue(secrets_workflow_faults(mutated, branches))
+        steps = workflow_steps(base.splitlines())
+        self.assertTrue(secrets_step_faults([steps[0], steps[2], steps[1], steps[3]]))
 
 
 if __name__ == "__main__":
