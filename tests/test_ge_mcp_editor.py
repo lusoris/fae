@@ -1251,6 +1251,64 @@ class StatusStop(Fixture):
                     rc, report = self.main(["status"], run=Units(active=True))
                 self.assertEqual((rc, report.get("last_armed")), (0, want))
 
+    def test_status_two_markers_in_overlong_line(self) -> None:
+        """An overlong line with two armed markers reports the MAX_LINE window from its last marker."""
+        cap = 96
+        marker = editor.ARMED.encode("utf-8")
+        tail_armed = NEW_ARMED + "z" * (cap + 45)
+        newer = editor.ARMED + " first " + tail_armed
+        want = tail_armed[:cap]
+        head = (OLD_ARMED + "\n").encode("utf-8")
+        newer_bytes = newer.encode("utf-8")
+        raw = head + newer_bytes + b"\nunrelated\n"
+        self.assertNotIn(marker, newer_bytes[-cap:])
+        first_pos = len(head)
+        second_pos = first_pos + len((editor.ARMED + " first ").encode("utf-8"))
+        self.assertEqual(raw[first_pos:first_pos + len(marker)], marker)
+        self.assertEqual(raw[second_pos:second_pos + len(marker)], marker)
+        large_chunk, small_chunk = 512, 80
+        self.assertEqual(first_pos // large_chunk, (first_pos + len(newer_bytes)) // large_chunk)
+        self.assertEqual(first_pos // large_chunk, (second_pos + len(marker) - 1) // large_chunk)
+        self.assertLess((first_pos + len(marker) - 1) // small_chunk, second_pos // small_chunk)
+        self.log.write_bytes(raw)
+        for chunk in (large_chunk, small_chunk):
+            with self.subTest(chunk=chunk):
+                with mock.patch.object(editor, "CHUNK", chunk), mock.patch.object(editor, "MAX_CHUNKS", 2), \
+                        mock.patch.object(editor, "MAX_LINE", cap):
+                    rc, report = self.main(["status"], run=Units(active=True))
+                self.assertEqual((rc, report.get("last_armed")), (0, want))
+
+    def test_status_split_marker_every_offset_in_overlong_line(self) -> None:
+        """An overlong line whose armed marker starts k bytes before a CHUNK edge is found for every k in 1..len(ARMED)-1."""
+        cap, chunk = 96, 64
+        marker = editor.ARMED.encode("utf-8")
+        last_k = len(editor.ARMED) - 1
+        self.assertEqual(len(marker), len(editor.ARMED))
+        head = (OLD_ARMED + "\n").encode("utf-8")
+        tail_armed = NEW_ARMED + "z" * (cap + 45)
+        tail_bytes = (tail_armed + "\nunrelated\n").encode("utf-8")
+        self.assertNotIn(marker, tail_armed.encode("utf-8")[-cap:])
+        want = tail_armed[:cap]
+        covered: list[int] = []
+        for k in range(1, len(editor.ARMED)):
+            with self.subTest(k=k):
+                covered.append(k)
+                pad_len = (chunk - k - len(head)) % chunk + 2 * chunk
+                raw = head + (b"p" * pad_len) + tail_bytes
+                marker_start = len(head) + pad_len
+                edge = marker_start + k
+                self.assertEqual(edge % chunk, 0)
+                self.assertEqual(raw[marker_start:edge], marker[:k])
+                self.assertEqual(raw[edge:marker_start + len(marker)], marker[k:])
+                self.assertEqual(marker_start // chunk + 1, (marker_start + len(marker) - 1) // chunk)
+                self.log.write_bytes(raw)
+                with mock.patch.object(editor, "CHUNK", chunk), mock.patch.object(editor, "MAX_CHUNKS", 2), \
+                        mock.patch.object(editor, "MAX_LINE", cap):
+                    rc, report = self.main(["status"], run=Units(active=True))
+                msg = f"marker split at k = {k} before CHUNK edge (covers k = 1 and k = len(ARMED) - 1 = {last_k})"
+                self.assertEqual((rc, report.get("last_armed")), (0, want), msg)
+        self.assertEqual((covered[0], covered[-1]), (1, last_k), "must cover k = 1 and k = len(ARMED) - 1")
+
     def test_status_unarmed_long_line_keeps_previous_armed(self) -> None:
         """Overlong unarmed lines after an armed line leave the older armed line reported."""
         cap = 96
