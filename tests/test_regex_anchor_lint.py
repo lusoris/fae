@@ -1,15 +1,15 @@
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-r"""Lint test refusing unescaped trailing '$' in non-MULTILINE match and search regexes.
+r"""Lint test for detectable trailing '$' anchors in non-MULTILINE match and search regexes.
 
 Rule: do not pass a regex ending in an unescaped '$' (including right before closing ')',
 closed '(?#...)' comments, or re.VERBOSE whitespace and '#...\n' comments) to re.match,
 re.search, or a compiled pattern's .match/.search unless MULTILINE is enabled; use fullmatch
 without '$', or anchor with '\Z'. Both str and bytes patterns (decoded as latin-1, 1 byte per
-code point; Python stdlib re documentation) and f-string patterns are checked.
+code point; Python stdlib re documentation) and supported f-string forms are checked.
 
-Imports: module aliases and imported match, search and compile functions must be visible from
-the call's lexical scope. Module-qualified flags use the same lookup. Bare flag names count
+Imports: module aliases and imported match, search and compile functions use the lint's
+lexical binding model. Module-qualified flags use the same lookup. Bare flag names count
 only when resolved to a single module-scope 'from re import <FLAG> [as <name>]' binding.
 
 Inline flags, comments and flags argument: a bounded linear scan over the pattern tracks '\'
@@ -28,20 +28,31 @@ module-scope str or resolved-f-string plain assignment, then scanned like str co
 unresolved f-string whose final part is a literal ending in unescaped '$' (after trailing ')')
 is reported regardless of inline groups or flags, as interpolations may hold any construct.
 
-Compiled-pattern binding model (Python Language Reference, Execution model, 'Resolution of names'):
-- Scopes are module, FunctionDef/AsyncFunctionDef/Lambda (function), ClassDef (class), and
-  ListComp/SetComp/GeneratorExp/DictComp (comprehension).
+Compiled-pattern binding model:
 - Flagged Name bindings come from Assign, AnnAssign (with value), or NamedExpr whose value is a
   flagged compile call or a flagged alias. Both re.match/search pattern arguments and receivers
   of .match/.search use those bindings. A name with one literal assignment can supply a string
-  or bytes pattern. Within the binding's own scope, repeated straight-line writes are ordered
-  by statement end so a call or alias sees the latest completed write.
+  or bytes pattern. Within one scope, repeated imports and simple name assignments can
+  be ordered by statement end when they account for every write to the binding. For a global
+  or nonlocal name, a function can order its own direct imports and simple name assignments
+  when they account for every write to that name in that function.
 - Attribute paths include the lexical root owner. A class name and the distinct methods of
-  that class share a canonical owner for class attributes. A bounded work queue propagates
-  compiled aliases through their source bindings.
+  that class can share a canonical owner for class attributes when the class and method
+  receiver bindings are unique. A bounded work queue propagates flagged aliases.
 - Tracked files are decoded via importlib.util.decode_source (PEP 263 encoding declarations and
   UTF-8 BOM; Python Language Reference, Lexical analysis, 'Encoding declarations'); decode or
   parse errors produce findings naming the path and error rather than crashing or skipping.
+
+Known limits
+The lint is flow-insensitive beyond straight-line writes in one scope.
+- Item 2. Comprehension targets count in the enclosing scope. The lint misses the call in `import re; [re for re in ()]; re.search("x$", "x\n")`.
+- Item 3. Eager comprehensions skip reaching outer writes. The lint misses `from re import search; [search("x$", "x\n") for _ in (0,)]; search = str.endswith` and reports `import re; p = re.compile("x$"); p = re.compile("x"); [p.match("x") for _ in (0,)]`.
+- Item 4. A later class-local write shadows an earlier read for the lint. It misses `class C: hit = re.search("x$", "x\n"); re = None` after `import re`.
+- Item 5. A later write discards the earlier literal. The lint misses `import re; p = "x$"; re.search(p, "x\n"); p = "safe"`.
+- Item 6. Function-local f-string pattern names are unresolved. The lint misses `def f(): p = f"x$"; return re.search(p, "x\n")` after `import re`.
+- Item 7. Tuple or list unpacking targets carry no values. The lint misses `p, n = re.compile("x$"), 0; re.match(p, "x\n")` after `import re`.
+- Item 8. Attribute owners are keyed by variable name. The lint misses `b = a; a.p = re.compile("x$"); b.p.search("x\n")` after `import re` and defining `a`.
+- Item 9. Safe attribute writes leave earlier flagged writes in place. The lint reports `a.p = re.compile("x$"); a.p = re.compile("x"); a.p.search("x")` after `import re` and defining `a`.
 
 Oracle (Python stdlib re documentation): '$' matches the end of the string OR just before
 the newline at the end of the string in default single-line mode, so re.match(r"^a$", "a\n")
@@ -92,10 +103,11 @@ FINDING_MESSAGE = (
 
 @dataclasses.dataclass(frozen=True)
 class ScanException:
-    """One temporary path exception for the tracked-tree lint."""
+    """One temporary exception for specific finding lines in a tracked file."""
 
     path: str
     rule: str
+    sites: tuple[int, ...]
     reason: str
     category: str
     entered: datetime.date
@@ -106,6 +118,7 @@ TRACKED_SCAN_EXCEPTIONS = (
     ScanException(
         path=".config/agent/hooks/block_evasion.py",
         rule="regex-dollar-anchor",
+        sites=(459, 514, 839),
         reason=(
             r"Praetor renders this hook. The first branch of (?:[^-A-Za-z0-9_]|$) matches a "
             r"final newline, so $ and \Z give the same re.search truth value for every input. "
@@ -122,7 +135,7 @@ Position = tuple[int, int]
 
 @dataclasses.dataclass(frozen=True)
 class NameBinding:
-    """One lexical name and, where known, the assignment or import reaching a use."""
+    """One lexical name with an optional tracked assignment or import site."""
 
     scope: int
     name: str
@@ -226,7 +239,7 @@ def non_comprehension_scope(scopes: list[ScopeInfo], scope_id: int) -> int:
 
 
 def nearest_enclosing_function_scope(scopes: list[ScopeInfo], scope_id: int, name: str) -> int:
-    """Resolve a nonlocal identifier to its nearest enclosing function scope."""
+    """Find the nearest enclosing function with the name, falling back to an enclosing function."""
     first_func: int | None = None
     cur = scopes[scope_id].parent
     for _ in range(len(scopes) + 1):  # HISS-02: bounded by scope depth <= len(scopes).
@@ -270,7 +283,7 @@ def resolve_binding_scope(
     start_scope: int,
     scopes: list[ScopeInfo],
 ) -> int | None:
-    """Resolve name outward from start_scope per Python's execution model ('Resolution of names')."""
+    """Apply the lint's lexical lookup, using whole-scope binding sets for shadowing."""
     saw_nonlocal = False
     cur: int | None = start_scope
     for _ in range(len(scopes) + 1):  # HISS-02: bounded by scope count + 1.
@@ -298,12 +311,14 @@ def name_binding_at(node: ast.Name, use_scope: int, index: ModuleIndex) -> NameB
     if scope is None:
         return None
     binding = NameBinding(scope, node.id)
-    writes = index.write_positions.get(binding) if scope == use_scope else None
+    writes = index.write_positions.get(NameBinding(use_scope, node.id))
     if writes is None:
         return binding
     position = (node.lineno, node.col_offset)
     pos = bisect.bisect_right(writes, position, key=lambda write: write[0])
-    return NameBinding(scope, node.id, writes[pos - 1][1]) if pos else None
+    if pos:
+        return NameBinding(scope, node.id, writes[pos - 1][1])
+    return binding if scope != use_scope else None
 
 
 def flag_expr_nodes(flags: ast.expr) -> list[ast.expr]:
@@ -365,9 +380,8 @@ def eval_flag_step(
 ) -> bool:
     """Evaluate one post-order ast.expr node onto stack; return False when unknown.
 
-    A bare ast.Name counts as a flag only when it resolves (Python Language Reference,
-    Execution model, 'Resolution of names') to a single module-scope 'from re import <FLAG>
-    [as <name>]' binding; 'from re import *' binds no known flag names (fail closed).
+    A bare ast.Name counts as a flag only when the lint resolves it to a single module-scope
+    'from re import <FLAG> [as <name>]' binding. Star imports supply no known flag names.
     """
     if isinstance(node, ast.Constant):
         if isinstance(node.value, int) and not isinstance(node.value, bool):
@@ -781,7 +795,7 @@ def type_param_names(node: ast.AST) -> list[str]:
 
 
 def function_outer_nodes(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> list[ast.AST]:
-    """Return child AST nodes of a function or lambda evaluated in its enclosing scope."""
+    """Collect defaults, decorators, type parameters and annotations for the outer-scope scan."""
     outer: list[ast.AST] = [*node.args.defaults]
     outer.extend(default for default in node.args.kw_defaults if default is not None)
     if isinstance(node, ast.Lambda):
@@ -802,7 +816,7 @@ def enter_comprehension_scope(
     scope_id: int,
     scopes: list[ScopeInfo],
 ) -> list[tuple[int, ast.AST]]:
-    """Open a comprehension scope; evaluate generators[0].iter in enclosing scope_id."""
+    """Queue the first iterable in the parent and the remaining nodes in a child scope."""
     child_id = len(scopes)
     comp_scope = ScopeInfo(kind="comprehension", parent=scope_id)
     scopes.append(comp_scope)
@@ -958,20 +972,26 @@ def record_other_binding(node: ast.AST, scope: ScopeInfo) -> None:
 
 
 def finalize_binding_counts(index: ModuleIndex) -> None:
-    """Count writes at their destination and keep histories that model every write."""
+    """Count destination writes and keep complete histories within the tracked scope."""
     for scope in index.scopes:  # Bounded by MAX_AST_NODES.
         scope.definite = scope.raw_definite - scope.globals - scope.nonlocals
-    for scope_id, scope in enumerate(index.scopes):
-        for name, count in scope.raw_counts.items():
+    for scope_id, scope in enumerate(index.scopes):  # Bounded by MAX_AST_NODES.
+        for name, count in scope.raw_counts.items():  # Bounded by the AST binding sites.
             dest = target_scope(index.scopes, scope_id, name)
             binding = NameBinding(dest, name)
             index.binding_counts[binding] = index.binding_counts.get(binding, 0) + count
-    index.write_positions = {
-        binding: writes
-        for binding, writes in index.write_positions.items()
-        if len(writes) > 1 and len(writes) == index.binding_counts.get(binding)
-    }
-    index.versioned_sites = {site for writes in index.write_positions.values() for _, site in writes}
+    histories = {}
+    for binding, writes in index.write_positions.items():  # At most one key per recorded write.
+        scope = index.scopes[binding.scope]
+        if scope.kind == "function" and (binding.name in scope.globals or binding.name in scope.nonlocals):
+            # A same-function write can mask the outer binding for later uses in that function.
+            keep = len(writes) == scope.raw_counts[binding.name]
+        else:
+            keep = len(writes) > 1 and len(writes) == index.binding_counts.get(binding)
+        if keep:
+            histories[binding] = writes
+            index.versioned_sites.update(site for _, site in writes)
+    index.write_positions = histories
 
 
 def finalize_imports(index: ModuleIndex) -> None:
@@ -984,7 +1004,7 @@ def finalize_imports(index: ModuleIndex) -> None:
         base = NameBinding(dest, binding.name)
         totals.setdefault(base, collections.Counter())[symbol] += 1
         if binding.site in index.versioned_sites:
-            versions[binding] = symbol
+            versions[NameBinding(dest, binding.name, binding.site)] = symbol
     for binding, symbols in totals.items():
         if len(symbols) == 1:
             symbol, count = next(iter(symbols.items()))
@@ -1014,6 +1034,8 @@ def resolve_single_binding_constants(index: ModuleIndex) -> None:
             if text is not None:
                 index.constants[binding] = ast.copy_location(ast.Constant(text), rhs)
         literal = index.constants.get(binding)
+        if literal is not None and target in index.versioned_sites:
+            index.constants[NameBinding(dest, target.id, target)] = literal
         if dest == 0 and use_scope == 0 and literal is not None:
             if isinstance(literal.value, str) and len(literal.value) <= MAX_FSTRING_CHARS:
                 index.module_strs[target.id] = literal.value
@@ -1097,7 +1119,7 @@ def read_binding(node: ast.expr | None, scope: int, index: ModuleIndex) -> Bindi
 
 
 def write_bindings(target: ast.expr, scope: int, index: ModuleIndex) -> tuple[Binding, ...]:
-    """Return all keys through which a flagged assignment can reach readers."""
+    """Return the binding keys to flag for the assignment target."""
     if isinstance(target, ast.Name):
         dest = target_scope(index.scopes, scope, target.id)
         bindings: list[Binding] = [NameBinding(dest, target.id)]
@@ -1216,7 +1238,7 @@ def read_tracked_paths(stream: BinaryIO) -> list[str]:
 
 
 def tracked_python_paths() -> list[str]:
-    """Stream git-tracked Python paths with a shared deadline and bounded memory."""
+    """Read bounded git output with a shared timeout budget for reading and waiting."""
     command = ["git", "ls-files", "-z", "--", "*.py"]
     deadline = time.monotonic() + TRACKED_PATH_TIMEOUT
     with subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE) as process:
@@ -1265,17 +1287,17 @@ def scan_paths(
 def apply_scan_exceptions(
     all_findings: list[str], exceptions: tuple[ScanException, ...], today: datetime.date
 ) -> list[str]:
-    """Return unexempted findings and reject expired or unused entries by name."""
+    """Return findings outside the exact exemptions and require every listed site to match."""
     remaining = all_findings
     for entry in exceptions:  # HISS-02: bounded by len(exceptions).
         name = f"{entry.path} ({entry.rule})"
         if today > entry.expires:
             raise AssertionError(f"{name}: exception expired on {entry.expires}")
-        prefix = f"{entry.path}:"
-        unmatched = [finding for finding in remaining if not finding.startswith(prefix)]
-        if len(unmatched) == len(remaining):
-            raise AssertionError(f"{name}: unused exception (no findings)")
-        remaining = unmatched
+        expected = {f"{entry.path}:{line}: {FINDING_MESSAGE}" for line in entry.sites}
+        missing = expected.difference(remaining)
+        if missing:
+            raise AssertionError(f"{name}: unused exception sites: {', '.join(sorted(missing))}")
+        remaining = [finding for finding in remaining if finding not in expected]
     return remaining
 
 
@@ -1287,7 +1309,7 @@ def assert_scan_clean(
     *,
     exceptions: tuple[ScanException, ...] = (),
 ) -> None:
-    """Require no oversized files or findings outside the supplied path exceptions."""
+    """Require no oversized files or findings outside the supplied exception sites."""
     all_findings, skipped = scan_paths(root, paths, max_bytes)
     testcase.assertEqual(skipped, [], "; ".join(skipped))
     if exceptions:
@@ -1296,7 +1318,7 @@ def assert_scan_clean(
 
 
 class NegativeTests(unittest.TestCase):
-    """Calls that combine trailing '$' with match or search without MULTILINE are flagged."""
+    """Examples of flagged trailing '$' anchors in match and search calls."""
 
     def test_compiled_pattern_argument_is_flagged(self) -> None:
         """Finding 1 false negative: re.search accepts a compiled pattern argument."""
@@ -1340,7 +1362,7 @@ class NegativeTests(unittest.TestCase):
         self.assertEqual(findings(source, "sample.py"), [f"sample.py:2: {FINDING_MESSAGE}"])
 
     def test_compiled_match_and_search_are_flagged(self) -> None:
-        """P = re.compile(r'^a$') flags both P.match(s) and P.search(s) via pass 1."""
+        """P = re.compile(r'^a$') flags both P.match(s) and P.search(s)."""
         source = 'import re\nP = re.compile(r"^a$")\nP.match(s)\nP.search(s)\n'
         expected = [f"sample.py:3: {FINDING_MESSAGE}", f"sample.py:4: {FINDING_MESSAGE}"]
         self.assertEqual(findings(source, "sample.py"), expected)
@@ -1496,7 +1518,7 @@ class NegativeTests(unittest.TestCase):
         self.assertEqual(findings(five_hop, "x.py"), [f"x.py:8: {FINDING_MESSAGE}"])
 
     def test_global_and_nonlocal_compiled_bindings_are_flagged(self) -> None:
-        """'global'/'nonlocal' flag target scopes and prevent safe rebinds from shadowing."""
+        """Writes in a different function can flag a global or nonlocal target scope."""
         global_src = (
             "import re\n"
             "def setup():\n"
@@ -1505,15 +1527,6 @@ class NegativeTests(unittest.TestCase):
             "P.match(s)\n"
         )
         self.assertEqual(findings(global_src, "x.py"), [f"x.py:5: {FINDING_MESSAGE}"])
-        global_no_shadow = (
-            "import re\n"
-            'P = re.compile(r"^a$")\n'
-            "def reset_and_use(s):\n"
-            "    global P\n"
-            '    P = re.compile(r"^a\\Z")\n'
-            "    return P.match(s)\n"
-        )
-        self.assertEqual(findings(global_no_shadow, "x.py"), [f"x.py:6: {FINDING_MESSAGE}"])
         nonlocal_src = (
             "import re\n"
             "def outer(s):\n"
@@ -1525,6 +1538,24 @@ class NegativeTests(unittest.TestCase):
             "    return p.match(s)\n"
         )
         self.assertEqual(findings(nonlocal_src, "x.py"), [f"x.py:8: {FINDING_MESSAGE}"])
+
+    def test_direct_global_literal_remains_a_pattern_argument(self) -> None:
+        """A tracked global write preserves a uniquely bound string pattern."""
+        source = 'import re\ndef f():\n    global p\n    p = "x$"\n    return re.search(p, "x\\n")'
+        self.assertEqual(findings(source, "x.py"), [f"x.py:5: {FINDING_MESSAGE}"])
+
+    def test_conditional_global_write_keeps_scope_wide_finding(self) -> None:
+        """A direct safe write cannot mask a flagged conditional write in the same function."""
+        source = (
+            "import re\n"
+            "def check(s, reset):\n"
+            "    global P\n"
+            '    P = re.compile(r"^a\\Z")\n'
+            "    if reset:\n"
+            '        P = re.compile(r"^a$")\n'
+            "    return P.match(s)\n"
+        )
+        self.assertEqual(findings(source, "x.py"), [f"x.py:7: {FINDING_MESSAGE}"])
 
     def test_annassign_namedexpr_and_class_body_direct_calls_are_flagged(self) -> None:
         """AnnAssign, NamedExpr, direct class-body calls, and class-skipped outer bindings report."""
@@ -1738,7 +1769,7 @@ class NegativeTests(unittest.TestCase):
 
 
 class PositiveTests(unittest.TestCase):
-    """fullmatch, '\\Z', MULTILINE patterns, escaped '\\$' and dynamic patterns pass."""
+    """Examples of calls the lint leaves unflagged."""
 
     def test_fullmatch_and_backslash_z_are_clean(self) -> None:
         r"""re.fullmatch(r'^a$', s), P.fullmatch(s) and re.match(r'a\Z', s) produce no finding."""
@@ -1784,6 +1815,40 @@ class PositiveTests(unittest.TestCase):
         self.assertEqual(findings("import re\nre.match(name, s)\n", "clean.py"), [])
         path = pathlib.Path(__file__)
         assert_scan_clean(self, path.parent, [path.name])
+
+    def test_global_and_nonlocal_direct_resets_are_clean(self) -> None:
+        """A direct safe write masks the flagged outer binding in the same body."""
+        global_src = (
+            "import re\n"
+            'P = re.compile(r"^a$")\n'
+            "def reset_and_use(s):\n"
+            "    global P\n"
+            '    P = re.compile(r"^a\\Z")\n'
+            "    return P.match(s)\n"
+        )
+        self.assertEqual(findings(global_src, "x.py"), [])
+        nonlocal_src = (
+            "import re\n"
+            "def outer():\n"
+            '    p = re.compile(r"^a$")\n'
+            "    def reset_and_use(s):\n"
+            "        nonlocal p\n"
+            '        p = re.compile(r"^a\\Z")\n'
+            "        return p.match(s)\n"
+        )
+        self.assertEqual(findings(nonlocal_src, "x.py"), [])
+
+    def test_global_direct_write_leaves_earlier_reads_and_rhs_on_outer_binding(self) -> None:
+        """The version applies after the write, including when both share one line."""
+        source = (
+            "import re\n"
+            'P = re.compile(r"^a$")\n'
+            "def reset_and_use(s):\n"
+            "    global P\n"
+            "    P.match(s)\n"
+            '    P = re.compile(r"^a\\Z") if P.match(s) else None; P.match(s)\n'
+        )
+        self.assertEqual(findings(source, "x.py"), [f"x.py:5: {FINDING_MESSAGE}", f"x.py:6: {FINDING_MESSAGE}"])
 
     def test_shadowed_re_callable_is_clean(self) -> None:
         """Finding 5 false positive: lambda search shadows the imported callable."""
@@ -2024,6 +2089,52 @@ class PositiveTests(unittest.TestCase):
         self.assertEqual(findings(source, "clean.py"), [])
 
 
+class KnownLimitTests(unittest.TestCase):
+    """Pin the observable results of the documented limitations."""
+
+    def test_comprehension_target_counts_in_enclosing_scope(self) -> None:
+        """Known limit (item 2): Comprehension targets count in the enclosing scope."""
+        source = 'import re; [re for re in ()]; re.search("x$", "x\\n")'
+        self.assertEqual(findings(source, "limit.py"), [])
+
+    def test_eager_comprehension_skips_reaching_outer_write(self) -> None:
+        """Known limit (item 3): Eager comprehensions skip reaching outer writes."""
+        missed = 'from re import search; [search("x$", "x\\n") for _ in (0,)]; search = str.endswith'
+        reported = 'import re; p = re.compile("x$"); p = re.compile("x"); [p.match("x") for _ in (0,)]'
+        self.assertEqual(findings(missed, "limit.py"), [])
+        self.assertEqual(findings(reported, "limit.py"), [f"limit.py:1: {FINDING_MESSAGE}"])
+
+    def test_later_class_write_shadows_earlier_read(self) -> None:
+        """Known limit (item 4): A later class-local write shadows an earlier read for the lint."""
+        source = 'import re\nclass C: hit = re.search("x$", "x\\n"); re = None'
+        self.assertEqual(findings(source, "limit.py"), [])
+
+    def test_later_literal_write_discards_earlier_literal(self) -> None:
+        """Known limit (item 5): A later write discards the earlier literal."""
+        source = 'import re; p = "x$"; re.search(p, "x\\n"); p = "safe"'
+        self.assertEqual(findings(source, "limit.py"), [])
+
+    def test_function_local_fstring_pattern_name_is_unresolved(self) -> None:
+        """Known limit (item 6): Function-local f-string pattern names are unresolved."""
+        source = 'import re\ndef f(): p = f"x$"; return re.search(p, "x\\n")'
+        self.assertEqual(findings(source, "limit.py"), [])
+
+    def test_unpacking_targets_carry_no_values(self) -> None:
+        """Known limit (item 7): Tuple or list unpacking targets carry no values."""
+        source = 'import re; p, n = re.compile("x$"), 0; re.match(p, "x\\n")'
+        self.assertEqual(findings(source, "limit.py"), [])
+
+    def test_attribute_owner_uses_variable_name(self) -> None:
+        """Known limit (item 8): Attribute owners are keyed by variable name."""
+        source = 'import re\nclass C: pass\na = C(); b = a; a.p = re.compile("x$"); b.p.search("x\\n")'
+        self.assertEqual(findings(source, "limit.py"), [])
+
+    def test_safe_attribute_write_does_not_clear_flagged_write(self) -> None:
+        """Known limit (item 9): Safe attribute writes leave earlier flagged writes in place."""
+        source = 'import re\nclass C: pass\na = C(); a.p = re.compile("x$"); a.p = re.compile("x"); a.p.search("x")'
+        self.assertEqual(findings(source, "limit.py"), [f"limit.py:3: {FINDING_MESSAGE}"])
+
+
 class BoundaryTests(unittest.TestCase):
     """Minimal patterns, whole-AST re-binding, file size cap and flag node cap boundaries."""
 
@@ -2072,13 +2183,27 @@ class BoundaryTests(unittest.TestCase):
             self.assertIn("over_two.py", str(ctx.exception))
 
     def test_self_module_at_max_file_bytes_plus_one_is_rejected(self) -> None:
-        """Finding 9 bound: the self scan rejects a clean module one byte over its cap."""
-        with tempfile.TemporaryDirectory() as tmp:
-            path = pathlib.Path(tmp) / "test_regex_anchor_lint.py"
-            path.write_bytes(b"#" * (MAX_FILE_BYTES + 1))
-            with mock.patch.dict(globals(), {"__file__": str(path)}):
-                with self.assertRaisesRegex(AssertionError, r"exceeds \d+ bytes"):
+        """The self scan caps its read and rejects a module one byte over its cap."""
+        stream = io.BytesIO(b"#" * (MAX_FILE_BYTES + 1))
+        read = stream.read
+
+        def bounded_read(size: int = -1) -> bytes:
+            if not 0 <= size <= MAX_FILE_BYTES + 1:
+                raise AssertionError(f"self scan requested an invalid read size: {size}")
+            return read(size)
+
+        with mock.patch.object(stream, "read", side_effect=bounded_read):
+            with mock.patch.object(pathlib.Path, "open", return_value=stream):
+                with self.assertRaisesRegex(AssertionError, rf"exceeds {MAX_FILE_BYTES} bytes"):
                     PositiveTests().test_non_constant_pattern_and_self_module_are_clean()
+
+    def test_tracked_output_byte_cap_boundary(self) -> None:
+        """A complete path at the byte cap passes. One extra byte raises ValueError."""
+        data = b"x.py\0"
+        with mock.patch.dict(globals(), {"MAX_TRACKED_OUTPUT_BYTES": len(data)}):
+            self.assertEqual(read_tracked_paths(io.BytesIO(data)), ["x.py"])
+            with self.assertRaisesRegex(ValueError, rf"tracked Python path output exceeds {len(data)} bytes"):
+                read_tracked_paths(io.BytesIO(data + b"\0"))
 
     def test_tracked_paths_stop_at_10001_without_decoding_remaining_output(self) -> None:
         """Finding 9 bound: entry 10,001 trips the limit before a malformed remainder is read."""
@@ -2169,24 +2294,21 @@ class BoundaryTests(unittest.TestCase):
         self.assertEqual(findings(over_one, "cap.py"), [f"cap.py:3: {FINDING_MESSAGE}"])
 
     def test_alias_propagation_work_queue_scales_linearly(self) -> None:
-        """Reverse and forward alias chains of n=4000 each report 1 finding in under 1.0 s of CPU time.
-
-        process_time counts only this process's CPU time, so a busy runner that deschedules the
-        process cannot fail the bound; the linear queue measured about 0.055 s, the old full sweep 4.0 s."""
+        """Each 4,000-alias chain reports once in under 1 s of current-thread CPU time."""
         n = 4000
         rev_aliases = "".join(f"a{i} = a{i + 1}\n" for i in range(n))
         rev_src = f'import re\na{n} = re.compile(r"^x$")\n{rev_aliases}def f(t):\n    return a0.match(t)\n'
-        t0 = time.process_time()
+        t0 = time.thread_time()
         rev_hits = findings(rev_src, "rev.py")
-        rev_elapsed = time.process_time() - t0
+        rev_elapsed = time.thread_time() - t0
         self.assertEqual(rev_hits, [f"rev.py:{n + 4}: {FINDING_MESSAGE}"])
         self.assertLess(rev_elapsed, 1.0)
 
         fwd_aliases = "".join(f"a{i + 1} = a{i}\n" for i in range(n))
         fwd_src = f'import re\na0 = re.compile(r"^x$")\n{fwd_aliases}def f(t):\n    return a{n}.match(t)\n'
-        t1 = time.process_time()
+        t1 = time.thread_time()
         fwd_hits = findings(fwd_src, "fwd.py")
-        fwd_elapsed = time.process_time() - t1
+        fwd_elapsed = time.thread_time() - t1
         self.assertEqual(fwd_hits, [f"fwd.py:{n + 4}: {FINDING_MESSAGE}"])
         self.assertLess(fwd_elapsed, 1.0)
 
@@ -2204,10 +2326,15 @@ class OracleTests(unittest.TestCase):
         self.assertEqual(findings(source, "oracle.py"), [f"oracle.py:2: {FINDING_MESSAGE}"])
 
     def test_cleared_multiline_and_inline_compile_match_before_trailing_newline(self) -> None:
-        r"""re.match(r'^x$', 'x\n', flags=re.I & ~re.M) and re.compile(r'^x$').match('x\n') match."""
+        """Both trailing-newline runtime witnesses also produce lint findings."""
         dollar_anchored = r"^x$"
         self.assertIsNotNone(self.runtime_match(dollar_anchored, "x\n", flags=re.I & ~re.M))
         self.assertIsNotNone(self.runtime_match(dollar_anchored, "x\n", compile_first=True))
+        source = (
+            f'import re\nre.match({dollar_anchored!r}, "x\\n", flags=re.I & ~re.M)\n'
+            f're.compile({dollar_anchored!r}).match("x\\n")\n'
+        )
+        self.assertEqual(findings(source, "oracle.py"), [f"oracle.py:{line}: {FINDING_MESSAGE}" for line in (2, 3)])
 
     @staticmethod
     def runtime_match(
@@ -2274,7 +2401,7 @@ class OracleTests(unittest.TestCase):
 
 
 class ScanExceptionTests(unittest.TestCase):
-    """Exercise path scope and entry lifetime on a temporary source tree."""
+    """Exercise exact exception sites and entry lifetime on a temporary source tree."""
 
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -2284,6 +2411,7 @@ class ScanExceptionTests(unittest.TestCase):
         self.entry = ScanException(
             path=".config/agent/hooks/block_evasion.py",
             rule="regex-dollar-anchor",
+            sites=(2, 3),
             reason="Synthetic exception",
             category="C",
             entered=self.today - datetime.timedelta(days=10),
@@ -2291,22 +2419,40 @@ class ScanExceptionTests(unittest.TestCase):
         )
         self.exempted_file = self.root / self.entry.path
         self.exempted_file.parent.mkdir(parents=True)
-        self.flagged_source = 'import re\nre.search(r"^x$", s)\n'
+        self.flagged_source = 'import re\nre.search(r"^x$", s)\nre.match(r"^y$", s)\n'
         self.exempted_file.write_text(self.flagged_source, encoding="utf-8")
+        self.listed_hits = [f"{self.entry.path}:{line}: {FINDING_MESSAGE}" for line in (2, 3)]
 
-    def test_only_exact_path_is_exempted(self) -> None:
-        other_path = f"{self.entry.path}.extra.py"
-        (self.root / other_path).write_text(self.flagged_source, encoding="utf-8")
-        hits, skipped = scan_paths(self.root, [self.entry.path, other_path])
-        exempted_hit = f"{self.entry.path}:2: {FINDING_MESSAGE}"
-        other_hit = f"{other_path}:2: {FINDING_MESSAGE}"
+    def test_colon_containing_sibling_path_is_not_exempted(self) -> None:
+        other_path = f"{self.entry.path}:other.py"
+        other_hits = findings(self.flagged_source, other_path)
+        self.assertEqual(other_hits, [f"{other_path}:{line}: {FINDING_MESSAGE}" for line in (2, 3)])
+        hits = self.listed_hits + other_hits
+        self.assertEqual(apply_scan_exceptions(hits, (self.entry,), self.today), other_hits)
+
+    def test_syntax_error_on_exact_path_is_not_exempted(self) -> None:
+        self.exempted_file.write_text("def broken(:\n", encoding="utf-8")
+        diagnostics, skipped = scan_paths(self.root, [self.entry.path])
         self.assertEqual(skipped, [])
-        self.assertEqual(hits, [exempted_hit, other_hit])
-        self.assertEqual(apply_scan_exceptions(hits, (self.entry,), self.today), [other_hit])
+        self.assertEqual(len(diagnostics), 1)
+        self.assertTrue(diagnostics[0].startswith(f"{self.entry.path}: SyntaxError:"))
+        hits = self.listed_hits + diagnostics
+        self.assertEqual(apply_scan_exceptions(hits, (self.entry,), self.today), diagnostics)
+        with self.assertRaisesRegex(AssertionError, "unused exception sites"):
+            apply_scan_exceptions(diagnostics, (self.entry,), self.today)
 
-    def test_exception_is_valid_on_expiry_date(self) -> None:
+    def test_finding_on_unlisted_line_is_not_exempted(self) -> None:
+        self.exempted_file.write_text(self.flagged_source + 're.search(r"^z$", s)\n', encoding="utf-8")
         hits, skipped = scan_paths(self.root, [self.entry.path])
         self.assertEqual(skipped, [])
+        unlisted = [f"{self.entry.path}:4: {FINDING_MESSAGE}"]
+        self.assertEqual(hits, self.listed_hits + unlisted)
+        self.assertEqual(apply_scan_exceptions(hits, (self.entry,), self.today), unlisted)
+
+    def test_all_listed_sites_are_exempted_on_expiry_date(self) -> None:
+        hits, skipped = scan_paths(self.root, [self.entry.path])
+        self.assertEqual(skipped, [])
+        self.assertEqual(hits, self.listed_hits)
         self.assertEqual(apply_scan_exceptions(hits, (self.entry,), self.today), [])
 
     def test_exception_expired_yesterday_fails(self) -> None:
@@ -2320,15 +2466,15 @@ class ScanExceptionTests(unittest.TestCase):
             str(ctx.exception), f"{expired.path} ({expired.rule}): exception expired on {yesterday}"
         )
 
-    def test_unused_exception_fails(self) -> None:
-        self.exempted_file.write_text('import re\nre.fullmatch(r"x", s)\n', encoding="utf-8")
+    def test_exception_fails_when_one_listed_site_is_missing(self) -> None:
+        self.exempted_file.write_text('import re\nre.search(r"^x$", s)\nre.fullmatch(r"y", s)\n', encoding="utf-8")
         hits, skipped = scan_paths(self.root, [self.entry.path])
         self.assertEqual(skipped, [])
-        self.assertEqual(hits, [])
+        self.assertEqual(hits, self.listed_hits[:1])
         with self.assertRaises(AssertionError) as ctx:
             apply_scan_exceptions(hits, (self.entry,), self.today)
         self.assertEqual(
-            str(ctx.exception), f"{self.entry.path} ({self.entry.rule}): unused exception (no findings)"
+            str(ctx.exception), f"{self.entry.path} ({self.entry.rule}): unused exception sites: {self.listed_hits[1]}"
         )
 
 
