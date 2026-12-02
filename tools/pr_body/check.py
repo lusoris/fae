@@ -910,11 +910,9 @@ def _inline_comment_in_task_para(
     )
 
 
-def _inline_comment_escaped_para(
-    comment_line: int, next_comment_line: int, idx: int, ends: list[int]
-) -> bool:
-    """Return whether an inline comment opened at `comment_line` closed past its paragraph."""
-    return bool(comment_line and not next_comment_line and idx > ends[comment_line - 1])
+def _inline_comment_escaped_para(comment_line: int, idx: int, ends: list[int]) -> bool:
+    """Return whether an open inline comment's paragraph ends before `idx`."""
+    return bool(comment_line and idx > ends[comment_line - 1])
 
 
 def _shift_token(tok: _InlineToken, start_col: int) -> _InlineToken:
@@ -1037,6 +1035,9 @@ def _scan_visible(
     span_end: tuple[int, int] | None = None
     for idx, block in enumerate(blocks):
         line = lines[idx]
+        if _inline_comment_escaped_para(comment_line, idx, ends):
+            findings.append((comment_line - 1, f"unterminated HTML comment at line {comment_line}"))
+            comment_line = 0
         if comment_line:
             inside_inline_comment.add(idx)
         elif block.kind not in ("paragraph", "heading"):
@@ -1060,8 +1061,6 @@ def _scan_visible(
         if _is_task_html(strip, block, res.html):
             task_html.append(idx)
         plain.append(_line_prefix(line, block.offset, start_col, comment_line) + res.text)
-        if _inline_comment_escaped_para(comment_line, res.comment_line, idx, ends):
-            findings.append((comment_line - 1, f"unterminated HTML comment at line {comment_line}"))
         comment_line = res.comment_line
         span_end = res.span_end
         _store_line_scan(idx, start_col, res, spans, markup, tokens)
@@ -1364,6 +1363,9 @@ def _task_opening_lines(document: _Document, start: int, end: int, skip: int) ->
     return lines
 
 
+# Each line in comment_lines stays within its comment opener's paragraph.
+# A sibling task keeps its own checkbox. A visible prefix before the required
+# stem leaves the item unmatched.
 def _collect_checklist_entries(
     document: _Document, section: tuple[int, int]
 ) -> list[_ChecklistEntry]:
@@ -1380,10 +1382,8 @@ def _collect_checklist_entries(
         if task is None:
             continue
         if task == idx:
-            # A hidden marker creates no entry. An opener reduced to "- [x] "
-            # leaves the item missing even with text on a separate continuation.
-            # Text after the closer can complete the opener, including after
-            # a second wrapped comment on the same logical line.
+            # Text after a comment closer can complete the opener. A separate
+            # continuation leaves an opener with no visible text unmatched.
             opening, opening_end = _logical_task_opening(document, idx, end)
             match = TASK_CONTENT_RE.fullmatch(opening, block.offset)
             if match:

@@ -528,16 +528,11 @@ class Positive(unittest.TestCase):
         self.assertEqual(pr_body.scan_code_spans("<ab:`x`> `y`"), [(9, "y")])
 
     def test_escaped_angle_keeps_text_visible_and_opens_real_comment(self) -> None:
-        r"""Escaping `\<` keeps `span title="` visible, so `<!--` opens an unclosed comment hiding later items."""
+        r"""Escaping `\<` exposes an unclosed inline comment that stops before the next task."""
         item = f"{VERIFY_LINE} rc 0 at {HEAD[:7]}"
-        _, tpl_items = pr_body.parse_template(pr_body.DEFAULT_TEMPLATE)
-        expected = [
-            "unterminated HTML comment at line 10",
-            *(f"checklist item {it.stem} is missing" for it in tpl_items[1:]),
-        ]
         self.assertEqual(
             verify_item_findings(rf'{item} \<span title="<!--">x</span>'),
-            expected,
+            ["unterminated HTML comment at line 10"],
         )
 
 
@@ -1014,15 +1009,7 @@ class Negative(unittest.TestCase):
         desc_body = make_body(description="Document `the\n\nliteral <!--` marker.")
         _, syntax = pr_body.strip_fences_and_comments(pr_body.split_lines_lf(desc_body))
         self.assertEqual(syntax, ["unterminated HTML comment at line 8"])
-        _, tpl_items = pr_body.parse_template(pr_body.DEFAULT_TEMPLATE)
-        self.assertEqual(
-            body_findings(desc_body),
-            [
-                "unterminated HTML comment at line 8",
-                "heading ## Pre-Merge Verification Checklist is missing",
-                *(f"checklist item {it.stem} is missing" for it in tpl_items),
-            ],
-        )
+        self.assertEqual(body_findings(desc_body), ["unterminated HTML comment at line 8"])
         items = default_items()
         items[3] = "- [ ] Agent contexts in sync: n/a: none `x"
         items[4] = (
@@ -2449,20 +2436,39 @@ class WrappedSpanCommentAndHtmlStart(unittest.TestCase):
         self.assertEqual(verify_item_findings(marker + "<!-- c -->" + continuation), missing)
         self.assertEqual(verify_item_findings(marker + "<!--\n  c -->" + continuation), missing)
 
-    def test_hidden_checkbox_leaves_verification_item_missing(self) -> None:
-        """Ignore a checkbox hidden before a visible prefix and a second comment."""
+    def test_interrupted_comment_leaves_prefixed_checkbox_unmatched(self) -> None:
+        """Report the open comment and leave a ticked task with a visible prefix unmatched."""
         text = f"Local verification passed: rc 0 at {HEAD[:7]}"
         self.assertEqual(
             verify_item_findings(f"note <!--\n- [x] hidden --> prefix <!--\n  c -->{text}"),
-            ["checklist item Local verification passed is missing"],
+            [
+                "unterminated HTML comment at line 10",
+                "checklist item Local verification passed is missing",
+            ],
         )
 
-    def test_visible_checkbox_mark_wins_after_comment_removal(self) -> None:
-        """Read an unticked marker split by a comment after a hidden ticked marker."""
+    def test_inline_comment_stops_before_unticked_sibling_task(self) -> None:
+        """Keep sibling text out of the empty ticked opener and report the open comment."""
         text = f"Local verification passed: rc 0 at {HEAD[:7]}"
         self.assertEqual(
+            verify_item_findings(f"- [x] <!--\n- [ ] hidden -->{text}<!--\n  c -->"),
+            [
+                "unterminated HTML comment at line 10",
+                "checklist item Local verification passed is missing",
+            ],
+        )
+
+    def test_interrupted_comment_and_single_line_control_leave_item_missing(self) -> None:
+        """Keep the stem unmatched in both forms and report the interrupted comment."""
+        text = f"Local verification passed: rc 0 at {HEAD[:7]}"
+        missing = "checklist item Local verification passed is missing"
+        self.assertEqual(
             verify_item_findings(f"note <!--\n- [x] hidden -->[<!--\n  c --> ] {text}"),
-            ["checklist item Local verification passed is not ticked; tick it or state n/a: <reason>"],
+            ["unterminated HTML comment at line 10", missing],
+        )
+        self.assertEqual(
+            verify_item_findings(f"note <!-- - [x] hidden -->[<!-- c --> ] {text}"),
+            [missing],
         )
 
     def test_leading_comment_without_visible_text_leaves_item_missing(self) -> None:

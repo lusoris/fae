@@ -14,6 +14,14 @@ the single-line control, so those positions are counted and skipped.
 The ten items yield 527 comparisons per wrapped comment form, 30 comparisons
 with separate continuations and 14 code-span comparisons. The insertion sweep
 skips 233 comment positions.
+
+The block sweep compares all ten items at 26 paragraph boundaries for 260
+comparisons. It covers ticked and unticked minus and asterisk tasks, minus,
+asterisk and plus bullets, ordered markers `1.`, `1)` and `2.`, a block quote,
+an ATX heading, both setext underlines, three thematic breaks,
+backtick and tilde fences, an HTML comment block and a blank line. It also
+covers HTML types 1 and 3–6 (raw-text tag, processing instruction, declaration,
+CDATA and block tag), which the block parser refuses before inline scanning.
 """
 
 from __future__ import annotations
@@ -30,6 +38,8 @@ from test_pr_body_check import (
     NO_COMMIT_FINDING,
     STALE,
     default_items,
+    make_body,
+    refused_syntax,
     verify_item_findings,
 )
 
@@ -38,6 +48,13 @@ CHECKBOX = "- [x] "
 COMMAND = "`make verify-all`"
 INLINE_COMMENT = "<!-- c -->"
 WRAPPED_COMMENTS = ("<!--\n  c -->", "<!-- c\n  -->", "<!--\n  c\n  -->")
+BLOCK_STARTS = (
+    "- [ ] ", "- [x] ", "* [ ] ", "* [x] ",
+    "- ", "* ", "+ ", "1. ", "1) ", "2. ",
+    "> ", "# ", "  ===\n", "  ---\n", "---\n", "***\n", "___\n",
+    "```\n", "~~~\n", "<!-- ", "\n",
+)
+REFUSED_HTML_STARTS = ("<pre>", "<?", "<!DOCTYPE ", "<![CDATA[", "<div>")
 MAX_CASES = 4_000
 MAX_SKIPPED_POSITIONS = 250
 
@@ -114,7 +131,33 @@ class VerificationLineBreakInvariance(unittest.TestCase):
         self.assertLess(sum(skipped.values()), MAX_SKIPPED_POSITIONS, skipped)
         self.assertEqual(compared, {form: 527 for form in WRAPPED_COMMENTS})
         self.assertEqual(len(set(WRAPPED_COMMENTS)), 3)
+        for form in WRAPPED_COMMENTS:
+            self.assertIn("\n", form)
+            self.assertNotEqual(form, INLINE_COMMENT)
         self.assertEqual(skipped, {"code span": 207, "autolink": 26})
+
+    def test_block_starts_end_inline_comments(self) -> None:
+        """Compare open and closed inline comments before each block start in the sweep."""
+        opener = CHECKBOX + "<!--"
+        opener_line = len(make_body(items=[opener]).splitlines())
+        unterminated = f"unterminated HTML comment at line {opener_line}"
+        refused = [refused_syntax(opener_line + 1)]
+        starts = (*BLOCK_STARTS, *REFUSED_HTML_STARTS)
+        self.assertLessEqual(2 * len(self.cases) * len(starts), MAX_CASES)
+        compared = 0
+        for item_index, (item, _, _) in enumerate(self.cases):
+            for start in starts:
+                tail = f"\n{start}hidden -->{item.removeprefix(CHECKBOX)}"
+                with self.subTest(item=item_index, start=start):
+                    control = verify_item_findings(opener + " -->" + tail)
+                    if start in REFUSED_HTML_STARTS:
+                        self.assertEqual(control, refused)
+                        expected = control
+                    else:
+                        expected = [unterminated, *control]
+                    self.assertEqual(verify_item_findings(opener + tail), expected)
+                compared += 1
+        self.assertEqual(compared, 260)
 
     def test_comment_wraps_keep_separate_continuations_missing(self) -> None:
         """Compare three comment wraps per item when its text starts on a separate line."""
