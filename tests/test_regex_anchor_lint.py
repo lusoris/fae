@@ -72,9 +72,12 @@ after closing the output file, using the last path from the validated output. It
 not interrupt a read or close in progress.
 The worker calls git ls-files with a temporary file for stdout and waits within the
 remaining budget before reading it. A nonzero Git exit status raises an error before
-the read. Git can write more than the read byte bound before it exits. On an output
-I/O, path-output or wait-timeout error after Git starts, the worker attempts to kill
-it, then waits within the cleanup bound if the kill call returns.
+the read. The worker reads from offset zero with at most MAX_TRACKED_OUTPUT_READS
+positional reads and at most MAX_TRACKED_OUTPUT_BYTES plus one byte. It rejects a
+read shorter than the bounded size observed before reading. Git can write more
+than the read byte bound before it exits. On an output I/O, path-output or wait-timeout
+error after Git starts, the worker attempts to kill it, then waits within the cleanup
+bound if the kill call returns.
 
 Oracle (Python stdlib re documentation): '$' matches the end of the string OR just before
 the newline at the end of the string in default single-line mode, so re.match(r"^a$", "a\n")
@@ -110,6 +113,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_TRACKED_FILES = 10_000
 MAX_TRACKED_OUTPUT_BYTES = 64 * 1024 * 1024
+MAX_TRACKED_OUTPUT_READS = 64
 GIT_PATH_ENV_NAMES = ("PATH", "SYSTEMROOT", "PATHEXT", "TMPDIR", "TEMP", "TMP")
 SCAN_DEADLINE_SECONDS = 30
 WORKER_REAP_SECONDS = 2
@@ -431,26 +435,23 @@ def findings(source: str | bytes, path: str) -> list[str]:
     return [f"{path}:{line}: {FINDING_MESSAGE}" for line, _ in sorted(hits)]
 
 
-def read_tracked_paths(stream: BinaryIO) -> list[str]:
+def read_tracked_paths(data: bytes) -> list[str]:
     """Keep NUL-delimited paths ending in '.py' within the byte and Python path count bounds."""
     paths: list[str] = []
-    entry = bytearray()
-    for _ in range(MAX_TRACKED_OUTPUT_BYTES):
-        byte = stream.read(1)
-        if not byte:
+    start = 0
+    limit = min(len(data), MAX_TRACKED_OUTPUT_BYTES)
+    for _ in range(limit):
+        end = data.find(b"\0", start, limit)
+        if end < 0:
             break
-        if byte != b"\0":
-            entry.extend(byte)
-            continue
-        if entry.endswith(b".py"):
+        if data.endswith(b".py", start, end):
             if len(paths) == MAX_TRACKED_FILES:
                 raise ValueError(f"{len(paths) + 1} tracked Python files exceed bound {MAX_TRACKED_FILES}")
-            paths.append(os.fsdecode(bytes(entry)))
-        entry.clear()
-    else:
-        if stream.read(1):
-            raise ValueError(f"tracked Python path output exceeds {MAX_TRACKED_OUTPUT_BYTES} bytes")
-    if entry:
+            paths.append(os.fsdecode(data[start:end]))
+        start = end + 1
+    if len(data) > limit:
+        raise ValueError(f"tracked Python path output exceeds {MAX_TRACKED_OUTPUT_BYTES} bytes")
+    if start < limit:
         raise ValueError("unterminated tracked Python path")
     return paths
 
@@ -470,7 +471,11 @@ def git_path_environment() -> dict[str, str]:
 def tracked_python_paths(
     root: pathlib.Path, deadline: float, *, clock: Callable[[], float] = time.monotonic
 ) -> list[str]:
-    """Wait for Git to succeed, then read sorted, distinct tracked '.py' paths from its output file."""
+    """Return sorted, distinct tracked '.py' paths after Git succeeds.
+
+    Repository scans call this in the deadline-supervised worker, gated by
+    supervised_scan_supported() for os.pread availability.
+    """
     command = ["git", "ls-files", "-z", "--deduplicate"]
     with tempfile.TemporaryFile() as output:
         process = subprocess.Popen(command, cwd=root, stdout=output, env=git_path_environment())
@@ -478,8 +483,12 @@ def tracked_python_paths(
             status = process.wait(timeout=seconds_left(deadline, clock))
             if status:
                 raise subprocess.CalledProcessError(status, command)
-            output.seek(0)
-            paths = read_tracked_paths(output)
+            fd = output.fileno()
+            size = min(os.fstat(fd).st_size, MAX_TRACKED_OUTPUT_BYTES + 1)
+            data = read_worker_bytes(fd, size, 0, max_reads=MAX_TRACKED_OUTPUT_READS)
+            if len(data) != size:
+                raise ValueError("incomplete tracked Python path output")
+            paths = read_tracked_paths(data)
         except (OSError, ValueError, subprocess.TimeoutExpired):
             process.kill()
             process.wait(timeout=WORKER_REAP_SECONDS)
@@ -1196,16 +1205,16 @@ class BoundaryTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix", "arbitrary non-UTF-8 path bytes require POSIX")
     def test_tracked_paths_preserve_non_utf8_filename_bytes(self) -> None:
         """A non-UTF-8 POSIX filename round-trips through os.fsdecode."""
-        paths = read_tracked_paths(io.BytesIO(b"\xff.py\0"))
+        paths = read_tracked_paths(b"\xff.py\0")
         self.assertEqual([os.fsencode(path) for path in paths], [b"\xff.py"])
 
     def test_tracked_output_byte_cap_boundary(self) -> None:
         """A complete path at the byte cap passes. One extra byte raises ValueError."""
         data = b"x.py\0"
         with mock.patch.dict(globals(), {"MAX_TRACKED_OUTPUT_BYTES": len(data)}):
-            self.assertEqual(read_tracked_paths(io.BytesIO(data)), ["x.py"])
+            self.assertEqual(read_tracked_paths(data), ["x.py"])
             with self.assertRaises(ValueError) as ctx:
-                read_tracked_paths(io.BytesIO(data + b"\0"))
+                read_tracked_paths(data + b"\0")
         self.assertEqual(str(ctx.exception), f"tracked Python path output exceeds {len(data)} bytes")
 
     def test_tracked_paths_stop_at_10001_python_files(self) -> None:
@@ -1214,16 +1223,17 @@ class BoundaryTests(unittest.TestCase):
         other_file = b"x.PY\0"
         overflow = b"y.py\0"
         data = at_cap + other_file + overflow + b"\xff.py\0"
-        stream = io.BytesIO(data)
-        with self.assertRaises(ValueError) as ctx:
-            read_tracked_paths(stream)
+        with mock.patch.object(os, "fsdecode", wraps=os.fsdecode) as decode, self.assertRaises(ValueError) as ctx:
+            read_tracked_paths(data)
         self.assertEqual(str(ctx.exception), "10001 tracked Python files exceed bound 10000")
-        self.assertEqual(stream.tell(), len(at_cap + other_file + overflow))
-        self.assertEqual(len(read_tracked_paths(io.BytesIO(at_cap + other_file))), MAX_TRACKED_FILES)
+        self.assertEqual(decode.call_args_list, [mock.call(b"x.py")] * MAX_TRACKED_FILES)
+        self.assertEqual(len(read_tracked_paths(at_cap + other_file)), MAX_TRACKED_FILES)
 
+    @unittest.skipUnless(hasattr(os, "pread"), "Git output reads require os.pread")
     def test_unterminated_git_output_closes_stdout_and_reaps_child(self) -> None:
         """A truncated Git path triggers bounded cleanup and closes the output file."""
-        output = io.BytesIO(b"incomplete.py")
+        output = self.enterContext(tempfile.TemporaryFile(buffering=0))
+        output.write(b"incomplete.py")
         process = mock.Mock(stdout=output)
         process.wait.return_value = 0
         with (
@@ -1237,6 +1247,7 @@ class BoundaryTests(unittest.TestCase):
         process.kill.assert_called_once_with()
         self.assertEqual(process.wait.call_args_list, [mock.call(timeout=7.5), mock.call(timeout=WORKER_REAP_SECONDS)])
 
+    @unittest.skipUnless(hasattr(os, "pread"), "Git output reads require os.pread")
     def test_tracked_python_paths_passes_only_allow_listed_environment(self) -> None:
         """Pass exactly the six allowed variables, the locale, and both config isolation settings."""
         allowed = {
@@ -1247,7 +1258,8 @@ class BoundaryTests(unittest.TestCase):
             "TEMP": "/fixture/temp",
             "TMP": "/fixture/tmp",
         }
-        output = io.BytesIO(b"m.py\0")
+        output = self.enterContext(tempfile.TemporaryFile(buffering=0))
+        output.write(b"m.py\0")
         process = mock.Mock(stdout=output)
         process.wait.return_value = 0
         parent = {
@@ -1305,9 +1317,9 @@ class BoundaryTests(unittest.TestCase):
             ])
 
 
-@unittest.skipUnless(os.name == "posix", "fake Git executables require a POSIX shell")
+@unittest.skipUnless(os.name == "posix" and hasattr(os, "pread"), "fake Git tests require a POSIX shell and os.pread")
 class GitCommandTests(unittest.TestCase):
-    """Exercise Git enumeration with a real child and a fixture-only PATH override."""
+    """Exercise Git enumeration with real and mocked children."""
 
     @staticmethod
     @contextmanager
@@ -1322,13 +1334,38 @@ class GitCommandTests(unittest.TestCase):
                 yield root
 
     def test_git_wait_times_out_with_stdout_open(self) -> None:
-        """A silent Git child holding stdout open expires within the expected time."""
-        with self.fake_git("exec sleep 30") as root:
-            start = time.monotonic()
-            with self.assertRaises(subprocess.TimeoutExpired) as ctx:
-                tracked_python_paths(root, start + 0.5)
-            self.assertLess(time.monotonic() - start, 5)
+        """A timed-out Git child is killed and reaped with the distinct wait budgets."""
+        popen = subprocess.Popen
+        wait = popen.wait
+
+        def cleanup(process: subprocess.Popen[bytes]) -> None:
+            """Reap the fixture if the code under test leaves it running, then close its pipe."""
+            assert process.stdin is not None
+            with process.stdin:
+                if process.returncode is None:
+                    process.kill()
+                    wait(process, timeout=WORKER_REAP_SECONDS)
+
+        def launch(command: list[str], **kwargs: object) -> subprocess.Popen[bytes]:
+            """Keep the child blocked on a pipe while the fixture holds its write end open."""
+            process = popen(command, stdin=subprocess.PIPE, **kwargs)
+            self.addCleanup(cleanup, process)
+            return process
+
+        with (
+            self.fake_git("exec cat") as root,
+            mock.patch.object(popen, "wait", autospec=True, side_effect=wait) as waits,
+            mock.patch.object(subprocess, "Popen", side_effect=launch),
+            self.assertRaises(subprocess.TimeoutExpired) as ctx,
+        ):
+            tracked_python_paths(root, 3.0, clock=lambda: 2.5)
+        process = waits.call_args_list[0].args[0]
         self.assertEqual(ctx.exception.cmd, ["git", "ls-files", "-z", "--deduplicate"])
+        self.assertEqual(ctx.exception.timeout, 0.5)
+        self.assertEqual(process.returncode, -signal.SIGKILL)
+        self.assertEqual(waits.call_args_list, [
+            mock.call(process, timeout=0.5), mock.call(process, timeout=WORKER_REAP_SECONDS),
+        ])
 
     def test_git_reads_one_nul_terminated_path_after_success(self) -> None:
         """A successful Git child returns one NUL-terminated path through a closed-after-use file."""
@@ -1340,6 +1377,71 @@ class GitCommandTests(unittest.TestCase):
         output = launch.call_args.kwargs["stdout"]
         self.assertIsInstance(output, io.IOBase)
         self.assertTrue(output.closed)
+
+    def test_git_reads_from_zero_even_if_a_stdout_holder_seeks(self) -> None:
+        """Moving the shared offset before each short read preserves both tracked paths."""
+        first = b"b.py\0"
+        payload = first + b"a.py\0"
+        output = self.enterContext(tempfile.TemporaryFile(buffering=0))
+        self.assertEqual(output.write(payload), len(payload))
+        fd = output.fileno()
+        process = mock.Mock()
+        process.wait.return_value = 0
+        pread = os.pread
+        read = output.read
+        read_fd = os.read
+
+        def move_before_pread(descriptor: int, size: int, offset: int) -> bytes:
+            """Move the shared offset beyond the first path and return at most one path's worth of bytes."""
+            os.lseek(fd, len(first), os.SEEK_SET)
+            return pread(descriptor, min(size, len(first)), offset)
+
+        def move_before_read(size: int = -1) -> bytes:
+            """Move the shared offset beyond the first path before a file-object read."""
+            os.lseek(fd, len(first), os.SEEK_SET)
+            return read(size)
+
+        def move_before_fd_read(descriptor: int, size: int) -> bytes:
+            """Move the shared offset beyond the first path before a descriptor read."""
+            os.lseek(fd, len(first), os.SEEK_SET)
+            return read_fd(descriptor, size)
+
+        with (
+            mock.patch.dict(globals(), {"MAX_TRACKED_OUTPUT_READS": 2}),
+            mock.patch.object(tempfile, "TemporaryFile", return_value=output),
+            mock.patch.object(subprocess, "Popen", return_value=process),
+            mock.patch.object(output, "read", side_effect=move_before_read),
+            mock.patch.object(os, "read", side_effect=move_before_fd_read),
+            mock.patch.object(os, "pread", side_effect=move_before_pread) as reads,
+        ):
+            self.assertEqual(tracked_python_paths(ROOT, 10.0, clock=lambda: 0.0), ["a.py", "b.py"])
+        self.assertEqual(reads.call_args_list, [mock.call(fd, len(payload), 0), mock.call(fd, len(first), len(first))])
+
+    def test_git_short_reads_cannot_return_a_complete_prefix_at_the_read_cap(self) -> None:
+        """A complete first path cannot pass when the read cap leaves a second path unread."""
+        payload = b"a.py\0b.py\0"
+        output = self.enterContext(tempfile.TemporaryFile(buffering=0))
+        self.assertEqual(output.write(payload), len(payload))
+        fd = output.fileno()
+        process = mock.Mock()
+        process.wait.return_value = 0
+        pread = os.pread
+        read_cap = len(b"a.py\0")
+
+        def read_one(descriptor: int, size: int, offset: int) -> bytes:
+            """Return at most one byte per positional read."""
+            return pread(descriptor, min(size, 1), offset)
+
+        with (
+            mock.patch.dict(globals(), {"MAX_TRACKED_OUTPUT_READS": read_cap}),
+            mock.patch.object(tempfile, "TemporaryFile", return_value=output),
+            mock.patch.object(subprocess, "Popen", return_value=process),
+            mock.patch.object(os, "pread", side_effect=read_one) as reads,
+            self.assertRaises(ValueError) as ctx,
+        ):
+            tracked_python_paths(ROOT, 10.0, clock=lambda: 0.0)
+        self.assertEqual(str(ctx.exception), "incomplete tracked Python path output")
+        self.assertEqual(reads.call_args_list, [mock.call(fd, len(payload) - i, i) for i in range(read_cap)])
 
     def test_git_rejects_output_from_nonzero_exit(self) -> None:
         """Exit status three rejects otherwise valid Git output before parsing."""
@@ -1610,6 +1712,32 @@ class ScanWorkerTests(unittest.TestCase):
                     run_scan_worker(["fixture"], timeout=timeout, clock=clock)
                 self.assertEqual(reads.call_count, count)
                 self.assertEqual(str(ctx.exception), f"scan deadline (7.5 s) exceeded at {location}")
+
+    def test_progress_tail_read_cap_includes_alignment_read(self) -> None:
+        """With a one-byte trim, the alignment read uses the final read slot."""
+        first = b'START "a.py"\n'
+        frame = b'START ".py"\n'
+        second = b'START "' + b"b" * (MAX_PROGRESS_TAIL_READS - len(first) - len(frame)) + b'.py"\n'
+        tail = first + second
+        output = self.enterContext(tempfile.TemporaryFile(buffering=0))
+        self.assertEqual(output.write(b"\n" + tail), len(tail) + 1)
+        fd = output.fileno()
+        pread = os.pread
+
+        def read_one(descriptor: int, size: int, offset: int) -> bytes:
+            """Return at most one byte per positional read."""
+            return pread(descriptor, min(size, 1), offset)
+
+        with (
+            mock.patch.dict(globals(), {"MAX_PROGRESS_TAIL_BYTES": len(tail)}),
+            mock.patch.object(os, "pread", side_effect=read_one) as reads,
+        ):
+            path = last_progress_path(fd)
+        self.assertEqual(path, "'a.py'")
+        self.assertEqual(reads.call_count, MAX_PROGRESS_TAIL_READS)
+        self.assertEqual(reads.call_args_list, [
+            mock.call(fd, len(tail) + 1 - offset, offset) for offset in range(1, MAX_PROGRESS_TAIL_READS)
+        ] + [mock.call(fd, 1, 0)])
 
     def test_worker_rejects_invalid_protocol_with_last_path(self) -> None:
         """Missing and malformed records report the last complete, valid progress path."""
@@ -2531,6 +2659,13 @@ class ScanExceptionTests(unittest.TestCase):
         self.assertEqual(len(hits), 8)
         self.assertEqual(apply_scan_exceptions(hits, entries, self.today - datetime.timedelta(days=1)), hits)
         self.assertEqual(apply_scan_exceptions(hits, entries, self.today), [])
+
+    def test_future_exception_does_not_duplicate_an_active_site(self) -> None:
+        """An active entry consumes the sole finding when a future entry names the same site."""
+        active = dataclasses.replace(self.entry, sites=(2,))
+        tomorrow = self.today + datetime.timedelta(days=1)
+        future = dataclasses.replace(active, entered=tomorrow, expires=tomorrow)
+        self.assertEqual(apply_scan_exceptions(self.listed_hits[:1], (active, future), self.today), [])
 
     def test_exception_expired_yesterday_fails(self) -> None:
         """An expired exception fails with its path, rule and expiry date."""
