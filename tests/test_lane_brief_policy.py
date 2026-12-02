@@ -54,7 +54,15 @@ OPTIONAL_TOP_KEYS = frozenset({"credential_stub_tests"})
 MAX_STUB_ENTRIES = 32
 MAX_STUB_CHARS = 200
 STAGE_LINE_RE = re.compile(r"^task:\s*([A-Za-z0-9_-]+)")
-MODULE_IMPORT_ERROR_RE = re.compile(r"^ModuleNotFoundError: No module named 'tests(?:\.tool_loader)?'$", re.MULTILINE)
+# Python 3.15 appends a hint to this message when `-S` disables site initialization.
+SITE_DISABLED_HINT = (
+    ". Site initialization is disabled, did you forget to add the site-packages directory to sys.path "
+    "or to enable your virtual environment?"
+)
+MODULE_IMPORT_ERROR_RE = re.compile(
+    r"^ModuleNotFoundError: No module named 'tests(?:\.tool_loader)?'(?:" + re.escape(SITE_DISABLED_HINT) + r")?$",
+    re.MULTILINE,
+)
 
 MISSING_YAML = (
     "PyYAML is required to run the lane brief policy tests; install it in an active virtual environment with "
@@ -419,6 +427,20 @@ class LaneBriefPolicyTest(unittest.TestCase):
         self.assertRegex("ModuleNotFoundError: No module named 'tests'\n", MODULE_IMPORT_ERROR_RE)
         self.assertRegex("ModuleNotFoundError: No module named 'tests.tool_loader'\n", MODULE_IMPORT_ERROR_RE)
         self.assertNotRegex("ModuleNotFoundError: No module named 'tests.other'\n", MODULE_IMPORT_ERROR_RE)
+
+    def test_module_import_error_accepts_site_disabled_hint(self) -> None:
+        """Accept the Python 3.15 `-S` hint after either module name, and nothing else after the name."""
+        for name in ("tests", "tests.tool_loader"):
+            with self.subTest(name=name):
+                line = f"ModuleNotFoundError: No module named '{name}'{SITE_DISABLED_HINT}\n"
+                self.assertRegex(line, MODULE_IMPORT_ERROR_RE)
+        self.assertNotRegex(
+            f"ModuleNotFoundError: No module named 'tests.other'{SITE_DISABLED_HINT}\n", MODULE_IMPORT_ERROR_RE
+        )
+        self.assertNotRegex("ModuleNotFoundError: No module named 'tests'. Other hint\n", MODULE_IMPORT_ERROR_RE)
+        self.assertNotRegex(
+            f"ModuleNotFoundError: No module named 'tests'{SITE_DISABLED_HINT} extra\n", MODULE_IMPORT_ERROR_RE
+        )
 
     def test_resolve_checker_rejects_bad_values(self) -> None:
         """Only an unset value disables replay. An ordinary file needs no executable bit."""
