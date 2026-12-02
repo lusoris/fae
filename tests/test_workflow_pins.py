@@ -545,8 +545,8 @@ class WorkflowPinTest(unittest.TestCase):
             with self.subTest(form=form):
                 self.assertEqual(pin_faults(form + "\n" + pinned, "bad.yml"), expected)
 
-    def test_escaped_key_closing_boundaries_and_linear_scan(self) -> None:
-        """Even backslash runs and pre-quote escapes fault as keys, pass as values, and scan 20k chars under 0.1 s."""
+    def test_escaped_key_closing_boundaries(self) -> None:
+        """Even backslash runs and pre-quote escapes before a closing quote fault as keys and pass as values."""
         pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
         expected_fault = (["bad.yml:1: unsupported uses form; write `uses: owner/repo@<commit>  # v<version>`"], 1)
         for key_form in ('      - "x\\\\": 1', '      - "x\\\\\\\\": 1', '      - "a\\"": 1', '      - "a\\\\\\"": 1'):
@@ -555,17 +555,65 @@ class WorkflowPinTest(unittest.TestCase):
         for val_form in ('      - "x\\\\"\n', '      - "x\\\\\\\\"\n', '      - "a\\""\n', '      - "a\\\\\\""\n'):
             with self.subTest(val_form=val_form):
                 self.assertEqual(pin_faults(val_form + pinned, "ok.yml"), ([], 1))
-        adv_value = '      - "' + (r'\"' * 10_000) + '"'
-        adv_continued = '      - "' + (r'\": 1 ' * 3_400) + "\\"
-        self.assertGreaterEqual(len(adv_value), 20_000)
-        self.assertGreaterEqual(len(adv_continued), 20_000)
-        start = time.perf_counter()
-        self.assertIsNone(ESCAPED_KEY.search(adv_value))
-        self.assertIsNone(ESCAPED_KEY.search(adv_continued))
-        self.assertEqual(pin_faults(adv_value + "\n" + pinned, "ok.yml"), ([], 1))
-        self.assertEqual(pin_faults(adv_continued + '\n        tail"\n' + pinned, "ok.yml"), ([], 1))
-        elapsed = time.perf_counter() - start
-        self.assertLess(elapsed, 0.1)
+
+    def _escaped_scan_cpu_min(self, scale: int) -> float:
+        """Return minimum `time.process_time()` seconds across 3 scans at `scale * 20k` characters.
+
+        Measures `ESCAPED_KEY.search` and `pin_faults` on closed-value and continued escaped lines; CPU time sums user
+        and system execution of this process and excludes time spent descheduled under runner load."""
+        repeats = 3
+        pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
+        adv_value = '      - "' + (r'\"' * (10_000 * scale)) + '"'
+        adv_continued = '      - "' + (r'\": 1 ' * (3_400 * scale)) + "\\"
+        self.assertGreaterEqual(len(adv_value), 20_000 * scale)
+        self.assertGreaterEqual(len(adv_continued), 20_000 * scale)
+        value_doc = adv_value + "\n" + pinned
+        continued_doc = adv_continued + '\n        tail"\n' + pinned
+        best = float("inf")
+        for _ in range(repeats):
+            start = time.process_time()
+            value_hit = ESCAPED_KEY.search(adv_value)
+            continued_hit = ESCAPED_KEY.search(adv_continued)
+            value_res = pin_faults(value_doc, "ok.yml")
+            continued_res = pin_faults(continued_doc, "ok.yml")
+            elapsed = time.process_time() - start
+            self.assertIsNone(value_hit)
+            self.assertIsNone(continued_hit)
+            self.assertEqual(value_res, ([], 1))
+            self.assertEqual(continued_res, ([], 1))
+            best = min(best, elapsed)
+        return best
+
+    def test_escaped_key_linear_scan(self) -> None:
+        """`ESCAPED_KEY.search` and `pin_faults` process CPU time scales linearly (`< 22.5x` from `n` to `8n`).
+
+        Uses `time.process_time()` instead of wall time so scheduler contention cannot inflate elapsed durations, and
+        guards the `8n / n` ratio against a sub-resolution baseline via `time.get_clock_info("process_time")`."""
+        max_doublings = 2
+        ratio_bound = 22.5
+        cpu_bound = 1.0
+        min_baseline = 10.0 * time.get_clock_info("process_time").resolution
+        scale = 1
+        base = self._escaped_scan_cpu_min(scale)
+        for _ in range(max_doublings):
+            if base > 0.0 and base >= min_baseline:
+                break
+            scale *= 2
+            base = self._escaped_scan_cpu_min(scale)
+        scaled = self._escaped_scan_cpu_min(8 * scale)
+        if base > 0.0 and base >= min_baseline:
+            ratio = scaled / base
+            self.assertLess(
+                ratio,
+                ratio_bound,
+                f"8n/n CPU ratio {ratio:.2f} >= {ratio_bound} (n={base:.6f}s, 8n={scaled:.6f}s, scale={scale})",
+            )
+            return
+        self.assertLess(
+            scaled,
+            cpu_bound,
+            f"8n CPU time {scaled:.6f}s >= {cpu_bound}s with sub-resolution baseline {base:.6f}s",
+        )
 
 
 if __name__ == "__main__":
