@@ -18,6 +18,7 @@ import pathlib
 import re
 import time
 import unittest
+from unittest import mock
 
 try:
     from bounded_read import read_text_within
@@ -188,6 +189,12 @@ def group_faults(text: str, name: str) -> list[str]:
     return faults or _group_faults(document, name)
 
 
+def trigger_and_group_faults(text: str, branches: list[str], name: str) -> list[str]:
+    """Parse once and report either a parse fault or the trigger and group faults."""
+    document, faults = _parse_workflow(text, name)
+    return faults or (_trigger_faults(document, branches, name) + _group_faults(document, name))
+
+
 TYPES = "    types: [opened, synchronize, reopened, ready_for_review, edited]"
 K = "${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}"
 GOOD = """'on':
@@ -230,6 +237,30 @@ class RequiredTriggerTest(unittest.TestCase):
                 faults.extend(_group_faults(document, path.name))
         self.assertEqual(faults, [])
         self.assertEqual(sorted(set(contexts) - held), [], "required checks no workflow holds")
+
+    def test_combined_check_reports_a_duplicate_key_once(self) -> None:
+        """Reject a repeated group key with exactly one parse fault."""
+        text = f"{GOOD}concurrency:\n  group: {K}\n  group: x\n"
+        self.assertEqual(
+            trigger_and_group_faults(text, ["main", "lts-*"], "bad.yml"),
+            [f"bad.yml: {WORKFLOW_LAYOUT}: found duplicate key 'group'"],
+        )
+
+    def test_combined_check_accepts_a_valid_workflow_after_one_parse(self) -> None:
+        """Accept complete triggers and a valid group after one YAML parse."""
+        text = f"{GOOD}concurrency:\n  group: {K}\n"
+        with mock.patch(f"{__name__}.load_unique_yaml", wraps=load_unique_yaml) as load:
+            self.assertEqual(trigger_and_group_faults(text, ["main", "lts-*"], "ok.yml"), [])
+        load.assert_called_once_with(text)
+
+    def test_combined_check_reports_both_semantic_faults_once(self) -> None:
+        """Reject both incomplete branch coverage and a missing head SHA reference once each."""
+        group = "${{ github.event.pull_request.number }}"
+        text = GOOD.replace("['main', 'lts-*']", "['main']") + f"concurrency:\n  group: {group}\n"
+        self.assertEqual(
+            trigger_and_group_faults(text, ["main", "lts-*"], "bad.yml"),
+            ["bad.yml: pull_request branches miss lts-*", f"bad.yml: concurrency group misses {GROUP_KEYS[1]}"],
+        )
 
     def test_full_filters_pass(self) -> None:
         """A full type list passes with a branch list naming every ruleset branch and with no branch list."""

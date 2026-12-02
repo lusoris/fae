@@ -10,17 +10,22 @@ that follows the git ref-name rules. The local> form is refused: Renovate looks 
 local preset up on the platform it runs against, which is GitHub only when the
 repository is renovated on GitHub.
 """
+import errno
 import json
 import os
 import pathlib
 import re
+import sys
 import tempfile
+import threading
+import time
 import unittest
+from unittest import mock
 
 try:
-    from bounded_read import drain_fifo_reader, read_text_within
+    from bounded_read import read_text_within
 except ModuleNotFoundError:  # pragma: no cover
-    from tests.bounded_read import drain_fifo_reader, read_text_within  # type: ignore[no-redef]
+    from tests.bounded_read import read_text_within  # type: ignore[no-redef]
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CONFIG = ROOT / "renovate.json"
@@ -63,7 +68,7 @@ def read_config(path: pathlib.Path, deadline_s: float = READ_DEADLINE_S) -> str:
 
 class Positive(unittest.TestCase):
     def test_repository_config_extends_the_fleet_preset(self) -> None:
-        """renovate.json of this repository names github>plurano/horistes."""
+        """Read the regular renovate.json within the deadline and accept its fleet preset."""
         config = json.loads(read_config(CONFIG))
         self.assertTrue(extends_fleet_preset(config), f"{CONFIG.name} does not extend github>plurano/horistes")
 
@@ -103,15 +108,45 @@ class Negative(unittest.TestCase):
             with self.subTest(ref=ref):
                 self.assertFalse(extends_fleet_preset({"extends": [ref]}))
 
-    @unittest.skipUnless(hasattr(os, "mkfifo"), "a read that never finishes needs a POSIX named pipe")
-    def test_read_past_the_deadline_is_an_error(self) -> None:
-        """A configuration read that does not finish within its deadline raises instead of hanging."""
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "FIFO replay requires os.mkfifo")
+    def test_fifo_config_is_refused_before_the_deadline(self) -> None:
+        """Refuse a FIFO in place of renovate.json with EINVAL well before the read deadline."""
+        deadline_s = 2.0
         with tempfile.TemporaryDirectory() as folder:
             pipe = pathlib.Path(folder) / "renovate.json"
             os.mkfifo(pipe)
-            with self.assertRaises(TimeoutError):
-                read_config(pipe, deadline_s=0.2)
-            drain_fifo_reader(pipe)
+            start = time.monotonic()
+            with self.assertRaises(OSError) as raised:
+                read_config(pipe, deadline_s=deadline_s)
+            self.assertEqual(raised.exception.errno, errno.EINVAL)
+            self.assertLess(time.monotonic() - start, deadline_s / 2)
+
+    def test_read_past_the_deadline_is_an_error(self) -> None:
+        """Reject a stalled read with TimeoutError and verify the released worker exits."""
+        module = sys.modules[read_text_within.__module__]
+        release = threading.Event()
+        initial_threads = threading.active_count()
+
+        def stalled_read(_path: pathlib.Path, _limit: int) -> bytes:
+            """Block beyond the read deadline until cleanup releases the worker."""
+            release.wait(5.0)
+            return b""
+
+        with (
+            mock.patch.object(module, "_read_regular_file", stalled_read),
+            mock.patch.object(threading.Thread, "start", autospec=True, side_effect=threading.Thread.start) as start,
+        ):
+            try:
+                with self.assertRaises(TimeoutError):
+                    read_config(CONFIG, deadline_s=0.2)
+                start.assert_called_once()
+            finally:
+                release.set()
+                if start.called:
+                    reader = start.call_args.args[0]
+                    reader.join(5.0)
+                    self.assertFalse(reader.is_alive())
+                self.assertEqual(threading.active_count(), initial_threads)
 
 
 class Boundary(unittest.TestCase):

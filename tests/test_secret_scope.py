@@ -23,7 +23,7 @@ import tomllib
 import unittest
 from unittest import mock
 
-from test_required_triggers import RULESET, WORKFLOW_LAYOUT, group_faults, ruleset_targets, trigger_faults
+from test_required_triggers import RULESET, WORKFLOW_LAYOUT, ruleset_targets, trigger_and_group_faults
 from test_workflow_pins import MAX_LINES, pin_faults
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -557,7 +557,7 @@ def secrets_workflow_faults(text: str, branches: list[str]) -> list[str]:
     lines = text.splitlines()
     if len(lines) > MAX_LINES:
         return [f"secrets.yml: {len(lines)} lines exceed bound of {MAX_LINES}"]
-    faults = trigger_faults(text, branches, "secrets.yml") + group_faults(text, "secrets.yml")
+    faults = trigger_and_group_faults(text, branches, "secrets.yml")
     pins, pin_count = pin_faults(text, ".github/workflows/secrets.yml")
     faults.extend(pins)
     if pin_count < 1:
