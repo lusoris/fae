@@ -42,6 +42,7 @@ import time
 import unittest
 from collections.abc import Callable, Iterator
 from contextlib import closing
+from functools import partial
 from unittest import mock
 
 try:
@@ -74,6 +75,7 @@ MISSING_YAML = (
     "PyYAML is required to run the workflow pin oracle tests; install it in an active virtual environment with "
     "`python3 -m pip install --require-hashes -r requirements-test.txt` or from a distribution package"
 )
+_CpuSample = tuple[Callable[[], object], object]
 
 
 def guard_numeric_scalar(node: yaml.ScalarNode, *, role: str) -> None:
@@ -1204,9 +1206,9 @@ class WorkflowPinTest(unittest.TestCase):
         self.assertIn("requirements-test.txt", str(caught.exception))
         self.assertEqual(pin_faults("", "ok.yml"), ([], 0))
 
-    def _parse_cpu_min(self, texts: tuple[str, ...], count: int) -> float:
-        """Return the minimum thread CPU time across three runs and check every result."""
-        return self._thread_cpu_min(lambda: [pin_faults(text, "ok.yml") for text in texts], [([], count)] * len(texts))
+    def _parse_cpu_sample(self, texts: tuple[str, ...], count: int) -> _CpuSample:
+        """Prepare a parse operation and its expected results."""
+        return lambda: [pin_faults(text, "ok.yml") for text in texts], [([], count)] * len(texts)
 
     def _thread_cpu_min(self, operation: Callable[[], object], expected: object) -> float:
         """Time three runs with the thread CPU clock and verify each outcome outside the timer."""
@@ -1218,14 +1220,48 @@ class WorkflowPinTest(unittest.TestCase):
             self.assertEqual(result, expected)
         return best
 
+    def _paired_thread_cpu_min(self, small: _CpuSample, large: _CpuSample) -> tuple[float, float]:
+        """Alternate small and large runs for three rounds and check each result after timing."""
+        samples = (small, large)
+        best = [float("inf"), float("inf")]
+        for _ in range(3):
+            for index, (operation, expected) in enumerate(samples):
+                start = time.thread_time()
+                result = operation()
+                elapsed = time.thread_time() - start
+                self.assertEqual(result, expected)
+                del result  # Release this result before timing the other input.
+                best[index] = min(best[index], elapsed)
+        return best[0], best[1]
+
+    def test_paired_thread_cpu_min(self) -> None:
+        """Check alternating order, minimum elapsed times, and validation after each stop."""
+        trace = mock.Mock()
+        trace.clock.side_effect = (0, 3, 10, 16, 20, 21, 30, 35, 40, 42, 50, 54)
+        trace.small.return_value = "small result"
+        trace.large.return_value = "large result"
+        with (
+            mock.patch.object(time, "thread_time", trace.clock),
+            mock.patch.object(self, "assertEqual", trace.check),
+        ):
+            minima = self._paired_thread_cpu_min(
+                (trace.small, "small result"),
+                (trace.large, "large result"),
+            )
+        self.assertEqual(minima, (1, 4))
+        self.assertEqual(trace.mock_calls, [
+            mock.call.clock(), mock.call.small(), mock.call.clock(), mock.call.check("small result", "small result"),
+            mock.call.clock(), mock.call.large(), mock.call.clock(), mock.call.check("large result", "large result"),
+        ] * 3)
+
     def test_version_comment_digit_run_growth(self) -> None:
         """Quadrupling an invalid version comment's digit run stays below the linear growth threshold."""
         ref = f"actions/checkout@{PIN}"
         samples = []
         for length in (4_000, 16_000):
             comment = "  # v" + "1" * length + " "
-            samples.append(self._thread_cpu_min(lambda: ref_fault(ref, comment), f"{ref} carries no version comment"))
-        baseline, scaled = samples
+            samples.append((partial(ref_fault, ref, comment), f"{ref} carries no version comment"))
+        baseline, scaled = self._paired_thread_cpu_min(*samples)
         self.assertLessEqual(scaled, 6 * baseline, f"4x digit-run CPU ratio {scaled / baseline:.2f}")
 
     def test_distinct_step_walk_growth(self) -> None:
@@ -1234,69 +1270,71 @@ class WorkflowPinTest(unittest.TestCase):
         for count in (512, 2048):
             text = "- uses: ./.github/actions/setup\n" * count
             root = yaml.compose(text, Loader=_PinLoader)
-            samples.append(self._thread_cpu_min(lambda: _walk_uses(text, root, "ok.yml"), ([], count)))
-        baseline, scaled = samples
+            samples.append((partial(_walk_uses, text, root, "ok.yml"), ([], count)))
+        baseline, scaled = self._paired_thread_cpu_min(*samples)
         self.assertLessEqual(scaled, 6 * baseline, f"4x step-walk CPU ratio {scaled / baseline:.2f}")
 
-    def _rejected_step_walk_cpu_min(self, count: int) -> float:
-        """Time the rejected walk with pin validation done once before timing."""
+    def _rejected_step_walk_sample(
+        self, count: int, checked: dict[yaml.MappingNode, tuple[list[tuple[yaml.Mark, str]], int]],
+    ) -> _CpuSample:
+        """Prepare rejected walks and cache the pin faults for the composed steps."""
         text = "- uses: actions/checkout@v7\n" * count
         root = yaml.compose(text, Loader=_PinLoader)
         expected = [f"bad.yml:{line}: actions/checkout@v7 is not pinned to a full commit id"
                     for line in range(1, count + 1)]
-        checked = {step: _mapping_faults(text, step, None, set()) for step in root.value}
+        checked.update({step: _mapping_faults(text, step, None, set()) for step in root.value})
+        return lambda: [_walk_uses(text, root, "bad.yml") for _ in range(4)], [(expected, count)] * 4
+
+    def test_rejected_step_walk_growth(self) -> None:
+        """Bound walk growth when every step contributes a pin fault."""
+        checked: dict[yaml.MappingNode, tuple[list[tuple[yaml.Mark, str]], int]] = {}
+        small = self._rejected_step_walk_sample(512, checked)
+        large = self._rejected_step_walk_sample(2048, checked)
 
         def cached_faults(_text, step, _complex_key, _complex_faults):
             """Return the pin faults already computed for this mapping."""
             return checked[step]
 
         with mock.patch(f"{__name__}._mapping_faults", new=cached_faults):
-            return self._thread_cpu_min(
-                lambda: [_walk_uses(text, root, "bad.yml") for _ in range(4)], [(expected, count)] * 4,
-            )
-
-    def test_rejected_step_walk_growth(self) -> None:
-        """Bound walk growth when every step contributes a pin fault."""
-        baseline = self._rejected_step_walk_cpu_min(512)
-        scaled = self._rejected_step_walk_cpu_min(2048)
+            baseline, scaled = self._paired_thread_cpu_min(small, large)
         self.assertLessEqual(scaled, 6 * baseline, f"4x rejected step-walk CPU ratio {scaled / baseline:.2f}")
 
-    def _escaped_scalar_cpu_min(self, scale: int) -> float:
-        """Time the original escaped value and continued escaped value at the requested scale."""
+    def _escaped_scalar_sample(self, scale: int) -> _CpuSample:
+        """Prepare the original and continued escaped values at the requested scale."""
         pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
         value = '      - "' + (r'\"' * (10_000 * scale)) + '"'
         continued = '      - "' + (r'\": 1 ' * (3_400 * scale)) + "\\"
         self.assertGreaterEqual(len(value), 20_000 * scale)
         self.assertGreaterEqual(len(continued), 20_000 * scale)
-        return self._parse_cpu_min((value + "\n" + pinned, continued + '\n        tail"\n' + pinned), 1)
+        return self._parse_cpu_sample((value + "\n" + pinned, continued + '\n        tail"\n' + pinned), 1)
 
     def test_escaped_scalar_parse_growth(self) -> None:
         """Eight times the escaped scalar input takes less than 22.5 times the thread CPU time."""
-        baseline = self._escaped_scalar_cpu_min(1)
-        scaled = self._escaped_scalar_cpu_min(8)
+        baseline, scaled = self._paired_thread_cpu_min(self._escaped_scalar_sample(1), self._escaped_scalar_sample(8))
         self.assertGreater(baseline, 10 * time.get_clock_info("thread_time").resolution)
         self.assertLess(scaled, 22.5 * baseline)
 
     def test_quoted_property_prefix_parse_growth(self) -> None:
-        """Doubling the quoted property-like input takes at most three times the thread CPU time."""
+        """Calibrate the input size, then bound the paired CPU time ratio when doubling it."""
         n = 1_024
         for _ in range(12):
             text = "    env: {MSG: '" + ",&a" * (2 * n) + " end'}"
-            baseline = self._parse_cpu_min((text,), 0)
-            if baseline >= 0.020:
+            small = self._parse_cpu_sample((text,), 0)
+            if self._thread_cpu_min(*small) >= 0.020:
                 break
             n *= 2
         else:
             self.fail("could not calibrate the 2n parse to at least 20 ms of thread CPU time")
         larger = "    env: {MSG: '" + ",&a" * (4 * n) + " end'}"
-        scaled = self._parse_cpu_min((larger,), 0)
+        baseline, scaled = self._paired_thread_cpu_min(small, self._parse_cpu_sample((larger,), 0))
         self.assertLessEqual(scaled, 3 * baseline, f"4n/2n CPU ratio {scaled / baseline:.2f} at n={n:,}")
 
     def test_plain_property_prefix_parse_growth(self) -> None:
         """Eight times the plain property-like input takes less than 16 times the thread CPU time."""
         n = 16_384
-        baseline = self._parse_cpu_min(("- name: x" + ",!<" * n,), 0)
-        scaled = self._parse_cpu_min(("- name: x" + ",!<" * (8 * n),), 0)
+        small = self._parse_cpu_sample(("- name: x" + ",!<" * n,), 0)
+        large = self._parse_cpu_sample(("- name: x" + ",!<" * (8 * n),), 0)
+        baseline, scaled = self._paired_thread_cpu_min(small, large)
         self.assertGreater(baseline, 10 * time.get_clock_info("thread_time").resolution)
         self.assertLess(scaled, 16 * baseline)
 
