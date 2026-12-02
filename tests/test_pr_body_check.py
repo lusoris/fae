@@ -86,6 +86,33 @@ def run_body(body: str, head: str = HEAD, template: pathlib.Path | None = None) 
         return run_cli(argv)
 
 
+VERIFY_LINE = f"- [x] Local verification passed: `{pr_body.VERIFY_ALL_KEY}`"
+NO_COMMIT_FINDING = (
+    "make verify-all line names no commit; state the head commit "
+    f'the run used (e.g. "rc 0 at {HEAD[:7]}")'
+)
+DEADBEE_FINDING = (
+    f"make verify-all line names deadbee, but the head is {HEAD[:12]}; "
+    "re-run and restate it for the head"
+)
+
+
+def body_findings(body: str, head: str = HEAD) -> list[str]:
+    """Run CLI check on `body` and return exact finding messages without prefix."""
+    code, out, err = run_body(body, head=head)
+    if code == 0:
+        if out != f"pr-body: ok (head {head[:12]})\n" or err != "":
+            raise AssertionError(f"unexpected pass output: out={out!r} err={err!r}")
+        return []
+    if code != 1 or out != "":
+        raise AssertionError(f"unexpected exit {code}: out={out!r} err={err!r}")
+    lines = err.splitlines()
+    for line in lines:
+        if not line.startswith("pr-body: "):
+            raise AssertionError(f"missing pr-body prefix: {line!r}")
+    return [line.removeprefix("pr-body: ") for line in lines]
+
+
 class Positive(unittest.TestCase):
     """Valid pull request bodies pass through CLI and event modes."""
 
@@ -281,6 +308,60 @@ class Positive(unittest.TestCase):
             make_body().replace("\n## ", "\n   ## ")
         )
         self.assertEqual(code_body_ind, 0, err_body_ind)
+
+    def test_escaped_backslash_before_backtick_opens_code_span(self) -> None:
+        r"""Item 1 positive: `\\` before `` ` `` opens a code span and trailing backslashes let it close."""
+        for suffix in (
+            rf" \\`<!-- rc 0 at {HEAD[:7]} -->\\`",
+            rf" `<!-- rc 0 at {HEAD[:7]} -->\`",
+        ):
+            with self.subTest(suffix=suffix):
+                items = default_items()
+                items[0] = VERIFY_LINE + suffix
+                self.assertEqual(body_findings(make_body(items=items)), [])
+
+    def test_continuation_lines_wrapped_stem_and_continuation_na_pass(self) -> None:
+        """Item 2 positive: indented/lazy continuations, wrapped stem and continuation `n/a:` pass."""
+        continuations = (
+            f"  rc 0 at {HEAD[:7]}",
+            f"rc 0 at {HEAD[:7]}",
+            f" rc 0 at {HEAD[:7]}",
+            f"\n  rc 0 at {HEAD[:7]}",
+            f"\n\trc 0 at {HEAD[:7]}",
+            f"  - rc 0 at {HEAD[:7]}",
+            f"  <!-- hidden -->\n  rc 0 at {HEAD[:7]}",
+        )
+        for cont in continuations:
+            with self.subTest(cont=cont):
+                items = default_items()
+                items[0] = f"{VERIFY_LINE}\n{cont}"
+                self.assertEqual(body_findings(make_body(items=items)), [])
+        wrapped = default_items()
+        wrapped[0] = (
+            "- [x] Local verification\n"
+            f"  passed: `{pr_body.VERIFY_ALL_KEY}` rc 0 at {HEAD[:7]}"
+        )
+        self.assertEqual(body_findings(make_body(items=wrapped)), [])
+        na_items = default_items()
+        na_items[2] = (
+            "- [ ] 3D Tests included (Positive, Negative, Boundary)\n"
+            "  n/a: no public API changed"
+        )
+        self.assertEqual(body_findings(make_body(items=na_items)), [])
+
+    def test_multiline_code_span_in_description_hides_comment_opener(self) -> None:
+        """Item 3 positive: a code span crossing a line break in Description keeps `<!--` as text."""
+        self.assertEqual(
+            body_findings(make_body(description="Document `the\nliteral <!--` marker.")),
+            [],
+        )
+        self.assertEqual(
+            body_findings(make_body(description="a ``x ` <!-- y`` -->")),
+            [],
+        )
+        plain, syntax = pr_body.strip_fences_and_comments(["a ``x <!-- y --> `z"])
+        self.assertEqual(syntax, [])
+        self.assertEqual(plain, ["a ``x  `z"])
 
 
 class Negative(unittest.TestCase):
@@ -697,6 +778,62 @@ class Negative(unittest.TestCase):
         self.assertEqual(code_4s, 1)
         self.assertIn("heading ## Description is missing", err_4s)
 
+    def test_backslash_escaped_backticks_and_comment_openers_fail(self) -> None:
+        r"""Item 1 negative: `\`` never opens a code span and `\<!--` leaves stale commits visible."""
+        escaped_ticks = default_items()
+        escaped_ticks[0] = VERIFY_LINE + rf" \`<!-- rc 0 at {HEAD[:7]} -->\`"
+        self.assertEqual(body_findings(make_body(items=escaped_ticks)), [NO_COMMIT_FINDING])
+        escaped_lt = default_items()
+        escaped_lt[0] = VERIFY_LINE + rf" rc 0 at {HEAD[:7]} \<!-- old deadbee -->"
+        self.assertEqual(body_findings(make_body(items=escaped_lt)), [DEADBEE_FINDING])
+
+    def test_stale_commit_on_indented_or_lazy_continuation_fails(self) -> None:
+        """Item 2 negative: stale commits on indented, lazy and 1-space lazy continuations fail R4."""
+        v_head = f"{VERIFY_LINE} rc 0 at {HEAD[:7]}"
+        for cont in ("  rc 0 at deadbee", "rc 0 at deadbee", " rc 0 at deadbee"):
+            with self.subTest(cont=cont):
+                items = default_items()
+                items[0] = f"{v_head}\n{cont}"
+                self.assertEqual(body_findings(make_body(items=items)), [DEADBEE_FINDING])
+
+    def test_code_span_stopped_by_blank_line_item_or_heading_leaves_comment_open(self) -> None:
+        """Item 3 negative: backticks do not cross blank lines, sibling list items or headings."""
+        after_body = make_body(after="Document `the\n\nliteral <!--` marker.")
+        after_line = len(after_body.splitlines())
+        self.assertEqual(
+            body_findings(after_body),
+            [f"unterminated HTML comment at line {after_line}"],
+        )
+        desc_body = make_body(description="Document `the\n\nliteral <!--` marker.")
+        _, syntax = pr_body.strip_fences_and_comments(pr_body.split_lines_lf(desc_body))
+        self.assertEqual(syntax, ["unterminated HTML comment at line 8"])
+        _, tpl_items = pr_body.parse_template(pr_body.DEFAULT_TEMPLATE)
+        self.assertEqual(
+            body_findings(desc_body),
+            [
+                "unterminated HTML comment at line 8",
+                "heading ## Pre-Merge Verification Checklist is missing",
+                *(f"checklist item {it.stem} is missing" for it in tpl_items),
+            ],
+        )
+        items = default_items()
+        items[3] = "- [ ] Agent contexts in sync: n/a: none `x"
+        items[4] = (
+            "- [ ] Commit messages adhere to Conventional Commits format: n/a: none <!-- ` z"
+        )
+        next_body = make_body(items=items)
+        next_line = len(next_body.splitlines())
+        self.assertEqual(
+            body_findings(next_body),
+            [f"unterminated HTML comment at line {next_line}"],
+        )
+        heading_body = make_body(after="a `x\n## h <!-- `")
+        heading_line = len(heading_body.splitlines())
+        self.assertEqual(
+            body_findings(heading_body),
+            [f"unterminated HTML comment at line {heading_line}"],
+        )
+
 
 class Boundary(unittest.TestCase):
     """Exact token lengths, input size caps, CLI errors and bad templates."""
@@ -1002,6 +1139,56 @@ class Boundary(unittest.TestCase):
             real + "- [ ] : x\n",
         )
         self._assert_bad_templates_exit_2(bad_templates)
+
+    def test_escaped_backtick_before_real_code_span_exposes_comment_text(self) -> None:
+        r"""Item 1 boundary: `\`x` <!-- deadbee --> y`` opens on the unescaped backtick, exposing `deadbee`."""
+        for suffix in (
+            rf" rc 0 at {HEAD[:7]} \`x` <!-- deadbee --> y`",
+            rf" rc 0 at {HEAD[:7]} \``<!-- deadbee -->`",
+        ):
+            with self.subTest(suffix=suffix):
+                items = default_items()
+                items[0] = VERIFY_LINE + suffix
+                self.assertEqual(body_findings(make_body(items=items)), [DEADBEE_FINDING])
+
+    def test_checklist_continuation_stop_boundaries(self) -> None:
+        """Item 2 boundary: blank+1-space, block quotes, ordered items and comment-blank lines end the entry."""
+        suffixes = (
+            f"\n\n rc 0 at {HEAD[:7]}",
+            f"\n\nrc 0 at {HEAD[:7]}",
+            f"\n> rc 0 at {HEAD[:7]}",
+            f"\n1. rc 0 at {HEAD[:7]}",
+            f"\n<!-- hidden -->\nrc 0 at {HEAD[:7]}",
+            f"\n---\nrc 0 at {HEAD[:7]}",
+        )
+        for suffix in suffixes:
+            with self.subTest(suffix=suffix):
+                items = default_items()
+                items[0] = VERIFY_LINE + suffix
+                self.assertEqual(body_findings(make_body(items=items)), [NO_COMMIT_FINDING])
+        nested = default_items()
+        nested[0] = VERIFY_LINE
+        nested[1] = f"  - [x] No new HISS / NASA Power-of-10 infractions (rc 0 at {HEAD[:7]})"
+        self.assertEqual(body_findings(make_body(items=nested)), [NO_COMMIT_FINDING])
+
+    def test_multiline_lazy_checklist_span_and_normalised_commit_tokens(self) -> None:
+        """Item 3 boundary: lazy-line checklist spans pass and `commit_tokens` normalises span spaces."""
+        items = default_items()
+        items[1] = "- [x] No new HISS / NASA Power-of-10 infractions `x\ny <!-- ` z"
+        self.assertEqual(body_findings(make_body(items=items)), [])
+        self.assertEqual(pr_body.commit_tokens("rc 0 at ` 7654321 `"), ["7654321"])
+        self.assertEqual(pr_body.commit_tokens("rc 0 at `\n7654321\n`"), ["7654321"])
+        self.assertEqual(pr_body.commit_tokens("rc 0 at `\n7654321`"), [])
+        self.assertEqual(pr_body.commit_tokens(r"rc 0 at \`7654321\`"), [])
+        stale_7654321 = (
+            f"make verify-all line names 7654321, but the head is {HEAD[:12]}; "
+            "re-run and restate it for the head"
+        )
+        for span in ("` 7654321 `", "`\n  7654321\n  `"):
+            with self.subTest(span=span):
+                r4_items = default_items()
+                r4_items[0] = f"{VERIFY_LINE} rc 0 at {HEAD[:7]} {span}"
+                self.assertEqual(body_findings(make_body(items=r4_items)), [stale_7654321])
 
 
 class WorkflowStep(NamedTuple):

@@ -11,17 +11,19 @@ receipt that praetorctl gate run never mints without go.mod or Cargo.lock at
 the root. This allow-list check normalises CRLF and lone CR to LF, enforces a
 65536-byte UTF-8 and 2000-line bound, rejects empty bodies (R0), strips ``` and
 ~~~ code fences and `<!-- ... -->` HTML comments together in one pass while
+honouring CommonMark backslash escapes and paragraph-scoped inline code spans,
 keeping line numbers and flagging unclosed fences or unterminated comments,
 requires each template `## ` heading (indented zero to three spaces) once in
 order on visible lines (R1), requires non-blank prose under `## Description`
-(R2), requires every checklist item derived from `- [ ] ` lines under
-`## Pre-Merge Verification Checklist` in the template (matched by leading stem
-without extending a trailing word character, case-folded after collapsing
-whitespace) to be ticked or marked `n/a: <reason>` after the stem with no word
-between the stem or previous punctuation and `n/a:` (R3), and checks every line
-of the head-bound (`make verify-all`) checklist item for stale commit tokens
-while requiring every ticked line to name a 7-to-40 hex prefix (case-folded to
-lowercase, alphanumeric-bounded) of the 40-hex head commit (R4).
+(R2), requires every checklist entry (including indented and lazy continuation
+lines) derived from `- [ ] ` lines under `## Pre-Merge Verification Checklist`
+in the template (matched by leading stem without extending a trailing word
+character, case-folded after collapsing whitespace) to be ticked or marked
+`n/a: <reason>` after the stem with no word between the stem or previous
+punctuation and `n/a:` (R3), and checks every head-bound (`make verify-all`)
+checklist entry for stale commit tokens while requiring every ticked entry to
+name a 7-to-40 hex prefix (case-folded to lowercase, alphanumeric-bounded) of
+the 40-hex head commit (R4).
 """
 
 from __future__ import annotations
@@ -31,6 +33,7 @@ import json
 import os
 import pathlib
 import re
+import string
 import sys
 from typing import NamedTuple, NoReturn
 
@@ -47,11 +50,15 @@ MAX_EVENT_BYTES = 16 * 1024 * 1024
 
 HEAD_RE = re.compile(r"[0-9a-f]{40}")
 HEADING_RE = re.compile(r"^ {0,3}## (.*)\Z")
+ATX_HEADING_RE = re.compile(r"^ {0,3}#{1,6}( |\Z)")
+LIST_MARKER_RE = re.compile(r"^\s*([-*+]|[0-9]{1,9}[.)])( |\Z)")
+BLOCK_QUOTE_RE = re.compile(r"^ {0,3}>")
+THEMATIC_BREAK_RE = re.compile(r"^ {0,3}([-*_])( *\1){2,} *\Z")
 FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)\Z")
 FENCE_CLOSE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*\Z")
-INLINE_CODE_SPAN_RE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 TEMPLATE_ITEM_RE = re.compile(r"^\s*- \[ \](?: ([^\r\n]*))?\Z")
 CHECKLIST_LINE_RE = re.compile(r"^\s*[-*] \[( |x|X)\] ([^\r\n]+)\Z")
+ASCII_PUNCTUATION = frozenset(string.punctuation)
 ASCII_WORD_CHARS = frozenset(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
 )
@@ -64,11 +71,31 @@ HEX_TOKEN_RE = re.compile(r"(?<![0-9A-Za-z])[0-9A-Fa-f]{7,40}(?![0-9A-Za-z])")
 HEX_LETTERS = frozenset("abcdef")
 # A 7-40 digit token counts as a commit reference only in an explicit commit
 # position: directly after at, @, commit, head, or sha (case-insensitive,
-# optional colon) or alone inside backticks; other digit runs stay ignored.
+# optional colon) or alone in a CommonMark-normalised code span; other digit
+# runs stay ignored.
 DIGIT_COMMIT_LABEL_RE = re.compile(
     r"(?:\b(?i:at|commit|head|sha)(?:\s+(?::\s*)?|:\s*)|(?<!@)@\s*(?::\s*)?)([0-9]{7,40})(?![0-9A-Za-z])"
 )
 DIGIT_COMMIT_TOKEN_RE = re.compile(r"[0-9]{7,40}")
+
+
+class CodeSpan(NamedTuple):
+    """Inline code span bounds `(start_line, start_col, end_line, end_col)` and content."""
+
+    start_line: int
+    start_col: int
+    end_line: int
+    end_col: int
+    content: str
+
+
+class _LineScan(NamedTuple):
+    """Inline scan outcome for one line starting from a column offset."""
+
+    text: str
+    comment_line: int
+    span_end: tuple[int, int] | None
+    spans: list[CodeSpan]
 
 
 class ChecklistItem(NamedTuple):
@@ -129,74 +156,226 @@ def check_r0_input(raw_body: str) -> tuple[list[str], list[str]]:
     return lines, []
 
 
-def _strip_line_comments(
-    line: str, line_no: int, comment_line: int
-) -> tuple[str, int]:
-    """Strip HTML comments from one non-fenced line, tracking open comment line."""
-    parts: list[str] = []
-    pos = 0
+def _fence_open(line: str) -> tuple[str, int] | None:
+    """Return `(fence_char, length)` if `line` opens a code fence, else `None`."""
+    match = FENCE_OPEN_RE.match(line)
+    if match is None:
+        return None
+    fence, info = match.group(1), match.group(2)
+    if fence[0] == "`" and "`" in info:
+        return None
+    return fence[0], len(fence)
+
+
+def _close_fence_matches(line: str, open_char: str, open_len: int) -> bool:
+    """Return whether `line` closes an open fence of `(open_char, open_len)`."""
+    close = FENCE_CLOSE_RE.match(line)
+    return (
+        close is not None
+        and close.group(1)[0] == open_char
+        and len(close.group(1)) >= open_len
+    )
+
+
+def _starts_new_block(line: str) -> bool:
+    """Return whether `line` starts a list item, heading, quote, break or fence."""
+    return (
+        LIST_MARKER_RE.match(line) is not None
+        or ATX_HEADING_RE.match(line) is not None
+        or BLOCK_QUOTE_RE.match(line) is not None
+        or THEMATIC_BREAK_RE.match(line) is not None
+        or _fence_open(line) is not None
+    )
+
+
+def _paragraph_end(lines: list[str], start_idx: int) -> int:
+    """Return the last 0-based line index of the paragraph holding `start_idx`."""
+    first = lines[start_idx]
+    if (
+        not first.strip()
+        or ATX_HEADING_RE.match(first) is not None
+        or _fence_open(first) is not None
+    ):
+        return start_idx
+    for idx in range(start_idx + 1, len(lines)):
+        if not lines[idx].strip() or _starts_new_block(lines[idx]):
+            return idx - 1
+    return len(lines) - 1
+
+
+def _backtick_run_len(line: str, start: int) -> int:
+    """Return the number of consecutive backticks in `line` starting at `start`."""
     limit = len(line)
+    for idx in range(start, limit):
+        if line[idx] != "`":
+            return idx - start
+    return limit - start
+
+
+def _normalise_code_span(raw: str) -> str:
+    """Normalise raw code span text per CommonMark 6.1."""
+    norm = raw.replace("\n", " ")
+    if len(norm) >= 2 and norm[0] == " " and norm[-1] == " " and norm.strip(" "):
+        return norm[1:-1]
+    return norm
+
+
+def _close_code_span(
+    lines: list[str], line_idx: int, pos: int, end_idx: int
+) -> CodeSpan | None:
+    """Find the matching closing backtick run across `lines[line_idx..end_idx]`."""
+    open_len = _backtick_run_len(lines[line_idx], pos)
+    for cur_idx in range(line_idx, end_idx + 1):
+        cur_line = lines[cur_idx]
+        col = pos + open_len if cur_idx == line_idx else 0
+        limit = len(cur_line)
+        for _ in range(limit + 1):
+            tick = cur_line.find("`", col)
+            if tick < 0:
+                break
+            run_len = _backtick_run_len(cur_line, tick)
+            if run_len == open_len:
+                if cur_idx == line_idx:
+                    raw = cur_line[pos + open_len : tick]
+                else:
+                    mid = lines[line_idx + 1 : cur_idx]
+                    raw = "\n".join(
+                        [lines[line_idx][pos + open_len :], *mid, cur_line[:tick]]
+                    )
+                return CodeSpan(
+                    line_idx, pos, cur_idx, tick + run_len, _normalise_code_span(raw)
+                )
+            col = tick + run_len
+    return None
+
+
+def _next_special(line: str, pos: int, strip_comments: bool) -> int:
+    """Return the next index in `line[pos:]` of `\\`, `` ` `` or `<!--`, else `len(line)`."""
+    candidates = [idx for ch in ("\\", "`") if (idx := line.find(ch, pos)) >= 0]
+    if strip_comments and (idx := line.find("<!--", pos)) >= 0:
+        candidates.append(idx)
+    return min(candidates, default=len(line))
+
+
+def _consume_backticks(
+    lines: list[str], line_idx: int, pos: int, para_end: int
+) -> tuple[str, int, tuple[int, int] | None, CodeSpan | None]:
+    """Consume an inline backtick run at `(line_idx, pos)` as span or literal text."""
+    line = lines[line_idx]
+    span = _close_code_span(lines, line_idx, pos, para_end)
+    if span is None:
+        run_len = _backtick_run_len(line, pos)
+        return line[pos : pos + run_len], pos + run_len, None, None
+    if span.end_line == line_idx:
+        return line[pos : span.end_col], span.end_col, None, span
+    return line[pos:], len(line), (span.end_line, span.end_col), span
+
+
+def _scan_line_inline(
+    lines: list[str],
+    line_idx: int,
+    pos: int,
+    comment_line: int,
+    strip_comments: bool,
+) -> _LineScan:
+    """Scan `lines[line_idx][pos:]` for escapes, code spans and HTML comments."""
+    line = lines[line_idx]
+    limit = len(line)
+    parts: list[str] = []
+    spans: list[CodeSpan] = []
+    para_end = _paragraph_end(lines, line_idx)
     for _ in range(limit + 1):
         if pos >= limit:
             break
         if comment_line:
             end = line.find("-->", pos)
             if end < 0:
-                return "".join(parts), comment_line
+                return _LineScan("".join(parts), comment_line, None, spans)
             pos = end + 3
             comment_line = 0
             continue
-        open_idx = line.find("<!--", pos)
-        if open_idx < 0:
-            parts.append(line[pos:])
+        stop = _next_special(line, pos, strip_comments)
+        parts.append(line[pos:stop])
+        pos = stop
+        if pos >= limit:
             break
-        if "`" in line[pos:open_idx]:
-            code_match = INLINE_CODE_SPAN_RE.search(line, pos)
-            if code_match is not None and code_match.start() < open_idx:
-                parts.append(line[pos : code_match.end()])
-                pos = code_match.end()
+        if line[pos] == "\\":
+            step = 2 if pos + 1 < limit and line[pos + 1] in ASCII_PUNCTUATION else 1
+            parts.append(line[pos : pos + step])
+            pos += step
+        elif line[pos] == "`":
+            chunk, pos, span_end, span = _consume_backticks(
+                lines, line_idx, pos, para_end
+            )
+            parts.append(chunk)
+            if span is not None:
+                spans.append(span)
+            if span_end is not None:
+                return _LineScan("".join(parts), 0, span_end, spans)
+        else:
+            pos += 4
+            comment_line = line_idx + 1
+    return _LineScan("".join(parts), comment_line, None, spans)
+
+
+def _scan_document(
+    lines: list[str], *, strip: bool
+) -> tuple[list[str], list[CodeSpan], list[str]]:
+    """Scan `lines` in one pass, collecting plain lines, code spans and syntax errors."""
+    plain: list[str] = []
+    spans: list[CodeSpan] = []
+    open_char, open_len, open_line = "", 0, 0
+    comment_line = 0
+    span_end: tuple[int, int] | None = None
+    for idx, line in enumerate(lines):
+        if span_end is not None:
+            if idx < span_end[0]:
+                plain.append(line)
                 continue
-        parts.append(line[pos:open_idx])
-        pos = open_idx + 4
-        comment_line = line_no
-    return "".join(parts), comment_line
+            start_col = span_end[1]
+            span_end = None
+        else:
+            start_col = 0
+        if open_char:
+            if _close_fence_matches(line, open_char, open_len):
+                open_char, open_len, open_line = "", 0, 0
+            plain.append("")
+            continue
+        if start_col == 0 and not comment_line:
+            opened = _fence_open(line)
+            if opened is not None:
+                open_char, open_len = opened
+                open_line = idx + 1
+                plain.append("")
+                continue
+        res = _scan_line_inline(lines, idx, start_col, comment_line, strip)
+        plain.append(line[:start_col] + res.text)
+        comment_line = res.comment_line
+        span_end = res.span_end
+        spans.extend(res.spans)
+    if open_char:
+        return plain, spans, [f"unclosed code fence opened on line {open_line}"]
+    if comment_line:
+        return plain, spans, [f"unterminated HTML comment at line {comment_line}"]
+    return plain, spans, []
 
 
 def strip_fences_and_comments(lines: list[str]) -> tuple[list[str], list[str]]:
     """Strip fenced code blocks and HTML comments in one pass, keeping line count."""
-    plain: list[str] = []
-    open_char = ""
-    open_len = 0
-    open_line = 0
-    comment_line = 0
-    for line_no, line in enumerate(lines, start=1):
-        if open_char:
-            close = FENCE_CLOSE_RE.match(line)
-            if (
-                close is not None
-                and close.group(1)[0] == open_char
-                and len(close.group(1)) >= open_len
-            ):
-                open_char = ""
-                open_len = 0
-                open_line = 0
-            plain.append("")
-            continue
-        if not comment_line:
-            match = FENCE_OPEN_RE.match(line)
-            if match and not (match.group(1)[0] == "`" and "`" in match.group(2)):
-                open_char = match.group(1)[0]
-                open_len = len(match.group(1))
-                open_line = line_no
-                plain.append("")
-                continue
-        cleaned, comment_line = _strip_line_comments(line, line_no, comment_line)
-        plain.append(cleaned)
-    if open_char:
-        return plain, [f"unclosed code fence opened on line {open_line}"]
-    if comment_line:
-        return plain, [f"unterminated HTML comment at line {comment_line}"]
-    return plain, []
+    plain, _, syntax_findings = _scan_document(lines, strip=True)
+    return plain, syntax_findings
+
+
+def scan_code_spans(text: str) -> list[tuple[int, str]]:
+    """Return `(char_offset, content)` for each CommonMark code span in `text`."""
+    lines = text.split("\n")
+    offsets: list[int] = []
+    running = 0
+    for line in lines:
+        offsets.append(running)
+        running += len(line) + 1
+    _, spans, _ = _scan_document(lines, strip=False)
+    return [(offsets[sp.start_line] + sp.start_col, sp.content) for sp in spans]
 
 
 def fold_ws(text: str) -> str:
@@ -364,21 +543,57 @@ def _after_stem(text: str, folded_stem: str) -> str:
     return ""
 
 
+def _line_indent(line: str) -> int:
+    """Return the column of the first non-whitespace char after `expandtabs(4)`."""
+    expanded = line.expandtabs(4)
+    return len(expanded) - len(expanded.lstrip())
+
+
+def _collect_checklist_entries(section: list[str]) -> list[tuple[str, str]]:
+    """Collect `(mark, entry_text)` checklist items and their continuation lines."""
+    entries: list[tuple[str, str]] = []
+    mark = ""
+    content_col = 0
+    entry_lines: list[str] = []
+    blanks = 0
+    for line in section:
+        if entry_lines and not line.strip():
+            blanks += 1
+            continue
+        item_match = CHECKLIST_LINE_RE.match(line)
+        if entry_lines and item_match is None:
+            by_indent = _line_indent(line) >= content_col
+            by_lazy = blanks == 0 and not _starts_new_block(line)
+            if by_indent or by_lazy:
+                entry_lines.extend([""] * blanks)
+                blanks = 0
+                entry_lines.append(line.lstrip())
+                continue
+        if entry_lines:
+            entries.append((mark, "\n".join(entry_lines)))
+            entry_lines = []
+            blanks = 0
+        if item_match is not None:
+            mark = item_match.group(1)
+            content_col = _line_indent(line) + 2
+            entry_lines = [item_match.group(2)]
+    if entry_lines:
+        entries.append((mark, "\n".join(entry_lines)))
+    return entries
+
+
 def group_checklist(
     plain_lines: list[str], items: tuple[ChecklistItem, ...]
 ) -> dict[str, list[tuple[str, str]]]:
-    """Group body checklist lines `(mark, text)` under matching template stems."""
+    """Group body checklist entries `(mark, text)` under matching template stems."""
     section = section_lines(plain_lines, CHECKLIST_HEADING) or []
     folded_pairs = [(item.stem, fold_ws(item.stem)) for item in items]
     grouped: dict[str, list[tuple[str, str]]] = {item.stem: [] for item in items}
-    for line in section:
-        match = CHECKLIST_LINE_RE.match(line)
-        if match is None:
-            continue
-        folded_line = fold_ws(match.group(2))
+    for mark, entry_text in _collect_checklist_entries(section):
+        folded_entry = fold_ws(entry_text)
         for stem, folded_stem in folded_pairs:
-            if _stem_matches(folded_line, folded_stem):
-                grouped[stem].append((match.group(1), match.group(2)))
+            if _stem_matches(folded_entry, folded_stem):
+                grouped[stem].append((mark, entry_text))
                 break
     return grouped
 
@@ -406,7 +621,7 @@ def check_r3_checklist(
 
 
 def commit_tokens(text: str) -> list[str]:
-    """Return commit reference tokens in appearance order from a checklist line."""
+    """Return commit reference tokens in appearance order from checklist entry text."""
     positioned: list[tuple[int, str]] = []
     for match in HEX_TOKEN_RE.finditer(text):
         lowered = match.group(0).lower()
@@ -414,10 +629,9 @@ def commit_tokens(text: str) -> list[str]:
             positioned.append((match.start(), lowered))
     for match in DIGIT_COMMIT_LABEL_RE.finditer(text):
         positioned.append((match.start(1), match.group(1)))
-    for match in INLINE_CODE_SPAN_RE.finditer(text):
-        inner = match.group(2)
+    for offset, inner in scan_code_spans(text):
         if DIGIT_COMMIT_TOKEN_RE.fullmatch(inner) is not None:
-            positioned.append((match.start(2), inner))
+            positioned.append((offset, inner))
     positioned.sort(key=lambda pair: pair[0])
     return list(dict.fromkeys(tok for _, tok in positioned))
 
@@ -425,7 +639,7 @@ def commit_tokens(text: str) -> list[str]:
 def check_r4_head(
     plain_lines: list[str], head: str, items: tuple[ChecklistItem, ...]
 ) -> list[str]:
-    """R4: head-bound item has no stale commit ref, and ticked lines name a head prefix."""
+    """R4: head-bound entries have no stale commit ref, and ticked ones name a head prefix."""
     grouped = group_checklist(plain_lines, items)
     findings: list[str] = []
     for item in items:

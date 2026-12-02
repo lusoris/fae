@@ -45,9 +45,24 @@ Body findings exit with code `1`:
   without `-->`). Opening and closing fences allow at most three leading
   spaces, and a closing fence uses at least as many of the opening character
   followed only by spaces or tabs. Code fences and HTML comments are stripped
-  together in one pass, so neither opens inside the other and lines inside
-  either never count toward headings, description text, checklist items, or
-  head binding.
+  together in one pass while honouring CommonMark backslash escapes and
+  paragraph-scoped code spans, so neither opens inside the other and lines
+  inside either never count toward headings, description text, checklist items,
+  or head binding:
+  - Outside code spans, a backslash before an ASCII punctuation character makes
+    that character literal: `\`` never opens or joins a backtick string, `\\`
+    followed by `` ` `` opens a code span normally, and `\<` prevents `\<!--`
+    from opening an HTML comment. Inside a code span, backslashes are literal
+    and do not stop its closing backtick string from closing.
+  - An unescaped backtick string may close on a later line of the same
+    paragraph (consecutive non-blank lines in which no following line starts a
+    list item, ATX heading, block quote, thematic break, or code fence, never
+    crossing a blank line, list item line, or heading). `<!--` inside a matched
+    code span is literal text; precedence between a matched code span and
+    `<!--` is leftmost first, and an opener with no closer of equal length is
+    literal text. Code span content converts line endings to spaces and strips
+    one leading and one trailing space when both are present and the content is
+    not all spaces.
 - Any `## ` heading (indented zero to three spaces; four spaces are not a
   heading) from the template (`Description`,
   `Pre-Merge Verification Checklist`) missing, repeated, or out of order
@@ -56,24 +71,42 @@ Body findings exit with code `1`:
 - A `## Description` section with no non-blank text left outside code fences
   and HTML comments (`<!-- ... -->`), after commented `## ` subheadings inside
   it are stripped.
-- Any checklist item from the template's `- [ ] ` lines (named by its stem up to
-  the first `:` or ` (`, matched at the start of the body's checklist item text
-  case-folded after collapsing whitespace without extending a trailing word
-  character) missing outside code fences and HTML comments under
+- Any checklist entry from the template's `- [ ] ` lines (named by its stem up
+  to the first `:` or ` (`, matched at the start of the body entry's folded
+  text case-insensitively after collapsing whitespace without extending a
+  trailing word character) missing outside code fences and HTML comments under
   `## Pre-Merge Verification Checklist`, or left unticked without
-  `n/a: <reason>` in the text after the stem where only whitespace stands
-  between `n/a:` and either the start of that text or the previous non-word,
-  non-space character. Keep the template's item text at the start of the line
+  `n/a: <reason>` in the entry text after the stem where only whitespace stands
+  between `n/a:` and either the start of that tail or the previous non-word,
+  non-space character. Keep the template's item text at the start of the entry
   and write details or the reason after it, for example
   `- [ ] 3D Tests included: n/a: no public API changed`; a reworded or
   commented-out item counts as missing.
-- Any line of the head-bound (`make verify-all`) checklist item outside HTML
-  comments that names a stale commit reference not matching a 7-to-40 hex
-  prefix of the head commit (any 7-to-40 hex token in either case between
-  alphanumeric boundaries containing `a`-`f` after lower-casing, or a 7-to-40
-  digit token directly after `at`, `@`, `commit`, `head`, or `sha` with an
-  optional colon and trailing alphanumeric boundary or alone in backticks;
-  other digit runs stay ignored), or a ticked line that names no commit
+  - Each `- [ ]` or `- [x]` (or `* [ ]` / `* [x]`) checklist entry holds its
+    item line plus the stripped plain continuation lines rendered inside its
+    list item. The content column is the column of the `-` or `*` marker plus
+    two after `expandtabs(4)`. A following line belongs to the entry when it is
+    indented to at least the content column (after any number of blank lines,
+    which stay as paragraph breaks inside the entry) and is not a checklist
+    task line, or when it is a lazy continuation line (non-blank, directly
+    following a non-blank line of the entry, and not starting a list item, ATX
+    heading, block quote, thematic break, or code fence). Whitespace-only and
+    comment-only lines are blank, a blank line before a line indented less than
+    the content column ends the entry, and nested task items start entries of
+    their own. Stems, `n/a:` tails, and commit tokens read the whole entry
+    text, so wrapped stems and continuation-line notes match.
+  - Known limit: because comments are stripped before grouping checklist items,
+    a checklist line followed immediately by `<!-- c --> rc 0 at abcdef0`
+    leaves ` rc 0 at abcdef0` as a lazy continuation of the entry, whereas
+    CommonMark renders `<!-- c --> rc 0 at abcdef0` outside the list item as an
+    HTML block.
+- Any head-bound (`make verify-all`) checklist entry whose stripped text names
+  a stale commit reference not matching a 7-to-40 hex prefix of the head commit
+  (any 7-to-40 hex token in either case between alphanumeric boundaries
+  containing `a`-`f` after lower-casing, or a 7-to-40 digit token directly
+  after `at`, `@`, `commit`, `head`, or `sha` with an optional colon and
+  trailing alphanumeric boundary or alone in a CommonMark-normalised code span;
+  other digit runs stay ignored), or a ticked entry that names no commit
   reference matching the head.
 
 ## Workflow
