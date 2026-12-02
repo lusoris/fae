@@ -1,0 +1,467 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+"""Tests for tools/pr_body/check.py across positive, negative, boundary and sync cases.
+
+Every body, event payload and custom template is built in memory or inside a
+temporary directory; no fixture files are stored on disk. Negative cases replay
+the missing-section and stale-verification-count pull request body shapes as
+well as each individual rule R0-R4 and code-fence refusal.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import pathlib
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from unittest.mock import patch
+
+from tool_loader import load_tool
+import test_required_triggers
+
+pr_body = load_tool("tools/pr_body/check.py")
+
+HEAD = "efcf1f5a9bc0123456789abcdef0123456789abc"
+STALE = "1a2b3c4"
+
+
+def default_items(verify_suffix: str | None = None) -> list[str]:
+    """Build the five ticked checklist lines with a default head-bound verify-all."""
+    suffix = f" (rc 0 at {HEAD[:7]}, 84 tests OK)" if verify_suffix is None else verify_suffix
+    return [
+        f"- [x] Local verification passed: `make verify-all`{suffix}",
+        "- [x] No new HISS / NASA Power-of-10 infractions (functions <= 60 LOC)",
+        "- [x] 3D Tests included (Positive, Negative, Boundary) for public APIs",
+        "- [x] Agent contexts in sync: `standardsctl compile-context --verify`",
+        "- [x] Commit messages adhere to Conventional Commits format",
+    ]
+
+
+def make_body(
+    description: str = "Add pull request body check and workflow.",
+    items: list[str] | None = None,
+    between: str = "",
+    after: str = "",
+) -> str:
+    """Assemble a template-shaped pull request body from small pieces."""
+    checklist = "\n".join(default_items() if items is None else items)
+    parts = [
+        "# Pull Request",
+        "",
+        "## Description",
+        "",
+        "<!-- Summarize the changes and their architectural rationale. -->",
+        description,
+    ]
+    if between:
+        parts.extend(["", between])
+    parts.extend(["", "## Pre-Merge Verification Checklist", "", checklist])
+    if after:
+        parts.extend(["", after])
+    return "\n".join(parts) + "\n"
+
+
+def run_cli(argv: list[str]) -> tuple[int, str, str]:
+    """Invoke pr_body.main(argv) and return (exit_code, stdout, stderr)."""
+    out = io.StringIO()
+    err = io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        code = pr_body.main(argv)
+    return code, out.getvalue(), err.getvalue()
+
+
+def run_body(body: str, head: str = HEAD, template: pathlib.Path | None = None) -> tuple[int, str, str]:
+    """Write body to a temporary file, run CLI --body-file, and return output."""
+    with tempfile.TemporaryDirectory() as tmp:
+        body_path = pathlib.Path(tmp) / "body.md"
+        body_path.write_bytes(body.encode("utf-8"))
+        argv = ["--body-file", str(body_path), "--head", head]
+        if template is not None:
+            argv.extend(["--template", str(template)])
+        return run_cli(argv)
+
+
+class Positive(unittest.TestCase):
+    """Valid pull request bodies pass through CLI and event modes."""
+
+    def test_real_template_filled_and_ticked_passes(self) -> None:
+        """A body built directly from the real template with head-bound verify-all exits 0."""
+        template_text = pr_body.DEFAULT_TEMPLATE.read_text(encoding="utf-8")
+        filled = template_text.replace(
+            "<!-- Summarize the changes and their architectural rationale. -->",
+            "<!-- Summarize the changes and their architectural rationale. -->\nCheck PR body sections and head.",
+        ).replace("- [ ] ", "- [x] ").replace(
+            "`make verify-all`",
+            f"`make verify-all` (rc 0 at {HEAD[:7]}, 84 tests OK)",
+        )
+        code, out, err = run_body(filled)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out, f"pr-body: ok (head {HEAD[:12]})\n")
+        self.assertEqual(err, "")
+
+    def test_crlf_line_endings_pass(self) -> None:
+        """A valid body with CRLF and lone CR line endings normalises to LF and passes."""
+        crlf_body = make_body().replace("\n", "\r\n")
+        code, out, err = run_body(crlf_body)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out, f"pr-body: ok (head {HEAD[:12]})\n")
+        cr_body = make_body().replace("\n", "\r")
+        code_cr, _, err_cr = run_body(cr_body)
+        self.assertEqual(code_cr, 0, err_cr)
+
+    def test_event_json_and_actions_mode_pass_without_annotations(self) -> None:
+        """A passing body in --event mode prints ok and emits no ::error under GITHUB_ACTIONS=true."""
+        payload = {"pull_request": {"body": make_body(), "head": {"sha": HEAD}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            event_path = pathlib.Path(tmp) / "event.json"
+            event_path.write_text(json.dumps(payload), encoding="utf-8")
+            with patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+                code, out, err = run_cli(["--event", str(event_path)])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out, f"pr-body: ok (head {HEAD[:12]})\n")
+        self.assertNotIn("::error", out)
+        self.assertEqual(err, "")
+
+    def test_extra_headings_between_and_after_pass(self) -> None:
+        """Extra ## headings between and after template headings are allowed."""
+        body = make_body(
+            between="## How it was checked\n\nRan unit tests on synthetic inputs.",
+            after="## Summary by CodeRabbit\n\n- [ ] Walkthrough item outside checklist section",
+        )
+        code, out, err = run_body(body)
+        self.assertEqual(code, 0, err)
+        self.assertIn(HEAD[:12], out)
+
+    def test_verify_all_line_naming_compile_context_uses_first_key(self) -> None:
+        """A verify-all line mentioning compile-context binds to verify-all while a separate item covers contexts."""
+        items = default_items(f" (rc 0 at {HEAD[:7]}; compile-context verify included)")
+        code, _, err = run_body(make_body(items=items))
+        self.assertEqual(code, 0, err)
+
+    def test_unticked_item_with_na_reason_and_extra_items_pass(self) -> None:
+        """An unticked checklist item with `n/a: <reason>`, uppercase [X] and extra keyless items pass."""
+        items = default_items()
+        items[1] = items[1].replace("- [x]", "* [X]")
+        items[2] = "- [ ] 3D Tests included (Positive, Negative, Boundary) — n/a: no public API changed"
+        items.append("- [ ] Extra note with no template key")
+        code, _, err = run_body(make_body(items=items))
+        self.assertEqual(code, 0, err)
+
+    def test_inline_triple_backticks_do_not_open_fence(self) -> None:
+        """A single-line ```code``` span in prose does not swallow later headings as an open fence."""
+        body = make_body(description="Checked ```make verify-all``` output formatting.")
+        code, _, err = run_body(body)
+        self.assertEqual(code, 0, err)
+
+
+class Negative(unittest.TestCase):
+    """Bodies missing sections, items or current head verification fail with exit 1."""
+
+    def test_pr13_pr19_shape_missing_template_headings_and_items_fails(self) -> None:
+        """A custom-heading body without template headings reports both missing headings and all five items."""
+        body = (
+            "## What changes\n\n"
+            "Adds receipt and tree checks.\n\n"
+            "## Checks\n\n"
+            "- `make verify-all` on the merge head: exit 0 (41 tests OK).\n\n"
+            "## Summary by CodeRabbit\n\n"
+            "Walkthrough notes.\n"
+        )
+        code, out, err = run_body(body)
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("Description", err)
+        self.assertIn("Pre-Merge Verification Checklist", err)
+        for _, name in pr_body.ITEMS:
+            self.assertIn(f"checklist item {name} is missing", err)
+
+    def test_stale_verify_all_commit_fails(self) -> None:
+        """A verify-all line naming a non-head commit fails naming the stale token and 12-char head."""
+        items = default_items(f" (rc 0 at {STALE}, 15 tests)")
+        code, _, err = run_body(make_body(items=items))
+        self.assertEqual(code, 1)
+        lines = err.strip().splitlines()
+        self.assertEqual(
+            lines,
+            [
+                f"pr-body: make verify-all line names {STALE}, but the head is {HEAD[:12]}; "
+                "re-run and restate it for the head"
+            ],
+        )
+
+    def test_stale_commit_alongside_current_head_still_fails(self) -> None:
+        """A verify-all line naming both the current head and a stale hex token still fails."""
+        items = default_items(f" (rc 0 at {HEAD[:7]}, prior {STALE})")
+        code, _, err = run_body(make_body(items=items))
+        self.assertEqual(code, 1)
+        self.assertIn(STALE, err)
+        self.assertIn(HEAD[:12], err)
+
+    def test_ticked_verify_all_without_commit_fails(self) -> None:
+        """A ticked verify-all line with no commit token or only decimal digits fails."""
+        for suffix in ("", " (exit 0, 12345678 items)"):
+            with self.subTest(suffix=suffix):
+                code, _, err = run_body(make_body(items=default_items(suffix)))
+                self.assertEqual(code, 1)
+                self.assertIn(
+                    "make verify-all line names no commit; state the head commit "
+                    f'the run used (e.g. "rc 0 at {HEAD[:7]}")',
+                    err,
+                )
+
+    def test_unticked_item_without_na_fails(self) -> None:
+        """An unticked checklist item without `n/a:` fails."""
+        items = default_items()
+        items[2] = "- [ ] 3D Tests included (Positive, Negative, Boundary) for public APIs"
+        code, _, err = run_body(make_body(items=items))
+        self.assertEqual(code, 1)
+        self.assertIn("checklist item 3D tests is not ticked; tick it or state n/a: <reason>", err)
+
+    def test_unticked_item_with_empty_na_or_embedded_na_fails(self) -> None:
+        """An unticked item with `n/a:` followed by nothing/spaces or inside another word fails."""
+        for tail in ("n/a:", "n/a:   ", "plan/a: reason"):
+            with self.subTest(tail=tail):
+                items = default_items()
+                items[3] = f"- [ ] Agent contexts in sync: `compile-context` {tail}"
+                code, _, err = run_body(make_body(items=items))
+                self.assertEqual(code, 1)
+                self.assertIn("checklist item agent contexts is not ticked; tick it or state n/a: <reason>", err)
+
+    def test_description_holding_only_html_comments_fails(self) -> None:
+        """A Description section with only single-line, multi-line or unclosed HTML comments fails."""
+        for desc in ("", "<!-- multi\nline\ncomment -->", "   <!-- unclosed comment"):
+            with self.subTest(desc=desc):
+                code, _, err = run_body(make_body(description=desc))
+                self.assertEqual(code, 1)
+                self.assertIn("Description section holds no text", err)
+
+    def test_repeated_checklist_heading_fails(self) -> None:
+        """Repeating a template heading outside fences fails."""
+        body = make_body(after="## Pre-Merge Verification Checklist\n\nDuplicate section.")
+        code, _, err = run_body(body)
+        self.assertEqual(code, 1)
+        self.assertIn("Pre-Merge Verification Checklist", err)
+        self.assertIn("repeated", err)
+
+    def test_headings_out_of_order_fail(self) -> None:
+        """Placing the checklist heading before Description fails even when both sections are filled."""
+        checklist = "\n".join(default_items())
+        body = (
+            "## Pre-Merge Verification Checklist\n\n"
+            f"{checklist}\n\n"
+            "## Description\n\n"
+            "Valid prose after checklist.\n"
+        )
+        code, _, err = run_body(body)
+        self.assertEqual(code, 1)
+        self.assertIn("out of order", err)
+
+    def test_fenced_headings_and_checklist_are_ignored(self) -> None:
+        """Headings and checklist items inside ``` or ~~~ fences never satisfy R1-R4."""
+        for fence in ("```", "~~~"):
+            with self.subTest(fence=fence):
+                fenced = f"{fence}markdown\n{make_body()}{fence}\n"
+                code, _, err = run_body(fenced)
+                self.assertEqual(code, 1)
+                self.assertIn("heading ## Description is missing", err)
+                self.assertIn("heading ## Pre-Merge Verification Checklist is missing", err)
+                for _, name in pr_body.ITEMS:
+                    self.assertIn(f"checklist item {name} is missing", err)
+
+    def test_shorter_closing_fence_does_not_close_longer_opening_fence(self) -> None:
+        """A 4-backtick fence stays open across a 3-backtick line, keeping inner headings ignored."""
+        fenced = f"````markdown\n```\n{make_body()}````\n"
+        code, _, err = run_body(fenced)
+        self.assertEqual(code, 1)
+        self.assertIn("heading ## Description is missing", err)
+
+    def test_unclosed_fence_reports_opening_line_number(self) -> None:
+        """A body ending inside an open code fence reports the 1-based opening line number."""
+        valid = make_body()
+        open_line = len(valid.splitlines()) + 2
+        body = valid + "\n```python\nx = 1\n"
+        code, _, err = run_body(body)
+        self.assertEqual(code, 1)
+        self.assertIn(f"line {open_line}", err)
+
+    def test_empty_body_and_null_event_body_fail(self) -> None:
+        """Empty/whitespace bodies and event JSON with null body fail with `body is empty`."""
+        for empty in ("", "   \n\t\n"):
+            with self.subTest(empty=repr(empty)):
+                code, _, err = run_body(empty)
+                self.assertEqual(code, 1)
+                self.assertEqual(err, "pr-body: body is empty\n")
+        payload = {"pull_request": {"body": None, "head": {"sha": HEAD}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            event_path = pathlib.Path(tmp) / "event.json"
+            event_path.write_text(json.dumps(payload), encoding="utf-8")
+            code, _, err = run_cli(["--event", str(event_path)])
+        self.assertEqual(code, 1)
+        self.assertEqual(err, "pr-body: body is empty\n")
+
+    def test_actions_annotation_mode_prints_one_error_per_finding(self) -> None:
+        """Under GITHUB_ACTIONS=true, each finding prints one ::error line to stdout."""
+        items = default_items("")
+        items[2] = "- [ ] 3D Tests included"
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            code, out, err = run_body(make_body(items=items))
+        self.assertEqual(code, 1)
+        err_lines = err.strip().splitlines()
+        out_lines = out.strip().splitlines()
+        self.assertEqual(len(err_lines), 2)
+        self.assertEqual(len(out_lines), 2)
+        for line in out_lines:
+            self.assertTrue(line.startswith("::error title=PR body::"), line)
+
+
+class Boundary(unittest.TestCase):
+    """Exact token lengths, input size caps, CLI errors and bad templates."""
+
+    def test_head_token_length_boundaries(self) -> None:
+        """6 hex chars and 41 hex chars fail to bind; 7 hex chars and all 40 bind."""
+        for good in (HEAD[:7], HEAD):
+            with self.subTest(good=len(good)):
+                code, _, err = run_body(make_body(items=default_items(f" (rc 0 at {good})")))
+                self.assertEqual(code, 0, err)
+        for bad in (HEAD[:6], HEAD + "0"):
+            with self.subTest(bad=len(bad)):
+                code, _, err = run_body(make_body(items=default_items(f" (rc 0 at {bad})")))
+                self.assertEqual(code, 1)
+                self.assertIn("names no commit", err)
+
+    def test_uppercase_and_mixed_case_head_tokens_do_not_bind(self) -> None:
+        """Upper-case and mixed-case hex prefixes never count as head tokens."""
+        for token in (HEAD[:7].upper(), HEAD[:12].upper(), "Efcf1f5"):
+            with self.subTest(token=token):
+                code, _, err = run_body(make_body(items=default_items(f" (rc 0 at {token})")))
+                self.assertEqual(code, 1)
+                self.assertIn("names no commit", err)
+
+    def test_line_count_bound_2000_and_2001(self) -> None:
+        """A 2000-line body is read; a 2001-line body exits 2."""
+        base = make_body()
+        base_lines = len(base.splitlines())
+        at_bound = base + ("extra line\n" * (2000 - base_lines))
+        self.assertEqual(len(at_bound.splitlines()), 2000)
+        code, _, err = run_body(at_bound)
+        self.assertEqual(code, 0, err)
+        code_over, _, err_over = run_body(at_bound + "overflow\n")
+        self.assertEqual(code_over, 2)
+        self.assertTrue(err_over.startswith("pr-body: "), err_over)
+
+    def test_byte_count_bound_65536_and_65537_utf8(self) -> None:
+        """A 65536-byte UTF-8 body (with multi-byte chars) is read; 65537 bytes exits 2."""
+        base = make_body(description="ä")
+        remaining = 65536 - len(base.encode("utf-8"))
+        at_bound = base + ("x" * (remaining - 1)) + "\n"
+        self.assertEqual(len(at_bound.encode("utf-8")), 65536)
+        code, _, err = run_body(at_bound)
+        self.assertEqual(code, 0, err)
+        over = base + ("x" * remaining) + "\n"
+        self.assertEqual(len(over.encode("utf-8")), 65537)
+        code_over, _, err_over = run_body(over)
+        self.assertEqual(code_over, 2)
+        self.assertTrue(err_over.startswith("pr-body: "), err_over)
+
+    def test_malformed_head_and_cli_combinations_exit_2(self) -> None:
+        """Short, uppercase, non-hex or newline-suffixed --head and invalid flag pairs exit 2."""
+        for bad_head in (HEAD[:39], HEAD.upper(), HEAD[:39] + "g", HEAD + "\n"):
+            with self.subTest(bad_head=bad_head):
+                code, _, err = run_body(make_body(), head=bad_head)
+                self.assertEqual(code, 2)
+                self.assertTrue(err.startswith("pr-body: "), err)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "x.md"
+            path.write_text(make_body(), encoding="utf-8")
+            for argv in ([], ["--body-file", str(path)], ["--event", str(path), "--head", HEAD]):
+                with self.subTest(argv=argv):
+                    code, _, err = run_cli(argv)
+                    self.assertEqual(code, 2)
+                    self.assertTrue(err.startswith("pr-body: "), err)
+
+    def test_malformed_event_files_and_missing_body_file_exit_2(self) -> None:
+        """Missing files, invalid JSON and event payloads lacking required keys exit 2."""
+        code_missing, _, err_missing = run_cli(["--body-file", "/nonexistent/pr-body-test.md", "--head", HEAD])
+        self.assertEqual(code_missing, 2)
+        self.assertTrue(err_missing.startswith("pr-body: "))
+        bad_events = (
+            "{not json",
+            "[]",
+            "{}",
+            json.dumps({"pull_request": "not-an-object"}),
+            json.dumps({"pull_request": {"head": {"sha": HEAD}}}),
+            json.dumps({"pull_request": {"body": 42, "head": {"sha": HEAD}}}),
+            json.dumps({"pull_request": {"body": "", "head": {}}}),
+            json.dumps({"pull_request": {"body": "", "head": {"sha": "short"}}}),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            event_path = pathlib.Path(tmp) / "event.json"
+            for index, content in enumerate(bad_events):
+                with self.subTest(case=index):
+                    event_path.write_text(content, encoding="utf-8")
+                    code, _, err = run_cli(["--event", str(event_path)])
+                    self.assertEqual(code, 2)
+                    self.assertTrue(err.startswith("pr-body: "), err)
+
+    def test_bad_templates_exit_2(self) -> None:
+        """A template without ## headings, with an unknown checklist item or missing a key exits 2."""
+        real = pr_body.DEFAULT_TEMPLATE.read_text(encoding="utf-8")
+        bad_templates = (
+            "# Pull Request\nNo level-two headings here.\n",
+            real + "- [ ] Unrelated item holding none of the keys\n",
+            "\n".join(real.splitlines()[:-1]) + "\n",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tpl = pathlib.Path(tmp) / "template.md"
+            for index, text in enumerate(bad_templates):
+                with self.subTest(case=index):
+                    tpl.write_text(text, encoding="utf-8")
+                    code, _, err = run_body(make_body(), template=tpl)
+                    self.assertEqual(code, 2)
+                    self.assertTrue(err.startswith("pr-body: "), err)
+
+
+class TemplateSync(unittest.TestCase):
+    """Keep check.py in sync with .github/pull_request_template.md."""
+
+    def test_real_template_headings_match_expected_order(self) -> None:
+        """The real template's ## headings are Description and Pre-Merge Verification Checklist in order."""
+        headings = pr_body.parse_template(pr_body.DEFAULT_TEMPLATE)
+        self.assertEqual(headings, ("Description", "Pre-Merge Verification Checklist"))
+
+    def test_real_template_items_biject_with_items_keys(self) -> None:
+        """Every - [ ] line in the real template first-matches one ITEMS key, covering all five 1-to-1."""
+        raw = pr_body.DEFAULT_TEMPLATE.read_text(encoding="utf-8")
+        plain, fence_findings = pr_body.strip_fences(pr_body.split_lines_lf(raw))
+        self.assertEqual(fence_findings, [])
+        section = pr_body.section_lines(plain, pr_body.CHECKLIST_HEADING)
+        self.assertIsNotNone(section)
+        matched_keys: list[str] = []
+        for line in section or []:
+            if line.lstrip().startswith("- [ ] "):
+                match = pr_body.CHECKLIST_LINE_RE.match(line)
+                self.assertIsNotNone(match, line)
+                key = pr_body.match_item_key(match.group(2))
+                self.assertIsNotNone(key, line)
+                matched_keys.append(key)
+        expected_keys = [key for key, _ in pr_body.ITEMS]
+        self.assertEqual(matched_keys, expected_keys)
+
+    def test_workflow_avoids_body_interpolation_and_isolates_concurrency(self) -> None:
+        """pr-body.yml reads $GITHUB_EVENT_PATH, never interpolates body, and isolates PR concurrency."""
+        wf_path = pr_body.ROOT / ".github" / "workflows" / "pr-body.yml"
+        text = wf_path.read_text(encoding="utf-8")
+        self.assertNotIn("pull_request.body", text)
+        self.assertIn('python3 -I tools/pr_body/check.py --event "$GITHUB_EVENT_PATH"', text)
+        self.assertEqual(
+            test_required_triggers.trigger_faults(text, ["main", "lts-*"], wf_path.name),
+            [],
+        )
+        self.assertEqual(test_required_triggers.group_faults(text, wf_path.name), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

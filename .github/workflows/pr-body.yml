@@ -1,0 +1,44 @@
+---
+# Pull request body check (tools/pr_body/check.py): checks that a pull request
+# body carries the sections and five checklist items of
+# .github/pull_request_template.md and binds a ticked verify-all line to the
+# current head commit. The pull_request type list includes edited so editing
+# the pull request body re-runs the check. This check is advisory: the job-level
+# draft condition skips it on drafts, so the governance engine does not derive
+# it as a required status check (only jobs that report on every pull request
+# are), and .github/rulesets/main.json stays unchanged. The step reads the body
+# from the event JSON file at GITHUB_EVENT_PATH, never through workflow
+# expression or shell interpolation.
+name: PR body
+
+'on':
+  pull_request:
+    branches: ['main', 'lts-*']
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+
+concurrency:
+  # One group per pull request number and head commit: an event for an older
+  # head cannot cancel the run of a newer one, and two pull requests from one
+  # head commit keep their own runs (tests/test_required_triggers.py).
+  group: >-
+    ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{
+    github.event.pull_request.head.sha || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  pr-body:
+    name: PR body check
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out the source
+        # yamllint disable-line rule:line-length
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the pull request body
+        run: python3 -I tools/pr_body/check.py --event "$GITHUB_EVENT_PATH"
