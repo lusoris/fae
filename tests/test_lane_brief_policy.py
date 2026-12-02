@@ -92,7 +92,16 @@ FIXTURE_CASES: tuple[tuple[str, int, tuple[str, ...]], ...] = (
     ("fix-task-line-21.md", 2, ()),
     ("fix-competing-task.md", 1, (DISCOVER_SNIPPET,)),
     ("review-competing-task.md", 0, ()),
+    ("fix-fast-no-command.md", 0, ()),
 )
+
+
+def bounded_fixture_paths(directory: pathlib.Path, cap: int) -> list[pathlib.Path]:
+    """List Markdown fixture paths, raising AssertionError if the cap is exceeded."""
+    paths = list(itertools.islice(directory.glob("*.md"), cap + 1))
+    if len(paths) > cap:
+        raise AssertionError(f"{directory}: expected at most {cap} Markdown fixtures")
+    return paths
 
 
 def _read_bounded_text(path: pathlib.Path, max_bytes: int) -> str:
@@ -235,6 +244,11 @@ def resolve_checker(raw: str | None) -> pathlib.Path | None:
     if not raw or not path.is_file():
         raise AssertionError(f"{CHECKER_ENV}={raw!r} must name a regular file")
     return path
+
+
+def configured_checker(environ: Mapping[str, str]) -> pathlib.Path | None:
+    """Resolve the checker from the environment, treating an empty value as invalid."""
+    return resolve_checker(environ.get(CHECKER_ENV))
 
 
 def _run_checker(checker: pathlib.Path, brief: pathlib.Path) -> subprocess.CompletedProcess[bytes]:
@@ -439,7 +453,7 @@ class LaneBriefPolicyTest(unittest.TestCase):
     def test_fixture_briefs_match_policy_verdict(self) -> None:
         """Positive, negative, and boundary replay of `tests/fixtures/lane_brief/` briefs via `policy_verdict`."""
         policy = load_policy()
-        bounded_paths = list(itertools.islice(FIXTURES_DIR.glob("*.md"), MAX_FIXTURES + 1))
+        bounded_paths = bounded_fixture_paths(FIXTURES_DIR, MAX_FIXTURES)
         self.assertLessEqual(len(bounded_paths), MAX_FIXTURES)
         on_disk = sorted(path.name for path in bounded_paths)
         self.assertEqual(on_disk, sorted(name for name, _, _ in FIXTURE_CASES))
@@ -448,6 +462,19 @@ class LaneBriefPolicyTest(unittest.TestCase):
                 brief_text = _read_bounded_text(FIXTURES_DIR / name, MAX_BRIEF_BYTES)
                 rc, missing = policy_verdict(policy, brief_text)
                 self.assertEqual((rc, missing), (expected_rc, list(expected_missing)))
+
+    def test_fixture_cap_is_64_paths(self) -> None:
+        """Accept 64 Markdown fixtures and report the exact error for 65."""
+        with tempfile.TemporaryDirectory() as directory:
+            folder = pathlib.Path(directory)
+            for number in range(1, 65):
+                (folder / f"fixture-{number}.md").touch()
+            self.assertEqual(len(bounded_fixture_paths(folder, MAX_FIXTURES)), 64)
+
+            (folder / "fixture-65.md").touch()
+            with self.assertRaises(AssertionError) as raised:
+                bounded_fixture_paths(folder, MAX_FIXTURES)
+            self.assertEqual(str(raised.exception), f"{folder}: expected at most 64 Markdown fixtures")
 
     def test_boundary_fixtures_and_verdict_edge_cases(self) -> None:
         """Replay the stage window, whole-brief search, near misses, missing-item order, and case sensitivity."""
@@ -556,6 +583,8 @@ class LaneBriefPolicyTest(unittest.TestCase):
             timeout=SUBPROCESS_TIMEOUT_S,
             check=False,
         )
+        self.assertIn("-I", discover_run.args)
+        self.assertLess(discover_run.args.index("-I"), discover_run.args.index("-m"))
         self.assertEqual(discover_run.returncode, 0, discover_run.stderr)
         self.assertRegex(discover_run.stderr, r"(?m)^Ran 1 test in [^\n]*(?:\n(?s:.*))?\Z")
 
@@ -610,6 +639,13 @@ class LaneBriefPolicyTest(unittest.TestCase):
                 message = f"{CHECKER_ENV}='' must name a regular file"
                 with self.assertRaisesRegex(AssertionError, rf"\A{re.escape(message)}\Z"):
                     resolve_checker("")
+
+    def test_configured_checker_distinguishes_unset_and_empty(self) -> None:
+        """An absent checker setting disables replay and an empty setting raises."""
+        self.assertIsNone(configured_checker({}))
+        with self.assertRaises(AssertionError) as raised:
+            configured_checker({CHECKER_ENV: ""})
+        self.assertEqual(str(raised.exception), "FAE_LANE_BRIEF_CHECKER='' must name a regular file")
 
     def test_checker_captures_invalid_utf8_as_bytes(self) -> None:
         """Run the checker with the required arguments and preserve its status and non-UTF-8 output."""
@@ -716,6 +752,11 @@ class LaneBriefPolicyTest(unittest.TestCase):
                 contract.replace("'refusing: x'", "'refused: x'"),
                 [name for name, rc, _ in FIXTURE_CASES if rc == 2],
             ),
+            (
+                "rc-2 prefix missing space",
+                contract.replace("'refusing: x'", "'refusing:x'"),
+                [name for name, rc, _ in FIXTURE_CASES if rc == 2],
+            ),
         ):
             with self.subTest(case=case):
                 faults = self._stub_checker_faults(body)
@@ -723,7 +764,7 @@ class LaneBriefPolicyTest(unittest.TestCase):
 
     def test_optional_launcher_checker_matches_fixture_table(self) -> None:
         """Positive, negative, and boundary replay of fixtures via `FAE_LANE_BRIEF_CHECKER` when configured."""
-        checker_path = resolve_checker(os.environ.get(CHECKER_ENV))
+        checker_path = configured_checker(os.environ)
         if checker_path is None:
             self.skipTest(CHECKER_SKIP_REASON)
         self.assertEqual(launcher_replay_faults(checker_path), [])
