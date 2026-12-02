@@ -2424,6 +2424,31 @@ class WrappedSpanCommentAndHtmlStart(unittest.TestCase):
             [stale_1234567, DEADBEE_FINDING],
         )
 
+    def test_leading_wrapped_comment_preserves_verification_item(self) -> None:
+        """Match inline-comment controls and keep the verdict for a separate continuation."""
+        marker = "- [x] "
+        text = default_items()[0].removeprefix(marker)
+        single = verify_item_findings(marker + "<!-- c -->" + text)
+        self.assertEqual(single, [])
+        self.assertEqual(verify_item_findings(marker + "<!--\n  c -->" + text), single)
+        missing = ["checklist item Local verification passed is missing"]
+        continuation = "\n  " + text
+        bare = verify_item_findings(marker + continuation)
+        self.assertEqual(bare, missing)
+        self.assertEqual(verify_item_findings(marker.rstrip() + continuation), missing)
+        self.assertEqual(verify_item_findings(marker + "<!-- c -->" + continuation), bare)
+
+    def test_leading_comment_without_visible_text_leaves_item_missing(self) -> None:
+        """Leave a comment-only task uncollected and report the required item missing."""
+        missing = ["checklist item Local verification passed is missing"]
+        for item in ("- [x] <!-- c -->", "- [x] <!--\n  c -->"):
+            with self.subTest(item=item):
+                document = pr_body._scan_document(item.split("\n"), strip=True)
+                self.assertEqual(verify_item_findings(item), missing)
+                self.assertEqual(
+                    pr_body._collect_checklist_entries(document, (0, len(document.plain))), []
+                )
+
 
 class HtmlBlockAndCommentJoin(unittest.TestCase):
     """Verify HTML-block refusal outside tasks (C1) and comment-stripped span/autolink joins (C2)."""

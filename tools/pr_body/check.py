@@ -195,9 +195,10 @@ class _BlockLine(NamedTuple):
 
 
 class _Document(NamedTuple):
-    """Block layout, visible source, inline spans, markup, comments and task HTML lines."""
+    """Block layout, raw and visible lines, inline spans, markup, comments and task HTML lines."""
 
     blocks: list[_BlockLine]
+    raw: list[str]
     plain: list[str]
     spans: dict[int, list[tuple[CodeSpan, int]]]
     markup: dict[int, list[int]]
@@ -890,11 +891,11 @@ def _step_block_comment(
 
 
 def _refuse_checklist_syntax(
-    blocks: list[_BlockLine], line_count: int, idx: int
+    blocks: list[_BlockLine], lines: list[str], idx: int
 ) -> _Document:
     """Return a refused `_Document` for unsupported checklist syntax at 0-based `idx`."""
     return _Document(
-        blocks, [""] * line_count, {}, {}, [_checklist_syntax_finding(idx)], True
+        blocks, lines, [""] * len(lines), {}, {}, [_checklist_syntax_finding(idx)], True
     )
 
 
@@ -1041,7 +1042,7 @@ def _scan_visible(
         elif block.kind not in ("paragraph", "heading"):
             block_comment, refused = _step_block_comment(block, line, block_comment, strip)
             if refused:
-                return _refuse_checklist_syntax(blocks, len(lines), idx)
+                return _refuse_checklist_syntax(blocks, lines, idx)
             plain.append(_literal_tail(block, line, idx, findings))
             continue
         block_comment = False
@@ -1067,7 +1068,7 @@ def _scan_visible(
     _record_joined_tokens(plain, blocks, ends, inside_inline_comment, tokens, markup)
     merged = _merge_findings(findings, block_findings, inside_inline_comment, comment_line)
     return _Document(
-        blocks, plain, spans, markup, merged, False,
+        blocks, lines, plain, spans, markup, merged, False,
         frozenset(inside_inline_comment), tuple(task_html),
     )
 
@@ -1077,7 +1078,7 @@ def _scan_document(lines: list[str], *, strip: bool) -> _Document:
     blocks, block_findings, refused = _read_blocks(lines)
     if refused:
         findings = [message for _, message in block_findings]
-        return _Document(blocks, [""] * len(lines), {}, {}, findings, True)
+        return _Document(blocks, lines, [""] * len(lines), {}, {}, findings, True)
     inline = [line[block.offset:] for line, block in zip(lines, blocks, strict=True)]
     return _scan_visible(lines, inline, blocks, block_findings, strip)
 
@@ -1344,7 +1345,11 @@ def _join_entry(mark: str, lines: list[_EntryLine]) -> _ChecklistEntry:
 def _collect_checklist_entries(
     document: _Document, section: tuple[int, int]
 ) -> list[_ChecklistEntry]:
-    """Collect visible text by task container, blanking code within each entry."""
+    """Join visible lines by task container.
+
+    Recover a stripped opener from its raw marker when its inline comment wraps
+    and there is visible continuation text.
+    """
     entries: dict[int, tuple[str, list[_EntryLine]]] = {}
     for idx in range(*section):
         block = document.blocks[idx]
@@ -1353,13 +1358,27 @@ def _collect_checklist_entries(
             continue
         skip = 0
         if task == idx:
-            match = TASK_CONTENT_RE.match(document.plain[idx], block.offset)
+            plain = document.plain[idx]
+            match = TASK_CONTENT_RE.fullmatch(plain, block.offset)
             if match:
                 entries[task] = (match.group(1), [])
                 skip = match.start(2) - block.offset
+            # A wrapped inline comment can leave only the marker on the opening line.
+            # Keep the raw mark and let the normal join supply the visible text.
+            # A marker alone or followed by one space still leaves the required
+            # item missing when its text starts on an indented continuation.
+            elif idx + 1 in document.comment_lines:
+                raw_match = TASK_CONTENT_RE.fullmatch(document.raw[idx], block.offset)
+                if raw_match:
+                    entries[task] = (raw_match.group(1), [])
+                    skip = len(plain) - block.offset
         if task in entries:
             entries[task][1].append(_entry_line(document, idx, skip))
-    return [_join_entry(mark, lines) for mark, lines in entries.values()]
+    return [
+        _join_entry(mark, lines)
+        for mark, lines in entries.values()
+        if lines[0].text or any(line.text.strip() for line in lines[1:])
+    ]
 
 
 def group_checklist(

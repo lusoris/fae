@@ -11,7 +11,7 @@ The corpus includes a head match, a stale commit, a comment-split commit, a
 code-span commit, a markup refusal, an autolink, a numeric token and a test
 count. Comment insertions inside code spans or autolinks change the syntax of
 the single-line control, so those positions are counted and skipped.
-The ten items yield 1,521 wrapped comment comparisons at 507 positions
+The ten items yield 1,581 wrapped comment comparisons at 527 positions
 and 14 code-span comparisons. The sweep skips 233 comment positions.
 """
 
@@ -89,8 +89,8 @@ class VerificationLineBreakInvariance(unittest.TestCase):
                 self.assertEqual(findings, expected)
 
     def test_comment_wraps_preserve_findings(self) -> None:
-        """Compare 1,521 wraps with the single-line controls at 507 positions."""
-        positions = sum(len(item) - len(CHECKBOX) - 1 for item, _, _ in self.cases)
+        """Compare 1,581 wraps at 527 positions, including both endpoints."""
+        positions = sum(len(item) - len(CHECKBOX) + 1 for item, _, _ in self.cases)
         self.assertLessEqual(positions * (1 + len(WRAPPED_COMMENTS)), MAX_CASES)
         skipped = {"code span": 0, "autolink": 0}
         compared = 0
@@ -100,7 +100,7 @@ class VerificationLineBreakInvariance(unittest.TestCase):
                 start = item.index(token)
                 reason = "code span" if token.startswith("`") else "autolink"
                 protected.update(dict.fromkeys(range(start + 1, start + len(token)), reason))
-            for point in range(len(CHECKBOX) + 1, len(item)):
+            for point in range(len(CHECKBOX), len(item) + 1):
                 if point in protected:
                     skipped[protected[point]] += 1
                     continue
@@ -111,7 +111,7 @@ class VerificationLineBreakInvariance(unittest.TestCase):
                     with self.subTest(item=item_index, insertion_point=point, form=form):
                         self.assertEqual(verify_item_findings(left + form + right), single)
         self.assertLess(sum(skipped.values()), MAX_SKIPPED_POSITIONS, skipped)
-        self.assertEqual(compared, 507)
+        self.assertEqual(compared, 527)
         self.assertEqual(skipped, {"code span": 207, "autolink": 26})
 
     def test_code_span_wraps_preserve_findings(self) -> None:
