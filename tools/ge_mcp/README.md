@@ -114,9 +114,10 @@ every MCP client, because the server enforces it.
      while another run holds it, from any checkout and with or without
      `XDG_RUNTIME_DIR` (`test_held_lock_refuses_install_start_and_stop`,
      `test_lock_is_shared_without_xdg_runtime_dir_and_across_checkouts`).
-     `status` only reads and takes no lock; a missing `editor_log.txt` reports
-     `last_armed` null, while any other log read error (such as a folder at the
-     log path) is a refusal (`test_status_refuses_directory_log`). `stop` needs
+     `status` only reads, takes no lock and scans the whole log in bounded
+     chunks; a missing `editor_log.txt` reports `last_armed` null, while any
+     other log read error (such as a folder at the log path) is a refusal
+     (`test_status_refuses_directory_log`). `stop` needs
      no pin, so a broken checkout never keeps the editor running
      (`test_stop_runs_without_a_pin`). Every `editor.py` report is masked with
      `launch.mask_json` before JSON encoding, so non-ASCII and Wine backslash
@@ -198,8 +199,9 @@ sentences included (`test_read_log_body_and_empty_events_stay_ok`,
 `test_read_log_body_with_no_answer_lines_stays_ok`).
 
 On Python 3.10 the probe takes exception groups from the
-`exceptiongroup` backport the lock pins
-(`test_exception_group_alias_falls_back_to_the_backport`).
+`exceptiongroup` backport the lock pins when installed, and still loads
+without it (`test_exception_group_alias_falls_back_to_the_backport`,
+`test_probe_loads_without_exception_group_backport`).
 
 The report masks the home folder and Steam ids in `problems`,
 `result_text` and the echoed `arguments`, keys and integer SteamID64s
@@ -260,10 +262,12 @@ upstream function runs (`test_guard_refusals_never_reach_tool`).
 
 **Mailbox lock.** The editor serves one request file at a time. The
 launcher wraps every editor call in an exclusive lock on
-`mcp_mailbox.fae.lock` in the editor AppData folder (mode 0600, never
-followed through a symlink; where `os.O_NOFOLLOW` is absent on Windows,
-`exclusive_lock` checks `lstat` for symlinks and reparse points before opening
-and verifies `samestat` after opening, `test_exclusive_lock_nofollow_fallback`).
+`mcp_mailbox.fae.lock` in the editor AppData folder (mode 0600 on POSIX,
+never followed through a symlink: `O_NOFOLLOW` on POSIX, `CreateFileW` with
+`FILE_FLAG_OPEN_REPARSE_POINT` and handle attribute validation on Windows,
+and failing closed on any other platform without `O_NOFOLLOW`,
+`test_windows_lock_open_refuses_transient_link_swap`,
+`test_open_lock_fd_fails_closed_without_nofollow`).
 A call waits up to `MAILBOX_WAIT_S` (150 s),
 longer than the upstream bridge deadline
 (`test_lock_wait_covers_upstream_deadline`), in bounded polls

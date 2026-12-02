@@ -78,6 +78,7 @@ MAX_LIBRARIES = 32
 MAX_READ = 8 * 1024 * 1024
 CHUNK = 1024 * 1024
 MAX_CHUNKS = 64
+MAX_LINE = 64 * 1024
 LOG_NAME = "editor_log.txt"
 PREV_LOG_NAME = "editor_log.fae-prev.txt"
 LOCK_NAME = "fae-giants-editor.lock"
@@ -388,6 +389,65 @@ def armed_lines(log: Path) -> list[str]:
     return [line.decode("utf-8", errors="replace").strip() for line in found]
 
 
+def _tail_bytes(raw: bytes, clipped: bool) -> bytes:
+    """Keep at most the last MAX_LINE bytes of raw, dropping split UTF-8 continuation bytes."""
+    trimmed = raw.rstrip(b"\r")
+    was_cut = clipped or len(trimmed) > MAX_LINE
+    tail = trimmed[-MAX_LINE:]
+    if was_cut:
+        for _ in range(3):
+            if not tail or not (0x80 <= tail[0] < 0xC0):
+                break
+            tail = tail[1:]
+    return tail
+
+
+def _scan_chunk(
+    rest: bytes, rest_cut: bool, chunk: bytes, marker: bytes, last: bytes | None
+) -> tuple[bytes, bool, bytes | None]:
+    """Fold one log chunk into the carried tail and newest armed line."""
+    *lines, rest = (rest + chunk).split(b"\n")
+    for index, line in enumerate(lines):
+        tail = _tail_bytes(line, rest_cut and index == 0)
+        if marker in tail:
+            last = tail
+    rest_cut = (rest_cut if not lines else False) or len(rest) > MAX_LINE
+    return rest[-MAX_LINE:], rest_cut, last
+
+
+def last_armed_line(log: Path) -> str | None:
+    """Return the newest armed line in a snapshot of ``log``, or None when missing or unarmed.
+
+    Opens ``log`` once, takes its ``fstat`` byte size and scans at most that
+    snapshot in ``CHUNK`` pieces, bounded by ``size // CHUNK + 2`` iterations;
+    bytes appended after the ``fstat`` are not read. Only the newest match and
+    at most ``MAX_LINE`` bytes of an unterminated or overlong line are kept.
+    """
+    marker = ARMED.encode()
+    last: bytes | None = None
+    rest, rest_cut = b"", False
+    try:
+        with log.open("rb") as handle:
+            size = os.fstat(handle.fileno()).st_size
+            remaining = size
+            for _ in range(size // CHUNK + 2):
+                if remaining <= 0:
+                    break
+                chunk = handle.read(min(CHUNK, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                rest, rest_cut, last = _scan_chunk(rest, rest_cut, chunk, marker, last)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise EditorError(f"cannot read {LOG_NAME}: {exc}") from exc
+    tail = _tail_bytes(rest, rest_cut)
+    if marker in tail:
+        last = tail
+    return None if last is None else last.decode("utf-8", errors="replace").strip()
+
+
 def wait_armed(log: Path, wait_s: int, ctx: Mapping[str, object], alive: Callable[[], bool]) -> str:
     """Wait until wait_s passes for an armed line with the loop playing; stop early when the unit exits.
 
@@ -511,13 +571,12 @@ def cmd_start(args: argparse.Namespace, ctx: Mapping[str, object]) -> dict:
 
 
 def cmd_status(environ: Mapping[str, str], root: Path, run: Runner, pin: dict) -> dict:
-    """Report the unit state, the installed scripts and the last armed line."""
+    """Report the unit state, the installed scripts and the newest armed line in the log."""
     appdata = appdata_from_env(environ)
-    armed = armed_lines(appdata / LOG_NAME)
     return {
         "unit": "active" if unit_active(run, root) else "inactive",
         "scripts": installed_state(appdata, pin),
-        "last_armed": armed[-1] if armed else None,
+        "last_armed": last_armed_line(appdata / LOG_NAME),
     }
 
 

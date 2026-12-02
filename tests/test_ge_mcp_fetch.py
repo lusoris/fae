@@ -529,6 +529,37 @@ class ProbeSession(unittest.TestCase):
         self.assertIs(fresh.GROUP, Backport)
         self.assertIs(probe.GROUP, BASE_EXC_GROUP)
 
+    def test_probe_loads_without_exception_group_backport(self) -> None:
+        """Without builtin exception groups or the backport, probe.py loads and reports session errors."""
+        saved = {}
+        for name in ("BaseExceptionGroup", "ExceptionGroup"):
+            if hasattr(builtins, name):
+                saved[name] = getattr(builtins, name)
+                self.addCleanup(setattr, builtins, name, saved[name])
+                delattr(builtins, name)
+        self.addCleanup(sys.modules.__setitem__, "probe", probe)
+        try:
+            with mock.patch.dict(sys.modules, {"exceptiongroup": None}):
+                fresh = load_tool("tools/ge_mcp/probe.py")
+            self.assertIsNone(fresh.GROUP)
+            leaf = ValueError("x")
+            self.assertEqual(fresh.leaves(leaf), [leaf])
+            client, _ = fake_client([tool(name) for name in ALLOW])
+            session_cls, params, stdio = client
+
+            class Broken(session_cls):
+                async def initialize(self):
+                    """Fail with a plain RuntimeError."""
+                    raise RuntimeError("planted")
+
+            report = fresh.run_probe((Broken, params, stdio), None, {}, 5)
+        finally:
+            for name, value in saved.items():
+                setattr(builtins, name, value)
+            sys.modules["probe"] = probe
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["problems"], ["session failed: RuntimeError: planted"])
+
     def test_main_masks_the_echoed_arguments(self) -> None:
         """--args echoed in the report is masked like problems and result_text, Wine form and int SteamID64 included."""
         home = pathlib.Path("/home/planted-user")

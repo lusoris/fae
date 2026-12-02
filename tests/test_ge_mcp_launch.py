@@ -244,6 +244,48 @@ def _restore_path(saved: list[str]) -> None:
     sys.path[:] = saved
 
 
+class FakeKernel32:
+    """Scripted Win32 kernel32 stand-in recording CreateFileW, handle queries and CloseHandle."""
+
+    def __init__(self, handles: dict[int, int | None], open_handle: int = 100,
+                 target_handle: int | None = None) -> None:
+        """Map handles to dwFileAttributes (None fails query) and set the opened handle."""
+        self.handles = dict(handles)
+        self.open_handle = open_handle
+        self.target_handle = target_handle
+        self.creates: list[tuple[object, ...]] = []
+        self.closed: list[int] = []
+
+    def CreateFileW(self, path, access, share, security, disposition, flags, template):
+        """Record arguments; follow to target_handle only when OPEN_REPARSE_POINT is omitted."""
+        self.creates.append((path, access, share, security, disposition, flags, template))
+        if self.target_handle is not None and not (flags & launch.FILE_FLAG_OPEN_REPARSE_POINT):
+            return self.target_handle
+        return self.open_handle
+
+    def GetFileInformationByHandle(self, handle, info_ptr):
+        """Populate dwFileAttributes from handles, or return 0 when mapped to None."""
+        attrs = self.handles.get(handle)
+        if attrs is None:
+            return 0
+        info_ptr.contents.dwFileAttributes = attrs
+        return 1
+
+    def CloseHandle(self, handle):
+        """Record handle closure and return 1."""
+        self.closed.append(handle)
+        return 1
+
+
+@contextlib.contextmanager
+def _stub_msvcrt(open_osfhandle):
+    """Install a stub msvcrt module in sys.modules for the block and restore sys.modules after."""
+    fake = types.ModuleType("msvcrt")
+    fake.open_osfhandle = open_osfhandle
+    with mock.patch.dict(sys.modules, {"msvcrt": fake}):
+        yield fake
+
+
 class Fixture(unittest.TestCase):
     """Fake tree, fake home with the repo root inside it, fake Wine prefix."""
 
@@ -961,35 +1003,88 @@ class Negative(Fixture):
             with self.subTest(name=bad_name):
                 self.assertIsNone(launch.wine_path(self.prefix / "drive_c" / bad_name / "mcp_shot.png", self.prefix))
 
-    def test_exclusive_lock_nofollow_fallback(self) -> None:
-        """With NOFOLLOW=0, exclusive_lock refuses symlinks, reparse points, dirs and swaps, and locks files."""
-        target = self.base / "regular.txt"
-        target.write_text("keep\n", encoding="utf-8")
-        link = self.appdata / "nofollow-link.lock"
-        dangling = self.appdata / "nofollow-dangling.lock"
-        folder = self.appdata / "nofollow-dir.lock"
-        regular = self.appdata / "nofollow-ok.lock"
-        os.symlink(target, link)
-        os.symlink(self.base / "missing.txt", dangling)
-        folder.mkdir()
-        with mock.patch.object(launch, "NOFOLLOW", 0):
-            for bad in (link, dangling, folder):
-                with self.subTest(path=bad.name), self.assertRaises(OSError), launch.exclusive_lock(bad, 0):
-                    self.fail("bad lock path succeeded")
-            self.assertEqual(target.read_text(encoding="utf-8"), "keep\n")
-            self.assertFalse((self.base / "missing.txt").exists())
-            with launch.exclusive_lock(regular, 0), self.assertRaises(launch.LockBusy), \
-                    launch.exclusive_lock(regular, 0):
-                self.fail("held lock taken twice")
-            with launch.exclusive_lock(regular, 0):
-                pass
-            reparse = types.SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_file_attributes=0x400)
-            with mock.patch.object(os, "lstat", return_value=reparse), self.assertRaises(OSError), \
-                    launch.exclusive_lock(regular, 0):
-                self.fail("reparse point accepted")
-            with mock.patch.object(os.path, "samestat", return_value=False), self.assertRaises(OSError), \
-                    launch.exclusive_lock(regular, 0):
-                self.fail("swapped inode accepted")
+    def test_windows_lock_open_regular_file(self) -> None:
+        """On Windows a regular lock file opens with OPEN_ALWAYS | FILE_FLAG_OPEN_REPARSE_POINT without closing."""
+        lock = self.appdata / "win-ok.lock"
+        kernel32 = FakeKernel32({100: launch.FILE_ATTRIBUTE_NORMAL}, open_handle=100)
+        osf_calls: list[tuple[int, int]] = []
+        with _stub_msvcrt(lambda handle, flags: osf_calls.append((handle, flags)) or 42):
+            fd = launch._open_lock_fd_windows(lock, kernel32=kernel32)
+        self.assertEqual(fd, 42)
+        self.assertEqual(osf_calls, [(100, os.O_RDWR)])
+        self.assertEqual(kernel32.closed, [])
+        [(path, access, share, sec, disp, flags, tpl)] = kernel32.creates
+        self.assertEqual(path, str(lock))
+        self.assertEqual(access, launch.GENERIC_READ | launch.GENERIC_WRITE)
+        self.assertEqual(share, launch.FILE_SHARE_READ | launch.FILE_SHARE_WRITE)
+        self.assertIsNone(sec)
+        self.assertEqual(disp, launch.OPEN_ALWAYS)
+        self.assertTrue(bool(flags & launch.FILE_FLAG_OPEN_REPARSE_POINT))
+        self.assertEqual(flags, launch.FILE_ATTRIBUTE_NORMAL | launch.FILE_FLAG_OPEN_REPARSE_POINT)
+        self.assertIsNone(tpl)
+        dll_mock = mock.MagicMock()
+        dll_mock.CreateFileW.side_effect = kernel32.CreateFileW
+        dll_mock.GetFileInformationByHandle.side_effect = kernel32.GetFileInformationByHandle
+        dll_mock.CloseHandle.side_effect = kernel32.CloseHandle
+        with _stub_msvcrt(lambda _h, _f: 43), mock.patch.object(launch.os, "name", "nt"), \
+                mock.patch.object(launch.ctypes, "WinDLL", return_value=dll_mock, create=True) as windll:
+            self.assertEqual(launch._open_lock_fd(lock), 43)
+        windll.assert_called_once_with("kernel32", use_last_error=True)
+        self.assertIs(dll_mock.CreateFileW.restype, launch.ctypes.c_void_p)
+        self.assertEqual(len(dll_mock.CreateFileW.argtypes), 7)
+
+    def test_windows_lock_open_refuses_reparse_dir_and_bad_handle(self) -> None:
+        """Reparse points, directories, INVALID_HANDLE_VALUE, failed queries and fd failures raise OSError cleanly."""
+        lock = self.appdata / "win-bad.lock"
+        for label, attrs in (("reparse", launch.FILE_ATTRIBUTE_REPARSE_POINT),
+                             ("reparse-normal", launch.FILE_ATTRIBUTE_NORMAL | launch.FILE_ATTRIBUTE_REPARSE_POINT),
+                             ("directory", launch.FILE_ATTRIBUTE_DIRECTORY)):
+            kernel32 = FakeKernel32({100: attrs}, open_handle=100)
+            with self.subTest(case=label), _stub_msvcrt(lambda *_a: self.fail("open_osfhandle called")):
+                with self.assertRaises(OSError) as caught:
+                    launch._open_lock_fd_windows(lock, kernel32=kernel32)
+                self.assertIn(lock.name, str(caught.exception))
+                self.assertEqual(kernel32.closed, [100])
+        bad_open = FakeKernel32({}, open_handle=launch.INVALID_HANDLE_VALUE)
+        with mock.patch.object(launch.ctypes, "get_last_error", return_value=5, create=True), \
+                mock.patch.object(launch.ctypes, "WinError", side_effect=lambda c: OSError(c, "denied"), create=True), \
+                self.assertRaisesRegex(OSError, "denied"):
+            launch._open_lock_fd_windows(lock, kernel32=bad_open)
+        self.assertEqual(bad_open.closed, [])
+        no_info = FakeKernel32({100: None}, open_handle=100)
+        with _stub_msvcrt(lambda *_a: 99), self.assertRaises(OSError):
+            launch._open_lock_fd_windows(lock, kernel32=no_info)
+        self.assertEqual(no_info.closed, [100])
+        bad_fd = FakeKernel32({100: launch.FILE_ATTRIBUTE_NORMAL}, open_handle=100)
+        with _stub_msvcrt(mock.Mock(side_effect=OSError("crt full"))), self.assertRaisesRegex(OSError, "crt full"):
+            launch._open_lock_fd_windows(lock, kernel32=bad_fd)
+        self.assertEqual(bad_fd.closed, [100])
+
+    def test_windows_lock_open_refuses_transient_link_swap(self) -> None:
+        """A reparse point swapped in only for CreateFileW is opened as the link itself and refused."""
+        lock = self.appdata / "transient-swap.lock"
+        lock.write_text("regular\n", encoding="utf-8")
+        kernel32 = FakeKernel32(
+            {100: launch.FILE_ATTRIBUTE_REPARSE_POINT, 200: launch.FILE_ATTRIBUTE_NORMAL},
+            open_handle=100,
+            target_handle=200,
+        )
+        self.assertTrue(lock.is_file() and not lock.is_symlink())
+        with _stub_msvcrt(lambda *_a: 77):
+            with self.assertRaises(OSError) as caught:
+                launch._open_lock_fd_windows(lock, kernel32=kernel32)
+        self.assertTrue(lock.is_file() and not lock.is_symlink())
+        self.assertIn(lock.name, str(caught.exception))
+        self.assertEqual(kernel32.closed, [100])
+
+    def test_open_lock_fd_fails_closed_without_nofollow(self) -> None:
+        """Outside Windows, NOFOLLOW=0 raises OSError before opening or creating any lock file."""
+        lock = self.appdata / "no-nofollow.lock"
+        with mock.patch.object(launch, "NOFOLLOW", 0), mock.patch.object(launch.os, "name", "java"):
+            with self.assertRaisesRegex(OSError, "no atomic no-follow open on this platform: java"):
+                fd = launch._open_lock_fd(lock)
+                os.close(fd)
+        self.assertFalse(lock.exists())
 
     def test_screenshot_busy_lock_is_an_error(self) -> None:
         """A screenshot lock held by another launcher gives an error text; upstream never runs."""

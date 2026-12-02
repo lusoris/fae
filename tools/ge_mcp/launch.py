@@ -30,6 +30,7 @@ from source only (no ``__pycache__`` bytecode read or written). See
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import functools
 import importlib
 import importlib.util
@@ -75,7 +76,16 @@ ACTIONS: dict[str, tuple[str, ...]] = {
 
 MAX_LEAVES = 100
 NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
-REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+GENERIC_READ = 0x80000000
+GENERIC_WRITE = 0x40000000
+FILE_SHARE_READ = 0x00000001
+FILE_SHARE_WRITE = 0x00000002
+OPEN_ALWAYS = 4
+FILE_ATTRIBUTE_DIRECTORY = 0x00000010
+FILE_ATTRIBUTE_NORMAL = 0x00000080
+FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400
+FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 DRIVE_LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 SCENE_CODE = "return getSceneFilename()"
 STEAM_ID64 = re.compile(r"\b7656119\d{10}\b")
@@ -266,25 +276,101 @@ def _acquire(fd: int, wait_s: float, sleep: Callable[[float], None], clock: Call
     raise LockBusy(f"another process held the lock for {wait_s:g} s")
 
 
-def _is_link_stat(st: os.stat_result) -> bool:
-    """True when lstat describes a symlink or a Windows reparse point."""
-    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & REPARSE_POINT)
+class _FileTime(ctypes.Structure):
+    """Win32 FILETIME (minwinbase.h): low and high 32-bit words of a timestamp."""
+
+    _fields_ = [("dwLowDateTime", ctypes.c_uint32), ("dwHighDateTime", ctypes.c_uint32)]
+
+
+class _ByHandleFileInformation(ctypes.Structure):
+    """Win32 BY_HANDLE_FILE_INFORMATION (fileapi.h) filled by GetFileInformationByHandle."""
+
+    _fields_ = [
+        ("dwFileAttributes", ctypes.c_uint32),
+        ("ftCreationTime", _FileTime),
+        ("ftLastAccessTime", _FileTime),
+        ("ftLastWriteTime", _FileTime),
+        ("dwVolumeSerialNumber", ctypes.c_uint32),
+        ("nFileSizeHigh", ctypes.c_uint32),
+        ("nFileSizeLow", ctypes.c_uint32),
+        ("nNumberOfLinks", ctypes.c_uint32),
+        ("nFileIndexHigh", ctypes.c_uint32),
+        ("nFileIndexLow", ctypes.c_uint32),
+    ]
+
+
+def _win_kernel32():
+    """Load kernel32 with use_last_error=True and set argtypes and restype for lock-open calls."""
+    dll = ctypes.WinDLL("kernel32", use_last_error=True)
+    dll.CreateFileW.argtypes = (
+        ctypes.c_wchar_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+    )
+    dll.CreateFileW.restype = ctypes.c_void_p
+    dll.GetFileInformationByHandle.argtypes = (
+        ctypes.c_void_p,
+        ctypes.POINTER(_ByHandleFileInformation),
+    )
+    dll.GetFileInformationByHandle.restype = ctypes.c_int32
+    dll.CloseHandle.argtypes = (ctypes.c_void_p,)
+    dll.CloseHandle.restype = ctypes.c_int32
+    return dll
+
+
+def _win_oserror(fallback: str) -> OSError:
+    """Build an OSError via ctypes.WinError(ctypes.get_last_error()) on Windows, else fallback."""
+    win_error = getattr(ctypes, "WinError", None)
+    get_last = getattr(ctypes, "get_last_error", None)
+    if win_error is not None and get_last is not None:
+        return win_error(get_last())
+    return OSError(fallback)
+
+
+def _open_lock_fd_windows(path: Path, kernel32=None) -> int:
+    """Open path on Windows without following reparse points, validate the handle and return an fd."""
+    dll = _win_kernel32() if kernel32 is None else kernel32
+    handle = dll.CreateFileW(
+        str(path),
+        GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        None,
+        OPEN_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+        None,
+    )
+    if handle in (None, -1, INVALID_HANDLE_VALUE):
+        raise _win_oserror(f"cannot open lock path: {path.name}")
+    try:
+        info = _ByHandleFileInformation()
+        if not dll.GetFileInformationByHandle(handle, ctypes.pointer(info)):
+            raise _win_oserror(f"cannot inspect lock handle: {path.name}")
+        if info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY):
+            raise OSError(f"lock path is a reparse point or directory: {path.name}")
+        import msvcrt
+
+        fd = msvcrt.open_osfhandle(handle, os.O_RDWR)
+        if fd < 0:
+            raise OSError(f"open_osfhandle failed for lock path: {path.name}")
+        return fd
+    except BaseException:
+        dll.CloseHandle(handle)
+        raise
 
 
 def _open_lock_fd(path: Path) -> int:
-    """Open path 0600 as a regular file without following a symlink or reparse point."""
+    """Open path as a regular file without following a symlink or reparse point, or fail closed."""
+    if os.name == "nt":
+        return _open_lock_fd_windows(path)
     if NOFOLLOW == 0:
-        with contextlib.suppress(FileNotFoundError):
-            if _is_link_stat(os.lstat(path)):
-                raise OSError(f"lock path is a symlink or reparse point: {path.name}")
+        raise OSError(f"no atomic no-follow open on this platform: {os.name}")
     fd = os.open(path, os.O_RDWR | os.O_CREAT | NOFOLLOW, 0o600)
     try:
-        fd_stat = os.fstat(fd)
-        if NOFOLLOW == 0:
-            after = os.lstat(path)
-            if _is_link_stat(after) or not os.path.samestat(fd_stat, after):
-                raise OSError(f"lock path changed on open: {path.name}")
-        if not stat.S_ISREG(fd_stat.st_mode):
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise OSError(f"lock path is not a regular file: {path.name}")
     except BaseException:
         os.close(fd)
@@ -298,10 +384,10 @@ def exclusive_lock(
 ) -> Iterator[None]:
     """Hold an exclusive cross-process lock on path for the block; wait up to wait_s.
 
-    The lock file is created 0600, never followed through a symlink, never
-    deleted, and must be a regular file. Raises LockBusy when another process
-    holds it for the whole wait (wait_s 0 = one try), OSError when it cannot
-    be opened or locked.
+    The lock file is created 0600 on POSIX, never followed through a symlink
+    or reparse point, never deleted, and must be a regular file. Raises
+    LockBusy when another process holds it for the whole wait (wait_s 0 = one
+    try), OSError when it cannot be opened or locked.
     """
     fd = _open_lock_fd(path)
     try:

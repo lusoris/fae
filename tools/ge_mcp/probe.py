@@ -28,10 +28,16 @@ from collections.abc import Iterable
 from pathlib import Path
 
 # Python 3.10 has no builtin exception groups; its client stack raises the
-# backport's, which the lock pins for Python < 3.11.
+# backport's, which the lock pins for Python < 3.11. Without the backport on
+# Python 3.10 the mcp client stack cannot run either, so the probe reports the
+# import failure of the client, not a group.
 GROUP = getattr(builtins, "BaseExceptionGroup", None)
 if GROUP is None:
-    from exceptiongroup import BaseExceptionGroup as GROUP
+    try:
+        from exceptiongroup import BaseExceptionGroup as GROUP
+    except ImportError:
+        GROUP = None
+GROUPS: tuple[type[BaseException], ...] = (GROUP,) if GROUP is not None else ()
 
 HERE = Path(__file__).resolve().parent
 ROOT = Path(__file__).resolve().parents[2]
@@ -172,7 +178,7 @@ def leaves(exc: BaseException) -> list[BaseException]:
         if not stack:
             break
         current = stack.pop()
-        if isinstance(current, GROUP):
+        if isinstance(current, GROUPS):
             stack.extend(reversed(current.exceptions))
         else:
             found.append(current)
@@ -195,7 +201,7 @@ def run_probe(client: tuple, call: str | None, arguments: dict, timeout: int) ->
     start = time.monotonic()
     try:
         asyncio.run(asyncio.wait_for(_session(client, call, arguments, report), timeout))
-    except GROUP as group:
+    except GROUPS as group:
         if any(isinstance(leaf, (KeyboardInterrupt, SystemExit)) for leaf in leaves(group)):
             raise
         report["problems"] = report["problems"] + failure(group, timeout, time.monotonic() - start)

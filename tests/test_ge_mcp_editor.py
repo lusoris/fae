@@ -1167,6 +1167,59 @@ class StatusStop(Fixture):
         rc, report = self.main(["status"], run=Units(active=True))
         self.assertEqual((rc, report["last_armed"]), (0, STOPPED))
 
+    def test_status_reports_last_armed_past_growth_cap(self) -> None:
+        """Status scans past MAX_CHUNKS * CHUNK in bounded chunks and reports the newest armed line."""
+        filler = ("y" * 90 + "\n") * 8
+        self.log.write_text(OLD_ARMED + "\n" + filler + STOPPED + "\ntrailer\n", encoding="utf-8")
+        with mock.patch.object(editor, "CHUNK", 128), mock.patch.object(editor, "MAX_CHUNKS", 4), \
+                mock.patch.object(editor, "MAX_LINE", 256):
+            self.assertGreater(self.log.stat().st_size, editor.MAX_CHUNKS * editor.CHUNK)
+            rc, report = self.main(["status"], run=Units(active=True))
+            self.assertEqual((rc, report["last_armed"]), (0, STOPPED))
+            with self.assertRaisesRegex(editor.EditorError, "larger than 512 bytes"):
+                editor.wait_armed(self.log, 4, Sleeper().ctx(), always_alive)
+
+    def test_status_armed_line_across_chunk_edge(self) -> None:
+        """An unterminated newest armed line straddling a CHUNK boundary at EOF is reported whole."""
+        prefix = OLD_ARMED + "\n" + "p" * 18 + "\n"
+        self.log.write_text(prefix + NEW_ARMED, encoding="utf-8")
+        with mock.patch.object(editor, "CHUNK", 32), mock.patch.object(editor, "MAX_CHUNKS", 2), \
+                mock.patch.object(editor, "MAX_LINE", 256):
+            edge = len(prefix.encode("utf-8")) % editor.CHUNK
+            self.assertGreater(edge, 0)
+            self.assertLess(edge, editor.CHUNK - 4)
+            rc, report = self.main(["status"], run=Units(active=True))
+        self.assertEqual((rc, report["last_armed"]), (0, NEW_ARMED))
+
+    def test_status_long_line_tail_bounded(self) -> None:
+        """A line longer than MAX_LINE ending with the armed marker reports at most MAX_LINE bytes with the marker."""
+        cap = 96
+        for prefix in ("x" * 300, "é" * 200):
+            for suffix in ("", "\nunrelated tail\n"):
+                with self.subTest(prefix=prefix[0], newline=bool(suffix)):
+                    self.log.write_text(prefix + NEW_ARMED + suffix, encoding="utf-8")
+                    with mock.patch.object(editor, "CHUNK", 64), mock.patch.object(editor, "MAX_CHUNKS", 2), \
+                            mock.patch.object(editor, "MAX_LINE", cap):
+                        rc, report = self.main(["status"], run=Units(active=True))
+                    got = report.get("last_armed")
+                    self.assertEqual(rc, 0)
+                    self.assertIsInstance(got, str)
+                    self.assertLessEqual(len(got.encode("utf-8")), cap)
+                    self.assertNotIn("\ufffd", got)
+                    self.assertIn(editor.ARMED, got)
+                    self.assertTrue(got.endswith(NEW_ARMED))
+
+    def test_status_reads_fstat_snapshot_only(self) -> None:
+        """Bytes beyond the initial fstat size are ignored so status reads a bounded snapshot."""
+        head = (OLD_ARMED + "\n").encode("utf-8")
+        self.log.write_bytes(head + (STOPPED + "\n").encode("utf-8"))
+        real_fstat = editor.os.fstat
+        with mock.patch.object(
+            editor.os, "fstat", side_effect=lambda fd: mock.Mock(st_size=len(head), st_mode=real_fstat(fd).st_mode)
+        ):
+            rc, report = self.main(["status"], run=Units(active=True))
+        self.assertEqual((rc, report["last_armed"]), (0, OLD_ARMED))
+
     def test_status_refuses_directory_log(self) -> None:
         """When editor_log.txt is a folder (IsADirectoryError), status exits 1 with ok false, not last_armed null."""
         self.log.unlink()
