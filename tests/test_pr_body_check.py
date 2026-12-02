@@ -1550,7 +1550,7 @@ class BlockStructure(unittest.TestCase):
         self._check_verify_tokens(cases)
 
     def test_checklist_reference_definition_only_at_paragraph_start(self) -> None:
-        """Accept reference-like continuation text (CommonMark 4.7) and refuse paragraph-starting definitions."""
+        """Accept reference-like continuation text (CommonMark 4.7) and refuse paragraph-starting definitions; outside the verify entry both plain and lazy continuations pass."""
         v_head = f"{VERIFY_LINE} rc 0 at {HEAD[:7]}"
         continuations = (
             ("\n  Example `literal\n  [example]: /path`", []),
@@ -1560,6 +1560,11 @@ class BlockStructure(unittest.TestCase):
         for cont, expected in continuations:
             with self.subTest(continuation=cont):
                 self.assertEqual(verify_item_findings(v_head + cont), expected)
+        for cont in ("\n  [example]: /path", "\n[example]: /path"):
+            with self.subTest(other_entry=cont):
+                items = default_items()
+                items[1] += cont
+                self.assertEqual(body_findings(make_body(items=items)), [])
         for suffix, line in (
             ("\n\n  [example]: /path", 12),
             ("\n  - [x] note\n\n    [example]: /path", 13),
@@ -2240,6 +2245,91 @@ class CommentAndMarkupAllowList(unittest.TestCase):
         unticked = default_items()
         unticked[0] = f"- [ ] Local verification passed: `{pr_body.VERIFY_ALL_KEY}` — n/a: docs *only*"
         self.assertEqual(body_findings(make_body(items=unticked)), [MARKUP_FINDING])
+
+
+class WrappedSpanCommentAndHtmlStart(unittest.TestCase):
+    """Verify paragraph-interrupting HTML starts on continuations and inline-comment line joins."""
+
+    def test_wrapped_span_and_comment_non_interrupting_tags_pass(self) -> None:
+        """Allow non-interrupting tags at the start of wrapped code-span and inline-comment lines."""
+        v = f"{VERIFY_LINE} rc 0 at {HEAD[:7]}"
+        self.assertEqual(verify_item_findings(v + " `literal\n  <span>text</span>`"), [])
+        self.assertEqual(verify_item_findings(v + " <!--\n  <span>private note</span>\n  -->"), [])
+        for tag in ("<custom-tag>", "<divx>", "<details-x>", "</span>"):
+            with self.subTest(tag=tag):
+                self.assertEqual(verify_item_findings(f"{v} `literal\n  {tag}`"), [])
+
+    def test_paragraph_interrupting_html_and_inline_continuation_tags_fail(self) -> None:
+        """Refuse types 1 and 3-6 HTML block starts on continuations and unquoted inline tags."""
+        v = f"{VERIFY_LINE} rc 0 at {HEAD[:7]}"
+        for tag in ("div", "DIV", "pre", "source", "search", "p"):
+            with self.subTest(tag=tag):
+                self.assertEqual(
+                    verify_item_findings(f"{v} `literal\n  <{tag}>x</{tag}>`"),
+                    [refused_syntax(11)],
+                )
+        forms = (
+            "</div>",
+            "<hr/>",
+            "<?php x ?>",
+            "<!DOCTYPE html>",
+            "<!doctype html>",
+            "<![CDATA[x]]>",
+        )
+        for form in forms:
+            with self.subTest(form=form):
+                self.assertEqual(
+                    verify_item_findings(f"{v} `literal\n  {form}`"),
+                    [refused_syntax(11)],
+                )
+        self.assertEqual(
+            verify_item_findings(v + " <!--\n  <div>x</div>\n  -->"),
+            [refused_syntax(11)],
+        )
+        self.assertEqual(
+            verify_item_findings(v + "\n  <span>tag</span>"),
+            [refused_syntax(11)],
+        )
+
+    def test_paragraph_html_start_boundaries(self) -> None:
+        """Check `<pre` delimiter, type-6 `/>`, cmark-gfm CDATA case and VT/FF delimiters, 4-space indent and new-paragraph boundaries."""
+        v = f"{VERIFY_LINE} rc 0 at {HEAD[:7]}"
+        self.assertEqual(verify_item_findings(v + " `literal\n  <pre\n  `"), [refused_syntax(11)])
+        self.assertEqual(verify_item_findings(v + " `literal\n  <pre\t`"), [refused_syntax(11)])
+        self.assertEqual(verify_item_findings(v + " `literal\n  <prex>`"), [])
+        self.assertEqual(verify_item_findings(v + " `literal\n  <div/>`"), [refused_syntax(11)])
+        self.assertEqual(verify_item_findings(v + " `literal\n  <div/x`"), [])
+        for form in ("<![cdata[x]]>", "<![CdAtA[x]]>", "<pre\vx", "<div\fx", "</div\v"):
+            with self.subTest(cmark_gfm_only=form):
+                self.assertEqual(
+                    verify_item_findings(f"{v} `literal\n  {form}`"), [refused_syntax(11)]
+                )
+        self.assertEqual(verify_item_findings(v + " `literal\n  <![cdata x`"), [])
+        self.assertEqual(verify_item_findings(v + " `literal\n  <divx\v`"), [])
+        self.assertEqual(verify_item_findings(v + "\n  <![cdata[x]]>"), [refused_syntax(11)])
+        self.assertEqual(verify_item_findings(v + " `literal\n      <div>x</div>`"), [])
+        self.assertEqual(verify_item_findings(v + "\n      <div>x</div>"), [refused_syntax(11)])
+        self.assertEqual(verify_item_findings(v + "\n\n  <span>x</span>"), [refused_syntax(12)])
+
+    def test_multiline_inline_comment_joins_surrounding_text(self) -> None:
+        """Join tokens across line breaks inside inline HTML comments while keeping spaced/plain breaks."""
+        v = f"{VERIFY_LINE} rc 0 at {HEAD[:7]}"
+        single = verify_item_findings(v + " prior dead<!-- note -->bee")
+        self.assertEqual(single, [DEADBEE_FINDING])
+        self.assertEqual(verify_item_findings(v + " prior dead<!-- note\n  -->bee"), single)
+        self.assertEqual(verify_item_findings(v + " prior dead<!--\n  note\n  -->bee"), single)
+        self.assertEqual(verify_item_findings(v + " prior dead <!-- note\n  -->bee"), [])
+        self.assertEqual(verify_item_findings(v + " prior dead<!-- note\n  --> bee"), [])
+        self.assertEqual(verify_item_findings(v + " prior dead\n  bee"), [])
+        stale_1234567 = (
+            f"make verify-all line names 1234567, but the head is {HEAD[:12]}; "
+            "re-run and restate it for the head"
+        )
+        ten_line_comment = "<!--" + ("\n  note" * 10) + "\n  -->"
+        self.assertEqual(
+            verify_item_findings(f"{v} {ten_line_comment}`1234567` deadbee"),
+            [stale_1234567, DEADBEE_FINDING],
+        )
 
 
 if __name__ == "__main__":

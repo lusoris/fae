@@ -99,21 +99,27 @@ Body findings exit with code `1`:
     cannot interrupt an open paragraph.
   - Link reference definitions are refused where they start a paragraph, while
     text that continues an open paragraph stays text (CommonMark 0.31.2 section
-    4.7). Raw HTML blocks other than comments also trigger a syntax finding
-    inside an entry. Outside code spans, an unescaped `<` inside an entry must
-    open an allow-listed HTML comment, open an absolute-URI autolink such as
-    `<https://example.com/run/1>` (CommonMark 0.31.2 section 6.5; backticks and
-    backslashes inside the URI stay literal), or be followed by end of line or a
-    character other than an ASCII letter, `/`, `?`, or `!` (CommonMark 0.31.2
-    section 6.6). Inside an entry, an inline or block HTML comment is accepted
-    only when its body (the text between `<!--` and the first `-->`) does not
-    start with `>` or `->`, contains no `--`, and does not end with `-` (a
-    strict subset of HTML Living Standard section 13.1.6 Comments; `<!---->`
-    stays accepted), and a block comment carries only spaces or tabs after `-->`
-    on its closing line. Inline tags such as `<br>` or `<span>`, other raw
-    HTML, and email autolinks trigger the same finding; write `\<` for a literal
-    `<`, or use ordinary Markdown prose or an explicit fenced block at the
-    reported line.
+    4.7). A line that starts an entry paragraph is refused when it starts with
+    any tag, `<!`, or `<?`. A line that continues the paragraph is refused only
+    when it starts an HTML block that can interrupt a paragraph (CommonMark
+    0.31.2 section 4.6 types 1 and 3-6, widened to what cmark-gfm also
+    starts: `source` among the type 6 names, any case of `<![CDATA[`, and a
+    vertical tab or form feed after a type 1 or type 6 name), and any other
+    tag there is read inline, so it passes inside a code span or comment and
+    is refused outside one. Outside code spans, an
+    unescaped `<` inside an entry must open an allow-listed HTML comment, open
+    an absolute-URI autolink such as `<https://example.com/run/1>` (CommonMark
+    0.31.2 section 6.5; backticks and backslashes inside the URI stay literal),
+    or be followed by end of line or a character other than an ASCII letter,
+    `/`, `?`, or `!` (CommonMark 0.31.2 section 6.6). Inside an entry, an
+    inline or block HTML comment is accepted only when its body (the text
+    between `<!--` and the first `-->`) does not start with `>` or `->`,
+    contains no `--`, and does not end with `-` (a strict subset of HTML Living
+    Standard section 13.1.6 Comments; `<!---->` stays accepted), and a block
+    comment carries only spaces or tabs after `-->` on its closing line. Inline
+    tags such as `<br>` or `<span>`, other raw HTML, and email autolinks
+    trigger the same finding; write `\<` for a literal `<`, or use ordinary
+    Markdown prose or an explicit fenced block at the reported line.
 - Any head-bound (`make verify-all`) checklist entry whose stripped text names
   a stale commit reference not matching a 7-to-40 hex prefix of the head commit
   (any 7-to-40 hex token in either case between alphanumeric boundaries
@@ -121,7 +127,8 @@ Body findings exit with code `1`:
   after `at`, `@`, `commit`, `head`, or `sha` with an optional colon and
   trailing alphanumeric boundary or alone in a CommonMark-normalised code span;
   other digit runs stay ignored), or a ticked entry that names no commit
-  reference matching the head.
+  reference matching the head. A line break inside an HTML comment joins the
+  text on both sides, as GitHub renders it.
   - A head-bound (`make verify-all`) entry also refuses unescaped `*`, `~`, `[`,
     `&`, or `$` in plain text outside code spans, backslash escapes, HTML
     comments, and autolinks, and refuses any code span or accepted autolink

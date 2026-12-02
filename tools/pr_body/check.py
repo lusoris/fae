@@ -63,6 +63,29 @@ LIST_MARKER_RE = re.compile(r"([-*+]|[0-9]{1,9}[.)])(?= |\Z)")
 SETEXT_RE = re.compile(r"(?:=+|-+) *\Z")
 THEMATIC_BREAK_RE = re.compile(r"^ {0,3}([-*_])( *\1){2,} *\Z")
 UNSUPPORTED_HTML_RE = re.compile(r"</?[A-Za-z][A-Za-z0-9-]*(?=[ />\t]|\Z)|<[!?]")
+# HTML block openers that can interrupt an open paragraph: CommonMark 0.31.2
+# section 4.6 types 1 and 3-6 (type 2 `<!--` is the `comment` leaf; type 7
+# cannot interrupt a paragraph) unioned with GitHub cmark-gfm's
+# `_scan_html_block_start` (`src/scanners.re`: `blocktagname` has `source` and
+# lacks 0.31.2's `search`; `spacechar` also ends a name at a vertical tab or
+# form feed; the Makefile runs re2c with `--case-insensitive`, so `<![cdata[`
+# opens type 5) so neither renderer can start an HTML block that the checker
+# reads as text.
+PARAGRAPH_HTML_START_RE = re.compile(
+    r"<(?:pre|script|style|textarea)(?=[ \t\v\f>]|\Z)"
+    r"|<\?"
+    r"|<![A-Za-z]"
+    r"|<!\[CDATA\["
+    r"|</?(?:"
+    r"address|article|aside|base|basefont|blockquote|body|caption|center"
+    r"|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption"
+    r"|figure|footer|form|frame|frameset|h1|h2|h3|h4|h5|h6|head|header|hr"
+    r"|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol"
+    r"|optgroup|option|p|param|search|section|source|summary|table|tbody"
+    r"|td|tfoot|th|thead|title|tr|track|ul"
+    r")(?=[ \t\v\f>]|/>|\Z)",
+    re.IGNORECASE | re.ASCII,
+)
 REFERENCE_DEFINITION_RE = re.compile(r"\[(?:[^\]\\]|\\.)*(?:\]:|\Z)")
 FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)\Z")
 FENCE_CLOSE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*\Z")
@@ -137,7 +160,7 @@ class _BlockLine(NamedTuple):
 
 
 class _Document(NamedTuple):
-    """Block layout, visible source, inline spans and markup columns by line."""
+    """Block layout, visible source, inline spans, markup and comment-continued lines."""
 
     blocks: list[_BlockLine]
     plain: list[str]
@@ -145,6 +168,7 @@ class _Document(NamedTuple):
     markup: dict[int, list[int]]
     findings: list[str]
     refused: bool
+    comment_lines: frozenset[int] = frozenset()
 
 
 class _ChecklistEntry(NamedTuple):
@@ -302,6 +326,20 @@ def _leaf_kind(line: str, column: int, paragraph: bool, maybe_lazy: bool) -> str
     return "paragraph"
 
 
+def _refuses_task_paragraph(
+    line: str, column: int, first: int, joins: bool
+) -> bool:
+    """Return whether a task paragraph line starts a refused HTML block or link definition."""
+    if first - column >= 4:
+        return False
+    if joins:
+        return PARAGRAPH_HTML_START_RE.match(line, first) is not None
+    return bool(
+        UNSUPPORTED_HTML_RE.match(line, first)
+        or REFERENCE_DEFINITION_RE.match(line, first)
+    )
+
+
 class _BlockReader:
     """Track open containers and leaves for the supported Markdown blocks."""
 
@@ -413,11 +451,8 @@ class _BlockReader:
         self._start_leaf(kind, line, column, idx)
         first = _first_content(line, column)
         task = self._owner()
-        if kind == "paragraph" and task is not None:
-            if UNSUPPORTED_HTML_RE.match(line, first) or (
-                not joins and REFERENCE_DEFINITION_RE.match(line, first)
-            ):
-                kind = "unsupported"
+        if kind == "paragraph" and task is not None and _refuses_task_paragraph(line, column, first, joins):
+            kind = "unsupported"
         if kind == "heading":
             marker = ATX_HEADING_RE.match(line[column:])
             if marker:
@@ -818,7 +853,9 @@ def _scan_visible(
         spans[idx] = [(span, start_col + col) for span, col in res.spans]
         markup[idx] = _line_markup_cols(inline[idx], start_col, res.markup)
     merged = _merge_findings(findings, block_findings, inside_inline_comment, comment_line)
-    return _Document(blocks, plain, spans, markup, merged, False)
+    return _Document(
+        blocks, plain, spans, markup, merged, False, frozenset(inside_inline_comment)
+    )
 
 
 def _scan_document(lines: list[str], *, strip: bool) -> _Document:
@@ -1051,11 +1088,12 @@ def _after_stem(text: str, folded_stem: str) -> str:
 
 
 class _EntryLine(NamedTuple):
-    """Projected visible text, code spans and markup columns for one checklist line."""
+    """Projected visible text, code spans, markup columns and inline-comment continuation flag."""
 
     text: str
     spans: list[tuple[int, str]]
     markup: list[int]
+    in_comment: bool
 
 
 def _entry_line(document: _Document, idx: int, skip: int) -> _EntryLine:
@@ -1068,19 +1106,25 @@ def _entry_line(document: _Document, idx: int, skip: int) -> _EntryLine:
         if col >= skip
     ]
     markup = [col - skip for col in document.markup.get(idx, ()) if col >= skip]
-    return _EntryLine(visible, spans, markup)
+    return _EntryLine(visible, spans, markup, idx in document.comment_lines)
 
 
 def _join_entry(mark: str, lines: list[_EntryLine]) -> _ChecklistEntry:
     """Join entry lines and translate their span and markup positions into entry offsets."""
     offset = 0
+    parts: list[str] = []
     spans: list[tuple[int, str]] = []
     markup: list[int] = []
-    for line in lines:
+    for idx, line in enumerate(lines):
+        if idx:
+            sep = "" if line.in_comment else "\n"
+            parts.append(sep)
+            offset += len(sep)
+        parts.append(line.text)
         spans.extend((offset + col, content) for col, content in line.spans)
         markup.extend(offset + col for col in line.markup)
-        offset += len(line.text) + 1
-    return _ChecklistEntry(mark, "\n".join(line.text for line in lines), spans, markup)
+        offset += len(line.text)
+    return _ChecklistEntry(mark, "".join(parts), spans, markup)
 
 
 def _collect_checklist_entries(
