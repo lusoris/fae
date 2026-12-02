@@ -73,6 +73,22 @@ GITLEAKS_INSTALL_HINT = (
 HEX64_VALUE = re.compile(r"\b[0-9a-f]{64}\b")
 SCOPE_STEP_CMD = "python3 -I -B -m unittest discover -s tests -p 'test_secret_scope.py'"
 SCAN_STEP_CMD = "gitleaks git --config .gitleaks.toml --redact --exit-code 1 --no-banner ."
+DRAFT_STOP_HEADER = (
+    "      - name: Stop on a draft pull request\n"
+    "        if: github.event.pull_request.draft == true\n"
+)
+DRAFT_STOP_RUN_EXIT = re.compile(
+    r"^        run: \|[+-]?(?:\s+#.*)?\n(?:          [^\n]*\n|\n)*          exit 1\n*\Z",
+    re.MULTILINE,
+)
+NON_DRAFT_STEP_HEADER = re.compile(
+    r"\A      - name: [A-Za-z0-9][A-Za-z0-9 ._-]*\n"
+    r"        if: github\.event\.pull_request\.draft != true(?:\n|\Z)"
+)
+STEP_IF_KEY = re.compile(
+    r"^(?:      -\s+|        )(?:(?:[!&]\S*\s+)*(?:if|'if'|\"(?:if|[^\"\n]*\\[^\"\n]*)\")\s*:|\{[^}\n]*\bif\b\s*:)",
+    re.MULTILINE,
+)
 INSTALL_STEP_MARKERS = (
     "gitleaks_8.30.1_linux_x64.tar.gz",
     "gitleaks_8.30.1_checksums.txt",
@@ -509,8 +525,35 @@ def secrets_step_faults(steps: list[str]) -> list[str]:
     return faults
 
 
+def draft_step_faults(steps: list[str]) -> list[str]:
+    """Return faults when step 0 is not the draft stop step or any later step lacks the non-draft guard."""
+    step_count = len(steps)
+    if step_count > MAX_KEYS:
+        raise ValueError(f"workflow step count {step_count} exceeds {MAX_KEYS}")
+    if step_count == 0:
+        return ["secrets.yml: missing draft pull request stop step at steps[0]"]
+    faults: list[str] = []
+    first = steps[0]
+    if (
+        not first.startswith(DRAFT_STOP_HEADER)
+        or DRAFT_STOP_RUN_EXIT.search(first) is None
+        or len(STEP_IF_KEY.findall(first)) != 1
+    ):
+        faults.append(
+            "secrets.yml: steps[0] must be 'Stop on a draft pull request' with "
+            "`if: github.event.pull_request.draft == true` and `exit 1`"
+        )
+    for index in range(1, step_count):
+        step = steps[index]
+        if NON_DRAFT_STEP_HEADER.match(step) is None or len(STEP_IF_KEY.findall(step)) != 1:
+            faults.append(
+                f"secrets.yml: steps[{index}] must carry `if: github.event.pull_request.draft != true` after `- name:`"
+            )
+    return faults
+
+
 def secrets_workflow_faults(text: str, branches: list[str]) -> list[str]:
-    """Return faults when secrets.yml misses triggers, pins, checksum verification or pre-scan expiry enforcement."""
+    """Return faults when secrets.yml misses triggers, pins, draft guards, checksums or pre-scan expiry checks."""
     lines = text.splitlines()
     if len(lines) > MAX_LINES:
         return [f"secrets.yml: {len(lines)} lines exceed bound of {MAX_LINES}"]
@@ -519,10 +562,12 @@ def secrets_workflow_faults(text: str, branches: list[str]) -> list[str]:
     faults.extend(pins)
     if pin_count < 1:
         faults.append("secrets.yml: holds no pinned uses: line")
-    for required in ("permissions: {}", "    runs-on: ubuntu-24.04", "      contents: read"):
+    for required in ("permissions: {}", "    runs-on: ubuntu-26.04", "      contents: read"):
         if required not in lines:
             faults.append(f"secrets.yml: missing `{required.strip()}`")
-    faults.extend(secrets_step_faults(workflow_steps(lines)))
+    steps = workflow_steps(lines)
+    faults.extend(draft_step_faults(steps))
+    faults.extend(secrets_step_faults(steps))
     return faults
 
 
@@ -648,13 +693,15 @@ class GitleaksReplayTests(unittest.TestCase):
 
 
 class SecretsWorkflowTests(unittest.TestCase):
-    """Checks that .github/workflows/secrets.yml enforces expiry and scope before running gitleaks."""
+    """Checks that .github/workflows/secrets.yml enforces draft guards, runner, expiry and scope before gitleaks."""
 
     def test_repository_secrets_workflow_enforces_expiry_before_scan(self) -> None:
-        """The repository secrets.yml passes trigger, pin, checksum and step-ordering checks."""
+        """The repository secrets.yml passes trigger, pin, runner, draft-stop, checksum and step-ordering checks."""
         branches, _ = ruleset_targets(json.loads(RULESET.read_text(encoding="utf-8")))
         text = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
         self.assertEqual(secrets_workflow_faults(text, branches), [])
+        self.assertIn("        # yamllint disable-line rule:line-length\n        uses: actions/checkout@", text)
+        self.assertNotIn("          # yamllint", text)
 
     def test_secrets_workflow_refuses_missing_or_misordered_steps(self) -> None:
         """Removing the scope check, FAE_REQUIRE_GITLEAKS, fetch-depth or sha256sum, or swapping steps, fails."""
@@ -662,6 +709,7 @@ class SecretsWorkflowTests(unittest.TestCase):
         base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
         scope_block = (
             "      - name: Check secret exception scope and expiry\n"
+            "        if: github.event.pull_request.draft != true\n"
             "        shell: bash\n"
             "        env:\n"
             "          FAE_REQUIRE_GITLEAKS: '1'\n"
@@ -670,9 +718,9 @@ class SecretsWorkflowTests(unittest.TestCase):
         )
         scan_block = (
             "      - name: Scan git history with gitleaks\n"
+            "        if: github.event.pull_request.draft != true\n"
             "        shell: bash\n"
             "        run: |\n"
-            "          # yamllint disable-line rule:line-length\n"
             f"          {SCAN_STEP_CMD}\n"
         )
         swapped = base.replace(scope_block + "\n" + scan_block, scan_block + "\n" + scope_block)
@@ -689,7 +737,74 @@ class SecretsWorkflowTests(unittest.TestCase):
             with self.subTest(case=label):
                 self.assertTrue(secrets_workflow_faults(mutated, branches))
         steps = workflow_steps(base.splitlines())
-        self.assertTrue(secrets_step_faults([steps[0], steps[2], steps[1], steps[3]]))
+        self.assertEqual(len(steps), 5)
+        self.assertTrue(secrets_step_faults([steps[0], steps[1], steps[3], steps[2], steps[4]]))
+
+    def test_secrets_workflow_refuses_draft_and_runner_regressions(self) -> None:
+        """Planted copies missing the stop step, exit 1, non-draft guards or ubuntu-26.04, or misordered, fail."""
+        branches = ["main", "lts-*"]
+        base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
+        steps = workflow_steps(base.splitlines())
+        self.assertEqual(len(steps), 5)
+        stop_block = steps[0] + "\n"
+        checkout_block = steps[1] + "\n"
+        moved_after_checkout = base.replace(stop_block + checkout_block, checkout_block + stop_block, 1)
+        later_names = (
+            (1, "Check out the source"),
+            (2, "Install gitleaks v8.30.1"),
+            (3, "Check secret exception scope and expiry"),
+            (4, "Scan git history with gitleaks"),
+        )
+        cases: list[tuple[str, str, tuple[str, ...]]] = [
+            ("missing_stop_step", base.replace(stop_block, "", 1), ("steps[0]",)),
+            ("stop_after_checkout", moved_after_checkout, ("steps[0]", "steps[1]")),
+            ("stop_without_exit_1", base.replace("          exit 1\n", "", 1), ("steps[0]",)),
+            ("runner_ubuntu_24_04", base.replace("    runs-on: ubuntu-26.04\n", "    runs-on: ubuntu-24.04\n", 1),
+             ("runs-on: ubuntu-26.04",)),
+        ]
+        for index, name in later_names:
+            guarded = f"      - name: {name}\n        if: github.event.pull_request.draft != true\n"
+            cases.append((f"missing_guard_step_{index}", base.replace(guarded, f"      - name: {name}\n", 1),
+                          (f"steps[{index}]",)))
+        for label, mutated, expected in cases:
+            with self.subTest(case=label):
+                self.assertNotEqual(mutated, base)
+                faults = secrets_workflow_faults(mutated, branches)
+                self.assertEqual(len(faults), len(expected), faults)
+                for token in expected:
+                    self.assertTrue(any(token in fault for fault in faults), faults)
+
+    def test_secrets_workflow_refuses_inverted_or_bypassed_draft_conditions(self) -> None:
+        """An inverted `draft != true` stop condition, empty/excess steps or duplicate/commented tokens fail."""
+        branches = ["main", "lts-*"]
+        base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
+        inverted = base.replace(
+            DRAFT_STOP_HEADER,
+            "      - name: Stop on a draft pull request\n"
+            "        if: github.event.pull_request.draft != true\n",
+            1,
+        )
+        self.assertNotEqual(inverted, base)
+        inverted_faults = secrets_workflow_faults(inverted, branches)
+        self.assertEqual(len(inverted_faults), 1, inverted_faults)
+        self.assertIn("steps[0]", inverted_faults[0])
+
+        dup_stop_if = base.replace("        shell: bash\n", "        if: false\n        shell: bash\n", 1)
+        self.assertTrue(secrets_workflow_faults(dup_stop_if, branches))
+        dup_later_if = base.replace(
+            "      - name: Scan git history with gitleaks\n"
+            "        if: github.event.pull_request.draft != true\n",
+            "      - name: Scan git history with gitleaks\n"
+            "        if: github.event.pull_request.draft != true\n"
+            "        if: always()\n",
+            1,
+        )
+        self.assertTrue(secrets_workflow_faults(dup_later_if, branches))
+        commented_exit = base.replace("          exit 1\n", "          # exit 1\n", 1)
+        self.assertTrue(secrets_workflow_faults(commented_exit, branches))
+        self.assertTrue(draft_step_faults([]))
+        with self.assertRaises(ValueError):
+            draft_step_faults(["      - name: x"] * (MAX_KEYS + 1))
 
 
 if __name__ == "__main__":
