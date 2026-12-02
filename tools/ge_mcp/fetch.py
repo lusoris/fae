@@ -109,7 +109,7 @@ def venv_python(root: Path) -> Path:
 def git_local_env_vars() -> frozenset[str]:
     """Cache Git's list of repository-local environment names, without inherited Git settings."""
     argv = ["git", "rev-parse", "--local-env-vars"]
-    env = {name: os.environ[name] for name in ("PATH", "SystemRoot") if name in os.environ}
+    env = git_environment()
     try:
         done = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=GIT_TIMEOUT, check=False)
     except (OSError, subprocess.TimeoutExpired, UnicodeError) as exc:
@@ -120,6 +120,14 @@ def git_local_env_vars() -> frozenset[str]:
     if not names or any(not re.fullmatch(r"GIT_[A-Z0-9_]+", name) for name in names):
         raise FetchError("git rev-parse --local-env-vars: invalid repository environment names")
     return frozenset(names)
+
+
+def git_environment(repository_local: Collection[str] | None = None) -> dict[str, str]:
+    """Isolate discovery from Git config and ordinary Git calls from repository selectors."""
+    if repository_local is None:
+        env = {name: os.environ[name] for name in ("PATH", "SystemRoot") if name in os.environ}
+        return {**env, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    return {name: value for name, value in os.environ.items() if name not in repository_local}
 
 
 def subprocess_run(argv: list[str], cwd: Path, timeout: float) -> tuple[int, str | bytes, str]:
@@ -133,10 +141,7 @@ def subprocess_run(argv: list[str], cwd: Path, timeout: float) -> tuple[int, str
     """
     if not argv or argv[0] not in PROGRAMS:
         raise FetchError(f"refusing to run {argv[:1]!r}: the runner starts only {sorted(PROGRAMS)}")
-    env = None
-    if argv[0] == "git":
-        local = git_local_env_vars()
-        env = {name: value for name, value in os.environ.items() if name not in local}
+    env = git_environment(git_local_env_vars()) if argv[0] == "git" else None
     if argv[0] == "git" and ("-z" in argv or argv[1:3] == ["cat-file", "blob"]):
         raw = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, timeout=timeout, check=False)
         # Git path bytes use the filesystem encoding. fsdecode preserves CR
@@ -240,13 +245,18 @@ def verify_byte_policy(checkout: Path, paths: Collection[str], run: Runner) -> N
                 raise FetchError(f"{path}: ge-mcp byte policy mismatch for {attr}: expected unset, got {actual}")
 
 
-def rematerialize(checkout: Path, commit: str, run: Runner, converted: dict[str, str]) -> None:
+def rematerialize(
+    checkout: Path, commit: str, run: Runner, converted: dict[str, str], *, report_restored: bool = False
+) -> None:
     """Rewrite only pending conversions; a concurrent save to a converted path can still be lost."""
     paths = refuse_local_edits(checkout, commit, run, converted, use_checkout_policy=False)
     verify_byte_policy(checkout, paths, run)
     for path in sorted(paths):
         argv = ["git", "checkout-index", "--force", "--ignore-skip-worktree-bits", "--", path]
         _call(run, argv, checkout, GIT_TIMEOUT)
+        if report_restored:
+            name = path.replace("\r", r"\r").replace("\n", r"\n")
+            print(f"ge-mcp fetch: restored pinned line endings (only CR bytes differed): {name}", file=sys.stderr)
 
 
 def read_pin(root: Path) -> dict:
@@ -304,7 +314,6 @@ def clone_fresh(root: Path, checkout: Path, pin: dict, run: Runner) -> None:
     """
     checkout.parent.mkdir(parents=True, exist_ok=True)
     partial = Path(tempfile.mkdtemp(prefix=PARTIAL_PREFIX, dir=checkout.parent))
-    moved = False
     try:
         _call(run, ["git", "clone", "--no-checkout", pin["repo"], str(partial)], root, GIT_TIMEOUT)
         checkout_pin(partial, pin, run)
@@ -313,10 +322,17 @@ def clone_fresh(root: Path, checkout: Path, pin: dict, run: Runner) -> None:
             os.rename(partial, checkout)
         except OSError as exc:
             raise FetchError(f"cannot move the finished clone to {checkout.name}: {exc}") from exc
-        moved = True
-    finally:
-        if not moved:
-            shutil.rmtree(partial, ignore_errors=True)
+    except BaseException as exc:
+        try:
+            shutil.rmtree(partial)
+        except OSError as cleanup:
+            absent = isinstance(cleanup, FileNotFoundError) and cleanup.filename is not None
+            if not (absent and Path(cleanup.filename) == partial):
+                detail = f"cannot remove incomplete clone {partial.name}: {cleanup}"
+                if isinstance(exc, FetchError):
+                    raise FetchError(f"{exc}; {detail}") from exc
+                print(f"ge-mcp fetch: {detail}", file=sys.stderr)
+        raise
 
 
 def check_existing(checkout: Path, run: Runner) -> None:
@@ -441,7 +457,7 @@ def update_existing(checkout: Path, pin: dict, run: Runner) -> None:
     except CheckoutConversions as exc:
         print(f"ge-mcp fetch: {exc}; rematerializing the checkout once under the byte policy", file=sys.stderr)
         _write_repair_journal(journal, exc.paths)
-        rematerialize(checkout, pin["commit"], run, exc.paths)
+        rematerialize(checkout, pin["commit"], run, exc.paths, report_restored=True)
         verify(checkout, pin, run)
         try:
             journal.unlink()

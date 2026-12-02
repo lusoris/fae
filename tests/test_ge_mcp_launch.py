@@ -1903,6 +1903,34 @@ raise AssertionError("watchdog returned with a live worker")
 class Negative(Fixture):
     """What the launcher refuses."""
 
+    @unittest.skipUnless(os.name == "posix", "literal backslash component requires a POSIX home")
+    def test_main_refuses_posix_home_before_loading_upstream(self) -> None:
+        """Name the component and exit before checking the pin, helpers or bridge."""
+        home = pathlib.Path(r"/srv/team\alice")
+        before = {name for name in sys.modules if name == "ge_mcp" or name.startswith("ge_mcp.")}
+        with mock.patch.object(launch.Path, "home", return_value=home), \
+                mock.patch.object(launch, "require_env", side_effect=AssertionError("startup continued")) as require, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(launch.main(), 1)
+        self.assertEqual(err.getvalue(),
+                         "ge-mcp launcher: home folder component 'team\\alice' contains a backslash; "
+                         "the launcher cannot mask every escaped spelling of it; set HOME to a path without a backslash\n")
+        require.assert_not_called()
+        after = {name for name in sys.modules if name == "ge_mcp" or name.startswith("ge_mcp.")}
+        self.assertEqual(after, before)
+
+    def test_home_start_accepts_posix_home_without_backslash(self) -> None:
+        """Ordinary POSIX home components pass the startup check."""
+        home = pathlib.PurePosixPath("/srv/team/alice")
+        self.assertIsNone(launch.home_start_error(home, windows=False, program="launcher"))
+
+    def test_home_start_accepts_windows_form_when_windows(self) -> None:
+        """The Windows flag exempts native separators, even with POSIX parsing in the fixture."""
+        for path_type in (pathlib.PureWindowsPath, pathlib.PurePosixPath):
+            with self.subTest(path_type=path_type):
+                home = path_type(r"C:\Users\alice")
+                self.assertIsNone(launch.home_start_error(home, windows=True, program="launcher"))
+
     def test_writers_and_giants_tools_never_registered(self) -> None:
         """No writer or GIANTS-material tool is registered."""
         tools, _ = self.load()

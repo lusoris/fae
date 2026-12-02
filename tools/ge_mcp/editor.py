@@ -507,7 +507,7 @@ _ReadResult = TypeVar("_ReadResult")
 def _read_before(
     read: Callable[[], _ReadResult], deadline: float, clock: Callable[[], float], name: str
 ) -> _ReadResult | None:
-    """Wait for a filesystem read only until the deadline, allowing cleanup if it stalls."""
+    """Return a filesystem read's result only before the deadline, allowing cleanup if it stalls."""
     result: concurrent.futures.Future[_ReadResult] = concurrent.futures.Future()
 
     def worker() -> None:
@@ -521,11 +521,12 @@ def _read_before(
         return None
     threading.Thread(target=worker, daemon=True, name=name).start()
     try:
-        return result.result(timeout=max(0.0, deadline - clock()))
+        value = result.result(timeout=max(0.0, deadline - clock()))
     except TimeoutError:
-        if result.done():
-            return result.result(timeout=0)
-        return None
+        if not result.done():
+            return None
+        value = result.result(timeout=0)
+    return value if clock() < deadline else None
 
 
 def wait_armed(
@@ -646,7 +647,7 @@ def _cleanup(run: Runner, root: Path, guard: _StartSignals, exc: BaseException) 
     return outcome
 
 
-def cmd_start(args: argparse.Namespace, ctx: Mapping[str, object]) -> dict:
+def cmd_start(args: argparse.Namespace, ctx: Mapping[str, object], deadline: float) -> dict:
     """Start the editor unit with a fae-owned scene and wait for the armed poller.
 
     The scripts are checked against the pin before the start and again
@@ -654,8 +655,14 @@ def cmd_start(args: argparse.Namespace, ctx: Mapping[str, object]) -> dict:
     stops the unit, and a refusal names that outcome.
     """
     environ, root, run, clock = ctx["environ"], ctx["root"], ctx["run"], ctx["clock"]
-    plan = start_plan(environ, root, args.scene, ctx["home"])
-    state = installed_state(plan["appdata"], ctx["pin"])
+    plan = _read_before(functools.partial(start_plan, environ, root, args.scene, ctx["home"]),
+                        deadline, clock, "ge-mcp-editor-paths")
+    if plan is None:
+        raise EditorError(f"resolving editor start paths timed out after {args.wait} s; pass a longer --wait")
+    state = _read_before(functools.partial(installed_state, plan["appdata"], ctx["pin"]),
+                         deadline, clock, "ge-mcp-editor-pre-start-scripts")
+    if state is None:
+        raise EditorError(f"pre-start installed script check timed out after {args.wait} s; pass a longer --wait")
     if state != INSTALLED:
         raise EditorError(f"editor scripts not installed as pinned ({state}); run: editor.py install")
     if unit_active(run, root):
@@ -663,6 +670,8 @@ def cmd_start(args: argparse.Namespace, ctx: Mapping[str, object]) -> dict:
             raise EditorError(f"{UNIT} is already running; pass --restart to stop it first")
         stop_unit(run, root)
     log = rotate_log(plan["appdata"])
+    if clock() >= deadline:
+        raise EditorError(f"editor start preparation timed out after {args.wait} s; pass a longer --wait")
 
     def query() -> str:
         """Return the unit state within the remaining start wait budget."""
@@ -673,12 +682,12 @@ def cmd_start(args: argparse.Namespace, ctx: Mapping[str, object]) -> dict:
             rc, _, err = systemctl(run, unit_argv(plan, environ), root)
             if rc != 0:
                 raise EditorError(f"systemd-run failed (rc {rc}): {err.strip()[:200]}")
-            deadline = clock() + args.wait
             armed = wait_armed(log, args.wait, ctx, query, deadline=deadline)
-            check = functools.partial(installed_state, plan["appdata"], ctx["pin"])
-            after = _read_before(check, deadline, clock, "ge-mcp-editor-scripts")
-            if after is None or clock() >= deadline:
-                raise EditorError("the --wait budget ran out during the installed script check; pass a longer --wait")
+            after = _read_before(functools.partial(installed_state, plan["appdata"], ctx["pin"]),
+                                 deadline, clock, "ge-mcp-editor-scripts")
+            if after is None:
+                raise EditorError(f"post-start installed script check exceeded the {args.wait} s --wait budget; "
+                                  "pass a longer --wait")
             if after != INSTALLED:
                 raise EditorError(f"editor scripts changed during the start ({after})")
             word = query()
@@ -755,12 +764,17 @@ def dispatch(args: argparse.Namespace, ctx: Mapping[str, object]) -> dict:
             hold_lifecycle(stack, ctx.get("runtime") or user_runtime())
         if args.command == "stop":
             return {"unit": UNIT, "stopped": True, "was_active": stop_if_active(run, root)}
-        pin = pinlib.load_pin(root / "tools" / "ge_mcp" / "pin.json")
-        ctx = {**ctx, "pin": pin}
+        pin_path = root / "tools" / "ge_mcp" / "pin.json"
+        if args.command == "start":
+            clock = ctx["clock"]
+            deadline = clock() + args.wait
+            pin = _read_before(functools.partial(pinlib.load_pin, pin_path), deadline, clock, "ge-mcp-editor-pin")
+            if pin is None:
+                raise EditorError(f"reading the editor pin timed out after {args.wait} s; pass a longer --wait")
+            return cmd_start(args, {**ctx, "pin": pin}, deadline)
+        pin = pinlib.load_pin(pin_path)
         if args.command == "install":
             return cmd_install(appdata_from_env(ctx["environ"]), fetch.checkout_dir(root), pin)
-        if args.command == "start":
-            return cmd_start(args, ctx)
         return cmd_status(ctx["environ"], root, run, pin)
 
 

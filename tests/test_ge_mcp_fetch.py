@@ -18,6 +18,7 @@ reuse, the committed .mcp.json shape).
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import builtins
 import contextlib
@@ -115,6 +116,16 @@ def tree_listing(names=None) -> str:
     """Render git ls-tree -r -z output for the committed FILES bytes (or ``names`` of them)."""
     chosen = sorted(FILES) if names is None else names
     return "".join(f"100644 blob {blob_sha1(FILES[rel].encode('utf-8'))}\t{rel}\0" for rel in chosen)
+
+
+def implicit_subprocess_environments(source: str) -> list[int]:
+    """Return the lines of subprocess.run and subprocess.Popen calls without an explicit env."""
+    return sorted(
+        call.lineno for call in ast.walk(ast.parse(source))
+        if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+        and isinstance(call.func.value, ast.Name) and call.func.value.id == "subprocess"
+        and call.func.attr in {"run", "Popen"} and all(keyword.arg != "env" for keyword in call.keywords)
+    )
 
 
 class Fixture(unittest.TestCase):
@@ -696,6 +707,41 @@ class ProbeSession(unittest.TestCase):
                 self.assertIn("<steam-id>", err.getvalue())
                 self.assertNotIn(steam, err.getvalue())
 
+    def test_probe_main_refuses_args_without_call(self) -> None:
+        """Explicit arguments require a call even when they are malformed or empty JSON."""
+        for raw in ("{", "{}"):
+            with self.subTest(raw=raw), contextlib.redirect_stderr(io.StringIO()) as err, \
+                    mock.patch.object(probe, "_mcp_client") as client:
+                self.assertEqual(probe.main(["--args", raw]), 2)
+                self.assertEqual(err.getvalue(), "ge-mcp probe: --args requires --call\n")
+                client.assert_not_called()
+
+    def test_probe_main_defaults_to_listing_and_empty_call_args(self) -> None:
+        """Omitting --args keeps listing mode and sends an empty object for a named call."""
+        for call in (None, "ping_editor"):
+            with self.subTest(call=call):
+                result = types.SimpleNamespace(content=[], isError=False)
+                client, calls = fake_client([tool(name) for name in ALLOW], result)
+                argv = [] if call is None else ["--call", call]
+                with mock.patch.object(probe, "_mcp_client", return_value=client), \
+                        contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(probe.main(argv), 0)
+                self.assertEqual(calls, [] if call is None else [(call, {})])
+                report = json.loads(out.getvalue())
+                self.assertEqual((report["tools"], report["arguments"]), (ALLOW, {}))
+
+    @unittest.skipUnless(os.name == "posix", "literal backslash component requires a POSIX home")
+    def test_probe_main_refuses_posix_home_with_backslash(self) -> None:
+        """Name the home component exactly and refuse before importing the MCP client."""
+        home = pathlib.Path(r"/srv/team\alice")
+        with mock.patch.object(probe.Path, "home", return_value=home), \
+                mock.patch.object(probe, "_mcp_client") as client, contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(probe.main([]), 2)
+        self.assertEqual(err.getvalue(),
+                         "ge-mcp probe: home folder component 'team\\alice' contains a backslash; "
+                         "the probe cannot mask every escaped spelling of it; set HOME to a path without a backslash\n")
+        client.assert_not_called()
+
     def test_deep_argument_mask_keeps_report_as_an_object(self) -> None:
         """Mask an oversized argument structure without changing the report's JSON shape."""
         steam = "7656119" + "0123456789"
@@ -780,6 +826,24 @@ class Negative(Fixture):
                     fetch.cmd_fetch(self.root, run)
                 self.assertEqual(self.cache_entries(), [])
                 self.assertEqual(run.heads(), ["git clone --no-checkout"])
+
+    def test_failed_clone_names_partial_when_cleanup_fails(self) -> None:
+        """Preserve the exact clone failure first and identify the remaining partial folder."""
+        shutil.rmtree(self.checkout)
+        run = self.runner(extra={("git", "clone"): (128, "", "fatal: early EOF")})
+
+        def deny_removal(_path, *, ignore_errors=False):
+            """Model a permission failure and shutil's ignore_errors behavior."""
+            if not ignore_errors:
+                raise PermissionError("fixture cleanup denied")
+
+        with mock.patch.object(fetch.shutil, "rmtree", side_effect=deny_removal), \
+                self.assertRaises(fetch.FetchError) as caught:
+            fetch.cmd_fetch(self.root, run)
+        partial = pathlib.Path(run.calls[0][0][-1])
+        self.assertTrue(partial.is_dir())
+        self.assertEqual(str(caught.exception), "git clone --no-checkout: exit 128: fatal: early EOF; "
+                         f"cannot remove incomplete clone {partial.name}: fixture cleanup denied")
 
     def test_existing_checkout_must_be_its_own_repository(self) -> None:
         """A src without .git, a src that is a file, or a src inside another repository is refused before any fetch."""
@@ -1222,7 +1286,42 @@ class Boundary(Fixture):
         run.assert_called_once()
         self.assertEqual(run.call_args.args[0], command)
         self.assertEqual(run.call_args.kwargs["timeout"], fetch.GIT_TIMEOUT)
-        self.assertLessEqual(run.call_args.kwargs["env"].keys(), {"PATH", "SystemRoot"})
+        system = {name: os.environ[name] for name in ("PATH", "SystemRoot") if name in os.environ}
+        self.assertEqual(run.call_args.kwargs["env"],
+                         {**system, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+
+    def test_git_environment_discovery_ignores_caller_config(self) -> None:
+        """Cold discovery isolates its config whether the caller supplies fixture variables or none."""
+        command = ["git", "rev-parse", "--local-env-vars"]
+        ordinary = ["git", "rev-parse", "HEAD"]
+        self.addCleanup(fetch.git_local_env_vars.cache_clear)
+        system = {"PATH": "fixture-bin", "SystemRoot": "fixture-system"}
+        isolation = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        callers = ({**system, **isolation, "GIT_DIR": "fixture-repository", "HOME": "fixture-home"}, {})
+        for caller in callers:
+            with self.subTest(caller_has_config=bool(caller)):
+                fetch.git_local_env_vars.cache_clear()
+                replies = [subprocess.CompletedProcess(command, 0, "GIT_DIR\n", ""),
+                           subprocess.CompletedProcess(ordinary, 0, f"{COMMIT}\n", "")]
+                with mock.patch.object(fetch.os, "environ", caller), \
+                        mock.patch.object(fetch.subprocess, "run", side_effect=replies) as run:
+                    self.assertEqual(fetch.subprocess_run(ordinary, self.root, 30), (0, f"{COMMIT}\n", ""))
+                first, second = run.call_args_list
+                self.assertEqual(first.args[0], command)
+                self.assertEqual(first.kwargs["env"], {**(system if caller else {}), **isolation})
+                self.assertEqual(second.args[0], ordinary)
+                self.assertEqual(second.kwargs["env"], {key: value for key, value in caller.items() if key != "GIT_DIR"})
+
+    def test_subprocess_calls_explicitly_pass_env(self) -> None:
+        """Require env at every subprocess boundary, including the shared runner for non-Git commands."""
+        for path in sorted((ROOT / "tools" / "ge_mcp").glob("*.py")):
+            with self.subTest(path=path.name):
+                self.assertEqual(implicit_subprocess_environments(path.read_text(encoding="utf-8")), [])
+
+    def test_subprocess_environment_guard_detects_planted_calls(self) -> None:
+        """Flag both missing-env subprocess APIs and accept a call with an explicit env."""
+        source = 'subprocess.run(["git"])\nsubprocess.Popen(["git"])\nsubprocess.run(["git"], env={})\n'
+        self.assertEqual(implicit_subprocess_environments(source), [1, 2])
 
     def test_venv_reused_only_when_complete(self) -> None:
         """Create in an empty directory and reuse a complete venv."""
@@ -1492,8 +1591,10 @@ class LineEndings(unittest.TestCase):
             rename(source, target)
             raise KeyboardInterrupt
 
-        with mock.patch.object(fetch.os, "rename", side_effect=interrupted_publish), self.assertRaises(KeyboardInterrupt):
+        with mock.patch.object(fetch.os, "rename", side_effect=interrupted_publish), \
+                contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(KeyboardInterrupt):
             fetch.cmd_fetch(self.root, self.runner)
+        self.assertEqual(err.getvalue(), "")
         fetch.cmd_check(self.root, self.runner)
 
     def test_real_pin_clean_and_dirty(self) -> None:
@@ -1695,26 +1796,48 @@ class LineEndings(unittest.TestCase):
         self.assertEqual(path.read_bytes(), pinned)
 
     def test_post_checkout_conversion_repairs_only_named_path(self) -> None:
-        """A conversion discovered by verification rewrites just the pinned file with changed line endings."""
+        """Report and restore a concurrent EOL-only save after detach under the verified byte policy."""
         fetch.cmd_fetch(self.root, self.runner)
         checkout = fetch.checkout_dir(self.root)
         path = checkout / "LICENSE"
         pinned = path.read_bytes()
-        repairs = []
-
-        def convert_after_detach(argv, cwd, timeout):
-            """Model conversion during detach and record the repair's exact scope."""
-            result = self.runner(argv, cwd, timeout)
-            if argv[1:3] == ["checkout", "--detach"]:
-                path.write_bytes(pinned.replace(b"\n", b"\r\n"))
-            if argv[1] == "checkout-index":
-                repairs.append(argv[2:])
-            return result
-
-        fetch.cmd_fetch(self.root, convert_after_detach)
+        run = self._post_checkout_write(path, pinned.replace(b"\n", b"\r\n"))
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            fetch.cmd_fetch(self.root, run)
+        repairs = [call.args[0][2:] for call in run.call_args_list if call.args[0][1] == "checkout-index"]
         self.assertEqual(repairs, [["--force", "--ignore-skip-worktree-bits", "--", "LICENSE"]])
+        notices = [line for line in err.getvalue().splitlines() if "restored pinned line endings" in line]
+        self.assertEqual(notices, ["ge-mcp fetch: restored pinned line endings (only CR bytes differed): LICENSE"])
         self.assertEqual(path.read_bytes(), pinned)
         fetch.cmd_check(self.root, self.runner)
+
+    def test_post_checkout_crlf_and_content_edit_is_preserved(self) -> None:
+        """A concurrent save that also changes a content byte keeps its bytes and fails verification."""
+        fetch.cmd_fetch(self.root, self.runner)
+        path = fetch.checkout_dir(self.root) / "LICENSE"
+        pinned = path.read_bytes()
+        edited = b"!" + pinned[1:].replace(b"\n", b"\r\n")
+        run = self._post_checkout_write(path, edited)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(fetch.main(["fetch"], root=self.root, run=run), 2)
+        self.assertEqual(err.getvalue(),
+                         f"ge-mcp fetch: checkout differs from the pin: LICENSE: size {len(edited)} != pinned {len(pinned)}\n")
+        self.assertEqual(path.read_bytes(), edited)
+        self.assertFalse(any(call.args[0][1] == "checkout-index" for call in run.call_args_list))
+
+    def test_post_checkout_without_lf_has_no_conversion_candidate(self) -> None:
+        """An EOL-only save of an empty pinned file cannot create a repair candidate or notice."""
+        fetch.cmd_fetch(self.root, self.runner)
+        checkout = fetch.checkout_dir(self.root)
+        path = checkout / "ge_mcp" / "__init__.py"
+        pinned = path.read_bytes()
+        self.assertEqual(pinned, b"")
+        run = self._post_checkout_write(path, pinned.replace(b"\n", b"\r\n"))
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(fetch.main(["fetch"], root=self.root, run=run), 0)
+        self.assertEqual(err.getvalue(), "ge-mcp fetch: fetch ok\n")
+        self.assertEqual(fetch._conversion_fingerprints(checkout, fetch.read_pin(self.root), self.runner), ({}, {}))
+        self.assertFalse(any(call.args[0][1] == "checkout-index" for call in run.call_args_list))
 
     def test_post_checkout_verification_refuses_unpinned_entry_without_repair(self) -> None:
         """Propagate the original verification error, including when a conversion is also present."""

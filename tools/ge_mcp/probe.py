@@ -241,19 +241,26 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     """Parse --call, --args and --timeout; raise ProbeError on a usage error."""
     parser = ProbeParser(prog="probe.py", description="List and optionally call the ge-mcp launcher tools.")
     parser.add_argument("--call", default=None, help="tool to call after the listing check (default: list only)")
-    parser.add_argument("--args", default="{}", help="tool arguments as a JSON object")
+    parser.add_argument("--args", default=None, help="tool arguments as a JSON object (requires --call)")
     parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT, help="deadline for the whole session, s")
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     """Print one JSON report; exit 0 ok, 1 not ok, 2 usage error."""
-    home_re = launch.home_pattern(Path.home())
+    home = Path.home()
+    if error := launch.home_start_error(home, windows=os.name == "nt", program="probe"):
+        print(f"ge-mcp probe: {error}", file=sys.stderr)
+        return 2
+    home_re = launch.home_pattern(home)
     try:
         args = parse_args(argv)
         if args.timeout <= 0:
             raise ProbeError("--timeout must be a positive number of seconds")
-        arguments = parse_call(args.call, args.args, launch.ALLOW) if args.call is not None else {}
+        if args.args is not None and args.call is None:
+            raise ProbeError("--args requires --call")
+        args_json = "{}" if args.args is None else args.args
+        arguments = parse_call(args.call, args_json, launch.ALLOW) if args.call is not None else {}
         client = _mcp_client()
     except ProbeError as exc:
         print(f"ge-mcp probe: {launch.mask(str(exc), home_re)}", file=sys.stderr)

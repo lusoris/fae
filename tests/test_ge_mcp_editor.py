@@ -21,6 +21,7 @@ platform or user may not create one.
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import errno
 import io
@@ -526,6 +527,63 @@ class Install(Fixture):
 
 
 class Start(Fixture):
+    def test_start_filesystem_checks_use_deadline_worker(self) -> None:
+        """Every installed-state and readiness-log reference goes into a deadline-bound partial."""
+        module = ast.parse(pathlib.Path(editor.__file__).read_text(encoding="utf-8"))
+        watched = {"installed_state", "armed_lines"}
+        for function in module.body:
+            if not isinstance(function, ast.FunctionDef) or function.name not in {"cmd_start", "wait_armed"}:
+                continue
+            names = {node for node in ast.walk(function) if isinstance(node, ast.Name) and node.id in watched}
+            guarded = set()
+            for node in ast.walk(function):
+                match node:
+                    case ast.Call(func=ast.Name(id="_read_before"), args=[ast.Call(
+                        func=ast.Attribute(value=ast.Name(id="functools"), attr="partial"),
+                        args=[ast.Name() as target, *_],
+                    ), *_]) if target.id in watched:
+                        guarded.add(target)
+            self.assertEqual(names, guarded, f"{function.name}: installed script and log reads must use _read_before")
+            expected = 2 if function.name == "cmd_start" else 1
+            self.assertEqual(len(guarded), expected, function.name)
+
+    def test_stalled_pre_start_script_hash_times_out_and_releases_lock(self) -> None:
+        """A blocked pre-start hash raises by the deadline, starts no unit, and lets a separate stop in."""
+        if self.no_symlink is not None:
+            self.skipTest(self.no_symlink)
+        entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+        run = Units()
+        args = editor.parse_args(["start", "--scene", str(self.scene), "--wait", "2"])
+        ctx = {"environ": self.env, "root": self.root, "run": run, "clock": time.monotonic,
+               "sleep": time.sleep, "home": self.home, "runtime": self.runtime}
+
+        def verify(_appdata, _pin):
+            """Hold the script read until released, with a bound if start fails to return."""
+            entered.set()
+            release.wait(timeout=6)
+            finished.set()
+            return editor.INSTALLED
+
+        with mock.patch.object(editor, "installed_state", side_effect=verify), \
+                mock.patch.object(editor.shutil, "which", side_effect=WHICH.get):
+            try:
+                begin = time.monotonic()
+                with self.assertRaises(editor.EditorError) as caught:
+                    editor.dispatch(args, ctx)
+                self.assertLess(time.monotonic() - begin, 4.0)
+                self.assertTrue(entered.is_set())
+                self.assertFalse(finished.is_set())
+                self.assertEqual(str(caught.exception),
+                                 "pre-start installed script check timed out after 2 s; pass a longer --wait")
+                self.assertEqual(run.calls, [])
+                stop = editor.parse_args(["stop"])
+                self.assertEqual(editor.dispatch(stop, ctx), {"unit": editor.UNIT, "stopped": True, "was_active": False})
+                self.assertEqual(run.heads(), ["systemctl --user is-active"])
+            finally:
+                release.set()
+                if entered.is_set():
+                    self.assertTrue(finished.wait(timeout=2))
+
     def test_unit_argv_and_fresh_armed_line(self) -> None:
         """Start builds the unit argv with the prefix, Proton, display and scene, and returns the new armed line."""
         self.install()
@@ -1129,7 +1187,8 @@ class Wait(Fixture):
         self.assertEqual(rc, 1)
         self.assertEqual(
             report["error"],
-            f"the --wait budget ran out during the installed script check; pass a longer --wait; {editor.UNIT} stopped",
+            f"post-start installed script check exceeded the 2 s --wait budget; "
+            f"pass a longer --wait; {editor.UNIT} stopped",
         )
         self.assertEqual(run.heads()[-2:], ["systemctl --user stop", "systemctl --user is-active"])
         self.assertFalse(run.active)

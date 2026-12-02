@@ -67,9 +67,13 @@ project-scoped stdio tooling, read-only by default:
    Fetch places the marked byte-policy block last in `.git/info/attributes`,
    preserves local lines, and checks the effective attributes with Git.
    A journal of verified path and blob pairs lets a later fetch resume
-   interrupted CRLF conversion repair. Repair rewrites only the paths
-   with verified conversion differences. Git subprocesses omit the
-   repository-local environment variables reported by Git.
+   interrupted CRLF conversion repair. Before detach, a CRLF-only save with
+   conversion disabled and no matching journal entry is preserved. If the
+   first verification after detach finds only exact LF-to-CRLF replacements
+   and no earlier repair ran or was pending, fetch restores and reports each
+   repaired path. Git discovers repository-local variable names with global
+   and system config disabled. Each subsequent Git subprocess omits the
+   reported names from the caller's environment.
 2. **Hash-pinned dependencies.** `mcp` and its dependencies install into a
    dedicated virtual environment with `uv pip sync --require-hashes --only-binary :all:`.
    Fetch creates the virtual environment in an absent or empty folder
@@ -130,8 +134,9 @@ project-scoped stdio tooling, read-only by default:
    folder with `~` in every text result and every error text before it
    leaves the server, in its Linux form and in its Wine drive form (`Z:` with
    either slash), and any Steam id with `<steam-id>`. Home path components
-   are compared after Unicode NFD normalization and case folding. A
-   native POSIX component can contain a literal backslash. Exception
+   are compared after Unicode NFD normalization and case folding. On POSIX,
+   the launcher and probe refuse to start if a home folder component contains
+   a literal backslash, and their refusal names the component. Exception
    arguments, OS error filenames and logging string arguments are masked
    before formatting, and the launcher masks the resulting text again.
    Uncaught launcher and background-thread exceptions also pass through

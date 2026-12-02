@@ -48,8 +48,10 @@ every MCP client, because the server enforces it.
    Fetch never runs
    upstream code. A fresh clone checks out the pinned bytes and verifies the
    worktree in a temporary sibling folder before publishing `src`
-   (`test_fresh_clone_publishes_only_after_checkout_and_verification`), so a
-   failed clone leaves nothing behind (`test_failed_clone_leaves_no_partial`).
+   (`test_fresh_clone_publishes_only_after_checkout_and_verification`). A
+   failed clone leaves nothing behind unless cleanup fails, in which case
+   fetch names the remaining folder after the clone error
+   (`test_failed_clone_leaves_no_partial`, `test_failed_clone_names_partial_when_cleanup_fails`).
    Checkout refuses to overwrite an ignored file that the new pin tracks
    (`test_checkout_refuses_ignored_file_from_next_pin`).
    Fetch keeps local lines in their original order, atomically places
@@ -59,17 +61,23 @@ every MCP client, because the server enforces it.
    `test_fetch_refuses_nonmatching_effective_attributes_before_checkout`).
    Before disabling checkout conversion, fetch records affected paths and
    their verified blob IDs in `.cache/ge-mcp/checkout-repair.json`.
-   Repair restores only the verified conversion paths from the existing
-   index. A concurrent save to one of those paths can still be overwritten.
-   An unrelated verification failure stops fetch without a repair
-   (`test_repair_preserves_unrelated_save_after_attribute_checks`,
-   `test_post_checkout_verification_refuses_unpinned_entry_without_repair`).
-   If interrupted,
-   the next fetch accepts only the pinned or verified CRLF bytes for those
-   paths and preserves later edits by refusing the repair
-   (`test_binary_cr_removal_is_a_local_edit`, `test_converted_cache_is_rematerialized`,
-   `test_crlf_only_edit_with_conversion_disabled_is_preserved`,
-   `test_interrupted_crlf_repair_retries_and_preserves_a_later_edit`).
+   An interrupted repair resumes only if the recorded paths still contain
+   pinned or verified CRLF bytes
+   (`test_interrupted_crlf_repair_retries_and_preserves_a_later_edit`). With
+   conversion disabled and no matching repair entry, an EOL-only save found
+   before detach is preserved and fetch refuses to update
+   (`test_crlf_only_edit_with_conversion_disabled_is_preserved`). The
+   post-detach verification fallback, when no earlier repair ran or was
+   pending, has one overwrite case. If the rest of the checkout verifies
+   and the index has no staged changes, a pinned text file whose saved
+   bytes equal the pinned bytes with every LF replaced by CRLF is restored
+   and reported on stderr by path. No other local edit qualifies for a
+   rewrite (`test_post_checkout_conversion_repairs_only_named_path`,
+   `test_post_checkout_crlf_and_content_edit_is_preserved`,
+   `test_post_checkout_verification_refuses_unpinned_entry_without_repair`,
+   `test_repair_preserves_unrelated_save_after_attribute_checks`).
+   Keep other writers out of the cache during fetch. A save to a selected
+   path between its final check and rewrite can still be overwritten.
    A changed executable bit also blocks repair. If Git has
    `core.fileMode=false`, fetch reports that it skipped the mode comparison
    (`test_crlf_repair_refuses_executable_bit_edit`).
@@ -84,8 +92,10 @@ every MCP client, because the server enforces it.
    `test_pyvenv_cfg_alone_does_not_authorize_rebuilding`,
    `test_fetch_refuses_linked_venv_before_checkout_mutations`,
    `test_fetch_refuses_venv_indirection_without_symlink_type`).
-   Fetch asks Git for its repository-local environment names once, then
-   removes those variables from each Git subprocess so an inherited
+   Fetch asks Git for its repository-local environment names once with the
+   global and system config disabled and only `PATH` and `SystemRoot`
+   carried over when present. It removes the reported names from all
+   subsequent Git subprocess environments so an inherited
    `GIT_DIR` or `GIT_INDEX_FILE` cannot redirect the operation
    (`test_fresh_fetch_ignores_another_git_dir`,
    `test_fresh_fetch_ignores_alternate_index`).
@@ -105,9 +115,10 @@ every MCP client, because the server enforces it.
    only `FAE_GE_APPDATA`, so a stale `FAE_GE_GAME_DIR` does not block it
    (`test_stale_game_dir_does_not_block`).
 3. **Editor side.** [editor.py](editor.py) installs the editor scripts and
-   starts the editor, so nobody opens the Scripts menu. `start` needs a
-   saved fae-owned scene under the git-ignored `.cache/fae-scenes/`
-   folder. A fresh checkout holds none, so create and save one first (step
+   starts the editor, so nobody opens the Scripts menu. `start` takes an
+   existing fae-owned `.i3d` file whose resolved path stays inside this
+   checkout. The git-ignored `.cache/fae-scenes/` folder is the suggested
+   place to save it. A fresh checkout holds none, so create and save one first (step
    4, **New scene**), then pass its path. The commands below use
    `fae-audit.i3d`, the scene of the ADR-0001 adoption check; put the name
    of the saved scene in its place:
@@ -138,7 +149,8 @@ every MCP client, because the server enforces it.
      and checkout bounds are checked, with no literal `\` on POSIX;
      `test_fae_scene_resolves_before_suffix_and_accepts_valid_alias`,
      `test_windows_path_refuses_literal_backslash_in_basename`). `--restart`
-     stops a running unit first. `--wait` sets the readiness deadline in whole
+     stops a running unit first. `--wait` sets one deadline for startup reads
+     and readiness in whole
      seconds (`POLL_S` = 2 s to `MAX_WAIT` = 3600 s, default `DEFAULT_WAIT` =
      240 s; values outside `2..3600` exit 2 before touching the unit,
      `test_wait_below_poll_interval_is_a_usage_error`,
@@ -150,10 +162,12 @@ every MCP client, because the server enforces it.
      `test_start_wait_keeps_cleanup_timeout`,
      `test_armed_line_at_exhausted_deadline_refuses_without_readiness_query`,
      `test_wait_armed_skips_query_at_deadline_without_armed_line`,
-     `test_guarded_formats_whole_and_fractional_timeouts`). A daemon scans
-     the readiness log, and a daemon verifies the installed scripts after
-     the poller arms. The lifecycle controller stops the unit on timeout
-     even if the scan or script check is still blocked
+     `test_guarded_formats_whole_and_fractional_timeouts`). Deadline-bound
+     workers load the pin, resolve the start paths, verify the installed
+     scripts before and after launch, and scan the readiness log. A timeout
+     in a pre-start read releases the lock without starting the unit
+     (`test_stalled_pre_start_script_hash_times_out_and_releases_lock`). A
+     timeout in a post-start read stops the unit even if that read is still blocked
      (`test_stalled_readiness_scan_times_out_and_stops_unit`,
      `test_stalled_post_arm_script_hash_times_out_and_stops`). Before
      the unit starts, the previous `editor_log.txt`
@@ -192,6 +206,10 @@ every MCP client, because the server enforces it.
      while another run holds it, from any checkout and with or without
      `XDG_RUNTIME_DIR` (`test_held_lock_refuses_install_start_and_stop`,
      `test_lock_is_shared_without_xdg_runtime_dir_and_across_checkouts`).
+     `install` reads the pin and scripts and copies the files while holding
+     the lock. `start` rotates the log while holding it. Those operations
+     have no filesystem deadline. A stall in one of them holds the lock
+     and `stop` is refused until the lock is released.
      `status` only reads, takes no lock and scans the whole log in bounded
      chunks; a missing `editor_log.txt` reports `last_armed` null, while any
      other log read error (such as a folder at the log path) is a refusal
@@ -273,7 +291,10 @@ stop the editor unit:
 python3 -I tools/ge_mcp/editor.py stop
 ```
 
-[probe.py](probe.py) refuses a tool off the allow-list or non-finite numbers
+[probe.py](probe.py) lists the tools by default. `--call` without `--args`
+sends `{}`. Explicit `--args` requires `--call` and otherwise exits 2
+before loading the client (`test_probe_main_refuses_args_without_call`).
+The probe refuses a tool off the allow-list or non-finite numbers
 (`NaN`, `Infinity`, `-Infinity` or float overflow) in `--args` before any
 process starts (`test_parse_call_refuses_non_finite_numbers`). It also refuses
 deeply nested `--args` JSON with exit 2 before any process starts
@@ -327,8 +348,11 @@ becomes `~`, in Linux form and with any drive letter in raw or
 backslash-escaped Windows or Wine form. The launcher compares each path
 component after Unicode NFD normalization and case folding, so mixed
 composed and decomposed spellings and canonically reordered marks match.
-On POSIX a native path component can contain a literal backslash
-(`test_mask_posix_home_component_with_backslash`).
+On POSIX the launcher and probe refuse a home path with a literal backslash
+in any component and name that component before startup
+(`test_main_refuses_posix_home_before_loading_upstream`,
+`test_probe_main_refuses_posix_home_with_backslash`). The masker still handles
+literal backslashes in native paths (`test_mask_posix_home_component_with_backslash`).
 The three textual Steam id
 forms —
 SteamID64 (candidates match `(?<!\d)76561(?:19|20)\d{10}(?!\d)`),
@@ -385,7 +409,7 @@ after `userdata`.
 | `get_selection` | nodes | selected scene nodes | masked |
 | `i3d_query` | hygiene | the saved scene file | scene-file hook |
 | `mod_ops` | assets | `modDesc.xml` and its file references | The schema lists `desc`, `validate` and `placeable_validate` and requires `path` (`test_served_mod_ops_schema_requires_path_and_lists_only_allowed_actions`). The path must exist inside the checkout. For `desc` and `validate`, the folder's `modDesc.xml` must also exist and resolve inside the checkout (`test_moddesc_symlink_out_of_root_is_refused`). |
-| `read_log` | vision | `editor_log.txt` | complete lines appended after the scene checkpoint (`test_histories_start_at_a_verified_scene_checkpoint`), with a launcher-local cursor for `mode="new"` serialised under a process-local lock inside the worker thread (`test_read_log_new_mode_serialised_and_tail_unblocked`, `test_read_log_cancelled_request_keeps_lock_until_worker_returns`) |
+| `read_log` | vision | `editor_log.txt` | Complete lines appended after the scene checkpoint (`test_histories_start_at_a_verified_scene_checkpoint`). A process-local lock inside the worker thread serialises the `mode="new"` cursor (`test_read_log_new_mode_serialised_and_tail_unblocked`). `test_serialised_log_blocks_second_thread_at_lock` exercises the production lock in `_serialised_log`. `test_read_log_thread_cleanup_preserves_entry_timeout` covers the concurrency fixture's cleanup on a failed entry wait. |
 | `viewport_screenshot` | vision | engine render of the viewport | `mode` forced to `render`, one call at a time across launchers, render target rewritten to its Wine drive path under Proton and refused outside Windows without a Wine prefix (`test_viewport_fixed_to_render`, `test_screenshot_holds_its_lock_for_the_whole_call`, `test_wine_path_and_shot_bridge_rewrite`, `test_shot_bridge_refuses_missing_prefix_off_windows`) |
 
 **Worker threads.** Tools run through `async_tools` on at most `TOOL_WORKERS`

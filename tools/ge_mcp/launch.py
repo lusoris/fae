@@ -751,6 +751,17 @@ def _home_parts(path: PurePath) -> tuple[str, ...]:
     return path.parts[1:] if path.anchor else path.parts
 
 
+def home_start_error(home: PurePath, *, windows: bool, program: str) -> str | None:
+    """Explain why a POSIX home with a literal backslash cannot be masked reliably."""
+    if windows:
+        return None
+    for component in _home_parts(home):
+        if "\\" in component:
+            return (f"home folder component '{component}' contains a backslash; "
+                    f"the {program} cannot mask every escaped spelling of it; set HOME to a path without a backslash")
+    return None
+
+
 def _canonical_component(part: str) -> str:
     """Compare path components in canonical decomposed, case-folded form."""
     return unicodedata.normalize("NFD", part).casefold()
@@ -1943,6 +1954,9 @@ def main() -> int:
     home: PurePath = PurePath("/")
     try:
         home = Path.home()
+        if error := home_start_error(home, windows=os.name == "nt", program="launcher"):
+            print(f"ge-mcp launcher: {error}", file=sys.stderr)
+            return 1
         with contextlib.ExitStack() as lifetime:
             appdata, game = require_env(os.environ)
             pin = pinlib.load_pin(HERE / "pin.json")
