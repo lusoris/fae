@@ -160,13 +160,17 @@ class ActionlintArchiveTest(unittest.TestCase):
             """Hold the network operation past the caller's deadline."""
             del url, timeout
             started.set()
-            proceed.wait(timeout=2)
+            if not proceed.wait(timeout=60):
+                raise AssertionError("the caller did not release stalled urlopen")
             finished.set()
             return io.BytesIO(b"")
 
+        result = mock.Mock(wraps=gate.Future())
         with (mock.patch.object(gate, "DOWNLOAD_DEADLINE_S", deadline),
               mock.patch.object(gate, "monotonic", side_effect=clock),
-              mock.patch.object(gate.urllib.request, "urlopen", side_effect=stalled_open)):
+              mock.patch.object(gate.urllib.request, "urlopen", side_effect=stalled_open),
+              mock.patch.object(gate, "Future", return_value=result),
+              mock.patch.object(proceed, "wait", wraps=proceed.wait) as wait_for_release):
             try:
                 with self.assertRaises(gate.ActionlintUnavailable) as raised:
                     gate._verified_archive(self.path, self.digest)
@@ -175,10 +179,13 @@ class ActionlintArchiveTest(unittest.TestCase):
                                  f"connect once to fetch actionlint 1.7.12 into {self.path}")
                 self.assertTrue(started.is_set())
                 self.assertFalse(finished.is_set())
+                result.result.assert_called_once_with(timeout=0.0)
             finally:
                 proceed.set()
                 self.assertTrue(gate._DOWNLOAD_SLOT.acquire(timeout=2))
                 gate._DOWNLOAD_SLOT.release()
+            wait_for_release.assert_called_once_with(timeout=60)
+            self.assertTrue(finished.is_set())
         self.assertFalse(self.path.exists())
 
     def test_offline_download_reports_the_archive_reason_and_fix(self) -> None:
@@ -253,22 +260,160 @@ class ActionlintGrammarTest(unittest.TestCase):
         cls.enterClassContext(mock.patch.object(gate, "_cache_path", return_value=target))
 
     def test_local_reusable_workflow_must_exist_at_the_staged_path(self) -> None:
-        """Withhold credit for absent and wrong-extension targets, and credit an exact staged target."""
+        """Refuse the required caller even when actionlint can resolve the staged callee."""
+        caller = PR_WORKFLOW + REUSE_JOB + "  call:\n    uses: ./.github/workflows/missing.yml\n"
+        callee = f"on: workflow_call\nconcurrency: '{oracle.K}'\njobs:\n  inner:\n" + BASE_JOB
+        refused = "pr.yml:11: jobs.call.uses: reusable workflow calls are outside the required-workflow allow-list"
+        missing = "required checks no workflow holds: REUSE lint"
+        self.assertEqual(oracle.required_workflow_faults(
+            {"pr.yml": caller, "missing.yml": callee}, ["main"], ["REUSE lint"],
+        ), [refused, missing])
+        self.assertEqual(oracle.required_workflow_faults(
+            {"pr.yml": caller, "missing.yml": callee}, ["main"], ["inner"],
+        ), ["missing.yml:1: on.workflow_call: trigger is outside the required-workflow allow-list",
+             "missing.yml: write the triggers as a mapping under on:", "required checks no workflow holds: inner"])
+        self.assertEqual(oracle.required_workflow_faults(
+            {"pr.yml": caller, "missing.yml": callee}, ["main"], [],
+        ), [])
+
+    def test_missing_reusable_targets_refuse_the_required_caller(self) -> None:
+        """Refuse wrong-case and wrong-extension calls independently of staged lookup."""
         caller = PR_WORKFLOW + REUSE_JOB + "  call:\n    uses: ./.github/workflows/missing.yml\n"
         callee = f"on: workflow_call\nconcurrency: '{oracle.K}'\njobs:\n  inner:\n" + BASE_JOB
         reason = "The system cannot find the file specified." if os.name == "nt" else "no such file or directory"
         finding = ('pr.yml:11:11: could not read reusable workflow file for "./.github/workflows/missing.yml": '
                    f"open <staged workflow>: {reason} [workflow-call]")
-        for targets in ({}, {"missing.yaml": callee}):
-            with self.subTest(targets=list(targets)):
-                with mock.patch.object(oracle, "lint_workflows", wraps=oracle.lint_workflows) as lint:
-                    faults = oracle.required_workflow_faults({"pr.yml": caller, **targets}, ["main"], ["REUSE lint"])
-                folder = lint.call_args.args[0].resolve()
+        refused = "pr.yml:11: jobs.call.uses: reusable workflow calls are outside the required-workflow allow-list"
+        missing = "required checks no workflow holds: REUSE lint"
+        staged_findings = oracle.lint_workflows
+        staged_target_exists = False
+
+        def lint(folder, files, config):
+            """Record how the staging volume resolves this spelling before removal."""
+            nonlocal staged_target_exists
+            staged_target_exists = (folder / "missing.yml").is_file()
+            return staged_findings(folder, files, config)
+
+        for target in ("missing.yaml", "Missing.yml"):
+            with self.subTest(target=target):
+                with mock.patch.object(oracle, "lint_workflows", side_effect=lint) as lint_call:
+                    faults = oracle.required_workflow_faults(
+                        {"pr.yml": caller, target: callee}, ["main"], ["REUSE lint"],
+                    )
+                folder = lint_call.call_args.args[0].resolve()
                 normalized = [fault.replace(str(folder / "missing.yml"), "<staged workflow>") for fault in faults]
-                self.assertEqual(normalized, [finding, "required checks no workflow holds: REUSE lint"])
-        self.assertEqual(oracle.required_workflow_faults(
-            {"pr.yml": caller, "missing.yml": callee}, ["main"], ["REUSE lint"],
-        ), [])
+                prefix = [] if staged_target_exists else [finding]
+                self.assertEqual(normalized, [*prefix, refused, missing])
+
+    def test_each_required_caller_is_refused_when_actionlint_reports_one_lookup(self) -> None:
+        """Report both calls when actionlint retains only the first failed lookup."""
+        caller = PR_WORKFLOW + REUSE_JOB + "  call:\n    uses: ./.github/workflows/missing.yml\n"
+        finding = "pr.yml:11:11: could not read staged reusable workflow [workflow-call]"
+        with mock.patch.object(oracle, "_staged_workflow_findings", return_value={"pr.yml": [finding]}):
+            self.assertEqual(oracle.required_workflow_faults(
+                {"pr.yml": caller, "z.yml": caller}, ["main"], ["REUSE lint"],
+            ), [
+                finding,
+                "pr.yml:11: jobs.call.uses: reusable workflow calls are outside the required-workflow allow-list",
+                "z.yml:11: jobs.call.uses: reusable workflow calls are outside the required-workflow allow-list",
+                "required checks no workflow holds: REUSE lint",
+            ])
+
+    def test_reusable_trigger_refuses_an_otherwise_required_workflow(self) -> None:
+        """Reject workflow_call beside pull_request while retaining the PR filter diagnostic."""
+        source = (PR_WORKFLOW + REUSE_JOB).replace(oracle.TYPES, "  workflow_call:")
+        self.assertEqual(oracle.required_workflow_faults({"pr.yml": source}, ["main"], ["REUSE lint"]), [
+            "pr.yml:3: on.workflow_call: trigger is outside the required-workflow allow-list",
+            f"pr.yml: {oracle.UNTYPED}",
+            "required checks no workflow holds: REUSE lint",
+        ])
+
+    def test_schedule_is_allowed_in_any_required_workflow(self) -> None:
+        """Allow a schedule under any file name and refuse a manual dispatch trigger."""
+        contexts = ["REUSE lint"]
+        scheduled = (PR_WORKFLOW + REUSE_JOB).replace("concurrency:", "  schedule: [{cron: '41 4 * * 3'}]\nconcurrency:")
+        for filename in ("codeql.yml", "pr.yml"):
+            with self.subTest(filename=filename):
+                self.assertEqual(oracle.required_workflow_faults({filename: scheduled}, ["main"], contexts), [])
+        dispatched = (PR_WORKFLOW + REUSE_JOB).replace("concurrency:", "  workflow_dispatch:\nconcurrency:")
+        self.assertEqual(oracle.required_workflow_faults({"pr.yml": dispatched}, ["main"], contexts), [
+            "pr.yml:4: on.workflow_dispatch: trigger is outside the required-workflow allow-list",
+            "required checks no workflow holds: REUSE lint",
+        ])
+
+    def test_required_workflow_refuses_explicit_yaml_tags(self) -> None:
+        """Locate scalar tags even when actionlint validates the underlying scalar text."""
+        for old, new, position in (
+            ("runs-on: ubuntu-latest", "runs-on: !!null ubuntu-latest", "8: jobs.reuse.runs-on"),
+            ("run: echo ok", "run: !!str echo ok", "9: jobs.reuse.steps[0].run"),
+            ("name: REUSE lint", "name: ! REUSE lint", "7: jobs.reuse.name"),
+            ("[{run: echo ok}]", "!!seq [{run: echo ok}]", "9: jobs.reuse.steps"),
+            ("run: echo ok", "!!str run: echo ok", "9: jobs.reuse.steps[0].run"),
+            ("run: echo ok", "run: !local echo ok", "9: jobs.reuse.steps[0].run"),
+        ):
+            with self.subTest(tag=new):
+                source = PR_WORKFLOW + REUSE_JOB.replace(old, new)
+                self.assertEqual(oracle.required_workflow_faults({"pr.yml": source}, ["main"], ["REUSE lint"]), [
+                    f"pr.yml:{position}: explicit YAML tags are outside the required-workflow allow-list",
+                    "required checks no workflow holds: REUSE lint",
+                ])
+        quoted = PR_WORKFLOW + REUSE_JOB.replace("echo ok", '"echo !!str !"')
+        self.assertEqual(oracle.required_workflow_faults({"pr.yml": quoted}, ["main"], ["REUSE lint"]), [])
+        optional = PR_WORKFLOW + REUSE_JOB.replace("name: REUSE lint", "name: ! REUSE lint")
+        self.assertEqual(oracle.required_workflow_faults({"pr.yml": optional}, ["main"], []), [
+            "pr.yml: invalid YAML: explicit non-specific tag ! is unsupported at line 7",
+        ])
+        optional_unknown = PR_WORKFLOW + REUSE_JOB.replace("run: echo ok", "run: !local echo ok")
+        self.assertEqual(oracle.required_workflow_faults({"pr.yml": optional_unknown}, ["main"], []), [
+            "pr.yml: invalid YAML: unsupported YAML tag '!local'",
+        ])
+
+    def test_required_workflow_accepts_only_remote_step_actions(self) -> None:
+        """Refuse unresolved local metadata and Docker actions while accepting a remote subpath."""
+        for step in ("uses: ./.github/actions/check, with: {typo: x}", "uses: docker://alpine:3"):
+            with self.subTest(step=step):
+                source = PR_WORKFLOW + REUSE_JOB.replace("run: echo ok", step)
+                self.assertEqual(oracle.required_workflow_faults({"pr.yml": source}, ["main"], ["REUSE lint"]), [
+                    "pr.yml:9: jobs.reuse.steps[0].uses: only remote actions are in the required-workflow allow-list",
+                    "required checks no workflow holds: REUSE lint",
+                ])
+        source = PR_WORKFLOW + REUSE_JOB.replace("run: echo ok", "uses: github/codeql-action/init@v4")
+        self.assertEqual(oracle.required_workflow_faults({"pr.yml": source}, ["main"], ["REUSE lint"]), [])
+
+    def test_required_workflow_refuses_backslash_local_actions(self) -> None:
+        """Refuse the backslash local spelling while retaining any lint finding."""
+        source = PR_WORKFLOW + REUSE_JOB.replace("run: echo ok", r"uses: .\.github\actions\check")
+        workflows = {"pr.yml": source}
+        lint = oracle._staged_workflow_findings(workflows).get("pr.yml", [])
+        self.assertEqual(oracle.required_workflow_faults(workflows, ["main"], ["REUSE lint"]), [
+            *lint,
+            "pr.yml:9: jobs.reuse.steps[0].uses: only remote actions are in the required-workflow allow-list",
+            "required checks no workflow holds: REUSE lint",
+        ])
+
+    def test_required_workflow_jobs_must_declare_a_runner_and_steps(self) -> None:
+        """Preserve actionlint's missing runner fault and also refuse the required shape."""
+        source = PR_WORKFLOW + REUSE_JOB.replace("    runs-on: ubuntu-latest\n", "")
+        self.assertEqual(oracle.required_workflow_faults({"pr.yml": source}, ["main"], ["REUSE lint"]), [
+            'pr.yml:6:3: "runs-on" section is missing in job "reuse" [syntax-check]',
+            "pr.yml:6: jobs.reuse: only jobs with runs-on and steps are in the required-workflow allow-list",
+            "required checks no workflow holds: REUSE lint",
+        ])
+
+    def test_required_workflow_refuses_an_unsupported_sibling_matrix(self) -> None:
+        """Withhold credit even when the required job has no matrix of its own."""
+        source = PR_WORKFLOW + REUSE_JOB + "  sibling:\n" + BASE_JOB
+        literal = "    strategy:\n      matrix: {os: [Linux]}\n"
+        self.assertEqual(oracle.required_workflow_faults({"pr.yml": source + literal}, ["main"], ["REUSE lint"]), [
+            "pr.yml: jobs.sibling: a matrix job needs an explicit name",
+        ])
+        excluded = literal.replace("[Linux]", "[Linux, Windows], exclude: [{os: Windows}]")
+        self.assertEqual(oracle.required_workflow_faults({"pr.yml": source + excluded}, ["main"], ["REUSE lint"]), [
+            "pr.yml: jobs.sibling: a matrix job needs an explicit name",
+            "pr.yml:14: jobs.sibling.strategy.matrix: matrix is outside the required-workflow allow-list "
+            "(matrix must use literal lists and no exclusions)",
+            "required checks no workflow holds: REUSE lint",
+        ])
 
     def test_expression_job_id_earns_no_credit_but_its_sibling_does(self) -> None:
         """Refuse the expression ID that actionlint accepts while crediting its valid sibling."""

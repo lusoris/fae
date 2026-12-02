@@ -8,8 +8,11 @@ entries and comparing their plain scalar readings. Treat all float NaN keys
 in a mapping as duplicates of one another, preserving a lone NaN key.
 
 Known limits. Anchors, aliases, the explicit non-specific tag `!` and YAML
-1.1 merge keys are refused. Plain untagged scalars must agree in tag and
-value between the configured PyYAML loader and the YAML 1.2 core schema.
+1.1 merge keys are refused by the default loader. Source inspection retains
+explicit tag events, including `!`, for workflow policy diagnostics.
+It uses the default tag for each node kind to inspect unsupported tags without
+invoking their constructors. Plain untagged scalars must agree in tag and value
+between the configured PyYAML loader and the YAML 1.2 core schema.
 The configured loader preserves YAML 1.2
 boolean spellings, resolves signed leading-dot floats with an optional signed
 exponent, and treats untagged dates as strings. The schema used by GitHub
@@ -59,6 +62,11 @@ YAMLError = yaml.YAMLError if yaml is not None else ValueError
 if yaml is not None:
     NODE_KINDS = {TAG_PREFIX + tag: yaml.ScalarNode for tag in ("str", "int", "float", "bool", "null")}
     NODE_KINDS.update({TAG_PREFIX + "seq": yaml.SequenceNode, TAG_PREFIX + "map": yaml.MappingNode})
+    EVENT_NODE_KINDS = {
+        yaml.ScalarEvent: yaml.ScalarNode,
+        yaml.SequenceStartEvent: yaml.SequenceNode,
+        yaml.MappingStartEvent: yaml.MappingNode,
+    }
 
 
 class DuplicateKeyError(_BaseConstructorError):  # type: ignore[misc,valid-type]
@@ -67,6 +75,25 @@ class DuplicateKeyError(_BaseConstructorError):  # type: ignore[misc,valid-type]
 
 class MergeKeyError(_BaseConstructorError):  # type: ignore[misc,valid-type]
     """Raised by `_UniqueKeyLoader` when a YAML mapping uses the YAML 1.1 `<<` merge key."""
+
+
+class YamlSource:
+    """Keep the composed tree, explicit tags and decoded keys from one load.
+
+    A plain class, not a dataclass: the dataclass decorator looks the
+    defining module up in `sys.modules`, which fails on Python 3.14 when
+    the module is executed under another name (`runpy.run_module`).
+    """
+
+    __slots__ = ("root", "tags", "keys", "node_count", "relaxed_tag")
+
+    def __init__(self) -> None:
+        """Start empty: no tree, no tags, no keys, no nodes counted."""
+        self.root: yaml.Node | None = None
+        self.tags: dict[yaml.Node, str] = {}
+        self.keys: dict[yaml.Node, Hashable] = {}
+        self.node_count = 0
+        self.relaxed_tag = False
 
 
 def _check_sequence_size(node: yaml.SequenceNode) -> None:
@@ -118,12 +145,13 @@ def _check_tag_kind(tag: str, actual: type[yaml.Node], mark: yaml.Mark) -> None:
 class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
     """PyYAML `SafeLoader` with event and collection bounds and strict key and scalar checks."""
 
-    def __init__(self, stream: str) -> None:
+    def __init__(self, stream: str, source: YamlSource | None = None) -> None:
         """Bound events by source length, including stream and document markers."""
         self._event_limit = 4 * len(stream) + 4
         self._event_count = 0
         self._depth = 0
         self._plain_scalars: set[yaml.ScalarNode] = set()
+        self._source = source
         super().__init__(stream)
 
     def get_event(self) -> yaml.Event | None:
@@ -138,18 +166,43 @@ class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
             raise YAMLError(f"YAML aliases are unsupported at line {event.start_mark.line + 1}")
         if getattr(event, "anchor", None) is not None:
             raise YAMLError(f"YAML anchors are unsupported at line {event.start_mark.line + 1}")
-        if getattr(event, "tag", None) == "!":
-            raise YAMLError(f"explicit non-specific tag ! is unsupported at line {event.start_mark.line + 1}")
+        self._check_explicit_tag(event)
         if isinstance(event, (yaml.MappingStartEvent, yaml.SequenceStartEvent)):
-            if event.tag is not None:
-                kind = yaml.MappingNode if isinstance(event, yaml.MappingStartEvent) else yaml.SequenceNode
-                _check_tag_kind(event.tag, kind, event.start_mark)
             self._depth += 1
             if self._depth > MAX_DEPTH:
                 raise YAMLError(f"YAML collection depth exceeds {MAX_DEPTH}")
         elif isinstance(event, (yaml.MappingEndEvent, yaml.SequenceEndEvent)):
             self._depth -= 1
         return event
+
+    def _check_explicit_tag(self, event: yaml.Event) -> None:
+        """Keep default tag checks and permit source inspection of otherwise refused tags."""
+        tag = getattr(event, "tag", None)
+        if tag is None:
+            return
+        source = self._source
+        if tag == "!":
+            if source is None:
+                raise YAMLError(f"explicit non-specific tag ! is unsupported at line {event.start_mark.line + 1}")
+            source.relaxed_tag = True
+            return
+        kind = EVENT_NODE_KINDS[type(event)]
+        if source is not None and NODE_KINDS.get(tag) is not kind:
+            source.relaxed_tag = True
+            event.tag = None
+        elif kind is not yaml.ScalarNode:
+            _check_tag_kind(tag, kind, event.start_mark)
+
+    def compose_node(self, parent: yaml.Node | None, index: yaml.Node | int | None) -> yaml.Node:
+        """Associate an explicit parser tag with its exact composed node for source inspection."""
+        source = self._source
+        tag = getattr(self.peek_event(), "tag", None) if source is not None else None
+        node = super().compose_node(parent, index)
+        if source is not None:
+            source.node_count += 1
+            if tag is not None:
+                source.tags[node] = tag
+        return node
 
     def compose_scalar_node(self, anchor: str | None) -> yaml.ScalarNode:
         """Mark plain untagged scalars for comparison during construction, excluding merge keys."""
@@ -206,6 +259,8 @@ class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
                     "while constructing a mapping", node.start_mark, f"found duplicate key {key!r}", key_node.start_mark
                 )
             seen.add(typed_key)
+            if self._source is not None:
+                self._source.keys[key_node] = key
             mapping[key] = self.construct_object(value_node, deep=deep)
         return mapping
 
@@ -231,8 +286,15 @@ if yaml is not None:
     _UniqueKeyLoader.add_constructor(BOOL_TAG, _construct_bool)
 
 
-def load_unique_yaml(text: str) -> object:
-    """Load `text` with `_UniqueKeyLoader`, raising `AssertionError(MISSING_YAML)` when PyYAML is absent."""
+def load_unique_yaml(text: str, *, source: YamlSource | None = None) -> object:
+    """Decode one document, optionally retaining source information for workflow policy."""
     if yaml is None:
         raise AssertionError(MISSING_YAML)
-    return yaml.load(text, Loader=_UniqueKeyLoader)
+    loader = _UniqueKeyLoader(text, source)
+    try:
+        root = loader.get_single_node()
+        if source is not None:
+            source.root = root
+        return loader.construct_document(root) if root is not None else None
+    finally:
+        loader.dispose()

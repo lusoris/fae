@@ -15,6 +15,7 @@ import pathlib
 import runpy
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -509,6 +510,85 @@ class BoundedReadTest(unittest.TestCase):
         if not reaper:
             state["Thread"] = mock.Mock(spec=threading.Thread)
         return state
+
+    def test_failed_reaper_start_preserves_timeout_and_reaps_during_fallback(self) -> None:
+        """Retain the PID error and return the slot once if the fallback sees the exit."""
+        module = self._isolated_reader_state()
+        thread = module["Thread"].return_value
+        slots = mock.Mock(wraps=module["_READER_SLOTS"])
+        module["_READER_SLOTS"] = slots
+        module["monotonic"] = mock.Mock(return_value=0.0)
+        reader = self._stalled_reader()
+        cleanup_timeout = subprocess.TimeoutExpired("reader", module["REAP_DEADLINE_S"])
+        original = None
+
+        def fail_to_start() -> None:
+            """Record the active cleanup exception before raising the thread-start error."""
+            nonlocal original
+            original = sys.exception()
+            raise RuntimeError("can't start new thread")
+
+        def wait(timeout: float) -> int:
+            """Report an exit during the first short wait outside the pending lock."""
+            if reader.wait.call_count <= 2:
+                raise cleanup_timeout
+            self.assertFalse(module["_PENDING_LOCK"].locked())
+            self.assertEqual(timeout, module["PENDING_REAP_STEP_S"])
+            reader.returncode = 1
+            return 1
+
+        reader.wait.side_effect = wait
+        thread.start.side_effect = fail_to_start
+        with (mock.patch.object(subprocess, "Popen", return_value=reader), self.assertRaises(TimeoutError) as raised):
+            module["read_text_within"](pathlib.Path("workflow.yml"), deadline_s=0)
+        self.assertIs(raised.exception, original)
+        self.assertEqual(str(raised.exception), "workflow.yml: reader PID 2468 cleanup exceeded 5.0 s")
+        self.assertIs(raised.exception.__cause__, cleanup_timeout)
+        self.assertEqual(raised.exception.__notes__, ["could not start reader reaper: can't start new thread"])
+        thread.start.assert_called_once_with()
+        self.assertEqual(reader.wait.call_count, 3)
+        self.assertEqual(module["_PENDING_READERS"], set())
+        module["_poll_pending_readers"]()
+        slots.release.assert_called_once_with()
+
+    def test_failed_reaper_start_stops_fallback_at_deadline_then_admission_reaps(self) -> None:
+        """Hold the slot through one bounded window and release it once on a later admission."""
+        module = self._isolated_reader_state()
+        module["Thread"].return_value.start.side_effect = RuntimeError("can't start new thread")
+        slots = mock.Mock(wraps=module["_READER_SLOTS"])
+        module["_READER_SLOTS"] = slots
+        for _ in range(module["MAX_OUTSTANDING_READERS"] - 1):
+            self.assertTrue(slots.acquire(timeout=0))
+        reader = self._stalled_reader()
+        window, step = 0.125, 0.05
+        module["PENDING_REAP_WINDOW_S"], module["PENDING_REAP_STEP_S"] = window, step
+        clock = 0.0
+        module["monotonic"] = lambda: clock
+
+        def wait(timeout: float) -> int:
+            """Expire the virtual step and reject a wait beyond the fallback deadline."""
+            nonlocal clock
+            if reader.wait.call_count > 2:
+                self.assertFalse(module["_PENDING_LOCK"].locked())
+                self.assertGreater(timeout, 0)
+                self.assertLessEqual(timeout, min(window - clock, step))
+                clock += timeout
+            raise subprocess.TimeoutExpired("reader", timeout)
+
+        reader.wait.side_effect = wait
+        with mock.patch.object(subprocess, "Popen", return_value=reader):
+            self._assert_cleanup_timeout(module["read_text_within"], pathlib.Path("workflow.yml"))
+        self.assertEqual(reader.wait.call_count, 5)
+        self.assertEqual(clock, window)
+        self.assertEqual(module["_PENDING_READERS"], {reader})
+        self.assertFalse(slots.acquire(timeout=0))
+        slots.release.assert_not_called()
+        reader.returncode = 1
+        self.assertTrue(module["_acquire_reader_slot"](0))
+        reader.poll.assert_called_once_with()
+        self.assertEqual(module["_PENDING_READERS"], set())
+        slots.release.assert_called_once_with()
+        self.assertFalse(slots.acquire(timeout=0))
 
     def _reader_exiting_on(self, exiting: threading.Event, waiting: threading.Event) -> mock.Mock:
         """Report exit only after the test releases the pending wait."""

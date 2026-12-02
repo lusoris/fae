@@ -9,14 +9,17 @@ pending readers before trying for a slot and between timed acquire steps.
 A single daemon also waits on pending readers for up to five seconds per
 run, with at most 100 rounds. It stops early if the set empties. At the limit
 the daemon starts a fresh window if a child added during the run is still
-pending. Adding a child when the daemon is idle starts it again. Admission
-and the daemon together return each slot once.
-A cleanup timeout or interrupt propagates after the slot is accounted for.
+pending. Adding a child when the daemon is idle starts it again. If starting
+the daemon raises RuntimeError, the calling thread waits for one window in
+the same bounded steps without holding the pending lock. Admission and both
+reaping paths together return each slot once. A cleanup timeout keeps its PID
+diagnostic and receives a note about the start failure. A cleanup timeout or
+interrupt propagates after the slot is accounted for.
 
-Accepted risk: A child still pending when its reaper window ends keeps its
-slot. The daemon does not re-arm for that child. If no other child starts
-another window, the child stays unreaped after it exits (a zombie on POSIX)
-until a later admission poll reaps it or the parent process exits.
+Accepted risk: A child still pending when the daemon or fallback window ends
+keeps its slot. That child alone does not start a fresh window. If no other
+child starts another window, the child stays unreaped after it exits (a zombie
+on POSIX) until a later admission poll reaps it or the parent process exits.
 """
 
 from __future__ import annotations
@@ -141,23 +144,25 @@ def _wait_pending_reader(reader: subprocess.Popen[bytes], timeout: float) -> Non
             _READER_SLOTS.release()
 
 
-def _start_pending_reaper() -> None:
-    """Start a reaping window for the current pending set while its lock is held."""
+def _start_pending_reaper() -> RuntimeError | None:
+    """Start the daemon under the pending lock, or return its thread-start failure."""
     global _PENDING_REAPER
     worker = Thread(target=_reap_pending_readers, args=(_PENDING_READERS.copy(),),
                     name="bounded-read-reaper", daemon=True)
-    worker.start()
+    try:
+        worker.start()
+    except RuntimeError as error:
+        return error
     _PENDING_REAPER = worker
+    return None
 
 
-def _reap_pending_readers(initial: set[subprocess.Popen[bytes]]) -> None:
-    """Wait on each pending child in short steps within one bounded cleanup window."""
-    global _PENDING_REAPER
+def _wait_for_pending_readers() -> None:
+    """Wait on pending children outside the lock for at most one reaping window."""
     deadline = monotonic() + PENDING_REAP_WINDOW_S
     for _ in range(PENDING_REAP_ROUNDS):
         with _PENDING_LOCK:
             if not _PENDING_READERS:
-                _PENDING_REAPER = None
                 return
             pending = tuple(_PENDING_READERS)
         for reader in pending:
@@ -167,10 +172,17 @@ def _reap_pending_readers(initial: set[subprocess.Popen[bytes]]) -> None:
             _wait_pending_reader(reader, min(remaining, PENDING_REAP_STEP_S))
         if monotonic() >= deadline:
             break
+
+
+def _reap_pending_readers(initial: set[subprocess.Popen[bytes]]) -> None:
+    """Reap pending children and arrange one more window if new children remain."""
+    global _PENDING_REAPER
+    _wait_for_pending_readers()
     with _PENDING_LOCK:
         _PENDING_REAPER = None
-        if _PENDING_READERS.difference(initial):
-            _start_pending_reaper()
+        start_error = _start_pending_reaper() if _PENDING_READERS.difference(initial) else None
+    if start_error is not None:
+        _wait_for_pending_readers()
 
 
 def _acquire_reader_slot(deadline_s: float) -> bool:
@@ -193,16 +205,19 @@ def _acquire_reader_slot(deadline_s: float) -> bool:
     return False
 
 
-def _finish_reader(reader: subprocess.Popen[bytes] | None) -> None:
-    """Return the slot or hand a pending child to the sole daemon reaper."""
+def _finish_reader(reader: subprocess.Popen[bytes] | None, cleanup_error: BaseException | None = None) -> None:
+    """Return the slot or hand off a pending child, falling back if the daemon cannot start."""
     if reader is None or reader.returncode is not None:
         _READER_SLOTS.release()
-    else:
-        with _PENDING_LOCK:
-            # Each pending child already owns a slot, so the set cannot exceed the semaphore bound.
-            _PENDING_READERS.add(reader)
-            if _PENDING_REAPER is None:
-                _start_pending_reaper()
+        return
+    with _PENDING_LOCK:
+        # Each pending child already owns a slot, so the set cannot exceed the semaphore bound.
+        _PENDING_READERS.add(reader)
+        start_error = _start_pending_reaper() if _PENDING_REAPER is None else None
+    if start_error is not None:
+        if cleanup_error is not None:
+            cleanup_error.add_note(f"could not start reader reaper: {start_error}")
+        _wait_for_pending_readers()
 
 
 def _communicate_reader(
@@ -271,7 +286,7 @@ def read_text_within(
         )
         data, stderr = _communicate_reader(reader, path, deadline_s)
     finally:
-        _finish_reader(reader)
+        _finish_reader(reader, sys.exception())
     if reader.returncode != 0:
         _raise_reader_error(reader.returncode, stderr, path)
     if len(data) > max_bytes:
