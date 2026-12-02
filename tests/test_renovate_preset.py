@@ -125,7 +125,7 @@ class Negative(unittest.TestCase):
         self.assertEqual(communicate.call_args.args[0].returncode, 2)
 
     def test_read_past_the_deadline_is_an_error(self) -> None:
-        """A stalled child is killed and reaped before read_config raises TimeoutError."""
+        """A stalled child that exits on kill is reaped before the read deadline error is raised."""
         with (
             mock.patch.object(bounded_read, "_READER", "import time; time.sleep(30)"),
             mock.patch.object(subprocess.Popen, "communicate", autospec=True,

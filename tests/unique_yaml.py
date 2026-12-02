@@ -18,15 +18,18 @@ except ModuleNotFoundError:  # pragma: no cover
     yaml = None  # type: ignore[assignment]
 
 MAX_NODES = 10_000
-BOOL_TAG = "tag:yaml.org,2002:bool"
+MAX_DEPTH = 64
+TAG_PREFIX = "tag:yaml.org,2002:"
+BOOL_TAG = TAG_PREFIX + "bool"
+MERGE_TAG = TAG_PREFIX + "merge"
 BOOL_SPELLING = re.compile(r"^(?:true|True|TRUE|false|False|FALSE)\Z")
-SCALAR_TAGS = frozenset(f"tag:yaml.org,2002:{tag}" for tag in
-                        ("binary", "bool", "float", "int", "null", "str", "timestamp"))
-ORDERED_SEQUENCE_TAGS = ("tag:yaml.org,2002:omap", "tag:yaml.org,2002:pairs")
 
 _BaseConstructorError = yaml.constructor.ConstructorError if yaml is not None else ValueError
 _BaseSafeLoader = yaml.SafeLoader if yaml is not None else object
 YAMLError = yaml.YAMLError if yaml is not None else ValueError
+if yaml is not None:
+    NODE_KINDS = {TAG_PREFIX + tag: yaml.ScalarNode for tag in ("str", "int", "float", "bool", "null")}
+    NODE_KINDS.update({TAG_PREFIX + "seq": yaml.SequenceNode, TAG_PREFIX + "map": yaml.MappingNode})
 
 
 class DuplicateKeyError(_BaseConstructorError):  # type: ignore[misc,valid-type]
@@ -50,14 +53,16 @@ class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
     """PyYAML `SafeLoader` with bounded collections, unique keys, and YAML 1.2 boolean spellings."""
 
     def construct_object(self, node: yaml.Node, deep: bool = False) -> object:
-        """Check scalar node shapes and specialized sequence sizes before constructor dispatch."""
-        if node.tag in SCALAR_TAGS and not isinstance(node, yaml.ScalarNode):
+        """Check the tag and node kind before dispatching to a PyYAML constructor."""
+        kind = NODE_KINDS.get(node.tag)
+        if kind is None:
             raise yaml.constructor.ConstructorError(
-                None, None, f"expected a scalar node, but found {node.id}", node.start_mark
+                None, None, f"unsupported YAML tag {node.tag!r}", node.start_mark
             )
-        if isinstance(node, yaml.SequenceNode) and node.tag in ORDERED_SEQUENCE_TAGS:
-            # PyYAML's omap and pairs constructors iterate the entries directly.
-            _check_sequence_size(node)
+        if not isinstance(node, kind):
+            raise yaml.constructor.ConstructorError(
+                None, None, f"expected a {kind.id} node, but found {node.id}", node.start_mark
+            )
         return super().construct_object(node, deep=deep)
 
     def construct_sequence(self, node: yaml.Node, deep: bool = False) -> list[object]:
@@ -78,21 +83,14 @@ class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
                 "while constructing a mapping", node.start_mark,
                 f"mapping exceeds {MAX_NODES} entries", node.start_mark,
             )
-        for key_node, _ in node.value:
-            if key_node.tag == "tag:yaml.org,2002:merge":
+        mapping: dict[object, object] = {}
+        seen: set[tuple[type, object]] = set()
+        for key_node, value_node in node.value:
+            if key_node.tag == MERGE_TAG:
                 raise MergeKeyError(
                     "while constructing a mapping", node.start_mark,
                     "found unsupported YAML 1.1 '<<' merge key", key_node.start_mark,
                 )
-        self.flatten_mapping(node)
-        if len(node.value) > MAX_NODES:
-            raise yaml.constructor.ConstructorError(
-                "while constructing a mapping", node.start_mark,
-                f"mapping exceeds {MAX_NODES} entries", node.start_mark,
-            )
-        mapping: dict[object, object] = {}
-        seen: set[tuple[type, object]] = set()
-        for key_node, value_node in node.value:
             key = self.construct_object(key_node, deep=deep)
             if not isinstance(key, Hashable):
                 raise yaml.constructor.ConstructorError(
@@ -120,15 +118,35 @@ def _construct_bool(loader: _UniqueKeyLoader, node: yaml.Node) -> bool:
 
 if yaml is not None:
     _UniqueKeyLoader.yaml_implicit_resolvers = {
-        first: [(tag, pattern) for tag, pattern in resolvers if tag != BOOL_TAG]
+        first: [(tag, pattern) for tag, pattern in resolvers
+                if (tag in NODE_KINDS and tag != BOOL_TAG) or tag == MERGE_TAG]
         for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
     }
     _UniqueKeyLoader.add_implicit_resolver(BOOL_TAG, BOOL_SPELLING, "tTfF")
     _UniqueKeyLoader.add_constructor(BOOL_TAG, _construct_bool)
 
 
+def _check_depth(text: str) -> None:
+    """Bound collection depth from parser events before PyYAML's recursive composer runs."""
+    starts = (yaml.MappingStartEvent, yaml.SequenceStartEvent)
+    ends = (yaml.MappingEndEvent, yaml.SequenceEndEvent)
+    # Allow stream/document markers and up to four events per source character.
+    event_limit = 4 * len(text) + 4
+    depth = 0
+    for count, event in enumerate(yaml.parse(text, Loader=_UniqueKeyLoader), 1):
+        if count > event_limit:
+            raise YAMLError("YAML parse event limit exceeded")
+        if isinstance(event, starts):
+            depth += 1
+            if depth > MAX_DEPTH:
+                raise YAMLError(f"YAML collection depth exceeds {MAX_DEPTH}")
+        elif isinstance(event, ends):
+            depth -= 1
+
+
 def load_unique_yaml(text: str) -> object:
     """Load `text` with `_UniqueKeyLoader`, raising `AssertionError(MISSING_YAML)` when PyYAML is absent."""
     if yaml is None:
         raise AssertionError(MISSING_YAML)
+    _check_depth(text)
     return yaml.load(text, Loader=_UniqueKeyLoader)

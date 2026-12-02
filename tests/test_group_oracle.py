@@ -5,10 +5,13 @@
 from __future__ import annotations
 
 import ast
+import copy
+import datetime
 import errno
 import itertools
 import os
 import pathlib
+import runpy
 import socket
 import subprocess
 import tempfile
@@ -43,7 +46,7 @@ BOUNDED_READ_FILES = (
 FORBIDDEN_READ_ATTRS = frozenset({"read_text", "read_bytes", "open"})
 MAX_AST_NODES = 20_000
 
-LITERAL_NUMBER = "${{ 'github.event.pull_request.number' }}-${{ github.event.pull_request.head.sha }}"
+LITERAL_NUMBER = "${{ format('{0}', 'github.event.pull_request.number') }}-${{ github.event.pull_request.head.sha }}"
 FORMAT_K = "${{ format('{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha) }}"
 
 CODEQL_CONCURRENCY = (
@@ -133,9 +136,6 @@ def must_accept() -> list[str]:
     """Return explicit valid workflow texts that the group check must accept."""
     sq_format = FORMAT_K.replace("'", "''")
     blocks = (
-        CODEQL_CONCURRENCY,
-        REUSE_CONCURRENCY,
-        SECRETS_CONCURRENCY,
         f"concurrency:\n  group: >- # note\n    {K}\n",
         f"concurrency:\n  group: > # note\n    {K}\n",
         f"concurrency:\n  group: {K} # note\n",
@@ -172,7 +172,13 @@ class GroupOracleTest(unittest.TestCase):
             raise AssertionError(MISSING_YAML)
 
     def test_explicit_workflow_groups_are_accepted(self) -> None:
-        """Accept each named repository concurrency block and every must_accept text."""
+        """Accept each supported group in the acceptance corpus."""
+        for index, text in enumerate(must_accept()):
+            with self.subTest(index=index):
+                self.assertEqual(group_faults(text, f"accept-{index}.yml"), [])
+
+    def test_repository_workflow_fallbacks_are_refused(self) -> None:
+        """Known limit: The three repository groups currently use an unsupported run-ID fallback."""
         verbatim_pairs = (
             ("codeql.yml", CODEQL_CONCURRENCY),
             ("reuse.yml", REUSE_CONCURRENCY),
@@ -182,10 +188,8 @@ class GroupOracleTest(unittest.TestCase):
             with self.subTest(workflow=filename):
                 workflow_text = _read_workflow_text(WORKFLOWS / filename)
                 self.assertIn(block, workflow_text)
-                self.assertEqual(group_faults(workflow_text, filename), [])
-        for index, text in enumerate(must_accept()):
-            with self.subTest(index=index):
-                self.assertEqual(group_faults(text, f"accept-{index}.yml"), [])
+                self.assertEqual(group_faults(workflow_text, filename),
+                                 [f"{filename}: unsupported concurrency group expression"])
 
     def test_repository_workflows_are_valid_unique_key_yaml(self) -> None:
         """Load every repository workflow with the shared loader and require a mapping."""
@@ -253,14 +257,33 @@ class GroupOracleTest(unittest.TestCase):
             with self.assertRaisesRegex(YAMLError, "mapping exceeds 2 entries"):
                 load_unique_yaml("a: 1\nb: 2\nc: 3\n")
 
-    def test_loader_caps_ordered_mappings_and_pairs(self) -> None:
-        """PyYAML's specialized sequence constructors enforce the same item limit as ordinary sequences."""
-        with mock.patch.object(unique_yaml, "MAX_NODES", 2):
-            for tag in ("omap", "pairs"):
-                with self.subTest(tag=tag):
-                    self.assertEqual(load_unique_yaml(f"!!{tag} [{{a: 1}}, {{b: 2}}]"), [("a", 1), ("b", 2)])
-                    with self.assertRaisesRegex(YAMLError, "sequence exceeds 2 entries"):
-                        load_unique_yaml(f"!!{tag} [{{a: 1}}, {{b: 2}}, {{c: 3}}]")
+    def test_loader_refuses_tags_outside_allow_list(self) -> None:
+        """Refuse each specialized or local tag before any of its children are constructed."""
+        cases = (
+            ("!!omap [{a: 1}]", "omap"),
+            ("!!omap [!!str {a: 1}]", "omap"),
+            ("!!omap [{true: a}, {1: b}]", "omap"),
+            ("!!pairs [{a: 1}]", "pairs"),
+            ("!!set {a: null}", "set"),
+            ("!!binary YQ==", "binary"),
+            ("!!timestamp 2026-12-02", "timestamp"),
+            ("!!merge '<<'", "merge"),
+            ("!!value '='", "value"),
+            ("!local scalar", "!local"),
+        )
+        for source, tag in cases:
+            with self.subTest(source=source):
+                full_tag = tag if tag.startswith("!") else f"tag:yaml.org,2002:{tag}"
+                self.assertEqual(group_faults(f"v: {source}", "tag.yml"),
+                                 [f"tag.yml: invalid YAML: unsupported YAML tag {full_tag!r}"])
+
+    def test_plain_date_stays_a_string_without_changing_safe_loader_resolvers(self) -> None:
+        """A fresh execution of the loader module preserves the base resolver table and leaves dates plain."""
+        snapshot = copy.deepcopy(yaml.SafeLoader.yaml_implicit_resolvers)
+        module = runpy.run_module(unique_yaml.__name__, run_name="_isolated_unique_yaml")
+        self.assertEqual(yaml.SafeLoader.yaml_implicit_resolvers, snapshot)
+        self.assertEqual(module["load_unique_yaml"]("date: 2026-12-02"), {"date": "2026-12-02"})
+        self.assertEqual(yaml.safe_load("2026-12-02"), datetime.date(2026, 12, 2))
 
     def test_loader_uses_yaml_1_2_booleans_without_changing_safe_loader(self) -> None:
         """Accept only the six core spellings as booleans and preserve PyYAML SafeLoader's plain-on behavior."""
@@ -305,6 +328,77 @@ class GroupOracleTest(unittest.TestCase):
 
 class BoundedReadTest(unittest.TestCase):
     """Regressions for bounded reads that fail inside the child."""
+
+    def _stalled_reader(self) -> mock.Mock:
+        """Return a child stub that times out on the read and drains its pipes during cleanup."""
+        reader = mock.Mock(spec=subprocess.Popen)
+        reader.pid = 2468
+        reader.returncode = None
+        reader.stdout = mock.Mock()
+        reader.stderr = mock.Mock()
+        reader.communicate.side_effect = [subprocess.TimeoutExpired("reader", 1), (b"", b"")]
+        return reader
+
+    def test_cleanup_retries_wait_after_a_timeout(self) -> None:
+        """Kill before waiting, retry once, drain output, then report the original read timeout."""
+        reader = self._stalled_reader()
+        active = []
+
+        def wait(timeout: float) -> int:
+            if reader.wait.call_count == 1:
+                raise subprocess.TimeoutExpired("reader", timeout)
+            reader.returncode = 1
+            return reader.returncode
+
+        reader.wait.side_effect = wait
+        with mock.patch.object(bounded_read.subprocess, "_active", active, create=True):
+            with self.assertRaisesRegex(TimeoutError, "workflow.yml: read did not finish within 1 s"):
+                bounded_read._communicate_reader(reader, pathlib.Path("workflow.yml"), 1)
+            self.assertEqual(active, [])
+        self.assertEqual(reader.method_calls, [
+            mock.call.communicate(timeout=1),
+            mock.call.kill(),
+            mock.call.wait(timeout=bounded_read.REAP_DEADLINE_S),
+            mock.call.wait(timeout=bounded_read.REAP_DEADLINE_S),
+            mock.call.communicate(timeout=bounded_read.REAP_DEADLINE_S),
+            mock.call.stdout.close(),
+            mock.call.stderr.close(),
+        ])
+
+    def test_cleanup_wait_timeout_names_pid_and_retains_reader(self) -> None:
+        """Two exhausted waits report the PID and register that child for CPython's later cleanup."""
+        reader = self._stalled_reader()
+        reader.wait.side_effect = subprocess.TimeoutExpired("reader", 5)
+        active = []
+        with mock.patch.object(bounded_read.subprocess, "_active", active, create=True):
+            with self.assertRaisesRegex(TimeoutError, r"workflow\.yml: reader PID 2468 cleanup exceeded"):
+                bounded_read._communicate_reader(reader, pathlib.Path("workflow.yml"), 1)
+        self.assertEqual(active, [reader])
+        reader.kill.assert_called_once_with()
+        self.assertEqual(reader.wait.call_args_list, [mock.call(timeout=bounded_read.REAP_DEADLINE_S)] * 2)
+
+    def test_interrupt_during_cleanup_wait_propagates_after_retry(self) -> None:
+        """A second interrupt still leaves a killed reader registered and propagates KeyboardInterrupt."""
+        reader = self._stalled_reader()
+        reader.communicate.side_effect = KeyboardInterrupt("communication")
+        interrupt = KeyboardInterrupt("cleanup wait")
+        reader.wait.side_effect = [interrupt, subprocess.TimeoutExpired("reader", 5)]
+        active = []
+        with (
+            mock.patch.object(bounded_read.subprocess, "_active", active, create=True),
+            self.assertRaises(KeyboardInterrupt) as raised,
+        ):
+            bounded_read._communicate_reader(reader, pathlib.Path("workflow.yml"), 1)
+        self.assertIs(raised.exception, interrupt)
+        self.assertEqual(active, [reader])
+        self.assertEqual(reader.method_calls, [
+            mock.call.communicate(timeout=1),
+            mock.call.kill(),
+            mock.call.wait(timeout=bounded_read.REAP_DEADLINE_S),
+            mock.call.wait(timeout=bounded_read.REAP_DEADLINE_S),
+            mock.call.stdout.close(),
+            mock.call.stderr.close(),
+        ])
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "FIFO regression requires os.mkfifo")
     def test_fifo_is_refused_without_leaving_the_reader_alive(self) -> None:

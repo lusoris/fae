@@ -67,26 +67,61 @@ except ValueError as error:
 """
 
 
+def _reap_reader(reader: subprocess.Popen[bytes], path: pathlib.Path) -> None:
+    """Wait for a killed reader, then drain its pipes, with one retry for a failed wait.
+
+    A cleanup timeout raises TimeoutError with the PID. If the first wait was
+    interrupted, KeyboardInterrupt takes precedence over a retry timeout.
+    CPython 3.15.2 retains an unwaited POSIX reader for a later Popen call to
+    reap when it is waitable (Lib/subprocess.py:350, :1006, :1306).
+    """
+    try:
+        try:
+            reader.wait(timeout=REAP_DEADLINE_S)
+        except subprocess.TimeoutExpired:
+            reader.wait(timeout=REAP_DEADLINE_S)
+        except KeyboardInterrupt:
+            try:
+                reader.wait(timeout=REAP_DEADLINE_S)
+            except subprocess.TimeoutExpired:
+                pass  # Preserve the interrupt; the finally block retains the reader.
+            raise
+        # On Windows this also joins the pipe reader threads after the child exits.
+        reader.communicate(timeout=REAP_DEADLINE_S)
+    except subprocess.TimeoutExpired as error:
+        raise TimeoutError(f"{path.name}: reader PID {reader.pid} cleanup exceeded {REAP_DEADLINE_S} s") from error
+    finally:
+        active = getattr(subprocess, "_active", None)
+        if reader.returncode is None and active is not None:
+            active.append(reader)
+
+
 def _communicate_reader(
     reader: subprocess.Popen[bytes], path: pathlib.Path, deadline_s: float
 ) -> tuple[bytes, bytes]:
-    """Collect child output and stop and reap the child if communication is interrupted."""
+    """Collect output within the read deadline and clean up a failed reader."""
+    failed = True
     try:
-        return reader.communicate(timeout=deadline_s)
-    except BaseException as error:
-        reader.kill()
-        try:
-            reader.wait(timeout=REAP_DEADLINE_S)
-            # On Windows, this also joins the pipe reader threads after the child exits.
-            reader.communicate(timeout=REAP_DEADLINE_S)
-        except subprocess.TimeoutExpired as cleanup_error:
-            raise TimeoutError(f"{path.name}: reader cleanup exceeded {REAP_DEADLINE_S} s") from cleanup_error
-        if isinstance(error, subprocess.TimeoutExpired):
-            raise TimeoutError(f"{path.name}: read did not finish within {deadline_s} s") from error
-        raise
+        result = reader.communicate(timeout=deadline_s)
+        failed = False
+        return result
+    except subprocess.TimeoutExpired as error:
+        raise TimeoutError(f"{path.name}: read did not finish within {deadline_s} s") from error
     finally:
-        reader.stdout.close()
-        reader.stderr.close()
+        try:
+            if failed:
+                try:
+                    reader.kill()
+                except KeyboardInterrupt:
+                    reader.kill()
+                    raise
+                finally:
+                    _reap_reader(reader, path)
+        finally:
+            try:
+                reader.stdout.close()
+            finally:
+                reader.stderr.close()
 
 
 def _raise_reader_error(status: int, stderr: bytes, path: pathlib.Path) -> None:
@@ -108,7 +143,7 @@ def read_text_within(
     deadline_s: float = DEFAULT_DEADLINE_S,
     max_bytes: int = DEFAULT_MAX_BYTES,
 ) -> str:
-    """Return the UTF-8 text of `path`, read within `deadline_s` seconds and at most `max_bytes` bytes."""
+    """Return at most `max_bytes` of UTF-8 from `path`, with separate read and cleanup deadlines."""
     if max_bytes < 0:
         raise ValueError(f"max_bytes must be non-negative, got {max_bytes}")
     if "\x00" in str(path):
