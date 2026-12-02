@@ -104,11 +104,13 @@ def _finite_float(raw: str) -> float:
 
 
 def parse_call(name: str, args_json: str, allow: Iterable[str]) -> dict:
-    """Refuse a tool off the allow-list or non-finite numbers; decode ``args_json`` to a JSON object."""
+    """Refuse a tool off the allow-list, non-finite numbers or deep nesting; decode ``args_json`` to a JSON object."""
     if name not in set(allow):
         raise ProbeError(f"{name} is not on the fae allow-list")
     try:
         arguments = json.loads(args_json, parse_constant=_reject_constant, parse_float=_finite_float)
+    except RecursionError as exc:
+        raise ProbeError("--args is nested too deeply") from exc
     except ValueError as exc:
         raise ProbeError(f"--args is not valid JSON: {exc}") from exc
     if not isinstance(arguments, dict):
@@ -202,7 +204,8 @@ def run_probe(client: tuple, call: str | None, arguments: dict, timeout: int) ->
     try:
         asyncio.run(asyncio.wait_for(_session(client, call, arguments, report), timeout))
     except GROUPS as group:
-        if any(isinstance(leaf, (KeyboardInterrupt, SystemExit)) for leaf in leaves(group)):
+        interrupt, _ = group.split((KeyboardInterrupt, SystemExit))
+        if interrupt is not None:
             raise
         report["problems"] = report["problems"] + failure(group, timeout, time.monotonic() - start)
     except Exception as exc:  # noqa: BLE001 - the client raises many types; report them, never hide them

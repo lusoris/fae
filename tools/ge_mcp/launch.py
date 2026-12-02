@@ -46,7 +46,7 @@ import stat
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path, PurePath
 from types import ModuleType
 
@@ -142,6 +142,9 @@ SHOT_PREFIX_ERR = (
 )
 # HISS-06 scalar upper bound on the worker pool running synchronous tools off the event loop.
 TOOL_WORKERS = 4
+# HISS-02 scalar upper bound on exception-chain links walked in _validation_text.
+MAX_CAUSES = 8
+VALIDATION_WITHHELD = "validation failed; details withheld"
 
 
 class LaunchError(Exception):
@@ -829,8 +832,59 @@ def build(tools: dict[str, Callable], prefix, home: Path, root: Path, *, shot_lo
     return {name: masked(fn, home_re) for name, fn in guarded.items()}
 
 
+def _format_validation_item(item: object) -> str | None:
+    """Format one {'loc': ..., 'msg': ...} mapping as 'loc: msg', or None when malformed."""
+    if not isinstance(item, Mapping) or "loc" not in item or "msg" not in item:
+        return None
+    raw_loc, msg = item["loc"], item["msg"]
+    if not isinstance(raw_loc, Sequence) or isinstance(raw_loc, (str, bytes, bytearray)) or not isinstance(msg, str):
+        return None
+    try:
+        loc = ".".join(str(raw_loc[index]) for index in range(len(raw_loc)))
+    except Exception:  # noqa: BLE001 - broken __str__ on a loc part falls back to withheld text
+        return None
+    return f"{loc}: {msg}"
+
+
+def _format_validation_errors(errors_fn: Callable) -> str:
+    """Call a Pydantic-2-compatible errors() without inputs and join field messages, or withhold details.
+
+    Keyword arguments follow pydantic_core.ValidationError.errors
+    (pydantic-core==2.50.5, pydantic_core/_pydantic_core/__init__.pyi:750-763).
+    """
+    try:
+        items = errors_fn(include_url=False, include_input=False, include_context=False)
+    except Exception:  # noqa: BLE001 - any incompatible or failing errors() falls back to withheld text
+        return VALIDATION_WITHHELD
+    if not isinstance(items, list) or not items:
+        return VALIDATION_WITHHELD
+    formatted: list[str] = []
+    for index in range(len(items)):
+        rendered = _format_validation_item(items[index])
+        if rendered is None:
+            return VALIDATION_WITHHELD
+        formatted.append(rendered)
+    return "validation failed: " + "; ".join(formatted)
+
+
+def _validation_text(exc: BaseException) -> str | None:
+    """Walk exc, then __cause__ (else __context__), at most MAX_CAUSES links, for a callable errors()."""
+    current: BaseException | None = exc
+    for _ in range(MAX_CAUSES + 1):
+        if current is None:
+            return None
+        try:
+            errors_fn = getattr(current, "errors", None)
+        except Exception:  # noqa: BLE001 - broken descriptor on an exception falls back to withheld text
+            return VALIDATION_WITHHELD
+        if callable(errors_fn):
+            return _format_validation_errors(errors_fn)
+        current = current.__cause__ if current.__cause__ is not None else current.__context__
+    return None
+
+
 def masking_server(base: type, home_re: re.Pattern[str]) -> type:
-    """Return a subclass of base whose call_tool masks every raised error text."""
+    """Return a subclass of base whose call_tool strips validation inputs and masks every error text."""
 
     class MaskingServer(base):
         """Server subclass masking exceptions raised before or outside tool wrappers."""
@@ -840,7 +894,9 @@ def masking_server(base: type, home_re: re.Pattern[str]) -> type:
             try:
                 return await super().call_tool(name, arguments)
             except Exception as exc:  # noqa: BLE001 - mask validation and dispatch errors before MCP serialises them
-                raise RuntimeError(mask(str(exc), home_re)) from None
+                detail = _validation_text(exc)
+                text = f"Error executing tool {name}: {detail}" if detail is not None else str(exc)
+                raise RuntimeError(mask(text, home_re)) from None
 
     return MaskingServer
 

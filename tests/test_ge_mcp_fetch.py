@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import builtins
 import contextlib
+import errno
 import functools
 import hashlib
 import io
@@ -468,6 +469,58 @@ class ProbeSession(unittest.TestCase):
         with self.assertRaises(BASE_EXC_GROUP):
             probe.run_probe((Interrupted, params, stdio), None, {}, 5)
 
+    def test_group_interrupt_past_leaf_cap_is_raised(self) -> None:
+        """A group holding SystemExit or a nested KeyboardInterrupt past MAX_LEAVES is still raised."""
+        if BASE_EXC_GROUP is None:
+            self.skipTest("no builtin BaseExceptionGroup or exceptiongroup backport")
+        client, _ = fake_client([tool(name) for name in ALLOW])
+        session_cls, params, stdio = client
+        cases = (
+            ("system_exit_after_99", BASE_EXC_GROUP("task group", [*(ValueError(str(i)) for i in range(99)), SystemExit(3)])),
+            (
+                "nested_interrupt_after_150",
+                BASE_EXC_GROUP(
+                    "task group",
+                    [*(ValueError(str(i)) for i in range(150)), BASE_EXC_GROUP("inner", [KeyboardInterrupt()])],
+                ),
+            ),
+        )
+        for label, group_exc in cases:
+            class Interrupted(session_cls):
+                """Session stand-in raising a scripted BaseExceptionGroup on initialize."""
+
+                async def initialize(self, exc=group_exc):
+                    """Fail with the planted exception group."""
+                    raise exc
+
+            with self.subTest(case=label):
+                with self.assertRaises(BASE_EXC_GROUP) as caught:
+                    probe.run_probe((Interrupted, params, stdio), None, {}, 5)
+                self.assertIs(caught.exception, group_exc)
+
+    def test_group_ordinary_errors_past_cap_stay_bounded(self) -> None:
+        """A group of 150 ValueErrors without interrupts is reported with problems capped at 99."""
+        if EXC_GROUP is None:
+            self.skipTest("no builtin ExceptionGroup or exceptiongroup backport")
+        many = EXC_GROUP("task group", [ValueError(str(i)) for i in range(150)])
+        want = [f"session failed: ValueError: {i}" for i in range(99)]
+        self.assertEqual(len(probe.failure(many, 5, 0.1)), 99)
+        self.assertEqual(probe.failure(many, 5, 0.1), want)
+        client, _ = fake_client([tool(name) for name in ALLOW])
+        session_cls, params, stdio = client
+
+        class Broken(session_cls):
+            """Session stand-in raising 150 ordinary ValueErrors on initialize."""
+
+            async def initialize(self):
+                """Fail with 150 ordinary ValueErrors."""
+                raise many
+
+        report = probe.run_probe((Broken, params, stdio), None, {}, 5)
+        self.assertFalse(report["ok"])
+        self.assertEqual(len(report["problems"]), 99)
+        self.assertEqual(report["problems"], want)
+
     def test_session_params(self) -> None:
         """The probe starts the launcher with the venv python under -I."""
         seen = {}
@@ -871,6 +924,26 @@ class Negative(Fixture):
                     with contextlib.redirect_stderr(io.StringIO()):
                         self.assertEqual(probe.main(["--call", "get_events", "--args", raw]), 2)
 
+    def test_parse_call_refuses_deeply_nested_args(self) -> None:
+        """Deeply nested --args raises ProbeError and exits 2 without starting a client; 50 levels stay valid."""
+        deep = '{"a":' + "[" * 100_000 + "]" * 100_000 + "}"
+        with self.assertRaises(probe.ProbeError) as caught:
+            probe.parse_call("get_events", deep, probe.launch.ALLOW)
+        self.assertEqual(str(caught.exception), "--args is nested too deeply")
+        self.assertIsInstance(caught.exception.__cause__, RecursionError)
+        err = io.StringIO()
+        with mock.patch.object(probe, "run_probe", side_effect=AssertionError("started")), \
+                mock.patch.object(probe, "_mcp_client", side_effect=AssertionError("client")), \
+                contextlib.redirect_stderr(err):
+            rc = probe.main(["--call", "get_events", "--args", deep])
+        self.assertEqual(rc, 2)
+        self.assertEqual(err.getvalue(), "ge-mcp probe: --args is nested too deeply\n")
+        shallow = '{"a":' + "[" * 50 + "]" * 50 + "}"
+        expected: list = []
+        for _ in range(49):
+            expected = [expected]
+        self.assertEqual(probe.parse_call("get_events", shallow, probe.launch.ALLOW), {"a": expected})
+
     def test_probe_main_refuses_before_any_process(self) -> None:
         """Usage errors exit 2 before any client or launcher process starts."""
         with mock.patch.object(probe, "run_probe", side_effect=AssertionError("started")), \
@@ -881,15 +954,49 @@ class Negative(Fixture):
                     self.assertEqual(probe.main(argv), 2)
 
     def test_byte_policy_write_failure_is_a_fetch_error(self) -> None:
-        """An unwritable .git/info is a FetchError with context, never a raw OSError."""
-        if hasattr(os, "geteuid") and os.geteuid() == 0:
-            self.skipTest("root writes read-only folders")
+        """A PermissionError writing .git/info/attributes is wrapped in FetchError on every platform."""
+        attributes = self.checkout / ".git" / "info" / "attributes"
+        real_write_bytes = fetch.Path.write_bytes
+        spy_targets: list[pathlib.Path] = []
+        fail_targets: list[pathlib.Path] = []
+
+        def spy_write(target: pathlib.Path, data: bytes, *args, **kwargs) -> int:
+            """Record every Path.write_bytes target during a full byte_policy call."""
+            spy_targets.append(target)
+            return real_write_bytes(target, data, *args, **kwargs)
+
+        def deny_attributes(target: pathlib.Path, data: bytes, *args, **kwargs) -> int:
+            """Raise EACCES on .git/info/attributes; forward any other Path.write_bytes call."""
+            fail_targets.append(target)
+            if target == attributes:
+                raise PermissionError(errno.EACCES, "Permission denied")
+            return real_write_bytes(target, data, *args, **kwargs)
+
+        with mock.patch.object(fetch.Path, "write_bytes", autospec=True, side_effect=spy_write):
+            fetch.byte_policy(self.checkout, self.runner())
+        self.assertEqual(spy_targets, [attributes])
+        run = self.runner()
+        with mock.patch.object(fetch.Path, "write_bytes", autospec=True, side_effect=deny_attributes), \
+                self.assertRaisesRegex(fetch.FetchError, r"writing \.git/info/attributes failed") as caught:
+            fetch.byte_policy(self.checkout, run)
+        self.assertIn("Permission denied", str(caught.exception))
+        self.assertEqual(fail_targets, [attributes])
+        self.assertEqual(run.calls, [])
+        self.assertIsInstance(caught.exception.__cause__, PermissionError)
+
+    @unittest.skipUnless(
+        os.name == "posix" and hasattr(os, "geteuid") and os.geteuid() != 0,
+        "needs non-root POSIX: Windows chmod(0o555) allows creating files and root writes read-only folders",
+    )
+    def test_byte_policy_readonly_info_dir_posix(self) -> None:
+        """On non-root POSIX an unwritable .git/info raises FetchError with Permission denied."""
         info = self.checkout / ".git" / "info"
         info.mkdir(parents=True, exist_ok=True)
         info.chmod(0o555)
         try:
-            with self.assertRaisesRegex(fetch.FetchError, r"writing \.git/info/attributes failed"):
+            with self.assertRaisesRegex(fetch.FetchError, r"writing \.git/info/attributes failed") as caught:
                 fetch.byte_policy(self.checkout, self.runner())
+            self.assertIn("Permission denied", str(caught.exception))
         finally:
             info.chmod(0o755)
 

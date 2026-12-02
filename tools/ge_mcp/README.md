@@ -197,7 +197,9 @@ python3 -I tools/ge_mcp/editor.py stop
 
 [probe.py](probe.py) refuses a tool off the allow-list or non-finite numbers
 (`NaN`, `Infinity`, `-Infinity` or float overflow) in `--args` before any
-process starts (`test_parse_call_refuses_non_finite_numbers`). It checks that
+process starts (`test_parse_call_refuses_non_finite_numbers`). It also refuses
+deeply nested `--args` JSON with exit 2 before any process starts
+(`test_parse_call_refuses_deeply_nested_args`). It checks that
 the server lists exactly the allow-list, with `readOnlyHint` true on every
 tool, and prints one JSON report. It keeps the tool list when a call later
 times out (`test_timeout_after_listing_keeps_listing`). The upstream tools
@@ -258,8 +260,10 @@ Steam3 (`\[U:1:\d+\]`) — become `<steam-id>`
 `test_mask_steam_id64_upper_bound`,
 `test_mask_steam_id64_upper_prefix_requires_17_digits`,
 `test_masked_error_hides_home`).
-Argument validation errors raised before a tool runs are masked the same way
+Argument validation errors raised before a tool runs are reported by field and
+message only, without the input value, and then masked
 (`test_masking_server_masks_call_tool_error`,
+`test_masking_server_strips_validation_inputs`,
 `test_fastmcp_async_adapter_and_masked_validation`).
 The public individual desktop range is `76561197960265728` through
 `76561202255233023`, from `(1 << 56) | (1 << 52) | (1 << 32)` plus a 32-bit

@@ -1519,6 +1519,69 @@ class Negative(Fixture):
         self.assertEqual(got, ("get_events", {"limit": 10}))
         self.assertIs(got[1], sentinel)
 
+    @staticmethod
+    def _call_masked_server(home_re, to_raise: Exception) -> str:
+        """Run masking_server.call_tool around a base raising to_raise and return the RuntimeError message."""
+        class RaisingBase:
+            """Stand-in server base raising a scripted exception from call_tool."""
+
+            async def call_tool(self, name: str, arguments: dict) -> list[str]:
+                """Raise the scripted exception."""
+                raise to_raise
+
+        try:
+            asyncio.run(launch.masking_server(RaisingBase, home_re)().call_tool("get_events", {}))
+        except RuntimeError as caught:
+            if caught.__cause__ is not None or not caught.__suppress_context__:
+                raise AssertionError("RuntimeError kept cause or context") from caught
+            return str(caught)
+        raise AssertionError("masking_server did not raise RuntimeError")
+
+    def test_masking_server_strips_validation_inputs(self) -> None:
+        """masking_server renders callable errors() as masked loc/msg pairs and withholds broken error details."""
+        home_re = launch.home_pattern(self.home)
+        seen_flags: list[tuple[bool, bool, bool]] = []
+        outer_home = self.home
+
+        class FakeValidationError(Exception):
+            """Stand-in validation error with Pydantic-2 keyword-only errors()."""
+
+            def errors(self, *, include_url: bool, include_input: bool, include_context: bool) -> list[dict]:
+                """Record keyword flags and return two field error mappings."""
+                seen_flags.append((include_url, include_input, include_context))
+                return [{"loc": ("limit",), "msg": "bad"}, {"loc": (f"{outer_home}/k", 0), "msg": "extra"}]
+
+        cut_leak = f"cut='{str(self.home)[:12]}...{FAKE_STEAM_ID[-8:]}'"
+        wrapped = RuntimeError(f"Error executing tool get_events: {cut_leak}")
+        wrapped.__cause__ = FakeValidationError("unmasked body")
+        want = "Error executing tool get_events: validation failed: limit: bad; ~/k.0: extra"
+        self.assertEqual(self._call_masked_server(home_re, wrapped), want)
+        self.assertEqual(seen_flags, [(False, False, False)])
+
+        class BrokenErrors(Exception):
+            """Stand-in exception whose errors() raises TypeError."""
+
+            def errors(self, *, include_url: bool, include_input: bool, include_context: bool) -> list[dict]:
+                """Fail with TypeError."""
+                raise TypeError("unexpected signature")
+
+        broken_outer = RuntimeError(f"Error executing tool get_events: {cut_leak}")
+        broken_outer.__cause__ = BrokenErrors("raw")
+        want_withheld = "Error executing tool get_events: validation failed; details withheld"
+        self.assertEqual(self._call_masked_server(home_re, broken_outer), want_withheld)
+        for bad_payload in (None, [], ["not-dict"], [{"loc": ("a",)}], [{"loc": "a", "msg": "b"}], [{"loc": ("a",), "msg": 1}]):
+            class BadShapeError(Exception):
+                """Stand-in exception whose errors() returns a non-conforming payload."""
+
+                def errors(self, payload=bad_payload, *, include_url: bool, include_input: bool, include_context: bool):
+                    """Return the scripted malformed payload."""
+                    return payload
+
+            bad_outer = RuntimeError(f"Error executing tool get_events: {cut_leak}")
+            bad_outer.__cause__ = BadShapeError("raw")
+            with self.subTest(payload=bad_payload):
+                self.assertEqual(self._call_masked_server(home_re, bad_outer), want_withheld)
+
     def test_windows_lock_open_regular_file(self) -> None:
         """On Windows a regular lock file opens with OPEN_ALWAYS | FILE_FLAG_OPEN_REPARSE_POINT without closing."""
         lock = self.appdata / "win-ok.lock"
@@ -2003,6 +2066,40 @@ class Boundary(Fixture):
         self.assertFalse(holder.is_alive())
         self.assertEqual(holder_err, [])
 
+    def test_masking_server_cause_bound_and_context_cycle(self) -> None:
+        """masking_server finds errors() 8 links down, stops before 9 links, and terminates on a __context__ cycle."""
+        home_re = launch.home_pattern(self.home)
+        outer_home = self.home
+
+        class FakeValidationError(Exception):
+            """Stand-in validation error with Pydantic-2 keyword-only errors()."""
+
+            def errors(self, *, include_url: bool, include_input: bool, include_context: bool) -> list[dict]:
+                """Return field and home-keyed nested error mappings."""
+                return [{"loc": ("limit",), "msg": "bad"}, {"loc": (f"{outer_home}/k", 0), "msg": "extra"}]
+
+        def chain_cause(links: int) -> RuntimeError:
+            """Wrap FakeValidationError under links RuntimeError __cause__ hops."""
+            current: Exception = FakeValidationError("leaf")
+            for step in range(links):
+                wrapper = RuntimeError(f"hop-{step} at {outer_home}/tail")
+                wrapper.__cause__ = current
+                current = wrapper
+            self.assertIsInstance(current, RuntimeError)
+            return current
+
+        want = "Error executing tool get_events: validation failed: limit: bad; ~/k.0: extra"
+        self.assertEqual(Negative._call_masked_server(home_re, chain_cause(8)), want)
+        self.assertEqual(Negative._call_masked_server(home_re, chain_cause(9)), "hop-8 at ~/tail")
+        ctx_wrap = RuntimeError("context wrapper")
+        ctx_wrap.__context__ = FakeValidationError("via context")
+        self.assertEqual(Negative._call_masked_server(home_re, ctx_wrap), want)
+        cycle_a = RuntimeError(f"cycle-a {self.home}/loop")
+        cycle_b = RuntimeError("cycle-b")
+        cycle_a.__context__ = cycle_b
+        cycle_b.__context__ = cycle_a
+        self.assertEqual(Negative._call_masked_server(home_re, cycle_a), "cycle-a ~/loop")
+
 
 def _pinned_mcp_installed() -> bool:
     """True when mcp==1.30.0 (from tools/ge_mcp/requirements.txt) is installed in this environment."""
@@ -2019,10 +2116,26 @@ def _pinned_mcp_installed() -> bool:
 class PinnedFastMCP(Fixture):
     """Verify async_tools and masking_server against the pinned FastMCP 1.30.0."""
 
+    def _assert_masked_validation(self, plain, server, bad_limit: str, want: str) -> None:
+        """Assert pydantic shortens bad_limit with '...' while server and wire return exact masked text."""
+        from mcp.types import CallToolRequest, CallToolRequestParams
+
+        with self.assertRaises(Exception) as raw_caught:
+            asyncio.run(plain.call_tool("get_events", {"limit": bad_limit}))
+        self.assertIsNotNone(raw_caught.exception.__cause__)
+        self.assertIn("...", str(raw_caught.exception.__cause__))
+        with self.assertRaises(RuntimeError) as caught:
+            asyncio.run(server.call_tool("get_events", {"limit": bad_limit}))
+        self.assertEqual(str(caught.exception), want)
+        handler = server._mcp_server.request_handlers[CallToolRequest]
+        req = CallToolRequest(params=CallToolRequestParams(name="get_events", arguments={"limit": bad_limit}))
+        wire = asyncio.run(handler(req))
+        self.assertTrue(wire.root.isError)
+        self.assertEqual(wire.root.content[0].text, want)
+
     def test_fastmcp_async_adapter_and_masked_validation(self) -> None:
         """async_tools keeps the sync inputSchema while running async, and masking_server masks validation errors."""
         from mcp.server.fastmcp import FastMCP
-        from mcp.types import CallToolRequest, CallToolRequestParams
 
         seen_threads: list[int] = []
 
@@ -2035,6 +2148,15 @@ class PinnedFastMCP(Fixture):
         plain.tool(name="get_events")(get_events)
         home_re = launch.home_pattern(self.home)
         server = launch.masking_server(FastMCP, home_re)("ge-mcp")
+        want_err = (
+            "Error executing tool get_events: validation failed: "
+            "limit: Input should be a valid integer, unable to parse string as an integer"
+        )
+        bad_limits = (
+            f"{self.home}/secret/{FAKE_STEAM_ID}",
+            f"{self.home}/x/{FAKE_STEAM_ID}/" + "y" * 30,
+            f"{'p' * 14}/{FAKE_STEAM_ID}/" + "y" * 30,
+        )
         with concurrent.futures.ThreadPoolExecutor(max_workers=launch.TOOL_WORKERS) as executor:
             adapted = launch.async_tools({"get_events": get_events}, executor)
             server.tool(name="get_events")(adapted["get_events"])
@@ -2050,20 +2172,9 @@ class PinnedFastMCP(Fixture):
             ok_blocks = asyncio.run(server.call_tool("get_events", {"limit": 5, "since": 2}))
             self.assertEqual(ok_blocks[0].text, "events limit=5 since=2")
             self.assertNotEqual(seen_threads, [threading.get_ident()])
-            bad_limit = f"{self.home}/secret/{FAKE_STEAM_ID}"
-            with self.assertRaises(RuntimeError) as caught:
-                asyncio.run(server.call_tool("get_events", {"limit": bad_limit}))
-            text = str(caught.exception)
-            self.assertNotIn(str(self.home), text)
-            self.assertNotIn(FAKE_STEAM_ID, text)
-            self.assertIn("~/secret/<steam-id>", text)
-            self.assertIn("limit", text)
-            self.assertIn("get_events", text)
-            handler = server._mcp_server.request_handlers[CallToolRequest]
-            req = CallToolRequest(params=CallToolRequestParams(name="get_events", arguments={"limit": bad_limit}))
-            wire = asyncio.run(handler(req))
-            self.assertTrue(wire.root.isError)
-            self.assertEqual(wire.root.content[0].text, text)
+            for bad_limit in bad_limits:
+                with self.subTest(bad_limit=bad_limit):
+                    self._assert_masked_validation(plain, server, bad_limit, want_err)
 
 
 class RealPin(unittest.TestCase):
