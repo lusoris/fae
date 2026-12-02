@@ -139,6 +139,18 @@ def vdf(paths) -> str:
     return '"libraryfolders"\n{\n' + rows + "}\n"
 
 
+def failed_start_calls() -> list[tuple[list[str], float]]:
+    """Return the unit calls of a start that never arms: check, start, one poll, check, stop, check."""
+    return [
+        (["systemctl", "--user", "is-active"], editor.SYSTEMCTL_TIMEOUT),
+        (["systemd-run", "--user", "--quiet"], editor.SYSTEMCTL_TIMEOUT),
+        (["systemctl", "--user", "is-active"], 1.0),
+        (["systemctl", "--user", "is-active"], editor.SYSTEMCTL_TIMEOUT),
+        (["systemctl", "--user", "stop"], editor.SYSTEMCTL_TIMEOUT),
+        (["systemctl", "--user", "is-active"], editor.SYSTEMCTL_TIMEOUT),
+    ]
+
+
 class Units:
     """Fake systemctl / systemd-run that records every call.
 
@@ -997,15 +1009,9 @@ class Wait(Fixture):
         self.assertIn("within 2 s", report_fail["error"])
         self.assertEqual(
             [(argv[:3], timeout) for argv, timeout in run_fail.calls],
-            [
-                (["systemctl", "--user", "is-active"], editor.SYSTEMCTL_TIMEOUT),
-                (["systemd-run", "--user", "--quiet"], editor.SYSTEMCTL_TIMEOUT),
-                (["systemctl", "--user", "is-active"], 1.0),
-                (["systemctl", "--user", "is-active"], editor.SYSTEMCTL_TIMEOUT),
-                (["systemctl", "--user", "stop"], editor.SYSTEMCTL_TIMEOUT),
-                (["systemctl", "--user", "is-active"], editor.SYSTEMCTL_TIMEOUT),
-            ],
+            failed_start_calls(),
         )
+
     def test_start_polls_again_before_two_second_deadline(self) -> None:
         """An arm at 0.2 s is observed at 1 s, leaving 1 s for each readiness query."""
         if self.no_symlink is not None:
@@ -1056,14 +1062,7 @@ class Wait(Fixture):
         self.assertFalse(run.active)
         self.assertEqual(
             [(argv[:3], timeout) for argv, timeout in run.calls],
-            [
-                (["systemctl", "--user", "is-active"], editor.SYSTEMCTL_TIMEOUT),
-                (["systemd-run", "--user", "--quiet"], editor.SYSTEMCTL_TIMEOUT),
-                (["systemctl", "--user", "is-active"], 1.0),
-                (["systemctl", "--user", "is-active"], editor.SYSTEMCTL_TIMEOUT),
-                (["systemctl", "--user", "stop"], editor.SYSTEMCTL_TIMEOUT),
-                (["systemctl", "--user", "is-active"], editor.SYSTEMCTL_TIMEOUT),
-            ],
+            failed_start_calls(),
         )
 
     def test_wait_armed_skips_query_at_deadline_without_armed_line(self) -> None:
