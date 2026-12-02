@@ -5,40 +5,31 @@
 Read each workflow with a byte limit and read deadline, then parse it with the shared
 PyYAML loader. It refuses duplicate mapping keys and YAML merge keys, and
 resolves plain `on` as a string. Match required checks against rendered job
-names, using the job ID when the name key is absent. Require pull_request
-triggers to cover the ruleset branches and all required event types,
+names, using the job ID only for a job with no name key and no matrix.
+Require pull_request triggers to cover the ruleset branches and required event types,
 including edits and transitions out of draft. Read scalar branch and type
 filters as one-item lists.
 
-At both workflow and job level, require this decoded group template:
-${{ github.workflow }}-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
-The head SHA is the trailing 40 hex characters, and the pull request number
-is the digit run between the last two hyphens before the SHA. Groups are
-repository-wide, so `github.workflow` distinguishes workflows whose names
-differ under GitHub's case-insensitive comparison. The checker compares
-context paths case-insensitively and ignores whitespace at the edges of
-each span's inner text and around `||`.
-
-The final expression may also be `github.event.pull_request.head.sha || github.run_id`.
-An empty string is falsy, and `||` returns the first truthy operand or the last operand.
-A truthy left path contributes its own value. A falsy left path contributes
-the run ID, which is unique per workflow run in the repository, so two distinct
-runs that both fall back get different values for this expression. The number
-span has no fallback.
-https://docs.github.com/en/actions/reference/workflows-and-actions/expressions#operators
-https://github.com/actions/runner/blob/main/src/Sdk/DTExpressions2/Expressions2/Sdk/Operators/Or.cs#L29-L43
-https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#github-context
+Require the following decoded workflow-level group template:
+${{ github.workflow }}-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha || github.run_id }}
+The checker compares context paths case-insensitively and ignores whitespace
+at the edges of each span's inner text and around `||`. A `concurrency` key
+on any job is a fault.
 
 Known limits. The group checker fails closed for every other shape, including
 scalar concurrency shorthand, another literal separator, literal prefixes
-or suffixes, a fallback on the number span, and different span orders or
-counts. It also refuses other contexts, bracket-index paths, whitespace inside
-dotted paths, other operators, expression literals and functions such as `format(...)`.
+or suffixes, a bare head SHA, a fallback outside the head SHA span, and
+different span orders or counts. It also refuses other contexts, bracket-index
+paths, whitespace inside dotted paths, other operators, expression literals
+and functions such as `format(...)`. Matrix jobs need an explicit name key.
 Job names support literal matrix axes and include entries, with no exclusions
 or dynamic values. Names with matrix references require at least one row,
 and every row must supply every referenced key. Branch coverage credits
 exact ruleset patterns, a slash-free star, and a double star, so a different
-glob such as `ma*` receives no credit for `main`.
+glob such as `ma*` receives no credit for `main`. Branch and type filter
+entries must decode as strings. The checker tells the author to quote non-string
+entries. The YAML loader can also reject ambiguous plain scalars before filter
+validation.
 """
 
 from __future__ import annotations
@@ -68,9 +59,8 @@ INCLUDE = re.compile(r"refs/heads/(?P<branch>[A-Za-z0-9_.*/-]+)")
 GROUP_KEYS = ("github.event.pull_request.number", "github.event.pull_request.head.sha")
 WORKFLOW_REF = "github.workflow"
 RUN_ID = "github.run_id"
-GROUP_TEMPLATE = "${{ " + " }}-${{ ".join((WORKFLOW_REF, *GROUP_KEYS)) + " }}"
-GROUP_TEMPLATE_FAULT = f"concurrency group must use {GROUP_TEMPLATE} (or {GROUP_KEYS[1]} || {RUN_ID} in the last span)"
-HEAD_FALLBACK = re.compile(rf"{re.escape(GROUP_KEYS[1])}\s*\|\|\s*{re.escape(RUN_ID)}")
+GROUP_TEMPLATE = "${{ " + " }}-${{ ".join((WORKFLOW_REF, GROUP_KEYS[0], f"{GROUP_KEYS[1]} || {RUN_ID}")) + " }}"
+GROUP_TEMPLATE_FAULT = f"concurrency group must use {GROUP_TEMPLATE}"
 IDENTIFIER = r"[A-Za-z_][A-Za-z0-9_-]*"
 MATRIX_REF = re.compile(rf"matrix\.({IDENTIFIER})", re.IGNORECASE | re.ASCII)
 MAX_MATRIX_JOBS = 256
@@ -239,27 +229,40 @@ def name_pattern(name: str, rows: list[dict]) -> re.Pattern[str]:
     return re.compile(r"\A(?:" + "|".join(re.escape(candidate) for candidate in sorted(candidates)) + r")\Z")
 
 
-def job_patterns(document: object) -> list[re.Pattern[str]]:
-    """Match supported job names or unnamed job IDs, and identify jobs missing matrix keys."""
+def _job_patterns_and_faults(document: object, name: str = "<workflow>") -> tuple[list[re.Pattern[str]], list[str]]:
+    """Return check patterns and diagnostics for jobs with a matrix and no name key."""
     jobs = document.get("jobs") if isinstance(document, dict) else None
     if not isinstance(jobs, dict):
-        return []
+        return [], []
     patterns = []
+    faults = []
     for job_id, job in jobs.items():
-        if not isinstance(job_id, str) or not isinstance(job, dict):
+        if not isinstance(job, dict):
             continue
         strategy = job.get("strategy")
-        name = job.get("name")
+        has_matrix = isinstance(strategy, dict) and "matrix" in strategy
+        if has_matrix and "name" not in job:
+            faults.append(f"{name}: jobs.{job_id}: a matrix job needs an explicit name")
+            continue
+        if not isinstance(job_id, str):
+            continue
+        job_name = job.get("name")
         try:
-            rows = _matrix_rows(strategy["matrix"]) if isinstance(strategy, dict) and "matrix" in strategy else []
-            if isinstance(name, str):
-                patterns.append(name_pattern(name, rows))
+            rows = _matrix_rows(strategy["matrix"]) if has_matrix else []
+            if isinstance(job_name, str):
+                patterns.append(name_pattern(job_name, rows))
             elif "name" not in job:
                 patterns.append(re.compile(r"\A" + re.escape(job_id) + r"\Z"))
         except MissingMatrixKeyError as error:
             raise MissingMatrixKeyError(f"job {job_id}: {error}") from error
         except (ValueError, OverflowError):
             continue
+    return patterns, faults
+
+
+def job_patterns(document: object) -> list[re.Pattern[str]]:
+    """Match supported names and unnamed non-matrix job IDs."""
+    patterns, _ = _job_patterns_and_faults(document)
     return patterns
 
 
@@ -287,22 +290,27 @@ def _uncovered_branches(branches: list[str], patterns: set[str]) -> list[str]:
     return [branch for branch in branches if branch not in patterns and not ("*" in patterns and "/" not in branch)]
 
 
-def _filter_fault(key: object, items: object, branches: list[str], name: str) -> str | None:
-    """Check a scalar or list filter for coverage of all required branches or event types."""
+def _filter_faults(key: object, items: object, branches: list[str], name: str) -> list[str]:
+    """Require string entries and check coverage of all required branches or event types."""
     if key not in ("branches", "types"):
-        return f"{name}: pull_request filter {key} may skip pull requests to ruleset branches"
-    if isinstance(items, str):
+        return [f"{name}: pull_request filter {key} may skip pull requests to ruleset branches"]
+    if isinstance(items, (str, int, float)):
         items = [items]
-    if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
-        return f"{name}: pull_request {key} must be a string or a list of strings"
+    if not isinstance(items, list):
+        return [f"{name}: pull_request {key} must be a string or a list of strings"]
+    label = "branch" if key == "branches" else "type"
+    faults = [f"{name}: {label} filter entry {item!r} is not a string; quote it"
+              for item in items if not isinstance(item, str)]
+    if faults:
+        return faults
     if key == "branches" and any(item.startswith("!") for item in items):
-        return f"{name}: a negated pattern in pull_request {key} may skip pull requests"
+        return [f"{name}: a negated pattern in pull_request {key} may skip pull requests"]
     listed = set(items)
     if key == "branches":
         missing = _uncovered_branches(branches, listed)
     else:
         missing = [item for item in REQUIRED_TYPES if item not in listed]
-    return f"{name}: pull_request {key} miss {', '.join(missing)}" if missing else None
+    return [f"{name}: pull_request {key} miss {', '.join(missing)}"] if missing else []
 
 
 def _trigger_faults(document: object, branches: list[str], name: str) -> list[str]:
@@ -321,9 +329,7 @@ def _trigger_faults(document: object, branches: list[str], name: str) -> list[st
     if not isinstance(filters, dict):
         return faults + [f"{name}: pull_request must be null or a mapping of filters"]
     for key, items in filters.items():
-        fault = _filter_fault(key, items, branches, name)
-        if fault is not None:
-            faults.append(fault)
+        faults.extend(_filter_faults(key, items, branches, name))
     if "types" not in filters:
         faults.append(f"{name}: {UNTYPED}")
     return faults
@@ -336,7 +342,7 @@ def trigger_faults(text: str, branches: list[str], name: str) -> list[str]:
 
 
 def _normalize_group_span(expression: str) -> str:
-    """Normalize whitespace, case and the SHA fallback, rejecting double-quoted strings."""
+    """Normalize whitespace and case, rejecting double quotes outside single-quoted literals."""
     quoted = False
     for char in expression:
         if char == "'":
@@ -344,8 +350,7 @@ def _normalize_group_span(expression: str) -> str:
             quoted = not quoted
         elif char == '"' and not quoted:
             raise ValueError("concurrency group expression holds a double-quoted string, which GitHub refuses")
-    normalized = expression.strip().lower()
-    return GROUP_KEYS[1] if HEAD_FALLBACK.fullmatch(normalized) else normalized
+    return " || ".join(operand.strip() for operand in expression.lower().split("||"))
 
 
 def group_expression_faults(group: str, name: str) -> list[str]:
@@ -369,7 +374,7 @@ def group_expression_faults(group: str, name: str) -> list[str]:
 
 
 def _read_workflow_text(path: pathlib.Path) -> str:
-    """Read at most `MAX_WORKFLOW_BYTES` with a `READ_DEADLINE_S` read deadline."""
+    """Read at most `MAX_WORKFLOW_BYTES` with `READ_DEADLINE_S` for admission and reading."""
     return read_text_within(path, deadline_s=READ_DEADLINE_S, max_bytes=MAX_WORKFLOW_BYTES)
 
 
@@ -386,7 +391,7 @@ def _concurrency_faults(concurrency: object, name: str) -> list[str]:
 
 
 def _group_faults(document: object, name: str) -> list[str]:
-    """Check required workflow concurrency and every present job concurrency declaration."""
+    """Require workflow concurrency and refuse a concurrency key on any job."""
     if not isinstance(document, dict):
         return [f"{name}: missing top-level concurrency mapping"]
     faults = (
@@ -397,7 +402,7 @@ def _group_faults(document: object, name: str) -> list[str]:
     if isinstance(jobs, dict):
         for job_id, job in jobs.items():
             if isinstance(job, dict) and "concurrency" in job:
-                faults.extend(_concurrency_faults(job["concurrency"], f"{name}: jobs.{job_id}"))
+                faults.append(f"{name}: jobs.{job_id}: job-level concurrency is not allowed; use the workflow-level group")
     return faults
 
 
@@ -451,10 +456,11 @@ class RequiredTriggerTest(unittest.TestCase):
                 faults.extend(parse_faults)
                 continue
             try:
-                patterns = job_patterns(document)
+                patterns, job_faults = _job_patterns_and_faults(document, path.name)
             except MissingMatrixKeyError as error:
                 faults.append(f"{path.name}: {error}")
                 continue
+            faults.extend(job_faults)
             found = {context for context in contexts if any(pattern.fullmatch(context) for pattern in patterns)}
             if found:
                 held |= found
@@ -577,12 +583,34 @@ class RequiredTriggerTest(unittest.TestCase):
                 self.assertEqual(load_unique_yaml(text)["on"]["pull_request"]["branches"], decoded)
                 self.assertEqual(trigger_faults(text, ["main", "lts-*"], "ok.yml"), [])
 
+    def test_numeric_filter_entries_must_be_strings(self) -> None:
+        """Report decoded non-string entries and accept quoted numeric branch names."""
+        old = "['main', 'lts-*']"
+        branches = ["main", "lts-*", "42"]
+        bare = GOOD.replace(old, "[main, 'lts-*', 42]")
+        self.assertEqual(trigger_faults(bare, branches, "bad.yml"),
+                         ["bad.yml: branch filter entry 42 is not a string; quote it"])
+        quoted = GOOD.replace(old, "[main, 'lts-*', '42']")
+        self.assertEqual(load_unique_yaml(quoted)["on"]["pull_request"]["branches"], branches)
+        self.assertEqual(trigger_faults(quoted, branches, "ok.yml"), [])
+        self.assertEqual(trigger_faults(GOOD.replace(TYPES, TYPES[:-1] + ", 42]"), branches[:2], "bad.yml"),
+                         ["bad.yml: type filter entry 42 is not a string; quote it"])
+        for token in ("010", "1_0"):
+            with self.subTest(token=token):
+                text = GOOD.replace(old, f"[main, 'lts-*', {token}]")
+                self.assertEqual(trigger_faults(text, branches[:2], "bad.yml"), [
+                    f"bad.yml: invalid YAML: plain YAML scalar {token!r} disagrees with YAML 1.2 core at line 3",
+                ])
+        text = GOOD.replace(old, "[main, 'lts-*', 0x10]")
+        self.assertEqual(trigger_faults(text, branches[:2], "bad.yml"),
+                         ["bad.yml: branch filter entry 16 is not a string; quote it"])
+
     def test_concurrency_group_shapes(self) -> None:
         """Accept the folded or inline template, and refuse a missing number, workflow, or group."""
-        both = ("concurrency:\n  # one group per pull request and head\n  group: >-\n"
-                "    ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{\n"
-                "    github.event.pull_request.head.sha }}\n  cancel-in-progress: true\n")
-        self.assertEqual(group_faults(GOOD + both, "ok.yml"), [])
+        folded = ("concurrency:\n  # one group per pull request and head\n  group: >-\n"
+                  "    ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{\n"
+                  "    github.event.pull_request.head.sha || github.run_id }}\n  cancel-in-progress: true\n")
+        self.assertEqual(group_faults(GOOD + folded, "ok.yml"), [])
         self.assertEqual(group_faults(f"{GOOD}concurrency:\n  group: {K}\n", "ok.yml"), [])
         no_workflow = f"{GOOD}concurrency:\n  group: {K.split('-', 1)[1]}\n"
         self.assertEqual(group_faults(no_workflow, "bad.yml"), [f"bad.yml: {GROUP_TEMPLATE_FAULT}"])
@@ -625,7 +653,7 @@ class RequiredTriggerTest(unittest.TestCase):
                 self.assertEqual(group_expression_faults(group, "bad.yml"), [f"bad.yml: {GROUP_TEMPLATE_FAULT}"])
 
     def test_group_head_sha_ends_the_decoded_group(self) -> None:
-        """Accept a final head SHA and refuse one trailing character or one later span."""
+        """Accept the final fallback span and refuse one trailing character or one later span."""
         self.assertEqual(group_expression_faults(K, "ok.yml"), [])
         for suffix in ("x", "-${{ github.workflow }}"):
             with self.subTest(suffix=suffix):
@@ -652,32 +680,35 @@ class RequiredTriggerTest(unittest.TestCase):
 
     def test_group_format_call_is_unsupported(self) -> None:
         """Refuse format even when its arguments render the same group as the supported spans."""
-        refs = ", ".join((WORKFLOW_REF, *GROUP_KEYS))
+        refs = ", ".join((WORKFLOW_REF, GROUP_KEYS[0], f"{GROUP_KEYS[1]} || {RUN_ID}"))
         group = "${{ format('{0}-{1}-{2}', " + refs + ") }}"
         self.assertEqual(group_expression_faults(K, "ok.yml"), [])
         self.assertEqual(group_expression_faults(group, "bad.yml"), [f"bad.yml: {GROUP_TEMPLATE_FAULT}"])
 
     def test_job_concurrency_is_checked_for_every_declared_job(self) -> None:
-        """Accept missing or safe job concurrency and name a different job with unsafe concurrency."""
+        """Accept absent job concurrency and report each declared job key regardless of its group."""
         top = f"concurrency:\n  group: {K}\n"
-        safe = f"    concurrency:\n      group: {K}\n"
-        unsafe = "    concurrency:\n      group: reuse\n      cancel-in-progress: true\n"
+        matching = f"    concurrency:\n      group: {K}\n"
+        different = "    concurrency:\n      group: reuse\n      cancel-in-progress: true\n"
+        reason = "job-level concurrency is not allowed; use the workflow-level group"
         self.assertEqual(group_faults(GOOD + top, "ok.yml"), [])
-        self.assertEqual(group_faults(GOOD + safe + top, "ok.yml"), [])
-        text = GOOD + safe + "  other:\n" + unsafe + top
+        self.assertEqual(group_faults(GOOD + matching + top, "bad.yml"), [f"bad.yml: jobs.analyze: {reason}"])
+        self.assertEqual(group_faults(GOOD + "    concurrency: null\n" + top, "bad.yml"),
+                         [f"bad.yml: jobs.analyze: {reason}"])
+        text = GOOD + matching + "  other:\n" + different + top
         self.assertEqual(
             trigger_and_group_faults(text, ["main", "lts-*"], "bad.yml"),
-            [f"bad.yml: jobs.other: {GROUP_TEMPLATE_FAULT}"],
+            [f"bad.yml: jobs.analyze: {reason}", f"bad.yml: jobs.other: {reason}"],
         )
 
     def test_concurrency_scalar_shorthand_is_refused_at_both_levels(self) -> None:
-        """Refuse scalar shorthand even when its group would pass as a mapping."""
+        """Report scalar workflow concurrency and job-level concurrency with their distinct faults."""
         top = f"concurrency:\n  group: {K}\n"
         reason = "concurrency must be a mapping with a group key"
         self.assertEqual(group_faults(GOOD + top, "ok.yml"), [])
         self.assertEqual(group_faults(f"{GOOD}concurrency: {K}\n", "bad.yml"), [f"bad.yml: {reason}"])
         self.assertEqual(group_faults(f"{GOOD}    concurrency: {K}\n{top}", "bad.yml"),
-                         [f"bad.yml: jobs.analyze: {reason}"])
+                         ["bad.yml: jobs.analyze: job-level concurrency is not allowed; use the workflow-level group"])
 
     def test_group_operator_and_function_forms_are_refused(self) -> None:
         """Refuse operators and functions outside the supported fallback form."""
@@ -685,7 +716,7 @@ class RequiredTriggerTest(unittest.TestCase):
         for expression in (f"{number} || {sha}", f"{number} && {sha}", f"!{number}",
                            f"{number} == {sha}", f"{number} > {sha}", f"join({number}, {sha})"):
             with self.subTest(expression=expression):
-                group = K.replace(sha, expression)
+                group = K.replace(f"{sha} || {RUN_ID}", expression)
                 self.assertEqual(group_faults(f"{GOOD}concurrency:\n  group: {group}\n", "bad.yml"),
                                  [f"bad.yml: {GROUP_TEMPLATE_FAULT}"])
 
@@ -698,7 +729,7 @@ class RequiredTriggerTest(unittest.TestCase):
         sha = GROUP_KEYS[1]
         for expression in (f"{sha}||github.run_id", f"{sha}\n||\tgithub.run_id", f"{sha} || GITHUB.RUN_ID"):
             with self.subTest(expression=expression):
-                self.assertEqual(group_expression_faults(K.replace(sha, expression), "ok.yml"), [])
+                self.assertEqual(group_expression_faults(K.replace(f"{sha} || {RUN_ID}", expression), "ok.yml"), [])
         self.assertEqual(group_expression_faults(K.upper(), "ok.yml"), [])
 
     def test_group_run_id_fallback_refuses_other_operands_and_nesting(self) -> None:
@@ -713,18 +744,21 @@ class RequiredTriggerTest(unittest.TestCase):
         )
         for expression in expressions:
             with self.subTest(expression=expression):
-                group = K.replace(sha, expression)
+                group = K.replace(f"{sha} || {RUN_ID}", expression)
                 self.assertEqual(group_expression_faults(group, "bad.yml"), [f"bad.yml: {GROUP_TEMPLATE_FAULT}"])
 
     def test_group_run_id_fallback_is_allowed_only_in_the_last_span(self) -> None:
-        """Accept a SHA fallback in the complete template and reject it alone or on the number span."""
-        number, sha = GROUP_KEYS
-        sha_fallback = f"{sha} || github.run_id"
-        self.assertEqual(group_expression_faults(K.replace(sha, sha_fallback), "ok.yml"), [])
-        self.assertEqual(group_expression_faults("${{ " + sha_fallback + " }}", "bad.yml"),
-                         [f"bad.yml: {GROUP_TEMPLATE_FAULT}"])
-        self.assertEqual(group_expression_faults(K.replace(number, f"{number} || github.run_id"), "bad.yml"),
-                         [f"bad.yml: {GROUP_TEMPLATE_FAULT}"])
+        """Require the run-ID fallback on the head SHA span alone."""
+        template = ("${{ github.workflow }}-${{ github.event.pull_request.number }}-"
+                    "${{ github.event.pull_request.head.sha || github.run_id }}")
+        fault = [f"bad.yml: concurrency group must use {template}"]
+        bare_sha = template.replace(" || github.run_id", "")
+        self.assertEqual(group_expression_faults(template, "ok.yml"), [])
+        self.assertEqual(group_expression_faults(bare_sha, "bad.yml"), fault)
+        self.assertEqual(group_expression_faults(template.rsplit("-", 1)[1], "bad.yml"), fault)
+        for ref in (WORKFLOW_REF, GROUP_KEYS[0]):
+            with self.subTest(ref=ref):
+                self.assertEqual(group_expression_faults(template.replace(ref, f"{ref} || {RUN_ID}"), "bad.yml"), fault)
 
     def test_group_bracket_index_is_refused(self) -> None:
         """Known limit: A valid bracket-index path receives no credit for the PR number."""
@@ -733,7 +767,7 @@ class RequiredTriggerTest(unittest.TestCase):
                          [f"index.yml: {GROUP_TEMPLATE_FAULT}"])
 
     def test_group_unterminated_expression_or_literal_is_refused(self) -> None:
-        """Refuse an unterminated expression or literal even after both required spans."""
+        """Refuse an unterminated expression or literal appended to the required spans."""
         for suffix, fault in (("-${{ github.workflow", "unterminated expression"),
                               ("-${{ 'unfinished", "unterminated string literal in expression")):
             with self.subTest(suffix=suffix):
@@ -784,12 +818,14 @@ class RequiredTriggerTest(unittest.TestCase):
             (GOOD + "'on': {push: null}\n", WORKFLOW_LAYOUT),
             (GOOD.replace("'on':", "on:", 1) + "'on': {push: null}\n", WORKFLOW_LAYOUT),
             (GOOD.replace("  schedule:", "  pull_request_target:\n  schedule:"), "pull_request_target is not pull_request"),
-            (GOOD.replace("['main', 'lts-*']", "[main, false]"), "pull_request branches must be a string or a list of strings"),
-            (GOOD.replace(TYPES, "    types: [opened, true]"), "pull_request types must be a string or a list of strings"),
         )
         for text, reason in cases:
             with self.subTest(text=text):
                 self.assertIn(reason, "\n".join(trigger_faults(text, ["main"], "bad.yml")))
+        self.assertEqual(trigger_faults(GOOD.replace("['main', 'lts-*']", "[main, false]"), ["main"], "bad.yml"),
+                         ["bad.yml: branch filter entry False is not a string; quote it"])
+        self.assertEqual(trigger_faults(GOOD.replace(TYPES, "    types: [opened, true]"), ["main"], "bad.yml"),
+                         ["bad.yml: type filter entry True is not a string; quote it"])
 
     def test_on_and_pull_request_mappings_accept_plain_and_flow_forms(self) -> None:
         """Accept plain and quoted on keys equally, including a complete inline mapping."""
@@ -808,6 +844,32 @@ class RequiredTriggerTest(unittest.TestCase):
                                  ("plain", True), ("push", False)):
             with self.subTest(context=context):
                 self.assertEqual(any(pattern.fullmatch(context) for pattern in patterns), matches)
+
+    def test_matrix_requires_a_name_and_plain_jobs_keep_their_ids(self) -> None:
+        """Refuse the bare ID for a matrix job and credit explicit matrix names and plain IDs."""
+        source = ("jobs:\n  build: {runs-on: ubuntu-latest, strategy: {matrix: {version: [17, 21]}}, "
+                  "steps: [{run: echo ok}]}\n")
+        patterns, faults = _job_patterns_and_faults(load_unique_yaml(source), "matrix.yml")
+        self.assertEqual(faults, ["matrix.yml: jobs.build: a matrix job needs an explicit name"])
+        self.assertEqual(patterns, [])
+        named = source.replace("{runs-on:", "{name: 'Build ${{ matrix.version }}', runs-on:", 1)
+        patterns, faults = _job_patterns_and_faults(load_unique_yaml(named), "matrix.yml")
+        self.assertEqual(faults, [])
+        for context, expected in (("Build 17", True), ("Build 21", True), ("Build 22", False), ("build", False)):
+            with self.subTest(context=context):
+                self.assertEqual(any(pattern.fullmatch(context) for pattern in patterns), expected)
+        plain = source.replace("strategy: {matrix: {version: [17, 21]}}", "strategy: {fail-fast: false}")
+        patterns, faults = _job_patterns_and_faults(load_unique_yaml(plain), "plain.yml")
+        self.assertEqual(faults, [])
+        self.assertTrue(any(pattern.fullmatch("build") for pattern in patterns))
+        mixed = source + "  plain: {runs-on: ubuntu-latest, steps: [{run: echo ok}]}\n"
+        patterns, faults = _job_patterns_and_faults(load_unique_yaml(mixed), "matrix.yml")
+        self.assertEqual(faults, ["matrix.yml: jobs.build: a matrix job needs an explicit name"])
+        self.assertTrue(any(pattern.fullmatch("plain") for pattern in patterns))
+        self.assertFalse(any(pattern.fullmatch("build") for pattern in patterns))
+        empty_matrix = source.replace("{version: [17, 21]}", "null")
+        self.assertEqual(_job_patterns_and_faults(load_unique_yaml(empty_matrix), "matrix.yml"),
+                         ([], ["matrix.yml: jobs.build: a matrix job needs an explicit name"]))
 
     def test_job_names_credit_only_declared_matrix_values(self) -> None:
         """Refuse an undeclared value even if another literal matrix row exists."""

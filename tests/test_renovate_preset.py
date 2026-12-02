@@ -9,14 +9,19 @@ repository plurano/horistes, an optional :default preset name and an optional #r
 that follows the git ref-name rules. The local> form is refused: Renovate looks a
 local preset up on the platform it runs against, which is GitHub only when the
 repository is renovated on GitHub.
+
+The read deadline test uses a child waiting on an unset event. The separate
+non-regular file replay uses a FIFO where the platform supports `os.mkfifo`.
 """
 import json
 import os
 import pathlib
 import re
+import runpy
 import subprocess
 import tempfile
 import unittest
+from contextlib import ExitStack
 from unittest import mock
 
 try:
@@ -61,7 +66,7 @@ def extends_fleet_preset(config: dict) -> bool:
 
 
 def read_config(path: pathlib.Path, deadline_s: float = READ_DEADLINE_S) -> str:
-    """Return the UTF-8 text of path, read within deadline_s seconds and at most MAX_CONFIG_BYTES."""
+    """Read up to MAX_CONFIG_BYTES of UTF-8, with deadline_s for admission and reading."""
     return bounded_read.read_text_within(path, deadline_s=deadline_s, max_bytes=MAX_CONFIG_BYTES)
 
 
@@ -121,22 +126,20 @@ class Negative(unittest.TestCase):
                 read_config(pipe, deadline_s=30.0)
         assert_regular_file_refusal(self, raised.exception, pipe, communicate)
 
-    @unittest.skipUnless(hasattr(os, "mkfifo"), "timeout regression requires os.mkfifo")
     def test_read_past_the_deadline_is_an_error(self) -> None:
-        """A reader blocked on an unwritten FIFO is killed and reaped before the timeout reaches the caller."""
+        """Kill and reap a child waiting on an unset event before reporting the read timeout."""
         with (
-            tempfile.TemporaryDirectory() as folder,
-            mock.patch.object(bounded_read, "_READER", "import sys; open(sys.argv[1], 'rb').close()"),
+            mock.patch.object(bounded_read, "_READER", "import threading; threading.Event().wait()"),
             mock.patch.object(subprocess.Popen, "communicate", autospec=True,
                               side_effect=subprocess.Popen.communicate) as communicate,
+            mock.patch.object(subprocess.Popen, "kill", autospec=True, side_effect=subprocess.Popen.kill) as kill,
         ):
-            pipe = pathlib.Path(folder) / "renovate.json"
-            os.mkfifo(pipe)
             try:
                 with self.assertRaises(TimeoutError) as raised:
-                    read_config(pipe, deadline_s=0.2)
-                self.assertEqual(str(raised.exception), "renovate.json: read did not finish within 0.2 s")
+                    read_config(pathlib.Path("renovate.json"), deadline_s=1.0)
+                self.assertEqual(str(raised.exception), "renovate.json: read did not finish within 1.0 s")
                 reader = communicate.call_args_list[0].args[0]
+                kill.assert_called_once_with(reader)
                 self.assertIsNotNone(reader.returncode)
                 self.assertNotEqual(reader.returncode, 0)
             finally:
@@ -145,6 +148,18 @@ class Negative(unittest.TestCase):
                     if reader.returncode is None:
                         reader.kill()
                         reader.wait(timeout=5.0)
+
+    def test_timeout_replay_runs_without_mkfifo(self) -> None:
+        """Run the timeout case and verify the FIFO case is skipped when mkfifo is absent."""
+        with ExitStack() as stack:
+            if hasattr(os, "mkfifo"):
+                stack.enter_context(mock.patch.object(os, "mkfifo"))
+                del os.mkfifo
+            module = runpy.run_path(__file__, run_name="_renovate_without_mkfifo")
+            cases = module["Negative"]
+            self.assertFalse(getattr(cases.test_read_past_the_deadline_is_an_error, "__unittest_skip__", False))
+            self.assertTrue(cases.test_fifo_config_is_refused_and_reader_is_reaped.__unittest_skip__)
+            cases("test_read_past_the_deadline_is_an_error").debug()
 
 
 class Boundary(unittest.TestCase):

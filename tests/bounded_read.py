@@ -2,11 +2,12 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Read UTF-8 within an explicit deadline and byte ceiling.
 
-After a kill attempt, a reader still awaiting an exit status at the end of
-synchronous cleanup is handed to one daemon. Only that daemon calls wait
-without a timeout, so it can reap the reader when the kernel finishes tearing
-it down. The daemon allows interpreter exit even if the reader never exits.
-A cleanup timeout or interrupt is propagated after the handoff.
+At most eight readers can be outstanding. Waiting for a reader slot and
+collecting child output each use the supplied deadline. A spawn failure
+returns the slot. After a kill attempt, a reader still awaiting an exit
+status at the end of synchronous cleanup is handed to one daemon, which
+blocks until it reaps the reader and then returns the slot. A cleanup
+timeout or interrupt is propagated after the handoff.
 """
 
 from __future__ import annotations
@@ -15,11 +16,13 @@ import errno
 import pathlib
 import subprocess
 import sys
-from threading import Thread
+from threading import BoundedSemaphore, Thread
 
 DEFAULT_DEADLINE_S = 10.0
 DEFAULT_MAX_BYTES = 1024 * 1024
 REAP_DEADLINE_S = 5.0
+MAX_OUTSTANDING_READERS = 8
+_READER_SLOTS = BoundedSemaphore(MAX_OUTSTANDING_READERS)
 
 # Child status 2 is a non-regular file, 3 is another OS error, and 4 is a value error.
 _READER = """\
@@ -80,7 +83,6 @@ def _reap_reader(reader: subprocess.Popen[bytes], path: pathlib.Path) -> None:
 
     A cleanup timeout raises TimeoutError with the PID. If the first wait was
     interrupted, KeyboardInterrupt takes precedence over a retry timeout.
-    Hand any reader still waiting for an exit status to one daemon.
     """
     try:
         try:
@@ -97,9 +99,12 @@ def _reap_reader(reader: subprocess.Popen[bytes], path: pathlib.Path) -> None:
         reader.communicate(timeout=REAP_DEADLINE_S)
     except subprocess.TimeoutExpired as error:
         raise TimeoutError(f"{path.name}: reader PID {reader.pid} cleanup exceeded {REAP_DEADLINE_S} s") from error
-    finally:
-        if reader.returncode is None:
-            Thread(target=reader.wait, daemon=True).start()
+
+
+def _wait_and_release_reader_slot(reader: subprocess.Popen[bytes]) -> None:
+    """Reap the reader in the daemon and return its slot after a successful wait."""
+    reader.wait()
+    _READER_SLOTS.release()
 
 
 def _communicate_reader(
@@ -149,18 +154,27 @@ def read_text_within(
     deadline_s: float = DEFAULT_DEADLINE_S,
     max_bytes: int = DEFAULT_MAX_BYTES,
 ) -> str:
-    """Return at most `max_bytes` of UTF-8 from `path`, with separate read and cleanup deadlines."""
+    """Read at most `max_bytes` of UTF-8 within separate admission, read and cleanup deadlines."""
     if max_bytes < 0:
         raise ValueError(f"max_bytes must be non-negative, got {max_bytes}")
     if "\x00" in str(path):
         raise ValueError(f"{path.name!r}: embedded null byte")
-    reader = subprocess.Popen(
-        [sys.executable, "-I", "-c", _READER, str(path), str(max_bytes + 1)],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        bufsize=0,
-    )
-    data, stderr = _communicate_reader(reader, path, deadline_s)
+    if not _READER_SLOTS.acquire(timeout=deadline_s):
+        raise TimeoutError(f"{path.name}: timed out waiting for a reader slot (limit {MAX_OUTSTANDING_READERS})")
+    reader = None
+    try:
+        reader = subprocess.Popen(
+            [sys.executable, "-I", "-c", _READER, str(path), str(max_bytes + 1)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            bufsize=0,
+        )
+        data, stderr = _communicate_reader(reader, path, deadline_s)
+    finally:
+        if reader is None or reader.returncode is not None:
+            _READER_SLOTS.release()
+        else:
+            Thread(target=_wait_and_release_reader_slot, args=(reader,), daemon=True).start()
     if reader.returncode != 0:
         _raise_reader_error(reader.returncode, stderr, path)
     if len(data) > max_bytes:

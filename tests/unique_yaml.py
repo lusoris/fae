@@ -4,9 +4,10 @@
 
 Check event limits while composing a single parse of the document.
 
-Known limits. Anchors, aliases and YAML 1.1 merge keys are refused. Plain
-untagged scalars must agree in tag and value between the configured PyYAML
-loader and the YAML 1.2 core schema. The configured loader preserves YAML 1.2
+Known limits. Anchors, aliases, the explicit non-specific tag `!` and YAML
+1.1 merge keys are refused. Plain untagged scalars must agree in tag and
+value between the configured PyYAML loader and the YAML 1.2 core schema.
+The configured loader preserves YAML 1.2
 boolean spellings, resolves signed leading-dot floats with an optional signed
 exponent, and treats untagged dates as strings. The schema used by GitHub
 Actions is unverified.
@@ -120,6 +121,8 @@ class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
             raise YAMLError(f"YAML aliases are unsupported at line {event.start_mark.line + 1}")
         if getattr(event, "anchor", None) is not None:
             raise YAMLError(f"YAML anchors are unsupported at line {event.start_mark.line + 1}")
+        if getattr(event, "tag", None) == "!":
+            raise YAMLError(f"explicit non-specific tag ! is unsupported at line {event.start_mark.line + 1}")
         if isinstance(event, (yaml.MappingStartEvent, yaml.SequenceStartEvent)):
             self._depth += 1
             if self._depth > MAX_DEPTH:

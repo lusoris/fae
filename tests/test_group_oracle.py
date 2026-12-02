@@ -180,7 +180,7 @@ class GroupOracleTest(unittest.TestCase):
                 self.assertEqual(group_faults(text, "bad.yml"), [f"bad.yml: {GROUP_TEMPLATE_FAULT}"])
 
     def test_repository_workflow_fallbacks_are_accepted(self) -> None:
-        """Accept the run-ID fallback in each of the four verbatim repository groups."""
+        """Match decoded live and comment-edited groups, and detect a changed decoded value."""
         verbatim_pairs = (
             ("codeql.yml", CODEQL_CONCURRENCY),
             ("reuse.yml", REUSE_CONCURRENCY),
@@ -190,8 +190,13 @@ class GroupOracleTest(unittest.TestCase):
         for filename, block in verbatim_pairs:
             with self.subTest(workflow=filename):
                 workflow_text = _read_workflow_text(WORKFLOWS / filename)
-                self.assertIn(block, workflow_text)
-                self.assertEqual(group_faults(workflow_text, filename), [])
+                comment_edit = workflow_text.replace("concurrency:\n", "concurrency:\n  # Edited comment.\n", 1)
+                expected_group = load_unique_yaml(block)["concurrency"]["group"]
+                different = block.replace("github.run_id", "GITHUB.RUN_ID", 1)
+                for text, matches_fixture in ((workflow_text, True), (comment_edit, True), (different, False)):
+                    actual_group = load_unique_yaml(text)["concurrency"]["group"]
+                    self.assertEqual(actual_group == expected_group, matches_fixture, actual_group)
+                    self.assertEqual(group_faults(text, filename), [])
 
     def test_repository_workflows_are_valid_unique_key_yaml(self) -> None:
         """Load every repository workflow with the shared loader and require a mapping."""
@@ -282,6 +287,18 @@ class GroupOracleTest(unittest.TestCase):
                 full_tag = tag if tag.startswith("!") else f"tag:yaml.org,2002:{tag}"
                 self.assertEqual(group_faults(f"v: {source}", "tag.yml"),
                                  [f"tag.yml: invalid YAML: unsupported YAML tag {full_tag!r}"])
+
+    def test_loader_refuses_explicit_non_specific_tags_on_all_nodes(self) -> None:
+        """Refuse explicit ! on scalar keys, scalar values, sequences and mappings."""
+        cases = (("{'010': first, ! 010: second}", 1), ("v:\n  ! plain", 2),
+                 ("v: ! [item]", 1), ("---\n! {v: item}", 2))
+        for source, line in cases:
+            with self.subTest(source=source):
+                with self.assertRaises(YAMLError) as raised:
+                    load_unique_yaml(source)
+                self.assertEqual(str(raised.exception), f"explicit non-specific tag ! is unsupported at line {line}")
+        self.assertEqual(load_unique_yaml("{'010': first, '011': second}"), {"010": "first", "011": "second"})
+        self.assertEqual(load_unique_yaml("v: ['!', !!str 010]"), {"v": ["!", "010"]})
 
     def test_plain_date_stays_a_string_without_changing_safe_loader_resolvers(self) -> None:
         """A fresh execution of the loader module preserves the base resolver table and leaves dates plain."""
@@ -428,6 +445,43 @@ class BoundedReadTest(unittest.TestCase):
         thread.join(timeout=5)
         self.assertFalse(thread.is_alive())
 
+    def test_outstanding_reader_bound_and_reaper_slot_reuse(self) -> None:
+        """Admit eight stalled readers, refuse the ninth, then reuse a reaped reader's slot."""
+        bound = 8
+        slots = threading.BoundedSemaphore(bound)
+        stalled = [self._stalled_reader() for _ in range(bound)]
+        for reader in stalled:
+            reader.wait.side_effect = [subprocess.TimeoutExpired("reader", 5)] * 2 + [1]
+        completed = self._stalled_reader()
+        completed.returncode = 0
+        completed.communicate.side_effect = None
+        completed.communicate.return_value = (b"ok", b"")
+        path = pathlib.Path("workflow.yml")
+        with (
+            mock.patch.object(bounded_read, "_READER_SLOTS", slots, create=True),
+            mock.patch.object(bounded_read, "Thread") as thread,
+            mock.patch.object(
+                subprocess, "Popen", side_effect=[*stalled, completed, OSError("planted spawn failure"), completed],
+            ) as popen,
+        ):
+            for _ in range(bound):
+                with self.assertRaises(TimeoutError) as raised:
+                    bounded_read.read_text_within(path, deadline_s=0)
+                self.assertEqual(str(raised.exception), "workflow.yml: reader PID 2468 cleanup exceeded 5.0 s")
+            self.assertEqual(thread.call_count, bound)
+            with self.assertRaises(TimeoutError) as raised:
+                bounded_read.read_text_within(path, deadline_s=0)
+            self.assertEqual(str(raised.exception), "workflow.yml: timed out waiting for a reader slot (limit 8)")
+            self.assertEqual(popen.call_count, bound)
+            handoff = thread.call_args_list[0].kwargs
+            handoff["target"](*handoff.get("args", ()))
+            self.assertEqual(bounded_read.read_text_within(path, deadline_s=0), "ok")
+            with self.assertRaises(OSError) as raised:
+                bounded_read.read_text_within(path, deadline_s=0)
+            self.assertEqual(str(raised.exception), "planted spawn failure")
+            self.assertEqual(bounded_read.read_text_within(path, deadline_s=0), "ok")
+            self.assertEqual(popen.call_count, bound + 3)
+
     def test_cleanup_retries_wait_after_a_timeout(self) -> None:
         """Kill before waiting, retry once, drain output, then report the original read timeout."""
         reader = self._stalled_reader()
@@ -441,9 +495,9 @@ class BoundedReadTest(unittest.TestCase):
 
         reader.wait.side_effect = wait
         threads = []
-        with self._late_threads(threads):
+        with self._late_threads(threads), mock.patch.object(subprocess, "Popen", return_value=reader):
             with self.assertRaises(TimeoutError) as raised:
-                bounded_read._communicate_reader(reader, pathlib.Path("workflow.yml"), 1)
+                bounded_read.read_text_within(pathlib.Path("workflow.yml"), deadline_s=1)
         self.assertEqual(str(raised.exception), "workflow.yml: read did not finish within 1 s")
         self.assertEqual(threads, [])
         deadline = bounded_read.REAP_DEADLINE_S
@@ -466,9 +520,9 @@ class BoundedReadTest(unittest.TestCase):
 
         reader.wait.side_effect = wait
         threads = []
-        with self._late_threads(threads):
+        with self._late_threads(threads), mock.patch.object(subprocess, "Popen", return_value=reader):
             with self.assertRaises(TimeoutError) as raised:
-                bounded_read._communicate_reader(reader, pathlib.Path("workflow.yml"), 1)
+                bounded_read.read_text_within(pathlib.Path("workflow.yml"), deadline_s=1)
             self._join_late_thread(threads)
         self.assertEqual(str(raised.exception), "workflow.yml: reader PID 2468 cleanup exceeded 5.0 s")
         reader.kill.assert_called_once_with()
@@ -488,16 +542,16 @@ class BoundedReadTest(unittest.TestCase):
             if timeout is not None:
                 raise subprocess.TimeoutExpired("reader", timeout)
             self.assertIsNot(threading.current_thread(), caller)
-            release.wait()
+            self.assertTrue(release.wait(timeout=5.0))
             reader.returncode = 1
             return reader.returncode
 
         reader.wait.side_effect = wait
         threads = []
-        with self._late_threads(threads):
+        with self._late_threads(threads), mock.patch.object(subprocess, "Popen", return_value=reader):
             try:
                 with self.assertRaises(TimeoutError) as raised:
-                    bounded_read._communicate_reader(reader, pathlib.Path("workflow.yml"), 1)
+                    bounded_read.read_text_within(pathlib.Path("workflow.yml"), deadline_s=1)
                 self.assertEqual(str(raised.exception), "workflow.yml: reader PID 2468 cleanup exceeded 5.0 s")
                 self.assertIsNone(reader.returncode)
             finally:
@@ -513,9 +567,9 @@ class BoundedReadTest(unittest.TestCase):
         interrupt = KeyboardInterrupt("cleanup wait")
         reader.wait.side_effect = [interrupt, subprocess.TimeoutExpired("reader", 5), 1]
         threads = []
-        with self._late_threads(threads):
+        with self._late_threads(threads), mock.patch.object(subprocess, "Popen", return_value=reader):
             with self.assertRaises(KeyboardInterrupt) as raised:
-                bounded_read._communicate_reader(reader, pathlib.Path("workflow.yml"), 1)
+                bounded_read.read_text_within(pathlib.Path("workflow.yml"), deadline_s=1)
             self._join_late_thread(threads)
         self.assertIs(raised.exception, interrupt)
         self.assertEqual(str(raised.exception), "cleanup wait")
