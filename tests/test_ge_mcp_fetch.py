@@ -128,7 +128,7 @@ class Fixture(unittest.TestCase):
         self.pin = make_pin(self.checkout)
         (self.root / "tools" / "ge_mcp").mkdir(parents=True)
         self.pin_file = self.root / "tools" / "ge_mcp" / "pin.json"
-        self.pin_file.write_text(json.dumps(self.pin, indent=2) + "\n", encoding="utf-8")
+        self.pin_file.write_bytes((json.dumps(self.pin, indent=2) + "\n").encode("utf-8"))
         (self.root / "tools" / "ge_mcp" / "requirements.txt").write_text("# lock\n", encoding="utf-8")
 
     def tearDown(self) -> None:
@@ -972,9 +972,18 @@ class Boundary(Fixture):
             return real(path, data, encoding=encoding, errors=errors, newline="\r\n")
 
         base = self.root / "lf"
+        case = Positive("test_main_check_and_pin")
         with mock.patch.object(pathlib.Path, "write_text", crlf):
             write_files(base)
             fetch.byte_policy(self.checkout, self.runner())
+            case.setUp()
+            try:
+                self.assertNotIn(b"\r\n", case.pin_file.read_bytes())
+                out = case.root / "new-pin.json"
+                fetch.cmd_pin(case.root, "v0.0.1", COMMIT, "2026-11-30", out, case.runner())
+                self.assertEqual(out.read_bytes(), case.pin_file.read_bytes())
+            finally:
+                case.tearDown()
         for rel, body in FILES.items():
             with self.subTest(file=rel):
                 self.assertEqual((base / rel).read_bytes(), body.encode("utf-8"))

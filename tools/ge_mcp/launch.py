@@ -42,7 +42,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterator, Mapping
-from pathlib import Path
+from pathlib import Path, PurePath
 from types import ModuleType
 
 HERE = Path(__file__).resolve().parent
@@ -314,13 +314,14 @@ def exclusive_lock(
         os.close(fd)
 
 
-def home_pattern(home: Path) -> re.Pattern[str]:
-    """Match the home folder in Linux form and in Wine drive form (Z:\\... or z:/...)."""
+def home_pattern(home: PurePath) -> re.Pattern[str]:
+    """Match the home folder in Linux, Windows or Wine form, on any drive letter, raw or backslash-escaped."""
     parts = [part for part in home.parts if part not in ("/", "\\", home.anchor)]
     if not parts:
         return NEVER
-    body = r"[\\/]" + r"[\\/]".join(re.escape(part) for part in parts)
-    return re.compile(r"(?:[Zz]:)?" + body + r"(?![A-Za-z0-9_])", re.IGNORECASE)
+    sep = r"(?:\\\\|[\\/])"
+    body = sep + sep.join(re.escape(part) for part in parts)
+    return re.compile(r"(?:(?<![A-Za-z0-9_])[A-Za-z]:)?" + body + r"(?![A-Za-z0-9_])", re.IGNORECASE)
 
 
 def mask(text: str, home_re: re.Pattern[str]) -> str:

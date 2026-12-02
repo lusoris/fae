@@ -152,6 +152,30 @@ class NoStateAfterRun(Units):
         return super().__call__(argv, cwd, timeout)
 
 
+class _UnexpectedSigterm(BaseException):
+    """Raised by the test-owned SIGTERM handler when _sigterm_guard is not active."""
+
+
+class SigtermOnCleanup(Units):
+    """systemd-run starts the unit; the first cleanup query inside an except handler sends SIGTERM."""
+
+    def __init__(self) -> None:
+        """Start with no cleanup signal sent yet."""
+        super().__init__()
+        self.signal_index: int | None = None
+
+    def __call__(self, argv, cwd, timeout):
+        """Answer as Units, and send SIGTERM on the first is-active after systemd-run during cleanup."""
+        started = any(call[0][0] == "systemd-run" for call in self.calls)
+        answer = super().__call__(argv, cwd, timeout)
+        if (started and self.signal_index is None
+                and argv[:3] == ["systemctl", "--user", "is-active"]
+                and sys.exc_info()[1] is not None):
+            self.signal_index = len(self.calls) - 1
+            os.kill(os.getpid(), signal.SIGTERM)
+        return answer
+
+
 class Sleeper:
     """Fake sleep and clock: each sleep moves the clock; call number ``at`` appends ``line`` to the log.
 
@@ -750,6 +774,14 @@ class FailedStart(Fixture):
         self.assertEqual(run.heads()[-2:], ["systemctl --user stop", "systemctl --user is-active"])
         self.assertFalse(run.active)
 
+    def assert_terminated_report(self, rc: int, report: dict) -> None:
+        """A SIGTERM start exits 143 with one error line naming the termination and the stop outcome."""
+        self.assertEqual(rc, 143)
+        self.assertFalse(report["ok"])
+        self.assertNotIn("\n", report["error"])
+        self.assertIn("terminated", report["error"])
+        self.assertIn(f"{editor.UNIT} stopped", report["error"])
+
     def test_sigterm_during_wait_stops_the_unit(self) -> None:
         """SIGTERM during the wait stops the unit, restores the handler and exits 143 with a one-line refusal."""
         if os.name == "nt" or not hasattr(signal, "SIGTERM"):
@@ -769,11 +801,7 @@ class FailedStart(Fixture):
         rc, report = self.start(run, Sleeper(self.log, NEW_ARMED, then=lambda: os.kill(os.getpid(), signal.SIGTERM)))
         self.assertEqual(signal.getsignal(signal.SIGTERM), before)
         self.assertEqual(prior_calls, [])
-        self.assertEqual(rc, 143)
-        self.assertFalse(report["ok"])
-        self.assertNotIn("\n", report["error"])
-        self.assertIn("terminated", report["error"])
-        self.assertIn(f"{editor.UNIT} stopped", report["error"])
+        self.assert_terminated_report(rc, report)
         self.assertEqual(run.heads()[-2:], ["systemctl --user stop", "systemctl --user is-active"])
         self.assertFalse(run.active)
 
@@ -801,6 +829,64 @@ class FailedStart(Fixture):
         self.assertFalse(thread.is_alive())
         self.assertEqual(worker_rc, [0])
         self.assertEqual(signal.getsignal(signal.SIGTERM), before)
+
+    def _install_test_sigterm(self):
+        """Install a test-owned SIGTERM handler that raises _UnexpectedSigterm; restore the original on cleanup."""
+        if os.name == "nt" or not hasattr(signal, "SIGTERM"):
+            self.skipTest("POSIX SIGTERM self-delivery needs a POSIX host")
+        saved = signal.getsignal(signal.SIGTERM)
+        self.addCleanup(signal.signal, signal.SIGTERM, saved)
+
+        def on_unexpected_sigterm(_signum: int, _frame: object) -> None:
+            """Fail the test rather than letting default SIGTERM kill the runner."""
+            raise _UnexpectedSigterm("SIGTERM reached the caller's handler during cleanup")
+
+        signal.signal(signal.SIGTERM, on_unexpected_sigterm)
+        return signal.getsignal(signal.SIGTERM)
+
+    def test_sigterm_during_cleanup_is_deferred_until_the_stop(self) -> None:
+        """SIGTERM during failed-start cleanup waits until stop ran, restores the handler and exits 143."""
+        before = self._install_test_sigterm()
+        self.install()
+        run = SigtermOnCleanup()
+        rc, report = self.start(run, Sleeper())
+        self.assertEqual(signal.getsignal(signal.SIGTERM), before)
+        self.assert_terminated_report(rc, report)
+        self.assertIsNotNone(run.signal_index)
+        self.assertEqual(run.heads()[run.signal_index + 1:], ["systemctl --user stop", "systemctl --user is-active"])
+        self.assertFalse(run.active)
+
+    def test_sigterm_during_interrupt_cleanup_chains_terminated(self) -> None:
+        """SIGTERM during Ctrl-C cleanup stops the unit and raises Terminated chained from KeyboardInterrupt."""
+        if self.no_symlink is not None:
+            self.skipTest(self.no_symlink)
+        before = self._install_test_sigterm()
+        self.install()
+
+        def interrupt() -> None:
+            """Stand in for Ctrl-C while start waits for the armed line."""
+            raise KeyboardInterrupt
+
+        run = SigtermOnCleanup()
+        sleeper = Sleeper(self.log, NEW_ARMED, then=interrupt)
+        args = editor.parse_args(["start", "--scene", str(self.scene), "--wait", "10"])
+        ctx = {"environ": self.env, "root": self.root, "run": run, "sleep": sleeper,
+               "clock": sleeper.clock, "home": self.home, "runtime": self.runtime}
+        with mock.patch.object(editor.shutil, "which", side_effect=WHICH.get), \
+                self.assertRaises(editor.Terminated) as caught:
+            editor.dispatch(args, ctx)
+        self.assertEqual(signal.getsignal(signal.SIGTERM), before)
+        self.assertIsInstance(caught.exception.__cause__, KeyboardInterrupt)
+        self.assertEqual(caught.exception.outcome, f"{editor.UNIT} stopped")
+        self.assertIsNotNone(run.signal_index)
+        self.assertIn("systemctl --user stop", run.heads()[run.signal_index + 1:])
+        self.assertFalse(run.active)
+        run2 = SigtermOnCleanup()
+        rc, report = self.start(run2, Sleeper(self.log, NEW_ARMED, then=lambda: os.kill(os.getpid(), signal.SIGTERM)))
+        self.assertEqual((rc, signal.getsignal(signal.SIGTERM)), (143, before))
+        self.assertIn(f"{editor.UNIT} stopped", report["error"])
+        self.assertIn("systemctl --user stop", run2.heads()[run2.signal_index + 1:])
+        self.assertFalse(run2.active)
 
 
 class Lifecycle(Fixture):

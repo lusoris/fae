@@ -92,10 +92,13 @@ every MCP client, because the server enforces it.
      failed start stops the unit again and names that outcome
      (`test_timeout_stops_the_unit`,
      `test_script_change_during_start_stops_the_unit`). An interrupted or
-     terminated start stops the unit too, exiting 143 on `SIGTERM`
+     terminated start stops the unit too, exiting 143 on `SIGTERM`, and a
+     `SIGTERM` during the cleanup waits until the stop request was sent
      (`test_interrupt_during_wait_stops_the_unit`,
      `test_interrupt_after_arm_before_pin_check_stops_the_unit`,
      `test_sigterm_during_wait_stops_the_unit`,
+     `test_sigterm_during_cleanup_is_deferred_until_the_stop`,
+     `test_sigterm_during_interrupt_cleanup_chains_terminated`,
      `test_sigterm_handler_restored_after_success`). An armed line from
      a unit that already exited is a failed start
      (`test_armed_line_from_an_exited_unit_is_refused`). When the cleanup
@@ -200,18 +203,24 @@ On Python 3.10 the probe takes exception groups from the
 
 The report masks the home folder and Steam ids in `problems`,
 `result_text` and the echoed `arguments`, keys and integer SteamID64s
-included, in Linux and in Wine drive form
-(`test_main_masks_the_echoed_arguments`, `test_mask_json_steam_id_int`).
+included, in Linux form and with any drive letter in raw or
+backslash-escaped Windows or Wine form
+(`test_main_masks_the_echoed_arguments`,
+`test_mask_home_in_escaped_windows_form`, `test_mask_json_steam_id_int`).
 
 ## 5. Allow-list
 
 The 15 tools come from `ALLOW` in [launch.py](launch.py); the "group" column
 is the upstream module under `ge_mcp/tools/`. Every text result and every
 error message is masked before it leaves the server: the home folder becomes
-`~`, in Linux and Wine drive form, and the three textual Steam id forms —
+`~`, in Linux form and with any drive letter in raw or backslash-escaped
+Windows or Wine form, and the three textual Steam id forms —
 SteamID64 (`\b7656119\d{10}\b`), Steam2 (`\bSTEAM_[0-5]:[01]:\d+\b`) and
 Steam3 (`\[U:1:\d+\]`) — become `<steam-id>`
-(`test_mask_home_forms_and_steam_id`, `test_mask_steam_id_non_matches_unchanged`,
+(`test_mask_home_forms_and_steam_id`,
+`test_mask_home_in_escaped_windows_form`,
+`test_mask_escaped_form_non_matches_unchanged`,
+`test_mask_steam_id_non_matches_unchanged`,
 `test_masked_error_hides_home`). JSON masking (`launch.mask_json`) also
 replaces an integer (not a `bool`) whose decimal text matches SteamID64 with
 `"<steam-id>"` (`test_mask_json_steam_id_int`). A bare 32-bit account number

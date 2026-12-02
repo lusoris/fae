@@ -16,8 +16,9 @@ scene inside this checkout, then waits for a fresh ``[GE-MCP] bridge
 armed`` line with the update loop playing. Before the unit starts, the
 previous ``editor_log.txt`` moves to ``editor_log.fae-prev.txt``, so every
 armed line read after that comes from this start. A failed, interrupted or
-terminated start stops the unit again. ``stop`` stops the unit; ``status`` reports the unit, the
-installed scripts and the last armed line. ``install``, ``start`` and
+terminated start stops the unit again, and a SIGTERM during that cleanup
+waits until the stop request was sent. ``stop`` stops the unit; ``status``
+reports the unit, the installed scripts and the last armed line. ``install``, ``start`` and
 ``stop`` take one lifecycle lock per user (``fae-giants-editor.lock`` in
 ``/run/user/<uid>``) and refuse while another holds it or without that
 folder.
@@ -95,7 +96,7 @@ class EditorError(Exception):
 
 
 class Terminated(BaseException):
-    """SIGTERM arrived while start waited for the unit; outcome holds the stop result."""
+    """SIGTERM arrived during start or its cleanup; outcome holds the stop result."""
 
     outcome: str = ""
 
@@ -431,23 +432,47 @@ def start_plan(environ: Mapping[str, str], root: Path, scene_raw: str, home: Pat
     }
 
 
-def _on_sigterm(_signum: int, _frame: object) -> None:
-    """Turn SIGTERM into Terminated so cmd_start stops the unit."""
-    raise Terminated("editor start terminated by SIGTERM")
+class _SigtermState:
+    """State of one active _sigterm_guard block: defer cleanup signals until stop ran."""
+
+    defer: bool = False
+    received: bool = False
 
 
 @contextlib.contextmanager
-def _sigterm_guard() -> Iterator[None]:
-    """Raise Terminated on SIGTERM in the main thread and restore the previous handler."""
+def _sigterm_guard() -> Iterator[_SigtermState]:
+    """Raise Terminated on SIGTERM in the main thread (or record it while deferred) and restore after."""
+    state = _SigtermState()
     sig = getattr(signal, "SIGTERM", None) if threading.current_thread() is threading.main_thread() else None
     previous = signal.getsignal(sig) if sig is not None else None
+
+    def on_sigterm(_signum: int, _frame: object) -> None:
+        """Record a deferred SIGTERM during cleanup, else raise Terminated."""
+        if state.defer:
+            state.received = True
+            return
+        raise Terminated("editor start terminated by SIGTERM")
+
     try:
         if sig is not None:
-            signal.signal(sig, _on_sigterm)
-        yield
+            signal.signal(sig, on_sigterm)
+        yield state
     finally:
         if sig is not None:
             signal.signal(sig, signal.SIG_DFL if previous is None else previous)
+
+
+def _cleanup(run: Runner, root: Path, guard: _SigtermState, exc: BaseException) -> str:
+    """Stop the unit with SIGTERM deferred; raise Terminated if SIGTERM arrived during cleanup."""
+    guard.defer = True
+    outcome = stop_after_failure(run, root)
+    if isinstance(exc, Terminated):
+        exc.outcome = outcome
+    elif guard.received:
+        term = Terminated("editor start terminated by SIGTERM")
+        term.outcome = outcome
+        raise term from exc
+    return outcome
 
 
 def cmd_start(args: argparse.Namespace, ctx: Mapping[str, object]) -> dict:
@@ -467,8 +492,8 @@ def cmd_start(args: argparse.Namespace, ctx: Mapping[str, object]) -> dict:
             raise EditorError(f"{UNIT} is already running; pass --restart to stop it first")
         stop_unit(run, root)
     log = rotate_log(plan["appdata"])
-    try:
-        with _sigterm_guard():
+    with _sigterm_guard() as guard:
+        try:
             rc, _, err = systemctl(run, unit_argv(plan, environ), root)
             if rc != 0:
                 raise EditorError(f"systemd-run failed (rc {rc}): {err.strip()[:200]}")
@@ -476,13 +501,12 @@ def cmd_start(args: argparse.Namespace, ctx: Mapping[str, object]) -> dict:
             after = installed_state(plan["appdata"], ctx["pin"])
             if after != INSTALLED:
                 raise EditorError(f"editor scripts changed during the start ({after})")
-    except (EditorError, fetch.FetchError, OSError) as exc:
-        raise EditorError(f"{exc}; {stop_after_failure(run, root)}") from exc
-    except BaseException as exc:
-        outcome = stop_after_failure(run, root)
-        if isinstance(exc, Terminated):
-            exc.outcome = outcome
-        raise
+        except (EditorError, fetch.FetchError, OSError) as exc:
+            outcome = _cleanup(run, root, guard, exc)
+            raise EditorError(f"{exc}; {outcome}") from exc
+        except BaseException as exc:
+            _cleanup(run, root, guard, exc)
+            raise
     return {"unit": UNIT, "scene": str(plan["scene"]), "armed": armed}
 
 

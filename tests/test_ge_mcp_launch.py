@@ -424,6 +424,40 @@ class Positive(Fixture):
         self.assertEqual(launch.mask("player STEAM_0:1:52345 joined.", home_re), "player <steam-id> joined.")
         self.assertEqual(launch.mask("account [U:1:104691] active.", home_re), "account <steam-id> active.")
 
+    def test_mask_home_in_escaped_windows_form(self) -> None:
+        """mask hides escaped OSError filenames and raw drive paths on C:, D: or Z:, taking the drive with ~."""
+        win_home = pathlib.PureWindowsPath(r"C:\Users\renée")
+        win_re = launch.home_pattern(win_home)
+        win_err = str(OSError(3, "The system cannot find the path specified", r"C:\Users\renée\AppData"))
+        win_masked = launch.mask(win_err, win_re)
+        self.assertNotIn("renée", win_masked)
+        self.assertNotIn(r"Users\\renée", win_masked)
+        self.assertNotIn("C:", win_masked)
+        self.assertIn(r"'~\\AppData'", win_masked)
+        self.assertEqual(launch.mask(r"D:\Users\renée\AppData", win_re), r"~\AppData")
+        linux_re = launch.home_pattern(pathlib.Path("/home/renée"))
+        wine_err = str(OSError(2, "No such file", r"Z:\home\renée\x"))
+        wine_masked = launch.mask(wine_err, linux_re)
+        self.assertNotIn("renée", wine_masked)
+        self.assertNotIn(r"home\\renée", wine_masked)
+        self.assertNotIn("Z:", wine_masked)
+        self.assertIn(r"'~\\x'", wine_masked)
+
+    def test_mask_escaped_form_non_matches_unchanged(self) -> None:
+        """Escaped paths with a longer leaf name or another user, and scheme prefixes, keep non-home text intact."""
+        home_re = launch.home_pattern(pathlib.PureWindowsPath(r"C:\Users\renée"))
+        samples = (
+            r"C:\\Users\\renéex",
+            str(OSError(3, "The system cannot find the path specified", r"C:\Users\renéex\AppData")),
+            r"C:\\Users\\other",
+            str(OSError(3, "The system cannot find the path specified", r"C:\Users\other\AppData")),
+        )
+        for sample in samples:
+            with self.subTest(sample=sample):
+                self.assertEqual(launch.mask(sample, home_re), sample)
+        linux_re = launch.home_pattern(pathlib.Path("/home/renée"))
+        self.assertEqual(launch.mask("scene:/home/renée/map.i3d", linux_re), "scene:~/map.i3d")
+
     def test_wine_path_and_shot_bridge_rewrite(self) -> None:
         """wine_path picks the longest matching drive; shot_bridge rewrites under Wine and leaves native unchanged."""
         shot = self.appdata / "mcp_shot.png"
