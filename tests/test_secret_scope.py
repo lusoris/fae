@@ -711,6 +711,16 @@ class GitleaksReplayTests(unittest.TestCase):
 class SecretsWorkflowTests(unittest.TestCase):
     """Checks that .github/workflows/secrets.yml enforces draft guards, runner, expiry and scope before gitleaks."""
 
+    def _assert_planted_faults(self, base: str, branches: list[str], cases) -> None:
+        """Assert each case changes the workflow and reports the expected fault count and tokens."""
+        for label, mutated, tokens in cases:
+            with self.subTest(case=label):
+                self.assertNotEqual(mutated, base)
+                faults = secrets_workflow_faults(mutated, branches)
+                self.assertEqual(len(faults), len(tokens), faults)
+                for token in tokens:
+                    self.assertTrue(any(token in fault for fault in faults), faults)
+
     def test_repository_secrets_workflow_enforces_expiry_before_scan(self) -> None:
         """The repository secrets.yml passes trigger, pin, runner, draft-stop, checksum and step-ordering checks."""
         branches, _ = ruleset_targets(json.loads(RULESET.read_text(encoding="utf-8")))
@@ -745,21 +755,16 @@ class SecretsWorkflowTests(unittest.TestCase):
         checkout_fault = "checkout step must set fetch-depth: 0 and persist-credentials: false"
         install_fault = "install step must fetch v8.30.1 archive and checksums, verify sha256sum -c and set PATH"
         mutations = (
-            ("missing_scope_step", base.replace(scope_block, ""), scope_fault),
+            ("missing_scope_step", base.replace(scope_block, ""), (scope_fault,)),
             ("disabled_require_env", base.replace("FAE_REQUIRE_GITLEAKS: '1'", "FAE_REQUIRE_GITLEAKS: '0'"),
-             scope_fault),
-            ("shallow_checkout", base.replace("fetch-depth: 0", "fetch-depth: 1"), checkout_fault),
+             (scope_fault,)),
+            ("shallow_checkout", base.replace("fetch-depth: 0", "fetch-depth: 1"), (checkout_fault,)),
             ("persisted_credentials", base.replace("persist-credentials: false", "persist-credentials: true"),
-             checkout_fault),
-            ("missing_sha256sum", base.replace("sha256sum -c", "true"), install_fault),
-            ("scan_before_scope", swapped, "step order must be checkout < install < scope < scan, got (1, 2, 4, 3)"),
+             (checkout_fault,)),
+            ("missing_sha256sum", base.replace("sha256sum -c", "true"), (install_fault,)),
+            ("scan_before_scope", swapped, ("step order must be checkout < install < scope < scan, got (1, 2, 4, 3)",)),
         )
-        for label, mutated, token in mutations:
-            with self.subTest(case=label):
-                self.assertNotEqual(mutated, base)
-                faults = secrets_workflow_faults(mutated, branches)
-                self.assertEqual(len(faults), 1, faults)
-                self.assertTrue(any(token in fault for fault in faults), faults)
+        self._assert_planted_faults(base, branches, mutations)
         steps = workflow_steps(base.splitlines())
         self.assertEqual(len(steps), 5)
         self.assertEqual(
@@ -812,13 +817,7 @@ class SecretsWorkflowTests(unittest.TestCase):
             guarded = f"      - name: {name}\n        if: github.event.pull_request.draft != true\n"
             cases.append((f"missing_guard_step_{index}", base.replace(guarded, f"      - name: {name}\n", 1),
                           (f"steps[{index}]",)))
-        for label, mutated, expected in cases:
-            with self.subTest(case=label):
-                self.assertNotEqual(mutated, base)
-                faults = secrets_workflow_faults(mutated, branches)
-                self.assertEqual(len(faults), len(expected), faults)
-                for token in expected:
-                    self.assertTrue(any(token in fault for fault in faults), faults)
+        self._assert_planted_faults(base, branches, cases)
 
     def test_secrets_workflow_refuses_inverted_or_bypassed_draft_conditions(self) -> None:
         """An inverted `draft != true` stop condition, empty/excess steps or duplicate/commented tokens fail."""
@@ -846,16 +845,12 @@ class SecretsWorkflowTests(unittest.TestCase):
         )
         commented_exit = base.replace("          exit 1\n", "          # exit 1\n", 1)
         stop_token = "steps[0] must be 'Stop on a draft pull request'"
-        for label, mutated, token in (
-            ("dup_stop_if", dup_stop_if, stop_token),
-            ("dup_later_if", dup_later_if, "steps[4] must carry"),
-            ("commented_exit", commented_exit, stop_token),
-        ):
-            with self.subTest(case=label):
-                self.assertNotEqual(mutated, base)
-                faults = secrets_workflow_faults(mutated, branches)
-                self.assertEqual(len(faults), 1, faults)
-                self.assertTrue(any(token in fault for fault in faults), faults)
+        cases = (
+            ("dup_stop_if", dup_stop_if, (stop_token,)),
+            ("dup_later_if", dup_later_if, ("steps[4] must carry",)),
+            ("commented_exit", commented_exit, (stop_token,)),
+        )
+        self._assert_planted_faults(base, branches, cases)
         self.assertEqual(draft_step_faults([]), ["secrets.yml: missing draft pull request stop step at steps[0]"])
         with self.assertRaises(ValueError):
             draft_step_faults(["      - name: x"] * (MAX_KEYS + 1))
