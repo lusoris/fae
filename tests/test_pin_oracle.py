@@ -39,9 +39,16 @@ except ModuleNotFoundError:  # pragma: no cover
 
 Reader = Callable[[str, str], tuple[list[str], int]]
 
-MISSING_YAML = "PyYAML is required to run the workflow pin oracle tests"
+REQUIREMENTS_TEST = test_workflow_pins.ROOT / "requirements-test.txt"
+MISSING_YAML = (
+    "PyYAML is required to run the workflow pin oracle tests; install it in an active virtual environment with "
+    "`python3 -m pip install --require-hashes -r requirements-test.txt` or from a distribution package"
+)
 MAX_NODES = 10_000
 MAX_TEXTS = 50_000
+MAX_REQ_LINES = 1_000
+PINNED_PYYAML = re.compile(r"^pyyaml==[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?(?:\.post[0-9]+)?$")
+SHA256_HASH = re.compile(r"^--hash=sha256:[0-9a-f]{64}$")
 PINNED_STEP = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
 ANCHOR_STEP = f"      - name: &uk uses\n        uses: actions/checkout@{PIN}  # v7.0.1\n"
 
@@ -167,6 +174,56 @@ def disagreements(texts: Iterable[str], read: Reader = pin_faults) -> list[str]:
         if not reader_faults and oracle_faults(text):
             found.append(text)
     return found
+
+
+def _requirement_entries(lines: list[str]) -> tuple[list[list[str]], list[str]]:
+    """Group `lines` into tokenized requirement entries, refusing comments or blanks inside continuations."""
+    entries: list[list[str]] = []
+    faults: list[str] = []
+    parts: list[str] = []
+    for number, raw in enumerate(lines, start=1):
+        stripped = raw.strip()
+        if not parts and not stripped:
+            continue
+        if not parts and stripped.startswith("#"):
+            if raw.rstrip().endswith("\\"):
+                faults.append(f"line {number}: comment ends with continuation backslash")
+            continue
+        continued = raw.endswith("\\")
+        body = raw[:-1] if continued else raw
+        if not body.strip() or "#" in raw or "\\" in body:
+            faults.append(f"line {number}: invalid continuation, comment, or backslash in requirement")
+            parts = []
+            continue
+        parts.append(body)
+        if not continued:
+            entries.append("".join(parts).split())
+            parts = []
+    if parts:
+        faults.append("dangling continuation backslash at end of text")
+    return entries, faults
+
+
+def requirement_faults(text: str) -> list[str]:
+    """Return faults if `text` does not pin `pyyaml==<version>` as its sole requirement with `sha256` hashes."""
+    lines = text.splitlines()
+    if len(lines) > MAX_REQ_LINES:
+        return [f"requirements text exceeds {MAX_REQ_LINES} lines"]
+    entries, faults = _requirement_entries(lines)
+    if len(entries) != 1:
+        faults.append(f"expected exactly 1 requirement, found {len(entries)}")
+        return faults
+    spec, *hashes = entries[0]
+    if len(hashes) > MAX_REQ_LINES:
+        return [*faults, f"hash options exceed {MAX_REQ_LINES}"]
+    if not PINNED_PYYAML.fullmatch(spec):
+        faults.append(f"expected exact pyyaml==<version> pin, got {spec!r}")
+    if not hashes:
+        faults.append(f"{spec} carries no --hash=sha256:<64 hex>")
+    for item in hashes:
+        if not SHA256_HASH.fullmatch(item):
+            faults.append(f"invalid hash option: {item!r}")
+    return faults
 
 
 def _wrap_workflow(step_block: str, first_step: str = ANCHOR_STEP) -> str:
@@ -427,6 +484,54 @@ class PinOracleTest(unittest.TestCase):
         with mock.patch.object(sys.modules[__name__], "yaml", None):
             self.assertEqual(_missing_yaml_outcome(PinOracleTest.setUpClass), MISSING_YAML)
             self.assertEqual(_missing_yaml_outcome(lambda: yaml_uses("on: push\n")), MISSING_YAML)
+
+    def test_requirements_test_pins_pyyaml_with_sha256_hashes(self) -> None:
+        """`requirements-test.txt` holds one exact `pyyaml==<version>` pin with `sha256` hashes."""
+        self.assertTrue(REQUIREMENTS_TEST.is_file(), "requirements-test.txt is missing")
+        self.assertEqual(requirement_faults(REQUIREMENTS_TEST.read_text(encoding="utf-8")), [])
+        self.assertEqual(requirement_faults(f"pyyaml==6.0.4 --hash=sha256:{'a' * 64}\n"), [])
+
+    def test_requirement_faults_refuses_unhashed_or_unpinned_inputs(self) -> None:
+        """`requirement_faults` refuses missing hashes, `>=` ranges, extra packages, and bad continuations."""
+        digest = "0" * 64
+        bad_inputs = (
+            "",
+            "# comment only\n",
+            "pyyaml==6.0.4\n",
+            "pyyaml>=6\n",
+            f"pyyaml>=6 --hash=sha256:{digest}\n",
+            f"pyyaml~=6.0 --hash=sha256:{digest}\n",
+            f"pyyaml==6.* --hash=sha256:{digest}\n",
+            f"pyyaml===6.0.4 --hash=sha256:{digest}\n",
+            f"requests==2.32.0 --hash=sha256:{digest}\n",
+            f"pyyaml==6.0.4 --hash=sha256:{digest}\nrequests==2.32.0 --hash=sha256:{digest}\n",
+            f"--index-url https://example.invalid/simple\npyyaml==6.0.4 --hash=sha256:{digest}\n",
+            f"pyyaml==6.0.4 --hash=sha256:{'0' * 63}\n",
+            f"pyyaml==6.0.4 --hash=sha256:{'0' * 65}\n",
+            f"pyyaml==6.0.4 --hash=sha256:{'A' * 64}\n",
+            f"pyyaml==6.0.4 --hash=sha256:{'0' * 63}g\n",
+            f"pyyaml==6.0.4 --hash=sha512:{digest}\n",
+            f"# comment \\\npyyaml==6.0.4 --hash=sha256:{digest}\n",
+            f"pyyaml==6.0.4 \\\n# comment\n    --hash=sha256:{digest}\n",
+            f"pyyaml==6.0.4 \\\n\n    --hash=sha256:{digest}\n",
+            f"pyyaml==6.0.4\\\n--hash=sha256:{digest}\n",
+            f"pyyaml==6.0.4 \\ \n    --hash=sha256:{digest}\n",
+            f"pyyaml==6.0.4 --hash=sha256:{digest} \\\n",
+        )
+        for bad in bad_inputs:
+            with self.subTest(bad=bad):
+                self.assertTrue(requirement_faults(bad), f"accepted invalid requirement text: {bad!r}")
+
+    def test_missing_yaml_names_requirements_test(self) -> None:
+        """`MISSING_YAML` names `requirements-test.txt` and the hash-checked install command; line bounds hold."""
+        self.assertIn("requirements-test.txt", MISSING_YAML)
+        self.assertIn("python3 -m pip install --require-hashes -r requirements-test.txt", MISSING_YAML)
+        at_bound = "# header\n" * (MAX_REQ_LINES - 1) + f"pyyaml==6.0.4 --hash=sha256:{'0' * 64}\n"
+        self.assertEqual(requirement_faults(at_bound), [])
+        self.assertTrue(requirement_faults("# extra\n" + at_bound))
+        many_hashes = " ".join(f"--hash=sha256:{'0' * 64}" for _ in range(MAX_REQ_LINES))
+        self.assertEqual(requirement_faults(f"pyyaml==6.0.4 {many_hashes}\n"), [])
+        self.assertTrue(requirement_faults(f"pyyaml==6.0.4 {many_hashes} --hash=sha256:{'0' * 64}\n"))
 
 
 if __name__ == "__main__":
