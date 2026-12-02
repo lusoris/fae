@@ -135,9 +135,38 @@ class Positive(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn(HEAD[:12], out)
 
-    def test_verify_all_line_naming_compile_context_uses_first_key(self) -> None:
-        """A verify-all line mentioning compile-context binds to verify-all while a separate item covers contexts."""
-        items = default_items(f" (rc 0 at {HEAD[:7]}; compile-context verify included)")
+    def test_other_items_naming_verify_all_pass(self) -> None:
+        """HISS and agent-context items naming make verify-all pass without a commit SHA."""
+        items = default_items()
+        items[1] = (
+            "- [x] No new HISS / NASA Power-of-10 infractions (functions $\\le 60$ LOC): "
+            f"the audit inside `{pr_body.VERIFY_ALL_KEY}` reports no new finding."
+        )
+        items[3] = (
+            "- [x] Agent contexts in sync: `standardsctl compile-context --verify` "
+            f"(run inside `{pr_body.VERIFY_ALL_KEY}`)"
+        )
+        code, out, err = run_body(make_body(items=items))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out, f"pr-body: ok (head {HEAD[:12]})\n")
+        self.assertEqual(err, "")
+
+    def test_stems_match_case_and_whitespace_insensitively(self) -> None:
+        """Checklist stems match case-insensitively after collapsing whitespace runs."""
+        items = default_items()
+        items[0] = (
+            f"- [x] local  VERIFICATION passed: `{pr_body.VERIFY_ALL_KEY}` "
+            f"(rc 0 at {HEAD[:7]})"
+        )
+        items[1] = "- [x] No new HISS / NASA Power-of-10 infractions (functions <= 60 LOC)"
+        code, _, err = run_body(make_body(items=items))
+        self.assertEqual(code, 0, err)
+
+    def test_verify_all_line_naming_compile_context_stays_verify_all(self) -> None:
+        """A verify-all line mentioning Agent contexts in sync stays grouped by leading stem."""
+        items = default_items(
+            f" (rc 0 at {HEAD[:7]}; Agent contexts in sync via compile-context)"
+        )
         code, _, err = run_body(make_body(items=items))
         self.assertEqual(code, 0, err)
 
@@ -175,8 +204,33 @@ class Negative(unittest.TestCase):
         self.assertEqual(out, "")
         self.assertIn("Description", err)
         self.assertIn("Pre-Merge Verification Checklist", err)
-        for _, name in pr_body.ITEMS:
-            self.assertIn(f"checklist item {name} is missing", err)
+        _, items = pr_body.parse_template(pr_body.DEFAULT_TEMPLATE)
+        for item in items:
+            self.assertIn(f"checklist item {item.stem} is missing", err)
+
+    def test_missing_hiss_item_is_found_when_verify_all_line_names_hiss(self) -> None:
+        """Omitting the HISS line fails naming the HISS stem even when verify-all mentions HISS."""
+        items = default_items(
+            f" (rc 0 at {HEAD[:7]}; No new HISS / NASA Power-of-10 infractions)"
+        )
+        del items[1]
+        code, _, err = run_body(make_body(items=items))
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "checklist item No new HISS / NASA Power-of-10 infractions is missing",
+            err,
+        )
+
+    def test_stem_mid_line_does_not_satisfy_missing_item(self) -> None:
+        """A checklist stem appearing mid-line rather than at the start never matches that item."""
+        items = default_items()
+        items[1] = "- [x] Follow-up check: No new HISS / NASA Power-of-10 infractions"
+        code, _, err = run_body(make_body(items=items))
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "checklist item No new HISS / NASA Power-of-10 infractions is missing",
+            err,
+        )
 
     def test_stale_verify_all_commit_fails(self) -> None:
         """A verify-all line naming a non-head commit fails naming the stale token and 12-char head."""
@@ -218,7 +272,10 @@ class Negative(unittest.TestCase):
         items[2] = "- [ ] 3D Tests included (Positive, Negative, Boundary) for public APIs"
         code, _, err = run_body(make_body(items=items))
         self.assertEqual(code, 1)
-        self.assertIn("checklist item 3D tests is not ticked; tick it or state n/a: <reason>", err)
+        self.assertIn(
+            "checklist item 3D Tests included is not ticked; tick it or state n/a: <reason>",
+            err,
+        )
 
     def test_unticked_item_with_empty_na_or_embedded_na_fails(self) -> None:
         """An unticked item with `n/a:` followed by nothing/spaces or inside another word fails."""
@@ -228,7 +285,10 @@ class Negative(unittest.TestCase):
                 items[3] = f"- [ ] Agent contexts in sync: `compile-context` {tail}"
                 code, _, err = run_body(make_body(items=items))
                 self.assertEqual(code, 1)
-                self.assertIn("checklist item agent contexts is not ticked; tick it or state n/a: <reason>", err)
+                self.assertIn(
+                    "checklist item Agent contexts in sync is not ticked; tick it or state n/a: <reason>",
+                    err,
+                )
 
     def test_description_holding_only_html_comments_fails(self) -> None:
         """A Description section with only single-line, multi-line or unclosed HTML comments fails."""
@@ -261,6 +321,7 @@ class Negative(unittest.TestCase):
 
     def test_fenced_headings_and_checklist_are_ignored(self) -> None:
         """Headings and checklist items inside ``` or ~~~ fences never satisfy R1-R4."""
+        _, items = pr_body.parse_template(pr_body.DEFAULT_TEMPLATE)
         for fence in ("```", "~~~"):
             with self.subTest(fence=fence):
                 fenced = f"{fence}markdown\n{make_body()}{fence}\n"
@@ -268,8 +329,8 @@ class Negative(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertIn("heading ## Description is missing", err)
                 self.assertIn("heading ## Pre-Merge Verification Checklist is missing", err)
-                for _, name in pr_body.ITEMS:
-                    self.assertIn(f"checklist item {name} is missing", err)
+                for item in items:
+                    self.assertIn(f"checklist item {item.stem} is missing", err)
 
     def test_shorter_closing_fence_does_not_close_longer_opening_fence(self) -> None:
         """A 4-backtick fence stays open across a 3-backtick line, keeping inner headings ignored."""
@@ -407,12 +468,13 @@ class Boundary(unittest.TestCase):
                     self.assertTrue(err.startswith("pr-body: "), err)
 
     def test_bad_templates_exit_2(self) -> None:
-        """A template without ## headings, with an unknown checklist item or missing a key exits 2."""
+        """A template missing, repeating or misordering ## headings or holding an open fence exits 2."""
         real = pr_body.DEFAULT_TEMPLATE.read_text(encoding="utf-8")
         bad_templates = (
             "# Pull Request\nNo level-two headings here.\n",
-            real + "- [ ] Unrelated item holding none of the keys\n",
-            "\n".join(real.splitlines()[:-1]) + "\n",
+            real + "\n## Description\n",
+            f"## Pre-Merge Verification Checklist\n\n- [ ] Check: `{pr_body.VERIFY_ALL_KEY}`\n\n## Description\n",
+            real + "\n```python\nx = 1\n",
         )
         with tempfile.TemporaryDirectory() as tmp:
             tpl = pathlib.Path(tmp) / "template.md"
@@ -423,35 +485,53 @@ class Boundary(unittest.TestCase):
                     self.assertEqual(code, 2)
                     self.assertTrue(err.startswith("pr-body: "), err)
 
+    def test_template_item_rules_exit_2(self) -> None:
+        """Templates with 0 or 2 head-bound items, repeated/prefix stems or an empty stem exit 2."""
+        real = pr_body.DEFAULT_TEMPLATE.read_text(encoding="utf-8")
+        bad_templates = (
+            real.replace(pr_body.VERIFY_ALL_KEY, "pytest"),
+            real + f"- [ ] Second gate run: `{pr_body.VERIFY_ALL_KEY}`\n",
+            real + "- [ ] 3D Tests included: unit suite\n",
+            real + "- [ ] 3d tests: unit suite\n",
+            real + "- [ ] Commit messages adhere to Conventional Commits format strictly\n",
+            real + "- [ ] : x\n",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tpl = pathlib.Path(tmp) / "template.md"
+            for index, text in enumerate(bad_templates):
+                with self.subTest(case=index):
+                    tpl.write_text(text, encoding="utf-8")
+                    code, _, err = run_body(make_body(), template=tpl)
+                    self.assertEqual(code, 2, err)
+                    self.assertTrue(err.startswith("pr-body: "), err)
+
 
 class TemplateSync(unittest.TestCase):
-    """Keep check.py in sync with .github/pull_request_template.md."""
+    """Keep check.py in sync with .github/pull_request_template.md and pr-body.yml."""
 
     def test_real_template_headings_match_expected_order(self) -> None:
         """The real template's ## headings are Description and Pre-Merge Verification Checklist in order."""
-        headings = pr_body.parse_template(pr_body.DEFAULT_TEMPLATE)
+        headings, _ = pr_body.parse_template(pr_body.DEFAULT_TEMPLATE)
         self.assertEqual(headings, ("Description", "Pre-Merge Verification Checklist"))
 
-    def test_real_template_items_biject_with_items_keys(self) -> None:
-        """Every - [ ] line in the real template first-matches one ITEMS key, covering all five 1-to-1."""
-        raw = pr_body.DEFAULT_TEMPLATE.read_text(encoding="utf-8")
-        plain, fence_findings = pr_body.strip_fences(pr_body.split_lines_lf(raw))
-        self.assertEqual(fence_findings, [])
-        section = pr_body.section_lines(plain, pr_body.CHECKLIST_HEADING)
-        self.assertIsNotNone(section)
-        matched_keys: list[str] = []
-        for line in section or []:
-            if line.lstrip().startswith("- [ ] "):
-                match = pr_body.CHECKLIST_LINE_RE.match(line)
-                self.assertIsNotNone(match, line)
-                key = pr_body.match_item_key(match.group(2))
-                self.assertIsNotNone(key, line)
-                matched_keys.append(key)
-        expected_keys = [key for key, _ in pr_body.ITEMS]
-        self.assertEqual(matched_keys, expected_keys)
+    def test_real_template_items(self) -> None:
+        """parse_template on the real template yields the five stems in order with only the first head-bound."""
+        _, items = pr_body.parse_template(pr_body.DEFAULT_TEMPLATE)
+        self.assertEqual(
+            items,
+            (
+                pr_body.ChecklistItem("Local verification passed", True),
+                pr_body.ChecklistItem("No new HISS / NASA Power-of-10 infractions", False),
+                pr_body.ChecklistItem("3D Tests included", False),
+                pr_body.ChecklistItem("Agent contexts in sync", False),
+                pr_body.ChecklistItem(
+                    "Commit messages adhere to Conventional Commits format", False
+                ),
+            ),
+        )
 
     def test_workflow_avoids_body_interpolation_and_isolates_concurrency(self) -> None:
-        """pr-body.yml reads $GITHUB_EVENT_PATH, never interpolates body, and isolates PR concurrency."""
+        """pr-body.yml reads $GITHUB_EVENT_PATH, skips drafts at job level only, and isolates PR concurrency."""
         wf_path = pr_body.ROOT / ".github" / "workflows" / "pr-body.yml"
         text = wf_path.read_text(encoding="utf-8")
         self.assertNotIn("pull_request.body", text)
@@ -461,6 +541,17 @@ class TemplateSync(unittest.TestCase):
             [],
         )
         self.assertEqual(test_required_triggers.group_faults(text, wf_path.name), [])
+        lines = text.splitlines()
+        runs_on = [i for i, line in enumerate(lines) if line.startswith("    runs-on:")]
+        self.assertEqual(len(runs_on), 1)
+        self.assertGreater(runs_on[0], 0)
+        self.assertEqual(
+            lines[runs_on[0] - 1], "    if: github.event.pull_request.draft != true"
+        )
+        steps_idx = lines.index("    steps:")
+        for step_line in lines[steps_idx + 1 :]:
+            self.assertNotIn("draft", step_line.lower())
+            self.assertFalse(step_line.lstrip(" -").startswith("if:"), step_line)
 
 
 if __name__ == "__main__":

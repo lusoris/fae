@@ -31,7 +31,10 @@ Input and usage errors exit with code `2`:
   not 40 lowercase hex characters.
 - A body above 65,536 UTF-8 bytes or 2,000 lines after normalising CRLF and
   lone CR to LF.
-- A template missing the expected `## ` headings or five checklist keys.
+- A template missing or repeating `## ` headings, lacking
+  `## Pre-Merge Verification Checklist` after the description heading, or having
+  `- [ ] ` checklist items with an empty stem, a repeated or case-folded-prefix
+  stem, or other than one `make verify-all` item.
 
 Body findings exit with code `1`:
 
@@ -43,13 +46,14 @@ Body findings exit with code `1`:
   outside code fences. Extra `## ` headings between or after them are allowed.
 - A `## Description` section with no non-blank text left after removing HTML
   comments (`<!-- ... -->`).
-- Any of the five checklist items (`make verify-all`, `HISS`, `3D`,
-  `compile-context`, `Conventional Commits`, matched case-insensitively by
-  first match) missing under `## Pre-Merge Verification Checklist`, or left
-  unticked without `n/a: <reason>`.
-- A ticked `make verify-all` checklist line that names no 7-to-40 lowercase hex
-  prefix of the head commit, or that names another hex commit token not
-  matching the head.
+- Any checklist item from the template's `- [ ] ` lines (named by its stem up to
+  the first `:` or ` (`, matched at the start of the body's checklist item text
+  case-folded after collapsing whitespace) missing under
+  `## Pre-Merge Verification Checklist`, or left unticked without
+  `n/a: <reason>`.
+- A ticked line of the head-bound (`make verify-all`) checklist item that names
+  no 7-to-40 lowercase hex prefix of the head commit, or that names another hex
+  commit token not matching the head.
 
 ## Workflow
 
@@ -58,8 +62,10 @@ Body findings exit with code `1`:
 `pull_request` events (`opened`, `synchronize`, `reopened`,
 `ready_for_review`, `edited`) targeting `main` and `lts-*`. It reads the body
 from the Actions event file rather than workflow expression or shell
-interpolation. It is not a required status check until added to
-[.github/rulesets/main.json](../../.github/rulesets/main.json) and applied.
+interpolation. The check is advisory because the job-level
+`if: github.event.pull_request.draft != true` condition keeps it out of the
+derived required checks, and
+[.github/rulesets/main.json](../../.github/rulesets/main.json) does not list it.
 
 ## Why not `praetorctl forge validate-pr`
 
