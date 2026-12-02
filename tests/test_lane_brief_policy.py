@@ -221,6 +221,24 @@ def _run_checker(checker: pathlib.Path, brief: pathlib.Path) -> subprocess.Compl
     )
 
 
+def launcher_replay_faults(checker: pathlib.Path) -> list[str]:
+    """Return one diagnostic per fixture with a mismatched status or output."""
+    faults: list[str] = []
+    for name, expected_rc, missing in FIXTURE_CASES:
+        completed = _run_checker(checker, FIXTURES_DIR / name)
+        stdout_matches = not completed.stdout
+        if expected_rc == 1:
+            expected_stdout = "".join(item + "\n" for item in missing).encode()
+            stdout_matches = completed.stdout == expected_stdout
+        elif expected_rc == 2:
+            stdout_matches = completed.stdout.startswith(b"refusing: ") and len(completed.stdout.splitlines()) == 1
+        if completed.returncode != expected_rc or not stdout_matches or completed.stderr:
+            faults.append(
+                f"{name}: rc={completed.returncode!r} stdout={completed.stdout!r} stderr={completed.stderr!r}"
+            )
+    return faults
+
+
 class LaneBriefPolicyTest(unittest.TestCase):
     """Replay checks for `.config/lane-brief.yaml`, checked-in brief fixtures, and `-I` discovery."""
 
@@ -238,6 +256,30 @@ class LaneBriefPolicyTest(unittest.TestCase):
             policy.get("required_by_stage"),
             {"impl": [DISCOVER_SNIPPET], "fix": [DISCOVER_SNIPPET]},
         )
+
+    def test_policy_size_cap_is_65536_bytes(self) -> None:
+        """Load a policy at 65,536 bytes and refuse the same policy with one extra comment byte."""
+        policy = (
+            "required_by_stage:\n"
+            f"  impl: ['{DISCOVER_SNIPPET}']\n"
+            f"  fix: ['{DISCOVER_SNIPPET}']\n"
+        ).encode("utf-8")
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "policy.yaml"
+            path.write_bytes(policy)
+            expected = load_policy(path)
+            self.assertEqual(policy_shape_faults(expected), [])
+
+            path.write_bytes(policy + b"#" * (65_536 - len(policy)))
+            self.assertEqual(path.stat().st_size, 65_536)
+            self.assertEqual(load_policy(path), expected)
+
+            with path.open("ab") as handle:
+                handle.write(b"#")
+            self.assertEqual(path.stat().st_size, 65_537)
+            with self.assertRaises(ValueError) as raised:
+                load_policy(path)
+            self.assertEqual(str(raised.exception), f"{path}: size exceeds 65536 bytes")
 
     def test_policy_shape_and_loader_refuse_planted_defects(self) -> None:
         """Negative replay of schema and PyYAML checks: refuses mutated policy shapes and missing PyYAML."""
@@ -401,19 +443,69 @@ class LaneBriefPolicyTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertEqual(result.stderr, b"\xff")
 
+    def _stub_checker_faults(self, body: str) -> list[str]:
+        """Replay a temporary stub with the supplied body and a fixture-specific default exit status."""
+        cases = {name: (rc, missing) for name, rc, missing in FIXTURE_CASES}
+        with tempfile.TemporaryDirectory() as directory:
+            checker = pathlib.Path(directory) / "checker.py"
+            checker.write_text(
+                "import pathlib\n"
+                "import sys\n"
+                "sys.stdout.reconfigure(newline='\\n')\n"
+                "name = pathlib.Path(sys.argv[2]).name\n"
+                f"rc, missing = {cases!r}[name]\n"
+                f"{body}\n"
+                "raise SystemExit(rc)\n",
+                encoding="utf-8",
+            )
+            return launcher_replay_faults(checker)
+
+    def test_launcher_replay_rejects_missing_diagnostics(self) -> None:
+        """Require diagnostics for every silent rc-1 and rc-2 fixture despite matching statuses."""
+        faults = self._stub_checker_faults("")
+        self.assertEqual(
+            [fault.partition(":")[0] for fault in faults],
+            [name for name, rc, _ in FIXTURE_CASES if rc in (1, 2)],
+        )
+
+    def test_launcher_replay_rejects_crashes(self) -> None:
+        """Report a fault for every fixture when the checker raises RuntimeError."""
+        faults = self._stub_checker_faults("raise RuntimeError('planted checker crash')")
+        self.assertEqual(
+            [fault.partition(":")[0] for fault in faults],
+            [name for name, _, _ in FIXTURE_CASES],
+        )
+
+    def test_launcher_replay_accepts_expected_diagnostics(self) -> None:
+        """Accept silent success, exact missing lines, and a single refusal line."""
+        faults = self._stub_checker_faults(
+            "if rc == 1:\n    print(*missing, sep='\\n')\n"
+            "elif rc == 2:\n    print('refusing: x')"
+        )
+        self.assertEqual(faults, [])
+
+    def test_launcher_replay_requires_exact_missing_lines(self) -> None:
+        """Reject rc-1 output with a missing final newline or duplicated lines."""
+        for case, output in (
+            ("missing newline", "print(*missing, sep='\\n', end='')"),
+            ("duplicated lines", "print(*missing, *missing, sep='\\n')"),
+        ):
+            with self.subTest(case=case):
+                faults = self._stub_checker_faults(
+                    f"if rc == 1:\n    {output}\n"
+                    "elif rc == 2:\n    print('refusing: x')"
+                )
+                self.assertEqual(
+                    [fault.partition(":")[0] for fault in faults],
+                    [name for name, rc, _ in FIXTURE_CASES if rc == 1],
+                )
+
     def test_optional_launcher_checker_matches_fixture_table(self) -> None:
         """Positive, negative, and boundary replay of fixtures via `FAE_LANE_BRIEF_CHECKER` when configured."""
         checker_path = resolve_checker(os.environ.get(CHECKER_ENV))
         if checker_path is None:
             self.skipTest(CHECKER_SKIP_REASON)
-        for name, expected_rc, _ in FIXTURE_CASES:
-            with self.subTest(fixture=name):
-                completed = _run_checker(checker_path, FIXTURES_DIR / name)
-                self.assertEqual(
-                    completed.returncode,
-                    expected_rc,
-                    f"{name}: rc={completed.returncode} stdout={completed.stdout!r} stderr={completed.stderr!r}",
-                )
+        self.assertEqual(launcher_replay_faults(checker_path), [])
 
 
 if __name__ == "__main__":
