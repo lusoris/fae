@@ -49,7 +49,7 @@ PROGRAMS = frozenset({"git", "uv", "systemctl", "systemd-run"})
 REGULAR_MODES = frozenset({"100644", "100755"})
 PARTIAL_PREFIX = "src.partial-"
 
-Runner = Callable[[list[str], Path, float], tuple[int, str, str]]
+Runner = Callable[[list[str], Path, float], tuple[int, str | bytes, str]]
 
 
 class FetchError(Exception):
@@ -86,7 +86,7 @@ def venv_python(root: Path) -> Path:
     return venv_dir(root) / "bin" / "python"
 
 
-def subprocess_run(argv: list[str], cwd: Path, timeout: float) -> tuple[int, str, str]:
+def subprocess_run(argv: list[str], cwd: Path, timeout: float) -> tuple[int, str | bytes, str]:
     """Run ``argv`` in ``cwd`` with a deadline; return (rc, stdout, stderr).
 
     ``argv[0]`` must be a bare program name on ``PROGRAMS``; anything else
@@ -97,11 +97,17 @@ def subprocess_run(argv: list[str], cwd: Path, timeout: float) -> tuple[int, str
     """
     if not argv or argv[0] not in PROGRAMS:
         raise FetchError(f"refusing to run {argv[:1]!r}: the runner starts only {sorted(PROGRAMS)}")
+    if argv[0] == "git" and ("-z" in argv or argv[1:3] == ["cat-file", "blob"]):
+        raw = subprocess.run(argv, cwd=cwd, capture_output=True, timeout=timeout, check=False)
+        # Git path bytes use the filesystem encoding. fsdecode preserves CR
+        # and round-trips undecodable POSIX filename bytes via surrogateescape.
+        out = os.fsdecode(raw.stdout) if "-z" in argv else raw.stdout
+        return raw.returncode, out, os.fsdecode(raw.stderr)
     done = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False)
     return done.returncode, done.stdout, done.stderr
 
 
-def guarded(run: Runner, argv: list[str], cwd: Path, timeout: float) -> tuple[int, str, str]:
+def guarded(run: Runner, argv: list[str], cwd: Path, timeout: float) -> tuple[int, str | bytes, str]:
     """Run one command through ``run``; a timeout or a start failure raises FetchError with context."""
     what = " ".join(argv[:3])
     try:
@@ -112,11 +118,19 @@ def guarded(run: Runner, argv: list[str], cwd: Path, timeout: float) -> tuple[in
         raise FetchError(f"{what}: cannot run {argv[0]}: {exc}") from exc
 
 
-def _call(run: Runner, argv: list[str], cwd: Path, timeout: float) -> str:
+def _output(run: Runner, argv: list[str], cwd: Path, timeout: float) -> str | bytes:
     """Run one command through ``run``; return stdout or raise FetchError with context."""
     rc, out, err = guarded(run, argv, cwd, timeout)
     if rc != 0:
         raise FetchError(f"{' '.join(argv[:3])}: exit {rc}: {err.strip()}")
+    return out
+
+
+def _call(run: Runner, argv: list[str], cwd: Path, timeout: float) -> str:
+    """Run a command expected to produce text, including decoded Git paths."""
+    out = _output(run, argv, cwd, timeout)
+    if not isinstance(out, str):
+        raise FetchError(f"{' '.join(argv[:3])}: expected text output")
     return out
 
 
@@ -138,6 +152,7 @@ def byte_policy(checkout: Path, run: Runner) -> None:
 
 def rematerialize(checkout: Path, commit: str, run: Runner) -> None:
     """Rewrite every tracked file from the commit; a stale index would keep files git thinks unchanged."""
+    refuse_local_edits(checkout, commit, run)
     _call(run, ["git", "rm", "-r", "-q", "--cached", "--ignore-unmatch", "."], checkout, GIT_TIMEOUT)
     _call(run, ["git", "reset", "-q", "--hard", commit], checkout, GIT_TIMEOUT)
 
@@ -238,14 +253,17 @@ def ensure_venv(root: Path, run: Runner) -> None:
 def cmd_fetch(root: Path, run: Runner) -> None:
     """Clone or update the pinned commit under the byte policy, verify it, then sync the venv to the hashed lock.
 
-    A checkout that fails the pin (for one, a cache an older fetch wrote with
-    converted line endings) is rewritten from the commit once, with a note on
-    stderr, and verified again; a second failure is a refusal.
+    Preserve local edits before changing an existing checkout. A cache with
+    converted line endings can be rewritten once and is then verified again.
     """
     pin = read_pin(root)
     checkout = checkout_dir(root)
     if checkout.exists() or checkout.is_symlink():
         check_existing(checkout, run)
+        try:
+            verify(checkout, pin, run)
+        except FetchError:
+            refuse_local_edits(checkout, "HEAD", run)
         _call(run, ["git", "fetch", "--no-tags", "origin", pin["commit"]], checkout, GIT_TIMEOUT)
     else:
         clone_fresh(root, checkout, pin["repo"], run)
@@ -288,6 +306,40 @@ def committed_blobs(checkout: Path, commit: str, run: Runner) -> dict[str, str]:
     return blobs
 
 
+def _matches_blob(checkout: Path, rel: str, blob: str, run: Runner) -> bool:
+    """Compare the actual worktree bytes, ignoring only CR immediately before LF."""
+    path = checkout / rel
+    try:
+        if path.resolve() != checkout / rel or not path.is_file():
+            return False
+        if file_digests(path, len(blob))[1] == blob:
+            return True
+        expected = _output(run, ["git", "cat-file", "blob", blob], checkout, GIT_TIMEOUT)
+        if not isinstance(expected, bytes):
+            raise FetchError(f"{rel}: expected raw Git blob bytes")
+        # A CRLF conversion can at most double the byte count; read one byte
+        # past that limit to detect larger files without reading them in full.
+        with path.open("rb") as handle:
+            actual = handle.read(2 * len(expected) + 1)
+        return actual.replace(b"\r\n", b"\n") == expected.replace(b"\r\n", b"\n")
+    except OSError as exc:
+        raise FetchError(f"{rel}: cannot read tracked file: {exc}") from exc
+
+
+def refuse_local_edits(checkout: Path, commit: str, run: Runner) -> None:
+    """Refuse staged edits or tracked worktree changes beyond CRLF conversion."""
+    checkout = checkout.resolve()
+    diff = ["git", "diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", commit]
+    changed = set(_call(run, diff, checkout, GIT_TIMEOUT).split("\0")) - {""}
+    blobs = committed_blobs(checkout, commit, run)
+    changed.update(rel for rel, blob in blobs.items() if not _matches_blob(checkout, rel, blob, run))
+    if changed:
+        raise FetchError(
+            f"checkout has local edits: {_names('paths', sorted(changed))}; "
+            "restore them by hand or delete .cache/ge-mcp/src to discard them, then run fetch again"
+        )
+
+
 def file_digests(path: Path, width: int) -> tuple[str, str, int]:
     """Return (sha256, git blob id, size) of the file at ``path`` from one chunked read.
 
@@ -328,9 +380,12 @@ def build_pin(checkout: Path, pin_old: dict, tag: str, commit: str, reviewed: st
     files = {}
     for rel in sorted(blobs):
         path = checkout / rel
-        if path.is_symlink() or not path.is_file():
-            raise FetchError(f"{rel}: tracked entry is not a regular file")
-        sha256, blob, size = file_digests(path, len(blobs[rel]))
+        try:
+            if path.is_symlink() or not path.is_file():
+                raise FetchError(f"{rel}: tracked entry is not a regular file")
+            sha256, blob, size = file_digests(path, len(blobs[rel]))
+        except OSError as exc:
+            raise FetchError(f"{rel}: cannot read tracked file: {exc}") from exc
         if blob != blobs[rel]:
             raise FetchError(f"{rel}: working file differs from {commit}; pin only a clean checkout")
         files[rel] = {"sha256": sha256, "size": size}

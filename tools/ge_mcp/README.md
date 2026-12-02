@@ -466,10 +466,13 @@ order:
   checks the installed scripts against the pin before each start and again
   once the poller armed, and stops the unit on a mismatch; `status`
   reports them. A change between two checks is the R1 boundary again.
-- **R6**: `mod_ops` `validate` checks that the files a `modDesc.xml`
-  inside the checkout names exist. A name with `../` reaches outside the
-  checkout, so the answer tells whether such a file exists, never its
-  content. The `modDesc.xml` files in the checkout are fae's own.
+- **R6**: `mod_ops` actions `validate` and `placeable_validate` check
+  paths referenced by an in-checkout `modDesc.xml` or placeable XML,
+  respectively. A reference can resolve outside the checkout. The result
+  can disclose whether the referenced file exists, without reading its
+  contents. The pinned `placeable_validate` checks the base I3D reference
+  with `is_file()` in `.cache/ge-mcp/src/ge_mcp/tools/assets.py:271`
+  (ge-mcp v1.0.1, commit `8da37bc7`).
 
 ## 10. Windows note
 

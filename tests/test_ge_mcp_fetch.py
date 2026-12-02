@@ -144,6 +144,9 @@ class Fixture(unittest.TestCase):
             ("git", "ls-files", "-z"): (0, listing(sorted(FILES) if names is None else names), ""),
             ("git", "ls-tree"): (0, tree_listing(), ""),
         }
+        for body in FILES.values():
+            data = body.encode("utf-8")
+            answers[("git", "cat-file", "blob", blob_sha1(data))] = (0, data, "")
         answers.update(extra or {})
         return FakeRunner(answers)
 
@@ -212,10 +215,11 @@ class Positive(Fixture):
         self.make_venv()
         run = self.runner()
         fetch.cmd_fetch(self.root, run)
-        self.assertEqual(run.heads(), ["git rev-parse --show-toplevel", "git fetch --no-tags", "git config core.autocrlf",
+        self.assertEqual(run.heads(), ["git rev-parse --show-toplevel", "git rev-parse HEAD", "git ls-files -z",
+                                       "git fetch --no-tags", "git config core.autocrlf",
                                        "git checkout --detach", "git rev-parse HEAD", "git ls-files -z", "uv pip sync"])
         self.assertNotIn("uv pip install", run.heads())
-        self.assertEqual(run.calls[1][0][-1], COMMIT)
+        self.assertEqual(run.calls[3][0][-1], COMMIT)
 
     def test_main_check_and_pin(self) -> None:
         """main runs check and pin; pin rewrites the committed bytes."""
@@ -661,10 +665,21 @@ class Negative(Fixture):
         err = io.StringIO()
         with contextlib.redirect_stderr(err), self.assertRaisesRegex(fetch.FetchError, "checkout differs from the pin"):
             fetch.cmd_fetch(self.root, run)
-        self.assertEqual(run.heads(), ["git rev-parse --show-toplevel", "git fetch --no-tags", "git config core.autocrlf",
-                                       "git checkout --detach", "git rev-parse HEAD", "git ls-files -z", "git rm -r",
-                                       "git reset -q", "git rev-parse HEAD", "git ls-files -z"])
+        self.assertEqual(run.heads().count("git reset -q"), 1)
+        self.assertEqual(run.heads()[-2:], ["git rev-parse HEAD", "git ls-files -z"])
+        self.assertFalse(any(head.startswith("uv ") for head in run.heads()))
         self.assertIn("rematerializing", err.getvalue())
+
+    def test_pin_reports_unreadable_tracked_file_and_keeps_old_pin(self) -> None:
+        """PermissionError on LICENSE returns exit 2 with the relative path and leaves the old pin byte-for-byte."""
+        before = self.pin_file.read_bytes()
+        argv = ["pin", "--tag", "v0.0.1", "--commit", COMMIT, "--reviewed", "2026-11-30", "--out", str(self.pin_file)]
+        err = io.StringIO()
+        with mock.patch.object(fetch, "file_digests", side_effect=PermissionError("fixture denied")), \
+                contextlib.redirect_stderr(err):
+            self.assertEqual(fetch.main(argv, root=self.root, run=self.runner()), 2)
+        self.assertEqual(err.getvalue(), "ge-mcp fetch: LICENSE: cannot read tracked file: fixture denied\n")
+        self.assertEqual(self.pin_file.read_bytes(), before)
 
     def test_failed_clone_leaves_no_partial(self) -> None:
         """A clone that fails or times out after writing leaves neither src nor a src.partial-* folder."""
@@ -1096,6 +1111,15 @@ class Boundary(Fixture):
         self.assertEqual(len(probe.failure(deep, 5, 0.1)), 1)
         self.assertTrue(probe.failure(deep, 5, 0.1)[0].startswith("session failed: ExceptionGroup"))
 
+    def test_timeout_after_named_error_cap_is_reported(self) -> None:
+        """A nested timeout after 100 errors is reported first, before the original 99 named errors."""
+        if EXC_GROUP is None:
+            self.skipTest("no builtin ExceptionGroup or exceptiongroup backport")
+        errors = [ValueError(str(index)) for index in range(100)]
+        group = EXC_GROUP("outer", [*errors, EXC_GROUP("inner", [TimeoutError()])])
+        report = probe.failure(group, 5, 0.1)
+        self.assertEqual(report, ["timeout after 5 s", *[f"session failed: ValueError: {i}" for i in range(99)]])
+
     def test_subprocess_run_real(self) -> None:
         """subprocess_run returns exit code, stdout and stderr of a real allowed program."""
         if shutil.which("git") is None:
@@ -1220,8 +1244,14 @@ class LineEndings(unittest.TestCase):
         if argv[0] == "uv":
             return (0, "", "")
         argv = [str(self.upstream) if word == self.repo else word for word in argv]
-        done = subprocess.run(argv, cwd=cwd, env=self.env, capture_output=True, text=True, timeout=timeout, check=False)
-        return done.returncode, done.stdout, done.stderr
+        real_run = subprocess.run
+
+        def isolated_run(argv, **kwargs):
+            """Keep the original fixture isolation while exercising the production runner."""
+            return real_run(argv, env=self.env, **kwargs)
+
+        with mock.patch.object(fetch.subprocess, "run", side_effect=isolated_run):
+            return fetch.subprocess_run(argv, cwd, timeout)
 
     def test_fresh_fetch_keeps_pinned_bytes(self) -> None:
         """A fresh fetch under core.autocrlf=true passes the byte pin and leaves autocrlf off in the checkout."""
@@ -1262,10 +1292,61 @@ class LineEndings(unittest.TestCase):
         self.assertIn(b"\r\n", (checkout / "LICENSE").read_bytes())
         fetch.venv_dir(self.root).mkdir(parents=True)
         err = io.StringIO()
-        with contextlib.redirect_stderr(err):
+        with contextlib.redirect_stderr(err), mock.patch.object(fetch, "rematerialize", wraps=fetch.rematerialize) as rewrite:
             fetch.cmd_fetch(self.root, self.runner)
+        rewrite.assert_called_once_with(checkout, fetch.read_pin(self.root)["commit"], self.runner)
         self.assertIn("rematerializing", err.getvalue())
         self.assertEqual((checkout / "LICENSE").read_bytes(), FILES["LICENSE"].encode("utf-8"))
+        fetch.cmd_check(self.root, self.runner)
+
+    def test_dirty_tracked_bytes_are_refused_and_preserved(self) -> None:
+        """A letter edit or missing final LF is named and preserved before any command that changes the checkout."""
+        fetch.cmd_fetch(self.root, self.runner)
+        checkout = fetch.checkout_dir(self.root)
+        path = checkout / "LICENSE"
+        for edited in (b"MIT fixturE\r\n", b"MIT fixture"):
+            with self.subTest(edited=edited):
+                path.write_bytes(edited)
+                run = mock.Mock(side_effect=self.runner)
+                with self.assertRaisesRegex(fetch.FetchError, r"local edits.*LICENSE.*restore.*\.cache/ge-mcp/src"):
+                    fetch.cmd_fetch(self.root, run)
+                self.assertEqual(path.read_bytes(), edited)
+                commands = [call.args[0][:2] for call in run.call_args_list]
+                self.assertTrue(all(command[1] in {"rev-parse", "ls-files", "diff", "ls-tree", "cat-file"}
+                                    for command in commands))
+
+    def test_clean_cache_is_not_rematerialized(self) -> None:
+        """A second fetch on an already clean checkout verifies without rewriting any tracked file."""
+        fetch.cmd_fetch(self.root, self.runner)
+        checkout = fetch.checkout_dir(self.root)
+        path = checkout / "LICENSE"
+        before = path.stat().st_mtime_ns
+        with mock.patch.object(fetch, "rematerialize", wraps=fetch.rematerialize) as rewrite:
+            fetch.cmd_fetch(self.root, self.runner)
+        rewrite.assert_not_called()
+        self.assertEqual(path.stat().st_mtime_ns, before)
+        fetch.cmd_check(self.root, self.runner)
+
+    @unittest.skipUnless(os.name == "posix", "a carriage return is only allowed in POSIX filenames")
+    def test_real_pin_preserves_carriage_return_in_tracked_name(self) -> None:
+        """Both Git lists preserve notes<CR>.txt, whose two bytes are pinned under that exact path."""
+        fetch.cmd_fetch(self.root, self.runner)
+        checkout = fetch.checkout_dir(self.root)
+        name, contents = "notes\r.txt", b"x\n"
+        try:
+            (checkout / name).write_bytes(contents)
+        except OSError as exc:
+            if exc.errno not in (errno.EINVAL, errno.ENOTSUP):
+                raise
+            self.skipTest(f"filesystem refuses a carriage-return filename: {exc}")
+        self.git(["add", "--", name], checkout)
+        self.git(["-c", "user.name=fae-test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+                  "commit", "-q", "-m", "CR filename"], checkout)
+        commit = self.git(["rev-parse", "HEAD"], checkout).strip()
+        pin = fetch.read_pin(self.root)
+        result = fetch.build_pin(checkout, pin, pin["tag"], commit, pin["reviewed"], self.runner)
+        self.assertEqual(set(result["files"]), set(FILES) | {name})
+        self.assertEqual(result["files"][name], {"sha256": hashlib.sha256(contents).hexdigest(), "size": 2})
 
 
 class RealPin(unittest.TestCase):

@@ -48,9 +48,9 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence, Set
 from pathlib import Path, PurePath
-from types import ModuleType
+from types import FunctionType, ModuleType
 
 HERE = Path(__file__).resolve().parent
 ROOT = Path(__file__).resolve().parents[2]
@@ -145,6 +145,7 @@ SHOT_PREFIX_ERR = (
 )
 # HISS-06 scalar upper bound on the worker pool running synchronous tools off the event loop.
 TOOL_WORKERS = 4
+MAX_BRIDGE_FUNCTIONS = 128
 # HISS-02 scalar upper bound on exception-chain links walked in _validation_text.
 MAX_CAUSES = 8
 VALIDATION_WITHHELD = "validation failed; details withheld"
@@ -726,6 +727,37 @@ def patch_bridges(original: Callable, hook: Callable[[Callable], Callable]) -> l
     return patched
 
 
+def _references_bridge(tool: Callable, original: Callable) -> bool:
+    """Follow global function references within the pinned upstream, including helper aliases."""
+    if not isinstance(tool, FunctionType):
+        raise LaunchError(f"cannot classify upstream callable {tool!r} as a tool function")
+    pending = [tool]
+    seen = {tool}
+    for _ in range(MAX_BRIDGE_FUNCTIONS):
+        if not pending:
+            return False
+        fn = pending.pop()
+        for name in fn.__code__.co_names:
+            target = fn.__globals__.get(name)
+            if target is original:
+                return True
+            if isinstance(target, FunctionType) and target.__module__.startswith("ge_mcp.") and target not in seen:
+                seen.add(target)
+                pending.append(target)
+    if pending:
+        raise LaunchError(f"cannot classify {tool.__name__}: too many upstream function references")
+    return False
+
+
+def mailbox_tools(tools: Mapping[str, Callable], original: Callable) -> set[str]:
+    """Derive admission from the bridge identity patch_bridges replaces.
+
+    The pinned tools all have a bridge reference except read_log. This also
+    counts mod_ops, whose empty-path fallback is refused by the action guard.
+    """
+    return {name for name, tool in tools.items() if _references_bridge(tool, original)}
+
+
 def _bad_limit(limit: object) -> bool:
     """True when limit is not a non-boolean int of 0 or more."""
     return isinstance(limit, bool) or not isinstance(limit, int) or limit < 0
@@ -958,7 +990,26 @@ def masking_server(base: type, home_re: re.Pattern[str]) -> type:
     return MaskingServer
 
 
-def _async_tool(fn: Callable, executor) -> Callable:
+async def _mailbox_call(call: Callable, executor, admission: asyncio.Semaphore):
+    """Keep admission until the worker finishes, even if the request has been cancelled."""
+    loop = asyncio.get_running_loop()
+    await admission.acquire()
+    try:
+        worker = executor.submit(call)
+    except BaseException:
+        admission.release()
+        raise
+
+    def release(_worker) -> None:
+        """Release on the event-loop thread, unless it has already shut down."""
+        with contextlib.suppress(RuntimeError):
+            loop.call_soon_threadsafe(admission.release)
+
+    worker.add_done_callback(release)
+    return await asyncio.wrap_future(worker)
+
+
+def _async_tool(fn: Callable, executor, admission: asyncio.Semaphore | None) -> Callable:
     """Wrap one sync tool in a coroutine running fn in executor."""
 
     @functools.wraps(fn)
@@ -969,25 +1020,29 @@ def _async_tool(fn: Callable, executor) -> Callable:
         keeps going, so the lock it holds stays held until the call returns
         (a still-queued call never starts).
         """
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(executor, functools.partial(fn, *args, **kwargs))
+        call = functools.partial(fn, *args, **kwargs)
+        if admission is not None:
+            return await _mailbox_call(call, executor, admission)
+        return await asyncio.get_running_loop().run_in_executor(executor, call)
 
     return adapter
 
 
-def async_tools(tools: dict[str, Callable], executor) -> dict[str, Callable]:
-    """Wrap tools in async executor adapters; a cancelled request leaves any running worker's lock held until return."""
-    return {name: _async_tool(fn, executor) for name, fn in tools.items()}
+def async_tools(tools: dict[str, Callable], executor, mailbox: Set[str] = frozenset()) -> dict[str, Callable]:
+    """Admit at most TOOL_WORKERS - 1 mailbox calls, reserving a worker for local tools."""
+    admission = asyncio.Semaphore(TOOL_WORKERS - 1)
+    return {name: _async_tool(fn, executor, admission if name in mailbox else None) for name, fn in tools.items()}
 
 
-def register(server, tools: dict[str, Callable], annotations) -> list[str]:
+def register(server, tools: dict[str, Callable], annotations, log_annotations) -> list[str]:
     """Register exactly the allow-list on server; refuse any other tool set."""
     extra, missing = sorted(set(tools) - set(ALLOW)), sorted(set(ALLOW) - set(tools))
     if extra or missing:
         raise LaunchError(f"tool set differs from the allow-list: extra {extra}, missing {missing}")
     names = sorted(tools)
     for name in names:
-        server.tool(name=name, annotations=annotations)(tools[name])
+        hints = log_annotations if name == "read_log" else annotations
+        server.tool(name=name, annotations=hints)(tools[name])
     return names
 
 
@@ -1026,18 +1081,20 @@ def main() -> int:
             try:
                 tools, _ = load_tools(CHECKOUT, ALLOW)
                 prefix, lock = find_prefix(appdata), appdata / MAILBOX_LOCK
+                original = upstream_bridge(CHECKOUT)
+                mailbox = mailbox_tools(tools, original)
                 patch_bridges(
-                    upstream_bridge(CHECKOUT),
+                    original,
                     lambda original: scene_bridge(
                         shot_bridge(mailbox_bridge(original, lock), appdata, prefix), prefix, home, ROOT
                     ),
                 )
                 server = masking_server(FastMCP, home_pattern(home))("ge-mcp")
-                hints = ToolAnnotations(
-                    readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False
-                )
+                read_only = dict(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
+                hints = ToolAnnotations(**read_only, idempotentHint=True)
+                log_hints = ToolAnnotations(**read_only, idempotentHint=False)
                 built = build(tools, prefix, home, ROOT, shot_lock=appdata / SHOT_LOCK)
-                register(server, async_tools(built, executor), hints)
+                register(server, async_tools(built, executor, mailbox), hints, log_hints)
             except LaunchError as exc:
                 return _fail(exc, home)
             server.run(transport="stdio")

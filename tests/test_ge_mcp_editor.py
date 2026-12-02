@@ -887,38 +887,49 @@ class Wait(Fixture):
         self.assertFalse(pathlib.Path(str(state["base"])).exists())
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "POSIX mkfifo is required to test _wake_fifo_reader")
-    def test_wake_fifo_reader_retries_delayed_open_and_times_out_without_reader(self) -> None:
-        """_wake_fifo_reader wakes a reader opening after 0.2 s, returns False after ~0.3 s idle, and stops on ENOENT."""
+    def test_wake_fifo_reader_wakes_and_joins_real_reader(self) -> None:
+        """A nonblocking writer wakes a reader blocked in a real FIFO open."""
         fifo = self.base / "delayed.fifo"
         os.mkfifo(fifo)
         started = threading.Event()
         threads: list[threading.Thread] = []
-        self.addCleanup(_release_fifo_threads, fifo, threads)
+        self.addCleanup(_release_fifo_threads, fifo, threads, 5.0)
 
-        def delayed_reader() -> None:
-            """Signal thread start, wait 0.2 s, then block in open(O_RDONLY) until woken."""
+        def reader_open() -> None:
+            """Signal thread start, then block in open(O_RDONLY) until woken."""
             started.set()
-            time.sleep(0.2)
             with contextlib.suppress(OSError):
                 os.close(os.open(fifo, os.O_RDONLY))
 
-        reader = threading.Thread(target=delayed_reader, daemon=True)
+        reader = threading.Thread(target=reader_open, daemon=True)
         threads.append(reader)
         reader.start()
-        self.assertTrue(started.wait(timeout=2.0))
-        self.assertTrue(_wake_fifo_reader(fifo, 2.0))
-        reader.join(timeout=2.0)
+        self.assertTrue(started.wait(timeout=5.0))
+        self.assertTrue(_wake_fifo_reader(fifo, 5.0))
+        reader.join(timeout=5.0)
         self.assertFalse(reader.is_alive())
-        idle = self.base / "idle.fifo"
-        os.mkfifo(idle)
-        t0 = time.monotonic()
-        self.assertFalse(_wake_fifo_reader(idle, 0.3))
-        elapsed = time.monotonic() - t0
-        self.assertGreaterEqual(elapsed, 0.25)
-        self.assertLess(elapsed, 2.0)
-        t1 = time.monotonic()
-        self.assertFalse(_wake_fifo_reader(self.base / "missing.fifo", 2.0))
-        self.assertLess(time.monotonic() - t1, 0.5)
+
+    def test_wake_fifo_reader_retries_enxio_and_obeys_deadline(self) -> None:
+        """ENXIO retries once after 0.01 s, at zero budget it stops, and ENOENT never retries."""
+        fifo = self.base / "fake.fifo"
+        flags = os.O_WRONLY | 0x800
+        no_reader = OSError(errno.ENXIO, "no reader")
+        for label, script, budget, woke, pauses in (
+            ("retry", [no_reader, 17], 0.03, True, [0.01]),
+            ("expired", [no_reader], 0.0, False, []),
+            ("missing", [OSError(errno.ENOENT, "missing")], 0.03, False, []),
+        ):
+            with self.subTest(case=label):
+                sleeper = Sleeper()
+                with mock.patch.object(os, "O_NONBLOCK", 0x800, create=True), \
+                        mock.patch.object(os, "open", side_effect=script) as opened, \
+                        mock.patch.object(os, "close") as closed, \
+                        mock.patch.object(time, "sleep", sleeper), \
+                        mock.patch.object(time, "monotonic", sleeper.clock):
+                    self.assertIs(_wake_fifo_reader(fifo, budget), woke)
+                self.assertEqual(opened.call_args_list, [mock.call(fifo, flags)] * len(script))
+                self.assertEqual(closed.call_args_list, [mock.call(17)] if woke else [])
+                self.assertEqual(sleeper.slept, pauses)
 
     def test_wait_armed_checks_the_unit_after_the_armed_line(self) -> None:
         """wait_armed refuses an armed line when the unit is gone."""
@@ -973,8 +984,8 @@ class Wait(Fixture):
             with self.subTest(remaining=exhausted), self.assertRaisesRegex(editor.EditorError, r"--wait"):
                 editor.query_budget(now + exhausted, lambda: now)
 
-    def test_start_wait_bounds_readiness_queries_and_keeps_cleanup_timeout(self) -> None:
-        """cmd_start with --wait 2 gives readiness queries the fractional remaining budget and keeps cleanup at 60 s."""
+    def test_start_wait_keeps_cleanup_timeout(self) -> None:
+        """A missing armed line spends 2 s polling, then cleanup still gets 60 s per call."""
         if self.no_symlink is not None:
             self.skipTest(self.no_symlink)
         self.install()
@@ -989,29 +1000,44 @@ class Wait(Fixture):
             [
                 (["systemctl", "--user", "is-active"], editor.SYSTEMCTL_TIMEOUT),
                 (["systemd-run", "--user", "--quiet"], editor.SYSTEMCTL_TIMEOUT),
+                (["systemctl", "--user", "is-active"], 1.0),
                 (["systemctl", "--user", "is-active"], editor.SYSTEMCTL_TIMEOUT),
                 (["systemctl", "--user", "stop"], editor.SYSTEMCTL_TIMEOUT),
                 (["systemctl", "--user", "is-active"], editor.SYSTEMCTL_TIMEOUT),
             ],
         )
+    def test_start_polls_again_before_two_second_deadline(self) -> None:
+        """An arm at 0.2 s is observed at 1 s, leaving 1 s for each readiness query."""
+        if self.no_symlink is not None:
+            self.skipTest(self.no_symlink)
+        self.install()
         run_ok = Units()
         now = 0.0
+        reads = []
+        real_read = editor.armed_lines
 
-        def subsecond_sleep(_seconds: float) -> None:
-            """Advance the fake clock by 0.2 s and write the armed line so 1.8 s remain of --wait 2."""
+        def read_log(log: pathlib.Path) -> list[str]:
+            """Record when the start checks the fixture log."""
+            reads.append(now)
+            return real_read(log)
+
+        def subsecond_sleep(seconds: float) -> None:
+            """Advance by the requested sleep and publish the arm when the clock crosses 0.2 s."""
             nonlocal now
-            now += 0.2
-            self.log.write_text(NEW_ARMED + "\n", encoding="utf-8")
+            if now < 0.2 <= now + seconds:
+                self.log.write_text(NEW_ARMED + "\n", encoding="utf-8")
+            now += seconds
 
         subsecond_sleep.clock = lambda: now
-        rc_ok, _ = self.main(["start", "--scene", str(self.scene), "--wait", "2"], run=run_ok, sleep=subsecond_sleep)
+        with mock.patch.object(editor, "armed_lines", side_effect=read_log):
+            rc_ok, _ = self.main(["start", "--scene", str(self.scene), "--wait", "2"], run=run_ok, sleep=subsecond_sleep)
         self.assertEqual(rc_ok, 0)
+        self.assertEqual(reads, [0.0, 1.0])
         readiness = [timeout for argv, timeout in run_ok.calls[2:] if argv[:3] == ["systemctl", "--user", "is-active"]]
         self.assertEqual(len(readiness), 2)
         for timeout in readiness:
             self.assertIsInstance(timeout, float)
-            self.assertAlmostEqual(timeout, 1.8)
-            self.assertLessEqual(timeout, 2)
+            self.assertEqual(timeout, 1.0)
 
     def test_armed_line_at_exhausted_deadline_refuses_without_readiness_query(self) -> None:
         """An armed line landing at the exhausted --wait deadline refuses via query_budget with no readiness query."""
@@ -1022,7 +1048,7 @@ class Wait(Fixture):
         rc, report = self.main(
             ["start", "--scene", str(self.scene), "--wait", "2"],
             run=run,
-            sleep=Sleeper(self.log, NEW_ARMED, at=1),
+            sleep=Sleeper(self.log, NEW_ARMED, at=2),
         )
         self.assertEqual(rc, 1)
         self.assertIn("--wait", report["error"])
@@ -1033,6 +1059,7 @@ class Wait(Fixture):
             [
                 (["systemctl", "--user", "is-active"], editor.SYSTEMCTL_TIMEOUT),
                 (["systemd-run", "--user", "--quiet"], editor.SYSTEMCTL_TIMEOUT),
+                (["systemctl", "--user", "is-active"], 1.0),
                 (["systemctl", "--user", "is-active"], editor.SYSTEMCTL_TIMEOUT),
                 (["systemctl", "--user", "stop"], editor.SYSTEMCTL_TIMEOUT),
                 (["systemctl", "--user", "is-active"], editor.SYSTEMCTL_TIMEOUT),
@@ -1041,7 +1068,7 @@ class Wait(Fixture):
 
     def test_wait_armed_skips_query_at_deadline_without_armed_line(self) -> None:
         """Without an armed line, wait_armed raises naming within N s and never calls query at or past the deadline."""
-        for wait_s, want_times in ((2, []), (4, [2.0]), (5, [2.0, 4.0])):
+        for wait_s, want_times in ((2, [1.0]), (4, [2.0]), (5, [2.0, 4.0])):
             with self.subTest(wait_s=wait_s):
                 editor.rotate_log(self.appdata)
                 sleeper = Sleeper()
@@ -1794,6 +1821,16 @@ class Proton(Fixture):
         self.assertEqual(len(editor.steam_libraries(self.home / ".steam/root/steamapps/libraryfolders.vdf")), editor.MAX_LIBRARIES)
         with self.assertRaises(editor.EditorError):
             editor.proton_path({}, self.home)
+
+    def test_library_path_must_be_on_one_line(self) -> None:
+        """After 128 blank lines, an indented row matches alone; its match starts at its own indentation."""
+        library = self.base / "lib2"
+        blank = "\n" * 128
+        row = f' \t"path"\t"{library}"'
+        path = self.base / editor.VDF_NAME
+        path.write_text(f'{blank}{row}\n  "path"\n    "/foreign"\n', encoding="utf-8")
+        self.assertEqual(editor.steam_libraries(path), [library])
+        self.assertEqual(editor.VDF_PATH.search(blank + row).span(), (128, 128 + len(row)))
 
     def test_missing_vdf_refused(self) -> None:
         """A home without libraryfolders.vdf is refused."""

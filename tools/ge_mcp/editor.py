@@ -44,6 +44,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import importlib.util
+import itertools
 import json
 import math
 import os
@@ -67,7 +68,7 @@ WRAPPER = HERE / "editor" / "fae_ge_mcp_autoload.lua"
 ARMED = "[GE-MCP] bridge armed"
 PLAYING = "loop playing=true"
 APPDATA_NAME = re.compile(r"^GIANTS Editor 64bit (\d+(?:\.\d+){1,3})$")
-VDF_PATH = re.compile(r'^\s*"path"\s*"([^"\r\n]+)"', re.MULTILINE)
+VDF_PATH = re.compile(r'^[ \t]*"path"[ \t]*"([^"\r\n]+)"', re.MULTILINE)
 PASS_ENV = (
     "HOME", "PATH", "USER", "LANG", "DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR",
     "VK_DRIVER_FILES", "DXVK_FILTER_DEVICE_NAME", "VKD3D_FILTER_DEVICE_NAME", "PROTON_LOG", "PROTON_LOG_DIR",
@@ -96,9 +97,6 @@ ACTIVE_STATES = frozenset({"active", "reloading", "activating", "deactivating", 
 READY_STATES = frozenset({"active", "reloading", "refreshing"})
 INACTIVE_STATES = frozenset({"inactive", "failed"})
 
-Runner = Callable[[list[str], Path, float], tuple[int, str, str]]
-
-
 class EditorError(Exception):
     """A refusal: settings, checkout, scene, scripts or unit state are wrong."""
 
@@ -120,6 +118,7 @@ fetch = importlib.util.module_from_spec(_FETCH)
 _FETCH.loader.exec_module(fetch)
 launch = fetch.load_sibling("launch")
 pinlib = fetch.pinlib
+Runner = fetch.Runner
 
 
 def appdata_from_env(environ: Mapping[str, str]) -> Path:
@@ -189,7 +188,8 @@ def steam_libraries(vdf: Path) -> list[Path]:
     except OSError:
         return []
     text = raw_bytes.decode("utf-8", errors="replace")
-    return [Path(raw) for raw in VDF_PATH.findall(text)[:MAX_LIBRARIES]]
+    matches = itertools.islice(VDF_PATH.finditer(text), MAX_LIBRARIES)
+    return [Path(match[1]) for match in matches]
 
 
 def proton_path(environ: Mapping[str, str], home: Path) -> Path:
@@ -284,7 +284,10 @@ def cmd_install(appdata: Path, checkout: Path, pin: dict) -> dict:
 
 def systemctl(run: Runner, argv: list[str], root: Path, timeout: float = SYSTEMCTL_TIMEOUT) -> tuple[int, str, str]:
     """Run one systemctl or systemd-run call with its deadline; a timeout or start failure raises FetchError."""
-    return fetch.guarded(run, argv, root, timeout)
+    rc, out, err = fetch.guarded(run, argv, root, timeout)
+    if not isinstance(out, str):
+        raise fetch.FetchError(f"{argv[0]}: expected text output")
+    return rc, out, err
 
 
 def unit_state(run: Runner, root: Path, timeout: float = SYSTEMCTL_TIMEOUT) -> str:
@@ -587,16 +590,13 @@ def wait_armed(
 ) -> str:
     """Wait until wait_s passes for an armed line with the loop playing; stop early when the unit exits.
 
-    Polls every POLL_S seconds against a deadline from ctx["clock"], with a
-    final check at the deadline; the loop is bounded by the poll count too.
+    Read immediately and poll every POLL_S seconds. If the first sleep
+    would consume the budget, halve it to leave a poll before the deadline.
     """
     sleep, clock = ctx["sleep"], ctx["clock"]
     if deadline is None:
         deadline = clock() + wait_s
-    for _ in range(math.ceil(wait_s / POLL_S) + 1):
-        remaining = deadline - clock()
-        if remaining > 0:
-            sleep(min(POLL_S, remaining))
+    for poll in range(math.ceil(wait_s / POLL_S) + 2):
         armed = armed_lines(log)
         if armed:
             if PLAYING not in armed[-1]:
@@ -609,8 +609,12 @@ def wait_armed(
             return armed[-1]
         if clock() >= deadline:
             break
-        if query() not in ACTIVE_STATES:
+        if poll and query() not in ACTIVE_STATES:
             raise EditorError(f"{UNIT} exited before the poller armed; read {LOG_NAME} and journalctl --user -u {UNIT}")
+        remaining = deadline - clock()
+        if remaining <= 0:
+            break
+        sleep(min(POLL_S, remaining / 2 if not poll and remaining <= POLL_S else remaining))
     raise EditorError(f"no fresh '{ARMED}' line within {wait_s} s")
 
 

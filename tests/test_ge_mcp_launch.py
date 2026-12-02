@@ -473,7 +473,7 @@ class AllowListPins(Fixture):
         tools, _ = self.load()
         server = FakeServer()
         built = launch.build(tools, self.prefix, self.home, self.root, shot_lock=self.shot_lock)
-        names = launch.register(server, built, object())
+        names = launch.register(server, built, object(), object())
         self.assertEqual({name for name, _, _ in server.calls}, EXPECTED)
         self.assertEqual(names, sorted(EXPECTED))
 
@@ -487,14 +487,15 @@ class AllowListPins(Fixture):
 class Positive(Fixture):
     """What the launcher serves and converts."""
 
-    def test_register_sorted_with_shared_annotations(self) -> None:
-        """register adds the tools in sorted order with one shared annotation object."""
+    def test_register_sorted_with_separate_log_annotations(self) -> None:
+        """Only read_log receives its own annotations; other tools share the same object."""
         tools, _ = self.load()
-        server, hints = FakeServer(), object()
+        server, hints, log_hints = FakeServer(), object(), object()
         built = launch.build(tools, self.prefix, self.home, self.root, shot_lock=self.shot_lock)
-        names = launch.register(server, built, hints)
+        names = launch.register(server, built, hints, log_hints)
         self.assertEqual(names, sorted(names))
-        self.assertTrue(all(annotations is hints for _, annotations, _ in server.calls))
+        for name, annotations, _ in server.calls:
+            self.assertIs(annotations, log_hints if name == "read_log" else hints)
 
     def test_load_tools_returns_callables_and_groups(self) -> None:
         """load_tools returns 15 callables and their eight group modules."""
@@ -825,6 +826,9 @@ class Positive(Fixture):
         self.assertTrue(issubclass(type(created[0]), StubMCP))
         self.assertEqual(created[0].test_out, "get_selection")
         self.assertTrue(all(inspect.iscoroutinefunction(fn) for _, _, fn in created[0].calls))
+        for name, hints, _ in created[0].calls:
+            self.assertEqual(hints, {"readOnlyHint": True, "destructiveHint": False,
+                                     "openWorldHint": False, "idempotentHint": name != "read_log"})
         with self.assertRaises(RuntimeError):
             asyncio.run(created[0].calls[0][2]())
 
@@ -1023,8 +1027,65 @@ class Positive(Fixture):
 
     def test_read_log_new_mode_serialised_and_tail_unblocked(self) -> None:
         """Concurrent mode='new' calls run strictly one after another while tail and errors stay unblocked."""
+        self._check_read_log_serialised(threading.Event())
+
+    def test_mailbox_admission_preserves_worker_for_log_tail(self) -> None:
+        """Three held mailbox calls leave one worker for tail, even after a waiting call is cancelled."""
         tools, _ = self.load()
-        first_entered, release_first, second_started = threading.Event(), threading.Event(), threading.Event()
+        original = self.stub().bridge
+        mailbox = launch.mailbox_tools(tools, original)
+        self.assertEqual(mailbox, {"ping_editor", "spline_info", "i3d_query", "mod_ops"})
+        lock = self.appdata / launch.MAILBOX_LOCK
+        waiting: set[int] = set()
+        waiting_lock, ready = threading.Lock(), threading.Event()
+        slots = launch.TOOL_WORKERS - 1
+
+        def lock_poll(seconds: float) -> None:
+            """Signal once every admitted mailbox worker has reached the held lock."""
+            with waiting_lock:
+                waiting.add(threading.get_ident())
+                if len(waiting) == slots:
+                    ready.set()
+            time.sleep(seconds)
+
+        launch.patch_bridges(original, lambda bridge: launch.mailbox_bridge(bridge, lock, 15.0, sleep=lock_poll))
+        built = launch.build(tools, self.prefix, self.home, self.root, shot_lock=self.shot_lock)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=launch.TOOL_WORKERS) as executor:
+            adapted = launch.async_tools(built, executor, mailbox)
+            with mock.patch.object(executor, "submit", wraps=executor.submit) as submit:
+                asyncio.run(self._check_mailbox_admission(adapted, lock, ready, slots, submit))
+
+    async def _check_mailbox_admission(self, adapted, lock, ready, slots, submit) -> None:
+        """Hold the real mailbox lock while observing executor submissions and the log result."""
+        with launch.exclusive_lock(lock, 0):
+            tasks = [asyncio.create_task(adapted["ping_editor"]()) for _ in range(slots)]
+            self.assertTrue(await asyncio.to_thread(ready.wait, 5.0))
+            extra = asyncio.create_task(adapted["ping_editor"]())
+            await asyncio.sleep(0)
+            self.assertEqual(submit.call_count, slots)
+            self.assertFalse(extra.done())
+            tasks[0].cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(tasks[0], timeout=5.0)
+            self.assertEqual(submit.call_count, slots)
+            self.assertEqual(await asyncio.wait_for(adapted["read_log"](mode="tail"), timeout=5.0),
+                             "read_log lines=60 mode=tail")
+            self.assertEqual(submit.call_count, slots + 1)
+            self.assertFalse(extra.done())
+        self.assertEqual(await asyncio.wait_for(asyncio.gather(*tasks[1:], extra), timeout=10.0), ["pong"] * slots)
+        self.assertEqual(submit.call_count, slots + 2)
+
+    def test_read_log_thread_cleanup_preserves_entry_timeout(self) -> None:
+        """When the first wait fails before thread 2 starts, cleanup preserves the entry assertion."""
+        first_entered = threading.Event()
+        with mock.patch.object(first_entered, "wait", return_value=False), \
+                self.assertRaisesRegex(AssertionError, "first read_log worker did not enter"):
+            self._check_read_log_serialised(first_entered)
+
+    def _check_read_log_serialised(self, first_entered: threading.Event) -> None:
+        """Exercise log serialization with an injectable first-entry event for the timeout path."""
+        tools, _ = self.load()
+        release_first, second_started = threading.Event(), threading.Event()
         events: list[str] = []
         new_count = 0
 
@@ -1060,7 +1121,7 @@ class Positive(Fixture):
         t_err = threading.Thread(target=lambda: out.__setitem__("err", wrapped_log(lines=15, mode="errors")))
         t1.start()
         try:
-            self.assertTrue(first_entered.wait(timeout=5.0))
+            self.assertTrue(first_entered.wait(timeout=5.0), "first read_log worker did not enter")
             t2.start()
             self.assertFalse(second_started.wait(timeout=0.05))
             t_tail.start()
@@ -1073,8 +1134,9 @@ class Positive(Fixture):
             self.assertFalse(second_started.is_set())
         finally:
             release_first.set()
-            t1.join(timeout=5.0)
-            t2.join(timeout=5.0)
+            for thread in (t1, t2, t_tail, t_err):
+                if thread.ident is not None:
+                    thread.join(timeout=5.0)
         self.assertFalse(t1.is_alive())
         self.assertFalse(t2.is_alive())
         self.assertEqual((out.get("n1"), out.get("n2")), ("new1:10", "new2:60"))
@@ -1128,7 +1190,7 @@ class Negative(Fixture):
         tools, _ = self.load()
         server = FakeServer()
         built = launch.build(tools, self.prefix, self.home, self.root, shot_lock=self.shot_lock)
-        launch.register(server, built, object())
+        launch.register(server, built, object(), object())
         registered = {name for name, _, _ in server.calls}
         self.assertTrue(registered.isdisjoint(FORBIDDEN))
 
@@ -1139,7 +1201,7 @@ class Negative(Fixture):
         missing = {k: v for k, v in tools.items() if k != "node_info"}
         for bad in (extra, missing):
             with self.subTest(size=len(bad)), self.assertRaises(launch.LaunchError):
-                launch.register(FakeServer(), bad, object())
+                launch.register(FakeServer(), bad, object(), object())
 
     def test_verify_tree_refuses_tampering(self) -> None:
         """A wrong hash, size, missing file or licence hash in the pin is refused."""
@@ -2257,6 +2319,15 @@ def _pinned_mcp_installed() -> bool:
 class PinnedFastMCP(Fixture):
     """Verify async_tools and masking_server against the pinned FastMCP 1.30.0."""
 
+    def test_pinned_mailbox_tool_classification(self) -> None:
+        """At the pinned revision each registered tool except read_log can reference the bridge."""
+        if not (launch.CHECKOUT / "ge_mcp").is_dir():
+            self.skipTest("requires the pinned ge-mcp checkout")
+        with _editor_environment(GE_APPDATA=str(self.appdata)), launch.source_only_imports():
+            tools, _ = launch.load_tools(launch.CHECKOUT, launch.ALLOW)
+            original = launch.upstream_bridge(launch.CHECKOUT)
+        self.assertEqual(launch.mailbox_tools(tools, original), EXPECTED - {"read_log"})
+
     def _assert_masked_validation(self, plain, server, bad_since: str, want: str) -> None:
         """Assert pydantic shortens bad_since with '...' while server and wire return exact masked text."""
         from mcp.types import CallToolRequest, CallToolRequestParams
@@ -2341,7 +2412,8 @@ class PinnedFastMCP(Fixture):
         server = launch.masking_server(FastMCP, launch.home_pattern(self.home))("ge-mcp")
         hints = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
         with concurrent.futures.ThreadPoolExecutor(max_workers=launch.TOOL_WORKERS) as executor:
-            launch.register(server, launch.async_tools(built, executor), hints)
+            log_hints = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=False, openWorldHint=False)
+            launch.register(server, launch.async_tools(built, executor), hints, log_hints)
             schemas = {item.name: item.inputSchema for item in asyncio.run(server.list_tools())}
             self.assertEqual(schemas["get_events"]["properties"]["limit"]["type"], "integer")
             self.assertEqual(schemas["terrain_stats"]["properties"]["step"]["type"], "number")
