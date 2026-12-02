@@ -289,6 +289,33 @@ class LaneBriefPolicyTest(unittest.TestCase):
                 load_policy(path)
             self.assertEqual(str(raised.exception), f"{path}: size exceeds 65536 bytes")
 
+    def test_policy_size_cap_counts_utf8_bytes(self) -> None:
+        """Count the cap in UTF-8 bytes: a two-byte comment at 65,536 bytes loads, one more byte is refused."""
+        policy = (
+            "required_by_stage:\n"
+            f"  impl: ['{DISCOVER_SNIPPET}']\n"
+            f"  fix: ['{DISCOVER_SNIPPET}']\n"
+        ).encode("utf-8")
+        pad = 65_536 - len(policy) - 1
+        comment = ("#" + "\u00e9" * (pad // 2) + "#" * (pad % 2)).encode("utf-8")
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "policy.yaml"
+            path.write_bytes(policy)
+            expected = load_policy(path)
+
+            path.write_bytes(policy + comment)
+            self.assertEqual(path.stat().st_size, 65_536)
+            self.assertLess(len(path.read_bytes().decode("utf-8")), 40_000)
+            self.assertEqual(load_policy(path), expected)
+
+            with path.open("ab") as handle:
+                handle.write(b"#")
+            self.assertEqual(path.stat().st_size, 65_537)
+            self.assertLess(len(path.read_bytes().decode("utf-8")), 40_000)
+            with self.assertRaises(ValueError) as raised:
+                load_policy(path)
+            self.assertEqual(str(raised.exception), f"{path}: size exceeds 65536 bytes")
+
     def test_policy_shape_and_loader_refuse_planted_defects(self) -> None:
         """Negative replay of schema and PyYAML checks: refuses mutated policy shapes and missing PyYAML."""
         stages = {"impl": [DISCOVER_SNIPPET], "fix": [DISCOVER_SNIPPET]}
@@ -521,6 +548,33 @@ class LaneBriefPolicyTest(unittest.TestCase):
                     [fault.partition(":")[0] for fault in faults],
                     [name for name, rc, _ in FIXTURE_CASES if rc == 1],
                 )
+
+    def test_launcher_replay_isolates_each_output_check(self) -> None:
+        """Fault each check alone: stderr, exit status, rc-0 stdout, rc-2 line count and rc-2 prefix."""
+        contract = "if rc == 1:\n    print(*missing, sep='\\n')\nelif rc == 2:\n    print('refusing: x')"
+        every = [name for name, _, _ in FIXTURE_CASES]
+        for case, body, expected in (
+            ("stderr only", contract + "\nsys.stderr.write('warning\\n')", every),
+            ("exit status only", contract + "\nrc += 3", every),
+            (
+                "rc-0 stdout",
+                contract + "\nif rc == 0:\n    print('ok')",
+                [name for name, rc, _ in FIXTURE_CASES if rc == 0],
+            ),
+            (
+                "second rc-2 line",
+                contract + "\n    print('refusing: y')",
+                [name for name, rc, _ in FIXTURE_CASES if rc == 2],
+            ),
+            (
+                "rc-2 prefix",
+                contract.replace("'refusing: x'", "'refused: x'"),
+                [name for name, rc, _ in FIXTURE_CASES if rc == 2],
+            ),
+        ):
+            with self.subTest(case=case):
+                faults = self._stub_checker_faults(body)
+                self.assertEqual([fault.partition(":")[0] for fault in faults], expected)
 
     def test_optional_launcher_checker_matches_fixture_table(self) -> None:
         """Positive, negative, and boundary replay of fixtures via `FAE_LANE_BRIEF_CHECKER` when configured."""
