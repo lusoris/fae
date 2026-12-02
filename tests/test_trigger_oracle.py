@@ -22,6 +22,11 @@ line-based reader where accepted text disagreed with YAML:
 3. Copilot review 6141882116: the reader assumed each trigger and filter key
    appears once, while YAML keeps the last duplicate, which let a trailing bare
    `  pull_request:` wipe the earlier filters.
+4. CodeRabbit reviews on PR 31: unquoted YAML 1.1/1.2 non-string scalars (`true`,
+   `null`, numbers), top-level keys outside the GitHub workflow schema (`true:`,
+   `yes:`), repeated non-`on` top-level keys, arbitrary inline top-level values,
+   and missing whitespace after `:` (`branches:[...]`, `name:x`). Bounded corpus
+   families (`F-topvalue`, `F-colon`, `F-implicit`, `F-topkey`) check each class.
 """
 
 from __future__ import annotations
@@ -47,6 +52,15 @@ MISSING_YAML = "PyYAML is required for the trigger oracle: install python-yaml /
 BRANCHES_LINE = "    branches: ['main', 'lts-*']"
 ALLOWED_PR_KEYS = frozenset({"branches", "types"})
 MAX_TEXTS = 4096
+TOP_VALUES = (
+    "[", "{", "'x", '"x', "&a x", "*a", "!t x", "|", ">", "%x",
+    "@x", "`x", "a: b", "- a", "? a", "CI", "'CI'", '"CI"', "Code scanning", "{}",
+)
+SPELLINGS = (
+    "true", "True", "TRUE", "false", "yes", "Yes", "no", "on", "On", "off",
+    "y", "n", "null", "Null", "~", "0", "1", "0x1", "0o7", "017",
+    "1_000", "1.5", ".5", "1e3", ".inf", "-.inf", ".nan", "2001-12-14", "12:30", "<<", "=",
+)
 Reader = Callable[[str, list[str], str], list[str]]
 
 
@@ -270,6 +284,46 @@ def _top_and_child_variants() -> list[str]:
     ]
 
 
+def _top_value_variants() -> list[str]:
+    """Return `F-topvalue`: `GOOD` preceded by `name: <v>` across `TOP_VALUES`."""
+    return [f"name: {value}\n{GOOD}" for value in TOP_VALUES]
+
+
+def _missing_colon_space_variants() -> list[str]:
+    """Return `F-colon`: `GOOD` with the first `": "` of each line holding one replaced by `":"`."""
+    lines = GOOD.splitlines()
+    variants: list[str] = []
+    for index, line in enumerate(lines):
+        if ": " in line:
+            changed = list(lines)
+            changed[index] = line.replace(": ", ":", 1)
+            variants.append("\n".join(changed) + "\n")
+    return variants
+
+
+def _implicit_scalar_variants() -> list[str]:
+    """Return `F-implicit`: `SPELLINGS` plain/quoted in `pull_request` filters and `push` `branches:`."""
+    variants: list[str] = []
+    for spelling in SPELLINGS:
+        variants.append(GOOD.replace(BRANCHES_LINE, f"    branches: ['main', 'lts-*', {spelling}]", 1))
+        variants.append(GOOD.replace(BRANCHES_LINE, f"    branches: ['main', 'lts-*', '{spelling}']", 1))
+        variants.append(GOOD.replace(reader.TYPES, f"{reader.TYPES[:-1]}, {spelling}]", 1))
+        variants.append(GOOD.replace("  merge_group:", f"  push:\n    branches: {spelling}\n  merge_group:", 1))
+        variants.append(GOOD.replace("  merge_group:", f"  push:\n    branches: '{spelling}'\n  merge_group:", 1))
+    return variants
+
+
+def _top_key_variants() -> list[str]:
+    """Return `F-topkey`: `SPELLINGS` and `on`/`true` spellings appended as `<s>: {}` after `GOOD` and bare `on:`."""
+    bare = GOOD.replace("'on':", "on:", 1)
+    keys = (*SPELLINGS, "On", "ON", "'on'", '"on"', "'true'")
+    variants: list[str] = []
+    for key in keys:
+        variants.append(f"{GOOD}{key}: {{}}\n")
+        variants.append(f"{bare}{key}: {{}}\n")
+    return variants
+
+
 def corpus() -> list[str]:
     """Return deterministic variants of `GOOD` for branches `['main', 'lts-*']`."""
     combined = [
@@ -279,6 +333,10 @@ def corpus() -> list[str]:
         *_type_item_variants(),
         *_structural_variants(),
         *_top_and_child_variants(),
+        *_top_value_variants(),
+        *_missing_colon_space_variants(),
+        *_implicit_scalar_variants(),
+        *_top_key_variants(),
     ]
     return list(dict.fromkeys(combined))
 
@@ -321,14 +379,34 @@ class TriggerOracleTest(unittest.TestCase):
         self.assertGreater(checked, 0, "no required-check workflow found")
 
     def test_corpus_agrees_with_yaml_and_is_not_vacuous(self) -> None:
-        """The reader accepts >= 5 corpus texts, refuses >= 50, and never disagrees with PyYAML."""
+        """The reader never disagrees with PyYAML across the corpus, accepting >= 72 texts and refusing >= 274."""
         branches = ["main", "lts-*"]
         texts = corpus()
+        self.assertEqual(disagreements(texts, branches), [])
         accepted = sum(1 for text in texts if trigger_faults(text, branches, "x.yml") == [])
         refused = len(texts) - accepted
-        self.assertGreaterEqual(accepted, 5, f"expected >= 5 accepted texts, got {accepted}")
-        self.assertGreaterEqual(refused, 50, f"expected >= 50 refused texts, got {refused}")
-        self.assertEqual(disagreements(texts, branches), [])
+        self.assertGreaterEqual(accepted, 72, f"expected >= 72 accepted texts, got {accepted}")
+        self.assertGreaterEqual(refused, 274, f"expected >= 274 refused texts, got {refused}")
+
+    def test_implicit_quoted_branch_positive_controls(self) -> None:
+        """Quoted `SPELLINGS` branch items pass for `[A-Za-z0-9_.*/-]+` and fail for `'~'`, `'12:30'`, `'<<'`, `'='`."""
+        branches = ["main", "lts-*"]
+        accepted: set[str] = set()
+        refused: set[str] = set()
+        quoted_variants: list[str] = []
+        for spelling in SPELLINGS:
+            candidate = GOOD.replace(BRANCHES_LINE, f"    branches: ['main', 'lts-*', '{spelling}']", 1)
+            quoted_variants.append(candidate)
+            if trigger_faults(candidate, branches, "x.yml") == []:
+                accepted.add(spelling)
+            else:
+                refused.add(spelling)
+        want_refused = {"~", "12:30", "<<", "="}
+        want_accepted = set(SPELLINGS) - want_refused
+        self.assertEqual(len(want_accepted), 27)
+        self.assertEqual(refused, want_refused)
+        self.assertEqual(accepted, want_accepted)
+        self.assertEqual(disagreements(quoted_variants, branches), [])
 
     def test_planted_reader_a_catches_deep_pull_request_filter(self) -> None:
         """Dropping lines indented > 4 spaces below `  pull_request:` disagrees on `      paths: ['tools/**']`."""
