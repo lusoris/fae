@@ -21,7 +21,11 @@ mixing list items and keys or outside the single-scalar or flow-list
 allow-list, a second top-level `on` key, a repeated trigger or `pull_request`
 filter key, a negated pattern, a branch list that misses a ruleset branch, a
 missing type list or a type list that misses one of opened, synchronize,
-reopened, ready_for_review and edited is a fault. Lines indented under
+reopened, ready_for_review and edited is a fault. Before splitting lines, the
+reader faults the first character outside LF, CR, ASCII space through `~`,
+and printable characters above U+007F (`str.isprintable()`). This rule is
+stricter than YAML: it refuses tabs even in comments, U+0085, U+2028, U+2029
+and a byte order mark. Lines indented under
 top-level keys other than `on` stay unread and are not syntax-checked by this
 reader; for the real workflows, `test_required_check_workflows_agree_with_yaml`
 parses every file with PyYAML. A pull request marked ready for review must
@@ -70,22 +74,22 @@ ACTIVITY_TYPES = (
     "synchronize", "transferred", "typed", "unanswered", "unassigned", "unlabeled", "unlocked",
     "unpinned", "unpublished", "untyped", "updated",
 )
-TAIL = r"(?:[ \t]+#.*|[ \t]*)"
-TOP_KEY = re.compile(r"""^(?P<key>'[^']*'|"[^"]*"|[A-Za-z_][A-Za-z0-9_-]*):(?P<rest>(?:[ \t].*)?)\Z""")
-# Top-level key in on_lines: plain, single-quoted (no '') or double-quoted (no \) name, then : and space, tab or EOL.
+TAIL = r"(?: +#.*| *)"
+TOP_KEY = re.compile(r"""^(?P<key>'[^']*'|"[^"]*"|[A-Za-z_][A-Za-z0-9_-]*):(?P<rest>(?: .*)?)\Z""")
+# Top-level key in on_lines: plain or quoted name without escapes, then : and space or EOL.
 TOP_LINE = re.compile(
     r"""^(?P<key>[A-Za-z_][A-Za-z0-9_-]*|'[A-Za-z_][A-Za-z0-9_-]*'|"[A-Za-z_][A-Za-z0-9_-]*")"""
-    r""":(?P<rest>(?:[ \t].*)?)\Z"""
+    r""":(?P<rest>(?: .*)?)\Z"""
 )
 TOP_VALUE = re.compile(
-    rf"^(?:{TAIL}|[ \t]+(?:\{{\}}|\[\]|'[^']*'|\"[^\"\\]*\"|[A-Za-z0-9][A-Za-z0-9 _.,()/+-]*){TAIL})\Z"
+    rf"^(?:{TAIL}| +(?:\{{\}}|\[\]|'[^']*'|\"[^\"\\]*\"|[A-Za-z0-9][A-Za-z0-9 _.,()/+-]*){TAIL})\Z"
 )
-TRIGGER = re.compile(r"^  (?P<key>[a-z_]+):(?P<rest>(?:[ \t].*)?)\Z")
-FILTER = re.compile(r"^    (?P<key>[A-Za-z_-]+):(?P<rest>(?:[ \t].*)?)\Z")
+TRIGGER = re.compile(r"^  (?P<key>[a-z_]+):(?P<rest>(?: .*)?)\Z")
+FILTER = re.compile(r"^    (?P<key>[A-Za-z_-]+):(?P<rest>(?: .*)?)\Z")
 JOB_ID = re.compile(rf"^  (?P<id>[A-Za-z0-9_-]+):{TAIL}\Z")
-JOB_NAME = re.compile(r"^    name:[ \t]+(?P<name>\S.*?)[ \t]*\Z")
+JOB_NAME = re.compile(r"^    name: +(?P<name>\S.*?) *\Z")
 PLAIN_SCALAR = rf"(?:[A-Za-z][A-Za-z0-9]*[_.*/-][A-Za-z0-9_.*/-]*|{'|'.join(re.escape(t) for t in ACTIVITY_TYPES)})"
-FLOW_LIST = re.compile(rf"^\s*\[(?P<items>[^\]\[]*)\]{TAIL}$")
+FLOW_LIST = re.compile(rf"^[ ]*\[(?P<items>[^\]\[]*)\]{TAIL}$")
 FLOW_ITEM = re.compile(
     rf"""^(?:(?=['"])|(?={PLAIN_SCALAR}\Z))(?P<quote>['"]?)(?P<value>!?[A-Za-z0-9_.*/-]+)(?P=quote)\Z"""
 )
@@ -93,7 +97,7 @@ SCALAR = rf"""(?:{PLAIN_SCALAR}|'[^']*'|"[^"\\]*")"""
 CHILD_KEY = re.compile(rf"^    (?P<name>[A-Za-z_][A-Za-z0-9_-]*):(?P<rest>{TAIL}| (?P<value>.+))\Z")
 CHILD_SCALAR = re.compile(rf"^{SCALAR}{TAIL}\Z")
 CHILD_LIST = re.compile(rf"^    - (?:[A-Za-z_][A-Za-z0-9_-]*: )?{SCALAR}{TAIL}\Z")
-GROUP = re.compile(r"^  group:(?P<rest>(?:[ \t].*)?)\Z")
+GROUP = re.compile(r"^  group:(?P<rest>(?: .*)?)\Z")
 GROUP_KEYS = ("github.event.pull_request.number", "github.event.pull_request.head.sha")
 LITERAL = re.compile(r"'(?:[^']|'')*'")
 DOUBLE_QUOTED = re.compile(r'"[^"]*"')
@@ -130,6 +134,18 @@ def name_pattern(name: str) -> re.Pattern[str]:
     return re.compile("^" + ".+".join(re.escape(part) for part in parts) + "$")
 
 
+def character_fault(text: str, name: str) -> str | None:
+    """Return the first unsupported character fault, numbering lines by LF in the original text."""
+    for index in range(len(text)):
+        char = text[index]
+        code = ord(char)
+        if char in "\n\r " or 0x21 <= code <= 0x7E or (code > 0x7F and char.isprintable()):
+            continue
+        line = text.count("\n", 0, index) + 1
+        return f"{name}:{line}: unsupported character U+{code:04X}; write spaces and printable characters only"
+    return None
+
+
 def job_names(lines: list[str]) -> list[str]:
     """Return the job ids and job `name:` values under the top-level `jobs:` key."""
     names = []
@@ -148,14 +164,17 @@ def job_names(lines: list[str]) -> list[str]:
     return names
 
 
-def holds_check(text: str, context: str) -> bool:
-    """Return whether a workflow text holds a job whose id or name gives the required check name."""
-    return any(name_pattern(name).match(context) for name in job_names(text.splitlines()))
+def holds_check(text: str, context: str, name: str = "workflow") -> bool:
+    """Return whether a job holds the required check, or raise on an unsupported character."""
+    fault = character_fault(text, name)
+    if fault is not None:
+        raise ValueError(fault)
+    return any(name_pattern(job).match(context) for job in job_names(text.splitlines()))
 
 
 def is_doc_start(line: str) -> bool:
     """Return whether a column-0 line is a bare YAML `---` document-start marker with optional comment."""
-    return line == "---" or (line[:4] in ("--- ", "---\t") and (not line[3:].strip() or bool(COMMENT.match(line[3:]))))
+    return line == "---" or (line.startswith("--- ") and (not line[3:].strip() or bool(COMMENT.match(line[3:]))))
 
 
 def top_faults(line: str, seen: set[str], where: str) -> tuple[bool, list[str]]:
@@ -301,6 +320,9 @@ def child_fault(
 
 def trigger_faults(text: str, branches: list[str], name: str) -> list[str]:
     """Return why a workflow may not start on a pull request to every ruleset branch."""
+    invalid = character_fault(text, name)
+    if invalid is not None:
+        return [invalid]
     lines = text.splitlines()
     if len(lines) > MAX_LINES:
         return [f"{name}: {len(lines)} lines, more than the bound of {MAX_LINES}"]
@@ -362,6 +384,9 @@ def group_faults(text: str, name: str) -> list[str]:
     Each key counts only as a whole name inside a `${{ }}` expression, outside its string literals: literal text
     outside an expression is the same for every pull request. GitHub expressions quote strings with single quotes
     and throw an error on a double-quoted one (Actions expressions reference, Literals), so that is a fault too."""
+    invalid = character_fault(text, name)
+    if invalid is not None:
+        return [invalid]
     group = concurrency_group(text.splitlines())
     if group is None:
         return [f"{name}: no top-level concurrency group; name the pull request number and head commit"]
@@ -398,7 +423,7 @@ class RequiredTriggerTest(unittest.TestCase):
         faults: list[str] = []
         for path in workflow_files():
             text = path.read_text(encoding="utf-8")
-            found = {context for context in contexts if holds_check(text, context)}
+            found = {context for context in contexts if holds_check(text, context, path.name)}
             if found:
                 held |= found
                 faults.extend(trigger_faults(text, branches, path.name))
@@ -410,6 +435,85 @@ class RequiredTriggerTest(unittest.TestCase):
         self.assertEqual(trigger_faults(GOOD, ["main", "lts-*"], "ok.yml"), [])
         bare = f"'on':\n  pull_request:\n{TYPES}\n  push:\n"
         self.assertEqual(trigger_faults(bare, ["main", "lts-*"], "ok.yml"), [])
+
+    def test_workflow_character_allow_list(self) -> None:
+        """Report only the first unsupported character and preserve CRLF, CR and printable Unicode."""
+        branch_line = "    branches: ['main', 'lts-*']"
+        fault = "unsupported character U+"
+        hint = "write spaces and printable characters only"
+        tab_1 = [f"x.yml:1: {fault}0009; {hint}"]
+        tab_3 = [f"x.yml:3: {fault}0009; {hint}"]
+        cases = (
+            (f"name: a\t\n{GOOD}", tab_1),
+            (f"name:\ta\n{GOOD}", tab_1),
+            (f"name:\tvalue\n{GOOD}", tab_1),
+            (GOOD.replace(branch_line, f"{branch_line[:-1]}\t]", 1), tab_3),
+            (GOOD.replace(branch_line, f"{branch_line}\t", 1), tab_3),
+            (GOOD.replace("  merge_group:", "  push:\t", 1), [f"x.yml:7: {fault}0009; {hint}"]),
+            (f"\t\n{GOOD}", tab_1),
+            (GOOD.replace("'on':", "'on':\t", 1), tab_1),
+            (GOOD.replace(branch_line, f"{branch_line} #\x00", 1), [f"x.yml:3: {fault}0000; {hint}"]),
+            (f"name: a\x0bb\n{GOOD}", [f"x.yml:1: {fault}000B; {hint}"]),
+            (f"name: a\x0cb\n{GOOD}", [f"x.yml:1: {fault}000C; {hint}"]),
+            (f"name: a\x1cb\n{GOOD}", [f"x.yml:1: {fault}001C; {hint}"]),
+            (f"name: a\x1db\n{GOOD}", [f"x.yml:1: {fault}001D; {hint}"]),
+            (f"name: a\x1eb\n{GOOD}", [f"x.yml:1: {fault}001E; {hint}"]),
+            (f"name: a\x7fb\n{GOOD}", [f"x.yml:1: {fault}007F; {hint}"]),
+            (f"name: a\x80b\n{GOOD}", [f"x.yml:1: {fault}0080; {hint}"]),
+            (GOOD.replace(branch_line, f"{branch_line[:-1]}\xa0]", 1), [f"x.yml:3: {fault}00A0; {hint}"]),
+            (GOOD.replace(branch_line, f"{branch_line[:-1]}\u3000]", 1), [f"x.yml:3: {fault}3000; {hint}"]),
+            (f"\xa0\n{GOOD}", [f"x.yml:1: {fault}00A0; {hint}"]),
+            (f"\u3000\n{GOOD}", [f"x.yml:1: {fault}3000; {hint}"]),
+            (GOOD.replace("\n", "\r\n"), []),
+            (GOOD.replace("\n", "\r"), []),
+            (f"# résumé\n{GOOD}", []),
+            (f"name: 'Café'\n{GOOD}", []),
+            (f'name: "a — b"\n{GOOD}', []),
+            (f"#\tx\n{GOOD}", tab_1),
+            (f"\ufeff{GOOD}", [f"x.yml:1: {fault}FEFF; {hint}"]),
+            (GOOD.replace(branch_line, f"{branch_line}\x85", 1), [f"x.yml:3: {fault}0085; {hint}"]),
+            (f"\u2028{GOOD}", [f"x.yml:1: {fault}2028; {hint}"]),
+            (f"\u2029{GOOD}", [f"x.yml:1: {fault}2029; {hint}"]),
+            (f"\x00{GOOD}\x7f", [f"x.yml:1: {fault}0000; {hint}"]),
+            (GOOD.rstrip("\n") + "\x7f", [f"x.yml:10: {fault}007F; {hint}"]),
+            (GOOD.replace("\n", "\r") + "\x00", [f"x.yml:1: {fault}0000; {hint}"]),
+        )
+        for text, expected in cases:
+            with self.subTest(text=text):
+                self.assertEqual(trigger_faults(text, ["main", "lts-*"], "x.yml"), expected)
+
+    def test_other_workflow_readers_check_characters_before_splitting(self) -> None:
+        """Job matching and group extraction refuse a control character that splitlines would drop."""
+        text = f"# comment\x0b\n{GOOD}"
+        expected = "x.yml:1: unsupported character U+000B; write spaces and printable characters only"
+        with self.assertRaises(ValueError) as error:
+            holds_check(text, "analyze", "x.yml")
+        self.assertEqual(str(error.exception), expected)
+        self.assertEqual(group_faults(text, "x.yml"), [expected])
+
+    def test_reader_regexes_require_space_separators(self) -> None:
+        """The regexes themselves reject tabs as separators and Unicode whitespace before flow lists."""
+        cases = (
+            (TOP_KEY, "name: value", "name:\tvalue"),
+            (TOP_LINE, "'on': # comment", "'on':\t# comment"),
+            (TOP_VALUE, " 'value' ", " 'value'\t"),
+            (TRIGGER, "  push: ", "  push:\t"),
+            (FILTER, "    branches: ['main']", "    branches:\t['main']"),
+            (JOB_ID, "  build: # comment", "  build:\t# comment"),
+            (JOB_NAME, "    name: Build", "    name:\tBuild"),
+            (FLOW_LIST, " ['main']", "\t['main']"),
+            (FLOW_LIST, " ['main']", "\xa0['main']"),
+            (FLOW_LIST, " ['main']", "\u3000['main']"),
+            (FLOW_LIST, " ['main'] ", " ['main']\t"),
+            (CHILD_KEY, "    tags: ", "    tags:\t"),
+            (CHILD_SCALAR, "'main' ", "'main'\t"),
+            (CHILD_LIST, "    - 'main' ", "    - 'main'\t"),
+            (GROUP, "  group: value", "  group:\tvalue"),
+        )
+        for pattern, valid, invalid in cases:
+            with self.subTest(pattern=pattern.pattern, invalid=invalid):
+                self.assertIsNotNone(pattern.match(valid))
+                self.assertIsNone(pattern.match(invalid))
 
     def test_missing_type_list_is_refused(self) -> None:
         """A pull_request trigger without a type list is a fault: the default types miss ready_for_review, edited."""
@@ -463,7 +567,7 @@ class RequiredTriggerTest(unittest.TestCase):
         faults: list[str] = []
         for path in workflow_files():
             text = path.read_text(encoding="utf-8")
-            if any(holds_check(text, context) for context in contexts):
+            if any(holds_check(text, context, path.name) for context in contexts):
                 faults.extend(group_faults(text, path.name))
         self.assertEqual(faults, [])
 
@@ -626,7 +730,7 @@ class RequiredTriggerTest(unittest.TestCase):
             "  push:\n    branches: ['main', 'lts-*']\n    tags:\n  merge_group:\n  workflow_dispatch:",
             1,
         )
-        for prefix in ("", "---\n", "name: value\n", "name:\tvalue\n", "name:\n"):
+        for prefix in ("", "---\n", "name: value\n", "name:\n"):
             for key in ("'on':", '"on":'):
                 candidate = prefix + rich.replace("'on':", key, 1)
                 with self.subTest(prefix=prefix, key=key):
@@ -736,7 +840,7 @@ class RequiredTriggerTest(unittest.TestCase):
         )
 
     def test_colon_requires_separator(self) -> None:
-        """Missing space/tab/EOL after `:` faults each affected filter line and is ignored by `job_names`/`GROUP`."""
+        """Missing space or EOL after `:` faults each affected filter line and is ignored by `job_names`/`GROUP`."""
         layout = "unsupported pull_request layout; indent each filter by four spaces"
         self.assertEqual(
             trigger_faults(GOOD.replace("branches: [", "branches:[", 1), ["main", "lts-*"], "bad.yml"),

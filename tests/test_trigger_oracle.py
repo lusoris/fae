@@ -27,6 +27,9 @@ line-based reader where accepted text disagreed with YAML:
    `yes:`), repeated non-`on` top-level keys, arbitrary inline top-level values,
    and missing whitespace after `:` (`branches:[...]`, `name:x`). Bounded corpus
    families (`F-topvalue`, `F-colon`, `F-implicit`, `F-topkey`) check each class.
+5. Dispatcher review on PR 31: the reader's regex whitespace and `splitlines`
+   let tabs, controls and Unicode spaces through where PyYAML found faults.
+   `F-char` places 15 characters at 15 workflow positions.
 """
 
 from __future__ import annotations
@@ -324,6 +327,33 @@ def _top_key_variants() -> list[str]:
     return variants
 
 
+def _character_variants() -> list[str]:
+    """Return `F-char`: each character placed at 15 token, line and document boundaries."""
+    characters = "\t\r\x0b\x0c\x1c\x1d\x1e\x85\xa0\u2028\u2029\ufeff\x00\x7f\u3000"
+    paths = "    paths: ['x/**']"
+    push = GOOD.replace("  merge_group:", "  push:", 1)
+    variants: list[str] = []
+    for char in characters:
+        variants.extend((
+            f"name: a{char}b\n{GOOD}",
+            f"name: a{char}\n{GOOD}",
+            f"name:{char}a\n{GOOD}",
+            GOOD.replace(BRANCHES_LINE, f"{BRANCHES_LINE[:-1]}, a-{char}b]", 1),
+            GOOD.replace(BRANCHES_LINE, f"{BRANCHES_LINE[:-1]}{char}]", 1),
+            GOOD.replace(BRANCHES_LINE, f"{BRANCHES_LINE[:-1]}, 'a{char}b']", 1),
+            GOOD.replace(BRANCHES_LINE, f"{BRANCHES_LINE}{char}", 1),
+            GOOD.replace(BRANCHES_LINE, f"{BRANCHES_LINE} #{char}", 1),
+            GOOD.replace(BRANCHES_LINE, f"{char}{BRANCHES_LINE}", 1),
+            GOOD.replace(BRANCHES_LINE, f"{BRANCHES_LINE}\n{char}{paths}", 1),
+            GOOD.replace(BRANCHES_LINE, f"{BRANCHES_LINE}{char}{paths}", 1),
+            push.replace("  push:", f"  push:{char}", 1),
+            f"{char}{GOOD}",
+            f"{GOOD}{char}",
+            GOOD.replace("'on':", f"'on':{char}", 1),
+        ))
+    return variants
+
+
 def corpus() -> list[str]:
     """Return deterministic variants of `GOOD` for branches `['main', 'lts-*']`."""
     combined = [
@@ -337,6 +367,7 @@ def corpus() -> list[str]:
         *_missing_colon_space_variants(),
         *_implicit_scalar_variants(),
         *_top_key_variants(),
+        *_character_variants(),
     ]
     return list(dict.fromkeys(combined))
 
@@ -372,21 +403,39 @@ class TriggerOracleTest(unittest.TestCase):
         checked = 0
         for path in workflow_files():
             text = path.read_text(encoding="utf-8")
-            if any(holds_check(text, context) for context in contexts):
+            if any(holds_check(text, context, path.name) for context in contexts):
                 checked += 1
                 with self.subTest(workflow=path.name):
                     self.assertEqual(disagreements([text], branches), [])
         self.assertGreater(checked, 0, "no required-check workflow found")
 
     def test_corpus_agrees_with_yaml_and_is_not_vacuous(self) -> None:
-        """The reader never disagrees with PyYAML across the corpus, accepting >= 72 texts and refusing >= 274."""
+        """PyYAML accepts every text the reader accepts, with floors for both reader outcomes."""
         branches = ["main", "lts-*"]
         texts = corpus()
         self.assertEqual(disagreements(texts, branches), [])
         accepted = sum(1 for text in texts if trigger_faults(text, branches, "x.yml") == [])
         refused = len(texts) - accepted
-        self.assertGreaterEqual(accepted, 72, f"expected >= 72 accepted texts, got {accepted}")
-        self.assertGreaterEqual(refused, 274, f"expected >= 274 refused texts, got {refused}")
+        self.assertGreaterEqual(accepted, 89, f"expected >= 89 accepted texts, got {accepted}")
+        self.assertGreaterEqual(refused, 522, f"expected >= 522 refused texts, got {refused}")
+
+    def test_yaml_accepts_character_controls(self) -> None:
+        """Pin YAML acceptance for the preserved forms and the reader's stricter character refusals."""
+        cases = (
+            GOOD.replace("\n", "\r\n"),
+            GOOD.replace("\n", "\r"),
+            f"# résumé\n{GOOD}",
+            f"name: 'Café'\n{GOOD}",
+            f'name: "a — b"\n{GOOD}',
+            f"#\tx\n{GOOD}",
+            f"\ufeff{GOOD}",
+            GOOD.replace(BRANCHES_LINE, f"{BRANCHES_LINE}\x85", 1),
+            f"\u2028{GOOD}",
+            f"\u2029{GOOD}",
+        )
+        for text in cases:
+            with self.subTest(text=text):
+                self.assertEqual(yaml_faults(text, ["main", "lts-*"]), [])
 
     def test_implicit_quoted_branch_positive_controls(self) -> None:
         """Quoted `SPELLINGS` branch items pass for `[A-Za-z0-9_.*/-]+` and fail for `'~'`, `'12:30'`, `'<<'`, `'='`."""
