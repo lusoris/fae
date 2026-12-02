@@ -10,9 +10,18 @@ required event types, including edits and transitions out of draft. Require
 each concurrency group to reference both the pull request number and head SHA
 so separate pull requests from one commit can keep their required runs.
 
-Known limits. The group checker refuses bracket-index paths and operators,
-including the current workflows' head SHA fallback to the run ID, along with
-standalone literals and functions other than format. Job names support literal
+The only accepted operator form is `<context path> || github.run_id`, with a
+different path on the left. The checker credits only that left path. An empty
+string is falsy, and `||` returns the first truthy operand or the last operand.
+A truthy left path contributes its own value. A falsy left path contributes
+the run ID, which is unique per workflow run in the repository, so two distinct
+runs that both fall back get different values for this expression.
+https://docs.github.com/en/actions/reference/workflows-and-actions/expressions#operators
+https://github.com/actions/runner/blob/main/src/Sdk/DTExpressions2/Expressions2/Sdk/Operators/Or.cs#L29-L43
+https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#github-context
+
+Known limits. The group checker refuses bracket-index paths, other operator
+forms, standalone literals and functions other than format. Job names support literal
 matrix axes and include entries, with no exclusions or dynamic values. Branch
 coverage credits exact ruleset patterns, a slash-free star, and a double star,
 so a different glob such as `ma*` receives no credit for `main`.
@@ -46,6 +55,7 @@ GROUP_KEYS = ("github.event.pull_request.number", "github.event.pull_request.hea
 IDENTIFIER = r"[A-Za-z_][A-Za-z0-9_-]*"
 CONTEXT_PATH = rf"{IDENTIFIER}(?:\.{IDENTIFIER})+"
 PATH = re.compile(CONTEXT_PATH)
+RUN_ID = "github.run_id"
 MATRIX_REF = re.compile(rf"matrix\.({IDENTIFIER})", re.IGNORECASE | re.ASCII)
 LITERAL = r"'(?:[^']|'')*'"
 FORMAT_START = re.compile(rf"format\s*\(\s*(?P<template>{LITERAL})\s*,", re.IGNORECASE | re.ASCII)
@@ -319,9 +329,15 @@ def _format_paths(template: str, paths: list[str | None]) -> set[str]:
 
 
 def _group_paths(expression: str) -> set[str]:
-    """Return paths from a dotted reference or a single format call with literal or path arguments."""
+    """Credit a dotted reference, the left path of a run-ID fallback or rendered format arguments."""
     if PATH.fullmatch(expression):
         return {expression.lower()}
+    left, _, right = expression.partition("||")
+    path = left.rstrip()
+    if PATH.fullmatch(path):
+        path = path.lower()
+        if path != RUN_ID and right.lstrip().lower() == RUN_ID:
+            return {path}
     start = FORMAT_START.match(expression)
     if start is not None:
         paths = []
@@ -385,11 +401,6 @@ def trigger_and_group_faults(text: str, branches: list[str], name: str) -> list[
 
 TYPES = "    types: [opened, synchronize, reopened, ready_for_review, edited]"
 K = "${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}"
-REPOSITORY_FALLBACK_GROUP = (
-    "${{ github.workflow }}-${{ github.event.pull_request.number }}-"
-    "${{ github.event.pull_request.head.sha || github.run_id }}"
-)
-REPOSITORY_FALLBACK_WORKFLOWS = frozenset({"codeql.yml", "reuse.yml", "secrets.yml"})
 GOOD = """'on':
   pull_request:
     branches: ['main', 'lts-*']
@@ -410,7 +421,7 @@ class RequiredTriggerTest(unittest.TestCase):
     """Trigger rules for the workflows that hold required checks."""
 
     def test_required_check_workflows_cover_branches_and_group_pull_requests(self) -> None:
-        """Check required job and trigger coverage, with an exact pin for the current unsupported group."""
+        """Require every required check to have a workflow and check each such workflow's triggers and group."""
         branches, contexts = ruleset_targets(json.loads(_read_workflow_text(RULESET)))
         self.assertTrue(branches and contexts, "the ruleset names no branch or no required check")
         held: set[str] = set()
@@ -430,13 +441,7 @@ class RequiredTriggerTest(unittest.TestCase):
             if found:
                 held |= found
                 faults.extend(_trigger_faults(document, branches, path.name))
-                group_diagnostics = _group_faults(document, path.name)
-                if path.name in REPOSITORY_FALLBACK_WORKFLOWS:
-                    with self.subTest(workflow=path.name):
-                        self.assertEqual(group_diagnostics, [f"{path.name}: unsupported concurrency group expression"])
-                        self.assertEqual(document["concurrency"]["group"], REPOSITORY_FALLBACK_GROUP)
-                else:
-                    faults.extend(group_diagnostics)
+                faults.extend(_group_faults(document, path.name))
         self.assertEqual(faults, [])
         self.assertEqual(sorted(set(contexts) - held), [], "required checks no workflow holds")
 
@@ -592,6 +597,40 @@ class RequiredTriggerTest(unittest.TestCase):
                 group = "${{ " + expression + " }}"
                 self.assertEqual(group_faults(f"{GOOD}concurrency:\n  group: {group}\n", "bad.yml"),
                                  ["bad.yml: unsupported concurrency group expression"])
+
+    def test_group_run_id_fallback_is_accepted(self) -> None:
+        """Accept the live folded group, an adjacent operator, a line break and uppercase fallback."""
+        live = ("concurrency:\n  group: >-\n"
+                "    ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{\n"
+                "    github.event.pull_request.head.sha || github.run_id }}\n")
+        self.assertEqual(group_faults(GOOD + live, "live.yml"), [])
+        sha = GROUP_KEYS[1]
+        for expression in (f"{sha}||github.run_id", f"{sha}\n||\tgithub.run_id", f"{sha} || GITHUB.RUN_ID"):
+            with self.subTest(expression=expression):
+                self.assertEqual(group_expression_faults(K.replace(sha, expression), "ok.yml"), [])
+
+    def test_group_run_id_fallback_refuses_other_operands_and_nesting(self) -> None:
+        """Reject other right operands, a run ID on the left, chaining, nesting and conjunction."""
+        number, sha = GROUP_KEYS
+        expressions = (
+            f"{sha} || {number}", f"{sha} || github.run_number", f"{sha} || 'x'",
+            f"github.run_id || {sha}", "github.run_id || GITHUB.RUN_ID",
+            f"{number} || {sha} || github.run_id", f"format('{{0}}', {sha} || github.run_id)",
+            f"({sha} || github.run_id)", f"{sha} && github.run_id",
+        )
+        for expression in expressions:
+            with self.subTest(expression=expression):
+                group = "${{ " + expression + " }}"
+                self.assertEqual(group_expression_faults(group, "bad.yml"), [f"bad.yml: {UNSUPPORTED_GROUP}"])
+
+    def test_group_run_id_fallback_credits_only_its_left_path(self) -> None:
+        """Credit either required path on the left without crediting the run ID or a missing key."""
+        number, sha = GROUP_KEYS
+        sha_fallback = f"{sha} || github.run_id"
+        self.assertEqual(_group_paths(sha_fallback), {sha})
+        self.assertEqual(group_expression_faults("${{ " + sha_fallback + " }}", "bad.yml"),
+                         [f"bad.yml: concurrency group misses {number}"])
+        self.assertEqual(group_expression_faults(K.replace(number, f"{number} || github.run_id"), "ok.yml"), [])
 
     def test_group_bracket_index_is_refused(self) -> None:
         """Known limit: A valid bracket-index path receives no credit for the PR number."""

@@ -22,12 +22,14 @@ from unittest import mock
 try:
     import bounded_read
     import unique_yaml
+    from bounded_read_assertions import assert_regular_file_refusal
     from test_pin_oracle import MISSING_YAML, _missing_yaml_outcome
     from test_required_triggers import GOOD, GROUP_KEYS, K, ROOT, _read_workflow_text, group_faults, workflow_files
     from unique_yaml import YAMLError, load_unique_yaml, yaml
 except ModuleNotFoundError:  # pragma: no cover
     from tests import bounded_read  # type: ignore[no-redef]
     from tests import unique_yaml  # type: ignore[no-redef]
+    from tests.bounded_read_assertions import assert_regular_file_refusal  # type: ignore[no-redef]
     from tests.test_pin_oracle import MISSING_YAML, _missing_yaml_outcome  # type: ignore[no-redef]
     from tests.test_required_triggers import (  # type: ignore[no-redef]
         GOOD, GROUP_KEYS, K, ROOT, _read_workflow_text, group_faults, workflow_files,
@@ -177,19 +179,19 @@ class GroupOracleTest(unittest.TestCase):
             with self.subTest(index=index):
                 self.assertEqual(group_faults(text, f"accept-{index}.yml"), [])
 
-    def test_repository_workflow_fallbacks_are_refused(self) -> None:
-        """Known limit: The three repository groups currently use an unsupported run-ID fallback."""
+    def test_repository_workflow_fallbacks_are_accepted(self) -> None:
+        """Accept the run-ID fallback in each of the four verbatim repository groups."""
         verbatim_pairs = (
             ("codeql.yml", CODEQL_CONCURRENCY),
             ("reuse.yml", REUSE_CONCURRENCY),
             ("secrets.yml", SECRETS_CONCURRENCY),
+            ("pr-body.yml", REUSE_CONCURRENCY),
         )
         for filename, block in verbatim_pairs:
             with self.subTest(workflow=filename):
                 workflow_text = _read_workflow_text(WORKFLOWS / filename)
                 self.assertIn(block, workflow_text)
-                self.assertEqual(group_faults(workflow_text, filename),
-                                 [f"{filename}: unsupported concurrency group expression"])
+                self.assertEqual(group_faults(workflow_text, filename), [])
 
     def test_repository_workflows_are_valid_unique_key_yaml(self) -> None:
         """Load every repository workflow with the shared loader and require a mapping."""
@@ -326,6 +328,19 @@ class GroupOracleTest(unittest.TestCase):
             self.assertEqual(_missing_yaml_outcome(lambda: group_faults(GOOD, "oracle.yml")), MISSING_YAML)
 
 
+def _retry_cleanup_calls(*, drain: bool) -> list:
+    """Return the expected calls for two cleanup waits, with optional draining before pipe closure."""
+    calls = [
+        mock.call.communicate(timeout=1),
+        mock.call.kill(),
+        mock.call.wait(timeout=bounded_read.REAP_DEADLINE_S),
+        mock.call.wait(timeout=bounded_read.REAP_DEADLINE_S),
+    ]
+    if drain:
+        calls.append(mock.call.communicate(timeout=bounded_read.REAP_DEADLINE_S))
+    return [*calls, mock.call.stdout.close(), mock.call.stderr.close()]
+
+
 class BoundedReadTest(unittest.TestCase):
     """Regressions for bounded reads that fail inside the child."""
 
@@ -355,15 +370,7 @@ class BoundedReadTest(unittest.TestCase):
             with self.assertRaisesRegex(TimeoutError, "workflow.yml: read did not finish within 1 s"):
                 bounded_read._communicate_reader(reader, pathlib.Path("workflow.yml"), 1)
             self.assertEqual(active, [])
-        self.assertEqual(reader.method_calls, [
-            mock.call.communicate(timeout=1),
-            mock.call.kill(),
-            mock.call.wait(timeout=bounded_read.REAP_DEADLINE_S),
-            mock.call.wait(timeout=bounded_read.REAP_DEADLINE_S),
-            mock.call.communicate(timeout=bounded_read.REAP_DEADLINE_S),
-            mock.call.stdout.close(),
-            mock.call.stderr.close(),
-        ])
+        self.assertEqual(reader.method_calls, _retry_cleanup_calls(drain=True))
 
     def test_cleanup_wait_timeout_names_pid_and_retains_reader(self) -> None:
         """Two exhausted waits report the PID and register that child for CPython's later cleanup."""
@@ -391,14 +398,7 @@ class BoundedReadTest(unittest.TestCase):
             bounded_read._communicate_reader(reader, pathlib.Path("workflow.yml"), 1)
         self.assertIs(raised.exception, interrupt)
         self.assertEqual(active, [reader])
-        self.assertEqual(reader.method_calls, [
-            mock.call.communicate(timeout=1),
-            mock.call.kill(),
-            mock.call.wait(timeout=bounded_read.REAP_DEADLINE_S),
-            mock.call.wait(timeout=bounded_read.REAP_DEADLINE_S),
-            mock.call.stdout.close(),
-            mock.call.stderr.close(),
-        ])
+        self.assertEqual(reader.method_calls, _retry_cleanup_calls(drain=False))
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "FIFO regression requires os.mkfifo")
     def test_fifo_is_refused_without_leaving_the_reader_alive(self) -> None:
@@ -412,11 +412,7 @@ class BoundedReadTest(unittest.TestCase):
                 self.assertRaises(OSError) as raised,
             ):
                 bounded_read.read_text_within(pipe, deadline_s=30.0)
-        self.assertEqual(raised.exception.errno, errno.EINVAL)
-        self.assertEqual(raised.exception.filename, pipe)
-        self.assertEqual(raised.exception.strerror, "expected a regular file")
-        communicate.assert_called_once()
-        self.assertEqual(communicate.call_args.args[0].returncode, 2)
+        assert_regular_file_refusal(self, raised.exception, pipe, communicate)
 
     def test_embedded_nul_raises_value_error(self) -> None:
         """Replay 4771179631 and raise ValueError for an embedded NUL."""

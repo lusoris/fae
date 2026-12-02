@@ -10,7 +10,6 @@ that follows the git ref-name rules. The local> form is refused: Renovate looks 
 local preset up on the platform it runs against, which is GitHub only when the
 repository is renovated on GitHub.
 """
-import errno
 import json
 import os
 import pathlib
@@ -22,8 +21,10 @@ from unittest import mock
 
 try:
     import bounded_read
+    from bounded_read_assertions import assert_regular_file_refusal
 except ModuleNotFoundError:  # pragma: no cover
     from tests import bounded_read  # type: ignore[no-redef]
+    from tests.bounded_read_assertions import assert_regular_file_refusal  # type: ignore[no-redef]
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CONFIG = ROOT / "renovate.json"
@@ -118,11 +119,7 @@ class Negative(unittest.TestCase):
                 self.assertRaises(OSError) as raised,
             ):
                 read_config(pipe, deadline_s=30.0)
-        self.assertEqual(raised.exception.errno, errno.EINVAL)
-        self.assertEqual(raised.exception.filename, pipe)
-        self.assertEqual(raised.exception.strerror, "expected a regular file")
-        communicate.assert_called_once()
-        self.assertEqual(communicate.call_args.args[0].returncode, 2)
+        assert_regular_file_refusal(self, raised.exception, pipe, communicate)
 
     def test_read_past_the_deadline_is_an_error(self) -> None:
         """A stalled child that exits on kill is reaped before the read deadline error is raised."""
