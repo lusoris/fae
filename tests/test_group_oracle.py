@@ -9,22 +9,22 @@ import errno
 import itertools
 import os
 import pathlib
+import socket
+import subprocess
 import tempfile
-import threading
-import time
 import unittest
 from typing import NamedTuple
 from unittest import mock
 
 try:
+    import bounded_read
     import unique_yaml
-    from bounded_read import drain_fifo_reader, read_text_within
     from test_pin_oracle import MISSING_YAML, _missing_yaml_outcome
     from test_required_triggers import GOOD, GROUP_KEYS, K, ROOT, _read_workflow_text, group_faults, workflow_files
     from unique_yaml import YAMLError, load_unique_yaml, yaml
 except ModuleNotFoundError:  # pragma: no cover
+    from tests import bounded_read  # type: ignore[no-redef]
     from tests import unique_yaml  # type: ignore[no-redef]
-    from tests.bounded_read import drain_fifo_reader, read_text_within  # type: ignore[no-redef]
     from tests.test_pin_oracle import MISSING_YAML, _missing_yaml_outcome  # type: ignore[no-redef]
     from tests.test_required_triggers import (  # type: ignore[no-redef]
         GOOD, GROUP_KEYS, K, ROOT, _read_workflow_text, group_faults, workflow_files,
@@ -197,7 +197,7 @@ class GroupOracleTest(unittest.TestCase):
 
     def test_test_modules_use_bounded_reads_only(self) -> None:
         """Require bounded reads in the audited modules and verify the raw-read detector on planted calls."""
-        self.assertTrue(_raw_read_calls_in_source(_read_workflow_text(TESTS_DIR / "bounded_read.py"), "bounded_read.py"))
+        self.assertTrue(_raw_read_calls_in_source(bounded_read._READER, "bounded_read.py child"))
         self.assertEqual(unbounded_read_faults(), [])
         sample = "p.read_text()\np.read_bytes()\nopen('x')\np.open()\n"
         self.assertEqual(
@@ -253,6 +253,15 @@ class GroupOracleTest(unittest.TestCase):
             with self.assertRaisesRegex(YAMLError, "mapping exceeds 2 entries"):
                 load_unique_yaml("a: 1\nb: 2\nc: 3\n")
 
+    def test_loader_caps_ordered_mappings_and_pairs(self) -> None:
+        """PyYAML's specialized sequence constructors enforce the same item limit as ordinary sequences."""
+        with mock.patch.object(unique_yaml, "MAX_NODES", 2):
+            for tag in ("omap", "pairs"):
+                with self.subTest(tag=tag):
+                    self.assertEqual(load_unique_yaml(f"!!{tag} [{{a: 1}}, {{b: 2}}]"), [("a", 1), ("b", 2)])
+                    with self.assertRaisesRegex(YAMLError, "sequence exceeds 2 entries"):
+                        load_unique_yaml(f"!!{tag} [{{a: 1}}, {{b: 2}}, {{c: 3}}]")
+
     def test_loader_uses_yaml_1_2_booleans_without_changing_safe_loader(self) -> None:
         """Accept only the six core spellings as booleans and preserve PyYAML SafeLoader's plain-on behavior."""
         self.assertEqual(load_unique_yaml("on: 1"), {"on": 1})
@@ -295,36 +304,68 @@ class GroupOracleTest(unittest.TestCase):
 
 
 class BoundedReadTest(unittest.TestCase):
-    """Regressions for bounded reads that fail inside the worker."""
+    """Regressions for bounded reads that fail inside the child."""
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "FIFO regression requires os.mkfifo")
     def test_fifo_is_refused_without_leaving_the_reader_alive(self) -> None:
-        """Refuse review 4771179616's FIFO well before the deadline and leave no blocked worker."""
-        deadline_s = 2.0
+        """Refuse review 4771179616's FIFO with EINVAL and reap the refusing child."""
         with tempfile.TemporaryDirectory() as folder:
             pipe = pathlib.Path(folder) / "workflow.fifo"
             os.mkfifo(pipe)
-            with mock.patch.object(
-                threading.Thread, "start", autospec=True, side_effect=threading.Thread.start,
-            ) as start:
-                begin = time.monotonic()
-                try:
-                    with self.assertRaises(OSError) as raised:
-                        read_text_within(pipe, deadline_s=deadline_s)
-                    self.assertLess(time.monotonic() - begin, deadline_s / 2)
-                    self.assertEqual(raised.exception.errno, errno.EINVAL)
-                    self.assertEqual(raised.exception.filename, pipe)
-                    start.assert_called_once()
-                    self.assertFalse(start.call_args.args[0].is_alive())
-                finally:
-                    if start.called and start.call_args.args[0].is_alive():
-                        drain_fifo_reader(pipe)
-                        start.call_args.args[0].join(deadline_s)
+            with (
+                mock.patch.object(subprocess.Popen, "communicate", autospec=True,
+                                  side_effect=subprocess.Popen.communicate) as communicate,
+                self.assertRaises(OSError) as raised,
+            ):
+                bounded_read.read_text_within(pipe, deadline_s=30.0)
+        self.assertEqual(raised.exception.errno, errno.EINVAL)
+        self.assertEqual(raised.exception.filename, pipe)
+        self.assertEqual(raised.exception.strerror, "expected a regular file")
+        communicate.assert_called_once()
+        self.assertEqual(communicate.call_args.args[0].returncode, 2)
 
     def test_embedded_nul_raises_value_error(self) -> None:
-        """Replay 4771179631 and preserve the worker's ValueError for an embedded NUL."""
-        with self.assertRaises(ValueError):
-            read_text_within(pathlib.Path("a\x00b"))
+        """Replay 4771179631 and raise ValueError for an embedded NUL."""
+        with self.assertRaisesRegex(ValueError, "embedded null byte"):
+            bounded_read.read_text_within(pathlib.Path("a\x00b"))
+
+    @unittest.skipUnless(hasattr(socket, "AF_UNIX"), "socket regression requires AF_UNIX")
+    def test_unix_socket_is_refused_as_nonregular(self) -> None:
+        """A bound socket produces EINVAL and preserves the path and refusal message."""
+        with tempfile.TemporaryDirectory() as folder, socket.socket(socket.AF_UNIX) as server:
+            path = pathlib.Path(folder) / "s"
+            server.settimeout(30.0)
+            server.bind(os.fspath(path))
+            with self.assertRaises(OSError) as raised:
+                bounded_read.read_text_within(path, deadline_s=30.0)
+        self.assertEqual(raised.exception.errno, errno.EINVAL)
+        self.assertEqual(raised.exception.filename, path)
+        self.assertEqual(raised.exception.strerror, "expected a regular file")
+
+    def test_unexpected_reader_exit_reports_its_status_and_message(self) -> None:
+        """An unexpected exit becomes an OSError with its exit code and diagnostic."""
+        cases = ((7, "planted reader failure", "exited with status 7: planted reader failure"),
+                 (8, "", "exited with status 8"))
+        for status, stderr, message in cases:
+            child = f"import sys; sys.stderr.write({stderr!r}); sys.exit({status})"
+            with (
+                self.subTest(status=status),
+                mock.patch.object(bounded_read, "_READER", child),
+                self.assertRaisesRegex(OSError, message),
+            ):
+                bounded_read.read_text_within(pathlib.Path("unused"))
+
+    def test_reader_preserves_missing_and_nonregular_path_errors(self) -> None:
+        """Report EINVAL for a directory and preserve FileNotFoundError for a missing file."""
+        with tempfile.TemporaryDirectory() as folder:
+            directory = pathlib.Path(folder)
+            with self.assertRaises(OSError) as raised:
+                bounded_read.read_text_within(directory)
+            self.assertEqual(raised.exception.errno, errno.EINVAL)
+            path = directory / "data & notes.txt"
+            with self.assertRaises(FileNotFoundError) as raised:
+                bounded_read.read_text_within(path)
+            self.assertEqual(raised.exception.filename, path)
 
 
 if __name__ == "__main__":

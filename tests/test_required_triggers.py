@@ -18,14 +18,15 @@ import pathlib
 import re
 import time
 import unittest
+from collections.abc import Iterator
 from unittest import mock
 
 try:
     from bounded_read import read_text_within
-    from unique_yaml import DuplicateKeyError, YAMLError, load_unique_yaml
+    from unique_yaml import MAX_NODES, DuplicateKeyError, YAMLError, load_unique_yaml, yaml
 except ModuleNotFoundError:  # pragma: no cover
     from tests.bounded_read import read_text_within  # type: ignore[no-redef]
-    from tests.unique_yaml import DuplicateKeyError, YAMLError, load_unique_yaml  # type: ignore[no-redef]
+    from tests.unique_yaml import MAX_NODES, DuplicateKeyError, YAMLError, load_unique_yaml, yaml  # type: ignore[no-redef]
 
 try:
     from test_workflow_pins import MAX_LINES, ROOT, workflow_files
@@ -34,7 +35,6 @@ except ModuleNotFoundError:  # pragma: no cover
 
 RULESET = ROOT / ".github" / "rulesets" / "main.json"
 INCLUDE = re.compile(r"^refs/heads/(?P<branch>[A-Za-z0-9_.*/-]+)$")
-EXPRESSION = re.compile(r"\$[{]{2}.*?[}]{2}", re.DOTALL)
 GROUP_KEYS = ("github.event.pull_request.number", "github.event.pull_request.head.sha")
 LITERAL = re.compile(r"'(?:[^']|'')*'")
 DOUBLE_QUOTED = re.compile(r'"[^"]*"')
@@ -70,10 +70,40 @@ def ruleset_targets(data: dict) -> tuple[list[str], list[str]]:
     return branches, contexts
 
 
+def expression_spans(text: str) -> Iterator[tuple[int, int]]:
+    """Yield the bounds of complete Actions expressions, skipping their single-quoted literals."""
+    end = len(text)
+    offset = 0
+    start = None
+    quoted = False
+    while offset < end:
+        if start is None:
+            if text.startswith("${{", offset):
+                start = offset
+                offset += 3
+                continue
+        elif text[offset] == "'":
+            if quoted and text.startswith("''", offset):
+                offset += 2
+                continue
+            quoted = not quoted
+        elif not quoted and text.startswith("}}", offset):
+            yield start, offset + 2
+            start = None
+            offset += 2
+            continue
+        offset += 1
+
+
 def name_pattern(name: str) -> re.Pattern[str]:
     """Return a regex for a job name in which each ${{ ... }} expression stands for any text."""
-    parts = EXPRESSION.split(name.strip().strip("'\""))
-    return re.compile("^" + ".+".join(re.escape(part) for part in parts) + "$")
+    offset = 0
+    parts = []
+    for start, end in expression_spans(name):
+        parts.append(re.escape(name[offset:start]))
+        offset = end
+    parts.append(re.escape(name[offset:]))
+    return re.compile(r"\A" + ".+".join(parts) + r"\Z")
 
 
 def job_names(document: object) -> list[str]:
@@ -116,7 +146,13 @@ def _filter_fault(key: object, items: object, branches: list[str], name: str) ->
     if key == "branches" and any(item.startswith("!") for item in items):
         return f"{name}: a negated pattern in pull_request {key} may skip pull requests"
     listed = set(items)
-    missing = [item for item in (branches if key == "branches" else REQUIRED_TYPES) if item not in listed]
+    if key == "branches":
+        if "**" in listed:
+            return None
+        # GitHub's single star covers slash-free branch names, including the ruleset's lts-* family.
+        missing = [branch for branch in branches if branch not in listed and not ("*" in listed and "/" not in branch)]
+    else:
+        missing = [item for item in REQUIRED_TYPES if item not in listed]
     return f"{name}: pull_request {key} miss {', '.join(missing)}" if missing else None
 
 
@@ -157,7 +193,7 @@ def group_expression_faults(group: str, name: str) -> list[str]:
     outside an expression is the same for every pull request. GitHub expressions quote strings with single quotes
     and throw an error on a double-quoted one (Actions expressions reference, Literals), so that is a fault too.
     """
-    spans = [LITERAL.sub("''", span) for span in EXPRESSION.findall(group)]
+    spans = [LITERAL.sub("''", group[start:end]) for start, end in expression_spans(group)]
     double = f"{name}: concurrency group expression holds a double-quoted string, which GitHub refuses"
     faults = [double] if any('"' in span for span in spans) else []
     refs = " ".join(DOUBLE_QUOTED.sub('""', span) for span in spans)
@@ -268,6 +304,19 @@ class RequiredTriggerTest(unittest.TestCase):
         bare = f"'on':\n  pull_request:\n{TYPES}\n  push:\n"
         self.assertEqual(trigger_faults(bare, ["main", "lts-*"], "ok.yml"), [])
 
+    def test_branch_wildcards_cover_ruleset_patterns(self) -> None:
+        """Double star covers slash-bearing branches; single star covers slash-free branches."""
+        branches = ["main", "lts-*"]
+        old = "['main', 'lts-*']"
+        broad = GOOD.replace(old, "['**']")
+        single = GOOD.replace(old, "['*']")
+        self.assertEqual(trigger_faults(broad, branches + ["release/*"], "ok.yml"), [])
+        self.assertEqual(trigger_faults(single, branches, "ok.yml"), [])
+        self.assertEqual(trigger_faults(single, branches + ["release/*"], "bad.yml"),
+                         ["bad.yml: pull_request branches miss release/*"])
+        self.assertEqual(trigger_faults(GOOD.replace(old, "['**', '!main']"), branches, "bad.yml"),
+                         ["bad.yml: a negated pattern in pull_request branches may skip pull requests"])
+
     def test_missing_type_list_is_refused(self) -> None:
         """A pull_request trigger without a type list is a fault: the default types miss ready_for_review, edited."""
         for text in ("'on':\n  pull_request:\n", "'on':\n  pull_request:\n    branches: ['main']\n"):
@@ -351,6 +400,19 @@ class RequiredTriggerTest(unittest.TestCase):
             with self.subTest(group=group):
                 self.assertEqual(group_faults(f"{GOOD}concurrency:\n  group: {group}\n", "bad.yml"), want)
 
+    def test_group_expression_ignores_closing_braces_in_literals(self) -> None:
+        """Braces and doubled quotes inside a literal hide its references and preserve later real ones."""
+        constant = "${{ 'github.event.pull_request.number github.event.pull_request.head.sha }}' }}"
+        escaped = "${{ 'it''s github.event.pull_request.number github.event.pull_request.head.sha }}' }}"
+        live = (
+            "${{ format('it''s }} {0}-{1}', github.event.pull_request.number, "
+            "github.event.pull_request.head.sha) }}"
+        )
+        missing = [f"bad.yml: concurrency group misses {key}" for key in GROUP_KEYS]
+        for group, want in ((constant, missing), (escaped, missing), (live, []), (f"{constant}-{K}", [])):
+            with self.subTest(group=group):
+                self.assertEqual(group_faults(f"{GOOD}concurrency:\n  group: {group}\n", "bad.yml"), want)
+
     def test_double_quoted_strings_in_group_expressions_are_refused(self) -> None:
         """GitHub throws an error on a double-quoted string inside an expression, so the group check faults it and
         counts no key inside it; a double quote inside a single-quoted literal or outside the expression passes."""
@@ -429,6 +491,71 @@ class RequiredTriggerTest(unittest.TestCase):
         text = '"jobs": {"build": {"name": "Build\\x20code"}, plain: {name: 42}}\n'
         self.assertEqual(job_names(load_unique_yaml(text)), ["build", "Build code", "plain"])
         self.assertEqual(job_names(load_unique_yaml("jobs: [build]\n")), [])
+
+    def test_job_name_keeps_literal_quotes_and_spacing(self) -> None:
+        """Quotes and spaces remaining after YAML decoding belong to the check name."""
+        text = """jobs:
+  reuse: {name: '"REUSE lint"'}
+  spaced: {name: ' build '}
+"""
+        names = job_names(load_unique_yaml(text))
+        self.assertEqual(names, ["reuse", '"REUSE lint"', "spaced", " build "])
+        for name, stripped in ((names[1], "REUSE lint"), (names[3], "build")):
+            with self.subTest(name=name):
+                pattern = name_pattern(name)
+                self.assertIsNotNone(pattern.match(name))
+                self.assertIsNone(pattern.match(stripped))
+        with_expression = "Build ${{ format('}}{0}', matrix.language) }}"
+        self.assertIsNotNone(name_pattern(with_expression).match("Build }}python"))
+
+    def test_scalar_tags_reject_collections_before_construction(self) -> None:
+        """Scalar tags reject mappings and sequences and use the workflow's YAML diagnostic."""
+        for tag, value in (("str", "kept"), ("int", "1"), ("timestamp", "x"),
+                           ("bool", "true"), ("float", "1.5"), ("null", "null"), ("binary", "YQ==")):
+            for kind, body in (("mapping", f"{{=: {value}, A: one, A: two}}"), ("sequence", f"[{value}]")):
+                with self.subTest(tag=tag, kind=kind):
+                    text = f"v: !!{tag} {body}"
+                    reason = f"expected a scalar node, but found {kind}"
+                    with self.assertRaisesRegex(YAMLError, reason):
+                        load_unique_yaml(text)
+                    self.assertEqual(group_faults(text, "bad.yml"), [f"bad.yml: invalid YAML: {reason}"])
+        self.assertEqual(load_unique_yaml("v: !!str kept"), {"v": "kept"})
+        self.assertEqual(group_faults("v: !!timestamp {=: x}", "bad.yml"),
+                         ["bad.yml: invalid YAML: expected a scalar node, but found mapping"])
+
+    def test_boolean_tags_and_plain_values_use_yaml_12_spellings(self) -> None:
+        """Only six plain and explicitly tagged boolean spellings resolve as booleans."""
+        for value in ("true", "True", "TRUE", "false", "False", "FALSE"):
+            for tag in ("", "!!bool "):
+                with self.subTest(value=value, tag=tag):
+                    self.assertIs(load_unique_yaml(f"v: {tag}{value}")["v"], value.lower() == "true")
+        for value in ("yes", "on", "no", "off", "TrUe", "0"):
+            with self.subTest(value=value):
+                self.assertEqual(load_unique_yaml(f"v: {value!r}"), {"v": value})
+                if value != "0":
+                    self.assertEqual(load_unique_yaml(f"v: {value}"), {"v": value})
+                with self.assertRaisesRegex(YAMLError, "invalid YAML 1.2 boolean"):
+                    load_unique_yaml(f"v: !!bool {value}")
+        self.assertEqual(yaml.safe_load("v: !!bool yes"), {"v": True})
+
+    def test_equal_keys_with_different_types_are_duplicates(self) -> None:
+        """Python-equal keys cannot overwrite one another in the constructed mapping."""
+        for source, duplicate in (("{true: a, 1: b}", "1"), ("{1: a, 1.0: b}", "1.0")):
+            with self.subTest(source=source):
+                with self.assertRaises(DuplicateKeyError) as raised:
+                    load_unique_yaml(source)
+                self.assertEqual(raised.exception.problem, f"found duplicate key {duplicate}")
+        self.assertEqual(load_unique_yaml("{a: 1, b: 2}"), {"a": 1, "b": 2})
+
+    def test_flow_sequence_item_bound(self) -> None:
+        """A one-line types list at the item cap passes, and one item beyond it fails parsing."""
+        padding = ", opened" * (MAX_NODES - len(REQUIRED_TYPES))
+        items = ", ".join(REQUIRED_TYPES) + padding
+        at_bound = GOOD.replace(TYPES, f"    types: [{items}]")
+        over_bound = GOOD.replace(TYPES, f"    types: [{items}, opened]")
+        self.assertEqual(trigger_faults(at_bound, ["main", "lts-*"], "edge.yml"), [])
+        self.assertEqual(trigger_faults(over_bound, ["main", "lts-*"], "edge.yml"),
+                         [f"edge.yml: invalid YAML: sequence exceeds {MAX_NODES} entries"])
 
     def test_ruleset_bounds_and_include_shapes(self) -> None:
         """Ruleset includes other than refs/heads/<pattern>, and more includes than the bound, are errors."""

@@ -5,26 +5,102 @@
 from __future__ import annotations
 
 import errno
-import os
 import pathlib
-import stat
-import threading
+import subprocess
+import sys
 
 DEFAULT_DEADLINE_S = 10.0
 DEFAULT_MAX_BYTES = 1024 * 1024
+REAP_DEADLINE_S = 5.0
 
+# Child status 2 is a non-regular file, 3 is another OS error, and 4 is a value error.
+_READER = """\
+import errno
+import os
+import stat
+import sys
 
-def _read_regular_file(path: pathlib.Path, limit: int) -> bytes:
-    """Read up to limit bytes from a regular file, owning the descriptor until cleanup."""
+def fail(status, message):
+    sys.stderr.buffer.write(message.encode("utf-8", errors="backslashreplace"))
+    sys.exit(status)
+
+def refuse():
+    fail(2, f"{errno.EINVAL}\\nexpected a regular file")
+
+def open_file(path):
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
-    fd = os.open(path, flags)
+    flags |= getattr(os, "O_BINARY", 0)
+    try:
+        return os.open(path, flags)
+    except OSError as error:
+        # Windows can refuse a directory at open, and Unix can refuse a socket or device.
+        if error.errno in (errno.EACCES, errno.ENXIO, errno.ENODEV, getattr(errno, "EOPNOTSUPP", None)):
+            try:
+                mode = os.stat(path).st_mode
+            except OSError:
+                raise error from None
+            if not stat.S_ISREG(mode):
+                refuse()
+        raise
+
+def read_regular_file(path, limit):
+    fd = open_file(path)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise OSError(errno.EINVAL, "expected a regular file", path)
-        with os.fdopen(fd, "rb", closefd=False) as handle:
-            return handle.read(limit)
+            refuse()
+        data = bytearray()
+        while len(data) < limit:
+            chunk = os.read(fd, min(limit - len(data), 65536))
+            if not chunk:
+                break
+            data.extend(chunk)
+        return data
     finally:
         os.close(fd)
+
+try:
+    sys.stdout.buffer.write(read_regular_file(sys.argv[1], int(sys.argv[2])))
+except OSError as error:
+    fail(3, f"{error.errno}\\n{error.strerror or error}")
+except ValueError as error:
+    fail(4, str(error))
+"""
+
+
+def _communicate_reader(
+    reader: subprocess.Popen[bytes], path: pathlib.Path, deadline_s: float
+) -> tuple[bytes, bytes]:
+    """Collect child output and stop and reap the child if communication is interrupted."""
+    try:
+        return reader.communicate(timeout=deadline_s)
+    except BaseException as error:
+        reader.kill()
+        try:
+            reader.wait(timeout=REAP_DEADLINE_S)
+            # On Windows, this also joins the pipe reader threads after the child exits.
+            reader.communicate(timeout=REAP_DEADLINE_S)
+        except subprocess.TimeoutExpired as cleanup_error:
+            raise TimeoutError(f"{path.name}: reader cleanup exceeded {REAP_DEADLINE_S} s") from cleanup_error
+        if isinstance(error, subprocess.TimeoutExpired):
+            raise TimeoutError(f"{path.name}: read did not finish within {deadline_s} s") from error
+        raise
+    finally:
+        reader.stdout.close()
+        reader.stderr.close()
+
+
+def _raise_reader_error(status: int, stderr: bytes, path: pathlib.Path) -> None:
+    """Translate the child's status and diagnostic to the caller's exception."""
+    message = stderr.decode("utf-8", errors="replace").rstrip("\r\n")
+    number, separator, reason = message.partition("\n")
+    if status == 2 and separator and number == str(errno.EINVAL):
+        raise OSError(errno.EINVAL, reason, path)
+    if status == 3 and separator and number.isdecimal():
+        raise OSError(int(number), reason, path)
+    if status == 4:
+        raise ValueError(f"{path.name}: {message}")
+    detail = f": {message}" if message else ""
+    raise OSError(f"{path.name}: reader exited with status {status}{detail}")
 
 
 def read_text_within(
@@ -35,31 +111,17 @@ def read_text_within(
     """Return the UTF-8 text of `path`, read within `deadline_s` seconds and at most `max_bytes` bytes."""
     if max_bytes < 0:
         raise ValueError(f"max_bytes must be non-negative, got {max_bytes}")
-    result: dict[str, bytes] = {}
-    errors: list[Exception] = []
-
-    def read() -> None:
-        try:
-            result["data"] = _read_regular_file(path, max_bytes + 1)
-        except Exception as error:
-            errors.append(error)
-
-    reader = threading.Thread(target=read, name=f"read {path.name}", daemon=True)
-    reader.start()
-    reader.join(deadline_s)
-    if reader.is_alive():
-        raise TimeoutError(f"{path.name}: read did not finish within {deadline_s} s")
-    if errors:
-        raise errors[0]
-    data = result["data"]
+    if "\x00" in str(path):
+        raise ValueError(f"{path.name!r}: embedded null byte")
+    reader = subprocess.Popen(
+        [sys.executable, "-I", "-c", _READER, str(path), str(max_bytes + 1)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        bufsize=0,
+    )
+    data, stderr = _communicate_reader(reader, path, deadline_s)
+    if reader.returncode != 0:
+        _raise_reader_error(reader.returncode, stderr, path)
     if len(data) > max_bytes:
         raise ValueError(f"{path.name}: more than {max_bytes} bytes")
     return data.decode("utf-8")
-
-
-def drain_fifo_reader(pipe: pathlib.Path) -> None:
-    """Open `pipe` non-blockingly for write and close it so a timed-out FIFO reader thread can exit."""
-    try:
-        os.close(os.open(pipe, os.O_WRONLY | os.O_NONBLOCK))
-    except OSError:
-        pass

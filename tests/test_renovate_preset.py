@@ -15,17 +15,15 @@ import json
 import os
 import pathlib
 import re
-import sys
+import subprocess
 import tempfile
-import threading
-import time
 import unittest
 from unittest import mock
 
 try:
-    from bounded_read import read_text_within
+    import bounded_read
 except ModuleNotFoundError:  # pragma: no cover
-    from tests.bounded_read import read_text_within  # type: ignore[no-redef]
+    from tests import bounded_read  # type: ignore[no-redef]
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CONFIG = ROOT / "renovate.json"
@@ -63,7 +61,7 @@ def extends_fleet_preset(config: dict) -> bool:
 
 def read_config(path: pathlib.Path, deadline_s: float = READ_DEADLINE_S) -> str:
     """Return the UTF-8 text of path, read within deadline_s seconds and at most MAX_CONFIG_BYTES."""
-    return read_text_within(path, deadline_s=deadline_s, max_bytes=MAX_CONFIG_BYTES)
+    return bounded_read.read_text_within(path, deadline_s=deadline_s, max_bytes=MAX_CONFIG_BYTES)
 
 
 class Positive(unittest.TestCase):
@@ -109,44 +107,42 @@ class Negative(unittest.TestCase):
                 self.assertFalse(extends_fleet_preset({"extends": [ref]}))
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "FIFO replay requires os.mkfifo")
-    def test_fifo_config_is_refused_before_the_deadline(self) -> None:
-        """Refuse a FIFO in place of renovate.json with EINVAL well before the read deadline."""
-        deadline_s = 2.0
+    def test_fifo_config_is_refused_and_reader_is_reaped(self) -> None:
+        """Refuse a FIFO in place of renovate.json with EINVAL and reap the refusing child."""
         with tempfile.TemporaryDirectory() as folder:
             pipe = pathlib.Path(folder) / "renovate.json"
             os.mkfifo(pipe)
-            start = time.monotonic()
-            with self.assertRaises(OSError) as raised:
-                read_config(pipe, deadline_s=deadline_s)
-            self.assertEqual(raised.exception.errno, errno.EINVAL)
-            self.assertLess(time.monotonic() - start, deadline_s / 2)
+            with (
+                mock.patch.object(subprocess.Popen, "communicate", autospec=True,
+                                  side_effect=subprocess.Popen.communicate) as communicate,
+                self.assertRaises(OSError) as raised,
+            ):
+                read_config(pipe, deadline_s=30.0)
+        self.assertEqual(raised.exception.errno, errno.EINVAL)
+        self.assertEqual(raised.exception.filename, pipe)
+        self.assertEqual(raised.exception.strerror, "expected a regular file")
+        communicate.assert_called_once()
+        self.assertEqual(communicate.call_args.args[0].returncode, 2)
 
     def test_read_past_the_deadline_is_an_error(self) -> None:
-        """Reject a stalled read with TimeoutError and verify the released worker exits."""
-        module = sys.modules[read_text_within.__module__]
-        release = threading.Event()
-        initial_threads = threading.active_count()
-
-        def stalled_read(_path: pathlib.Path, _limit: int) -> bytes:
-            """Block beyond the read deadline until cleanup releases the worker."""
-            release.wait(5.0)
-            return b""
-
+        """A stalled child is killed and reaped before read_config raises TimeoutError."""
         with (
-            mock.patch.object(module, "_read_regular_file", stalled_read),
-            mock.patch.object(threading.Thread, "start", autospec=True, side_effect=threading.Thread.start) as start,
+            mock.patch.object(bounded_read, "_READER", "import time; time.sleep(30)"),
+            mock.patch.object(subprocess.Popen, "communicate", autospec=True,
+                              side_effect=subprocess.Popen.communicate) as communicate,
         ):
             try:
-                with self.assertRaises(TimeoutError):
+                with self.assertRaisesRegex(TimeoutError, "renovate.json: read did not finish within 0.2 s"):
                     read_config(CONFIG, deadline_s=0.2)
-                start.assert_called_once()
+                reader = communicate.call_args_list[0].args[0]
+                self.assertIsNotNone(reader.returncode)
+                self.assertNotEqual(reader.returncode, 0)
             finally:
-                release.set()
-                if start.called:
-                    reader = start.call_args.args[0]
-                    reader.join(5.0)
-                    self.assertFalse(reader.is_alive())
-                self.assertEqual(threading.active_count(), initial_threads)
+                if communicate.called:
+                    reader = communicate.call_args_list[0].args[0]
+                    if reader.returncode is None:
+                        reader.kill()
+                        reader.wait(timeout=5.0)
 
 
 class Boundary(unittest.TestCase):
