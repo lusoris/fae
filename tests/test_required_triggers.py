@@ -7,12 +7,15 @@ on pull requests to the branches it includes. A workflow that holds such a
 check but filters its pull_request trigger to fewer branches, by changed paths
 or to fewer event types never starts for some of those pull requests, and they
 wait for the check forever. The reader is an allow-list over the top-level
-`on:` mapping: an inline `on:` or `pull_request:` value, a
-`pull_request_target` trigger, any filter other than a one-line `branches` or
-`types` list, a list item other than a plain or quoted name (a quoted comma,
-an unmatched quote or an escape would read differently in YAML), a filter not
-indented by four spaces, a child of another event not indented by four spaces
-or mixing list items and keys, a second top-level on key, a repeated trigger or
+`on:` mapping: an unsupported top-level line (anything at column 0 other than
+one leading `---` marker or a plain or quoted key name without escapes followed
+by `:` and whitespace or end of line), an inline `on:` or event value, a
+`pull_request_target` trigger, any `pull_request` filter other than a one-line
+`branches` or `types` list, a list item other than a plain or quoted name (a
+quoted comma, an unmatched quote or an escape would read differently in YAML),
+a filter not indented by four spaces, a child of another event not indented by
+four spaces, mixing list items and keys or outside the single-scalar or
+flow-list allow-list, a second top-level on key, a repeated trigger or
 pull_request filter key, a negated pattern, a branch list that misses a ruleset
 branch, a missing type list or a type list that misses one of opened,
 synchronize, reopened, ready_for_review and edited is a fault. A pull request
@@ -37,12 +40,22 @@ RULESET = ROOT / ".github" / "rulesets" / "main.json"
 INCLUDE = re.compile(r"^refs/heads/(?P<branch>[A-Za-z0-9_.*/-]+)$")
 EXPRESSION = re.compile(r"\$[{]{2}.*?[}]{2}")
 TOP_KEY = re.compile(r"""^(?P<key>'[^']*'|"[^"]*"|[A-Za-z_][A-Za-z0-9_-]*):(?P<rest>.*)$""")
-TRIGGER = re.compile(r"^  (?P<key>[a-z_]+):(?P<rest>.*)$")
+# Top-level key in on_lines: plain, single-quoted (no '') or double-quoted (no \) name, then : and space, tab or EOL.
+TOP_LINE = re.compile(
+    r"""^(?P<key>[A-Za-z_][A-Za-z0-9_-]*|'[A-Za-z_][A-Za-z0-9_-]*'|"[A-Za-z_][A-Za-z0-9_-]*")"""
+    r""":(?P<rest>(?:[ \t].*)?)\Z"""
+)
+TRIGGER = re.compile(r"^  (?P<key>[a-z_]+):(?P<rest>(?:[ \t].*)?)\Z")
 FILTER = re.compile(r"^    (?P<key>[A-Za-z_-]+):(?P<rest>.*)$")
 JOB_ID = re.compile(r"^  (?P<id>[A-Za-z0-9_-]+):\s*(?:#.*)?$")
 JOB_NAME = re.compile(r"^    name:\s*(?P<name>.+?)\s*$")
-FLOW_LIST = re.compile(r"^\s*\[(?P<items>[^\]\[]*)\]\s*(?:#.*)?$")
-FLOW_ITEM = re.compile(r"""^(?P<quote>['"]?)(?P<value>!?[A-Za-z0-9_.*/-]+)(?P=quote)$""")
+TAIL = r"(?:[ \t]+#.*|[ \t]*)"
+FLOW_LIST = re.compile(rf"^\s*\[(?P<items>[^\]\[]*)\]{TAIL}$")
+FLOW_ITEM = re.compile(r"""^(?!\*|-\Z|!)(?P<quote>['"]?)(?P<value>!?[A-Za-z0-9_.*/-]+)(?P=quote)$""")
+SCALAR = r"""(?:[A-Za-z0-9_./][A-Za-z0-9_.*/-]*|-[A-Za-z0-9_.*/-]+|'[^']*'|"[^"\\]*")"""
+CHILD_KEY = re.compile(rf"^    (?P<name>[A-Za-z_][A-Za-z0-9_-]*):(?P<rest>{TAIL}| (?P<value>.+))\Z")
+CHILD_SCALAR = re.compile(rf"^{SCALAR}{TAIL}\Z")
+CHILD_LIST = re.compile(rf"^    - (?:[A-Za-z_][A-Za-z0-9_-]*: )?{SCALAR}{TAIL}\Z")
 GROUP = re.compile(r"^  group:(?P<rest>.*)$")
 GROUP_KEYS = ("github.event.pull_request.number", "github.event.pull_request.head.sha")
 LITERAL = re.compile(r"'(?:[^']|'')*'")
@@ -103,22 +116,39 @@ def holds_check(text: str, context: str) -> bool:
     return any(name_pattern(name).match(context) for name in job_names(text.splitlines()))
 
 
+def is_doc_start(line: str) -> bool:
+    """Return whether a column-0 line is a bare YAML `---` document-start marker with optional comment."""
+    return line == "---" or (line[:4] in ("--- ", "---\t") and (not line[3:].strip() or bool(COMMENT.match(line[3:]))))
+
+
 def on_lines(lines: list[str], name: str) -> tuple[list[tuple[int, str]], list[str]]:
-    """Return the numbered lines of the top-level `on:` mapping and any inline or duplicate `on:` faults."""
+    """Return the numbered lines of the top-level `on:` mapping and any top-level line faults."""
     block = []
     faults = []
-    inside = seen = False
+    inside = seen = started = False
     for number, line in enumerate(lines, start=1):
         if not line.strip() or COMMENT.match(line):
             continue
-        top = TOP_KEY.match(line)
-        if top is not None:
+        if not started and is_doc_start(line):
+            started = True
+            continue
+        started = True
+        if not line.startswith(" "):
+            top = TOP_LINE.match(line)
+            if top is None:
+                inside = False
+                faults.append(
+                    f"{name}:{number}: unsupported top-level line; "
+                    "write each top-level key as a plain or quoted name without escapes"
+                )
+                continue
             inside = top["key"].strip("'\"") == "on"
-            if inside and seen:
-                faults.append(f"{name}:{number}: second top-level on key; YAML keeps only the last one")
-            seen = seen or inside
-            if inside and top["rest"].strip() and not COMMENT.match(top["rest"]):
-                faults.append(f"{name}:{number}: inline on: value; write the triggers as a mapping")
+            if inside:
+                if seen:
+                    faults.append(f"{name}:{number}: second top-level on key; YAML keeps only the last one")
+                seen = True
+                if top["rest"].strip() and not COMMENT.match(top["rest"]):
+                    faults.append(f"{name}:{number}: inline on: value; write the triggers as a mapping")
             continue
         if inside:
             block.append((number, line))
@@ -128,8 +158,8 @@ def on_lines(lines: list[str], name: str) -> tuple[list[tuple[int, str]], list[s
 def flow_items(rest: str) -> list[str] | None:
     """Return the items of a one-line `[a, 'b']` list of plain or quoted names, or None for any other shape.
 
-    An item is letters, digits and `_.*/-` with an optional leading `!`, bare or in a matching pair of quotes. A
-    quoted comma, an unmatched quote, an escape, an empty item or any other character makes the list unreadable.
+    An item is letters, digits and `_.*/-` (quoted when starting with `!` or `*` or equal to `-`). A quoted comma, an
+    unmatched quote, an escape, an empty item or any other character makes the list unreadable.
     """
     listed = FLOW_LIST.match(rest)
     if listed is None:
@@ -172,15 +202,33 @@ def trigger_fault(line: str, events: set[str], where: str) -> tuple[str | None, 
     if event == "pull_request_target":
         return event, f"{where}: pull_request_target is not pull_request; required checks need pull_request"
     rest = match["rest"]
-    if event == "pull_request" and rest.strip() and not COMMENT.match(rest):
-        return event, f"{where}: inline pull_request value; write its filters as a mapping"
+    if rest.strip() and not COMMENT.match(rest):
+        if event == "pull_request":
+            return event, f"{where}: inline pull_request value; write its filters as a mapping"
+        return event, f"{where}: inline value of event {event}; leave it empty and write its filters as a mapping"
     return event, None
+
+
+def child_line_fault(line: str, event: str, kind: str, where: str) -> str | None:
+    """Return why a four-space key or list child of another `on:` event is outside the allow-list."""
+    fault = f"{where}: unsupported child of {event}; use one plain or quoted value or a one-line [...] list"
+    if kind == "list":
+        return None if CHILD_LIST.match(line) else fault
+    key = CHILD_KEY.match(line)
+    if key is None:
+        return fault
+    value = key["value"]
+    if value is None or CHILD_SCALAR.match(value):
+        return None
+    if value.startswith("[") and flow_items(value) is not None:
+        return None
+    return fault
 
 
 def child_fault(
     line: str, indent: int, event: str | None, kind: str | None, where: str,
 ) -> tuple[str | None, str | None]:
-    """Return the child kind under another event and any layout fault for a non-event `on:` line."""
+    """Return the child kind under another event and any layout or value fault for a non-event `on:` line."""
     if event is None or indent < 2 or indent == 3:
         return kind, f"{where}: unsupported on: layout; indent events by two spaces"
     current = "list" if line[indent:].startswith("- ") else "key"
@@ -188,7 +236,7 @@ def child_fault(
     if indent != 4 or current != chosen:
         return chosen, (f"{where}: unsupported on: layout; indent each child of {event} by four spaces, "
                         "all list items or all keys")
-    return chosen, None
+    return chosen, child_line_fault(line, event, chosen, where)
 
 
 def trigger_faults(text: str, branches: list[str], name: str) -> list[str]:
@@ -502,6 +550,61 @@ class RequiredTriggerTest(unittest.TestCase):
         faults = trigger_faults(at_bound + "\n", ["main", "lts-*"], "edge.yml")
         self.assertEqual(len(faults), 1)
         self.assertIn("more than the bound", faults[0])
+
+    def test_accepted_top_level_keys_and_event_children(self) -> None:
+        """Quoted `'on':` and `\"on\":`, `name:` forms, `schedule`, `push`, `merge_group` and `workflow_dispatch` pass."""
+        rich = GOOD.replace(
+            "  merge_group:",
+            "  push:\n    branches: ['main', 'lts-*']\n    tags:\n  merge_group:\n  workflow_dispatch:",
+            1,
+        )
+        for prefix in ("", "---\n", "name: value\n", "name:\tvalue\n", "name:\n"):
+            for key in ("'on':", '"on":'):
+                candidate = prefix + rich.replace("'on':", key, 1)
+                with self.subTest(prefix=prefix, key=key):
+                    self.assertEqual(trigger_faults(candidate, ["main", "lts-*"], "ok.yml"), [])
+        scalar_children = GOOD.replace("  merge_group:", "  push:\n    branches: 'main'\n  release:\n    - published", 1)
+        self.assertEqual(trigger_faults(scalar_children, ["main", "lts-*"], "ok.yml"), [])
+
+    def test_unsupported_top_level_lines_are_refused(self) -> None:
+        """Escaped, explicit, flow, anchored, tagged, marker or spaceless column-0 lines and trailing `\"on\":` fail."""
+        top_fault = "unsupported top-level line; write each top-level key as a plain or quoted name without escapes"
+        cases = (
+            (f"{GOOD}? on\n: {{}}\n", [f"bad.yml:11: {top_fault}", f"bad.yml:12: {top_fault}"]),
+            (f"{GOOD}: x\n", [f"bad.yml:11: {top_fault}"]),
+            (f"{GOOD}{{on: {{}}}}\n", [f"bad.yml:11: {top_fault}"]),
+            (f"{GOOD}&a on:\n  push:\n", [f"bad.yml:11: {top_fault}"]),
+            (f"{GOOD}!!str on:\n  push:\n", [f"bad.yml:11: {top_fault}"]),
+            (f"{GOOD}---\n", [f"bad.yml:11: {top_fault}"]),
+            (f"---\n---\n{GOOD}", [f"bad.yml:2: {top_fault}"]),
+            (f"{GOOD}...\n", [f"bad.yml:11: {top_fault}"]),
+            (f'{GOOD}"o\\x6e":\n  push:\n', [f"bad.yml:11: {top_fault}"]),
+            (f"{GOOD}'o''n':\n  push:\n", [f"bad.yml:11: {top_fault}"]),
+            (f'{GOOD}!!str "o\\x6e":\n  push:\n', [f"bad.yml:11: {top_fault}"]),
+            (f'{GOOD}&a "o\\x6e":\n  push:\n', [f"bad.yml:11: {top_fault}"]),
+            (f'{GOOD}"on":\n  push:\n', ["bad.yml:11: second top-level on key; YAML keeps only the last one"]),
+            (f"name:value\n{GOOD}", [f"bad.yml:1: {top_fault}"]),
+        )
+        for text, want in cases:
+            with self.subTest(text=text):
+                self.assertEqual(trigger_faults(text, ["main", "lts-*"], "bad.yml"), want)
+
+    def test_inline_event_values_and_invalid_children_are_refused(self) -> None:
+        """Non-pull_request inline event values and broken or escaped four-space key and list children are faults."""
+        inline_push = "bad.yml:7: inline value of event push; leave it empty and write its filters as a mapping"
+        bad_push = "bad.yml:8: unsupported child of push; use one plain or quoted value or a one-line [...] list"
+        bad_sched = "bad.yml:6: unsupported child of schedule; use one plain or quoted value or a one-line [...] list"
+        cases = (
+            (GOOD.replace("  merge_group:", "  push: x\n    branches: [main]", 1), [inline_push]),
+            (GOOD.replace("  merge_group:", "  push: {branches: [main]}", 1), [inline_push]),
+            (GOOD.replace("  merge_group:", "  push:\n    branches: [main", 1), [bad_push]),
+            (GOOD.replace("  merge_group:", "  push:\n    branches: x: y", 1), [bad_push]),
+            (GOOD.replace("    - cron: '41 4 * * 3'", "    - cron: '41 4", 1), [bad_sched]),
+            (GOOD.replace("    - cron: '41 4 * * 3'", '    - cron: "a\\"b"', 1), [bad_sched]),
+        )
+        for text, want in cases:
+            with self.subTest(text=text):
+                self.assertEqual(trigger_faults(text, ["main", "lts-*"], "bad.yml"), want)
 
 
 if __name__ == "__main__":

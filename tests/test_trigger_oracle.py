@@ -27,6 +27,7 @@ line-based reader where accepted text disagreed with YAML:
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+import itertools
 import json
 import re
 import sys
@@ -45,6 +46,7 @@ from test_workflow_pins import workflow_files
 MISSING_YAML = "PyYAML is required for the trigger oracle: install python-yaml / pip install pyyaml"
 BRANCHES_LINE = "    branches: ['main', 'lts-*']"
 ALLOWED_PR_KEYS = frozenset({"branches", "types"})
+MAX_TEXTS = 4096
 Reader = Callable[[str, list[str], str], list[str]]
 
 
@@ -118,9 +120,11 @@ def yaml_faults(text: str, branches: list[str]) -> list[str]:
 
 
 def disagreements(texts: Iterable[str], branches: list[str], read: Reader = trigger_faults) -> list[str]:
-    """Return one diagnostic line per text accepted by `read` that fails `yaml_faults`."""
+    """Return one diagnostic line per text accepted by `read` that fails `yaml_faults`; raise past `MAX_TEXTS`."""
     found: list[str] = []
-    for text in texts:
+    for count, text in enumerate(itertools.islice(texts, MAX_TEXTS + 1), start=1):
+        if count > MAX_TEXTS:
+            raise ValueError(f"more than {MAX_TEXTS} texts")
         if read(text, branches, "x.yml") == []:
             faults = yaml_faults(text, branches)
             if faults:
@@ -222,6 +226,42 @@ def _structural_variants() -> list[str]:
     ]
 
 
+def _top_and_child_variants() -> list[str]:
+    """Return top-level key and non-`pull_request` event/child variants of `GOOD`."""
+    return [
+        GOOD.replace("'on':", '"on":', 1),
+        f"name: CI\n{GOOD}",
+        f"name:\n{GOOD}",
+        f"name:value\n{GOOD}",
+        f"{GOOD}? on\n: {{push: null}}\n",
+        f"{GOOD}: x\n",
+        f"{GOOD}{{on: {{}}}}\n",
+        f"{GOOD}&a on:\n  push:\n",
+        f"{GOOD}!!str on:\n  push:\n",
+        f"{GOOD}---\n",
+        f"---\n---\n{GOOD}",
+        f"{GOOD}...\n",
+        f'{GOOD}"o\\x6e":\n  push:\n',
+        f'{GOOD}!!str "o\\x6e":\n  push:\n',
+        f'{GOOD}&a "o\\x6e":\n  push:\n',
+        f'{GOOD}"on":\n  push:\n',
+        GOOD.replace(
+            "  merge_group:",
+            "  push:\n    branches: ['main', 'lts-*']\n  merge_group:\n  workflow_dispatch:",
+            1,
+        ),
+        GOOD.replace("  merge_group:", "  push: x\n    branches: [main]", 1),
+        GOOD.replace("  merge_group:", "  push: {branches: [main]}", 1),
+        GOOD.replace("  merge_group:", "  push:\n    branches: [main", 1),
+        GOOD.replace("  merge_group:", "  push:\n    branches: x: y", 1),
+        GOOD.replace("  merge_group:", "  push:\n    branches: *missing", 1),
+        GOOD.replace("  merge_group:", "  push:\n    branches: [!lts-old]", 1),
+        GOOD.replace("  merge_group:", "  push:\n    branches: -", 1),
+        GOOD.replace("    - cron: '41 4 * * 3'", "    - cron: '41 4", 1),
+        GOOD.replace("    - cron: '41 4 * * 3'", '    - cron: "a\\"b"', 1),
+    ]
+
+
 def corpus() -> list[str]:
     """Return deterministic variants of `GOOD` for branches `['main', 'lts-*']`."""
     combined = [
@@ -230,6 +270,7 @@ def corpus() -> list[str]:
         *_branch_item_variants(),
         *_type_item_variants(),
         *_structural_variants(),
+        *_top_and_child_variants(),
     ]
     return list(dict.fromkeys(combined))
 
@@ -309,6 +350,22 @@ class TriggerOracleTest(unittest.TestCase):
             with self.assertRaises(AssertionError) as ctx:
                 self.setUpClass()
             self.assertEqual(str(ctx.exception), MISSING_YAML)
+
+    def test_disagreements_text_bound(self) -> None:
+        """`disagreements` accepts `MAX_TEXTS` items and stops with `ValueError` on `MAX_TEXTS + 1` or endless input."""
+        branches = ["main", "lts-*"]
+        with self.assertRaises(ValueError) as endless:
+            disagreements(itertools.repeat(GOOD), branches)
+        self.assertEqual(str(endless.exception), f"more than {MAX_TEXTS} texts")
+        with unittest.mock.patch.object(sys.modules[__name__], "MAX_TEXTS", 3):
+            self.assertEqual(disagreements([GOOD] * 3, branches), [])
+            with self.assertRaises(ValueError) as four:
+                disagreements([GOOD] * 4, branches)
+            self.assertEqual(str(four.exception), "more than 3 texts")
+            stream = iter([GOOD] * 10)
+            with self.assertRaises(ValueError):
+                disagreements(stream, branches)
+            self.assertEqual(len(list(stream)), 6)
 
 
 if __name__ == "__main__":
