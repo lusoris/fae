@@ -398,6 +398,21 @@ class LaneBriefPolicyTest(unittest.TestCase):
         )
         self.assertEqual(policy_verdict({}, "no task header anywhere\n"), (0, []))
 
+    def test_stage_entry_cap_is_64_entries(self) -> None:
+        """Boundary replay of the stage list cap with literal counts: 64 entries pass, 65 are refused."""
+        brief = f"task: fix\npython3 -I {DISCOVER_SNIPPET}\n"
+        at_cap = [DISCOVER_SNIPPET] * 64
+        over_cap = [DISCOVER_SNIPPET] * 65
+        self.assertEqual(policy_shape_faults({"required_by_stage": {"impl": [DISCOVER_SNIPPET], "fix": at_cap}}), [])
+        self.assertEqual(
+            policy_shape_faults({"required_by_stage": {"impl": [DISCOVER_SNIPPET], "fix": over_cap}}),
+            ["required_by_stage.fix must be a non-empty bounded list"],
+        )
+        self.assertEqual(policy_verdict({"required_by_stage": {"fix": at_cap}}, brief), (0, []))
+        with self.assertRaises(ValueError) as raised:
+            policy_verdict({"required_by_stage": {"fix": over_cap}}, brief)
+        self.assertEqual(str(raised.exception), "required_by_stage['fix'] exceeds 64 entries")
+
     def test_brief_size_cap_counts_utf8_bytes(self) -> None:
         """Boundary replay of the 1 MiB brief cap in UTF-8 bytes: two-byte text at the cap passes, one byte over raises."""
         policy = {"required_by_stage": {"fix": [DISCOVER_SNIPPET]}}
@@ -555,7 +570,7 @@ class LaneBriefPolicyTest(unittest.TestCase):
         every = [name for name, _, _ in FIXTURE_CASES]
         for case, body, expected in (
             ("stderr only", contract + "\nsys.stderr.write('warning\\n')", every),
-            ("exit status only", contract + "\nrc += 3", every),
+            ("exit status only", contract + "\nrc = (rc + 1) % 3", every),
             (
                 "rc-0 stdout",
                 contract + "\nif rc == 0:\n    print('ok')",
