@@ -318,20 +318,25 @@ def unit_active(run: Runner, root: Path) -> bool:
     return unit_state(run, root) in ACTIVE_STATES
 
 
-def query_budget(deadline: float, clock: Callable[[], float]) -> float:
+def query_budget(
+    deadline: float, clock: Callable[[], float], *,
+    exhausted: str = "the --wait budget ran out before the unit state query; pass a longer --wait",
+) -> float:
     """Return the seconds left until deadline (capped at SYSTEMCTL_TIMEOUT), or raise when none remain."""
     remaining = float(deadline - clock())
     if not remaining > 0:
-        raise EditorError("the --wait budget ran out before the unit state query; pass a longer --wait")
+        raise EditorError(exhausted)
     return min(float(SYSTEMCTL_TIMEOUT), remaining)
 
 
-def stop_unit(run: Runner, root: Path) -> None:
-    """Stop the editor unit and check that it is no longer active."""
-    rc, _, err = systemctl(run, ["systemctl", "--user", "stop", f"{UNIT}.service"], root)
+def stop_unit(
+    run: Runner, root: Path, *, timeout: float = SYSTEMCTL_TIMEOUT, verify_budget: Callable[[], float] | None = None,
+) -> None:
+    """Stop the unit and recalculate any startup budget before verifying its state."""
+    rc, _, err = systemctl(run, ["systemctl", "--user", "stop", f"{UNIT}.service"], root, timeout)
     if rc != 0:
         raise EditorError(f"systemctl stop failed (rc {rc}): {err.strip()[:200]}")
-    if unit_active(run, root):
+    if unit_state(run, root, SYSTEMCTL_TIMEOUT if verify_budget is None else verify_budget()) in ACTIVE_STATES:
         raise EditorError(f"{UNIT} is still active after systemctl stop")
 
 
@@ -522,7 +527,7 @@ def _read_before(
     threading.Thread(target=worker, daemon=True, name=name).start()
     try:
         value = result.result(timeout=max(0.0, deadline - clock()))
-    except TimeoutError:
+    except (TimeoutError, concurrent.futures.TimeoutError):
         if not result.done():
             return None
         value = result.result(timeout=0)
@@ -648,12 +653,7 @@ def _cleanup(run: Runner, root: Path, guard: _StartSignals, exc: BaseException) 
 
 
 def cmd_start(args: argparse.Namespace, ctx: Mapping[str, object], deadline: float) -> dict:
-    """Start the editor unit with a fae-owned scene and wait for the armed poller.
-
-    The scripts are checked against the pin before the start and again
-    after the poller armed; a failed, interrupted or terminated start
-    stops the unit, and a refusal names that outcome.
-    """
+    """Verify scripts, start the unit and wait for the poller, stopping a failed start."""
     environ, root, run, clock = ctx["environ"], ctx["root"], ctx["run"], ctx["clock"]
     plan = _read_before(functools.partial(start_plan, environ, root, args.scene, ctx["home"]),
                         deadline, clock, "ge-mcp-editor-paths")
@@ -665,21 +665,26 @@ def cmd_start(args: argparse.Namespace, ctx: Mapping[str, object], deadline: flo
         raise EditorError(f"pre-start installed script check timed out after {args.wait} s; pass a longer --wait")
     if state != INSTALLED:
         raise EditorError(f"editor scripts not installed as pinned ({state}); run: editor.py install")
-    if unit_active(run, root):
+    preparation_budget = functools.partial(
+        query_budget, deadline, clock,
+        exhausted=f"editor start preparation timed out after {args.wait} s; pass a longer --wait",
+    )
+    if unit_state(run, root, preparation_budget()) in ACTIVE_STATES:
         if not args.restart:
             raise EditorError(f"{UNIT} is already running; pass --restart to stop it first")
-        stop_unit(run, root)
+        stop_unit(run, root, timeout=preparation_budget(), verify_budget=preparation_budget)
+    preparation_budget()
     log = rotate_log(plan["appdata"])
-    if clock() >= deadline:
-        raise EditorError(f"editor start preparation timed out after {args.wait} s; pass a longer --wait")
 
     def query() -> str:
         """Return the unit state within the remaining start wait budget."""
         return unit_state(run, root, query_budget(deadline, clock))
 
+    argv = unit_argv(plan, environ)
     with _start_signals() as guard:
+        timeout = preparation_budget()
         try:
-            rc, _, err = systemctl(run, unit_argv(plan, environ), root)
+            rc, _, err = systemctl(run, argv, root, timeout)
             if rc != 0:
                 raise EditorError(f"systemd-run failed (rc {rc}): {err.strip()[:200]}")
             armed = wait_armed(log, args.wait, ctx, query, deadline=deadline)

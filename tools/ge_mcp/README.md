@@ -149,24 +149,30 @@ every MCP client, because the server enforces it.
      and checkout bounds are checked, with no literal `\` on POSIX;
      `test_fae_scene_resolves_before_suffix_and_accepts_valid_alias`,
      `test_windows_path_refuses_literal_backslash_in_basename`). `--restart`
-     stops a running unit first. `--wait` sets one deadline for startup reads
-     and readiness in whole
+     stops a running unit first. `--wait` sets one deadline for startup reads,
+     systemd calls and readiness in whole
      seconds (`POLL_S` = 2 s to `MAX_WAIT` = 3600 s, default `DEFAULT_WAIT` =
      240 s; values outside `2..3600` exit 2 before touching the unit,
      `test_wait_below_poll_interval_is_a_usage_error`,
      `test_wait_upper_bound_and_overflow_are_usage_errors`). Usage diagnostics
-     mask home paths (`test_invalid_wait_masks_home_in_usage_error`). Every readiness
-     unit-state query gets only the fractional remaining part of that `--wait`
-     budget (capped at `SYSTEMCTL_TIMEOUT`), and a query with no budget left
-     fails closed (`test_query_budget_boundaries`,
+     mask home paths (`test_invalid_wait_masks_home_in_usage_error`). Each startup
+     systemd call gets the time left in the `--wait` budget, capped at
+     `SYSTEMCTL_TIMEOUT`. Start checks the deadline before stopping a running
+     editor and before rotating its log. Failed-start cleanup has its own
+     systemd timeouts (`test_query_budget_boundaries`,
+     `test_late_initial_state_leaves_running_editor_and_log_untouched`,
+     `test_restart_with_time_remaining_caps_every_systemd_call`,
+     `test_late_restart_confirmation_leaves_log_untouched`,
      `test_start_wait_keeps_cleanup_timeout`,
      `test_armed_line_at_exhausted_deadline_refuses_without_readiness_query`,
      `test_wait_armed_skips_query_at_deadline_without_armed_line`,
      `test_guarded_formats_whole_and_fractional_timeouts`). Deadline-bound
      workers load the pin, resolve the start paths, verify the installed
-     scripts before and after launch, and scan the readiness log. A timeout
-     in a pre-start read releases the lock without starting the unit
-     (`test_stalled_pre_start_script_hash_times_out_and_releases_lock`). A
+     scripts before and after launch, and scan the readiness log. A stalled
+     pre-start read can time out and release the lock while the worker is
+     still blocked, without calling systemd (`test_stalled_pre_start_pin_times_out_and_releases_lock`,
+     `test_stalled_start_plan_times_out_and_releases_lock`,
+     `test_stalled_pre_start_script_hash_times_out_and_releases_lock`). A
      timeout in a post-start read stops the unit even if that read is still blocked
      (`test_stalled_readiness_scan_times_out_and_stops_unit`,
      `test_stalled_post_arm_script_hash_times_out_and_stops`). Before
@@ -179,8 +185,9 @@ every MCP client, because the server enforces it.
      unit-state query confirms readiness within the deadline
      (`test_armed_record_requires_a_newline`,
      `test_final_active_reply_past_deadline_still_stops_the_unit`). It fails early
-     when the unit exits (`test_exited_unit_stops_the_wait_early`). A
-     failed start stops the unit again and names that outcome
+     when the unit exits (`test_exited_unit_stops_the_wait_early`). After
+     attempting `systemd-run`, a failed start attempts to stop the unit and
+     reports the outcome
      (`test_timeout_stops_the_unit`,
      `test_script_change_during_start_stops_the_unit`). An interrupted or
      terminated start stops the unit too, exiting 143 on `SIGTERM`.
@@ -348,11 +355,19 @@ becomes `~`, in Linux form and with any drive letter in raw or
 backslash-escaped Windows or Wine form. The launcher compares each path
 component after Unicode NFD normalization and case folding, so mixed
 composed and decomposed spellings and canonically reordered marks match.
-On POSIX the launcher and probe refuse a home path with a literal backslash
-in any component and name that component before startup
-(`test_main_refuses_posix_home_before_loading_upstream`,
-`test_probe_main_refuses_posix_home_with_backslash`). The masker still handles
-literal backslashes in native paths (`test_mask_posix_home_component_with_backslash`).
+On every platform, the launcher and probe allow only ASCII letters, digits,
+`.`, `_`, `-` and space in each non-anchor component of both the logical and
+resolved home paths. They refuse either path if a component equal to
+`userdata` immediately follows one equal to `steam`, ignoring case. Startup
+also fails if resolving the physical path raises an error. The refusal
+describes the rule and omits the path. A non-ASCII home, such as a
+home with an accented user name, is refused by design because the masker
+cannot cover every escaped or normalised spelling. The masker is the second
+barrier (`test_home_start_accepts_allowed_components`,
+`test_home_start_refuses_disallowed_components`,
+`test_home_start_refuses_disallowed_physical_home`,
+`test_home_start_refuses_unresolved_physical_home`,
+`test_home_start_refuses_steam_userdata`).
 The three textual Steam id
 forms —
 SteamID64 (candidates match `(?<!\d)76561(?:19|20)\d{10}(?!\d)`),
@@ -409,7 +424,7 @@ after `userdata`.
 | `get_selection` | nodes | selected scene nodes | masked |
 | `i3d_query` | hygiene | the saved scene file | scene-file hook |
 | `mod_ops` | assets | `modDesc.xml` and its file references | The schema lists `desc`, `validate` and `placeable_validate` and requires `path` (`test_served_mod_ops_schema_requires_path_and_lists_only_allowed_actions`). The path must exist inside the checkout. For `desc` and `validate`, the folder's `modDesc.xml` must also exist and resolve inside the checkout (`test_moddesc_symlink_out_of_root_is_refused`). |
-| `read_log` | vision | `editor_log.txt` | Complete lines appended after the scene checkpoint (`test_histories_start_at_a_verified_scene_checkpoint`). A process-local lock inside the worker thread serialises the `mode="new"` cursor (`test_read_log_new_mode_serialised_and_tail_unblocked`). `test_serialised_log_blocks_second_thread_at_lock` exercises the production lock in `_serialised_log`. `test_read_log_thread_cleanup_preserves_entry_timeout` covers the concurrency fixture's cleanup on a failed entry wait. |
+| `read_log` | vision | `editor_log.txt` | Complete lines appended after the scene checkpoint (`test_histories_start_at_a_verified_scene_checkpoint`). The launcher uses one `SceneHistory` lock for event reads and every log mode, including updates to the `mode="new"` cursor (`test_scene_history_read_log_contends_with_events`). |
 | `viewport_screenshot` | vision | engine render of the viewport | `mode` forced to `render`, one call at a time across launchers, render target rewritten to its Wine drive path under Proton and refused outside Windows without a Wine prefix (`test_viewport_fixed_to_render`, `test_screenshot_holds_its_lock_for_the_whole_call`, `test_wine_path_and_shot_bridge_rewrite`, `test_shot_bridge_refuses_missing_prefix_off_windows`) |
 
 **Worker threads.** Tools run through `async_tools` on at most `TOOL_WORKERS`

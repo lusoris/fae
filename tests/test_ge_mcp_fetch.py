@@ -118,10 +118,24 @@ def tree_listing(names=None) -> str:
     return "".join(f"100644 blob {blob_sha1(FILES[rel].encode('utf-8'))}\t{rel}\0" for rel in chosen)
 
 
+def require_subprocess_imports(nodes: tuple[ast.AST, ...]) -> None:
+    """Require a visible subprocess binding for the environment guard."""
+    for node in nodes:
+        if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "subprocess":
+            raise AssertionError(f"line {node.lineno}: subprocess must be imported as 'import subprocess'")
+        if isinstance(node, ast.Import) and any(
+            name.name.split(".")[0] == "subprocess" and (name.name != "subprocess" or name.asname is not None)
+            for name in node.names
+        ):
+            raise AssertionError(f"line {node.lineno}: subprocess must be imported as 'import subprocess'")
+
+
 def implicit_subprocess_environments(source: str) -> list[int]:
-    """Return the lines of subprocess.run and subprocess.Popen calls without an explicit env."""
+    """Return call lines missing explicit env after checking the import form."""
+    nodes = tuple(ast.walk(ast.parse(source)))
+    require_subprocess_imports(nodes)
     return sorted(
-        call.lineno for call in ast.walk(ast.parse(source))
+        call.lineno for call in nodes
         if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
         and isinstance(call.func.value, ast.Name) and call.func.value.id == "subprocess"
         and call.func.attr in {"run", "Popen"} and all(keyword.arg != "env" for keyword in call.keywords)
@@ -730,18 +744,6 @@ class ProbeSession(unittest.TestCase):
                 report = json.loads(out.getvalue())
                 self.assertEqual((report["tools"], report["arguments"]), (ALLOW, {}))
 
-    @unittest.skipUnless(os.name == "posix", "literal backslash component requires a POSIX home")
-    def test_probe_main_refuses_posix_home_with_backslash(self) -> None:
-        """Name the home component exactly and refuse before importing the MCP client."""
-        home = pathlib.Path(r"/srv/team\alice")
-        with mock.patch.object(probe.Path, "home", return_value=home), \
-                mock.patch.object(probe, "_mcp_client") as client, contextlib.redirect_stderr(io.StringIO()) as err:
-            self.assertEqual(probe.main([]), 2)
-        self.assertEqual(err.getvalue(),
-                         "ge-mcp probe: home folder component 'team\\alice' contains a backslash; "
-                         "the probe cannot mask every escaped spelling of it; set HOME to a path without a backslash\n")
-        client.assert_not_called()
-
     def test_deep_argument_mask_keeps_report_as_an_object(self) -> None:
         """Mask an oversized argument structure without changing the report's JSON shape."""
         steam = "7656119" + "0123456789"
@@ -804,6 +806,37 @@ class Negative(Fixture):
             self.assertEqual(fetch.main(argv, root=self.root, run=self.runner()), 2)
         self.assertEqual(err.getvalue(), "ge-mcp fetch: LICENSE: cannot read tracked file: fixture denied\n")
         self.assertEqual(self.pin_file.read_bytes(), before)
+
+    def assert_clone_cache_denied(self) -> None:
+        """Check the CLI refusal and confirm a cache creation error starts no process."""
+        run = self.runner()
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(fetch.main(["fetch"], root=self.root, run=run), 2)
+        self.assertEqual(err.getvalue(),
+                         f"ge-mcp fetch: cannot prepare clone cache {self.checkout.parent}: "
+                         f"{os.strerror(errno.EACCES)}\n")
+        self.assertEqual(run.calls, [])
+
+    @unittest.skipUnless(os.name == "posix", "a read-only cache requires POSIX directory modes")
+    def test_fetch_refuses_read_only_clone_cache(self) -> None:
+        """The partial folder cannot be created in a read-only cache."""
+        if os.geteuid() == 0:
+            self.skipTest("root can write to a read-only cache folder")
+        shutil.rmtree(self.checkout)
+        cache = self.checkout.parent
+        old_mode = stat.S_IMODE(cache.stat().st_mode)
+        cache.chmod(0o500)
+        try:
+            self.assert_clone_cache_denied()
+        finally:
+            cache.chmod(old_mode)
+
+    def test_fetch_refuses_uncreatable_clone_cache(self) -> None:
+        """Cache mkdir permission errors get the same exit-2 diagnostic."""
+        shutil.rmtree(self.checkout.parent)
+        denied = PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+        with mock.patch.object(pathlib.Path, "mkdir", side_effect=denied):
+            self.assert_clone_cache_denied()
 
     def test_failed_clone_leaves_no_partial(self) -> None:
         """A clone that fails or times out after writing leaves neither src nor a src.partial-* folder."""
@@ -1320,8 +1353,17 @@ class Boundary(Fixture):
 
     def test_subprocess_environment_guard_detects_planted_calls(self) -> None:
         """Flag both missing-env subprocess APIs and accept a call with an explicit env."""
-        source = 'subprocess.run(["git"])\nsubprocess.Popen(["git"])\nsubprocess.run(["git"], env={})\n'
-        self.assertEqual(implicit_subprocess_environments(source), [1, 2])
+        source = 'import subprocess\nsubprocess.run(["git"])\nsubprocess.Popen(["git"])\nsubprocess.run(["git"], env={})\n'
+        self.assertEqual(implicit_subprocess_environments(source), [2, 3])
+
+    def test_subprocess_environment_guard_refuses_planted_imports(self) -> None:
+        """Reject direct and aliased imports that could hide a subprocess call from the guard."""
+        for source in ('from subprocess import run\nrun(["git"])\n',
+                       'import subprocess as sp\nsp.Popen(["git"])\n'):
+            with self.subTest(source=source):
+                with self.assertRaises(AssertionError) as caught:
+                    implicit_subprocess_environments(source)
+                self.assertEqual(str(caught.exception), "line 1: subprocess must be imported as 'import subprocess'")
 
     def test_venv_reused_only_when_complete(self) -> None:
         """Create in an empty directory and reuse a complete venv."""

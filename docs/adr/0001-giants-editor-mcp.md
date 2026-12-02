@@ -134,9 +134,15 @@ project-scoped stdio tooling, read-only by default:
    folder with `~` in every text result and every error text before it
    leaves the server, in its Linux form and in its Wine drive form (`Z:` with
    either slash), and any Steam id with `<steam-id>`. Home path components
-   are compared after Unicode NFD normalization and case folding. On POSIX,
-   the launcher and probe refuse to start if a home folder component contains
-   a literal backslash, and their refusal names the component. Exception
+   are compared after Unicode NFD normalization and case folding. On every
+   platform, the launcher and probe allow only ASCII letters, digits, `.`,
+   `_`, `-` and space in the non-anchor components of the logical and
+   resolved home paths. Startup also fails when either path contains the
+   case-insensitive `steam/userdata` component sequence or resolving the
+   physical path raises an error. The refusal describes the rule without
+   exposing the path.
+   Non-ASCII homes are refused because the masker cannot cover every
+   escaped or normalised spelling. The masker is the second barrier. Exception
    arguments, OS error filenames and logging string arguments are masked
    before formatting, and the launcher masks the resulting text again.
    Uncaught launcher and background-thread exceptions also pass through

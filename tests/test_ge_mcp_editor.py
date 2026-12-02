@@ -22,6 +22,7 @@ platform or user may not create one.
 from __future__ import annotations
 
 import ast
+import concurrent.futures
 import contextlib
 import errno
 import io
@@ -143,8 +144,8 @@ def vdf(paths) -> str:
 def failed_start_calls() -> list[tuple[list[str], float]]:
     """Return the unit calls of a start that never arms: check, start, one poll, check, stop, check."""
     return [
-        (["systemctl", "--user", "is-active"], editor.SYSTEMCTL_TIMEOUT),
-        (["systemd-run", "--user", "--quiet"], editor.SYSTEMCTL_TIMEOUT),
+        (["systemctl", "--user", "is-active"], 2.0),
+        (["systemd-run", "--user", "--quiet"], 2.0),
         (["systemctl", "--user", "is-active"], 1.0),
         (["systemctl", "--user", "is-active"], editor.SYSTEMCTL_TIMEOUT),
         (["systemctl", "--user", "stop"], editor.SYSTEMCTL_TIMEOUT),
@@ -547,42 +548,78 @@ class Start(Fixture):
             expected = 2 if function.name == "cmd_start" else 1
             self.assertEqual(len(guarded), expected, function.name)
 
-    def test_stalled_pre_start_script_hash_times_out_and_releases_lock(self) -> None:
-        """A blocked pre-start hash raises by the deadline, starts no unit, and lets a separate stop in."""
-        if self.no_symlink is not None:
-            self.skipTest(self.no_symlink)
+    def assert_stalled_start_read(self, owner, name: str, reply, prior: int, refusal: str) -> None:
+        """Advance the clock at the stalled read and reacquire the lock before releasing the worker."""
         entered, release, finished = threading.Event(), threading.Event(), threading.Event()
-        run = Units()
-        args = editor.parse_args(["start", "--scene", str(self.scene), "--wait", "2"])
-        ctx = {"environ": self.env, "root": self.root, "run": run, "clock": time.monotonic,
-               "sleep": time.sleep, "home": self.home, "runtime": self.runtime}
+        run, sleeper = Units(), Sleeper()
+        future_type = concurrent.futures.Future
 
-        def verify(_appdata, _pin):
-            """Hold the script read until released, with a bound if start fails to return."""
+        def stalled(*_args):
+            """Keep the worker inside the read until the fixture has checked the lock."""
             entered.set()
-            release.wait(timeout=6)
+            release.wait(timeout=5)
             finished.set()
-            return editor.INSTALLED
+            return reply
 
-        with mock.patch.object(editor, "installed_state", side_effect=verify), \
-                mock.patch.object(editor.shutil, "which", side_effect=WHICH.get):
+        class DeadlineFuture(future_type):
+            """Finish the caller's wait at the injected deadline while the read stays blocked."""
+
+            def result(future, timeout=None):
+                """Verify the lifecycle lock is held, then deliver the timed-out wait."""
+                self.assertEqual(timeout, 2.0)
+                self.assertTrue(entered.wait(timeout=3))
+                with contextlib.ExitStack() as contender, self.assertRaises(editor.EditorError):
+                    editor.hold_lifecycle(contender, self.runtime)
+                sleeper.now = 2.0
+                raise concurrent.futures.TimeoutError()
+
+        futures = [future_type() for _ in range(prior)] + [DeadlineFuture()]
+        with mock.patch.object(owner, name, side_effect=stalled), \
+                mock.patch.object(editor.concurrent.futures, "Future", side_effect=futures):
             try:
-                begin = time.monotonic()
-                with self.assertRaises(editor.EditorError) as caught:
-                    editor.dispatch(args, ctx)
-                self.assertLess(time.monotonic() - begin, 4.0)
+                result = self.main(["start", "--scene", str(self.scene), "--wait", "2"], run=run, sleep=sleeper)
+                self.assertEqual(result, (1, {"ok": False, "error": refusal}))
                 self.assertTrue(entered.is_set())
                 self.assertFalse(finished.is_set())
-                self.assertEqual(str(caught.exception),
-                                 "pre-start installed script check timed out after 2 s; pass a longer --wait")
+                with contextlib.ExitStack() as contender:
+                    editor.hold_lifecycle(contender, self.runtime)
+                    self.assertFalse(finished.is_set())
                 self.assertEqual(run.calls, [])
-                stop = editor.parse_args(["stop"])
-                self.assertEqual(editor.dispatch(stop, ctx), {"unit": editor.UNIT, "stopped": True, "was_active": False})
-                self.assertEqual(run.heads(), ["systemctl --user is-active"])
             finally:
                 release.set()
                 if entered.is_set():
                     self.assertTrue(finished.wait(timeout=2))
+
+    def test_stalled_pre_start_pin_times_out_and_releases_lock(self) -> None:
+        """A stalled pin read refuses start without calling systemd."""
+        self.assert_stalled_start_read(pinlib, "load_pin", self.pin, 0,
+                                       "reading the editor pin timed out after 2 s; pass a longer --wait")
+
+    def test_stalled_start_plan_times_out_and_releases_lock(self) -> None:
+        """A stalled path resolution refuses start without calling systemd."""
+        self.assert_stalled_start_read(editor, "start_plan", None, 1,
+                                       "resolving editor start paths timed out after 2 s; pass a longer --wait")
+
+    def test_stalled_pre_start_script_hash_times_out_and_releases_lock(self) -> None:
+        """A stalled hash refuses start while the worker is still blocked."""
+        if self.no_symlink is not None:
+            self.skipTest(self.no_symlink)
+        self.assert_stalled_start_read(editor, "installed_state", editor.INSTALLED, 2,
+                                       "pre-start installed script check timed out after 2 s; pass a longer --wait")
+
+    def test_future_timeout_returns_json_refusal(self) -> None:
+        """A stub Future raises the futures timeout type, including on Python 3.10."""
+        future = mock.Mock()
+        future.result.side_effect = concurrent.futures.TimeoutError
+        future.done.return_value = False
+        run = Units()
+        with mock.patch.object(editor.concurrent.futures, "Future", return_value=future), \
+                mock.patch.object(pinlib, "load_pin", return_value=self.pin):
+            result = self.main(["start", "--scene", str(self.scene), "--wait", "2"], run=run)
+        self.assertEqual(result, (1, {"ok": False, "error":
+                                     "reading the editor pin timed out after 2 s; pass a longer --wait"}))
+        future.result.assert_called_once_with(timeout=2.0)
+        self.assertEqual(run.calls, [])
 
     def test_unit_argv_and_fresh_armed_line(self) -> None:
         """Start builds the unit argv with the prefix, Proton, display and scene, and returns the new armed line."""
@@ -600,7 +637,7 @@ class Start(Fixture):
         self.assertFalse([word for word in argv if "PLANTED" in word or "FAE_GE_APPDATA" in word or "--setenv" in word])
         self.assertEqual(
             [timeout for _, timeout in run.calls],
-            [editor.SYSTEMCTL_TIMEOUT, editor.SYSTEMCTL_TIMEOUT, 8, 6, 6],
+            [10.0, 10.0, 8, 6, 6],
         )
 
     def test_unit_argv_keeps_dollar_signs_literal(self) -> None:
@@ -707,6 +744,79 @@ class Start(Fixture):
         self.assertEqual(run.heads(), ["systemctl --user is-active", "systemctl --user stop",
                                        "systemctl --user is-active", "systemd-run --user --quiet",
                                        "systemctl --user is-active", "systemctl --user is-active"])
+
+    def test_late_initial_state_leaves_running_editor_and_log_untouched(self) -> None:
+        """A late active reply cannot spend an expired restart budget on stopping or rotating."""
+        if self.no_symlink is not None:
+            self.skipTest(self.no_symlink)
+        self.install()
+        run, sleeper = Units(active=True), Sleeper()
+        original_log = self.log.read_bytes()
+
+        def late_reply(argv, cwd, timeout):
+            """Return the initial state one second past the deadline."""
+            result = run(argv, cwd, timeout)
+            if len(run.calls) == 1:
+                sleeper.now = 3.0
+            return result
+
+        with mock.patch.object(editor, "rotate_log", wraps=editor.rotate_log) as rotate:
+            result = self.main(["start", "--restart", "--scene", str(self.scene), "--wait", "2"],
+                               run=late_reply, sleep=sleeper)
+        self.assertEqual(result, (1, {"ok": False, "error":
+                                     "editor start preparation timed out after 2 s; pass a longer --wait"}))
+        self.assertEqual(run.heads(), ["systemctl --user is-active"])
+        self.assertEqual([timeout for _, timeout in run.calls], [2.0])
+        self.assertTrue(run.active)
+        rotate.assert_not_called()
+        self.assertEqual(self.log.read_bytes(), original_log)
+
+    def test_restart_with_time_remaining_caps_every_systemd_call(self) -> None:
+        """An active reply just before the deadline leaves time to restart and confirm readiness."""
+        if self.no_symlink is not None:
+            self.skipTest(self.no_symlink)
+        self.install()
+        run, sleeper = Units(active=True), Sleeper(self.log, NEW_ARMED)
+
+        def slow_reply(argv, cwd, timeout):
+            """Spend most of the start budget on the initial active reply."""
+            result = run(argv, cwd, timeout)
+            if len(run.calls) == 1:
+                sleeper.now = 1.75
+            return result
+
+        rc, report = self.main(["start", "--restart", "--scene", str(self.scene), "--wait", "2"],
+                               run=slow_reply, sleep=sleeper)
+        self.assertEqual((rc, report["armed"]), (0, NEW_ARMED))
+        self.assertEqual(run.heads(), ["systemctl --user is-active", "systemctl --user stop",
+                                       "systemctl --user is-active", "systemd-run --user --quiet",
+                                       "systemctl --user is-active", "systemctl --user is-active"])
+        self.assertEqual([timeout for _, timeout in run.calls], [2.0, 0.25, 0.25, 0.25, 0.125, 0.125])
+
+    def test_late_restart_confirmation_leaves_log_untouched(self) -> None:
+        """Do not rotate the log when the restart stop confirmation consumed the budget."""
+        if self.no_symlink is not None:
+            self.skipTest(self.no_symlink)
+        self.install()
+        run, sleeper = Units(active=True), Sleeper()
+        original_log = self.log.read_bytes()
+
+        def late_confirmation(argv, cwd, timeout):
+            """Return the stop verification at the deadline."""
+            result = run(argv, cwd, timeout)
+            if len(run.calls) == 3:
+                sleeper.now = 2.0
+            return result
+
+        with mock.patch.object(editor, "rotate_log", wraps=editor.rotate_log) as rotate:
+            result = self.main(["start", "--restart", "--scene", str(self.scene), "--wait", "2"],
+                               run=late_confirmation, sleep=sleeper)
+        self.assertEqual(result, (1, {"ok": False, "error":
+                                     "editor start preparation timed out after 2 s; pass a longer --wait"}))
+        self.assertEqual(run.heads(), ["systemctl --user is-active", "systemctl --user stop",
+                                       "systemctl --user is-active"])
+        rotate.assert_not_called()
+        self.assertEqual(self.log.read_bytes(), original_log)
 
     def test_stop_that_leaves_unit_active_refused(self) -> None:
         """A stop that leaves the unit active is refused."""

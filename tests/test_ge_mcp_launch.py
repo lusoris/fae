@@ -45,6 +45,7 @@ from tool_loader import ROOT, load_tool
 
 launch = load_tool("tools/ge_mcp/launch.py")
 fetch = load_tool("tools/ge_mcp/fetch.py")
+probe = load_tool("tools/ge_mcp/probe.py")
 pinlib = launch.pinlib
 
 EXPECTED = {
@@ -1181,6 +1182,38 @@ class Positive(Fixture):
         self.assertEqual(built["get_events"](), launch.HISTORY_UNAVAILABLE)
         self.assertEqual(built["read_log"](), launch.HISTORY_UNAVAILABLE)
 
+    def test_scene_history_read_log_contends_with_events(self) -> None:
+        """A stalled event read holds the scene history lock against the log path."""
+        scene = self.z_form(self.root / "scenes" / "map.i3d")
+        payload = {"ok": True, "result": f"function:1\ntable:1:0\n0\n{scene}"}
+        log_bridge = mock.Mock(return_value=payload)
+        history = launch.SceneHistory(mock.Mock(return_value=payload), self.appdata, self.prefix, self.home,
+                                      self.root, log_bridge=log_bridge)
+        log = self.appdata / launch.HISTORY_LOG
+        log.write_bytes(b"old line\n")
+        entered, release = threading.Event(), threading.Event()
+        results = []
+
+        def read_events(**_kwargs):
+            """Pause with the scene checkpoint established and the lock still held."""
+            entered.set()
+            return "event" if release.wait(timeout=5) else "fixture timed out"
+
+        worker = threading.Thread(target=lambda: results.append(history.events(read_events, 1, 0)), daemon=True)
+        worker.start()
+        try:
+            self.assertTrue(entered.wait(timeout=5))
+            with mock.patch.object(launch, "LOG_BUSY_S", 0.0):
+                self.assertEqual(history.read_log(mode="tail"), launch.HISTORY_UNAVAILABLE)
+            log_bridge.assert_not_called()
+        finally:
+            release.set()
+            worker.join(timeout=5)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(results, ["event"])
+        self.assertEqual(history.read_log(mode="tail"), "last 0 of 0 log lines.")
+        log_bridge.assert_called()
+
     def test_log_checkpoint_withholds_rotated_log_and_partial_prior_line(self) -> None:
         """A prior line's suffix and a replacement log are hidden until new lines arrive."""
         scene = self.z_form(self.root / "scenes" / "map.i3d")
@@ -1900,36 +1933,90 @@ raise AssertionError("watchdog returned with a live worker")
         self.assertTrue(second_ran.is_set())
 
 
-class Negative(Fixture):
-    """What the launcher refuses."""
+class HomeStartup(unittest.TestCase):
+    """Launcher and probe enforce the same home allow-list before loading dependencies."""
 
-    @unittest.skipUnless(os.name == "posix", "literal backslash component requires a POSIX home")
-    def test_main_refuses_posix_home_before_loading_upstream(self) -> None:
-        """Name the component and exit before checking the pin, helpers or bridge."""
-        home = pathlib.Path(r"/srv/team\alice")
+    def run_startup(self, program: str, home: pathlib.PurePath) -> tuple[int, str, int]:
+        """Run an entry point with its upstream boundary replaced by a recording stub."""
         before = {name for name in sys.modules if name == "ge_mcp" or name.startswith("ge_mcp.")}
-        with mock.patch.object(launch.Path, "home", return_value=home), \
-                mock.patch.object(launch, "require_env", side_effect=AssertionError("startup continued")) as require, \
-                contextlib.redirect_stderr(io.StringIO()) as err:
-            self.assertEqual(launch.main(), 1)
-        self.assertEqual(err.getvalue(),
-                         "ge-mcp launcher: home folder component 'team\\alice' contains a backslash; "
-                         "the launcher cannot mask every escaped spelling of it; set HOME to a path without a backslash\n")
-        require.assert_not_called()
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(pathlib.Path, "home", return_value=home))
+            err = stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            if program == "launcher":
+                stubs = ((launch, "require_env", (home, None)), (pinlib, "load_pin", {}),
+                         (pinlib, "verify_tree", None), (launch, "helper_snapshot", b""),
+                         (launch, "_mcp_server", (object, object)), (launch, "_set_editor_env", None))
+                for module, name, value in stubs:
+                    stack.enter_context(mock.patch.object(module, name, return_value=value))
+                upstream = stack.enter_context(mock.patch.object(launch, "_serve"))
+                rc = launch.main()
+            else:
+                stack.enter_context(mock.patch.object(probe, "run_probe", return_value={"ok": True}))
+                upstream = stack.enter_context(mock.patch.object(probe, "_mcp_client"))
+                rc = probe.main([])
         after = {name for name in sys.modules if name == "ge_mcp" or name.startswith("ge_mcp.")}
         self.assertEqual(after, before)
+        return rc, err.getvalue(), upstream.call_count
 
-    def test_home_start_accepts_posix_home_without_backslash(self) -> None:
-        """Ordinary POSIX home components pass the startup check."""
-        home = pathlib.PurePosixPath("/srv/team/alice")
-        self.assertIsNone(launch.home_start_error(home, windows=False, program="launcher"))
+    def assert_home_refused(self, home: pathlib.PurePath, withheld: str) -> None:
+        """Check status, exact stderr and the upstream boundary for both programs."""
+        for program, status in (("launcher", 1), ("probe", 2)):
+            with self.subTest(program=program, home=home):
+                rc, stderr, upstream_calls = self.run_startup(program, home)
+                self.assertEqual(stderr,
+                                 f"ge-mcp {program}: refusing to start: the home folder path must use only ASCII "
+                                 "letters, digits, '.', '_', '-' and space, and must not lie inside a Steam userdata "
+                                 "folder; set HOME to such a path\n")
+                self.assertEqual(rc, status)
+                self.assertNotIn(withheld, stderr)
+                self.assertEqual(upstream_calls, 0)
 
-    def test_home_start_accepts_windows_form_when_windows(self) -> None:
-        """The Windows flag exempts native separators, even with POSIX parsing in the fixture."""
-        for path_type in (pathlib.PureWindowsPath, pathlib.PurePosixPath):
-            with self.subTest(path_type=path_type):
-                home = path_type(r"C:\Users\alice")
-                self.assertIsNone(launch.home_start_error(home, windows=True, program="launcher"))
+    def test_home_start_accepts_allowed_components(self) -> None:
+        """Permit ordinary names, every allowed punctuation mark and the two Steam near-misses."""
+        homes = tuple(map(pathlib.PurePosixPath, (
+            "/home/qa", "/home/q.a_b-c d", "/home/userdata", "/mnt/Steam/userdatax",
+        ))) + (pathlib.PureWindowsPath(r"C:\Users\q.a_b-c d"),)
+        for home in homes:
+            for program in ("launcher", "probe"):
+                with self.subTest(home=home, program=program):
+                    self.assertEqual(self.run_startup(program, home), (0, "", 1))
+
+    def test_home_start_refuses_disallowed_components(self) -> None:
+        """Refuse backslash, Unicode and newline components on native or Windows paths."""
+        for component in (r"team\qa", "jürgen", "qa\n"):
+            self.assert_home_refused(pathlib.PurePosixPath("/home") / component, component)
+        self.assert_home_refused(pathlib.PureWindowsPath(r"C:\Users\jürgen"), "jürgen")
+
+    def test_home_start_refuses_steam_userdata(self) -> None:
+        """Refuse Steam userdata itself and descendants using case-insensitive components."""
+        for raw in ("/mnt/Steam/userdata", "/home/qa/.steam/steam/userdata/123", "/mnt/sTeAm/UserData"):
+            self.assert_home_refused(pathlib.PurePosixPath(raw), raw)
+        self.assert_home_refused(pathlib.PureWindowsPath(r"C:\STEAM\USERDATA\123"), "USERDATA")
+
+    @unittest.skipUnless(os.name == "posix", "the physical fixture needs a literal backslash component")
+    def test_home_start_refuses_disallowed_physical_home(self) -> None:
+        """A clean symlink name cannot hide the disallowed physical home from either check."""
+        with tempfile.TemporaryDirectory() as folder:
+            base = pathlib.Path(folder)
+            physical = base / "srv" / r"team\qa"
+            physical.mkdir(parents=True)
+            home = base / "qa"
+            try:
+                home.symlink_to(physical, target_is_directory=True)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"fixture requires directory symlinks: {exc}")
+            self.assertEqual(os.path.realpath(home), str(physical.resolve()))
+            self.assert_home_refused(home, physical.name)
+
+    def test_home_start_refuses_unresolved_physical_home(self) -> None:
+        """The lexical masking fallback cannot authorize startup after a resolution error."""
+        with mock.patch.object(os.path, "realpath", side_effect=OSError("private path detail")):
+            self.assert_home_refused(pathlib.Path("/home/qa"), "private path detail")
+
+
+class Negative(Fixture):
+    """What the launcher refuses."""
 
     def test_writers_and_giants_tools_never_registered(self) -> None:
         """No writer or GIANTS-material tool is registered."""

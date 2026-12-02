@@ -113,6 +113,7 @@ HOME_POSIX_SEPARATOR = re.compile(r"/+")
 HOME_WINDOWS_SEPARATOR = re.compile(r"[\\/]+")
 HOME_WINE_SEPARATOR = re.compile(r"\\+")
 HOME_CONTINUATION = re.compile(r"[\w\u0300-\u036f]")
+HOME_ALLOWED_COMPONENT = re.compile(r"[A-Za-z0-9._ -]+\Z")
 OUTSIDE = "fae launcher: the open scene is outside the fae checkout; only fae-owned scenes are served"
 SCENE_UNVERIFIED = "[ERR] fae launcher: open scene could not be verified before and after the read"
 MOD_PATH_ERR = "[ERR] fae launcher: mod_ops reads fae-owned files inside the checkout only"
@@ -751,15 +752,26 @@ def _home_parts(path: PurePath) -> tuple[str, ...]:
     return path.parts[1:] if path.anchor else path.parts
 
 
-def home_start_error(home: PurePath, *, windows: bool, program: str) -> str | None:
-    """Explain why a POSIX home with a literal backslash cannot be masked reliably."""
-    if windows:
+def _allowed_home(path: PurePath) -> bool:
+    """Allow only maskable components outside Steam userdata."""
+    previous = ""
+    for component in _home_parts(path):
+        if HOME_ALLOWED_COMPONENT.fullmatch(component) is None:
+            return False
+        current = component.casefold()
+        if previous == "steam" and current == "userdata":
+            return False
+        previous = current
+    return True
+
+
+def home_start_error(home_re: HomePattern, *, program: str) -> str | None:
+    """Refuse an unresolved or disallowed home without disclosing any path."""
+    if home_re.resolved and all(_allowed_home(path) for path in home_re.paths):
         return None
-    for component in _home_parts(home):
-        if "\\" in component:
-            return (f"home folder component '{component}' contains a backslash; "
-                    f"the {program} cannot mask every escaped spelling of it; set HOME to a path without a backslash")
-    return None
+    return (f"ge-mcp {program}: refusing to start: the home folder path must use only ASCII letters, "
+            "digits, '.', '_', '-' and space, and must not lie inside a Steam userdata folder; "
+            "set HOME to such a path")
 
 
 def _canonical_component(part: str) -> str:
@@ -810,8 +822,10 @@ def _home_end(text: str, start: int, parts: tuple[str, ...], separator: re.Patte
 class HomePattern:
     """Find home spans using path syntax and replace their original, unnormalized text."""
 
-    def __init__(self, paths: tuple[PurePath, ...], *, windows: bool) -> None:
-        """Store original spellings and canonical components for each non-root home."""
+    def __init__(self, paths: tuple[PurePath, ...], *, windows: bool, resolved: bool) -> None:
+        """Store the candidate paths and the forms used when masking text."""
+        self.paths = paths
+        self.resolved = resolved
         self.spellings = tuple(str(path) for path in paths)
         self.alternatives = tuple(tuple(map(_canonical_component, _home_parts(path))) for path in paths)
         self.windows = windows
@@ -858,14 +872,16 @@ class HomePattern:
 def home_pattern(home: PurePath) -> HomePattern:
     """Match the logical and physical home in native, Windows or Wine form, longest first."""
     candidates = [home] if _home_parts(home) else []
+    resolved = True
     if candidates and isinstance(home, Path):
         try:
             physical = Path(os.path.realpath(home))
         except (OSError, RuntimeError):
+            resolved = False
             physical = home
         if _home_parts(physical) and str(physical) != str(home):
             candidates.append(physical)
-    return HomePattern(tuple(candidates), windows=isinstance(home, PureWindowsPath))
+    return HomePattern(tuple(candidates), windows=isinstance(home, PureWindowsPath), resolved=resolved)
 
 
 def _steam_id64_value(value: int) -> bool:
@@ -1954,24 +1970,27 @@ def main() -> int:
     home: PurePath = PurePath("/")
     try:
         home = Path.home()
-        if error := home_start_error(home, windows=os.name == "nt", program="launcher"):
-            print(f"ge-mcp launcher: {error}", file=sys.stderr)
+        home_re = home_pattern(home)
+        if error := home_start_error(home_re, program="launcher"):
+            print(error, file=sys.stderr)
             return 1
         with contextlib.ExitStack() as lifetime:
             appdata, game = require_env(os.environ)
             pin = pinlib.load_pin(HERE / "pin.json")
             pinlib.verify_tree(CHECKOUT, pin)
             helpers = helper_snapshot(CHECKOUT, pin)
-            with mask_logs(home_pattern(home)):
+            with mask_logs(home_re):
                 FastMCP, ToolAnnotations = _mcp_server(lifetime)
                 _set_editor_env(appdata, game)
-                _serve(appdata, home, pin, helpers, FastMCP, ToolAnnotations)
+                _serve(appdata, home, pin, helpers, FastMCP, ToolAnnotations, home_re)
     except Exception as exc:  # noqa: BLE001 - all launcher failures go through the masking boundary
         return _fail(exc, home)
     return 0
 
 
-def _serve(appdata: Path, home: Path, pin: dict, helpers: bytes, FastMCP: type, ToolAnnotations: type) -> None:
+def _serve(
+    appdata: Path, home: Path, pin: dict, helpers: bytes, FastMCP: type, ToolAnnotations: type, home_re: HomePattern
+) -> None:
     """Run stdio and finish shutdown while imports and dependencies are still protected."""
     shutdown = Shutdown()
     with snapshot_imports(CHECKOUT, pin):
@@ -1980,7 +1999,7 @@ def _serve(appdata: Path, home: Path, pin: dict, helpers: bytes, FastMCP: type, 
         )
         try:
             built, mailbox = _server_tools(appdata, home, helpers, shutdown)
-            server = masking_server(FastMCP, home_pattern(home), shutdown)("ge-mcp")
+            server = masking_server(FastMCP, home_re, shutdown)("ge-mcp")
             read_only = dict(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
             hints = ToolAnnotations(**read_only, idempotentHint=True)
             log_hints = ToolAnnotations(**read_only, idempotentHint=False)

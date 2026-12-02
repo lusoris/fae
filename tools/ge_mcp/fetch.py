@@ -312,8 +312,11 @@ def clone_fresh(root: Path, checkout: Path, pin: dict, run: Runner) -> None:
 
     An interruption before the rename leaves the final path available for a retry.
     """
-    checkout.parent.mkdir(parents=True, exist_ok=True)
-    partial = Path(tempfile.mkdtemp(prefix=PARTIAL_PREFIX, dir=checkout.parent))
+    try:
+        checkout.parent.mkdir(parents=True, exist_ok=True)
+        partial = Path(tempfile.mkdtemp(prefix=PARTIAL_PREFIX, dir=checkout.parent))
+    except OSError as exc:
+        raise FetchError(f"cannot prepare clone cache {checkout.parent}: {exc.strerror or exc}") from exc
     try:
         _call(run, ["git", "clone", "--no-checkout", pin["repo"], str(partial)], root, GIT_TIMEOUT)
         checkout_pin(partial, pin, run)

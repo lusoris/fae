@@ -249,10 +249,10 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     """Print one JSON report; exit 0 ok, 1 not ok, 2 usage error."""
     home = Path.home()
-    if error := launch.home_start_error(home, windows=os.name == "nt", program="probe"):
-        print(f"ge-mcp probe: {error}", file=sys.stderr)
-        return 2
     home_re = launch.home_pattern(home)
+    if error := launch.home_start_error(home_re, program="probe"):
+        print(error, file=sys.stderr)
+        return 2
     try:
         args = parse_args(argv)
         if args.timeout <= 0:
