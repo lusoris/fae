@@ -33,7 +33,11 @@ every MCP client, because the server enforces it.
    every file's size and sha256 against the pin. It then syncs
    `.cache/ge-mcp/venv` to the hashed lock [requirements.txt](requirements.txt)
    (`uv pip sync --require-hashes --only-binary :all:`, removing packages the
-   lock does not list). It never runs
+   lock does not list). Fetch invalidates the previous sync receipt before
+   changing the venv and publishes the digest of the lock only after a
+   successful sync. The launcher checks the digest before importing MCP
+   (`test_failed_dependency_sync_blocks_launcher_start`).
+   It never runs
    upstream code. A fresh clone checks out the pinned bytes and verifies the
    worktree in a temporary sibling folder before publishing `src`
    (`test_fresh_clone_publishes_only_after_checkout_and_verification`), so a
@@ -41,6 +45,9 @@ every MCP client, because the server enforces it.
    Fetch preserves edits to binary files and repairs a text checkout only
    when Git identifies an LF-to-CRLF conversion
    (`test_binary_cr_removal_is_a_local_edit`, `test_converted_cache_is_rematerialized`).
+   A changed executable bit also blocks repair. If Git has
+   `core.fileMode=false`, fetch reports that it skipped the mode comparison
+   (`test_crlf_repair_refuses_executable_bit_edit`).
    An existing folder that
    is not the top of its own git checkout is refused with a hint to remove
    it (`test_existing_checkout_must_be_its_own_repository`). An incomplete
@@ -111,8 +118,9 @@ every MCP client, because the server enforces it.
      moves to `editor_log.fae-prev.txt`, so an armed line from an earlier
      session never counts (`test_start_rotates_the_log`,
      `test_previous_armed_line_does_not_count`). `start` succeeds when the
-     new log shows a complete `[GE-MCP] bridge armed` record with a listener ID and the update loop
-     playing and the installed scripts still match the pin. It fails early
+     new log shows a newline-terminated `[GE-MCP] bridge armed` record with a listener ID and the update loop
+     playing, and the installed scripts still match the pin
+     (`test_armed_record_requires_a_newline`). It fails early
      when the unit exits (`test_exited_unit_stops_the_wait_early`). A
      failed start stops the unit again and names that outcome
      (`test_timeout_stops_the_unit`,
@@ -227,6 +235,8 @@ deeply nested `--args` JSON with exit 2 before any process starts
 (`test_parse_call_refuses_deeply_nested_args`). It checks that
 the server lists exactly the allow-list in one page, with `readOnlyHint` true on every
 tool, and prints one JSON report (`test_paginated_listing_refuses_even_exact_first_page`).
+The probe masks the entire report and usage errors
+(`test_main_masks_unexpected_tool_names`, `test_main_masks_usage_errors`).
 It keeps the tool list when a call later
 times out (`test_timeout_after_listing_keeps_listing`). The upstream tools
 report failures as text, not as MCP errors, so the probe also fails a call
@@ -332,8 +342,11 @@ cross-launcher locks also exclude threads of one launcher
 (`test_async_tools_offload_concurrency_and_cancel_lock`,
 `test_exclusive_lock_excludes_threads_of_one_process`).
 When stdio closes, the launcher interrupts editor lock and reply waits and
-joins the worker pool within a five-second deadline
+reserves five seconds for the worker join and any final stream flush
 (`test_shutdown_interrupts_pinned_mailbox_and_joins_worker`).
+If a worker remains stuck, the launcher allows a short stream flush and
+exits with status 2. Process exit releases the worker's mailbox lock
+(`test_shutdown_exits_with_stuck_mailbox_worker`).
 
 **Editor history.** The first history call verifies the foreground fae
 scene through the mailbox and records the current event sequence and log
@@ -341,13 +354,19 @@ offset. Later calls serve entries produced after that checkpoint. Reopening
 a scene establishes a new checkpoint. The launcher withholds history when it
 cannot verify the scene or the log boundary
 (`test_histories_start_at_a_verified_scene_checkpoint`).
+`read_log` has its own worker permit. Its scene queries allow up to 250 ms
+to take the mailbox lock and wait for an earlier request to be consumed
+(`test_mailbox_admission_preserves_worker_for_log_tail`). After a fresh
+scene check, the launcher checkpoints past a suffix that contains the
+scene-open marker and withholds that suffix
+(`test_ambiguous_log_suffix_does_not_hide_later_lines`).
 
 **Scene-file hook.** `i3d_query` and `audit_ops` (`file_refs`, `textures`)
 read the saved scene file. They first ask the editor for the scene
 filename. The launcher wraps that query in every group module that holds
 the upstream `bridge` function (`patch_bridges`). It converts the editor's
 Windows path to the host path through the Wine prefix and answers only when
-the resolved file lies inside this checkout and the upstream readers can use
+the resolved path is an existing regular file inside this checkout and the upstream readers can use
 the path byte for byte. Otherwise the tool gets a refusal
 (`test_scene_inside_root_reaches_tool_as_host_path`,
 `test_scene_hook_refuses_foreign_scenes`). The upstream helper module holds
@@ -383,9 +402,12 @@ any call reaches the editor (`test_mailbox_busy_reaches_tools_as_error`,
 The poller publishes its response before deleting `mcp_request.xml`
 (`test_mailbox_bridge_delayed_deletion_replay`). While holding the lock,
 the launcher checks that the previous request is gone before writing the
-next one. This also covers a bridge call that timed out while the editor
+next one. It refuses non-regular entries at the request and temporary
+paths without following links
+(`test_fifo_at_temporary_mailbox_path_is_refused`). The consumption wait
+also covers a bridge call that timed out while the editor
 was still running Lua, or a request left by a killed launcher. The poller
-clears stale requests at startup. If any entry remains at that path after
+clears stale requests at startup. If a regular request file remains after
 `MAILBOX_CONSUME_S` (10 s), the tool returns
 `[ERR] fae launcher: previous editor request was not consumed within the wait: 10 s`
 and sends no request (`test_mailbox_bridge_refuses_unconsumed_entries`).
@@ -393,7 +415,8 @@ The lock coordinates fae launchers. Other mailbox writers can bypass it (R1).
 
 **Screenshot lock and Wine target path.** Upstream `viewport_screenshot`
 removes, requests and reads one fixed image file (`mcp_shot.png`) in the editor
-AppData folder, and only the request goes through the mailbox lock. Under
+AppData folder. The launcher holds the mailbox lock across both scene checks
+and the screenshot call. Under
 Proton (`prefix` found), `shot_bridge` rewrites that Linux host path in the
 `renderScreenshot` call to its longest-matching `<LETTER>:/...` Wine drive path
 from `<prefix>/dosdevices`, refusing without calling the editor when no drive
@@ -434,12 +457,16 @@ plus the planted-registration runs in the pull request evidence):
 ## 7. Hosted clients
 
 While a hosted model is the client, open fae-owned scenes only. The
-scene-file hook covers the tools that read the saved file. These tools read
-the live editor state and report whatever scene is open:
+scene-file hook covers tools that read the saved file. The launcher holds
+the mailbox lock across the live read and its two scene queries. It serves
+the result only if both queries resolve to the same existing regular file
+in the checkout (`test_live_reads_require_the_same_owned_scene_under_one_lock`).
+This covers
 `get_selection`, `get_scene_tree`, `find_nodes`, `node_info`,
 `list_splines`, `spline_info`, `terrain_stats`, `audit_ops` (`scene`,
-`collisions`, `lights`), `traffic_ops`, `viewport_screenshot`, `get_events`
-and `read_log`.
+`collisions`, `lights`), `traffic_ops` and `viewport_screenshot`. The
+history tools `get_events` and `read_log` use the scene checkpoint described
+above.
 
 ## 8. Load-time defences
 
@@ -459,9 +486,11 @@ order:
    (`test_planted_package_shadows_pinned_module`,
    `test_verify_tree_refuses_unpinned_entries`,
    `test_verify_tree_refuses_symlinked_pinned_folder`).
-2. **Source-only imports.** Upstream modules load from the checked `.py`
-   bytes, with no bytecode read or written. A planted unchecked-hash `.pyc`
-   is ignored (`test_planted_bytecode_is_ignored`).
+2. **Source-only imports.** The launcher captures and verifies the pinned
+   Python sources before import. Imports use those bytes, with no bytecode
+   cache access. A later checkout edit or a planted unchecked-hash `.pyc`
+   cannot change the loaded code (`test_module_import_uses_verified_snapshot`,
+   `test_module_snapshot_refuses_a_digest_mismatch`, `test_planted_bytecode_is_ignored`).
 3. **Exact registration.** `register` refuses a tool set with an extra or
    missing name (`test_register_refuses_extra_and_missing`). Every tool
    carries `readOnlyHint` true, `destructiveHint` false.
@@ -473,8 +502,10 @@ order:
   upstream design. The allow-list bounds MCP clients, not local processes.
   With the autoload script installed, the mailbox is armed whenever the
   editor has a scene open.
-- **R2**: the live-scene tools of section 7 report the open scene whatever
-  its owner. The rule in section 7 is procedural.
+- **R2**: the editor can switch scenes between the two ownership queries
+  inside one mailbox lock hold. If it switches away and back before the
+  second query, both replies can name the original file even when the
+  intervening read ran against a different scene.
 - **R3**: the poller loads upstream helper Lua, which defines writer
   functions, into the editor state. No allow-listed tool calls them.
 - **R4**: the venv packages (`mcp` and its dependencies) are hash-checked

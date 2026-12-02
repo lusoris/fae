@@ -31,6 +31,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -163,7 +164,8 @@ def read_pin(root: Path) -> dict:
         pin = pinlib.load_pin(root / "tools" / "ge_mcp" / "pin.json")
     except pinlib.PinError as exc:
         raise FetchError(str(exc)) from exc
-    if not COMMIT.match(str(pin.get("commit", ""))):
+    commit = pin.get("commit")
+    if not isinstance(commit, str) or not COMMIT.fullmatch(commit):
         raise FetchError("pin commit is not a 40-digit lowercase hex sha")
     if not str(pin.get("repo", "")).startswith("https://"):
         raise FetchError("pin repo is not an https URL")
@@ -260,10 +262,7 @@ def checkout_pin(checkout: Path, pin: dict, run: Runner) -> None:
 def update_existing(checkout: Path, pin: dict, run: Runner) -> None:
     """Preserve edits before updating an existing cache and repair converted text once."""
     check_existing(checkout, run)
-    try:
-        verify(checkout, pin, run)
-    except FetchError:
-        refuse_local_edits(checkout, "HEAD", run)
+    refuse_local_edits(checkout, "HEAD", run)
     _call(run, ["git", "fetch", "--no-tags", "origin", pin["commit"]], checkout, GIT_TIMEOUT)
     checkout_pin(checkout, pin, run)
     try:
@@ -282,11 +281,30 @@ def cmd_fetch(root: Path, run: Runner) -> None:
         update_existing(checkout, pin, run)
     else:
         clone_fresh(root, checkout, pin, run)
-    ensure_venv(root, run)
-    lock = root / "tools" / "ge_mcp" / "requirements.txt"
-    sync = ["uv", "pip", "sync", "--python", str(venv_python(root)), "--require-hashes",
-            "--only-binary", ":all:", str(lock)]
-    _call(run, sync, root, UV_TIMEOUT)
+    sync_venv(root, run)
+
+
+def sync_venv(root: Path, run: Runner) -> None:
+    """Invalidate the old receipt before mutation and publish only after the hashed lock is synced."""
+    launch = load_sibling("launch")
+    cache = venv_dir(root).parent
+    receipt = cache / launch.SYNC_RECEIPT
+    try:
+        with launch.exclusive_lock(cache / launch.SYNC_LOCK, 0):
+            receipt.unlink(missing_ok=True)
+            requirements = launch.requirements_bytes(root)
+            ensure_venv(root, run)
+            with tempfile.TemporaryDirectory(prefix="sync-", dir=cache) as staged:
+                lock = Path(staged) / "requirements.txt"
+                lock.write_bytes(requirements)
+                sync = ["uv", "pip", "sync", "--python", str(venv_python(root)), "--require-hashes",
+                        "--only-binary", ":all:", str(lock)]
+                _call(run, sync, root, UV_TIMEOUT)
+            if launch.requirements_bytes(root) != requirements:
+                raise FetchError("requirements.txt changed during venv sync; run fetch again")
+            _publish(receipt, launch.requirements_receipt(requirements))
+    except (OSError, launch.LaunchError, launch.LockBusy) as exc:
+        raise FetchError(f"cannot sync the ge-mcp venv: {exc}") from exc
 
 
 def cmd_check(root: Path, run: Runner) -> None:
@@ -297,8 +315,8 @@ def cmd_check(root: Path, run: Runner) -> None:
     verify(checkout, read_pin(root), run)
 
 
-def committed_blobs(checkout: Path, commit: str, run: Runner) -> dict[str, str]:
-    """Return ``{path: blob id}`` for every entry of ``commit``; refuse any entry that is not a regular file."""
+def committed_blobs(checkout: Path, commit: str, run: Runner) -> dict[str, tuple[str, str]]:
+    """Return the blob id and Git mode of every entry; refuse anything other than regular files."""
     listing = _call(run, ["git", "ls-tree", "-r", "-z", "--full-tree", commit], checkout, GIT_TIMEOUT)
     blobs = {}
     for entry in (item for item in listing.split("\0") if item):
@@ -309,7 +327,7 @@ def committed_blobs(checkout: Path, commit: str, run: Runner) -> dict[str, str]:
         mode, kind, blob = parts
         if mode not in REGULAR_MODES or kind != "blob":
             raise FetchError(f"{rel}: entry {mode} {kind} at {commit} is not a regular file")
-        blobs[rel] = blob
+        blobs[rel] = (blob, mode)
     return blobs
 
 
@@ -320,11 +338,16 @@ def _crlf_paths(checkout: Path, run: Runner) -> set[str]:
     return {path for info, separator, path in entries if separator and info.split()[:2] == ["i/lf", "w/crlf"]}
 
 
-def _matches_blob(checkout: Path, rel: str, blob: str, run: Runner, crlf_paths: set[str]) -> bool:
-    """Compare exact bytes, allowing Git's LF-to-CRLF checkout conversion for text."""
+def _matches_blob(
+    checkout: Path, rel: str, entry: tuple[str, str], run: Runner, crlf_paths: set[str], filemode: bool
+) -> bool:
+    """Compare Git mode and bytes, allowing Git's LF-to-CRLF checkout conversion for text."""
     path = checkout / rel
+    blob, mode = entry
     try:
         if path.resolve() != checkout / rel or not path.is_file():
+            return False
+        if filemode and bool(path.stat().st_mode & stat.S_IXUSR) != (mode == "100755"):
             return False
         if file_digests(path, len(blob))[1] == blob:
             return True
@@ -349,7 +372,12 @@ def refuse_local_edits(checkout: Path, commit: str, run: Runner) -> None:
     changed = set(_call(run, diff, checkout, GIT_TIMEOUT).split("\0")) - {""}
     blobs = committed_blobs(checkout, commit, run)
     crlf_paths = _crlf_paths(checkout, run)
-    changed.update(rel for rel, blob in blobs.items() if not _matches_blob(checkout, rel, blob, run, crlf_paths))
+    filemode = _call(run, ["git", "config", "--bool", "--default=true", "--get", "core.fileMode"],
+                     checkout, GIT_TIMEOUT).strip() != "false"
+    if not filemode:
+        print("ge-mcp fetch: skipping executable-bit comparison because core.fileMode is false", file=sys.stderr)
+    changed.update(rel for rel, entry in blobs.items()
+                   if not _matches_blob(checkout, rel, entry, run, crlf_paths, filemode))
     if changed:
         raise FetchError(
             f"checkout has local edits: {_names('paths', sorted(changed))}; "
@@ -395,15 +423,15 @@ def build_pin(checkout: Path, pin_old: dict, tag: str, commit: str, reviewed: st
         staged, dropped = sorted(tracked - set(blobs)), sorted(set(blobs) - tracked)
         raise FetchError(f"index differs from {commit}: {_names('added', staged)}, {_names('removed', dropped)}")
     files = {}
-    for rel in sorted(blobs):
+    for rel, (expected, _) in sorted(blobs.items()):
         path = checkout / rel
         try:
             if path.is_symlink() or not path.is_file():
                 raise FetchError(f"{rel}: tracked entry is not a regular file")
-            sha256, blob, size = file_digests(path, len(blobs[rel]))
+            sha256, blob, size = file_digests(path, len(expected))
         except OSError as exc:
             raise FetchError(f"{rel}: cannot read tracked file: {exc}") from exc
-        if blob != blobs[rel]:
+        if blob != expected:
             raise FetchError(f"{rel}: working file differs from {commit}; pin only a clean checkout")
         files[rel] = {"sha256": sha256, "size": size}
     licence = pin_old["license"]
@@ -446,7 +474,7 @@ def _publish(out: Path, data: bytes) -> None:
 
 def cmd_pin(root: Path, tag: str, commit: str, reviewed: str, out: Path, run: Runner) -> None:
     """Rewrite the pin from the checkout, refusing unless HEAD is the reviewed commit."""
-    if not COMMIT.match(commit):
+    if not COMMIT.fullmatch(commit):
         raise FetchError("--commit must be a 40-digit lowercase hex sha")
     checkout = checkout_dir(root)
     if not checkout.is_dir():

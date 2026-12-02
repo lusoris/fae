@@ -466,8 +466,6 @@ def _scan_armed(handle: BinaryIO, size: int) -> Iterator[str]:
             rest = tail[:cap]
         else:
             rest = (rest + tail)[:cap]
-    if _armed_record(rest):
-        yield rest.decode("ascii").removesuffix("\r")
 
 
 def armed_lines(log: Path) -> list[str]:

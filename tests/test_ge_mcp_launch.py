@@ -30,6 +30,7 @@ import os
 import pathlib
 import py_compile
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -42,6 +43,7 @@ from unittest import mock
 from tool_loader import ROOT, load_tool
 
 launch = load_tool("tools/ge_mcp/launch.py")
+fetch = load_tool("tools/ge_mcp/fetch.py")
 pinlib = launch.pinlib
 
 EXPECTED = {
@@ -59,6 +61,7 @@ SCENE = "return getSceneFilename()"
 BRIDGE = '''
 DEFAULT_TIMEOUT = 5.0
 SCENE = ""
+HISTORY = ""
 CALLS = []
 TOOL_CALLS = []
 
@@ -67,6 +70,8 @@ def bridge(code, timeout=DEFAULT_TIMEOUT):
     CALLS.append(code)
     if code.strip() == "return getSceneFilename()":
         return {"ok": True, "result": SCENE}
+    if code.startswith("if type(geMcpUpdate)"):
+        return {"ok": True, "result": HISTORY}
     return {"ok": True, "result": "pong"}
 '''
 
@@ -411,6 +416,7 @@ class Fixture(unittest.TestCase):
         self.home = self.base / "home" / "user"
         self.root = self.home / "repo"
         (self.root / "scenes").mkdir(parents=True)
+        (self.root / "scenes" / "map.i3d").write_bytes(b"<i3D/>\n")
         (self.root / "mods" / "fae").mkdir(parents=True)
         self.prefix = self.base / "prefix"
         self.appdata = self.prefix / "drive_c" / "users" / "steamuser" / "AppData" / "Local" / "GE"
@@ -429,7 +435,39 @@ class Fixture(unittest.TestCase):
 
     def load(self, allow=None):
         """Load the fake tree's tools for ``allow``, the launcher allow-list by default."""
-        return launch.load_tools(self.src, launch.ALLOW if allow is None else allow)
+        wanted = launch.ALLOW if allow is None else allow
+        if "ge_mcp" in sys.modules:
+            return launch.load_tools(wanted)
+        with launch.snapshot_imports(self.src, fixture_pin(self.src)):
+            return launch.load_tools(wanted)
+
+    def dependency_sync(self, rc: int = 0) -> pathlib.Path:
+        """Sync fixture dependency bytes with a stub uv and return the receipt path."""
+        cache = fetch.venv_dir(self.root).parent
+        cache.mkdir(parents=True, exist_ok=True)
+        returncode = (rc, "", "planted sync failure")
+
+        def uv(argv, cwd, timeout):
+            """Model successful venv creation and a configurable dependency sync result."""
+            if argv[:2] == ["uv", "venv"]:
+                venv = fetch.venv_dir(self.root)
+                python = fetch.venv_python(self.root)
+                python.parent.mkdir(parents=True, exist_ok=True)
+                python.touch()
+                (venv / "pyvenv.cfg").touch()
+                return (0, "", "")
+            self.assertEqual(argv[:3], ["uv", "pip", "sync"])
+            self.assertGreater(timeout, 0)
+            self.assertEqual(pathlib.Path(argv[-1]).read_bytes(), launch.requirements_bytes(cwd))
+            return returncode
+
+        fetch.sync_venv(self.root, uv)
+        return cache / launch.SYNC_RECEIPT
+
+    def child(self, script: str, *args: str, timeout: float):
+        """Run an isolated Python child for a shutdown or blocking-I/O replay."""
+        argv = [sys.executable, "-I", "-B", "-c", script, str(launch.HERE / "launch.py"), *args]
+        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)
 
     def stub(self):
         """Return the fake upstream bridge module."""
@@ -609,7 +647,7 @@ class Positive(Fixture):
                 self.assertIsNotNone(spec)
                 self.assertIsNotNone(spec.loader)
                 upstream = importlib.util.module_from_spec(spec)
-                with launch.source_only_imports(), _editor_environment(GE_APPDATA=str(box)):
+                with _editor_environment(GE_APPDATA=str(box)):
                     spec.loader.exec_module(upstream)
                 bridge, release_first = _replay_bridge_and_release(upstream, box, wrapped)
                 stop, seen = threading.Event(), []
@@ -743,6 +781,16 @@ class Positive(Fixture):
         self.assertNotIn("Z:", wine_masked)
         self.assertIn(r"'~\\x'", wine_masked)
 
+    def test_mask_home_with_repeated_and_mixed_separators(self) -> None:
+        """Mask extra separators between home components and retain a longer component."""
+        pattern = launch.home_pattern(pathlib.PurePosixPath("/home/alex"))
+        samples = ("/home//alex/map.i3d", r"Z:\home\\alex/map.i3d",
+                   r"Z:\\home\\\\alex/map.i3d", r"Z:\\home/\\/alex/map.i3d")
+        for sample in samples:
+            with self.subTest(sample=sample):
+                self.assertEqual(launch.mask(sample, pattern), "~/map.i3d")
+        self.assertEqual(launch.mask("/home/alexander", pattern), "/home/alexander")
+
     def test_mask_escaped_form_non_matches_unchanged(self) -> None:
         """Escaped paths with a longer leaf name or another user, and scheme prefixes, keep non-home text intact."""
         home_re = launch.home_pattern(pathlib.PureWindowsPath(r"C:\Users\renée"))
@@ -815,15 +863,41 @@ class Positive(Fixture):
         with self.assertRaisesRegex(launch.LaunchError, "helper changed during startup"):
             launch.helper_snapshot(self.src, pin)
 
+    def test_module_import_uses_verified_snapshot(self) -> None:
+        """A module edited after capture cannot change the imported behavior."""
+        pin = fixture_pin(self.src)
+        pinlib.verify_tree(self.src, pin)
+        core = self.src / "ge_mcp" / "tools" / "core.py"
+        with launch.snapshot_imports(self.src, pin):
+            core.write_text(GROUPS["core"].replace("return bridge", "return 'changed' or bridge"), encoding="utf-8")
+            tools, _ = launch.load_tools(launch.ALLOW)
+        self.assertEqual(tools["ping_editor"](), "pong")
+
+    def test_module_snapshot_refuses_a_digest_mismatch(self) -> None:
+        """A same-size change after the tree check cannot enter the Python snapshot."""
+        pin = fixture_pin(self.src)
+        pinlib.verify_tree(self.src, pin)
+        core = self.src / "ge_mcp" / "tools" / "core.py"
+        core.write_bytes(core.read_bytes().replace(b"pong", b"pang"))
+        with self.assertRaisesRegex(launch.LaunchError, "core.py: Python source changed"), \
+                launch.snapshot_imports(self.src, pin):
+            self.fail("unverified Python got an import scope")
+
     def test_main_composes_bridges_and_keeps_verified_helper(self) -> None:
         """Main installs the guarded bridge and injects its verified Lua snapshot."""
         pin_path = self.base / "pin.json"
         pin_path.write_text(json.dumps(fixture_pin(self.src)), encoding="utf-8")
+        requirements = self.root / "tools" / "ge_mcp" / "requirements.txt"
+        requirements.parent.mkdir(parents=True)
+        requirements.write_bytes(b"# fixture lock\n")
+        self.dependency_sync()
         fake_mcp, fake_server_mod = types.ModuleType("mcp"), types.ModuleType("mcp.server")
         fake_fastmcp_mod, fake_types_mod = types.ModuleType("mcp.server.fastmcp"), types.ModuleType("mcp.types")
         runs: list[str] = []
         created: list[FakeServer] = []
         check_live_bridge = self._check_live_bridge
+        scene = str(self.root / "scenes" / "map.i3d")
+        foreign = str(self.base / "foreign.i3d")
 
         class StubMCP(FakeServer):
             """Stand in for FastMCP in launch.main without stdio."""
@@ -836,7 +910,12 @@ class Positive(Fixture):
             def run(self, *, transport: str) -> None:
                 """Verify async registration while executor is live, then record transport."""
                 tools_by_name = {name: fn for name, _, fn in self.calls}
+                bridge = sys.modules["ge_mcp.bridge"]
+                bridge.SCENE = scene
                 self.test_out = asyncio.run(tools_by_name["get_selection"]())
+                self.shot = asyncio.run(tools_by_name["viewport_screenshot"]())
+                bridge.SCENE = foreign
+                self.foreign = asyncio.run(tools_by_name["get_selection"]())
                 check_live_bridge()
                 runs.append(transport)
 
@@ -855,6 +934,8 @@ class Positive(Fixture):
         self.assertIsNot(type(created[0]), StubMCP)
         self.assertTrue(issubclass(type(created[0]), StubMCP))
         self.assertEqual(created[0].test_out, "get_selection")
+        self.assertEqual(created[0].shot, ("image", "render", 1280, 720))
+        self.assertEqual(created[0].foreign, launch.SCENE_UNVERIFIED)
         self.assertTrue(all(inspect.iscoroutinefunction(fn) for _, _, fn in created[0].calls))
         for name, hints, _ in created[0].calls:
             self.assertEqual(hints, {"readOnlyHint": True, "destructiveHint": False,
@@ -935,6 +1016,84 @@ class Positive(Fixture):
         self.assertNotIn("unknown log", after)
         self.assertIn("visible replacement", after)
 
+    def test_ambiguous_log_suffix_does_not_hide_later_lines(self) -> None:
+        """Withhold a quoted scene-open marker, then read clean lines after the verified checkpoint."""
+        scene = self.root / "scenes" / "map.i3d"
+        payload = {"ok": True, "result": f"function:1\ntable:1:0\n0\n{scene}"}
+        bridge = mock.Mock(return_value=payload)
+        history = launch.SceneHistory(bridge, self.appdata, self.prefix, self.home, self.root)
+        log = self.appdata / launch.HISTORY_LOG
+        log.write_bytes(b"old text\n")
+        history.read_log()
+        bridge.reset_mock()
+        quote = b"warning quoting '" + launch.SCENE_OPEN_RECORD + b"'\n"
+        with log.open("ab") as handle:
+            handle.write(quote)
+        self.assertEqual(history.read_log(mode="tail"), launch.HISTORY_UNAVAILABLE)
+        self.assertEqual(bridge.call_count, 2)
+        with log.open("ab") as handle:
+            handle.write(b"clean line after the quote\n")
+        self.assertIn("clean line after the quote", history.read_log(mode="tail"))
+        self.assertNotIn("warning quoting", history.read_log(mode="tail"))
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "requires a POSIX FIFO")
+    def test_fifo_at_temporary_mailbox_path_is_refused(self) -> None:
+        """Refuse the FIFO before the pinned bridge tries a blocking write."""
+        self.pinned_bridge_path()
+        os.mkfifo(self.appdata / launch.MAILBOX_TEMP)
+        script = """
+import os
+from pathlib import Path
+import runpy
+import sys
+
+api = runpy.run_path(sys.argv[1])
+checkout, appdata = map(Path, sys.argv[2:])
+os.environ["GE_APPDATA"] = str(appdata)
+pin = api["pinlib"].load_pin(Path(sys.argv[1]).with_name("pin.json"))
+with api["snapshot_imports"](checkout, pin):
+    original = api["upstream_bridge"]()
+    bridge = api["mailbox_bridge"](original, appdata / api["MAILBOX_LOCK"], 0)
+    reply = bridge("return 1", timeout=1)
+assert reply == {"ok": False, "result": api["MAILBOX_ENTRY_ERR"] + api["MAILBOX_TEMP"]}, reply
+"""
+        child = self.child(script, str(launch.CHECKOUT), str(self.appdata), timeout=4)
+        self.assertEqual(child.returncode, 0, (child.stdout, child.stderr))
+        self.assertFalse((self.appdata / launch.MAILBOX_REQUEST).exists())
+
+    def test_shutdown_exits_with_stuck_mailbox_worker(self) -> None:
+        """A stuck worker cannot hold the mailbox or keep the process alive past shutdown."""
+        lock = self.appdata / launch.MAILBOX_LOCK
+        script = """
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import runpy
+import sys
+import threading
+
+api = runpy.run_path(sys.argv[1])
+shutdown = api["Shutdown"]()
+entered = threading.Event()
+
+def stuck(_code):
+    \"\"\"Hold the mailbox past the shutdown deadline without participating in shutdown.\"\"\"
+    entered.set()
+    threading.Event().wait(30)
+
+pool = ThreadPoolExecutor(max_workers=1)
+bridge = api["mailbox_bridge"](stuck, Path(sys.argv[2]), 0, shutdown=shutdown)
+pool.submit(bridge, "synthetic request")
+assert entered.wait(3)
+print("worker entered")
+shutdown.join(pool)
+raise AssertionError("bounded shutdown returned with a live worker")
+"""
+        child = self.child(script, str(lock), timeout=launch.SHUTDOWN_WAIT_S + 4)
+        self.assertEqual((child.returncode, child.stdout), (2, "worker entered\n"), child.stderr)
+        self.assertIn("did not stop within the shutdown deadline", child.stderr)
+        with launch.exclusive_lock(lock, 0):
+            self.assertTrue(lock.is_file())
+
     def test_shutdown_interrupts_pinned_mailbox_and_joins_worker(self) -> None:
         """An unanswered 600-second pinned reply releases the mailbox before shutdown returns."""
         self.pinned_bridge_path()
@@ -953,12 +1112,13 @@ class Positive(Fixture):
 
         def observe_join(thread, timeout=None):
             """Release the worker when the shutdown supervisor begins its bounded join."""
-            if thread.daemon and timeout == launch.SHUTDOWN_WAIT_S:
+            if thread.daemon and timeout == launch.SHUTDOWN_WAIT_S - launch.SHUTDOWN_FLUSH_S:
                 can_exit.set()
             return join(thread, timeout)
 
-        with _editor_environment(GE_APPDATA=str(self.appdata)), launch.source_only_imports():
-            original = launch.upstream_bridge(launch.CHECKOUT)
+        pin = pinlib.load_pin(launch.HERE / "pin.json")
+        with _editor_environment(GE_APPDATA=str(self.appdata)), launch.snapshot_imports(launch.CHECKOUT, pin):
+            original = launch.upstream_bridge()
         path = self.appdata / launch.MAILBOX_LOCK
         with mock.patch.object(shutdown, "sleep", side_effect=observe_sleep):
             launch.patch_reply_wait(original, shutdown)
@@ -1068,13 +1228,12 @@ class Positive(Fixture):
         self.assertNotIn(str(self.home), result)
 
     def test_source_only_imports_restores_state(self) -> None:
-        """source_only_imports writes no bytecode into the tree and restores the interpreter state."""
-        saved = (sys.pycache_prefix, sys.dont_write_bytecode)
-        with launch.source_only_imports():
-            self.assertTrue(sys.dont_write_bytecode)
-            self.assertIsNotNone(sys.pycache_prefix)
-            self.load()
-        self.assertEqual((sys.pycache_prefix, sys.dont_write_bytecode), saved)
+        """Snapshot imports restore the import machinery and write no bytecode."""
+        saved = (list(sys.meta_path), sys.pycache_prefix, sys.dont_write_bytecode)
+        with launch.snapshot_imports(self.src, fixture_pin(self.src)), mock.patch.object(sys, "dont_write_bytecode", False):
+            self.assertIsInstance(sys.meta_path[0], launch.SnapshotFinder)
+            launch.load_tools(launch.ALLOW)
+        self.assertEqual((sys.meta_path, sys.pycache_prefix, sys.dont_write_bytecode), saved)
         self.assertEqual(list(self.src.rglob("__pycache__")), [])
 
     def test_screenshot_holds_its_lock_for_the_whole_call(self) -> None:
@@ -1208,15 +1367,13 @@ class Positive(Fixture):
         self._check_read_log_serialised(threading.Event())
 
     def test_mailbox_admission_preserves_worker_for_log_tail(self) -> None:
-        """Three held mailbox calls leave one worker for tail, even after a waiting call is cancelled."""
-        tools, _ = self.load()
-        original = self.stub().bridge
-        mailbox = launch.mailbox_tools(tools, original)
-        self.assertEqual(mailbox, {"ping_editor", "spline_info", "i3d_query", "mod_ops"})
+        """Production admission lets SceneHistory refuse a busy lock while three calls wait."""
         lock = self.appdata / launch.MAILBOX_LOCK
         waiting: set[int] = set()
         waiting_lock, ready = threading.Lock(), threading.Event()
         slots = launch.TOOL_WORKERS - 1
+        shutdown = launch.Shutdown()
+        sleep = shutdown.sleep
 
         def lock_poll(seconds: float) -> None:
             """Signal once every admitted mailbox worker has reached the held lock."""
@@ -1224,10 +1381,18 @@ class Positive(Fixture):
                 waiting.add(threading.get_ident())
                 if len(waiting) == slots:
                     ready.set()
-            time.sleep(seconds)
+            sleep(seconds)
 
-        launch.patch_bridges(original, lambda bridge: launch.mailbox_bridge(bridge, lock, 15.0, sleep=lock_poll))
-        built = launch.build(tools, self.prefix, self.home, self.root, shot_lock=self.shot_lock)
+        with mock.patch.object(launch, "ROOT", self.root), \
+                mock.patch.object(shutdown, "sleep", side_effect=lock_poll), \
+                launch.snapshot_imports(self.src, fixture_pin(self.src)):
+            built, mailbox = launch._server_tools(
+                self.appdata, self.home, (self.src / launch.HELPERS_REL).read_bytes(), shutdown
+            )
+        self.assertIn("read_log", mailbox)
+        log = self.appdata / launch.HISTORY_LOG
+        log.write_bytes(b"old line\n")
+        self.stub().HISTORY = f"function:1\ntable:1:0\n0\n{self.root / 'scenes' / 'map.i3d'}"
         with concurrent.futures.ThreadPoolExecutor(max_workers=launch.TOOL_WORKERS) as executor:
             adapted = launch.async_tools(built, executor, mailbox)
             with mock.patch.object(executor, "submit", wraps=executor.submit) as submit:
@@ -1246,12 +1411,13 @@ class Positive(Fixture):
             with self.assertRaises(asyncio.CancelledError):
                 await asyncio.wait_for(tasks[0], timeout=5.0)
             self.assertEqual(submit.call_count, slots)
-            self.assertEqual(await asyncio.wait_for(adapted["read_log"](mode="tail"), timeout=5.0),
-                             "read_log lines=60 mode=tail")
+            self.assertEqual(await asyncio.wait_for(adapted["read_log"](mode="tail"), timeout=1.5),
+                             launch.HISTORY_UNAVAILABLE)
             self.assertEqual(submit.call_count, slots + 1)
             self.assertFalse(extra.done())
         self.assertEqual(await asyncio.wait_for(asyncio.gather(*tasks[1:], extra), timeout=10.0), ["pong"] * slots)
         self.assertEqual(submit.call_count, slots + 2)
+        self.assertEqual(await asyncio.wait_for(adapted["read_log"](mode="tail"), timeout=2), "last 0 of 0 log lines.")
 
     def test_read_log_thread_cleanup_preserves_entry_timeout(self) -> None:
         """When the first wait fails before thread 2 starts, cleanup preserves the entry assertion."""
@@ -1409,7 +1575,8 @@ class Negative(Fixture):
         package.mkdir()
         shadow = "def ping_editor():\n    return 'SHADOW'\n\n\ndef get_events(limit=50, since=0, clear=False):\n    return ''\n"
         (package / "__init__.py").write_text(shadow, encoding="utf-8")
-        tools, _ = self.load()
+        with mock.patch.object(sys, "path", [str(self.src), *sys.path]):
+            tools, _ = launch.load_tools(launch.ALLOW)
         self.assertEqual(tools["ping_editor"](), "SHADOW", "control: an unpinned package beats the pinned core.py")
         self.assertEqual(pinlib.extra_entries(self.src, pin), ["ge_mcp/tools/core", "ge_mcp/tools/core/__init__.py"])
         with self.assertRaises(pinlib.PinError):
@@ -1533,13 +1700,14 @@ class Negative(Fixture):
         """A missing tool function or group is refused, and sys.path is restored every time."""
         groups = dict(GROUPS, nodes=GROUPS["nodes"].replace("def node_info", "def node_info_renamed"))
         src = write_tree(self.base / "short", groups)
-        with self.assertRaises(launch.LaunchError):
-            launch.load_tools(src, launch.ALLOW)
+        with launch.snapshot_imports(src, fixture_pin(src)), self.assertRaises(launch.LaunchError):
+            launch.load_tools(launch.ALLOW)
         self.assertNotIn(str(src), sys.path)
         drop_ge_modules()
         with self.assertRaises(launch.LaunchError):
-            launch.load_tools(self.src, {"ping_editor": "no_such_group"})
+            self.load({"ping_editor": "no_such_group"})
         self.assertNotIn(str(self.src), sys.path)
+        drop_ge_modules()
         self.load()
         self.assertNotIn(str(self.src), sys.path)
 
@@ -1572,6 +1740,88 @@ class Negative(Fixture):
             with self.subTest(scene=scene):
                 self.assertEqual(tools["i3d_query"](".//Shape"), NO_SCENE + launch.OUTSIDE)
 
+    def test_live_reads_require_the_same_owned_scene_under_one_lock(self) -> None:
+        """The selection and screenshot cross one lock and refuse a foreign or changed scene."""
+        scene = self.root / "scenes" / "map.i3d"
+        other = scene.with_name("different.i3d")
+        foreign = self.base / "foreign.i3d"
+        other.touch()
+        foreign.touch()
+        lock = self.appdata / launch.MAILBOX_LOCK
+        cases = ((foreign, scene, False), (scene, foreign, False), (scene, other, False), (scene, scene, True))
+        outputs = (("get_selection", "selected nodes"), ("viewport_screenshot", ("image", "synthetic")))
+        for name, result in outputs:
+            for first, last, allowed in cases:
+                with self.subTest(tool=name, first=first.name, last=last.name):
+                    self._check_scene_transaction(lock, first, last, result, allowed)
+
+    def _check_scene_transaction(self, lock, first, last, result, allowed) -> None:
+        """Check that a competing launcher cannot take the lock during either query or the data call."""
+        observed = iter((first, last))
+        calls = []
+
+        def editor(code, *, timeout):
+            """Record a request and confirm a competing launcher cannot take the lock."""
+            with self.assertRaises(launch.LockBusy), launch.exclusive_lock(lock, 0):
+                self.fail("editor request ran outside the transaction")
+            calls.append(code)
+            self.assertGreater(timeout, 0)
+            if code == SCENE:
+                return {"ok": True, "result": str(next(observed))}
+            return result
+
+        mailbox = launch.mailbox_bridge(editor, lock, 0)
+        bridge = launch.scene_bridge(mailbox, self.prefix, self.home, self.root)
+        checked = launch.scene_data(lambda: bridge("read", timeout=1), mailbox, bridge)
+        self.assertEqual(checked(), result if allowed else launch.SCENE_UNVERIFIED)
+        want = [SCENE, "read", SCENE] if first.is_relative_to(self.root) else [SCENE]
+        self.assertEqual(calls, want)
+        with launch.exclusive_lock(lock, 0):
+            self.assertTrue(lock.is_file())
+
+    def test_scene_path_requires_existing_regular_file_within_checkout(self) -> None:
+        """Refuse nonexistent paths, directories and escaping symlinks before using a scene path."""
+        scene = self.root / "scenes" / "map.i3d"
+        foreign = self.base / "foreign.i3d"
+        foreign.touch()
+        escaped = scene.with_name("escaped.i3d")
+        escaped.symlink_to(foreign)
+        missing_parent = scene.parent / "nonexistent" / ".." / scene.name
+        for path in (scene.with_name("nonexistent.i3d"), scene.parent, escaped, missing_parent):
+            with self.subTest(path=path):
+                self.assertIsNone(launch._scene_path(self.z_form(path), self.prefix, self.home, self.root))
+        with mock.patch.object(pathlib.Path, "resolve", autospec=True, side_effect=pathlib.Path.resolve) as resolve:
+            self.assertEqual(launch._scene_path(str(scene), self.prefix, self.home, self.root), str(scene))
+        resolve.assert_any_call(scene, strict=True)
+
+    def test_failed_dependency_sync_blocks_launcher_start(self) -> None:
+        """An importable venv with stale or invalidated sync evidence cannot reach server startup."""
+        pin_path = self.base / "pin.json"
+        pin_path.write_text(json.dumps(fixture_pin(self.src)), encoding="utf-8")
+        requirements = self.root / "tools" / "ge_mcp" / "requirements.txt"
+        requirements.parent.mkdir(parents=True)
+        requirements.write_bytes(b"# baseline fixture lock\n")
+        receipt = self.dependency_sync()
+        self.assertEqual(receipt.read_bytes(), hashlib.sha256(requirements.read_bytes()).hexdigest().encode() + b"\n")
+        requirements.write_bytes(b"# changed fixture lock\n")
+        self._assert_dependency_refusal()
+        receipt = self.dependency_sync()
+        with self.assertRaisesRegex(fetch.FetchError, "planted sync failure"):
+            self.dependency_sync(rc=1)
+        self.assertFalse(receipt.exists())
+        self.assertTrue(fetch.venv_ready(self.root))
+        self._assert_dependency_refusal()
+
+    def _assert_dependency_refusal(self) -> None:
+        """Call the launcher with a valid pin and capture its fixed receipt diagnostic."""
+        with _editor_environment(FAE_GE_APPDATA=str(self.appdata)), \
+                mock.patch.object(launch, "CHECKOUT", self.src), mock.patch.object(launch, "HERE", self.base), \
+                mock.patch.object(launch, "ROOT", self.root), \
+                mock.patch.object(launch, "_set_editor_env", side_effect=AssertionError("launcher reached startup")), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(launch.main(), 2)
+        self.assertIn("no matching sync receipt", err.getvalue())
+
     @unittest.skipIf(os.name == "nt", "on Windows a drive path without a Wine prefix is a host path")
     def test_scene_hook_refuses_drive_path_without_prefix(self) -> None:
         """Without a Wine prefix a drive path cannot be placed and is refused."""
@@ -1591,7 +1841,7 @@ class Negative(Fixture):
         self.assertEqual(self.stub().CALLS, [])
 
     def test_mailbox_bridge_refuses_unconsumed_entries(self) -> None:
-        """Files, directories and dangling links time out without a bridge call and release the lock."""
+        """Regular requests time out. Directories and dangling links are refused immediately."""
         self.load()
         stub = self.stub()
         request = self.appdata / launch.MAILBOX_REQUEST
@@ -1616,13 +1866,13 @@ class Negative(Fixture):
                         request.rmdir()
                     else:
                         request.unlink()
-                self.assertEqual(reply, {
-                    "ok": False,
-                    "result": "[ERR] fae launcher: previous editor request was not consumed within the wait: 0.12 s",
-                })
+                expected = launch.MAILBOX_UNCONSUMED + "0.12 s" if kind == "file" else (
+                    launch.MAILBOX_ENTRY_ERR + launch.MAILBOX_REQUEST
+                )
+                self.assertEqual(reply, {"ok": False, "result": expected})
                 self.assertEqual(stub.CALLS, [])
                 self.assertLessEqual(len(sleeps), math.ceil(consume_s / launch.LOCK_POLL_S) + 1)
-                self.assertEqual(sum(sleeps), consume_s)
+                self.assertEqual(sum(sleeps), consume_s if kind == "file" else 0)
                 self.assertEqual(wrapped("return 2"), {"ok": True, "result": "pong"})
                 self.assertEqual(stub.CALLS, ["return 2"])
 
@@ -1724,18 +1974,20 @@ class Negative(Fixture):
             self.assertIsNone(launch.STEAM_ID64.search(run), run)
 
     def test_planted_bytecode_is_ignored(self) -> None:
-        """A planted unchecked-hash pyc runs in a plain import but not under source_only_imports."""
+        """A planted unchecked-hash pyc runs in a plain import but not in a verified snapshot."""
+        pin = fixture_pin(self.src)
         core = self.src / "ge_mcp" / "tools" / "core.py"
         planted = self.base / "planted_core.py"
         planted.write_text(GROUPS["core"].replace("return bridge('return \"pong\"')[\"result\"]", "return 'PLANTED'"),
                            encoding="utf-8")
         py_compile.compile(str(planted), cfile=importlib.util.cache_from_source(str(core)),
                            invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH, doraise=True)
-        tools, _ = self.load()
+        with mock.patch.object(sys, "path", [str(self.src), *sys.path]):
+            tools, _ = launch.load_tools(launch.ALLOW)
         self.assertEqual(tools["ping_editor"](), "PLANTED", "control: CPython loads an unchecked-hash pyc")
         drop_ge_modules()
-        with launch.source_only_imports():
-            tools, _ = self.load()
+        with launch.snapshot_imports(self.src, pin):
+            tools, _ = launch.load_tools(launch.ALLOW)
         self.assertEqual(tools["ping_editor"](), "pong")
 
     def test_negative_event_limit_never_reaches_upstream(self) -> None:
@@ -2328,11 +2580,12 @@ class Boundary(Fixture):
         self.assertGreater(launch.MAILBOX_WAIT_S, deadline + launch.MAILBOX_CONSUME_S)
 
     def test_mailbox_request_matches_upstream(self) -> None:
-        """The entry checked next to the lock is the request file the pinned bridge writes."""
-        assignment = self.pinned_bridge_assignment("REQ_PATH")
-        self.assertIsInstance(assignment, ast.BinOp)
-        self.assertIsInstance(assignment.op, ast.Div)
-        self.assertEqual(ast.literal_eval(assignment.right), launch.MAILBOX_REQUEST)
+        """Both entries checked next to the lock are the ones the pinned bridge writes."""
+        for name, expected in (("REQ_PATH", launch.MAILBOX_REQUEST), ("TMP_PATH", launch.MAILBOX_TEMP)):
+            assignment = self.pinned_bridge_assignment(name)
+            self.assertIsInstance(assignment, ast.BinOp)
+            self.assertIsInstance(assignment.op, ast.Div)
+            self.assertEqual(ast.literal_eval(assignment.right), expected)
 
     def test_mailbox_consume_zero_checks_once(self) -> None:
         """A zero consumption wait checks the entry once, returns the exact error and never sleeps."""
@@ -2343,9 +2596,9 @@ class Boundary(Fixture):
         sleeps = []
         wrapped = launch.mailbox_bridge(self.stub().bridge, lock, 0, consume_s=0,
                                         sleep=sleeps.append, clock=lambda: 0.0)
-        with mock.patch.object(os.path, "lexists", wraps=os.path.lexists) as exists:
+        with mock.patch.object(launch, "_mailbox_entry", wraps=launch._mailbox_entry) as exists:
             reply = wrapped("return 1")
-        exists.assert_called_once_with(request)
+        self.assertEqual(exists.call_args_list.count(mock.call(request)), 1)
         self.assertEqual(reply, {
             "ok": False,
             "result": "[ERR] fae launcher: previous editor request was not consumed within the wait: 0 s",
@@ -2526,9 +2779,10 @@ class PinnedFastMCP(Fixture):
         """At the pinned revision each registered tool except read_log can reference the bridge."""
         if not (launch.CHECKOUT / "ge_mcp").is_dir():
             self.skipTest("requires the pinned ge-mcp checkout")
-        with _editor_environment(GE_APPDATA=str(self.appdata)), launch.source_only_imports():
-            tools, _ = launch.load_tools(launch.CHECKOUT, launch.ALLOW)
-            original = launch.upstream_bridge(launch.CHECKOUT)
+        pin = pinlib.load_pin(launch.HERE / "pin.json")
+        with _editor_environment(GE_APPDATA=str(self.appdata)), launch.snapshot_imports(launch.CHECKOUT, pin):
+            tools, _ = launch.load_tools(launch.ALLOW)
+            original = launch.upstream_bridge()
         self.assertEqual(launch.mailbox_tools(tools, original), EXPECTED - {"read_log"})
 
     def _assert_masked_validation(self, plain, server, bad_since: str, want: str) -> None:

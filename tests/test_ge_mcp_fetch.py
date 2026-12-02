@@ -146,6 +146,7 @@ class Fixture(unittest.TestCase):
                 0, listing(f"i/lf w/crlf attr/-text\t{rel}" for rel in FILES), ""
             ),
             ("git", "ls-tree"): (0, tree_listing(), ""),
+            ("git", "config", "--bool"): (0, "true\n", ""),
         }
         for body in FILES.values():
             data = body.encode("utf-8")
@@ -184,6 +185,7 @@ class Positive(Fixture):
         clone_into = self.root / "seed"
         self.checkout.rename(clone_into)
         targets = []
+        observed_locks = []
 
         def clone(argv):
             """Stand in for git clone: fill the empty clone target with the seed checkout."""
@@ -193,7 +195,12 @@ class Positive(Fixture):
             clone_into.rename(target)
             return (0, "", "")
 
-        run = self.runner(extra={("git", "clone"): clone})
+        def sync(argv):
+            """Record the exact lock snapshot sent to uv."""
+            observed_locks.append(pathlib.Path(argv[-1]).read_bytes())
+            return (0, "", "")
+
+        run = self.runner(extra={("git", "clone"): clone, ("uv", "pip", "sync"): sync})
         fetch.cmd_fetch(self.root, run)
         self.assertEqual(run.heads(), ["git clone --no-checkout", "git config core.autocrlf", "git checkout --detach",
                                        "git rev-parse HEAD", "git ls-files -z", "uv venv --clear", "uv pip sync"])
@@ -201,13 +208,15 @@ class Positive(Fixture):
         [(target, empty, src_existed)] = targets
         self.assertEqual((target.parent, empty, src_existed), (self.checkout.parent, True, False))
         self.assertTrue(target.name.startswith(fetch.PARTIAL_PREFIX))
-        self.assertEqual(self.cache_entries(), ["src"])
+        self.assertEqual(self.cache_entries(), [probe.launch.SYNC_RECEIPT, "src", probe.launch.SYNC_LOCK])
         lock = self.root / "tools" / "ge_mcp" / "requirements.txt"
         self.assertEqual(
-            run.calls[-1][0],
+            run.calls[-1][0][:-1],
             ["uv", "pip", "sync", "--python", str(fetch.venv_python(self.root)),
-             "--require-hashes", "--only-binary", ":all:", str(lock)],
+             "--require-hashes", "--only-binary", ":all:"],
         )
+        self.assertEqual(observed_locks, [lock.read_bytes()])
+        self.assertFalse(pathlib.Path(run.calls[-1][0][-1]).exists())
         self.assertNotIn("uv pip install", run.heads())
         self.assertEqual(run.calls[1][0], ["git", "config", "core.autocrlf", "false"])
         self.assertEqual(run.calls[2][0][-1], COMMIT)
@@ -218,11 +227,11 @@ class Positive(Fixture):
         self.make_venv()
         run = self.runner()
         fetch.cmd_fetch(self.root, run)
-        self.assertEqual(run.heads(), ["git rev-parse --show-toplevel", "git rev-parse HEAD", "git ls-files -z",
-                                       "git fetch --no-tags", "git config core.autocrlf",
+        self.assertEqual(run.heads(), ["git rev-parse --show-toplevel", "git diff --cached", "git ls-tree -r",
+                                       "git ls-files --eol", "git config --bool", "git fetch --no-tags", "git config core.autocrlf",
                                        "git checkout --detach", "git rev-parse HEAD", "git ls-files -z", "uv pip sync"])
         self.assertNotIn("uv pip install", run.heads())
-        self.assertEqual(run.calls[3][0][-1], COMMIT)
+        self.assertEqual(run.calls[5][0][-1], COMMIT)
 
     def test_main_check_and_pin(self) -> None:
         """main runs check and pin; pin rewrites the committed bytes."""
@@ -650,6 +659,43 @@ class ProbeSession(unittest.TestCase):
         self.assertNotIn(str(steam_int), out.getvalue())
         self.assertIn("<steam-id>", out.getvalue())
 
+    def test_main_masks_unexpected_tool_names(self) -> None:
+        """A synthetic SteamID64 is hidden in the listing as well as the problems."""
+        steam = "7656119" + "0123456789"
+        name = f"planted_{steam}"
+        client, _ = fake_client([tool(tool_name) for tool_name in ALLOW + [name]])
+        out = io.StringIO()
+        with mock.patch.object(probe, "_mcp_client", return_value=client), contextlib.redirect_stdout(out):
+            self.assertEqual(probe.main([]), 1)
+        report = json.loads(out.getvalue())
+        self.assertIn("planted_<steam-id>", report["tools"])
+        self.assertIn("extra tool planted_<steam-id>", report["problems"])
+
+    def test_main_masks_usage_errors(self) -> None:
+        """Both argparse and semantic errors hide the same synthetic SteamID64."""
+        steam = "7656119" + "0123456789"
+        name = f"planted_{steam}"
+        for argv in (["--call", name], ["--timeout", steam + "x"], ["--" + name]):
+            with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(probe.main(argv), 2)
+                self.assertIn("<steam-id>", err.getvalue())
+                self.assertNotIn(steam, err.getvalue())
+
+    def test_deep_argument_mask_keeps_report_as_an_object(self) -> None:
+        """Mask an oversized argument structure without changing the report's JSON shape."""
+        steam = "7656119" + "0123456789"
+        depth = probe.MAX_LEAVES + 1
+        args = '{"items":' + "[" * depth + json.dumps(steam) + "]" * depth + "}"
+        result = types.SimpleNamespace(content=[], isError=False)
+        client, _ = fake_client([tool(name) for name in ALLOW], result)
+        out = io.StringIO()
+        with mock.patch.object(probe, "_mcp_client", return_value=client), contextlib.redirect_stdout(out):
+            self.assertEqual(probe.main(["--call", "ping_editor", "--args", args]), 0)
+        report = json.loads(out.getvalue())
+        self.assertEqual(report["tools"], ALLOW)
+        self.assertTrue(report["arguments"].startswith("<masked:"))
+        self.assertNotIn(steam, out.getvalue())
+
 
 class Negative(Fixture):
     def test_verify_refuses_drift(self) -> None:
@@ -896,11 +942,24 @@ class Negative(Fixture):
 
     def test_read_pin_refuses_bad_fields(self) -> None:
         """A pin with an option-like or upper-case commit or a non-https repo is refused."""
-        for field, value in (("commit", "-c evil"), ("commit", COMMIT.upper()), ("repo", "http://example.invalid/x")):
+        cases = (("commit", "-c evil"), ("commit", COMMIT.upper()), ("commit", 10 ** 39),
+                 ("repo", "http://example.invalid/x"))
+        for field, value in cases:
             pin = dict(self.pin, **{field: value})
             self.pin_file.write_text(json.dumps(pin), encoding="utf-8")
             with self.subTest(field=field, value=value), self.assertRaises(fetch.FetchError):
                 fetch.read_pin(self.root)
+
+    def test_commit_validation_refuses_a_trailing_newline(self) -> None:
+        """Both pin entry points reject a newline before any Git operation or write."""
+        bad = COMMIT + "\n"
+        self.pin_file.write_text(json.dumps(dict(self.pin, commit=bad)), encoding="utf-8")
+        with self.subTest(entry="read_pin"), self.assertRaisesRegex(fetch.FetchError, "pin commit is not"):
+            fetch.read_pin(self.root)
+        run = self.runner()
+        with self.subTest(entry="cmd_pin"), self.assertRaisesRegex(fetch.FetchError, "--commit must be"):
+            fetch.cmd_pin(self.root, "v0.0.1", bad, "2026-11-30", self.pin_file, run)
+        self.assertEqual(run.calls, [])
 
     def test_main_returns_2_on_failure(self) -> None:
         """main exits 2 when check fails."""
@@ -1281,7 +1340,8 @@ class LineEndings(unittest.TestCase):
         checkout = fetch.checkout_dir(self.root)
         self.assertEqual((checkout / "LICENSE").read_bytes(), FILES["LICENSE"].encode("utf-8"))
         self.assertEqual(self.git(["config", "core.autocrlf"], checkout).strip(), "false")
-        self.assertEqual(sorted(entry.name for entry in checkout.parent.iterdir()), ["src"])
+        self.assertEqual(sorted(entry.name for entry in checkout.parent.iterdir()),
+                         [probe.launch.SYNC_RECEIPT, "src", probe.launch.SYNC_LOCK])
 
     def test_failed_real_clone_leaves_nothing(self) -> None:
         """Real git: a clone of a missing upstream fails and leaves no src or src.partial-* folder."""
@@ -1347,6 +1407,41 @@ class LineEndings(unittest.TestCase):
         self.assertEqual((checkout / "LICENSE").read_bytes(), FILES["LICENSE"].encode("utf-8"))
         fetch.cmd_check(self.root, self.runner)
 
+    @unittest.skipUnless(os.name == "posix", "requires POSIX executable mode bits")
+    def test_crlf_repair_refuses_executable_bit_edit(self) -> None:
+        """Converted text does not hide a second local edit to a file's executable mode."""
+        checkout = fetch.checkout_dir(self.root)
+        checkout.parent.mkdir(parents=True)
+        self.git(["clone", "-q", "-c", "core.autocrlf=true", str(self.upstream), str(checkout)], self.root)
+        self.git(["config", "core.fileMode", "true"], checkout)
+        text = checkout / "LICENSE"
+        self.assertIn(b"\r\n", text.read_bytes())
+        unchanged = checkout / self.binary_rel
+        unchanged.chmod(unchanged.stat().st_mode | stat.S_IXUSR)
+        with self.assertRaisesRegex(fetch.FetchError, r"local edits:.*demo\.png"):
+            fetch.cmd_fetch(self.root, self.runner)
+        self.assertTrue(unchanged.stat().st_mode & stat.S_IXUSR)
+        self.assertIn(b"\r\n", text.read_bytes())
+        self.git(["config", "core.fileMode", "false"], checkout)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            fetch.cmd_fetch(self.root, self.runner)
+        self.assertIn("skipping executable-bit comparison because core.fileMode is false", err.getvalue())
+        self.assertNotIn(b"\r\n", text.read_bytes())
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX executable mode bits")
+    def test_existing_cache_refuses_executable_bit_only_edit(self) -> None:
+        """A mode-only edit is refused before fetching even when every file's bytes match the pin."""
+        fetch.cmd_fetch(self.root, self.runner)
+        checkout = fetch.checkout_dir(self.root)
+        self.git(["config", "core.fileMode", "true"], checkout)
+        target = checkout / self.binary_rel
+        target.chmod(target.stat().st_mode | stat.S_IXUSR)
+        run = mock.Mock(side_effect=self.runner)
+        with self.assertRaisesRegex(fetch.FetchError, r"local edits:.*demo\.png"):
+            fetch.cmd_fetch(self.root, run)
+        self.assertTrue(target.stat().st_mode & stat.S_IXUSR)
+        self.assertFalse(any(call.args[0][:2] == ["git", "fetch"] for call in run.call_args_list))
+
     def test_binary_cr_removal_is_a_local_edit(self) -> None:
         """Removing a CR from a binary payload refuses fetch and preserves the edit."""
         fetch.cmd_fetch(self.root, self.runner)
@@ -1369,9 +1464,10 @@ class LineEndings(unittest.TestCase):
                 with self.assertRaisesRegex(fetch.FetchError, r"local edits.*LICENSE.*restore.*\.cache/ge-mcp/src"):
                     fetch.cmd_fetch(self.root, run)
                 self.assertEqual(path.read_bytes(), edited)
-                commands = [call.args[0][:2] for call in run.call_args_list]
-                self.assertTrue(all(command[1] in {"rev-parse", "ls-files", "diff", "ls-tree", "cat-file"}
-                                    for command in commands))
+                read_only = {"rev-parse", "ls-files", "diff", "ls-tree", "cat-file"}
+                mode_query = ["git", "config", "--bool", "--default=true", "--get", "core.fileMode"]
+                commands = [call.args[0] for call in run.call_args_list]
+                self.assertTrue(all(command[1] in read_only or command == mode_query for command in commands))
 
     def test_clean_cache_is_not_rematerialized(self) -> None:
         """A second fetch on an already clean checkout verifies without rewriting any tracked file."""

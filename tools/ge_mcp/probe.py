@@ -70,6 +70,14 @@ class ProbeError(Exception):
     """A usage error: tool name off the allow-list, bad --args, bad --timeout, no mcp client."""
 
 
+class ProbeParser(argparse.ArgumentParser):
+    """Route argparse errors through the same masking as other usage errors."""
+
+    def error(self, message: str) -> None:
+        """Raise a usage error without writing unmasked arguments to stderr."""
+        raise ProbeError(message)
+
+
 # tools/ge_mcp is no package on sys.path: bootstrap fetch.py, then use its load_sibling.
 _FETCH = importlib.util.spec_from_file_location("ge_mcp_fetch", HERE / "fetch.py")
 fetch = importlib.util.module_from_spec(_FETCH)
@@ -230,8 +238,8 @@ def run_probe(client: tuple, call: str | None, arguments: dict, timeout: int) ->
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
-    """Parse --call, --args and --timeout; exit 2 on a usage error."""
-    parser = argparse.ArgumentParser(prog="probe.py", description="List and optionally call the ge-mcp launcher tools.")
+    """Parse --call, --args and --timeout; raise ProbeError on a usage error."""
+    parser = ProbeParser(prog="probe.py", description="List and optionally call the ge-mcp launcher tools.")
     parser.add_argument("--call", default=None, help="tool to call after the listing check (default: list only)")
     parser.add_argument("--args", default="{}", help="tool arguments as a JSON object")
     parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT, help="deadline for the whole session, s")
@@ -240,22 +248,22 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     """Print one JSON report; exit 0 ok, 1 not ok, 2 usage error."""
-    args = parse_args(argv)
+    home_re = launch.home_pattern(Path.home())
     try:
+        args = parse_args(argv)
         if args.timeout <= 0:
             raise ProbeError("--timeout must be a positive number of seconds")
         arguments = parse_call(args.call, args.args, launch.ALLOW) if args.call is not None else {}
         client = _mcp_client()
     except ProbeError as exc:
-        print(f"ge-mcp probe: {exc}", file=sys.stderr)
+        print(f"ge-mcp probe: {launch.mask(str(exc), home_re)}", file=sys.stderr)
         return 2
     report = run_probe(client, args.call, arguments, args.timeout)
-    home_re = launch.home_pattern(Path.home())
-    report["problems"] = [launch.mask(problem, home_re) for problem in report["problems"]]
-    report["arguments"] = launch.mask_json(report["arguments"], home_re)
-    if report["result_text"] is not None:
-        report["result_text"] = launch.mask(report["result_text"], home_re)
-    print(json.dumps(report, indent=2, sort_keys=True))
+    masked_report = launch.mask_json(report, home_re)
+    if isinstance(masked_report, str):
+        # A deeply nested argument can exhaust the masking budget. Preserve the report shape.
+        masked_report = launch.mask_json({**report, "arguments": masked_report}, home_re)
+    print(json.dumps(masked_report, indent=2, sort_keys=True))
     return 0 if report["ok"] else 1
 
 

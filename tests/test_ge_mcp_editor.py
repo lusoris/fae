@@ -767,9 +767,12 @@ class Wait(Fixture):
         self.assertEqual(self.wait(4, Sleeper(self.log, "y" * BIG + "\n" + NEW_ARMED)), NEW_ARMED)
 
     def test_armed_line_across_chunks_and_without_newline(self) -> None:
-        """An armed line split over chunk borders, with no newline at the end of the log, is found."""
+        """A split armed record counts only after its newline arrives."""
         self.log.write_text("editor started\n" + NEW_ARMED, encoding="utf-8")
         with mock.patch.object(editor, "CHUNK", 7):
+            self.assertEqual(editor.armed_lines(self.log), [])
+            with self.log.open("ab") as handle:
+                handle.write(b"\n")
             self.assertEqual(editor.armed_lines(self.log), [NEW_ARMED])
 
     def test_size_cap(self) -> None:
@@ -1930,9 +1933,9 @@ class StatusStop(Fixture):
                 editor.wait_armed(self.log, 4, Sleeper().ctx(), always_alive)
 
     def test_status_armed_line_across_chunk_edge(self) -> None:
-        """An unterminated newest armed line straddling a CHUNK boundary at EOF is reported whole."""
+        """A terminated armed line straddling a chunk boundary is reported whole."""
         prefix = OLD_ARMED + "\n" + "p" * 18 + "\n"
-        self.log.write_text(prefix + NEW_ARMED, encoding="utf-8")
+        self.log.write_text(prefix + NEW_ARMED + "\n", encoding="utf-8")
         with mock.patch.object(editor, "CHUNK", 32), mock.patch.object(editor, "MAX_CHUNKS", 2), \
                 mock.patch.object(editor, "MAX_LINE", 256):
             edge = len(prefix.encode("utf-8")) % editor.CHUNK
@@ -1940,6 +1943,19 @@ class StatusStop(Fixture):
             self.assertLess(edge, editor.CHUNK - 4)
             rc, report = self.main(["status"], run=Units(active=True))
         self.assertEqual((rc, report["last_armed"]), (0, NEW_ARMED))
+
+    def test_armed_record_requires_a_newline(self) -> None:
+        """A live partial record can become a ready line or an invalid suffixed line."""
+        for suffix, ready in (("", False), ("\n", True), (" extra\n", False)):
+            with self.subTest(suffix=suffix):
+                self.log.write_bytes((NEW_ARMED + suffix).encode())
+                self.assertEqual(editor.armed_lines(self.log), [NEW_ARMED] if ready else [])
+                self.assertEqual(editor.last_armed_line(self.log), NEW_ARMED if ready else None)
+                if ready:
+                    self.assertEqual(editor.wait_armed(self.log, 2, Sleeper().ctx(), always_alive), NEW_ARMED)
+                else:
+                    with self.assertRaisesRegex(editor.EditorError, "no fresh"):
+                        editor.wait_armed(self.log, 2, Sleeper().ctx(), always_alive)
 
     def test_armed_record_refuses_scene_filename_and_trailing_text(self) -> None:
         """Both readers reject a spoofed load message and any suffix on a valid record."""

@@ -10,8 +10,8 @@ read-only boundary is the tool set this launcher registers:
   never registered;
 - action allow-lists for the three action-routed tools (``ACTIONS``), and a
   checkout-root guard on the one ``mod_ops`` path argument;
-- a bridge hook that serves scene files only when the open scene lies inside
-  this checkout, so a hosted client reads fae-owned scenes only;
+- ownership checks that verify scene files inside this checkout and bracket
+  live scene reads with matching scene queries under one mailbox lock;
 - a cross-process lock (``mcp_mailbox.fae.lock`` in the editor AppData
   folder) around every bridge call, so two launchers never overwrite each
   other's request in the one shared mailbox;
@@ -41,6 +41,7 @@ import ctypes
 import functools
 import hashlib
 import importlib
+import importlib.abc
 import importlib.util
 import inspect
 import math
@@ -48,7 +49,6 @@ import os
 import re
 import stat
 import sys
-import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence, Set
@@ -99,6 +99,13 @@ INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 DRIVE_LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 SCENE_CODE = "return getSceneFilename()"
 HELPERS_REL = "lua/ge_mcp_helpers.lua"
+LIVE_SCENE_TOOLS = frozenset({
+    "get_selection", "get_scene_tree", "find_nodes", "node_info", "list_splines",
+    "spline_info", "terrain_stats", "audit_ops", "traffic_ops", "viewport_screenshot",
+})
+SYNC_LOCK = "venv-sync.fae.lock"
+SYNC_RECEIPT = "requirements.sha256"
+MAX_REQUIREMENTS_BYTES = 1024 * 1024
 # SteamID64 is universe << 56 | type << 52 | instance << 32 | account ID.
 # Public universe, individual type and desktop instance are each 1. The account ID is 32 bits.
 STEAM_ID64_MIN = 0x0110000100000000
@@ -112,6 +119,7 @@ STEAM_USERDATA = re.compile(r"(?<![A-Za-z0-9_])(userdata(?:\\\\|[\\/]))\d{1,10}(
 DRIVE = re.compile(r"^([A-Za-z]):[\\/](.*)$", re.DOTALL)
 NEVER = re.compile(r"(?!)")
 OUTSIDE = "fae launcher: the open scene is outside the fae checkout; only fae-owned scenes are served"
+SCENE_UNVERIFIED = "[ERR] fae launcher: open scene could not be verified before and after the read"
 MOD_PATH_ERR = "[ERR] fae launcher: mod_ops reads fae-owned files inside the checkout only"
 MOD_DESC_ACTIONS = ("desc", "validate")
 RENDER_NOTE = "\n\n(fae launcher: mode is always render; window capture is not served.)"
@@ -122,6 +130,7 @@ TERRAIN_STEP_ERR = "[ERR] fae launcher: terrain_stats step must be a finite numb
 LOG_NOTE = "\n\n(fae launcher: mode='new' runs under a process-local lock across worker threads.)"
 HISTORY_UNAVAILABLE = "[ERR] fae launcher: editor history withheld until a fae scene session is verified"
 HISTORY_TIMEOUT = 6.0
+LOG_BUSY_S = 0.25
 HISTORY_LOG = "editor_log.txt"
 HISTORY_LOG_MAX = 8 * 1024 * 1024
 HISTORY_EVENT_WINDOW = 300
@@ -145,12 +154,14 @@ HISTORY_CODE = (
 # plus the consumption wait.
 MAILBOX_LOCK = "mcp_mailbox.fae.lock"
 MAILBOX_REQUEST = "mcp_request.xml"
+MAILBOX_TEMP = "mcp_request.tmp"
 MAILBOX_WAIT_S = 150.0
 MAILBOX_CONSUME_S = 10.0
 LOCK_POLL_S = 0.05
 MAILBOX_BUSY = "[ERR] fae launcher: editor mailbox busy: "
 MAILBOX_UNCONSUMED = "[ERR] fae launcher: previous editor request was not consumed within the wait: "
 MAILBOX_LOCK_ERR = "[ERR] fae launcher: cannot take the editor mailbox lock: "
+MAILBOX_ENTRY_ERR = "[ERR] fae launcher: editor mailbox entry is not a regular file or is unreadable: "
 
 # Upstream viewport_screenshot removes, requests and reads one fixed image
 # file; only the request goes through the mailbox lock. This second lock
@@ -168,6 +179,7 @@ SHOT_PREFIX_ERR = (
 # HISS-06 scalar upper bound on the worker pool running synchronous tools off the event loop.
 TOOL_WORKERS = 4
 SHUTDOWN_WAIT_S = 5.0
+SHUTDOWN_FLUSH_S = 0.25
 MAX_BRIDGE_FUNCTIONS = 128
 # HISS-02 scalar upper bound on exception-chain links walked in _validation_text.
 MAX_CAUSES = 8
@@ -206,9 +218,23 @@ class Shutdown:
             target=executor.shutdown, kwargs={"wait": True, "cancel_futures": True}, daemon=True
         )
         joiner.start()
-        joiner.join(SHUTDOWN_WAIT_S)
+        joiner.join(SHUTDOWN_WAIT_S - SHUTDOWN_FLUSH_S)
         if joiner.is_alive():
-            raise LaunchError("tool workers did not stop within the shutdown deadline")
+            flusher = threading.Thread(target=self._flush, daemon=True)
+            flusher.start()
+            flusher.join(SHUTDOWN_FLUSH_S)
+            # Process exit releases the worker's mailbox descriptor even if the worker
+            # is stuck in upstream file I/O. It cannot issue another write after release.
+            os._exit(2)
+
+    @staticmethod
+    def _flush() -> None:
+        """Report a stuck worker and flush both streams within the supervisor's grace period."""
+        with contextlib.suppress(OSError, ValueError):
+            print("ge-mcp launch: tool workers did not stop within the shutdown deadline", file=sys.stderr)
+            sys.stderr.flush()
+        with contextlib.suppress(OSError, ValueError):
+            sys.stdout.flush()
 
 
 def _load_pinlib() -> ModuleType:
@@ -247,22 +273,6 @@ def require_env(environ: Mapping[str, str]) -> tuple[Path, Path | None]:
     return appdata, game
 
 
-@contextlib.contextmanager
-def source_only_imports() -> Iterator[None]:
-    """Import from source only: ignore every __pycache__ and write no bytecode.
-
-    verify_tree checks the .py bytes; an unchecked-hash .pyc planted next to
-    them would otherwise load instead of the reviewed source.
-    """
-    saved = (sys.pycache_prefix, sys.dont_write_bytecode)
-    with tempfile.TemporaryDirectory(prefix="ge-mcp-pyc-") as empty:
-        sys.pycache_prefix, sys.dont_write_bytecode = empty, True
-        try:
-            yield
-        finally:
-            sys.pycache_prefix, sys.dont_write_bytecode = saved
-
-
 def _import_group(group: str) -> ModuleType:
     """Import one upstream tool group module; wrap ImportError with context."""
     try:
@@ -272,41 +282,38 @@ def _import_group(group: str) -> ModuleType:
 
 
 @contextlib.contextmanager
-def _on_path(checkout: Path) -> Iterator[None]:
-    """Put the checkout first on sys.path for the block; remove it after."""
-    entry = str(checkout)
-    sys.path.insert(0, entry)
+def snapshot_imports(checkout: Path, pin: dict) -> Iterator[None]:
+    """Keep imports within the pinned ge_mcp namespace on verified source snapshots."""
+    finder = SnapshotFinder(checkout, pin)
+    if any(_upstream_module(name) for name in sys.modules):
+        raise LaunchError("upstream ge_mcp modules were loaded before verification")
+    sys.meta_path.insert(0, finder)
     try:
         yield
     finally:
-        if entry in sys.path:
-            sys.path.remove(entry)
+        sys.meta_path.remove(finder)
 
 
-def load_tools(
-    checkout: Path, allow: Mapping[str, str]
-) -> tuple[dict[str, Callable], dict[str, ModuleType]]:
-    """Import the allow-listed functions from the checkout; sys.path is restored after."""
-    with _on_path(checkout):
-        modules: dict[str, ModuleType] = {}
-        tools: dict[str, Callable] = {}
-        for name, group in sorted(allow.items()):
-            if group not in modules:
-                modules[group] = _import_group(group)
-            fn = getattr(modules[group], name, None)
-            if not callable(fn):
-                raise LaunchError(f"tool {name} is missing or not callable in ge_mcp.tools.{group}")
-            tools[name] = fn
-        return tools, modules
+def load_tools(allow: Mapping[str, str]) -> tuple[dict[str, Callable], dict[str, ModuleType]]:
+    """Import the allow-listed functions under the caller's verified import scope."""
+    modules: dict[str, ModuleType] = {}
+    tools: dict[str, Callable] = {}
+    for name, group in sorted(allow.items()):
+        if group not in modules:
+            modules[group] = _import_group(group)
+        fn = getattr(modules[group], name, None)
+        if not callable(fn):
+            raise LaunchError(f"tool {name} is missing or not callable in ge_mcp.tools.{group}")
+        tools[name] = fn
+    return tools, modules
 
 
-def upstream_bridge(checkout: Path) -> Callable:
-    """Return the upstream mailbox function ge_mcp.bridge.bridge from the checkout."""
-    with _on_path(checkout):
-        try:
-            module = importlib.import_module("ge_mcp.bridge")
-        except ImportError as exc:
-            raise LaunchError(f"cannot import ge_mcp.bridge: {exc}") from exc
+def upstream_bridge() -> Callable:
+    """Return the upstream mailbox function under the caller's verified import scope."""
+    try:
+        module = importlib.import_module("ge_mcp.bridge")
+    except ImportError as exc:
+        raise LaunchError(f"cannot import ge_mcp.bridge: {exc}") from exc
     fn = getattr(module, "bridge", None)
     if not callable(fn):
         raise LaunchError("ge_mcp.bridge.bridge is missing or not callable")
@@ -326,20 +333,110 @@ def _open_regular(path: Path) -> BinaryIO:
         raise
 
 
+def _pinned_bytes(checkout: Path, pin: dict, rel: str, kind: str) -> bytes:
+    """Read bounded bytes from one regular file and check their size and digest."""
+    record = pin["files"].get(rel)
+    if not isinstance(record, dict) or type(record.get("size")) is not int or record["size"] < 0:
+        raise LaunchError(f"{rel}: missing or invalid pin")
+    try:
+        with _open_regular(checkout / rel) as handle:
+            data = handle.read(record["size"] + 1)
+    except OSError as exc:
+        raise LaunchError(f"{rel}: cannot read pinned {kind}") from exc
+    if len(data) != record["size"] or hashlib.sha256(data).hexdigest() != record.get("sha256"):
+        raise LaunchError(f"{rel}: {kind} changed during startup verification")
+    return data
+
+
 def helper_snapshot(checkout: Path, pin: dict) -> bytes:
     """Read the exact helper bytes that match the pin and retain them for injection."""
-    record = pin["files"].get(HELPERS_REL)
-    if not isinstance(record, dict) or type(record.get("size")) is not int or record["size"] < 0:
-        raise LaunchError(f"{HELPERS_REL}: missing or invalid pin")
+    data = _pinned_bytes(checkout, pin, HELPERS_REL, "helper")
     try:
-        with _open_regular(checkout / HELPERS_REL) as handle:
-            data = handle.read(record["size"] + 1)
         data.decode("utf-8")
-    except (OSError, UnicodeError) as exc:
-        raise LaunchError(f"{HELPERS_REL}: cannot read pinned UTF-8 helper") from exc
-    if len(data) != record["size"] or hashlib.sha256(data).hexdigest() != record.get("sha256"):
-        raise LaunchError(f"{HELPERS_REL}: helper changed during startup verification")
+    except UnicodeError as exc:
+        raise LaunchError(f"{HELPERS_REL}: helper is not UTF-8") from exc
     return data
+
+
+def _upstream_module(name: str) -> bool:
+    """Identify imports for which the pin is the only allowed source."""
+    return name == "ge_mcp" or name.startswith("ge_mcp.")
+
+
+class SnapshotLoader(importlib.abc.SourceLoader):
+    """Load one module from its verified bytes without a bytecode cache."""
+
+    def __init__(self, filename: str, data: bytes) -> None:
+        """Retain the source location for upstream resource paths and its bytes for import."""
+        self.filename, self.data = filename, data
+
+    def get_filename(self, fullname: str) -> str:
+        """Return the original source path for the module."""
+        return self.filename
+
+    def get_data(self, path: str) -> bytes:
+        """Serve the verified in-memory source for exactly its original path."""
+        if path != self.filename:
+            raise FileNotFoundError(path)
+        return self.data
+
+
+class SnapshotFinder(importlib.abc.MetaPathFinder):
+    """Find only pinned Python files in the upstream ge_mcp namespace."""
+
+    def __init__(self, checkout: Path, pin: dict) -> None:
+        """Snapshot the pinned package, including dependencies imported by its initializers."""
+        self.sources: dict[str, tuple[SnapshotLoader, bool]] = {}
+        for rel in sorted(pin["files"]):
+            if not rel.startswith("ge_mcp/") or not rel.endswith(".py"):
+                continue
+            package = rel.endswith("/__init__.py")
+            source = rel.removesuffix("/__init__.py") if package else rel.removesuffix(".py")
+            name = source.replace("/", ".")
+            if name in self.sources:
+                raise LaunchError(f"ambiguous pinned Python module: {name}")
+            data = _pinned_bytes(checkout, pin, rel, "Python source")
+            self.sources[name] = (SnapshotLoader(str(checkout / rel), data), package)
+
+    def find_spec(self, fullname, path=None, target=None):
+        """Create a source spec; refuse any upstream import absent from the pin."""
+        if not _upstream_module(fullname):
+            return None
+        if fullname not in self.sources:
+            raise ModuleNotFoundError(f"{fullname} is not in the upstream snapshot", name=fullname)
+        loader, package = self.sources[fullname]
+        return importlib.util.spec_from_file_location(
+            fullname, loader.filename, loader=loader, submodule_search_locations=[] if package else None
+        )
+
+
+def requirements_bytes(root: Path) -> bytes:
+    """Read a bounded snapshot of the repository's hashed dependency lock."""
+    try:
+        with _open_regular(root / "tools" / "ge_mcp" / "requirements.txt") as handle:
+            data = handle.read(MAX_REQUIREMENTS_BYTES + 1)
+    except OSError as exc:
+        raise LaunchError("cannot read ge-mcp requirements.txt") from exc
+    if not 0 < len(data) <= MAX_REQUIREMENTS_BYTES:
+        raise LaunchError("ge-mcp requirements.txt has an invalid size")
+    return data
+
+
+def requirements_receipt(data: bytes) -> bytes:
+    """Render the receipt for the exact bytes passed to dependency sync."""
+    return hashlib.sha256(data).hexdigest().encode("ascii") + b"\n"
+
+
+def verify_requirements(root: Path, cache: Path) -> None:
+    """Refuse an environment without a completed sync for the current lock."""
+    expected = requirements_receipt(requirements_bytes(root))
+    try:
+        with _open_regular(cache / SYNC_RECEIPT) as handle:
+            if handle.read(len(expected) + 1) == expected:
+                return
+    except OSError:
+        pass
+    raise LaunchError("ge-mcp venv has no matching sync receipt; run tools/ge_mcp/fetch.py")
 
 
 def patch_helpers(data: bytes) -> None:
@@ -561,7 +658,8 @@ def home_pattern(home: PurePath) -> re.Pattern[str]:
             candidates.append(physical)
             candidates.sort(key=lambda parts: (len("/".join(parts)), len(parts)), reverse=True)
     sep = r"(?:\\\\|[\\/])"
-    bodies = [sep + sep.join(re.escape(part) for part in parts) for parts in candidates]
+    middle = r"[\\/]+"
+    bodies = [sep + middle.join(re.escape(part) for part in parts) for parts in candidates]
     body = bodies[0] if len(bodies) == 1 else "(?:" + "|".join(bodies) + ")"
     return re.compile(r"(?:(?<![A-Za-z0-9_])[A-Za-z]:)?" + body + r"(?![A-Za-z0-9_])", re.IGNORECASE)
 
@@ -658,15 +756,16 @@ def find_prefix(appdata: Path) -> Path | None:
     return _prefix_above(resolved)
 
 
-def _drive_path(letter: str, rest: str, prefix: Path | None, text: str) -> Path | None:
-    """Map a Windows drive path to the host through the Wine prefix's dosdevices links."""
+def _drive_path(letter: str, rest: str, prefix: Path | None, text: str, resolve: bool) -> Path | None:
+    """Map a Windows drive path through dosdevices, optionally leaving resolution to the caller."""
     if prefix is None:
         return Path(text) if os.name == "nt" else None
     parts = [part for part in re.split(r"[\\/]+", rest) if part]
-    return (prefix / "dosdevices" / (letter.lower() + ":")).joinpath(*parts).resolve(strict=False)
+    path = (prefix / "dosdevices" / (letter.lower() + ":")).joinpath(*parts)
+    return path.resolve(strict=False) if resolve else path
 
 
-def host_path(raw: str, prefix: Path | None, home: Path) -> Path | None:
+def host_path(raw: str, prefix: Path | None, home: Path, *, resolve_drive: bool = True) -> Path | None:
     """Convert an editor- or client-given path to a host path; None when it cannot be placed."""
     text = raw.strip()
     if not text:
@@ -677,7 +776,7 @@ def host_path(raw: str, prefix: Path | None, home: Path) -> Path | None:
         text = str(home) + "/" + text[2:].replace("\\", "/")
     drive = DRIVE.match(text)
     if drive:
-        return _drive_path(drive.group(1), drive.group(2), prefix, text)
+        return _drive_path(drive.group(1), drive.group(2), prefix, text, resolve_drive)
     if text.startswith("/"):
         return Path(text)
     return None
@@ -692,16 +791,19 @@ def inside(path: Path, root: Path) -> bool:
 
 
 def _scene_path(raw: str, prefix: Path | None, home: Path, root: Path) -> str | None:
-    """Resolve the editor path once and refuse whitespace an upstream reader would strip."""
-    path = host_path(raw, prefix, home)
-    if path is None or raw != raw.strip():
+    """Verify an existing regular scene file and preserve its exact whitespace."""
+    if raw != raw.strip():
         return None
     try:
-        resolved = path.resolve(strict=False)
+        path = host_path(raw, prefix, home, resolve_drive=False)
+        if path is None:
+            return None
+        resolved = path.resolve(strict=True)
         text = str(resolved)
-        if resolved.is_relative_to(root.resolve(strict=False)) and text == text.strip():
+        if (text == text.strip() and resolved.is_relative_to(root.resolve(strict=True))
+                and stat.S_ISREG(os.stat(resolved).st_mode)):
             return text
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError):
         pass
     return None
 
@@ -724,6 +826,27 @@ def scene_bridge(original: Callable, prefix: Path | None, home: Path, root: Path
         return {"ok": True, "result": scene}
 
     return bridge
+
+
+def scene_data(tool: Callable, mailbox: Mailbox, bridge: Callable) -> Callable:
+    """Serve live scene data only between matching ownership queries under one mailbox lock."""
+
+    @functools.wraps(tool)
+    def checked(*args, **kwargs):
+        """Check the verified scene on both sides of the tool call."""
+        with mailbox.hold() as error:
+            if error is not None:
+                return SCENE_UNVERIFIED
+            before = bridge(SCENE_CODE, timeout=HISTORY_TIMEOUT)
+            if not before["ok"] or not before["result"]:
+                return SCENE_UNVERIFIED
+            data = tool(*args, **kwargs)
+            after = bridge(SCENE_CODE, timeout=HISTORY_TIMEOUT)
+            if after != before:
+                return SCENE_UNVERIFIED
+            return data
+
+    return checked
 
 
 def _unsafe_wine(text: str) -> bool:
@@ -785,6 +908,80 @@ def shot_bridge(
     return bridge
 
 
+class Mailbox:
+    """Keep the editor mailbox serialized across requests or one complete live tool call."""
+
+    def __init__(
+        self, original: Callable, lock_path: Path, wait_s: float, consume_s: float,
+        sleep: Callable[[float], None], clock: Callable[[], float], shutdown: Shutdown | None,
+    ) -> None:
+        """Bind the pinned request paths, waits and this worker's transaction state."""
+        self.original, self.lock_path, self.wait_s, self.consume_s = original, lock_path, wait_s, consume_s
+        self.request = lock_path.with_name(MAILBOX_REQUEST)
+        self.temp = lock_path.with_name(MAILBOX_TEMP)
+        self.sleep, self.clock, self.shutdown = shutdown.sleep if shutdown else sleep, clock, shutdown
+        self.local = threading.local()
+
+    @contextlib.contextmanager
+    def hold(self, busy_s: float | None = None) -> Iterator[str | None]:
+        """Take the cross-process lock and allow nested sends on the same thread."""
+        if self.shutdown is not None:
+            self.shutdown.check()
+        stack = contextlib.ExitStack()
+        try:
+            wait_s = self.wait_s if busy_s is None else min(busy_s, self.wait_s)
+            stack.enter_context(exclusive_lock(self.lock_path, wait_s, sleep=self.sleep, clock=self.clock))
+        except LockBusy as exc:
+            yield MAILBOX_BUSY + str(exc)
+            return
+        except OSError as exc:
+            yield MAILBOX_LOCK_ERR + type(exc).__name__
+            return
+        with stack:
+            self.local.held = True
+            try:
+                yield None
+            finally:
+                self.local.held = False
+
+    def _send(self, code, args, kwargs, busy_s: float | None) -> dict:
+        """Check the request and its temporary sibling before handing off to upstream."""
+        consume_s = self.consume_s if busy_s is None else min(busy_s, self.consume_s)
+        try:
+            _mailbox_entry(self.temp)
+            if not _poll_until(lambda: not _mailbox_entry(self.request), consume_s, self.sleep, self.clock):
+                return {"ok": False, "result": MAILBOX_UNCONSUMED + f"{consume_s:g} s"}
+            _mailbox_entry(self.temp)
+        except OSError as exc:
+            entry = Path(exc.filename).name if exc.filename is not None else "request or temporary file"
+            return {"ok": False, "result": MAILBOX_ENTRY_ERR + entry}
+        if self.shutdown is not None:
+            self.shutdown.check()
+        return self.original(code, *args, **kwargs)
+
+    def __call__(self, code, *args, busy_s: float | None = None, **kwargs) -> dict:
+        """Send a request with the lock already held, or acquire it for this request."""
+        if getattr(self.local, "held", False):
+            return self._send(code, args, kwargs, busy_s)
+        deadline = None if busy_s is None else self.clock() + busy_s
+        with self.hold(busy_s) as error:
+            if error is not None:
+                return {"ok": False, "result": error}
+            remaining = None if deadline is None else max(0.0, deadline - self.clock())
+            return self._send(code, args, kwargs, remaining)
+
+
+def _mailbox_entry(path: Path) -> bool:
+    """Check a mailbox entry without following it. Raise if it exists and is not regular."""
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(mode):
+        raise OSError(None, "expected a regular mailbox file", path)
+    return True
+
+
 def mailbox_bridge(
     original: Callable,
     lock_path: Path,
@@ -794,31 +991,9 @@ def mailbox_bridge(
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
     shutdown: Shutdown | None = None,
-) -> Callable:
+) -> Mailbox:
     """Wrap an upstream bridge: one request at a time in the editor mailbox across launchers."""
-    request_path = lock_path.with_name(MAILBOX_REQUEST)
-    if shutdown is not None:
-        sleep = shutdown.sleep
-
-    def bridge(code, *args, **kwargs):
-        """Check consumption and send one upstream request while holding the mailbox lock."""
-        if shutdown is not None:
-            shutdown.check()
-        stack = contextlib.ExitStack()
-        try:
-            stack.enter_context(exclusive_lock(lock_path, wait_s, sleep=sleep, clock=clock))
-        except LockBusy as exc:
-            return {"ok": False, "result": MAILBOX_BUSY + str(exc)}
-        except OSError as exc:
-            return {"ok": False, "result": MAILBOX_LOCK_ERR + type(exc).__name__}
-        with stack:
-            if not _poll_until(lambda: not os.path.lexists(request_path), consume_s, sleep, clock):
-                return {"ok": False, "result": MAILBOX_UNCONSUMED + f"{consume_s:g} s"}
-            if shutdown is not None:
-                shutdown.check()
-            return original(code, *args, **kwargs)
-
-    return bridge
+    return Mailbox(original, lock_path, wait_s, consume_s, sleep, clock, shutdown)
 
 
 def patch_bridges(original: Callable, hook: Callable[[Callable], Callable]) -> list[str]:
@@ -890,9 +1065,13 @@ def _bad_step(step: object) -> bool:
 class SceneHistory:
     """Checkpoint event sequences and log offsets within a verified open scene."""
 
-    def __init__(self, bridge: Callable, appdata: Path, prefix: Path | None, home: Path, root: Path) -> None:
+    def __init__(
+        self, bridge: Callable, appdata: Path, prefix: Path | None, home: Path, root: Path,
+        *, log_bridge: Callable | None = None,
+    ) -> None:
         """Bind this launcher's history to one editor mailbox and checkout."""
         self.bridge, self.prefix, self.home, self.root = bridge, prefix, home, root
+        self.log_bridge = bridge if log_bridge is None else log_bridge
         self.path = appdata / HISTORY_LOG
         self.lock = threading.Lock()
         self.session: tuple[str, str, int] | None = None
@@ -901,9 +1080,9 @@ class SceneHistory:
         self.log_anchor = b""
         self.cursor: int | None = None
 
-    def _observe(self) -> tuple[str, str, int] | None:
+    def _observe(self, bridge: Callable) -> tuple[str, str, int] | None:
         """Read poller identity, sequence and scene together and verify the host scene path."""
-        reply = self.bridge(HISTORY_CODE, timeout=HISTORY_TIMEOUT)
+        reply = bridge(HISTORY_CODE, timeout=HISTORY_TIMEOUT)
         if not reply["ok"]:
             return None
         fields = reply["result"].split("\n", 3)
@@ -925,9 +1104,9 @@ class SceneHistory:
         self.log_key = (info.st_dev, info.st_ino)
         self.cursor = None
 
-    def _observe_session(self) -> tuple[str, str, int] | None:
+    def _observe_session(self, bridge: Callable) -> tuple[str, str, int] | None:
         """Keep the original checkpoint until the editor changes scene, poller or event sequence."""
-        observed = self._observe()
+        observed = self._observe(bridge)
         if not _same_history(self.session, observed):
             self.session = observed
             self.log_key = None
@@ -944,11 +1123,11 @@ class SceneHistory:
         if not self.lock.acquire(timeout=HISTORY_TIMEOUT):
             return HISTORY_UNAVAILABLE
         try:
-            observed = self._observe_session()
+            observed = self._observe_session(self.bridge)
             if observed is None or self.session is None:
                 return HISTORY_UNAVAILABLE
             result = read(limit=limit, since=max(since, self.session[2]), clear=False)
-            if _same_history(observed, self._observe()):
+            if _same_history(observed, self._observe(self.bridge)):
                 return result
             self.session = None
             return HISTORY_UNAVAILABLE
@@ -957,18 +1136,15 @@ class SceneHistory:
 
     def read_log(self, lines: int = 60, mode: str = "new") -> str:
         """Serve complete log lines appended in the verified scene session."""
-        if not self.lock.acquire(timeout=HISTORY_TIMEOUT):
+        if not self.lock.acquire(timeout=LOG_BUSY_S):
             return HISTORY_UNAVAILABLE
         try:
-            observed = self._observe_session()
+            observed = self._observe_session(self.log_bridge)
             if observed is None:
                 return HISTORY_UNAVAILABLE
             with _open_regular(self.path) as handle:
-                data = self._log_data(handle)
+                data = self._log_data(handle, observed)
             if data is None:
-                return HISTORY_UNAVAILABLE
-            if not _same_history(observed, self._observe()):
-                self.session = None
                 return HISTORY_UNAVAILABLE
             return self._format_log(data, max(0, lines), mode)
         except OSError:
@@ -977,7 +1153,7 @@ class SceneHistory:
         finally:
             self.lock.release()
 
-    def _log_data(self, handle: BinaryIO) -> bytes | None:
+    def _log_data(self, handle: BinaryIO, observed: tuple[str, str, int]) -> bytes | None:
         """Read a bounded suffix of the checkpointed log, refusing an unverified boundary."""
         info = os.fstat(handle.fileno())
         key = (info.st_dev, info.st_ino)
@@ -988,7 +1164,13 @@ class SceneHistory:
             self._checkpoint_log(handle, info)
             return None
         suffix = handle.read(suffix_size)
-        if len(suffix) != suffix_size or SCENE_OPEN_RECORD in suffix:
+        if len(suffix) != suffix_size:
+            return None
+        if not _same_history(observed, self._observe(self.log_bridge)):
+            self.session = None
+            return None
+        if SCENE_OPEN_RECORD in suffix:
+            self._checkpoint_log(handle, info)
             return None
         if self.log_anchor and not self.log_anchor.endswith(b"\n"):
             suffix = suffix.partition(b"\n")[2]
@@ -1305,9 +1487,11 @@ def _async_tool(fn: Callable, executor, admission: asyncio.Semaphore | None) -> 
 
 
 def async_tools(tools: dict[str, Callable], executor, mailbox: Set[str] = frozenset()) -> dict[str, Callable]:
-    """Admit at most TOOL_WORKERS - 1 mailbox calls, reserving a worker for local tools."""
+    """Reserve one worker for read_log and share the other three permits across mailbox tools."""
     admission = asyncio.Semaphore(TOOL_WORKERS - 1)
-    return {name: _async_tool(fn, executor, admission if name in mailbox else None) for name, fn in tools.items()}
+    reserved = {"read_log": asyncio.Semaphore(1)}
+    return {name: _async_tool(fn, executor, reserved.get(name, admission if name in mailbox else None))
+            for name, fn in tools.items()}
 
 
 def register(server, tools: dict[str, Callable], annotations, log_annotations) -> list[str]:
@@ -1341,19 +1525,34 @@ def _server_tools(
     appdata: Path, home: Path, helpers: bytes, shutdown: Shutdown
 ) -> tuple[dict[str, Callable], set[str]]:
     """Load the pin and compose the production mailbox, scene and history guards."""
-    tools, _ = load_tools(CHECKOUT, ALLOW)
+    tools, _ = load_tools(ALLOW)
     prefix, lock = find_prefix(appdata), appdata / MAILBOX_LOCK
-    original = upstream_bridge(CHECKOUT)
-    mailbox = mailbox_tools(tools, original)
+    original = upstream_bridge()
+    mailbox = mailbox_tools(tools, original) | LIVE_SCENE_TOOLS
     patch_helpers(helpers)
     patch_reply_wait(original, shutdown)
     patch_reply_wait(tools["viewport_screenshot"], shutdown)
     serialized = mailbox_bridge(original, lock, shutdown=shutdown)
     hooked = scene_bridge(shot_bridge(serialized, appdata, prefix), prefix, home, ROOT)
     patch_bridges(original, lambda _original: hooked)
-    history = SceneHistory(serialized, appdata, prefix, home, ROOT)
+    for name in LIVE_SCENE_TOOLS:
+        tools[name] = scene_data(tools[name], serialized, hooked)
+    history = SceneHistory(serialized, appdata, prefix, home, ROOT,
+                           log_bridge=functools.partial(serialized, busy_s=LOG_BUSY_S))
     built = build(tools, prefix, home, ROOT, shot_lock=appdata / SHOT_LOCK, history=history, shutdown=shutdown)
     return built, mailbox | {"read_log"}
+
+
+def _mcp_server(cache: Path) -> tuple:
+    """Import the MCP dependency only after verifying the completed sync under its lock."""
+    try:
+        with exclusive_lock(cache / SYNC_LOCK, 0):
+            verify_requirements(ROOT, cache)
+            from mcp.server.fastmcp import FastMCP
+            from mcp.types import ToolAnnotations
+    except (LockBusy, OSError, ImportError) as exc:
+        raise LaunchError(f"cannot start the ge-mcp venv: {exc}") from exc
+    return FastMCP, ToolAnnotations
 
 
 def main() -> int:
@@ -1364,15 +1563,13 @@ def main() -> int:
         pin = pinlib.load_pin(HERE / "pin.json")
         pinlib.verify_tree(CHECKOUT, pin)
         helpers = helper_snapshot(CHECKOUT, pin)
+        FastMCP, ToolAnnotations = _mcp_server(ROOT / ".cache" / "ge-mcp")
     except (LaunchError, pinlib.PinError) as exc:
         return _fail(exc, home)
     _set_editor_env(appdata, game)
-    from mcp.server.fastmcp import FastMCP
-    from mcp.types import ToolAnnotations
-
     shutdown = Shutdown()
     try:
-        with source_only_imports():
+        with snapshot_imports(CHECKOUT, pin):
             executor = concurrent.futures.ThreadPoolExecutor(
                 max_workers=TOOL_WORKERS, thread_name_prefix="ge-mcp-tool"
             )
