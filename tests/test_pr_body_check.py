@@ -22,6 +22,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from typing import NamedTuple
+from unittest import mock
 from unittest.mock import patch
 
 from tool_loader import load_tool
@@ -146,9 +147,9 @@ def body_findings(body: str, head: str = HEAD) -> list[str]:
         if out != f"pr-body: ok (head {head[:12]})\n" or err != "":
             raise AssertionError(f"unexpected pass output: out={out!r} err={err!r}")
         return []
-    if code != 1 or out != "":
-        raise AssertionError(f"unexpected exit {code}: out={out!r} err={err!r}")
     lines = err.splitlines()
+    if code != 1 or out != "" or not lines:
+        raise AssertionError(f"unexpected exit {code}: out={out!r} err={err!r}")
     for line in lines:
         if not line.startswith("pr-body: "):
             raise AssertionError(f"missing pr-body prefix: {line!r}")
@@ -2022,7 +2023,13 @@ def _step_faults(steps: list[WorkflowStep]) -> list[str]:
         "NUMBER": "${{ github.event.pull_request.number }}",
     }
     head_env = {"HEAD_SHA": "${{ github.event.pull_request.head.sha }}"}
-    base_needles = ("test -f tools/pr_body/check.py", "present=true", "present=false", "GITHUB_OUTPUT")
+    base_run = [
+        "if test -f tools/pr_body/check.py; then",
+        '  echo "present=true" >> "$GITHUB_OUTPUT"',
+        "else",
+        '  echo "present=false" >> "$GITHUB_OUTPUT"',
+        "fi",
+    ]
     warn_needles = (
         "::warning title=PR body bootstrap::",
         "the base revision has no tools/pr_body/check.py;",
@@ -2039,7 +2046,7 @@ def _step_faults(steps: list[WorkflowStep]) -> list[str]:
     ]
     checks = (
         (_is_pinned_checkout(steps[0], "${{ github.event.pull_request.base.sha }}"), "step 0 base checkout"),
-        (steps[1].step_id == "base" and _contains_all(steps[1].run_text, base_needles), "step 1 base probe"),
+        (steps[1].step_id == "base" and steps[1].run_text.strip().splitlines() == base_run, "step 1 base probe"),
         (_is_pinned_checkout(steps[2], "${{ github.event.pull_request.head.sha }}", boot), "step 2 bootstrap checkout"),
         (steps[3].step_if == boot and _contains_all(steps[3].run_text, warn_needles), "step 3 bootstrap warning"),
         (steps[4].env_map == api_env and steps[4].run_text.strip().splitlines() == api_run, "step 4 API event read"),
@@ -2100,20 +2107,18 @@ class TemplateSync(unittest.TestCase):
         """Checkout, permissions and expression mutations each yield their own fault."""
         wf_path = pr_body.ROOT / ".github" / "workflows" / "pr-body.yml"
         good = wf_path.read_text(encoding="utf-8")
-        base_run = (
-            "        id: base\n"
+        # The inline-run plant sits on step 3, whose content check reads needles, so the
+        # mutation keeps one cause; step 1 is compared line by line and would add a second.
+        warn_run = (
             "        run: |\n"
-            "          if test -f tools/pr_body/check.py; then\n"
-            '            echo "present=true" >> "$GITHUB_OUTPUT"\n'
-            "          else\n"
-            '            echo "present=false" >> "$GITHUB_OUTPUT"\n'
-            "          fi\n"
+            "          printf '::warning title=PR body bootstrap::%s%s\\n' \\\n"
+            "            'the base revision has no tools/pr_body/check.py; ' \\\n"
+            "            'checking with the pull request revision'\n"
         )
         inline_run = (
-            "        id: base\n"
-            "        run: if test -f tools/pr_body/check.py; then "
-            'echo "present=true" >> "$GITHUB_OUTPUT"; else '
-            'echo "present=false" >> "$GITHUB_OUTPUT"; fi; echo ${{ github.token }}\n'
+            "        run: printf '::warning title=PR body bootstrap::%s%s\\n' "
+            "'the base revision has no tools/pr_body/check.py; ' "
+            "'checking with the pull request revision' ${{ github.token }}\n"
         )
         permissions = "permissions must equal contents: read and pull-requests: read"
         mutations = (
@@ -2145,8 +2150,8 @@ class TemplateSync(unittest.TestCase):
             ),
             (
                 "expression_in_inline_run",
-                good.replace(base_run, inline_run, 1),
-                "step 1 run block contains ${{ expression",
+                good.replace(warn_run, inline_run, 1),
+                "step 3 run block contains ${{ expression",
             ),
         )
         self._assert_workflow_mutation_faults(good, mutations)
@@ -2545,6 +2550,176 @@ class HtmlBlockAndCommentJoin(unittest.TestCase):
             strip=True,
         )
         self.assertEqual(doc_comment.markup, doc_plain.markup)
+
+    def test_standalone_pre_blocks_refuse_at_pre_line(self) -> None:
+        """Standalone `<pre>` blocks outside tasks give only the `<pre>` line finding."""
+        self.assertEqual(body_findings("<pre>\n" + make_body()), [html_block_finding(1)])
+        self.assertEqual(body_findings(make_body(between="<pre>")), [html_block_finding(8)])
+        self.assertEqual(
+            body_findings(make_body(description="Text.\n\n<pre>")),
+            [html_block_finding(8)],
+        )
+        self.assertEqual(
+            body_findings(make_body(description="<pre>\n</pre>")),
+            [html_block_finding(6)],
+        )
+
+    def test_inline_note_comment_joins_spans_and_autolinks(self) -> None:
+        """Comments between words and code spans or autolinks flag joined markup."""
+        v = f"{VERIFY_LINE} rc 0 at {HEAD[:7]}"
+        for suffix in (
+            " prior dead<!-- note -->`bee`",
+            " prior `dead`<!-- note -->bee",
+            " prior dead<!-- note --><https://example.com>",
+            " prior <https://example.com><!-- note -->bee",
+        ):
+            with self.subTest(suffix=suffix):
+                self.assertEqual(verify_item_findings(v + suffix), [MARKUP_FINDING])
+
+
+class ReviewFollowups(unittest.TestCase):
+    """Cover helper diagnostics, base probe branches, checklist-scoped task HTML and multiline labels."""
+
+    def test_body_findings_helper_validates_exit_codes_and_stderr(self) -> None:
+        """Require at least one `pr-body: ` stderr line on exit 1 and exact ok output on exit 0."""
+        module = sys.modules[__name__]
+        for bad in (
+            (1, "", ""),
+            (2, "", "pr-body: x\n"),
+            (1, "", "x\n"),
+            (1, "out\n", "pr-body: x\n"),
+            (0, "", ""),
+        ):
+            with self.subTest(bad=bad), mock.patch.object(module, "run_body", return_value=bad):
+                with self.assertRaises(AssertionError):
+                    body_findings("body")
+        with mock.patch.object(module, "run_body", return_value=(1, "", "pr-body: x\n")):
+            self.assertEqual(body_findings("body"), ["x"])
+        ok = (0, f"pr-body: ok (head {HEAD[:12]})\n", "")
+        with mock.patch.object(module, "run_body", return_value=ok):
+            self.assertEqual(body_findings("body"), [])
+
+    def test_workflow_step1_swapped_branches_are_refused(self) -> None:
+        """Swapping present=true and present=false in step 1 fails _step_faults."""
+        wf_path = pr_body.ROOT / ".github" / "workflows" / "pr-body.yml"
+        steps, job_faults = _parse_workflow_steps(wf_path.read_text(encoding="utf-8").splitlines())
+        self.assertEqual(job_faults, [])
+        self.assertEqual(_step_faults(steps), [])
+        swapped_run = (
+            steps[1]
+            .run_text.replace("present=true", "__SWAP__")
+            .replace("present=false", "present=true")
+            .replace("__SWAP__", "present=false")
+        )
+        swapped = list(steps)
+        swapped[1] = steps[1]._replace(run_text=swapped_run)
+        self.assertEqual(_step_faults(swapped), ["step 1 base probe"])
+
+    def test_task_inline_html_negative_inside_checklist_and_block_outside(self) -> None:
+        """Refuse `<br>` tasks inside the first checklist section and block-phase task HTML anywhere."""
+        items = [*default_items(), "- [x] Example with <br> line"]
+        self.assertEqual(body_findings(make_body(items=items)), [refused_syntax(15)])
+        both = make_body(
+            description="Summary.\n\n- [x] Earlier <br> note",
+            items=items,
+        )
+        self.assertEqual(body_findings(both), [refused_syntax(17)])
+        self.assertEqual(
+            body_findings(make_body(after="## Notes\n\n- [x] Note\n  <script>x</script>")),
+            [refused_syntax(19)],
+        )
+
+    def test_task_inline_html_positive_outside_first_checklist_section(self) -> None:
+        """Allow `<br>` in task items outside the first `## Pre-Merge Verification Checklist` section."""
+        self.assertEqual(
+            body_findings(make_body(after="## Notes\n\n- [x] Example with <br> line")),
+            [],
+        )
+        self.assertEqual(
+            body_findings(make_body(description="Summary.\n\n- [x] Example with <br> line")),
+            [],
+        )
+        dup = make_body(
+            after="## Pre-Merge Verification Checklist\n\n- [x] Example with <br> line"
+        )
+        self.assertEqual(
+            body_findings(dup),
+            ["heading ## Pre-Merge Verification Checklist is repeated"],
+        )
+
+    def test_task_inline_html_boundary_without_checklist_heading(self) -> None:
+        """Without the checklist heading, a `<br>` task produces only the R1 and R3 findings."""
+        _, tpl_items = pr_body.parse_template(pr_body.DEFAULT_TEMPLATE)
+        expected = [
+            "heading ## Pre-Merge Verification Checklist is missing",
+            *(f"checklist item {it.stem} is missing" for it in tpl_items),
+        ]
+        plain_body = "# Pull Request\n\n## Description\n\nSummary.\n\n- [x] Example line\n"
+        html_body = "# Pull Request\n\n## Description\n\nSummary.\n\n- [x] Example with <br> line\n"
+        self.assertEqual(body_findings(plain_body), expected)
+        self.assertEqual(body_findings(html_body), expected)
+
+    def test_multiline_task_label_negative(self) -> None:
+        """Refuse multiline link reference definitions at the paragraph's opening `[` line."""
+        for suffix in (
+            "\n\n  [a\n  b]: /x",
+            "\n\n  [a\n  b\n  c]: /x",
+            "\n\n  [a\nb]: /x",
+            "\n\n  [a\n      b]: /x",
+            "\n\n  [a\n  b\\]c]: /x",
+            "\n\n  [a\\\n  ]: /x",
+        ):
+            with self.subTest(suffix=suffix):
+                items = default_items()
+                items[1] += suffix
+                self.assertEqual(body_findings(make_body(items=items)), [refused_syntax(13)])
+        items_div = default_items()
+        items_div[1] += "\n\n  [open\n  <div>x</div>"
+        self.assertEqual(body_findings(make_body(items=items_div)), [refused_syntax(14)])
+
+    def test_multiline_task_label_positive(self) -> None:
+        """Allow unclosed `[` text, non-definition `]` closures and blank-separated lines."""
+        for suffix in (
+            "\n\n  [optional note",
+            "\n\n  [optional note\n  more text",
+            "\n\n  [a\n  b] text",
+            "\n\n  [a\n\n  b]: /x",
+            "\n\n  [a\n  b]",
+            "\n\n  [a\n  b\\]: /x",
+        ):
+            with self.subTest(suffix=suffix):
+                items = default_items()
+                items[1] += suffix
+                self.assertEqual(body_findings(make_body(items=items)), [])
+
+    def test_multiline_task_label_boundary(self) -> None:
+        """Refuse a 999-char label and escaped `\\]`, and allow a 1000-char label."""
+        for refused_suffix in (
+            f"\n\n  [{'a' * 499}\n  {'b' * 499}]: /x",
+            f"\n\n  [{'a' * 998}\n  ]: /x",
+            "\n\n  [a\\]\n  b]: /x",
+        ):
+            with self.subTest(refused_len=len(refused_suffix)):
+                items = default_items()
+                items[1] += refused_suffix
+                self.assertEqual(body_findings(make_body(items=items)), [refused_syntax(13)])
+        for allowed_suffix in (
+            f"\n\n  [{'a' * 500}\n  {'b' * 499}]: /x",
+            f"\n\n  [{'a' * 999}\n  ]: /x",
+        ):
+            with self.subTest(allowed_len=len(allowed_suffix)):
+                items = default_items()
+                items[1] += allowed_suffix
+                self.assertEqual(body_findings(make_body(items=items)), [])
+
+    def test_readme_backslash_paragraph_code_spans(self) -> None:
+        """Keep the README backslash-escape examples inside matched code spans."""
+        readme = (pr_body.ROOT / "tools" / "pr_body" / "README.md").read_text(encoding="utf-8")
+        marker = "  - Outside code spans, a backslash before an ASCII punctuation character"
+        start = readme.index(marker)
+        end = readme.index("\n  - An unescaped backtick run", start)
+        spans = [content for _, content in pr_body.scan_code_spans(readme[start:end])]
+        self.assertEqual(spans, [r"\`", r"\\", "`", r"\<", r"\<!--"])
 
 
 if __name__ == "__main__":

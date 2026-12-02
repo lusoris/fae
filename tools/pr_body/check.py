@@ -14,7 +14,7 @@ blocks relative to their list and quote containers, hides fenced code and
 `<!-- ... -->` HTML comments while honouring paragraph-scoped inline code spans
 and absolute-URI autolinks, keeping line numbers and flagging unclosed fences,
 unterminated comments or non-comment HTML blocks outside checklist entries,
-refuses link reference definitions, raw HTML blocks
+refuses link reference definitions and raw HTML blocks in task items
 and any unescaped inline `<` inside checklist entries outside code spans unless
 it opens an allow-listed comment (body not starting with `>` or `->`, holding no
 `--` and not ending with `-`; block comments carrying only spaces or tabs
@@ -56,6 +56,7 @@ MAX_BODY_LINES = 2000
 MAX_RAW_BODY_BYTES = MAX_BODY_BYTES * 2
 MAX_EVENT_BYTES = 16 * 1024 * 1024
 MAX_CONTAINER_DEPTH = 32
+MAX_LINK_LABEL_CHARS = 999
 
 HEAD_RE = re.compile(r"[0-9a-f]{40}")
 HEADING_RE = re.compile(r"^ {0,3}## (.*)\Z")
@@ -101,7 +102,14 @@ HTML_BLOCK_7_RE = re.compile(
     r")[ \t\v\f]*\Z",
     re.ASCII,
 )
-REFERENCE_DEFINITION_RE = re.compile(r"\[(?:[^\]\\]|\\.)*(?:\]:|\Z)")
+# CommonMark 0.31.2 section 4.7 link reference definitions start only at the
+# beginning of a paragraph (section 4.8 strips leading spaces on each joined
+# line) and open with a section 6.3 link label of at most 999 characters inside
+# the brackets followed directly by `:`. Single-line labels match
+# `REFERENCE_DEFINITION_RE` (a fail-closed superset of section 6.3); labels
+# still open at end of line continue across joined paragraph lines up to 999
+# label characters.
+REFERENCE_DEFINITION_RE = re.compile(r"\[(?:[^\]\\]|\\.)*\]:")
 FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)\Z")
 FENCE_CLOSE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*\Z")
 TEMPLATE_ITEM_RE = re.compile(r"^\s*- \[ \](?:[ \t]([^\r\n]*))?\Z")
@@ -185,7 +193,7 @@ class _BlockLine(NamedTuple):
 
 
 class _Document(NamedTuple):
-    """Block layout, visible source, inline spans, markup and comment-continued lines."""
+    """Block layout, visible source, inline spans, markup, comments and task HTML lines."""
 
     blocks: list[_BlockLine]
     plain: list[str]
@@ -194,6 +202,7 @@ class _Document(NamedTuple):
     findings: list[str]
     refused: bool
     comment_lines: frozenset[int] = frozenset()
+    task_html_lines: tuple[int, ...] = ()
 
 
 class _ChecklistEntry(NamedTuple):
@@ -379,6 +388,33 @@ def _refuses_html_block(
     )
 
 
+def _scan_label_segment(segment: str, count: int) -> tuple[int, bool]:
+    """Scan `segment` inside an open `[` label; return `(next_count, refused)`.
+
+    Returns `(-1, False)` when the label closes without `:` or exceeds 999
+    characters, `(-1, True)` when an unescaped `]` within 999 characters is
+    followed by `:`, and `(count, False)` when the label stays open at EOL.
+    """
+    pos = 0
+    limit = len(segment)
+    for _ in range(limit):
+        if pos >= limit:
+            break
+        ch = segment[pos]
+        if ch == "\\":
+            step = 2 if pos + 1 < limit else 1
+            pos += step
+            count += step
+        elif ch == "]":
+            return -1, segment[pos + 1 : pos + 2] == ":"
+        else:
+            pos += 1
+            count += 1
+        if count > MAX_LINK_LABEL_CHARS:
+            return -1, False
+    return count, False
+
+
 class _BlockReader:
     """Track open containers and leaves for the supported Markdown blocks."""
 
@@ -387,6 +423,9 @@ class _BlockReader:
         self.empty_item = False
         self.kind = "blank"
         self.leaf_line = 0
+        self.label_line = -1
+        self.label_chars = 0
+        self.refused_line = -1
         self.fence: tuple[str, int] | None = None
         self.findings: list[tuple[int, str]] = []
 
@@ -476,17 +515,47 @@ class _BlockReader:
         if kind == "comment" and "-->" in line[column:]:
             self.kind = "blank"
 
-    def _refuse_html_leaf(self, idx: int, matched: int, joins: bool) -> tuple[str, bool]:
-        """Record an unsupported HTML block outside tasks and end any open paragraph."""
-        self.findings.append((
-            idx,
-            f"unsupported HTML block at line {idx + 1}; use Markdown or an HTML comment",
-        ))
-        if joins:
-            self.containers = self.containers[:matched]
-            self.empty_item = False
-        self.kind = "blank"
-        return "html", False
+    def _step_task_label(
+        self, raw: str, offset: int, idx: int, indent: int, joins: bool
+    ) -> bool:
+        """Track a multi-line `[label]:` at the start of a task paragraph."""
+        if not joins:
+            if indent < 4 and raw[offset : offset + 1] == "[":
+                count, _ = _scan_label_segment(raw[offset + 1 :], 0)
+                if count >= 0:
+                    self.label_line = idx
+                    self.label_chars = count
+            return False
+        if self.label_line < 0:
+            return False
+        if self.label_chars + 1 > MAX_LINK_LABEL_CHARS:
+            self.label_line = -1
+            return False
+        count, refused = _scan_label_segment(raw[offset:], self.label_chars + 1)
+        if refused:
+            self.refused_line = self.label_line
+            self.label_line = -1
+            return True
+        if count < 0:
+            self.label_line = -1
+        else:
+            self.label_chars = count
+        return False
+
+    def _check_paragraph(
+        self, raw: str, line: str, column: int, first: int, idx: int, joins: bool
+    ) -> str:
+        """Return `'html'`, `'unsupported'` or `'paragraph'` for a paragraph line."""
+        if self._owner() is None:
+            return "html" if _refuses_html_block(line, column, first, joins) else "paragraph"
+        if _refuses_task_paragraph(line, column, first, joins):
+            self.label_line = -1
+            self.refused_line = idx
+            return "unsupported"
+        offset = _raw_offset(raw, first)
+        if self._step_task_label(raw, offset, idx, first - column, joins):
+            return "unsupported"
+        return "paragraph"
 
     def read(self, raw: str, idx: int) -> _BlockLine:
         """Read a line relative to the deepest container that still matches."""
@@ -500,18 +569,25 @@ class _BlockReader:
         self.finish_leaf()
         kind, column, joins = self._open_blocks(line, column, matched, idx)
         self._start_leaf(kind, line, column, idx)
+        if not joins:
+            self.label_line = -1
         first = _first_content(line, column)
         task = self._owner()
         if kind == "paragraph":
-            if task is not None and _refuses_task_paragraph(line, column, first, joins):
-                kind = "unsupported"
-            elif task is None and _refuses_html_block(line, column, first, joins):
-                kind, joins = self._refuse_html_leaf(idx, matched, joins)
+            kind = self._check_paragraph(raw, line, column, first, idx, joins)
         if kind == "heading":
             marker = ATX_HEADING_RE.match(line[column:])
             if marker:
                 first = _first_content(line, column + marker.end())
         return _BlockLine(kind, _raw_offset(raw, first), task, not self.containers, joins)
+
+
+def _checklist_syntax_finding(idx: int) -> str:
+    """Return the unsupported checklist syntax message for 0-based line `idx`."""
+    return (
+        f"unsupported checklist syntax at line {idx + 1}; "
+        "use Markdown prose or a fenced block"
+    )
 
 
 def _read_blocks(lines: list[str]) -> tuple[list[_BlockLine], list[tuple[int, str]], bool]:
@@ -526,8 +602,13 @@ def _read_blocks(lines: list[str]) -> tuple[list[_BlockLine], list[tuple[int, st
             ))
             return blocks, reader.findings, True
         if block.kind == "unsupported":
+            target = reader.refused_line if reader.refused_line >= 0 else idx
+            reader.findings.append((target, _checklist_syntax_finding(target)))
+            return blocks, reader.findings, True
+        if block.kind == "html":
             reader.findings.append((
-                idx, f"unsupported checklist syntax at line {idx + 1}; use Markdown prose or a fenced block",
+                idx,
+                f"unsupported HTML block at line {idx + 1}; use Markdown or an HTML comment",
             ))
             return blocks, reader.findings, True
         blocks.append(block)
@@ -810,11 +891,9 @@ def _refuse_checklist_syntax(
     blocks: list[_BlockLine], line_count: int, idx: int
 ) -> _Document:
     """Return a refused `_Document` for unsupported checklist syntax at 0-based `idx`."""
-    message = (
-        f"unsupported checklist syntax at line {idx + 1}; "
-        "use Markdown prose or a fenced block"
+    return _Document(
+        blocks, [""] * line_count, {}, {}, [_checklist_syntax_finding(idx)], True
     )
-    return _Document(blocks, [""] * line_count, {}, {}, [message], True)
 
 
 def _inline_comment_in_task_para(
@@ -948,6 +1027,7 @@ def _scan_visible(
     markup: dict[int, list[int]] = {}
     tokens: dict[int, list[_InlineToken]] = {}
     findings: list[tuple[int, str]] = []
+    task_html: list[int] = []
     inside_inline_comment: set[int] = set()
     comment_line = 0
     block_comment = False
@@ -975,7 +1055,7 @@ def _scan_visible(
             inline, idx, start_col, comment_line, strip, ends[idx], check_open
         )
         if _is_task_html(strip, block, res.html):
-            return _refuse_checklist_syntax(blocks, len(lines), idx)
+            task_html.append(idx)
         plain.append(_line_prefix(line, block.offset, start_col, comment_line) + res.text)
         if _inline_comment_escaped_para(comment_line, res.comment_line, idx, ends):
             findings.append((comment_line - 1, f"unterminated HTML comment at line {comment_line}"))
@@ -985,7 +1065,8 @@ def _scan_visible(
     _record_joined_tokens(plain, blocks, ends, inside_inline_comment, tokens, markup)
     merged = _merge_findings(findings, block_findings, inside_inline_comment, comment_line)
     return _Document(
-        blocks, plain, spans, markup, merged, False, frozenset(inside_inline_comment)
+        blocks, plain, spans, markup, merged, False,
+        frozenset(inside_inline_comment), tuple(task_html),
     )
 
 
@@ -1371,6 +1452,16 @@ def check_r4_head(
     return findings
 
 
+def _first_section_task_html(
+    task_html_lines: tuple[int, ...], section: tuple[int, int] | None
+) -> int | None:
+    """Return the first 0-based `task_html_lines` index within `section`, else `None`."""
+    if section is None:
+        return None
+    start, end = section
+    return next((idx for idx in task_html_lines if start <= idx < end), None)
+
+
 def check_body(
     raw_body: str,
     head: str,
@@ -1387,7 +1478,11 @@ def check_body(
     if document.refused:
         return document.findings
     plain = _section_view(document)
-    grouped = group_checklist(document, section_bounds(plain, CHECKLIST_HEADING), items)
+    checklist_section = section_bounds(plain, CHECKLIST_HEADING)
+    refused_idx = _first_section_task_html(document.task_html_lines, checklist_section)
+    if refused_idx is not None:
+        return [_checklist_syntax_finding(refused_idx)]
+    grouped = group_checklist(document, checklist_section, items)
     findings = list(document.findings)
     findings.extend(check_r1_headings(plain, headings))
     findings.extend(check_r2_description(document, section_bounds(plain, DESCRIPTION_HEADING)))

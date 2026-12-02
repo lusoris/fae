@@ -57,10 +57,10 @@ Body findings exit with code `1`:
   checklist entries, a line that starts an HTML block other than a comment
   (CommonMark types 1 and 3-7) refuses the body.
   - Outside code spans, a backslash before an ASCII punctuation character makes
-    that character literal: `\`` never opens or joins a backtick string, `\\`
-    followed by `` ` `` opens a code span normally, and `\<` prevents `\<!--`
-    from opening an HTML comment. Inside a code span, backslashes are literal
-    and do not stop its closing backtick string from closing.
+    that character literal: `` \` `` never opens or joins a backtick string,
+    `\\` followed by `` ` `` opens a code span normally, and `\<` prevents
+    `\<!--` from opening an HTML comment. Inside a code span, backslashes are
+    literal and do not stop its closing backtick string from closing.
   - An unescaped backtick run may close on a later line of the same paragraph.
     A list marker interrupts a paragraph within the same containers when it
     has content and is a bullet or an ordered marker numbered 1. A list
@@ -99,27 +99,35 @@ Body findings exit with code `1`:
     commit token. This also applies inside quotes and sublists. Indented code
     starts four or more columns past its container's content column and
     cannot interrupt an open paragraph.
-  - Link reference definitions are refused where they start a paragraph, while
-    text that continues an open paragraph stays text (CommonMark 0.31.2 section
-    4.7). A line that starts an entry paragraph is refused when it starts with
-    any tag, `<!`, or `<?`. A line that continues the paragraph is refused only
-    when it starts an HTML block that can interrupt a paragraph (CommonMark
-    0.31.2 section 4.6 types 1 and 3-6, widened to what cmark-gfm also
-    starts: `source` among the type 6 names, any case of `<![CDATA[`, and a
-    vertical tab or form feed after a type 1 or type 6 name), and any other
-    tag there is read inline, so it passes inside a code span or comment and
-    is refused outside one. Outside code spans, an
-    unescaped `<` inside an entry must open an allow-listed HTML comment, open
-    an absolute-URI autolink such as `<https://example.com/run/1>` (CommonMark
-    0.31.2 section 6.5; backticks and backslashes inside the URI stay literal),
-    or be followed by end of line or a character other than an ASCII letter,
-    `/`, `?`, or `!` (CommonMark 0.31.2 section 6.6). Inside an entry, an
-    inline or block HTML comment is accepted only when its body (the text
-    between `<!--` and the first `-->`) does not start with `>` or `->`,
-    contains no `--`, and does not end with `-` (a strict subset of HTML Living
-    Standard section 13.1.6 Comments; `<!---->` stays accepted), and a block
-    comment carries only spaces or tabs after `-->` on its closing line. Inline
-    tags such as `<br>` or `<span>`, other raw HTML, and email autolinks
+  - Link reference definitions are refused where they start a task paragraph,
+    including labels that close with `]:` on a joined continuation line within
+    999 label characters, while an unclosed `[`, a `]` not followed by `:`, a
+    label above 999 characters, or text that continues an open paragraph stays
+    text (CommonMark 0.31.2 sections 4.7 and 6.3). A line that starts a task
+    paragraph is refused when it starts with any tag, `<!`, or `<?`. A line
+    that continues the paragraph is refused only when it starts an HTML block
+    that can interrupt a paragraph (CommonMark 0.31.2 section 4.6 types 1 and
+    3-6, widened to what cmark-gfm also starts: `source` among the type 6
+    names, any case of `<![CDATA[`, and a vertical tab or form feed after a
+    type 1 or type 6 name), and any other tag there is read inline, so it
+    passes inside a code span or comment and is refused outside one inside the
+    checklist section. Block-phase refusals (`_refuses_task_paragraph`, the
+    `unsupported` leaf kind) stay for every task: block structure is read
+    before sections are known, and refusing there is fail-closed. Under the
+    first `## Pre-Merge Verification Checklist` section, outside code spans,
+    an unescaped `<` inside an entry must open an allow-listed HTML comment,
+    open an absolute-URI autolink such as `<https://example.com/run/1>`
+    (CommonMark 0.31.2 section 6.5; backticks and backslashes inside the URI
+    stay literal), or be followed by end of line or a character other than an
+    ASCII letter, `/`, `?`, or `!` (CommonMark 0.31.2 section 6.6); inline
+    HTML in task items outside that section is allowed. In the checklist
+    section, an inline HTML comment—and in any task item, a block HTML
+    comment—is accepted only when its body (the text between `<!--` and the
+    first `-->`) does not start with `>` or `->`, contains no `--`, and does
+    not end with `-` (a strict subset of HTML Living Standard section 13.1.6
+    Comments; `<!---->` stays accepted), and a task block comment carries only
+    spaces or tabs after `-->` on its closing line. Inline tags such as `<br>`
+    or `<span>`, other raw HTML, and email autolinks in the checklist section
     trigger the same finding; write `\<` for a literal `<`, or use ordinary
     Markdown prose or an explicit fenced block at the reported line.
 - Any head-bound (`make verify-all`) checklist entry whose stripped text names
@@ -154,14 +162,24 @@ one GitHub REST API response with a 60-second deadline and saves them in
 `$RUNNER_TEMP/pr-event.json`. The JSON string preserves any trailing newline
 in the body. The workflow passes the file via `--event` and the run's head via
 `--expect-head`. If the heads differ, the superseded run emits a notice and
-gives no body verdict. Run steps get workflow values from `env:`. The job runs
-once per pull request event on a Linux runner because it checks forge data.
-`check.py` is standard-library Python with no platform branch, and
-`tests/test_pr_body_check.py` runs on every platform the repository gates run
-on. The check is advisory because the job-level
+gives no body verdict. Run steps get workflow values from `env:`. Not every
+pull request event produces a run or a verdict: the job-level
+`if: github.event.pull_request.draft != true` skips draft pull requests;
+GitHub starts no `pull_request` run while the pull request has a merge
+conflict, or when the head commit message holds a skip instruction such as
+`[skip ci]` (GitHub docs, "Events that trigger workflows" `pull_request` note
+and "Skipping workflow runs", `github/docs` `main` `eef35892c291` checked
+2026-12-02); the concurrency group cancels an in-progress run when a newer
+event arrives for the same pull request and head; and a run whose event head
+is no longer the live head gives no verdict, and nothing guarantees that a
+later run gives one. When the job runs, it runs on a Linux runner because it
+checks forge data. `check.py` is standard-library Python with no platform
+branch, and `tests/test_pr_body_check.py` runs on every platform the
+repository gates run on. The check is advisory because the job-level
 `if: github.event.pull_request.draft != true` condition keeps it out of the
 derived required checks, and
-[.github/rulesets/main.json](../../.github/rulesets/main.json) does not list it.
+[.github/rulesets/main.json](../../.github/rulesets/main.json) does not list
+it.
 
 ## Why not `praetorctl forge validate-pr`
 

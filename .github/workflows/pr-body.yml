@@ -5,17 +5,23 @@
 # While the base revision has no tools/pr_body/check.py (bootstrap), the job
 # checks out github.event.pull_request.head.sha and prints an explicit
 # ::warning annotation naming the substitution. The pull_request type list
-# includes edited, so a body edit starts a run. Each run reads the live body
-# and head from one GitHub API response with a 60-second deadline. If the
-# live head differs from the event head, the superseded run gives no body
-# verdict. Run steps read workflow values from env:. The job-level draft
-# condition skips this advisory check, so the governance engine does not derive
-# it as a required status check (only jobs that report on every pull request
-# are), and .github/rulesets/main.json stays unchanged. The job runs once per
-# pull request event on a Linux runner because it checks forge data, not
-# platform behaviour; check.py is standard-library Python with no platform
-# branch, and tests/test_pr_body_check.py runs on every platform the repository
-# gates run on.
+# includes edited for body edits. Each run reads the live body and head from
+# one GitHub API response with a 60-second deadline. Run steps read workflow
+# values from env:. Not every pull request event produces a run or a verdict:
+# the job-level if: github.event.pull_request.draft != true skips draft pull
+# requests (so the governance engine does not derive this advisory job as a
+# required status check, and .github/rulesets/main.json stays unchanged);
+# GitHub starts no pull_request run while the pull request has a merge
+# conflict, or when the head commit message holds a skip instruction such as
+# [skip ci] (GitHub docs, Events that trigger workflows pull_request note and
+# Skipping workflow runs, github/docs main eef35892c291 checked 2026-12-02);
+# the concurrency group cancels an in-progress run when a newer event arrives
+# for the same pull request and head; and a run whose event head is no longer
+# the live head gives no verdict, and nothing guarantees that a later run gives
+# one. When the job runs, it runs on a Linux runner because it checks forge
+# data, not platform behaviour; check.py is standard-library Python with no
+# platform branch, and tests/test_pr_body_check.py runs on every platform the
+# repository gates run on.
 name: PR body
 
 'on':
