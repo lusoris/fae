@@ -71,6 +71,7 @@ FIXTURE_CASES: tuple[tuple[str, int, tuple[str, ...]], ...] = (
     ("fix-near-miss.md", 1, (DISCOVER_SNIPPET,)),
     ("fix-task-line-20.md", 0, ()),
     ("fix-task-line-21.md", 2, ()),
+    ("fix-competing-task.md", 1, (DISCOVER_SNIPPET,)),
 )
 
 
@@ -117,7 +118,7 @@ def policy_verdict(policy: Mapping[str, object], brief_text: str) -> tuple[int, 
     `(2, [])` when no `task:` line resolves in the first 20 lines while `required_by_stage`
     is declared.
     """
-    if len(brief_text) > MAX_BRIEF_BYTES:
+    if len(brief_text.encode("utf-8")) > MAX_BRIEF_BYTES:
         raise ValueError(f"brief exceeds {MAX_BRIEF_BYTES} bytes")
     stages = policy.get("required_by_stage")
     if stages is None:
@@ -252,9 +253,9 @@ class LaneBriefPolicyTest(unittest.TestCase):
             {"required_by_stage": stages, "hot_paths": []},
             {"required_by_stage": stages, "credential_stub_tests": None},
             {"required_by_stage": stages, "credential_stub_tests": "tests/test_x.py"},
-            {"required_by_stage": stages, "credential_stub_tests": ["tests.test_x"] * (MAX_STUB_ENTRIES + 1)},
+            {"required_by_stage": stages, "credential_stub_tests": ["tests.test_x"] * 33},
             {"required_by_stage": stages, "credential_stub_tests": [""]},
-            {"required_by_stage": stages, "credential_stub_tests": ["x" * (MAX_STUB_CHARS + 1)]},
+            {"required_by_stage": stages, "credential_stub_tests": ["x" * 201]},
             {"required_by_stage": stages, "credential_stub_tests": [1]},
         )
         for index, candidate in enumerate(planted_bad_policies):
@@ -272,8 +273,8 @@ class LaneBriefPolicyTest(unittest.TestCase):
             [],
             ["tests/test_x.py"],
             ["tests.test_x"],
-            ["tests.test_x"] * MAX_STUB_ENTRIES,
-            ["x" * MAX_STUB_CHARS],
+            ["tests.test_x"] * 32,
+            ["x" * 200],
         )
         for index, stubs in enumerate(accepted):
             with self.subTest(index=index):
@@ -319,6 +320,18 @@ class LaneBriefPolicyTest(unittest.TestCase):
             (1, ["first-token", "third-token"]),
         )
         self.assertEqual(policy_verdict({}, "no task header anywhere\n"), (0, []))
+
+    def test_brief_size_cap_counts_utf8_bytes(self) -> None:
+        """Boundary replay of the 1 MiB brief cap in UTF-8 bytes: two-byte text at the cap passes, one byte over raises."""
+        policy = {"required_by_stage": {"fix": [DISCOVER_SNIPPET]}}
+        header = "task: review\n"
+        at_cap = header + "\u00e9" * 524_281 + "a"
+        self.assertEqual(len(at_cap.encode("utf-8")), 1_048_576)
+        self.assertEqual(policy_verdict(policy, at_cap), (0, []))
+        for over_cap in (at_cap + "a", header + "\u00e9" * 524_288):
+            with self.subTest(utf8_bytes=len(over_cap.encode("utf-8"))):
+                with self.assertRaisesRegex(ValueError, "brief exceeds 1048576 bytes"):
+                    policy_verdict(policy, over_cap)
 
     def test_isolated_mode_module_vs_discover_claim(self) -> None:
         """Negative and positive subprocess replay of `python3 -I` module failure vs `discover -s tests`."""
