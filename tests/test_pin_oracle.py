@@ -7,13 +7,14 @@ Soundness property: on any workflow text in the generated corpus, whenever
 `yaml.safe_load_all`) is empty too, so no parsed YAML mapping `uses` key holds an
 unpinned or out-of-folder reference. Completeness over ordinary workflows: both
 readers accept every workflow that `must_accept()` and
-`_generated_value_workflows()` generate. The generators sample this domain, and
-the tests check only what they generate:
+`_generated_value_workflows()` generate. The generators sample this domain:
 - `uses:` text appears only in one-line quoted values (including one-line flow
   lists of strings), block scalars, or comments;
-- continued double-quoted scalars carry no `uses:` text;
-- a `uses:` text on a continuation line stays a documented fail-closed refusal,
-  because `test_workflow_pins` ends line exemptions after an unread line.
+- generated continued double-quoted scalars carry no `uses:` text.
+
+Separate boundary cases cover two backslash-continued values. The reader refuses
+the line containing `say uses:` after an unread line. It accepts the line starting
+with `#` that contains no quote, because that line cannot close the scalar.
 
 This differential check guards two recurring review findings:
 - `missing-or-weak-test`: escaped `"uses"` keys (such as `"\\u0075ses"` or
@@ -447,8 +448,6 @@ def _generated_value_workflows() -> list[tuple[str, str]]:
     Domain rules:
     - `uses:` text appears only in one-line quoted values (`sq` and `dq`);
     - continued double-quoted scalars carry no `uses:` text;
-    - a `uses:` text on a continuation line stays a documented fail-closed refusal, because `test_workflow_pins`
-      ends line exemptions after an unread line.
 
     When `dq_cont_comment` appears inside `flow_item`, `, plain]` moves to the next line so `# note` does not
     comment out the closing `]` of the flow sequence."""
@@ -549,12 +548,6 @@ class PinOracleTest(unittest.TestCase):
             self.assertEqual(reader_count, expected_count)
             self.assertEqual(len(parsed_uses or []), expected_count)
 
-    def _compile_property_mutant(self, current: re.Pattern[str], replacement: str) -> re.Pattern[str]:
-        """Replace the `(?:[!&]\\S*\\s+)*` property group in `current` and assert it changed."""
-        mutant = re.compile(current.pattern.replace(r"(?:[!&]\S*\s+)*", replacement, 1))
-        self.assertNotEqual(mutant.pattern, current.pattern)
-        return mutant
-
     def test_repository_workflows_and_actions_match_oracle(self) -> None:
         """Every repository workflow and local action is accepted by both `pin_faults` and the PyYAML oracle."""
         files = [*test_workflow_pins.workflow_files(), *test_workflow_pins.action_files()]
@@ -634,12 +627,54 @@ class PinOracleTest(unittest.TestCase):
         """All 126 generated position x style x payload workflows (including the 9 `\\": ` shapes) pass both readers."""
         cases = _generated_value_workflows()
         self.assertEqual(len(cases), GENERATED_VALUE_COUNT)
+        self.assertEqual(len({shape for shape, _ in cases}), GENERATED_VALUE_COUNT)
+        self.assertEqual(len({text for _, text in cases}), GENERATED_VALUE_COUNT)
         for shape, text in cases:
             with self.subTest(shape=shape):
                 self._assert_both_accept(text, f"{shape}.yml", expected_count=2)
 
+    def test_escaped_key_text_in_flow_values_passes_both_readers(self) -> None:
+        """Quoted flow values may contain brackets and escaped-key text as literal data."""
+        cases = (
+            (r"""      - env: {MSG: '["a\"b": text]'}""", {"MSG": r'["a\"b": text]'}),
+            (r'''      - env: {MSG: "[\"a\\\"b\": text]"}''', {"MSG": r'["a\"b": text]'}),
+            (r"""      - env: {MSG: ['["a\"b": text]']}""", {"MSG": [r'["a\"b": text]']}),
+            (r"""      - env: {MSG: 'it''s ["a\"b": text]'}""", {"MSG": r'''it's ["a\"b": text]'''}),
+            (r"""      - env: {"MSG" :'["a\"b": text]'}""", {"MSG": r'["a\"b": text]'}),
+        )
+        for step, expected in cases:
+            with self.subTest(step=step):
+                text = _wrap_workflow(step, first_step=PINNED_STEP)
+                self.assertEqual(yaml.safe_load(text)["jobs"]["check"]["steps"][1]["env"], expected)
+                self._assert_both_accept(text, "quoted-flow-value.yml", expected_count=2)
+
+    def test_escaped_key_after_multiline_quote_is_refused(self) -> None:
+        """A closing quote from a previous line leaves the following flow key visible."""
+        step = '      - {name: "head\n          ", "\\u0075ses": actions/checkout@v7}'
+        text = _wrap_workflow(step, first_step=PINNED_STEP)
+        self.assertEqual(oracle_faults(text), ["unpinned YAML uses value: 'actions/checkout@v7'"])
+        faults, count = pin_faults(text, "after-quote.yml")
+        self.assertEqual((len(faults), count), (1, 2), faults)
+        self.assertIn("unsupported uses form", faults[0])
+
+    def test_quote_free_comment_shaped_continuation_passes_both_readers(self) -> None:
+        """The hash and `uses:` decode as scalar text, and neither can close the open quote."""
+        step = '      - run: "head \\\n          # uses: example\n          tail"\n'
+        text = _wrap_workflow(step, first_step=PINNED_STEP)
+        self.assertEqual(yaml.safe_load(text)["jobs"]["check"]["steps"][1]["run"], "head # uses: example tail")
+        self._assert_both_accept(text, "hash-continuation.yml", expected_count=2)
+
+    def test_invalid_key_escape_is_refused_by_yaml_and_reader(self) -> None:
+        """PyYAML validates the escape that the reader treats as a possible escaped key."""
+        text = _wrap_workflow(r'      - "\q": x', first_step=PINNED_STEP)
+        with self.assertRaisesRegex(yaml.YAMLError, "unknown escape character"):
+            yaml.safe_load(text)
+        faults, count = pin_faults(text, "invalid-escape.yml")
+        self.assertEqual((len(faults), count), (1, 2), faults)
+        self.assertIn("unsupported uses form", faults[0])
+
     def test_uses_text_on_continuation_line_is_fail_closed_boundary(self) -> None:
-        """`uses:` text on a double-quoted continuation line is accepted by YAML and refused fail-closed by reader."""
+        """YAML accepts the non-comment-shaped `say uses:` continuation, and the reader refuses it."""
         step = '      - run:\n          "head \\\n          say uses: actions/checkout@v7"\n'
         text = _wrap_workflow(step, first_step=PINNED_STEP)
         self.assertEqual(oracle_faults(text), [])
@@ -651,17 +686,19 @@ class PinOracleTest(unittest.TestCase):
         )
 
     def test_planted_reader_a_catches_tag_plus_anchor_escaped_key(self) -> None:
-        """With `ESCAPED_KEY` capped at one property, the oracle catches tag+anchor escaped-key disagreements."""
-        mutant = self._compile_property_mutant(test_workflow_pins.ESCAPED_KEY, r"(?:[!&]\S*\s+)?")
+        """Capping the key scan at one property exposes tag+anchor escaped-key disagreements."""
+        mutant = re.compile(rf"(?:{test_workflow_pins.KEY_PROPERTY})?")
         both_props = re.compile(r'(?:!\S+\s+&\S+|&\S+\s+!\S+)\s+"[^"\n]*\\')
-        with mock.patch.object(test_workflow_pins, "ESCAPED_KEY", mutant):
+        with mock.patch.object(test_workflow_pins, "KEY_PROPERTIES", mutant):
             missed = disagreements(corpus())
         self.assertTrue(missed)
         self.assertTrue(any(both_props.search(text) for text in missed))
 
     def test_planted_reader_b_catches_tagged_or_anchored_block_scalar_refusal(self) -> None:
         """With `BLOCK` stripped of its property group, `must_accept` catches false block-scalar refusals."""
-        mutant = self._compile_property_mutant(test_workflow_pins.BLOCK, "")
+        block = test_workflow_pins.BLOCK
+        mutant = re.compile(block.pattern.replace(r"(?:[!&]\S*\s+)*", "", 1))
+        self.assertNotEqual(mutant.pattern, block.pattern)
         with mock.patch.object(test_workflow_pins, "BLOCK", mutant):
             refused = [
                 text for index, text in enumerate(must_accept())
@@ -678,8 +715,13 @@ class PinOracleTest(unittest.TestCase):
         ]
 
     def test_planted_escaped_key_reader_refuses_continued_quote_colon_values(self) -> None:
-        """With `ESCAPED_KEY` reverted to 89f0491, `_generated_value_workflows` catches all 9 `\\": ` false refusals."""
-        with mock.patch.object(test_workflow_pins, "ESCAPED_KEY", OLD_ESCAPED_KEY):
+        """Adding the 89f0491 regex back exposes all 9 escaped quote-colon false refusals."""
+        scan = test_workflow_pins.scan_key_line
+
+        def scan_with_old_regex(line: str, quote: str) -> tuple[bool, int | None, str]:
+            return (True, None, "") if OLD_ESCAPED_KEY.search(line) else scan(line, quote)
+
+        with mock.patch.object(test_workflow_pins, "scan_key_line", side_effect=scan_with_old_regex):
             refused = self._refused_generated_values()
         self.assertEqual(tuple(shape for shape, _ in refused), PROBE_ESCAPED_QUOTE_COLON_SHAPES)
         self.assertTrue(all(r'\": ' in text and oracle_faults(text) == [] for _, text in refused))

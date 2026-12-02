@@ -37,13 +37,14 @@ USES = re.compile(r"^\s*(?:-\s+)?uses:\s*(?P<ref>\S+)(?P<rest>.*)$")
 PINNED = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$")
 VERSION_COMMENT = re.compile(r"^\s+#\s+v\d+(?:\.\d+)*\S*$")
 OTHER_USES = re.compile(r"""\buses\b["']?\s*:""")
-# One-line closed double-quoted key holding at least one backslash escape, scanned as YAML (`\` escapes the next char).
-ESCAPED_KEY = re.compile(r"""(?:^\s*(?:-\s+)*|[{,\[]\s*)(?:[!&]\S*\s+)*"[^"\\\r\n]*\\.(?:[^"\\\r\n]|\\.)*"\s*:""")
-# Double-quoted scalar opened where a key may start and continued with an odd trailing backslash run; `continued_key`
-# checks whether its closing quote is followed by `:`.
-CONTINUED_KEY = re.compile(r"""(?:^\s*(?:-\s+)*|[{,\[]\s*)(?:[!&]\S*\s+)*(?P<quote>"(?:[^"\\\r\n]|\\[^\r\n])*\\)$""")
-COMPLEX_KEY = re.compile(r"(?:^\s*(?:-\s+)*|[{,\[]\s*)(?:[!&]\S*\s+)*\?")
-ALIAS_KEY = re.compile(r"""(?:^\s*(?:-\s+)*|[{,\[]\s*)\*[^\s\[\]{},]+\s*:""")
+BLOCK_PREFIX = re.compile(r"\s*(?:-\s+)*")
+KEY_PROPERTY = r"(?:!<[^>\s]*>|[!&][^\s,\[\]{}]*)\s+"
+KEY_PROPERTIES = re.compile(rf"(?:{KEY_PROPERTY})*")
+ALIAS_KEY = re.compile(r"\*[^\s\[\]{},]+\s*:")
+KEY_COLON = re.compile(r"\s*:")
+VALUE_START = re.compile(r":(?=$|[\s\[\]{},])")
+SPACES = re.compile(r"\s*")
+INLINE_COMMENT = re.compile(r"(?<!\S)#")
 SQ = r"'(?:[^'\n]|'')*'"
 DQ = r'"(?:[^"\\\n]|\\.)*"'
 PLAIN = r"""(?:[^\s\-?:,\[\]{}#&*!|>'"%@`]|[-?:](?=\S))(?:[^:\n]|:(?=\S))*?"""
@@ -83,10 +84,77 @@ def action_files(root: pathlib.Path = ACTIONS) -> list[pathlib.Path]:
     return files
 
 
-def unsupported_uses(line: str) -> bool:
-    """Return whether a single line that is not a plain `uses:` line names or may hide a non-continued `uses` key."""
-    return bool(OTHER_USES.search(line) or ESCAPED_KEY.search(line)
-                or COMPLEX_KEY.search(line) or ALIAS_KEY.search(line))
+def quote_tail(line: str, start: int, quote: str) -> tuple[int, bool]:
+    """Locate the closing quote and detect a trailing unpaired backslash. PyYAML validates escape spellings."""
+    skip = False
+    for pos in range(start, len(line)):
+        if skip:
+            skip = False
+            continue
+        ch = line[pos]
+        if quote == '"' and ch == "\\":
+            skip = True
+        elif ch == quote:
+            if quote != "'" or not line.startswith("''", pos):
+                return pos, False
+            skip = True
+    return len(line), skip
+
+
+def scan_quoted_key(line: str, pos: int, position: str) -> tuple[bool, int | None, int]:
+    """Classify a double-quoted key candidate as escaped, continued or neither."""
+    end, continued = quote_tail(line, pos + 1, line[pos])
+    if position != "key" or line[pos] != '"':
+        return False, None, end
+    if continued:
+        return False, pos, end
+    fault = end < len(line) and line.find("\\", pos + 1, end) != -1 and KEY_COLON.match(line, end + 1) is not None
+    return fault, None, end
+
+
+def after_quote(line: str, end: int) -> tuple[int, str]:
+    """A colon after a closing quote may start a flow mapping value even without a following space."""
+    colon = KEY_COLON.match(line, end)
+    return (colon.end(), "value") if colon else (end, "")
+
+
+def scan_key_line(line: str, quote: str = "") -> tuple[bool, int | None, str]:
+    """Return a key fault, the offset of an odd-backslash continued key candidate, and any open quote.
+
+    Consume each quoted span and property prefix at its start, so delimiters within either cannot start a second scan.
+    """
+    if quote:
+        end, _ = quote_tail(line, 0, quote)
+        if end == len(line):
+            return False, None, quote
+        pos, position = after_quote(line, end + 1)
+    else:
+        pos, position = BLOCK_PREFIX.match(line).end(), "key"
+    return scan_line_keys(line, pos, position)
+
+
+def scan_line_keys(line: str, pos: int, position: str) -> tuple[bool, int | None, str]:
+    """Find key candidates after any quote carried over from a previous line."""
+    for _ in range(pos, len(line)):
+        pos = SPACES.match(line, pos).end()
+        if position:
+            pos = KEY_PROPERTIES.match(line, pos).end()
+        if pos == len(line) or INLINE_COMMENT.match(line, pos):
+            break
+        ch = line[pos]
+        if position == "key" and (ch == "?" or ALIAS_KEY.match(line, pos)):
+            return True, None, ""
+        if position and ch in "\"'":
+            fault, continued, end = scan_quoted_key(line, pos, position)
+            if fault:
+                return True, None, ""
+            if end == len(line):
+                return False, continued, ch
+            pos, position = after_quote(line, end + 1)
+            continue
+        position = "key" if ch in "{[," else "value" if VALUE_START.match(line, pos) else ""
+        pos += 1
+    return False, None, ""
 
 
 def continued_key(lines: list[str], index: int, start: int) -> bool:
@@ -99,15 +167,9 @@ def continued_key(lines: list[str], index: int, start: int) -> bool:
             return True
         line = lines[cursor]
         offset = start + 1 if cursor == index else 0
-        escaped = False
-        for pos in range(offset, len(line)):
-            ch = line[pos]
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == '"':
-                return line[pos + 1:].lstrip().startswith(":")
+        end, _ = quote_tail(line, offset, '"')
+        if end < len(line):
+            return KEY_COLON.match(line, end + 1) is not None
     return True
 
 
@@ -128,21 +190,21 @@ def body_end(lines: list[str], start: int, column: int, step: int = 0) -> int:
     return len(lines)
 
 
-def line_fault(lines: list[str], index: int, closed: bool) -> bool:
-    """Return whether `lines[index]`, when not a plain `uses:` line, names or may hide a `uses` key.
+def line_fault(lines: list[str], index: int, closed: bool, quote: str) -> tuple[bool, str]:
+    """Return a potential `uses` fault and the quote state after this line.
 
     While every earlier line was read as complete (closed), a comment line or one complete key or value hides none.
     After that, a comment line may close an open quote, so one that holds a quote is read too."""
     line = lines[index]
     if COMMENT.match(line):
         if closed or not QUOTE.search(line):
-            return False
+            return False, quote
     elif closed and (NODE.match(line) or BLOCK.match(line)):
-        return False
-    if unsupported_uses(line):
-        return True
-    match = CONTINUED_KEY.search(line)
-    return match is not None and continued_key(lines, index, match.start("quote"))
+        return False, quote
+    if OTHER_USES.search(line):
+        return True, quote
+    fault, start, quote = scan_key_line(line, quote)
+    return fault or (start is not None and continued_key(lines, index, start)), quote
 
 
 def ref_fault(ref: str, rest: str) -> str | None:
@@ -156,6 +218,11 @@ def ref_fault(ref: str, rest: str) -> str | None:
     return None
 
 
+def may_open_multiline_node(line: str) -> bool:
+    """Return whether a line contains an opener and is outside the complete-line allow-list."""
+    return bool(OPENERS.search(line) and not (COMMENT.match(line) or NODE.match(line)))
+
+
 def pin_faults(text: str, name: str) -> tuple[list[str], int]:
     """Return the pin faults of one workflow text and how many `uses:` lines it holds."""
     lines = text.splitlines()
@@ -164,6 +231,7 @@ def pin_faults(text: str, name: str) -> tuple[list[str], int]:
     faults = []
     count = skip = 0
     closed = True
+    quote = ""
     for number, line in enumerate(lines, start=1):
         if number <= skip:
             continue
@@ -174,13 +242,14 @@ def pin_faults(text: str, name: str) -> tuple[list[str], int]:
             if fault is not None:
                 faults.append(f"{name}:{number}: {fault}")
             continue
-        if line_fault(lines, number - 1, closed):
+        fault, quote = line_fault(lines, number - 1, closed, quote)
+        if fault:
             faults.append(f"{name}:{number}: unsupported uses form; write `uses: owner/repo@<commit>  # v<version>`")
         block = BLOCK.match(line) if closed else None
         if block is not None:
             step = next((int(ch) for ch in block["header"] if ch.isdigit()), 0)
             skip = body_end(lines, number, block.start("key"), step)
-        elif closed and not COMMENT.match(line) and not NODE.match(line) and OPENERS.search(line):
+        elif closed and may_open_multiline_node(line):
             closed = False
     return faults, count
 
@@ -390,7 +459,7 @@ class WorkflowPinTest(unittest.TestCase):
         for value_form in value_forms:
             with self.subTest(value_form=value_form):
                 self.assertEqual(pin_faults(pinned + value_form, "ok.yml"), ([], 1))
-        self.assertIsNone(CONTINUED_KEY.search('- "a\\\\'))
+        self.assertIsNone(scan_key_line('- "a\\\\')[1])
         for even in ('- "a\\\\\n  b"\n', '- "a\\\\\n  b": x\n'):
             with self.subTest(even=even):
                 self.assertEqual(pin_faults(even + pinned, "even.yml"), ([], 1))
@@ -442,7 +511,7 @@ class WorkflowPinTest(unittest.TestCase):
     def test_unclosed_quoted_key_with_even_backslashes_is_not_continued_key(self) -> None:
         """An unclosed quoted key ending in even backslashes is not a continued key; `pin_faults` returns `([], 1)`."""
         pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
-        self.assertIsNone(CONTINUED_KEY.search('      - "us\\\\'))
+        self.assertIsNone(scan_key_line('      - "us\\\\')[1])
         for step in ('      - "us\\\\\n        es": actions/checkout@v7\n',
                      '      - name: x\n        "us\\\\\n        es": actions/checkout@v7\n'):
             with self.subTest(step=step):
@@ -559,7 +628,7 @@ class WorkflowPinTest(unittest.TestCase):
     def _escaped_scan_cpu_min(self, scale: int) -> float:
         """Return minimum `time.process_time()` seconds across 3 scans at `scale * 20k` characters.
 
-        Measures `ESCAPED_KEY.search` and `pin_faults` on closed-value and continued escaped lines; CPU time sums user
+        Measures the key scan and `pin_faults` on closed-value and continued escaped lines; CPU time sums user
         and system execution of this process and excludes time spent descheduled under runner load."""
         repeats = 3
         pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
@@ -572,20 +641,20 @@ class WorkflowPinTest(unittest.TestCase):
         best = float("inf")
         for _ in range(repeats):
             start = time.process_time()
-            value_hit = ESCAPED_KEY.search(adv_value)
-            continued_hit = ESCAPED_KEY.search(adv_continued)
+            value_scan = scan_key_line(adv_value)
+            continued_scan = scan_key_line(adv_continued)
             value_res = pin_faults(value_doc, "ok.yml")
             continued_res = pin_faults(continued_doc, "ok.yml")
             elapsed = time.process_time() - start
-            self.assertIsNone(value_hit)
-            self.assertIsNone(continued_hit)
+            self.assertEqual(value_scan, (False, None, ""))
+            self.assertEqual(continued_scan, (False, 8, '"'))
             self.assertEqual(value_res, ([], 1))
             self.assertEqual(continued_res, ([], 1))
             best = min(best, elapsed)
         return best
 
     def test_escaped_key_linear_scan(self) -> None:
-        """`ESCAPED_KEY.search` and `pin_faults` process CPU time scales linearly (`< 22.5x` from `n` to `8n`).
+        """The key scan and `pin_faults` process CPU time scale linearly (`< 22.5x` from `n` to `8n`).
 
         Uses `time.process_time()` instead of wall time so scheduler contention cannot inflate elapsed durations, and
         guards the `8n / n` ratio against a sub-resolution baseline via `time.get_clock_info("process_time")`."""
@@ -614,6 +683,33 @@ class WorkflowPinTest(unittest.TestCase):
             cpu_bound,
             f"8n CPU time {scaled:.6f}s >= {cpu_bound}s with sub-resolution baseline {base:.6f}s",
         )
+
+    def _property_scan_cpu_min(self, repeats: int) -> float:
+        """Return the minimum CPU time of the calling thread across three scans of one quoted property-like value.
+
+        thread_time, not process_time: a worker thread another test left running would charge its CPU to the process.
+        """
+        line = "    env: {MSG: '" + ",&a" * repeats + " end'}"
+        best = float("inf")
+        for _ in range(3):
+            start = time.thread_time()
+            result = scan_key_line(line)
+            best = min(best, time.thread_time() - start)
+            self.assertEqual(result, (False, None, ""))
+        return best
+
+    def test_quoted_property_prefix_scan_growth(self) -> None:
+        """Doubling the quoted property-like input takes at most three times the thread CPU time."""
+        n = 1_024
+        for _ in range(12):
+            baseline = self._property_scan_cpu_min(2 * n)
+            if baseline >= 0.020:
+                break
+            n *= 2
+        else:
+            self.fail("could not calibrate the 2n scan to at least 20 ms of thread CPU time")
+        scaled = self._property_scan_cpu_min(4 * n)
+        self.assertLessEqual(scaled, 3 * baseline, f"4n/2n CPU ratio {scaled / baseline:.2f} at n={n:,}")
 
 
 if __name__ == "__main__":
