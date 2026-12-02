@@ -58,6 +58,9 @@
           },
           {
             "context": "REUSE lint"
+          },
+          {
+            "context": "Secret scan"
           }
         ],
         "strict_required_status_checks_policy": true
