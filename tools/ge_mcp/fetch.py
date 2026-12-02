@@ -15,7 +15,7 @@ through one injectable runner with a timeout, and the default runner starts
 only the programs on ``PROGRAMS``.
 
 A fresh clone lands in a ``src.partial-*`` sibling folder and moves to
-``src`` only once git finished, so an interrupted clone never leaves a
+``src`` after the pinned worktree verifies, so an interrupted clone never leaves a
 ``src`` the next fetch would reuse. A ``venv`` folder without its
 interpreter or ``pyvenv.cfg`` is rebuilt with ``uv venv --clear``; uv itself
 refuses to clear a folder that is not a virtual environment.
@@ -199,17 +199,18 @@ def verify(checkout: Path, pin: dict, run: Runner) -> None:
         raise FetchError(f"checkout differs from the pin: {exc}") from exc
 
 
-def clone_fresh(root: Path, checkout: Path, repo: str, run: Runner) -> None:
-    """Clone ``repo`` into a fresh ``src.partial-*`` sibling and move it to ``checkout`` once git finished.
+def clone_fresh(root: Path, checkout: Path, pin: dict, run: Runner) -> None:
+    """Clone, check out and verify the pin in a partial directory before publishing it.
 
-    Any failure (clone error, timeout, rename refusal) removes the partial
-    folder, so no half-written clone is ever left at ``checkout``.
+    An interruption before the rename leaves the final path available for a retry.
     """
     checkout.parent.mkdir(parents=True, exist_ok=True)
     partial = Path(tempfile.mkdtemp(prefix=PARTIAL_PREFIX, dir=checkout.parent))
     moved = False
     try:
-        _call(run, ["git", "clone", "--no-checkout", repo, str(partial)], root, GIT_TIMEOUT)
+        _call(run, ["git", "clone", "--no-checkout", pin["repo"], str(partial)], root, GIT_TIMEOUT)
+        checkout_pin(partial, pin, run)
+        verify(partial, pin, run)
         try:
             os.rename(partial, checkout)
         except OSError as exc:
@@ -250,31 +251,37 @@ def ensure_venv(root: Path, run: Runner) -> None:
         _call(run, ["uv", "venv", "--clear", "--force", str(venv)], root, UV_TIMEOUT)
 
 
-def cmd_fetch(root: Path, run: Runner) -> None:
-    """Clone or update the pinned commit under the byte policy, verify it, then sync the venv to the hashed lock.
-
-    Preserve local edits before changing an existing checkout. A cache with
-    converted line endings can be rewritten once and is then verified again.
-    """
-    pin = read_pin(root)
-    checkout = checkout_dir(root)
-    if checkout.exists() or checkout.is_symlink():
-        check_existing(checkout, run)
-        try:
-            verify(checkout, pin, run)
-        except FetchError:
-            refuse_local_edits(checkout, "HEAD", run)
-        _call(run, ["git", "fetch", "--no-tags", "origin", pin["commit"]], checkout, GIT_TIMEOUT)
-    else:
-        clone_fresh(root, checkout, pin["repo"], run)
+def checkout_pin(checkout: Path, pin: dict, run: Runner) -> None:
+    """Apply the byte policy before detaching at the pin."""
     byte_policy(checkout, run)
     _call(run, ["git", "checkout", "--detach", pin["commit"]], checkout, GIT_TIMEOUT)
+
+
+def update_existing(checkout: Path, pin: dict, run: Runner) -> None:
+    """Preserve edits before updating an existing cache and repair converted text once."""
+    check_existing(checkout, run)
+    try:
+        verify(checkout, pin, run)
+    except FetchError:
+        refuse_local_edits(checkout, "HEAD", run)
+    _call(run, ["git", "fetch", "--no-tags", "origin", pin["commit"]], checkout, GIT_TIMEOUT)
+    checkout_pin(checkout, pin, run)
     try:
         verify(checkout, pin, run)
     except FetchError as exc:
         print(f"ge-mcp fetch: {exc}; rematerializing the checkout once under the byte policy", file=sys.stderr)
         rematerialize(checkout, pin["commit"], run)
         verify(checkout, pin, run)
+
+
+def cmd_fetch(root: Path, run: Runner) -> None:
+    """Fetch and verify the pinned worktree, then sync the venv to the hashed lock."""
+    pin = read_pin(root)
+    checkout = checkout_dir(root)
+    if checkout.exists() or checkout.is_symlink():
+        update_existing(checkout, pin, run)
+    else:
+        clone_fresh(root, checkout, pin, run)
     ensure_venv(root, run)
     lock = root / "tools" / "ge_mcp" / "requirements.txt"
     sync = ["uv", "pip", "sync", "--python", str(venv_python(root)), "--require-hashes",
@@ -306,14 +313,23 @@ def committed_blobs(checkout: Path, commit: str, run: Runner) -> dict[str, str]:
     return blobs
 
 
-def _matches_blob(checkout: Path, rel: str, blob: str, run: Runner) -> bool:
-    """Compare the actual worktree bytes, ignoring only CR immediately before LF."""
+def _crlf_paths(checkout: Path, run: Runner) -> set[str]:
+    """Return paths Git identifies as LF text in the index and CRLF text on disk."""
+    listing = _call(run, ["git", "ls-files", "--eol", "-z"], checkout, GIT_TIMEOUT)
+    entries = (entry.partition("\t") for entry in listing.split("\0"))
+    return {path for info, separator, path in entries if separator and info.split()[:2] == ["i/lf", "w/crlf"]}
+
+
+def _matches_blob(checkout: Path, rel: str, blob: str, run: Runner, crlf_paths: set[str]) -> bool:
+    """Compare exact bytes, allowing Git's LF-to-CRLF checkout conversion for text."""
     path = checkout / rel
     try:
         if path.resolve() != checkout / rel or not path.is_file():
             return False
         if file_digests(path, len(blob))[1] == blob:
             return True
+        if rel not in crlf_paths:
+            return False
         expected = _output(run, ["git", "cat-file", "blob", blob], checkout, GIT_TIMEOUT)
         if not isinstance(expected, bytes):
             raise FetchError(f"{rel}: expected raw Git blob bytes")
@@ -321,7 +337,7 @@ def _matches_blob(checkout: Path, rel: str, blob: str, run: Runner) -> bool:
         # past that limit to detect larger files without reading them in full.
         with path.open("rb") as handle:
             actual = handle.read(2 * len(expected) + 1)
-        return actual.replace(b"\r\n", b"\n") == expected.replace(b"\r\n", b"\n")
+        return actual == expected.replace(b"\n", b"\r\n")
     except OSError as exc:
         raise FetchError(f"{rel}: cannot read tracked file: {exc}") from exc
 
@@ -332,7 +348,8 @@ def refuse_local_edits(checkout: Path, commit: str, run: Runner) -> None:
     diff = ["git", "diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", commit]
     changed = set(_call(run, diff, checkout, GIT_TIMEOUT).split("\0")) - {""}
     blobs = committed_blobs(checkout, commit, run)
-    changed.update(rel for rel, blob in blobs.items() if not _matches_blob(checkout, rel, blob, run))
+    crlf_paths = _crlf_paths(checkout, run)
+    changed.update(rel for rel, blob in blobs.items() if not _matches_blob(checkout, rel, blob, run, crlf_paths))
     if changed:
         raise FetchError(
             f"checkout has local edits: {_names('paths', sorted(changed))}; "

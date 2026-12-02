@@ -17,16 +17,18 @@ read-only boundary is the tool set this launcher registers:
   other's request in the one shared mailbox;
 - ``viewport_screenshot`` fixed to render mode (with its target path mapped to
   a Wine drive path under Proton), ``get_events`` fixed to ``clear=False``,
-  ``terrain_stats`` bounded to ``step >= 0.5``, and ``read_log(mode="new")``
-  serialised under a process-local lock;
+  and ``terrain_stats`` bounded to ``step >= 0.5``;
+- editor events and log lines scoped to a verified scene checkpoint;
 - synchronous tools dispatched on at most ``TOOL_WORKERS`` worker threads so
-  the asyncio loop stays responsive while a bridge call waits;
+  the asyncio loop stays responsive while a bridge call waits, and editor
+  lock and reply polls interrupted when stdio closes;
 - every text result, validation error, tool error and JSON report masked:
   home folder -> ``~``, Steam ids -> ``<steam-id>``.
 
 Before import, the git-ignored checkout under ``.cache/ge-mcp/src`` must
 match ``tools/ge_mcp/pin.json`` byte for byte, and upstream modules load
-from source only (no ``__pycache__`` bytecode read or written). See
+from source only (no ``__pycache__`` bytecode read or written). Each helper
+injection uses the verified startup snapshot. See
 ``tools/ge_mcp/README.md`` and ``docs/adr/0001-giants-editor-mcp.md``.
 """
 
@@ -37,6 +39,7 @@ import concurrent.futures
 import contextlib
 import ctypes
 import functools
+import hashlib
 import importlib
 import importlib.util
 import inspect
@@ -50,7 +53,8 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence, Set
 from pathlib import Path, PurePath
-from types import FunctionType, ModuleType
+from types import FunctionType, ModuleType, SimpleNamespace
+from typing import BinaryIO
 
 HERE = Path(__file__).resolve().parent
 ROOT = Path(__file__).resolve().parents[2]
@@ -94,6 +98,7 @@ FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
 INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 DRIVE_LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 SCENE_CODE = "return getSceneFilename()"
+HELPERS_REL = "lua/ge_mcp_helpers.lua"
 # SteamID64 is universe << 56 | type << 52 | instance << 32 | account ID.
 # Public universe, individual type and desktop instance are each 1. The account ID is 32 bits.
 STEAM_ID64_MIN = 0x0110000100000000
@@ -115,6 +120,23 @@ EVENTS_LIMIT_ERR = "[ERR] fae launcher: get_events limit must be an integer of 0
 TERRAIN_NOTE = "\n\n(fae launcher: step must be a finite number of 0.5 m or more.)"
 TERRAIN_STEP_ERR = "[ERR] fae launcher: terrain_stats step must be a finite number of 0.5 m or more"
 LOG_NOTE = "\n\n(fae launcher: mode='new' runs under a process-local lock across worker threads.)"
+HISTORY_UNAVAILABLE = "[ERR] fae launcher: editor history withheld until a fae scene session is verified"
+HISTORY_TIMEOUT = 6.0
+HISTORY_LOG = "editor_log.txt"
+HISTORY_LOG_MAX = 8 * 1024 * 1024
+HISTORY_EVENT_WINDOW = 300
+SCENE_OPEN_RECORD = b"[fae] scene opened, arming the GE-MCP poller:"
+LOG_ERRORS = re.compile(r"error|warning|exception|failed|callstack", re.IGNORECASE)
+# These objects are recreated by the pinned poller on each successful arm.
+HISTORY_CODE = (
+    "if type(geMcpUpdate) ~= 'function' or type(__geMcpEventHandles) ~= 'table' "
+    "or not __geMcpEventsArmed then return '' end "
+    "local events = __geMcpEvents or {} local opened = 0 "
+    f"for i=#events,math.max(1,#events-{HISTORY_EVENT_WINDOW - 1}),-1 do "
+    "if events[i].kind == 'FILE_OPEN' then opened = events[i].seq break end end "
+    "return tostring(geMcpUpdate)..'\\n'..tostring(__geMcpEventHandles)..':'..tostring(opened)..'\\n'.."
+    "tostring(__geMcpSeq or 0)..'\\n'..(getSceneFilename() or '')"
+)
 # The editor publishes its response before it deletes the request. Under the
 # mailbox lock, wait up to 10 s for the previous request to disappear before
 # writing, or return an error. This also covers a bridge timeout while Lua
@@ -145,6 +167,7 @@ SHOT_PREFIX_ERR = (
 )
 # HISS-06 scalar upper bound on the worker pool running synchronous tools off the event loop.
 TOOL_WORKERS = 4
+SHUTDOWN_WAIT_S = 5.0
 MAX_BRIDGE_FUNCTIONS = 128
 # HISS-02 scalar upper bound on exception-chain links walked in _validation_text.
 MAX_CAUSES = 8
@@ -157,6 +180,35 @@ class LaunchError(Exception):
 
 class LockBusy(Exception):
     """Another process held the lock for the whole wait."""
+
+
+class Shutdown:
+    """Interrupt lock and reply polling when the stdio transport closes."""
+
+    def __init__(self) -> None:
+        """Create a stop signal shared by the server and its workers."""
+        self.event = threading.Event()
+
+    def check(self) -> None:
+        """Refuse to start another request after shutdown."""
+        if self.event.is_set():
+            raise LaunchError("editor request interrupted by launcher shutdown")
+
+    def sleep(self, seconds: float) -> None:
+        """Wake a polling worker immediately when shutdown is signalled."""
+        self.event.wait(seconds)
+        self.check()
+
+    def join(self, executor: concurrent.futures.ThreadPoolExecutor) -> None:
+        """Signal active requests, cancel queued work and join the pool within the deadline."""
+        self.event.set()
+        joiner = threading.Thread(
+            target=executor.shutdown, kwargs={"wait": True, "cancel_futures": True}, daemon=True
+        )
+        joiner.start()
+        joiner.join(SHUTDOWN_WAIT_S)
+        if joiner.is_alive():
+            raise LaunchError("tool workers did not stop within the shutdown deadline")
 
 
 def _load_pinlib() -> ModuleType:
@@ -259,6 +311,46 @@ def upstream_bridge(checkout: Path) -> Callable:
     if not callable(fn):
         raise LaunchError("ge_mcp.bridge.bridge is missing or not callable")
     return fn
+
+
+def _open_regular(path: Path) -> BinaryIO:
+    """Open a regular file in binary mode without blocking on a FIFO."""
+    flags = os.O_RDONLY | NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("expected a regular file")
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def helper_snapshot(checkout: Path, pin: dict) -> bytes:
+    """Read the exact helper bytes that match the pin and retain them for injection."""
+    record = pin["files"].get(HELPERS_REL)
+    if not isinstance(record, dict) or type(record.get("size")) is not int or record["size"] < 0:
+        raise LaunchError(f"{HELPERS_REL}: missing or invalid pin")
+    try:
+        with _open_regular(checkout / HELPERS_REL) as handle:
+            data = handle.read(record["size"] + 1)
+        data.decode("utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise LaunchError(f"{HELPERS_REL}: cannot read pinned UTF-8 helper") from exc
+    if len(data) != record["size"] or hashlib.sha256(data).hexdigest() != record.get("sha256"):
+        raise LaunchError(f"{HELPERS_REL}: helper changed during startup verification")
+    return data
+
+
+def patch_helpers(data: bytes) -> None:
+    """Serve the startup snapshot through the two HELPERS_PATH methods used by the pin."""
+    helpers = sys.modules["ge_mcp.helpers"]
+    helpers.HELPERS_PATH = SimpleNamespace(is_file=lambda: True, read_text=lambda *, encoding: data.decode(encoding))
+
+
+def patch_reply_wait(poller: Callable, shutdown: Shutdown) -> None:
+    """Use a monotonic clock and interruptible sleep in the pinned polling module."""
+    poller.__globals__["time"] = SimpleNamespace(time=time.monotonic, sleep=shutdown.sleep)
 
 
 def _try_lock(fd: int) -> bool:
@@ -599,6 +691,21 @@ def inside(path: Path, root: Path) -> bool:
         return False
 
 
+def _scene_path(raw: str, prefix: Path | None, home: Path, root: Path) -> str | None:
+    """Resolve the editor path once and refuse whitespace an upstream reader would strip."""
+    path = host_path(raw, prefix, home)
+    if path is None or raw != raw.strip():
+        return None
+    try:
+        resolved = path.resolve(strict=False)
+        text = str(resolved)
+        if resolved.is_relative_to(root.resolve(strict=False)) and text == text.strip():
+            return text
+    except (OSError, RuntimeError):
+        pass
+    return None
+
+
 def scene_bridge(original: Callable, prefix: Path | None, home: Path, root: Path) -> Callable:
     """Wrap an upstream bridge: serve the open scene's file only when it lies inside root."""
 
@@ -611,10 +718,10 @@ def scene_bridge(original: Callable, prefix: Path | None, home: Path, root: Path
             return reply
         if not str(reply.get("result") or "").strip():
             return reply
-        path = host_path(str(reply["result"]), prefix, home)
-        if path is None or not inside(path, root):
+        scene = _scene_path(str(reply["result"]), prefix, home, root)
+        if scene is None:
             return {"ok": False, "result": OUTSIDE}
-        return {"ok": True, "result": str(path.resolve(strict=False))}
+        return {"ok": True, "result": scene}
 
     return bridge
 
@@ -686,12 +793,17 @@ def mailbox_bridge(
     consume_s: float = MAILBOX_CONSUME_S,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
+    shutdown: Shutdown | None = None,
 ) -> Callable:
     """Wrap an upstream bridge: one request at a time in the editor mailbox across launchers."""
     request_path = lock_path.with_name(MAILBOX_REQUEST)
+    if shutdown is not None:
+        sleep = shutdown.sleep
 
     def bridge(code, *args, **kwargs):
         """Check consumption and send one upstream request while holding the mailbox lock."""
+        if shutdown is not None:
+            shutdown.check()
         stack = contextlib.ExitStack()
         try:
             stack.enter_context(exclusive_lock(lock_path, wait_s, sleep=sleep, clock=clock))
@@ -702,6 +814,8 @@ def mailbox_bridge(
         with stack:
             if not _poll_until(lambda: not os.path.lexists(request_path), consume_s, sleep, clock):
                 return {"ok": False, "result": MAILBOX_UNCONSUMED + f"{consume_s:g} s"}
+            if shutdown is not None:
+                shutdown.check()
             return original(code, *args, **kwargs)
 
     return bridge
@@ -773,6 +887,147 @@ def _bad_step(step: object) -> bool:
         return True
 
 
+class SceneHistory:
+    """Checkpoint event sequences and log offsets within a verified open scene."""
+
+    def __init__(self, bridge: Callable, appdata: Path, prefix: Path | None, home: Path, root: Path) -> None:
+        """Bind this launcher's history to one editor mailbox and checkout."""
+        self.bridge, self.prefix, self.home, self.root = bridge, prefix, home, root
+        self.path = appdata / HISTORY_LOG
+        self.lock = threading.Lock()
+        self.session: tuple[str, str, int] | None = None
+        self.log_key: tuple[int, int] | None = None
+        self.log_start = 0
+        self.log_anchor = b""
+        self.cursor: int | None = None
+
+    def _observe(self) -> tuple[str, str, int] | None:
+        """Read poller identity, sequence and scene together and verify the host scene path."""
+        reply = self.bridge(HISTORY_CODE, timeout=HISTORY_TIMEOUT)
+        if not reply["ok"]:
+            return None
+        fields = reply["result"].split("\n", 3)
+        if len(fields) != 4:
+            return None
+        update, hooks, sequence, raw = fields
+        if not update or not hooks or re.fullmatch(r"[0-9]{1,16}", sequence) is None:
+            return None
+        scene = _scene_path(raw, self.prefix, self.home, self.root)
+        if scene is None or any(ch in scene for ch in "\r\n"):
+            return None
+        return (update + "\n" + hooks, scene, int(sequence))
+
+    def _checkpoint_log(self, handle: BinaryIO, info: os.stat_result) -> None:
+        """Record the end of the current file, with a suffix to detect truncation or replacement."""
+        self.log_start = info.st_size
+        handle.seek(max(0, self.log_start - 128))
+        self.log_anchor = handle.read(min(self.log_start, 128))
+        self.log_key = (info.st_dev, info.st_ino)
+        self.cursor = None
+
+    def _observe_session(self) -> tuple[str, str, int] | None:
+        """Keep the original checkpoint until the editor changes scene, poller or event sequence."""
+        observed = self._observe()
+        if not _same_history(self.session, observed):
+            self.session = observed
+            self.log_key = None
+            if observed is not None:
+                try:
+                    with _open_regular(self.path) as handle:
+                        self._checkpoint_log(handle, os.fstat(handle.fileno()))
+                except OSError:
+                    pass  # The log stays withheld until a regular file can be checkpointed.
+        return observed
+
+    def events(self, read: Callable, limit: int, since: int) -> str:
+        """Serve only events after the checkpoint, discarding replies across a scene change."""
+        if not self.lock.acquire(timeout=HISTORY_TIMEOUT):
+            return HISTORY_UNAVAILABLE
+        try:
+            observed = self._observe_session()
+            if observed is None or self.session is None:
+                return HISTORY_UNAVAILABLE
+            result = read(limit=limit, since=max(since, self.session[2]), clear=False)
+            if _same_history(observed, self._observe()):
+                return result
+            self.session = None
+            return HISTORY_UNAVAILABLE
+        finally:
+            self.lock.release()
+
+    def read_log(self, lines: int = 60, mode: str = "new") -> str:
+        """Serve complete log lines appended in the verified scene session."""
+        if not self.lock.acquire(timeout=HISTORY_TIMEOUT):
+            return HISTORY_UNAVAILABLE
+        try:
+            observed = self._observe_session()
+            if observed is None:
+                return HISTORY_UNAVAILABLE
+            with _open_regular(self.path) as handle:
+                data = self._log_data(handle)
+            if data is None:
+                return HISTORY_UNAVAILABLE
+            if not _same_history(observed, self._observe()):
+                self.session = None
+                return HISTORY_UNAVAILABLE
+            return self._format_log(data, max(0, lines), mode)
+        except OSError:
+            self.log_key = None
+            return HISTORY_UNAVAILABLE
+        finally:
+            self.lock.release()
+
+    def _log_data(self, handle: BinaryIO) -> bytes | None:
+        """Read a bounded suffix of the checkpointed log, refusing an unverified boundary."""
+        info = os.fstat(handle.fileno())
+        key = (info.st_dev, info.st_ino)
+        suffix_size = info.st_size - self.log_start
+        handle.seek(self.log_start - len(self.log_anchor))
+        if (key != self.log_key or not 0 <= suffix_size <= HISTORY_LOG_MAX
+                or handle.read(len(self.log_anchor)) != self.log_anchor):
+            self._checkpoint_log(handle, info)
+            return None
+        suffix = handle.read(suffix_size)
+        if len(suffix) != suffix_size or SCENE_OPEN_RECORD in suffix:
+            return None
+        if self.log_anchor and not self.log_anchor.endswith(b"\n"):
+            suffix = suffix.partition(b"\n")[2]
+        end = suffix.rfind(b"\n") + 1
+        return suffix[:end]
+
+    def _format_log(self, data: bytes, lines: int, mode: str) -> str:
+        """Apply the upstream tail, errors and incremental modes within the scoped suffix."""
+        offset = None
+        if mode not in ("tail", "errors"):
+            offset = self.cursor
+            self.cursor = len(data)
+            if offset is not None:
+                data = data[offset:]
+        rows = data.decode("utf-8", errors="replace").splitlines()
+        shown = min(lines, len(rows))
+        if mode == "errors":
+            rows = [row for row in rows if LOG_ERRORS.search(row)]
+            head = f"{len(rows)} error/warning line(s) in the log; showing last {min(lines, len(rows))}"
+        elif mode == "tail":
+            head = f"last {shown} of {len(rows)} log lines"
+        elif offset is None:
+            head = f"(first read) last {shown} log lines"
+        else:
+            head = f"{len(rows)} new log line(s) since last read"
+            if shown < len(rows):
+                head += f" (showing last {shown})"
+        return head + (":\n" + "\n".join(rows[-lines:]) if rows and lines else ".")
+
+
+def _same_history(previous: tuple[str, str, int] | None, current: tuple[str, str, int] | None) -> bool:
+    """Compare scene, poller and open sequence, allowing the open event to age out."""
+    if previous is None or current is None or previous[1] != current[1] or previous[2] > current[2]:
+        return False
+    old_poller, _, old_open = previous[0].rpartition(":")
+    new_poller, _, new_open = current[0].rpartition(":")
+    return old_poller == new_poller and new_open in ("0", old_open)
+
+
 def _serialised_log(log_fn: Callable) -> Callable:
     """Wrap read_log so stateful cursor calls (modes other than tail and errors) hold one lock."""
     log_lock = threading.Lock()
@@ -782,14 +1037,21 @@ def _serialised_log(log_fn: Callable) -> Callable:
         """Call upstream read_log; hold log_lock across mode='new' cursor reads and updates."""
         if mode in ("tail", "errors"):
             return log_fn(lines=lines, mode=mode)
-        with log_lock:
+        if not log_lock.acquire(timeout=HISTORY_TIMEOUT):
+            return HISTORY_UNAVAILABLE
+        try:
             return log_fn(lines=lines, mode=mode)
+        finally:
+            log_lock.release()
 
     read_log.__doc__ = (log_fn.__doc__ or "") + LOG_NOTE
     return read_log
 
 
-def narrow(tools: dict[str, Callable], *, shot_lock: Path, wait_s: float = MAILBOX_WAIT_S) -> dict[str, Callable]:
+def narrow(
+    tools: dict[str, Callable], *, shot_lock: Path, wait_s: float = MAILBOX_WAIT_S,
+    history: SceneHistory | None = None, shutdown: Shutdown | None = None
+) -> dict[str, Callable]:
     """Pin viewport_screenshot to render mode, get_events to clear=False, terrain_stats step >= 0.5, and lock read_log."""
     shot, events, terrain = tools["viewport_screenshot"], tools["get_events"], tools["terrain_stats"]
 
@@ -797,7 +1059,7 @@ def narrow(tools: dict[str, Callable], *, shot_lock: Path, wait_s: float = MAILB
         """Call the upstream screenshot in render mode under the screenshot lock; the upstream text replaces this."""
         stack = contextlib.ExitStack()
         try:
-            stack.enter_context(exclusive_lock(shot_lock, wait_s))
+            stack.enter_context(exclusive_lock(shot_lock, wait_s, sleep=shutdown.sleep if shutdown else time.sleep))
         except LockBusy as exc:
             return SHOT_BUSY + str(exc)
         except OSError as exc:
@@ -809,6 +1071,8 @@ def narrow(tools: dict[str, Callable], *, shot_lock: Path, wait_s: float = MAILB
         """Call the upstream event read with clear=False; a limit that is no int of 0 or more is refused."""
         if _bad_limit(limit):
             return EVENTS_LIMIT_ERR
+        if history is not None:
+            return history.events(events, limit, since)
         return events(limit=limit, since=since, clear=False)
 
     def terrain_stats(spline: str, step: float = 2.0):
@@ -825,7 +1089,7 @@ def narrow(tools: dict[str, Callable], *, shot_lock: Path, wait_s: float = MAILB
         "viewport_screenshot": viewport_screenshot,
         "get_events": get_events,
         "terrain_stats": terrain_stats,
-        "read_log": _serialised_log(tools["read_log"]),
+        "read_log": history.read_log if history is not None else _serialised_log(tools["read_log"]),
     }
 
 
@@ -882,10 +1146,14 @@ def guard_actions(
     return out
 
 
-def build(tools: dict[str, Callable], prefix, home: Path, root: Path, *, shot_lock: Path) -> dict[str, Callable]:
+def build(
+    tools: dict[str, Callable], prefix, home: Path, root: Path, *, shot_lock: Path,
+    history: SceneHistory | None = None, shutdown: Shutdown | None = None
+) -> dict[str, Callable]:
     """Compose narrow -> guard_actions -> masked (masking outermost) over every tool."""
     home_re = home_pattern(home)
-    guarded = guard_actions(narrow(tools, shot_lock=shot_lock), ACTIONS, prefix, home, root)
+    narrowed = narrow(tools, shot_lock=shot_lock, history=history, shutdown=shutdown)
+    guarded = guard_actions(narrowed, ACTIONS, prefix, home, root)
     return {name: masked(fn, home_re) for name, fn in guarded.items()}
 
 
@@ -987,6 +1255,14 @@ def masking_server(base: type, home_re: re.Pattern[str]) -> type:
                 text = f"Error executing tool {name}: {detail}" if detail is not None else str(exc)
                 raise RuntimeError(mask(text, home_re)) from None
 
+        async def get_prompt(self, name, arguments=None):
+            """Reject the unused prompt method with a fixed, input-free message."""
+            raise ValueError("This server serves no prompts")
+
+        async def read_resource(self, uri):
+            """Reject the unused resource method with a fixed, input-free message."""
+            raise ValueError("This server serves no resources")
+
     return MaskingServer
 
 
@@ -1061,45 +1337,57 @@ def _set_editor_env(appdata: Path, game: Path | None) -> None:
         os.environ["GE_GAME_DIR"] = str(game)
 
 
+def _server_tools(
+    appdata: Path, home: Path, helpers: bytes, shutdown: Shutdown
+) -> tuple[dict[str, Callable], set[str]]:
+    """Load the pin and compose the production mailbox, scene and history guards."""
+    tools, _ = load_tools(CHECKOUT, ALLOW)
+    prefix, lock = find_prefix(appdata), appdata / MAILBOX_LOCK
+    original = upstream_bridge(CHECKOUT)
+    mailbox = mailbox_tools(tools, original)
+    patch_helpers(helpers)
+    patch_reply_wait(original, shutdown)
+    patch_reply_wait(tools["viewport_screenshot"], shutdown)
+    serialized = mailbox_bridge(original, lock, shutdown=shutdown)
+    hooked = scene_bridge(shot_bridge(serialized, appdata, prefix), prefix, home, ROOT)
+    patch_bridges(original, lambda _original: hooked)
+    history = SceneHistory(serialized, appdata, prefix, home, ROOT)
+    built = build(tools, prefix, home, ROOT, shot_lock=appdata / SHOT_LOCK, history=history, shutdown=shutdown)
+    return built, mailbox | {"read_log"}
+
+
 def main() -> int:
     """Check env and pin, load the allow-listed tools, serve them over stdio."""
     home = Path.home()
     try:
         appdata, game = require_env(os.environ)
-        pinlib.verify_tree(CHECKOUT, pinlib.load_pin(HERE / "pin.json"))
+        pin = pinlib.load_pin(HERE / "pin.json")
+        pinlib.verify_tree(CHECKOUT, pin)
+        helpers = helper_snapshot(CHECKOUT, pin)
     except (LaunchError, pinlib.PinError) as exc:
         return _fail(exc, home)
     _set_editor_env(appdata, game)
     from mcp.server.fastmcp import FastMCP
     from mcp.types import ToolAnnotations
 
-    with source_only_imports():
-        executor = concurrent.futures.ThreadPoolExecutor(
-            max_workers=TOOL_WORKERS, thread_name_prefix="ge-mcp-tool"
-        )
-        try:
+    shutdown = Shutdown()
+    try:
+        with source_only_imports():
+            executor = concurrent.futures.ThreadPoolExecutor(
+                max_workers=TOOL_WORKERS, thread_name_prefix="ge-mcp-tool"
+            )
             try:
-                tools, _ = load_tools(CHECKOUT, ALLOW)
-                prefix, lock = find_prefix(appdata), appdata / MAILBOX_LOCK
-                original = upstream_bridge(CHECKOUT)
-                mailbox = mailbox_tools(tools, original)
-                patch_bridges(
-                    original,
-                    lambda original: scene_bridge(
-                        shot_bridge(mailbox_bridge(original, lock), appdata, prefix), prefix, home, ROOT
-                    ),
-                )
+                built, mailbox = _server_tools(appdata, home, helpers, shutdown)
                 server = masking_server(FastMCP, home_pattern(home))("ge-mcp")
                 read_only = dict(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
                 hints = ToolAnnotations(**read_only, idempotentHint=True)
                 log_hints = ToolAnnotations(**read_only, idempotentHint=False)
-                built = build(tools, prefix, home, ROOT, shot_lock=appdata / SHOT_LOCK)
                 register(server, async_tools(built, executor, mailbox), hints, log_hints)
-            except LaunchError as exc:
-                return _fail(exc, home)
-            server.run(transport="stdio")
-        finally:
-            executor.shutdown(wait=False, cancel_futures=True)
+                server.run(transport="stdio")
+            finally:
+                shutdown.join(executor)
+    except LaunchError as exc:
+        return _fail(exc, home)
     return 0
 
 

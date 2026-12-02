@@ -142,6 +142,9 @@ class Fixture(unittest.TestCase):
             ("git", "rev-parse", "HEAD"): (0, head + "\n", ""),
             ("git", "rev-parse", "--show-toplevel"): (0, str(self.checkout) + "\n", ""),
             ("git", "ls-files", "-z"): (0, listing(sorted(FILES) if names is None else names), ""),
+            ("git", "ls-files", "--eol", "-z"): (
+                0, listing(f"i/lf w/crlf attr/-text\t{rel}" for rel in FILES), ""
+            ),
             ("git", "ls-tree"): (0, tree_listing(), ""),
         }
         for body in FILES.values():
@@ -254,7 +257,7 @@ class Positive(Fixture):
         self.assertEqual(probe.parse_call("get_events", '{"a":-0.0}', probe.launch.ALLOW), {"a": -0.0})
 
 
-def fake_client(tools, result=None, hang=False):
+def fake_client(tools, result=None, hang=False, cursor=None):
     """Build (session class, params class, stdio_client) stand-ins for the mcp client."""
     calls = []
 
@@ -276,7 +279,7 @@ def fake_client(tools, result=None, hang=False):
 
         async def list_tools(self):
             """Return the scripted tool listing."""
-            return types.SimpleNamespace(tools=tools)
+            return types.SimpleNamespace(tools=tools, nextCursor=cursor)
 
         async def call_tool(self, name, arguments):
             """Record the call and return the scripted result."""
@@ -325,6 +328,17 @@ class ProbeSession(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertFalse(report["ok"])
         self.assertIn("extra tool run_lua", report["problems"])
+
+    def test_paginated_listing_refuses_even_exact_first_page(self) -> None:
+        """A continuation cursor, including the empty string, blocks the tool call."""
+        for cursor in ("next-page", ""):
+            with self.subTest(cursor=cursor):
+                client, calls = fake_client([tool(name) for name in ALLOW], cursor=cursor)
+                report = probe.run_probe(client, "ping_editor", {}, 5)
+                self.assertEqual(report["tools"], ALLOW)
+                self.assertEqual(report["problems"], ["tool listing is paginated"])
+                self.assertFalse(report["ok"])
+                self.assertEqual(calls, [])
 
     def test_tool_error_is_not_ok(self) -> None:
         """A tool result flagged isError with neutral text sets ok False, is_error True and result_failed False."""
@@ -1206,22 +1220,24 @@ class Boundary(Fixture):
 
 
 class LineEndings(unittest.TestCase):
-    """Real git under a global core.autocrlf=true: the fetched checkout keeps the pinned bytes."""
+    """Local Git fixtures exercise the byte policy with checkout conversion enabled."""
 
     def setUp(self) -> None:
-        """Build a local LF upstream, a pin over it and a git config that converts line endings."""
+        """Build a local upstream with pinned LF text and a PNG-like binary blob."""
         if shutil.which("git") is None:
             self.skipTest("no git on PATH: the line-ending check needs a real git")
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         base = pathlib.Path(tmp.name).resolve()
-        (base / "gitconfig").write_bytes(b"[core]\n\tautocrlf = true\n")
         self.env = {"PATH": os.environ.get("PATH", ""), "HOME": str(base),
-                    "GIT_CONFIG_GLOBAL": str(base / "gitconfig"), "GIT_CONFIG_NOSYSTEM": "1"}
+                    "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
         self.upstream = base / "upstream"
         for rel, body in FILES.items():
             (self.upstream / rel).parent.mkdir(parents=True, exist_ok=True)
             (self.upstream / rel).write_bytes(body.encode("utf-8"))
+        self.binary_rel = "demo.png"
+        self.binary = b"\x89PNG\r\n\x1a\n\x00fixture"
+        (self.upstream / self.binary_rel).write_bytes(self.binary)
         self.git(["init", "-q", "-b", "main"], self.upstream)
         self.git(["add", "-A"], self.upstream)
         self.git(["-c", "user.name=fae-test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
@@ -1229,6 +1245,10 @@ class LineEndings(unittest.TestCase):
         self.root = base / "root"
         (self.root / "tools" / "ge_mcp").mkdir(parents=True)
         pin = make_pin(self.upstream)
+        pin["files"][self.binary_rel] = {
+            "sha256": hashlib.sha256(self.binary).hexdigest(), "size": len(self.binary)
+        }
+        pin["files"] = dict(sorted(pin["files"].items()))
         pin["commit"] = self.git(["rev-parse", "HEAD"], self.upstream).strip()
         self.repo = pin["repo"]
         (self.root / "tools" / "ge_mcp" / "pin.json").write_text(json.dumps(pin, indent=2) + "\n", encoding="utf-8")
@@ -1244,6 +1264,8 @@ class LineEndings(unittest.TestCase):
         if argv[0] == "uv":
             return (0, "", "")
         argv = [str(self.upstream) if word == self.repo else word for word in argv]
+        if argv[1] == "clone":
+            argv[2:2] = ["-c", "core.autocrlf=true"]
         real_run = subprocess.run
 
         def isolated_run(argv, **kwargs):
@@ -1268,6 +1290,32 @@ class LineEndings(unittest.TestCase):
             fetch.cmd_fetch(self.root, self.runner)
         self.assertEqual(list(fetch.checkout_dir(self.root).parent.iterdir()), [])
 
+    def test_fresh_clone_publishes_only_after_checkout_and_verification(self) -> None:
+        """Interrupt during checkout and immediately after publish, then verify the published worktree."""
+        checkout = fetch.checkout_dir(self.root)
+
+        def interrupted_checkout(argv, cwd, timeout):
+            """Interrupt before Git checks out the worktree."""
+            if argv[:2] == ["git", "checkout"]:
+                raise KeyboardInterrupt
+            return self.runner(argv, cwd, timeout)
+
+        with self.assertRaises(KeyboardInterrupt):
+            fetch.cmd_fetch(self.root, interrupted_checkout)
+        self.assertFalse(checkout.exists())
+        self.assertEqual(list(checkout.parent.iterdir()), [])
+
+        rename = os.rename
+
+        def interrupted_publish(source, target):
+            """Interrupt at the first possible moment after the atomic rename."""
+            rename(source, target)
+            raise KeyboardInterrupt
+
+        with mock.patch.object(fetch.os, "rename", side_effect=interrupted_publish), self.assertRaises(KeyboardInterrupt):
+            fetch.cmd_fetch(self.root, self.runner)
+        fetch.cmd_check(self.root, self.runner)
+
     def test_real_pin_clean_and_dirty(self) -> None:
         """Real git: a clean checkout re-pins to the same pin; an edit or a staged file is refused."""
         fetch.cmd_fetch(self.root, self.runner)
@@ -1288,7 +1336,7 @@ class LineEndings(unittest.TestCase):
         """A cache an earlier fetch checked out with CRLF is rematerialized once, named on stderr, and then passes."""
         checkout = fetch.checkout_dir(self.root)
         checkout.parent.mkdir(parents=True)
-        self.git(["clone", "-q", str(self.upstream), str(checkout)], self.root)
+        self.git(["clone", "-q", "-c", "core.autocrlf=true", str(self.upstream), str(checkout)], self.root)
         self.assertIn(b"\r\n", (checkout / "LICENSE").read_bytes())
         fetch.venv_dir(self.root).mkdir(parents=True)
         err = io.StringIO()
@@ -1298,6 +1346,16 @@ class LineEndings(unittest.TestCase):
         self.assertIn("rematerializing", err.getvalue())
         self.assertEqual((checkout / "LICENSE").read_bytes(), FILES["LICENSE"].encode("utf-8"))
         fetch.cmd_check(self.root, self.runner)
+
+    def test_binary_cr_removal_is_a_local_edit(self) -> None:
+        """Removing a CR from a binary payload refuses fetch and preserves the edit."""
+        fetch.cmd_fetch(self.root, self.runner)
+        path = fetch.checkout_dir(self.root) / self.binary_rel
+        edited = self.binary.replace(b"\r\n", b"\n", 1)
+        path.write_bytes(edited)
+        with self.assertRaisesRegex(fetch.FetchError, "local edits.*demo.png"):
+            fetch.cmd_fetch(self.root, self.runner)
+        self.assertEqual(path.read_bytes(), edited)
 
     def test_dirty_tracked_bytes_are_refused_and_preserved(self) -> None:
         """A letter edit or missing final LF is named and preserved before any command that changes the checkout."""
@@ -1345,7 +1403,7 @@ class LineEndings(unittest.TestCase):
         commit = self.git(["rev-parse", "HEAD"], checkout).strip()
         pin = fetch.read_pin(self.root)
         result = fetch.build_pin(checkout, pin, pin["tag"], commit, pin["reviewed"], self.runner)
-        self.assertEqual(set(result["files"]), set(FILES) | {name})
+        self.assertEqual(set(result["files"]), set(FILES) | {self.binary_rel, name})
         self.assertEqual(result["files"][name], {"sha256": hashlib.sha256(contents).hexdigest(), "size": 2})
 
 

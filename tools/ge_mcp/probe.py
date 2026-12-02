@@ -144,6 +144,8 @@ async def _session(client: tuple, call: str | None, arguments: dict, report: dic
         tools = [(tool.name, _hint(tool)) for tool in listing.tools]
         report["tools"] = sorted(name for name, _ in tools)
         report["problems"] = check_listing(tools, launch.ALLOW)
+        if listing.nextCursor is not None:
+            report["problems"].append("tool listing is paginated")
         if report["problems"] or call is None:
             return
         result = await session.call_tool(call, arguments)

@@ -83,6 +83,16 @@ READ_SCENE = '''
 # A helper module that binds its own bridge name, like upstream helpers.py:
 # tool groups reach the mailbox through it without importing bridge.
 HELPERS = '''from .bridge import bridge, DEFAULT_TIMEOUT
+from pathlib import Path
+
+HELPERS_PATH = Path(__file__).resolve().parent.parent / "lua" / "ge_mcp_helpers.lua"
+
+
+def inject_helpers():
+    """Mirror the pinned helper's two path calls and return the recorded bridge reply."""
+    if not HELPERS_PATH.is_file():
+        return "missing"
+    return bridge(HELPERS_PATH.read_text(encoding="utf-8"))
 
 
 def call_helper(name, arg):
@@ -201,6 +211,8 @@ def write_tree(base: pathlib.Path, groups: dict[str, str]) -> pathlib.Path:
     (src / "ge_mcp" / "__init__.py").write_text("", encoding="utf-8")
     (src / "ge_mcp" / "bridge.py").write_text(BRIDGE, encoding="utf-8")
     (src / "ge_mcp" / "helpers.py").write_text(HELPERS, encoding="utf-8")
+    (src / "lua").mkdir()
+    (src / launch.HELPERS_REL).write_bytes(b"return 'reviewed helper'\n")
     (tools / "__init__.py").write_text(TOOLS_INIT, encoding="utf-8")
     for group, body in groups.items():
         (tools / f"{group}.py").write_text(body, encoding="utf-8")
@@ -774,14 +786,44 @@ class Positive(Fixture):
         self.assertEqual(wrapped('return "pong"'), {"ok": True, "result": "pong"})
         self.assertEqual(self.stub().CALLS, ['return "pong"'])
 
-    def test_main_composes_scene_shot_and_mailbox_bridges(self) -> None:
-        """main patches ge_mcp.bridge with scene_bridge -> shot_bridge -> mailbox_bridge."""
+    def _check_live_bridge(self) -> None:
+        """Exercise bridge composition and injection after a live checkout edit."""
+        hooked = sys.modules["ge_mcp.bridge"].bridge
+        host_shot = str(self.appdata / "mcp_shot.png").replace("\\", "/")
+        lua = f'renderScreenshot("{host_shot}", 64, 64, 1.0, "srgb")'
+        self.assertEqual(hooked(lua), {"ok": True, "result": "pong"})
+        self.assertEqual(self.stub().CALLS[-1],
+                         'renderScreenshot("C:/users/steamuser/AppData/Local/GE/mcp_shot.png", 64, 64, 1.0, "srgb")')
+        lock = self.appdata / launch.MAILBOX_LOCK
+        self.assertTrue(lock.is_file())
+        helper_file = self.src / launch.HELPERS_REL
+        verified = helper_file.read_bytes()
+        helper_file.write_bytes(b"return 'changed helper'\n")
+        helpers = sys.modules["ge_mcp.helpers"]
+        self.assertTrue(helpers.inject_helpers()["ok"])
+        self.assertEqual(self.stub().CALLS[-1].encode(), verified)
+        lock.unlink()
+        lock.mkdir()
+        self.assertEqual(hooked(lua), {"ok": False, "result": launch.MAILBOX_LOCK_ERR + "IsADirectoryError"})
+
+    def test_helper_snapshot_refuses_edit_after_tree_verification(self) -> None:
+        """A same-size helper edit between tree verification and snapshot capture is refused."""
+        pin = fixture_pin(self.src)
+        pinlib.verify_tree(self.src, pin)
+        helper = self.src / launch.HELPERS_REL
+        helper.write_bytes(helper.read_bytes().replace(b"reviewed", b"modified"))
+        with self.assertRaisesRegex(launch.LaunchError, "helper changed during startup"):
+            launch.helper_snapshot(self.src, pin)
+
+    def test_main_composes_bridges_and_keeps_verified_helper(self) -> None:
+        """Main installs the guarded bridge and injects its verified Lua snapshot."""
         pin_path = self.base / "pin.json"
         pin_path.write_text(json.dumps(fixture_pin(self.src)), encoding="utf-8")
         fake_mcp, fake_server_mod = types.ModuleType("mcp"), types.ModuleType("mcp.server")
         fake_fastmcp_mod, fake_types_mod = types.ModuleType("mcp.server.fastmcp"), types.ModuleType("mcp.types")
         runs: list[str] = []
         created: list[FakeServer] = []
+        check_live_bridge = self._check_live_bridge
 
         class StubMCP(FakeServer):
             """Stand in for FastMCP in launch.main without stdio."""
@@ -795,6 +837,7 @@ class Positive(Fixture):
                 """Verify async registration while executor is live, then record transport."""
                 tools_by_name = {name: fn for name, _, fn in self.calls}
                 self.test_out = asyncio.run(tools_by_name["get_selection"]())
+                check_live_bridge()
                 runs.append(transport)
 
         fake_fastmcp_mod.FastMCP = StubMCP
@@ -807,19 +850,6 @@ class Positive(Fixture):
                 mock.patch.object(launch, "ROOT", self.root), \
                 mock.patch.object(launch.Path, "home", return_value=self.home):
             self.assertEqual(launch.main(), 0)
-            hooked = sys.modules["ge_mcp.bridge"].bridge
-            host_shot = str(self.appdata / "mcp_shot.png").replace("\\", "/")
-            lua = f'renderScreenshot("{host_shot}", 64, 64, 1.0, "srgb")'
-            self.assertEqual(hooked(lua), {"ok": True, "result": "pong"})
-            self.assertEqual(
-                self.stub().CALLS[-1],
-                'renderScreenshot("C:/users/steamuser/AppData/Local/GE/mcp_shot.png", 64, 64, 1.0, "srgb")',
-            )
-            lock = self.appdata / launch.MAILBOX_LOCK
-            self.assertTrue(lock.is_file())
-            lock.unlink()
-            lock.mkdir()
-            self.assertEqual(hooked(lua), {"ok": False, "result": launch.MAILBOX_LOCK_ERR + "IsADirectoryError"})
         self.assertEqual(runs, ["stdio"])
         self.assertEqual(len(created), 1)
         self.assertIsNot(type(created[0]), StubMCP)
@@ -831,6 +861,152 @@ class Positive(Fixture):
                                      "openWorldHint": False, "idempotentHint": name != "read_log"})
         with self.assertRaises(RuntimeError):
             asyncio.run(created[0].calls[0][2]())
+
+    def test_histories_start_at_a_verified_scene_checkpoint(self) -> None:
+        """A new scene or a same-path reopen hides earlier events and log lines."""
+        scene = self.root / "scenes" / "map.i3d"
+        state = {"scene": self.z_form(scene), "generation": "1", "seq": 10, "opened": 1}
+        log = self.appdata / launch.HISTORY_LOG
+        log.write_bytes(b"old warning\n")
+        rows = [(10, "old event")]
+
+        def bridge(code, *, timeout):
+            """Answer the fixed history query with the foreground scene and poller generation."""
+            self.assertEqual((code, timeout), (launch.HISTORY_CODE, launch.HISTORY_TIMEOUT))
+            payload = f"function:{state['generation']}\ntable:1:{state['opened']}\n{state['seq']}\n{state['scene']}"
+            return {"ok": True, "result": payload}
+
+        def get_events(limit=50, since=0, clear=False):
+            """Model the pinned strictly-newer event sequence filter."""
+            self.assertFalse(clear)
+            eligible = [text for seq, text in rows if seq > since]
+            return "\n".join(eligible[-limit:] if limit else [])
+
+        def read_log(lines=60, mode="new"):
+            """Model an upstream log read that includes all sessions."""
+            return "\n".join(log.read_text(encoding="utf-8").splitlines()[-lines:])
+
+        tools, _ = self.load()
+        history = launch.SceneHistory(bridge, self.appdata, self.prefix, self.home, self.root)
+        built = launch.build({**tools, "get_events": get_events, "read_log": read_log}, self.prefix, self.home, self.root,
+                             shot_lock=self.shot_lock, history=history)
+        with self.subTest(history="events"):
+            self.assertNotIn("old event", built["get_events"]())
+        with self.subTest(history="log"):
+            self.assertNotIn("old warning", built["read_log"](mode="tail"))
+        with log.open("ab") as handle:
+            handle.write(b"new warning\n")
+        rows.append((11, "new event"))
+        state["seq"] = 11
+        self.assertEqual(built["get_events"](), "new event")
+        for mode in ("new", "tail", "errors"):
+            result = built["read_log"](mode=mode)
+            self.assertIn("new warning", result)
+            self.assertNotIn("old warning", result)
+        self.assertNotIn("new warning", built["read_log"]())
+        state["opened"] = 0
+        self.assertEqual(built["get_events"](), "new event")
+        state["opened"] = 11
+        self.assertNotIn("new event", built["get_events"]())
+        self.assertNotIn("new warning", built["read_log"](mode="tail"))
+        state["scene"] = self.z_form(self.base / "foreign.i3d")
+        self.assertEqual(built["get_events"](), launch.HISTORY_UNAVAILABLE)
+        self.assertEqual(built["read_log"](), launch.HISTORY_UNAVAILABLE)
+
+    def test_log_checkpoint_withholds_rotated_log_and_partial_prior_line(self) -> None:
+        """A prior line's suffix and a replacement log are hidden until new lines arrive."""
+        scene = self.z_form(self.root / "scenes" / "map.i3d")
+        payload = {"ok": True, "result": f"function:1\ntable:1:0\n0\n{scene}"}
+        history = launch.SceneHistory(mock.Mock(return_value=payload), self.appdata, self.prefix, self.home, self.root)
+        log = self.appdata / launch.HISTORY_LOG
+        log.write_bytes(b"partial prior")
+        self.assertNotIn("partial prior", history.read_log(mode="tail"))
+        with log.open("ab") as handle:
+            handle.write(b" hidden suffix\nvisible current\n")
+        first = history.read_log(mode="tail")
+        self.assertNotIn("hidden suffix", first)
+        self.assertIn("visible current", first)
+        log.rename(log.with_suffix(".old"))
+        log.write_bytes(b"unknown log\n")
+        self.assertEqual(history.read_log(mode="tail"), launch.HISTORY_UNAVAILABLE)
+        with log.open("ab") as handle:
+            handle.write(b"visible replacement\n")
+        after = history.read_log(mode="tail")
+        self.assertNotIn("unknown log", after)
+        self.assertIn("visible replacement", after)
+
+    def test_shutdown_interrupts_pinned_mailbox_and_joins_worker(self) -> None:
+        """An unanswered 600-second pinned reply releases the mailbox before shutdown returns."""
+        self.pinned_bridge_path()
+        shutdown = launch.Shutdown()
+        entered, can_exit = threading.Event(), threading.Event()
+        sleep, join = shutdown.sleep, threading.Thread.join
+
+        def observe_sleep(seconds):
+            """Hold the interrupted worker until the supervisor actually starts its bounded join."""
+            entered.set()
+            try:
+                sleep(seconds)
+            finally:
+                if shutdown.event.is_set():
+                    can_exit.wait(timeout=2)
+
+        def observe_join(thread, timeout=None):
+            """Release the worker when the shutdown supervisor begins its bounded join."""
+            if thread.daemon and timeout == launch.SHUTDOWN_WAIT_S:
+                can_exit.set()
+            return join(thread, timeout)
+
+        with _editor_environment(GE_APPDATA=str(self.appdata)), launch.source_only_imports():
+            original = launch.upstream_bridge(launch.CHECKOUT)
+        path = self.appdata / launch.MAILBOX_LOCK
+        with mock.patch.object(shutdown, "sleep", side_effect=observe_sleep):
+            launch.patch_reply_wait(original, shutdown)
+            bridge = launch.mailbox_bridge(original, path, shutdown=shutdown)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            worker = executor.submit(bridge, "return 1", timeout=600)
+            try:
+                self.assertTrue(entered.wait(2))
+                self.assertTrue((self.appdata / launch.MAILBOX_REQUEST).exists())
+                with self.assertRaises(launch.LockBusy), launch.exclusive_lock(path, 0):
+                    self.fail("worker did not hold the mailbox")
+                with mock.patch.object(threading.Thread, "join", new=observe_join):
+                    shutdown.join(executor)
+                self.assertTrue(worker.done(), "shutdown returned before its mailbox worker finished")
+                with self.assertRaisesRegex(launch.LaunchError, "interrupted"):
+                    worker.result(timeout=0)
+                with launch.exclusive_lock(path, 0):
+                    self.assertTrue(path.is_file())
+            finally:
+                shutdown.event.set()
+                can_exit.set()
+
+    def test_shutdown_interrupts_mailbox_lock_wait(self) -> None:
+        """Shutdown stops a second worker waiting for a held mailbox without sending Lua."""
+        shutdown = launch.Shutdown()
+        entered = threading.Event()
+        sleep = shutdown.sleep
+
+        def observe_sleep(seconds):
+            """Signal that the worker reached the held lock's poll wait."""
+            entered.set()
+            sleep(seconds)
+
+        original = mock.Mock()
+        path = self.appdata / launch.MAILBOX_LOCK
+        with mock.patch.object(shutdown, "sleep", side_effect=observe_sleep):
+            bridge = launch.mailbox_bridge(original, path, shutdown=shutdown, wait_s=10)
+        with launch.exclusive_lock(path, 0), concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            worker = executor.submit(bridge, "return 1")
+            try:
+                self.assertTrue(entered.wait(2))
+                shutdown.join(executor)
+                self.assertTrue(worker.done())
+                with self.assertRaisesRegex(launch.LaunchError, "interrupted"):
+                    worker.result(timeout=0)
+            finally:
+                shutdown.event.set()
+        original.assert_not_called()
 
     def test_mask_json_steam_id_int(self) -> None:
         """mask_json masks SteamID64 ints at top level, in lists and in nested dicts, leaving other values as is."""
@@ -997,7 +1173,7 @@ class Positive(Fixture):
         def slow(count: int, flag: bool = False) -> tuple[int, int, bool, bool]:
             """Signal entry, wait on gate, and return thread id and arguments."""
             entered.set()
-            woke = gate.wait(timeout=1.5)
+            woke = gate.wait()
             return (threading.get_ident(), count, flag, woke)
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
@@ -1010,11 +1186,13 @@ class Positive(Fixture):
             async def run_offload() -> tuple[int, tuple[int, int, bool, bool], bool]:
                 """Run slow concurrently with a fast coroutine on the event loop."""
                 task = asyncio.create_task(adapted["slow"](7, flag=True))
-                self.assertTrue(await _await_event(entered, 200))
-                self.assertFalse(task.done())
-                side_done = await asyncio.sleep(0, result=True)
-                self.assertFalse(task.done())
-                gate.set()
+                try:
+                    self.assertTrue(await _await_event(entered, 200))
+                    self.assertFalse(task.done())
+                    side_done = await asyncio.sleep(0, result=True)
+                    self.assertFalse(task.done())
+                finally:
+                    gate.set()
                 result = await asyncio.wait_for(task, timeout=5.0)
                 return (threading.get_ident(), result, side_done)
 
@@ -2102,11 +2280,18 @@ class Boundary(Fixture):
         self.assertEqual(guarded["audit_ops"](), "audit_ops action=scene")
         self.assertEqual(guarded["traffic_ops"](), "traffic_ops action=validate node=traffsplines")
 
-    def test_scene_with_whitespace_converts(self) -> None:
-        """A scene reply with surrounding whitespace still converts."""
+    def test_scene_bridge_refuses_ambiguous_whitespace(self) -> None:
+        """Padded replies and aliases whose resolved path ends in whitespace are refused."""
         tools = self.hooked()
         scene = self.root / "scenes" / "map.i3d"
-        self.stub().SCENE = "  " + self.z_form(scene) + "\n"
+        alias = scene.with_name("alias.i3d")
+        scene.write_bytes(b"<normal/>")
+        alias.symlink_to(scene.with_name("map.i3d "))
+        for raw in (" " + self.z_form(scene), self.z_form(scene) + " ", self.z_form(alias)):
+            with self.subTest(raw=raw):
+                self.stub().SCENE = raw
+                self.assertEqual(tools["i3d_query"](".//Shape"), NO_SCENE + launch.OUTSIDE)
+        self.stub().SCENE = self.z_form(scene)
         self.assertEqual(tools["i3d_query"](".//Shape"), f"scene:{scene}")
 
     def test_guard_wrong_keyword(self) -> None:
@@ -2318,6 +2503,24 @@ def _pinned_mcp_installed() -> bool:
 )
 class PinnedFastMCP(Fixture):
     """Verify async_tools and masking_server against the pinned FastMCP 1.30.0."""
+
+    def test_prompt_and_resource_handlers_return_fixed_errors(self) -> None:
+        """Prompt names and resource URIs never echo an unregistered caller-supplied Steam ID."""
+        from mcp.server.fastmcp import FastMCP
+        from mcp.types import GetPromptRequest, GetPromptRequestParams, ReadResourceRequest, ReadResourceRequestParams
+
+        server = launch.masking_server(FastMCP, launch.home_pattern(self.home))("ge-mcp")
+        requests = (
+            (GetPromptRequest(params=GetPromptRequestParams(name=FAKE_STEAM_ID)), "This server serves no prompts"),
+            (ReadResourceRequest(params=ReadResourceRequestParams(uri=f"file:///{FAKE_STEAM_ID}")),
+             "This server serves no resources"),
+        )
+        for request, expected in requests:
+            with self.subTest(method=request.method), self.assertRaisesRegex(ValueError, expected) as caught:
+                handler = server._mcp_server.request_handlers[type(request)]
+                asyncio.run(handler(request))
+            self.assertEqual(str(caught.exception), expected)
+            self.assertNotIn(FAKE_STEAM_ID, str(caught.exception))
 
     def test_pinned_mailbox_tool_classification(self) -> None:
         """At the pinned revision each registered tool except read_log can reference the bridge."""

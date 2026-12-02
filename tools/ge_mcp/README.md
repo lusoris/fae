@@ -34,9 +34,14 @@ every MCP client, because the server enforces it.
    `.cache/ge-mcp/venv` to the hashed lock [requirements.txt](requirements.txt)
    (`uv pip sync --require-hashes --only-binary :all:`, removing packages the
    lock does not list). It never runs
-   upstream code. The clone lands in a temporary sibling folder and moves
-   into place only when it succeeded, so a failed clone leaves nothing
-   behind (`test_failed_clone_leaves_no_partial`). An existing folder that
+   upstream code. A fresh clone checks out the pinned bytes and verifies the
+   worktree in a temporary sibling folder before publishing `src`
+   (`test_fresh_clone_publishes_only_after_checkout_and_verification`), so a
+   failed clone leaves nothing behind (`test_failed_clone_leaves_no_partial`).
+   Fetch preserves edits to binary files and repairs a text checkout only
+   when Git identifies an LF-to-CRLF conversion
+   (`test_binary_cr_removal_is_a_local_edit`, `test_converted_cache_is_rematerialized`).
+   An existing folder that
    is not the top of its own git checkout is refused with a hint to remove
    it (`test_existing_checkout_must_be_its_own_repository`). An incomplete
    venv is rebuilt with `uv venv --clear --force`
@@ -106,7 +111,7 @@ every MCP client, because the server enforces it.
      moves to `editor_log.fae-prev.txt`, so an armed line from an earlier
      session never counts (`test_start_rotates_the_log`,
      `test_previous_armed_line_does_not_count`). `start` succeeds when the
-     new log shows a `[GE-MCP] bridge armed` line with the update loop
+     new log shows a complete `[GE-MCP] bridge armed` record with a listener ID and the update loop
      playing and the installed scripts still match the pin. It fails early
      when the unit exits (`test_exited_unit_stops_the_wait_early`). A
      failed start stops the unit again and names that outcome
@@ -220,8 +225,9 @@ python3 -I tools/ge_mcp/editor.py stop
 process starts (`test_parse_call_refuses_non_finite_numbers`). It also refuses
 deeply nested `--args` JSON with exit 2 before any process starts
 (`test_parse_call_refuses_deeply_nested_args`). It checks that
-the server lists exactly the allow-list, with `readOnlyHint` true on every
-tool, and prints one JSON report. It keeps the tool list when a call later
+the server lists exactly the allow-list in one page, with `readOnlyHint` true on every
+tool, and prints one JSON report (`test_paginated_listing_refuses_even_exact_first_page`).
+It keeps the tool list when a call later
 times out (`test_timeout_after_listing_keeps_listing`). The upstream tools
 report failures as text, not as MCP errors, so the probe also fails a call
 whose head (start of the text, or after a leading `[OK]` line) opens with
@@ -285,6 +291,8 @@ message only, without the input value, and then masked
 (`test_masking_server_masks_call_tool_error`,
 `test_masking_server_strips_validation_inputs`,
 `test_fastmcp_async_adapter_and_masked_validation`).
+Prompt and resource lookups return fixed errors
+(`test_prompt_and_resource_handlers_return_fixed_errors`).
 The public individual desktop range is `76561197960265728` through
 `76561202255233023`, from `(1 << 56) | (1 << 52) | (1 << 32)` plus a 32-bit
 account ID (`test_steam_id64_public_individual_range_constants`).
@@ -303,7 +311,7 @@ after `userdata`.
 | Tool | Group | Reads | fae guard |
 | :--- | :--- | :--- | :--- |
 | `ping_editor` | core | poller liveness | masked |
-| `get_events` | core | editor event buffer | `clear` forced to `False`, raw `limit` checked before Pydantic coercion so any value that is no JSON int of 0 or more is refused (`test_get_events_fixed_to_no_clear`, `test_negative_event_limit_never_reaches_upstream`, `test_raw_arg_error_refuses_coercible_limit_and_step`, `test_fastmcp_raw_limit_and_step_before_pydantic_coercion`) |
+| `get_events` | core | editor event buffer | scoped to events after the scene checkpoint (`test_histories_start_at_a_verified_scene_checkpoint`), `clear` forced to `False`, raw `limit` checked before Pydantic coercion so any value that is no JSON int of 0 or more is refused (`test_get_events_fixed_to_no_clear`, `test_negative_event_limit_never_reaches_upstream`, `test_raw_arg_error_refuses_coercible_limit_and_step`, `test_fastmcp_raw_limit_and_step_before_pydantic_coercion`) |
 | `get_selection` | nodes | selected scene nodes | masked |
 | `get_scene_tree` | nodes | open scene graph | masked |
 | `find_nodes` | nodes | open scene graph | masked |
@@ -315,7 +323,7 @@ after `userdata`.
 | `i3d_query` | hygiene | the saved scene file | scene-file hook |
 | `traffic_ops` | traffic | traffic splines | actions `list`, `validate` only |
 | `mod_ops` | assets | `modDesc.xml` and its file references | actions `desc`, `validate`, `placeable_validate` only; a given `path` must lie inside the checkout; an empty `path` is refused (`test_empty_mod_path_never_reaches_upstream`), and for `desc` and `validate` the folder's `modDesc.xml` must resolve inside the checkout too (`test_moddesc_symlink_out_of_root_is_refused`) |
-| `read_log` | vision | `editor_log.txt` | masked; `mode="new"` serialised under a process-local lock inside the worker thread (`test_read_log_new_mode_serialised_and_tail_unblocked`, `test_read_log_cancelled_request_keeps_lock_until_worker_returns`) |
+| `read_log` | vision | `editor_log.txt` | complete lines appended after the scene checkpoint (`test_histories_start_at_a_verified_scene_checkpoint`), with a launcher-local cursor for `mode="new"` serialised under a process-local lock inside the worker thread (`test_read_log_new_mode_serialised_and_tail_unblocked`, `test_read_log_cancelled_request_keeps_lock_until_worker_returns`) |
 | `viewport_screenshot` | vision | engine render of the viewport | `mode` forced to `render`, one call at a time across launchers, render target rewritten to its Wine drive path under Proton and refused outside Windows without a Wine prefix (`test_viewport_fixed_to_render`, `test_screenshot_holds_its_lock_for_the_whole_call`, `test_wine_path_and_shot_bridge_rewrite`, `test_shot_bridge_refuses_missing_prefix_off_windows`) |
 
 **Worker threads.** Tools run through `async_tools` on at most `TOOL_WORKERS`
@@ -323,19 +331,32 @@ after `userdata`.
 cross-launcher locks also exclude threads of one launcher
 (`test_async_tools_offload_concurrency_and_cancel_lock`,
 `test_exclusive_lock_excludes_threads_of_one_process`).
+When stdio closes, the launcher interrupts editor lock and reply waits and
+joins the worker pool within a five-second deadline
+(`test_shutdown_interrupts_pinned_mailbox_and_joins_worker`).
+
+**Editor history.** The first history call verifies the foreground fae
+scene through the mailbox and records the current event sequence and log
+offset. Later calls serve entries produced after that checkpoint. Reopening
+a scene establishes a new checkpoint. The launcher withholds history when it
+cannot verify the scene or the log boundary
+(`test_histories_start_at_a_verified_scene_checkpoint`).
 
 **Scene-file hook.** `i3d_query` and `audit_ops` (`file_refs`, `textures`)
 read the saved scene file. They first ask the editor for the scene
 filename. The launcher wraps that query in every group module that holds
 the upstream `bridge` function (`patch_bridges`). It converts the editor's
 Windows path to the host path through the Wine prefix and answers only when
-the file lies inside this checkout. Otherwise the tool gets a refusal
+the resolved file lies inside this checkout and the upstream readers can use
+the path byte for byte. Otherwise the tool gets a refusal
 (`test_scene_inside_root_reaches_tool_as_host_path`,
 `test_scene_hook_refuses_foreign_scenes`). The upstream helper module holds
 its own reference to `bridge`, so the launcher replaces every module
 attribute that is the upstream function, not a fixed list of names
 (`test_patch_bridges_patches_every_bridge_name`,
-`test_helper_path_goes_through_hook`). Action routing is refused before the
+`test_helper_path_goes_through_hook`). Every helper injection uses the Lua
+bytes verified at launcher startup (`test_main_composes_bridges_and_keeps_verified_helper`).
+Action routing is refused before the
 upstream function runs (`test_guard_refusals_never_reach_tool`).
 
 **Mailbox lock.** The editor serves one request file at a time. The

@@ -67,6 +67,10 @@ POLLER_REL = "lua/ge_mcp_poller.lua"
 WRAPPER = HERE / "editor" / "fae_ge_mcp_autoload.lua"
 ARMED = "[GE-MCP] bridge armed"
 PLAYING = "loop playing=true"
+ARMED_RECORD = re.compile(
+    rb"(?:[0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{3})? )?"
+    rb"(?:Info: )?\[GE-MCP\] bridge armed\. listener id=-?[0-9]+  loop playing=(?:true|false|nil)"
+)
 APPDATA_NAME = re.compile(r"^GIANTS Editor 64bit (\d+(?:\.\d+){1,3})$")
 VDF_PATH = re.compile(r'^[ \t]*"path"[ \t]*"([^"\r\n]+)"', re.MULTILINE)
 PASS_ENV = (
@@ -438,151 +442,59 @@ def _open_regular(path: Path, name: str) -> BinaryIO | None:
         raise
 
 
-def armed_lines(log: Path) -> list[str]:
-    """Return the log's armed lines, read in CHUNK pieces; a missing log has none.
+def _armed_record(line: bytes) -> bool:
+    """Match one complete poller record, allowing CRLF framing and known log prefixes."""
+    body = line.removesuffix(b"\r")
+    return len(body) <= MAX_LINE and ARMED_RECORD.fullmatch(body) is not None
 
-    A log past MAX_CHUNKS * CHUNK bytes is refused rather than read without
-    a bound; the next editor.py start moves it aside.
-    """
+
+def _scan_armed(handle: BinaryIO, size: int) -> Iterator[str]:
+    """Scan only the fstat snapshot, retaining a bounded prefix of an unfinished line."""
+    remaining, rest = size, b""
+    cap = MAX_LINE + 2  # one possible CR and one byte that proves overflow
+    for _ in range((size + CHUNK - 1) // CHUNK):
+        chunk = handle.read(min(CHUNK, remaining))
+        if not chunk:
+            break
+        remaining -= len(chunk)
+        *lines, tail = chunk.split(b"\n")
+        if lines:
+            lines[0] = rest + lines[0]
+            for line in lines:
+                if _armed_record(line):
+                    yield line.decode("ascii").removesuffix("\r")
+            rest = tail[:cap]
+        else:
+            rest = (rest + tail)[:cap]
+    if _armed_record(rest):
+        yield rest.decode("ascii").removesuffix("\r")
+
+
+def armed_lines(log: Path) -> list[str]:
+    """Return all complete armed records in the bounded startup log snapshot."""
     opened = _open_regular(log, LOG_NAME)
     if opened is None:
         return []
-    found: list[bytes] = []
-    rest = b""
     with opened as handle:
-        for _ in range(MAX_CHUNKS):
-            chunk = handle.read(CHUNK)
-            if not chunk:
-                break
-            *lines, rest = (rest + chunk).split(b"\n")
-            found += [line for line in lines if ARMED.encode() in line]
-        else:
-            if handle.read(1):
-                raise EditorError(f"editor log is larger than {MAX_CHUNKS * CHUNK} bytes; "
-                                  "the next editor.py start moves it aside")
-    if ARMED.encode() in rest:
-        found.append(rest)
-    return [line.decode("utf-8", errors="replace").strip() for line in found]
-
-
-class _LineScan:
-    """Bounded carry state for the in-progress log line across CHUNK reads."""
-
-    rest: bytes = b""
-    rest_cut: bool = False
-    window: bytes | None = None
-    window_cut: bool = False
-
-
-def _tail_bytes(raw: bytes, clipped: bool) -> bytes:
-    """Keep at most the last MAX_LINE bytes of raw, dropping split UTF-8 continuation bytes."""
-    trimmed = raw.rstrip(b"\r")
-    was_cut = clipped or len(trimmed) > MAX_LINE
-    tail = trimmed[-MAX_LINE:]
-    if was_cut:
-        for _ in range(3):
-            if not tail or not (0x80 <= tail[0] < 0xC0):
-                break
-            tail = tail[1:]
-    return tail
-
-
-def _utf8_seq_len(lead: int) -> int:
-    """Return the RFC 3629 byte length for UTF-8 starter ``lead``, or 1 otherwise."""
-    if 0xC2 <= lead < 0xE0:
-        return 2
-    if 0xE0 <= lead < 0xF0:
-        return 3
-    if 0xF0 <= lead <= 0xF4:
-        return 4
-    return 1
-
-
-def _trim_utf8_tail(window: bytes, clipped: bool) -> bytes:
-    """Drop an incomplete multi-byte UTF-8 sequence split at the end of a clipped window."""
-    if not clipped or not window:
-        return window
-    cont = 0
-    for _ in range(3):
-        if cont >= len(window) or not (0x80 <= window[-1 - cont] < 0xC0):
-            break
-        cont += 1
-    if cont < 3 and cont < len(window) and 1 + cont < _utf8_seq_len(window[-1 - cont]):
-        return window[:-1 - cont]
-    return window
-
-
-def _feed_segment(state: _LineScan, segment: bytes, marker: bytes) -> None:
-    """Advance the carried tail and marker window of the current line by ``segment``."""
-    overlap = state.rest[-(len(marker) - 1):] if len(marker) > 1 else b""
-    combined = overlap + segment
-    pos = combined.rfind(marker)
-    candidate: bytes | None = None
-    if pos >= 0:
-        candidate = combined[pos:]
-    elif state.window is not None and not state.window_cut:
-        candidate = state.window + segment
-    if candidate is not None:
-        state.window_cut = len(candidate) > MAX_LINE
-        state.window = candidate[:MAX_LINE]
-    carry = max(MAX_LINE + 1, len(marker) - 1)
-    joined = state.rest + segment
-    state.rest_cut = state.rest_cut or len(joined) > carry
-    state.rest = joined[-carry:]
-
-
-def _finish_line(state: _LineScan, marker: bytes, last: bytes | None) -> bytes | None:
-    """Pick the reported bytes for the completed line in ``state`` and reset ``state``."""
-    tail = _tail_bytes(state.rest, state.rest_cut)
-    if marker in tail:
-        last = tail
-    elif state.window is not None:
-        last = _trim_utf8_tail(state.window, state.window_cut)
-    state.rest, state.rest_cut, state.window, state.window_cut = b"", False, None, False
-    return last
-
-
-def _scan_chunk(state: _LineScan, chunk: bytes, marker: bytes, last: bytes | None) -> bytes | None:
-    """Fold one log chunk into the carried line state and return the newest armed line."""
-    *lines, tail_part = chunk.split(b"\n")
-    for part in lines:
-        _feed_segment(state, part, marker)
-        last = _finish_line(state, marker, last)
-    _feed_segment(state, tail_part, marker)
-    return last
+        size = os.fstat(handle.fileno()).st_size
+        if size > MAX_CHUNKS * CHUNK:
+            raise EditorError(f"editor log is larger than {MAX_CHUNKS * CHUNK} bytes; "
+                              "the next editor.py start moves it aside")
+        return list(_scan_armed(handle, size))
 
 
 def last_armed_line(log: Path) -> str | None:
-    """Return the newest armed line in a snapshot of ``log``, or None when missing or unarmed.
-
-    Opens ``log`` once, takes its ``fstat`` byte size and scans at most that
-    snapshot in ``CHUNK`` pieces, bounded by ``size // CHUNK + 2`` iterations;
-    bytes appended after the ``fstat`` are not read. Only the newest match and
-    at most ``MAX_LINE`` bytes (the line's tail when it holds the marker, else
-    the window from its last marker) are kept.
-    """
-    marker = ARMED.encode()
-    last: bytes | None = None
-    state = _LineScan()
+    """Return the newest complete armed record in a bounded snapshot of the log."""
+    last = None
     try:
         opened = _open_regular(log, LOG_NAME)
-        if opened is None:
-            return None
-        with opened as handle:
-            size = os.fstat(handle.fileno()).st_size
-            remaining = size
-            for _ in range(size // CHUNK + 2):
-                if remaining <= 0:
-                    break
-                chunk = handle.read(min(CHUNK, remaining))
-                if not chunk:
-                    break
-                remaining -= len(chunk)
-                last = _scan_chunk(state, chunk, marker, last)
+        if opened is not None:
+            with opened as handle:
+                for record in _scan_armed(handle, os.fstat(handle.fileno()).st_size):
+                    last = record
     except OSError as exc:
         raise EditorError(f"cannot read {LOG_NAME}: {exc}") from exc
-    last = _finish_line(state, marker, last)
-    return None if last is None else last.decode("utf-8", errors="replace").strip()
+    return last
 
 
 def wait_armed(
