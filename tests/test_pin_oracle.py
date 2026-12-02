@@ -5,19 +5,25 @@
 Soundness property: on any workflow text in the generated corpus, whenever
 `test_workflow_pins.pin_faults` reports no faults, `oracle_faults` (backed by
 `yaml.safe_load_all`) is empty too, so no parsed YAML mapping `uses` key holds an
-unpinned or out-of-folder reference. Completeness over ordinary workflows: on
-`must_accept()`, where `uses:` text appears only inside block scalars, quoted
-strings, one-line flow lists of strings, or comments, and values may use
-backslash-continued double-quoted scalars, both readers accept.
+unpinned or out-of-folder reference. Completeness over ordinary workflows: both
+readers accept every workflow that `must_accept()` and
+`_generated_value_workflows()` generate. The generators sample this domain, and
+the tests check only what they generate:
+- `uses:` text appears only in one-line quoted values (including one-line flow
+  lists of strings), block scalars, or comments;
+- continued double-quoted scalars carry no `uses:` text;
+- a `uses:` text on a continuation line stays a documented fail-closed refusal,
+  because `test_workflow_pins` ends line exemptions after an unread line.
 
 This differential check guards two recurring review findings:
-- `missing-or-weak-test`: escaped `"uses"` keys (such as `"\\u0075ses"`) behind
-  YAML node properties (tags, anchors, or tag plus anchor) slipping past
-  hand-picked regex tests;
+- `missing-or-weak-test`: escaped `"uses"` keys (such as `"\\u0075ses"` or
+  `"\\u0075\\u0073es"`) behind YAML node properties (tags, anchors, or tag plus
+  anchor) slipping past hand-picked regex tests;
 - `wrong-assumption-or-unverified-claim`: `uses:` text inside block scalars
   (including tagged, anchored, or explicit-indent `|2` scalars), quoted values,
-  flow lists of strings, and comments being falsely refused because regex
-  assumptions were not checked against a real YAML parser.
+  flow lists of strings, and comments, or backslash-continued double-quoted
+  values across positions and scalar styles (including `\\": `), being falsely
+  refused because regex assumptions were not checked against a real YAML parser.
 """
 
 from __future__ import annotations
@@ -64,6 +70,7 @@ SIMPLE_KEYS = (
     r'"\x75ses"',
     r'"\U00000075ses"',
     r'"use\x73"',
+    r'"\u0075\u0073es"',
     "'u''ses'",
     "'us''es'",
     "!!str uses",
@@ -78,7 +85,37 @@ SIMPLE_KEYS = (
     r'&k !!str "\u0075ses"',
     r'!<tag:yaml.org,2002:str> &k "\U00000075ses"',
     r'&k !<tag:yaml.org,2002:str> "use\x73"',
+    r'!!str &k "\u0075\u0073es"',
     "*uk",
+)
+
+GENERATED_VALUE_COUNT = 126
+OLD_ESCAPED_KEY = re.compile(r"""(?:^\s*(?:-\s+)*|[{,\[]\s*)(?:[!&]\S*\s+)*"[^"\n]*\\[^"\n]*"\s*:""")
+VALUE_POSITIONS = (
+    ("same_line", "      - name: {v}\n        run: true\n", "          "),
+    ("next_line", "      - run:\n          {v}\n", "          "),
+    ("with_value", "      - with:\n          args: {v}\n", "            "),
+    ("seq_item", "      - with:\n          args:\n            - {v}\n", "              "),
+    ("flow_item", "      - with:\n          args: [{v}, plain]\n", "            "),
+    ("env_value", "      - env:\n          A: {v}\n        run: true\n", "            "),
+)
+VALUE_STYLES = ("plain", "sq", "dq", "dq_cont1", "dq_cont2", "dq_cont_comment", "dq_cont_first")
+VALUE_PAYLOADS = (
+    ("text", "echo hi"),
+    ("colon", "a: b"),
+    ("uses", "uses: actions/checkout@v7"),
+    ("dq_colon", 'x": 1'),
+)
+PROBE_ESCAPED_QUOTE_COLON_SHAPES = tuple(
+    f"{pos}/{style}/dq_colon"
+    for pos in ("next_line", "seq_item", "flow_item")
+    for style in ("dq_cont1", "dq_cont2", "dq_cont_comment")
+)
+CONTINUED_KEY_START_SHAPES = tuple(
+    f"{pos}/{style}/{payload}"
+    for pos in ("next_line", "seq_item", "flow_item")
+    for style in ("dq_cont1", "dq_cont2", "dq_cont_comment", "dq_cont_first")
+    for payload in ("text", "colon", "dq_colon")
 )
 
 COMPLEX_KEYS = (
@@ -388,6 +425,51 @@ def _continued_value_workflows() -> list[str]:
     return workflows
 
 
+def _render_scalar_style(style: str, payload: str, indent: str) -> str:
+    """Render `payload` in one of the 7 scalar styles using `indent` on continuation lines."""
+    sq_text = payload.replace("'", "''")
+    dq_text = payload.replace('"', '\\"')
+    forms = {
+        "plain": payload,
+        "sq": f"'{sq_text}'",
+        "dq": f'"{dq_text}"',
+        "dq_cont1": f'"{dq_text} \\\n{indent}tail"',
+        "dq_cont2": f'"{dq_text} \\\n{indent}mid \\\n{indent}tail"',
+        "dq_cont_comment": f'"{dq_text} \\\n{indent}tail"  # note',
+        "dq_cont_first": f'"head \\\n{indent}{dq_text}"',
+    }
+    return forms[style]
+
+
+def _generated_value_workflows() -> list[tuple[str, str]]:
+    """Generate `(shape, workflow)` pairs over 6 positions x 7 scalar styles x 4 payloads (126 workflows).
+
+    Domain rules:
+    - `uses:` text appears only in one-line quoted values (`sq` and `dq`);
+    - continued double-quoted scalars carry no `uses:` text;
+    - a `uses:` text on a continuation line stays a documented fail-closed refusal, because `test_workflow_pins`
+      ends line exemptions after an unread line.
+
+    When `dq_cont_comment` appears inside `flow_item`, `, plain]` moves to the next line so `# note` does not
+    comment out the closing `]` of the flow sequence."""
+    workflows: list[tuple[str, str]] = []
+    for (pos_name, template, indent), style_name, (payload_name, payload) in itertools.product(
+        VALUE_POSITIONS, VALUE_STYLES, VALUE_PAYLOADS
+    ):
+        if style_name == "plain" and payload_name != "text":
+            continue
+        if payload_name == "uses" and style_name not in ("sq", "dq"):
+            continue
+        rendered = _render_scalar_style(style_name, payload, indent)
+        if pos_name == "flow_item" and style_name == "dq_cont_comment":
+            step = template.replace("{v}, plain]", f"{rendered}\n{indent}, plain]")
+        else:
+            step = template.replace("{v}", rendered)
+        shape = f"{pos_name}/{style_name}/{payload_name}"
+        workflows.append((shape, _wrap_workflow(step, first_step=PINNED_STEP)))
+    return workflows
+
+
 def must_accept() -> list[str]:
     """Generate ordinary pinned workflows where `uses:` text or continued scalars appear only in values or comments."""
     steps = _block_accept_steps()
@@ -548,6 +630,26 @@ class PinOracleTest(unittest.TestCase):
             with self.subTest(index=index):
                 self._assert_both_accept(text, f"accept-{index}.yml", expected_count=2)
 
+    def test_generated_value_workflows_pass_both_readers(self) -> None:
+        """All 126 generated position x style x payload workflows (including the 9 `\\": ` shapes) pass both readers."""
+        cases = _generated_value_workflows()
+        self.assertEqual(len(cases), GENERATED_VALUE_COUNT)
+        for shape, text in cases:
+            with self.subTest(shape=shape):
+                self._assert_both_accept(text, f"{shape}.yml", expected_count=2)
+
+    def test_uses_text_on_continuation_line_is_fail_closed_boundary(self) -> None:
+        """`uses:` text on a double-quoted continuation line is accepted by YAML and refused fail-closed by reader."""
+        step = '      - run:\n          "head \\\n          say uses: actions/checkout@v7"\n'
+        text = _wrap_workflow(step, first_step=PINNED_STEP)
+        self.assertEqual(oracle_faults(text), [])
+        self.assertEqual(yaml_uses(text), [f"actions/checkout@{PIN}", f"actions/checkout@{PIN}"])
+        faults, count = pin_faults(text, "fail-closed-boundary.yml")
+        self.assertEqual(
+            (faults, count),
+            (["fail-closed-boundary.yml:9: unsupported uses form; write `uses: owner/repo@<commit>  # v<version>`"], 2),
+        )
+
     def test_planted_reader_a_catches_tag_plus_anchor_escaped_key(self) -> None:
         """With `ESCAPED_KEY` capped at one property, the oracle catches tag+anchor escaped-key disagreements."""
         mutant = self._compile_property_mutant(test_workflow_pins.ESCAPED_KEY, r"(?:[!&]\S*\s+)?")
@@ -567,6 +669,27 @@ class PinOracleTest(unittest.TestCase):
             ]
         self.assertTrue(refused)
         self.assertTrue(any("run: !" in text or "run: &" in text for text in refused))
+
+    def _refused_generated_values(self) -> list[tuple[str, str]]:
+        """Return `(shape, text)` pairs from `_generated_value_workflows()` refused by active `pin_faults`."""
+        return [
+            (shape, text) for shape, text in _generated_value_workflows()
+            if test_workflow_pins.pin_faults(text, f"{shape}.yml")[0]
+        ]
+
+    def test_planted_escaped_key_reader_refuses_continued_quote_colon_values(self) -> None:
+        """With `ESCAPED_KEY` reverted to 89f0491, `_generated_value_workflows` catches all 9 `\\": ` false refusals."""
+        with mock.patch.object(test_workflow_pins, "ESCAPED_KEY", OLD_ESCAPED_KEY):
+            refused = self._refused_generated_values()
+        self.assertEqual(tuple(shape for shape, _ in refused), PROBE_ESCAPED_QUOTE_COLON_SHAPES)
+        self.assertTrue(all(r'\": ' in text and oracle_faults(text) == [] for _, text in refused))
+
+    def test_planted_continued_key_true_refuses_continued_values(self) -> None:
+        """With `continued_key` returning `True`, `_generated_value_workflows` catches 36 continued-value refusals."""
+        with mock.patch.object(test_workflow_pins, "continued_key", return_value=True):
+            refused = self._refused_generated_values()
+        self.assertEqual(tuple(shape for shape, _ in refused), CONTINUED_KEY_START_SHAPES)
+        self.assertTrue(all(oracle_faults(text) == [] for _, text in refused))
 
     def test_oracle_self_checks(self) -> None:
         """`yaml_uses`, `oracle_faults`, node bounds, and `MISSING_YAML` behave as specified."""

@@ -27,6 +27,7 @@ import itertools
 import pathlib
 import re
 import tempfile
+import time
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -36,7 +37,8 @@ USES = re.compile(r"^\s*(?:-\s+)?uses:\s*(?P<ref>\S+)(?P<rest>.*)$")
 PINNED = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$")
 VERSION_COMMENT = re.compile(r"^\s+#\s+v\d+(?:\.\d+)*\S*$")
 OTHER_USES = re.compile(r"""\buses\b["']?\s*:""")
-ESCAPED_KEY = re.compile(r"""(?:^\s*(?:-\s+)*|[{,\[]\s*)(?:[!&]\S*\s+)*"[^"\n]*\\[^"\n]*"\s*:""")
+# One-line closed double-quoted key holding at least one backslash escape, scanned as YAML (`\` escapes the next char).
+ESCAPED_KEY = re.compile(r"""(?:^\s*(?:-\s+)*|[{,\[]\s*)(?:[!&]\S*\s+)*"[^"\\\r\n]*\\.(?:[^"\\\r\n]|\\.)*"\s*:""")
 # Double-quoted scalar opened where a key may start and continued with an odd trailing backslash run; `continued_key`
 # checks whether its closing quote is followed by `:`.
 CONTINUED_KEY = re.compile(r"""(?:^\s*(?:-\s+)*|[{,\[]\s*)(?:[!&]\S*\s+)*(?P<quote>"(?:[^"\\\r\n]|\\[^\r\n])*\\)$""")
@@ -507,6 +509,63 @@ class WorkflowPinTest(unittest.TestCase):
     def test_workflow_file_bound(self) -> None:
         """The workflow list of this repository stays within MAX_FILES."""
         self.assertLessEqual(len(workflow_files()), MAX_FILES)
+
+    def test_continued_escaped_quote_colon_values_pass(self) -> None:
+        """Continued double-quoted values holding `\\": ` pass at next-line, sequence-item and flow-item positions."""
+        pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
+        steps = (
+            '      - run:\n          "x\\": 1 \\\n          tail"\n',
+            '      - run:\n          "x\\": 1 \\\n          mid \\\n          tail"\n',
+            '      - run:\n          "x\\": 1 \\\n          tail"  # note\n',
+            '      - with:\n          args:\n            - "x\\": 1 \\\n              tail"\n',
+            '      - with:\n          args:\n            - "x\\": 1 \\\n              mid \\\n              tail"\n',
+            '      - with:\n          args:\n            - "x\\": 1 \\\n              tail"  # note\n',
+            '      - with:\n          args: ["x\\": 1 \\\n            tail", plain]\n',
+            '      - with:\n          args: ["x\\": 1 \\\n            mid \\\n            tail", plain]\n',
+            '      - with:\n          args: ["x\\": 1 \\\n            tail"  # note\n            , plain]\n',
+            '      - with:\n          args: [plain, "x\\": 1 \\\n            tail"]\n',
+        )
+        for step in steps:
+            with self.subTest(step=step):
+                self.assertEqual(pin_faults(pinned + step, "ok.yml"), ([], 1))
+
+    def test_closed_and_flow_continued_escaped_keys_are_refused(self) -> None:
+        """`- "uses":`, single-line escaped keys (`"a\\"b":`) and flow continued escaped keys (`{"x\\": 1 \\`) fault."""
+        pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
+        expected = (["bad.yml:1: unsupported uses form; write `uses: owner/repo@<commit>  # v<version>`"], 1)
+        forms = (
+            '      - "uses": actions/checkout@v7',
+            '      - "a\\"b": x',
+            '      - "a\\"b\\"": x',
+            r'      - "\u0075\u0073es": actions/checkout@v7',
+            '      - {"x\\": 1 \\\n        y": z}',
+            '      - {a: 1, "x\\": 1 \\\n        y": z}',
+        )
+        for form in forms:
+            with self.subTest(form=form):
+                self.assertEqual(pin_faults(form + "\n" + pinned, "bad.yml"), expected)
+
+    def test_escaped_key_closing_boundaries_and_linear_scan(self) -> None:
+        """Even backslash runs and pre-quote escapes fault as keys, pass as values, and scan 20k chars under 0.1 s."""
+        pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
+        expected_fault = (["bad.yml:1: unsupported uses form; write `uses: owner/repo@<commit>  # v<version>`"], 1)
+        for key_form in ('      - "x\\\\": 1', '      - "x\\\\\\\\": 1', '      - "a\\"": 1', '      - "a\\\\\\"": 1'):
+            with self.subTest(key_form=key_form):
+                self.assertEqual(pin_faults(key_form + "\n" + pinned, "bad.yml"), expected_fault)
+        for val_form in ('      - "x\\\\"\n', '      - "x\\\\\\\\"\n', '      - "a\\""\n', '      - "a\\\\\\""\n'):
+            with self.subTest(val_form=val_form):
+                self.assertEqual(pin_faults(val_form + pinned, "ok.yml"), ([], 1))
+        adv_value = '      - "' + (r'\"' * 10_000) + '"'
+        adv_continued = '      - "' + (r'\": 1 ' * 3_400) + "\\"
+        self.assertGreaterEqual(len(adv_value), 20_000)
+        self.assertGreaterEqual(len(adv_continued), 20_000)
+        start = time.perf_counter()
+        self.assertIsNone(ESCAPED_KEY.search(adv_value))
+        self.assertIsNone(ESCAPED_KEY.search(adv_continued))
+        self.assertEqual(pin_faults(adv_value + "\n" + pinned, "ok.yml"), ([], 1))
+        self.assertEqual(pin_faults(adv_continued + '\n        tail"\n' + pinned, "ok.yml"), ([], 1))
+        elapsed = time.perf_counter() - start
+        self.assertLess(elapsed, 0.1)
 
 
 if __name__ == "__main__":
