@@ -40,6 +40,7 @@ PINNED_PYYAML = re.compile(r"^pyyaml==[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?(?
 SHA256_HASH = re.compile(r"^--hash=sha256:[0-9a-f]{64}$")
 PINNED_STEP = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
 ANCHOR_STEP = f"      - name: &uk uses\n        uses: actions/checkout@{PIN}  # v7.0.1\n"
+ORDINARY_STEP = ANCHOR_STEP.replace("&uk ", "")
 
 SIMPLE_KEYS = (
     "uses",
@@ -277,11 +278,11 @@ def _format_position(key: str, value: str, is_complex: bool, pos: str) -> str:
     return templates[pos]
 
 
-def _hand_written_cases() -> list[str]:
+def _hand_written_cases(first_step: str) -> list[str]:
     """Return hand-written edge cases for merge keys, step aliases, multi-doc, tabs, CR/CRLF, and multiline flow."""
-    unpinned_doc = _wrap_workflow("      - uses: actions/checkout@v7")
-    pinned_doc = _wrap_workflow(f"      - uses: actions/checkout@{PIN}  # v7.0.1")
-    escaped_doc = _wrap_workflow(r'      - "\u0075ses": actions/checkout@v7')
+    unpinned_doc = _wrap_workflow("      - uses: actions/checkout@v7", first_step)
+    pinned_doc = _wrap_workflow(f"      - uses: actions/checkout@{PIN}  # v7.0.1", first_step)
+    escaped_doc = _wrap_workflow(r'      - "\u0075ses": actions/checkout@v7', first_step)
     raw_steps = (
         "      - &s\n        uses: actions/checkout@v7\n      - <<: *s",
         '      - &s\n        "\\u0075ses": actions/checkout@v7\n      - <<: [*s]',
@@ -306,7 +307,7 @@ def _hand_written_cases() -> list[str]:
         '      - name: x\n        "us\\\n        es": actions/checkout@v7',
         '      - {"us\\\n        es": actions/checkout@v7}',
     )
-    cases = [_wrap_workflow(step) for step in raw_steps]
+    cases = [_wrap_workflow(step, first_step) for step in raw_steps]
     cases.extend([
         f"---\n{pinned_doc}---\n{unpinned_doc}",
         f"---\n{unpinned_doc}---\n{pinned_doc}",
@@ -321,13 +322,13 @@ def _hand_written_cases() -> list[str]:
     return cases
 
 
-def corpus() -> list[str]:
-    """Generate a deterministic workflow corpus of >= 1000 key, position, value, and syntax edge cases."""
+def corpus(first_step: str = ANCHOR_STEP) -> list[str]:
+    """Generate at least 1000 key, position, value, and syntax cases with the given first step."""
     texts: list[str] = []
     for is_complex, keys in ((False, SIMPLE_KEYS), (True, COMPLEX_KEYS)):
         for key, pos, value in itertools.product(keys, POSITIONS, VALUES):
-            texts.append(_wrap_workflow(_format_position(key, value, is_complex, pos)))
-    texts.extend(_hand_written_cases())
+            texts.append(_wrap_workflow(_format_position(key, value, is_complex, pos), first_step))
+    texts.extend(_hand_written_cases(first_step))
     return texts
 
 
@@ -434,8 +435,8 @@ def _generated_value_workflows() -> list[tuple[str, str]]:
     return workflows
 
 
-def must_accept() -> list[str]:
-    """Generate ordinary pinned workflows where `uses:` text or continued scalars appear only in values or comments."""
+def value_workflows() -> list[str]:
+    """Generate value and comment fixtures, including the original anchored block scalar variants."""
     steps = _block_accept_steps()
     quoted_names = (
         "'uses: actions/checkout@v7'",
@@ -513,6 +514,10 @@ class PinOracleTest(unittest.TestCase):
             self.assertEqual(reader_count, expected_count)
             self.assertEqual(len(parsed_uses or []), expected_count)
 
+    def _assert_anchor_alias_fault(self, text: str, name: str, line: int) -> None:
+        """Check the exact anchor or alias fault and an empty reference count."""
+        self.assertEqual(pin_faults(text, name), ([f"{name}:{line}: YAML error: anchors and aliases are not allowed"], 0))
+
     def test_repository_workflows_and_actions_match_oracle(self) -> None:
         """Every repository workflow and local action is accepted by both `pin_faults` and the PyYAML oracle."""
         files = [*test_workflow_pins.workflow_files(), *test_workflow_pins.action_files()]
@@ -522,21 +527,24 @@ class PinOracleTest(unittest.TestCase):
             with self.subTest(file=rel):
                 self._assert_both_accept(path.read_text(encoding="utf-8"), rel)
 
-    def test_step_alias_reuse_workflow_passes_without_expected_count(self) -> None:
-        """A pinned step anchored as &s and reused via *s passes both readers."""
+    def test_step_alias_reuse_workflow_is_refused_by_pin_loader(self) -> None:
+        """The oracle accepts the reused pinned step and the pin loader faults on the anchor."""
         step = f"      - &s\n        uses: actions/checkout@{PIN}  # v7.0.1\n      - *s\n"
-        self._assert_both_accept(_wrap_workflow(step, first_step=""), "alias-reuse.yml")
+        text = _wrap_workflow(step, first_step="")
+        self.assertEqual(yaml_uses(text), [f"actions/checkout@{PIN}"] * 3)
+        self.assertEqual(oracle_faults(text), [])
+        self._assert_anchor_alias_fault(text, "alias-reuse.yml", 6)
 
     def test_merge_form_of_step_reuse_is_refused_by_pin_loader(self) -> None:
-        """The oracle expands the merge and the pin loader faults on the merge line."""
+        """The oracle expands the merge and the pin loader faults on the earlier anchor."""
         step = f"      - &s\n        uses: actions/checkout@{PIN}  # v7.0.1\n      - <<: *s\n        name: merged\n"
         text = _wrap_workflow(step, first_step="")
         self.assertEqual(yaml_uses(text), [f"actions/checkout@{PIN}"] * 3)
         self.assertEqual(oracle_faults(text), [])
-        self.assertEqual(pin_faults(text, "merge-reuse.yml"), (["merge-reuse.yml:8: YAML error: merge key is not allowed"], 0))
+        self._assert_anchor_alias_fault(text, "merge-reuse.yml", 6)
 
     def test_complex_mapping_keys_are_walked_even_when_construction_refuses(self) -> None:
-        """The oracle cannot construct a mapping as a key and the reader checks its contents."""
+        """Refuse the anchored originals and check the contents of the anchor-free mapping keys."""
         cases = (
             ("      - ? {uses: actions/checkout@v7}\n        : true", [], 2),
             ("      - ?\n          uses: actions/checkout@v7\n        : true",
@@ -545,13 +553,14 @@ class PinOracleTest(unittest.TestCase):
         )
         for step, extra_faults, count in cases:
             with self.subTest(step=step):
-                text = _wrap_workflow(step)
+                self._assert_anchor_alias_fault(_wrap_workflow(step), "complex-map-key.yml", 6)
+                text = _wrap_workflow(step, ORDINARY_STEP)
                 self.assertIsNone(yaml_uses(text))
                 unsupported = f"complex-map-key.yml:8: {test_workflow_pins.UNSUPPORTED_USES}"
                 self.assertEqual(pin_faults(text, "complex-map-key.yml"), ([unsupported, *extra_faults], count))
 
     def test_multiline_implicit_keys_raise_yaml_errors_for_both_readers(self) -> None:
-        """Both parsers refuse multiline implicit keys and the reader reports the YAML problem line."""
+        """Check malformed keys with and without the first step's anchor."""
         cases = (
             ('      - "us\\\n        es": actions/checkout@v7', 9, "mapping values are not allowed here"),
             ('      - name: x\n        "us\\\n        es": actions/checkout@v7', 10, "could not find expected ':'"),
@@ -559,15 +568,16 @@ class PinOracleTest(unittest.TestCase):
         )
         for step, line, reason in cases:
             with self.subTest(step=step):
-                text = _wrap_workflow(step)
+                self._assert_anchor_alias_fault(_wrap_workflow(step), "continued-key.yml", 6)
+                text = _wrap_workflow(step, ORDINARY_STEP)
                 self.assertIsNone(yaml_uses(text))
                 self.assertEqual(pin_faults(text, "continued-key.yml"), (
                     [f"continued-key.yml:{line}: YAML error: {reason}"], 0,
                 ))
 
     def test_corpus_has_no_disagreement_and_is_non_vacuous(self) -> None:
-        """The generated corpus has zero disagreements and meets accepted, refused, and unpinned floors."""
-        texts = corpus()
+        """The corpus without a shared anchor meets accepted, refused, and unpinned floors with no disagreements."""
+        texts = [*corpus(ORDINARY_STEP), *value_workflows()]
         self.assertGreaterEqual(len(texts), 1000)
         accepted = refused = yaml_unpinned = 0
         for index, text in enumerate(texts):
@@ -583,13 +593,26 @@ class PinOracleTest(unittest.TestCase):
         self.assertGreaterEqual(refused, 500)
         self.assertGreaterEqual(yaml_unpinned, 300)
 
-    def test_must_accept_workflows_pass_both_readers(self) -> None:
-        """Ordinary pinned workflows holding `uses:` or continued scalars only in values or comments pass both."""
-        texts = must_accept()
+    def test_original_anchored_corpus_is_refused_at_the_first_anchor(self) -> None:
+        """Refuse every original corpus case on the anchor in its first step."""
+        texts = corpus()
+        self.assertGreaterEqual(len(texts), 1000)
+        for index, text in enumerate(texts):
+            line = 7 if text.startswith("---\n") else 6
+            with self.subTest(index=index):
+                self._assert_anchor_alias_fault(text, f"anchored-corpus-{index}.yml", line)
+
+    def test_value_workflows_pass_both_readers_or_fault_on_an_anchor(self) -> None:
+        """Accept ordinary values and comments and refuse the anchored block scalar variants."""
+        texts = value_workflows()
         self.assertTrue(texts)
         for index, text in enumerate(texts):
             with self.subTest(index=index):
-                self._assert_both_accept(text, f"accept-{index}.yml", expected_count=2)
+                name = f"values-{index}.yml"
+                if text.splitlines()[6].startswith(("      - run: &b ", "      - run: !!str &b ")):
+                    self._assert_anchor_alias_fault(text, name, 7)
+                else:
+                    self._assert_both_accept(text, name, expected_count=2)
 
     def test_generated_value_workflows_pass_both_readers(self) -> None:
         """All 126 generated position x style x payload workflows (including the 9 `\\": ` shapes) pass both readers."""
@@ -651,8 +674,10 @@ class PinOracleTest(unittest.TestCase):
         self._assert_both_accept(text, "continued-run.yml", expected_count=2)
 
     def test_planted_source_key_matcher_misses_decoded_uses(self) -> None:
-        """The oracle catches a source-spelling matcher missing a tagged and anchored escaped uses key."""
-        text = _wrap_workflow(r'      - !!str &k "\u0075ses": actions/checkout@v7')
+        """Refuse the anchored original and catch a source-spelling matcher missing an escaped uses key."""
+        anchored = _wrap_workflow(r'      - !!str &k "\u0075ses": actions/checkout@v7')
+        self._assert_anchor_alias_fault(anchored, "source-key.yml", 6)
+        text = _wrap_workflow(r'      - !!str "\u0075ses": actions/checkout@v7', ORDINARY_STEP)
 
         def matches_source(key: yaml.Node) -> bool:
             """Compare original source instead of the composed scalar value."""
@@ -697,10 +722,13 @@ class PinOracleTest(unittest.TestCase):
             self.assertEqual(pin_faults(text, "quoted-pin.yml"), ([], 1))
 
     def test_oracle_self_checks(self) -> None:
-        """`yaml_uses`, `oracle_faults`, node bounds, and `MISSING_YAML` behave as specified."""
-        self.assertEqual(yaml_uses("a: &s\n  uses: actions/checkout@v7\nb:\n  <<: *s\n"),
-                         ["actions/checkout@v7", "actions/checkout@v7"])
-        self.assertEqual(yaml_uses("k: &uk uses\nb:\n  *uk: actions/checkout@v7\n"), ["actions/checkout@v7"])
+        """Check oracle alias expansion, pin reader refusal, node bounds, and missing PyYAML."""
+        merged = "a: &s\n  uses: actions/checkout@v7\nb:\n  <<: *s\n"
+        alias_key = "k: &uk uses\nb:\n  *uk: actions/checkout@v7\n"
+        self.assertEqual(yaml_uses(merged), ["actions/checkout@v7", "actions/checkout@v7"])
+        self.assertEqual(yaml_uses(alias_key), ["actions/checkout@v7"])
+        self._assert_anchor_alias_fault(merged, "oracle-merge.yml", 1)
+        self._assert_anchor_alias_fault(alias_key, "oracle-alias-key.yml", 1)
         self.assertEqual(yaml_uses('b:\n  "\\u0075ses": actions/checkout@v7\n'), ["actions/checkout@v7"])
         self.assertEqual(yaml_uses("b:\n  ? uses\n  : actions/checkout@v7\n"), ["actions/checkout@v7"])
         self.assertEqual(yaml_uses("uses: a/b@v1\n---\nuses: c/d@v2\n"), ["a/b@v1", "c/d@v2"])
@@ -710,8 +738,11 @@ class PinOracleTest(unittest.TestCase):
         self.assertEqual(oracle_faults(": :\n"), [])
         self.assertTrue(oracle_faults("uses: actions/checkout@v7\n"))
         self.assertTrue(oracle_faults(f"uses: |\n  actions/checkout@{PIN}\n"))
-        with self.assertRaisesRegex(ValueError, rf"^YAML node count exceeds {MAX_NODES}$"):
-            yaml_uses("a: &a [*a, *a]\n")
+        cycle = "a: &a [*a, *a]\n"
+        with self.assertRaises(ValueError) as raised:
+            yaml_uses(cycle)
+        self.assertEqual(str(raised.exception), f"YAML node count exceeds {MAX_NODES}")
+        self._assert_anchor_alias_fault(cycle, "oracle-cycle.yml", 1)
         oversized = _UniteratedMapping(((1, 1), (2, 2), (3, 3), (4, 4)))
         with mock.patch.object(sys.modules[__name__], "MAX_NODES", 3):
             with self.assertRaisesRegex(ValueError, r"^YAML collection exceeds 3 items$"):

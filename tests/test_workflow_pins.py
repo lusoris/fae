@@ -5,12 +5,22 @@
 PyYAML decides which nodes are mapping keys. The reader accepts only a block
 mapping's bare `uses: <value>` with a plain value on the same line. Remote
 references need a full lowercase commit ID and a version comment. Local
-references must point inside the workflow or action directories.
+references must point inside the workflow or action directories and take no
+version comment.
 
-Other forms of the `uses` key, duplicate scalar or merge keys, invalid YAML,
-and inputs beyond the line, node or nesting limits produce faults. An event
-pre-pass bounds PyYAML's composer recursion. The word `uses` can occur in
-comments and scalar content.
+Other forms of the `uses` key, `uses` mappings inside complex keys, duplicate
+scalar keys, merge keys, and invalid YAML produce faults. Scalar keys support
+string, integer, float, boolean, and null tags, with plain `=` read as a string.
+Numeric key text is limited to 64 characters before construction. The reader
+bounds input lines and composed nodes. An event pre-pass limits collection
+nesting before composing. The word `uses` can occur in comments and scalar
+content.
+
+GitHub Actions accepts anchors and aliases in workflows (GitHub Changelog,
+2025-09-18, "Actions: YAML anchors and non-public workflow templates", and
+GitHub Docs, "Reusing workflow configurations"). This check fails closed on
+anchors and aliases so each `uses:` entry is read once at its own source
+position.
 """
 
 from __future__ import annotations
@@ -44,6 +54,11 @@ MAX_LINES = 5000
 PIN = "3d3c42e5aac5ba805825da76410c181273ba90b1"
 MAX_NODES = 10_000
 MAX_DEPTH = 64
+MAX_NUMERIC_KEY_CHARS = 64
+YAML_TAG = "tag:yaml.org,2002:"
+SCALAR_KEY_TAGS = frozenset(f"{YAML_TAG}{tag}" for tag in ("str", "int", "float", "bool", "null"))
+NUMERIC_KEY_TAGS = frozenset((f"{YAML_TAG}int", f"{YAML_TAG}float"))
+ANCHOR_ALIAS_FAULT = "anchors and aliases are not allowed"
 UNSUPPORTED_USES = "unsupported uses form; write `uses: owner/repo@<commit>  # v<version>`"
 YAML_BREAK = re.compile(r"\r\n|[\r\n\x85\u2028\u2029]")
 VALUE_SEPARATOR = re.compile(r": +")
@@ -56,12 +71,21 @@ MISSING_YAML = (
 if yaml is not None:
 
     class _PinLoader(yaml.SafeLoader):
-        """Compose bounded YAML graphs and reject duplicate scalar and merge keys."""
+        """Compose bounded YAML trees with supported, unique scalar keys and no merge keys."""
 
         def __init__(self, stream: str) -> None:
-            """Start a node budget for the entire stream, including alias occurrences."""
+            """Start a node budget for the entire stream."""
             super().__init__(stream)
             self.nodes_left = MAX_NODES
+
+        # Node events may start at an earlier tag or never be emitted for malformed input.
+        def fetch_anchor(self) -> None:
+            """Refuse an anchor at its scanner mark before a parser event can use it."""
+            raise yaml.composer.ComposerError(None, None, ANCHOR_ALIAS_FAULT, self.get_mark())
+
+        def fetch_alias(self) -> None:
+            """Refuse an alias at its scanner mark before a parser event can use it."""
+            raise yaml.composer.ComposerError(None, None, ANCHOR_ALIAS_FAULT, self.get_mark())
 
         def parse_block_mapping_key(self) -> yaml.events.Event:
             """Preserve the explicit key marker's position on the key's event."""
@@ -72,7 +96,7 @@ if yaml is not None:
             return event
 
         def compose_node(self, parent: yaml.Node | None, index: object) -> yaml.Node:
-            """Charge each occurrence and retain mapping key locations before aliases are resolved."""
+            """Charge each node and retain the source location of each mapping key."""
             event = self.peek_event()
             if self.nodes_left == 0:
                 raise yaml.composer.ComposerError(None, None, f"node count exceeds {MAX_NODES}", event.start_mark)
@@ -96,7 +120,7 @@ if yaml is not None:
             resolved: set[tuple[str, object]] = set()
             for position, (key, _) in enumerate(mapping.value):
                 mark = mapping.pin_key_marks[position]
-                if key.tag == "tag:yaml.org,2002:merge":
+                if key.tag == f"{YAML_TAG}merge":
                     raise yaml.composer.ComposerError(None, None, "merge key is not allowed", mark)
                 if not isinstance(key, yaml.ScalarNode):
                     continue
@@ -108,7 +132,15 @@ if yaml is not None:
             return mapping
 
         def _scalar_identity(self, key: yaml.ScalarNode, mark: yaml.Mark) -> tuple[str, object]:
-            """Construct a scalar with SafeLoader and mark errors raised by native conversions."""
+            """Normalize the value tag and construct only supported scalars with bounded numeric text."""
+            if key.tag == f"{YAML_TAG}value":
+                key.tag = f"{YAML_TAG}str"
+            if key.tag not in SCALAR_KEY_TAGS:
+                raise yaml.constructor.ConstructorError(None, None, f"unsupported scalar key tag {key.tag!r}", mark)
+            if key.tag in NUMERIC_KEY_TAGS and len(key.value) > MAX_NUMERIC_KEY_CHARS:
+                raise yaml.constructor.ConstructorError(
+                    None, None, f"numeric key exceeds {MAX_NUMERIC_KEY_CHARS} characters", mark,
+                )
             try:
                 return key.tag, self.construct_object(key)
             except (AttributeError, IndexError, KeyError, OverflowError, TypeError, ValueError) as exc:
@@ -116,14 +148,15 @@ if yaml is not None:
 
 
 def _check_depth(text: str) -> None:
-    """Reject deep collections before composing and leave syntax diagnostics to the composer."""
+    """Reject anchors, aliases and deep collections before composition."""
     depth = 0
     # A collection contributes at most two events, plus two for a one-node document.
     with closing(yaml.parse(text, Loader=_PinLoader)) as events:
         for _ in range(4 * MAX_NODES + 2):
             try:
                 event = next(events, None)
-            except (yaml.YAMLError, ValueError, OverflowError):
+            except (yaml.reader.ReaderError, yaml.scanner.ScannerError, yaml.parser.ParserError,
+                    ValueError, OverflowError):
                 # Composing preserves earlier duplicate-key faults and supplies scanner marks.
                 return
             if event is None:
@@ -167,7 +200,11 @@ def action_files(root: pathlib.Path = ACTIONS) -> list[pathlib.Path]:
 def ref_fault(ref: str, rest: str) -> str | None:
     """Return why the reference of one `uses:` line is refused, or None when it passes."""
     if ref.startswith("./"):
-        return None if LOCAL.fullmatch(ref) else f"{ref} is a local action outside .github/actions and .github/workflows"
+        if not LOCAL.fullmatch(ref):
+            return f"{ref} is a local action outside .github/actions and .github/workflows"
+        if VERSION_COMMENT.fullmatch(rest):
+            return f"{ref} is a local reference and takes no version comment"
+        return None
     if not PINNED.fullmatch(ref):
         return f"{ref} is not pinned to a full commit id"
     if not VERSION_COMMENT.fullmatch(rest):
@@ -202,14 +239,13 @@ def _uses_fault(
             or not VALUE_SEPARATOR.fullmatch(text, key.end_mark.index, start.index)
             or not _plain_value(text, value)):
         return UNSUPPORTED_USES, 0
-    line_break = YAML_BREAK.search(text, end.index)
+    line_break = next(YAML_BREAK.finditer(text, end.index), None)
     line_end = line_break.start() if line_break else len(text)
     return ref_fault(value.value, text[end.index:line_end]), 1
 
 
 def _mapping_faults(
     text: str, mapping: yaml.MappingNode, complex_key: yaml.Mark | None, complex_faults: set[int],
-    check_uses: bool,
 ) -> tuple[list[tuple[yaml.Mark, str]], int]:
     """Check a mapping's uses entries and report an enclosing complex key once."""
     faults: list[tuple[yaml.Mark, str]] = []
@@ -219,10 +255,9 @@ def _mapping_faults(
             continue
         mark = mapping.pin_key_marks[position]
         fault, read = _uses_fault(text, mapping, key, value, mark)
-        if check_uses:
-            count += read
-            if fault is not None:
-                faults.append((mark, fault))
+        count += read
+        if fault is not None:
+            faults.append((mark, fault))
         if complex_key is not None and complex_key.index not in complex_faults:
             complex_faults.add(complex_key.index)
             if complex_key.line != mark.line or fault != UNSUPPORTED_USES:
@@ -231,9 +266,8 @@ def _mapping_faults(
 
 
 def _walk_uses(text: str, root: yaml.Node, name: str) -> tuple[list[str], int]:
-    """Visit nodes once per key context and count each source uses entry once."""
+    """Walk the tree iteratively and check each uses entry at its source position."""
     stack = [(root, None)]
-    visited: set[tuple[int, bool]] = set()
     faults: list[tuple[yaml.Mark, str]] = []
     complex_faults: set[int] = set()
     count = 0
@@ -242,15 +276,10 @@ def _walk_uses(text: str, root: yaml.Node, name: str) -> tuple[list[str], int]:
         if not stack:
             break
         node, complex_key = stack.pop()
-        in_key = complex_key is not None
-        visit = (id(node), in_key)
-        if visit in visited:
-            continue
         if isinstance(node, yaml.SequenceNode):
             stack.extend((child, complex_key) for child in reversed(node.value))
         elif isinstance(node, yaml.MappingNode):
-            check_uses = (id(node), not in_key) not in visited
-            found, read = _mapping_faults(text, node, complex_key, complex_faults, check_uses)
+            found, read = _mapping_faults(text, node, complex_key, complex_faults)
             faults.extend(found)
             count += read
             for position in range(len(node.value) - 1, -1, -1):
@@ -258,7 +287,6 @@ def _walk_uses(text: str, root: yaml.Node, name: str) -> tuple[list[str], int]:
                 mark = node.pin_key_marks[position]
                 stack.append((value, complex_key))
                 stack.append((key, complex_key or mark))
-        visited.add(visit)
     if stack:
         raise yaml.composer.ComposerError(None, None, f"walk exceeds {walk_limit} node visits", stack[-1][0].start_mark)
     faults.sort(key=lambda fault: fault[0].index)
@@ -404,6 +432,18 @@ class WorkflowPinTest(unittest.TestCase):
                 faults, _ = pin_faults(f"        uses: actions/checkout@{PIN}{rest}\n", "bad.yml")
                 self.assertEqual(faults, [f"bad.yml:1: actions/checkout@{PIN} carries no version comment"])
 
+    def test_local_reference_refuses_only_version_comments(self) -> None:
+        """A local reference accepts no comment or an ordinary comment, and refuses a version comment."""
+        ref = "./.github/actions/setup"
+        for rest, faults in (
+            ("", []),
+            ("  # set up", []),
+            ("  # v7 ", []),
+            ("  # v7", [f"w.yml:1: {ref} is a local reference and takes no version comment"]),
+        ):
+            with self.subTest(rest=rest):
+                self.assertEqual(pin_faults(f"uses: {ref}{rest}\n", "w.yml"), (faults, 1))
+
     def test_version_comment_accepts_versions_without_trailing_space(self) -> None:
         """Accept the existing version shapes and refuse trailing whitespace."""
         ref = f"actions/checkout@{PIN}"
@@ -445,7 +485,9 @@ class WorkflowPinTest(unittest.TestCase):
                      "      - - ? uses\n          : actions/checkout@v7"):
             with self.subTest(form=form):
                 text = form + "\n" + pinned
-                if form.startswith(("      - &s ?", "      - !!map ?")):
+                if form.startswith(("      - &k ", "      - &s ")):
+                    self._assert_yaml_error(text, 1, "anchors and aliases are not allowed")
+                elif form.startswith("      - !!map ?"):
                     self._assert_yaml_error(text, 1, "mapping keys are not allowed here")
                 else:
                     self._assert_unsupported(text, 1, count=1)
@@ -459,7 +501,7 @@ class WorkflowPinTest(unittest.TestCase):
         self.assertEqual(pin_faults(text, "bad.yml"), ([f"bad.yml:{line}: YAML error: {reason}"], 0))
 
     def test_multiline_implicit_keys_raise_yaml_errors(self) -> None:
-        """PyYAML refuses an implicit key split across lines in block or flow syntax."""
+        """Refuse split implicit keys and report earlier anchors on their own lines."""
         pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
         block = "mapping values are not allowed here"
         flow = "expected ',' or '}', but got ':'"
@@ -469,8 +511,9 @@ class WorkflowPinTest(unittest.TestCase):
             ('- {"us\\\n  es": x}', 2, flow),
             ('      - "us\\\n        es": actions/checkout@v7', 2, block),
             ('      - name: x\n        "us\\\n        es": actions/checkout@v7', 3, "could not find expected ':'"),
-            ('      - !!str &k "us\\\n        es": actions/checkout@v7', 2, block),
-            ('      - &k !<tag:yaml.org,2002:str> "us\\\n        es": actions/checkout@v7', 2, block),
+            ('      - !!str &k "us\\\n        es": actions/checkout@v7', 1, "anchors and aliases are not allowed"),
+            ('      - &k !<tag:yaml.org,2002:str> "us\\\n        es": actions/checkout@v7', 1,
+             "anchors and aliases are not allowed"),
             ('      - {"us\\\n        es": actions/checkout@v7}', 2, flow),
             ('      - {a: 1, "us\\\n        es": actions/checkout@v7}', 2, flow),
             ('      - ["us\\\n        es": actions/checkout@v7]', 2, "expected ',' or ']', but got ':'"),
@@ -608,15 +651,19 @@ class WorkflowPinTest(unittest.TestCase):
             with self.subTest(step=step):
                 self._assert_yaml_error(step + pinned, line, reason)
 
-    def test_unbound_alias_and_alias_to_uses_key_are_refused(self) -> None:
-        """An undefined alias is a YAML error and a defined alias to uses is an unsupported key."""
+    def test_unbound_aliases_and_anchored_keys_are_refused(self) -> None:
+        """Refuse unbound aliases and reject anchors before looking for references to them."""
         pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
         for form in ("      - *k : actions/checkout@v7", "      *k: x", "    {*k : x}", "    - [*k : x]"):
             with self.subTest(form=form):
-                self._assert_yaml_error(form + "\n" + pinned, 1, "found undefined alias 'k'")
-        self.assertEqual(pin_faults("      - name: &k uses\n" + pinned, "ok.yml"), ([], 1))
-        self._assert_unsupported("      - name: &k uses\n      - *k : actions/checkout@v7\n", 2)
-        self.assertEqual(pin_faults("      - name: &k run\n      - *k : x\n", "ok.yml"), ([], 0))
+                self._assert_yaml_error(form + "\n" + pinned, 1, "anchors and aliases are not allowed")
+        for text in (
+            "      - name: &k uses\n" + pinned,
+            "      - name: &k uses\n      - *k : actions/checkout@v7\n",
+            "      - name: &k run\n      - *k : x\n",
+        ):
+            with self.subTest(text=text):
+                self._assert_yaml_error(text, 1, "anchors and aliases are not allowed")
 
     def test_yaml_reads_quoted_cron_stars_with_consistent_step_indentation(self) -> None:
         """PyYAML reads stars inside the cron scalar and checks indentation of the next step."""
@@ -766,13 +813,14 @@ class WorkflowPinTest(unittest.TestCase):
         self._assert_unsupported(text, 1)
 
     def test_uses_value_must_be_a_bare_same_line_scalar(self) -> None:
-        """Quotes, properties, alias, omitted value, collection and continuation are outside the allow-list."""
+        """Refuse uses values with quotes, tags, anchors, aliases, empty or collection values, or continuations."""
         ref = f"actions/checkout@{PIN}"
-        for value in (f'"{ref}"', f"'{ref}'", f"!!str {ref}", f"&value {ref}", "", f"[{ref}]",
+        for value in (f'"{ref}"', f"'{ref}'", f"!!str {ref}", "", f"[{ref}]",
                       f"|\n  {ref}", f"\n  {ref}", f"{ref}\n  extra"):
             with self.subTest(value=value):
                 self._assert_unsupported(f"uses: {value}\n", 1)
-        self._assert_unsupported(f"anchor: &value {ref}\nuses: *value  # v7\n", 2)
+        self._assert_yaml_error(f"uses: &value {ref}\n", 1, "anchors and aliases are not allowed")
+        self._assert_yaml_error(f"anchor: &value {ref}\nuses: *value  # v7\n", 1, "anchors and aliases are not allowed")
         self.assertEqual(pin_faults(f"uses: {ref}  # v7\n", "ok.yml"), ([], 1))
 
     def test_composed_nonplain_style_is_refused_even_with_matching_source(self) -> None:
@@ -786,7 +834,8 @@ class WorkflowPinTest(unittest.TestCase):
     def test_duplicate_scalar_key_is_refused_at_second_occurrence(self) -> None:
         """Equivalent scalar spellings in one mapping fault, and names repeated across mappings pass."""
         self._assert_yaml_error('name: first\n"name": last\n', 2, "duplicate scalar key 'name'")
-        self._assert_yaml_error("holder: &key name\nname: first\n*key : last\n", 3, "duplicate scalar key 'name'")
+        self._assert_yaml_error("holder: &key name\nname: first\n*key : last\n", 1,
+                                "anchors and aliases are not allowed")
         self.assertEqual(pin_faults("- name: first\n- name: last\n", "ok.yml"), ([], 0))
 
     def test_scalar_keys_compare_resolved_values_and_spellings(self) -> None:
@@ -800,14 +849,49 @@ class WorkflowPinTest(unittest.TestCase):
                 self.assertEqual(pin_faults(f"1: first\n{key}: second\n", "ok.yml"), ([], 0))
 
     def test_invalid_scalar_key_construction_is_a_yaml_fault(self) -> None:
-        """A scalar whose explicit tag has no safe constructor fails on its key line."""
-        self._assert_yaml_error("name: ok\n!custom key: value\n", 2,
-                                "could not determine a constructor for the tag '!custom'")
+        """Report a refused key tag or an invalid integer value on the key line."""
+        self._assert_yaml_error("name: ok\n!custom key: value\n", 2, "unsupported scalar key tag '!custom'")
+        self._assert_yaml_error("name: ok\n!!int nope: value\n", 2, "invalid literal for int() with base 10: 'nope'")
+
+    def test_only_supported_scalar_key_tags_are_constructed(self) -> None:
+        """Refuse collection, binary and timestamp tags on scalar keys, and accept the five supported tags."""
+        for tag, value in (("seq", "x"), ("map", "x"), ("binary", "eA=="), ("timestamp", "2026-01-01")):
+            with self.subTest(tag=tag):
+                self.assertEqual(pin_faults(f"!!{tag} {value}: ok\n", "w.yml"), (
+                    [f"w.yml:1: YAML error: unsupported scalar key tag 'tag:yaml.org,2002:{tag}'"], 0,
+                ))
+        self.assertEqual(pin_faults("{text: ok, 1: ok, 1.0: ok, true: ok, null: ok}", "w.yml"), ([], 0))
+
+    def test_yaml_value_key_is_a_string_and_collides_with_quoted_equals(self) -> None:
+        """Accept a single plain equals key and refuse a plain and quoted pair in either order."""
+        self.assertEqual(pin_faults("{=: ok}", "w.yml"), ([], 0))
+        for text in ('{=: a, "=": b}', '{"=": a, =: b}'):
+            with self.subTest(text=text):
+                self._assert_yaml_error(text, 1, "duplicate scalar key '='")
+
+    def test_sexagesimal_key_length_limit(self) -> None:
+        """Construct a 64-character sexagesimal key and refuse a 65-character key."""
+        fields = ":02" * 21
+        decimal = 60**21 + 2 * (60**21 - 1) // 59
+        self._assert_yaml_error(f"? 1{fields}\n: first\n{decimal}: second\n", 3, f"duplicate scalar key '{decimal}'")
+        self.assertEqual(pin_faults(f"? 10{fields}\n: ok\n", "w.yml"),
+                         (["w.yml:1: YAML error: numeric key exceeds 64 characters"], 0))
+
+    def test_float_key_length_limit_leaves_long_string_keys_allowed(self) -> None:
+        """Apply the same character boundary to float keys and accept a longer quoted spelling."""
+        at_limit = "1." + "0" * 62
+        over_limit = at_limit + "0"
+        self.assertEqual(pin_faults(f'{at_limit}: ok\n"{over_limit}": ok\n', "w.yml"), ([], 0))
+        self._assert_yaml_error(f"{over_limit}: ok\n", 1, "numeric key exceeds 64 characters")
 
     def test_merge_key_is_refused_but_quoted_text_is_ordinary(self) -> None:
-        """Refuse a resolved YAML merge key and accept the quoted spelling as an ordinary string key."""
-        self._assert_yaml_error("base: &base {name: demo}\nstep:\n  <<: *base\n", 3, "merge key is not allowed")
-        self.assertEqual(pin_faults('base: &base {name: demo}\nstep:\n  "<<": *base\n', "ok.yml"), ([], 0))
+        """Refuse merge keys and anchors, and accept a quoted merge spelling in anchor-free YAML."""
+        self._assert_yaml_error("base: &base {name: demo}\nstep:\n  <<: *base\n", 1,
+                                "anchors and aliases are not allowed")
+        self._assert_yaml_error('base: &base {name: demo}\nstep:\n  "<<": *base\n', 1,
+                                "anchors and aliases are not allowed")
+        self._assert_yaml_error("step:\n  <<: {name: demo}\n", 2, "merge key is not allowed")
+        self.assertEqual(pin_faults('step:\n  "<<": {name: demo}\n', "ok.yml"), ([], 0))
 
     def test_merge_tag_on_complex_keys_is_refused(self) -> None:
         """Refuse the merge tag on either collection type before inspecting scalar keys."""
@@ -816,22 +900,45 @@ class WorkflowPinTest(unittest.TestCase):
                 self._assert_yaml_error(f"? !!merge {key}\n: {{name: demo}}\n", 1, "merge key is not allowed")
 
     def test_uses_in_complex_key_is_refused_inline_or_through_alias(self) -> None:
-        """Report the complex-key site even when its mapping was already walked as a value."""
+        """Refuse an inline uses mapping on the complex-key line and an aliased key on the anchor line."""
         self._assert_unsupported("? {uses: ./.github/actions/setup}\n: value\n", 1)
-        self._assert_unsupported("step: &s\n  uses: ./.github/actions/setup\n? *s\n: value\n", 3, count=1)
+        self._assert_yaml_error("step: &s\n  uses: ./.github/actions/setup\n? *s\n: value\n", 1,
+                                "anchors and aliases are not allowed")
 
-    def test_node_bound_includes_aliases_and_all_documents(self) -> None:
-        """The fourth node occurrence is allowed and the fifth is refused across aliases or documents."""
+    def test_repeated_complex_key_aliases_are_refused_at_the_anchor(self) -> None:
+        """Refuse a mapping anchored as a value and then reused as two distinct complex keys."""
+        text = "step: &s\n  uses: ./.github/actions/setup\none:\n  ? *s\n  : a\ntwo:\n  ? *s\n  : b\n"
+        self.assertEqual(pin_faults(text, "w.yml"), (
+            ["w.yml:1: YAML error: anchors and aliases are not allowed"], 0,
+        ))
+
+    def test_anchor_fault_uses_its_own_line_after_a_tag(self) -> None:
+        """Report the anchor on its actual line when the node starts earlier with a tag."""
+        self._assert_yaml_error("name: !!str\n  &label setup\n", 2, "anchors and aliases are not allowed")
+
+    def test_anchor_and_alias_spelling_in_values_and_comments_is_allowed(self) -> None:
+        """Accept the same characters in scalar content and comments and refuse them as node properties."""
+        text = "name: '&label *label'  # &label *label\nuses: ./.github/actions/setup\n"
+        self.assertEqual(pin_faults(text, "w.yml"), ([], 1))
+        with mock.patch(f"{__name__}._compose_documents", side_effect=AssertionError("composition started")):
+            for value in ("&label setup", "*label"):
+                with self.subTest(value=value):
+                    self._assert_yaml_error(text + f"extra: {value}\n", 3, "anchors and aliases are not allowed")
+
+    def test_node_bound_spans_collections_and_documents(self) -> None:
+        """Allow four nodes and refuse a fifth, and refuse anchors independently of that budget."""
         with mock.patch(f"{__name__}.MAX_NODES", 4):
-            self.assertEqual(pin_faults("a: &a [*a]", "ok.yml"), ([], 0))
-            self._assert_yaml_error("a: &a [*a, *a]", 1, "node count exceeds 4")
+            self._assert_yaml_error("a: &a [*a]", 1, "anchors and aliases are not allowed")
+            self._assert_yaml_error("a: &a [*a, *a]", 1, "anchors and aliases are not allowed")
+            self.assertEqual(pin_faults("a: [b]", "ok.yml"), ([], 0))
+            self._assert_yaml_error("a: [b, c]", 1, "node count exceeds 4")
             self.assertEqual(pin_faults("1\n---\n2\n---\n3\n---\n4\n", "ok.yml"), ([], 0))
             self._assert_yaml_error("1\n---\n2\n---\n3\n---\n4\n---\n5\n", 9, "node count exceeds 4")
 
-    def test_recursive_anchor_is_visited_once(self) -> None:
-        """A recursive sequence alongside a pinned action terminates and counts that action once."""
+    def test_recursive_anchor_is_refused(self) -> None:
+        """Refuse a self-referencing sequence before counting the pinned action beside it."""
         text = f"loop: &a [*a]\nuses: actions/checkout@{PIN}  # v7.0.1\n"
-        self.assertEqual(pin_faults(text, "ok.yml"), ([], 1))
+        self._assert_yaml_error(text, 1, "anchors and aliases are not allowed")
 
     def test_parser_nesting_limit_is_a_yaml_fault(self) -> None:
         """The composer still returns a marked fault if the depth pre-pass is bypassed."""
@@ -901,7 +1008,7 @@ class WorkflowPinTest(unittest.TestCase):
         self.assertLessEqual(scaled, 6 * baseline, f"4x digit-run CPU ratio {scaled / baseline:.2f}")
 
     def test_distinct_step_walk_growth(self) -> None:
-        """Quadrupling distinct step mappings stays below the linear walk growth threshold."""
+        """Check walk growth on already-composed step mappings."""
         samples = []
         for count in (512, 2048):
             text = "- uses: ./.github/actions/setup\n" * count
