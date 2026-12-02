@@ -55,13 +55,13 @@ every MCP client, because the server enforces it.
    (`test_stale_game_dir_does_not_block`).
 3. **Editor side.** [editor.py](editor.py) installs the editor scripts and
    starts the editor, so nobody opens the Scripts menu. `start` needs a
-   saved fae-owned scene under the git-ignored `.cache/fae-scenes/`
-   folder. A fresh checkout holds none, so create and save one first (step
-   4, **New scene**), then pass its path. The commands below use
-   `fae-audit.i3d`, the scene of the ADR-0001 adoption check; put the name
-   of the saved scene in its place:
+   fae-owned scene under the git-ignored `.cache/fae-scenes/` folder. A
+   fresh checkout holds none, so `scene --new` writes an empty one first.
+   The commands below use `fae-audit.i3d`, the scene of the ADR-0001
+   adoption check; put another name in its place for a second scene:
 
    ```bash
+   python3 -I tools/ge_mcp/editor.py scene --new fae-audit
    python3 -I tools/ge_mcp/editor.py install
    python3 -I tools/ge_mcp/editor.py start --scene .cache/fae-scenes/fae-audit.i3d
    python3 -I tools/ge_mcp/editor.py status
@@ -70,6 +70,19 @@ every MCP client, because the server enforces it.
    The editor keeps running for the checks in section 4; stop it after
    them (section 4, **Cleanup**).
 
+   - `scene --new NAME` writes `.cache/fae-scenes/NAME.i3d`: an empty
+     i3D 1.6 scene with the Asset, Files, Materials, Shapes and Scene
+     elements of an editor-saved empty scene and no Export element naming
+     the editor (`test_new_scene_matches_the_editor_saved_shape`). It needs
+     no editor, settings, pin or lock (`test_new_scene_on_fresh_checkout`).
+     It never replaces a file, refuses a symlinked or misplaced scene
+     folder, and takes 1 to 64 ASCII letters, digits, `_` and `-` starting
+     with a letter or digit, not a Windows device name
+     (`test_existing_scene_is_never_replaced`,
+     `test_symlinked_scene_folder_is_refused`, `test_bad_names_are_refused`,
+     `test_name_length_boundaries`). The editor loading such a scene has no
+     live check yet; until it has, a scene saved in the editor (step 4,
+     **New scene**) is the fallback when `start` refuses it.
    - `install` checks the checkout against the pin, then copies
      `lua/ge_mcp_poller.lua` and the fae script
      [editor/fae_ge_mcp_autoload.lua](editor/fae_ge_mcp_autoload.lua) into
@@ -142,10 +155,11 @@ every MCP client, because the server enforces it.
    - **Licence screens**: an install or a first start that asks to accept
      GIANTS' terms waits for the operator, because accepting terms is the
      operator's act. Once per install.
-   - **New scene**: creating and saving a scene is a scene write. ADR-0001
-     keeps every writer off the allow-list and never registers `run_lua`,
-     so no fae tool can save a scene. Once per scene; a saved scene is
-     reused.
+   - **New scene**: only when the editor does not open a scene from
+     `scene --new` (step 3). Saving a scene from the editor is a scene
+     write. ADR-0001 keeps every writer off the allow-list and never
+     registers `run_lua`, so no fae tool can save a scene through the
+     editor. Once per scene; a saved scene is reused.
 
 ## 3. Clients
 

@@ -15,7 +15,11 @@ scripts, a stopped loop, a held lifecycle lock, a systemctl query without
 a state word, failed systemd calls are refused; a failed, interrupted or terminated start
 stops the unit), boundary (wrapper header, symlinked scripts, the log size cap, the
 wait deadline, armed lines from before the start, the library cap,
-argument limits). Tests that need a symlink skip with the reason where the
+argument limits). NewScene covers scene --new on all three: a fresh checkout
+gets the skeleton in the editor-saved shape without Export; an existing file,
+a symlink at the name, bad and device names, a symlinked or misplaced scene
+folder and a failed write are refused; 1, 64 and 65 character names. Tests
+that need a symlink skip with the reason where the
 platform or user may not create one.
 """
 
@@ -29,11 +33,13 @@ import pathlib
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
 import unittest
+import xml.etree.ElementTree as ET
 from unittest import mock
 
 from tool_loader import ROOT, load_tool
@@ -1154,6 +1160,208 @@ def lua_interpreters() -> list:
     """Return the lua5.1 and luajit interpreters found on PATH."""
     import shutil
     return [path for path in (shutil.which(name) for name in ("lua5.1", "luajit")) if path]
+
+
+# GIANTS Editor 10.0.14 saved this empty scene (2026-11-30, File > New, File > Save As fae-audit.i3d);
+# the Export element naming the editor is left out here, as scene --new leaves it out.
+EDITOR_SAVED = """<?xml version="1.0" encoding="iso-8859-1"?>
+
+<i3D name="fae-audit.i3d" version="1.6" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" \
+xsi:noNamespaceSchemaLocation="http://i3d.giants.ch/schema/i3d-1.6.xsd">
+  <Asset>
+  </Asset>
+
+  <Files>
+  </Files>
+
+
+  <Materials>
+  </Materials>
+
+
+  <Shapes>
+  </Shapes>
+
+  <Scene>
+  </Scene>
+
+</i3D>
+"""
+
+
+def xml_shape(root) -> list[tuple]:
+    """Return tag, attributes, stripped text and child tags of every element in document order."""
+    return [(el.tag, sorted(el.attrib.items()), (el.text or "").strip(), [c.tag for c in el]) for el in root.iter()]
+
+
+class NewScene(Fixture):
+    """editor.py scene --new writes an empty scene skeleton into .cache/fae-scenes/ only."""
+
+    def setUp(self) -> None:
+        """Start from a fresh checkout: no .cache folder, a folder outside the checkout to watch."""
+        super().setUp()
+        shutil.rmtree(self.root / ".cache")
+        self.folder = self.root / ".cache" / "fae-scenes"
+        self.outside = self.base / "outside"
+        self.outside.mkdir()
+
+    def new_scene(self, name: str, **kwargs) -> tuple[int, dict]:
+        """Run editor.py scene --new=<name> with no settings and a runner that records calls."""
+        self.run = Units()
+        return self.main(["scene", f"--new={name}"], run=self.run, env={}, **kwargs)
+
+    def test_new_scene_on_fresh_checkout(self) -> None:
+        """A fresh checkout gets .cache/fae-scenes/<name>.i3d; no settings, pin, lock or systemd call is used."""
+        (self.root / "tools" / "ge_mcp" / "pin.json").unlink()
+        rc, report = self.new_scene("fae-audit")
+        self.assertEqual(rc, 0, report)
+        data = (self.folder / "fae-audit.i3d").read_bytes()
+        self.assertEqual(report, {"ok": True, "scene": ".cache/fae-scenes/fae-audit.i3d", "bytes": len(data)})
+        self.assertEqual(data, editor.scene_skeleton("fae-audit.i3d"))
+        self.assertEqual(self.run.calls, [])
+        self.assertFalse((self.runtime / editor.LOCK_NAME).exists())
+        self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ["fae-audit.i3d"])
+
+    def test_new_scene_matches_the_editor_saved_shape(self) -> None:
+        """The skeleton parses to the editor-saved scene minus Export: same tags, order, attributes, no text."""
+        data = editor.scene_skeleton("fae-audit.i3d")
+        self.assertTrue(data.startswith(b'<?xml version="1.0" encoding="iso-8859-1"?>\n'))
+        made = ET.fromstring(data)
+        saved = ET.fromstring(EDITOR_SAVED.encode("iso-8859-1"))
+        self.assertEqual(xml_shape(made), xml_shape(saved))
+        self.assertEqual([child.tag for child in made], list(editor.SCENE_PARTS))
+        self.assertEqual(list(made.iter("Export")), [])
+        self.assertNotIn(b"GIANTS", data)
+
+    def test_new_scene_passes_the_start_scene_check(self) -> None:
+        """start's own scene check accepts the written file as a fae-owned .i3d scene."""
+        rc, report = self.new_scene("fae-audit.i3d")
+        self.assertEqual(rc, 0, report)
+        self.assertEqual(editor.fae_scene(str(self.root / report["scene"]), self.root),
+                         (self.folder / "fae-audit.i3d").resolve())
+
+    def test_i3d_suffix_is_optional_and_case_free(self) -> None:
+        """NAME.i3d and NAME.I3D write NAME.i3d; mixed case, digits, _ and - are kept."""
+        for name, file_name in (("Fae_Audit-2.i3d", "Fae_Audit-2.i3d"), ("x9.I3D", "x9.i3d")):
+            with self.subTest(name=name):
+                rc, report = self.new_scene(name)
+                self.assertEqual((rc, report.get("scene")), (0, f".cache/fae-scenes/{file_name}"), report)
+
+    def test_existing_scene_is_never_replaced(self) -> None:
+        """An existing file of that name stays byte-identical and the command exits 1."""
+        self.folder.mkdir(parents=True)
+        (self.folder / "fae-audit.i3d").write_bytes(b"keep\n")
+        rc, report = self.new_scene("fae-audit")
+        self.assertEqual(rc, 1)
+        self.assertIn("already exists", report["error"])
+        self.assertEqual((self.folder / "fae-audit.i3d").read_bytes(), b"keep\n")
+
+    def test_symlink_at_the_scene_name_is_not_followed(self) -> None:
+        """A dangling symlink at <name>.i3d is refused as existing; its target is never created."""
+        self.folder.mkdir(parents=True)
+        target = self.outside / "target.i3d"
+        self.symlink(self.folder / "fae-audit.i3d", target)
+        rc, report = self.new_scene("fae-audit")
+        self.assertEqual(rc, 1)
+        self.assertIn("already exists", report["error"])
+        self.assertFalse(target.exists())
+        self.assertEqual(list(self.outside.iterdir()), [])
+
+    def test_bad_names_are_refused(self) -> None:
+        """Separators, dots, spaces, non-ASCII, a leading _ or -, empty and device names exit 1, write nothing."""
+        names = ("", "-x", "_x", ".x", "a b", "a/b", "../x", "..", "/tmp/x", "a\\b", "x.i3d.i3d", "x.txt",
+                 "renée", "a\tb", "a\nb", "con", "NUL", "Com1", "lpt9.i3d", "aux.I3D", "COM0")
+        for name in names:
+            with self.subTest(name=name):
+                rc, report = self.new_scene(name)
+                self.assertEqual(rc, 1, report)
+                self.assertFalse(self.folder.exists() and any(self.folder.iterdir()))
+        self.assertEqual(list(self.outside.iterdir()), [])
+        self.assertEqual([p.name for p in self.base.iterdir() if p.suffix == ".i3d"], [])
+
+    def test_symlinked_scene_folder_is_refused(self) -> None:
+        """A .cache or fae-scenes symlink to a folder outside the checkout is refused; nothing is made there."""
+        for link in (self.root / ".cache", self.folder):
+            with self.subTest(link=link.name):
+                shutil.rmtree(self.root / ".cache", ignore_errors=True)
+                (self.root / ".cache").unlink(missing_ok=True)
+                link.parent.mkdir(parents=True, exist_ok=True)
+                self.symlink(link, self.outside)
+                rc, report = self.new_scene("fae-audit")
+                self.assertEqual(rc, 1)
+                self.assertIn("symlink", report["error"])
+                self.assertEqual(list(self.outside.iterdir()), [])
+                link.unlink()
+
+    def test_scene_folder_resolving_outside_is_refused(self) -> None:
+        """When the symlink check is passed (a swap after it), the resolved folder check still refuses the write."""
+        self.symlink(self.root / ".cache", self.outside)
+        with mock.patch.object(editor.Path, "is_symlink", return_value=False):
+            rc, report = self.new_scene("fae-audit")
+        self.assertEqual(rc, 1)
+        self.assertIn("resolves outside", report["error"])
+        self.assertEqual(list(self.outside.rglob("*.i3d")), [])
+
+    def test_scene_folder_that_is_a_file_is_refused(self) -> None:
+        """A file named fae-scenes where the folder belongs is a refusal naming the folder, not a traceback."""
+        (self.root / ".cache").mkdir()
+        self.folder.write_bytes(b"not a folder\n")
+        rc, report = self.new_scene("fae-audit")
+        self.assertEqual(rc, 1)
+        self.assertIn("cannot create .cache/fae-scenes", report["error"])
+
+    def test_failed_write_leaves_no_partial_scene(self) -> None:
+        """A write that fails part-way removes the partial file and names the scene and the reason."""
+        real_fdopen = os.fdopen
+
+        class Broken:
+            """File handle that writes ten bytes, then fails as a full disk does."""
+
+            def __init__(self, fd, mode):
+                """Open the real handle over the new file."""
+                self.handle = real_fdopen(fd, mode)
+
+            def __enter__(self):
+                """Enter the with block."""
+                return self
+
+            def __exit__(self, *exc):
+                """Close the real handle."""
+                self.handle.close()
+
+            def write(self, data):
+                """Write a part, then raise ENOSPC."""
+                self.handle.write(data[:10])
+                self.handle.flush()
+                raise OSError(28, "No space left on device")
+
+        with mock.patch.object(editor.os, "fdopen", Broken):
+            rc, report = self.new_scene("fae-audit")
+        self.assertEqual(rc, 1)
+        self.assertIn("writing the scene fae-audit.i3d failed: No space left on device", report["error"])
+        self.assertFalse((self.folder / "fae-audit.i3d").exists())
+
+    def test_name_length_boundaries(self) -> None:
+        """1 and 64 characters (with or without .i3d) are accepted, 65 refused; device-like longer names pass."""
+        for name, rc_want in (("a", 0), ("b" * 64, 0), ("c" * 64 + ".i3d", 0), ("d" * 65, 1),
+                              ("COM10", 0), ("console", 0), ("nul_x", 0), ("9", 0)):
+            with self.subTest(name=name):
+                self.assertEqual(self.new_scene(name)[0], rc_want)
+
+    def test_scene_file_mode(self) -> None:
+        """The scene is created 0644 under the process umask."""
+        if os.name != "posix":
+            self.skipTest("POSIX file modes only")
+        umask = os.umask(0)
+        os.umask(umask)
+        self.assertEqual(self.new_scene("fae-audit")[0], 0)
+        self.assertEqual(stat.S_IMODE((self.folder / "fae-audit.i3d").stat().st_mode), 0o644 & ~umask)
+
+    def test_scene_needs_its_name(self) -> None:
+        """scene without --new is a usage error, exit 2."""
+        with self.assertRaises(SystemExit) as caught, contextlib.redirect_stderr(io.StringIO()):
+            editor.parse_args(["scene"])
+        self.assertEqual(caught.exception.code, 2)
 
 
 class WrapperLua(unittest.TestCase):
