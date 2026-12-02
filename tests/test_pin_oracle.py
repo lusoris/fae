@@ -7,7 +7,8 @@ Soundness property: on any workflow text in the generated corpus, whenever
 `yaml.safe_load_all`) is empty too, so no parsed YAML mapping `uses` key holds an
 unpinned or out-of-folder reference. Completeness over ordinary workflows: on
 `must_accept()`, where `uses:` text appears only inside block scalars, quoted
-strings, one-line flow lists of strings, or comments, both readers accept.
+strings, one-line flow lists of strings, or comments, and values may use
+backslash-continued double-quoted scalars, both readers accept.
 
 This differential check guards two recurring review findings:
 - `missing-or-weak-test`: escaped `"uses"` keys (such as `"\\u0075ses"`) behind
@@ -300,6 +301,7 @@ def _hand_written_cases() -> list[str]:
         "      - - ? uses\n          : actions/checkout@v7",
         '      - "us\\\n        es": actions/checkout@v7',
         '      - name: x\n        "us\\\n        es": actions/checkout@v7',
+        '      - {"us\\\n        es": actions/checkout@v7}',
     )
     cases = [_wrap_workflow(step) for step in raw_steps]
     cases.extend([
@@ -348,8 +350,46 @@ def _block_accept_steps() -> list[str]:
     return steps
 
 
+def _continued_value_workflows() -> list[str]:
+    """Generate valid pinned workflows carrying backslash-continued double-quoted values in steps and matrices."""
+    matrix_items = (
+        '          - "ubuntu-\\\n            24.04"\n',
+        '          - "ubuntu-\\\n            24.04" # lts\n',
+        '          - "ubuntu-\\\n            24.\\\n            04"\n',
+    )
+    workflows = [
+        (
+            "on: push\n"
+            "jobs:\n"
+            "  a:\n"
+            "    strategy:\n"
+            "      matrix:\n"
+            "        os:\n"
+            f"{item}"
+            "    runs-on: ubuntu-26.04\n"
+            "    steps:\n"
+            f"{PINNED_STEP}"
+            f"{PINNED_STEP}"
+        )
+        for item in matrix_items
+    ]
+    workflows.append(
+        "on: push\n"
+        "jobs:\n"
+        "  a:\n"
+        "    strategy:\n"
+        "      matrix:\n"
+        '        os: ["ubuntu-\\\n          24.04", "ubuntu-26.04"]\n'
+        "    runs-on: ubuntu-26.04\n"
+        "    steps:\n"
+        f"{PINNED_STEP}"
+        f"{PINNED_STEP}"
+    )
+    return workflows
+
+
 def must_accept() -> list[str]:
-    """Generate ordinary pinned workflows where `uses:` text appears only in values or comments."""
+    """Generate ordinary pinned workflows where `uses:` text or continued scalars appear only in values or comments."""
     steps = _block_accept_steps()
     quoted_names = (
         "'uses: actions/checkout@v7'",
@@ -376,8 +416,10 @@ def must_accept() -> list[str]:
         "      # uses: actions/checkout@v7\n",
         '      # "\\u0075ses": actions/checkout@v7\n',
         "      # ? uses\n",
+        '      - run:\n          "echo \\\n          hello"\n',
+        '      - run:\n          "echo \\\n          \\": 1"\n',
     ))
-    return [_wrap_workflow(step, first_step=PINNED_STEP) for step in steps]
+    return [*(_wrap_workflow(step, first_step=PINNED_STEP) for step in steps), *_continued_value_workflows()]
 
 
 def _missing_yaml_outcome(call: Callable[[], object]) -> str:
@@ -470,6 +512,7 @@ class PinOracleTest(unittest.TestCase):
         steps = (
             '      - "us\\\n        es": actions/checkout@v7',
             '      - name: x\n        "us\\\n        es": actions/checkout@v7',
+            '      - {"us\\\n        es": actions/checkout@v7}',
         )
         for step in steps:
             with self.subTest(step=step):
@@ -498,7 +541,7 @@ class PinOracleTest(unittest.TestCase):
         self.assertGreaterEqual(yaml_unpinned, 300)
 
     def test_must_accept_workflows_pass_both_readers(self) -> None:
-        """Ordinary pinned workflows holding `uses:` only inside values or comments pass both readers."""
+        """Ordinary pinned workflows holding `uses:` or continued scalars only in values or comments pass both."""
         texts = must_accept()
         self.assertTrue(texts)
         for index, text in enumerate(texts):
