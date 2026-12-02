@@ -19,12 +19,14 @@ also has a separate whole-session deadline.
 from __future__ import annotations
 
 import asyncio
+import array
 import base64
 import json
 import os
 import pathlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -39,15 +41,19 @@ launch = fetch.load_sibling("launch")
 PING_LUA = 'return "pong from GIANTS Editor"'
 STUB_SECONDS = 60.0
 RUN_TIMEOUT = 120
-CALL_TIMEOUT = 5
+CALL_TIMEOUT = 0.25
 PROTOCOL_VERSION = "2025-11-25"
 
 
-def stub_poller(box: pathlib.Path, stop: threading.Event, seen: list[str]) -> None:
+def stub_poller(
+    box: pathlib.Path, stop: threading.Event, seen: list[str], pong: str = "pong from GIANTS Editor"
+) -> None:
     """Answer mailbox requests like the editor poller: the ping gets its pong, any other Lua is refused."""
     request, response = box / "mcp_request.xml", box / "mcp_response.xml"
     deadline = time.monotonic() + STUB_SECONDS
-    while not stop.is_set() and time.monotonic() < deadline:
+    for _ in range(int(STUB_SECONDS / 0.02)):
+        if stop.is_set() or time.monotonic() >= deadline:
+            return
         if not request.exists():
             time.sleep(0.02)
             continue
@@ -56,7 +62,7 @@ def stub_poller(box: pathlib.Path, stop: threading.Event, seen: list[str]) -> No
         code = base64.b64decode(root.findtext("code") or "").decode("utf-8")
         seen.append(code)
         ok = code == PING_LUA
-        result = "pong from GIANTS Editor" if ok else "stub refuses non-ping Lua"
+        result = pong if ok else "stub refuses non-ping Lua"
         body = (f"<mcp><id>{root.findtext('id')}</id><ok>{'true' if ok else 'false'}</ok>"
                 f"<result>{base64.b64encode(result.encode()).decode()}</result></mcp>")
         partial = box / "mcp_response.tmp"
@@ -132,7 +138,7 @@ class StubReplay(unittest.TestCase):
     def test_off_list_tool_never_reaches_mailbox(self) -> None:
         """Off-list tools exit 2 in the probe and never reach the mailbox."""
         self.thread.start()
-        for name in ("run_lua", "batch_ops", "read_script", "list_foliage_layers"):
+        for name in ("run_lua", "batch_ops", "read_script", "list_foliage_layers", "find_nodes"):
             with self.subTest(name=name):
                 rc, report, err = self.probe("--call", name, "--args", '{"code": "return 1"}')
                 self.assertEqual((rc, report), (2, None))
@@ -140,8 +146,8 @@ class StubReplay(unittest.TestCase):
         self.assertEqual(self.seen, [])
 
     def test_unanswered_mailbox_ends_on_deadline(self) -> None:
-        """Time the call only after a real launcher has completed initialization and listing."""
-        self._delay_launcher(CALL_TIMEOUT + 1)
+        """Time the call only after the real launcher publishes its mailbox request."""
+        self._delay_launcher(2)
         asyncio.run(self._check_unanswered_call())
 
     def _delay_launcher(self, seconds: int) -> None:
@@ -168,24 +174,47 @@ class StubReplay(unittest.TestCase):
             listing = await self._read_rpc(process, 2, RUN_TIMEOUT)
             self.assertEqual(sorted(tool["name"] for tool in listing["tools"]), sorted(launch.ALLOW))
             await self._write_rpc(process, "tools/call", {"name": "ping_editor", "arguments": {}}, 3)
+            await self._wait_for_request()
             with self.assertRaises((TimeoutError, asyncio.TimeoutError)):
                 await self._read_rpc(process, 3, CALL_TIMEOUT)
-            self.assertTrue((self.box / launch.MAILBOX_REQUEST).is_file())
         finally:
             if process.returncode is None:
                 process.kill()
             await asyncio.wait_for(process.communicate(), timeout=10)
 
+    async def _wait_for_request(self) -> None:
+        """Observe the unanswered request before starting the shorter client deadline."""
+        request = self.box / launch.MAILBOX_REQUEST
+        deadline = time.monotonic() + 10
+        for _ in range(1000):
+            if request.is_file():
+                return
+            if time.monotonic() >= deadline:
+                break
+            await asyncio.sleep(0.01)
+        self.fail("launcher did not publish the ping request")
+
     @staticmethod
-    async def _write_rpc(process, method: str, params: dict, request_id: int | None = None) -> None:
-        """Send one newline-framed MCP message and bound the pipe write."""
+    def _rpc(method: str, params: dict, request_id: int | None = None) -> bytes:
+        """Encode one newline-framed MCP message."""
         message = {"jsonrpc": "2.0", "method": method, "params": params}
         if request_id is not None:
             message["id"] = request_id
-        process.stdin.write(json.dumps(message).encode() + b"\n")
+        return json.dumps(message).encode() + b"\n"
+
+    @staticmethod
+    def _initialization() -> dict:
+        """Use the same protocol version for both pipe fixtures."""
+        return {"protocolVersion": PROTOCOL_VERSION, "capabilities": {},
+                "clientInfo": {"name": "stub", "version": "1"}}
+
+    @staticmethod
+    async def _write_rpc(process, method: str, params: dict, request_id: int | None = None) -> None:
+        """Send one newline-framed MCP message and bound the pipe write."""
+        process.stdin.write(StubReplay._rpc(method, params, request_id))
         await asyncio.wait_for(process.stdin.drain(), timeout=10)
 
-    async def _read_rpc(self, process, request_id: int, timeout: int) -> dict:
+    async def _read_rpc(self, process, request_id: int, timeout: float) -> dict:
         """Read one bounded response to the expected request."""
         line = await asyncio.wait_for(process.stdout.readline(), timeout=timeout)
         self.assertTrue(line, "launcher closed stdout before replying")
@@ -193,6 +222,90 @@ class StubReplay(unittest.TestCase):
         self.assertEqual(response.get("id"), request_id)
         self.assertIn("result", response)
         return response["result"]
+
+    @unittest.skipUnless(sys.platform == "linux", "the backpressure fixture measures Linux pipe occupancy")
+    def test_eof_exits_when_stdout_is_full_and_unread(self) -> None:
+        """An actual blocked SDK writer cannot keep the launcher alive after stdin EOF."""
+        if shutil.which("timeout") is None:
+            self.skipTest("GNU timeout is needed to cap the launcher subprocess")
+        self.thread = threading.Thread(target=stub_poller, args=(self.box, self.stop, self.seen, "x" * (512 * 1024)),
+                                       daemon=True)
+        self.thread.start()
+        argv = ["timeout", "60", str(self.python), "-I", "-B", str(self.tools / "launch.py")]
+        with tempfile.TemporaryFile() as err:
+            process = subprocess.Popen(argv, cwd=self.root, env=self.editor_environment(),
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, pipesize=8192)
+            try:
+                process.stdin.write(
+                    self._rpc("initialize", self._initialization(), 1)
+                    + self._rpc("notifications/initialized", {})
+                    + self._rpc("tools/call", {"name": "ping_editor", "arguments": {}}, 2)
+                )
+                process.stdin.flush()
+                self._wait_for_full_stdout(process)
+                closed = time.monotonic()
+                process.stdin.close()
+                self.assertEqual(process.wait(timeout=65), 2)
+                self.assertLess(time.monotonic() - closed, 12)
+                err.seek(0)
+                self.assertIn(b"did not stop within the shutdown deadline", err.read())
+            finally:
+                process.stdin.close()
+                if process.poll() is None:
+                    process.terminate()
+                    process.wait(timeout=10)
+                process.stdout.close()
+
+    def _wait_for_full_stdout(self, process) -> None:
+        """Wait for a full pipe without having the client read any stdout bytes."""
+        import fcntl
+        import termios
+
+        size = fcntl.fcntl(process.stdout, fcntl.F_GETPIPE_SZ)
+        page = os.sysconf("SC_PAGE_SIZE")
+        count = array.array("i", [0])
+        deadline = time.monotonic() + 10
+        for _ in range(1000):
+            fcntl.ioctl(process.stdout, termios.FIONREAD, count, True)
+            # The initialization reply uses a partial page. A large write
+            # can fill the pipe's page slots before its byte capacity.
+            if count[0] >= page and count[0] > size - page:
+                return
+            if process.poll() is not None or time.monotonic() >= deadline:
+                break
+            time.sleep(0.01)
+        self.fail(f"launcher stdout never filled: {count[0]}/{size} bytes, requests={self.seen}")
+
+    def test_unknown_tool_masks_protocol_result_and_sdk_log(self) -> None:
+        """The SDK warning and the protocol error redact both identifiers."""
+        asyncio.run(self._check_unknown_tool())
+
+    async def _check_unknown_tool(self) -> None:
+        """Exercise the real SDK's pre-dispatch warning with synthetic identifiers."""
+        home, steam = self.box.parent / "home-demo", "76561198001234567"
+        env = self.editor_environment()
+        env["USERPROFILE" if os.name == "nt" else "HOME"] = str(home)
+        process = await asyncio.wait_for(asyncio.create_subprocess_exec(
+            str(self.python), "-I", "-B", str(self.tools / "launch.py"), cwd=self.root, env=env,
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        ), timeout=RUN_TIMEOUT)
+        try:
+            await self._write_rpc(process, "initialize", self._initialization(), 1)
+            await self._read_rpc(process, 1, RUN_TIMEOUT)
+            await self._write_rpc(process, "notifications/initialized", {})
+            await self._write_rpc(process, "tools/call", {"name": f"{home}/x/{steam}", "arguments": {}}, 2)
+            result = await self._read_rpc(process, 2, RUN_TIMEOUT)
+            self.assertTrue(result["isError"])
+            _, stderr = await asyncio.wait_for(process.communicate(), timeout=10)
+        finally:
+            if process.returncode is None:
+                process.kill()
+                await asyncio.wait_for(process.communicate(), timeout=10)
+        self.assertIn("Tool '~/x/<steam-id>' not listed", stderr.decode())
+        self.assertIn("~/x/<steam-id>", result["content"][0]["text"])
+        for output in (result["content"][0]["text"], stderr.decode()):
+            self.assertNotIn(str(home), output)
+            self.assertNotIn(steam, output)
 
     def test_whole_session_timeout_includes_startup(self) -> None:
         """The probe's whole-session timeout can expire before initialization or a call."""

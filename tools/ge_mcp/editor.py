@@ -42,6 +42,7 @@ file or systemctl call, 2 on a usage error, 143 on SIGTERM during start.
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import contextlib
 import importlib.util
 import itertools
@@ -71,7 +72,7 @@ ARMED_RECORD = re.compile(
     rb"(?:[0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{3})? )?"
     rb"(?:Info: )?\[GE-MCP\] bridge armed\. listener id=-?[0-9]+  loop playing=(?:true|false|nil)"
 )
-APPDATA_NAME = re.compile(r"^GIANTS Editor 64bit (\d+(?:\.\d+){1,3})$")
+APPDATA_NAME = re.compile(r"GIANTS Editor 64bit (\d+(?:\.\d+){1,3})")
 VDF_PATH = re.compile(r'^[ \t]*"path"[ \t]*"([^"\r\n]+)"', re.MULTILINE)
 PASS_ENV = (
     "HOME", "PATH", "USER", "LANG", "DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR",
@@ -139,7 +140,7 @@ def appdata_from_env(environ: Mapping[str, str]) -> Path:
 
 def editor_exe(prefix: Path, appdata: Path) -> Path:
     """Return editor.exe of the version the AppData folder name carries."""
-    match = APPDATA_NAME.match(appdata.name)
+    match = APPDATA_NAME.fullmatch(appdata.name)
     if match is None:
         raise EditorError(f"AppData folder name {appdata.name!r} carries no editor version")
     exe = prefix / "drive_c" / "Program Files" / "GIANTS Software" / f"GIANTS_Editor_{match.group(1)}" / "editor.exe"
@@ -240,8 +241,8 @@ def installed_state(appdata: Path, pin: dict) -> dict[str, str]:
     return state
 
 
-def _copy(source: Path, target: Path) -> None:
-    """Replace target with a copy of source through a temporary file in the same folder."""
+def _copy(data: bytes, target: Path) -> None:
+    """Flush the captured bytes to a temporary file before replacing target."""
     handle, raw = tempfile.mkstemp(dir=target.parent, prefix=target.name + ".", suffix=".fae-tmp")
     temporary = Path(raw)
     try:
@@ -251,8 +252,10 @@ def _copy(source: Path, target: Path) -> None:
             with contextlib.suppress(OSError):
                 os.close(handle)
             raise
-        with dst, source.open("rb") as src:
-            shutil.copyfileobj(src, dst)
+        with dst:
+            dst.write(data)
+            dst.flush()
+            os.fsync(dst.fileno())
         os.replace(temporary, target)
     except BaseException:
         with contextlib.suppress(OSError):
@@ -261,23 +264,25 @@ def _copy(source: Path, target: Path) -> None:
 
 
 def cmd_install(appdata: Path, checkout: Path, pin: dict) -> dict:
-    """Check the pinned checkout, then copy the poller and the wrapper into AppData/scripts.
+    """Verify and capture the pinned poller, then install it and the fae wrapper.
 
     A failed copy is a refusal that names the scripts already copied; nothing is rolled back.
     """
-    try:
-        pinlib.verify_tree(checkout, pin)
-    except pinlib.PinError as exc:
-        raise EditorError(f"checkout differs from pin.json: {exc}") from exc
     if POLLER_REL not in pin["files"]:
         raise EditorError(f"pin.json does not list {POLLER_REL}")
+    try:
+        poller = launch._pinned_bytes(checkout, pin, POLLER_REL, "poller")
+    except launch.LaunchError as exc:
+        raise EditorError(f"checkout differs from pin.json: {exc}") from exc
     scripts = appdata / "scripts"
     copied: list[str] = []
     try:
         scripts.mkdir(exist_ok=True)
-        for source in (checkout / POLLER_REL, WRAPPER):
-            _copy(source, scripts / source.name)
-            copied.append(source.name)
+        poller_name = Path(POLLER_REL).name
+        _copy(poller, scripts / poller_name)
+        copied.append(poller_name)
+        _copy(WRAPPER.read_bytes(), scripts / WRAPPER.name)
+        copied.append(WRAPPER.name)
     except OSError as exc:
         raise EditorError(f"copying into AppData/scripts failed after copying {copied}: {exc}") from exc
     state = installed_state(appdata, pin)
@@ -495,6 +500,26 @@ def last_armed_line(log: Path) -> str | None:
     return last
 
 
+def _scan_before(log: Path, deadline: float, clock: Callable[[], float]) -> list[str]:
+    """Wait for one log scan without tying cleanup to mounted filesystem I/O."""
+    result: concurrent.futures.Future[list[str]] = concurrent.futures.Future()
+
+    def scan() -> None:
+        """Publish the scan result or raise its failure on the lifecycle thread."""
+        try:
+            result.set_result(armed_lines(log))
+        except BaseException as exc:
+            result.set_exception(exc)
+
+    threading.Thread(target=scan, daemon=True, name="ge-mcp-editor-log").start()
+    try:
+        return result.result(timeout=max(0.0, deadline - clock()))
+    except TimeoutError:
+        if result.done():
+            return result.result(timeout=0)
+        return []
+
+
 def wait_armed(
     log: Path, wait_s: int, ctx: Mapping[str, object], query: Callable[[], str], deadline: float | None = None
 ) -> str:
@@ -507,7 +532,11 @@ def wait_armed(
     if deadline is None:
         deadline = clock() + wait_s
     for poll in range(math.ceil(wait_s / POLL_S) + 2):
-        armed = armed_lines(log)
+        if clock() >= deadline:
+            break
+        armed = _scan_before(log, deadline, clock)
+        if clock() >= deadline:
+            break
         if armed:
             if PLAYING not in armed[-1]:
                 raise EditorError(f"the poller armed with the update loop stopped: {armed[-1]}")
@@ -517,8 +546,6 @@ def wait_armed(
                     f"{UNIT} is {word} after the poller armed; read {LOG_NAME} and journalctl --user -u {UNIT}"
                 )
             return armed[-1]
-        if clock() >= deadline:
-            break
         if poll and query() not in ACTIVE_STATES:
             raise EditorError(f"{UNIT} exited before the poller armed; read {LOG_NAME} and journalctl --user -u {UNIT}")
         remaining = deadline - clock()

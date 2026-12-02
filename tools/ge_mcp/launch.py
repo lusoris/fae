@@ -44,6 +44,7 @@ import importlib
 import importlib.abc
 import importlib.util
 import inspect
+import logging
 import math
 import os
 import re
@@ -64,15 +65,7 @@ ALLOW: dict[str, str] = {
     "ping_editor": "core",
     "get_events": "core",
     "get_selection": "nodes",
-    "get_scene_tree": "nodes",
-    "find_nodes": "nodes",
-    "node_info": "nodes",
-    "list_splines": "splines",
-    "spline_info": "splines",
-    "terrain_stats": "terrain",
-    "audit_ops": "hygiene",
     "i3d_query": "hygiene",
-    "traffic_ops": "traffic",
     "mod_ops": "assets",
     "read_log": "vision",
     "viewport_screenshot": "vision",
@@ -80,8 +73,6 @@ ALLOW: dict[str, str] = {
 
 ACTIONS: dict[str, tuple[str, ...]] = {
     "mod_ops": ("desc", "validate", "placeable_validate"),
-    "audit_ops": ("scene", "file_refs", "textures", "collisions", "lights"),
-    "traffic_ops": ("list", "validate"),
 }
 
 MAX_LEAVES = 100
@@ -99,11 +90,10 @@ INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 DRIVE_LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 SCENE_CODE = "return getSceneFilename()"
 HELPERS_REL = "lua/ge_mcp_helpers.lua"
-LIVE_SCENE_TOOLS = frozenset({
-    "get_selection", "get_scene_tree", "find_nodes", "node_info", "list_splines",
-    "spline_info", "terrain_stats", "audit_ops", "traffic_ops", "viewport_screenshot",
-})
+LIVE_SCENE_TOOLS = frozenset({"get_selection", "viewport_screenshot"})
+HELPER_MARKER = "__faePinnedSha256"
 SYNC_LOCK = "venv-sync.fae.lock"
+SYNC_WAIT_S = 2.0
 SYNC_RECEIPT = "requirements.sha256"
 MAX_REQUIREMENTS_BYTES = 1024 * 1024
 # SteamID64 is universe << 56 | type << 52 | instance << 32 | account ID.
@@ -115,8 +105,8 @@ STEAM_ID = re.compile(STEAM_ID64.pattern + r"|(?<![A-Za-z0-9])STEAM_[0-5]:[01]:\
 # A bare 32-bit Steam account id cannot be told from other numbers; as the 1-10
 # digit folder name after a Steam userdata component (/, \ or JSON-escaped \\)
 # it is identifiable, so mask replaces the digits and keeps userdata + separator.
-STEAM_USERDATA = re.compile(r"(?<![A-Za-z0-9_])(userdata(?:\\\\|[\\/]))\d{1,10}(?![0-9])", re.IGNORECASE)
-DRIVE = re.compile(r"^([A-Za-z]):[\\/](.*)$", re.DOTALL)
+STEAM_USERDATA = re.compile(r"(?<![A-Za-z0-9_])(userdata[\\/]+)\d{1,10}(?![0-9])", re.IGNORECASE)
+DRIVE = re.compile(r"([A-Za-z]):[\\/]([^\r\n]*)")
 NEVER = re.compile(r"(?!)")
 OUTSIDE = "fae launcher: the open scene is outside the fae checkout; only fae-owned scenes are served"
 SCENE_UNVERIFIED = "[ERR] fae launcher: open scene could not be verified before and after the read"
@@ -125,8 +115,6 @@ MOD_DESC_ACTIONS = ("desc", "validate")
 RENDER_NOTE = "\n\n(fae launcher: mode is always render; window capture is not served.)"
 EVENTS_NOTE = "\n\n(fae launcher: clear is always False; the editor event buffer is never wiped.)"
 EVENTS_LIMIT_ERR = "[ERR] fae launcher: get_events limit must be an integer of 0 or more"
-TERRAIN_NOTE = "\n\n(fae launcher: step must be a finite number of 0.5 m or more.)"
-TERRAIN_STEP_ERR = "[ERR] fae launcher: terrain_stats step must be a finite number of 0.5 m or more"
 LOG_NOTE = "\n\n(fae launcher: mode='new' runs under a process-local lock across worker threads.)"
 HISTORY_UNAVAILABLE = "[ERR] fae launcher: editor history withheld until a fae scene session is verified"
 HISTORY_TIMEOUT = 6.0
@@ -180,6 +168,9 @@ SHOT_PREFIX_ERR = (
 TOOL_WORKERS = 4
 SHUTDOWN_WAIT_S = 5.0
 SHUTDOWN_FLUSH_S = 0.25
+MAX_STDIN_FRAMES = 2**31 - 1
+MAX_STDIN_FRAME_BYTES = 1024 * 1024
+MAX_PENDING_STDIN = 32
 MAX_BRIDGE_FUNCTIONS = 128
 # HISS-02 scalar upper bound on exception-chain links walked in _validation_text.
 MAX_CAUSES = 8
@@ -200,6 +191,7 @@ class Shutdown:
     def __init__(self) -> None:
         """Create a stop signal shared by the server and its workers."""
         self.event = threading.Event()
+        self.finished = threading.Event()
 
     def check(self) -> None:
         """Refuse to start another request after shutdown."""
@@ -220,21 +212,76 @@ class Shutdown:
         joiner.start()
         joiner.join(SHUTDOWN_WAIT_S - SHUTDOWN_FLUSH_S)
         if joiner.is_alive():
-            flusher = threading.Thread(target=self._flush, daemon=True)
-            flusher.start()
-            flusher.join(SHUTDOWN_FLUSH_S)
-            # Process exit releases the worker's mailbox descriptor even if the worker
-            # is stuck in upstream file I/O. It cannot issue another write after release.
-            os._exit(2)
+            self._force_exit()
+
+    def watch_eof(self) -> None:
+        """Start the shutdown deadline even if the SDK is blocked writing stdout."""
+        threading.Thread(target=self._watch, daemon=True, name="ge-mcp-eof-watchdog").start()
+
+    def _watch(self) -> None:
+        """Wait for normal shutdown, then release process resources on expiry."""
+        if not self.finished.wait(SHUTDOWN_WAIT_S - SHUTDOWN_FLUSH_S):
+            self._force_exit()
+
+    def _force_exit(self) -> None:
+        """Give streams a bounded flush and release locks by terminating the process."""
+        flusher = threading.Thread(target=self._flush, daemon=True)
+        flusher.start()
+        flusher.join(SHUTDOWN_FLUSH_S)
+        os._exit(2)
 
     @staticmethod
     def _flush() -> None:
-        """Report a stuck worker and flush both streams within the supervisor's grace period."""
+        """Report a stalled shutdown and attempt to flush both streams."""
         with contextlib.suppress(OSError, ValueError):
-            print("ge-mcp launch: tool workers did not stop within the shutdown deadline", file=sys.stderr)
+            print("ge-mcp launch: transport or workers did not stop within the shutdown deadline", file=sys.stderr)
             sys.stderr.flush()
         with contextlib.suppress(OSError, ValueError):
             sys.stdout.flush()
+
+
+class StdinLines:
+    """Pump UTF-8 frames independently of the SDK's input and output backpressure."""
+
+    def __init__(self, fd: int, shutdown: Shutdown) -> None:
+        """Start a daemon reader and bound the frames pending delivery to the SDK."""
+        self.loop = asyncio.get_running_loop()
+        self.lines: asyncio.Queue[str | None] = asyncio.Queue()
+        self.slots = threading.BoundedSemaphore(MAX_PENDING_STDIN)
+        threading.Thread(target=self._pump, args=(fd, shutdown), daemon=True, name="ge-mcp-stdin").start()
+
+    def _pump(self, fd: int, shutdown: Shutdown) -> None:
+        """Forward input until EOF or a transport limit, then start the watchdog."""
+        try:
+            # A private descriptor lets a blocked daemon reader leave sys.stdin unlocked.
+            with os.fdopen(os.dup(fd), "rb") as source:
+                for _ in range(MAX_STDIN_FRAMES):
+                    data = source.readline(MAX_STDIN_FRAME_BYTES + 1)
+                    if not data or shutdown.finished.is_set():
+                        return
+                    if len(data) > MAX_STDIN_FRAME_BYTES or not self.slots.acquire(blocking=False):
+                        logging.error("ge-mcp launch: stdio input frame or pending queue exceeds its limit")
+                        return
+                    self.loop.call_soon_threadsafe(self.lines.put_nowait, data.decode("utf-8", errors="replace"))
+        except (OSError, ValueError, RuntimeError):
+            logging.error("ge-mcp launch: stdio input closed unexpectedly")
+        finally:
+            if not shutdown.finished.is_set():
+                shutdown.watch_eof()
+                with contextlib.suppress(RuntimeError):
+                    self.loop.call_soon_threadsafe(self.lines.put_nowait, None)
+
+    def __aiter__(self) -> StdinLines:
+        """Supply the SDK with an asynchronous iterator over JSON-RPC lines."""
+        return self
+
+    async def __anext__(self) -> str:
+        """Receive a queued frame, or close the SDK reader on EOF."""
+        line = await self.lines.get()
+        if line is None:
+            raise StopAsyncIteration
+        self.slots.release()
+        return line
 
 
 def _load_pinlib() -> ModuleType:
@@ -344,7 +391,7 @@ def _pinned_bytes(checkout: Path, pin: dict, rel: str, kind: str) -> bytes:
     except OSError as exc:
         raise LaunchError(f"{rel}: cannot read pinned {kind}") from exc
     if len(data) != record["size"] or hashlib.sha256(data).hexdigest() != record.get("sha256"):
-        raise LaunchError(f"{rel}: {kind} changed during startup verification")
+        raise LaunchError(f"{rel}: {kind} changed during verification")
     return data
 
 
@@ -439,10 +486,33 @@ def verify_requirements(root: Path, cache: Path) -> None:
     raise LaunchError("ge-mcp venv has no matching sync receipt; run tools/ge_mcp/fetch.py")
 
 
-def patch_helpers(data: bytes) -> None:
-    """Serve the startup snapshot through the two HELPERS_PATH methods used by the pin."""
+def patch_helpers(data: bytes, bridge: Callable) -> None:
+    """Replace version-only helper dispatch with a digest check and pinned injection."""
     helpers = sys.modules["ge_mcp.helpers"]
-    helpers.HELPERS_PATH = SimpleNamespace(is_file=lambda: True, read_text=lambda *, encoding: data.decode(encoding))
+    digest = hashlib.sha256(data).hexdigest()
+    guard = f'type(__geMcpS) == "table" and rawget(__geMcpS, "{HELPER_MARKER}") == "{digest}"'
+    marker = f'return ({guard}) and "{digest}" or ""'
+    inject = (
+        f"local function loadPinnedHelpers()\n{data.decode('utf-8')}\nend\n"
+        f'local report = loadPinnedHelpers()\nrawset(__geMcpS, "{HELPER_MARKER}", "{digest}")\nreturn report'
+    )
+    lua_args = helpers.lua_args
+
+    def call_helper(fn, args, timeout=sys.modules["ge_mcp.bridge"].DEFAULT_TIMEOUT):
+        """Check, inject if required, and call under the live scene's mailbox hold."""
+        reply = bridge(marker, timeout=8.0)
+        if not reply["ok"]:
+            return "[ERROR]\n" + reply["result"]
+        if reply["result"] != digest:
+            reply = bridge(inject, timeout=30.0)
+            if not reply["ok"]:
+                return "[ERROR]\nhelper injection failed:\n" + reply["result"]
+        code = (f'if not ({guard}) then return "[ERR] fae helper table changed" end '
+                f"return __geMcpS.{fn}({lua_args(args)})")
+        reply = bridge(code, timeout=timeout)
+        return ("[OK]\n" if reply["ok"] else "[ERROR]\n") + reply["result"]
+
+    patch_bridges(helpers.call_helper, lambda _original: call_helper)
 
 
 def patch_reply_wait(poller: Callable, shutdown: Shutdown) -> None:
@@ -450,8 +520,8 @@ def patch_reply_wait(poller: Callable, shutdown: Shutdown) -> None:
     poller.__globals__["time"] = SimpleNamespace(time=time.monotonic, sleep=shutdown.sleep)
 
 
-def _try_lock(fd: int) -> bool:
-    """Take an exclusive lock on fd without blocking; False when another process holds it."""
+def _try_lock(fd: int, shared: bool = False) -> bool:
+    """Take a nonblocking lock on fd, using exclusive locking on Windows."""
     if os.name == "nt":
         import msvcrt
 
@@ -463,7 +533,8 @@ def _try_lock(fd: int) -> bool:
     import fcntl
 
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+        fcntl.flock(fd, mode | fcntl.LOCK_NB)
     except BlockingIOError:
         return False
     return True
@@ -497,9 +568,11 @@ def _poll_until(
     return False
 
 
-def _acquire(fd: int, wait_s: float, sleep: Callable[[float], None], clock: Callable[[], float]) -> None:
+def _acquire(
+    fd: int, wait_s: float, sleep: Callable[[float], None], clock: Callable[[], float], *, shared: bool
+) -> None:
     """Take the lock within wait_s or raise LockBusy."""
-    if not _poll_until(lambda: _try_lock(fd), wait_s, sleep, clock):
+    if not _poll_until(lambda: _try_lock(fd, shared), wait_s, sleep, clock):
         raise LockBusy(f"another process held the lock for {wait_s:g} s")
 
 
@@ -606,10 +679,11 @@ def _open_lock_fd(path: Path) -> int:
 
 
 @contextlib.contextmanager
-def exclusive_lock(
-    path: Path, wait_s: float, sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic
+def file_lock(
+    path: Path, wait_s: float, sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic, *, shared: bool = False
 ) -> Iterator[None]:
-    """Hold an exclusive lock on path across processes and threads; wait up to wait_s.
+    """Hold a lock across processes and threads; shared is available on POSIX.
 
     The lock file is created 0600 on POSIX, never followed through a symlink
     or reparse point, never deleted, and must be a regular file. Every call
@@ -622,13 +696,16 @@ def exclusive_lock(
     """
     fd = _open_lock_fd(path)
     try:
-        _acquire(fd, wait_s, sleep, clock)
+        _acquire(fd, wait_s, sleep, clock, shared=shared)
         try:
             yield
         finally:
             _unlock(fd)
     finally:
         os.close(fd)
+
+
+exclusive_lock = file_lock
 
 
 def _home_parts(path: PurePath) -> tuple[str, ...]:
@@ -767,14 +844,14 @@ def _drive_path(letter: str, rest: str, prefix: Path | None, text: str, resolve:
 
 def host_path(raw: str, prefix: Path | None, home: Path, *, resolve_drive: bool = True) -> Path | None:
     """Convert an editor- or client-given path to a host path; None when it cannot be placed."""
-    text = raw.strip()
+    text = raw.strip(" \t")
     if not text:
         return None
     if text == "~":
         return home
     if text.startswith(("~/", "~\\")):
         text = str(home) + "/" + text[2:].replace("\\", "/")
-    drive = DRIVE.match(text)
+    drive = DRIVE.fullmatch(text)
     if drive:
         return _drive_path(drive.group(1), drive.group(2), prefix, text, resolve_drive)
     if text.startswith("/"):
@@ -838,7 +915,7 @@ def scene_data(tool: Callable, mailbox: Mailbox, bridge: Callable) -> Callable:
             if error is not None:
                 return SCENE_UNVERIFIED
             before = bridge(SCENE_CODE, timeout=HISTORY_TIMEOUT)
-            if not before["ok"] or not before["result"]:
+            if not before["ok"] or not before["result"].strip():
                 return SCENE_UNVERIFIED
             data = tool(*args, **kwargs)
             after = bridge(SCENE_CODE, timeout=HISTORY_TIMEOUT)
@@ -997,7 +1074,7 @@ def mailbox_bridge(
 
 
 def patch_bridges(original: Callable, hook: Callable[[Callable], Callable]) -> list[str]:
-    """Replace every reference to the upstream bridge in loaded ge_mcp modules; return them.
+    """Replace references to an upstream bridge or helper callable in loaded modules.
 
     Group modules, helpers.py (the call_helper path of nodes, splines,
     traffic and materials) and ge_mcp.bridge itself each bind their own
@@ -1050,16 +1127,6 @@ def mailbox_tools(tools: Mapping[str, Callable], original: Callable) -> set[str]
 def _bad_limit(limit: object) -> bool:
     """True when limit is not a non-boolean int of 0 or more."""
     return isinstance(limit, bool) or not isinstance(limit, int) or limit < 0
-
-
-def _bad_step(step: object) -> bool:
-    """True when step is not a finite int or float of 0.5 or more."""
-    if isinstance(step, bool) or not isinstance(step, (int, float)):
-        return True
-    try:
-        return not math.isfinite(step) or step < 0.5
-    except OverflowError:
-        return True
 
 
 class SceneHistory:
@@ -1234,8 +1301,8 @@ def narrow(
     tools: dict[str, Callable], *, shot_lock: Path, wait_s: float = MAILBOX_WAIT_S,
     history: SceneHistory | None = None, shutdown: Shutdown | None = None
 ) -> dict[str, Callable]:
-    """Pin viewport_screenshot to render mode, get_events to clear=False, terrain_stats step >= 0.5, and lock read_log."""
-    shot, events, terrain = tools["viewport_screenshot"], tools["get_events"], tools["terrain_stats"]
+    """Pin screenshot and event modes and serialize read_log."""
+    shot, events = tools["viewport_screenshot"], tools["get_events"]
 
     def viewport_screenshot(width: int = 1280, height: int = 720):
         """Call the upstream screenshot in render mode under the screenshot lock; the upstream text replaces this."""
@@ -1257,20 +1324,12 @@ def narrow(
             return history.events(events, limit, since)
         return events(limit=limit, since=since, clear=False)
 
-    def terrain_stats(spline: str, step: float = 2.0):
-        """Call the upstream terrain scan when step is a finite number of 0.5 m or more."""
-        if _bad_step(step):
-            return TERRAIN_STEP_ERR
-        return terrain(spline=spline, step=step)
-
     viewport_screenshot.__doc__ = (shot.__doc__ or "") + RENDER_NOTE
     get_events.__doc__ = (events.__doc__ or "") + EVENTS_NOTE
-    terrain_stats.__doc__ = (terrain.__doc__ or "") + TERRAIN_NOTE
     return {
         **tools,
         "viewport_screenshot": viewport_screenshot,
         "get_events": get_events,
-        "terrain_stats": terrain_stats,
         "read_log": history.read_log if history is not None else _serialised_log(tools["read_log"]),
     }
 
@@ -1391,7 +1450,7 @@ def _validation_text(exc: BaseException) -> str | None:
 
 
 def _raw_arg_error(name: object, arguments: object) -> str | None:
-    """Refuse raw get_events limit or terrain_stats step before FastMCP/Pydantic lax coercion.
+    """Refuse a raw get_events limit before FastMCP/Pydantic lax coercion.
 
     FastMCP disables jsonschema input validation and validates arguments with a
     default lax Pydantic BaseModel (mcp==1.30.0: mcp/server/fastmcp/server.py:324,359-362,
@@ -1403,8 +1462,6 @@ def _raw_arg_error(name: object, arguments: object) -> str | None:
         return None
     if name == "get_events" and "limit" in arguments and _bad_limit(arguments["limit"]):
         return EVENTS_LIMIT_ERR
-    if name == "terrain_stats" and "step" in arguments and _bad_step(arguments["step"]):
-        return TERRAIN_STEP_ERR
     return None
 
 
@@ -1417,11 +1474,24 @@ def _raw_tool_result(server: object, name: object, text: str):
     return None if tool is None else tool.fn_metadata.convert_result(text)
 
 
-def masking_server(base: type, home_re: re.Pattern[str]) -> type:
+def masking_server(base: type, home_re: re.Pattern[str], shutdown: Shutdown | None = None) -> type:
     """Return a subclass of base checking raw args before coercion and masking every error text."""
 
     class MaskingServer(base):
         """Server subclass checking raw tool args and masking exceptions raised before wrappers."""
+
+        async def run_stdio_async(self) -> None:
+            """Use the pinned SDK stdio transport with independently observed input."""
+            from mcp.server.stdio import stdio_server
+
+            if shutdown is None:
+                await super().run_stdio_async()
+                return
+            stdin = StdinLines(sys.stdin.fileno(), shutdown)
+            async with stdio_server(stdin=stdin) as (read_stream, write_stream):
+                await self._mcp_server.run(
+                    read_stream, write_stream, self._mcp_server.create_initialization_options()
+                )
 
         async def call_tool(self, name, arguments):
             """Refuse non-strict raw numeric args, else await super().call_tool with masked errors."""
@@ -1446,6 +1516,53 @@ def masking_server(base: type, home_re: re.Pattern[str]) -> type:
             raise ValueError("This server serves no resources")
 
     return MaskingServer
+
+
+class MaskLog(logging.Filter):
+    """Redact interpolated messages, including exception and stack text, before emission."""
+
+    def __init__(self, home_re: re.Pattern[str]) -> None:
+        """Use the same home and Steam masking as the protocol responses."""
+        super().__init__()
+        self.home_re = home_re
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        """Replace raw message fields with masked text and retain the record."""
+        fields = [record.getMessage()]
+        if record.exc_info:
+            fields.append(logging.Formatter().formatException(record.exc_info))
+        elif record.exc_text:
+            fields.append(record.exc_text)
+        if record.stack_info:
+            fields.append(record.stack_info)
+        record.msg = mask("\n".join(fields), self.home_re)
+        record.args = ()
+        record.exc_info = record.exc_text = record.stack_info = None
+        return True
+
+
+@contextlib.contextmanager
+def mask_logs(home_re: re.Pattern[str]) -> Iterator[None]:
+    """Filter root handlers before SDK construction and throughout stdio shutdown."""
+    root = logging.getLogger()
+    level = root.level
+    own = logging.StreamHandler() if not root.handlers else None
+    if own is not None:
+        root.addHandler(own)
+        root.setLevel(logging.INFO)
+    handlers = tuple(root.handlers)
+    redactor = MaskLog(home_re)
+    for handler in handlers:
+        handler.addFilter(redactor)
+    try:
+        yield
+    finally:
+        for handler in handlers:
+            handler.removeFilter(redactor)
+        if own is not None:
+            root.removeHandler(own)
+            root.setLevel(level)
+            own.close()
 
 
 async def _mailbox_call(call: Callable, executor, admission: asyncio.Semaphore):
@@ -1529,12 +1646,12 @@ def _server_tools(
     prefix, lock = find_prefix(appdata), appdata / MAILBOX_LOCK
     original = upstream_bridge()
     mailbox = mailbox_tools(tools, original) | LIVE_SCENE_TOOLS
-    patch_helpers(helpers)
     patch_reply_wait(original, shutdown)
     patch_reply_wait(tools["viewport_screenshot"], shutdown)
     serialized = mailbox_bridge(original, lock, shutdown=shutdown)
     hooked = scene_bridge(shot_bridge(serialized, appdata, prefix), prefix, home, ROOT)
     patch_bridges(original, lambda _original: hooked)
+    patch_helpers(helpers, hooked)
     for name in LIVE_SCENE_TOOLS:
         tools[name] = scene_data(tools[name], serialized, hooked)
     history = SceneHistory(serialized, appdata, prefix, home, ROOT,
@@ -1543,13 +1660,13 @@ def _server_tools(
     return built, mailbox | {"read_log"}
 
 
-def _mcp_server(cache: Path) -> tuple:
+def _mcp_server(cache: Path, lifetime: contextlib.ExitStack) -> tuple:
     """Import the MCP dependency only after verifying the completed sync under its lock."""
     try:
-        with exclusive_lock(cache / SYNC_LOCK, 0):
-            verify_requirements(ROOT, cache)
-            from mcp.server.fastmcp import FastMCP
-            from mcp.types import ToolAnnotations
+        lifetime.enter_context(file_lock(cache / SYNC_LOCK, 0, shared=True))
+        verify_requirements(ROOT, cache)
+        from mcp.server.fastmcp import FastMCP
+        from mcp.types import ToolAnnotations
     except (LockBusy, OSError, ImportError) as exc:
         raise LaunchError(f"cannot start the ge-mcp venv: {exc}") from exc
     return FastMCP, ToolAnnotations
@@ -1559,33 +1676,38 @@ def main() -> int:
     """Check env and pin, load the allow-listed tools, serve them over stdio."""
     home = Path.home()
     try:
-        appdata, game = require_env(os.environ)
-        pin = pinlib.load_pin(HERE / "pin.json")
-        pinlib.verify_tree(CHECKOUT, pin)
-        helpers = helper_snapshot(CHECKOUT, pin)
-        FastMCP, ToolAnnotations = _mcp_server(ROOT / ".cache" / "ge-mcp")
+        with contextlib.ExitStack() as lifetime:
+            appdata, game = require_env(os.environ)
+            pin = pinlib.load_pin(HERE / "pin.json")
+            pinlib.verify_tree(CHECKOUT, pin)
+            helpers = helper_snapshot(CHECKOUT, pin)
+            with mask_logs(home_pattern(home)):
+                FastMCP, ToolAnnotations = _mcp_server(ROOT / ".cache" / "ge-mcp", lifetime)
+                _set_editor_env(appdata, game)
+                _serve(appdata, home, pin, helpers, FastMCP, ToolAnnotations)
     except (LaunchError, pinlib.PinError) as exc:
         return _fail(exc, home)
-    _set_editor_env(appdata, game)
-    shutdown = Shutdown()
-    try:
-        with snapshot_imports(CHECKOUT, pin):
-            executor = concurrent.futures.ThreadPoolExecutor(
-                max_workers=TOOL_WORKERS, thread_name_prefix="ge-mcp-tool"
-            )
-            try:
-                built, mailbox = _server_tools(appdata, home, helpers, shutdown)
-                server = masking_server(FastMCP, home_pattern(home))("ge-mcp")
-                read_only = dict(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
-                hints = ToolAnnotations(**read_only, idempotentHint=True)
-                log_hints = ToolAnnotations(**read_only, idempotentHint=False)
-                register(server, async_tools(built, executor, mailbox), hints, log_hints)
-                server.run(transport="stdio")
-            finally:
-                shutdown.join(executor)
-    except LaunchError as exc:
-        return _fail(exc, home)
     return 0
+
+
+def _serve(appdata: Path, home: Path, pin: dict, helpers: bytes, FastMCP: type, ToolAnnotations: type) -> None:
+    """Run stdio and finish shutdown while imports and dependencies are still protected."""
+    shutdown = Shutdown()
+    with snapshot_imports(CHECKOUT, pin):
+        executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=TOOL_WORKERS, thread_name_prefix="ge-mcp-tool"
+        )
+        try:
+            built, mailbox = _server_tools(appdata, home, helpers, shutdown)
+            server = masking_server(FastMCP, home_pattern(home), shutdown)("ge-mcp")
+            read_only = dict(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
+            hints = ToolAnnotations(**read_only, idempotentHint=True)
+            log_hints = ToolAnnotations(**read_only, idempotentHint=False)
+            register(server, async_tools(built, executor, mailbox), hints, log_hints)
+            server.run(transport="stdio")
+        finally:
+            shutdown.join(executor)
+            shutdown.finished.set()
 
 
 if __name__ == "__main__":

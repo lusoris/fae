@@ -383,6 +383,13 @@ class Wrapper(unittest.TestCase):
 
 
 class Install(Fixture):
+    def test_appdata_version_refuses_a_trailing_newline(self) -> None:
+        """The AppData name must match the complete version-bearing folder name."""
+        appdata = self.appdata.with_name(self.appdata.name + "\n")
+        with self.assertRaises(editor.EditorError) as caught:
+            editor.editor_exe(self.prefix, appdata)
+        self.assertEqual(str(caught.exception), f"AppData folder name {appdata.name!r} carries no editor version")
+
     def test_copies_pinned_bytes(self) -> None:
         """Install copies the pinned poller and the committed wrapper byte for byte, nothing else."""
         rc, report = self.main(["install"])
@@ -406,6 +413,42 @@ class Install(Fixture):
         self.assertEqual(rc, 1)
         self.assertIn("checkout differs from pin.json", report["error"])
         self.assertFalse((self.appdata / "scripts").exists())
+
+    def test_poller_install_uses_the_captured_bytes_once(self) -> None:
+        """A source edit during installation cannot change the captured payload."""
+        source = self.checkout / editor.POLLER_REL
+        read = editor.launch._open_regular
+        opened = []
+
+        def capture(path):
+            """Record each snapshot open."""
+            handle = read(path)
+            opened.append(path)
+            return handle
+
+        copy = editor._copy
+
+        def swap_source(data, path):
+            """Replace the source as the verified bytes are passed to the writer."""
+            source.write_bytes(b"changed after capture")
+            return copy(data, path)
+
+        with mock.patch.object(editor.launch, "_open_regular", side_effect=capture), \
+                mock.patch.object(editor, "_copy", side_effect=swap_source):
+            self.install()
+        self.assertEqual(opened, [source])
+        self.assertEqual((self.appdata / "scripts" / source.name).read_bytes(), POLLER.encode())
+
+    def test_bad_poller_digest_keeps_installed_bytes(self) -> None:
+        """A same-size source with a bad digest leaves the previous poller installed."""
+        self.install()
+        source = self.checkout / editor.POLLER_REL
+        source.write_bytes(b"x" * len(POLLER.encode()))
+        rc, report = self.main(["install"])
+        self.assertEqual(rc, 1)
+        self.assertEqual((self.appdata / "scripts" / source.name).read_bytes(), POLLER.encode())
+        self.assertEqual(report["error"], f"checkout differs from pin.json: {editor.POLLER_REL}: "
+                                        "poller changed during verification")
 
     def test_pin_without_poller_refused(self) -> None:
         """A pin that does not list the poller is refused."""
@@ -448,7 +491,7 @@ class Install(Fixture):
         target = scripts / "ge_mcp_poller.lua"
         self.symlink(scripts / "ge_mcp_poller.lua.fae-tmp", outside)
         source = self.checkout / editor.POLLER_REL
-        editor._copy(source, target)
+        editor._copy(source.read_bytes(), target)
         self.assertEqual(outside.read_bytes(), b"outside bytes untouched\n")
         self.assertEqual(target.read_bytes(), source.read_bytes())
         self.assertFalse(target.is_symlink())
@@ -457,10 +500,6 @@ class Install(Fixture):
         """A failed _copy leaves no *.fae-tmp entry or leaked fd, and POSIX installs use mode 0600."""
         folder = self.base / "stage"
         folder.mkdir()
-        with self.assertRaises(FileNotFoundError):
-            editor._copy(self.base / "missing.lua", folder / "ge_mcp_poller.lua")
-        self.assertEqual([entry.name for entry in folder.iterdir() if entry.name.endswith(".fae-tmp")], [])
-        self.assertEqual(list(folder.iterdir()), [])
         leaked: list[int] = []
         real_mkstemp = tempfile.mkstemp
 
@@ -472,8 +511,8 @@ class Install(Fixture):
 
         with mock.patch.object(editor.tempfile, "mkstemp", side_effect=track_mkstemp), \
                 mock.patch.object(editor.os, "fdopen", side_effect=OSError("fdopen failed")), \
-                self.assertRaisesRegex(OSError, "fdopen failed"):
-            editor._copy(self.checkout / editor.POLLER_REL, folder / "ge_mcp_poller.lua")
+                self.assertRaisesRegex(OSError, r"fdopen failed\Z"):
+            editor._copy(POLLER.encode(), folder / "ge_mcp_poller.lua")
         self.assertEqual(len(leaked), 1)
         with self.assertRaises(OSError):
             os.fstat(leaked[0])
@@ -750,10 +789,49 @@ class Wait(Fixture):
             self.wait(5, sleeper)
         self.assertEqual(sleeper.slept, [editor.POLL_S, editor.POLL_S, 5 - 2 * editor.POLL_S])
 
-    def test_line_at_the_deadline_counts(self) -> None:
-        """An armed line that lands with the last sleep is read by the final check."""
+    def test_line_at_the_deadline_is_too_late(self) -> None:
+        """An armed line that lands at the deadline cannot start another scan."""
         editor.rotate_log(self.appdata)
-        self.assertEqual(self.wait(4, Sleeper(self.log, NEW_ARMED, at=4 // editor.POLL_S)), NEW_ARMED)
+        with self.assertRaisesRegex(editor.EditorError, r"within 4 s\Z"):
+            self.wait(4, Sleeper(self.log, NEW_ARMED, at=4 // editor.POLL_S))
+
+    def test_stalled_readiness_scan_times_out_and_stops_unit(self) -> None:
+        """The two-second readiness deadline stops the unit while its scan is stalled."""
+        if self.no_symlink is not None:
+            self.skipTest(self.no_symlink)
+        self.install()
+        run = Units()
+        entered, release = threading.Event(), threading.Event()
+        outcome = {}
+
+        def stalled(_path):
+            """Simulate a mounted log read that stays blocked through the deadline."""
+            entered.set()
+            release.wait(12)
+            return []
+
+        def start() -> None:
+            """Run the lifecycle with its real clock and a fake systemd runner."""
+            argv = ["start", "--scene", str(self.scene), "--wait", "2"]
+            outcome["rc"] = editor.main(argv, environ=self.env, root=self.root, run=run,
+                                        home=self.home, runtime=self.runtime)
+
+        worker = threading.Thread(target=start, daemon=True)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), mock.patch.object(editor, "armed_lines", side_effect=stalled), \
+                mock.patch.object(editor.shutil, "which", side_effect=WHICH.get):
+            try:
+                worker.start()
+                self.assertTrue(entered.wait(5))
+                worker.join(6)
+                self.assertFalse(worker.is_alive(), "cleanup waited for the stalled log read")
+                self.assertFalse(release.is_set())
+                self.assertEqual(outcome, {"rc": 1})
+                self.assertIn("within 2 s", json.loads(out.getvalue())["error"])
+                self.assertIn("systemctl --user stop", run.heads())
+            finally:
+                release.set()
+                worker.join(5)
 
     def test_stopped_loop_is_an_error(self) -> None:
         """A fresh armed line with a stopped update loop is an error."""
@@ -1049,7 +1127,7 @@ class Wait(Fixture):
             self.assertEqual(timeout, 1.0)
 
     def test_armed_line_at_exhausted_deadline_refuses_without_readiness_query(self) -> None:
-        """An armed line landing at the exhausted --wait deadline refuses via query_budget with no readiness query."""
+        """A line landing at an exhausted readiness deadline cannot trigger another query."""
         if self.no_symlink is not None:
             self.skipTest(self.no_symlink)
         self.install()
@@ -1060,7 +1138,7 @@ class Wait(Fixture):
             sleep=Sleeper(self.log, NEW_ARMED, at=2),
         )
         self.assertEqual(rc, 1)
-        self.assertIn("--wait", report["error"])
+        self.assertIn("within 2 s", report["error"])
         self.assertIn(f"{editor.UNIT} stopped", report["error"])
         self.assertFalse(run.active)
         self.assertEqual(

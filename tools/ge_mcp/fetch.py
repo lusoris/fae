@@ -44,7 +44,7 @@ ROOT = Path(__file__).resolve().parents[2]
 GIT_TIMEOUT = 300
 UV_TIMEOUT = 600
 MAX_NAMES = 10
-COMMIT = re.compile(r"^[0-9a-f]{40}$")
+COMMIT = re.compile(r"[0-9a-f]{40}")
 BYTE_POLICY = "* -text -ident -filter -working-tree-encoding\n"
 PROGRAMS = frozenset({"git", "uv", "systemctl", "systemd-run"})
 REGULAR_MODES = frozenset({"100644", "100755"})
@@ -254,9 +254,9 @@ def ensure_venv(root: Path, run: Runner) -> None:
 
 
 def checkout_pin(checkout: Path, pin: dict, run: Runner) -> None:
-    """Apply the byte policy before detaching at the pin."""
+    """Apply the byte policy and detach without replacing ignored files."""
     byte_policy(checkout, run)
-    _call(run, ["git", "checkout", "--detach", pin["commit"]], checkout, GIT_TIMEOUT)
+    _call(run, ["git", "checkout", "--detach", "--no-overwrite-ignore", pin["commit"]], checkout, GIT_TIMEOUT)
 
 
 def update_existing(checkout: Path, pin: dict, run: Runner) -> None:
@@ -290,7 +290,7 @@ def sync_venv(root: Path, run: Runner) -> None:
     cache = venv_dir(root).parent
     receipt = cache / launch.SYNC_RECEIPT
     try:
-        with launch.exclusive_lock(cache / launch.SYNC_LOCK, 0):
+        with launch.exclusive_lock(cache / launch.SYNC_LOCK, launch.SYNC_WAIT_S):
             receipt.unlink(missing_ok=True)
             requirements = launch.requirements_bytes(root)
             ensure_venv(root, run)
@@ -303,7 +303,9 @@ def sync_venv(root: Path, run: Runner) -> None:
             if launch.requirements_bytes(root) != requirements:
                 raise FetchError("requirements.txt changed during venv sync; run fetch again")
             _publish(receipt, launch.requirements_receipt(requirements))
-    except (OSError, launch.LaunchError, launch.LockBusy) as exc:
+    except launch.LockBusy as exc:
+        raise FetchError(f"cannot sync the ge-mcp venv: stop any running launcher or concurrent fetch ({exc})") from exc
+    except (OSError, launch.LaunchError) as exc:
         raise FetchError(f"cannot sync the ge-mcp venv: {exc}") from exc
 
 

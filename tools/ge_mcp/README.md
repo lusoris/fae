@@ -36,12 +36,19 @@ every MCP client, because the server enforces it.
    lock does not list). Fetch invalidates the previous sync receipt before
    changing the venv and publishes the digest of the lock only after a
    successful sync. The launcher checks the digest before importing MCP
-   (`test_failed_dependency_sync_blocks_launcher_start`).
-   It never runs
+   (`test_failed_dependency_sync_blocks_launcher_start`). Launchers hold a
+   shared dependency lock on POSIX until their tool workers finish. Fetch
+   waits at most two seconds for the exclusive lock before asking you to
+   stop a running launcher or concurrent fetch. On platforms using
+   `msvcrt`, one launcher can run at a time
+   (`test_main_composes_bridges_and_keeps_verified_helper`).
+   Fetch never runs
    upstream code. A fresh clone checks out the pinned bytes and verifies the
    worktree in a temporary sibling folder before publishing `src`
    (`test_fresh_clone_publishes_only_after_checkout_and_verification`), so a
    failed clone leaves nothing behind (`test_failed_clone_leaves_no_partial`).
+   Checkout refuses to overwrite an ignored file that the new pin tracks
+   (`test_checkout_refuses_ignored_file_from_next_pin`).
    Fetch preserves edits to binary files and repairs a text checkout only
    when Git identifies an LF-to-CRLF conversion
    (`test_binary_cr_removal_is_a_local_edit`, `test_converted_cache_is_rematerialized`).
@@ -86,11 +93,12 @@ every MCP client, because the server enforces it.
    The editor keeps running for the checks in section 4; stop it after
    them (section 4, **Cleanup**).
 
-   - `install` checks the checkout against the pin, then copies
-     `lua/ge_mcp_poller.lua` and the fae script
+   - `install` reads `lua/ge_mcp_poller.lua` once and checks the captured
+     bytes against the pin. It writes those bytes and the fae script
      [editor/fae_ge_mcp_autoload.lua](editor/fae_ge_mcp_autoload.lua) into
-     the `scripts` folder under the editor's AppData folder. On POSIX the
-     installed scripts become mode 0600; the editor runs as the same user.
+     the `scripts` folder under the editor's AppData folder. Each file is
+     flushed and synced before replacement. On POSIX the installed scripts
+     become mode 0600. The editor runs as the same user.
    - `start` runs the editor of the version in the AppData folder name
      through `umu-run` and Proton as the systemd user unit
      `fae-giants-editor`, with the scene on its command line. The unit
@@ -113,7 +121,10 @@ every MCP client, because the server enforces it.
      `test_start_wait_bounds_readiness_queries_and_keeps_cleanup_timeout`,
      `test_armed_line_at_exhausted_deadline_refuses_without_readiness_query`,
      `test_wait_armed_skips_query_at_deadline_without_armed_line`,
-     `test_guarded_formats_whole_and_fractional_timeouts`). Before
+     `test_guarded_formats_whole_and_fractional_timeouts`). A daemon scans
+     the readiness log. The lifecycle controller stops the unit on timeout
+     even if the scan is still blocked
+     (`test_stalled_readiness_scan_times_out_and_stops_unit`). Before
      the unit starts, the previous `editor_log.txt`
      moves to `editor_log.fae-prev.txt`, so an armed line from an earlier
      session never counts (`test_start_rotates_the_log`,
@@ -216,7 +227,7 @@ Each of them takes the same command, arguments and environment.
 | Check | Command | Expected |
 | :--- | :--- | :--- |
 | Checkout matches the pin | `python3 -I tools/ge_mcp/fetch.py check` | `ge-mcp fetch: check ok`, exit 0 |
-| Served tool list | `.cache/ge-mcp/venv/bin/python -I tools/ge_mcp/probe.py` | JSON report with 15 tools, `problems` empty, exit 0 |
+| Served tool list | `.cache/ge-mcp/venv/bin/python -I tools/ge_mcp/probe.py` | JSON report with seven tools, `problems` empty, exit 0 |
 | One call | `.cache/ge-mcp/venv/bin/python -I tools/ge_mcp/probe.py --call ping_editor` | `result_text` holds the editor's pong, `result_failed` false |
 | Editor scripts and unit | `python3 -I tools/ge_mcp/editor.py status` | `scripts` both `ok`, `unit` `active`, `last_armed` with `loop playing=true` |
 | Tests | `python3 -I -m unittest discover -s tests -p 'test_ge_mcp_*.py'` | all pass; `test_ge_mcp_stub.py` replays the live check against a stub mailbox, without an editor |
@@ -269,9 +280,9 @@ backslash-escaped Windows or Wine form
 
 ## 5. Allow-list
 
-The 15 tools come from `ALLOW` in [launch.py](launch.py); the "group" column
-is the upstream module under `ge_mcp/tools/`. Every text result and every
-error message is masked before it leaves the server: the home folder (and,
+The seven tools come from `ALLOW` in [launch.py](launch.py); the "group" column
+is the upstream module under `ge_mcp/tools/`. The launcher masks tool
+results, errors and formatted log messages before emission: the home folder (and,
 for a non-root concrete `Path` that is or lies under a symlink, its physical
 `os.path.realpath` target, longer alternative first, keeping the logical
 pattern if resolving fails and leaving bare `PurePath` inputs lexical)
@@ -303,15 +314,18 @@ message only, without the input value, and then masked
 `test_fastmcp_async_adapter_and_masked_validation`).
 Prompt and resource lookups return fixed errors
 (`test_prompt_and_resource_handlers_return_fixed_errors`).
+The SDK's pre-dispatch unknown-tool warning and matching protocol error
+both redact the supplied tool name
+(`test_unknown_tool_masks_protocol_result_and_sdk_log`).
 The public individual desktop range is `76561197960265728` through
 `76561202255233023`, from `(1 << 56) | (1 << 52) | (1 << 32)` plus a 32-bit
 account ID (`test_steam_id64_public_individual_range_constants`).
 Masking keeps the entire legacy `7656119` range and leaves `7656120`
 candidates above the maximum unchanged. After the home substitution, a
-1-to-10-digit folder name after a Steam `userdata` path component
-(`(?<![A-Za-z0-9_])(userdata(?:\\\\|[\\/]))\d{1,10}(?![0-9])`,
-case-insensitive, in `/`, `\` and JSON-escaped `\\` forms) also has its digits
-replaced with `<steam-id>`, keeping `userdata` and the separator. JSON masking
+1-to-10-digit folder name after a Steam `userdata` path component is
+masked as `<steam-id>`. Repeated or mixed forward slashes, backslashes and
+JSON-escaped backslashes are preserved
+(`test_userdata_masks_mixed_and_repeated_separators`). JSON masking
 (`launch.mask_json`) applies the same SteamID64 masking range to integers and
 preserves booleans (`test_mask_json_steam_id_int`,
 `test_mask_json_steam_id64_upper_bound`). A bare 32-bit account number
@@ -323,15 +337,7 @@ after `userdata`.
 | `ping_editor` | core | poller liveness | masked |
 | `get_events` | core | editor event buffer | scoped to events after the scene checkpoint (`test_histories_start_at_a_verified_scene_checkpoint`), `clear` forced to `False`, raw `limit` checked before Pydantic coercion so any value that is no JSON int of 0 or more is refused (`test_get_events_fixed_to_no_clear`, `test_negative_event_limit_never_reaches_upstream`, `test_raw_arg_error_refuses_coercible_limit_and_step`, `test_fastmcp_raw_limit_and_step_before_pydantic_coercion`) |
 | `get_selection` | nodes | selected scene nodes | masked |
-| `get_scene_tree` | nodes | open scene graph | masked |
-| `find_nodes` | nodes | open scene graph | masked |
-| `node_info` | nodes | one scene node | masked |
-| `list_splines` | splines | splines in the open scene | masked |
-| `spline_info` | splines | one spline's geometry | masked |
-| `terrain_stats` | terrain | height and slope inside a closed spline | raw `step` checked before Pydantic coercion; must be a finite JSON int or float of 0.5 m or more (`test_terrain_stats_bad_step_never_reaches_upstream`, `test_terrain_stats_valid_steps_pass`, `test_raw_arg_error_refuses_coercible_limit_and_step`, `test_fastmcp_raw_limit_and_step_before_pydantic_coercion`) |
-| `audit_ops` | hygiene | scene, file references, textures, collisions, lights | actions `scene`, `file_refs`, `textures`, `collisions`, `lights` only; scene-file hook for `file_refs` and `textures` |
 | `i3d_query` | hygiene | the saved scene file | scene-file hook |
-| `traffic_ops` | traffic | traffic splines | actions `list`, `validate` only |
 | `mod_ops` | assets | `modDesc.xml` and its file references | actions `desc`, `validate`, `placeable_validate` only; a given `path` must lie inside the checkout; an empty `path` is refused (`test_empty_mod_path_never_reaches_upstream`), and for `desc` and `validate` the folder's `modDesc.xml` must resolve inside the checkout too (`test_moddesc_symlink_out_of_root_is_refused`) |
 | `read_log` | vision | `editor_log.txt` | complete lines appended after the scene checkpoint (`test_histories_start_at_a_verified_scene_checkpoint`), with a launcher-local cursor for `mode="new"` serialised under a process-local lock inside the worker thread (`test_read_log_new_mode_serialised_and_tail_unblocked`, `test_read_log_cancelled_request_keeps_lock_until_worker_returns`) |
 | `viewport_screenshot` | vision | engine render of the viewport | `mode` forced to `render`, one call at a time across launchers, render target rewritten to its Wine drive path under Proton and refused outside Windows without a Wine prefix (`test_viewport_fixed_to_render`, `test_screenshot_holds_its_lock_for_the_whole_call`, `test_wine_path_and_shot_bridge_rewrite`, `test_shot_bridge_refuses_missing_prefix_off_windows`) |
@@ -341,12 +347,16 @@ after `userdata`.
 cross-launcher locks also exclude threads of one launcher
 (`test_async_tools_offload_concurrency_and_cancel_lock`,
 `test_exclusive_lock_excludes_threads_of_one_process`).
-When stdio closes, the launcher interrupts editor lock and reply waits and
-reserves five seconds for the worker join and any final stream flush
-(`test_shutdown_interrupts_pinned_mailbox_and_joins_worker`).
-If a worker remains stuck, the launcher allows a short stream flush and
-exits with status 2. Process exit releases the worker's mailbox lock
-(`test_shutdown_exits_with_stuck_mailbox_worker`).
+A daemon reads stdin independently of the SDK writer and starts a
+five-second shutdown watchdog at EOF. The input queue holds up to 32
+pending frames of at most 1 MiB each. Exceeding either limit closes input.
+The launcher interrupts editor lock and reply waits during shutdown
+(`test_shutdown_interrupts_pinned_mailbox_and_joins_worker`). If the
+transport or workers stall, the watchdog gives the streams a short flush
+and exits with status 2 (`test_eof_exits_when_stdout_is_full_and_unread`,
+`test_shutdown_exits_with_stuck_mailbox_worker`). Process exit releases
+the mailbox lock. The editor can still consume a request published before
+the exit.
 
 **Editor history.** The first history call verifies the foreground fae
 scene through the mailbox and records the current event sequence and log
@@ -361,9 +371,8 @@ scene check, the launcher checkpoints past a suffix that contains the
 scene-open marker and withholds that suffix
 (`test_ambiguous_log_suffix_does_not_hide_later_lines`).
 
-**Scene-file hook.** `i3d_query` and `audit_ops` (`file_refs`, `textures`)
-read the saved scene file. They first ask the editor for the scene
-filename. The launcher wraps that query in every group module that holds
+**Scene-file hook.** `i3d_query` asks the editor for the open scene
+filename before reading the saved scene file. The launcher wraps that query in every group module that holds
 the upstream `bridge` function (`patch_bridges`). It converts the editor's
 Windows path to the host path through the Wine prefix and answers only when
 the resolved path is an existing regular file inside this checkout and the upstream readers can use
@@ -373,8 +382,11 @@ the path byte for byte. Otherwise the tool gets a refusal
 its own reference to `bridge`, so the launcher replaces every module
 attribute that is the upstream function, not a fixed list of names
 (`test_patch_bridges_patches_every_bridge_name`,
-`test_helper_path_goes_through_hook`). Every helper injection uses the Lua
-bytes verified at launcher startup (`test_main_composes_bridges_and_keeps_verified_helper`).
+`test_helper_path_goes_through_hook`). Inside the live tool's mailbox hold,
+the launcher checks the editor helper table's fae SHA-256 marker and
+injects the startup-verified bytes when the marker is missing or differs
+(`test_main_composes_bridges_and_keeps_verified_helper`,
+`test_pinned_helper_marker_controls_injection_under_the_scene_lock`).
 Action routing is refused before the
 upstream function runs (`test_guard_refusals_never_reach_tool`).
 
@@ -389,12 +401,9 @@ and failing closed on any other platform without `O_NOFOLLOW`,
 A call waits for the lock in bounded polls (`test_lock_wait_is_bounded`)
 for up to `MAILBOX_WAIT_S` (150 s), longer than the upstream default bridge
 deadline (`DEFAULT_TIMEOUT` = 120 s) plus the consumption wait
-(`test_lock_wait_covers_upstream_deadline`). Calls with a longer per-tool
-deadline — `terrain_stats` and `traffic_ops` (`list`, `validate`) at 300 s, and
-`audit_ops` (`scene`, `collisions`, `lights`) at 600 s (unregistered upstream
-terrain and batch writers in `terrain.py` and `hygiene.py` also pass 300 s or
-600 s) — can hold the lock past `MAILBOX_WAIT_S` and make a second call report
-a busy mailbox while the first is still running.
+(`test_lock_wait_covers_upstream_deadline`). A live call can hold the
+mailbox across several requests. A second launcher can report the mailbox
+busy while the first is still running.
 A continuously busy lock or an invalid lock path returns an error before
 any call reaches the editor (`test_mailbox_busy_reaches_tools_as_error`,
 `test_mailbox_lock_refuses_odd_paths`).
@@ -444,6 +453,13 @@ plus the planted-registration runs in the pull request evidence):
 - **Writers and arbitrary Lua**: `run_lua`, `setup`, `batch_ops`,
   `save_scene` and every other tool that changes the scene, the editor view
   or the camera.
+- **Recursive scene helpers.** `get_scene_tree`, `find_nodes`, `node_info`,
+  `list_splines`, `spline_info`, `terrain_stats`, `audit_ops` and `traffic_ops`
+  stay off until fae ships iterative helpers with a node budget. This includes
+  terrain calls at previously permitted step sizes
+  (`test_terrain_stats_bad_step_never_reaches_upstream`,
+  `test_terrain_stats_valid_steps_pass`,
+  `test_fastmcp_raw_limit_and_step_before_pydantic_coercion`).
 - **Snippet tools**: `list_snippets` and its siblings, which serve the
   upstream snippet library. fae does not use it.
 - **GIANTS material**: `read_script`, `list_scripts`, `xml_schema`,
@@ -461,10 +477,9 @@ scene-file hook covers tools that read the saved file. The launcher holds
 the mailbox lock across the live read and its two scene queries. It serves
 the result only if both queries resolve to the same existing regular file
 in the checkout (`test_live_reads_require_the_same_owned_scene_under_one_lock`).
-This covers
-`get_selection`, `get_scene_tree`, `find_nodes`, `node_info`,
-`list_splines`, `spline_info`, `terrain_stats`, `audit_ops` (`scene`,
-`collisions`, `lights`), `traffic_ops` and `viewport_screenshot`. The
+This covers `get_selection` and `viewport_screenshot`. Empty and
+whitespace-only replies cannot verify ownership
+(`test_blank_scene_replies_cannot_authorize_live_data`). The
 history tools `get_events` and `read_log` use the scene checkpoint described
 above.
 

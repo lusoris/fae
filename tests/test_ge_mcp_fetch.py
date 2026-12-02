@@ -28,6 +28,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import shutil
 import stat
 import subprocess
@@ -260,7 +261,7 @@ class Positive(Fixture):
 
     def test_parse_call_accepts_allowed(self) -> None:
         """An allowed tool with a JSON object argument and finite numbers is accepted."""
-        self.assertEqual(probe.parse_call("audit_ops", '{"action": "scene"}', probe.launch.ALLOW), {"action": "scene"})
+        self.assertEqual(probe.parse_call("mod_ops", '{"action": "desc"}', probe.launch.ALLOW), {"action": "desc"})
         self.assertEqual(probe.parse_call("get_events", '{"a":1.5}', probe.launch.ALLOW), {"a": 1.5})
         self.assertEqual(probe.parse_call("get_events", '{"limit":10}', probe.launch.ALLOW), {"limit": 10})
         self.assertEqual(probe.parse_call("get_events", '{"a":-0.0}', probe.launch.ALLOW), {"a": -0.0})
@@ -954,11 +955,15 @@ class Negative(Fixture):
         """Both pin entry points reject a newline before any Git operation or write."""
         bad = COMMIT + "\n"
         self.pin_file.write_text(json.dumps(dict(self.pin, commit=bad)), encoding="utf-8")
-        with self.subTest(entry="read_pin"), self.assertRaisesRegex(fetch.FetchError, "pin commit is not"):
-            fetch.read_pin(self.root)
         run = self.runner()
-        with self.subTest(entry="cmd_pin"), self.assertRaisesRegex(fetch.FetchError, "--commit must be"):
-            fetch.cmd_pin(self.root, "v0.0.1", bad, "2026-11-30", self.pin_file, run)
+        with self.subTest(entry="read_pin"):
+            with self.assertRaises(fetch.FetchError) as read_error:
+                fetch.read_pin(self.root)
+            self.assertEqual(str(read_error.exception), "pin commit is not a 40-digit lowercase hex sha")
+        with self.subTest(entry="cmd_pin"):
+            with self.assertRaises(fetch.FetchError) as pin_error:
+                fetch.cmd_pin(self.root, "v0.0.1", bad, "2026-11-30", self.pin_file, run)
+            self.assertEqual(str(pin_error.exception), "--commit must be a 40-digit lowercase hex sha")
         self.assertEqual(run.calls, [])
 
     def test_main_returns_2_on_failure(self) -> None:
@@ -1342,6 +1347,28 @@ class LineEndings(unittest.TestCase):
         self.assertEqual(self.git(["config", "core.autocrlf"], checkout).strip(), "false")
         self.assertEqual(sorted(entry.name for entry in checkout.parent.iterdir()),
                          [probe.launch.SYNC_RECEIPT, "src", probe.launch.SYNC_LOCK])
+
+    def test_checkout_refuses_ignored_file_from_next_pin(self) -> None:
+        """A real Git checkout preserves ignored local bytes at the incoming path."""
+        name = "incoming.lua"
+        path = self.upstream / name
+        start = self.git(["rev-parse", "HEAD"], self.upstream).strip()
+        path.write_bytes(b"upstream")
+        self.git(["add", "--", name], self.upstream)
+        self.git(["-c", "user.name=fae-test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+                  "commit", "-q", "-m", "incoming tracked file"], self.upstream)
+        target = self.git(["rev-parse", "HEAD"], self.upstream).strip()
+        self.git(["checkout", "--detach", start], self.upstream)
+        (self.upstream / ".git" / "info" / "exclude").write_text(name + "\n", encoding="utf-8")
+        path.write_bytes(b"local")
+        with self.assertRaises(fetch.FetchError) as caught:
+            fetch.checkout_pin(self.upstream, {"commit": target}, self.runner)
+        self.assertRegex(str(caught.exception), rf"(?s).*\b{re.escape(name)}\b.*\Z")
+        self.assertEqual(path.read_bytes(), b"local")
+        self.assertEqual(self.git(["rev-parse", "HEAD"], self.upstream).strip(), start)
+        path.unlink()
+        fetch.checkout_pin(self.upstream, {"commit": target}, self.runner)
+        self.assertEqual(path.read_bytes(), b"upstream")
 
     def test_failed_real_clone_leaves_nothing(self) -> None:
         """Real git: a clone of a missing upstream fails and leaves no src or src.partial-* folder."""

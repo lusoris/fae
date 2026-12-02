@@ -77,13 +77,10 @@ project-scoped stdio tooling, read-only by default:
    what an MCP client can ask for. It does not bound the editor-side poller,
    which runs any Lua that a process of the same user writes to its request
    file (see Consequences).
-4. **Hosted-safe default list.** The default allow-list holds the 15 tools
-   that read the open scene, its mod and the editor log: `ping_editor`,
-   `get_events`, `get_selection`, `get_scene_tree`, `find_nodes`,
-   `node_info`, `list_splines`, `spline_info`, `terrain_stats`,
-   `audit_ops`, `i3d_query`, `traffic_ops`, `mod_ops`, `read_log`,
-   `viewport_screenshot`. On Linux the launcher pins `viewport_screenshot` to
-   the engine render mode, since the window mode starts PowerShell. Six more
+4. **Hosted-safe default list.** The default allow-list serves seven tools:
+   `ping_editor`, `get_events`, `get_selection`, `i3d_query`, `mod_ops`,
+   `read_log` and `viewport_screenshot`. On Linux the launcher pins
+   screenshots to engine render mode, since window mode starts PowerShell. Six more
    read-only tools return GIANTS material (shipped editor scripts, the game's
    XML schemas, the editor API text, names read from the game's `data`
    folder): `read_script`, `list_scripts`, `xml_schema`, `search_api`,
@@ -96,9 +93,11 @@ project-scoped stdio tooling, read-only by default:
    refuses `fruit_types` and `fill_types`, which return name lists from the
    game's map configuration files. The last read-only tool, `list_snippets`,
    lists the upstream snippet library, which fae does not use. The launcher
-   also limits `audit_ops` and `traffic_ops` to their read actions, and pins
-   `get_events` to `clear=False`, so a client never wipes the editor's event
-   buffer.
+   pins `get_events` to `clear=False`, so a client never wipes the
+   editor's event buffer. The pinned Lua for `get_scene_tree`, `find_nodes`,
+   `node_info`, `list_splines`, `spline_info`, `terrain_stats`, `audit_ops`
+   and `traffic_ops` reaches recursive scene helpers. Those tools stay off
+   until fae ships iterative helpers with a node budget.
 5. **Machine paths stay out of git.** `.mcp.json` passes `FAE_GE_APPDATA`
    (the editor's AppData folder) and `FAE_GE_GAME_DIR` (the game folder)
    through `${VAR:-}` expansion (Claude Code MCP documentation). The launcher
@@ -107,9 +106,11 @@ project-scoped stdio tooling, read-only by default:
    because the upstream bridge reads `LOCALAPPDATA` at import time when
    `GE_APPDATA` is unset. The game folder is optional; upstream resolves
    `$data` references through it.
-6. **fae-owned scenes only.** With a hosted client attached, the editor opens
-   fae's own test scenes, not base-game maps, and `mod_ops` and `audit_ops`
-   point at fae-owned files only.
+6. **fae-owned scenes only.** For each live selection or screenshot call,
+   the launcher queries scene ownership before and after the read under
+   one mailbox lock. It withholds the result for blank, foreign or changed
+   scenes. Event and log history use their own verified scene checkpoint.
+   Tools that read saved files also require the resolved path to be inside fae.
 7. **Home folder masked in results.** The launcher replaces the host home
    folder with `~` in every text result and every error text before it
    leaves the server, in its Linux form and in its Wine drive form (`Z:` with
@@ -117,17 +118,15 @@ project-scoped stdio tooling, read-only by default:
    file-reference audits otherwise carry local paths to the client.
 8. **Scene paths converted for the Linux host.** Under Proton the editor
    reports the open scene as a Windows path (`getSceneFilename()`), which
-   `i3d_query`, `audit_ops` and `mod_ops` pass to the host file system
-   unchanged, so they cannot find the file. The launcher converts that path
-   to the host path of the Wine prefix before those tools read it. The
-   launcher wraps the upstream `bridge` function in every tool module that
-   imports it. For the scene filename query only, it finds the Wine prefix
+   upstream passes to the host file system unchanged. The launcher
+   converts it to the host path of the Wine prefix before `i3d_query`
+   reads the scene. The launcher wraps the upstream `bridge` in every tool
+   module that imports it. For the scene filename query, it finds the Wine prefix
    that holds the AppData folder, maps the drive letter through that
    prefix's `dosdevices` link and resolves symlinks. It returns the host path
    only when the file lies inside the fae checkout; any other scene gets a
-   refusal, which also enforces item 6 for these three tools. A `path` given
-   to `mod_ops` goes through the same conversion and the same checkout
-   check.
+   refusal. A `path` given to `mod_ops` goes through the same conversion
+   and checkout check.
 9. **Pin checked at every start.** Before any upstream import the launcher
    compares the size and sha256 of every pinned file (`tools/ge_mcp/pin.json`)
    and refuses any file, folder or symlink the pin does not explain. It then
@@ -156,8 +155,8 @@ this one.
 
 ## Consequences
 
-- **Positive**: Scene audits, spline and slope reads, traffic-spline
-  validation and `modDesc.xml` checks become tool calls with logged results.
+- **Positive**: Clients can inspect the live selection and viewport, query
+  the saved scene, and check `modDesc.xml` from the same toolset.
   No third-party code enters the fae tree; the pin, the allow-list and the
   dependency hashes are reviewable in one place.
 - **Negative**: The upstream has one maintainer, 3 stars and no commits since
@@ -172,17 +171,18 @@ this one.
   user or in a sandbox, is out of scope for this record. The venv
   packages are hash-checked when they are installed, not at every start, so
   a local process of that user that changes them also runs code in the
-  launcher; this is the same trust boundary. The tools that read live editor
-  state report whatever scene is open, so the rule of item 6 is procedural
-  for them. The upstream repository carries notes from inspecting the editor
+  launcher; this is the same trust boundary. If the editor switches away
+  and back between the queries in item 6, both can verify the original
+  scene even though the read ran against another one. The upstream
+  repository carries notes from inspecting the editor
   binary and function signatures mined from game scripts; fae copies none of
   it.
 - **Linux check, 2026-11-30**: GIANTS Editor 10.0.14 runs on the development
   host under Proton 10.0, started through `umu-run` as a systemd user unit
   with Vulkan pinned to one GPU. The operator installed it and started the
   poller from the Scripts menu (both operator acts). The poller reported
-  automatic mode. A client built on the allow-list as it stood then (the 15
-  tools of item 4 plus `list_foliage_layers`) ran against the live editor at
+  automatic mode. A client built on the allow-list as it stood then (15
+  tools plus `list_foliage_layers`) ran against the live editor at
   21:18 CET:
   - `list_tools` returned exactly those 16 tools.
   - A `run_lua` call was refused as an unknown tool.

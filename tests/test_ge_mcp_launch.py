@@ -47,9 +47,11 @@ fetch = load_tool("tools/ge_mcp/fetch.py")
 pinlib = launch.pinlib
 
 EXPECTED = {
-    "ping_editor", "get_events", "get_selection", "get_scene_tree", "find_nodes", "node_info",
-    "list_splines", "spline_info", "terrain_stats", "audit_ops", "i3d_query", "traffic_ops",
-    "mod_ops", "read_log", "viewport_screenshot",
+    "ping_editor", "get_events", "get_selection", "i3d_query", "mod_ops", "read_log", "viewport_screenshot",
+}
+RECURSIVE = {
+    "get_scene_tree", "find_nodes", "node_info", "list_splines", "spline_info",
+    "terrain_stats", "audit_ops", "traffic_ops",
 }
 FORBIDDEN = {
     "run_lua", "setup", "batch_ops", "save_scene", "list_foliage_layers", "read_script",
@@ -93,6 +95,11 @@ from pathlib import Path
 HELPERS_PATH = Path(__file__).resolve().parent.parent / "lua" / "ge_mcp_helpers.lua"
 
 
+def lua_args(args):
+    """Encode the empty selection argument table."""
+    return "{}"
+
+
 def inject_helpers():
     """Mirror the pinned helper's two path calls and return the recorded bridge reply."""
     if not HELPERS_PATH.is_file():
@@ -132,8 +139,11 @@ def batch_ops(ops):
 def save_scene():
     return "WROTE"
 ''',
-    "nodes": '''def get_selection():
-    return "get_selection"
+    "nodes": '''from ..helpers import call_helper
+
+
+def get_selection():
+    return call_helper("selectionInfo", {})
 
 
 def get_scene_tree(node="", depth=3, max_nodes=400):
@@ -464,6 +474,14 @@ class Fixture(unittest.TestCase):
         fetch.sync_venv(self.root, uv)
         return cache / launch.SYNC_RECEIPT
 
+    def write_launch_pin_and_lock(self, lock: bytes) -> pathlib.Path:
+        """Create a fixture pin and dependency lock for launch.main."""
+        (self.base / "pin.json").write_text(json.dumps(fixture_pin(self.src)), encoding="utf-8")
+        requirements = self.root / "tools" / "ge_mcp" / "requirements.txt"
+        requirements.parent.mkdir(parents=True)
+        requirements.write_bytes(lock)
+        return requirements
+
     def child(self, script: str, *args: str, timeout: float):
         """Run an isolated Python child for a shutdown or blocking-I/O replay."""
         argv = [sys.executable, "-I", "-B", "-c", script, str(launch.HERE / "launch.py"), *args]
@@ -530,8 +548,7 @@ class AllowListPins(Fixture):
     def test_action_allow_lists(self) -> None:
         """The action allow-lists are pinned; scene writers are not on them."""
         self.assertEqual(launch.ACTIONS["mod_ops"], ("desc", "validate", "placeable_validate"))
-        self.assertEqual(launch.ACTIONS["traffic_ops"], ("list", "validate"))
-        self.assertNotIn("clean_empty_groups", launch.ACTIONS["audit_ops"])
+        self.assertTrue(RECURSIVE.isdisjoint(launch.ACTIONS))
 
 
 class Positive(Fixture):
@@ -548,11 +565,11 @@ class Positive(Fixture):
             self.assertIs(annotations, log_hints if name == "read_log" else hints)
 
     def test_load_tools_returns_callables_and_groups(self) -> None:
-        """load_tools returns 15 callables and their eight group modules."""
+        """Load the seven served callables from their five group modules."""
         tools, modules = self.load()
-        self.assertEqual(len(tools), 15)
+        self.assertEqual(set(tools), EXPECTED)
         self.assertTrue(all(callable(fn) for fn in tools.values()))
-        self.assertEqual(set(modules), {"core", "nodes", "splines", "terrain", "hygiene", "traffic", "assets", "vision"})
+        self.assertEqual(set(modules), {"core", "nodes", "hygiene", "assets", "vision"})
 
     def test_patch_bridges_patches_every_bridge_name(self) -> None:
         """patch_bridges replaces the bridge in ge_mcp.bridge, helpers and every group that binds it."""
@@ -584,8 +601,55 @@ class Positive(Fixture):
             return bridge
 
         launch.patch_bridges(self.stub().bridge, hook)
-        self.assertEqual(tools["spline_info"]("road1"), "[OK]\npong")
-        self.assertEqual(seen, ["return splineInfo('road1')"])
+        self.assertEqual(tools["get_selection"](), "[OK]\npong")
+        self.assertEqual(seen, ["return selectionInfo({})"])
+
+    def test_pinned_helper_marker_controls_injection_under_the_scene_lock(self) -> None:
+        """Version 13 alone is insufficient and only the pinned marker skips injection."""
+        self.load()
+        data = (self.src / launch.HELPERS_REL).read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        scene = str(self.root / "scenes" / "map.i3d")
+        lock = self.appdata / launch.MAILBOX_LOCK
+        calls = []
+        state = {"marker": None, "version": 13}
+
+        def editor(code, *, timeout):
+            """Record calls and model the version, marker, injection and verified selection."""
+            with self.assertRaises(launch.LockBusy), launch.exclusive_lock(lock, 0):
+                self.fail("helper request ran outside the transaction")
+            if code == SCENE:
+                calls.append("scene")
+                return {"ok": True, "result": scene}
+            if code.startswith("return (") and "__geMcpS.version" in code:
+                return {"ok": True, "result": str(state["version"])}
+            if code.startswith("return ("):
+                calls.append("marker")
+                self.assertIn(digest, code)
+                return {"ok": True, "result": state["marker"] or ""}
+            if code.startswith("local function loadPinnedHelpers()\n"):
+                calls.append("inject")
+                self.assertIn(data, code.encode())
+                self.assertIn(f'rawset(__geMcpS, "{launch.HELPER_MARKER}", "{digest}")', code)
+                state.update(marker=digest, version=12)
+                return {"ok": True, "result": "injected"}
+            calls.append("selection")
+            self.assertIn(f'return __geMcpS.selectionInfo({{}})', code)
+            self.assertEqual(state["marker"], digest)
+            return {"ok": True, "result": "selection"}
+
+        mailbox = launch.mailbox_bridge(editor, lock, 0)
+        bridge = launch.scene_bridge(mailbox, self.prefix, self.home, self.root)
+        launch.patch_helpers(data, bridge)
+        selection = sys.modules["ge_mcp.tools.nodes"].get_selection
+        call = launch.scene_data(selection, mailbox, bridge)
+        for marker in (None, digest, "different"):
+            with self.subTest(marker=marker):
+                state.update(marker=marker, version=13)
+                calls.clear()
+                self.assertEqual(call(), "[OK]\nselection")
+                inject = [] if marker == digest else ["inject"]
+                self.assertEqual(calls, ["scene", "marker", *inject, "selection", "scene"])
 
     def test_mailbox_bridge_passes_and_releases(self) -> None:
         """Without a request file the bridge runs once without sleeping and releases the lock."""
@@ -847,12 +911,31 @@ class Positive(Fixture):
         helper_file = self.src / launch.HELPERS_REL
         verified = helper_file.read_bytes()
         helper_file.write_bytes(b"return 'changed helper'\n")
-        helpers = sys.modules["ge_mcp.helpers"]
-        self.assertTrue(helpers.inject_helpers()["ok"])
-        self.assertEqual(self.stub().CALLS[-1].encode(), verified)
+        selected = sys.modules["ge_mcp.tools.nodes"].get_selection
+        self.assertEqual(selected(), "[OK]\npong")
+        injection = self.stub().CALLS[-2]
+        self.assertIn(verified, injection.encode())
+        self.assertIn(launch.HELPER_MARKER, injection)
         lock.unlink()
         lock.mkdir()
         self.assertEqual(hooked(lua), {"ok": False, "result": launch.MAILBOX_LOCK_ERR + "IsADirectoryError"})
+
+    def _check_dependency_lock(self) -> None:
+        """A running launcher allows another POSIX reader but refuses dependency sync."""
+        cache = fetch.venv_dir(self.root).parent
+        receipt = cache / launch.SYNC_RECEIPT
+        original = receipt.read_bytes()
+        if os.name == "posix":
+            with launch.file_lock(cache / launch.SYNC_LOCK, 0, shared=True):
+                self.assertEqual(receipt.read_bytes(), original)
+        with self.assertRaises(fetch.FetchError) as caught:
+            self.dependency_sync()
+        self.assertEqual(
+            str(caught.exception),
+            "cannot sync the ge-mcp venv: stop any running launcher or concurrent fetch "
+            f"(another process held the lock for {launch.SYNC_WAIT_S:g} s)",
+        )
+        self.assertEqual(receipt.read_bytes(), original)
 
     def test_helper_snapshot_refuses_edit_after_tree_verification(self) -> None:
         """A same-size helper edit between tree verification and snapshot capture is refused."""
@@ -860,8 +943,9 @@ class Positive(Fixture):
         pinlib.verify_tree(self.src, pin)
         helper = self.src / launch.HELPERS_REL
         helper.write_bytes(helper.read_bytes().replace(b"reviewed", b"modified"))
-        with self.assertRaisesRegex(launch.LaunchError, "helper changed during startup"):
+        with self.assertRaises(launch.LaunchError) as caught:
             launch.helper_snapshot(self.src, pin)
+        self.assertEqual(str(caught.exception), f"{launch.HELPERS_REL}: helper changed during verification")
 
     def test_module_import_uses_verified_snapshot(self) -> None:
         """A module edited after capture cannot change the imported behavior."""
@@ -885,17 +969,14 @@ class Positive(Fixture):
 
     def test_main_composes_bridges_and_keeps_verified_helper(self) -> None:
         """Main installs the guarded bridge and injects its verified Lua snapshot."""
-        pin_path = self.base / "pin.json"
-        pin_path.write_text(json.dumps(fixture_pin(self.src)), encoding="utf-8")
-        requirements = self.root / "tools" / "ge_mcp" / "requirements.txt"
-        requirements.parent.mkdir(parents=True)
-        requirements.write_bytes(b"# fixture lock\n")
+        self.write_launch_pin_and_lock(b"# fixture lock\n")
         self.dependency_sync()
         fake_mcp, fake_server_mod = types.ModuleType("mcp"), types.ModuleType("mcp.server")
         fake_fastmcp_mod, fake_types_mod = types.ModuleType("mcp.server.fastmcp"), types.ModuleType("mcp.types")
         runs: list[str] = []
         created: list[FakeServer] = []
         check_live_bridge = self._check_live_bridge
+        check_dependency_lock = self._check_dependency_lock
         scene = str(self.root / "scenes" / "map.i3d")
         foreign = str(self.base / "foreign.i3d")
 
@@ -909,6 +990,7 @@ class Positive(Fixture):
 
             def run(self, *, transport: str) -> None:
                 """Verify async registration while executor is live, then record transport."""
+                check_dependency_lock()
                 tools_by_name = {name: fn for name, _, fn in self.calls}
                 bridge = sys.modules["ge_mcp.bridge"]
                 bridge.SCENE = scene
@@ -929,11 +1011,12 @@ class Positive(Fixture):
                 mock.patch.object(launch, "ROOT", self.root), \
                 mock.patch.object(launch.Path, "home", return_value=self.home):
             self.assertEqual(launch.main(), 0)
+        self.assertTrue(self.dependency_sync().is_file())
         self.assertEqual(runs, ["stdio"])
         self.assertEqual(len(created), 1)
         self.assertIsNot(type(created[0]), StubMCP)
         self.assertTrue(issubclass(type(created[0]), StubMCP))
-        self.assertEqual(created[0].test_out, "get_selection")
+        self.assertEqual(created[0].test_out, "[OK]\npong")
         self.assertEqual(created[0].shot, ("image", "render", 1280, 720))
         self.assertEqual(created[0].foreign, launch.SCENE_UNVERIFIED)
         self.assertTrue(all(inspect.iscoroutinefunction(fn) for _, _, fn in created[0].calls))
@@ -1185,10 +1268,10 @@ raise AssertionError("bounded shutdown returned with a live worker")
     def test_masked_keeps_metadata(self) -> None:
         """A masked tool keeps the signature, name and docstring clients see."""
         tools, _ = self.load()
-        wrapped = launch.masked(tools["node_info"], launch.home_pattern(self.home))
-        self.assertEqual(inspect.signature(wrapped), inspect.signature(tools["node_info"]))
-        self.assertEqual(wrapped.__name__, "node_info")
-        self.assertEqual(wrapped.__doc__, tools["node_info"].__doc__)
+        wrapped = launch.masked(tools["i3d_query"], launch.home_pattern(self.home))
+        self.assertEqual(inspect.signature(wrapped), inspect.signature(tools["i3d_query"]))
+        self.assertEqual(wrapped.__name__, "i3d_query")
+        self.assertEqual(wrapped.__doc__, tools["i3d_query"].__doc__)
 
     def test_guard_passes_allowed_actions_and_root_paths(self) -> None:
         """Allowed actions and mod paths inside the root, in any form, reach the tool as host paths."""
@@ -1198,8 +1281,6 @@ raise AssertionError("bounded shutdown returned with a live worker")
         self.assertEqual(guarded["mod_ops"]("desc", str(mod)), f"mod_ops action=desc path={mod}")
         self.assertEqual(guarded["mod_ops"]("validate", path="~/repo/mods/fae"), f"mod_ops action=validate path={mod}")
         self.assertEqual(guarded["mod_ops"]("desc", self.z_form(mod)), f"mod_ops action=desc path={mod}")
-        self.assertEqual(guarded["audit_ops"]("textures"), "audit_ops action=textures")
-        self.assertEqual(guarded["traffic_ops"]("list"), "traffic_ops action=list node=traffsplines")
 
     def test_scene_inside_root_reaches_tool_as_host_path(self) -> None:
         """A scene inside the root reaches the tool as a host path."""
@@ -1336,11 +1417,11 @@ raise AssertionError("bounded shutdown returned with a live worker")
             return (threading.get_ident(), count, flag, woke)
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
-            adapted = launch.async_tools({"node_info": tools["node_info"], "slow": slow}, executor)
-            self.assertTrue(inspect.iscoroutinefunction(adapted["node_info"]))
-            self.assertEqual(inspect.signature(adapted["node_info"]), inspect.signature(tools["node_info"]))
-            self.assertEqual(adapted["node_info"].__name__, tools["node_info"].__name__)
-            self.assertEqual(adapted["node_info"].__doc__, tools["node_info"].__doc__)
+            adapted = launch.async_tools({"i3d_query": tools["i3d_query"], "slow": slow}, executor)
+            self.assertTrue(inspect.iscoroutinefunction(adapted["i3d_query"]))
+            self.assertEqual(inspect.signature(adapted["i3d_query"]), inspect.signature(tools["i3d_query"]))
+            self.assertEqual(adapted["i3d_query"].__name__, tools["i3d_query"].__name__)
+            self.assertEqual(adapted["i3d_query"].__doc__, tools["i3d_query"].__doc__)
 
             async def run_offload() -> tuple[int, tuple[int, int, bool, bool], bool]:
                 """Run slow concurrently with a fast coroutine on the event loop."""
@@ -1542,7 +1623,7 @@ class Negative(Fixture):
         """register refuses a tool set with an extra or a missing tool."""
         tools, modules = self.load()
         extra = dict(tools, run_lua=modules["core"].run_lua)
-        missing = {k: v for k, v in tools.items() if k != "node_info"}
+        missing = {k: v for k, v in tools.items() if k != "get_selection"}
         for bad in (extra, missing):
             with self.subTest(size=len(bad)), self.assertRaises(launch.LaunchError):
                 launch.register(FakeServer(), bad, object(), object())
@@ -1698,7 +1779,7 @@ class Negative(Fixture):
 
     def test_load_tools_refuses_missing_function_and_restores_path(self) -> None:
         """A missing tool function or group is refused, and sys.path is restored every time."""
-        groups = dict(GROUPS, nodes=GROUPS["nodes"].replace("def node_info", "def node_info_renamed"))
+        groups = dict(GROUPS, nodes=GROUPS["nodes"].replace("def get_selection", "def selection_renamed"))
         src = write_tree(self.base / "short", groups)
         with launch.snapshot_imports(src, fixture_pin(src)), self.assertRaises(launch.LaunchError):
             launch.load_tools(launch.ALLOW)
@@ -1726,8 +1807,6 @@ class Negative(Fixture):
             guarded["mod_ops"]("desc", str(self.root / "escape")),
             guarded["mod_ops"]("desc", "mods/fae"),
             guarded["mod_ops"]("desc", f"{self.root}/../outside"),
-            guarded["audit_ops"]("clean_empty_groups"),
-            guarded["traffic_ops"]("commit"),
         ]
         self.assertTrue(all(text.startswith("[ERR] fae launcher") for text in refused), refused)
         self.assertEqual(self.stub().TOOL_CALLS, [])
@@ -1754,6 +1833,26 @@ class Negative(Fixture):
             for first, last, allowed in cases:
                 with self.subTest(tool=name, first=first.name, last=last.name):
                     self._check_scene_transaction(lock, first, last, result, allowed)
+
+    def test_blank_scene_replies_cannot_authorize_live_data(self) -> None:
+        """Empty and whitespace-only replies fail on either side of a live read."""
+        scene = str(self.root / "scenes" / "map.i3d")
+        for before, after in ((" ", " "), ("", ""), (scene, " "), (scene, ""), (scene, scene)):
+            with self.subTest(before=before, after=after):
+                replies = [{"ok": True, "result": result} for result in (before, after)]
+                editor = mock.Mock(side_effect=replies)
+                mailbox = launch.mailbox_bridge(editor, self.appdata / launch.MAILBOX_LOCK, 0)
+                bridge = launch.scene_bridge(mailbox, self.prefix, self.home, self.root)
+                tool = mock.Mock(return_value="selection")
+                served = launch.scene_data(tool, mailbox, bridge)
+                self.assertEqual(served(), "selection" if before == after == scene else launch.SCENE_UNVERIFIED)
+                self.assertEqual(tool.call_count, int(before == scene))
+
+    def test_windows_drive_path_refuses_a_trailing_newline(self) -> None:
+        """A drive path ending in a newline cannot be resolved as the earlier prefix."""
+        raw = self.z_form(self.root / "scenes" / "map.i3d")
+        self.assertIsNotNone(launch.host_path(raw, self.prefix, self.home))
+        self.assertIsNone(launch.host_path(raw + "\n", self.prefix, self.home))
 
     def _check_scene_transaction(self, lock, first, last, result, allowed) -> None:
         """Check that a competing launcher cannot take the lock during either query or the data call."""
@@ -1796,11 +1895,7 @@ class Negative(Fixture):
 
     def test_failed_dependency_sync_blocks_launcher_start(self) -> None:
         """An importable venv with stale or invalidated sync evidence cannot reach server startup."""
-        pin_path = self.base / "pin.json"
-        pin_path.write_text(json.dumps(fixture_pin(self.src)), encoding="utf-8")
-        requirements = self.root / "tools" / "ge_mcp" / "requirements.txt"
-        requirements.parent.mkdir(parents=True)
-        requirements.write_bytes(b"# baseline fixture lock\n")
+        requirements = self.write_launch_pin_and_lock(b"# baseline fixture lock\n")
         receipt = self.dependency_sync()
         self.assertEqual(receipt.read_bytes(), hashlib.sha256(requirements.read_bytes()).hexdigest().encode() + b"\n")
         requirements.write_bytes(b"# changed fixture lock\n")
@@ -1883,7 +1978,7 @@ class Negative(Fixture):
         launch.patch_bridges(self.stub().bridge, lambda b: launch.scene_bridge(
             launch.mailbox_bridge(b, lock, 0), self.prefix, self.home, self.root))
         with launch.exclusive_lock(lock, 0):
-            helper, scene = tools["spline_info"]("road1"), tools["i3d_query"](".//Shape")
+            helper, scene = tools["get_selection"](), tools["i3d_query"](".//Shape")
         self.assertTrue(helper.startswith("[ERROR]\n" + launch.MAILBOX_BUSY), helper)
         self.assertTrue(scene.startswith(NO_SCENE + launch.MAILBOX_BUSY), scene)
         self.assertEqual(self.stub().CALLS, [])
@@ -1999,16 +2094,11 @@ class Negative(Fixture):
                 self.assertEqual(built["get_events"](limit=limit), launch.EVENTS_LIMIT_ERR)
 
     def test_terrain_stats_bad_step_never_reaches_upstream(self) -> None:
-        """A zero, negative, sub-0.5, non-finite, bool or non-numeric terrain_stats step is refused before upstream."""
+        """No terrain call is registered, including calls with a malformed step."""
+        server = FakeServer()
         tools, _ = self.load()
-        built = launch.build(tools, self.prefix, self.home, self.root, shot_lock=self.shot_lock)
-        bad_steps = (0, -1, 0.49, float("nan"), float("inf"), float("-inf"), True, "2")
-        for step in bad_steps:
-            with self.subTest(step=step):
-                out = built["terrain_stats"]("road1", step=step)
-                self.assertEqual(out, "[ERR] fae launcher: terrain_stats step must be a finite number of 0.5 m or more")
-                self.assertEqual(out, launch.TERRAIN_STEP_ERR)
-        self.assertEqual(self.stub().TOOL_CALLS, [])
+        launch.register(server, tools, object(), object())
+        self.assertNotIn("terrain_stats", {name for name, _, _ in server.calls})
 
     def test_shot_bridge_refuses_unmapped_or_unsafe_target(self) -> None:
         """shot_bridge refuses without calling original when no Wine drive maps the target or characters are unsafe."""
@@ -2173,7 +2263,7 @@ class Negative(Fixture):
                 self.assertEqual(self._call_masked_server(home_re, bad_outer), want_withheld)
 
     def test_raw_arg_error_refuses_coercible_limit_and_step(self) -> None:
-        """_raw_arg_error and masking_server refuse bool, string and out-of-range raw limit/step under stdlib."""
+        """Refuse invalid raw event limits under stdlib, before the SDK can coerce them."""
         home_re = launch.home_pattern(self.home)
 
         class FakeReturning:
@@ -2192,15 +2282,6 @@ class Negative(Fixture):
             with self.subTest(ok_events=ok_args):
                 self.assertIsNone(launch._raw_arg_error("get_events", ok_args))
                 self.assertEqual(asyncio.run(srv.call_tool("get_events", ok_args)), ("get_events", ok_args))
-        for bad_step in (True, False, "2", 0.4999, 0, -1, float("nan"), float("inf"), None):
-            with self.subTest(bad_step=bad_step):
-                args = {"spline": "s", "step": bad_step}
-                self.assertEqual(launch._raw_arg_error("terrain_stats", args), launch.TERRAIN_STEP_ERR)
-                self.assertEqual(asyncio.run(srv.call_tool("terrain_stats", args)), launch.TERRAIN_STEP_ERR)
-        for ok_step in ({"spline": "s"}, {"spline": "s", "step": 0.5}, {"spline": "s", "step": 2}):
-            with self.subTest(ok_terrain=ok_step):
-                self.assertIsNone(launch._raw_arg_error("terrain_stats", ok_step))
-                self.assertEqual(asyncio.run(srv.call_tool("terrain_stats", ok_step)), ("terrain_stats", ok_step))
         self.assertIsNone(launch._raw_arg_error("get_events", None))
         self.assertIsNone(launch._raw_arg_error("find_nodes", {"limit": "5"}))
 
@@ -2367,20 +2448,13 @@ class Boundary(Fixture):
         self.assertEqual(built["get_events"](0), "get_events limit=0 since=0 clear=False")
 
     def test_terrain_stats_valid_steps_pass(self) -> None:
-        """terrain_stats keeps upstream parameters and docstring note, and passes 0.5, 2.0 and int 4 through."""
-        tools, _ = self.load()
-        built = launch.build(tools, self.prefix, self.home, self.root, shot_lock=self.shot_lock)
-        sig = inspect.signature(built["terrain_stats"])
-        self.assertEqual(list(sig.parameters), ["spline", "step"])
-        self.assertEqual(sig.parameters["step"].default, 2.0)
-        self.assertTrue((built["terrain_stats"].__doc__ or "").endswith(launch.TERRAIN_NOTE))
-        self.assertEqual(built["terrain_stats"]("road1", 0.5), "terrain_stats spline=road1 step=0.5")
-        self.assertEqual(built["terrain_stats"]("road1"), "terrain_stats spline=road1 step=2.0")
-        self.assertEqual(built["terrain_stats"]("road1", 4), "terrain_stats spline=road1 step=4")
-        self.assertEqual(
-            self.stub().TOOL_CALLS,
-            [("terrain_stats", "road1", 0.5), ("terrain_stats", "road1", 2.0), ("terrain_stats", "road1", 4)],
-        )
+        """Even steps previously eligible for serving cannot reach a terrain helper."""
+        upstream, _ = self.load({"terrain_stats": "terrain"})
+        served, _ = self.load()
+        built = launch.build(served, self.prefix, self.home, self.root, shot_lock=self.shot_lock)
+        self.assertIn("terrain_stats", upstream)
+        self.assertNotIn("terrain_stats", built)
+        self.assertEqual(self.stub().TOOL_CALLS, [])
 
     def test_mask_steam_id_non_matches_unchanged(self) -> None:
         """Out-of-range Steam2 universes, unbracketed Steam3 and 16-digit numbers are left unchanged."""
@@ -2388,6 +2462,17 @@ class Boundary(Fixture):
         for sample in ("id STEAM_9:1:5.", "id U:1:5.", "number 7656119012345678."):
             with self.subTest(sample=sample):
                 self.assertEqual(launch.mask(sample, home_re), sample)
+
+    def test_userdata_masks_mixed_and_repeated_separators(self) -> None:
+        """Slash runs and escaped backslashes preserve their shape around masked digits."""
+        home_re = launch.home_pattern(self.home)
+        for separator in ("//", r"\\\\", r"/\\"):
+            with self.subTest(separator=separator):
+                prefix = "Steam/userdata" + separator
+                self.assertEqual(launch.mask(prefix + "12345/config", home_re), prefix + "<steam-id>/config")
+        for text in ("userdata/x12345", "userdata//12345678901"):
+            with self.subTest(text=text):
+                self.assertEqual(launch.mask(text, home_re), text)
 
     def test_mask_steam_id64_upper_bound(self) -> None:
         """Mask through the last account ID even beside letters or punctuation."""
@@ -2525,13 +2610,6 @@ class Boundary(Fixture):
         self.assertEqual(launch.mask(upper, home_re), "~")
         self.assertEqual(launch.mask("/x", launch.home_pattern(pathlib.Path("/"))), "/x")
 
-    def test_action_defaults_run(self) -> None:
-        """Calls without an action run the upstream default action."""
-        tools, _ = self.load()
-        guarded = launch.guard_actions(tools, launch.ACTIONS, self.prefix, self.home, self.root)
-        self.assertEqual(guarded["audit_ops"](), "audit_ops action=scene")
-        self.assertEqual(guarded["traffic_ops"](), "traffic_ops action=validate node=traffsplines")
-
     def test_scene_bridge_refuses_ambiguous_whitespace(self) -> None:
         """Padded replies and aliases whose resolved path ends in whitespace are refused."""
         tools = self.hooked()
@@ -2550,7 +2628,6 @@ class Boundary(Fixture):
         """Unknown or missing arguments return an error text and never reach the tool."""
         tools, _ = self.load()
         guarded = launch.guard_actions(tools, launch.ACTIONS, self.prefix, self.home, self.root)
-        self.assertTrue(guarded["audit_ops"](bogus=1).startswith("[ERR] fae launcher: "))
         self.assertTrue(guarded["mod_ops"]().startswith("[ERR] fae launcher: "))
         self.assertEqual(self.stub().TOOL_CALLS, [])
 
@@ -2846,25 +2923,19 @@ class PinnedFastMCP(Fixture):
                     self._assert_masked_validation(plain, server, bad_since, want_err)
 
     def test_fastmcp_raw_limit_and_step_before_pydantic_coercion(self) -> None:
-        """Through the registered MCP handler, bool/string/out-of-range limit and step return fae error text."""
+        """Validate raw limits and refuse recursive tools through the registered SDK handler."""
         from mcp.server.fastmcp import FastMCP
         from mcp.types import CallToolRequest, CallToolRequestParams, ToolAnnotations
 
         tools, _ = self.load()
         seen_events: list[tuple[type, object]] = []
-        seen_terrain: list[tuple[str, type, object]] = []
 
         def fake_events(limit: int = 50, since: int = 0, clear: bool = False) -> str:
             """Record the exact runtime type and value of limit reaching upstream."""
             seen_events.append((type(limit), limit))
             return f"events limit={limit} since={since} clear={clear}"
 
-        def fake_terrain(spline: str, step: float = 2.0) -> str:
-            """Record spline and the runtime type and value of step reaching upstream."""
-            seen_terrain.append((spline, type(step), step))
-            return f"terrain spline={spline} step={step}"
-
-        patched = {**tools, "get_events": fake_events, "terrain_stats": fake_terrain}
+        patched = {**tools, "get_events": fake_events}
         built = launch.build(patched, self.prefix, self.home, self.root, shot_lock=self.shot_lock)
         server = launch.masking_server(FastMCP, launch.home_pattern(self.home))("ge-mcp")
         hints = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
@@ -2873,7 +2944,7 @@ class PinnedFastMCP(Fixture):
             launch.register(server, launch.async_tools(built, executor), hints, log_hints)
             schemas = {item.name: item.inputSchema for item in asyncio.run(server.list_tools())}
             self.assertEqual(schemas["get_events"]["properties"]["limit"]["type"], "integer")
-            self.assertEqual(schemas["terrain_stats"]["properties"]["step"]["type"], "number")
+            self.assertTrue(RECURSIVE.isdisjoint(schemas))
             handler = server._mcp_server.request_handlers[CallToolRequest]
 
             def call(name: str, arguments: dict) -> tuple[bool, str]:
@@ -2891,18 +2962,12 @@ class PinnedFastMCP(Fixture):
                     is_err, text = call("get_events", {"limit": ok_limit})
                     self.assertEqual((is_err, text), (False, f"events limit={ok_limit} since=0 clear=False"))
             self.assertEqual(seen_events, [(int, 0), (int, 3)])
-            for bad_step in (True, "2", 0.4999):
-                with self.subTest(bad_step=bad_step):
-                    args = {"spline": "road1", "step": bad_step}
-                    self.assertEqual(call("terrain_stats", args), (False, launch.TERRAIN_STEP_ERR))
-            self.assertEqual(seen_terrain, [])
-            for ok_step in (0.5, 2):
-                with self.subTest(ok_step=ok_step):
-                    is_err, text = call("terrain_stats", {"spline": "road1", "step": ok_step})
-                    self.assertFalse(is_err)
-                    self.assertTrue(text.startswith("terrain spline=road1 step="), text)
-            self.assertEqual([(sp, tp is not bool, val) for sp, tp, val in seen_terrain],
-                             [("road1", True, 0.5), ("road1", True, 2.0)])
+            for name in sorted(RECURSIVE):
+                with self.subTest(tool=name):
+                    self.assertEqual(call(name, {}), (True, f"Unknown tool: {name}"))
+            for step in (0.25, 0.5, 2):
+                self.assertEqual(call("terrain_stats", {"spline": "road1", "step": step}),
+                                 (True, "Unknown tool: terrain_stats"))
 
 
 class RealPin(unittest.TestCase):
