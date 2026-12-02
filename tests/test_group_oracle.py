@@ -621,6 +621,56 @@ class BoundedReadTest(unittest.TestCase):
         self.assertEqual(module["_PENDING_READERS"], {reader})
         self.assertFalse(slots.acquire(timeout=0))
 
+    def test_exit_after_the_reaper_window_is_reaped_on_next_admission(self) -> None:
+        """Keep the sole late child pending after the daemon stops and return its slot once on admission."""
+        module = self._isolated_reader_state(reaper=True)
+        slots = module["_READER_SLOTS"]
+        tracked_slots = mock.Mock(wraps=slots)
+        module["_READER_SLOTS"] = tracked_slots
+        for _ in range(module["MAX_OUTSTANDING_READERS"]):
+            self.assertTrue(slots.acquire(timeout=0))
+        window = 0.125
+        module["PENDING_REAP_WINDOW_S"] = module["PENDING_REAP_STEP_S"] = window
+        clock = 0.0
+        module["monotonic"] = lambda: clock
+        waiting, expire = threading.Event(), threading.Event()
+        reader = self._stalled_reader()
+
+        def wait(timeout: float) -> int:
+            """Expire the virtual window before the child reports an exit."""
+            nonlocal clock
+            waiting.set()
+            if not expire.wait(timeout=2):
+                raise AssertionError("test did not expire the reaper window")
+            clock += timeout
+            raise subprocess.TimeoutExpired("reader", timeout)
+
+        reader.wait.side_effect = wait
+        module["_finish_reader"](reader)
+        try:
+            self.assertTrue(waiting.wait(timeout=2))
+            worker = module["_PENDING_REAPER"]
+            # Record an unexpected re-arm without launching another real daemon.
+            module["Thread"] = mock.Mock(spec=threading.Thread)
+        finally:
+            expire.set()
+        worker.join(timeout=2)
+        self.assertFalse(worker.is_alive())
+        reader.wait.assert_called_once_with(timeout=window)
+        self.assertEqual(clock, window)
+        self.assertIsNone(module["_PENDING_REAPER"])
+        self.assertEqual(module["_PENDING_READERS"], {reader})
+        self.assertFalse(slots.acquire(timeout=0))
+        tracked_slots.release.assert_not_called()
+        reader.poll.assert_not_called()
+
+        reader.poll.side_effect = [1]
+        self.assertTrue(module["_acquire_reader_slot"](0))
+        reader.poll.assert_called_once_with()
+        self.assertEqual(module["_PENDING_READERS"], set())
+        tracked_slots.release.assert_called_once_with()
+        self.assertFalse(slots.acquire(timeout=0))
+
     def test_child_queued_during_the_final_wait_gets_a_new_reaper_window(self) -> None:
         """A child handed off at the deadline still gets an idle-parent wait."""
         module = self._isolated_reader_state(reaper=True)

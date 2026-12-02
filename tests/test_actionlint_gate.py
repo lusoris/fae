@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
 import pathlib
 import shutil
 import stat
@@ -142,6 +143,18 @@ class ActionlintArchiveTest(unittest.TestCase):
     def test_overall_download_deadline_covers_a_stalled_open(self) -> None:
         """A stalled urlopen cannot extend the caller deadline or write the cache later."""
         proceed, started, finished = threading.Event(), threading.Event(), threading.Event()
+        caller = threading.current_thread()
+        deadline = 0.25
+        deadline_started = False
+
+        def clock() -> float:
+            """Hold virtual time at zero until urlopen starts, then advance to the deadline."""
+            nonlocal deadline_started
+            if threading.current_thread() is caller:
+                if deadline_started:
+                    self.assertTrue(started.wait(timeout=2), "urlopen never entered the stub")
+                deadline_started = True
+            return deadline if started.is_set() else 0.0
 
         def stalled_open(url: str, timeout: float) -> io.BytesIO:
             """Hold the network operation past the caller's deadline."""
@@ -151,7 +164,8 @@ class ActionlintArchiveTest(unittest.TestCase):
             finished.set()
             return io.BytesIO(b"")
 
-        with (mock.patch.object(gate, "DOWNLOAD_DEADLINE_S", 0.25),
+        with (mock.patch.object(gate, "DOWNLOAD_DEADLINE_S", deadline),
+              mock.patch.object(gate, "monotonic", side_effect=clock),
               mock.patch.object(gate.urllib.request, "urlopen", side_effect=stalled_open)):
             try:
                 with self.assertRaises(gate.ActionlintUnavailable) as raised:
@@ -237,6 +251,47 @@ class ActionlintGrammarTest(unittest.TestCase):
         if source.is_file():
             shutil.copyfile(source, target)
         cls.enterClassContext(mock.patch.object(gate, "_cache_path", return_value=target))
+
+    def test_local_reusable_workflow_must_exist_at_the_staged_path(self) -> None:
+        """Withhold credit for absent and wrong-extension targets, and credit an exact staged target."""
+        caller = PR_WORKFLOW + REUSE_JOB + "  call:\n    uses: ./.github/workflows/missing.yml\n"
+        callee = f"on: workflow_call\nconcurrency: '{oracle.K}'\njobs:\n  inner:\n" + BASE_JOB
+        reason = "The system cannot find the file specified." if os.name == "nt" else "no such file or directory"
+        finding = ('pr.yml:11:11: could not read reusable workflow file for "./.github/workflows/missing.yml": '
+                   f"open <staged workflow>: {reason} [workflow-call]")
+        for targets in ({}, {"missing.yaml": callee}):
+            with self.subTest(targets=list(targets)):
+                with mock.patch.object(oracle, "lint_workflows", wraps=oracle.lint_workflows) as lint:
+                    faults = oracle.required_workflow_faults({"pr.yml": caller, **targets}, ["main"], ["REUSE lint"])
+                folder = lint.call_args.args[0].resolve()
+                normalized = [fault.replace(str(folder / "missing.yml"), "<staged workflow>") for fault in faults]
+                self.assertEqual(normalized, [finding, "required checks no workflow holds: REUSE lint"])
+        self.assertEqual(oracle.required_workflow_faults(
+            {"pr.yml": caller, "missing.yml": callee}, ["main"], ["REUSE lint"],
+        ), [])
+
+    def test_expression_job_id_earns_no_credit_but_its_sibling_does(self) -> None:
+        """Refuse the expression ID that actionlint accepts while crediting its valid sibling."""
+        job = REUSE_JOB.replace("  reuse:", '  "bad ${{ \'id\' }}":', 1)
+        sibling = "  _other-job:\n" + BASE_JOB
+        self.assertEqual(oracle.required_workflow_faults(
+            {"pr.yml": PR_WORKFLOW + job + sibling}, ["main"], ["REUSE lint", "_other-job"],
+        ), [
+            "pr.yml: jobs.bad ${{ 'id' }}: job ID must match [A-Za-z_][A-Za-z0-9_-]*",
+            "required checks no workflow holds: REUSE lint",
+        ])
+
+    def test_boolean_job_id_requires_quotes_and_preserves_sibling_credit(self) -> None:
+        """Refuse the decoded boolean ID and credit both jobs once the ID is quoted."""
+        source = PR_WORKFLOW + REUSE_JOB
+        job = "  true: {runs-on: ubuntu-latest, steps: [{run: echo ok}]}\n"
+        contexts = ["REUSE lint", "true"]
+        self.assertEqual(oracle.required_workflow_faults({"pr.yml": source + job}, ["main"], contexts), [
+            "pr.yml: jobs.True: job ID is not a string; quote it",
+            "required checks no workflow holds: true",
+        ])
+        quoted = job.replace("true:", '"true":', 1)
+        self.assertEqual(oracle.required_workflow_faults({"pr.yml": source + quoted}, ["main"], contexts), [])
 
     def test_empty_matrix_never_contributes_required_credit(self) -> None:
         """Reject a literal name on a zero-row matrix and credit the one-row boundary."""

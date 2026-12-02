@@ -8,10 +8,15 @@ an exit status keeps its slot in the locked pending set. Admission polls the
 pending readers before trying for a slot and between timed acquire steps.
 A single daemon also waits on pending readers for up to five seconds per
 run, with at most 100 rounds. It stops early if the set empties. At the limit
-unreaped children retain their slots for admission to poll. A child added
-during a run and still pending at its limit gets a fresh window. Adding a
-child when the daemon is idle starts it again. Either path returns each slot once.
+the daemon starts a fresh window if a child added during the run is still
+pending. Adding a child when the daemon is idle starts it again. Admission
+and the daemon together return each slot once.
 A cleanup timeout or interrupt propagates after the slot is accounted for.
+
+Accepted risk: A child still pending when its reaper window ends keeps its
+slot. The daemon does not re-arm for that child. If no other child starts
+another window, the child stays unreaped after it exits (a zombie on POSIX)
+until a later admission poll reaps it or the parent process exits.
 """
 
 from __future__ import annotations

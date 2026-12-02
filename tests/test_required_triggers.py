@@ -6,9 +6,10 @@
 .github/workflows directory and runs checksum-pinned actionlint once on each
 nonempty set. Actionlint checks workflow syntax, structure, runner labels and
 expressions. It uses the repository runner-label configuration, with
-shellcheck and pyflakes disabled. The staged tree contains workflow texts
-only and has no Git project metadata. A workflow with any actionlint finding
-cannot contribute a required context.
+shellcheck and pyflakes disabled. The staged tree contains the supplied workflow
+texts and an empty `.git` marker so actionlint resolves local reusable calls
+against that tree. A workflow with any actionlint finding cannot contribute a
+required context.
 
 The Python policy reads the live texts within a byte limit and deadline.
 For actionlint-clean files it uses the shared YAML loader with a line limit.
@@ -29,6 +30,7 @@ workflow names are literal strings or, when absent, repository-relative
 paths. Compare names with casefold and report every colliding pair.
 
 Required context names match the complete decoded job name after rendering.
+Job IDs must decode as strings and match `[A-Za-z_][A-Za-z0-9_-]*` in full.
 Only unnamed non-matrix jobs fall back to their IDs. Reusable calls earn no
 credit. Matrix jobs need explicit names and a supported literal matrix.
 Axes and include rows use string keys and literal scalars with finite numbers. Each
@@ -72,6 +74,7 @@ RUN_ID = "github.run_id"
 GROUP_TEMPLATE = "${{ " + " }}-${{ ".join((WORKFLOW_REF, GROUP_KEYS[0], f"{GROUP_KEYS[1]} || {RUN_ID}")) + " }}"
 GROUP_TEMPLATE_FAULT = f"concurrency group must use {GROUP_TEMPLATE}"
 IDENTIFIER = r"[A-Za-z_][A-Za-z0-9_-]*"
+JOB_ID = re.compile(IDENTIFIER)
 MATRIX_REF = re.compile(rf"matrix\.({IDENTIFIER})", re.IGNORECASE | re.ASCII)
 MAX_MATRIX_JOBS = 256
 REQUIRED_TYPES = ("opened", "synchronize", "reopened", "ready_for_review", "edited")
@@ -241,8 +244,8 @@ def _key_repr(key: object) -> str:
 
 
 def _job_location(workflow: str, job_id: object) -> str:
-    """Name a job in a diagnostic, escaping nonprintable IDs."""
-    label = job_id if isinstance(job_id, str) and job_id.isprintable() else _key_repr(job_id)
+    """Name a job in a diagnostic, quoting empty IDs and escaping nonprintable IDs."""
+    label = job_id if isinstance(job_id, str) and job_id and job_id.isprintable() else _key_repr(job_id)
     return f"{workflow}: jobs.{label}"
 
 
@@ -251,8 +254,12 @@ def _job_concurrency_fault(workflow: str, job_id: str) -> str:
     return f"{_job_location(workflow, job_id)}: job-level concurrency is not allowed; use the workflow-level group"
 
 
-def _job_pattern_or_fault(workflow: str, job_id: str, job: dict) -> re.Pattern[str] | str | None:
-    """Render a supported check name or report a policy or rendering fault."""
+def _job_pattern_or_fault(workflow: str, job_id: object, job: dict) -> re.Pattern[str] | str | None:
+    """Validate the decoded job ID before checking policy or rendering its check name."""
+    if not isinstance(job_id, str):
+        return f"{_job_location(workflow, job_id)}: job ID is not a string; quote it"
+    if JOB_ID.fullmatch(job_id) is None:
+        return f"{_job_location(workflow, job_id)}: job ID must match {IDENTIFIER}"
     if "concurrency" in job:
         return _job_concurrency_fault(workflow, job_id)
     if "uses" in job:
@@ -464,9 +471,11 @@ def _workflow_group_policy(document: dict, filename: str) -> tuple[list[str], st
 
 
 def _staged_workflow_findings(workflows: dict[str, str]) -> dict[str, list[str]]:
-    """Write workflow texts under system temp and lint them together with the live config."""
+    """Lint workflow texts in one temporary project with the live runner-label config."""
     with tempfile.TemporaryDirectory() as directory:
-        folder = pathlib.Path(directory) / ".github" / "workflows"
+        root = pathlib.Path(directory)
+        (root / ".git").mkdir()
+        folder = root / ".github" / "workflows"
         folder.mkdir(parents=True)
         files = []
         for filename, text in sorted(workflows.items()):
@@ -559,6 +568,19 @@ def _replace_workflow_name(text: str, original: str, replacement: str) -> str:
 
 class RequiredTriggerTest(unittest.TestCase):
     """Replay workflow grammar, group isolation and required trigger coverage."""
+
+    def test_job_id_policy_matches_the_whole_string(self) -> None:
+        """Accept valid boundary IDs and refuse empty, invalid leading and invalid trailing characters."""
+        valid = ("_", "A-0_b")
+        invalid = (("", "''"), ("0job", "0job"), ("-job", "-job"), ("job\n", "'job\\n'"))
+        jobs = dict.fromkeys((*valid, *(job_id for job_id, _ in invalid)), FIXTURE_JOB)
+        patterns, faults = _job_patterns_and_faults({"jobs": jobs}, "pr.yml")
+        self.assertEqual(len(patterns), len(valid))
+        for pattern, job_id in zip(patterns, valid, strict=True):
+            self.assertIsNotNone(pattern.fullmatch(job_id))
+        self.assertEqual(faults, [
+            f"pr.yml: jobs.{label}: job ID must match [A-Za-z_][A-Za-z0-9_-]*" for _, label in invalid
+        ])
 
     def test_required_check_workflows_cover_branches_and_group_pull_requests(self) -> None:
         """Check required coverage and group isolation in the live repository workflows."""
