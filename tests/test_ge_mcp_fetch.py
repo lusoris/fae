@@ -153,6 +153,10 @@ class Fixture(unittest.TestCase):
             ("git", "config", "--default=native"): (0, "native\n", ""),
             ("git", "check-attr"): lambda argv: (0, listing([argv[-1], "text", "set",
                                                            argv[-1], "eol", "unspecified"]), ""),
+            ("git", "check-attr", "-z", "--all"): lambda argv: (0, listing(
+                field for attr in ("text", "eol", "ident", "filter", "working-tree-encoding", "crlf")
+                for field in (argv[-1], attr, "unset")
+            ), ""),
         }
         for body in FILES.values():
             data = body.encode("utf-8")
@@ -208,9 +212,11 @@ class Positive(Fixture):
 
         run = self.runner(extra={("git", "clone"): clone, ("uv", "pip", "sync"): sync})
         fetch.cmd_fetch(self.root, run)
-        self.assertEqual(run.heads(), ["git clone --no-checkout", "git config core.autocrlf", "git checkout --detach",
-                                       "git rev-parse HEAD", "git ls-files -z", "uv venv --clear", "uv pip sync"])
-        self.assertEqual(run.calls[-2][0], ["uv", "venv", "--clear", str(fetch.venv_dir(self.root))])
+        self.assertEqual(run.heads(), ["git clone --no-checkout", "git config core.autocrlf"]
+                         + ["git check-attr -z"] * len(FILES)
+                         + ["git checkout --detach", "git rev-parse HEAD", "git ls-files -z",
+                            "uv venv --no-clear", "uv pip sync"])
+        self.assertEqual(run.calls[-2][0], ["uv", "venv", "--no-clear", str(fetch.venv_dir(self.root))])
         [(target, empty, src_existed)] = targets
         self.assertEqual((target.parent, empty, src_existed), (self.checkout.parent, True, False))
         self.assertTrue(target.name.startswith(fetch.PARTIAL_PREFIX))
@@ -225,7 +231,8 @@ class Positive(Fixture):
         self.assertFalse(pathlib.Path(run.calls[-1][0][-1]).exists())
         self.assertNotIn("uv pip install", run.heads())
         self.assertEqual(run.calls[1][0], ["git", "config", "core.autocrlf", "false"])
-        self.assertEqual(run.calls[2][0][-1], COMMIT)
+        self.assertEqual([argv[-1] for argv, _, _ in run.calls[2:2 + len(FILES)]], sorted(FILES))
+        self.assertEqual(run.calls[2 + len(FILES)][0][-1], COMMIT)
         attributes = self.checkout / ".git" / "info" / "attributes"
         self.assertEqual(attributes.read_bytes(), fetch.BYTE_POLICY_BLOCK)
 
@@ -235,8 +242,9 @@ class Positive(Fixture):
         run = self.runner()
         fetch.cmd_fetch(self.root, run)
         self.assertEqual(run.heads(), ["git rev-parse --show-toplevel", "git diff --cached", "git ls-tree -r",
-                                       "git ls-files --eol", "git config --bool", "git fetch --no-tags", "git config core.autocrlf",
-                                       "git checkout --detach", "git rev-parse HEAD", "git ls-files -z", "uv pip sync"])
+                                       "git ls-files --eol", "git config --bool", "git fetch --no-tags", "git config core.autocrlf"]
+                         + ["git check-attr -z"] * len(FILES)
+                         + ["git checkout --detach", "git rev-parse HEAD", "git ls-files -z", "uv pip sync"])
         self.assertNotIn("uv pip install", run.heads())
         self.assertEqual(run.calls[5][0][-1], COMMIT)
 
@@ -1201,17 +1209,14 @@ class Boundary(Fixture):
         self.assertTrue(out.startswith("git version "), out)
 
     def test_venv_reused_only_when_complete(self) -> None:
-        """Create an empty venv, rebuild a recognized partial venv, and reuse a complete one."""
-        for label, python, cfg, rebuilt in (("empty", False, False, True),
-                                            ("no python", False, True, True), ("complete", True, True, False)):
+        """Create in an empty directory and reuse a complete venv."""
+        for label, python, cfg, created in (("empty", False, False, True), ("complete", True, True, False)):
             with self.subTest(case=label):
                 shutil.rmtree(fetch.venv_dir(self.root), ignore_errors=True)
                 self.make_venv(python=python, cfg=cfg)
                 run = self.runner()
                 fetch.cmd_fetch(self.root, run)
-                self.assertEqual("uv venv --clear" in run.heads(), rebuilt)
-                if rebuilt:
-                    self.assertNotIn("--force", next(argv for argv, _, _ in run.calls if argv[:2] == ["uv", "venv"]))
+                self.assertEqual("uv venv --no-clear" in run.heads(), created)
                 self.assertEqual(run.heads()[-1], "uv pip sync")
                 self.assertNotIn("uv pip install", run.heads())
 
@@ -1228,6 +1233,38 @@ class Boundary(Fixture):
         self.assertEqual(notes.read_bytes(), b"keep these bytes\r\n")
         self.assertEqual(run.calls, [])
 
+    def test_pyvenv_cfg_alone_does_not_authorize_rebuilding(self) -> None:
+        """A nonempty incomplete folder with a regular marker is preserved before uv runs."""
+        self.make_venv(python=False)
+        venv = fetch.venv_dir(self.root)
+        cfg = venv / "pyvenv.cfg"
+        notes = venv / "notes.txt"
+        notes.write_bytes(b"keep notes\n")
+        before = cfg.read_bytes()
+        run = self.runner()
+        with self.assertRaises(fetch.FetchError) as caught:
+            fetch.ensure_venv(self.root, run)
+        self.assertEqual(str(caught.exception), f"{venv} is incomplete; move the folder aside and run fetch again")
+        self.assertEqual((cfg.read_bytes(), notes.read_bytes(), run.calls), (before, b"keep notes\n", []))
+
+    def test_venv_creation_refuses_late_files_without_clearing(self) -> None:
+        """Require uv's fail-if-nonempty mode when a file arrives at the process boundary."""
+        self.make_venv(python=False, cfg=False)
+        venv = fetch.venv_dir(self.root)
+        notes = venv / "late.txt"
+
+        def late_file(argv):
+            """Insert a file after our emptiness check and model uv's no-clear refusal."""
+            notes.write_bytes(b"late data\n")
+            self.assertEqual(argv, ["uv", "venv", "--no-clear", str(venv)])
+            return (2, "", "directory is not empty")
+
+        run = self.runner(extra={("uv", "venv"): late_file})
+        with self.assertRaises(fetch.FetchError) as caught:
+            fetch.ensure_venv(self.root, run)
+        self.assertEqual(str(caught.exception), "uv venv --no-clear: exit 2: directory is not empty")
+        self.assertEqual(notes.read_bytes(), b"late data\n")
+
     def test_absent_venv_is_created(self) -> None:
         """An absent directory is passed to the uv stub for creation."""
         venv = fetch.venv_dir(self.root)
@@ -1242,7 +1279,7 @@ class Boundary(Fixture):
         run = self.runner(extra={("uv", "venv"): create})
         fetch.ensure_venv(self.root, run)
         self.assertTrue(fetch.venv_ready(self.root))
-        self.assertEqual(run.calls, [(["uv", "venv", "--clear", str(venv)], self.root, fetch.UV_TIMEOUT)])
+        self.assertEqual(run.calls, [(["uv", "venv", "--no-clear", str(venv)], self.root, fetch.UV_TIMEOUT)])
 
     def test_byte_policy_bytes_and_fixture_bytes_are_lf(self) -> None:
         """The byte policy file and the fixture files hold LF bytes even under a CRLF text-mode default."""
@@ -1381,16 +1418,17 @@ class LineEndings(unittest.TestCase):
         self.git(["-c", "user.name=fae-test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
                   "commit", "-q", "-m", "incoming tracked file"], self.upstream)
         target = self.git(["rev-parse", "HEAD"], self.upstream).strip()
+        pin = {"commit": target, "files": fetch.committed_blobs(self.upstream, target, self.runner)}
         self.git(["checkout", "--detach", start], self.upstream)
         (self.upstream / ".git" / "info" / "exclude").write_text(name + "\n", encoding="utf-8")
         path.write_bytes(b"local")
         with self.assertRaises(fetch.FetchError) as caught:
-            fetch.checkout_pin(self.upstream, {"commit": target}, self.runner)
+            fetch.checkout_pin(self.upstream, pin, self.runner)
         self.assertRegex(str(caught.exception), rf"(?s).*\b{re.escape(name)}\b.*\Z")
         self.assertEqual(path.read_bytes(), b"local")
         self.assertEqual(self.git(["rev-parse", "HEAD"], self.upstream).strip(), start)
         path.unlink()
-        fetch.checkout_pin(self.upstream, {"commit": target}, self.runner)
+        fetch.checkout_pin(self.upstream, pin, self.runner)
         self.assertEqual(path.read_bytes(), b"upstream")
 
     def test_failed_real_clone_leaves_nothing(self) -> None:
@@ -1441,6 +1479,60 @@ class LineEndings(unittest.TestCase):
         self.git(["add", "new.py"], checkout)
         with self.assertRaisesRegex(fetch.FetchError, "index differs .* added \\['new.py'\\]"):
             build()
+
+    def test_pin_refuses_staged_blob_or_mode_with_restored_worktree(self) -> None:
+        """Staged content or a mode change prevents publishing when the working bytes still match."""
+        fetch.cmd_fetch(self.root, self.runner)
+        checkout = fetch.checkout_dir(self.root)
+        pin = fetch.read_pin(self.root)
+        path = checkout / "LICENSE"
+        original = path.read_bytes()
+        out = self.root / "pin-out.json"
+        out.write_bytes(b"old pin\n")
+        for change in ("blob", "mode"):
+            with self.subTest(change=change):
+                if change == "blob":
+                    path.write_bytes(b"staged but absent from the worktree\n")
+                    self.git(["add", "--", "LICENSE"], checkout)
+                    path.write_bytes(original)
+                else:
+                    self.git(["reset", "HEAD", "--", "LICENSE"], checkout)
+                    self.git(["update-index", "--chmod=+x", "LICENSE"], checkout)
+                with self.assertRaises(fetch.FetchError) as caught:
+                    fetch.cmd_pin(self.root, pin["tag"], pin["commit"], pin["reviewed"], out, self.runner)
+                self.assertEqual(str(caught.exception), f"index differs from {pin['commit']}: staged changes ['LICENSE']")
+                self.assertEqual((path.read_bytes(), out.read_bytes()), (original, b"old pin\n"))
+
+    def test_fetch_refuses_linked_venv_before_checkout_mutations(self) -> None:
+        """A linked venv leaves the prior HEAD, receipt, and attributes untouched."""
+        fetch.cmd_fetch(self.root, self.runner)
+        checkout = fetch.checkout_dir(self.root)
+        venv = fetch.venv_dir(self.root)
+        other = self.root / "other-cache" / "venv"
+        other.mkdir(parents=True)
+        try:
+            venv.symlink_to(other, target_is_directory=True)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f"no symlink here: {exc}")
+        old_head = self.git(["rev-parse", "HEAD"], checkout)
+        receipt = checkout.parent / probe.launch.SYNC_RECEIPT
+        attributes = checkout / ".git" / "info" / "attributes"
+        receipt_bytes, attributes_bytes = b"old receipt\n", b"LICENSE diff\n"
+        receipt.write_bytes(receipt_bytes)
+        attributes.write_bytes(attributes_bytes)
+        self.git(["-c", "user.name=fae-test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+                  "commit", "-q", "--allow-empty", "-m", "next fixture commit"], self.upstream)
+        pin_path = self.root / "tools" / "ge_mcp" / "pin.json"
+        pin = fetch.read_pin(self.root)
+        pin["commit"] = self.git(["rev-parse", "HEAD"], self.upstream).strip()
+        pin_path.write_text(json.dumps(pin), encoding="utf-8")
+        run = mock.Mock(side_effect=self.runner)
+        with self.assertRaises(fetch.FetchError) as caught:
+            fetch.cmd_fetch(self.root, run)
+        self.assertEqual(str(caught.exception), "venv in .cache/ge-mcp is a symlink; remove it and run fetch again")
+        self.assertEqual(self.git(["rev-parse", "HEAD"], checkout), old_head)
+        self.assertEqual((receipt.read_bytes(), attributes.read_bytes()), (receipt_bytes, attributes_bytes))
+        run.assert_not_called()
 
     def test_converted_cache_is_rematerialized(self) -> None:
         """A cache an earlier fetch checked out with CRLF is rematerialized once, named on stderr, and then passes."""
@@ -1647,11 +1739,51 @@ class LineEndings(unittest.TestCase):
         begin, _, rest = fetch.BYTE_POLICY_BLOCK.partition(b"\n")
         attributes.write_bytes(above + begin + b"\n* text\n" + rest.split(b"\n", 1)[1] + below)
         fetch.cmd_fetch(self.root, self.runner)
-        self.assertEqual(attributes.read_bytes(), above + fetch.BYTE_POLICY_BLOCK + below)
+        self.assertEqual(attributes.read_bytes(), above + below + b"\n" + fetch.BYTE_POLICY_BLOCK)
         with mock.patch.object(fetch, "_publish", wraps=fetch._publish) as publish:
             fetch.cmd_fetch(self.root, self.runner)
         self.assertNotIn(attributes, [call.args[0] for call in publish.call_args_list])
-        self.assertEqual(attributes.read_bytes(), above + fetch.BYTE_POLICY_BLOCK + below)
+        self.assertEqual(attributes.read_bytes(), above + below + b"\n" + fetch.BYTE_POLICY_BLOCK)
+
+    def test_repair_moves_managed_policy_after_conflicting_local_rule(self) -> None:
+        """Restore pinned bytes whether the local CRLF rule was before or after the old block."""
+        fetch.cmd_fetch(self.root, self.runner)
+        checkout = fetch.checkout_dir(self.root)
+        path = checkout / "LICENSE"
+        attributes = checkout / ".git" / "info" / "attributes"
+        journal = checkout.parent / fetch.REPAIR_JOURNAL
+        blob = self.git(["rev-parse", "HEAD:LICENSE"], checkout).strip()
+        pinned = path.read_bytes()
+        local = b"LICENSE text eol=crlf\n"
+        for previous in (local + fetch.BYTE_POLICY_BLOCK, fetch.BYTE_POLICY_BLOCK + local):
+            with self.subTest(local_before_block=previous.startswith(local)):
+                attributes.write_bytes(previous)
+                path.write_bytes(pinned.replace(b"\n", b"\r\n"))
+                journal.write_text(json.dumps({"LICENSE": blob}), encoding="ascii")
+                fetch.cmd_fetch(self.root, self.runner)
+                self.assertEqual(path.read_bytes(), pinned)
+                self.assertEqual(attributes.read_bytes(), local + fetch.BYTE_POLICY_BLOCK)
+                self.assertFalse(journal.exists())
+
+    def test_fetch_refuses_nonmatching_effective_attributes_before_checkout(self) -> None:
+        """Let real Git see a rule added after policy publication and refuse before checkout."""
+        fetch.cmd_fetch(self.root, self.runner)
+        checkout = fetch.checkout_dir(self.root)
+        attributes = checkout / ".git" / "info" / "attributes"
+        attributes.unlink()
+        publish = fetch._publish
+
+        def append_rule(path, data, **kwargs):
+            """Model a concurrent attributes update between the write and the Git check."""
+            if path == attributes:
+                data += b"LICENSE eol=crlf\n"
+            publish(path, data, **kwargs)
+
+        run = mock.Mock(side_effect=self.runner)
+        with mock.patch.object(fetch, "_publish", side_effect=append_rule), self.assertRaises(fetch.FetchError) as caught:
+            fetch.cmd_fetch(self.root, run)
+        self.assertEqual(str(caught.exception), "LICENSE: ge-mcp byte policy mismatch for eol: expected unset, got crlf")
+        self.assertFalse(any(call.args[0][1] in {"checkout-index", "checkout"} for call in run.call_args_list))
 
     @unittest.skipUnless(os.name == "posix", "a carriage return is only allowed in POSIX filenames")
     def test_real_pin_preserves_carriage_return_in_tracked_name(self) -> None:

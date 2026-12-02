@@ -64,13 +64,17 @@ project-scoped stdio tooling, read-only by default:
    `known_functions.json` and `snippets/` relative to its checkout, so a
    `pip` or `uvx` install from git loses them. A fae fetch step clones the
    pinned commit into a git-ignored cache and refuses any other `HEAD`.
-   Fetch maintains a marked byte-policy block in `.git/info/attributes`
-   and preserves local lines. A journal of verified path and blob pairs
+   Fetch places the marked byte-policy block last in `.git/info/attributes`,
+   preserves local lines, and checks the effective attributes with Git.
+   A journal of verified path and blob pairs
    lets a later fetch resume interrupted CRLF conversion repair.
 2. **Hash-pinned dependencies.** `mcp` and its dependencies install into a
    dedicated virtual environment with `uv pip sync --require-hashes --only-binary :all:`.
-   The launcher requires its resolved interpreter prefix to match that
-   environment and checks the dependency receipt under the lock beside it.
+   Fetch creates the virtual environment in an absent or empty folder
+   and preserves nonempty incomplete environments for manual recovery.
+   The launcher checks that its interpreter prefix and the cache venv
+   refer to the same directory and verifies the dependency receipt under
+   the lock beside the resolved venv.
 3. **Read-only at the MCP tool interface, enforced in the server, not per
    client.** Every upstream group registers its functions with
    `mcp.tool()(fn)` over a `TOOLS` list (`ge_mcp/tools/__init__.py`,
@@ -122,7 +126,8 @@ project-scoped stdio tooling, read-only by default:
    folder with `~` in every text result and every error text before it
    leaves the server, in its Linux form and in its Wine drive form (`Z:` with
    either slash), and any Steam id with `<steam-id>`. Home path components
-   are compared after Unicode NFD normalization and case folding.
+   are compared after Unicode NFD normalization and case folding. A
+   native POSIX component can contain a literal backslash.
    Uncaught launcher and background-thread exceptions also pass through
    the masking diagnostic.
 8. **Scene paths converted for the Linux host.** Under Proton the editor

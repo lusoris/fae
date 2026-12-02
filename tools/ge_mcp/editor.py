@@ -614,7 +614,7 @@ def _start_signals() -> Iterator[_StartSignals]:
             state.interrupted = True
         elif callable(previous_int):
             previous_int(signum, frame)
-        elif previous_int != signal.SIG_IGN:
+        else:
             signal.signal(signum, signal.SIG_DFL)
             signal.raise_signal(signum)
 
@@ -622,8 +622,9 @@ def _start_signals() -> Iterator[_StartSignals]:
         if term is not None:
             saved = signal.signal(term, on_sigterm)
             previous.callback(signal.signal, term, signal.SIG_DFL if saved is None else saved)
-        signal.signal(signal.SIGINT, on_sigint)
-        previous.callback(signal.signal, signal.SIGINT, signal.SIG_DFL if previous_int is None else previous_int)
+        if previous_int != signal.SIG_IGN:
+            signal.signal(signal.SIGINT, on_sigint)
+            previous.callback(signal.signal, signal.SIGINT, signal.SIG_DFL if previous_int is None else previous_int)
         yield state
 
 

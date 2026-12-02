@@ -1548,6 +1548,32 @@ class FailedStart(Fixture):
         self.assertFalse(run.active)
         self.assertEqual((signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)), prior)
 
+    def test_inherited_ignored_sigint_preserves_readiness_failure(self) -> None:
+        """Sending SIGINT during failed-start cleanup respects the inherited ignore handler."""
+        self.install()
+        run = Units()
+        received_at = []
+        prior = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        self.addCleanup(signal.signal, signal.SIGINT, prior)
+
+        def interrupt_cleanup(argv, cwd, timeout):
+            """Raise SIGINT from the first active query during failed-start cleanup."""
+            result = run(argv, cwd, timeout)
+            if run.active and not received_at and argv[:3] == ["systemctl", "--user", "is-active"]:
+                received_at.append(len(run.calls))
+                signal.raise_signal(signal.SIGINT)
+            return result
+
+        with mock.patch.object(editor, "wait_armed", side_effect=editor.EditorError("planted readiness failure")):
+            try:
+                rc, report = self.start(interrupt_cleanup, Sleeper())
+            except KeyboardInterrupt:
+                self.fail("the inherited SIG_IGN was replaced during cleanup")
+        self.assertEqual((rc, report["error"]), (1, f"planted readiness failure; {editor.UNIT} stopped"))
+        self.assertEqual(len(received_at), 1)
+        self.assertEqual(run.heads()[received_at[0]:], ["systemctl --user stop", "systemctl --user is-active"])
+        self.assertEqual(signal.getsignal(signal.SIGINT), signal.SIG_IGN)
+
     def test_sigterm_during_interrupt_cleanup_chains_terminated(self) -> None:
         """SIGTERM during Ctrl-C cleanup stops the unit and raises Terminated chained from KeyboardInterrupt."""
         if self.no_symlink is not None:
@@ -2235,6 +2261,10 @@ end
 local foreign = {}
 if mode == "hooks-first" then defineHooks() end
 if mode == "foreign-metatable" then setmetatable(_G, foreign) end
+if mode == "protected-metatable" then
+    foreign = "locked"
+    setmetatable(_G, {__metatable = foreign})
+end
 dofile(wrapper)
 note("sourced_at_load", #sourced)
 note("metatable_while_waiting", getmetatable(_G) ~= nil and getmetatable(_G) ~= foreign)
@@ -2309,6 +2339,15 @@ class WrapperLua(unittest.TestCase):
         self.assertEqual(self.values(rows, "listeners"), ["0"])
         self.assertEqual(self.values(rows, "sourced_after_two_opens"), ["0"])
         self.assertIn("[fae] _G already has a metatable: the GE-MCP poller is not armed", self.values(rows, "print"))
+
+    def test_protected_foreign_metatable_is_left_alone(self) -> None:
+        """A non-table protection marker survives and the Lua wrapper reports a refusal."""
+        rows = self.run_wrapper("protected-metatable")
+        self.assertEqual(self.values(rows, "metatable_after_hooks"), ["foreign"])
+        self.assertEqual(self.values(rows, "listeners"), ["0"])
+        self.assertEqual(self.values(rows, "sourced_after_two_opens"), ["0"])
+        self.assertEqual(self.values(rows, "print"),
+                         ["[fae] _G already has a metatable: the GE-MCP poller is not armed"])
 
     def test_loaded_twice_keeps_one_listener(self) -> None:
         """Loading the wrapper twice keeps one listener."""

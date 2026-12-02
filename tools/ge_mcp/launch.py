@@ -55,7 +55,7 @@ import threading
 import time
 import unicodedata
 from collections.abc import Callable, Iterator, Mapping, Sequence, Set
-from pathlib import Path, PurePath
+from pathlib import Path, PurePath, PureWindowsPath
 from types import FunctionType, ModuleType, SimpleNamespace
 from typing import BinaryIO, Literal, get_args
 
@@ -109,7 +109,9 @@ STEAM_ID = re.compile(STEAM_ID64.pattern + r"|(?<![A-Za-z0-9])STEAM_[0-5]:[01]:\
 STEAM_USERDATA = re.compile(r"(?<![A-Za-z0-9_])(userdata[\\/]+)\d{1,10}(?![0-9])", re.IGNORECASE)
 DRIVE = re.compile(r"([A-Za-z]):[\\/]([^\r\n]*)")
 HOME_START = re.compile(r"(?=((?:(?<![A-Za-z0-9_])[A-Za-z]:)?(?:\\\\|[\\/])))")
-HOME_SEPARATOR = re.compile(r"[\\/]+")
+HOME_POSIX_SEPARATOR = re.compile(r"/+")
+HOME_WINDOWS_SEPARATOR = re.compile(r"[\\/]+")
+HOME_WINE_SEPARATOR = re.compile(r"\\+")
 HOME_CONTINUATION = re.compile(r"[\w\u0300-\u036f]")
 OUTSIDE = "fae launcher: the open scene is outside the fae checkout; only fae-owned scenes are served"
 SCENE_UNVERIFIED = "[ERR] fae launcher: open scene could not be verified before and after the read"
@@ -201,7 +203,8 @@ class Shutdown:
         self.event = threading.Event()
         self.finished = threading.Event()
         self.workers_finished = threading.Event()
-        self.exiting = threading.Lock()
+        self.state_lock = threading.Lock()
+        self.exit_requested = False
         self.clock = clock
         self.deadline: float | None = None
 
@@ -228,7 +231,12 @@ class Shutdown:
     def _join_workers(self, executor: concurrent.futures.ThreadPoolExecutor) -> None:
         """Publish completion from the joiner as soon as the worker pool shuts down."""
         executor.shutdown(wait=True, cancel_futures=True)
-        self.workers_finished.set()
+        self.publish_completion(self.workers_finished)
+
+    def publish_completion(self, completed: threading.Event) -> None:
+        """Publish a completion event while excluding the forced-exit decision."""
+        with self.state_lock:
+            completed.set()
 
     def watch_eof(self) -> None:
         """Arm a best-effort watchdog independently of the SDK writer."""
@@ -243,13 +251,15 @@ class Shutdown:
 
     def _force_exit(self, deadline: float) -> None:
         """Attempt a flush with the remaining time and exit if shutdown is still incomplete."""
-        if self._completed() or self.exiting.locked():
+        if self._completed() or self.exit_requested:
             return
         flusher = threading.Thread(target=self._flush, daemon=True)
         flusher.start()
         flusher.join(min(SHUTDOWN_FLUSH_S, max(0.0, deadline - self.clock())))
-        if not self._completed() and self.exiting.acquire(blocking=False):
-            os._exit(2)
+        with self.state_lock:
+            if not self._completed() and not self.exit_requested:
+                self.exit_requested = True
+                os._exit(2)
 
     def _completed(self) -> bool:
         """Report whether either the server or its worker pool has completed shutdown."""
@@ -738,7 +748,7 @@ exclusive_lock = file_lock
 
 def _home_parts(path: PurePath) -> tuple[str, ...]:
     """Return the non-anchor path components of path."""
-    return tuple(part for part in path.parts if part not in ("/", "\\", path.anchor))
+    return path.parts[1:] if path.anchor else path.parts
 
 
 def _canonical_component(part: str) -> str:
@@ -746,12 +756,12 @@ def _canonical_component(part: str) -> str:
     return unicodedata.normalize("NFD", part).casefold()
 
 
-def _component_end(text: str, start: int, expected: str) -> int | None:
+def _component_end(text: str, start: int, expected: str, separator: re.Pattern[str]) -> int | None:
     """Find the original end of a component prefix with the expected canonical length and text."""
     remaining = len(expected)
     for index in range(start, min(len(text), start + remaining)):
         char = text[index]
-        if char in "\\/":
+        if separator.fullmatch(char):
             break
         # Decomposition and folding may expand each code point. Reordering
         # combining marks changes their order but keeps the total length.
@@ -764,31 +774,58 @@ def _component_end(text: str, start: int, expected: str) -> int | None:
     return None
 
 
-def _home_end(text: str, start: int, parts: tuple[str, ...]) -> int | None:
+def _home_boundary(text: str, end: int) -> bool:
+    """Keep the original word and combining-mark boundary at the end of a home span."""
+    return end == len(text) or (
+        not HOME_CONTINUATION.match(text, end) and not unicodedata.category(text[end]).startswith("M")
+    )
+
+
+def _home_end(text: str, start: int, parts: tuple[str, ...], separator: re.Pattern[str]) -> int:
     """Match one candidate span component by component, keeping the original final boundary."""
     for index, expected in enumerate(parts):
-        end = _component_end(text, start, expected)
+        end = _component_end(text, start, expected, separator)
         if end is None:
-            return None
+            return 0
         if index + 1 == len(parts):
-            if end == len(text) or (
-                not HOME_CONTINUATION.match(text, end) and not unicodedata.category(text[end]).startswith("M")
-            ):
-                return end
-            return None
-        separator = HOME_SEPARATOR.match(text, end)
-        if separator is None:
-            return None
-        start = separator.end()
-    return None
+            return end if _home_boundary(text, end) else 0
+        gap = separator.match(text, end)
+        if gap is None:
+            return 0
+        start = gap.end()
+    return 0
 
 
 class HomePattern:
     """Find home spans using path syntax and replace their original, unnormalized text."""
 
-    def __init__(self, alternatives: tuple[tuple[str, ...], ...]) -> None:
-        """Store canonical component sequences in longest-first order."""
-        self.alternatives = alternatives
+    def __init__(self, paths: tuple[PurePath, ...], *, windows: bool) -> None:
+        """Store original spellings and canonical components for each non-root home."""
+        self.spellings = tuple(str(path) for path in paths)
+        self.alternatives = tuple(tuple(map(_canonical_component, _home_parts(path))) for path in paths)
+        self.windows = windows
+
+    def _span_end(self, text: str, prefix: re.Match[str]) -> int:
+        """Find the longest exact or canonical home starting at this path prefix."""
+        start = prefix.start()
+        end = max((start + len(path) for path in self.spellings
+                   if text.startswith(path, start) and _home_boundary(text, start + len(path))), default=0)
+        anchor = prefix[1]
+        if self.windows:
+            separators = (HOME_WINDOWS_SEPARATOR,)
+        elif len(anchor) >= 2 and anchor[1] == ":":
+            separators = (HOME_WINE_SEPARATOR, HOME_WINDOWS_SEPARATOR)
+        elif anchor == "/":
+            separators = (HOME_POSIX_SEPARATOR,)
+        else:
+            return end
+        for parts in self.alternatives:
+            for separator in separators:
+                # Legacy mixed drive paths remain unambiguous when no component contains a backslash.
+                if not self.windows and separator is HOME_WINDOWS_SEPARATOR and any("\\" in part for part in parts):
+                    continue
+                end = max(end, _home_end(text, prefix.end(1), parts, separator))
+        return end
 
     def sub(self, replacement: str, text: str) -> str:
         """Replace home spans without changing any surrounding text or path separators."""
@@ -799,30 +836,25 @@ class HomePattern:
         for prefix in HOME_START.finditer(text):
             if prefix.start() < cursor:
                 continue
-            for parts in self.alternatives:
-                end = _home_end(text, prefix.end(1), parts)
-                if end is not None:
-                    chunks.extend((text[cursor:prefix.start()], replacement))
-                    cursor = end
-                    break
+            end = self._span_end(text, prefix)
+            if end:
+                chunks.extend((text[cursor:prefix.start()], replacement))
+                cursor = end
         chunks.append(text[cursor:])
         return "".join(chunks)
 
 
 def home_pattern(home: PurePath) -> HomePattern:
     """Match the logical and physical home in native, Windows or Wine form, longest first."""
-    logical = _home_parts(home)
-    candidates = [logical] if logical else []
-    if logical and isinstance(home, Path):
+    candidates = [home] if _home_parts(home) else []
+    if candidates and isinstance(home, Path):
         try:
-            physical = _home_parts(Path(os.path.realpath(home)))
+            physical = Path(os.path.realpath(home))
         except (OSError, RuntimeError):
-            physical = ()
-        if physical:
+            physical = home
+        if _home_parts(physical) and str(physical) != str(home):
             candidates.append(physical)
-            candidates.sort(key=lambda parts: (len("/".join(parts)), len(parts)), reverse=True)
-    canonical = (tuple(map(_canonical_component, parts)) for parts in candidates)
-    return HomePattern(tuple(dict.fromkeys(canonical)))
+    return HomePattern(tuple(candidates), windows=isinstance(home, PureWindowsPath))
 
 
 def _steam_id64_value(value: int) -> bool:
@@ -1835,11 +1867,16 @@ def _server_tools(
 
 def _mcp_server(lifetime: contextlib.ExitStack) -> tuple:
     """Import the MCP dependency only after verifying the completed sync under its lock."""
-    venv = Path(sys.prefix).resolve()
-    if venv != (ROOT / ".cache" / "ge-mcp" / "venv").resolve():
-        raise LaunchError("ge-mcp launcher must run inside the cache venv; use the interpreter under .cache/ge-mcp/venv")
-    cache = venv.parent
+    expected = ROOT / ".cache" / "ge-mcp" / "venv"
+    message = "ge-mcp launcher must run inside the cache venv; use the interpreter under .cache/ge-mcp/venv"
     try:
+        same = os.path.samefile(sys.prefix, expected)
+    except OSError as exc:
+        raise LaunchError(f"{message}: {exc}") from exc
+    if not same:
+        raise LaunchError(message)
+    try:
+        cache = expected.resolve(strict=True).parent
         lifetime.enter_context(file_lock(cache / SYNC_LOCK, 0, shared=True))
         verify_requirements(ROOT, cache)
         from mcp.server.fastmcp import FastMCP
@@ -1885,7 +1922,7 @@ def _serve(appdata: Path, home: Path, pin: dict, helpers: bytes, FastMCP: type, 
             server.run(transport="stdio")
         finally:
             shutdown.join(executor)
-            shutdown.finished.set()
+            shutdown.publish_completion(shutdown.finished)
 
 
 if __name__ == "__main__":

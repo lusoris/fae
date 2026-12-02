@@ -17,8 +17,8 @@ only the programs on ``PROGRAMS``.
 A fresh clone lands in a ``src.partial-*`` sibling folder and moves to
 ``src`` after the pinned worktree verifies, so an interrupted clone never leaves a
 ``src`` the next fetch would reuse. Fetch creates a venv in an absent or
-empty folder, rebuilds an incomplete venv identified by ``pyvenv.cfg`` with
-``uv venv --clear``, and refuses a nonempty folder without ``pyvenv.cfg``.
+empty folder using ``uv venv --no-clear`` and preserves nonempty folders
+when the venv is incomplete or missing.
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from pathlib import Path
 from types import ModuleType
 
@@ -46,7 +46,8 @@ GIT_TIMEOUT = 300
 UV_TIMEOUT = 600
 MAX_NAMES = 10
 COMMIT = re.compile(r"[0-9a-f]{40}")
-BYTE_POLICY = "* -text -ident -filter -working-tree-encoding\n"
+BYTE_ATTRIBUTES = ("text", "eol", "ident", "filter", "working-tree-encoding", "crlf")
+BYTE_POLICY = "* " + " ".join(f"-{name}" for name in BYTE_ATTRIBUTES) + "\n"
 BYTE_POLICY_BEGIN = b"# BEGIN ge-mcp fetch byte policy"
 BYTE_POLICY_END = b"# END ge-mcp fetch byte policy"
 BYTE_POLICY_BLOCK = b"\n".join((BYTE_POLICY_BEGIN, BYTE_POLICY.encode("ascii") + BYTE_POLICY_END, b""))
@@ -161,15 +162,15 @@ def _read_metadata(path: Path) -> bytes | None:
 
 
 def _policy_attributes(previous: bytes) -> bytes:
-    """Preserve every byte outside the managed attributes block."""
+    """Keep local lines in order and place the managed attributes last."""
     markers = tuple(POLICY_MARKER.finditer(previous))
-    if not markers:
-        separator = b"\n" if previous and not previous.endswith(b"\n") else b""
-        return previous + separator + BYTE_POLICY_BLOCK
-    if (len(markers) != 2 or markers[0][0].rstrip(b"\r\n") != BYTE_POLICY_BEGIN
-            or markers[1][0].rstrip(b"\r\n") != BYTE_POLICY_END):
-        raise FetchError("invalid ge-mcp fetch byte policy markers in .git/info/attributes")
-    return previous[:markers[0].start()] + BYTE_POLICY_BLOCK + previous[markers[1].end():]
+    if markers:
+        if (len(markers) != 2 or markers[0][0].rstrip(b"\r\n") != BYTE_POLICY_BEGIN
+                or markers[1][0].rstrip(b"\r\n") != BYTE_POLICY_END):
+            raise FetchError("invalid ge-mcp fetch byte policy markers in .git/info/attributes")
+        previous = previous[:markers[0].start()] + previous[markers[1].end():]
+    separator = b"\n" if previous and not previous.endswith(b"\n") else b""
+    return previous + separator + BYTE_POLICY_BLOCK
 
 
 def byte_policy(checkout: Path, run: Runner) -> None:
@@ -194,9 +195,25 @@ def byte_policy(checkout: Path, run: Runner) -> None:
     _call(run, ["git", "config", "core.autocrlf", "false"], checkout, GIT_TIMEOUT)
 
 
+def verify_byte_policy(checkout: Path, paths: Collection[str], run: Runner) -> None:
+    """Ask Git whether each path has the effective byte-preserving attributes."""
+    for path in sorted(paths):
+        argv = ["git", "check-attr", "-z", "--all", "--", path]
+        fields = _call(run, argv, checkout, GIT_TIMEOUT).split("\0")
+        if fields[-1] or (len(fields) - 1) % 3 or any(rel != path for rel in fields[:-1:3]):
+            raise FetchError(f"{path}: unexpected git check-attr output")
+        values = dict(zip(fields[1::3], fields[2::3], strict=True))
+        for attr in BYTE_ATTRIBUTES:
+            actual = values.get(attr, "unspecified")
+            if actual != "unset":
+                raise FetchError(f"{path}: ge-mcp byte policy mismatch for {attr}: expected unset, got {actual}")
+
+
 def rematerialize(checkout: Path, commit: str, run: Runner, converted: dict[str, str]) -> None:
     """Recheck the worktree and rewrite tracked files under the byte policy from the intact index."""
     refuse_local_edits(checkout, commit, run, converted, use_checkout_policy=False)
+    _, paths = tree_state(checkout, run)
+    verify_byte_policy(checkout, paths, run)
     _call(run, ["git", "checkout-index", "--force", "--all", "--ignore-skip-worktree-bits"], checkout, GIT_TIMEOUT)
 
 
@@ -286,17 +303,28 @@ def venv_ready(root: Path) -> bool:
     return venv_python(root).is_file() and (venv_dir(root) / "pyvenv.cfg").is_file()
 
 
-def ensure_venv(root: Path, run: Runner) -> None:
-    """Create an absent or empty venv, or rebuild an incomplete one identified by pyvenv.cfg."""
+def refuse_linked_venv(root: Path) -> None:
+    """Refuse a linked cache venv before choosing a lock or changing cache state."""
     venv = venv_dir(root)
     if venv.is_symlink():
         raise FetchError(f"{venv.name} in .cache/ge-mcp is a symlink; remove it and run fetch again")
-    if not venv_ready(root):
-        if venv.is_dir() and not (venv / "pyvenv.cfg").is_file():
-            with os.scandir(venv) as entries:
-                if next(entries, None) is not None:
-                    raise FetchError(f"{venv} is not a virtual environment")
-        _call(run, ["uv", "venv", "--clear", str(venv)], root, UV_TIMEOUT)
+
+
+def ensure_venv(root: Path, run: Runner) -> None:
+    """Create an absent or empty venv and preserve the contents of incomplete environments."""
+    refuse_linked_venv(root)
+    venv = venv_dir(root)
+    if venv_ready(root):
+        return
+    has_config = (venv / "pyvenv.cfg").is_file()
+    if venv.is_dir() and not has_config:
+        with os.scandir(venv) as entries:
+            if next(entries, None) is not None:
+                raise FetchError(f"{venv} is not a virtual environment")
+    if has_config:
+        raise FetchError(f"{venv} is incomplete; move the folder aside and run fetch again")
+    # uv must refuse files that arrive after our check, including when a TTY is available.
+    _call(run, ["uv", "venv", "--no-clear", str(venv)], root, UV_TIMEOUT)
 
 
 def checkout_pin(checkout: Path, pin: dict, run: Runner) -> None:
@@ -307,6 +335,7 @@ def checkout_pin(checkout: Path, pin: dict, run: Runner) -> None:
 
 def _detach(checkout: Path, pin: dict, run: Runner) -> None:
     """Check out the requested pin without overwriting ignored files."""
+    verify_byte_policy(checkout, pin["files"], run)
     _call(run, ["git", "checkout", "--detach", "--no-overwrite-ignore", pin["commit"]], checkout, GIT_TIMEOUT)
 
 
@@ -367,6 +396,7 @@ def update_existing(checkout: Path, pin: dict, run: Runner) -> None:
 
 def cmd_fetch(root: Path, run: Runner) -> None:
     """Fetch and verify the pinned worktree, then sync the venv to the hashed lock."""
+    refuse_linked_venv(root)
     pin = read_pin(root)
     checkout = checkout_dir(root)
     if checkout.exists() or checkout.is_symlink():
@@ -399,6 +429,7 @@ def _venv_sync_lock(root: Path) -> Iterator[ModuleType]:
 
 def _sync_venv(root: Path, run: Runner, launch: ModuleType) -> None:
     """Invalidate the old receipt before mutation and publish only after the hashed lock is synced."""
+    refuse_linked_venv(root)
     cache = venv_dir(root).parent
     receipt = cache / launch.SYNC_RECEIPT
     receipt.unlink(missing_ok=True)
@@ -504,14 +535,19 @@ def _blob_conversion(
         raise FetchError(f"{rel}: cannot read tracked file: {exc}") from exc
 
 
+def _staged_changes(checkout: Path, commit: str, run: Runner) -> set[str]:
+    """Return paths whose index blobs or modes differ from the committed tree."""
+    argv = ["git", "diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", commit]
+    return set(_call(run, argv, checkout, GIT_TIMEOUT).split("\0")) - {""}
+
+
 def refuse_local_edits(
     checkout: Path, commit: str, run: Runner, recorded: dict[str, str] | None = None,
     *, use_checkout_policy: bool = True,
 ) -> dict[str, str]:
     """Refuse edits and return verified blob IDs for pending and discovered conversions."""
     checkout = checkout.resolve()
-    diff = ["git", "diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", commit]
-    changed = set(_call(run, diff, checkout, GIT_TIMEOUT).split("\0")) - {""}
+    changed = _staged_changes(checkout, commit, run)
     blobs = committed_blobs(checkout, commit, run)
     recorded = recorded or {}
     if any(blobs.get(rel, (None,))[0] != blob for rel, blob in recorded.items()):
@@ -564,15 +600,17 @@ def build_pin(checkout: Path, pin_old: dict, tag: str, commit: str, reviewed: st
     """Return a new pin over every file of ``commit``, keys in the committed order.
 
     The working tree must hold exactly the committed bytes: the tracked set
-    equals the commit's entries and each file's git blob id equals the
-    committed one, so an edited, added or removed file is a refusal, not a
-    pin a clean fetch could never reproduce.
+    equals the commit's entries, every index blob and mode matches, and
+    each working file's blob id equals the committed one.
     """
     _, tracked = tree_state(checkout, run)
     blobs = committed_blobs(checkout, commit, run)
     if set(blobs) != tracked:
         staged, dropped = sorted(tracked - set(blobs)), sorted(set(blobs) - tracked)
         raise FetchError(f"index differs from {commit}: {_names('added', staged)}, {_names('removed', dropped)}")
+    staged = sorted(_staged_changes(checkout, commit, run))
+    if staged:
+        raise FetchError(f"index differs from {commit}: {_names('staged changes', staged)}")
     files = {}
     for rel, (expected, _) in sorted(blobs.items()):
         path = checkout / rel

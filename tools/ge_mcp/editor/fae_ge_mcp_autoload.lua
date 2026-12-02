@@ -61,7 +61,7 @@ local faeGeMcpWaiting = getmetatable(_G)
 
 if faeGeMcpHooksReady(_G) then
     faeGeMcpRegister()
-elseif faeGeMcpWaiting ~= nil and rawget(faeGeMcpWaiting, "__faeGeMcpWaiting") then
+elseif type(faeGeMcpWaiting) == "table" and rawget(faeGeMcpWaiting, "__faeGeMcpWaiting") then
     print("[fae] GE-MCP autoload already waiting for the editor hooks")
 elseif faeGeMcpWaiting ~= nil then
     print("[fae] _G already has a metatable: the GE-MCP poller is not armed")

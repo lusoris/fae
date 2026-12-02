@@ -810,6 +810,16 @@ class Positive(Fixture):
             with self.subTest(home=home, raw=raw):
                 self._assert_masked_log_and_result(pathlib.PurePosixPath(home), raw, expected)
 
+    def test_mask_posix_home_component_with_backslash(self) -> None:
+        """Mask exact and case-folded native spellings while preserving a different POSIX path."""
+        for home, other in ((r"/srv/team\alice", "/srv/team/alice"), (r"/srv/\/alice", "/srv/alice")):
+            with self.subTest(home=home):
+                self._assert_masked_log_and_result(
+                    pathlib.PurePosixPath(home),
+                    f"open {home}/map.i3d {home.upper()}/map.i3d {other}/map.i3d",
+                    f"open ~/map.i3d ~/map.i3d {other}/map.i3d",
+                )
+
     def test_mask_longer_home_alternative_in_logs_and_tool_results(self) -> None:
         """Use the longest logical or physical match without leaving its trailing component."""
         for index, (logical, physical) in enumerate((("Renée", "Renée-data"), ("Renée-data", "Renée"))):
@@ -1272,7 +1282,7 @@ raise AssertionError("watchdog returned with a live worker")
                 def flush_wait(_seconds: float) -> None:
                     """Mark completion between the initial wait and the forced-exit decision."""
                     if finishes_during_flush:
-                        shutdown.finished.set()
+                        shutdown.publish_completion(shutdown.finished)
 
                 with mock.patch.object(threading, "Thread") as thread, \
                         mock.patch.object(shutdown.finished, "wait", side_effect=elapsed) as wait, \
@@ -1296,6 +1306,70 @@ raise AssertionError("watchdog returned with a live worker")
         for finishes_during_flush in (True, False):
             with self.subTest(finishes_during_flush=finishes_during_flush):
                 self._check_watchdog_worker(finishes_during_flush)
+
+    def test_watchdog_serializes_exit_and_completion(self) -> None:
+        """Exercise both lock orderings with each of the shutdown completion events."""
+        for event_name in ("finished", "workers_finished"):
+            for publisher_first in (True, False):
+                with self.subTest(event=event_name, publisher_first=publisher_first):
+                    self._assert_shutdown_lock_order(event_name, publisher_first)
+
+    def _assert_shutdown_lock_order(self, event_name: str, publisher_first: bool) -> None:
+        """Pause just before acquiring the real state lock or while the watchdog owns it."""
+        shutdown = launch.Shutdown(clock=lambda: 0.0)
+        completion = getattr(shutdown, event_name)
+        real_lock = shutdown.state_lock
+        begin_publish = threading.Event()
+        attempted = threading.Barrier(2, timeout=5.0)
+
+        def publish() -> None:
+            """Publish only when the watchdog reaches the ordering point under test."""
+            if begin_publish.wait(5.0):
+                shutdown.publish_completion(completion)
+
+        publisher = threading.Thread(target=publish, daemon=True)
+
+        assert_true = self.assertTrue
+
+        class OrderedLock:
+            """Pause acquisition at the required ordering point while using a real mutex."""
+
+            def __enter__(self) -> None:
+                """Signal publisher contention or give the publisher the lock first."""
+                if threading.current_thread() is publisher:
+                    if not publisher_first:
+                        attempted.wait()
+                elif publisher_first:
+                    begin_publish.set()
+                    assert_true(completion.wait(5.0))
+                assert_true(real_lock.acquire(timeout=5.0))
+
+            def __exit__(self, *_exc: object) -> None:
+                """Release the underlying lock."""
+                real_lock.release()
+
+        def force(_status: int) -> None:
+            """Observe that the publisher cannot set its event before forced exit."""
+            if not publisher_first:
+                begin_publish.set()
+                attempted.wait()
+                self.assertFalse(completion.is_set())
+                self.assertTrue(real_lock.locked())
+
+        with mock.patch.object(shutdown, "state_lock", OrderedLock()), mock.patch.object(shutdown, "_flush"), \
+                mock.patch.object(launch.os, "_exit", side_effect=force) as exit_process:
+            publisher.start()
+            try:
+                shutdown._force_exit(1.0)
+                if publisher_first:
+                    exit_process.assert_not_called()
+                else:
+                    exit_process.assert_called_once_with(2)
+            finally:
+                begin_publish.set()
+                publisher.join(6.0)
+        self.assertFalse(publisher.is_alive())
+        self.assertTrue(completion.is_set())
 
     def _check_watchdog_worker(self, finishes_during_flush: bool) -> None:
         """Use events for worker entry, release, join and diagnostic emission."""
@@ -1574,7 +1648,7 @@ raise AssertionError("watchdog returned with a live worker")
         def slow(count: int, flag: bool = False) -> tuple[int, int, bool, bool]:
             """Signal entry, wait on gate, and return thread id and arguments."""
             entered.set()
-            woke = gate.wait()
+            woke = gate.wait(5.0)
             return (threading.get_ident(), count, flag, woke)
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
@@ -2121,6 +2195,42 @@ class Negative(Fixture):
             self.assertEqual(str(caught.exception), expected)
             self.assertEqual(launch.main(), 1)
         self.assertEqual(err.getvalue(), f"ge-mcp launch: {expected}\n")
+
+    def test_cache_venv_requires_same_directory_even_with_casefolded_paths(self) -> None:
+        """Refuse distinct case siblings even if path equality treats their spellings as equal."""
+        self.write_launch_pin_and_lock(b"# baseline fixture lock\n")
+        self.dependency_sync()
+        venv = fetch.venv_dir(self.root)
+        other = venv.with_name("VENV")
+        try:
+            other.mkdir()
+        except FileExistsError:
+            self.skipTest("filesystem folds the names venv and VENV to the same directory")
+        original_eq = type(venv).__eq__
+
+        def casefolded(first, second):
+            """Exercise Windows-style lexical equality even on a case-sensitive POSIX filesystem."""
+            if isinstance(second, pathlib.PurePath) and str(first).casefold() == str(second).casefold():
+                return True
+            return original_eq(first, second)
+
+        message = "ge-mcp launcher must run inside the cache venv; use the interpreter under .cache/ge-mcp/venv"
+        modules = {"mcp.server.fastmcp": types.SimpleNamespace(FastMCP=FakeServer),
+                   "mcp.types": types.SimpleNamespace(ToolAnnotations=dict)}
+        with mock.patch.object(launch, "ROOT", self.root), mock.patch.object(type(venv), "__eq__", casefolded), \
+                mock.patch.dict(sys.modules, modules):
+            self.assertEqual(venv, other)
+            self.assertFalse(os.path.samefile(venv, other))
+            with mock.patch.object(sys, "prefix", str(other)), contextlib.ExitStack() as lifetime, \
+                    self.assertRaises(launch.LaunchError) as caught:
+                launch._mcp_server(lifetime)
+            self.assertEqual(str(caught.exception), message)
+            with mock.patch.object(sys, "prefix", str(venv)), contextlib.ExitStack() as lifetime:
+                self.assertEqual(launch._mcp_server(lifetime), (FakeServer, dict))
+            with mock.patch.object(os.path, "samefile", side_effect=OSError("planted stat failure")), \
+                    contextlib.ExitStack() as lifetime, self.assertRaises(launch.LaunchError) as caught:
+                launch._mcp_server(lifetime)
+            self.assertEqual(str(caught.exception), f"{message}: planted stat failure")
 
     def test_symlinked_venv_uses_its_physical_lock_and_receipt(self) -> None:
         """A linked cache environment and linked prefix both use the real venv's dependency files."""
@@ -3148,16 +3258,18 @@ class PinnedFastMCP(Fixture):
         from mcp.server.fastmcp import FastMCP
         from mcp.types import CallToolRequest
 
-        entered, release = threading.Event(), threading.Event()
+        ordinary_entered, log_entered, release = threading.Event(), threading.Event(), threading.Event()
 
         def ping_editor() -> str:
             """Keep mailbox workers busy until the assertion finishes."""
-            entered.set()
-            release.wait(5.0)
+            ordinary_entered.set()
+            self.assertTrue(release.wait(15.0))
             return "pong"
 
         def read_log() -> str:
-            """Read the log on the worker reserved for it."""
+            """Hold the reserved log worker until the assertions finish."""
+            log_entered.set()
+            self.assertTrue(release.wait(15.0))
             return "log"
 
         server = launch.masking_server(FastMCP, launch.home_pattern(self.home))("ge-mcp")
@@ -3165,27 +3277,36 @@ class PinnedFastMCP(Fixture):
             tools = launch.async_tools({"ping_editor": ping_editor, "read_log": read_log}, executor, {"ping_editor"})
             server.tool()(tools["ping_editor"])
             server.tool()(tools["read_log"])
-            asyncio.run(self._assert_dispatch_cap(server._mcp_server.request_handlers[CallToolRequest], entered, release))
+            handle = server._mcp_server.request_handlers[CallToolRequest]
+            scenario = self._assert_dispatch_cap(handle, ordinary_entered, log_entered, release)
+            # The queues already captured their limits. Keep the test's expectations independent of them.
+            with mock.patch.multiple(launch, TOOL_CALL_CAP=17, LOG_CALL_CAP=5):
+                asyncio.run(asyncio.wait_for(scenario, timeout=10.0))
 
-    async def _assert_dispatch_cap(self, handle, entered: threading.Event, release: threading.Event) -> None:
+    async def _assert_dispatch_cap(
+        self, handle, ordinary_entered: threading.Event, log_entered: threading.Event, release: threading.Event,
+    ) -> None:
         """Exercise the wire handler at capacity and release every worker even if the assertions fail."""
         from mcp.types import CallToolRequest, CallToolRequestParams
 
         ping = CallToolRequest(params=CallToolRequestParams(name="ping_editor", arguments={}))
         log = CallToolRequest(params=CallToolRequestParams(name="read_log", arguments={}))
-        calls = [asyncio.create_task(handle(ping)) for _ in range(launch.TOOL_CALL_CAP)]
+        calls = [asyncio.create_task(handle(ping)) for _ in range(16)]
+        logs = [asyncio.create_task(handle(log)) for _ in range(4)]
         try:
-            self.assertTrue(await _await_event(entered))
+            self.assertTrue(await _await_event(ordinary_entered, 200))
+            self.assertTrue(await _await_event(log_entered, 200))
+            self.assertFalse(any(task.done() for task in calls + logs))
             extra = await asyncio.wait_for(handle(ping), timeout=1.0)
             self.assertTrue(extra.root.isError)
             self.assertEqual(extra.root.content[0].text, f"Error executing tool ping_editor: {launch.TOOL_BUSY}")
-            got_log = await asyncio.wait_for(handle(log), timeout=1.0)
-            self.assertFalse(got_log.root.isError)
-            self.assertEqual(got_log.root.content[0].text, "log")
+            extra_log = await asyncio.wait_for(handle(log), timeout=1.0)
+            self.assertTrue(extra_log.root.isError)
+            self.assertEqual(extra_log.root.content[0].text, f"Error executing tool read_log: {launch.TOOL_BUSY}")
         finally:
             release.set()
-            done = await asyncio.wait_for(asyncio.gather(*calls), timeout=5.0)
-        self.assertEqual([item.root.content[0].text for item in done], ["pong"] * launch.TOOL_CALL_CAP)
+            done = await asyncio.wait_for(asyncio.gather(*calls, *logs), timeout=5.0)
+        self.assertEqual([item.root.content[0].text for item in done], ["pong"] * 16 + ["log"] * 4)
         again = await asyncio.wait_for(handle(ping), timeout=1.0)
         self.assertFalse(again.root.isError)
 

@@ -35,9 +35,9 @@ every MCP client, because the server enforces it.
    (`uv pip sync --require-hashes --only-binary :all:`, removing packages the
    lock does not list). Fetch invalidates the previous sync receipt before
    changing the venv and publishes the digest of the lock only after a
-   successful sync. The launcher requires its resolved interpreter prefix
-   to match the resolved cache venv. It takes the dependency lock and
-   checks the receipt beside that physical venv before importing MCP
+   successful sync. The launcher requires its interpreter prefix and the
+   cache venv to refer to the same directory. It takes the dependency lock
+   and checks the receipt beside the physical venv before importing MCP
    (`test_failed_dependency_sync_blocks_launcher_start`,
    `test_symlinked_venv_uses_its_physical_lock_and_receipt`). Launchers hold a
    shared dependency lock on POSIX until their tool workers finish. Fetch
@@ -52,8 +52,11 @@ every MCP client, because the server enforces it.
    failed clone leaves nothing behind (`test_failed_clone_leaves_no_partial`).
    Checkout refuses to overwrite an ignored file that the new pin tracks
    (`test_checkout_refuses_ignored_file_from_next_pin`).
-   Fetch keeps local lines in `.git/info/attributes` and atomically updates
-   only its marked policy block (`test_fetch_preserves_local_attribute_lines_and_skips_identical_writes`).
+   Fetch keeps local lines in their original order, atomically places
+   its marked policy block last in `.git/info/attributes`, and checks the
+   effective conversion attributes with Git before writing tracked files
+   (`test_repair_moves_managed_policy_after_conflicting_local_rule`,
+   `test_fetch_refuses_nonmatching_effective_attributes_before_checkout`).
    Before disabling checkout conversion, fetch records affected paths and
    their verified blob IDs in `.cache/ge-mcp/checkout-repair.json`.
    Repair restores the files from the existing index. If interrupted,
@@ -67,11 +70,13 @@ every MCP client, because the server enforces it.
    (`test_crlf_repair_refuses_executable_bit_edit`).
    An existing folder that
    is not the top of its own git checkout is refused with a hint to remove
-   it (`test_existing_checkout_must_be_its_own_repository`). An incomplete
-   venv with `pyvenv.cfg` is rebuilt with `uv venv --clear`
-   (`test_venv_reused_only_when_complete`). Fetch refuses a nonempty
-   folder with no `pyvenv.cfg` or a symlink in the venv's place
-   (`test_non_venv_directory_is_preserved`, `test_symlinked_venv_is_refused`).
+   it (`test_existing_checkout_must_be_its_own_repository`). Fetch uses
+   `uv venv --no-clear` to create the venv in an absent or empty folder.
+   If a nonempty folder holds an incomplete venv, move it aside and rerun
+   fetch. Fetch refuses a symlink in the venv's place before changing the
+   checkout (`test_non_venv_directory_is_preserved`,
+   `test_pyvenv_cfg_alone_does_not_authorize_rebuilding`,
+   `test_fetch_refuses_linked_venv_before_checkout_mutations`).
    The fae tools run only `git`, `uv`, `systemctl` and `systemd-run`
    (`test_runner_refuses_other_programs`).
 2. **Environment.** Set two variables:
@@ -307,6 +312,8 @@ becomes `~`, in Linux form and with any drive letter in raw or
 backslash-escaped Windows or Wine form. The launcher compares each path
 component after Unicode NFD normalization and case folding, so mixed
 composed and decomposed spellings and canonically reordered marks match.
+On POSIX a native path component can contain a literal backslash
+(`test_mask_posix_home_component_with_backslash`).
 The three textual Steam id
 forms —
 SteamID64 (candidates match `(?<!\d)76561(?:19|20)\d{10}(?!\d)`),
