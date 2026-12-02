@@ -2,9 +2,11 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Read UTF-8 within an explicit deadline and byte ceiling.
 
-A killed reader that exhausts synchronous cleanup is handed to one daemon for
-a bounded number of additional wait attempts. A cleanup timeout or interrupt
-is propagated after the handoff.
+After a kill attempt, a reader still awaiting an exit status at the end of
+synchronous cleanup is handed to one daemon. Only that daemon calls wait
+without a timeout, so it can reap the reader when the kernel finishes tearing
+it down. The daemon allows interpreter exit even if the reader never exits.
+A cleanup timeout or interrupt is propagated after the handoff.
 """
 
 from __future__ import annotations
@@ -18,7 +20,6 @@ from threading import Thread
 DEFAULT_DEADLINE_S = 10.0
 DEFAULT_MAX_BYTES = 1024 * 1024
 REAP_DEADLINE_S = 5.0
-LATE_REAP_ATTEMPTS = 3
 
 # Child status 2 is a non-regular file, 3 is another OS error, and 4 is a value error.
 _READER = """\
@@ -74,16 +75,6 @@ except ValueError as error:
 """
 
 
-def _late_reap(reader: subprocess.Popen[bytes]) -> None:
-    """Try to reap a killed reader until a wait succeeds or the attempt limit is reached."""
-    for _ in range(LATE_REAP_ATTEMPTS):
-        try:
-            reader.wait(timeout=REAP_DEADLINE_S)
-        except subprocess.TimeoutExpired:
-            continue
-        return
-
-
 def _reap_reader(reader: subprocess.Popen[bytes], path: pathlib.Path) -> None:
     """Wait for a killed reader, then drain its pipes, with one retry for a failed wait.
 
@@ -100,7 +91,7 @@ def _reap_reader(reader: subprocess.Popen[bytes], path: pathlib.Path) -> None:
             try:
                 reader.wait(timeout=REAP_DEADLINE_S)
             except subprocess.TimeoutExpired:
-                pass  # Preserve the interrupt and let the daemon retry.
+                pass  # Preserve the interrupt and let the daemon reap the reader.
             raise
         # On Windows this also joins the pipe reader threads after the child exits.
         reader.communicate(timeout=REAP_DEADLINE_S)
@@ -108,7 +99,7 @@ def _reap_reader(reader: subprocess.Popen[bytes], path: pathlib.Path) -> None:
         raise TimeoutError(f"{path.name}: reader PID {reader.pid} cleanup exceeded {REAP_DEADLINE_S} s") from error
     finally:
         if reader.returncode is None:
-            Thread(target=_late_reap, args=(reader,), daemon=True).start()
+            Thread(target=reader.wait, daemon=True).start()
 
 
 def _communicate_reader(

@@ -121,16 +121,21 @@ class Negative(unittest.TestCase):
                 read_config(pipe, deadline_s=30.0)
         assert_regular_file_refusal(self, raised.exception, pipe, communicate)
 
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "timeout regression requires os.mkfifo")
     def test_read_past_the_deadline_is_an_error(self) -> None:
-        """A stalled child that exits on kill is reaped before the read deadline error is raised."""
+        """A reader blocked on an unwritten FIFO is killed and reaped before the timeout reaches the caller."""
         with (
-            mock.patch.object(bounded_read, "_READER", "import time; time.sleep(30)"),
+            tempfile.TemporaryDirectory() as folder,
+            mock.patch.object(bounded_read, "_READER", "import sys; open(sys.argv[1], 'rb').close()"),
             mock.patch.object(subprocess.Popen, "communicate", autospec=True,
                               side_effect=subprocess.Popen.communicate) as communicate,
         ):
+            pipe = pathlib.Path(folder) / "renovate.json"
+            os.mkfifo(pipe)
             try:
-                with self.assertRaisesRegex(TimeoutError, "renovate.json: read did not finish within 0.2 s"):
-                    read_config(CONFIG, deadline_s=0.2)
+                with self.assertRaises(TimeoutError) as raised:
+                    read_config(pipe, deadline_s=0.2)
+                self.assertEqual(str(raised.exception), "renovate.json: read did not finish within 0.2 s")
                 reader = communicate.call_args_list[0].args[0]
                 self.assertIsNotNone(reader.returncode)
                 self.assertNotEqual(reader.returncode, 0)

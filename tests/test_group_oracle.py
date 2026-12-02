@@ -26,7 +26,9 @@ try:
     import unique_yaml
     from bounded_read_assertions import assert_regular_file_refusal
     from test_pin_oracle import MISSING_YAML, _missing_yaml_outcome
-    from test_required_triggers import GOOD, GROUP_KEYS, K, ROOT, _read_workflow_text, group_faults, workflow_files
+    from test_required_triggers import (
+        GOOD, GROUP_TEMPLATE_FAULT, K, ROOT, _read_workflow_text, group_faults, workflow_files,
+    )
     from unique_yaml import YAMLError, load_unique_yaml, yaml
 except ModuleNotFoundError:  # pragma: no cover
     from tests import bounded_read  # type: ignore[no-redef]
@@ -34,7 +36,7 @@ except ModuleNotFoundError:  # pragma: no cover
     from tests.bounded_read_assertions import assert_regular_file_refusal  # type: ignore[no-redef]
     from tests.test_pin_oracle import MISSING_YAML, _missing_yaml_outcome  # type: ignore[no-redef]
     from tests.test_required_triggers import (  # type: ignore[no-redef]
-        GOOD, GROUP_KEYS, K, ROOT, _read_workflow_text, group_faults, workflow_files,
+        GOOD, GROUP_TEMPLATE_FAULT, K, ROOT, _read_workflow_text, group_faults, workflow_files,
     )
     from tests.unique_yaml import YAMLError, load_unique_yaml, yaml  # type: ignore[no-redef]
 
@@ -90,13 +92,13 @@ PLANTED = (
     PlantedCase(
         "p1",
         f"{GOOD}concurrency:\n  group: x # {K}\n",
-        tuple(f"concurrency group misses {key}" for key in GROUP_KEYS),
+        (GROUP_TEMPLATE_FAULT,),
     ),
     PlantedCase("p2", f"{GOOD}concurrency:\n  group: >- # one per pull request\n    {K}\n", ()),
     PlantedCase(
         "p3",
         f"{GOOD}concurrency:\n  group: '{LITERAL_NUMBER.replace(chr(39), chr(39) * 2)}'\n",
-        ("unsupported concurrency group expression",),
+        (GROUP_TEMPLATE_FAULT,),
     ),
     PlantedCase("p4", f"{GOOD}concurrency:\n  group: >-\n    x\n  # c\n    {K}\n", ("invalid YAML",)),
     PlantedCase(
@@ -142,19 +144,11 @@ def must_accept() -> list[str]:
         f"concurrency:\n  group: {K} # note\n",
         f"concurrency:\n  group: '{K}' # note\n",
         f'concurrency:\n  group: "{K}"\n',
-        f"concurrency:\n  group: >-\n    # {K}\n",
         f"concurrency: # note\n  group: {K}\n",
         f"concurrency:\n# indent 0 note\n  group: {K}\n",
         f"concurrency:\n    # indent 4 note\n  group: {K}\n",
         f"concurrency:\n# indent 0 note\n    # indent 4 note\n  group: {K}\n",
         f"concurrency:\n  cancel-in-progress: true\n  group: {K}\n",
-        f"concurrency:\n  group: >-\n    x\n\n    {K}\n",
-        f"concurrency:\n  group: >-\n    x\n\n\n    {K}\n",
-        f"concurrency:\n  group: >-\n\n    {K}\n",
-        f"concurrency:\n  group: >-\n    x\n      {K}\n",
-        f"concurrency:\n  group: >-\n    \tz\n    {K}\n",
-        f"concurrency:\n  group: >-\n    x\n  \n    {K}\n",
-        f"concurrency:\n  group: >-\n    x\n    \n    {K}\n",
         f"concurrency:\n  group: >\n    {K}",
         f"concurrency:\n  group: >-\n    {K}",
         f"env:\n  SCRIPT: |-\n    concurrency:\n      group: x\nconcurrency:\n  group: {K}\n",
@@ -176,6 +170,14 @@ class GroupOracleTest(unittest.TestCase):
         for index, text in enumerate(must_accept()):
             with self.subTest(index=index):
                 self.assertEqual(group_faults(text, f"accept-{index}.yml"), [])
+
+    def test_folded_groups_refuse_literal_prefixes(self) -> None:
+        """A folded group with decoded characters before the template receives the template fault."""
+        for prefix in ("    # ", "    x\n\n    ", "    x\n\n\n    ", "\n    ", "    x\n      ",
+                       "    \tz\n    ", "    x\n  \n    ", "    x\n    \n    "):
+            with self.subTest(prefix=prefix):
+                text = f"{GOOD}concurrency:\n  group: >-\n{prefix}{K}\n"
+                self.assertEqual(group_faults(text, "bad.yml"), [f"bad.yml: {GROUP_TEMPLATE_FAULT}"])
 
     def test_repository_workflow_fallbacks_are_accepted(self) -> None:
         """Accept the run-ID fallback in each of the four verbatim repository groups."""
@@ -243,7 +245,7 @@ class GroupOracleTest(unittest.TestCase):
                 self.assertIn(reason, faults[0])
         self.assertEqual(
             group_faults(f"{GOOD}concurrency:\n  group: x\n", "oracle.yml"),
-            [f"oracle.yml: concurrency group misses {key}" for key in GROUP_KEYS],
+            [f"oracle.yml: {GROUP_TEMPLATE_FAULT}"],
         )
         self.assertEqual(group_faults(f"{GOOD}concurrency:\n  group: {K}\n", "oracle.yml"), [])
 
@@ -311,6 +313,34 @@ class GroupOracleTest(unittest.TestCase):
                 self.assertEqual(str(raised.exception), reason)
         self.assertEqual(load_unique_yaml("v: ['&v', '*v']"), {"v": ["&v", "*v"]})
 
+    def test_loader_constructs_one_parser_per_document(self) -> None:
+        """The guarded parse and construction of a minimal mapping share one loader."""
+        loader = unique_yaml._UniqueKeyLoader
+        with mock.patch.object(loader, "__init__", autospec=True, side_effect=loader.__init__) as init:
+            self.assertEqual(load_unique_yaml("v: 1"), {"v": 1})
+        self.assertEqual(init.call_count, 1)
+
+    def test_loader_resolves_signed_leading_dot_floats_only_in_subclass(self) -> None:
+        """Read signed decimal floats, retain quoted strings, and leave SafeLoader unchanged."""
+        safe_resolvers = yaml.SafeLoader.yaml_implicit_resolvers
+        self.assertIsNot(unique_yaml._UniqueKeyLoader.yaml_implicit_resolvers, safe_resolvers)
+        signed_float = (unique_yaml.FLOAT_TAG, unique_yaml.SIGNED_LEADING_DOT)
+        for first in "-+":
+            self.assertNotIn(signed_float, safe_resolvers[first])
+        before = copy.deepcopy(safe_resolvers)
+        for scalar, value in (("-.5", -0.5), ("+.5", 0.5), ("-.5e+1", -5.0)):
+            with self.subTest(scalar=scalar):
+                self.assertEqual(yaml.safe_load(scalar), scalar)
+                result = load_unique_yaml(f"env: {{OFFSET: {scalar}}}")["env"]["OFFSET"]
+                self.assertIs(type(result), float)
+                self.assertEqual(result, value)
+                self.assertEqual(yaml.safe_load(scalar), scalar)
+        self.assertEqual(load_unique_yaml("env: {OFFSET: '-.5'}"), {"env": {"OFFSET": "-.5"}})
+        with self.assertRaises(YAMLError) as raised:
+            load_unique_yaml("env: {OFFSET: -.5e1}")
+        self.assertEqual(str(raised.exception), "plain YAML scalar '-.5e1' disagrees with YAML 1.2 core at line 1")
+        self.assertEqual(yaml.SafeLoader.yaml_implicit_resolvers, before)
+
     def test_loader_refuses_plain_scalar_core_schema_disagreements(self) -> None:
         """Refuse ambiguous scalars and accept agreeing, quoted or explicitly tagged alternatives."""
         disagreements = ("1:20", "017", "1_000", "0b1", "1e3", "0o17", "1.0e3", "008", "+0x3A")
@@ -343,19 +373,17 @@ class GroupOracleTest(unittest.TestCase):
                 self.assertEqual(decoded, f"{K}\n{content}")
                 self.assertEqual(decoded, yaml.safe_load(text)["concurrency"]["group"])
                 self.assertEqual(group_faults(text, "bad.yml"),
-                                 ["bad.yml: concurrency group head SHA span must be last"])
+                                 [f"bad.yml: {GROUP_TEMPLATE_FAULT}"])
 
     def test_folded_groups_replay_fixed_corpus_edges(self) -> None:
         """Accept expressions across folded blank and indented lines; refuse a folded control character."""
-        prefix = (
-            f"{GOOD}concurrency:\n  group: >-\n"
-            "    ${{ github.event.pull_request.number }}-${{\n"
-        )
-        ref = "github.event.pull_request.head.sha }}"
+        opening, _, ref = K.rpartition("${{ ")
+        opening += "${{"
+        prefix = f"{GOOD}concurrency:\n  group: >-\n    {opening}\n"
         for suffix, whitespace in ((f"\n    {ref}\n", "\n"), (f"      {ref}\n", "\n  ")):
             with self.subTest(suffix=suffix):
                 text = prefix + suffix
-                decoded = "${{ github.event.pull_request.number }}-${{" + whitespace + ref
+                decoded = opening + whitespace + ref
                 self.assertEqual(load_unique_yaml(text)["concurrency"]["group"], decoded)
                 self.assertEqual(group_faults(text, "ok.yml"), [])
         faults = group_faults(f"{GOOD}concurrency:\n  group: >-\n    {K}\x07\n", "bad.yml")
@@ -426,10 +454,17 @@ class BoundedReadTest(unittest.TestCase):
         ])
 
     def test_cleanup_wait_timeout_names_pid_and_reaps_reader_in_daemon(self) -> None:
-        """Two exhausted waits report the PID and the daemon reaps on its first successful wait."""
+        """Two exhausted waits report the PID and the daemon reaps with one blocking wait."""
         reader = self._stalled_reader()
-        timeout = subprocess.TimeoutExpired("reader", 5)
-        reader.wait.side_effect = [timeout, timeout, 1]
+
+        def wait(timeout: float | None = None) -> int:
+            """Set the exit status only when the daemon makes its blocking wait."""
+            if timeout is not None:
+                raise subprocess.TimeoutExpired("reader", timeout)
+            reader.returncode = 1
+            return reader.returncode
+
+        reader.wait.side_effect = wait
         threads = []
         with self._late_threads(threads):
             with self.assertRaises(TimeoutError) as raised:
@@ -437,31 +472,39 @@ class BoundedReadTest(unittest.TestCase):
             self._join_late_thread(threads)
         self.assertEqual(str(raised.exception), "workflow.yml: reader PID 2468 cleanup exceeded 5.0 s")
         reader.kill.assert_called_once_with()
-        self.assertEqual(reader.wait.call_args_list, [mock.call(timeout=bounded_read.REAP_DEADLINE_S)] * 3)
+        self.assertEqual(reader.wait.call_args_list, [mock.call(timeout=bounded_read.REAP_DEADLINE_S)] * 2 + [mock.call()])
+        self.assertEqual(reader.returncode, 1)
         reader.stdout.close.assert_called_once_with()
         reader.stderr.close.assert_called_once_with()
 
-    def test_late_reap_stops_at_attempt_bound(self) -> None:
-        """A stalled daemon stops exactly at the patched bound and can reap on its final attempt."""
-        timeout = subprocess.TimeoutExpired("reader", 5)
-        attempts = 2
-        for last_result in (timeout, 1):
-            with self.subTest(last_result=last_result):
-                reader = self._stalled_reader()
-                reader.wait.side_effect = timeout
-                if last_result == 1:
-                    reader.wait.side_effect = [timeout] * (2 + attempts - 1) + [1]
-                threads = []
-                with (
-                    self._late_threads(threads),
-                    mock.patch.object(bounded_read, "LATE_REAP_ATTEMPTS", attempts, create=True),
-                ):
-                    with self.assertRaises(TimeoutError) as raised:
-                        bounded_read._communicate_reader(reader, pathlib.Path("workflow.yml"), 1)
-                    self._join_late_thread(threads)
+    def test_cleanup_timeout_reaches_caller_before_daemon_reaps(self) -> None:
+        """The caller receives the timeout while the test still controls the reader's exit."""
+        reader = self._stalled_reader()
+        release = threading.Event()
+        caller = threading.current_thread()
+
+        def wait(timeout: float | None = None) -> int:
+            """Exhaust bounded waits and let only the daemon wait for the test to release it."""
+            if timeout is not None:
+                raise subprocess.TimeoutExpired("reader", timeout)
+            self.assertIsNot(threading.current_thread(), caller)
+            release.wait()
+            reader.returncode = 1
+            return reader.returncode
+
+        reader.wait.side_effect = wait
+        threads = []
+        with self._late_threads(threads):
+            try:
+                with self.assertRaises(TimeoutError) as raised:
+                    bounded_read._communicate_reader(reader, pathlib.Path("workflow.yml"), 1)
                 self.assertEqual(str(raised.exception), "workflow.yml: reader PID 2468 cleanup exceeded 5.0 s")
-                self.assertEqual(reader.wait.call_args_list,
-                                 [mock.call(timeout=bounded_read.REAP_DEADLINE_S)] * (2 + attempts))
+                self.assertIsNone(reader.returncode)
+            finally:
+                release.set()
+        self._join_late_thread(threads)
+        self.assertEqual(reader.wait.call_args_list, [mock.call(timeout=bounded_read.REAP_DEADLINE_S)] * 2 + [mock.call()])
+        self.assertEqual(reader.returncode, 1)
 
     def test_interrupt_during_cleanup_wait_propagates_after_retry(self) -> None:
         """A cleanup interrupt takes precedence and a timed-out retry leaves the reader to the daemon."""
@@ -476,7 +519,7 @@ class BoundedReadTest(unittest.TestCase):
             self._join_late_thread(threads)
         self.assertIs(raised.exception, interrupt)
         self.assertEqual(str(raised.exception), "cleanup wait")
-        self.assertEqual(reader.wait.call_args_list, [mock.call(timeout=bounded_read.REAP_DEADLINE_S)] * 3)
+        self.assertEqual(reader.wait.call_args_list, [mock.call(timeout=bounded_read.REAP_DEADLINE_S)] * 2 + [mock.call()])
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "FIFO regression requires os.mkfifo")
     def test_fifo_is_refused_without_leaving_the_reader_alive(self) -> None:

@@ -2,11 +2,14 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Load workflow YAML with bounded depth and collections, unique keys, and an allow-list of tags.
 
+Check event limits while composing a single parse of the document.
+
 Known limits. Anchors, aliases and YAML 1.1 merge keys are refused. Plain
 untagged scalars must agree in tag and value between the configured PyYAML
 loader and the YAML 1.2 core schema. The configured loader preserves YAML 1.2
-boolean spellings and treats untagged dates as strings. The schema used by
-GitHub Actions is unverified.
+boolean spellings, resolves signed leading-dot floats with an optional signed
+exponent, and treats untagged dates as strings. The schema used by GitHub
+Actions is unverified.
 
 YAML 1.2.2 (2021-10-01), section 10.3.2, Tag Resolution:
 https://yaml.org/spec/1.2.2/#1032-tag-resolution
@@ -43,6 +46,7 @@ CORE_INTS = (
 CORE_FLOAT = re.compile(r"[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?")
 CORE_FLOAT_SPECIAL = re.compile(r"[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)")
 FLOAT_TAG = TAG_PREFIX + "float"
+SIGNED_LEADING_DOT = re.compile(r"[-+]\.[0-9]+(?:[eE][-+][0-9]+)?\Z")
 
 _BaseConstructorError = yaml.constructor.ConstructorError if yaml is not None else ValueError
 _BaseSafeLoader = yaml.SafeLoader if yaml is not None else object
@@ -95,7 +99,34 @@ def _agrees_with_core(loader: _UniqueKeyLoader, node: yaml.ScalarNode) -> bool:
 
 
 class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
-    """PyYAML `SafeLoader` with bounded collections, unique keys, and YAML 1.2 boolean spellings."""
+    """PyYAML `SafeLoader` with event and collection bounds and strict key and scalar checks."""
+
+    def __init__(self, stream: str) -> None:
+        """Bound events by source length, including stream and document markers."""
+        self._event_limit = 4 * len(stream) + 4
+        self._event_count = 0
+        self._depth = 0
+        super().__init__(stream)
+
+    def get_event(self) -> yaml.Event | None:
+        """Validate each consumed event before composition descends into its children."""
+        event = super().get_event()
+        if event is None:
+            return None
+        self._event_count += 1
+        if self._event_count > self._event_limit:
+            raise YAMLError("YAML parse event limit exceeded")
+        if isinstance(event, yaml.AliasEvent):
+            raise YAMLError(f"YAML aliases are unsupported at line {event.start_mark.line + 1}")
+        if getattr(event, "anchor", None) is not None:
+            raise YAMLError(f"YAML anchors are unsupported at line {event.start_mark.line + 1}")
+        if isinstance(event, (yaml.MappingStartEvent, yaml.SequenceStartEvent)):
+            self._depth += 1
+            if self._depth > MAX_DEPTH:
+                raise YAMLError(f"YAML collection depth exceeds {MAX_DEPTH}")
+        elif isinstance(event, (yaml.MappingEndEvent, yaml.SequenceEndEvent)):
+            self._depth -= 1
+        return event
 
     def compose_scalar_node(self, anchor: str | None) -> yaml.ScalarNode:
         """Check plain untagged scalars, leaving merge keys to the merge-key diagnostic."""
@@ -178,34 +209,12 @@ if yaml is not None:
         for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
     }
     _UniqueKeyLoader.add_implicit_resolver(BOOL_TAG, BOOL_SPELLING, "tTfF")
+    _UniqueKeyLoader.add_implicit_resolver(FLOAT_TAG, SIGNED_LEADING_DOT, "-+")
     _UniqueKeyLoader.add_constructor(BOOL_TAG, _construct_bool)
-
-
-def _check_depth(text: str) -> None:
-    """Bound collection depth and reject aliases and anchors before composing."""
-    starts = (yaml.MappingStartEvent, yaml.SequenceStartEvent)
-    ends = (yaml.MappingEndEvent, yaml.SequenceEndEvent)
-    # Allow stream/document markers and up to four events per source character.
-    event_limit = 4 * len(text) + 4
-    depth = 0
-    for count, event in enumerate(yaml.parse(text, Loader=_UniqueKeyLoader), 1):
-        if count > event_limit:
-            raise YAMLError("YAML parse event limit exceeded")
-        if isinstance(event, yaml.AliasEvent):
-            raise YAMLError(f"YAML aliases are unsupported at line {event.start_mark.line + 1}")
-        if getattr(event, "anchor", None) is not None:
-            raise YAMLError(f"YAML anchors are unsupported at line {event.start_mark.line + 1}")
-        if isinstance(event, starts):
-            depth += 1
-            if depth > MAX_DEPTH:
-                raise YAMLError(f"YAML collection depth exceeds {MAX_DEPTH}")
-        elif isinstance(event, ends):
-            depth -= 1
 
 
 def load_unique_yaml(text: str) -> object:
     """Load `text` with `_UniqueKeyLoader`, raising `AssertionError(MISSING_YAML)` when PyYAML is absent."""
     if yaml is None:
         raise AssertionError(MISSING_YAML)
-    _check_depth(text)
     return yaml.load(text, Loader=_UniqueKeyLoader)
