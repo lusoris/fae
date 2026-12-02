@@ -4,8 +4,10 @@ r"""Lint Python string literals for trailing dollar anchors.
 
 Use fullmatch without '$', or anchor with '\Z', when a match must reach the end of the string.
 The lint checks every str and bytes literal, including docstrings, regardless of use.
+Adjacent literals are checked as the one value the parser joins them into.
 For an f-string it checks only the last literal part when the f-string ends in one.
 Literals used in an interpolation are checked on their own.
+A format specification is checked like an f-string of its own.
 It reports the first line of the literal or f-string. Bytes are decoded as Latin-1,
 one code point per byte, which preserves ASCII regex syntax.
 It refuses ASTs above MAX_AST_NODES.
@@ -20,6 +22,7 @@ dollar after stripping trailing ')'.
 Reported although safe
 
 - Text literals that are used for something other than regex matching.
+- Format specifications ending in a dollar sign.
 - Patterns intentionally used with a MULTILINE flags argument. Use an inline flag,
   such as '(?m)' or '(?m:...)', to enable MULTILINE at the anchor for the lint.
 - Negative lookahead shapes 'a(?!$)' and 'x(?!\n)$', which both reject the sample with
@@ -37,20 +40,23 @@ file reads, decoding, parsing and validation of the worker result. Tracked regul
 files are decoded via importlib.util.decode_source with PEP 263 encoding declarations
 and UTF-8 BOM support. File read, decode and parse errors are findings. A timeout or
 output-cap error reports the last complete progress path in the bounded output tail,
-or the tracked path enumeration stage if none is available.
+or the tracked path enumeration stage if none is available, provided the output is readable.
 
 Supervisor limits
 
 The deadline starts before launch. Accepted risk: an exec stall inside Popen can
-outlast the deadline. The runner signals the process group only when its timed wait
-for the leader expires, before reaping the leader in a bounded cleanup wait.
+outlast the deadline. Only a timed-out leader wait triggers a process-group signal.
+If the signal succeeds or the group is gone, the runner waits for the leader within a cleanup bound.
 Accepted risk: group members can outlive a leader that exited on its own. The runner
 neither signals those members nor reaps them, including members it adopts as PID 1
-or as a child subreaper. Reads of the unlinked temporary file are bounded in size.
-The deadline is checked after reading and validating the result, without interrupting
-the read in progress. The worker's only child is git ls-files. On an I/O, path-output
-or wait-timeout error after Git starts, the worker kills it and tries to reap it within
-the remaining budget.
+or as a child subreaper. After a deadline kill the runner tries to reap only the leader, so a
+killed group member it adopted as PID 1 or as a child subreaper stays a zombie until
+the runner exits. Reads of the unlinked temporary file are bounded in size.
+The runner checks the size again after validating the result and checks the deadline
+before accepting it, without interrupting a read in progress.
+The worker's only child is git ls-files. On an I/O, path-output or wait-timeout error
+after Git starts, the worker attempts to kill it, then waits within the remaining budget
+if the kill call returns.
 
 Oracle (Python stdlib re documentation): '$' matches the end of the string OR just before
 the newline at the end of the string in default single-line mode, so re.match(r"^a$", "a\n")
@@ -63,6 +69,7 @@ import ast
 import collections
 import dataclasses
 import datetime
+import errno
 import importlib.util
 import io
 import json
@@ -77,6 +84,8 @@ import tempfile
 import time
 import types
 import unittest
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import BinaryIO, Callable
 from unittest import mock
 
@@ -536,16 +545,39 @@ def last_started_path(output: bytes) -> str:
     return "tracked path enumeration"
 
 
+@contextmanager
+def worker_io(failure: str) -> Iterator[None]:
+    """Report a supervisor I/O failure at its stage with the original error as cause."""
+    try:
+        yield
+    except OSError as exc:
+        raise AssertionError(failure) from exc
+
+
+@contextmanager
+def worker_output_file() -> Iterator[BinaryIO]:
+    """Keep the worker output file open while reporting creation and close failures separately."""
+    with worker_io("scan worker could not create its output file"):
+        output_file = tempfile.TemporaryFile()
+    try:
+        yield output_file
+    finally:
+        with worker_io("scan worker could not close its output file"):
+            output_file.close()
+
+
 def stop_scan_worker(process: subprocess.Popen[bytes]) -> None:
     """Signal the timed-out worker group before reaping its leader."""
     group_id = process.pid
     if group_id <= 1:
         raise ValueError(f"invalid scan worker process group {group_id}")
-    try:
-        os.killpg(group_id, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    process.wait(timeout=WORKER_REAP_SECONDS)
+    with worker_io("scan worker could not signal its process group"):
+        try:
+            os.killpg(group_id, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    with worker_io("scan worker could not reap its timed-out leader"):
+        process.wait(timeout=WORKER_REAP_SECONDS)
 
 
 def supervised_scan_supported() -> bool:
@@ -571,11 +603,13 @@ def read_worker_bytes(fd: int, size: int, offset: int) -> bytes:
 
 def last_progress_path(fd: int) -> str:
     """Read the bounded output tail, excluding a record cut by its start."""
-    size = os.fstat(fd).st_size
+    with worker_io("scan worker could not stat progress output"):
+        size = os.fstat(fd).st_size
     start = max(0, size - MAX_PROGRESS_TAIL_BYTES)
-    tail = read_worker_bytes(fd, size - start, start)
-    if start and os.pread(fd, 1, start - 1) != b"\n":
-        tail = tail.partition(b"\n")[2]
+    with worker_io("scan worker could not read progress output"):
+        tail = read_worker_bytes(fd, size - start, start)
+        if start and os.pread(fd, 1, start - 1) != b"\n":
+            tail = tail.partition(b"\n")[2]
     return last_started_path(tail)
 
 
@@ -595,18 +629,25 @@ def timed_out_worker_failure(process: subprocess.Popen[bytes], fd: int, timeout:
 
 
 def read_worker_result(fd: int, status: int) -> tuple[list[str], list[str]]:
-    """Check exit status and file size before reading and validating the result."""
+    """Validate the result after a successful exit and reject size changes during validation."""
     if status:
         raise AssertionError(f"scan worker exited with status {status} at {last_progress_path(fd)}")
-    size = os.fstat(fd).st_size
+    with worker_io("scan worker could not stat result output before reading"):
+        size = os.fstat(fd).st_size
     if size > MAX_WORKER_OUTPUT_BYTES:
         raise AssertionError(
             f"scan worker output exceeds {MAX_WORKER_OUTPUT_BYTES} bytes at {last_progress_path(fd)}"
         )
-    output = read_worker_bytes(fd, size, 0)
+    with worker_io("scan worker could not read result output"):
+        output = read_worker_bytes(fd, size, 0)
     if len(output) != size:
         raise AssertionError(f"incomplete scan worker output at {last_progress_path(fd)}")
-    return parse_scan_output(output)
+    result = parse_scan_output(output)
+    with worker_io("scan worker could not stat result output after validation"):
+        final_size = os.fstat(fd).st_size
+    if final_size != size:
+        raise AssertionError(f"scan worker output changed size at {last_progress_path(fd)}")
+    return result
 
 
 def run_scan_worker(
@@ -614,23 +655,22 @@ def run_scan_worker(
 ) -> tuple[list[str], list[str]]:
     """Supervise the leader and validate its bounded result within the deadline."""
     deadline = clock() + timeout
-    with tempfile.TemporaryFile() as output_file:
-        fd = output_file.fileno()
-        try:
+    with worker_output_file() as output_file:
+        with worker_io("scan worker could not inspect its output file descriptor"):
+            fd = output_file.fileno()
+        with worker_io("scan worker could not start at tracked path enumeration"):
             process = subprocess.Popen([*argv, str(deadline)], stdout=output_file, start_new_session=True)
-        except OSError as exc:
-            raise AssertionError("scan worker could not start at tracked path enumeration") from exc
         try:
-            status = process.wait(timeout=seconds_left(deadline, clock))
+            with worker_io("scan worker could not wait for its leader"):
+                status = process.wait(timeout=seconds_left(deadline, clock))
         except subprocess.TimeoutExpired as exc:
             raise timed_out_worker_failure(process, fd, timeout) from exc
         if clock() >= deadline:
             raise worker_deadline_failure(fd, timeout)
-        try:
-            return read_worker_result(fd, status)
-        finally:
-            if clock() >= deadline:
-                raise worker_deadline_failure(fd, timeout)
+        result = read_worker_result(fd, status)
+        if clock() >= deadline:
+            raise worker_deadline_failure(fd, timeout)
+        return result
 
 
 def parse_scan_output(output: bytes) -> tuple[list[str], list[str]]:
@@ -728,6 +768,13 @@ class LiteralTests(unittest.TestCase):
         source = f'"""module\nanchor{DOLLAR}"""\ndef check():\n    """function{DOLLAR}"""\n'
         self.assertEqual(findings(source, "m.py"), [f"m.py:{line}: {FINDING_MESSAGE}" for line in (1, 4)])
 
+    def test_adjacent_literals_are_checked_as_one_value(self) -> None:
+        """Only a dollar at the end of the joined str or bytes value reports a finding."""
+        hit = [f"m.py:1: {FINDING_MESSAGE}"]
+        self.assertEqual(findings(f'p = "x{DOLLAR}" "tail"', "m.py"), [])
+        self.assertEqual(findings(f'p = "x" "{DOLLAR}"', "m.py"), hit)
+        self.assertEqual(findings(f'p = b"x" b"{DOLLAR}"', "m.py"), hit)
+
     def test_fstring_final_literal_part_is_checked_at_the_fstring_line(self) -> None:
         """Report the start of the outer f-string and any literal in an interpolation."""
         source = (
@@ -736,6 +783,13 @@ class LiteralTests(unittest.TestCase):
             f'text = f"{{\'inside{DOLLAR}\'}}"\n'
         )
         self.assertEqual(findings(source, "m.py"), [f"m.py:{line}: {FINDING_MESSAGE}" for line in (1, 4)])
+
+    def test_fstring_format_specifications_are_checked(self) -> None:
+        """A dollar ending a plain or interpolated format specification reports a finding."""
+        hit = [f"m.py:1: {FINDING_MESSAGE}"]
+        self.assertEqual(findings(f'p = f"{{stamp:%Y{DOLLAR}}}"', "m.py"), hit)
+        self.assertEqual(findings('p = f"{stamp:%Y}"', "m.py"), [])
+        self.assertEqual(findings(f'p = f"{{x:{{w}}{DOLLAR}}}"', "m.py"), hit)
 
     def test_verbose_keyword_unpack_is_irrelevant(self) -> None:
         """The verbose spelling is reported even when flags arrive by unpacking."""
@@ -1208,6 +1262,36 @@ class ScanWorkerTests(unittest.TestCase):
                 self.scan_fixture(result + b"x")
         self.assertEqual(str(ctx.exception), "scan worker output exceeds 8 bytes at tracked path enumeration")
 
+    def test_worker_rejects_output_growth_after_initial_size_check(self) -> None:
+        """A one-byte append before the first read invalidates an otherwise valid at-cap result."""
+        process = mock.Mock()
+        process.wait.return_value = 0
+        pread = os.pread
+        result = b"[[],[]]\n"
+        cases = ((b"", "tracked path enumeration"), (b'START "a.py"\n', "'a.py'"))
+        for progress, location in cases:
+            with self.subTest(progress=progress):
+                payload = progress + result
+                self.mock_worker_output(payload, process)
+                appended = False
+
+                def append_before_read(fd: int, size: int, offset: int) -> bytes:
+                    """Append one byte on the first read, leaving the following diagnostic read intact."""
+                    nonlocal appended
+                    if not appended:
+                        self.assertEqual(os.lseek(fd, 0, os.SEEK_END), len(payload))
+                        self.assertEqual(os.write(fd, b"x"), 1)
+                        appended = True
+                    return pread(fd, size, offset)
+
+                with (
+                    mock.patch.dict(globals(), {"MAX_WORKER_OUTPUT_BYTES": len(payload)}),
+                    mock.patch.object(os, "pread", side_effect=append_before_read),
+                    self.assertRaises(AssertionError) as ctx,
+                ):
+                    run_scan_worker(["fixture"])
+                self.assertEqual(str(ctx.exception), f"scan worker output changed size at {location}")
+
     def test_worker_rejects_oversized_file_with_offset_at_a_valid_result(self) -> None:
         """The stat size rejects bytes hidden before a valid result at the shared offset."""
         process = mock.Mock()
@@ -1414,6 +1498,72 @@ class ScanWorkerTests(unittest.TestCase):
         self.assertEqual(str(ctx.exception), "scan worker could not start at tracked path enumeration")
         self.assertIsInstance(ctx.exception.__cause__, FileNotFoundError)
 
+    def test_output_file_creation_oserror_names_stage_and_preserves_cause(self) -> None:
+        """Descriptor exhaustion reports the output file stage before launch."""
+        error = OSError(errno.EMFILE, "fixture descriptor exhaustion")
+        with (
+            mock.patch.object(tempfile, "TemporaryFile", side_effect=error),
+            mock.patch.object(subprocess, "Popen") as launch,
+            self.assertRaises(AssertionError) as ctx,
+        ):
+            run_scan_worker(["fixture"])
+        launch.assert_not_called()
+        self.assertEqual(str(ctx.exception), "scan worker could not create its output file")
+        self.assertIs(ctx.exception.__cause__, error)
+
+    def test_result_pread_oserror_names_stage_without_retrying(self) -> None:
+        """A failed read keeps its cause and is never retried for progress, even past the deadline."""
+        process = mock.Mock()
+        process.wait.return_value = 0
+        self.mock_worker_output(b'START "a.py"\n[[],[]]\n', process)
+        now = 0.0
+        error = OSError(errno.EIO, "fixture read failure")
+        progress = mock.Mock()
+
+        def fail_at_deadline(fd: int, size: int, offset: int) -> bytes:
+            """Advance the clock to the deadline and raise the original read error."""
+            nonlocal now
+            now = float(SCAN_DEADLINE_SECONDS)
+            raise error
+
+        with (
+            mock.patch.object(os, "pread", side_effect=fail_at_deadline) as reads,
+            mock.patch.dict(globals(), {"last_progress_path": progress}),
+            self.assertRaises(AssertionError) as ctx,
+        ):
+            run_scan_worker(["fixture"], clock=lambda: now)
+        reads.assert_called_once()
+        progress.assert_not_called()
+        self.assertEqual(str(ctx.exception), "scan worker could not read result output")
+        self.assertIs(ctx.exception.__cause__, error)
+
+    def test_worker_wait_oserror_names_stage_and_preserves_cause(self) -> None:
+        """A wait error reports the leader wait stage with the original error."""
+        error = OSError(errno.EIO, "fixture wait failure")
+        process = mock.Mock()
+        process.wait.side_effect = error
+        self.mock_worker_output(b"", process)
+        with self.assertRaises(AssertionError) as ctx:
+            run_scan_worker(["fixture"])
+        self.assertEqual(str(ctx.exception), "scan worker could not wait for its leader")
+        self.assertIs(ctx.exception.__cause__, error)
+
+    def test_result_stat_oserrors_identify_both_size_checks(self) -> None:
+        """Stat failures identify which result size check failed and keep the original cause."""
+        error = OSError(errno.EIO, "fixture stat failure")
+        process = mock.Mock()
+        process.wait.return_value = 0
+        result = b"[[],[]]\n"
+        self.mock_worker_output(result, process)
+        stat_result = types.SimpleNamespace(st_size=len(result))
+        cases = (([error], "before reading"), ([stat_result, error], "after validation"))
+        for effects, stage in cases:
+            with self.subTest(stage=stage):
+                with mock.patch.object(os, "fstat", side_effect=effects), self.assertRaises(AssertionError) as ctx:
+                    run_scan_worker(["fixture"])
+                self.assertEqual(str(ctx.exception), f"scan worker could not stat result output {stage}")
+                self.assertIs(ctx.exception.__cause__, error)
+
     def test_deadline_cleanup_wait_is_bounded(self) -> None:
         """Timeout cleanup passes its own fixed wait budget after signalling the group."""
         process = mock.Mock(pid=42)
@@ -1467,11 +1617,16 @@ class ScanWorkerTests(unittest.TestCase):
             assert leader.stdin is not None
             with leader.stdin:
                 self.group_member = popen(
-                    self.stub("import time; time.sleep(60)"),
+                    self.stub(
+                        "import select, sys; "
+                        "assert select.select([sys.stdin], [], [], 600)[0]; "
+                        "assert sys.stdin.buffer.read(1) == b''"
+                    ),
+                    stdin=subprocess.PIPE,
                     stdout=stdout if share_stdout else subprocess.DEVNULL,
                     process_group=leader.pid,
                 )
-                self.addCleanup(self.reap_fixture, self.group_member)
+                self.addCleanup(self.close_and_reap_group_member, self.group_member)
             return leader
 
         self.enterContext(mock.patch.object(subprocess, "Popen", side_effect=launch))
@@ -1485,10 +1640,48 @@ class ScanWorkerTests(unittest.TestCase):
         )
 
     def assert_group_member_survived(self) -> None:
-        """Check that the member is alive, then kill it and verify its exit status."""
+        """Check that the group member keeps waiting while the test holds its pipe open."""
         with self.assertRaises(subprocess.TimeoutExpired):
-            self.group_member.wait(timeout=0)
-        self.assertEqual(self.reap_fixture(self.group_member), -signal.SIGKILL)
+            self.group_member.wait(timeout=0.5)
+
+    def close_and_reap_group_member(self, member: subprocess.Popen[bytes]) -> None:
+        """Close the pipe to release the member, requiring a normal exit within the cleanup bound."""
+        assert member.stdin is not None
+        try:
+            member.stdin.close()
+            status = member.wait(timeout=WORKER_REAP_SECONDS)
+        except (OSError, subprocess.TimeoutExpired):
+            self.reap_fixture(member)
+            raise
+        self.assertEqual(status, 0)
+
+    def test_tracked_python_path_enumeration_includes_nested_files(self) -> None:
+        """Git enumeration includes both tracked Python paths and excludes the other files."""
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        tracked = ("pkg/sub/a.py", "top.py", "notes.txt")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "pkg/sub").mkdir(parents=True)
+            for name in (*tracked, "pkg/sub/b.py"):  # Bounded by the four fixture paths.
+                (root / name).touch()
+            subprocess.run(
+                ["git", "init", "-q", "--template="], cwd=root, env=env, check=True, timeout=SCAN_DEADLINE_SECONDS
+            )
+            subprocess.run(
+                ["git", "add", "--", *tracked], cwd=root, env=env, check=True, timeout=SCAN_DEADLINE_SECONDS
+            )
+            argv = self.stub(
+                "import json, pathlib, runpy, sys, time; "
+                "module = runpy.run_path(sys.argv[1]); "
+                "paths = module['tracked_python_paths'](pathlib.Path.cwd(), time.monotonic() + float(sys.argv[2])); "
+                "print(json.dumps(paths))",
+                __file__, str(SCAN_DEADLINE_SECONDS),
+            )
+            result = subprocess.run(
+                argv, cwd=root, env=env, check=True, capture_output=True, timeout=SCAN_DEADLINE_SECONDS
+            )
+        self.assertEqual(json.loads(result.stdout), ["pkg/sub/a.py", "top.py"])
 
     def test_failed_worker_reports_status_and_leaves_group_member(self) -> None:
         """A failed leader reports its status and leaves its surviving group member alone."""
