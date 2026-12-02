@@ -57,7 +57,7 @@ import unicodedata
 from collections.abc import Callable, Iterator, Mapping, Sequence, Set
 from pathlib import Path, PurePath, PureWindowsPath
 from types import FunctionType, ModuleType, SimpleNamespace
-from typing import BinaryIO, Literal, get_args
+from typing import BinaryIO, Literal, TypeVar, get_args
 
 HERE = Path(__file__).resolve().parent
 ROOT = Path(__file__).resolve().parents[2]
@@ -114,6 +114,7 @@ HOME_WINDOWS_SEPARATOR = re.compile(r"[\\/]+")
 HOME_WINE_SEPARATOR = re.compile(r"\\+")
 HOME_CONTINUATION = re.compile(r"[\w\u0300-\u036f]")
 HOME_ALLOWED_COMPONENT = re.compile(r"[A-Za-z0-9._ -]+\Z")
+HOME_RESOLVE_TIMEOUT = 5
 OUTSIDE = "fae launcher: the open scene is outside the fae checkout; only fae-owned scenes are served"
 SCENE_UNVERIFIED = "[ERR] fae launcher: open scene could not be verified before and after the read"
 MOD_PATH_ERR = "[ERR] fae launcher: mod_ops reads fae-owned files inside the checkout only"
@@ -359,12 +360,12 @@ def require_env(environ: Mapping[str, str]) -> tuple[Path, Path | None]:
     return appdata, game
 
 
-def _import_group(group: str) -> ModuleType:
+def _import_group(group: str, home_re: HomePattern) -> ModuleType:
     """Import one upstream tool group module; wrap ImportError with context."""
     try:
         return importlib.import_module(f"ge_mcp.tools.{group}")
     except ImportError as exc:
-        raise LaunchError(f"cannot import ge_mcp.tools.{group}: {mask_exception(exc)}") from exc
+        raise LaunchError(f"cannot import ge_mcp.tools.{group}: {mask_exception(exc, home_re)}") from exc
 
 
 @contextlib.contextmanager
@@ -380,13 +381,13 @@ def snapshot_imports(checkout: Path, pin: dict) -> Iterator[None]:
         sys.meta_path.remove(finder)
 
 
-def load_tools(allow: Mapping[str, str]) -> tuple[dict[str, Callable], dict[str, ModuleType]]:
+def load_tools(allow: Mapping[str, str], home_re: HomePattern) -> tuple[dict[str, Callable], dict[str, ModuleType]]:
     """Import the allow-listed functions under the caller's verified import scope."""
     modules: dict[str, ModuleType] = {}
     tools: dict[str, Callable] = {}
     for name, group in sorted(allow.items()):
         if group not in modules:
-            modules[group] = _import_group(group)
+            modules[group] = _import_group(group, home_re)
         fn = getattr(modules[group], name, None)
         if not callable(fn):
             raise LaunchError(f"tool {name} is missing or not callable in ge_mcp.tools.{group}")
@@ -394,12 +395,12 @@ def load_tools(allow: Mapping[str, str]) -> tuple[dict[str, Callable], dict[str,
     return tools, modules
 
 
-def upstream_bridge() -> Callable:
+def upstream_bridge(home_re: HomePattern) -> Callable:
     """Return the upstream mailbox function under the caller's verified import scope."""
     try:
         module = importlib.import_module("ge_mcp.bridge")
     except ImportError as exc:
-        raise LaunchError(f"cannot import ge_mcp.bridge: {mask_exception(exc)}") from exc
+        raise LaunchError(f"cannot import ge_mcp.bridge: {mask_exception(exc, home_re)}") from exc
     fn = getattr(module, "bridge", None)
     if not callable(fn):
         raise LaunchError("ge_mcp.bridge.bridge is missing or not callable")
@@ -752,26 +753,30 @@ def _home_parts(path: PurePath) -> tuple[str, ...]:
     return path.parts[1:] if path.anchor else path.parts
 
 
+def _unc_parts(path: PurePath) -> tuple[str, ...]:
+    """Return the server and share components of a Windows UNC path."""
+    if isinstance(path, PureWindowsPath) and path.drive.startswith("\\\\"):
+        return tuple(path.drive[2:].split("\\"))
+    return ()
+
+
 def _allowed_home(path: PurePath) -> bool:
-    """Allow only maskable components outside Steam userdata."""
-    previous = ""
-    for component in _home_parts(path):
-        if HOME_ALLOWED_COMPONENT.fullmatch(component) is None:
-            return False
-        current = component.casefold()
-        if previous == "steam" and current == "userdata":
-            return False
-        previous = current
-    return True
+    """Allow absolute paths with a maskable non-root spelling and no userdata component."""
+    parts = _home_parts(path)
+    if not path.is_absolute() or not parts:
+        return False
+    return all(HOME_ALLOWED_COMPONENT.fullmatch(part) and part.casefold() != "userdata"
+               for part in _unc_parts(path) + parts)
 
 
-def home_start_error(home_re: HomePattern, *, program: str) -> str | None:
+def home_start_error(home_re: HomePattern | None, *, program: str) -> str | None:
     """Refuse an unresolved or disallowed home without disclosing any path."""
-    if home_re.resolved and all(_allowed_home(path) for path in home_re.paths):
+    if home_re is not None and home_re.resolved and home_re.paths and all(_allowed_home(path) for path in home_re.paths):
         return None
-    return (f"ge-mcp {program}: refusing to start: the home folder path must use only ASCII letters, "
-            "digits, '.', '_', '-' and space, and must not lie inside a Steam userdata folder; "
-            "set HOME to such a path")
+    return (f"ge-mcp {program}: refusing to start: the home folder must resolve within the startup deadline. "
+            "The logical and resolved paths must be absolute, have at least one component beyond the root, "
+            "use only ASCII letters, digits, '.', '_', '-' and space in path components, and must not contain "
+            "a userdata folder. Set HOME on POSIX or USERPROFILE on Windows to an existing folder that meets these rules")
 
 
 def _canonical_component(part: str) -> str:
@@ -826,9 +831,22 @@ class HomePattern:
         """Store the candidate paths and the forms used when masking text."""
         self.paths = paths
         self.resolved = resolved
-        self.spellings = tuple(str(path) for path in paths)
-        self.alternatives = tuple(tuple(map(_canonical_component, _home_parts(path))) for path in paths)
+        # A Steam ID in a home component has already been redacted when matching begins.
+        forms = tuple(type(path)(_mask_steam(str(path))) for path in paths if _home_parts(path))
+        self.spellings = tuple(map(str, forms))
+        self.alternatives = tuple(tuple(map(_canonical_component, _home_parts(path)))
+                                  for path in forms if not _unc_parts(path))
+        self.unc_alternatives = tuple(tuple(map(_canonical_component, _unc_parts(path) + _home_parts(path)))
+                                      for path in forms if _unc_parts(path))
         self.windows = windows
+
+    def _unc_end(self, text: str, start: int) -> int:
+        """Match a UNC path after its leading separators and include the server and share."""
+        prefix = HOME_WINDOWS_SEPARATOR.match(text, start)
+        if prefix is None or prefix.end() - start < 2:
+            return 0
+        return max((_home_end(text, prefix.end(), parts, HOME_WINDOWS_SEPARATOR)
+                    for parts in self.unc_alternatives), default=0)
 
     def _span_end(self, text: str, prefix: re.Match[str]) -> int:
         """Find the longest exact or canonical home starting at this path prefix."""
@@ -838,6 +856,8 @@ class HomePattern:
         anchor = prefix[1]
         if self.windows:
             separators = (HOME_WINDOWS_SEPARATOR,)
+            if self.unc_alternatives:
+                end = max(end, self._unc_end(text, start))
         elif len(anchor) >= 2 and anchor[1] == ":":
             separators = (HOME_WINE_SEPARATOR, HOME_WINDOWS_SEPARATOR)
         elif anchor == "/":
@@ -854,7 +874,7 @@ class HomePattern:
 
     def sub(self, replacement: str, text: str) -> str:
         """Replace home spans without changing any surrounding text or path separators."""
-        if not self.alternatives:
+        if not self.spellings:
             return text
         chunks = []
         cursor = 0
@@ -875,13 +895,56 @@ def home_pattern(home: PurePath) -> HomePattern:
     resolved = True
     if candidates and isinstance(home, Path):
         try:
-            physical = Path(os.path.realpath(home))
+            physical = Path(os.path.realpath(home, strict=True))
         except (OSError, RuntimeError):
             resolved = False
             physical = home
-        if _home_parts(physical) and str(physical) != str(home):
+        if str(physical) != str(home):
             candidates.append(physical)
     return HomePattern(tuple(candidates), windows=isinstance(home, PureWindowsPath), resolved=resolved)
+
+
+_ReadResult = TypeVar("_ReadResult")
+
+
+def _read_before(
+    read: Callable[[], _ReadResult], deadline: float, clock: Callable[[], float], name: str
+) -> _ReadResult | None:
+    """Return a filesystem read's result only before the deadline, allowing cleanup if it stalls."""
+    result: concurrent.futures.Future[_ReadResult] = concurrent.futures.Future()
+
+    def worker() -> None:
+        """Publish the result or raise the read failure on the lifecycle thread."""
+        try:
+            result.set_result(read())
+        except BaseException as exc:
+            result.set_exception(exc)
+
+    if clock() >= deadline:
+        return None
+    threading.Thread(target=worker, daemon=True, name=name).start()
+    try:
+        value = result.result(timeout=max(0.0, deadline - clock()))
+    except (TimeoutError, concurrent.futures.TimeoutError):
+        if not result.done():
+            return None
+        value = result.result(timeout=0)
+    return value if clock() < deadline else None
+
+
+def resolve_startup_home(home: Path | None = None) -> tuple[Path, HomePattern]:
+    """Get the logical home and resolve its masking pattern once in the startup worker."""
+    logical = Path.home() if home is None else home
+    return logical, home_pattern(logical)
+
+
+def read_startup_home() -> tuple[Path, HomePattern] | None:
+    """Bound launcher and probe home resolution and withhold values on OS failure."""
+    deadline = time.monotonic() + HOME_RESOLVE_TIMEOUT
+    try:
+        return _read_before(resolve_startup_home, deadline, time.monotonic, "ge-mcp-home")
+    except (OSError, RuntimeError):
+        return None
 
 
 def _steam_id64_value(value: int) -> bool:
@@ -897,11 +960,14 @@ def _mask_steam_id(match: re.Match[str]) -> str:
     return "<steam-id>"
 
 
+def _mask_steam(text: str) -> str:
+    """Replace textual Steam IDs, including account folders under userdata."""
+    return STEAM_ID.sub(_mask_steam_id, STEAM_USERDATA.sub(r"\1<steam-id>", text))
+
+
 def mask(text: str, home_re: HomePattern) -> str:
     """Replace the home folder with ~ and textual Steam ids (userdata/<id> included) with <steam-id>."""
-    text = home_re.sub("~", text)
-    text = STEAM_USERDATA.sub(r"\1<steam-id>", text)
-    return STEAM_ID.sub(_mask_steam_id, text)
+    return home_re.sub("~", _mask_steam(text))
 
 
 def _mask_string(value, home_re: HomePattern):
@@ -910,17 +976,17 @@ def _mask_string(value, home_re: HomePattern):
 
 
 def _diagnostic_home() -> HomePattern:
-    """Get the current home pattern even if the OS cannot resolve a home folder."""
-    home: PurePath = PurePath("/")
-    with contextlib.suppress(OSError, RuntimeError):
-        home = Path.home()
-    return home_pattern(home)
+    """Use only the configured logical home for diagnostics before startup resolution."""
+    if os.name == "nt":
+        raw = os.environ.get("USERPROFILE") or os.environ.get("HOMEDRIVE", "") + os.environ.get("HOMEPATH", "")
+    else:
+        raw = os.environ.get("HOME", "")
+    home = PurePath(raw)
+    return HomePattern((home,), windows=isinstance(home, PureWindowsPath), resolved=False)
 
 
-def mask_exception(exc: BaseException, home_re: HomePattern | None = None) -> str:
+def mask_exception(exc: BaseException, home_re: HomePattern) -> str:
     """Render a masked exception without modifying it or constructing its original type."""
-    if home_re is None:
-        home_re = _diagnostic_home()
     args = tuple(_mask_string(value, home_re) for value in exc.args)
     if isinstance(exc, OSError) and (exc.filename is not None or exc.filename2 is not None):
         first = _mask_string(exc.filename, home_re)
@@ -1201,7 +1267,7 @@ class Mailbox:
             wait_s = self.wait_s if busy_s is None else min(busy_s, self.wait_s)
             stack.enter_context(exclusive_lock(self.lock_path, wait_s, sleep=self.sleep, clock=self.clock))
         except LockBusy as exc:
-            yield MAILBOX_BUSY + mask_exception(exc)
+            yield MAILBOX_BUSY + str(exc)
             return
         except OSError as exc:
             yield MAILBOX_LOCK_ERR + type(exc).__name__
@@ -1502,7 +1568,7 @@ def narrow(
         try:
             stack.enter_context(exclusive_lock(shot_lock, wait_s, sleep=shutdown.sleep if shutdown else time.sleep))
         except LockBusy as exc:
-            return SHOT_BUSY + mask_exception(exc)
+            return SHOT_BUSY + str(exc)
         except OSError as exc:
             return SHOT_LOCK_ERR + type(exc).__name__
         with stack:
@@ -1545,7 +1611,9 @@ def _mod_path(bound: inspect.BoundArguments, prefix: Path | None, home: Path, ro
     return None
 
 
-def _guarded(name: str, original: Callable, allowed: tuple[str, ...], prefix, home: Path, root: Path) -> Callable:
+def _guarded(
+    name: str, original: Callable, allowed: tuple[str, ...], prefix, home: Path, root: Path, home_re: HomePattern
+) -> Callable:
     """Wrap one action-routed tool with its action allow-list (and mod_ops' path guard)."""
     signature = inspect.signature(original)
 
@@ -1555,7 +1623,7 @@ def _guarded(name: str, original: Callable, allowed: tuple[str, ...], prefix, ho
         try:
             bound = signature.bind(*args, **kwargs)
         except TypeError as exc:
-            return "[ERR] fae launcher: " + mask_exception(exc, home_pattern(home))
+            return "[ERR] fae launcher: " + mask_exception(exc, home_re)
         bound.apply_defaults()
         if bound.arguments.get("action") not in allowed:
             return f"[ERR] fae launcher allows {name} actions: " + ", ".join(allowed)
@@ -1569,24 +1637,24 @@ def _guarded(name: str, original: Callable, allowed: tuple[str, ...], prefix, ho
 
 
 def guard_actions(
-    tools: dict[str, Callable], actions: Mapping[str, tuple[str, ...]], prefix, home: Path, root: Path
+    tools: dict[str, Callable], actions: Mapping[str, tuple[str, ...]], prefix, home: Path, root: Path, *,
+    home_re: HomePattern
 ) -> dict[str, Callable]:
     """Return tools with every action-routed entry wrapped by its allow-list."""
     out = dict(tools)
     for name, allowed in sorted(actions.items()):
         if name in tools:
-            out[name] = _guarded(name, tools[name], allowed, prefix, home, root)
+            out[name] = _guarded(name, tools[name], allowed, prefix, home, root, home_re)
     return out
 
 
 def build(
-    tools: dict[str, Callable], prefix, home: Path, root: Path, *, shot_lock: Path,
+    tools: dict[str, Callable], prefix, home: Path, root: Path, *, shot_lock: Path, home_re: HomePattern,
     history: SceneHistory | None = None, shutdown: Shutdown | None = None
 ) -> dict[str, Callable]:
     """Compose narrow -> guard_actions -> masked (masking outermost) over every tool."""
-    home_re = home_pattern(home)
     narrowed = narrow(tools, shot_lock=shot_lock, history=history, shutdown=shutdown)
-    guarded = guard_actions(narrowed, ACTIONS, prefix, home, root)
+    guarded = guard_actions(narrowed, ACTIONS, prefix, home, root, home_re=home_re)
     return {name: masked(fn, home_re) for name, fn in guarded.items()}
 
 
@@ -1882,10 +1950,9 @@ def _exception_text(exc: BaseException, home_re: HomePattern) -> str:
     return ": ".join(parts)
 
 
-def _fail(exc: BaseException, home: PurePath) -> int:
+def _fail(exc: BaseException, home_re: HomePattern) -> int:
     """Print one masked line to stderr and return the launcher failure status."""
     try:
-        home_re = home_pattern(home)
         detail = mask(_exception_text(exc, home_re), home_re)
     except Exception:  # noqa: BLE001 - malformed exceptions must not escape the reporting boundary
         detail = type(exc).__name__
@@ -1894,15 +1961,12 @@ def _fail(exc: BaseException, home: PurePath) -> int:
     return 1
 
 
-def _install_exception_hooks() -> None:
+def _install_exception_hooks(home_re: HomePattern | None = None) -> None:
     """Mask uncaught exceptions on the main thread and on launcher background threads."""
 
     def report(_kind, exc: BaseException, _traceback) -> None:
-        """Use the same diagnostic as main even if the OS cannot resolve a home folder."""
-        home: PurePath = PurePath("/")
-        with contextlib.suppress(OSError, RuntimeError):
-            home = Path.home()
-        _fail(exc, home)
+        """Use the startup pattern, or a lexical fallback if startup has yet to resolve it."""
+        _fail(exc, home_re if home_re is not None else _diagnostic_home())
 
     def report_thread(args: threading.ExceptHookArgs) -> None:
         """Mask an uncaught thread exception while keeping the default silence for SystemExit."""
@@ -1923,12 +1987,12 @@ def _set_editor_env(appdata: Path, game: Path | None) -> None:
 
 
 def _server_tools(
-    appdata: Path, home: Path, helpers: bytes, shutdown: Shutdown
+    appdata: Path, home: Path, helpers: bytes, shutdown: Shutdown, home_re: HomePattern
 ) -> tuple[dict[str, Callable], set[str]]:
     """Load the pin and compose the production mailbox, scene and history guards."""
-    tools, _ = load_tools(ALLOW)
+    tools, _ = load_tools(ALLOW, home_re)
     prefix, lock = find_prefix(appdata), appdata / MAILBOX_LOCK
-    original = upstream_bridge()
+    original = upstream_bridge(home_re)
     mailbox = mailbox_tools(tools, original) | LIVE_SCENE_TOOLS
     patch_reply_wait(original, shutdown)
     patch_reply_wait(tools["viewport_screenshot"], shutdown)
@@ -1940,18 +2004,19 @@ def _server_tools(
         tools[name] = scene_data(tools[name], serialized, hooked)
     history = SceneHistory(serialized, appdata, prefix, home, ROOT,
                            log_bridge=functools.partial(serialized, busy_s=LOG_BUSY_S))
-    built = build(tools, prefix, home, ROOT, shot_lock=appdata / SHOT_LOCK, history=history, shutdown=shutdown)
+    built = build(tools, prefix, home, ROOT, shot_lock=appdata / SHOT_LOCK, home_re=home_re,
+                  history=history, shutdown=shutdown)
     return built, mailbox | {"read_log"}
 
 
-def _mcp_server(lifetime: contextlib.ExitStack) -> tuple:
+def _mcp_server(lifetime: contextlib.ExitStack, home_re: HomePattern) -> tuple:
     """Import the MCP dependency only after verifying the completed sync under its lock."""
     expected = ROOT / ".cache" / "ge-mcp" / "venv"
     message = "ge-mcp launcher must run inside the cache venv; use the interpreter under .cache/ge-mcp/venv"
     try:
         same = os.path.samefile(sys.prefix, expected)
     except OSError as exc:
-        raise LaunchError(f"{message}: {mask_exception(exc)}") from exc
+        raise LaunchError(f"{message}: {mask_exception(exc, home_re)}") from exc
     if not same:
         raise LaunchError(message)
     try:
@@ -1961,30 +2026,33 @@ def _mcp_server(lifetime: contextlib.ExitStack) -> tuple:
         from mcp.server.fastmcp import FastMCP
         from mcp.types import ToolAnnotations
     except (LockBusy, OSError, ImportError) as exc:
-        raise LaunchError(f"cannot start the ge-mcp venv: {mask_exception(exc)}") from exc
+        raise LaunchError(f"cannot start the ge-mcp venv: {mask_exception(exc, home_re)}") from exc
     return FastMCP, ToolAnnotations
 
 
-def main() -> int:
+def main(*, install_hooks: bool = False) -> int:
     """Check env and pin, load the allow-listed tools, serve them over stdio."""
-    home: PurePath = PurePath("/")
+    home_re = None
     try:
-        home = Path.home()
-        home_re = home_pattern(home)
+        startup = read_startup_home()
+        if startup is not None:
+            home, home_re = startup
         if error := home_start_error(home_re, program="launcher"):
             print(error, file=sys.stderr)
             return 1
+        if install_hooks:
+            _install_exception_hooks(home_re)
         with contextlib.ExitStack() as lifetime:
             appdata, game = require_env(os.environ)
             pin = pinlib.load_pin(HERE / "pin.json")
             pinlib.verify_tree(CHECKOUT, pin)
             helpers = helper_snapshot(CHECKOUT, pin)
             with mask_logs(home_re):
-                FastMCP, ToolAnnotations = _mcp_server(lifetime)
+                FastMCP, ToolAnnotations = _mcp_server(lifetime, home_re)
                 _set_editor_env(appdata, game)
                 _serve(appdata, home, pin, helpers, FastMCP, ToolAnnotations, home_re)
     except Exception as exc:  # noqa: BLE001 - all launcher failures go through the masking boundary
-        return _fail(exc, home)
+        return _fail(exc, home_re if home_re is not None else _diagnostic_home())
     return 0
 
 
@@ -1998,7 +2066,7 @@ def _serve(
             max_workers=TOOL_WORKERS, thread_name_prefix="ge-mcp-tool"
         )
         try:
-            built, mailbox = _server_tools(appdata, home, helpers, shutdown)
+            built, mailbox = _server_tools(appdata, home, helpers, shutdown, home_re)
             server = masking_server(FastMCP, home_re, shutdown)("ge-mcp")
             read_only = dict(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
             hints = ToolAnnotations(**read_only, idempotentHint=True)
@@ -2012,4 +2080,4 @@ def _serve(
 
 if __name__ == "__main__":
     _install_exception_hooks()
-    sys.exit(main())
+    sys.exit(main(install_hooks=True))

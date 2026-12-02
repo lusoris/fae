@@ -42,7 +42,9 @@ launch = fetch.load_sibling("launch")
 PING_LUA = 'return "pong from GIANTS Editor"'
 STUB_SECONDS = 60.0
 RUN_TIMEOUT = 120
-CALL_TIMEOUT = 0.25
+LAUNCHER_PING_TIMEOUT = 5
+LAUNCHER_TIMEOUT_MARGIN = 2
+CLIENT_CALL_TIMEOUT = 10
 PROTOCOL_VERSION = "2025-11-25"
 
 
@@ -158,7 +160,7 @@ class StubReplay(unittest.TestCase):
         """Insert a startup delay into this test's private copy of the launcher."""
         entry = self.tools / "launch.py"
         source = entry.read_text(encoding="utf-8")
-        startup = "    sys.exit(main())"
+        startup = "    sys.exit(main(install_hooks=True))"
         self.assertEqual(source.count(startup), 1)
         entry.write_text(source.replace(startup, f"    time.sleep({seconds})\n{startup}"), encoding="utf-8")
 
@@ -179,15 +181,27 @@ class StubReplay(unittest.TestCase):
             self.assertEqual(sorted(tool["name"] for tool in listing["tools"]), sorted(launch.ALLOW))
             await self._write_rpc(process, "tools/call", {"name": "ping_editor", "arguments": {}}, 3)
             await self._wait_for_request()
-            with self.assertRaises((TimeoutError, asyncio.TimeoutError)):
-                await self._read_rpc(process, 3, CALL_TIMEOUT)
+            await asyncio.wait_for(self._assert_launcher_timeout_reply(process), timeout=CLIENT_CALL_TIMEOUT)
         finally:
             if process.returncode is None:
                 process.kill()
             await asyncio.wait_for(process.communicate(), timeout=10)
 
+    async def _assert_launcher_timeout_reply(self, process) -> None:
+        """Check the server's own timeout reply before the client call can expire."""
+        try:
+            reply = await self._read_rpc(process, 3, LAUNCHER_PING_TIMEOUT + LAUNCHER_TIMEOUT_MARGIN)
+        except (TimeoutError, asyncio.TimeoutError):
+            self.fail("launcher did not reply on request 3 within its ping deadline")
+        self.assertEqual(reply["content"], [{
+            "type": "text",
+            "text": "Bridge not responding (checked for 5s). Open GIANTS Editor, load your map, run Scripts > "
+                    "GE-MCP Bridge, then ping again. `setup` shows the full chain status.",
+        }])
+        self.assertEqual(reply["isError"], False)
+
     async def _wait_for_request(self) -> None:
-        """Observe the unanswered request before starting the shorter client deadline."""
+        """Observe the unanswered request before starting the reply and client deadlines."""
         request = self.box / launch.MAILBOX_REQUEST
         deadline = time.monotonic() + 10
         for _ in range(1000):
@@ -307,6 +321,7 @@ class StubReplay(unittest.TestCase):
     async def _check_unknown_tool(self) -> None:
         """Exercise the real SDK's pre-dispatch warning with synthetic identifiers."""
         home, steam = self.box.parent / "home-demo", "76561198001234567"
+        home.mkdir()
         env = self.editor_environment()
         env["USERPROFILE" if os.name == "nt" else "HOME"] = str(home)
         process = await asyncio.wait_for(asyncio.create_subprocess_exec(

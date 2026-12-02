@@ -155,8 +155,14 @@ every MCP client, because the server enforces it.
      240 s; values outside `2..3600` exit 2 before touching the unit,
      `test_wait_below_poll_interval_is_a_usage_error`,
      `test_wait_upper_bound_and_overflow_are_usage_errors`). Usage diagnostics
-     mask home paths (`test_invalid_wait_masks_home_in_usage_error`). Each startup
-     systemd call gets the time left in the `--wait` budget, capped at
+     replace supplied values and mask the configured logical home before any
+     filesystem lookup (`test_invalid_wait_masks_home_in_usage_error`).
+     Strict home resolution shares the `--wait` deadline for start and gets
+     `DEFAULT_WAIT` for install, stop and status. A resolution timeout
+     returns exit 1 and a JSON error before any systemd call
+     (`test_stalled_home_resolution_respects_command_deadline`,
+     `test_home_resolution_just_before_deadline_uses_original_budget`).
+     Each startup systemd call gets the time left in the `--wait` budget, capped at
      `SYSTEMCTL_TIMEOUT`. Start checks the deadline before stopping a running
      editor and before rotating its log. Failed-start cleanup has its own
      systemd timeouts (`test_query_budget_boundaries`,
@@ -222,10 +228,11 @@ every MCP client, because the server enforces it.
      other log read error (such as a folder at the log path) is a refusal
      (`test_status_refuses_directory_log`). `stop` needs
      no pin, so a broken checkout never keeps the editor running
-     (`test_stop_runs_without_a_pin`). Every `editor.py` report is masked with
-     `launch.mask_json` before JSON encoding, so non-ASCII and Wine backslash
-     home paths, and the physical path when the home folder is or lies under a
-     symlink, become `~` (`test_masks_non_ascii_and_wine_home_before_json`,
+     (`test_stop_runs_without_a_pin`). After home resolution, every
+     `editor.py` report is masked with `launch.mask_json` using the pattern
+     from that resolution before JSON encoding. Non-ASCII home paths,
+     Wine backslash spellings and the physical home path become `~`
+     (`test_masks_non_ascii_and_wine_home_before_json`,
      `test_editor_main_masks_symlink_home_physical_path`,
      `test_editor_main_masks_symlink_home_start_report`).
    - A `systemctl is-active` answer without a state word, as without a
@@ -331,8 +338,8 @@ On Python 3.10 the probe takes exception groups from the
 without it (`test_exception_group_alias_falls_back_to_the_backport`,
 `test_probe_loads_without_exception_group_backport`).
 
-The report masks the home folder (including its physical `realpath` target when
-the home folder is or lies under a symlink) and Steam ids in `problems`,
+The report uses the startup pattern to mask the logical and strictly resolved
+home folder paths and masks Steam ids in `problems`,
 `result_text` and the echoed `arguments`, keys and integer SteamID64s
 included, in Linux form and with any drive letter in raw or
 backslash-escaped Windows or Wine form
@@ -347,27 +354,30 @@ names the upstream module under `ge_mcp/tools/`. The launcher masks tool
 results, errors and log messages before emission. It masks exception string
 arguments, OS error filenames and logging string arguments before formatting
 and masks the rendered text again
-(`test_mask_home_before_exception_and_log_formatting`). The home folder (and,
-for a non-root concrete `Path` that is or lies under a symlink, its physical
-`os.path.realpath` target, longer alternative first, keeping the logical
-pattern if resolving fails and leaving bare `PurePath` inputs lexical)
-becomes `~`, in Linux form and with any drive letter in raw or
-backslash-escaped Windows or Wine form. The launcher compares each path
-component after Unicode NFD normalization and case folding, so mixed
-composed and decomposed spellings and canonically reordered marks match.
-On every platform, the launcher and probe allow only ASCII letters, digits,
-`.`, `_`, `-` and space in each non-anchor component of both the logical and
-resolved home paths. They refuse either path if a component equal to
-`userdata` immediately follows one equal to `steam`, ignoring case. Startup
-also fails if resolving the physical path raises an error. The refusal
-describes the rule and omits the path. A non-ASCII home, such as a
-home with an accented user name, is refused by design because the masker
-cannot cover every escaped or normalised spelling. The masker is the second
-barrier (`test_home_start_accepts_allowed_components`,
+(`test_mask_home_before_exception_and_log_formatting`). The launcher and
+probe resolve the home once at startup with `os.path.realpath(..., strict=True)`
+under a 5-second deadline. They refuse missing homes, symlink loops and
+resolution timeouts. Both the logical and resolved home paths must be
+absolute with a component beyond the root, must use only ASCII letters,
+digits, `.`, `_`, `-` and space in path components, and must not contain a
+`userdata` folder, ignoring case. The refusal names the rule and omits the
+path. Non-ASCII homes, such as a home with an accented user name, are
+refused because the masker cannot cover every escaped or normalised spelling
+(`test_home_start_accepts_allowed_components`,
 `test_home_start_refuses_disallowed_components`,
 `test_home_start_refuses_disallowed_physical_home`,
 `test_home_start_refuses_unresolved_physical_home`,
-`test_home_start_refuses_steam_userdata`).
+`test_home_start_refuses_symlink_loop`,
+`test_home_start_refuses_anchor_only_and_relative_paths`,
+`test_home_start_refuses_userdata`).
+The masker is the second barrier. Every later diagnostic uses the startup
+pattern, so retargeting a home symlink leaves its original physical spelling
+covered (`test_tool_error_masks_physical_home_after_symlink_retarget`).
+The masker chooses the longest matching spelling and substitutes `~` in
+Linux, Windows (including UNC) and Wine paths, including backslash-escaped
+forms. It compares components after Unicode NFD normalisation and case
+folding (`test_home_start_accepts_and_masks_unc_child`,
+`test_mask_unicode_home_in_logs_and_tool_results`).
 The three textual Steam id
 forms —
 SteamID64 (candidates match `(?<!\d)76561(?:19|20)\d{10}(?!\d)`),
@@ -389,7 +399,8 @@ Steam3 (`\[U:1:\d+\]`) — become `<steam-id>`
 `test_mask_steam_id64_upper_prefix_requires_17_digits`,
 `test_masked_error_hides_home`, `test_mask_unicode_home_in_logs_and_tool_results`).
 Launcher failures exit with status 1 and one masked stderr line. Uncaught
-main-thread and background-thread exceptions also use the masked diagnostic
+main-thread and background-thread exceptions use the startup pattern once
+resolved. Earlier failures use the configured logical home
 (`test_main_masks_exception_group_from_server_run`,
 `test_uncaught_process_and_daemon_thread_errors_are_masked`).
 Argument validation errors raised before a tool runs are reported by field and
@@ -406,9 +417,10 @@ The public individual desktop range is `76561197960265728` through
 `76561202255233023`, from `(1 << 56) | (1 << 52) | (1 << 32)` plus a 32-bit
 account ID (`test_steam_id64_public_individual_range_constants`).
 Masking keeps the entire legacy `7656119` range and leaves `7656120`
-candidates above the maximum unchanged. After the home substitution, a
-1-to-10-digit folder name after a Steam `userdata` path component is
-masked as `<steam-id>`. Repeated or mixed forward slashes, backslashes and
+candidates above the maximum unchanged. Before the home substitution, the
+masker replaces textual Steam IDs and a 1-to-10-digit folder name after a
+`userdata` path component with `<steam-id>`
+(`test_mask_steam_ids_before_home`). Repeated or mixed forward slashes, backslashes and
 JSON-escaped backslashes are preserved
 (`test_userdata_masks_mixed_and_repeated_separators`). JSON masking
 (`launch.mask_json`) applies the same SteamID64 masking range to integers and

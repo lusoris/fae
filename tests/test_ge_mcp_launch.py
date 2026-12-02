@@ -428,6 +428,7 @@ class Fixture(unittest.TestCase):
         self.home = self.base / "home" / "user"
         self.root = self.home / "repo"
         (self.root / "scenes").mkdir(parents=True)
+        self.home_re = launch.home_pattern(self.home)
         (self.root / "scenes" / "map.i3d").write_bytes(b"<i3D/>\n")
         (self.root / "mods" / "fae").mkdir(parents=True)
         self.prefix = self.base / "prefix"
@@ -449,9 +450,9 @@ class Fixture(unittest.TestCase):
         """Load the fake tree's tools for ``allow``, the launcher allow-list by default."""
         wanted = launch.ALLOW if allow is None else allow
         if "ge_mcp" in sys.modules:
-            return launch.load_tools(wanted)
+            return launch.load_tools(wanted, self.home_re)
         with launch.snapshot_imports(self.src, fixture_pin(self.src)):
-            return launch.load_tools(wanted)
+            return launch.load_tools(wanted, self.home_re)
 
     def dependency_sync(self, rc: int = 0) -> pathlib.Path:
         """Sync fixture dependency bytes with a stub uv and return the receipt path."""
@@ -542,7 +543,8 @@ class AllowListPins(Fixture):
         """register hands exactly the pinned set to the server."""
         tools, _ = self.load()
         server = FakeServer()
-        built = launch.build(tools, self.prefix, self.home, self.root, shot_lock=self.shot_lock)
+        built = launch.build(tools, self.prefix, self.home, self.root,
+                             shot_lock=self.shot_lock, home_re=self.home_re)
         names = launch.register(server, built, object(), object())
         self.assertEqual({name for name, _, _ in server.calls}, EXPECTED)
         self.assertEqual(names, sorted(EXPECTED))
@@ -560,7 +562,8 @@ class Positive(Fixture):
         """Only read_log receives its own annotations; other tools share the same object."""
         tools, _ = self.load()
         server, hints, log_hints = FakeServer(), object(), object()
-        built = launch.build(tools, self.prefix, self.home, self.root, shot_lock=self.shot_lock)
+        built = launch.build(tools, self.prefix, self.home, self.root,
+                             shot_lock=self.shot_lock, home_re=self.home_re)
         names = launch.register(server, built, hints, log_hints)
         self.assertEqual(names, sorted(names))
         for name, annotations, _ in server.calls:
@@ -854,7 +857,7 @@ class Positive(Fixture):
         with contextlib.ExitStack() as lifetime, mock.patch.object(launch.Path, "home", return_value=home), \
                 mock.patch.object(launch.os.path, "samefile", side_effect=error), \
                 self.assertRaises(launch.LaunchError) as startup:
-            launch._mcp_server(lifetime)
+            launch._mcp_server(lifetime, pattern)
         self.assertEqual(str(startup.exception), "ge-mcp launcher must run inside the cache venv; "
                          f"use the interpreter under .cache/ge-mcp/venv: {expected}")
         stream = io.StringIO()
@@ -1058,7 +1061,7 @@ class Positive(Fixture):
         core = self.src / "ge_mcp" / "tools" / "core.py"
         with launch.snapshot_imports(self.src, pin):
             core.write_text(GROUPS["core"].replace("return bridge", "return 'changed' or bridge"), encoding="utf-8")
-            tools, _ = launch.load_tools(launch.ALLOW)
+            tools, _ = launch.load_tools(launch.ALLOW, self.home_re)
         self.assertEqual(tools["ping_editor"](), "pong")
 
     def test_module_snapshot_refuses_a_digest_mismatch(self) -> None:
@@ -1158,7 +1161,7 @@ class Positive(Fixture):
         tools, _ = self.load()
         history = launch.SceneHistory(bridge, self.appdata, self.prefix, self.home, self.root)
         built = launch.build({**tools, "get_events": get_events, "read_log": read_log}, self.prefix, self.home, self.root,
-                             shot_lock=self.shot_lock, history=history)
+                             shot_lock=self.shot_lock, home_re=self.home_re, history=history)
         with self.subTest(history="events"):
             self.assertNotIn("old event", built["get_events"]())
         with self.subTest(history="log"):
@@ -1272,7 +1275,8 @@ checkout, appdata = map(Path, sys.argv[2:])
 os.environ["GE_APPDATA"] = str(appdata)
 pin = api["pinlib"].load_pin(Path(sys.argv[1]).with_name("pin.json"))
 with api["snapshot_imports"](checkout, pin):
-    original = api["upstream_bridge"]()
+    _, home_re = api["resolve_startup_home"]()
+    original = api["upstream_bridge"](home_re)
     bridge = api["mailbox_bridge"](original, appdata / api["MAILBOX_LOCK"], 0)
     reply = bridge("return 1", timeout=1)
 assert reply == {"ok": False, "result": api["MAILBOX_ENTRY_ERR"] + api["MAILBOX_TEMP"]}, reply
@@ -1518,7 +1522,7 @@ raise AssertionError("watchdog returned with a live worker")
 
         pin = pinlib.load_pin(launch.HERE / "pin.json")
         with _editor_environment(GE_APPDATA=str(self.appdata)), launch.snapshot_imports(launch.CHECKOUT, pin):
-            original = launch.upstream_bridge()
+            original = launch.upstream_bridge(self.home_re)
         path = self.appdata / launch.MAILBOX_LOCK
         with mock.patch.object(shutdown, "sleep", side_effect=observe_sleep):
             launch.patch_reply_wait(original, shutdown)
@@ -1593,7 +1597,7 @@ raise AssertionError("watchdog returned with a live worker")
     def test_guard_passes_allowed_actions_and_root_paths(self) -> None:
         """Allowed actions and mod paths inside the root, in any form, reach the tool as host paths."""
         tools, _ = self.load()
-        guarded = launch.guard_actions(tools, launch.ACTIONS, self.prefix, self.home, self.root)
+        guarded = launch.guard_actions(tools, launch.ACTIONS, self.prefix, self.home, self.root, home_re=self.home_re)
         mod = self.root / "mods" / "fae"
         (mod / "modDesc.xml").write_bytes(b"<modDesc/>")
         self.assertEqual(guarded["mod_ops"]("desc", str(mod)), f"mod_ops action=desc path={mod}")
@@ -1620,7 +1624,8 @@ raise AssertionError("watchdog returned with a live worker")
 
     def test_build_masks_home_end_to_end(self) -> None:
         """build masks the home in the scene path a tool returns."""
-        tools = launch.build(self.hooked(), self.prefix, self.home, self.root, shot_lock=self.shot_lock)
+        tools = launch.build(self.hooked(), self.prefix, self.home, self.root,
+                             shot_lock=self.shot_lock, home_re=self.home_re)
         self.stub().SCENE = self.z_form(self.root / "scenes" / "map.i3d")
         result = tools["i3d_query"](".//Shape")
         self.assertEqual(result, "scene:~/repo/scenes/map.i3d")
@@ -1631,7 +1636,7 @@ raise AssertionError("watchdog returned with a live worker")
         saved = (list(sys.meta_path), sys.pycache_prefix, sys.dont_write_bytecode)
         with launch.snapshot_imports(self.src, fixture_pin(self.src)), mock.patch.object(sys, "dont_write_bytecode", False):
             self.assertIsInstance(sys.meta_path[0], launch.SnapshotFinder)
-            launch.load_tools(launch.ALLOW)
+            launch.load_tools(launch.ALLOW, self.home_re)
         self.assertEqual((sys.meta_path, sys.pycache_prefix, sys.dont_write_bytecode), saved)
         self.assertEqual(list(self.src.rglob("__pycache__")), [])
 
@@ -1786,7 +1791,7 @@ raise AssertionError("watchdog returned with a live worker")
                 mock.patch.object(shutdown, "sleep", side_effect=lock_poll), \
                 launch.snapshot_imports(self.src, fixture_pin(self.src)):
             built, mailbox = launch._server_tools(
-                self.appdata, self.home, (self.src / launch.HELPERS_REL).read_bytes(), shutdown
+                self.appdata, self.home, (self.src / launch.HELPERS_REL).read_bytes(), shutdown, self.home_re
             )
         self.assertIn("read_log", mailbox)
         log = self.appdata / launch.HISTORY_LOG
@@ -1852,7 +1857,8 @@ raise AssertionError("watchdog returned with a live worker")
             return f"new2:{lines}"
 
         built = launch.build(
-            {**tools, "read_log": fake_read_log}, self.prefix, self.home, self.root, shot_lock=self.shot_lock
+            {**tools, "read_log": fake_read_log}, self.prefix, self.home, self.root,
+            shot_lock=self.shot_lock, home_re=self.home_re
         )
         wrapped_log = built["read_log"]
         self.assertTrue((wrapped_log.__doc__ or "").endswith(launch.LOG_NOTE))
@@ -1965,17 +1971,19 @@ class HomeStartup(unittest.TestCase):
             with self.subTest(program=program, home=home):
                 rc, stderr, upstream_calls = self.run_startup(program, home)
                 self.assertEqual(stderr,
-                                 f"ge-mcp {program}: refusing to start: the home folder path must use only ASCII "
-                                 "letters, digits, '.', '_', '-' and space, and must not lie inside a Steam userdata "
-                                 "folder; set HOME to such a path\n")
+                                 f"ge-mcp {program}: refusing to start: the home folder must resolve within the "
+                                 "startup deadline. The logical and resolved paths must be absolute, have at least "
+                                 "one component beyond the root, use only ASCII letters, digits, '.', '_', '-' and "
+                                 "space in path components, and must not contain a userdata folder. Set HOME on "
+                                 "POSIX or USERPROFILE on Windows to an existing folder that meets these rules\n")
                 self.assertEqual(rc, status)
                 self.assertNotIn(withheld, stderr)
                 self.assertEqual(upstream_calls, 0)
 
     def test_home_start_accepts_allowed_components(self) -> None:
-        """Permit ordinary names, every allowed punctuation mark and the two Steam near-misses."""
+        """Permit ordinary names, the allowed punctuation marks and the userdatax near-miss."""
         homes = tuple(map(pathlib.PurePosixPath, (
-            "/home/qa", "/home/q.a_b-c d", "/home/userdata", "/mnt/Steam/userdatax",
+            "/home/qa", "/home/q.a_b-c d", "/mnt/Steam/userdatax",
         ))) + (pathlib.PureWindowsPath(r"C:\Users\q.a_b-c d"),)
         for home in homes:
             for program in ("launcher", "probe"):
@@ -1988,11 +1996,27 @@ class HomeStartup(unittest.TestCase):
             self.assert_home_refused(pathlib.PurePosixPath("/home") / component, component)
         self.assert_home_refused(pathlib.PureWindowsPath(r"C:\Users\jürgen"), "jürgen")
 
-    def test_home_start_refuses_steam_userdata(self) -> None:
-        """Refuse Steam userdata itself and descendants using case-insensitive components."""
-        for raw in ("/mnt/Steam/userdata", "/home/qa/.steam/steam/userdata/123", "/mnt/sTeAm/UserData"):
+    def test_home_start_refuses_userdata(self) -> None:
+        """Refuse userdata and its descendants regardless of case or the preceding folder."""
+        for raw in ("/mnt/Steam/userdata", "/home/qa/.steam/steam/userdata/123", "/mnt/sTeAm/UserData",
+                    "/home/userdata", "/games/client/userdata", "/games/UsErDaTa/profile"):
             self.assert_home_refused(pathlib.PurePosixPath(raw), raw)
         self.assert_home_refused(pathlib.PureWindowsPath(r"C:\STEAM\USERDATA\123"), "USERDATA")
+
+    def test_home_start_refuses_anchor_only_and_relative_paths(self) -> None:
+        """Refuse paths with no maskable home component or without an absolute anchor."""
+        for home in (pathlib.PureWindowsPath(r"\\fileserver\alice"), pathlib.PurePosixPath("/"),
+                     pathlib.PureWindowsPath("C:/"), pathlib.PurePosixPath("relative/home")):
+            self.assert_home_refused(home, "fileserver" if home.drive.startswith("\\") else str(home))
+
+    def test_home_start_accepts_and_masks_unc_child(self) -> None:
+        """Accept a UNC home beneath its share and mask native and escaped UNC spellings."""
+        home = pathlib.PureWindowsPath(r"\\fileserver\share\alice")
+        for program in ("launcher", "probe"):
+            self.assertEqual(self.run_startup(program, home), (0, "", 1))
+        pattern = launch.home_pattern(home)
+        self.assertEqual(launch.mask(r"\\fileserver\share\alice\x.txt", pattern), r"~\x.txt")
+        self.assertEqual(launch.mask(r"\\\\FILESERVER\\SHARE\\ALICE\\x.txt", pattern), r"~\\x.txt")
 
     @unittest.skipUnless(os.name == "posix", "the physical fixture needs a literal backslash component")
     def test_home_start_refuses_disallowed_physical_home(self) -> None:
@@ -2010,19 +2034,87 @@ class HomeStartup(unittest.TestCase):
             self.assert_home_refused(home, physical.name)
 
     def test_home_start_refuses_unresolved_physical_home(self) -> None:
-        """The lexical masking fallback cannot authorize startup after a resolution error."""
-        with mock.patch.object(os.path, "realpath", side_effect=OSError("private path detail")):
-            self.assert_home_refused(pathlib.Path("/home/qa"), "private path detail")
+        """A missing real path cannot authorize startup through the logical fallback."""
+        with tempfile.TemporaryDirectory() as folder:
+            self.assert_home_refused(pathlib.Path(folder) / "missing-home", "missing-home")
+
+    def test_home_start_refuses_symlink_loop(self) -> None:
+        """Strict resolution refuses a real home symlink pointing to itself."""
+        with tempfile.TemporaryDirectory() as folder:
+            home = pathlib.Path(folder) / "looping-home"
+            try:
+                home.symlink_to(home, target_is_directory=True)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"fixture requires directory symlinks: {exc}")
+            self.assert_home_refused(home, home.name)
+
+    def test_home_start_refuses_symlink_to_filesystem_root(self) -> None:
+        """A candidate with no components is invalid even with a maskable logical spelling."""
+        with tempfile.TemporaryDirectory() as folder:
+            home = pathlib.Path(folder) / "root-alias"
+            try:
+                home.symlink_to(pathlib.Path(home.anchor), target_is_directory=True)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"fixture requires directory symlinks: {exc}")
+            self.assert_home_refused(home, home.name)
+
+    def test_home_resolution_source_sites(self) -> None:
+        """Require one home-pattern creation point and one strict-resolution source site."""
+        for name in ("launch", "editor", "probe"):
+            source = (ROOT / "tools" / "ge_mcp" / f"{name}.py").read_text(encoding="utf-8")
+            tree = ast.parse(source)
+            functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+            for symbol, owner in (("home_pattern", "resolve_startup_home"), ("realpath", "home_pattern")):
+                calls = [call for call in ast.walk(tree) if isinstance(call, ast.Call)
+                         and symbol in (getattr(call.func, "id", None), getattr(call.func, "attr", None))]
+                with self.subTest(module=name, symbol=symbol):
+                    self.assertEqual(len(calls), int(name == "launch"))
+                    if name == "launch":
+                        self.assertIn(calls[0], tuple(ast.walk(functions[owner])))
+
+    def test_home_start_refuses_expired_resolution(self) -> None:
+        """Bound launcher and probe home reads before either starts loading its dependencies."""
+        with mock.patch.object(launch.time, "monotonic", return_value=100.0) as clock, \
+                mock.patch.object(launch, "_read_before", return_value=None) as launch_read, \
+                mock.patch.object(probe.launch, "_read_before", return_value=None) as probe_read:
+            self.assert_home_refused(pathlib.PurePosixPath("/home/private"), "/home/private")
+        for module, read in ((launch, launch_read), (probe.launch, probe_read)):
+            read.assert_called_once_with(module.resolve_startup_home, 105.0, clock, "ge-mcp-home")
 
 
 class Negative(Fixture):
     """What the launcher refuses."""
 
+    def test_tool_error_masks_physical_home_after_symlink_retarget(self) -> None:
+        """Tool errors and bind diagnostics keep masking the physical home chosen at startup."""
+        home, new_target = self.base / "home-alias", self.base / "new-target"
+        new_target.mkdir()
+        self.link_directory(home, self.home)
+        logical, pattern = launch.resolve_startup_home(home)
+        self.assertIsNone(launch.home_start_error(pattern, program="launcher"))
+        home.unlink()
+        self.link_directory(home, new_target)
+        path = f"{self.home}/private.txt"
+
+        def ping_editor():
+            """Raise an error naming the previously resolved physical home."""
+            raise OSError(f"could not open {path}")
+
+        tools, _ = self.load()
+        built = launch.build({**tools, "ping_editor": ping_editor}, self.prefix, logical, self.root,
+                             shot_lock=self.shot_lock, home_re=pattern)
+        with self.assertRaises(RuntimeError) as caught:
+            built["ping_editor"]()
+        self.assertEqual(str(caught.exception), "OSError: could not open ~/private.txt")
+        expected = "[ERR] fae launcher: got an unexpected keyword argument '~/private.txt'"
+        self.assertEqual(built["mod_ops"]("desc", **{path: ""}), expected)
+
     def test_writers_and_giants_tools_never_registered(self) -> None:
         """No writer or GIANTS-material tool is registered."""
         tools, _ = self.load()
         server = FakeServer()
-        built = launch.build(tools, self.prefix, self.home, self.root, shot_lock=self.shot_lock)
+        built = launch.build(tools, self.prefix, self.home, self.root,
+                             shot_lock=self.shot_lock, home_re=self.home_re)
         launch.register(server, built, object(), object())
         registered = {name for name, _, _ in server.calls}
         self.assertTrue(registered.isdisjoint(FORBIDDEN))
@@ -2065,7 +2157,7 @@ class Negative(Fixture):
         shadow = "def ping_editor():\n    return 'SHADOW'\n\n\ndef get_events(limit=50, since=0, clear=False):\n    return ''\n"
         (package / "__init__.py").write_text(shadow, encoding="utf-8")
         with mock.patch.object(sys, "path", [str(self.src), *sys.path]):
-            tools, _ = launch.load_tools(launch.ALLOW)
+            tools, _ = launch.load_tools(launch.ALLOW, self.home_re)
         self.assertEqual(tools["ping_editor"](), "SHADOW", "control: an unpinned package beats the pinned core.py")
         self.assertEqual(pinlib.extra_entries(self.src, pin), ["ge_mcp/tools/core", "ge_mcp/tools/core/__init__.py"])
         with self.assertRaises(pinlib.PinError):
@@ -2190,7 +2282,7 @@ class Negative(Fixture):
         groups = dict(GROUPS, nodes=GROUPS["nodes"].replace("def get_selection", "def selection_renamed"))
         src = write_tree(self.base / "short", groups)
         with launch.snapshot_imports(src, fixture_pin(src)), self.assertRaises(launch.LaunchError):
-            launch.load_tools(launch.ALLOW)
+            launch.load_tools(launch.ALLOW, self.home_re)
         self.assertNotIn(str(src), sys.path)
         drop_ge_modules()
         with self.assertRaises(launch.LaunchError):
@@ -2203,7 +2295,7 @@ class Negative(Fixture):
     def test_guard_refusals_never_reach_tool(self) -> None:
         """Off-list actions and mod paths outside the root are refused before the tool runs."""
         tools, _ = self.load()
-        guarded = launch.guard_actions(tools, launch.ACTIONS, self.prefix, self.home, self.root)
+        guarded = launch.guard_actions(tools, launch.ACTIONS, self.prefix, self.home, self.root, home_re=self.home_re)
         outside = self.base / "outside"
         outside.mkdir()
         os.symlink(outside, self.root / "escape")
@@ -2364,7 +2456,7 @@ class Negative(Fixture):
                 mock.patch.object(launch, "ROOT", self.root), mock.patch.object(sys, "prefix", str(self.base)), \
                 contextlib.redirect_stderr(io.StringIO()) as err:
             with contextlib.ExitStack() as lifetime, self.assertRaises(launch.LaunchError) as caught:
-                launch._mcp_server(lifetime)
+                launch._mcp_server(lifetime, self.home_re)
             self.assertEqual(str(caught.exception), expected)
             self.assertEqual(launch.main(), 1)
         self.assertEqual(err.getvalue(), f"ge-mcp launch: {expected}\n")
@@ -2396,13 +2488,13 @@ class Negative(Fixture):
             self.assertFalse(os.path.samefile(venv, other))
             with mock.patch.object(sys, "prefix", str(other)), contextlib.ExitStack() as lifetime, \
                     self.assertRaises(launch.LaunchError) as caught:
-                launch._mcp_server(lifetime)
+                launch._mcp_server(lifetime, self.home_re)
             self.assertEqual(str(caught.exception), message)
             with mock.patch.object(sys, "prefix", str(venv)), contextlib.ExitStack() as lifetime:
-                self.assertEqual(launch._mcp_server(lifetime), (FakeServer, dict))
+                self.assertEqual(launch._mcp_server(lifetime, self.home_re), (FakeServer, dict))
             with mock.patch.object(os.path, "samefile", side_effect=OSError("planted stat failure")), \
                     contextlib.ExitStack() as lifetime, self.assertRaises(launch.LaunchError) as caught:
-                launch._mcp_server(lifetime)
+                launch._mcp_server(lifetime, self.home_re)
             self.assertEqual(str(caught.exception), f"{message}: planted stat failure")
 
     def test_symlinked_venv_uses_its_physical_lock_and_receipt(self) -> None:
@@ -2421,7 +2513,7 @@ class Negative(Fixture):
         with mock.patch.object(launch, "ROOT", self.root), mock.patch.object(sys, "prefix", str(alternate)), \
                 launch.file_lock(physical_cache / launch.SYNC_LOCK, 0), contextlib.ExitStack() as lifetime, \
                 self.assertRaises(launch.LaunchError) as caught:
-            launch._mcp_server(lifetime)
+            launch._mcp_server(lifetime, self.home_re)
         self.assertEqual(str(caught.exception),
                          "cannot start the ge-mcp venv: another process held the lock for 0 s")
         with mock.patch.object(launch, "ROOT", self.root), mock.patch.object(sys, "prefix", str(alternate)), \
@@ -2429,16 +2521,20 @@ class Negative(Fixture):
                 mock.patch.dict(sys.modules, {"mcp.server.fastmcp": types.SimpleNamespace(FastMCP=FakeServer),
                                               "mcp.types": types.SimpleNamespace(ToolAnnotations=dict)}), \
                 contextlib.ExitStack() as lifetime:
-            self.assertEqual(launch._mcp_server(lifetime), (FakeServer, dict))
+            self.assertEqual(launch._mcp_server(lifetime, self.home_re), (FakeServer, dict))
         verify.assert_called_once_with(self.root, physical_cache)
         self.assertFalse((cache / launch.SYNC_RECEIPT).exists())
 
     def test_main_masks_exception_group_from_server_run(self) -> None:
-        """A grouped broken pipe reports the masked leaf once with status 1 and no traceback."""
+        """A grouped broken pipe masks the startup physical home even after its symlink is retargeted."""
         if sys.version_info < (3, 11):
             self.skipTest("the built-in exception group requires Python 3.11")
         self.write_launch_pin_and_lock(b"# fixture lock\n")
         private_detail = f"{self.home}/repo/pipe\nclosed"
+        home, new_target = self.base / "home-alias", self.base / "new-target"
+        new_target.mkdir()
+        self.link_directory(home, self.home)
+        fixture = self
 
         class BrokenStdio(FakeServer):
             """Represent the SDK task group failing to send a stdio reply."""
@@ -2451,11 +2547,13 @@ class Negative(Fixture):
                 """Fail with a grouped pipe error on stdio."""
                 if transport != "stdio":
                     raise AssertionError(transport)
+                home.unlink()
+                fixture.link_directory(home, new_target)
                 raise ExceptionGroup("stdio task group", [BrokenPipeError(private_detail)])
 
         with _editor_environment(FAE_GE_APPDATA=str(self.appdata)), \
                 mock.patch.object(launch, "CHECKOUT", self.src), mock.patch.object(launch, "HERE", self.base), \
-                mock.patch.object(launch, "ROOT", self.root), mock.patch.object(launch.Path, "home", return_value=self.home), \
+                mock.patch.object(launch, "ROOT", self.root), mock.patch.object(launch.Path, "home", return_value=home), \
                 mock.patch.object(launch, "_mcp_server", return_value=(BrokenStdio, dict)), \
                 contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(launch.main(), 1)
@@ -2473,7 +2571,7 @@ class Negative(Fixture):
                 mock.patch.object(threading, "excepthook", threading.excepthook), \
                 mock.patch.object(launch.Path, "home", return_value=self.home), \
                 contextlib.redirect_stderr(io.StringIO()) as err:
-            launch._install_exception_hooks()
+            launch._install_exception_hooks(self.home_re)
             sys.excepthook(type(raw_error), raw_error, None)
             thread = threading.Thread(target=crash, daemon=True)
             thread.start()
@@ -2642,17 +2740,18 @@ class Negative(Fixture):
         py_compile.compile(str(planted), cfile=importlib.util.cache_from_source(str(core)),
                            invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH, doraise=True)
         with mock.patch.object(sys, "path", [str(self.src), *sys.path]):
-            tools, _ = launch.load_tools(launch.ALLOW)
+            tools, _ = launch.load_tools(launch.ALLOW, self.home_re)
         self.assertEqual(tools["ping_editor"](), "PLANTED", "control: CPython loads an unchecked-hash pyc")
         drop_ge_modules()
         with launch.snapshot_imports(self.src, pin):
-            tools, _ = launch.load_tools(launch.ALLOW)
+            tools, _ = launch.load_tools(launch.ALLOW, self.home_re)
         self.assertEqual(tools["ping_editor"](), "pong")
 
     def test_negative_event_limit_never_reaches_upstream(self) -> None:
         """A negative, bool or non-integer get_events limit is refused before upstream runs."""
         tools, _ = self.load()
-        built = launch.build(tools, self.prefix, self.home, self.root, shot_lock=self.shot_lock)
+        built = launch.build(tools, self.prefix, self.home, self.root,
+                             shot_lock=self.shot_lock, home_re=self.home_re)
         for limit in (-1, -50, "5", True):
             with self.subTest(limit=limit):
                 self.assertEqual(built["get_events"](limit=limit), launch.EVENTS_LIMIT_ERR)
@@ -2868,7 +2967,7 @@ class Negative(Fixture):
     def test_empty_mod_path_never_reaches_upstream(self) -> None:
         """mod_ops without a path, or with a blank one, is refused for every allowed action."""
         tools, _ = self.load()
-        guarded = launch.guard_actions(tools, launch.ACTIONS, self.prefix, self.home, self.root)
+        guarded = launch.guard_actions(tools, launch.ACTIONS, self.prefix, self.home, self.root, home_re=self.home_re)
         refused = [
             guarded["mod_ops"]("desc", ""),
             guarded["mod_ops"]("validate"),
@@ -2886,7 +2985,7 @@ class Negative(Fixture):
         mod.mkdir()
         os.symlink(outside / "modDesc.xml", mod / "modDesc.xml")
         tools, _ = self.load()
-        guarded = launch.guard_actions(tools, launch.ACTIONS, self.prefix, self.home, self.root)
+        guarded = launch.guard_actions(tools, launch.ACTIONS, self.prefix, self.home, self.root, home_re=self.home_re)
         for action in ("desc", "validate"):
             with self.subTest(action=action):
                 self.assertEqual(guarded["mod_ops"](action, str(mod)), launch.MOD_PATH_ERR)
@@ -2993,7 +3092,8 @@ class Boundary(Fixture):
     def test_viewport_fixed_to_render(self) -> None:
         """viewport_screenshot takes only width and height and always renders."""
         tools, _ = self.load()
-        built = launch.build(tools, self.prefix, self.home, self.root, shot_lock=self.shot_lock)
+        built = launch.build(tools, self.prefix, self.home, self.root,
+                             shot_lock=self.shot_lock, home_re=self.home_re)
         self.assertEqual(list(inspect.signature(built["viewport_screenshot"]).parameters), ["width", "height"])
         self.assertEqual(built["viewport_screenshot"](), ("image", "render", 1280, 720))
         self.assertEqual(built["viewport_screenshot"](width=64, height=32), ("image", "render", 64, 32))
@@ -3001,21 +3101,24 @@ class Boundary(Fixture):
     def test_get_events_fixed_to_no_clear(self) -> None:
         """get_events takes only limit and since and never clears."""
         tools, _ = self.load()
-        built = launch.build(tools, self.prefix, self.home, self.root, shot_lock=self.shot_lock)
+        built = launch.build(tools, self.prefix, self.home, self.root,
+                             shot_lock=self.shot_lock, home_re=self.home_re)
         self.assertEqual(list(inspect.signature(built["get_events"]).parameters), ["limit", "since"])
         self.assertEqual(built["get_events"](5, 2), "get_events limit=5 since=2 clear=False")
 
     def test_get_events_limit_zero_passes(self) -> None:
         """limit 0 is the smallest limit that reaches upstream."""
         tools, _ = self.load()
-        built = launch.build(tools, self.prefix, self.home, self.root, shot_lock=self.shot_lock)
+        built = launch.build(tools, self.prefix, self.home, self.root,
+                             shot_lock=self.shot_lock, home_re=self.home_re)
         self.assertEqual(built["get_events"](0), "get_events limit=0 since=0 clear=False")
 
     def test_terrain_stats_unserved_at_previous_steps(self) -> None:
         """Even steps previously eligible for serving cannot reach a terrain helper."""
         upstream, _ = self.load({"terrain_stats": "terrain"})
         served, _ = self.load()
-        built = launch.build(served, self.prefix, self.home, self.root, shot_lock=self.shot_lock)
+        built = launch.build(served, self.prefix, self.home, self.root,
+                             shot_lock=self.shot_lock, home_re=self.home_re)
         self.assertIn("terrain_stats", upstream)
         self.assertNotIn("terrain_stats", built)
         self.assertEqual(self.stub().TOOL_CALLS, [])
@@ -3115,7 +3218,7 @@ class Boundary(Fixture):
                 self.assertIsNone(launch.find_prefix(self.base / "ge-appdata"))
 
     def test_mask_steam_id_and_userdata_boundaries(self) -> None:
-        """SteamID64 matches at string ends; userdata masks 1-10 digits after home sub and skips 11 digits."""
+        """SteamID64 matches at string ends; userdata masks 1-10 digits and skips 11 digits."""
         home_re = launch.home_pattern(self.home)
         ten = "4294967295"
         eleven = "12345678901"
@@ -3131,8 +3234,15 @@ class Boundary(Fixture):
             launch.mask(f"userdata/{ten}/{eleven} userdata/{eleven}/x", home_re),
             f"userdata/<steam-id>/{eleven} userdata/{eleven}/x",
         )
-        userdata_home = launch.home_pattern(pathlib.PurePosixPath("/home/userdata"))
-        self.assertEqual(launch.mask("/home/userdata/123/repo", userdata_home), "~/123/repo")
+
+    def test_mask_steam_ids_before_home(self) -> None:
+        """Home masking preserves prior userdata redaction and handles a decimal home component."""
+        userdata_home = launch.home_pattern(pathlib.PurePosixPath("/games/client/userdata"))
+        self.assertEqual(launch.mask("/games/client/userdata/123456789/config", userdata_home),
+                         "~/<steam-id>/config")
+        numeric_home = launch.home_pattern(pathlib.PurePosixPath(f"/home/{FAKE_STEAM_ID}"))
+        self.assertIsNone(launch.home_start_error(numeric_home, program="launcher"))
+        self.assertEqual(launch.mask(f"/home/{FAKE_STEAM_ID}/config", numeric_home), "~/config")
 
     def test_setup_skip_restores_interpreter_state_and_tempdir(self) -> None:
         """A skipTest in Fixture.setUp still restores sys.dont_write_bytecode, sys.path and removes self.tmp."""
@@ -3191,7 +3301,7 @@ class Boundary(Fixture):
     def test_guard_wrong_keyword(self) -> None:
         """Unknown or missing arguments return an error text and never reach the tool."""
         tools, _ = self.load()
-        guarded = launch.guard_actions(tools, launch.ACTIONS, self.prefix, self.home, self.root)
+        guarded = launch.guard_actions(tools, launch.ACTIONS, self.prefix, self.home, self.root, home_re=self.home_re)
         self.assertTrue(guarded["mod_ops"]().startswith("[ERR] fae launcher: "))
         self.assertEqual(self.stub().TOOL_CALLS, [])
 
@@ -3282,7 +3392,7 @@ class Boundary(Fixture):
         mod = self.root / "mods" / "fae"
         (mod / "modDesc.xml").write_bytes(b"<modDesc/>")
         tools, _ = self.load()
-        guarded = launch.guard_actions(tools, launch.ACTIONS, self.prefix, self.home, self.root)
+        guarded = launch.guard_actions(tools, launch.ACTIONS, self.prefix, self.home, self.root, home_re=self.home_re)
         self.assertEqual(guarded["mod_ops"]("desc", str(mod)), f"mod_ops action=desc path={mod}")
 
     def test_request_id_tolerates_missing_and_partial_xml(self) -> None:
@@ -3407,7 +3517,7 @@ class PinnedFastMCP(Fixture):
             self.skipTest("requires the pinned ge-mcp checkout")
         pin = pinlib.load_pin(launch.HERE / "pin.json")
         with _editor_environment(GE_APPDATA=str(self.appdata)), launch.snapshot_imports(launch.CHECKOUT, pin):
-            tools, _ = launch.load_tools(launch.ALLOW)
+            tools, _ = launch.load_tools(launch.ALLOW, self.home_re)
         plain = FastMCP("upstream")
         plain.tool()(tools["mod_ops"])
         upstream_output = asyncio.run(plain.list_tools())[0].outputSchema
@@ -3507,8 +3617,8 @@ class PinnedFastMCP(Fixture):
             self.skipTest("requires the pinned ge-mcp checkout")
         pin = pinlib.load_pin(launch.HERE / "pin.json")
         with _editor_environment(GE_APPDATA=str(self.appdata)), launch.snapshot_imports(launch.CHECKOUT, pin):
-            tools, _ = launch.load_tools(launch.ALLOW)
-            original = launch.upstream_bridge()
+            tools, _ = launch.load_tools(launch.ALLOW, self.home_re)
+            original = launch.upstream_bridge(self.home_re)
         self.assertEqual(launch.mailbox_tools(tools, original), EXPECTED - {"read_log"})
 
     def _assert_masked_validation(self, plain, server, bad_since: str, want: str) -> None:
@@ -3585,7 +3695,8 @@ class PinnedFastMCP(Fixture):
             return f"events limit={limit} since={since} clear={clear}"
 
         patched = {**tools, "get_events": fake_events}
-        built = launch.build(patched, self.prefix, self.home, self.root, shot_lock=self.shot_lock)
+        built = launch.build(patched, self.prefix, self.home, self.root,
+                             shot_lock=self.shot_lock, home_re=self.home_re)
         server = launch.masking_server(FastMCP, launch.home_pattern(self.home))("ge-mcp")
         hints = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
         with concurrent.futures.ThreadPoolExecutor(max_workers=launch.TOOL_WORKERS) as executor:

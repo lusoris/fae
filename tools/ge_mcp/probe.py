@@ -248,8 +248,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     """Print one JSON report; exit 0 ok, 1 not ok, 2 usage error."""
-    home = Path.home()
-    home_re = launch.home_pattern(home)
+    startup = launch.read_startup_home()
+    home_re = None if startup is None else startup[1]
     if error := launch.home_start_error(home_re, program="probe"):
         print(error, file=sys.stderr)
         return 2

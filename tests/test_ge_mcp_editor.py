@@ -550,15 +550,14 @@ class Start(Fixture):
 
     def assert_stalled_start_read(self, owner, name: str, reply, prior: int, refusal: str) -> None:
         """Advance the clock at the stalled read and reacquire the lock before releasing the worker."""
-        entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+        entered, release = threading.Event(), threading.Event()
         run, sleeper = Units(), Sleeper()
         future_type = concurrent.futures.Future
 
         def stalled(*_args):
             """Keep the worker inside the read until the fixture has checked the lock."""
             entered.set()
-            release.wait(timeout=5)
-            finished.set()
+            release.wait()
             return reply
 
         class DeadlineFuture(future_type):
@@ -573,22 +572,23 @@ class Start(Fixture):
                 sleeper.now = 2.0
                 raise concurrent.futures.TimeoutError()
 
-        futures = [future_type() for _ in range(prior)] + [DeadlineFuture()]
+        stalled_result = DeadlineFuture()
+        futures = [future_type() for _ in range(prior + 1)] + [stalled_result]
         with mock.patch.object(owner, name, side_effect=stalled), \
-                mock.patch.object(editor.concurrent.futures, "Future", side_effect=futures):
+                mock.patch.object(editor.launch.concurrent.futures, "Future", side_effect=futures):
             try:
                 result = self.main(["start", "--scene", str(self.scene), "--wait", "2"], run=run, sleep=sleeper)
                 self.assertEqual(result, (1, {"ok": False, "error": refusal}))
                 self.assertTrue(entered.is_set())
-                self.assertFalse(finished.is_set())
+                self.assertFalse(stalled_result.done())
                 with contextlib.ExitStack() as contender:
                     editor.hold_lifecycle(contender, self.runtime)
-                    self.assertFalse(finished.is_set())
+                    self.assertFalse(stalled_result.done())
                 self.assertEqual(run.calls, [])
             finally:
                 release.set()
                 if entered.is_set():
-                    self.assertTrue(finished.wait(timeout=2))
+                    self.assertEqual(future_type.result(stalled_result, timeout=3), reply)
 
     def test_stalled_pre_start_pin_times_out_and_releases_lock(self) -> None:
         """A stalled pin read refuses start without calling systemd."""
@@ -613,12 +613,94 @@ class Start(Fixture):
         future.result.side_effect = concurrent.futures.TimeoutError
         future.done.return_value = False
         run = Units()
-        with mock.patch.object(editor.concurrent.futures, "Future", return_value=future), \
+        with mock.patch.object(editor.launch.concurrent.futures, "Future",
+                               side_effect=[concurrent.futures.Future(), future]), \
                 mock.patch.object(pinlib, "load_pin", return_value=self.pin):
             result = self.main(["start", "--scene", str(self.scene), "--wait", "2"], run=run)
         self.assertEqual(result, (1, {"ok": False, "error":
                                      "reading the editor pin timed out after 2 s; pass a longer --wait"}))
         future.result.assert_called_once_with(timeout=2.0)
+        self.assertEqual(run.calls, [])
+
+    def test_stalled_home_resolution_respects_command_deadline(self) -> None:
+        """A stalled home read fails all four commands before any systemd call."""
+        for argv, budget in ((["start", "--scene", "x", "--wait", "2"], 2), (["install"], editor.DEFAULT_WAIT),
+                             (["stop"], editor.DEFAULT_WAIT), (["status"], editor.DEFAULT_WAIT)):
+            with self.subTest(command=argv[0]):
+                self._assert_stalled_home_resolution(argv, budget)
+
+    def _assert_stalled_home_resolution(self, argv: list[str], budget: int) -> None:
+        """Move the injected clock to the command deadline while the home worker is still stalled."""
+        run, sleeper = Units(), Sleeper()
+        entered, release = threading.Event(), threading.Event()
+        real = editor.launch.resolve_startup_home
+        pattern = real(self.home)
+        future_type = concurrent.futures.Future
+
+        def stalled(home):
+            """Keep the resolver stalled until cleanup explicitly releases it."""
+            self.assertIsNot(threading.current_thread(), threading.main_thread())
+            self.assertEqual(home, self.home)
+            entered.set()
+            release.wait()
+            return pattern
+
+        class DeadlineFuture(future_type):
+            """Expire the caller's wait at the injected deadline."""
+
+            def result(future, timeout=None):
+                """Verify the read budget before expiring it without releasing the worker."""
+                self.assertEqual(timeout, float(budget))
+                self.assertTrue(entered.wait(timeout=3))
+                sleeper.now = float(budget)
+                raise concurrent.futures.TimeoutError()
+
+        result = DeadlineFuture()
+        with mock.patch.object(editor.launch, "resolve_startup_home", side_effect=stalled), \
+                mock.patch.object(editor.launch.concurrent.futures, "Future", return_value=result):
+            try:
+                self.assertEqual(self.main(argv, run=run, sleep=sleeper), (
+                    1, {"ok": False, "error": f"resolving the home folder timed out after {budget} s"},
+                ))
+                self.assertEqual(run.calls, [])
+                self.assertFalse(result.done())
+            finally:
+                release.set()
+                if entered.is_set():
+                    self.assertIs(future_type.result(result, timeout=3), pattern)
+
+    def test_home_resolution_just_before_deadline_uses_original_budget(self) -> None:
+        """A home returned before the deadline proceeds with the remaining start budget."""
+        run, sleeper = Units(), Sleeper()
+        pattern = editor.launch.resolve_startup_home(self.home)
+
+        class CompletionFuture(concurrent.futures.Future):
+            """Expose the completed result just before the deadline on the injected clock."""
+
+            def result(future, timeout=None):
+                """Wait for the worker within the test watchdog, then advance the injected clock."""
+                self.assertEqual(timeout, 2.0)
+                value = super().result(timeout=3)
+                sleeper.now = math.nextafter(2.0, 0.0)
+                return value
+
+        with mock.patch.object(editor.launch, "resolve_startup_home", return_value=pattern) as resolve, \
+                mock.patch.object(editor.launch.concurrent.futures, "Future", return_value=CompletionFuture()), \
+                mock.patch.object(editor, "dispatch", return_value={}) as dispatch:
+            self.assertEqual(self.main(["start", "--scene", "x", "--wait", "2"], run=run, sleep=sleeper),
+                             (0, {"ok": True}))
+        args, ctx, deadline = dispatch.call_args.args
+        self.assertEqual(args.command, "start")
+        self.assertEqual(ctx["home"], self.home)
+        self.assertEqual(deadline, 2.0)
+        self.assertEqual(sleeper.now, math.nextafter(deadline, 0.0))
+        resolve.assert_called_once_with(self.home)
+
+    def test_unresolved_home_refuses_before_systemd(self) -> None:
+        """Strict home resolution refuses a missing path before dispatch."""
+        run = Units()
+        self.assertEqual(self.main(["status"], home=self.home / "missing", run=run),
+                         (1, {"ok": False, "error": "could not resolve the home folder"}))
         self.assertEqual(run.calls, [])
 
     def test_unit_argv_and_fresh_armed_line(self) -> None:
@@ -1080,16 +1162,34 @@ class Wait(Fixture):
         self.assertEqual(caught.exception.code, 2)
 
     def test_invalid_wait_masks_home_in_usage_error(self) -> None:
-        """A subparser error keeps its usage and exit status while masking the supplied home path."""
+        """Invalid wait, subcommand and option values cannot echo a home with a newline."""
+        home = self.home / "private\nuser"
+        token = f"{home}\nx"
+        cases = (
+            (["start", "--scene", "x", "--wait", token], "usage: editor.py start",
+             "editor.py start: error: argument --wait: --wait must be a whole number of seconds"),
+            ([token], "usage: editor.py ", "editor.py: error: argument command: invalid choice: '<value>' "
+             "(choose from 'install', 'start', 'stop', 'status')"),
+            (["status", token], "usage: editor.py ", "editor.py: error: unrecognized arguments: <value>"),
+        )
+        for argv, usage, diagnostic in cases:
+            with self.subTest(argv=argv):
+                self._assert_value_free_usage(argv, home, usage, diagnostic)
+
+    def _assert_value_free_usage(self, argv: list[str], home: pathlib.Path, usage: str, diagnostic: str) -> None:
+        """Check exact diagnostic text and ensure parse errors never resolve the home or call systemd."""
         err, run = io.StringIO(), Units()
-        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as caught:
-            editor.main(["start", "--scene", str(self.scene), "--wait", f"{self.home}/x"],
-                        environ=self.env, root=self.root, run=run, home=self.home, runtime=self.runtime)
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as caught, \
+                mock.patch.object(editor.launch, "resolve_startup_home") as resolve:
+            editor.main(argv, environ=self.env, root=self.root, run=run, home=home, runtime=self.runtime)
         self.assertEqual(caught.exception.code, 2)
-        self.assertTrue(err.getvalue().startswith("usage: editor.py start"))
-        self.assertIn("invalid int value: '~/x'", err.getvalue())
-        self.assertNotIn(str(self.home), err.getvalue())
+        self.assertTrue(err.getvalue().startswith(usage))
+        self.assertEqual(err.getvalue().splitlines()[-1], diagnostic)
+        self.assertNotIn(str(home.parent), err.getvalue())
+        self.assertNotIn("private", err.getvalue())
+        self.assertNotIn("user", err.getvalue())
         self.assertEqual(run.calls, [])
+        resolve.assert_not_called()
 
     def test_wait_upper_bound_and_overflow_are_usage_errors(self) -> None:
         """--wait MAX_WAIT is accepted; MAX_WAIT + 1 and 1 followed by 400 zeros exit 2 without touching the unit."""
@@ -1761,7 +1861,7 @@ class FailedStart(Fixture):
                "clock": sleeper.clock, "home": self.home, "runtime": self.runtime}
         with mock.patch.object(editor.shutil, "which", side_effect=WHICH.get), \
                 self.assertRaises(editor.Terminated) as caught:
-            editor.dispatch(args, ctx)
+            editor.dispatch(args, ctx, sleeper.clock() + args.wait)
         self.assertEqual(signal.getsignal(signal.SIGTERM), before)
         self.assertIsInstance(caught.exception.__cause__, KeyboardInterrupt)
         self.assertEqual(caught.exception.outcome, f"{editor.UNIT} stopped")
@@ -1923,6 +2023,7 @@ class Failures(Fixture):
     def test_masks_non_ascii_and_wine_home_before_json(self) -> None:
         """main masks the report before JSON encoding, so non-ASCII and Wine backslash home paths become ~."""
         home = self.base / "home" / "renée"
+        home.mkdir()
         wine_home = "Z:" + str(home).replace("/", "\\") + "\\repo\\s.i3d"
         linux_home = f"{home}/repo/s.i3d"
 

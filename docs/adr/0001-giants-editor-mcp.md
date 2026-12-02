@@ -130,23 +130,26 @@ project-scoped stdio tooling, read-only by default:
    one mailbox lock. It withholds the result for blank, foreign or changed
    scenes. Event and log history use their own verified scene checkpoint.
    Tools that read saved files also require the resolved path to be inside fae.
-7. **Home folder masked in results.** The launcher replaces the host home
-   folder with `~` in every text result and every error text before it
-   leaves the server, in its Linux form and in its Wine drive form (`Z:` with
-   either slash), and any Steam id with `<steam-id>`. Home path components
-   are compared after Unicode NFD normalization and case folding. On every
-   platform, the launcher and probe allow only ASCII letters, digits, `.`,
-   `_`, `-` and space in the non-anchor components of the logical and
-   resolved home paths. Startup also fails when either path contains the
-   case-insensitive `steam/userdata` component sequence or resolving the
-   physical path raises an error. The refusal describes the rule without
-   exposing the path.
-   Non-ASCII homes are refused because the masker cannot cover every
-   escaped or normalised spelling. The masker is the second barrier. Exception
+7. **Home folder masked in results.** The launcher and probe resolve the
+   home once at startup with strict resolution and a deadline. The logical
+   and resolved paths must be absolute with a component beyond the root,
+   must use only ASCII letters, digits, `.`, `_`, `-` and space in path
+   components, and must not contain a `userdata` folder, ignoring case.
+   The refusal names the rule without exposing the path. Non-ASCII homes
+   are refused because the masker cannot cover every escaped or normalised
+   spelling (`test_home_start_refuses_disallowed_components`,
+   `test_home_start_refuses_userdata`, `test_home_start_refuses_symlink_loop`).
+   The masker is the second barrier. It masks Steam IDs before replacing the
+   startup home spellings with `~` in Linux, Windows and Wine forms, comparing
+   path components after Unicode NFD normalisation and case folding
+   (`test_mask_steam_ids_before_home`,
+   `test_home_start_accepts_and_masks_unc_child`). Tool results, logs and
+   exceptions reuse that pattern after a home symlink retarget. Exception
    arguments, OS error filenames and logging string arguments are masked
-   before formatting, and the launcher masks the resulting text again.
-   Uncaught launcher and background-thread exceptions also pass through
-   the masking diagnostic.
+   before formatting, and rendered text is masked again. Uncaught launcher
+   and background-thread exceptions use the startup pattern once it exists
+   (`test_tool_error_masks_physical_home_after_symlink_retarget`,
+   `test_uncaught_process_and_daemon_thread_errors_are_masked`).
 8. **Scene paths converted for the Linux host.** Under Proton the editor
    reports the open scene as a Windows path (`getSceneFilename()`), which
    upstream passes to the host file system unchanged. The launcher

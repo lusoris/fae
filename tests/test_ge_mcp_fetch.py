@@ -131,15 +131,23 @@ def require_subprocess_imports(nodes: tuple[ast.AST, ...]) -> None:
 
 
 def implicit_subprocess_environments(source: str) -> list[int]:
-    """Return call lines missing explicit env after checking the import form."""
+    """Require direct subprocess calls and return call lines missing an explicit env."""
     nodes = tuple(ast.walk(ast.parse(source)))
     require_subprocess_imports(nodes)
-    return sorted(
-        call.lineno for call in nodes
-        if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
-        and isinstance(call.func.value, ast.Name) and call.func.value.id == "subprocess"
-        and call.func.attr in {"run", "Popen"} and all(keyword.arg != "env" for keyword in call.keywords)
+    calls = {node.func: node for node in nodes if isinstance(node, ast.Call)}
+    spawn_methods = {"run", "Popen", "call", "check_call", "check_output"}
+    spawners = (
+        node for node in nodes if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+        and node.value.id == "subprocess" and node.attr in spawn_methods
     )
+    missing_env = []
+    for spawner in spawners:
+        if spawner not in calls:
+            raise AssertionError(f"line {spawner.lineno}: subprocess.{spawner.attr} must be called directly")
+        call = calls[spawner]
+        if all(keyword.arg != "env" for keyword in call.keywords):
+            missing_env.append(call.lineno)
+    return sorted(missing_env)
 
 
 class Fixture(unittest.TestCase):
@@ -682,11 +690,14 @@ class ProbeSession(unittest.TestCase):
 
     def test_main_masks_the_echoed_arguments(self) -> None:
         """--args echoed in the report is masked like problems and result_text, Wine form and int SteamID64 included."""
-        home = pathlib.Path("/home/planted-user")
+        tmp = tempfile.TemporaryDirectory(prefix="planted-user-")
+        self.addCleanup(tmp.cleanup)
+        home = pathlib.Path(tmp.name)
         steam = "7656119" + "0123456789"
         steam_int = 76561197960287930
+        wine_path = "Z:" + str(home).replace("/", "\\") + r"\y.i3d"
         args = json.dumps({
-            "path": f"{home}/x.i3d", "id": steam, "int_id": steam_int, "wine": r"Z:\home\planted-user\y.i3d",
+            "path": f"{home}/x.i3d", "id": steam, "int_id": steam_int, "wine": wine_path,
             "list": [f"{home}/a"], f"{home}/key": {"deep": f"{home}/b"},
         })
         client, _ = fake_client([tool(name) for name in ALLOW])
@@ -1364,6 +1375,15 @@ class Boundary(Fixture):
                 with self.assertRaises(AssertionError) as caught:
                     implicit_subprocess_environments(source)
                 self.assertEqual(str(caught.exception), "line 1: subprocess must be imported as 'import subprocess'")
+
+    def test_subprocess_environment_guard_refuses_planted_references(self) -> None:
+        """Refuse an alias assignment and a subprocess function passed as an argument."""
+        for source, line in (("import subprocess\nrun_child = subprocess.run\nrun_child([])\n", 2),
+                             ("import subprocess\n\nsubmit(subprocess.run, [])\n", 3)):
+            with self.subTest(source=source):
+                with self.assertRaises(AssertionError) as caught:
+                    implicit_subprocess_environments(source)
+                self.assertEqual(str(caught.exception), f"line {line}: subprocess.run must be called directly")
 
     def test_venv_reused_only_when_complete(self) -> None:
         """Create in an empty directory and reuse a complete venv."""

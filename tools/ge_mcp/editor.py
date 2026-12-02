@@ -42,7 +42,6 @@ file or systemctl call, 2 on a usage error, 143 on SIGTERM during start.
 from __future__ import annotations
 
 import argparse
-import concurrent.futures
 import contextlib
 import functools
 import importlib.util
@@ -60,7 +59,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
-from typing import BinaryIO, TypeVar
+from typing import BinaryIO
 
 HERE = Path(__file__).resolve().parent
 ROOT = Path(__file__).resolve().parents[2]
@@ -123,6 +122,7 @@ _FETCH = importlib.util.spec_from_file_location("ge_mcp_fetch", HERE / "fetch.py
 fetch = importlib.util.module_from_spec(_FETCH)
 _FETCH.loader.exec_module(fetch)
 launch = fetch.load_sibling("launch")
+_read_before = launch._read_before
 pinlib = fetch.pinlib
 Runner = fetch.Runner
 
@@ -506,34 +506,6 @@ def last_armed_line(log: Path) -> str | None:
     return last
 
 
-_ReadResult = TypeVar("_ReadResult")
-
-
-def _read_before(
-    read: Callable[[], _ReadResult], deadline: float, clock: Callable[[], float], name: str
-) -> _ReadResult | None:
-    """Return a filesystem read's result only before the deadline, allowing cleanup if it stalls."""
-    result: concurrent.futures.Future[_ReadResult] = concurrent.futures.Future()
-
-    def worker() -> None:
-        """Publish the result or raise the read failure on the lifecycle thread."""
-        try:
-            result.set_result(read())
-        except BaseException as exc:
-            result.set_exception(exc)
-
-    if clock() >= deadline:
-        return None
-    threading.Thread(target=worker, daemon=True, name=name).start()
-    try:
-        value = result.result(timeout=max(0.0, deadline - clock()))
-    except (TimeoutError, concurrent.futures.TimeoutError):
-        if not result.done():
-            return None
-        value = result.result(timeout=0)
-    return value if clock() < deadline else None
-
-
 def wait_armed(
     log: Path, wait_s: int, ctx: Mapping[str, object], query: Callable[[], str], deadline: float | None = None
 ) -> str:
@@ -721,43 +693,67 @@ def cmd_status(environ: Mapping[str, str], root: Path, run: Runner, pin: dict) -
     }
 
 
+WAIT_TYPE_ERROR = "--wait must be a whole number of seconds"
+WAIT_MIN_ERROR = f"--wait must be at least {POLL_S} s"
+WAIT_MAX_ERROR = f"--wait must be at most {MAX_WAIT} s"
+
+
 class _MaskedArgumentParser(argparse.ArgumentParser):
     """Keep normal usage formatting and mask argument details on exit."""
 
-    def __init__(self, *args, home_re: launch.HomePattern, **kwargs) -> None:
-        """Use the same home pattern as runtime reports."""
+    def __init__(self, *args, values: tuple[str, ...], **kwargs) -> None:
+        """Retain the input tokens for value-free usage errors, including errors from subparsers."""
         super().__init__(*args, **kwargs)
-        self.home_re = home_re
+        self.values = values
+
+    def error(self, message: str) -> None:
+        """Redact raw and argparse repr spellings of every supplied token."""
+        # These messages are fixed text without an argv value.
+        if message in (f"argument --wait: {WAIT_TYPE_ERROR}", WAIT_MIN_ERROR, WAIT_MAX_ERROR):
+            super().error(message)
+        forms = {form for value in self.values for form in (value, repr(value)[1:-1]) if form}
+        if forms:
+            # Match longer forms first, in one pass so a token cannot rewrite <value>.
+            pattern = "|".join(re.escape(form) for form in sorted(forms, key=len, reverse=True))
+            message = re.sub(pattern, "<value>", message)
+        super().error(message)
 
     def exit(self, status: int = 0, message: str | None = None) -> None:
-        """Redact the diagnostic that argparse sends to stderr."""
-        super().exit(status, launch.mask(message, self.home_re) if message is not None else None)
+        """Mask the final usage diagnostic with the logical home, without filesystem reads."""
+        super().exit(status, launch.mask(message, launch._diagnostic_home()) if message is not None else None)
 
 
-def parse_args(argv: list[str] | None, home_re: launch.HomePattern | None = None) -> argparse.Namespace:
+def _wait_seconds(value: str) -> int:
+    """Parse an integer wait without reflecting the supplied string on failure."""
+    try:
+        return int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(WAIT_TYPE_ERROR) from None
+
+
+def parse_args(argv: list[str] | None) -> argparse.Namespace:
     """Parse the install, start, stop and status commands; exit 2 on a usage error."""
-    if home_re is None:
-        home_re = launch.home_pattern(Path.home())
-    parser_type = functools.partial(_MaskedArgumentParser, home_re=home_re)
+    values = tuple(sys.argv[1:] if argv is None else argv)
+    parser_type = functools.partial(_MaskedArgumentParser, values=values)
     parser = parser_type(prog="editor.py", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True, parser_class=parser_type)
     sub.add_parser("install", help="copy the pinned poller and the autoload wrapper into AppData/scripts")
     start = sub.add_parser("start", help="start the editor unit with a fae-owned scene")
     start.add_argument("--scene", required=True, help=".i3d file inside this checkout")
     start.add_argument("--restart", action="store_true", help="stop a running editor unit first")
-    start.add_argument("--wait", type=int, default=DEFAULT_WAIT, help="seconds to wait for the armed poller")
+    start.add_argument("--wait", type=_wait_seconds, default=DEFAULT_WAIT, help="seconds to wait for the armed poller")
     sub.add_parser("stop", help="stop the editor unit")
     sub.add_parser("status", help="report unit, scripts and the last armed line")
-    args = parser.parse_args(argv)
+    args = parser.parse_args(values)
     wait = getattr(args, "wait", POLL_S)
     if wait < POLL_S:
-        parser.error(f"--wait must be at least {POLL_S} s")
+        parser.error(WAIT_MIN_ERROR)
     if wait > MAX_WAIT:
-        parser.error(f"--wait must be at most {MAX_WAIT} s")
+        parser.error(WAIT_MAX_ERROR)
     return args
 
 
-def dispatch(args: argparse.Namespace, ctx: Mapping[str, object]) -> dict:
+def dispatch(args: argparse.Namespace, ctx: Mapping[str, object], deadline: float) -> dict:
     """Run one subcommand; every refusal raises EditorError.
 
     install, start and stop hold the lifecycle lock for the whole command
@@ -772,7 +768,6 @@ def dispatch(args: argparse.Namespace, ctx: Mapping[str, object]) -> dict:
         pin_path = root / "tools" / "ge_mcp" / "pin.json"
         if args.command == "start":
             clock = ctx["clock"]
-            deadline = clock() + args.wait
             pin = _read_before(functools.partial(pinlib.load_pin, pin_path), deadline, clock, "ge-mcp-editor-pin")
             if pin is None:
                 raise EditorError(f"reading the editor pin timed out after {args.wait} s; pass a longer --wait")
@@ -794,13 +789,23 @@ def main(
     runtime: Path | None = None,
 ) -> int:
     """Parse, run one subcommand, print one masked JSON report."""
-    home = Path.home() if home is None else home
-    home_re = launch.home_pattern(home)
-    args = parse_args(argv, home_re)
+    args = parse_args(argv)
+    wait = args.wait if args.command == "start" else DEFAULT_WAIT
+    deadline = clock() + wait
+    resolve = functools.partial(launch.resolve_startup_home, home)
+    try:
+        startup = _read_before(resolve, deadline, clock, "ge-mcp-editor-home")
+    except (OSError, RuntimeError):
+        return _home_refusal("could not resolve the home folder")
+    if startup is None:
+        return _home_refusal(f"resolving the home folder timed out after {wait} s")
+    home, home_re = startup
+    if not home_re.resolved:
+        return _home_refusal("could not resolve the home folder")
     ctx = {"environ": os.environ if environ is None else environ, "root": root, "run": run, "sleep": sleep,
            "clock": clock, "home": home, "runtime": runtime}
     try:
-        report, rc = {"ok": True, **dispatch(args, ctx)}, 0
+        report, rc = {"ok": True, **dispatch(args, ctx, deadline)}, 0
     except (EditorError, pinlib.PinError, fetch.FetchError, OSError) as exc:
         report, rc = {"ok": False, "error": str(exc)}, 1
     except Terminated as exc:
@@ -808,6 +813,12 @@ def main(
     masked = launch.mask_json(report, home_re)
     print(json.dumps(masked, indent=2, sort_keys=True))
     return rc
+
+
+def _home_refusal(error: str) -> int:
+    """Report a fixed diagnostic before there is a resolved home pattern."""
+    print(json.dumps({"ok": False, "error": error}, indent=2, sort_keys=True))
+    return 1
 
 
 if __name__ == "__main__":
