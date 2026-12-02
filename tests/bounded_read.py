@@ -4,12 +4,27 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import pathlib
+import stat
 import threading
 
 DEFAULT_DEADLINE_S = 10.0
 DEFAULT_MAX_BYTES = 1024 * 1024
+
+
+def _read_regular_file(path: pathlib.Path, limit: int) -> bytes:
+    """Read up to limit bytes from a regular file, owning the descriptor until cleanup."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(path, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, "expected a regular file", path)
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            return handle.read(limit)
+    finally:
+        os.close(fd)
 
 
 def read_text_within(
@@ -21,13 +36,12 @@ def read_text_within(
     if max_bytes < 0:
         raise ValueError(f"max_bytes must be non-negative, got {max_bytes}")
     result: dict[str, bytes] = {}
-    errors: list[OSError] = []
+    errors: list[Exception] = []
 
     def read() -> None:
         try:
-            with path.open("rb") as handle:
-                result["data"] = handle.read(max_bytes + 1)
-        except OSError as error:
+            result["data"] = _read_regular_file(path, max_bytes + 1)
+        except Exception as error:
             errors.append(error)
 
     reader = threading.Thread(target=read, name=f"read {path.name}", daemon=True)
