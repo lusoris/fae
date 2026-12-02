@@ -1225,6 +1225,29 @@ class WorkflowPinTest(unittest.TestCase):
         baseline, scaled = samples
         self.assertLessEqual(scaled, 6 * baseline, f"4x step-walk CPU ratio {scaled / baseline:.2f}")
 
+    def _rejected_step_walk_cpu_min(self, count: int) -> float:
+        """Time the rejected walk with pin validation done once before timing."""
+        text = "- uses: actions/checkout@v7\n" * count
+        root = yaml.compose(text, Loader=_PinLoader)
+        expected = [f"bad.yml:{line}: actions/checkout@v7 is not pinned to a full commit id"
+                    for line in range(1, count + 1)]
+        checked = {step: _mapping_faults(text, step, None, set()) for step in root.value}
+
+        def cached_faults(_text, step, _complex_key, _complex_faults):
+            """Return the pin faults already computed for this mapping."""
+            return checked[step]
+
+        with mock.patch(f"{__name__}._mapping_faults", new=cached_faults):
+            return self._thread_cpu_min(
+                lambda: [_walk_uses(text, root, "bad.yml") for _ in range(4)], [(expected, count)] * 4,
+            )
+
+    def test_rejected_step_walk_growth(self) -> None:
+        """Bound walk growth when every step contributes a pin fault."""
+        baseline = self._rejected_step_walk_cpu_min(512)
+        scaled = self._rejected_step_walk_cpu_min(2048)
+        self.assertLessEqual(scaled, 6 * baseline, f"4x rejected step-walk CPU ratio {scaled / baseline:.2f}")
+
     def _escaped_scalar_cpu_min(self, scale: int) -> float:
         """Time the original escaped value and continued escaped value at the requested scale."""
         pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
