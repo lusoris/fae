@@ -214,7 +214,7 @@ class NoStateAfterRun(Units):
 
 
 class _UnexpectedSigterm(BaseException):
-    """Raised by the test-owned SIGTERM handler when _sigterm_guard is not active."""
+    """Raised if the caller's SIGTERM handler is invoked during start."""
 
 
 class SigtermOnCleanup(Units):
@@ -1250,6 +1250,39 @@ class FailedStart(Fixture):
         self.assertEqual(run.heads()[-2:], ["systemctl --user stop", "systemctl --user is-active"])
         self.assertFalse(run.active)
 
+    def test_final_active_reply_past_deadline_still_stops_the_unit(self) -> None:
+        """A late active response cannot turn a timed-out start into success."""
+        self.install()
+        run = Units()
+        sleeper = Sleeper()
+        active_queries = 0
+
+        def late_reply(argv, cwd, timeout):
+            """Let the final successful readiness query consume the rest of the wait."""
+            nonlocal active_queries
+            result = run(argv, cwd, timeout)
+            if argv[:3] == ["systemctl", "--user", "is-active"] and run.active:
+                active_queries += 1
+                if active_queries == 2:
+                    sleeper.now += timeout + 1
+            return result
+
+        def armed(_log, _wait, _ctx, query, *, deadline):
+            """Return the armed line after the first successful readiness query."""
+            self.assertGreater(deadline, sleeper.now)
+            self.assertEqual(query(), "active")
+            return NEW_ARMED
+
+        with mock.patch.object(editor, "wait_armed", side_effect=armed):
+            rc, report = self.start(late_reply, sleeper)
+        self.assertEqual(rc, 1)
+        self.assertEqual(
+            report["error"],
+            f"the --wait budget ran out during the unit state query; pass a longer --wait; {editor.UNIT} stopped",
+        )
+        self.assertIn("systemctl --user stop", run.heads())
+        self.assertFalse(run.active)
+
     def test_stopped_loop_stops_the_unit(self) -> None:
         """An armed line with the loop stopped stops the unit."""
         self.install()
@@ -1488,6 +1521,32 @@ class FailedStart(Fixture):
         self.assertIsNotNone(run.signal_index)
         self.assertEqual(run.heads()[run.signal_index + 1:], ["systemctl --user stop", "systemctl --user is-active"])
         self.assertFalse(run.active)
+
+    def test_sigint_during_cleanup_is_deferred_until_the_stop(self) -> None:
+        """Deliver a second Ctrl-C during is-active and observe stop before the interrupt propagates."""
+        self.install()
+        run = Units()
+        received_at = []
+        prior = (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM))
+
+        def interrupt() -> None:
+            """Start cleanup with one Ctrl-C while waiting for the armed line."""
+            raise KeyboardInterrupt
+
+        def interrupt_cleanup(argv, cwd, timeout):
+            """Deliver a second SIGINT from the cleanup probe before its active reply."""
+            answer = run(argv, cwd, timeout)
+            if run.active and not received_at and argv[:3] == ["systemctl", "--user", "is-active"]:
+                received_at.append(len(run.calls))
+                signal.raise_signal(signal.SIGINT)
+            return answer
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.start(interrupt_cleanup, Sleeper(then=interrupt))
+        self.assertEqual(len(received_at), 1)
+        self.assertEqual(run.heads()[received_at[0]:], ["systemctl --user stop", "systemctl --user is-active"])
+        self.assertFalse(run.active)
+        self.assertEqual((signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)), prior)
 
     def test_sigterm_during_interrupt_cleanup_chains_terminated(self) -> None:
         """SIGTERM during Ctrl-C cleanup stops the unit and raises Terminated chained from KeyboardInterrupt."""
@@ -1792,7 +1851,7 @@ class SymlinkHomeMask(Fixture):
         plain.mkdir(parents=True)
         plain_re = editor.launch.home_pattern(plain)
         pure_re = editor.launch.home_pattern(pathlib.PurePosixPath(str(plain)))
-        self.assertEqual(plain_re.pattern, pure_re.pattern)
+        self.assertEqual(plain_re.alternatives, pure_re.alternatives)
         existing = (
             f"{plain}/repo/a.i3d",
             "Z:" + str(plain).replace("/", "\\") + "\\repo",
@@ -1814,7 +1873,7 @@ class SymlinkHomeMask(Fixture):
             with self.subTest(exc=type(exc).__name__):
                 with mock.patch.object(editor.launch.os.path, "realpath", side_effect=exc):
                     home_re = editor.launch.home_pattern(link)
-                self.assertEqual(home_re.pattern, pure_re.pattern)
+                self.assertEqual(home_re.alternatives, pure_re.alternatives)
                 self.assertEqual(editor.launch.mask(f"{link}/x.i3d", home_re), "~/x.i3d")
                 self.assertEqual(editor.launch.mask(f"{real}/x.i3d", home_re), f"{real}/x.i3d")
 

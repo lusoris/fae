@@ -795,10 +795,34 @@ class Positive(Fixture):
         self.assertEqual(launch.mask("account [U:1:104691] active.", home_re), "account <steam-id> active.")
 
     def test_mask_unicode_home_in_logs_and_tool_results(self) -> None:
-        """Mask composed and decomposed home paths while retaining a different accented name."""
-        pattern = launch.home_pattern(pathlib.PurePosixPath("/Users/José"))
-        raw = "/Users/José/a /Users/Jose\u0301/b /Users/Jose\u0300/c /Users/Jose\u0301\u0300/d"
-        expected = "~/a ~/b /Users/Jose\u0300/c /Users/Jose\u0301\u0300/d"
+        """Mask mixed canonical forms and reordered marks through both public emission paths."""
+        cases = (
+            ("/Users/RenéeÉ", "/Users/RenéeÉ/a /Users/Rene\u0301eE\u0301/b /Users/Rene\u0301eÉ/map",
+             "~/a ~/b ~/map"),
+            ("/Users/RenéeÉ", "z:\\uSERS\\RENE\u0301EE\u0301\\map /Users/RenèeÉ/keep",
+             "~\\map /Users/RenèeÉ/keep"),
+            ("/Users/A\u0323\u0301", "/Users/A\u0301\u0323/map /Users/A\u0301\u0327/keep",
+             "~/map /Users/A\u0301\u0327/keep"),
+            ("/Users/José", "/Users/Jose\u0300/c /Users/Jose\u0301\u0300/d",
+             "/Users/Jose\u0300/c /Users/Jose\u0301\u0300/d"),
+        )
+        for home, raw, expected in cases:
+            with self.subTest(home=home, raw=raw):
+                self._assert_masked_log_and_result(pathlib.PurePosixPath(home), raw, expected)
+
+    def test_mask_longer_home_alternative_in_logs_and_tool_results(self) -> None:
+        """Use the longest logical or physical match without leaving its trailing component."""
+        for index, (logical, physical) in enumerate((("Renée", "Renée-data"), ("Renée-data", "Renée"))):
+            folder = self.base / str(index)
+            path = folder / physical
+            path.mkdir(parents=True)
+            link = folder / logical
+            self.link_directory(link, path)
+            self._assert_masked_log_and_result(link, f"{folder}/Rene\u0301e-data/map", "~/map")
+
+    def _assert_masked_log_and_result(self, home, raw: str, expected: str) -> None:
+        """Pass the same input through a logging handler and the tool-result wrapper."""
+        pattern = launch.home_pattern(home)
         stream = io.StringIO()
         handler = logging.StreamHandler(stream)
         handler.addFilter(launch.MaskLog(pattern))
@@ -1028,6 +1052,7 @@ class Positive(Fixture):
         with mock.patch.dict(sys.modules, mods), _editor_environment(**env), \
                 mock.patch.object(launch, "CHECKOUT", self.src), mock.patch.object(launch, "HERE", self.base), \
                 mock.patch.object(launch, "ROOT", self.root), \
+                mock.patch.object(sys, "prefix", str(fetch.venv_dir(self.root))), \
                 mock.patch.object(launch.Path, "home", return_value=self.home):
             self.assertEqual(launch.main(), 0)
         self.assertTrue(self.dependency_sync().is_file())
@@ -1265,6 +1290,52 @@ raise AssertionError("watchdog returned with a live worker")
                     exit_process.assert_not_called()
                 else:
                     exit_process.assert_called_once_with(2)
+
+    def test_watchdog_observes_joiner_completion_and_flushes_stuck_worker_diagnostic(self) -> None:
+        """Release one worker during the flush and observe a single forced exit for a still-blocked worker."""
+        for finishes_during_flush in (True, False):
+            with self.subTest(finishes_during_flush=finishes_during_flush):
+                self._check_watchdog_worker(finishes_during_flush)
+
+    def _check_watchdog_worker(self, finishes_during_flush: bool) -> None:
+        """Use events for worker entry, release, join and diagnostic emission."""
+        shutdown = launch.Shutdown(clock=lambda: 0.0)
+        shutdown.deadline = 5.0
+        entered, release, flushed = threading.Event(), threading.Event(), threading.Event()
+        err = io.StringIO()
+
+        def worker() -> None:
+            """Stay in the pool until the flusher or test releases us."""
+            entered.set()
+            release.wait(10.0)
+
+        def flush() -> None:
+            """Run the real diagnostic after optional worker release while the watchdog waits."""
+            if finishes_during_flush:
+                release.set()
+                if not shutdown.workers_finished.wait(4.0):
+                    return
+            launch.Shutdown._flush()
+            flushed.set()
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            task = executor.submit(worker)
+            try:
+                self.assertTrue(entered.wait(5.0))
+                with mock.patch.object(launch, "SHUTDOWN_FLUSH_S", 5.0), \
+                        mock.patch.object(shutdown, "_flush", side_effect=flush), \
+                        mock.patch.object(launch.os, "_exit") as exit_process, contextlib.redirect_stderr(err):
+                    shutdown.join(executor)
+                    self.assertTrue(flushed.is_set())
+                    if finishes_during_flush:
+                        exit_process.assert_not_called()
+                    else:
+                        self.assertFalse(task.done())
+                        shutdown._force_exit(5.0)
+                        exit_process.assert_called_once_with(2)
+            finally:
+                release.set()
+        self.assertEqual(err.getvalue(), "ge-mcp launch: transport or workers still running at the watchdog flush target\n")
 
     def test_shutdown_interrupts_pinned_mailbox_and_joins_worker(self) -> None:
         """An unanswered 600-second pinned reply releases the mailbox before shutdown returns."""
@@ -1839,7 +1910,7 @@ class Negative(Fixture):
                         contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                     rc = launch.main()
                 stderr = err.getvalue()
-                self.assertEqual((rc, out.getvalue(), stderr), (2, "", want_err))
+                self.assertEqual((rc, out.getvalue(), stderr), (1, "", want_err))
                 self.assertNotIn("Traceback", stderr)
                 self.assertNotIn(str(self.home), stderr)
 
@@ -2029,10 +2100,103 @@ class Negative(Fixture):
         with _editor_environment(FAE_GE_APPDATA=str(self.appdata)), \
                 mock.patch.object(launch, "CHECKOUT", self.src), mock.patch.object(launch, "HERE", self.base), \
                 mock.patch.object(launch, "ROOT", self.root), \
+                mock.patch.object(sys, "prefix", str(fetch.venv_dir(self.root))), \
                 mock.patch.object(launch, "_set_editor_env", side_effect=AssertionError("launcher reached startup")), \
                 contextlib.redirect_stderr(io.StringIO()) as err:
-            self.assertEqual(launch.main(), 2)
-        self.assertIn("no matching sync receipt", err.getvalue())
+            self.assertEqual(launch.main(), 1)
+        self.assertEqual(err.getvalue(),
+                         "ge-mcp launch: ge-mcp venv has no matching sync receipt; run tools/ge_mcp/fetch.py\n")
+
+    def test_main_refuses_a_prefix_outside_the_cache_venv(self) -> None:
+        """A valid checkout and receipt cannot authorize a different interpreter prefix."""
+        self.write_launch_pin_and_lock(b"# baseline fixture lock\n")
+        self.dependency_sync()
+        expected = "ge-mcp launcher must run inside the cache venv; use the interpreter under .cache/ge-mcp/venv"
+        with _editor_environment(FAE_GE_APPDATA=str(self.appdata)), \
+                mock.patch.object(launch, "CHECKOUT", self.src), mock.patch.object(launch, "HERE", self.base), \
+                mock.patch.object(launch, "ROOT", self.root), mock.patch.object(sys, "prefix", str(self.base)), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            with contextlib.ExitStack() as lifetime, self.assertRaises(launch.LaunchError) as caught:
+                launch._mcp_server(lifetime)
+            self.assertEqual(str(caught.exception), expected)
+            self.assertEqual(launch.main(), 1)
+        self.assertEqual(err.getvalue(), f"ge-mcp launch: {expected}\n")
+
+    def test_symlinked_venv_uses_its_physical_lock_and_receipt(self) -> None:
+        """A linked cache environment and linked prefix both use the real venv's dependency files."""
+        self.write_launch_pin_and_lock(b"# baseline fixture lock\n")
+        receipt = self.dependency_sync()
+        cache = receipt.parent
+        local_venv = fetch.venv_dir(self.root)
+        physical_cache = self.base / "physical-cache"
+        physical_cache.mkdir()
+        physical_venv = local_venv.rename(physical_cache / "venv")
+        receipt.rename(physical_cache / launch.SYNC_RECEIPT)
+        self.link_directory(local_venv, physical_venv)
+        alternate = self.base / "alias"
+        self.link_directory(alternate, physical_venv)
+        with mock.patch.object(launch, "ROOT", self.root), mock.patch.object(sys, "prefix", str(alternate)), \
+                launch.file_lock(physical_cache / launch.SYNC_LOCK, 0), contextlib.ExitStack() as lifetime, \
+                self.assertRaises(launch.LaunchError) as caught:
+            launch._mcp_server(lifetime)
+        self.assertEqual(str(caught.exception),
+                         "cannot start the ge-mcp venv: another process held the lock for 0 s")
+        with mock.patch.object(launch, "ROOT", self.root), mock.patch.object(sys, "prefix", str(alternate)), \
+                mock.patch.object(launch, "verify_requirements", wraps=launch.verify_requirements) as verify, \
+                mock.patch.dict(sys.modules, {"mcp.server.fastmcp": types.SimpleNamespace(FastMCP=FakeServer),
+                                              "mcp.types": types.SimpleNamespace(ToolAnnotations=dict)}), \
+                contextlib.ExitStack() as lifetime:
+            self.assertEqual(launch._mcp_server(lifetime), (FakeServer, dict))
+        verify.assert_called_once_with(self.root, physical_cache)
+        self.assertFalse((cache / launch.SYNC_RECEIPT).exists())
+
+    def test_main_masks_exception_group_from_server_run(self) -> None:
+        """A grouped broken pipe reports the masked leaf once with status 1 and no traceback."""
+        if sys.version_info < (3, 11):
+            self.skipTest("the built-in exception group requires Python 3.11")
+        self.write_launch_pin_and_lock(b"# fixture lock\n")
+        private_detail = f"{self.home}/repo/pipe\nclosed"
+
+        class BrokenStdio(FakeServer):
+            """Represent the SDK task group failing to send a stdio reply."""
+
+            def __init__(self, _name) -> None:
+                """Accept the server name while using the fixture's tool registry."""
+                super().__init__()
+
+            def run(self, *, transport) -> None:
+                """Fail with a grouped pipe error on stdio."""
+                if transport != "stdio":
+                    raise AssertionError(transport)
+                raise ExceptionGroup("stdio task group", [BrokenPipeError(private_detail)])
+
+        with _editor_environment(FAE_GE_APPDATA=str(self.appdata)), \
+                mock.patch.object(launch, "CHECKOUT", self.src), mock.patch.object(launch, "HERE", self.base), \
+                mock.patch.object(launch, "ROOT", self.root), mock.patch.object(launch.Path, "home", return_value=self.home), \
+                mock.patch.object(launch, "_mcp_server", return_value=(BrokenStdio, dict)), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(launch.main(), 1)
+        self.assertEqual(err.getvalue(), "ge-mcp launch: stdio task group (1 sub-exception): ~/repo/pipe closed\n")
+
+    def test_uncaught_process_and_daemon_thread_errors_are_masked(self) -> None:
+        """The launcher hooks mask both uncaught exception paths without printing a traceback."""
+        raw_error = RuntimeError(f"failure at {self.home}/repo")
+
+        def crash() -> None:
+            """Trigger the real threading exception hook."""
+            raise raw_error
+
+        with mock.patch.object(sys, "excepthook", sys.excepthook), \
+                mock.patch.object(threading, "excepthook", threading.excepthook), \
+                mock.patch.object(launch.Path, "home", return_value=self.home), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            launch._install_exception_hooks()
+            sys.excepthook(type(raw_error), raw_error, None)
+            thread = threading.Thread(target=crash, daemon=True)
+            thread.start()
+            thread.join(5.0)
+            self.assertFalse(thread.is_alive())
+        self.assertEqual(err.getvalue(), "ge-mcp launch: failure at ~/repo\n" * 2)
 
     @unittest.skipIf(os.name == "nt", "on Windows a drive path without a Wine prefix is a host path")
     def test_scene_hook_refuses_drive_path_without_prefix(self) -> None:
@@ -2950,6 +3114,80 @@ def _pinned_mcp_installed() -> bool:
 )
 class PinnedFastMCP(Fixture):
     """Verify async_tools and masking_server against the pinned FastMCP 1.30.0."""
+
+    def test_served_mod_ops_schema_requires_path_and_lists_only_allowed_actions(self) -> None:
+        """Check the wire listing for the narrowed action enum, required path and description."""
+        from mcp.server.fastmcp import FastMCP
+        from mcp.types import ListToolsRequest, ToolAnnotations
+
+        if not (launch.CHECKOUT / "ge_mcp").is_dir():
+            self.skipTest("requires the pinned ge-mcp checkout")
+        pin = pinlib.load_pin(launch.HERE / "pin.json")
+        with _editor_environment(GE_APPDATA=str(self.appdata)), launch.snapshot_imports(launch.CHECKOUT, pin):
+            tools, _ = launch.load_tools(launch.ALLOW)
+        plain = FastMCP("upstream")
+        plain.tool()(tools["mod_ops"])
+        upstream_output = asyncio.run(plain.list_tools())[0].outputSchema
+        server = launch.masking_server(FastMCP, launch.home_pattern(self.home))("ge-mcp")
+        hints = ToolAnnotations()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=launch.TOOL_WORKERS) as executor:
+            launch.register(server, launch.async_tools(tools, executor), hints, hints)
+            listed = asyncio.run(server._mcp_server.request_handlers[ListToolsRequest](ListToolsRequest()))
+        mod = next(tool for tool in listed.root.tools if tool.name == "mod_ops")
+        self.assertEqual(mod.inputSchema["properties"]["action"].get("enum"), ["desc", "validate", "placeable_validate"])
+        self.assertEqual(mod.inputSchema["required"], ["action", "path"])
+        self.assertIsNotNone(upstream_output)
+        self.assertEqual(mod.outputSchema, upstream_output)
+        for action in ("desc", "validate", "placeable_validate"):
+            self.assertIn(action, mod.description)
+        for refused in ("fruit_types", "fill_types", "xml_schema"):
+            self.assertNotIn(refused, mod.description)
+
+    def test_dispatch_refuses_overload_without_waiting_and_keeps_read_log_admitted(self) -> None:
+        """Fill the normal admission queue and receive an MCP tool error while log reads still run."""
+        from mcp.server.fastmcp import FastMCP
+        from mcp.types import CallToolRequest
+
+        entered, release = threading.Event(), threading.Event()
+
+        def ping_editor() -> str:
+            """Keep mailbox workers busy until the assertion finishes."""
+            entered.set()
+            release.wait(5.0)
+            return "pong"
+
+        def read_log() -> str:
+            """Read the log on the worker reserved for it."""
+            return "log"
+
+        server = launch.masking_server(FastMCP, launch.home_pattern(self.home))("ge-mcp")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=launch.TOOL_WORKERS) as executor:
+            tools = launch.async_tools({"ping_editor": ping_editor, "read_log": read_log}, executor, {"ping_editor"})
+            server.tool()(tools["ping_editor"])
+            server.tool()(tools["read_log"])
+            asyncio.run(self._assert_dispatch_cap(server._mcp_server.request_handlers[CallToolRequest], entered, release))
+
+    async def _assert_dispatch_cap(self, handle, entered: threading.Event, release: threading.Event) -> None:
+        """Exercise the wire handler at capacity and release every worker even if the assertions fail."""
+        from mcp.types import CallToolRequest, CallToolRequestParams
+
+        ping = CallToolRequest(params=CallToolRequestParams(name="ping_editor", arguments={}))
+        log = CallToolRequest(params=CallToolRequestParams(name="read_log", arguments={}))
+        calls = [asyncio.create_task(handle(ping)) for _ in range(launch.TOOL_CALL_CAP)]
+        try:
+            self.assertTrue(await _await_event(entered))
+            extra = await asyncio.wait_for(handle(ping), timeout=1.0)
+            self.assertTrue(extra.root.isError)
+            self.assertEqual(extra.root.content[0].text, f"Error executing tool ping_editor: {launch.TOOL_BUSY}")
+            got_log = await asyncio.wait_for(handle(log), timeout=1.0)
+            self.assertFalse(got_log.root.isError)
+            self.assertEqual(got_log.root.content[0].text, "log")
+        finally:
+            release.set()
+            done = await asyncio.wait_for(asyncio.gather(*calls), timeout=5.0)
+        self.assertEqual([item.root.content[0].text for item in done], ["pong"] * launch.TOOL_CALL_CAP)
+        again = await asyncio.wait_for(handle(ping), timeout=1.0)
+        self.assertFalse(again.root.isError)
 
     def test_prompt_and_resource_handlers_return_fixed_errors(self) -> None:
         """Prompt names and resource URIs never echo an unregistered caller-supplied Steam ID."""

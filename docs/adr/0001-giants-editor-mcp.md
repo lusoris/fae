@@ -64,15 +64,21 @@ project-scoped stdio tooling, read-only by default:
    `known_functions.json` and `snippets/` relative to its checkout, so a
    `pip` or `uvx` install from git loses them. A fae fetch step clones the
    pinned commit into a git-ignored cache and refuses any other `HEAD`.
+   Fetch maintains a marked byte-policy block in `.git/info/attributes`
+   and preserves local lines. A journal of verified path and blob pairs
+   lets a later fetch resume interrupted CRLF conversion repair.
 2. **Hash-pinned dependencies.** `mcp` and its dependencies install into a
-   dedicated virtual environment with `uv pip install --require-hashes`
-   (`uv run --with-requirements` documents no hash check in uv 0.13.10).
+   dedicated virtual environment with `uv pip sync --require-hashes --only-binary :all:`.
+   The launcher requires its resolved interpreter prefix to match that
+   environment and checks the dependency receipt under the lock beside it.
 3. **Read-only at the MCP tool interface, enforced in the server, not per
    client.** Every upstream group registers its functions with
    `mcp.tool()(fn)` over a `TOOLS` list (`ge_mcp/tools/__init__.py`,
    `ge_mcp/server.py`). A fae launcher registers an allow-list of read-only
    functions instead, so Codex, Gemini CLI, opencode and Claude Code see the
-   same tool set. `GE_MCP_GROUPS` cannot do this alone: the upstream server
+   same tool set. Dispatch caps outstanding calls, including waiters, and
+   reserves independent admission and one worker for `read_log`.
+   `GE_MCP_GROUPS` cannot do this alone: the upstream server
    always adds the `core` group, which holds `run_lua`. The allow-list bounds
    what an MCP client can ask for. It does not bound the editor-side poller,
    which runs any Lua that a process of the same user writes to its request
@@ -89,7 +95,8 @@ project-scoped stdio tooling, read-only by default:
    client, under the same rule as the local GIANTS script archive: a local
    reference that is never copied, quoted or sent to a hosted lane. For the
    same reason the launcher limits `mod_ops`, which routes several actions
-   through one tool, to `desc`, `validate` and `placeable_validate`, and
+   through one tool, to `desc`, `validate` and `placeable_validate`, requires
+   `path` in the served schema, and
    refuses `fruit_types` and `fill_types`, which return name lists from the
    game's map configuration files. The last read-only tool, `list_snippets`,
    lists the upstream snippet library, which fae does not use. The launcher
@@ -114,8 +121,10 @@ project-scoped stdio tooling, read-only by default:
 7. **Home folder masked in results.** The launcher replaces the host home
    folder with `~` in every text result and every error text before it
    leaves the server, in its Linux form and in its Wine drive form (`Z:` with
-   either slash), and any Steam id with `<steam-id>`. Editor logs and
-   file-reference audits otherwise carry local paths to the client.
+   either slash), and any Steam id with `<steam-id>`. Home path components
+   are compared after Unicode NFD normalization and case folding.
+   Uncaught launcher and background-thread exceptions also pass through
+   the masking diagnostic.
 8. **Scene paths converted for the Linux host.** Under Proton the editor
    reports the open scene as a Windows path (`getSceneFilename()`), which
    upstream passes to the host file system unchanged. The launcher
@@ -125,7 +134,7 @@ project-scoped stdio tooling, read-only by default:
    that holds the AppData folder, maps the drive letter through that
    prefix's `dosdevices` link and resolves symlinks. It returns the host path
    only when the file lies inside the fae checkout; any other scene gets a
-   refusal. A `path` given to `mod_ops` goes through the same conversion
+   refusal. The required `path` for `mod_ops` goes through the same conversion
    and checkout check.
 9. **Pin checked at every start.** Before any upstream import the launcher
    compares the size and sha256 of every pinned file (`tools/ge_mcp/pin.json`)

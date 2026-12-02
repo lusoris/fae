@@ -226,7 +226,8 @@ class Positive(Fixture):
         self.assertNotIn("uv pip install", run.heads())
         self.assertEqual(run.calls[1][0], ["git", "config", "core.autocrlf", "false"])
         self.assertEqual(run.calls[2][0][-1], COMMIT)
-        self.assertEqual((self.checkout / ".git" / "info" / "attributes").read_text(encoding="utf-8"), fetch.BYTE_POLICY)
+        attributes = self.checkout / ".git" / "info" / "attributes"
+        self.assertEqual(attributes.read_bytes(), fetch.BYTE_POLICY_BLOCK)
 
     def test_cmd_fetch_existing_checkout_and_venv(self) -> None:
         """An existing checkout that is its own repository is fetched, not cloned, and a complete venv is synced."""
@@ -724,15 +725,18 @@ class Negative(Fixture):
             fetch.verify(self.checkout, self.pin, self.runner())
 
     def test_fetch_rematerializes_once_then_refuses(self) -> None:
-        """A checkout still off the pin after one rematerialization is refused; the retry is named on stderr."""
+        """A repair that leaves converted bytes is refused once and retains its journal."""
         (self.checkout / "ge_mcp" / "tools" / "core.py").write_bytes(b"def ping_editor():\r\n    return 1\r\n")
         fetch.venv_dir(self.root).mkdir(parents=True)
         run = self.runner()
         err = io.StringIO()
-        with contextlib.redirect_stderr(err), self.assertRaisesRegex(fetch.FetchError, "checkout differs from the pin"):
+        with contextlib.redirect_stderr(err), self.assertRaisesRegex(
+            fetch.FetchError, r"cannot complete checkout repair: checkout has local edits: .*again\Z"
+        ):
             fetch.cmd_fetch(self.root, run)
         self.assertEqual(run.heads().count("git checkout-index --force"), 1)
-        self.assertEqual(run.heads()[-2:], ["git rev-parse HEAD", "git ls-files -z"])
+        self.assertTrue((self.checkout.parent / fetch.REPAIR_JOURNAL).is_file())
+        self.assertNotIn("git checkout --detach", run.heads())
         self.assertFalse(any(head.startswith("uv ") for head in run.heads()))
         self.assertIn("rematerializing", err.getvalue())
 
@@ -1052,33 +1056,18 @@ class Negative(Fixture):
                     self.assertEqual(probe.main(argv), 2)
 
     def test_byte_policy_write_failure_is_a_fetch_error(self) -> None:
-        """A PermissionError writing .git/info/attributes is wrapped in FetchError on every platform."""
+        """A denied atomic replacement preserves the previous attributes file."""
         attributes = self.checkout / ".git" / "info" / "attributes"
-        real_write_bytes = fetch.Path.write_bytes
-        spy_targets: list[pathlib.Path] = []
-        fail_targets: list[pathlib.Path] = []
-
-        def spy_write(target: pathlib.Path, data: bytes, *args, **kwargs) -> int:
-            """Record every Path.write_bytes target during a full byte_policy call."""
-            spy_targets.append(target)
-            return real_write_bytes(target, data, *args, **kwargs)
-
-        def deny_attributes(target: pathlib.Path, data: bytes, *args, **kwargs) -> int:
-            """Raise EACCES on .git/info/attributes; forward any other Path.write_bytes call."""
-            fail_targets.append(target)
-            if target == attributes:
-                raise PermissionError(errno.EACCES, "Permission denied")
-            return real_write_bytes(target, data, *args, **kwargs)
-
-        with mock.patch.object(fetch.Path, "write_bytes", autospec=True, side_effect=spy_write):
-            fetch.byte_policy(self.checkout, self.runner())
-        self.assertEqual(spy_targets, [attributes])
+        attributes.parent.mkdir(exist_ok=True)
+        original = b"*.md diff=markdown\r\n"
+        attributes.write_bytes(original)
         run = self.runner()
-        with mock.patch.object(fetch.Path, "write_bytes", autospec=True, side_effect=deny_attributes), \
-                self.assertRaisesRegex(fetch.FetchError, r"writing \.git/info/attributes failed") as caught:
+        with mock.patch.object(fetch.os, "replace", side_effect=PermissionError("Permission denied")), \
+                self.assertRaises(fetch.FetchError) as caught:
             fetch.byte_policy(self.checkout, run)
-        self.assertIn("Permission denied", str(caught.exception))
-        self.assertEqual(fail_targets, [attributes])
+        self.assertEqual(str(caught.exception), f"writing {attributes} failed: Permission denied")
+        self.assertEqual(attributes.read_bytes(), original)
+        self.assertEqual(list(attributes.parent.iterdir()), [attributes])
         self.assertEqual(run.calls, [])
         self.assertIsInstance(caught.exception.__cause__, PermissionError)
 
@@ -1092,9 +1081,9 @@ class Negative(Fixture):
         info.mkdir(parents=True, exist_ok=True)
         info.chmod(0o555)
         try:
-            with self.assertRaisesRegex(fetch.FetchError, r"writing \.git/info/attributes failed") as caught:
+            with self.assertRaises(fetch.FetchError) as caught:
                 fetch.byte_policy(self.checkout, self.runner())
-            self.assertIn("Permission denied", str(caught.exception))
+            self.assertEqual(caught.exception.__cause__.errno, errno.EACCES)
         finally:
             info.chmod(0o755)
 
@@ -1280,7 +1269,7 @@ class Boundary(Fixture):
             with self.subTest(file=rel):
                 self.assertEqual((base / rel).read_bytes(), body.encode("utf-8"))
         attributes = self.checkout / ".git" / "info" / "attributes"
-        self.assertEqual(attributes.read_bytes(), fetch.BYTE_POLICY.encode("utf-8"))
+        self.assertEqual(attributes.read_bytes(), fetch.BYTE_POLICY_BLOCK)
 
     def test_file_digests_widths_and_size_change(self) -> None:
         """file_digests gives git's sha1 or sha256 blob id with the plain sha256, and refuses a size change mid-read."""
@@ -1464,8 +1453,8 @@ class LineEndings(unittest.TestCase):
         with contextlib.redirect_stderr(err), mock.patch.object(fetch, "rematerialize", wraps=fetch.rematerialize) as rewrite:
             fetch.cmd_fetch(self.root, self.runner)
         rewrite.assert_called_once()
-        self.assertEqual(rewrite.call_args.args[:3], (checkout, fetch.read_pin(self.root)["commit"], self.runner))
-        self.assertIn("LICENSE", rewrite.call_args.args[3])
+        self.assertEqual(rewrite.call_args.args[:3], (checkout, "HEAD", self.runner))
+        self.assertEqual(rewrite.call_args.args[3]["LICENSE"], self.git(["rev-parse", "HEAD:LICENSE"], checkout).strip())
         self.assertIn("rematerializing", err.getvalue())
         self.assertEqual((checkout / "LICENSE").read_bytes(), FILES["LICENSE"].encode("utf-8"))
         fetch.cmd_check(self.root, self.runner)
@@ -1507,7 +1496,8 @@ class LineEndings(unittest.TestCase):
                 attrs.write_bytes(f"LICENSE {attributes}\n".encode())
                 path.write_bytes(edited)
                 if accepted:
-                    self.assertEqual(fetch.refuse_local_edits(checkout, "HEAD", self.runner), frozenset({"LICENSE"}))
+                    blob = self.git(["rev-parse", "HEAD:LICENSE"], checkout).strip()
+                    self.assertEqual(fetch.refuse_local_edits(checkout, "HEAD", self.runner), {"LICENSE": blob})
                 else:
                     with self.assertRaisesRegex(fetch.FetchError, r"checkout has local edits: paths \['LICENSE'\]; .*again\Z"):
                         fetch.refuse_local_edits(checkout, "HEAD", self.runner)
@@ -1529,8 +1519,45 @@ class LineEndings(unittest.TestCase):
             return result
 
         with self.assertRaisesRegex(fetch.FetchError, r"cannot run git: planted interruption\Z"):
-            fetch.rematerialize(checkout, commit, interrupted, frozenset())
+            fetch.rematerialize(checkout, commit, interrupted, {})
         self.assertEqual(fetch.tree_state(checkout, self.runner), (commit, tracked))
+
+    def test_interrupted_crlf_repair_retries_and_preserves_a_later_edit(self) -> None:
+        """Persist the verified blob before flipping policy and reject new bytes on retry."""
+        checkout = fetch.checkout_dir(self.root)
+        checkout.parent.mkdir(parents=True)
+        self.git(["clone", "-q", "-c", "core.autocrlf=true", str(self.upstream), str(checkout)], self.root)
+        path = checkout / "LICENSE"
+        converted = FILES["LICENSE"].encode().replace(b"\n", b"\r\n")
+        self.assertEqual(path.read_bytes(), converted)
+        journal = checkout.parent / fetch.REPAIR_JOURNAL
+
+        def interrupted(argv, cwd, timeout):
+            """Interrupt the actual fetch after the policy change and before the index checkout."""
+            if argv[1] == "checkout-index":
+                self.assertEqual(self.git(["config", "--get", "core.autocrlf"], checkout).strip(), "false")
+                self.assertEqual(path.read_bytes(), converted)
+                self.assertEqual(json.loads(journal.read_bytes())["LICENSE"],
+                                 self.git(["rev-parse", "HEAD:LICENSE"], checkout).strip())
+                raise InterruptedError("planted interruption")
+            return self.runner(argv, cwd, timeout)
+
+        with self.assertRaisesRegex(fetch.FetchError, r"git checkout-index --force: cannot run git: planted interruption\Z"):
+            fetch.cmd_fetch(self.root, interrupted)
+        edited = b"local edit\r\n"
+        path.write_bytes(edited)
+        with self.assertRaisesRegex(fetch.FetchError, r"checkout has local edits: paths \['LICENSE'\]; .*again\Z"):
+            fetch.cmd_fetch(self.root, self.runner)
+        self.assertEqual(path.read_bytes(), edited)
+        self.assertTrue(journal.is_file())
+        path.write_bytes(converted)
+        # Also model a path already converted by a partial checkout-index.
+        core = "ge_mcp/tools/core.py"
+        (checkout / core).write_bytes(FILES[core].encode())
+        fetch.cmd_fetch(self.root, self.runner)
+        self.assertEqual(path.read_bytes(), FILES["LICENSE"].encode())
+        self.assertFalse(journal.exists())
+        fetch.cmd_check(self.root, self.runner)
 
     @unittest.skipUnless(os.name == "posix", "requires POSIX executable mode bits")
     def test_crlf_repair_refuses_executable_bit_edit(self) -> None:
@@ -1609,6 +1636,22 @@ class LineEndings(unittest.TestCase):
         rewrite.assert_not_called()
         self.assertEqual(path.stat().st_mtime_ns, before)
         fetch.cmd_check(self.root, self.runner)
+
+    def test_fetch_preserves_local_attribute_lines_and_skips_identical_writes(self) -> None:
+        """Keep both surrounding rules byte-identical across two fetches and leave an up-to-date file alone."""
+        fetch.cmd_fetch(self.root, self.runner)
+        attributes = fetch.checkout_dir(self.root) / ".git" / "info" / "attributes"
+        self.assertEqual(attributes.read_bytes(), fetch.BYTE_POLICY_BLOCK)
+        above = b"*.md diff=markdown\r\n"
+        below = b"# local note\xff\n*.txt diff"
+        begin, _, rest = fetch.BYTE_POLICY_BLOCK.partition(b"\n")
+        attributes.write_bytes(above + begin + b"\n* text\n" + rest.split(b"\n", 1)[1] + below)
+        fetch.cmd_fetch(self.root, self.runner)
+        self.assertEqual(attributes.read_bytes(), above + fetch.BYTE_POLICY_BLOCK + below)
+        with mock.patch.object(fetch, "_publish", wraps=fetch._publish) as publish:
+            fetch.cmd_fetch(self.root, self.runner)
+        self.assertNotIn(attributes, [call.args[0] for call in publish.call_args_list])
+        self.assertEqual(attributes.read_bytes(), above + fetch.BYTE_POLICY_BLOCK + below)
 
     @unittest.skipUnless(os.name == "posix", "a carriage return is only allowed in POSIX filenames")
     def test_real_pin_preserves_carriage_return_in_tracked_name(self) -> None:

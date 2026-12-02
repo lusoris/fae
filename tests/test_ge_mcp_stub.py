@@ -77,6 +77,9 @@ class StubReplay(unittest.TestCase):
         self.python = fetch.venv_python(ROOT)
         if not (fetch.checkout_dir(ROOT) / ".git").exists() or not self.python.exists():
             self.skipTest("no upstream checkout or venv under .cache/ge-mcp (run tools/ge_mcp/fetch.py)")
+        physical_cache = self.python.parent.parent.resolve().parent
+        if not (physical_cache / launch.SYNC_RECEIPT).is_file():
+            self.skipTest("no completed sync receipt beside the pinned venv (run tools/ge_mcp/fetch.py)")
         self.tmp = tempfile.TemporaryDirectory(prefix="ge-stub-")
         self.addCleanup(self.tmp.cleanup)
         base = pathlib.Path(self.tmp.name)
@@ -92,8 +95,8 @@ class StubReplay(unittest.TestCase):
             fetch.venv_dir(self.root).symlink_to(fetch.venv_dir(ROOT), target_is_directory=True)
         except (OSError, NotImplementedError) as exc:
             self.skipTest(f"fixture requires directory symlinks: {exc}")
-        # The installed fixture dependencies are shared read-only. Only the fixture gets a receipt.
-        (cache / launch.SYNC_RECEIPT).write_bytes(launch.requirements_receipt(launch.requirements_bytes(self.root)))
+        # The installed dependencies and the receipt for them are shared read-only.
+        launch.verify_requirements(self.root, physical_cache)
         self.stop, self.seen = threading.Event(), []
         self.thread = threading.Thread(target=stub_poller, args=(self.box, self.stop, self.seen), daemon=True)
 
@@ -251,8 +254,6 @@ class StubReplay(unittest.TestCase):
                 pending = os.read(process.stdout.fileno(), launch.MAX_STDIN_FRAME_BYTES)
                 self.assertTrue(pending)
                 self.assertNotIn(b"\n", pending, "the initialization reply was left in the pipe")
-                err.seek(0)
-                self.assertIn(b"still running at the watchdog flush target", err.read())
             finally:
                 process.stdin.close()
                 if process.poll() is None:

@@ -57,7 +57,7 @@ import unicodedata
 from collections.abc import Callable, Iterator, Mapping, Sequence, Set
 from pathlib import Path, PurePath
 from types import FunctionType, ModuleType, SimpleNamespace
-from typing import BinaryIO
+from typing import BinaryIO, Literal, get_args
 
 HERE = Path(__file__).resolve().parent
 ROOT = Path(__file__).resolve().parents[2]
@@ -73,9 +73,8 @@ ALLOW: dict[str, str] = {
     "viewport_screenshot": "vision",
 }
 
-ACTIONS: dict[str, tuple[str, ...]] = {
-    "mod_ops": ("desc", "validate", "placeable_validate"),
-}
+ModAction = Literal["desc", "validate", "placeable_validate"]
+ACTIONS: dict[str, tuple[str, ...]] = {"mod_ops": get_args(ModAction)}
 
 MAX_LEAVES = 100
 NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
@@ -109,7 +108,9 @@ STEAM_ID = re.compile(STEAM_ID64.pattern + r"|(?<![A-Za-z0-9])STEAM_[0-5]:[01]:\
 # it is identifiable, so mask replaces the digits and keeps userdata + separator.
 STEAM_USERDATA = re.compile(r"(?<![A-Za-z0-9_])(userdata[\\/]+)\d{1,10}(?![0-9])", re.IGNORECASE)
 DRIVE = re.compile(r"([A-Za-z]):[\\/]([^\r\n]*)")
-NEVER = re.compile(r"(?!)")
+HOME_START = re.compile(r"(?=((?:(?<![A-Za-z0-9_])[A-Za-z]:)?(?:\\\\|[\\/])))")
+HOME_SEPARATOR = re.compile(r"[\\/]+")
+HOME_CONTINUATION = re.compile(r"[\w\u0300-\u036f]")
 OUTSIDE = "fae launcher: the open scene is outside the fae checkout; only fae-owned scenes are served"
 SCENE_UNVERIFIED = "[ERR] fae launcher: open scene could not be verified before and after the read"
 MOD_PATH_ERR = "[ERR] fae launcher: mod_ops reads fae-owned files inside the checkout only"
@@ -168,6 +169,11 @@ SHOT_PREFIX_ERR = (
 )
 # HISS-06 scalar upper bound on the worker pool running synchronous tools off the event loop.
 TOOL_WORKERS = 4
+TOOL_CALL_CAP = 16
+LOG_CALL_CAP = 4
+TOOL_BUSY = "fae launcher: tool admission is busy; retry after an outstanding call completes"
+TOOL_WAIT_S = 3600.0
+MAX_ERROR_PARTS = 32
 SHUTDOWN_WAIT_S = 5.0  # Best-effort shutdown target, including the flush.
 SHUTDOWN_FLUSH_S = 0.25  # Time reserved in the target for a best-effort flush.
 MAX_STDIN_FRAMES = 2**31 - 1
@@ -194,6 +200,8 @@ class Shutdown:
         """Create a stop signal shared by the server and its workers."""
         self.event = threading.Event()
         self.finished = threading.Event()
+        self.workers_finished = threading.Event()
+        self.exiting = threading.Lock()
         self.clock = clock
         self.deadline: float | None = None
 
@@ -211,13 +219,16 @@ class Shutdown:
         """Signal active requests, cancel queued work and wait for the pool up to the flush target."""
         self.event.set()
         deadline = self.deadline if self.deadline is not None else self.clock() + SHUTDOWN_WAIT_S
-        joiner = threading.Thread(
-            target=executor.shutdown, kwargs={"wait": True, "cancel_futures": True}, daemon=True
-        )
+        joiner = threading.Thread(target=self._join_workers, args=(executor,), daemon=True)
         joiner.start()
         joiner.join(max(0.0, deadline - SHUTDOWN_FLUSH_S - self.clock()))
         if joiner.is_alive():
             self._force_exit(deadline)
+
+    def _join_workers(self, executor: concurrent.futures.ThreadPoolExecutor) -> None:
+        """Publish completion from the joiner as soon as the worker pool shuts down."""
+        executor.shutdown(wait=True, cancel_futures=True)
+        self.workers_finished.set()
 
     def watch_eof(self) -> None:
         """Arm a best-effort watchdog independently of the SDK writer."""
@@ -232,11 +243,17 @@ class Shutdown:
 
     def _force_exit(self, deadline: float) -> None:
         """Attempt a flush with the remaining time and exit if shutdown is still incomplete."""
+        if self._completed() or self.exiting.locked():
+            return
         flusher = threading.Thread(target=self._flush, daemon=True)
         flusher.start()
         flusher.join(min(SHUTDOWN_FLUSH_S, max(0.0, deadline - self.clock())))
-        if not self.finished.is_set():
+        if not self._completed() and self.exiting.acquire(blocking=False):
             os._exit(2)
+
+    def _completed(self) -> bool:
+        """Report whether either the server or its worker pool has completed shutdown."""
+        return self.finished.is_set() or self.workers_finished.is_set()
 
     @staticmethod
     def _flush() -> None:
@@ -724,39 +741,88 @@ def _home_parts(path: PurePath) -> tuple[str, ...]:
     return tuple(part for part in path.parts if part not in ("/", "\\", path.anchor))
 
 
-def _home_component(part: str) -> str:
-    """Match the literal component and its composed and decomposed Unicode spellings."""
-    forms = {part, unicodedata.normalize("NFC", part), unicodedata.normalize("NFD", part)}
-    variants = [re.escape(form) for form in sorted(forms, key=lambda form: (-len(form), form))]
-    return variants[0] if len(variants) == 1 else "(?:" + "|".join(variants) + ")"
+def _canonical_component(part: str) -> str:
+    """Compare path components in canonical decomposed, case-folded form."""
+    return unicodedata.normalize("NFD", part).casefold()
 
 
-def home_pattern(home: PurePath) -> re.Pattern[str]:
-    """Match the home folder in Linux, Windows or Wine form, on any drive letter, raw or backslash-escaped.
+def _component_end(text: str, start: int, expected: str) -> int | None:
+    """Find the original end of a component prefix with the expected canonical length and text."""
+    remaining = len(expected)
+    for index in range(start, min(len(text), start + remaining)):
+        char = text[index]
+        if char in "\\/":
+            break
+        # Decomposition and folding may expand each code point. Reordering
+        # combining marks changes their order but keeps the total length.
+        remaining -= len(_canonical_component(char))
+        if remaining <= 0:
+            end = index + 1
+            if remaining == 0 and _canonical_component(text[start:end]) == expected:
+                return end
+            break
+    return None
 
-    When ``home`` is a non-root concrete ``Path``, ``os.path.realpath`` resolves it
-    once and the pattern matches both the physical and logical paths, longer
-    alternative first. If resolving raises ``OSError`` or ``RuntimeError``, the
-    logical pattern is kept: a path the editor cannot resolve either cannot appear
-    in resolved form. Bare ``PurePath`` inputs stay purely lexical.
-    """
+
+def _home_end(text: str, start: int, parts: tuple[str, ...]) -> int | None:
+    """Match one candidate span component by component, keeping the original final boundary."""
+    for index, expected in enumerate(parts):
+        end = _component_end(text, start, expected)
+        if end is None:
+            return None
+        if index + 1 == len(parts):
+            if end == len(text) or (
+                not HOME_CONTINUATION.match(text, end) and not unicodedata.category(text[end]).startswith("M")
+            ):
+                return end
+            return None
+        separator = HOME_SEPARATOR.match(text, end)
+        if separator is None:
+            return None
+        start = separator.end()
+    return None
+
+
+class HomePattern:
+    """Find home spans using path syntax and replace their original, unnormalized text."""
+
+    def __init__(self, alternatives: tuple[tuple[str, ...], ...]) -> None:
+        """Store canonical component sequences in longest-first order."""
+        self.alternatives = alternatives
+
+    def sub(self, replacement: str, text: str) -> str:
+        """Replace home spans without changing any surrounding text or path separators."""
+        if not self.alternatives:
+            return text
+        chunks = []
+        cursor = 0
+        for prefix in HOME_START.finditer(text):
+            if prefix.start() < cursor:
+                continue
+            for parts in self.alternatives:
+                end = _home_end(text, prefix.end(1), parts)
+                if end is not None:
+                    chunks.extend((text[cursor:prefix.start()], replacement))
+                    cursor = end
+                    break
+        chunks.append(text[cursor:])
+        return "".join(chunks)
+
+
+def home_pattern(home: PurePath) -> HomePattern:
+    """Match the logical and physical home in native, Windows or Wine form, longest first."""
     logical = _home_parts(home)
-    if not logical:
-        return NEVER
-    candidates = [logical]
-    if isinstance(home, Path):
+    candidates = [logical] if logical else []
+    if logical and isinstance(home, Path):
         try:
             physical = _home_parts(Path(os.path.realpath(home)))
         except (OSError, RuntimeError):
             physical = ()
-        if physical and tuple(p.lower() for p in physical) != tuple(p.lower() for p in logical):
+        if physical:
             candidates.append(physical)
             candidates.sort(key=lambda parts: (len("/".join(parts)), len(parts)), reverse=True)
-    sep = r"(?:\\\\|[\\/])"
-    middle = r"[\\/]+"
-    bodies = [sep + middle.join(_home_component(part) for part in parts) for parts in candidates]
-    body = bodies[0] if len(bodies) == 1 else "(?:" + "|".join(bodies) + ")"
-    return re.compile(r"(?:(?<![A-Za-z0-9_])[A-Za-z]:)?" + body + r"(?![\w\u0300-\u036f])", re.IGNORECASE)
+    canonical = (tuple(map(_canonical_component, parts)) for parts in candidates)
+    return HomePattern(tuple(dict.fromkeys(canonical)))
 
 
 def _steam_id64_value(value: int) -> bool:
@@ -772,7 +838,7 @@ def _mask_steam_id(match: re.Match[str]) -> str:
     return "<steam-id>"
 
 
-def mask(text: str, home_re: re.Pattern[str]) -> str:
+def mask(text: str, home_re: HomePattern) -> str:
     """Replace the home folder with ~ and textual Steam ids (userdata/<id> included) with <steam-id>."""
     text = home_re.sub("~", text)
     text = STEAM_USERDATA.sub(r"\1<steam-id>", text)
@@ -786,7 +852,7 @@ def _is_steam_id64(value: object) -> bool:
     return _steam_id64_value(value)
 
 
-def mask_json(value, home_re: re.Pattern[str]):
+def mask_json(value, home_re: HomePattern):
     """Return a copy of a decoded JSON value with every string, key and SteamID64 int masked.
 
     Walks containers without recursion and gives up after MAX_LEAVES of them,
@@ -812,7 +878,7 @@ def mask_json(value, home_re: re.Pattern[str]):
     return f"<masked: nested past {MAX_LEAVES} containers>" if stack else top[0]
 
 
-def masked(fn: Callable, home_re: re.Pattern[str]) -> Callable:
+def masked(fn: Callable, home_re: HomePattern) -> Callable:
     """Wrap a tool: mask str results and every error text; keep other results as they are."""
 
     @functools.wraps(fn)
@@ -1504,7 +1570,7 @@ def _raw_tool_result(server: object, name: object, text: str):
     return None if tool is None else tool.fn_metadata.convert_result(text)
 
 
-def masking_server(base: type, home_re: re.Pattern[str], shutdown: Shutdown | None = None) -> type:
+def masking_server(base: type, home_re: HomePattern, shutdown: Shutdown | None = None) -> type:
     """Return a subclass of base checking raw args before coercion and masking every error text."""
 
     class MaskingServer(base):
@@ -1551,7 +1617,7 @@ def masking_server(base: type, home_re: re.Pattern[str], shutdown: Shutdown | No
 class MaskLog(logging.Filter):
     """Redact interpolated messages, including exception and stack text, before emission."""
 
-    def __init__(self, home_re: re.Pattern[str]) -> None:
+    def __init__(self, home_re: HomePattern) -> None:
         """Use the same home and Steam masking as the protocol responses."""
         super().__init__()
         self.home_re = home_re
@@ -1572,7 +1638,7 @@ class MaskLog(logging.Filter):
 
 
 @contextlib.contextmanager
-def mask_logs(home_re: re.Pattern[str]) -> Iterator[None]:
+def mask_logs(home_re: HomePattern) -> Iterator[None]:
     """Filter root handlers before SDK construction and throughout stdio shutdown."""
     root = logging.getLogger()
     level = root.level
@@ -1595,50 +1661,86 @@ def mask_logs(home_re: re.Pattern[str]) -> Iterator[None]:
             own.close()
 
 
-async def _mailbox_call(call: Callable, executor, admission: asyncio.Semaphore):
-    """Keep admission until the worker finishes, even if the request has been cancelled."""
+class _ToolAdmission:
+    """Track running and waiting calls for one dispatch queue on the event-loop thread."""
+
+    def __init__(self, limit: int) -> None:
+        """Set the number of calls the queue can admit."""
+        self.limit = limit
+        self.outstanding = 0
+
+    def reserve(self) -> None:
+        """Reject a new call immediately if all slots are already reserved."""
+        if self.outstanding >= self.limit:
+            raise RuntimeError(TOOL_BUSY)
+        self.outstanding += 1
+
+    def release(self) -> None:
+        """Free a slot when a waiting call is cancelled or its worker returns."""
+        self.outstanding -= 1
+
+
+async def _tool_call(call: Callable, executor, admission: _ToolAdmission, workers: asyncio.Semaphore | None):
+    """Keep both reservations until the actual worker finishes, including after request cancellation."""
     loop = asyncio.get_running_loop()
-    await admission.acquire()
+    admission.reserve()
     try:
-        worker = executor.submit(call)
+        if workers is not None:
+            await asyncio.wait_for(workers.acquire(), TOOL_WAIT_S)
     except BaseException:
         admission.release()
         raise
 
-    def release(_worker) -> None:
+    def release() -> None:
+        """Return the worker permit, if held, along with the outstanding slot."""
+        if workers is not None:
+            workers.release()
+        admission.release()
+
+    def worker_done(_worker) -> None:
         """Release on the event-loop thread, unless it has already shut down."""
         with contextlib.suppress(RuntimeError):
-            loop.call_soon_threadsafe(admission.release)
+            loop.call_soon_threadsafe(release)
 
-    worker.add_done_callback(release)
-    return await asyncio.wrap_future(worker)
+    try:
+        worker = executor.submit(call)
+    except BaseException:
+        release()
+        raise
+    worker.add_done_callback(worker_done)
+    return await asyncio.wait_for(asyncio.wrap_future(worker), TOOL_WAIT_S)
 
 
-def _async_tool(fn: Callable, executor, admission: asyncio.Semaphore | None) -> Callable:
-    """Wrap one sync tool in a coroutine running fn in executor."""
+def _async_tool(fn: Callable, executor, admission: _ToolAdmission, workers: asyncio.Semaphore | None) -> Callable:
+    """Wrap one sync tool in a coroutine with bounded executor admission."""
 
     @functools.wraps(fn)
     async def adapter(*args, **kwargs):
-        """Await fn in executor.
-
-        A cancelled request cancels the awaiting future only; a running worker
-        keeps going, so the lock it holds stays held until the call returns
-        (a still-queued call never starts).
-        """
-        call = functools.partial(fn, *args, **kwargs)
-        if admission is not None:
-            return await _mailbox_call(call, executor, admission)
-        return await asyncio.get_running_loop().run_in_executor(executor, call)
+        """Await the tool, leaving a running worker in charge of its own locks."""
+        return await _tool_call(functools.partial(fn, *args, **kwargs), executor, admission, workers)
 
     return adapter
 
 
 def async_tools(tools: dict[str, Callable], executor, mailbox: Set[str] = frozenset()) -> dict[str, Callable]:
-    """Reserve one worker for read_log and share the other three permits across mailbox tools."""
-    admission = asyncio.Semaphore(TOOL_WORKERS - 1)
-    reserved = {"read_log": asyncio.Semaphore(1)}
-    return {name: _async_tool(fn, executor, reserved.get(name, admission if name in mailbox else None))
-            for name, fn in tools.items()}
+    """Cap outstanding calls and keep an independent queue and worker permit for read_log."""
+    admission = _ToolAdmission(TOOL_CALL_CAP)
+    mailbox_workers = asyncio.Semaphore(TOOL_WORKERS - 1)
+    queues = {"read_log": (_ToolAdmission(LOG_CALL_CAP), asyncio.Semaphore(1))}
+    return {
+        name: _async_tool(fn, executor, *queues.get(name, (admission, mailbox_workers if name in mailbox else None)))
+        for name, fn in tools.items()
+    }
+
+
+def _served_mod_ops(fn: Callable) -> Callable:
+    """Publish the guarded actions and required path as the FastMCP signature."""
+
+    async def mod_ops(action: ModAction, path: str) -> str:
+        """Use desc or validate with a mod folder, or placeable_validate with a placeable XML path."""
+        return await fn(action=action, path=path)
+
+    return mod_ops
 
 
 def register(server, tools: dict[str, Callable], annotations, log_annotations) -> list[str]:
@@ -1649,14 +1751,55 @@ def register(server, tools: dict[str, Callable], annotations, log_annotations) -
     names = sorted(tools)
     for name in names:
         hints = log_annotations if name == "read_log" else annotations
-        server.tool(name=name, annotations=hints)(tools[name])
+        tool = _served_mod_ops(tools[name]) if name == "mod_ops" else tools[name]
+        server.tool(name=name, annotations=hints)(tool)
     return names
 
 
-def _fail(exc: Exception, home: Path) -> int:
-    """Print one masked refusal line on stderr (stdout is the MCP channel); return 2."""
-    print(f"ge-mcp launch: {mask(str(exc), home_pattern(home))}", file=sys.stderr)
-    return 2
+def _exception_text(exc: BaseException) -> str:
+    """Describe ordinary errors and group leaves in a bounded list without their tracebacks."""
+    pending = [exc]
+    parts = []
+    for _ in range(MAX_ERROR_PARTS):
+        if not pending:
+            break
+        current = pending.pop()
+        parts.append(str(current) or type(current).__name__)
+        # Both the Python 3.11 group and the pinned 3.10 backport expose this tuple.
+        children = getattr(current, "exceptions", ())
+        if isinstance(children, tuple):
+            pending.extend(reversed(children[:MAX_ERROR_PARTS]))
+    return ": ".join(parts)
+
+
+def _fail(exc: BaseException, home: PurePath) -> int:
+    """Print one masked line to stderr and return the launcher failure status."""
+    try:
+        detail = mask(_exception_text(exc), home_pattern(home))
+    except Exception:  # noqa: BLE001 - malformed exceptions must not escape the reporting boundary
+        detail = type(exc).__name__
+    with contextlib.suppress(OSError, ValueError):
+        print(f"ge-mcp launch: {' '.join(detail.splitlines())}", file=sys.stderr)
+    return 1
+
+
+def _install_exception_hooks() -> None:
+    """Mask uncaught exceptions on the main thread and on launcher background threads."""
+
+    def report(_kind, exc: BaseException, _traceback) -> None:
+        """Use the same diagnostic as main even if the OS cannot resolve a home folder."""
+        home: PurePath = PurePath("/")
+        with contextlib.suppress(OSError, RuntimeError):
+            home = Path.home()
+        _fail(exc, home)
+
+    def report_thread(args: threading.ExceptHookArgs) -> None:
+        """Mask an uncaught thread exception while keeping the default silence for SystemExit."""
+        if not isinstance(args.exc_value, SystemExit):
+            report(args.exc_type, args.exc_value, args.exc_traceback)
+
+    sys.excepthook = report
+    threading.excepthook = report_thread
 
 
 def _set_editor_env(appdata: Path, game: Path | None) -> None:
@@ -1690,8 +1833,12 @@ def _server_tools(
     return built, mailbox | {"read_log"}
 
 
-def _mcp_server(cache: Path, lifetime: contextlib.ExitStack) -> tuple:
+def _mcp_server(lifetime: contextlib.ExitStack) -> tuple:
     """Import the MCP dependency only after verifying the completed sync under its lock."""
+    venv = Path(sys.prefix).resolve()
+    if venv != (ROOT / ".cache" / "ge-mcp" / "venv").resolve():
+        raise LaunchError("ge-mcp launcher must run inside the cache venv; use the interpreter under .cache/ge-mcp/venv")
+    cache = venv.parent
     try:
         lifetime.enter_context(file_lock(cache / SYNC_LOCK, 0, shared=True))
         verify_requirements(ROOT, cache)
@@ -1704,18 +1851,19 @@ def _mcp_server(cache: Path, lifetime: contextlib.ExitStack) -> tuple:
 
 def main() -> int:
     """Check env and pin, load the allow-listed tools, serve them over stdio."""
-    home = Path.home()
+    home: PurePath = PurePath("/")
     try:
+        home = Path.home()
         with contextlib.ExitStack() as lifetime:
             appdata, game = require_env(os.environ)
             pin = pinlib.load_pin(HERE / "pin.json")
             pinlib.verify_tree(CHECKOUT, pin)
             helpers = helper_snapshot(CHECKOUT, pin)
             with mask_logs(home_pattern(home)):
-                FastMCP, ToolAnnotations = _mcp_server(ROOT / ".cache" / "ge-mcp", lifetime)
+                FastMCP, ToolAnnotations = _mcp_server(lifetime)
                 _set_editor_env(appdata, game)
                 _serve(appdata, home, pin, helpers, FastMCP, ToolAnnotations)
-    except (LaunchError, pinlib.PinError) as exc:
+    except Exception as exc:  # noqa: BLE001 - all launcher failures go through the masking boundary
         return _fail(exc, home)
     return 0
 
@@ -1741,4 +1889,5 @@ def _serve(appdata: Path, home: Path, pin: dict, helpers: bytes, FastMCP: type, 
 
 
 if __name__ == "__main__":
+    _install_exception_hooks()
     sys.exit(main())

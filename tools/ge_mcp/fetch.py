@@ -16,14 +16,15 @@ only the programs on ``PROGRAMS``.
 
 A fresh clone lands in a ``src.partial-*`` sibling folder and moves to
 ``src`` after the pinned worktree verifies, so an interrupted clone never leaves a
-``src`` the next fetch would reuse. A ``venv`` folder without its
-interpreter or ``pyvenv.cfg`` is rebuilt with ``uv venv --clear``; uv itself
-refuses to clear a folder that is not a virtual environment.
+``src`` the next fetch would reuse. Fetch creates a venv in an absent or
+empty folder, rebuilds an incomplete venv identified by ``pyvenv.cfg`` with
+``uv venv --clear``, and refuses a nonempty folder without ``pyvenv.cfg``.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import hashlib
 import importlib.util
@@ -35,7 +36,7 @@ import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import ModuleType
 
@@ -46,6 +47,12 @@ UV_TIMEOUT = 600
 MAX_NAMES = 10
 COMMIT = re.compile(r"[0-9a-f]{40}")
 BYTE_POLICY = "* -text -ident -filter -working-tree-encoding\n"
+BYTE_POLICY_BEGIN = b"# BEGIN ge-mcp fetch byte policy"
+BYTE_POLICY_END = b"# END ge-mcp fetch byte policy"
+BYTE_POLICY_BLOCK = b"\n".join((BYTE_POLICY_BEGIN, BYTE_POLICY.encode("ascii") + BYTE_POLICY_END, b""))
+POLICY_MARKER = re.compile(rb"^(?:" + BYTE_POLICY_BEGIN + rb"|" + BYTE_POLICY_END + rb")\r?(?:\n|\Z)", re.M)
+REPAIR_JOURNAL = "checkout-repair.json"
+MAX_METADATA_BYTES = 4 * 1024 * 1024
 PROGRAMS = frozenset({"git", "uv", "systemctl", "systemd-run"})
 REGULAR_MODES = frozenset({"100644", "100755"})
 PARTIAL_PREFIX = "src.partial-"
@@ -135,6 +142,36 @@ def _call(run: Runner, argv: list[str], cwd: Path, timeout: float) -> str:
     return out
 
 
+def _read_metadata(path: Path) -> bytes | None:
+    """Read bounded bytes from an optional regular cache metadata file."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    if path.is_symlink():
+        raise FetchError(f"{path}: refusing symlinked cache metadata")
+    try:
+        fd = os.open(path, flags | getattr(os, "O_BINARY", 0))
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise FetchError(f"{path}: expected regular cache metadata")
+        data = handle.read(MAX_METADATA_BYTES + 1)
+    if len(data) > MAX_METADATA_BYTES:
+        raise FetchError(f"{path}: cache metadata exceeds {MAX_METADATA_BYTES} bytes")
+    return data
+
+
+def _policy_attributes(previous: bytes) -> bytes:
+    """Preserve every byte outside the managed attributes block."""
+    markers = tuple(POLICY_MARKER.finditer(previous))
+    if not markers:
+        separator = b"\n" if previous and not previous.endswith(b"\n") else b""
+        return previous + separator + BYTE_POLICY_BLOCK
+    if (len(markers) != 2 or markers[0][0].rstrip(b"\r\n") != BYTE_POLICY_BEGIN
+            or markers[1][0].rstrip(b"\r\n") != BYTE_POLICY_END):
+        raise FetchError("invalid ge-mcp fetch byte policy markers in .git/info/attributes")
+    return previous[:markers[0].start()] + BYTE_POLICY_BLOCK + previous[markers[1].end():]
+
+
 def byte_policy(checkout: Path, run: Runner) -> None:
     """Make git write the pinned bytes: no line-ending, ident, filter or encoding conversion.
 
@@ -142,18 +179,24 @@ def byte_policy(checkout: Path, run: Runner) -> None:
     commit could add, and the local ``core.autocrlf=false`` overrides a
     global ``core.autocrlf=true``. Runs before every checkout.
     """
-    info = checkout / ".git" / "info"
+    attributes = checkout / ".git" / "info" / "attributes"
     try:
-        info.mkdir(parents=True, exist_ok=True)
-        (info / "attributes").write_bytes(BYTE_POLICY.encode("utf-8"))
+        attributes.parent.mkdir(parents=True, exist_ok=True)
+        previous = _read_metadata(attributes)
+        updated = _policy_attributes(previous or b"")
+        if len(updated) > MAX_METADATA_BYTES:
+            raise FetchError(f"{attributes}: cache metadata exceeds {MAX_METADATA_BYTES} bytes")
+        if updated != previous:
+            mode = 0o644 if previous is None else stat.S_IMODE(attributes.stat().st_mode)
+            _publish(attributes, updated, mode=mode)
     except OSError as exc:
         raise FetchError(f"writing .git/info/attributes failed: {exc}") from exc
     _call(run, ["git", "config", "core.autocrlf", "false"], checkout, GIT_TIMEOUT)
 
 
-def rematerialize(checkout: Path, commit: str, run: Runner, converted: frozenset[str]) -> None:
+def rematerialize(checkout: Path, commit: str, run: Runner, converted: dict[str, str]) -> None:
     """Recheck the worktree and rewrite tracked files under the byte policy from the intact index."""
-    refuse_local_edits(checkout, commit, run, converted)
+    refuse_local_edits(checkout, commit, run, converted, use_checkout_policy=False)
     _call(run, ["git", "checkout-index", "--force", "--all", "--ignore-skip-worktree-bits"], checkout, GIT_TIMEOUT)
 
 
@@ -259,20 +302,66 @@ def ensure_venv(root: Path, run: Runner) -> None:
 def checkout_pin(checkout: Path, pin: dict, run: Runner) -> None:
     """Apply the byte policy and detach without replacing ignored files."""
     byte_policy(checkout, run)
+    _detach(checkout, pin, run)
+
+
+def _detach(checkout: Path, pin: dict, run: Runner) -> None:
+    """Check out the requested pin without overwriting ignored files."""
     _call(run, ["git", "checkout", "--detach", "--no-overwrite-ignore", pin["commit"]], checkout, GIT_TIMEOUT)
+
+
+def _unique_entries(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """Decode an object in the repair journal and refuse duplicate keys."""
+    entries = dict(pairs)
+    if len(entries) != len(pairs):
+        raise ValueError("duplicate repair journal path")
+    return entries
+
+
+def _read_repair_journal(path: Path) -> dict[str, str]:
+    """Read the recorded path and blob pairs, leaving malformed journals in place."""
+    try:
+        data = _read_metadata(path)
+        if data is None:
+            return {}
+        entries = json.loads(data, object_pairs_hook=_unique_entries)
+    except (OSError, ValueError, RecursionError) as exc:
+        raise FetchError(f"cannot read checkout repair journal: {exc}") from exc
+    if not isinstance(entries, dict) or not entries or any(not isinstance(blob, str) for blob in entries.values()):
+        raise FetchError("invalid checkout repair journal")
+    return entries
 
 
 def update_existing(checkout: Path, pin: dict, run: Runner) -> None:
     """Preserve edits before updating an existing cache and repair converted text once."""
     check_existing(checkout, run)
-    converted = refuse_local_edits(checkout, "HEAD", run)
+    journal = checkout.parent / REPAIR_JOURNAL
+    recorded = _read_repair_journal(journal)
+    converted = refuse_local_edits(checkout, "HEAD", run, recorded)
     _call(run, ["git", "fetch", "--no-tags", "origin", pin["commit"]], checkout, GIT_TIMEOUT)
-    checkout_pin(checkout, pin, run)
+    if converted != recorded:
+        data = json.dumps(converted, sort_keys=True).encode("ascii") + b"\n"
+        if len(data) > MAX_METADATA_BYTES:
+            raise FetchError(f"{journal}: cache metadata exceeds {MAX_METADATA_BYTES} bytes")
+        _publish(journal, data, mode=0o600)
+    byte_policy(checkout, run)
+    if converted:
+        # Finish repairing the old index before checking out a possibly different pin.
+        print("ge-mcp fetch: rematerializing the checkout once under the byte policy", file=sys.stderr)
+        rematerialize(checkout, "HEAD", run, converted)
+        try:
+            refuse_local_edits(checkout, "HEAD", run, {}, use_checkout_policy=False)
+            journal.unlink()
+        except (FetchError, OSError) as exc:
+            raise FetchError(f"cannot complete checkout repair: {exc}") from exc
+    _detach(checkout, pin, run)
     try:
         verify(checkout, pin, run)
     except FetchError as exc:
+        if converted:
+            raise
         print(f"ge-mcp fetch: {exc}; rematerializing the checkout once under the byte policy", file=sys.stderr)
-        rematerialize(checkout, pin["commit"], run, converted)
+        rematerialize(checkout, pin["commit"], run, {})
         verify(checkout, pin, run)
 
 
@@ -281,35 +370,49 @@ def cmd_fetch(root: Path, run: Runner) -> None:
     pin = read_pin(root)
     checkout = checkout_dir(root)
     if checkout.exists() or checkout.is_symlink():
-        update_existing(checkout, pin, run)
+        with _venv_sync_lock(root) as launch:
+            update_existing(checkout, pin, run)
+            _sync_venv(root, run, launch)
     else:
         clone_fresh(root, checkout, pin, run)
-    sync_venv(root, run)
+        sync_venv(root, run)
 
 
 def sync_venv(root: Path, run: Runner) -> None:
-    """Invalidate the old receipt before mutation and publish only after the hashed lock is synced."""
+    """Sync and publish the receipt under the cache's exclusive lock."""
+    with _venv_sync_lock(root) as launch:
+        _sync_venv(root, run, launch)
+
+
+@contextlib.contextmanager
+def _venv_sync_lock(root: Path) -> Iterator[ModuleType]:
+    """Exclude launchers and other fetches while changing the cache checkout or venv."""
     launch = load_sibling("launch")
-    cache = venv_dir(root).parent
-    receipt = cache / launch.SYNC_RECEIPT
     try:
-        with launch.exclusive_lock(cache / launch.SYNC_LOCK, launch.SYNC_WAIT_S):
-            receipt.unlink(missing_ok=True)
-            requirements = launch.requirements_bytes(root)
-            ensure_venv(root, run)
-            with tempfile.TemporaryDirectory(prefix="sync-", dir=cache) as staged:
-                lock = Path(staged) / "requirements.txt"
-                lock.write_bytes(requirements)
-                sync = ["uv", "pip", "sync", "--python", str(venv_python(root)), "--require-hashes",
-                        "--only-binary", ":all:", str(lock)]
-                _call(run, sync, root, UV_TIMEOUT)
-            if launch.requirements_bytes(root) != requirements:
-                raise FetchError("requirements.txt changed during venv sync; run fetch again")
-            _publish(receipt, launch.requirements_receipt(requirements))
+        with launch.exclusive_lock(venv_dir(root).parent / launch.SYNC_LOCK, launch.SYNC_WAIT_S):
+            yield launch
     except launch.LockBusy as exc:
         raise FetchError(f"cannot sync the ge-mcp venv: stop any running launcher or concurrent fetch ({exc})") from exc
     except (OSError, launch.LaunchError) as exc:
         raise FetchError(f"cannot sync the ge-mcp venv: {exc}") from exc
+
+
+def _sync_venv(root: Path, run: Runner, launch: ModuleType) -> None:
+    """Invalidate the old receipt before mutation and publish only after the hashed lock is synced."""
+    cache = venv_dir(root).parent
+    receipt = cache / launch.SYNC_RECEIPT
+    receipt.unlink(missing_ok=True)
+    requirements = launch.requirements_bytes(root)
+    ensure_venv(root, run)
+    with tempfile.TemporaryDirectory(prefix="sync-", dir=cache) as staged:
+        lock = Path(staged) / "requirements.txt"
+        lock.write_bytes(requirements)
+        sync = ["uv", "pip", "sync", "--python", str(venv_python(root)), "--require-hashes",
+                "--only-binary", ":all:", str(lock)]
+        _call(run, sync, root, UV_TIMEOUT)
+    if launch.requirements_bytes(root) != requirements:
+        raise FetchError("requirements.txt changed during venv sync; run fetch again")
+    _publish(receipt, launch.requirements_receipt(requirements))
 
 
 def cmd_check(root: Path, run: Runner) -> None:
@@ -374,21 +477,21 @@ def _crlf_paths(checkout: Path, run: Runner) -> frozenset[str]:
     return frozenset(converted)
 
 
-def _matches_blob(
-    checkout: Path, rel: str, entry: tuple[str, str], run: Runner, crlf_paths: frozenset[str], filemode: bool
-) -> bool:
-    """Compare Git mode and bytes, allowing Git's LF-to-CRLF checkout conversion for text."""
+def _blob_conversion(
+    checkout: Path, rel: str, entry: tuple[str, str], run: Runner, allow_crlf: bool, filemode: bool
+) -> bool | None:
+    """Return whether a verified blob is converted, or None for changed bytes or mode."""
     path = checkout / rel
     blob, mode = entry
     try:
         if path.resolve() != checkout / rel or not path.is_file():
-            return False
+            return None
         if filemode and bool(path.stat().st_mode & stat.S_IXUSR) != (mode == "100755"):
-            return False
+            return None
         if file_digests(path, len(blob))[1] == blob:
-            return True
-        if rel not in crlf_paths:
             return False
+        if not allow_crlf:
+            return None
         expected = _output(run, ["git", "cat-file", "blob", blob], checkout, GIT_TIMEOUT)
         if not isinstance(expected, bytes):
             raise FetchError(f"{rel}: expected raw Git blob bytes")
@@ -396,32 +499,41 @@ def _matches_blob(
         # past that limit to detect larger files without reading them in full.
         with path.open("rb") as handle:
             actual = handle.read(2 * len(expected) + 1)
-        return actual == expected.replace(b"\n", b"\r\n")
+        return True if actual == expected.replace(b"\n", b"\r\n") else None
     except OSError as exc:
         raise FetchError(f"{rel}: cannot read tracked file: {exc}") from exc
 
 
 def refuse_local_edits(
-    checkout: Path, commit: str, run: Runner, converted: frozenset[str] | None = None
-) -> frozenset[str]:
-    """Refuse local edits and return the CRLF exceptions for rechecking after the byte policy changes."""
+    checkout: Path, commit: str, run: Runner, recorded: dict[str, str] | None = None,
+    *, use_checkout_policy: bool = True,
+) -> dict[str, str]:
+    """Refuse edits and return verified blob IDs for pending and discovered conversions."""
     checkout = checkout.resolve()
     diff = ["git", "diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", commit]
     changed = set(_call(run, diff, checkout, GIT_TIMEOUT).split("\0")) - {""}
     blobs = committed_blobs(checkout, commit, run)
-    crlf_paths = _crlf_paths(checkout, run) if converted is None else converted
+    recorded = recorded or {}
+    if any(blobs.get(rel, (None,))[0] != blob for rel, blob in recorded.items()):
+        raise FetchError("checkout repair journal does not match the current committed blobs")
+    crlf_paths = _crlf_paths(checkout, run) if use_checkout_policy else frozenset()
     filemode = _call(run, ["git", "config", "--bool", "--default=true", "--get", "core.fileMode"],
                      checkout, GIT_TIMEOUT).strip() != "false"
     if not filemode:
         print("ge-mcp fetch: skipping executable-bit comparison because core.fileMode is false", file=sys.stderr)
-    changed.update(rel for rel, entry in blobs.items()
-                   if not _matches_blob(checkout, rel, entry, run, crlf_paths, filemode))
+    repairs = {}
+    for rel, entry in blobs.items():
+        converted = _blob_conversion(checkout, rel, entry, run, rel in recorded or rel in crlf_paths, filemode)
+        if converted is None:
+            changed.add(rel)
+        elif converted or rel in recorded:
+            repairs[rel] = entry[0]
     if changed:
         raise FetchError(
             f"checkout has local edits: {_names('paths', sorted(changed))}; "
             "restore them by hand or delete .cache/ge-mcp/src to discard them, then run fetch again"
         )
-    return crlf_paths
+    return repairs
 
 
 def file_digests(path: Path, width: int) -> tuple[str, str, int]:
@@ -488,8 +600,8 @@ def build_pin(checkout: Path, pin_old: dict, tag: str, commit: str, reviewed: st
     }
 
 
-def _publish(out: Path, data: bytes) -> None:
-    """Write ``data`` to a sibling temporary file, fsync, chmod 0644 and replace ``out``."""
+def _publish(out: Path, data: bytes, *, mode: int = 0o644) -> None:
+    """Write bounded metadata to a sibling temporary file, fsync, set its mode and replace the target."""
     tmp: Path | None = None
     try:
         fd, raw = tempfile.mkstemp(prefix=f".{out.name}.", suffix=".tmp", dir=out.parent)
@@ -498,7 +610,7 @@ def _publish(out: Path, data: bytes) -> None:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.chmod(tmp, 0o644)
+        os.chmod(tmp, mode)
         os.replace(tmp, out)
     except OSError as exc:
         if tmp is not None:

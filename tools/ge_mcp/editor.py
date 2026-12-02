@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Install the ge-mcp editor scripts and run GIANTS Editor as a systemd user unit.
 
-``install`` checks the git-ignored checkout against ``pin.json`` and copies
-the pinned upstream poller (``lua/ge_mcp_poller.lua``) and the fae wrapper
+``install`` captures the upstream poller (``lua/ge_mcp_poller.lua``) from the
+git-ignored checkout, verifies its bytes against ``pin.json``, and copies it and the fae wrapper
 ``tools/ge_mcp/editor/fae_ge_mcp_autoload.lua`` into the editor's
 ``scripts`` folder. The wrapper is marked ``AlwaysLoaded``, so the editor
 runs it at every start. It arms nothing while it loads; it registers one
@@ -583,43 +583,62 @@ def start_plan(environ: Mapping[str, str], root: Path, scene_raw: str, home: Pat
     }
 
 
-class _SigtermState:
-    """State of one active _sigterm_guard block: defer cleanup signals until stop ran."""
+class _StartSignals:
+    """Track interrupts and termination deferred while stopping a failed start."""
 
     defer: bool = False
-    received: bool = False
+    terminated: bool = False
+    interrupted: bool = False
 
 
 @contextlib.contextmanager
-def _sigterm_guard() -> Iterator[_SigtermState]:
-    """Raise Terminated on SIGTERM in the main thread (or record it while deferred) and restore after."""
-    state = _SigtermState()
-    sig = getattr(signal, "SIGTERM", None) if threading.current_thread() is threading.main_thread() else None
-    previous = signal.getsignal(sig) if sig is not None else None
+def _start_signals() -> Iterator[_StartSignals]:
+    """Handle signals in the main thread and restore the caller's handlers when start exits."""
+    state = _StartSignals()
+    if threading.current_thread() is not threading.main_thread():
+        yield state
+        return
+    term = getattr(signal, "SIGTERM", None)
+    previous_int = signal.getsignal(signal.SIGINT)
 
     def on_sigterm(_signum: int, _frame: object) -> None:
         """Record a deferred SIGTERM during cleanup, else raise Terminated."""
         if state.defer:
-            state.received = True
+            state.terminated = True
             return
         raise Terminated("editor start terminated by SIGTERM")
 
-    try:
-        if sig is not None:
-            signal.signal(sig, on_sigterm)
+    def on_sigint(signum: int, frame) -> None:
+        """Record a deferred SIGINT or deliver it using the previous policy."""
+        if state.defer:
+            state.interrupted = True
+        elif callable(previous_int):
+            previous_int(signum, frame)
+        elif previous_int != signal.SIG_IGN:
+            signal.signal(signum, signal.SIG_DFL)
+            signal.raise_signal(signum)
+
+    with contextlib.ExitStack() as previous:
+        if term is not None:
+            saved = signal.signal(term, on_sigterm)
+            previous.callback(signal.signal, term, signal.SIG_DFL if saved is None else saved)
+        signal.signal(signal.SIGINT, on_sigint)
+        previous.callback(signal.signal, signal.SIGINT, signal.SIG_DFL if previous_int is None else previous_int)
         yield state
-    finally:
-        if sig is not None:
-            signal.signal(sig, signal.SIG_DFL if previous is None else previous)
 
 
-def _cleanup(run: Runner, root: Path, guard: _SigtermState, exc: BaseException) -> str:
-    """Stop the unit with SIGTERM deferred; raise Terminated if SIGTERM arrived during cleanup."""
+def _cleanup(run: Runner, root: Path, guard: _StartSignals, exc: BaseException) -> str:
+    """Stop the unit before propagating a deferred SIGINT or SIGTERM."""
     guard.defer = True
-    outcome = stop_after_failure(run, root)
+    try:
+        outcome = stop_after_failure(run, root)
+    finally:
+        guard.defer = False
+    if guard.interrupted and not isinstance(exc, KeyboardInterrupt):
+        raise KeyboardInterrupt from exc
     if isinstance(exc, Terminated):
         exc.outcome = outcome
-    elif guard.received:
+    elif guard.terminated:
         term = Terminated("editor start terminated by SIGTERM")
         term.outcome = outcome
         raise term from exc
@@ -648,7 +667,7 @@ def cmd_start(args: argparse.Namespace, ctx: Mapping[str, object]) -> dict:
         """Return the unit state within the remaining start wait budget."""
         return unit_state(run, root, query_budget(deadline, clock))
 
-    with _sigterm_guard() as guard:
+    with _start_signals() as guard:
         try:
             rc, _, err = systemctl(run, unit_argv(plan, environ), root)
             if rc != 0:
@@ -662,6 +681,8 @@ def cmd_start(args: argparse.Namespace, ctx: Mapping[str, object]) -> dict:
             if after != INSTALLED:
                 raise EditorError(f"editor scripts changed during the start ({after})")
             word = query()
+            if clock() >= deadline:
+                raise EditorError("the --wait budget ran out during the unit state query; pass a longer --wait")
             if word not in READY_STATES:
                 raise EditorError(
                     f"{UNIT} exited during the start ({word}); read {LOG_NAME} and journalctl --user -u {UNIT}"
@@ -688,7 +709,7 @@ def cmd_status(environ: Mapping[str, str], root: Path, run: Runner, pin: dict) -
 class _MaskedArgumentParser(argparse.ArgumentParser):
     """Keep normal usage formatting and mask argument details on exit."""
 
-    def __init__(self, *args, home_re: re.Pattern[str], **kwargs) -> None:
+    def __init__(self, *args, home_re: launch.HomePattern, **kwargs) -> None:
         """Use the same home pattern as runtime reports."""
         super().__init__(*args, **kwargs)
         self.home_re = home_re
@@ -698,7 +719,7 @@ class _MaskedArgumentParser(argparse.ArgumentParser):
         super().exit(status, launch.mask(message, self.home_re) if message is not None else None)
 
 
-def parse_args(argv: list[str] | None, home_re: re.Pattern[str] | None = None) -> argparse.Namespace:
+def parse_args(argv: list[str] | None, home_re: launch.HomePattern | None = None) -> argparse.Namespace:
     """Parse the install, start, stop and status commands; exit 2 on a usage error."""
     if home_re is None:
         home_re = launch.home_pattern(Path.home())

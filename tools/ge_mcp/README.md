@@ -35,11 +35,14 @@ every MCP client, because the server enforces it.
    (`uv pip sync --require-hashes --only-binary :all:`, removing packages the
    lock does not list). Fetch invalidates the previous sync receipt before
    changing the venv and publishes the digest of the lock only after a
-   successful sync. The launcher checks the digest before importing MCP
-   (`test_failed_dependency_sync_blocks_launcher_start`). Launchers hold a
+   successful sync. The launcher requires its resolved interpreter prefix
+   to match the resolved cache venv. It takes the dependency lock and
+   checks the receipt beside that physical venv before importing MCP
+   (`test_failed_dependency_sync_blocks_launcher_start`,
+   `test_symlinked_venv_uses_its_physical_lock_and_receipt`). Launchers hold a
    shared dependency lock on POSIX until their tool workers finish. Fetch
-   waits at most two seconds for the exclusive lock before asking you to
-   stop a running launcher or concurrent fetch. On platforms using
+   waits at most two seconds for the exclusive lock before updating an
+   existing checkout or syncing the venv. On platforms using
    `msvcrt`, one launcher can run at a time
    (`test_main_composes_bridges_and_keeps_verified_helper`).
    Fetch never runs
@@ -49,12 +52,16 @@ every MCP client, because the server enforces it.
    failed clone leaves nothing behind (`test_failed_clone_leaves_no_partial`).
    Checkout refuses to overwrite an ignored file that the new pin tracks
    (`test_checkout_refuses_ignored_file_from_next_pin`).
-   Fetch preserves edits to binary files and repairs LF-to-CRLF differences
-   only when the effective Git policy permits checkout conversion for that
-   path. Repair restores the verified files from the existing index
+   Fetch keeps local lines in `.git/info/attributes` and atomically updates
+   only its marked policy block (`test_fetch_preserves_local_attribute_lines_and_skips_identical_writes`).
+   Before disabling checkout conversion, fetch records affected paths and
+   their verified blob IDs in `.cache/ge-mcp/checkout-repair.json`.
+   Repair restores the files from the existing index. If interrupted,
+   the next fetch accepts only the pinned or verified CRLF bytes for those
+   paths and preserves later edits by refusing the repair
    (`test_binary_cr_removal_is_a_local_edit`, `test_converted_cache_is_rematerialized`,
    `test_crlf_only_edit_with_conversion_disabled_is_preserved`,
-   `test_rematerialize_interruption_preserves_index`).
+   `test_interrupted_crlf_repair_retries_and_preserves_a_later_edit`).
    A changed executable bit also blocks repair. If Git has
    `core.fileMode=false`, fetch reports that it skipped the mode comparison
    (`test_crlf_repair_refuses_executable_bit_edit`).
@@ -123,7 +130,7 @@ every MCP client, because the server enforces it.
      unit-state query gets only the fractional remaining part of that `--wait`
      budget (capped at `SYSTEMCTL_TIMEOUT`), and a query with no budget left
      fails closed (`test_query_budget_boundaries`,
-     `test_start_wait_bounds_readiness_queries_and_keeps_cleanup_timeout`,
+     `test_start_wait_keeps_cleanup_timeout`,
      `test_armed_line_at_exhausted_deadline_refuses_without_readiness_query`,
      `test_wait_armed_skips_query_at_deadline_without_armed_line`,
      `test_guarded_formats_whole_and_fractional_timeouts`). A daemon scans
@@ -137,18 +144,21 @@ every MCP client, because the server enforces it.
      session never counts (`test_start_rotates_the_log`,
      `test_previous_armed_line_does_not_count`). `start` succeeds when the
      new log shows a newline-terminated `[GE-MCP] bridge armed` record with a listener ID and the update loop
-     playing, and the installed scripts still match the pin
-     (`test_armed_record_requires_a_newline`). It fails early
+     playing, the installed scripts still match the pin and the final
+     unit-state query confirms readiness within the deadline
+     (`test_armed_record_requires_a_newline`,
+     `test_final_active_reply_past_deadline_still_stops_the_unit`). It fails early
      when the unit exits (`test_exited_unit_stops_the_wait_early`). A
      failed start stops the unit again and names that outcome
      (`test_timeout_stops_the_unit`,
      `test_script_change_during_start_stops_the_unit`). An interrupted or
-     terminated start stops the unit too, exiting 143 on `SIGTERM`, and a
-     `SIGTERM` during the cleanup waits until the stop request was sent
+     terminated start stops the unit too, exiting 143 on `SIGTERM`.
+     Cleanup defers `SIGINT` and `SIGTERM` until the stop attempt returns
      (`test_interrupt_during_wait_stops_the_unit`,
      `test_interrupt_after_arm_before_pin_check_stops_the_unit`,
      `test_sigterm_during_wait_stops_the_unit`,
      `test_sigterm_during_cleanup_is_deferred_until_the_stop`,
+     `test_sigint_during_cleanup_is_deferred_until_the_stop`,
      `test_sigterm_during_interrupt_cleanup_chains_terminated`,
      `test_sigterm_handler_restored_after_success`). An armed line from
      a unit that already exited is a failed start
@@ -287,15 +297,17 @@ backslash-escaped Windows or Wine form
 
 ## 5. Allow-list
 
-The seven tools come from `ALLOW` in [launch.py](launch.py); the "group" column
-is the upstream module under `ge_mcp/tools/`. The launcher masks tool
-results, errors and formatted log messages before emission: the home folder (and,
+The seven tools come from `ALLOW` in [launch.py](launch.py). The "group" column
+names the upstream module under `ge_mcp/tools/`. The launcher masks tool
+results, errors and formatted log messages before emission. The home folder (and,
 for a non-root concrete `Path` that is or lies under a symlink, its physical
 `os.path.realpath` target, longer alternative first, keeping the logical
 pattern if resolving fails and leaving bare `PurePath` inputs lexical)
 becomes `~`, in Linux form and with any drive letter in raw or
-backslash-escaped Windows or Wine form. Both composed and decomposed
-Unicode spellings of the home path match. The three textual Steam id
+backslash-escaped Windows or Wine form. The launcher compares each path
+component after Unicode NFD normalization and case folding, so mixed
+composed and decomposed spellings and canonically reordered marks match.
+The three textual Steam id
 forms —
 SteamID64 (candidates match `(?<!\d)76561(?:19|20)\d{10}(?!\d)`),
 Steam2 (`(?<![A-Za-z0-9])STEAM_[0-5]:[01]:\d+(?!\d)`) and
@@ -315,6 +327,10 @@ Steam3 (`\[U:1:\d+\]`) — become `<steam-id>`
 `test_mask_steam_id64_upper_bound`,
 `test_mask_steam_id64_upper_prefix_requires_17_digits`,
 `test_masked_error_hides_home`, `test_mask_unicode_home_in_logs_and_tool_results`).
+Launcher failures exit with status 1 and one masked stderr line. Uncaught
+main-thread and background-thread exceptions also use the masked diagnostic
+(`test_main_masks_exception_group_from_server_run`,
+`test_uncaught_process_and_daemon_thread_errors_are_masked`).
 Argument validation errors raised before a tool runs are reported by field and
 message only, without the input value, and then masked
 (`test_masking_server_masks_call_tool_error`,
@@ -346,7 +362,7 @@ after `userdata`.
 | `get_events` | core | editor event buffer | scoped to events after the scene checkpoint (`test_histories_start_at_a_verified_scene_checkpoint`), `clear` forced to `False`, raw `limit` checked before Pydantic coercion so any value that is no JSON int of 0 or more is refused (`test_get_events_fixed_to_no_clear`, `test_negative_event_limit_never_reaches_upstream`, `test_raw_arg_error_refuses_coercible_limit_and_step`, `test_fastmcp_raw_limit_and_step_before_pydantic_coercion`) |
 | `get_selection` | nodes | selected scene nodes | masked |
 | `i3d_query` | hygiene | the saved scene file | scene-file hook |
-| `mod_ops` | assets | `modDesc.xml` and its file references | actions `desc`, `validate`, `placeable_validate` only; a given `path` must exist inside the checkout; an empty `path` is refused (`test_empty_mod_path_never_reaches_upstream`), and for `desc` and `validate` the folder's `modDesc.xml` must exist and resolve inside the checkout too (`test_moddesc_symlink_out_of_root_is_refused`) |
+| `mod_ops` | assets | `modDesc.xml` and its file references | The schema lists `desc`, `validate` and `placeable_validate` and requires `path` (`test_served_mod_ops_schema_requires_path_and_lists_only_allowed_actions`). The path must exist inside the checkout. For `desc` and `validate`, the folder's `modDesc.xml` must also exist and resolve inside the checkout (`test_moddesc_symlink_out_of_root_is_refused`). |
 | `read_log` | vision | `editor_log.txt` | complete lines appended after the scene checkpoint (`test_histories_start_at_a_verified_scene_checkpoint`), with a launcher-local cursor for `mode="new"` serialised under a process-local lock inside the worker thread (`test_read_log_new_mode_serialised_and_tail_unblocked`, `test_read_log_cancelled_request_keeps_lock_until_worker_returns`) |
 | `viewport_screenshot` | vision | engine render of the viewport | `mode` forced to `render`, one call at a time across launchers, render target rewritten to its Wine drive path under Proton and refused outside Windows without a Wine prefix (`test_viewport_fixed_to_render`, `test_screenshot_holds_its_lock_for_the_whole_call`, `test_wine_path_and_shot_bridge_rewrite`, `test_shot_bridge_refuses_missing_prefix_off_windows`) |
 
@@ -355,18 +371,23 @@ after `userdata`.
 cross-launcher locks also exclude threads of one launcher
 (`test_async_tools_offload_concurrency_and_cancel_lock`,
 `test_exclusive_lock_excludes_threads_of_one_process`).
+Dispatch admits up to 16 running or waiting calls across tools other
+than `read_log`, with a separate limit of four for `read_log`.
+A full queue returns a busy tool error immediately
+(`test_dispatch_refuses_overload_without_waiting_and_keeps_read_log_admitted`).
 A daemon reads stdin independently of the SDK writer and arms a
 best-effort shutdown watchdog when input ends, including on errors or
 limits. The input queue holds up to 32 pending frames of at most 1 MiB each.
 Exceeding either limit closes input.
 The launcher interrupts editor lock and reply waits during shutdown
 (`test_shutdown_interrupts_pinned_mailbox_and_joins_worker`). If the
-transport or workers stall, the watchdog attempts a short flush and
-exits with status 2 if shutdown is still incomplete
+transport or workers stall, the watchdog attempts a short flush. It exits
+with status 2 if the server and worker pool are both still shutting down
 (`test_eof_exits_when_stdout_is_full_and_unread`,
 `test_shutdown_exits_with_stuck_mailbox_worker`,
 `test_input_watchdog_arms_before_terminal_diagnostics`,
-`test_watchdog_rechecks_completion_after_using_remaining_flush_budget`).
+`test_watchdog_rechecks_completion_after_using_remaining_flush_budget`,
+`test_watchdog_observes_joiner_completion_and_flushes_stuck_worker_diagnostic`).
 Process exit releases the mailbox lock. See R7 for conditions that can
 delay exit.
 
