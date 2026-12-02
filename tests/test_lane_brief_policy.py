@@ -44,6 +44,15 @@ MAX_BRIEF_BYTES = 1_048_576
 MAX_BRIEF_LINES = 10_000
 MAX_STAGE_ENTRIES = 64
 MAX_FIXTURES = 64
+# Top-level keys of `.config/lane-brief.yaml`: `required_by_stage` is required, and the
+# launcher (praetor tools/lanes/brief_stage.py, `LANE_BRIEF_KEYS` and
+# `credential_stub_modules`) also reads the optional `credential_stub_tests`. The
+# launcher's other keys are refused here until fae uses one. This test checks the list
+# shape only; the launcher validates each entry's module or path syntax.
+REQUIRED_TOP_KEYS = frozenset({"required_by_stage"})
+OPTIONAL_TOP_KEYS = frozenset({"credential_stub_tests"})
+MAX_STUB_ENTRIES = 32
+MAX_STUB_CHARS = 200
 STAGE_LINE_RE = re.compile(r"^task:\s*([A-Za-z0-9_-]+)")
 MODULE_IMPORT_ERROR_RE = re.compile(r"^ModuleNotFoundError: No module named 'tests(?:\.tool_loader)?'$", re.MULTILINE)
 
@@ -143,13 +152,28 @@ def _stage_list_fault(stage: str, entries: object) -> str | None:
     return None
 
 
+def _stub_list_fault(entries: object) -> str | None:
+    """Return one schema fault for the optional `credential_stub_tests` list, or `None` when valid."""
+    if not isinstance(entries, list) or len(entries) > MAX_STUB_ENTRIES:
+        return f"credential_stub_tests must be a list of at most {MAX_STUB_ENTRIES} entries"
+    if not all(isinstance(item, str) and 0 < len(item) <= MAX_STUB_CHARS for item in entries):
+        return f"credential_stub_tests entries must be non-empty strings up to {MAX_STUB_CHARS} characters"
+    return None
+
+
 def policy_shape_faults(policy: object) -> list[str]:
     """Return schema faults when `policy` deviates from `.config/lane-brief.yaml` expectations."""
     if not isinstance(policy, dict):
         return [f"policy root must be a dict, got {type(policy).__name__}"]
-    if set(policy.keys()) != {"required_by_stage"}:
+    top = set(policy.keys())
+    if not REQUIRED_TOP_KEYS <= top or not top <= REQUIRED_TOP_KEYS | OPTIONAL_TOP_KEYS:
         found_top = sorted(str(key) for key in itertools.islice(policy, MAX_STAGE_ENTRIES))
-        return [f"top-level keys must be {{'required_by_stage'}}, got {found_top!r}"]
+        return [f"top-level keys must be {{'required_by_stage'}} and optionally "
+                f"{{'credential_stub_tests'}}, got {found_top!r}"]
+    if "credential_stub_tests" in policy:
+        stub_fault = _stub_list_fault(policy["credential_stub_tests"])
+        if stub_fault is not None:
+            return [stub_fault]
     stages = policy["required_by_stage"]
     if not isinstance(stages, dict):
         return [f"required_by_stage must be a dict, got {type(stages).__name__}"]
@@ -216,13 +240,22 @@ class LaneBriefPolicyTest(unittest.TestCase):
 
     def test_policy_shape_and_loader_refuse_planted_defects(self) -> None:
         """Negative replay of schema and PyYAML checks: refuses mutated policy shapes and missing PyYAML."""
+        stages = {"impl": [DISCOVER_SNIPPET], "fix": [DISCOVER_SNIPPET]}
         planted_bad_policies: tuple[object, ...] = (
             None,
             {"required_by_stages": {"impl": [DISCOVER_SNIPPET], "fix": [DISCOVER_SNIPPET]}},
-            {"required_by_stage": {"impl": [DISCOVER_SNIPPET], "fix": [DISCOVER_SNIPPET]}, "extra": 1},
+            {"required_by_stage": stages, "extra": 1},
             {"required_by_stage": {"impl": [DISCOVER_SNIPPET]}},
             {"required_by_stage": {"impl": ["-m unittest tests."], "fix": ["-m unittest tests."]}},
             {"required_by_stage": {"impl": DISCOVER_SNIPPET, "fix": [DISCOVER_SNIPPET]}},
+            {"credential_stub_tests": []},
+            {"required_by_stage": stages, "hot_paths": []},
+            {"required_by_stage": stages, "credential_stub_tests": None},
+            {"required_by_stage": stages, "credential_stub_tests": "tests/test_x.py"},
+            {"required_by_stage": stages, "credential_stub_tests": ["tests.test_x"] * (MAX_STUB_ENTRIES + 1)},
+            {"required_by_stage": stages, "credential_stub_tests": [""]},
+            {"required_by_stage": stages, "credential_stub_tests": ["x" * (MAX_STUB_CHARS + 1)]},
+            {"required_by_stage": stages, "credential_stub_tests": [1]},
         )
         for index, candidate in enumerate(planted_bad_policies):
             with self.subTest(index=index):
@@ -231,6 +264,20 @@ class LaneBriefPolicyTest(unittest.TestCase):
         with mock.patch.object(sys.modules[__name__], "yaml", None):
             self.assertEqual(_missing_yaml_outcome(LaneBriefPolicyTest.setUpClass), MISSING_YAML)
             self.assertEqual(_missing_yaml_outcome(load_policy), MISSING_YAML)
+
+    def test_policy_shape_accepts_optional_credential_stub_tests(self) -> None:
+        """Positive and boundary replay: the launcher's optional `credential_stub_tests` list passes the shape check."""
+        stages = {"impl": [DISCOVER_SNIPPET], "fix": [DISCOVER_SNIPPET]}
+        accepted: tuple[list[str], ...] = (
+            [],
+            ["tests/test_x.py"],
+            ["tests.test_x"],
+            ["tests.test_x"] * MAX_STUB_ENTRIES,
+            ["x" * MAX_STUB_CHARS],
+        )
+        for index, stubs in enumerate(accepted):
+            with self.subTest(index=index):
+                self.assertEqual(policy_shape_faults({"required_by_stage": stages, "credential_stub_tests": stubs}), [])
 
     def test_fixture_briefs_match_policy_verdict(self) -> None:
         """Positive, negative, and boundary replay of `tests/fixtures/lane_brief/` briefs via `policy_verdict`."""
@@ -289,7 +336,7 @@ class LaneBriefPolicyTest(unittest.TestCase):
         discover_run = subprocess.run(
             [
                 sys.executable, "-I", "-B", "-m", "unittest", "discover", "-s", "tests",
-                "-p", "test_renovate_preset.py", "-k", "test_recommended_alone_is_refused",
+                "-p", "test_lane_brief_policy.py", "-k", "test_module_import_error_accepts_either_missing_module",
             ],
             cwd=ROOT,
             capture_output=True,
