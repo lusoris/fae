@@ -5,12 +5,15 @@
 Every body, event payload and custom template is built in memory or inside a
 temporary directory; no fixture files are stored on disk. Negative cases replay
 the missing-section and stale-verification-count pull request body shapes as
-well as each individual rule R0-R4 and code-fence refusal.
+well as each individual rule R0-R4 and code-fence refusal. The PR13_WARNED and
+PR19_WARNED fixtures are reduced from the bodies CodeRabbit warned on in pull
+requests 13 and 19 (issue 34).
 """
 
 from __future__ import annotations
 
 import io
+import itertools
 import json
 import os
 import pathlib
@@ -162,6 +165,66 @@ def verify_item_findings(item0: str) -> list[str]:
 def refused_syntax(line: int) -> str:
     """Return the checklist refusal finding for 1-based `line`."""
     return f"unsupported checklist syntax at line {line}; use Markdown prose or a fenced block"
+
+
+def html_block_finding(line: int) -> str:
+    """Return the non-task HTML block refusal finding for 1-based `line`."""
+    return f"unsupported HTML block at line {line}; use Markdown or an HTML comment"
+
+
+def _missing_template_findings() -> list[str]:
+    """Return the exact findings when both template headings and all items are absent."""
+    _, items = pr_body.parse_template(pr_body.DEFAULT_TEMPLATE)
+    return [
+        "heading ## Description is missing",
+        "heading ## Pre-Merge Verification Checklist is missing",
+        *(f"checklist item {item.stem} is missing" for item in items),
+    ]
+
+
+CODERABBIT_START = (
+    "<!-- This is an auto-generated comment: release notes by coderabbit.ai -->\n"
+    "<!-- coderabbit-ai-generated:v1 -->"
+)
+CODERABBIT_END = "<!-- end of auto-generated comment: release notes by coderabbit.ai -->"
+
+PR13_WARNED = (
+    "## What changes\n\n"
+    "Adds receipt and tree verification scripts.\n\n"
+    "## Merge of main\n\n"
+    "Merges the latest default branch changes.\n\n"
+    "## Checks\n\n"
+    f"- `{pr_body.VERIFY_ALL_KEY}` on the merge head: exit 0 (41 tests OK).\n"
+    "- No path under `handoff/` is touched.\n\n"
+    "## Summary by Sourcery\n\n"
+    "Adds merge and tree verification helpers.\n\n"
+    f"{CODERABBIT_START}\n"
+    "## Summary by CodeRabbit\n\n"
+    "Summarises the verification changes.\n"
+    f"{CODERABBIT_END}\n"
+)
+
+PR19_WARNED = (
+    "## What changes\n\n"
+    "Tightens receipt validation checks.\n\n"
+    "## What is held back\n\n"
+    "Leaves downstream packaging unchanged.\n\n"
+    "## Checks\n\n"
+    "- `python3 -I -m unittest discover -s tests -p test_p00_receipts.py -v`: 15 tests OK.\n"
+    "- Red then green against the previous head (8f058c3): 27 planted defects pass its checker unnoticed and fail the new one.\n"
+    "- `reuse lint`: 232/232 files compliant.\n"
+    f"- `{pr_body.VERIFY_ALL_KEY}` via `praetorctl admit`: rc 0, 34 tests.\n\n"
+    "## Limits\n\n"
+    "Checks local fixtures only.\n\n"
+    "## Unrelated warning\n\n"
+    "Notes a pre-existing lint message.\n\n"
+    "## Summary by Sourcery\n\n"
+    "Expands receipt test coverage.\n\n"
+    f"{CODERABBIT_START}\n"
+    "## Summary by CodeRabbit\n\n"
+    "Lists updated receipt checks and tests.\n"
+    f"{CODERABBIT_END}\n"
+)
 
 
 MARKUP_FINDING = (
@@ -475,24 +538,44 @@ class Positive(unittest.TestCase):
 class Negative(unittest.TestCase):
     """Bodies missing sections, items or current head verification fail with exit 1."""
 
-    def test_pr13_pr19_shape_missing_template_headings_and_items_fails(self) -> None:
-        """A custom-heading body without template headings reports both missing headings and all five items."""
-        body = (
-            "## What changes\n\n"
-            "Adds receipt and tree checks.\n\n"
-            "## Checks\n\n"
-            "- `make verify-all` on the merge head: exit 0 (41 tests OK).\n\n"
-            "## Summary by CodeRabbit\n\n"
-            "Walkthrough notes.\n"
+    def test_pr13_warned_shape_fails(self) -> None:
+        """PR 13's custom-heading body shape fails with the exact missing-heading and missing-item list."""
+        self.assertNotEqual(PR13_WARNED, PR19_WARNED)
+        self.assertFalse(PR13_WARNED.startswith("# Pull Request"))
+        for marker in (
+            "## Merge of main",
+            "- No path under `handoff/` is touched.",
+            "## Summary by Sourcery",
+            CODERABBIT_START,
+            CODERABBIT_END,
+        ):
+            self.assertIn(marker, PR13_WARNED)
+        self.assertEqual(body_findings(PR13_WARNED), _missing_template_findings())
+
+    def test_pr19_warned_shape_fails(self) -> None:
+        """PR 19's custom-heading body shape fails with the exact missing-heading and missing-item list."""
+        self.assertNotEqual(PR19_WARNED, PR13_WARNED)
+        self.assertFalse(PR19_WARNED.startswith("# Pull Request"))
+        for marker in (
+            "## What is held back",
+            "test_p00_receipts.py",
+            "8f058c3",
+            "## Limits",
+            "## Unrelated warning",
+            CODERABBIT_START,
+            CODERABBIT_END,
+        ):
+            self.assertIn(marker, PR19_WARNED)
+        self.assertEqual(body_findings(PR19_WARNED), _missing_template_findings())
+
+    def test_pr19_stale_count_in_template_checklist_fails(self) -> None:
+        """A template-shaped body naming an older commit and test count on verify-all fails R4."""
+        body = make_body(items=default_items(" (rc 0 at 8f058c3, 34 tests OK)"))
+        expected = (
+            f"{pr_body.VERIFY_ALL_KEY} line names 8f058c3, but the head is {HEAD[:12]}; "
+            "re-run and restate it for the head"
         )
-        code, out, err = run_body(body)
-        self.assertEqual(code, 1)
-        self.assertEqual(out, "")
-        self.assertIn("Description", err)
-        self.assertIn("Pre-Merge Verification Checklist", err)
-        _, items = pr_body.parse_template(pr_body.DEFAULT_TEMPLATE)
-        for item in items:
-            self.assertIn(f"checklist item {item.stem} is missing", err)
+        self.assertEqual(body_findings(body, head=HEAD), [expected])
 
     def test_missing_hiss_item_is_found_when_verify_all_line_names_hiss(self) -> None:
         """Omitting the HISS line fails naming the HISS stem even when verify-all mentions HISS."""
@@ -2330,6 +2413,138 @@ class WrappedSpanCommentAndHtmlStart(unittest.TestCase):
             verify_item_findings(f"{v} {ten_line_comment}`1234567` deadbee"),
             [stale_1234567, DEADBEE_FINDING],
         )
+
+
+class HtmlBlockAndCommentJoin(unittest.TestCase):
+    """Verify HTML-block refusal outside tasks (C1) and comment-stripped span/autolink joins (C2)."""
+
+    def test_html_block_outside_checklist_negative(self) -> None:
+        """Refuse CommonMark types 1 and 3-7 HTML-block openers outside checklist entries."""
+        openers = (
+            "<pre>",
+            "<PRE>",
+            "<script>",
+            "<style>",
+            "<textarea>",
+            "<?x",
+            "<!DOCTYPE html>",
+            "<![CDATA[x]]>",
+            "<div>",
+            "</div>",
+            "<details>\n",
+            "<search>",
+            "<source>",
+            "<div/>",
+            "<span>",
+            "</span>",
+            '<a href="x">',
+            "<x-y data-k='v'>",
+            "<b />",
+            "<prex>",
+            "<divx>",
+            "<pre",
+            "<div",
+        )
+        base = make_body()
+        for opener in openers:
+            with self.subTest(opener=opener):
+                self.assertEqual(body_findings(f"{opener}\n{base}"), [html_block_finding(1)])
+        after_line = len(base.splitlines()) + 2
+        self.assertEqual(body_findings(make_body(after="<pre>")), [html_block_finding(after_line)])
+        self.assertEqual(body_findings(make_body(between="> <pre>")), [html_block_finding(8)])
+        self.assertEqual(body_findings(make_body(between="- <div>")), [html_block_finding(8)])
+        self.assertEqual(
+            body_findings(make_body(description="Text.\n<div>")),
+            [html_block_finding(7)],
+        )
+
+    def test_html_block_outside_checklist_positive(self) -> None:
+        """Allow inline tags, type-7 continuations, non-tag prefixes, code blocks and HTML comments."""
+        descriptions = (
+            "text <div>",
+            "<span>x</span> text",
+            "<br> followed by text",
+            "Text.\n<span>",
+            '<a href="x">link</a>',
+            "Text.\n<prex>",
+            "Text.\n<divx>",
+            "<prex",
+            "<divx",
+            "<prex> text",
+            "<divx> text",
+            "Prose.\n\n    <pre>",
+            "Prose.\n\n    <div>",
+            "Prose.\n\n    <span>",
+            "Prose.\n\n```html\n<pre>\n<div>\n<span>\n```",
+            "Prose.\n<!--\n<pre>\n<div>\n<span>\n-->",
+            "Prose <!--\n<span>\n--> ok.",
+        )
+        for desc in descriptions:
+            with self.subTest(description=desc):
+                self.assertEqual(body_findings(make_body(description=desc)), [])
+        self.assertEqual(
+            verify_item_findings(f"{VERIFY_LINE} rc 0 at {HEAD[:7]}\n  <pre>"),
+            [refused_syntax(11)],
+        )
+
+    def test_html_block_outside_checklist_boundary(self) -> None:
+        """Check incomplete tags, trailing whitespace vs text, malformed attributes and 3/4-space indents."""
+        base = make_body()
+        for refused in ("<span>\t", "</span \t>", "   <pre>", "   <span>"):
+            with self.subTest(refused=refused):
+                self.assertEqual(body_findings(f"{refused}\n{base}"), [html_block_finding(1)])
+        allowed_descriptions = (
+            "<span",
+            "<span> x",
+            "<a b=>",
+            '<a b="x>',
+            "</span/>",
+            '</span a="1">',
+            "Prose.\n\n    <pre>",
+            "Prose.\n    <div>",
+        )
+        for desc in allowed_descriptions:
+            with self.subTest(allowed=desc):
+                self.assertEqual(body_findings(make_body(description=desc)), [])
+
+    def test_comment_adjacent_to_span_or_autolink_differential(self) -> None:
+        """Match comment-stripped join behaviour across words, code spans, autolinks and comments."""
+        v = f"{VERIFY_LINE} rc 0 at {HEAD[:7]}"
+        tokens = ("`bee`", "`mul\n  ti`", "<https://example.com>")
+        comments = ("<!-- c -->", "<!-- c\n  -->", "<!--\n  c\n  -->")
+        for side, tok, comment in itertools.product(("before", "after"), tokens, comments):
+            without_comment = f"dead{tok}" if side == "before" else f"{tok}bee"
+            with_comment = f"dead{comment}{tok}" if side == "before" else f"{tok}{comment}bee"
+            with self.subTest(side=side, tok=tok, comment=comment):
+                expected = verify_item_findings(f"{v} prior {without_comment}")
+                self.assertEqual(expected, [MARKUP_FINDING])
+                self.assertEqual(verify_item_findings(f"{v} prior {with_comment}"), expected)
+        for tok, comment in itertools.product(("`bee`", "<https://example.com>"), comments):
+            for spaced_with, spaced_without in (
+                (f"dead {comment}{tok}", f"dead {tok}"),
+                (f"dead{comment} {tok}", f"dead {tok}"),
+                (f"{tok} {comment}bee", f"{tok} bee"),
+                (f"{tok}{comment} bee", f"{tok} bee"),
+            ):
+                with self.subTest(spaced=spaced_with):
+                    self.assertEqual(verify_item_findings(f"{v} prior {spaced_without}"), [])
+                    self.assertEqual(verify_item_findings(f"{v} prior {spaced_with}"), [])
+        for comment in comments:
+            with self.subTest(adjacent_spans=comment):
+                adjacent = verify_item_findings(f"{v} prior `x``y`")
+                self.assertEqual(adjacent, [])
+                self.assertEqual(verify_item_findings(f"{v} prior `x`{comment}`y`"), adjacent)
+        doc_plain = pr_body._scan_document(
+            pr_body.split_lines_lf(make_body(items=[f"{v} prior dead`bee`", *default_items()[1:]])),
+            strip=True,
+        )
+        doc_comment = pr_body._scan_document(
+            pr_body.split_lines_lf(
+                make_body(items=[f"{v} prior dead<!-- c -->`bee`", *default_items()[1:]])
+            ),
+            strip=True,
+        )
+        self.assertEqual(doc_comment.markup, doc_plain.markup)
 
 
 if __name__ == "__main__":

@@ -53,7 +53,9 @@ Body findings exit with code `1`:
   to its enclosing list item or block quote. Close it in the same container
   with at least as many of the opening character followed only by spaces or
   tabs. The closing fence can have a smaller indentation than the opening
-  fence. Fenced code and HTML comments are hidden from the checks.
+  fence. Fenced code and HTML comments are hidden from the checks. Outside
+  checklist entries, a line that starts an HTML block other than a comment
+  (CommonMark types 1 and 3-7) refuses the body.
   - Outside code spans, a backslash before an ASCII punctuation character makes
     that character literal: `\`` never opens or joins a backtick string, `\\`
     followed by `` ` `` opens a code span normally, and `\<` prevents `\<!--`

@@ -12,8 +12,9 @@ the root. This allow-list check normalises CRLF and lone CR to LF, enforces a
 65536-byte UTF-8 and 2000-line bound, rejects empty bodies (R0), reads Markdown
 blocks relative to their list and quote containers, hides fenced code and
 `<!-- ... -->` HTML comments while honouring paragraph-scoped inline code spans
-and absolute-URI autolinks, keeping line numbers and flagging unclosed fences
-or unterminated comments, refuses link reference definitions, raw HTML blocks
+and absolute-URI autolinks, keeping line numbers and flagging unclosed fences,
+unterminated comments or non-comment HTML blocks outside checklist entries,
+refuses link reference definitions, raw HTML blocks
 and any unescaped inline `<` inside checklist entries outside code spans unless
 it opens an allow-listed comment (body not starting with `>` or `->`, holding no
 `--` and not ending with `-`; block comments carrying only spaces or tabs
@@ -86,6 +87,20 @@ PARAGRAPH_HTML_START_RE = re.compile(
     r")(?=[ \t\v\f>]|/>|\Z)",
     re.IGNORECASE | re.ASCII,
 )
+# HTML block openers of CommonMark 0.31.2 section 4.6 type 7 with the single-line
+# raw HTML tag grammar of section 6.6, unioned with GitHub cmark-gfm's
+# `html_block_start_7` (`src/scanners.re`: `(opentag | closetag) spacechar*`,
+# keeping horizontal `spacechar` `[ \t\v\f]` and not excluding type-1 names).
+HTML_BLOCK_7_RE = re.compile(
+    r"(?:"
+    r"<[A-Za-z][A-Za-z0-9-]*"
+    r"(?:[ \t\v\f]+[A-Za-z_:][A-Za-z0-9_.:-]*"
+    r"(?:[ \t\v\f]*=[ \t\v\f]*(?:[^ \t\v\f\"'=<>`]+|'[^']*'|\"[^\"]*\"))?)*"
+    r"[ \t\v\f]*/?>"
+    r"|</[A-Za-z][A-Za-z0-9-]*[ \t\v\f]*>"
+    r")[ \t\v\f]*\Z",
+    re.ASCII,
+)
 REFERENCE_DEFINITION_RE = re.compile(r"\[(?:[^\]\\]|\\.)*(?:\]:|\Z)")
 FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)\Z")
 FENCE_CLOSE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*\Z")
@@ -131,6 +146,15 @@ class CodeSpan(NamedTuple):
     content: str
 
 
+class _InlineToken(NamedTuple):
+    """Visible delimiter bounds `(open_line, open_col, close_line, close_col)` of a span or autolink."""
+
+    open_line: int
+    open_col: int
+    close_line: int
+    close_col: int
+
+
 class _LineScan(NamedTuple):
     """Inline scan outcome for one line starting from a column offset."""
 
@@ -139,6 +163,7 @@ class _LineScan(NamedTuple):
     span_end: tuple[int, int] | None
     spans: list[tuple[CodeSpan, int]]
     markup: list[int]
+    tokens: list[_InlineToken]
     html: int = -1
 
 
@@ -340,6 +365,20 @@ def _refuses_task_paragraph(
     )
 
 
+def _refuses_html_block(
+    line: str, column: int, first: int, joins: bool
+) -> bool:
+    """Return whether a non-task paragraph line opens a non-comment HTML block."""
+    if first - column >= 4:
+        return False
+    if joins:
+        return PARAGRAPH_HTML_START_RE.match(line, first) is not None
+    return bool(
+        PARAGRAPH_HTML_START_RE.match(line, first)
+        or HTML_BLOCK_7_RE.match(line, first)
+    )
+
+
 class _BlockReader:
     """Track open containers and leaves for the supported Markdown blocks."""
 
@@ -437,6 +476,18 @@ class _BlockReader:
         if kind == "comment" and "-->" in line[column:]:
             self.kind = "blank"
 
+    def _refuse_html_leaf(self, idx: int, matched: int, joins: bool) -> tuple[str, bool]:
+        """Record an unsupported HTML block outside tasks and end any open paragraph."""
+        self.findings.append((
+            idx,
+            f"unsupported HTML block at line {idx + 1}; use Markdown or an HTML comment",
+        ))
+        if joins:
+            self.containers = self.containers[:matched]
+            self.empty_item = False
+        self.kind = "blank"
+        return "html", False
+
     def read(self, raw: str, idx: int) -> _BlockLine:
         """Read a line relative to the deepest container that still matches."""
         line = raw.expandtabs(4)
@@ -451,8 +502,11 @@ class _BlockReader:
         self._start_leaf(kind, line, column, idx)
         first = _first_content(line, column)
         task = self._owner()
-        if kind == "paragraph" and task is not None and _refuses_task_paragraph(line, column, first, joins):
-            kind = "unsupported"
+        if kind == "paragraph":
+            if task is not None and _refuses_task_paragraph(line, column, first, joins):
+                kind = "unsupported"
+            elif task is None and _refuses_html_block(line, column, first, joins):
+                kind, joins = self._refuse_html_leaf(idx, matched, joins)
         if kind == "heading":
             marker = ATX_HEADING_RE.match(line[column:])
             if marker:
@@ -565,36 +619,35 @@ def _first_col(current: int, col: int, flagged: bool) -> int:
     return col if flagged and current < 0 else current
 
 
-def _is_joined_token(line: str, start: int, end: int) -> bool:
-    """Return whether `line[start:end]` touches an ASCII letter or digit on `line`."""
-    before = start > 0 and line[start - 1] in ASCII_ALNUM
-    after = line[end : end + 1] in ASCII_ALNUM
+def _is_joined_token(text: str, start: int, end: int) -> bool:
+    """Return whether `text[start:end]` touches an ASCII letter or digit in `text`."""
+    before = start > 0 and text[start - 1] in ASCII_ALNUM
+    after = text[end : end + 1] in ASCII_ALNUM
     return before or after
 
 
 def _record_span(
     span: CodeSpan | None,
-    line: str,
-    start: int,
-    end: int,
+    line_idx: int,
+    chunk_len: int,
     visible: int,
     spans: list[tuple[CodeSpan, int]],
-    markup: list[int],
+    tokens: list[_InlineToken],
 ) -> None:
-    """Record a matched code span and flag it when joined to a letter or digit."""
+    """Record a matched code span and its visible delimiter bounds."""
     if span is None:
         return
     spans.append((span, visible))
-    if _is_joined_token(line, start, end):
-        markup.append(visible)
+    close_col = visible + chunk_len if span.end_line == line_idx else span.end_col
+    tokens.append(_InlineToken(line_idx, visible, span.end_line, close_col))
 
 
 def _record_autolink(
-    chunk: str, line: str, start: int, end: int, visible: int, markup: list[int]
+    chunk: str, line_idx: int, visible: int, tokens: list[_InlineToken]
 ) -> None:
-    """Record `visible` when an accepted autolink `chunk` joins a letter or digit."""
-    if len(chunk) > 1 and _is_joined_token(line, start, end):
-        markup.append(visible)
+    """Record visible delimiter bounds for an accepted autolink `chunk`."""
+    if len(chunk) > 1:
+        tokens.append(_InlineToken(line_idx, visible, line_idx, visible + len(chunk)))
 
 
 def _plain_markup_cols(segment: str, base_col: int) -> list[int]:
@@ -631,6 +684,7 @@ def _scan_line_inline(
     parts: list[str] = []
     spans: list[tuple[CodeSpan, int]] = []
     markup: list[int] = []
+    tokens: list[_InlineToken] = []
     visible = 0
     html = -1
     check_body = check_open_comment
@@ -653,20 +707,20 @@ def _scan_line_inline(
         elif line[pos] == "`":
             chunk, pos, span_end, span = _consume_backticks(lines, line_idx, pos, para_end)
             parts.append(chunk)
-            _record_span(span, line, stop, pos, visible, spans, markup)
+            _record_span(span, line_idx, len(chunk), visible, spans, tokens)
             visible += len(chunk)
             if span_end is not None:
-                return _LineScan("".join(parts), 0, span_end, spans, markup, html)
+                return _LineScan("".join(parts), 0, span_end, spans, markup, tokens, html)
         else:
             chunk, pos, opened, refused = _consume_angle(line, pos, strip_comments)
             html = _first_col(html, stop, refused)
             if opened:
                 comment_line = line_idx + 1
                 check_body = True
-            _record_autolink(chunk, line, stop, pos, visible, markup)
+            _record_autolink(chunk, line_idx, visible, tokens)
             parts.append(chunk)
             visible += len(chunk)
-    return _LineScan("".join(parts), comment_line, None, spans, markup, html)
+    return _LineScan("".join(parts), comment_line, None, spans, markup, tokens, html)
 
 
 def _paragraph_ends(blocks: list[_BlockLine]) -> list[int]:
@@ -781,17 +835,93 @@ def _inline_comment_escaped_para(
     return bool(comment_line and not next_comment_line and idx > ends[comment_line - 1])
 
 
-def _line_markup_cols(
-    inline_line: str, start_col: int, res_markup: list[int]
-) -> list[int]:
-    """Translate inline markup columns and flag a multiline code span joined on close."""
-    cols = (
-        [start_col]
-        if start_col and inline_line[start_col : start_col + 1] in ASCII_ALNUM
-        else []
+def _shift_token(tok: _InlineToken, start_col: int) -> _InlineToken:
+    """Shift a token's columns on its opening line by `start_col`."""
+    close_col = (
+        start_col + tok.close_col if tok.close_line == tok.open_line else tok.close_col
     )
-    cols.extend(start_col + col for col in res_markup)
-    return cols
+    return _InlineToken(
+        tok.open_line, start_col + tok.open_col, tok.close_line, close_col
+    )
+
+
+def _paragraph_slice(
+    plain: list[str],
+    blocks: list[_BlockLine],
+    inside_inline_comment: set[int],
+    start: int,
+    end: int,
+) -> tuple[str, dict[int, int]]:
+    """Join visible paragraph lines in `start..end` and return per-line offsets."""
+    parts: list[str] = []
+    bases: dict[int, int] = {}
+    offset = 0
+    for idx in range(start, end + 1):
+        if idx > start and idx not in inside_inline_comment:
+            parts.append("\n")
+            offset += 1
+        bases[idx] = offset
+        segment = plain[idx][blocks[idx].offset :]
+        parts.append(segment)
+        offset += len(segment)
+    return "".join(parts), bases
+
+
+def _flag_token(
+    tok: _InlineToken,
+    text: str,
+    bases: dict[int, int],
+    markup: dict[int, list[int]],
+) -> None:
+    """Append the visible column of `tok` when joined on open or close in `text`."""
+    open_pos = bases[tok.open_line] + tok.open_col
+    close_pos = bases[tok.close_line] + tok.close_col
+    if tok.open_line == tok.close_line:
+        if _is_joined_token(text, open_pos, close_pos):
+            markup[tok.open_line].append(tok.open_col)
+        return
+    if open_pos > 0 and text[open_pos - 1] in ASCII_ALNUM:
+        markup[tok.open_line].append(tok.open_col)
+    if text[close_pos : close_pos + 1] in ASCII_ALNUM:
+        markup.setdefault(tok.close_line, []).append(tok.close_col)
+
+
+def _record_joined_tokens(
+    plain: list[str],
+    blocks: list[_BlockLine],
+    ends: list[int],
+    inside_inline_comment: set[int],
+    tokens: dict[int, list[_InlineToken]],
+    markup: dict[int, list[int]],
+) -> None:
+    """Flag code spans and autolinks joined to letters or digits after stripping comments."""
+    for start, block in enumerate(blocks):
+        if block.joins_paragraph:
+            continue
+        end = ends[start]
+        para_tokens = [tok for idx in range(start, end + 1) for tok in tokens.get(idx, ())]
+        if not para_tokens:
+            continue
+        text, bases = _paragraph_slice(plain, blocks, inside_inline_comment, start, end)
+        for tok in para_tokens:
+            _flag_token(tok, text, bases, markup)
+        for idx in range(start, end + 1):
+            if idx in markup:
+                markup[idx].sort()
+
+
+def _store_line_scan(
+    idx: int,
+    start_col: int,
+    res: _LineScan,
+    spans: dict[int, list[tuple[CodeSpan, int]]],
+    markup: dict[int, list[int]],
+    tokens: dict[int, list[_InlineToken]],
+) -> None:
+    """Store shifted inline spans, plain markup columns and delimiter tokens for `idx`."""
+    spans[idx] = [(span, start_col + col) for span, col in res.spans]
+    markup[idx] = [start_col + col for col in res.markup]
+    tokens[idx] = [_shift_token(tok, start_col) for tok in res.tokens]
 
 
 def _line_prefix(line: str, offset: int, start_col: int, comment_line: int) -> str:
@@ -816,6 +946,7 @@ def _scan_visible(
     plain: list[str] = []
     spans: dict[int, list[tuple[CodeSpan, int]]] = {}
     markup: dict[int, list[int]] = {}
+    tokens: dict[int, list[_InlineToken]] = {}
     findings: list[tuple[int, str]] = []
     inside_inline_comment: set[int] = set()
     comment_line = 0
@@ -850,8 +981,8 @@ def _scan_visible(
             findings.append((comment_line - 1, f"unterminated HTML comment at line {comment_line}"))
         comment_line = res.comment_line
         span_end = res.span_end
-        spans[idx] = [(span, start_col + col) for span, col in res.spans]
-        markup[idx] = _line_markup_cols(inline[idx], start_col, res.markup)
+        _store_line_scan(idx, start_col, res, spans, markup, tokens)
+    _record_joined_tokens(plain, blocks, ends, inside_inline_comment, tokens, markup)
     merged = _merge_findings(findings, block_findings, inside_inline_comment, comment_line)
     return _Document(
         blocks, plain, spans, markup, merged, False, frozenset(inside_inline_comment)
