@@ -9,12 +9,18 @@ references must point inside the workflow or action directories and take no
 version comment.
 
 Other forms of the `uses` key, `uses` mappings inside complex keys, duplicate
-scalar keys, merge keys, and invalid YAML produce faults. Scalar keys support
-string, integer, float, boolean, and null tags, with plain `=` read as a string.
-Numeric key text is limited to 64 characters before construction. The reader
-bounds input lines and composed nodes. An event pre-pass limits collection
-nesting before composing. The word `uses` can occur in comments and scalar
-content.
+scalar keys, merge keys, and invalid YAML produce faults. In keys and values,
+mappings require the `tag:yaml.org,2002:map` tag and sequences require the
+`tag:yaml.org,2002:seq` tag. The scanner refuses anchors, aliases, and `%TAG`
+directives at their source lines.
+
+Scalar keys support string, integer, float, boolean, and null tags. A key with
+the YAML value tag is read as a string only if its scalar text is exactly `=`.
+Integer duplicate identities combine the integer tag with the constructed
+value's decimal string. Numeric key text is limited to 64 characters before
+construction. The reader bounds input lines and composed nodes. An event
+pre-pass limits collection nesting before composing. The word `uses` can occur
+in comments and scalar content.
 
 GitHub Actions accepts anchors and aliases in workflows (GitHub Changelog,
 2025-09-18, "Actions: YAML anchors and non-public workflow templates", and
@@ -87,6 +93,13 @@ if yaml is not None:
             """Refuse an alias at its scanner mark before a parser event can use it."""
             raise yaml.composer.ComposerError(None, None, ANCHOR_ALIAS_FAULT, self.get_mark())
 
+        def scan_directive_name(self, start_mark: yaml.Mark) -> str:
+            """Refuse TAG at its directive mark before scanning the payload."""
+            name = super().scan_directive_name(start_mark)
+            if name == "TAG":
+                raise yaml.composer.ComposerError(None, None, "TAG directives are not allowed", start_mark)
+            return name
+
         def parse_block_mapping_key(self) -> yaml.events.Event:
             """Preserve the explicit key marker's position on the key's event."""
             token = self.peek_token()
@@ -114,7 +127,8 @@ if yaml is not None:
             return node
 
         def compose_mapping_node(self, anchor: str | None) -> yaml.MappingNode:
-            """Refuse repeated scalar spellings or resolved values and any YAML merge key."""
+            """Enforce the mapping tag and refuse duplicate scalar keys and merge keys."""
+            self._check_collection_tag(yaml.MappingNode, "map")
             mapping = super().compose_mapping_node(anchor)
             spellings: set[str] = set()
             resolved: set[tuple[str, object]] = set()
@@ -131,9 +145,23 @@ if yaml is not None:
                 resolved.add(identity)
             return mapping
 
+        def compose_sequence_node(self, anchor: str | None) -> yaml.SequenceNode:
+            """Enforce the sequence tag before composing the sequence."""
+            self._check_collection_tag(yaml.SequenceNode, "seq")
+            return super().compose_sequence_node(anchor)
+
+        def _check_collection_tag(self, kind: type[yaml.Node], expected: str) -> None:
+            """Check the collection tag at the start event using the composer's resolution rule."""
+            event = self.peek_event()
+            tag = event.tag
+            if tag in (None, "!"):
+                tag = self.resolve(kind, None, event.implicit)
+            if tag != f"{YAML_TAG}{expected}":
+                raise yaml.composer.ComposerError(None, None, f"unsupported collection tag {tag!r}", event.start_mark)
+
         def _scalar_identity(self, key: yaml.ScalarNode, mark: yaml.Mark) -> tuple[str, object]:
-            """Normalize the value tag and construct only supported scalars with bounded numeric text."""
-            if key.tag == f"{YAML_TAG}value":
+            """Normalize value-tagged equals and use decimal strings for constructed integer identities."""
+            if key.tag == f"{YAML_TAG}value" and key.value == "=":
                 key.tag = f"{YAML_TAG}str"
             if key.tag not in SCALAR_KEY_TAGS:
                 raise yaml.constructor.ConstructorError(None, None, f"unsupported scalar key tag {key.tag!r}", mark)
@@ -142,13 +170,14 @@ if yaml is not None:
                     None, None, f"numeric key exceeds {MAX_NUMERIC_KEY_CHARS} characters", mark,
                 )
             try:
-                return key.tag, self.construct_object(key)
+                value = self.construct_object(key)
+                return key.tag, str(value) if key.tag == f"{YAML_TAG}int" else value
             except (AttributeError, IndexError, KeyError, OverflowError, TypeError, ValueError) as exc:
                 raise yaml.constructor.ConstructorError(None, None, str(exc), mark) from exc
 
 
 def _check_depth(text: str) -> None:
-    """Reject anchors, aliases and deep collections before composition."""
+    """Reject anchors, aliases, TAG directives, and deep collections before composition."""
     depth = 0
     # A collection contributes at most two events, plus two for a one-node document.
     with closing(yaml.parse(text, Loader=_PinLoader)) as events:
@@ -831,6 +860,22 @@ class WorkflowPinTest(unittest.TestCase):
         with mock.patch.object(yaml, "compose_all", return_value=(item for item in (node,))):
             self._assert_unsupported(text, 1)
 
+    def test_collection_tags_must_match_collection_kinds(self) -> None:
+        """Refuse mismatched key and value tags at the tag line and accept default collection tags."""
+        cases = (
+            ("? !!str {=: uses}\n: ./.github/actions/setup\n", 1, "str"),
+            ("? !!str [uses]\n: x\n", 1, "str"),
+            ("step: !!str {=: x}\n", 1, "str"),
+            ("- !!omap [a: 1]\n", 1, "omap"),
+            ("?\n  !!seq {a: 1}\n: x\n", 2, "seq"),
+            ("step: !!map [x]\n", 1, "map"),
+        )
+        for text, line, tag in cases:
+            with self.subTest(text=text):
+                self._assert_yaml_error(text, line, f"unsupported collection tag 'tag:yaml.org,2002:{tag}'")
+        self.assertEqual(pin_faults("? {a: 1}\n: x\n", "ok.yml"), ([], 0))
+        self.assertEqual(pin_faults("step: !!map {a: !!seq [x]}\n", "ok.yml"), ([], 0))
+
     def test_duplicate_scalar_key_is_refused_at_second_occurrence(self) -> None:
         """Equivalent scalar spellings in one mapping fault, and names repeated across mappings pass."""
         self._assert_yaml_error('name: first\n"name": last\n', 2, "duplicate scalar key 'name'")
@@ -847,6 +892,28 @@ class WorkflowPinTest(unittest.TestCase):
         for key in ("true", "1.0", "0o1"):
             with self.subTest(key=key):
                 self.assertEqual(pin_faults(f"1: first\n{key}: second\n", "ok.yml"), ([], 0))
+        for key in ("0x10", "020", "!!int 0o20", "1_6"):
+            with self.subTest(key=key):
+                spelling = key.removeprefix("!!int ")
+                self._assert_yaml_error(f"16: first\n{key}: second\n", 2, f"duplicate scalar key {spelling!r}")
+        for first, second in (("0.0", "-0.0"), ("true", "YES"), ("null", "~")):
+            with self.subTest(first=first, second=second):
+                self._assert_yaml_error(f"{first}: first\n{second}: second\n", 2, f"duplicate scalar key {second!r}")
+
+    def test_integer_key_identities_hash_the_decimal_strings(self) -> None:
+        """Each of 200 distinct integer keys returns its decimal-string identity and a distinct hash."""
+        count = 200
+        values = [str(index * sys.hash_info.modulus) for index in range(count)]
+        loader = _PinLoader("".join(f"{value}: ok\n" for value in values))
+        try:
+            mapping = loader.get_single_node()
+            self.assertEqual(len(mapping.value), count)
+            identities = [loader._scalar_identity(key, key.start_mark) for key, _ in mapping.value]
+        finally:
+            loader.dispose()
+        self.assertEqual(len(set(identities)), count)
+        self.assertEqual(len({hash(identity) for identity in identities}), count)
+        self.assertEqual(identities, [(f"{YAML_TAG}int", value) for value in values])
 
     def test_invalid_scalar_key_construction_is_a_yaml_fault(self) -> None:
         """Report a refused key tag or an invalid integer value on the key line."""
@@ -863,11 +930,15 @@ class WorkflowPinTest(unittest.TestCase):
         self.assertEqual(pin_faults("{text: ok, 1: ok, 1.0: ok, true: ok, null: ok}", "w.yml"), ([], 0))
 
     def test_yaml_value_key_is_a_string_and_collides_with_quoted_equals(self) -> None:
-        """Accept a single plain equals key and refuse a plain and quoted pair in either order."""
+        """Accept plain and tagged equals keys singly and refuse duplicate equals keys or other value keys."""
         self.assertEqual(pin_faults("{=: ok}", "w.yml"), ([], 0))
-        for text in ('{=: a, "=": b}', '{"=": a, =: b}'):
+        self.assertEqual(pin_faults("!!value =: ok\n", "w.yml"), ([], 0))
+        for text in ('{=: a, "=": b}', '{"=": a, =: b}', '{!!value =: a, "=": b}'):
             with self.subTest(text=text):
                 self._assert_yaml_error(text, 1, "duplicate scalar key '='")
+        for text in ("!!value label: ok\n", "!!value uses: ./.github/actions/setup\n", '!!value "": ok\n'):
+            with self.subTest(text=text):
+                self._assert_yaml_error(text, 1, "unsupported scalar key tag 'tag:yaml.org,2002:value'")
 
     def test_sexagesimal_key_length_limit(self) -> None:
         """Construct a 64-character sexagesimal key and refuse a 65-character key."""
@@ -894,10 +965,11 @@ class WorkflowPinTest(unittest.TestCase):
         self.assertEqual(pin_faults('step:\n  "<<": {name: demo}\n', "ok.yml"), ([], 0))
 
     def test_merge_tag_on_complex_keys_is_refused(self) -> None:
-        """Refuse the merge tag on either collection type before inspecting scalar keys."""
+        """Refuse the merge tag on either collection type at the collection's tag."""
         for key in ("[]", "{}"):
             with self.subTest(key=key):
-                self._assert_yaml_error(f"? !!merge {key}\n: {{name: demo}}\n", 1, "merge key is not allowed")
+                self._assert_yaml_error(f"? !!merge {key}\n: {{name: demo}}\n", 1,
+                                        "unsupported collection tag 'tag:yaml.org,2002:merge'")
 
     def test_uses_in_complex_key_is_refused_inline_or_through_alias(self) -> None:
         """Refuse an inline uses mapping on the complex-key line and an aliased key on the anchor line."""
@@ -924,6 +996,25 @@ class WorkflowPinTest(unittest.TestCase):
             for value in ("&label setup", "*label"):
                 with self.subTest(value=value):
                     self._assert_yaml_error(text + f"extra: {value}\n", 3, "anchors and aliases are not allowed")
+
+    def test_tag_directives_are_refused_before_composition(self) -> None:
+        """Report TAG at the scanner's directive line and preserve YAML and undefined-handle outcomes."""
+        tagged_nodes = "---\n- !e!a one\n- !e!a two\n"
+        cases = (
+            ("%TAG !e! tag:example.org,2026:x/\n" + tagged_nodes, 1),
+            ("name: first\n...\n# later document\n%TAG !! tag:yaml.org,2002:\n---\nname: second\n", 4),
+            ("%TAG\n---\nname: missing payload\n", 1),
+        )
+        for text, line in cases:
+            with (
+                self.subTest(text=text),
+                mock.patch(f"{__name__}._compose_documents", wraps=_compose_documents) as compose,
+            ):
+                self._assert_yaml_error(text, line, "TAG directives are not allowed")
+                compose.assert_not_called()
+        self._assert_yaml_error(tagged_nodes, 2, "found undefined tag handle '!e!'")
+        versioned = "%YAML 1.1\n---\nname: '%TAG !e! example'\n"
+        self.assertEqual(pin_faults(versioned, "ok.yml"), ([], 0))
 
     def test_node_bound_spans_collections_and_documents(self) -> None:
         """Allow four nodes and refuse a fifth, and refuse anchors independently of that budget."""

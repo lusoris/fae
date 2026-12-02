@@ -559,6 +559,16 @@ class PinOracleTest(unittest.TestCase):
                 unsupported = f"complex-map-key.yml:8: {test_workflow_pins.UNSUPPORTED_USES}"
                 self.assertEqual(pin_faults(text, "complex-map-key.yml"), ([unsupported, *extra_faults], count))
 
+    def test_mapping_tag_cannot_hide_a_constructed_uses_key(self) -> None:
+        """PyYAML constructs uses from a string-tagged mapping key that the pin reader refuses."""
+        for ref in ("./.github/actions/setup", "actions/checkout@v7"):
+            with self.subTest(ref=ref):
+                text = f"? !!str {{=: uses}}\n: {ref}\n"
+                self.assertEqual(yaml_uses(text), [ref])
+                self.assertEqual(pin_faults(text, "collection-key.yml"), (
+                    ["collection-key.yml:1: YAML error: unsupported collection tag 'tag:yaml.org,2002:str'"], 0,
+                ))
+
     def test_multiline_implicit_keys_raise_yaml_errors_for_both_readers(self) -> None:
         """Check malformed keys with and without the first step's anchor."""
         cases = (
@@ -576,22 +586,52 @@ class PinOracleTest(unittest.TestCase):
                 ))
 
     def test_corpus_has_no_disagreement_and_is_non_vacuous(self) -> None:
-        """The corpus without a shared anchor meets accepted, refused, and unpinned floors with no disagreements."""
-        texts = [*corpus(ORDINARY_STEP), *value_workflows()]
+        """Require ordinary-corpus acceptance and combined verdict floors with no disagreements."""
+        ordinary_texts = corpus(ORDINARY_STEP)
+        texts = [*ordinary_texts, *value_workflows()]
         self.assertGreaterEqual(len(texts), 1000)
-        accepted = refused = yaml_unpinned = 0
+        accepted = ordinary_accepted = refused = yaml_unpinned = 0
         for index, text in enumerate(texts):
             faults, _ = pin_faults(text, f"corpus-{index}.yml")
             if faults:
                 refused += 1
             else:
                 accepted += 1
+                if index < len(ordinary_texts):
+                    ordinary_accepted += 1
             if oracle_faults(text):
                 yaml_unpinned += 1
         self.assertEqual(disagreements(texts), [])
         self.assertGreaterEqual(accepted, 100)
         self.assertGreaterEqual(refused, 500)
         self.assertGreaterEqual(yaml_unpinned, 300)
+        self.assertGreaterEqual(ordinary_accepted, 70, "ordinary corpus accepted too few cases")
+
+    def test_ordinary_corpus_floor_detects_refused_first_steps(self) -> None:
+        """An anchored first step meets the combined floors and fails the ordinary acceptance floor."""
+        with mock.patch.object(sys.modules[__name__], "ORDINARY_STEP", ANCHOR_STEP):
+            with self.assertRaises(AssertionError) as raised:
+                self.test_corpus_has_no_disagreement_and_is_non_vacuous()
+        self.assertEqual(str(raised.exception), "0 not greater than or equal to 70 : ordinary corpus accepted too few cases")
+
+    def test_ordinary_corpus_acceptance_floor_boundary(self) -> None:
+        """Accept 70 ordinary cases and refuse 69 when both totals satisfy the combined floors."""
+        passing = "name: ok\n"
+        refused = "uses: actions/checkout@v7\n"
+        for accepted in (69, 70):
+            ordinary_texts = [passing] * accepted + [refused] * (1000 - accepted)
+            with (
+                self.subTest(accepted=accepted),
+                mock.patch(f"{__name__}.corpus", return_value=ordinary_texts),
+                mock.patch(f"{__name__}.value_workflows", return_value=[passing] * 31),
+            ):
+                if accepted == 70:
+                    self.test_corpus_has_no_disagreement_and_is_non_vacuous()
+                else:
+                    with self.assertRaises(AssertionError) as raised:
+                        self.test_corpus_has_no_disagreement_and_is_non_vacuous()
+                    self.assertEqual(str(raised.exception),
+                                     "69 not greater than or equal to 70 : ordinary corpus accepted too few cases")
 
     def test_original_anchored_corpus_is_refused_at_the_first_anchor(self) -> None:
         """Refuse every original corpus case on the anchor in its first step."""
