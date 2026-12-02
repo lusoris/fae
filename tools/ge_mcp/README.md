@@ -360,8 +360,12 @@ arguments and environment.
 1. Review the new upstream commit's source.
 2. Check it out in `.cache/ge-mcp/src`.
 3. Run `python3 -I tools/ge_mcp/fetch.py pin --tag <tag> --commit <sha>`.
-   It refuses unless the checkout `HEAD` is that commit, then rewrites
-   [pin.json](pin.json).
+   It refuses unless the checkout `HEAD` is that commit and the tracked
+   files match it, writes the new pin to a temporary file in the same
+   folder and replaces [pin.json](pin.json) in one step; a failed write
+   leaves the old pin unchanged and exits 2 with the reason
+   (`test_cmd_pin_write_failure_keeps_old_pin`,
+   `test_main_pin_write_failure_exit_2`).
 4. Rerun the tests and the probe.
 5. Update section 5 and ADR-0001.
 

@@ -7,8 +7,10 @@ git-ignored .cache/ge-mcp/src under a byte-preserving git policy (no
 line-ending or filter conversion), checks every file against the pin, and syncs
 .cache/ge-mcp/venv to the hashed lock tools/ge_mcp/requirements.txt. It
 never installs or runs upstream code. ``check`` repeats the checks only.
-``pin`` rewrites the pin from a reviewed checkout, and refuses one whose
-tracked files differ from the commit. Stdlib only; every subprocess call goes
+``pin`` writes the pin from a reviewed checkout to a temporary file in the same
+folder and replaces the target in one step (a failed write leaves the old pin
+unchanged and exits 2 with the reason), and refuses a checkout whose tracked
+files differ from the commit. Stdlib only; every subprocess call goes
 through one injectable runner with a timeout, and the default runner starts
 only the programs on ``PROGRAMS``.
 
@@ -347,6 +349,29 @@ def build_pin(checkout: Path, pin_old: dict, tag: str, commit: str, reviewed: st
     }
 
 
+def _publish(out: Path, data: bytes) -> None:
+    """Write ``data`` to a sibling temporary file, fsync, chmod 0644 and replace ``out``."""
+    tmp: Path | None = None
+    try:
+        fd, raw = tempfile.mkstemp(prefix=f".{out.name}.", suffix=".tmp", dir=out.parent)
+        tmp = Path(raw)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, out)
+    except OSError as exc:
+        if tmp is not None:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError as cleanup_exc:
+                raise FetchError(
+                    f"writing {out} failed: {exc} (removing {tmp.name} failed: {cleanup_exc})"
+                ) from exc
+        raise FetchError(f"writing {out} failed: {exc}") from exc
+
+
 def cmd_pin(root: Path, tag: str, commit: str, reviewed: str, out: Path, run: Runner) -> None:
     """Rewrite the pin from the checkout, refusing unless HEAD is the reviewed commit."""
     if not COMMIT.match(commit):
@@ -358,7 +383,7 @@ def cmd_pin(root: Path, tag: str, commit: str, reviewed: str, out: Path, run: Ru
     if head != commit:
         raise FetchError(f"checkout HEAD {head} != --commit {commit}; check out the reviewed commit first")
     text = json.dumps(build_pin(checkout, read_pin(root), tag, commit, reviewed, run), indent=2) + "\n"
-    out.write_bytes(text.encode("utf-8"))
+    _publish(out, text.encode("utf-8"))
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:

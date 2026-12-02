@@ -28,6 +28,7 @@ import json
 import os
 import pathlib
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -222,6 +223,19 @@ class Positive(Fixture):
         argv = ["pin", "--tag", "v0.0.1", "--commit", COMMIT, "--reviewed", "2026-11-30", "--out", str(out)]
         self.assertEqual(fetch.main(argv, root=self.root, run=self.runner()), 0)
         self.assertEqual(out.read_bytes(), self.pin_file.read_bytes())
+
+    def test_cmd_pin_publish_mode_and_content(self) -> None:
+        """cmd_pin writes the committed JSON bytes with mode 0644 and leaves no temporary file."""
+        out = self.root / "published-pin.json"
+        out.write_bytes(b"old\n")
+        if os.name == "posix":
+            out.chmod(0o600)
+        fetch.cmd_pin(self.root, "v0.0.1", COMMIT, "2026-11-30", out, self.runner())
+        self.assertEqual(out.read_bytes(), self.pin_file.read_bytes())
+        self.assertEqual(list(out.parent.glob(f".{out.name}.*.tmp")), [])
+        if os.name != "posix":
+            self.skipTest("POSIX file mode 0644 is not preserved on non-POSIX platforms")
+        self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o644)
 
     def test_check_listing_clean(self) -> None:
         """A listing of exactly the allow-list, all read-only, has no problems."""
@@ -682,6 +696,72 @@ class Negative(Fixture):
         with self.assertRaises(fetch.FetchError) as caught:
             fetch.cmd_check(self.root, self.runner())
         self.assertIn("run fetch first", str(caught.exception))
+
+    def _assert_pin_write_failure(self, attr: str, reason: str = "disk full") -> None:
+        """Patch fetch.os.<attr> to fail; assert cmd_pin raises FetchError, keeps old bytes and leaves no temp file."""
+        out = self.root / "kept-pin.json"
+        old_bytes = b'{"kept": true}\n'
+        out.write_bytes(old_bytes)
+        with mock.patch.object(fetch.os, attr, side_effect=OSError(reason)), \
+                self.assertRaises(fetch.FetchError) as caught:
+            fetch.cmd_pin(self.root, "v0.0.1", COMMIT, "2026-11-30", out, self.runner())
+        self.assertIn(str(out), str(caught.exception))
+        self.assertIn(reason, str(caught.exception))
+        self.assertEqual(out.read_bytes(), old_bytes)
+        self.assertEqual(list(out.parent.glob(f".{out.name}.*.tmp")), [])
+
+    def test_cmd_pin_write_failure_keeps_old_pin(self) -> None:
+        """A failed os.replace in cmd_pin raises FetchError, keeps the old pin and removes the temporary file."""
+        self._assert_pin_write_failure("replace")
+
+    def test_cmd_pin_fsync_failure_keeps_old_pin(self) -> None:
+        """A failed os.fsync in cmd_pin raises FetchError, keeps the old pin and removes the temporary file."""
+        self._assert_pin_write_failure("fsync")
+
+    def test_cmd_pin_chmod_and_cleanup_errors_wrapped(self) -> None:
+        """A failed chmod or missing/unremovable temp file in _publish still keeps old bytes and raises FetchError."""
+        self._assert_pin_write_failure("chmod", "chmod denied")
+        out = self.root / "kept-pin.json"
+        old_bytes = b'{"kept": true}\n'
+        out.write_bytes(old_bytes)
+
+        def vanish_then_fail(src, dst):
+            """Remove the temp file before failing so _publish sees FileNotFoundError on unlink."""
+            pathlib.Path(src).unlink()
+            raise OSError("lost temp")
+
+        with mock.patch.object(fetch.os, "replace", side_effect=vanish_then_fail), \
+                self.assertRaises(fetch.FetchError) as vanished:
+            fetch.cmd_pin(self.root, "v0.0.1", COMMIT, "2026-11-30", out, self.runner())
+        self.assertIn("lost temp", str(vanished.exception))
+        self.assertNotIn("removing", str(vanished.exception))
+        self.assertEqual(out.read_bytes(), old_bytes)
+
+        with mock.patch.object(fetch.os, "replace", side_effect=OSError("disk full")), \
+                mock.patch.object(pathlib.Path, "unlink", side_effect=PermissionError("unlink denied")), \
+                self.assertRaises(fetch.FetchError) as cleanup_err:
+            fetch.cmd_pin(self.root, "v0.0.1", COMMIT, "2026-11-30", out, self.runner())
+        self.assertIn("disk full", str(cleanup_err.exception))
+        self.assertIn("unlink denied", str(cleanup_err.exception))
+        for leftover in out.parent.glob(f".{out.name}.*.tmp"):
+            os.unlink(leftover)
+
+    def test_main_pin_write_failure_exit_2(self) -> None:
+        """main returns 2 and prints ge-mcp fetch: writing ... with no traceback when writing the pin fails."""
+        out = self.root / "kept-pin.json"
+        old_bytes = self.pin_file.read_bytes()
+        out.write_bytes(old_bytes)
+        argv = ["pin", "--tag", "v0.0.1", "--commit", COMMIT, "--reviewed", "2026-11-30", "--out", str(out)]
+        err = io.StringIO()
+        with mock.patch.object(fetch.os, "replace", side_effect=OSError("disk full")), \
+                contextlib.redirect_stderr(err):
+            rc = fetch.main(argv, root=self.root, run=self.runner())
+        stderr = err.getvalue()
+        self.assertEqual(rc, 2)
+        self.assertTrue(stderr.startswith("ge-mcp fetch: writing"), stderr)
+        self.assertNotIn("Traceback", stderr)
+        self.assertEqual(out.read_bytes(), old_bytes)
+        self.assertEqual(list(out.parent.glob(f".{out.name}.*.tmp")), [])
 
     def test_read_pin_refuses_bad_fields(self) -> None:
         """A pin with an option-like or upper-case commit or a non-https repo is refused."""
