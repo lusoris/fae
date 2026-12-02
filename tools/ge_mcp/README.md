@@ -94,7 +94,14 @@ every MCP client, because the server enforces it.
      seconds (`POLL_S` = 2 s to `MAX_WAIT` = 3600 s, default `DEFAULT_WAIT` =
      240 s; values outside `2..3600` exit 2 before touching the unit,
      `test_wait_below_poll_interval_is_a_usage_error`,
-     `test_wait_upper_bound_and_overflow_are_usage_errors`). Before
+     `test_wait_upper_bound_and_overflow_are_usage_errors`). Every readiness
+     unit-state query gets only the fractional remaining part of that `--wait`
+     budget (capped at `SYSTEMCTL_TIMEOUT`), and a query with no budget left
+     fails closed (`test_query_budget_boundaries`,
+     `test_start_wait_bounds_readiness_queries_and_keeps_cleanup_timeout`,
+     `test_armed_line_at_exhausted_deadline_refuses_without_readiness_query`,
+     `test_wait_armed_skips_query_at_deadline_without_armed_line`,
+     `test_guarded_formats_whole_and_fractional_timeouts`). Before
      the unit starts, the previous `editor_log.txt`
      moves to `editor_log.fae-prev.txt`, so an armed line from an earlier
      session never counts (`test_start_rotates_the_log`,

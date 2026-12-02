@@ -64,7 +64,7 @@ class FakeRunner:
     def __init__(self, answers: dict) -> None:
         """Keep the scripted answers, keyed by argv prefix."""
         self.answers = answers
-        self.calls: list[tuple[list[str], pathlib.Path, int]] = []
+        self.calls: list[tuple[list[str], pathlib.Path, float]] = []
 
     def __call__(self, argv, cwd, timeout):
         """Record the call and return the answer of the longest matching prefix, else rc 0."""
@@ -1044,6 +1044,19 @@ class Boundary(Fixture):
         self.assertTrue(run.calls)
         self.assertTrue(all(timeout > 0 for _, _, timeout in run.calls))
         self.assertEqual({timeout for argv, _, timeout in run.calls if argv[0] == "uv"}, {fetch.UV_TIMEOUT})
+
+    def test_guarded_formats_whole_and_fractional_timeouts(self) -> None:
+        """guarded formats integer and whole-float timeouts without .0 and preserves fractional seconds."""
+        argv = ["systemctl", "--user", "is-active", "fae-giants-editor.service"]
+
+        def hang(cmd: list[str], _cwd: pathlib.Path, timeout: float) -> tuple[int, str, str]:
+            """Raise TimeoutExpired carrying the passed timeout."""
+            raise subprocess.TimeoutExpired(cmd, timeout)
+
+        for timeout, want in ((60, "60 s"), (60.0, "60 s"), (1.8, "1.8 s"), (0.4, "0.4 s")):
+            with self.subTest(timeout=timeout), self.assertRaises(fetch.FetchError) as caught:
+                fetch.guarded(hang, argv, self.root, timeout)
+            self.assertEqual(str(caught.exception), f"systemctl --user is-active: timed out after {want}")
 
     def test_verify_caps_names(self) -> None:
         """A refusal lists at most MAX_NAMES names and counts the rest."""

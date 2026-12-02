@@ -76,7 +76,6 @@ DEFAULT_PROTON = "Proton 10.0"
 DEFAULT_WAIT = 240
 MAX_WAIT = 3600
 POLL_S = 2
-MIN_QUERY_S = 1
 SYSTEMCTL_TIMEOUT = 60
 SIGTERM_EXIT = 143
 MAX_LIBRARIES = 32
@@ -97,7 +96,7 @@ ACTIVE_STATES = frozenset({"active", "reloading", "activating", "deactivating", 
 READY_STATES = frozenset({"active", "reloading", "refreshing"})
 INACTIVE_STATES = frozenset({"inactive", "failed"})
 
-Runner = Callable[[list[str], Path, int], tuple[int, str, str]]
+Runner = Callable[[list[str], Path, float], tuple[int, str, str]]
 
 
 class EditorError(Exception):
@@ -283,12 +282,12 @@ def cmd_install(appdata: Path, checkout: Path, pin: dict) -> dict:
     return {"installed": state}
 
 
-def systemctl(run: Runner, argv: list[str], root: Path, timeout: int = SYSTEMCTL_TIMEOUT) -> tuple[int, str, str]:
+def systemctl(run: Runner, argv: list[str], root: Path, timeout: float = SYSTEMCTL_TIMEOUT) -> tuple[int, str, str]:
     """Run one systemctl or systemd-run call with its deadline; a timeout or start failure raises FetchError."""
     return fetch.guarded(run, argv, root, timeout)
 
 
-def unit_state(run: Runner, root: Path, timeout: int = SYSTEMCTL_TIMEOUT) -> str:
+def unit_state(run: Runner, root: Path, timeout: float = SYSTEMCTL_TIMEOUT) -> str:
     """Return the editor unit's systemctl is-active state word, or raise when none is known.
 
     Any other answer (no state word: no user bus, a failed query) raises, so
@@ -306,9 +305,12 @@ def unit_active(run: Runner, root: Path) -> bool:
     return unit_state(run, root) in ACTIVE_STATES
 
 
-def query_budget(deadline: float, clock: Callable[[], float]) -> int:
-    """Return the systemctl timeout in whole seconds left until deadline, clamped to [MIN_QUERY_S, SYSTEMCTL_TIMEOUT]."""
-    return min(SYSTEMCTL_TIMEOUT, max(MIN_QUERY_S, math.ceil(deadline - clock())))
+def query_budget(deadline: float, clock: Callable[[], float]) -> float:
+    """Return the seconds left until deadline (capped at SYSTEMCTL_TIMEOUT), or raise when none remain."""
+    remaining = float(deadline - clock())
+    if not remaining > 0:
+        raise EditorError("the --wait budget ran out before the unit state query; pass a longer --wait")
+    return min(float(SYSTEMCTL_TIMEOUT), remaining)
 
 
 def stop_unit(run: Runner, root: Path) -> None:
@@ -580,14 +582,17 @@ def last_armed_line(log: Path) -> str | None:
     return None if last is None else last.decode("utf-8", errors="replace").strip()
 
 
-def wait_armed(log: Path, wait_s: int, ctx: Mapping[str, object], query: Callable[[], str]) -> str:
+def wait_armed(
+    log: Path, wait_s: int, ctx: Mapping[str, object], query: Callable[[], str], deadline: float | None = None
+) -> str:
     """Wait until wait_s passes for an armed line with the loop playing; stop early when the unit exits.
 
     Polls every POLL_S seconds against a deadline from ctx["clock"], with a
     final check at the deadline; the loop is bounded by the poll count too.
     """
     sleep, clock = ctx["sleep"], ctx["clock"]
-    deadline = clock() + wait_s
+    if deadline is None:
+        deadline = clock() + wait_s
     for _ in range(math.ceil(wait_s / POLL_S) + 1):
         remaining = deadline - clock()
         if remaining > 0:
@@ -602,10 +607,10 @@ def wait_armed(log: Path, wait_s: int, ctx: Mapping[str, object], query: Callabl
                     f"{UNIT} is {word} after the poller armed; read {LOG_NAME} and journalctl --user -u {UNIT}"
                 )
             return armed[-1]
-        if query() not in ACTIVE_STATES:
-            raise EditorError(f"{UNIT} exited before the poller armed; read {LOG_NAME} and journalctl --user -u {UNIT}")
         if clock() >= deadline:
             break
+        if query() not in ACTIVE_STATES:
+            raise EditorError(f"{UNIT} exited before the poller armed; read {LOG_NAME} and journalctl --user -u {UNIT}")
     raise EditorError(f"no fresh '{ARMED}' line within {wait_s} s")
 
 
@@ -700,7 +705,7 @@ def cmd_start(args: argparse.Namespace, ctx: Mapping[str, object]) -> dict:
             if rc != 0:
                 raise EditorError(f"systemd-run failed (rc {rc}): {err.strip()[:200]}")
             deadline = clock() + args.wait
-            armed = wait_armed(log, args.wait, ctx, query)
+            armed = wait_armed(log, args.wait, ctx, query, deadline=deadline)
             after = installed_state(plan["appdata"], ctx["pin"])
             if after != INSTALLED:
                 raise EditorError(f"editor scripts changed during the start ({after})")

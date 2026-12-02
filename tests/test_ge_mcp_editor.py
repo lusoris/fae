@@ -22,8 +22,10 @@ platform or user may not create one.
 from __future__ import annotations
 
 import contextlib
+import errno
 import io
 import json
+import math
 import os
 import pathlib
 import re
@@ -34,6 +36,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -67,6 +70,42 @@ def _capture_call(fn, arg, outcome: list) -> None:
         outcome.append(("ok", fn(arg)))
     except Exception as exc:
         outcome.append(exc)
+
+
+FIFO_WAKE_POLL_S = 0.01
+
+
+def _wake_fifo_reader(path: pathlib.Path, timeout_s: float) -> bool:
+    """Open ``path`` non-blocking for writing to wake a FIFO reader, retrying ENXIO up to ``timeout_s``."""
+    nonblock = getattr(os, "O_NONBLOCK", 0)
+    if not nonblock:
+        return False
+    flags = os.O_WRONLY | nonblock
+    budget = max(0.0, timeout_s)
+    deadline = time.monotonic() + budget
+    for _ in range(math.ceil(budget / FIFO_WAKE_POLL_S) * 2 + 2):
+        try:
+            fd = os.open(path, flags)
+        except OSError as exc:
+            if exc.errno != errno.ENXIO:
+                return False
+        else:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(FIFO_WAKE_POLL_S, remaining))
+    return False
+
+
+def _release_fifo_threads(path: pathlib.Path, threads: list[threading.Thread], timeout_s: float = 2.0) -> None:
+    """Wake any reader thread still blocked on ``path`` and join every thread within ``timeout_s``."""
+    for index in range(len(threads)):
+        if threads[index].is_alive():
+            _wake_fifo_reader(path, timeout_s)
+        threads[index].join(timeout=timeout_s)
 
 
 def write_files(base: pathlib.Path, files: dict) -> None:
@@ -114,7 +153,7 @@ class Units:
         self.active, self.stop_works, self.run_rc = active, stop_works, run_rc
         self.no_bus, self.stop_rc = no_bus, stop_rc
         self.run_rc_kills = False
-        self.calls: list[tuple[list[str], int]] = []
+        self.calls: list[tuple[list[str], float]] = []
 
     def __call__(self, argv, cwd, timeout):
         """Record the call and answer is-active, stop or systemd-run; anything else is rc 99."""
@@ -827,9 +866,8 @@ class Wait(Fixture):
                     def release_fifo() -> None:
                         """Wake the reader through fifo inside self.tmp and record whether it exited."""
                         state["fifo_existed"] = fifo.exists()
-                        with contextlib.suppress(OSError):
-                            os.close(os.open(fifo, os.O_WRONLY | getattr(os, "O_NONBLOCK", 0)))
-                        reader.join(timeout=0.5)
+                        state["woke"] = _wake_fifo_reader(fifo, 2.0)
+                        reader.join(timeout=2.0)
                         state["alive_after_cleanup"] = reader.is_alive()
 
                     self.addCleanup(release_fifo)
@@ -840,13 +878,47 @@ class Wait(Fixture):
             finally:
                 reader = state.get("reader")
                 if isinstance(reader, threading.Thread) and reader.is_alive() and spare_fifo.exists():
-                    with contextlib.suppress(OSError):
-                        os.close(os.open(spare_fifo, os.O_WRONLY | getattr(os, "O_NONBLOCK", 0)))
+                    _wake_fifo_reader(spare_fifo, 2.0)
                     reader.join(timeout=2.0)
         self.assertEqual((result.errors, result.failures), ([], []))
         self.assertIs(state.get("fifo_existed"), True)
+        self.assertIs(state.get("woke"), True)
         self.assertIs(state.get("alive_after_cleanup"), False)
         self.assertFalse(pathlib.Path(str(state["base"])).exists())
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "POSIX mkfifo is required to test _wake_fifo_reader")
+    def test_wake_fifo_reader_retries_delayed_open_and_times_out_without_reader(self) -> None:
+        """_wake_fifo_reader wakes a reader opening after 0.2 s, returns False after ~0.3 s idle, and stops on ENOENT."""
+        fifo = self.base / "delayed.fifo"
+        os.mkfifo(fifo)
+        started = threading.Event()
+        threads: list[threading.Thread] = []
+        self.addCleanup(_release_fifo_threads, fifo, threads)
+
+        def delayed_reader() -> None:
+            """Signal thread start, wait 0.2 s, then block in open(O_RDONLY) until woken."""
+            started.set()
+            time.sleep(0.2)
+            with contextlib.suppress(OSError):
+                os.close(os.open(fifo, os.O_RDONLY))
+
+        reader = threading.Thread(target=delayed_reader, daemon=True)
+        threads.append(reader)
+        reader.start()
+        self.assertTrue(started.wait(timeout=2.0))
+        self.assertTrue(_wake_fifo_reader(fifo, 2.0))
+        reader.join(timeout=2.0)
+        self.assertFalse(reader.is_alive())
+        idle = self.base / "idle.fifo"
+        os.mkfifo(idle)
+        t0 = time.monotonic()
+        self.assertFalse(_wake_fifo_reader(idle, 0.3))
+        elapsed = time.monotonic() - t0
+        self.assertGreaterEqual(elapsed, 0.25)
+        self.assertLess(elapsed, 2.0)
+        t1 = time.monotonic()
+        self.assertFalse(_wake_fifo_reader(self.base / "missing.fifo", 2.0))
+        self.assertLess(time.monotonic() - t1, 0.5)
 
     def test_wait_armed_checks_the_unit_after_the_armed_line(self) -> None:
         """wait_armed refuses an armed line when the unit is gone."""
@@ -861,17 +933,7 @@ class Wait(Fixture):
         self.log.unlink()
         os.mkfifo(self.log)
         threads: list[threading.Thread] = []
-
-        def release_fifo() -> None:
-            """Wake any reader blocked on the FIFO and let its daemon thread finish."""
-            for _ in range(len(threads) + 1):
-                with contextlib.suppress(OSError):
-                    wfd = os.open(self.log, os.O_WRONLY | getattr(os, "O_NONBLOCK", 0))
-                    os.close(wfd)
-            for thread in threads:
-                thread.join(timeout=2)
-
-        self.addCleanup(release_fifo)
+        self.addCleanup(_release_fifo_threads, self.log, threads)
         for reader in (editor.armed_lines, editor.last_armed_line):
             with self.subTest(reader=reader.__name__):
                 outcome: list = []
@@ -899,15 +961,20 @@ class Wait(Fixture):
                 reader(self.log)
 
     def test_query_budget_boundaries(self) -> None:
-        """query_budget clamps math.ceil(remaining) to [MIN_QUERY_S, SYSTEMCTL_TIMEOUT]."""
-        cases = ((0.4, 1), (0.0, 1), (-5.0, 1), (2.2, 3), (59.5, 60), (61.0, 60), (240.0, 60))
+        """query_budget returns remaining seconds as a float capped at SYSTEMCTL_TIMEOUT, and refuses <= 0."""
+        cases = ((0.4, 0.4), (2.2, 2.2), (59.5, 59.5), (60.0, 60.0), (61.0, 60.0), (240.0, 60.0))
         now = 100.0
         for remaining, want in cases:
             with self.subTest(remaining=remaining):
-                self.assertEqual(editor.query_budget(now + remaining, lambda: now), want)
+                got = editor.query_budget(now + remaining, lambda: now)
+                self.assertIsInstance(got, float)
+                self.assertAlmostEqual(got, want)
+        for exhausted in (0.0, -5.0):
+            with self.subTest(remaining=exhausted), self.assertRaisesRegex(editor.EditorError, r"--wait"):
+                editor.query_budget(now + exhausted, lambda: now)
 
     def test_start_wait_bounds_readiness_queries_and_keeps_cleanup_timeout(self) -> None:
-        """cmd_start with --wait 2 caps every readiness is-active timeout at 2 s while cleanup gets SYSTEMCTL_TIMEOUT."""
+        """cmd_start with --wait 2 gives readiness queries the fractional remaining budget and keeps cleanup at 60 s."""
         if self.no_symlink is not None:
             self.skipTest(self.no_symlink)
         self.install()
@@ -922,7 +989,6 @@ class Wait(Fixture):
             [
                 (["systemctl", "--user", "is-active"], editor.SYSTEMCTL_TIMEOUT),
                 (["systemd-run", "--user", "--quiet"], editor.SYSTEMCTL_TIMEOUT),
-                (["systemctl", "--user", "is-active"], 1),
                 (["systemctl", "--user", "is-active"], editor.SYSTEMCTL_TIMEOUT),
                 (["systemctl", "--user", "stop"], editor.SYSTEMCTL_TIMEOUT),
                 (["systemctl", "--user", "is-active"], editor.SYSTEMCTL_TIMEOUT),
@@ -941,8 +1007,55 @@ class Wait(Fixture):
         rc_ok, _ = self.main(["start", "--scene", str(self.scene), "--wait", "2"], run=run_ok, sleep=subsecond_sleep)
         self.assertEqual(rc_ok, 0)
         readiness = [timeout for argv, timeout in run_ok.calls[2:] if argv[:3] == ["systemctl", "--user", "is-active"]]
-        self.assertEqual(readiness, [2, 2])
-        self.assertTrue(all(timeout <= 2 for timeout in readiness))
+        self.assertEqual(len(readiness), 2)
+        for timeout in readiness:
+            self.assertIsInstance(timeout, float)
+            self.assertAlmostEqual(timeout, 1.8)
+            self.assertLessEqual(timeout, 2)
+
+    def test_armed_line_at_exhausted_deadline_refuses_without_readiness_query(self) -> None:
+        """An armed line landing at the exhausted --wait deadline refuses via query_budget with no readiness query."""
+        if self.no_symlink is not None:
+            self.skipTest(self.no_symlink)
+        self.install()
+        run = Units()
+        rc, report = self.main(
+            ["start", "--scene", str(self.scene), "--wait", "2"],
+            run=run,
+            sleep=Sleeper(self.log, NEW_ARMED, at=1),
+        )
+        self.assertEqual(rc, 1)
+        self.assertIn("--wait", report["error"])
+        self.assertIn(f"{editor.UNIT} stopped", report["error"])
+        self.assertFalse(run.active)
+        self.assertEqual(
+            [(argv[:3], timeout) for argv, timeout in run.calls],
+            [
+                (["systemctl", "--user", "is-active"], editor.SYSTEMCTL_TIMEOUT),
+                (["systemd-run", "--user", "--quiet"], editor.SYSTEMCTL_TIMEOUT),
+                (["systemctl", "--user", "is-active"], editor.SYSTEMCTL_TIMEOUT),
+                (["systemctl", "--user", "stop"], editor.SYSTEMCTL_TIMEOUT),
+                (["systemctl", "--user", "is-active"], editor.SYSTEMCTL_TIMEOUT),
+            ],
+        )
+
+    def test_wait_armed_skips_query_at_deadline_without_armed_line(self) -> None:
+        """Without an armed line, wait_armed raises naming within N s and never calls query at or past the deadline."""
+        for wait_s, want_times in ((2, []), (4, [2.0]), (5, [2.0, 4.0])):
+            with self.subTest(wait_s=wait_s):
+                editor.rotate_log(self.appdata)
+                sleeper = Sleeper()
+                query_times: list[float] = []
+
+                def record_query(clock=sleeper.clock, seen=query_times) -> str:
+                    """Record the fake clock at each readiness query and report active."""
+                    seen.append(clock())
+                    return "active"
+
+                with self.assertRaisesRegex(editor.EditorError, f"within {wait_s} s"):
+                    editor.wait_armed(self.log, wait_s, sleeper.ctx(), record_query)
+                self.assertEqual(query_times, want_times)
+                self.assertTrue(all(stamp < wait_s for stamp in query_times))
 
     def test_wait_armed_requires_ready_state_after_arm(self) -> None:
         """After an armed playing line, only READY_STATES succeed; transition and stopped words raise naming the word."""
@@ -1706,16 +1819,7 @@ class Proton(Fixture):
         vdf_path.unlink()
         os.mkfifo(vdf_path)
         threads: list[threading.Thread] = []
-
-        def release_fifo() -> None:
-            """Wake any reader blocked on vdf_path and join its daemon thread."""
-            for _ in range(len(threads) + 1):
-                with contextlib.suppress(OSError):
-                    os.close(os.open(vdf_path, os.O_WRONLY | getattr(os, "O_NONBLOCK", 0)))
-            for thread in threads:
-                thread.join(timeout=2.0)
-
-        self.addCleanup(release_fifo)
+        self.addCleanup(_release_fifo_threads, vdf_path, threads)
         self.assertEqual(editor.proton_path({"FAE_GE_PROTONPATH": str(self.proton)}, self.home), self.proton)
         outcome: list[object] = []
         thread = threading.Thread(

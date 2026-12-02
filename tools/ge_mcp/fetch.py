@@ -49,7 +49,7 @@ PROGRAMS = frozenset({"git", "uv", "systemctl", "systemd-run"})
 REGULAR_MODES = frozenset({"100644", "100755"})
 PARTIAL_PREFIX = "src.partial-"
 
-Runner = Callable[[list[str], Path, int], tuple[int, str, str]]
+Runner = Callable[[list[str], Path, float], tuple[int, str, str]]
 
 
 class FetchError(Exception):
@@ -86,7 +86,7 @@ def venv_python(root: Path) -> Path:
     return venv_dir(root) / "bin" / "python"
 
 
-def subprocess_run(argv: list[str], cwd: Path, timeout: int) -> tuple[int, str, str]:
+def subprocess_run(argv: list[str], cwd: Path, timeout: float) -> tuple[int, str, str]:
     """Run ``argv`` in ``cwd`` with a deadline; return (rc, stdout, stderr).
 
     ``argv[0]`` must be a bare program name on ``PROGRAMS``; anything else
@@ -101,18 +101,18 @@ def subprocess_run(argv: list[str], cwd: Path, timeout: int) -> tuple[int, str, 
     return done.returncode, done.stdout, done.stderr
 
 
-def guarded(run: Runner, argv: list[str], cwd: Path, timeout: int) -> tuple[int, str, str]:
+def guarded(run: Runner, argv: list[str], cwd: Path, timeout: float) -> tuple[int, str, str]:
     """Run one command through ``run``; a timeout or a start failure raises FetchError with context."""
     what = " ".join(argv[:3])
     try:
         return run(argv, cwd, timeout)
     except subprocess.TimeoutExpired as exc:
-        raise FetchError(f"{what}: timed out after {timeout} s") from exc
+        raise FetchError(f"{what}: timed out after {timeout:g} s") from exc
     except OSError as exc:
         raise FetchError(f"{what}: cannot run {argv[0]}: {exc}") from exc
 
 
-def _call(run: Runner, argv: list[str], cwd: Path, timeout: int) -> str:
+def _call(run: Runner, argv: list[str], cwd: Path, timeout: float) -> str:
     """Run one command through ``run``; return stdout or raise FetchError with context."""
     rc, out, err = guarded(run, argv, cwd, timeout)
     if rc != 0:
