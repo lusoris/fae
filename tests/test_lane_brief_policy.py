@@ -80,6 +80,7 @@ MISSING_YAML = (
     "`python3 -m pip install --require-hashes -r requirements-test.txt` or from a distribution package"
 )
 
+HYPHENATED_STAGE_FIXTURE = "fix-fast-no-command.md"
 FIXTURE_CASES: tuple[tuple[str, int, tuple[str, ...]], ...] = (
     ("fix-discover.md", 0, ()),
     ("fix-module-only.md", 1, (DISCOVER_SNIPPET,)),
@@ -92,7 +93,6 @@ FIXTURE_CASES: tuple[tuple[str, int, tuple[str, ...]], ...] = (
     ("fix-task-line-21.md", 2, ()),
     ("fix-competing-task.md", 1, (DISCOVER_SNIPPET,)),
     ("review-competing-task.md", 0, ()),
-    ("fix-fast-no-command.md", 0, ()),
 )
 
 
@@ -153,6 +153,10 @@ def policy_verdict(policy: Mapping[str, object], brief_text: str) -> tuple[int, 
     substrings in config order when the whole `brief_text` lacks any required string, and
     `(2, [])` when no `task:` line resolves in the first 20 lines while `required_by_stage`
     is declared.
+
+    A `task:` label without a `required_by_stage` entry is unconfigured locally, while
+    the launcher refuses labels outside its stage table with rc 2 and its router labels
+    live outside this repository.
     """
     if len(brief_text.encode("utf-8")) > MAX_BRIEF_BYTES:
         raise ValueError(f"brief exceeds {MAX_BRIEF_BYTES} bytes")
@@ -456,12 +460,27 @@ class LaneBriefPolicyTest(unittest.TestCase):
         bounded_paths = bounded_fixture_paths(FIXTURES_DIR, MAX_FIXTURES)
         self.assertLessEqual(len(bounded_paths), MAX_FIXTURES)
         on_disk = sorted(path.name for path in bounded_paths)
-        self.assertEqual(on_disk, sorted(name for name, _, _ in FIXTURE_CASES))
+        shared_names = [name for name, _, _ in FIXTURE_CASES]
+        self.assertEqual(on_disk, sorted([*shared_names, HYPHENATED_STAGE_FIXTURE]))
         for name, expected_rc, expected_missing in FIXTURE_CASES:
             with self.subTest(fixture=name):
                 brief_text = _read_bounded_text(FIXTURES_DIR / name, MAX_BRIEF_BYTES)
                 rc, missing = policy_verdict(policy, brief_text)
                 self.assertEqual((rc, missing), (expected_rc, list(expected_missing)))
+
+    def test_local_reader_preserves_hyphenated_stage(self) -> None:
+        """Replay the hyphenated label locally because the launcher refuses it as unknown."""
+        brief_text = _read_bounded_text(FIXTURES_DIR / HYPHENATED_STAGE_FIXTURE, MAX_BRIEF_BYTES)
+        lines = brief_text.splitlines()[:STAGE_SCAN_LINES]
+        task_line = next((line for line in lines if line.lstrip().startswith("task:")), "")
+        match = STAGE_LINE_RE.match(task_line.strip())
+        with self.subTest(check="stage reader"):
+            self.assertEqual(match.group(1) if match is not None else None, "fix-fast")
+        with self.subTest(check="repository policy"):
+            self.assertEqual(policy_verdict(load_policy(), brief_text), (0, []))
+        with self.subTest(check="fix-only policy"):
+            policy = {"required_by_stage": {"fix": [DISCOVER_SNIPPET]}}
+            self.assertEqual(policy_verdict(policy, brief_text), (0, []))
 
     def test_fixture_cap_is_64_paths(self) -> None:
         """Accept 64 Markdown fixtures and report the exact error for 65."""
@@ -763,11 +782,15 @@ class LaneBriefPolicyTest(unittest.TestCase):
                 self.assertEqual([fault.partition(":")[0] for fault in faults], expected)
 
     def test_optional_launcher_checker_matches_fixture_table(self) -> None:
-        """Positive, negative, and boundary replay of fixtures via `FAE_LANE_BRIEF_CHECKER` when configured."""
+        """Replay shared fixtures and the unknown-label refusal when the launcher is configured."""
         checker_path = configured_checker(os.environ)
         if checker_path is None:
             self.skipTest(CHECKER_SKIP_REASON)
         self.assertEqual(launcher_replay_faults(checker_path), [])
+        completed = _run_checker(checker_path, FIXTURES_DIR / HYPHENATED_STAGE_FIXTURE)
+        self.assertEqual(completed.returncode, 2)
+        self.assertEqual(completed.stdout, b"refusing: unknown task label: fix-fast\n")
+        self.assertEqual(completed.stderr, b"")
 
 
 if __name__ == "__main__":
