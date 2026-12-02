@@ -1514,6 +1514,110 @@ class BlockStructure(unittest.TestCase):
         )
         self._check_verify_tokens(cases)
 
+    def test_checklist_reference_definition_only_at_paragraph_start(self) -> None:
+        """Accept reference-like continuation text (CommonMark 4.7) and refuse paragraph-starting definitions."""
+        v_head = f"{VERIFY_LINE} rc 0 at {HEAD[:7]}"
+        for cont in (
+            "\n  Example `literal\n  [example]: /path`",
+            "\n  [example]: /path",
+            "\n[example]: /path",
+        ):
+            with self.subTest(continuation=cont):
+                self.assertEqual(verify_item_findings(v_head + cont), [])
+        for suffix, line in (
+            ("\n\n  [example]: /path", 12),
+            ("\n  - [x] note\n\n    [example]: /path", 13),
+            ("\n  ~~~\n  ~~~\n  [example]: /path", 13),
+        ):
+            with self.subTest(refused=suffix):
+                self.assertEqual(
+                    verify_item_findings(v_head + suffix),
+                    [f"unsupported checklist syntax at line {line}; use Markdown prose or a fenced block"],
+                )
+
+    def test_template_checklist_ignores_code_and_continuations(self) -> None:
+        """Read template items only from list-item paragraph starts, keeping empty-stem and nested rules."""
+        real = pr_body.DEFAULT_TEMPLATE.read_text(encoding="utf-8")
+        _, real_items = pr_body.parse_template(pr_body.DEFAULT_TEMPLATE)
+        extra_item = pr_body.ChecklistItem("A check", False)
+        ok_pass = (0, f"pr-body: ok (head {HEAD[:12]})\n", "")
+        ignored_cases = (
+            ("indented_after_blank", "\nSample note.\n\n    - [ ] Sample only\n", real_items, default_items()),
+            ("fenced_block", "\n```markdown\n- [ ] Sample only\n```\n", real_items, default_items()),
+            ("lazy_continuation", "\nSample note.\n    - [ ] Sample only\n", real_items, default_items()),
+            (
+                "indented_in_item",
+                "\n- [ ] A check\n\n      - [ ] Sample only\n",
+                (*real_items, extra_item),
+                [*default_items(), "- [x] A check"],
+            ),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tpl = pathlib.Path(tmp) / "template.md"
+            for label, block, expected_items, body_items in ignored_cases:
+                with self.subTest(case=label):
+                    tpl_text = real + block
+                    tpl.write_text(tpl_text, encoding="utf-8")
+                    self.assertEqual(pr_body.parse_template(tpl)[1], expected_items)
+                    self.assertEqual(run_body(make_body(items=body_items), template=tpl), ok_pass)
+                    raw_lines = pr_body.split_lines_lf(tpl_text)
+                    blocks, _, _ = pr_body._read_blocks(raw_lines)
+                    self.assertEqual(
+                        [ln for ln in pr_body._checklist_view(raw_lines, blocks) if "Sample only" in ln],
+                        [],
+                    )
+            tpl.write_text(real + "- [ ]\n", encoding="utf-8")
+            self.assertEqual(
+                run_body(make_body(), template=tpl),
+                (2, "", f"pr-body: {tpl}: template checklist item has an empty stem\n"),
+            )
+            tpl.write_text(real + "  - [ ] Sub\n", encoding="utf-8")
+            self.assertEqual(
+                pr_body.parse_template(tpl)[1], (*real_items, pr_body.ChecklistItem("Sub", False))
+            )
+            self.assertEqual(
+                run_body(make_body(), template=tpl),
+                (1, "", "pr-body: checklist item Sub is missing\n"),
+            )
+            self.assertEqual(
+                run_body(make_body(items=[*default_items(), "  - [x] Sub"]), template=tpl),
+                ok_pass,
+            )
+
+    def test_checklist_tabs_after_marker(self) -> None:
+        """Accept a tab after `]` in body task entries and template items while keeping stem and head checks."""
+        items = default_items()
+        items[2] = "- [x]\t3D Tests included (Positive, Negative, Boundary) for public APIs"
+        self.assertEqual(body_findings(make_body(items=items)), [])
+        stale_tab = f"- [x]\tLocal verification passed: `{pr_body.VERIFY_ALL_KEY}` (rc 0 at deadbee)"
+        self.assertEqual(verify_item_findings(stale_tab), [DEADBEE_FINDING])
+        empty_tab = default_items()
+        empty_tab[2] = "- [x]\t"
+        self.assertEqual(
+            body_findings(make_body(items=empty_tab)),
+            ["checklist item 3D Tests included is missing"],
+        )
+        real = pr_body.DEFAULT_TEMPLATE.read_text(encoding="utf-8")
+        _, real_items = pr_body.parse_template(pr_body.DEFAULT_TEMPLATE)
+        with tempfile.TemporaryDirectory() as tmp:
+            tpl = pathlib.Path(tmp) / "template.md"
+            tpl.write_text(real + "- [ ]\tExtra stem\n", encoding="utf-8")
+            self.assertEqual(
+                pr_body.parse_template(tpl)[1],
+                (*real_items, pr_body.ChecklistItem("Extra stem", False)),
+            )
+
+    def test_empty_list_item_indented_blank_line_pins(self) -> None:
+        """Two spaces after `-` keep the item open per cmark `parse_node_item_prefix` and GitHub's render."""
+        nested_verify = f"    {VERIFY_LINE} (rc 0 at {HEAD[:7]})"
+        open_items = [f"-\n  \n{nested_verify}", *default_items()[1:]]
+        self.assertEqual(body_findings(make_body(items=open_items)), [])
+        closed_items = [f"-\n\n{nested_verify}", *default_items()[1:]]
+        self.assertEqual(
+            body_findings(make_body(items=closed_items)),
+            ["checklist item Local verification passed is missing"],
+        )
+
     def _check_verify_tokens(self, cases: tuple[tuple[str, str, int, bool], ...]) -> None:
         """Assert each row both with the head hidden and with a planted stale token."""
         for before, after, fence_line, visible in cases:
@@ -1626,7 +1730,7 @@ class BlockStructure(unittest.TestCase):
         cases = (
             ("\n  <script>deadbee</script>", 11),
             ("\n\n  [link]: deadbee", 12),
-            ("\n  [link\n  title]: deadbee", 11),
+            ("\n\n  [link\n  title]: deadbee", 12),
         )
         for suffix, line in cases:
             with self.subTest(suffix=suffix):

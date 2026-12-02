@@ -63,8 +63,8 @@ UNSUPPORTED_HTML_RE = re.compile(r"</?[A-Za-z][A-Za-z0-9-]*(?=[ />\t]|\Z)|<[!?]"
 REFERENCE_DEFINITION_RE = re.compile(r"\[(?:[^\]\\]|\\.)*(?:\]:|\Z)")
 FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)\Z")
 FENCE_CLOSE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*\Z")
-TEMPLATE_ITEM_RE = re.compile(r"^\s*- \[ \](?: ([^\r\n]*))?\Z")
-TASK_CONTENT_RE = re.compile(r"\[( |x|X)\] ([^\r\n]+)\Z")
+TEMPLATE_ITEM_RE = re.compile(r"^\s*- \[ \](?:[ \t]([^\r\n]*))?\Z")
+TASK_CONTENT_RE = re.compile(r"\[( |x|X)\][ \t]([^\r\n]+)\Z")
 ASCII_PUNCTUATION = frozenset(string.punctuation)
 URI_AUTOLINK_RE = re.compile(r"<[A-Za-z][A-Za-z0-9+.\-]{1,31}:[^\x00-\x20\x7f<>]*>")
 DISALLOWED_ANGLE_NEXT = frozenset(string.ascii_letters + "/?!")
@@ -401,7 +401,9 @@ class _BlockReader:
         first = _first_content(line, column)
         task = self._owner()
         if kind == "paragraph" and task is not None:
-            if UNSUPPORTED_HTML_RE.match(line, first) or REFERENCE_DEFINITION_RE.match(line, first):
+            if UNSUPPORTED_HTML_RE.match(line, first) or (
+                not joins and REFERENCE_DEFINITION_RE.match(line, first)
+            ):
                 kind = "unsupported"
         if kind == "heading":
             marker = ATX_HEADING_RE.match(line[column:])
@@ -744,6 +746,16 @@ def _section_view(document: _Document) -> list[str]:
     ]
 
 
+def _checklist_view(lines: list[str], blocks: list[_BlockLine]) -> list[str]:
+    """Keep only paragraph-starting and heading lines when reading template items."""
+    return [
+        line
+        if block.kind in ("paragraph", "heading") and not block.joins_paragraph
+        else ""
+        for line, block in zip(lines, blocks, strict=True)
+    ]
+
+
 def parse_checklist_items(
     path: pathlib.Path, checklist: list[str]
 ) -> tuple[ChecklistItem, ...]:
@@ -807,7 +819,7 @@ def parse_template(
         raise InputError(
             f"{path}: template lacks ## {DESCRIPTION_HEADING} before ## {CHECKLIST_HEADING}"
         )
-    checklist = section_lines(plain, CHECKLIST_HEADING) or []
+    checklist = section_lines(_checklist_view(plain, document.blocks), CHECKLIST_HEADING) or []
     items = parse_checklist_items(path, checklist)
     return tuple(headings), items
 
