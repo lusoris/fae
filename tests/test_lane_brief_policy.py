@@ -333,6 +333,17 @@ class LaneBriefPolicyTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "brief exceeds 1048576 bytes"):
                     policy_verdict(policy, over_cap)
 
+    def test_brief_line_cap_is_10000_lines(self) -> None:
+        """Boundary replay of the line cap with literal counts: 10,000 lines pass, 10,001 raise."""
+        policy = {"required_by_stage": {"fix": [DISCOVER_SNIPPET]}}
+        at_cap = "task: review\n" + "\n" * 9_999
+        self.assertEqual(len(at_cap.splitlines()), 10_000)
+        self.assertEqual(policy_verdict(policy, at_cap), (0, []))
+        over_cap = at_cap + "\n"
+        self.assertEqual(len(over_cap.splitlines()), 10_001)
+        with self.assertRaisesRegex(ValueError, r"^brief line count 10001 exceeds 10000$"):
+            policy_verdict(policy, over_cap)
+
     def test_isolated_mode_module_vs_discover_claim(self) -> None:
         """Negative and positive subprocess replay of `python3 -I` module failure vs `discover -s tests`."""
         module_run = subprocess.run(

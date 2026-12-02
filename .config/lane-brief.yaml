@@ -2,9 +2,10 @@
 # Strings every lane brief of a stage must hold; `agy-run.sh --check-brief`
 # refuses a brief without them (praetor tools/lanes/brief_stage.py).
 # fae runs Python in isolated mode (-I), where the module form
-# `python3 -I -m unittest tests.<name>` fails with
-# "ModuleNotFoundError: No module named 'tests'"; impl and fix briefs must
-# run the suite in the discover form.
+# `python3 -I -m unittest tests.<name>` cannot import the repository's
+# test module: Python reports "No module named 'tests'", or
+# "No module named 'tests.<name>'" when another `tests` package is
+# installed. Impl and fix briefs must run the suite in the discover form.
 required_by_stage:
   impl:
     - "-m unittest discover -s tests"
