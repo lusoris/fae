@@ -104,14 +104,19 @@ EVENTS_NOTE = "\n\n(fae launcher: clear is always False; the editor event buffer
 EVENTS_LIMIT_ERR = "[ERR] fae launcher: get_events limit must be an integer of 0 or more"
 TERRAIN_NOTE = "\n\n(fae launcher: step must be a finite number of 0.5 m or more.)"
 TERRAIN_STEP_ERR = "[ERR] fae launcher: terrain_stats step must be a finite number of 0.5 m or more"
-# The upstream mailbox is one request and one response file shared by every
-# client of the editor; the launcher serialises its bridge calls across
-# processes with this lock file next to it. The wait covers the upstream
-# default bridge deadline (120 s) plus margin.
+# The editor publishes its response before it deletes the request. Under the
+# mailbox lock, wait up to 10 s for the previous request to disappear before
+# writing, or return an error. This also covers a bridge timeout while Lua
+# still runs and a killed launcher's stale request, which the poller clears
+# at startup. The lock wait exceeds the upstream default deadline (120 s)
+# plus the consumption wait.
 MAILBOX_LOCK = "mcp_mailbox.fae.lock"
+MAILBOX_REQUEST = "mcp_request.xml"
 MAILBOX_WAIT_S = 150.0
+MAILBOX_CONSUME_S = 10.0
 LOCK_POLL_S = 0.05
 MAILBOX_BUSY = "[ERR] fae launcher: editor mailbox busy: "
+MAILBOX_UNCONSUMED = "[ERR] fae launcher: previous editor request was not consumed within the wait: "
 MAILBOX_LOCK_ERR = "[ERR] fae launcher: cannot take the editor mailbox lock: "
 
 # Upstream viewport_screenshot removes, requests and reads one fixed image
@@ -267,17 +272,25 @@ def _unlock(fd: int) -> None:
     fcntl.flock(fd, fcntl.LOCK_UN)
 
 
-def _acquire(fd: int, wait_s: float, sleep: Callable[[float], None], clock: Callable[[], float]) -> None:
-    """Poll _try_lock until it succeeds or wait_s passes; raise LockBusy after."""
+def _poll_until(
+    ready: Callable[[], bool], wait_s: float, sleep: Callable[[float], None], clock: Callable[[], float]
+) -> bool:
+    """Poll ready within the deadline and attempt limit, with one try at wait_s zero."""
     deadline = clock() + wait_s
     for _ in range(math.ceil(wait_s / LOCK_POLL_S) + 1):
-        if _try_lock(fd):
-            return
+        if ready():
+            return True
         remaining = deadline - clock()
         if remaining <= 0:
             break
         sleep(min(LOCK_POLL_S, remaining))
-    raise LockBusy(f"another process held the lock for {wait_s:g} s")
+    return False
+
+
+def _acquire(fd: int, wait_s: float, sleep: Callable[[float], None], clock: Callable[[], float]) -> None:
+    """Take the lock within wait_s or raise LockBusy."""
+    if not _poll_until(lambda: _try_lock(fd), wait_s, sleep, clock):
+        raise LockBusy(f"another process held the lock for {wait_s:g} s")
 
 
 class _FileTime(ctypes.Structure):
@@ -607,19 +620,30 @@ def shot_bridge(original: Callable, appdata: Path, prefix: Path | None) -> Calla
     return bridge
 
 
-def mailbox_bridge(original: Callable, lock_path: Path, wait_s: float = MAILBOX_WAIT_S) -> Callable:
+def mailbox_bridge(
+    original: Callable,
+    lock_path: Path,
+    wait_s: float = MAILBOX_WAIT_S,
+    *,
+    consume_s: float = MAILBOX_CONSUME_S,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> Callable:
     """Wrap an upstream bridge: one request at a time in the editor mailbox across launchers."""
+    request_path = lock_path.with_name(MAILBOX_REQUEST)
 
     def bridge(code, *args, **kwargs):
-        """Hold the mailbox lock around one upstream call; a busy or broken lock is a failed reply."""
+        """Check consumption and send one upstream request while holding the mailbox lock."""
         stack = contextlib.ExitStack()
         try:
-            stack.enter_context(exclusive_lock(lock_path, wait_s))
+            stack.enter_context(exclusive_lock(lock_path, wait_s, sleep=sleep, clock=clock))
         except LockBusy as exc:
             return {"ok": False, "result": MAILBOX_BUSY + str(exc)}
         except OSError as exc:
             return {"ok": False, "result": MAILBOX_LOCK_ERR + type(exc).__name__}
         with stack:
+            if not _poll_until(lambda: not os.path.lexists(request_path), consume_s, sleep, clock):
+                return {"ok": False, "result": MAILBOX_UNCONSUMED + f"{consume_s:g} s"}
             return original(code, *args, **kwargs)
 
     return bridge

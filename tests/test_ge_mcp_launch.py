@@ -4,9 +4,8 @@
 
 The fixture is built in a temporary directory: a fake ``ge_mcp`` package
 with the upstream tool signatures and a recording bridge stub, a fake repo
-root under a fake home folder, and a fake Wine prefix. No upstream code, no
-editor and no mcp package are needed; the real checkout is touched only by
-the skip-guarded pin smoke test, by hashing.
+root under a fake home folder, and a fake Wine prefix. No editor or mcp
+package is needed. Tests that require the pinned checkout skip without it.
 
 Classes: positive (the allow-list serves and converts what it should),
 negative (writers, GIANTS-material tools, wrong actions, foreign paths and
@@ -30,8 +29,11 @@ import py_compile
 import stat
 import sys
 import tempfile
+import threading
+import time
 import types
 import unittest
+import xml.etree.ElementTree as ET
 from unittest import mock
 
 from tool_loader import ROOT, load_tool
@@ -244,6 +246,43 @@ def _restore_path(saved: list[str]) -> None:
     sys.path[:] = saved
 
 
+@contextlib.contextmanager
+def _editor_environment(**values: str):
+    """Set editor fixture variables and restore only the keys the fixture owns."""
+    # patch.dict would clear all of os.environ during restoration.
+    saved = {key: os.environ.get(key) for key in (*values, "GE_APPDATA", "GE_GAME_DIR")}
+    try:
+        os.environ.update(values)
+        yield
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+def _delayed_delete_poller(upstream, stop: threading.Event, seen: list[str]) -> None:
+    """Echo each request and leave its file in place for one second after publishing the reply."""
+    deadline = time.monotonic() + 12.0
+    partial = upstream.RESP_PATH.with_suffix(".tmp")
+    for _ in range(1200):
+        if stop.is_set() or time.monotonic() >= deadline:
+            break
+        if not upstream.REQ_PATH.is_file():
+            stop.wait(0.01)
+            continue
+        root = ET.fromstring(upstream.REQ_PATH.read_bytes())
+        request_id = root.findtext("id", "")
+        seen.append(request_id)
+        body = (f"<mcpResponse><id>{request_id}</id><ok>true</ok>"
+                f"<result>{root.findtext('code')}</result></mcpResponse>")
+        partial.write_text(body, encoding="utf-8")
+        os.replace(partial, upstream.RESP_PATH)
+        time.sleep(1.0)
+        upstream.REQ_PATH.unlink()
+
+
 class FakeKernel32:
     """Scripted Win32 kernel32 stand-in recording CreateFileW, handle queries and CloseHandle."""
 
@@ -327,6 +366,21 @@ class Fixture(unittest.TestCase):
     def stub(self):
         """Return the fake upstream bridge module."""
         return sys.modules["ge_mcp.bridge"]
+
+    def pinned_bridge_path(self) -> pathlib.Path:
+        """Find the pinned bridge or skip when the checkout is absent."""
+        source = launch.CHECKOUT / "ge_mcp" / "bridge.py"
+        if not source.is_file():
+            self.skipTest("no upstream checkout at .cache/ge-mcp/src (run tools/ge_mcp/fetch.py fetch)")
+        return source
+
+    def pinned_bridge_assignment(self, name: str) -> ast.expr:
+        """Read the expression assigned to name in the pinned bridge without importing it."""
+        tree = ast.parse(self.pinned_bridge_path().read_text(encoding="utf-8"))
+        values = [node.value for node in tree.body if isinstance(node, ast.Assign)
+                  and [getattr(target, "id", None) for target in node.targets] == [name]]
+        self.assertEqual(len(values), 1)
+        return values[0]
 
     def z_form(self, path: pathlib.Path) -> str:
         """Return ``path`` the way the editor names it through the Z: drive."""
@@ -420,12 +474,14 @@ class Positive(Fixture):
         self.assertEqual(seen, ["return splineInfo('road1')"])
 
     def test_mailbox_bridge_passes_and_releases(self) -> None:
-        """A free mailbox lock passes the call through and is free again after, also after an error."""
+        """Without a request file the bridge runs once without sleeping and releases the lock."""
         lock = self.appdata / launch.MAILBOX_LOCK
         self.load()
-        wrapped = launch.mailbox_bridge(self.stub().bridge, lock, 0)
+        sleeps = []
+        wrapped = launch.mailbox_bridge(self.stub().bridge, lock, 0, sleep=sleeps.append, clock=lambda: 0.0)
         self.assertEqual(wrapped("return 1"), {"ok": True, "result": "pong"})
         self.assertEqual(self.stub().CALLS, ["return 1"])
+        self.assertEqual(sleeps, [])
 
         def boom(code, *args, **kwargs):
             """Fail inside the lock."""
@@ -437,6 +493,73 @@ class Positive(Fixture):
             pass
         self.assertTrue(lock.is_file())
         self.assertEqual(stat.S_IMODE(lock.stat().st_mode) & 0o077, 0, "lock file is private")
+
+    def test_mailbox_bridge_waits_for_request_removal(self) -> None:
+        """The wrapped call starts after the previous request disappears on the first or a later poll."""
+        self.load()
+        stub = self.stub()
+        request = self.appdata / launch.MAILBOX_REQUEST
+        lock = self.appdata / launch.MAILBOX_LOCK
+        for remove_after in (1, 4):
+            with self.subTest(remove_after=remove_after):
+                request.touch()
+                stub.CALLS.clear()
+                sleeps = []
+
+                def sleep(seconds):
+                    """Advance the clock and simulate consumption with the lock still held."""
+                    self.assertEqual(stub.CALLS, [])
+                    with self.assertRaises(launch.LockBusy), launch.exclusive_lock(lock, 0):
+                        self.fail("the mailbox lock was free during consumption")
+                    sleeps.append(seconds)
+                    if len(sleeps) == remove_after:
+                        request.unlink()
+
+                wrapped = launch.mailbox_bridge(stub.bridge, lock, 0, consume_s=1.0,
+                                                sleep=sleep, clock=lambda: sum(sleeps))
+                self.assertEqual(wrapped("return 1"), {"ok": True, "result": "pong"})
+                self.assertEqual(stub.CALLS, ["return 1"])
+                self.assertEqual(sleeps, [launch.LOCK_POLL_S] * remove_after)
+
+    def test_mailbox_bridge_delayed_deletion_replay(self) -> None:
+        """The pinned bridge loses the second back-to-back request unless the wrapper waits."""
+        source = self.pinned_bridge_path()
+        pinlib.verify_tree(launch.CHECKOUT, pinlib.load_pin(launch.HERE / "pin.json"))
+        for wrapped in (True, False):
+            with self.subTest(wrapped=wrapped):
+                box = self.appdata / str(wrapped)
+                box.mkdir()
+                spec = importlib.util.spec_from_file_location(f"fae_delayed_delete_bridge_{wrapped}", source)
+                self.assertIsNotNone(spec)
+                self.assertIsNotNone(spec.loader)
+                upstream = importlib.util.module_from_spec(spec)
+                with launch.source_only_imports(), _editor_environment(GE_APPDATA=str(box)):
+                    spec.loader.exec_module(upstream)
+                bridge = upstream.bridge
+                if wrapped:
+                    bridge = launch.mailbox_bridge(bridge, box / launch.MAILBOX_LOCK)
+                stop, seen = threading.Event(), []
+                poller = threading.Thread(target=_delayed_delete_poller, args=(upstream, stop, seen))
+                poller.start()
+                try:
+                    first = bridge("return 1", timeout=4)
+                    second = bridge("return 2", timeout=4)
+                finally:
+                    stop.set()
+                    poller.join(timeout=3.0)
+                self.assertFalse(poller.is_alive())
+                self.assertFalse(upstream.REQ_PATH.exists())
+                self.assertEqual(first, {"ok": True, "result": "return 1"})
+                if wrapped:
+                    self.assertEqual(second, {"ok": True, "result": "return 2"})
+                    self.assertEqual(len(seen), 2)
+                else:
+                    self.assertEqual(second, {
+                        "ok": False,
+                        "result": "No response within 4s. Is ge_mcp_poller.lua loaded and running "
+                                  "(loop playing) in GIANTS Editor?",
+                    })
+                    self.assertEqual(len(seen), 1)
 
     def test_require_appdata_returns_folder(self) -> None:
         """require_appdata returns the AppData folder FAE_GE_APPDATA names."""
@@ -582,7 +705,7 @@ class Positive(Fixture):
         mods = {"mcp": fake_mcp, "mcp.server": fake_server_mod,
                 "mcp.server.fastmcp": fake_fastmcp_mod, "mcp.types": fake_types_mod}
         env = {"FAE_GE_APPDATA": str(self.appdata)}
-        with mock.patch.dict(sys.modules, mods), mock.patch.dict(os.environ, env, clear=False), \
+        with mock.patch.dict(sys.modules, mods), _editor_environment(**env), \
                 mock.patch.object(launch, "CHECKOUT", self.src), mock.patch.object(launch, "HERE", self.base), \
                 mock.patch.object(launch, "ROOT", self.root), \
                 mock.patch.object(launch.Path, "home", return_value=self.home):
@@ -818,7 +941,7 @@ class Negative(Fixture):
         for patcher, want_err in cases:
             with self.subTest(want=want_err[:40]):
                 out, err = io.StringIO(), io.StringIO()
-                with mock.patch.dict(os.environ, env, clear=False), \
+                with _editor_environment(**env), \
                         mock.patch.object(launch, "CHECKOUT", checkout), mock.patch.object(launch, "HERE", self.base), \
                         mock.patch.object(launch, "ROOT", self.root), \
                         mock.patch.object(launch.Path, "home", return_value=self.home), patcher, \
@@ -913,6 +1036,42 @@ class Negative(Fixture):
         self.assertFalse(reply["ok"])
         self.assertTrue(reply["result"].startswith(launch.MAILBOX_BUSY), reply)
         self.assertEqual(self.stub().CALLS, [])
+
+    def test_mailbox_bridge_refuses_unconsumed_entries(self) -> None:
+        """Files, directories and dangling links time out without a bridge call and release the lock."""
+        self.load()
+        stub = self.stub()
+        request = self.appdata / launch.MAILBOX_REQUEST
+        lock = self.appdata / launch.MAILBOX_LOCK
+        consume_s = 0.12
+        for kind in ("file", "directory", "dangling link"):
+            with self.subTest(kind=kind):
+                if kind == "file":
+                    request.touch()
+                elif kind == "directory":
+                    request.mkdir()
+                else:
+                    request.symlink_to(self.appdata / "absent")
+                sleeps = []
+                stub.CALLS.clear()
+                wrapped = launch.mailbox_bridge(stub.bridge, lock, 0, consume_s=consume_s,
+                                                sleep=sleeps.append, clock=lambda: sum(sleeps))
+                try:
+                    reply = wrapped("return 1")
+                finally:
+                    if kind == "directory":
+                        request.rmdir()
+                    else:
+                        request.unlink()
+                self.assertEqual(reply, {
+                    "ok": False,
+                    "result": "[ERR] fae launcher: previous editor request was not consumed within the wait: 0.12 s",
+                })
+                self.assertEqual(stub.CALLS, [])
+                self.assertLessEqual(len(sleeps), math.ceil(consume_s / launch.LOCK_POLL_S) + 1)
+                self.assertEqual(sum(sleeps), consume_s)
+                self.assertEqual(wrapped("return 2"), {"ok": True, "result": "pong"})
+                self.assertEqual(stub.CALLS, ["return 2"])
 
     def test_mailbox_busy_reaches_tools_as_error(self) -> None:
         """Through the helper and scene paths a busy mailbox comes back as upstream failure text."""
@@ -1341,15 +1500,51 @@ class Boundary(Fixture):
                 self.assertEqual(bool(sleeps), wait_s > 0)
 
     def test_lock_wait_covers_upstream_deadline(self) -> None:
-        """The mailbox wait is longer than the pinned upstream bridge deadline (read by parsing, no import)."""
-        source = ROOT / ".cache" / "ge-mcp" / "src" / "ge_mcp" / "bridge.py"
-        if not source.is_file():
-            self.skipTest("no upstream checkout at .cache/ge-mcp/src (run tools/ge_mcp/fetch.py fetch)")
-        tree = ast.parse(source.read_text(encoding="utf-8"))
-        values = [node.value.value for node in tree.body if isinstance(node, ast.Assign)
-                  and [getattr(t, "id", None) for t in node.targets] == ["DEFAULT_TIMEOUT"]]
-        self.assertEqual(len(values), 1)
-        self.assertGreater(launch.MAILBOX_WAIT_S, values[0])
+        """The lock wait exceeds the pinned bridge deadline plus the consumption wait."""
+        deadline = ast.literal_eval(self.pinned_bridge_assignment("DEFAULT_TIMEOUT"))
+        self.assertGreater(launch.MAILBOX_WAIT_S, deadline + launch.MAILBOX_CONSUME_S)
+
+    def test_mailbox_request_matches_upstream(self) -> None:
+        """The entry checked next to the lock is the request file the pinned bridge writes."""
+        assignment = self.pinned_bridge_assignment("REQ_PATH")
+        self.assertIsInstance(assignment, ast.BinOp)
+        self.assertIsInstance(assignment.op, ast.Div)
+        self.assertEqual(ast.literal_eval(assignment.right), launch.MAILBOX_REQUEST)
+
+    def test_mailbox_consume_zero_checks_once(self) -> None:
+        """A zero consumption wait checks the entry once, returns the exact error and never sleeps."""
+        self.load()
+        request = self.appdata / launch.MAILBOX_REQUEST
+        request.touch()
+        lock = self.appdata / launch.MAILBOX_LOCK
+        sleeps = []
+        wrapped = launch.mailbox_bridge(self.stub().bridge, lock, 0, consume_s=0,
+                                        sleep=sleeps.append, clock=lambda: 0.0)
+        with mock.patch.object(os.path, "lexists", wraps=os.path.lexists) as exists:
+            reply = wrapped("return 1")
+        exists.assert_called_once_with(request)
+        self.assertEqual(reply, {
+            "ok": False,
+            "result": "[ERR] fae launcher: previous editor request was not consumed within the wait: 0 s",
+        })
+        self.assertEqual(sleeps, [])
+        self.assertEqual(self.stub().CALLS, [])
+
+    def test_mailbox_consume_poll_count_is_bounded(self) -> None:
+        """An unconsumed request reaches the poll limit even if the injected clock stands still."""
+        self.load()
+        request = self.appdata / launch.MAILBOX_REQUEST
+        request.touch()
+        lock = self.appdata / launch.MAILBOX_LOCK
+        consume_s = 0.12
+        sleeps = []
+        wrapped = launch.mailbox_bridge(self.stub().bridge, lock, 0, consume_s=consume_s,
+                                        sleep=sleeps.append, clock=lambda: 0.0)
+        with mock.patch.object(os.path, "lexists", wraps=os.path.lexists) as exists:
+            self.assertFalse(wrapped("return 1")["ok"])
+        self.assertLessEqual(exists.call_count, math.ceil(consume_s / launch.LOCK_POLL_S) + 1)
+        self.assertLessEqual(len(sleeps), math.ceil(consume_s / launch.LOCK_POLL_S) + 1)
+        self.assertEqual(self.stub().CALLS, [])
 
     def test_host_path_forms(self) -> None:
         """host_path converts ~, ~\\, blank and C: forms."""

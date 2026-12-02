@@ -301,14 +301,23 @@ never followed through a symlink: `O_NOFOLLOW` on POSIX, `CreateFileW` with
 and failing closed on any other platform without `O_NOFOLLOW`,
 `test_windows_lock_open_refuses_transient_link_swap`,
 `test_open_lock_fd_fails_closed_without_nofollow`).
-A call waits up to `MAILBOX_WAIT_S` (150 s),
-longer than the upstream bridge deadline
-(`test_lock_wait_covers_upstream_deadline`), in bounded polls
-(`test_lock_wait_is_bounded`). A lock that stays busy, or a lock path that
-is no regular file, reaches the tool as an error text and never the
-editor (`test_mailbox_busy_reaches_tools_as_error`,
-`test_mailbox_lock_refuses_odd_paths`). Every fae run of the launcher takes
-the lock; another program that writes the mailbox does not (R1).
+A call waits for the lock in bounded polls (`test_lock_wait_is_bounded`)
+for up to `MAILBOX_WAIT_S` (150 s), longer than the upstream bridge deadline
+plus the consumption wait (`test_lock_wait_covers_upstream_deadline`).
+A continuously busy lock or an invalid lock path returns an error before
+any call reaches the editor (`test_mailbox_busy_reaches_tools_as_error`,
+`test_mailbox_lock_refuses_odd_paths`).
+
+The poller publishes its response before deleting `mcp_request.xml`
+(`test_mailbox_bridge_delayed_deletion_replay`). While holding the lock,
+the launcher checks that the previous request is gone before writing the
+next one. This also covers a bridge call that timed out while the editor
+was still running Lua, or a request left by a killed launcher. The poller
+clears stale requests at startup. If any entry remains at that path after
+`MAILBOX_CONSUME_S` (10 s), the tool returns
+`[ERR] fae launcher: previous editor request was not consumed within the wait: 10 s`
+and sends no request (`test_mailbox_bridge_refuses_unconsumed_entries`).
+The lock coordinates fae launchers. Other mailbox writers can bypass it (R1).
 
 **Screenshot lock and Wine target path.** Upstream `viewport_screenshot`
 removes, requests and reads one fixed image file (`mcp_shot.png`) in the editor
