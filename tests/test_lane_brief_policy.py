@@ -6,7 +6,7 @@ Replays the launcher's brief-stage contract in both pass and refuse directions a
 checked-in Markdown fixtures under `tests/fixtures/lane_brief/`, verifies the schema of
 `.config/lane-brief.yaml`, replays the `python3 -I` module-vs-discover behavior via
 `subprocess.run`, and optionally runs the external launcher checker when
-`FAE_LANE_BRIEF_CHECKER` points to an existing script.
+`FAE_LANE_BRIEF_CHECKER` is set.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from collections.abc import Callable, Mapping, Sequence
 from unittest import mock
@@ -44,6 +45,7 @@ MAX_BRIEF_LINES = 10_000
 MAX_STAGE_ENTRIES = 64
 MAX_FIXTURES = 64
 STAGE_LINE_RE = re.compile(r"^task:\s*([A-Za-z0-9_-]+)")
+MODULE_IMPORT_ERROR_RE = re.compile(r"^ModuleNotFoundError: No module named 'tests(?:\.tool_loader)?'$", re.MULTILINE)
 
 MISSING_YAML = (
     "PyYAML is required to run the lane brief policy tests; install it in an active virtual environment with "
@@ -58,6 +60,7 @@ FIXTURE_CASES: tuple[tuple[str, int, tuple[str, ...]], ...] = (
     ("review-no-command.md", 0, ()),
     ("fix-discover-late.md", 0, ()),
     ("fix-near-miss.md", 1, (DISCOVER_SNIPPET,)),
+    ("fix-task-line-20.md", 0, ()),
     ("fix-task-line-21.md", 2, ()),
 )
 
@@ -172,6 +175,27 @@ def _missing_yaml_outcome(call: Callable[[], object]) -> str:
     return "returned without an error"
 
 
+def resolve_checker(raw: str | None) -> pathlib.Path | None:
+    """Return the configured script path, or None when the variable is unset."""
+    if raw is None:
+        return None
+    path = pathlib.Path(raw).absolute()
+    if not raw or not path.is_file():
+        raise AssertionError(f"{CHECKER_ENV}={raw!r} must name a regular file")
+    return path
+
+
+def _run_checker(checker: pathlib.Path, brief: pathlib.Path) -> subprocess.CompletedProcess[bytes]:
+    """Run the checker with binary output so its diagnostics can contain arbitrary bytes."""
+    return subprocess.run(
+        [sys.executable, "-I", "-B", str(checker), "required", str(brief), str(ROOT)],
+        cwd=ROOT,
+        capture_output=True,
+        timeout=SUBPROCESS_TIMEOUT_S,
+        check=False,
+    )
+
+
 class LaneBriefPolicyTest(unittest.TestCase):
     """Replay checks for `.config/lane-brief.yaml`, checked-in brief fixtures, and `-I` discovery."""
 
@@ -232,14 +256,16 @@ class LaneBriefPolicyTest(unittest.TestCase):
         self.assertIn(DOUBLE_SPACE_SNIPPET, near_miss)
         self.assertNotIn(DISCOVER_SNIPPET, near_miss)
 
-        line_21 = _read_bounded_text(FIXTURES_DIR / "fix-task-line-21.md", MAX_BRIEF_BYTES).splitlines()
-        self.assertGreaterEqual(len(line_21), STAGE_SCAN_LINES + 1)
-        self.assertTrue(all(STAGE_LINE_RE.match(line.strip()) is None for line in line_21[:STAGE_SCAN_LINES]))
-        self.assertEqual(line_21[STAGE_SCAN_LINES].strip(), "task: fix")
-        tail_lines = line_21[STAGE_SCAN_LINES + 1 : MAX_BRIEF_LINES]
-        self.assertTrue(all(STAGE_LINE_RE.match(line.strip()) is None for line in tail_lines))
-        policy = load_policy()
-        self.assertEqual(policy_verdict(policy, "\n".join(line_21[1:]) + "\n"), (0, []))
+        for line_number in (STAGE_SCAN_LINES, STAGE_SCAN_LINES + 1):
+            with self.subTest(line_number=line_number):
+                brief = _read_bounded_text(FIXTURES_DIR / f"fix-task-line-{line_number}.md", MAX_BRIEF_BYTES)
+                self.assertIn(DISCOVER_SNIPPET, brief)
+                task_lines = [
+                    (number, line.strip())
+                    for number, line in enumerate(brief.splitlines()[:MAX_BRIEF_LINES], start=1)
+                    if STAGE_LINE_RE.match(line.strip())
+                ]
+                self.assertEqual(task_lines, [(line_number, "task: fix")])
         ordered_policy = {"required_by_stage": {"fix": ["first-token", "second-token", "third-token"]}}
         self.assertEqual(
             policy_verdict(ordered_policy, "  task: fix  \nsecond-token\n"),
@@ -250,7 +276,7 @@ class LaneBriefPolicyTest(unittest.TestCase):
     def test_isolated_mode_module_vs_discover_claim(self) -> None:
         """Negative and positive subprocess replay of `python3 -I` module failure vs `discover -s tests`."""
         module_run = subprocess.run(
-            [sys.executable, "-I", "-m", "unittest", "tests.tool_loader"],
+            [sys.executable, "-I", "-B", "-m", "unittest", "tests.tool_loader"],
             cwd=ROOT,
             capture_output=True,
             text=True,
@@ -258,43 +284,59 @@ class LaneBriefPolicyTest(unittest.TestCase):
             check=False,
         )
         self.assertNotEqual(module_run.returncode, 0, module_run.stderr)
-        self.assertIn("No module named 'tests'", module_run.stderr)
+        self.assertRegex(module_run.stderr, MODULE_IMPORT_ERROR_RE)
 
         discover_run = subprocess.run(
-            [sys.executable, "-I", "-m", "unittest", "discover", "-s", "tests", "-p", "tool_loader.py"],
+            [
+                sys.executable, "-I", "-B", "-m", "unittest", "discover", "-s", "tests",
+                "-p", "test_renovate_preset.py", "-k", "test_recommended_alone_is_refused",
+            ],
             cwd=ROOT,
             capture_output=True,
             text=True,
             timeout=SUBPROCESS_TIMEOUT_S,
             check=False,
         )
-        self.assertIn(discover_run.returncode, (0, 5), discover_run.stderr)
-        self.assertNotIn("No module named 'tests'", discover_run.stderr)
+        self.assertEqual(discover_run.returncode, 0, discover_run.stderr)
+        self.assertRegex(discover_run.stderr, r"(?m)^Ran 1 test in ")
+
+    def test_module_import_error_accepts_either_missing_module(self) -> None:
+        """Replay both Python import failures, including when another `tests` package exists."""
+        self.assertRegex("ModuleNotFoundError: No module named 'tests'\n", MODULE_IMPORT_ERROR_RE)
+        self.assertRegex("ModuleNotFoundError: No module named 'tests.tool_loader'\n", MODULE_IMPORT_ERROR_RE)
+        self.assertNotRegex("ModuleNotFoundError: No module named 'tests.other'\n", MODULE_IMPORT_ERROR_RE)
+
+    def test_resolve_checker_rejects_bad_values(self) -> None:
+        """Only an unset value disables replay. An ordinary file needs no executable bit."""
+        self.assertIsNone(resolve_checker(None))
+        with tempfile.TemporaryDirectory() as directory:
+            folder = pathlib.Path(directory)
+            missing = folder / "missing.py"
+            checker = folder / "checker.py"
+            checker.write_text("# readable script\n", encoding="utf-8")
+            self.assertEqual(resolve_checker(str(checker)), checker)
+            for raw in ("", str(missing), str(folder)):
+                with self.subTest(raw=raw):
+                    with self.assertRaisesRegex(AssertionError, re.escape(f"{CHECKER_ENV}={raw!r}")):
+                        resolve_checker(raw)
+
+    def test_checker_captures_invalid_utf8_as_bytes(self) -> None:
+        """A checker's non-UTF-8 diagnostics preserve its return code and raw output."""
+        with tempfile.TemporaryDirectory() as directory:
+            checker = pathlib.Path(directory) / "checker.py"
+            checker.write_text("import sys\nsys.stderr.buffer.write(b'\\xff')\nraise SystemExit(2)\n", encoding="utf-8")
+            result = _run_checker(checker, FIXTURES_DIR / "fix-task-line-21.md")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stderr, b"\xff")
 
     def test_optional_launcher_checker_matches_fixture_table(self) -> None:
         """Positive, negative, and boundary replay of fixtures via `FAE_LANE_BRIEF_CHECKER` when configured."""
-        checker_raw = os.environ.get(CHECKER_ENV, "")
-        checker_path = pathlib.Path(os.path.abspath(checker_raw)) if checker_raw else None
-        if checker_path is None or not checker_path.is_file():
+        checker_path = resolve_checker(os.environ.get(CHECKER_ENV))
+        if checker_path is None:
             self.skipTest(CHECKER_SKIP_REASON)
         for name, expected_rc, _ in FIXTURE_CASES:
             with self.subTest(fixture=name):
-                completed = subprocess.run(
-                    [
-                        sys.executable,
-                        "-I",
-                        "-B",
-                        str(checker_path),
-                        "required",
-                        str(FIXTURES_DIR / name),
-                        str(ROOT),
-                    ],
-                    cwd=ROOT,
-                    capture_output=True,
-                    text=True,
-                    timeout=SUBPROCESS_TIMEOUT_S,
-                    check=False,
-                )
+                completed = _run_checker(checker_path, FIXTURES_DIR / name)
                 self.assertEqual(
                     completed.returncode,
                     expected_rc,
