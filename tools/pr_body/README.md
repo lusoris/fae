@@ -42,35 +42,34 @@ Body findings exit with code `1`:
 
 - An empty or whitespace-only body.
 - An unclosed ``` or ~~~ code fence, or an unterminated HTML comment (`<!--`
-  without `-->`). Opening and closing fences allow at most three leading
-  spaces, and a closing fence uses at least as many of the opening character
-  followed only by spaces or tabs. Code fences and HTML comments are stripped
-  together in one pass while honouring CommonMark backslash escapes and
-  paragraph-scoped code spans, so neither opens inside the other and lines
-  inside either never count toward headings, description text, checklist items,
-  or head binding:
+  without `-->`). A fence allows up to three columns of indentation relative
+  to its enclosing list item or block quote. Close it in the same container
+  with at least as many of the opening character followed only by spaces or
+  tabs. The closing fence can have a smaller indentation than the opening
+  fence. Fenced code and HTML comments are hidden from the checks.
   - Outside code spans, a backslash before an ASCII punctuation character makes
     that character literal: `\`` never opens or joins a backtick string, `\\`
     followed by `` ` `` opens a code span normally, and `\<` prevents `\<!--`
     from opening an HTML comment. Inside a code span, backslashes are literal
     and do not stop its closing backtick string from closing.
-  - An unescaped backtick string may close on a later line of the same
-    paragraph (consecutive non-blank lines in which no following line starts a
-    list item, ATX heading, block quote, thematic break, code fence, or `<!--`
-    HTML comment block, never crossing a blank line, list item line, or
-    heading). `<!--` inside a matched code span is literal text; precedence
-    between a matched code span and `<!--` is leftmost first, and an opener
-    with no closer of equal length is literal text. Code span content converts
-    line endings to spaces and strips one leading and one trailing space when
-    both are present and the content is not all spaces.
+  - An unescaped backtick run may close on a later line of the same paragraph.
+    A list marker interrupts a paragraph within the same containers when it
+    has content and is a bullet or an ordered marker numbered 1. A list
+    marker outside the paragraph's containers starts a new item. Within a
+    matched code span, `<!--` is literal text. The first matched code span or
+    comment opener takes precedence. Code spans convert line endings to spaces
+    and strip a single space from both ends when surrounded by spaces and
+    containing a non-space character.
+- Markdown nested more than 32 list item or block quote levels deep. Reduce the
+  nesting at the reported line.
 - Any `## ` heading (indented zero to three spaces; four spaces are not a
   heading) from the template (`Description`,
   `Pre-Merge Verification Checklist`) missing, repeated, or out of order
   outside code fences and HTML comments. Extra `## ` headings between or after
   them are allowed, and commented-out `## ` headings are ignored.
-- A `## Description` section with no non-blank text left outside code fences
-  and HTML comments (`<!-- ... -->`), after commented `## ` subheadings inside
-  it are stripped.
+- A `## Description` section with no visible text outside code fences and
+  HTML comments. A thematic break or an empty heading, quote, or list item
+  does not supply text. Prose on either side of a thematic break counts.
 - Any checklist entry from the template's `- [ ] ` lines (named by its stem up
   to the first `:` or ` (`, matched at the start of the body entry's folded
   text case-insensitively after collapsing whitespace without extending a
@@ -82,23 +81,18 @@ Body findings exit with code `1`:
   and write details or the reason after it, for example
   `- [ ] 3D Tests included: n/a: no public API changed`; a reworded or
   commented-out item counts as missing.
-  - Each `- [ ]` or `- [x]` (or `* [ ]` / `* [x]`) checklist entry pairs raw
-    and stripped plain section lines by index, reading indent and block starts
-    from the raw line and blankness and entry text from the plain line. The
-    content column is the raw column of the `-` or `*` marker plus two after
-    `expandtabs(4)`. A following line that is not a checklist task line belongs
-    to the entry when its raw indent after `expandtabs(4)` is at least the
-    content column (after any number of raw blank lines, which stay as
-    paragraph breaks inside the entry), or when it is a lazy continuation line:
-    its plain form is non-blank, the previous line of the entry is non-blank in
-    its plain form, no blank line came between, and the raw line starts no list
-    item, ATX heading, block quote, thematic break, code fence, or `<!--` HTML
-    comment block (indented zero to three spaces). Any other non-blank raw line
-    below the content column (including a fence or HTML comment line whose
-    plain form is blank) ends the entry, a blank line before a line indented
-    below the content column ends the entry, and nested task items start
-    entries of their own. Stems, `n/a:` tails, and commit tokens read the whole
-    entry text, so wrapped stems and continuation-line notes match.
+  - Each `- [ ]` or `- [x]` (or `* [ ]` / `* [x]`) entry includes its visible
+    continuation text. Tabs advance to the next four-column stop. A
+    continuation can be indented to the item's content column or keep an open
+    paragraph going without indentation. Nested task items have entries of
+    their own.
+  - Fenced and indented code cannot supply a stem, an `n/a:` reason, or a
+    commit token. This also applies inside quotes and sublists. Indented code
+    starts four or more columns past its container's content column and
+    cannot interrupt an open paragraph.
+  - Link reference definitions and raw HTML blocks other than comments
+    trigger a syntax finding inside an entry. Use ordinary Markdown prose
+    or an explicit fenced example at the reported line.
 - Any head-bound (`make verify-all`) checklist entry whose stripped text names
   a stale commit reference not matching a 7-to-40 hex prefix of the head commit
   (any 7-to-40 hex token in either case between alphanumeric boundaries

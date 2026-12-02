@@ -721,7 +721,7 @@ class Negative(unittest.TestCase):
                 code_ok, _, err_ok = run_body(unclosed_indented)
                 self.assertEqual(code_ok, 0, err_ok)
                 dup_heading = make_body(
-                    after=f"    {fence}markdown\n## Description\n    {fence}"
+                    after=f"## Notes\n\n    {fence}markdown\n## Description\n    {fence}"
                 )
                 code_dup, _, err_dup = run_body(dup_heading)
                 self.assertEqual(code_dup, 1)
@@ -1266,6 +1266,177 @@ class Boundary(unittest.TestCase):
             body_findings(comment_para),
             [f"unterminated HTML comment at line {comment_line}"],
         )
+
+
+class BlockStructure(unittest.TestCase):
+    """Compare exact checker findings for the measured CommonMark blocks."""
+
+    def test_checklist_fences_use_the_container_columns(self) -> None:
+        """A fence's own container sets its opening, closing and termination columns."""
+        cases = (
+            ("\n    ~~~", "", 11, False),
+            ("\n     ~~~", "", 11, False),
+            ("\n    ```", "", 11, False),
+            ("\n\t~~~", "", 11, False),
+            ("\n     ~~~\n      ", "\n  ~~~", 0, False),
+            ("\n    ~~~\n  ", "\n  ~~~\n  visible", 0, False),
+            ("\n    ~~~\n  ~~~\n  ", "", 0, True),
+            ("\n~~~\n", "\n~~~", 0, False),
+            ("\n~~~\n~~~\n  ", "", 0, False),
+        )
+        self._check_verify_tokens(cases)
+
+    def test_checklist_indented_and_nested_code(self) -> None:
+        """Quotes, sublists and tab stops affect whether a token is in a code block."""
+        cases = (
+            ("\n  > ~~~", "", 11, False),
+            ("\n  >     ", "", 0, False),
+            ("\n  - ~~~", "", 11, False),
+            ("\n    - ~~~", "", 11, False),
+            ("\n  > ~~~\n  > ", "\n  > ~~~", 0, False),
+            ("\n  - ~~~\n    ", "\n    ~~~", 0, False),
+            ("\n  -     ", "", 0, False),
+            ("\n\n      ", "", 0, False),
+            ("\n\n        ", "", 0, False),
+            ("\n\n\t  ", "", 0, False),
+            ("\n      ", "", 0, True),
+            ("\n\n     ", "", 0, True),
+            ("\n\n      ~~~\n      ", "", 0, False),
+            ("\n\n      hidden\n  ", "", 0, True),
+            ("\n  > ", "", 0, True),
+            ("\n  - ", "", 0, True),
+        )
+        self._check_verify_tokens(cases)
+
+    def _check_verify_tokens(self, cases: tuple[tuple[str, str, int, bool], ...]) -> None:
+        """Assert each row both with the head hidden and with a planted stale token."""
+        for before, after, fence_line, visible in cases:
+            syntax = [f"unclosed code fence opened on line {fence_line}"] if fence_line else []
+            credit = VERIFY_LINE + before + f"rc 0 at {HEAD[:7]}" + after
+            stale = f"{VERIFY_LINE} rc 0 at {HEAD[:7]}" + before + "deadbee" + after
+            with self.subTest(fragment=before, ending=after, mode="credit"):
+                self.assertEqual(
+                    verify_item_findings(credit), syntax + ([] if visible else [NO_COMMIT_FINDING]),
+                )
+            with self.subTest(fragment=before, ending=after, mode="stale"):
+                self.assertEqual(
+                    verify_item_findings(stale), syntax + ([DEADBEE_FINDING] if visible else []),
+                )
+
+    def test_list_marker_paragraph_interruption(self) -> None:
+        """Only eligible markers interrupt a paragraph whose containers still match."""
+        cases = (
+            ("a `x\n2. <!-- y` z", 0, False),
+            ("a `x\n2) <!-- y` z", 0, False),
+            ("a `x\n10. <!-- y` z", 0, False),
+            ("a `x\n1. <!-- y` z", 7, False),
+            ("a `x\n1) <!-- y` z", 7, False),
+            ("a `x\n- <!-- y` z", 7, False),
+            ("a `x\n-\n<!-- y` z", 8, True),
+            ("a `x\n1.\n<!-- y` z", 8, True),
+            ("a `x\n2.\n<!-- y` z", 8, True),
+            ("a `x\n   2. <!-- y` z", 0, False),
+            ("1. a `x\n2. <!-- y` z", 7, False),
+            ("- a `x\n2. <!-- y` z", 7, False),
+            ("> a `x\n2. <!-- y` z", 7, False),
+            ("1. a\n\n   b `x\n2. <!-- y` z", 9, False),
+            ("1. a `x\n   2. <!-- y` z", 0, False),
+            ("- a `x\n  2. <!-- y` z", 0, False),
+            ("- a `x\n  1. <!-- y` z", 7, False),
+            ("> a `x\n> 2. <!-- y` z", 0, False),
+            ("> a `x\n> 1. <!-- y` z", 7, False),
+            ("a `x\n    2. <!-- y` z", 0, False),
+            ("a `x\n* <!-- y` z", 7, False),
+            ("a `x\n+ <!-- y` z", 7, False),
+            ("a `x\n2.<!-- y` z", 0, False),
+            ("a `x\n0. <!-- y` z", 0, False),
+            ("a `x\n01. <!-- y` z", 7, False),
+        )
+        _, items = pr_body.parse_template(pr_body.DEFAULT_TEMPLATE)
+        missing = [
+            "heading ## Pre-Merge Verification Checklist is missing",
+            *(f"checklist item {item.stem} is missing" for item in items),
+        ]
+        for description, comment_line, hides_checklist in cases:
+            with self.subTest(description=description):
+                expected = [f"unterminated HTML comment at line {comment_line}"] if comment_line else []
+                self.assertEqual(
+                    body_findings(make_body(description=description)),
+                    [*expected, *(missing if hides_checklist else [])],
+                )
+
+    def test_description_requires_text_after_block_markers(self) -> None:
+        """Empty containers, headings and thematic breaks provide no Description text."""
+        empty = ["Description section holds no text"]
+        cases = (
+            ("---", empty), ("***", empty), ("___", empty), ("- - -", empty),
+            (" ---", empty), ("-", empty), ("1.", empty), (">", empty),
+            ("#", empty), ("###", empty), ("- [ ]", []), ("* * *", empty),
+            ("===", []), ("text\n\n---\n\nmore", []), ("---\n\ntext", []),
+            ("text\n\n---", []), ("<!-- c -->\n---", empty), ("> ---", empty),
+            ("- ---", empty), ("`---`", []), (r"\---", []),
+            ("#\n\n---", empty), ("> \n>", empty), ("x", []),
+            ("### Text ###", []), ("- > ***", empty),
+        )
+        for description, expected in cases:
+            with self.subTest(description=description):
+                self.assertEqual(body_findings(make_body(description=description)), expected)
+
+    def test_checklist_waiver_requires_visible_text(self) -> None:
+        """Only visible entry text can supply the reason for an unchecked task."""
+        missing_reason = ["checklist item 3D Tests included is not ticked; tick it or state n/a: <reason>"]
+        cases = (
+            ("\n  n/a: no API change", []),
+            ("\n    ~~~\n    n/a: no API change\n  ~~~", missing_reason),
+            ("\n\n      n/a: no API change", missing_reason),
+            ("\n  >     n/a: no API change", missing_reason),
+        )
+        for suffix, expected in cases:
+            with self.subTest(suffix=suffix):
+                items = default_items()
+                items[2] = "- [ ] 3D Tests included:" + suffix
+                self.assertEqual(body_findings(make_body(items=items)), expected)
+
+    def test_checklist_comment_block_masks_trailing_comments(self) -> None:
+        """Only text outside comments on an HTML block's closing line can bind the head."""
+        item = f"{VERIFY_LINE} rc 0 at {HEAD[:7]}"
+        cases = (
+            ("<!-- c --> <!-- deadbee -->", []),
+            ("<!-- c --> <!-- z --> deadbee", [DEADBEE_FINDING]),
+            ("<!-- c --> <!-- deadbee", ["unterminated HTML comment at line 11"]),
+        )
+        for fragment, expected in cases:
+            with self.subTest(fragment=fragment):
+                self.assertEqual(verify_item_findings(f"{item}\n  {fragment}"), expected)
+
+    def test_numeric_code_span_in_checklist_quote(self) -> None:
+        """A numeric commit in a multiline quote span uses the quote's text columns."""
+        stale = f"make verify-all line names 7654321, but the head is {HEAD[:12]}; re-run and restate it for the head"
+        item = f"{VERIFY_LINE} rc 0 at {HEAD[:7]}"
+        self.assertEqual(verify_item_findings(item + "\n  > note `\n  > 7654321\n  > `"), [stale])
+
+    def test_checklist_refuses_unsupported_block_syntax(self) -> None:
+        """Fail closed on opaque markup with an actionable diagnostic and no stale credit."""
+        cases = (
+            ("\n  <script>deadbee</script>", 11),
+            ("\n\n  [link]: deadbee", 12),
+            ("\n  [link\n  title]: deadbee", 11),
+        )
+        for suffix, line in cases:
+            with self.subTest(suffix=suffix):
+                self.assertEqual(
+                    verify_item_findings(f"{VERIFY_LINE} rc 0 at {HEAD[:7]}{suffix}"),
+                    [f"unsupported checklist syntax at line {line}; use Markdown prose or a fenced block"],
+                )
+
+    def test_markdown_container_depth_limit(self) -> None:
+        """Accept 32 nested containers and refuse the 33rd on its opening line."""
+        for depth, expected in (
+            (32, []),
+            (33, ["Markdown syntax exceeds 32 containers at line 6; reduce nesting"]),
+        ):
+            with self.subTest(depth=depth):
+                self.assertEqual(body_findings(make_body(description="> " * depth + "text")), expected)
 
 
 class WorkflowStep(NamedTuple):

@@ -9,9 +9,9 @@ review warnings and leave reviewers with stale claims; Praetor's validate-pr
 command cannot check this repository because it requires a signed exit-0
 receipt that praetorctl gate run never mints without go.mod or Cargo.lock at
 the root. This allow-list check normalises CRLF and lone CR to LF, enforces a
-65536-byte UTF-8 and 2000-line bound, rejects empty bodies (R0), strips ``` and
-~~~ code fences and `<!-- ... -->` HTML comments together in one pass while
-honouring CommonMark backslash escapes and paragraph-scoped inline code spans,
+65536-byte UTF-8 and 2000-line bound, rejects empty bodies (R0), reads Markdown
+blocks relative to their list and quote containers, and hides fenced code and
+`<!-- ... -->` HTML comments while honouring paragraph-scoped inline code spans,
 keeping line numbers and flagging unclosed fences or unterminated comments,
 requires each template `## ` heading (indented zero to three spaces) once in
 order on visible lines (R1), requires non-blank prose under `## Description`
@@ -47,18 +47,20 @@ MAX_BODY_BYTES = 65536
 MAX_BODY_LINES = 2000
 MAX_RAW_BODY_BYTES = MAX_BODY_BYTES * 2
 MAX_EVENT_BYTES = 16 * 1024 * 1024
+MAX_CONTAINER_DEPTH = 32
 
 HEAD_RE = re.compile(r"[0-9a-f]{40}")
 HEADING_RE = re.compile(r"^ {0,3}## (.*)\Z")
 ATX_HEADING_RE = re.compile(r"^ {0,3}#{1,6}( |\Z)")
-LIST_MARKER_RE = re.compile(r"^\s*([-*+]|[0-9]{1,9}[.)])( |\Z)")
-BLOCK_QUOTE_RE = re.compile(r"^ {0,3}>")
+LIST_MARKER_RE = re.compile(r"([-*+]|[0-9]{1,9}[.)])(?= |\Z)")
+SETEXT_RE = re.compile(r"(?:=+|-+) *\Z")
 THEMATIC_BREAK_RE = re.compile(r"^ {0,3}([-*_])( *\1){2,} *\Z")
-HTML_COMMENT_BLOCK_RE = re.compile(r"^ {0,3}<!--")
+UNSUPPORTED_HTML_RE = re.compile(r"</?[A-Za-z][A-Za-z0-9-]*(?=[ />\t]|\Z)|<[!?]")
+REFERENCE_DEFINITION_RE = re.compile(r"\[(?:[^\]\\]|\\.)*(?:\]:|\Z)")
 FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)\Z")
 FENCE_CLOSE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*\Z")
 TEMPLATE_ITEM_RE = re.compile(r"^\s*- \[ \](?: ([^\r\n]*))?\Z")
-CHECKLIST_LINE_RE = re.compile(r"^\s*[-*] \[( |x|X)\] ([^\r\n]+)\Z")
+TASK_CONTENT_RE = re.compile(r"\[( |x|X)\] ([^\r\n]+)\Z")
 ASCII_PUNCTUATION = frozenset(string.punctuation)
 ASCII_WORD_CHARS = frozenset(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
@@ -96,7 +98,42 @@ class _LineScan(NamedTuple):
     text: str
     comment_line: int
     span_end: tuple[int, int] | None
-    spans: list[CodeSpan]
+    spans: list[tuple[CodeSpan, int]]
+
+
+class _Container(NamedTuple):
+    """A quote (zero width) or the indentation a list item consumes."""
+
+    width: int
+    task: int | None = None
+
+
+class _BlockLine(NamedTuple):
+    """Block membership and source offset of one line's content."""
+
+    kind: str
+    offset: int = 0
+    task: int | None = None
+    root: bool = True
+    joins_paragraph: bool = False
+
+
+class _Document(NamedTuple):
+    """Block layout, visible source and inline spans indexed by opening line."""
+
+    blocks: list[_BlockLine]
+    plain: list[str]
+    spans: dict[int, list[tuple[CodeSpan, int]]]
+    findings: list[str]
+    refused: bool
+
+
+class _ChecklistEntry(NamedTuple):
+    """Checklist mark, visible entry text and positions of its inline code spans."""
+
+    mark: str
+    text: str
+    spans: list[tuple[int, str]]
 
 
 class ChecklistItem(NamedTuple):
@@ -178,31 +215,213 @@ def _close_fence_matches(line: str, open_char: str, open_len: int) -> bool:
     )
 
 
-def _starts_new_block(line: str) -> bool:
-    """Return whether `line` starts a list item, heading, quote, break, fence or comment."""
-    return (
-        LIST_MARKER_RE.match(line) is not None
-        or ATX_HEADING_RE.match(line) is not None
-        or BLOCK_QUOTE_RE.match(line) is not None
-        or THEMATIC_BREAK_RE.match(line) is not None
-        or HTML_COMMENT_BLOCK_RE.match(line) is not None
-        or _fence_open(line) is not None
-    )
+def _first_content(line: str, column: int) -> int:
+    """Return the first column after ASCII spaces in the tab-expanded line."""
+    for pos in range(column, len(line)):
+        if line[pos] != " ":
+            return pos
+    return len(line)
 
 
-def _paragraph_end(lines: list[str], start_idx: int) -> int:
-    """Return the last 0-based line index of the paragraph holding `start_idx`."""
-    first = lines[start_idx]
-    if (
-        not first.strip()
-        or ATX_HEADING_RE.match(first) is not None
-        or _fence_open(first) is not None
-    ):
-        return start_idx
-    for idx in range(start_idx + 1, len(lines)):
-        if not lines[idx].strip() or _starts_new_block(lines[idx]):
-            return idx - 1
-    return len(lines) - 1
+def _raw_offset(raw: str, column: int) -> int:
+    """Translate a tab-expanded content column to a source string offset."""
+    if "\t" not in raw:
+        return column
+    width = 0
+    for idx, ch in enumerate(raw):
+        if width >= column:
+            return idx
+        width += 4 - width % 4 if ch == "\t" else 1
+    return len(raw)
+
+
+def _quote_content(line: str, marker: int) -> int:
+    """Consume the quote marker and at most one column of its padding."""
+    pos = marker + 1
+    return pos + (line[pos : pos + 1] == " ")
+
+
+def _list_item(
+    line: str, column: int, marker: int, paragraph: bool, idx: int
+) -> _Container | None:
+    """Return the container for a list marker allowed at this paragraph boundary."""
+    match = LIST_MARKER_RE.match(line, marker)
+    if match is None:
+        return None
+    token = match.group()
+    content = _first_content(line, match.end())
+    bullet = token in ("-", "*", "+")
+    if paragraph and (content == len(line) or (not bullet and int(token[:-1]) != 1)):
+        return None
+    spaces = content - match.end()
+    padding = spaces if 1 <= spaces <= 4 and content < len(line) else 1
+    task = None
+    if token in ("-", "*") and spaces == 1 and TASK_CONTENT_RE.match(line, content):
+        task = idx
+    return _Container(match.end() + padding - column, task)
+
+
+def _leaf_kind(line: str, column: int, paragraph: bool, maybe_lazy: bool) -> str:
+    """Classify a leaf before trying to open a list item or quote."""
+    first = _first_content(line, column)
+    if first == len(line):
+        return "blank"
+    if first - column >= 4:
+        return "paragraph" if maybe_lazy else "indented"
+    relative = line[column:]
+    if _fence_open(relative):
+        return "fence"
+    if ATX_HEADING_RE.match(relative):
+        return "heading"
+    if line.startswith("<!--", first):
+        return "comment"
+    if paragraph and SETEXT_RE.match(line, first):
+        return "setext"
+    if THEMATIC_BREAK_RE.match(relative):
+        return "break"
+    return "paragraph"
+
+
+class _BlockReader:
+    """Track open containers and leaves for the supported Markdown blocks."""
+
+    def __init__(self) -> None:
+        self.containers: list[_Container] = []
+        self.empty_item = False
+        self.kind = "blank"
+        self.leaf_line = 0
+        self.fence: tuple[str, int] | None = None
+        self.findings: list[tuple[int, str]] = []
+
+    def _matching_prefix(self, line: str) -> tuple[int, int]:
+        """Return the depth and column reached by the existing containers."""
+        column = 0
+        for depth, container in enumerate(self.containers):
+            first = _first_content(line, column)
+            if container.width == 0:
+                if first - column >= 4 or line[first : first + 1] != ">":
+                    return depth, column
+                column = _quote_content(line, first)
+            elif first - column >= container.width:
+                column += container.width
+            elif first == len(line) and not (self.empty_item and depth == len(self.containers) - 1):
+                column = first
+            else:
+                return depth, column
+        return len(self.containers), column
+
+    def _owner(self) -> int | None:
+        """Return the innermost checklist item, including one above a quote or sublist."""
+        return next((part.task for part in reversed(self.containers) if part.task is not None), None)
+
+    def _open_blocks(
+        self, line: str, column: int, matched: int, idx: int
+    ) -> tuple[str, int, bool]:
+        """Open containers and find the innermost leaf or a lazy paragraph line."""
+        containers = self.containers[:matched]
+        maybe_lazy = self.kind == "paragraph"
+        paragraph = maybe_lazy and matched == len(self.containers)
+        for _ in range(MAX_CONTAINER_DEPTH + 1):
+            kind = _leaf_kind(line, column, paragraph, maybe_lazy)
+            first = _first_content(line, column)
+            if kind != "paragraph" or first - column >= 4:
+                break
+            if line[first] == ">":
+                containers.append(_Container(0))
+                column = _quote_content(line, first)
+            else:
+                item = _list_item(line, column, first, paragraph, idx)
+                if item is None:
+                    break
+                containers.append(item)
+                column = min(column + item.width, len(line))
+            if len(containers) > MAX_CONTAINER_DEPTH:
+                return "overflow", 0, False
+            paragraph = maybe_lazy = False
+        joins = maybe_lazy and kind == "paragraph"
+        if not joins:
+            self.empty_item = kind == "blank" and len(containers) > matched and containers[-1].width > 0
+            self.containers = containers
+        return kind, column, joins
+
+    def finish_leaf(self) -> None:
+        """Report an explicit delimiter missing at the end of a leaf."""
+        idx = self.leaf_line
+        if self.fence:
+            self.findings.append((idx, f"unclosed code fence opened on line {idx + 1}"))
+            self.fence = None
+        if self.kind == "comment":
+            self.findings.append((idx, f"unterminated HTML comment at line {idx + 1}"))
+            self.kind = "blank"
+
+    def _continue_leaf(self, line: str, column: int) -> str | None:
+        """Continue an open literal block before interpreting any new markers."""
+        relative = line[column:]
+        if self.fence:
+            if _close_fence_matches(relative, *self.fence):
+                self.fence = None
+                self.kind = "blank"
+            return "fence"
+        if self.kind == "comment":
+            if "-->" in relative:
+                self.kind = "blank"
+            return "comment"
+        if self.kind == "indented" and (relative.startswith("    ") or not relative.strip(" ")):
+            return "indented"
+        return None
+
+    def _start_leaf(self, kind: str, line: str, column: int, idx: int) -> None:
+        """Remember the leaf for continuation."""
+        self.kind = kind
+        self.leaf_line = idx
+        if kind == "fence":
+            self.fence = _fence_open(line[column:])
+        if kind == "comment" and "-->" in line[column:]:
+            self.kind = "blank"
+
+    def read(self, raw: str, idx: int) -> _BlockLine:
+        """Read a line relative to the deepest container that still matches."""
+        line = raw.expandtabs(4)
+        matched, column = self._matching_prefix(line)
+        if matched == len(self.containers):
+            continued = self._continue_leaf(line, column)
+            if continued:
+                offset = _raw_offset(raw, _first_content(line, column))
+                return _BlockLine(continued, offset, self._owner(), not self.containers)
+        self.finish_leaf()
+        kind, column, joins = self._open_blocks(line, column, matched, idx)
+        self._start_leaf(kind, line, column, idx)
+        first = _first_content(line, column)
+        task = self._owner()
+        if kind == "paragraph" and task is not None:
+            if UNSUPPORTED_HTML_RE.match(line, first) or REFERENCE_DEFINITION_RE.match(line, first):
+                kind = "unsupported"
+        if kind == "heading":
+            marker = ATX_HEADING_RE.match(line[column:])
+            if marker:
+                first = _first_content(line, column + marker.end())
+        return _BlockLine(kind, _raw_offset(raw, first), task, not self.containers, joins)
+
+
+def _read_blocks(lines: list[str]) -> tuple[list[_BlockLine], list[tuple[int, str]], bool]:
+    """Read block structure once, refusing documents that exceed the stack bound."""
+    reader = _BlockReader()
+    blocks: list[_BlockLine] = []
+    for idx, line in enumerate(lines):
+        block = reader.read(line, idx)
+        if block.kind == "overflow":
+            reader.findings.append((
+                idx, f"Markdown syntax exceeds {MAX_CONTAINER_DEPTH} containers at line {idx + 1}; reduce nesting",
+            ))
+            return blocks, reader.findings, True
+        if block.kind == "unsupported":
+            reader.findings.append((
+                idx, f"unsupported checklist syntax at line {idx + 1}; use Markdown prose or a fenced block",
+            ))
+            return blocks, reader.findings, True
+        blocks.append(block)
+    reader.finish_leaf()
+    return blocks, reader.findings, False
 
 
 def _backtick_run_len(line: str, start: int) -> int:
@@ -279,13 +498,14 @@ def _scan_line_inline(
     pos: int,
     comment_line: int,
     strip_comments: bool,
+    para_end: int,
 ) -> _LineScan:
     """Scan `lines[line_idx][pos:]` for escapes, code spans and HTML comments."""
     line = lines[line_idx]
     limit = len(line)
     parts: list[str] = []
-    spans: list[CodeSpan] = []
-    para_end = _paragraph_end(lines, line_idx)
+    spans: list[tuple[CodeSpan, int]] = []
+    visible = 0
     for _ in range(limit + 1):
         if pos >= limit:
             break
@@ -298,6 +518,7 @@ def _scan_line_inline(
             continue
         stop = _next_special(line, pos, strip_comments)
         parts.append(line[pos:stop])
+        visible += stop - pos
         pos = stop
         if pos >= limit:
             break
@@ -305,13 +526,15 @@ def _scan_line_inline(
             step = 2 if pos + 1 < limit and line[pos + 1] in ASCII_PUNCTUATION else 1
             parts.append(line[pos : pos + step])
             pos += step
+            visible += step
         elif line[pos] == "`":
             chunk, pos, span_end, span = _consume_backticks(
                 lines, line_idx, pos, para_end
             )
             parts.append(chunk)
             if span is not None:
-                spans.append(span)
+                spans.append((span, visible))
+            visible += len(chunk)
             if span_end is not None:
                 return _LineScan("".join(parts), 0, span_end, spans)
         else:
@@ -320,52 +543,105 @@ def _scan_line_inline(
     return _LineScan("".join(parts), comment_line, None, spans)
 
 
-def _scan_document(
-    lines: list[str], *, strip: bool
-) -> tuple[list[str], list[CodeSpan], list[str]]:
-    """Scan `lines` in one pass, collecting plain lines, code spans and syntax errors."""
+def _paragraph_ends(blocks: list[_BlockLine]) -> list[int]:
+    """Map each line to the last line available to its inline scanner."""
+    ends = list(range(len(blocks)))
+    for idx in range(len(blocks) - 1, 0, -1):
+        if blocks[idx].joins_paragraph:
+            ends[idx - 1] = ends[idx]
+    return ends
+
+
+def _after_html_comment(line: str, offset: int) -> tuple[str, bool]:
+    """Keep the text after a comment block and detect a trailing unclosed opener."""
+    end = line.find("-->", offset)
+    if end < 0:
+        return "", False
+    chunks = [line[:offset]]
+    for _ in range(len(line)):
+        start = line.find("<!--", end + 3)
+        if start < 0:
+            chunks.append(line[end + 3:])
+            break
+        chunks.append(line[end + 3:start])
+        closer = line.find("-->", start + 4)
+        if closer < 0:
+            return "".join(chunks), True
+        end = closer
+    return "".join(chunks), False
+
+
+def _literal_tail(
+    block: _BlockLine, line: str, idx: int, findings: list[tuple[int, str]]
+) -> str:
+    """Expose the visible text of non-inline leaves without interpreting Markdown."""
+    if block.kind == "comment":
+        text, unclosed = _after_html_comment(line, block.offset)
+        if unclosed:
+            findings.append((idx, f"unterminated HTML comment at line {idx + 1}"))
+        return text
+    if block.kind == "indented" and block.task is None:
+        return line
+    return ""
+
+
+def _scan_visible(
+    lines: list[str],
+    inline: list[str],
+    blocks: list[_BlockLine],
+    block_findings: list[tuple[int, str]],
+    strip: bool,
+) -> _Document:
+    """Strip comments and collect spans within the block reader's inline scopes."""
+    ends = _paragraph_ends(blocks)
     plain: list[str] = []
-    spans: list[CodeSpan] = []
-    open_char, open_len, open_line = "", 0, 0
+    spans: dict[int, list[tuple[CodeSpan, int]]] = {}
+    findings: list[tuple[int, str]] = []
+    inside_inline_comment: set[int] = set()
     comment_line = 0
     span_end: tuple[int, int] | None = None
-    for idx, line in enumerate(lines):
+    for idx, block in enumerate(blocks):
+        line = lines[idx]
+        if comment_line:
+            inside_inline_comment.add(idx)
+        elif block.kind not in ("paragraph", "heading"):
+            plain.append(_literal_tail(block, line, idx, findings))
+            continue
+        start_col = 0
         if span_end is not None:
             if idx < span_end[0]:
                 plain.append(line)
                 continue
             start_col = span_end[1]
             span_end = None
-        else:
-            start_col = 0
-        if open_char:
-            if _close_fence_matches(line, open_char, open_len):
-                open_char, open_len, open_line = "", 0, 0
-            plain.append("")
-            continue
-        if start_col == 0 and not comment_line:
-            opened = _fence_open(line)
-            if opened is not None:
-                open_char, open_len = opened
-                open_line = idx + 1
-                plain.append("")
-                continue
-        res = _scan_line_inline(lines, idx, start_col, comment_line, strip)
-        plain.append(line[:start_col] + res.text)
+        res = _scan_line_inline(inline, idx, start_col, comment_line, strip, ends[idx])
+        prefix = " " * block.offset if comment_line else line[:block.offset + start_col]
+        plain.append(prefix + res.text)
+        if comment_line and not res.comment_line and idx > ends[comment_line - 1]:
+            findings.append((comment_line - 1, f"unterminated HTML comment at line {comment_line}"))
         comment_line = res.comment_line
         span_end = res.span_end
-        spans.extend(res.spans)
-    if open_char:
-        return plain, spans, [f"unclosed code fence opened on line {open_line}"]
+        spans[idx] = [(span, start_col + col) for span, col in res.spans]
     if comment_line:
-        return plain, spans, [f"unterminated HTML comment at line {comment_line}"]
-    return plain, spans, []
+        findings.append((comment_line - 1, f"unterminated HTML comment at line {comment_line}"))
+    findings.extend(fault for fault in block_findings if fault[0] not in inside_inline_comment)
+    return _Document(blocks, plain, spans, [message for _, message in sorted(findings)], False)
+
+
+def _scan_document(lines: list[str], *, strip: bool) -> _Document:
+    """Read block structure once and use it to project visible Markdown."""
+    blocks, block_findings, refused = _read_blocks(lines)
+    if refused:
+        findings = [message for _, message in block_findings]
+        return _Document(blocks, [""] * len(lines), {}, findings, True)
+    inline = [line[block.offset:] for line, block in zip(lines, blocks, strict=True)]
+    return _scan_visible(lines, inline, blocks, block_findings, strip)
 
 
 def strip_fences_and_comments(lines: list[str]) -> tuple[list[str], list[str]]:
-    """Strip fenced code blocks and HTML comments in one pass, keeping line count."""
-    plain, _, syntax_findings = _scan_document(lines, strip=True)
-    return plain, syntax_findings
+    """Strip code and comments while preserving line positions."""
+    document = _scan_document(lines, strip=True)
+    return document.plain, document.findings
 
 
 def scan_code_spans(text: str) -> list[tuple[int, str]]:
@@ -376,8 +652,11 @@ def scan_code_spans(text: str) -> list[tuple[int, str]]:
     for line in lines:
         offsets.append(running)
         running += len(line) + 1
-    _, spans, _ = _scan_document(lines, strip=False)
-    return [(offsets[sp.start_line] + sp.start_col, sp.content) for sp in spans]
+    document = _scan_document(lines, strip=False)
+    return [
+        (offsets[idx] + document.blocks[idx].offset + span.start_col, span.content)
+        for idx, spans in document.spans.items() for span, _ in spans
+    ]
 
 
 def fold_ws(text: str) -> str:
@@ -413,6 +692,14 @@ def section_lines(plain_lines: list[str], heading: str) -> list[str] | None:
     """Return lines under the first `## <heading>` up to the next `## ` line."""
     bounds = section_bounds(plain_lines, heading)
     return None if bounds is None else plain_lines[bounds[0] : bounds[1]]
+
+
+def _section_view(document: _Document) -> list[str]:
+    """Keep only top-level ATX headings as candidates for section boundaries."""
+    return [
+        "" if HEADING_RE.match(line) and (not block.root or block.kind != "heading") else line
+        for line, block in zip(document.plain, document.blocks, strict=True)
+    ]
 
 
 def parse_checklist_items(
@@ -457,9 +744,10 @@ def parse_template(
     lines = split_lines_lf(raw.replace("\r\n", "\n").replace("\r", "\n"))
     if len(lines) > MAX_BODY_LINES:
         raise InputError(f"{path}: exceeds {MAX_BODY_LINES} lines")
-    plain, syntax_findings = strip_fences_and_comments(lines)
-    if syntax_findings:
-        raise InputError(f"{path}: {syntax_findings[0]}")
+    document = _scan_document(lines, strip=True)
+    if document.findings:
+        raise InputError(f"{path}: {document.findings[0]}")
+    plain = _section_view(document)
     headings = [
         match.group(1).rstrip(" ")
         for line in plain
@@ -509,14 +797,24 @@ def check_r1_headings(plain_lines: list[str], expected: tuple[str, ...]) -> list
     return findings
 
 
-def check_r2_description(
-    plain_lines: list[str], heading: str = DESCRIPTION_HEADING
-) -> list[str]:
-    """R2: Description section holds non-blank text outside fences and comments."""
-    section = section_lines(plain_lines, heading)
+def _description_text(document: _Document, idx: int) -> str:
+    """Return visible Description text after its block markers."""
+    block = document.blocks[idx]
+    if block.kind in ("blank", "break", "setext"):
+        return ""
+    text = document.plain[idx][block.offset:].rstrip(" \t")
+    if block.kind == "heading":
+        without_hashes = text.rstrip("#")
+        if not without_hashes or without_hashes.endswith((" ", "\t")):
+            return without_hashes
+    return text
+
+
+def check_r2_description(document: _Document, section: tuple[int, int] | None) -> list[str]:
+    """R2: Description holds text beyond its Markdown block markers."""
     if section is None:
         return []
-    if not any(line.strip() for line in section):
+    if not any(_description_text(document, idx).strip() for idx in range(*section)):
         return ["Description section holds no text"]
     return []
 
@@ -549,81 +847,72 @@ def _after_stem(text: str, folded_stem: str) -> str:
     return ""
 
 
-def _line_indent(line: str) -> int:
-    """Return the column of the first non-whitespace char after `expandtabs(4)`."""
-    expanded = line.expandtabs(4)
-    return len(expanded) - len(expanded.lstrip())
+def _entry_line(document: _Document, idx: int, skip: int) -> tuple[str, list[tuple[int, str]]]:
+    """Project one checklist line with offsets relative to its visible text."""
+    block = document.blocks[idx]
+    visible = document.plain[idx][block.offset + skip:]
+    spans = [
+        (col - skip, span.content) for span, col in document.spans.get(idx, ())
+        if col >= skip
+    ]
+    return visible, spans
+
+
+def _join_entry(mark: str, lines: list[tuple[str, list[tuple[int, str]]]]) -> _ChecklistEntry:
+    """Join entry lines and translate their span positions into entry offsets."""
+    offset = 0
+    spans: list[tuple[int, str]] = []
+    for text, line_spans in lines:
+        spans.extend((offset + col, content) for col, content in line_spans)
+        offset += len(text) + 1
+    return _ChecklistEntry(mark, "\n".join(text for text, _ in lines), spans)
 
 
 def _collect_checklist_entries(
-    raw_section: list[str], plain_section: list[str]
-) -> list[tuple[str, str]]:
-    """Collect `(mark, entry_text)` checklist items and their continuation lines."""
-    entries: list[tuple[str, str]] = []
-    mark = ""
-    content_col = 0
-    entry_lines: list[str] = []
-    blanks = 0
-    for raw, plain in zip(raw_section, plain_section, strict=True):
-        if entry_lines and not raw.strip():
-            blanks += 1
+    document: _Document, section: tuple[int, int]
+) -> list[_ChecklistEntry]:
+    """Collect visible text by task container, blanking code within each entry."""
+    entries: dict[int, tuple[str, list[tuple[str, list[tuple[int, str]]]]]] = {}
+    for idx in range(*section):
+        block = document.blocks[idx]
+        task = block.task
+        if task is None:
             continue
-        item_match = CHECKLIST_LINE_RE.match(plain)
-        if entry_lines and item_match is None:
-            by_indent = _line_indent(raw) >= content_col
-            by_lazy = (
-                bool(plain.strip())
-                and bool(entry_lines[-1].strip())
-                and blanks == 0
-                and not _starts_new_block(raw)
-            )
-            if by_indent or by_lazy:
-                entry_lines.extend([""] * blanks)
-                blanks = 0
-                entry_lines.append(plain.lstrip())
-                continue
-        if entry_lines:
-            entries.append((mark, "\n".join(entry_lines)))
-            entry_lines = []
-            blanks = 0
-        if item_match is not None:
-            mark = item_match.group(1)
-            content_col = _line_indent(raw) + 2
-            entry_lines = [item_match.group(2)]
-    if entry_lines:
-        entries.append((mark, "\n".join(entry_lines)))
-    return entries
+        skip = 0
+        if task == idx:
+            match = TASK_CONTENT_RE.match(document.plain[idx], block.offset)
+            if match:
+                entries[task] = (match.group(1), [])
+                skip = match.start(2) - block.offset
+        if task in entries:
+            entries[task][1].append(_entry_line(document, idx, skip))
+    return [_join_entry(mark, lines) for mark, lines in entries.values()]
 
 
 def group_checklist(
-    raw_lines: list[str],
-    plain_lines: list[str],
+    document: _Document,
+    section: tuple[int, int] | None,
     items: tuple[ChecklistItem, ...],
-) -> dict[str, list[tuple[str, str]]]:
-    """Group body checklist entries `(mark, text)` under matching template stems."""
-    if len(raw_lines) != len(plain_lines):
-        raise ValueError("raw_lines and plain_lines must have equal length")
-    bounds = section_bounds(plain_lines, CHECKLIST_HEADING)
-    raw_section = [] if bounds is None else raw_lines[bounds[0] : bounds[1]]
-    plain_section = [] if bounds is None else plain_lines[bounds[0] : bounds[1]]
+) -> dict[str, list[_ChecklistEntry]]:
+    """Group entries under matching template stems."""
     folded_pairs = [(item.stem, fold_ws(item.stem)) for item in items]
-    grouped: dict[str, list[tuple[str, str]]] = {item.stem: [] for item in items}
-    for mark, entry_text in _collect_checklist_entries(raw_section, plain_section):
-        folded_entry = fold_ws(entry_text)
+    grouped: dict[str, list[_ChecklistEntry]] = {item.stem: [] for item in items}
+    if section is None:
+        return grouped
+    for entry in _collect_checklist_entries(document, section):
+        folded_entry = fold_ws(entry.text)
         for stem, folded_stem in folded_pairs:
             if _stem_matches(folded_entry, folded_stem):
-                grouped[stem].append((mark, entry_text))
+                grouped[stem].append(entry)
                 break
     return grouped
 
 
 def check_r3_checklist(
-    raw_lines: list[str],
-    plain_lines: list[str],
+    grouped: dict[str, list[_ChecklistEntry]],
     items: tuple[ChecklistItem, ...],
 ) -> list[str]:
     """R3: every template checklist item exists and is ticked or `n/a: <reason>`."""
-    grouped = group_checklist(raw_lines, plain_lines, items)
     findings: list[str] = []
     for item in items:
         entries = grouped[item.stem]
@@ -631,9 +920,9 @@ def check_r3_checklist(
             findings.append(f"checklist item {item.stem} is missing")
             continue
         folded_stem = fold_ws(item.stem)
-        for mark, text in entries:
-            tail = _after_stem(text, folded_stem)
-            accepted = mark in ("x", "X") or bool(NA_REASON_RE.search(tail))
+        for entry in entries:
+            tail = _after_stem(entry.text, folded_stem)
+            accepted = entry.mark in ("x", "X") or bool(NA_REASON_RE.search(tail))
             if not accepted:
                 findings.append(
                     f"checklist item {item.stem} is not ticked; tick it or state n/a: <reason>"
@@ -643,6 +932,11 @@ def check_r3_checklist(
 
 def commit_tokens(text: str) -> list[str]:
     """Return commit reference tokens in appearance order from checklist entry text."""
+    return _commit_tokens(text, scan_code_spans(text))
+
+
+def _commit_tokens(text: str, spans: list[tuple[int, str]]) -> list[str]:
+    """Find tokens using code spans from the original Markdown block scopes."""
     positioned: list[tuple[int, str]] = []
     for match in HEX_TOKEN_RE.finditer(text):
         lowered = match.group(0).lower()
@@ -650,7 +944,7 @@ def commit_tokens(text: str) -> list[str]:
             positioned.append((match.start(), lowered))
     for match in DIGIT_COMMIT_LABEL_RE.finditer(text):
         positioned.append((match.start(1), match.group(1)))
-    for offset, inner in scan_code_spans(text):
+    for offset, inner in spans:
         if DIGIT_COMMIT_TOKEN_RE.fullmatch(inner) is not None:
             positioned.append((offset, inner))
     positioned.sort(key=lambda pair: pair[0])
@@ -658,19 +952,17 @@ def commit_tokens(text: str) -> list[str]:
 
 
 def check_r4_head(
-    raw_lines: list[str],
-    plain_lines: list[str],
+    grouped: dict[str, list[_ChecklistEntry]],
     head: str,
     items: tuple[ChecklistItem, ...],
 ) -> list[str]:
     """R4: head-bound entries have no stale commit ref, and ticked ones name a head prefix."""
-    grouped = group_checklist(raw_lines, plain_lines, items)
     findings: list[str] = []
     for item in items:
         if not item.head_bound:
             continue
-        for mark, text in grouped[item.stem]:
-            tokens = commit_tokens(text)
+        for entry in grouped[item.stem]:
+            tokens = _commit_tokens(entry.text, entry.spans)
             has_head = any(head.startswith(tok) for tok in tokens)
             stale = [tok for tok in tokens if not head.startswith(tok)]
             for tok in stale:
@@ -678,7 +970,7 @@ def check_r4_head(
                     f"{VERIFY_ALL_KEY} line names {tok}, but the head is {head[:12]}; "
                     "re-run and restate it for the head"
                 )
-            if mark in ("x", "X") and not has_head and not stale:
+            if entry.mark in ("x", "X") and not has_head and not stale:
                 findings.append(
                     f"{VERIFY_ALL_KEY} line names no commit; state the head commit "
                     f'the run used (e.g. "rc 0 at {head[:7]}")'
@@ -698,12 +990,16 @@ def check_body(
     lines, r0_findings = check_r0_input(raw_body)
     if r0_findings:
         return r0_findings
-    plain, syntax_findings = strip_fences_and_comments(lines)
-    findings = list(syntax_findings)
+    document = _scan_document(lines, strip=True)
+    if document.refused:
+        return document.findings
+    plain = _section_view(document)
+    grouped = group_checklist(document, section_bounds(plain, CHECKLIST_HEADING), items)
+    findings = list(document.findings)
     findings.extend(check_r1_headings(plain, headings))
-    findings.extend(check_r2_description(plain, DESCRIPTION_HEADING))
-    findings.extend(check_r3_checklist(lines, plain, items))
-    findings.extend(check_r4_head(lines, plain, head, items))
+    findings.extend(check_r2_description(document, section_bounds(plain, DESCRIPTION_HEADING)))
+    findings.extend(check_r3_checklist(grouped, items))
+    findings.extend(check_r4_head(grouped, head, items))
     return findings
 
 
