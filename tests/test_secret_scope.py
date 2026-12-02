@@ -846,8 +846,17 @@ class SecretsWorkflowTests(unittest.TestCase):
         commented_exit = base.replace("          exit 1\n", "          # exit 1\n", 1)
         stop_token = "steps[0] must be 'Stop on a draft pull request'"
         cases = (
-            ("dup_stop_if", dup_stop_if, (stop_token,)),
-            ("dup_later_if", dup_later_if, ("steps[4] must carry",)),
+            # The YAML error leaves zero pins, and the draft check also flags the duplicate if.
+            (
+                "dup_stop_if",
+                dup_stop_if,
+                ("YAML error: duplicate scalar key 'if'", "holds no pinned uses: line", stop_token),
+            ),
+            (
+                "dup_later_if",
+                dup_later_if,
+                ("YAML error: duplicate scalar key 'if'", "holds no pinned uses: line", "steps[4] must carry"),
+            ),
             ("commented_exit", commented_exit, (stop_token,)),
         )
         self._assert_planted_faults(base, branches, cases)
