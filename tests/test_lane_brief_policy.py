@@ -404,7 +404,7 @@ class LaneBriefPolicyTest(unittest.TestCase):
         self.assertEqual(_missing_yaml_outcome(dict), "returned without an error")
 
     def test_policy_shape_faults_preserve_types_and_order(self) -> None:
-        """Refuse mapping proxies, tuple lists, empty stage lists, and discover prefixes with suffixes."""
+        """Check types, exact schema keys and snippets, and fault order."""
         stages = {"impl": [DISCOVER_SNIPPET], "fix": [DISCOVER_SNIPPET]}
         trailing_snippet = [DISCOVER_SNIPPET + "x"]
         for case, policy, expected in (
@@ -430,6 +430,22 @@ class LaneBriefPolicyTest(unittest.TestCase):
                 "discover prefix only",
                 {"required_by_stage": dict(stages, fix=trailing_snippet)},
                 [f"required_by_stage.fix must hold {DISCOVER_SNIPPET!r}, got {trailing_snippet!r}"],
+            ),
+            (
+                "uppercase discover snippet",
+                {"required_by_stage": dict(stages, fix=[DISCOVER_SNIPPET.upper()])},
+                [f"required_by_stage.fix must hold {DISCOVER_SNIPPET!r}, got {[DISCOVER_SNIPPET.upper()]!r}"],
+            ),
+            (
+                "uppercase stage",
+                {"required_by_stage": {"impl": [DISCOVER_SNIPPET], "FIX": [DISCOVER_SNIPPET]}},
+                ["required_by_stage keys must be {'fix', 'impl'}, got ['FIX', 'impl']"],
+            ),
+            (
+                "extra case variant of the root key",
+                {"required_by_stage": stages, "REQUIRED_BY_STAGE": stages},
+                ["top-level keys must be {'required_by_stage'} and optionally {'credential_stub_tests'}, "
+                 "got ['REQUIRED_BY_STAGE', 'required_by_stage']"],
             ),
             (
                 "tuple stub list",
@@ -486,11 +502,12 @@ class LaneBriefPolicyTest(unittest.TestCase):
             self.assertEqual(policy_verdict(policy, brief_text), (1, [DISCOVER_SNIPPET]))
 
     def test_fixture_cap_is_64_paths(self) -> None:
-        """Accept 64 Markdown fixtures and stop enumeration when the 65th is found."""
+        """Ignore non-Markdown files and stop enumeration when the 65th Markdown fixture is found."""
         with tempfile.TemporaryDirectory() as directory:
             folder = pathlib.Path(directory)
             for number in range(1, 65):
                 (folder / f"fixture-{number}.md").touch()
+            (folder / "notes.txt").touch()
             self.assertEqual(len(bounded_fixture_paths(folder, MAX_FIXTURES)), 64)
 
             (folder / "fixture-65.md").touch()
@@ -539,6 +556,8 @@ class LaneBriefPolicyTest(unittest.TestCase):
         self.assertEqual(policy_verdict({}, "no task header anywhere\n"), (0, []))
         self.assertEqual(policy_verdict({"required_by_stage": {}}, "no task header anywhere\n"), (0, []))
         self.assertEqual(policy_verdict(ordered_policy, "task: FIX\n"), (0, []))
+        self.assertEqual(policy_verdict({"REQUIRED_BY_STAGE": {"fix": [DISCOVER_SNIPPET]}}, "task: fix\n"), (0, []))
+        self.assertEqual(policy_verdict(ordered_policy, "task: !fix\n"), (2, []))
 
     def test_policy_verdict_rejects_malformed_requirements(self) -> None:
         """Report exact diagnostics for a non-mapping stage table, a non-sequence, or a non-string entry."""
@@ -635,11 +654,13 @@ class LaneBriefPolicyTest(unittest.TestCase):
         self.assertEqual(str(raised.exception), "tests: expected a repository module file")
 
     def test_module_import_error_accepts_either_missing_module(self) -> None:
-        """Match both missing module names at the start of their diagnostic line."""
+        """Match both missing modules with exact spelling at the start of their diagnostic line."""
         self.assertRegex("ModuleNotFoundError: No module named 'tests'\n", MODULE_IMPORT_ERROR_RE)
         self.assertRegex("ModuleNotFoundError: No module named 'tests.tool_loader'\n", MODULE_IMPORT_ERROR_RE)
         self.assertNotRegex("ModuleNotFoundError: No module named 'tests.other'\n", MODULE_IMPORT_ERROR_RE)
         self.assertNotRegex("Prefix ModuleNotFoundError: No module named 'tests'\n", MODULE_IMPORT_ERROR_RE)
+        self.assertNotRegex("ModuleNotFoundError: No module named 'Tests'\n", MODULE_IMPORT_ERROR_RE)
+        self.assertNotRegex("ModuleNotFoundError: No module named'tests'\n", MODULE_IMPORT_ERROR_RE)
 
     def test_module_import_error_accepts_site_disabled_hint(self) -> None:
         """Accept the Python 3.15 `-S` hint after either module name, and nothing else after the name."""
@@ -674,8 +695,15 @@ class LaneBriefPolicyTest(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, rf"\A{re.escape(message)}\Z"):
                     resolve_checker("")
 
+    def test_resolve_checker_makes_relative_path_absolute(self) -> None:
+        """Resolve a relative checker path before replay changes the child's working directory."""
+        with tempfile.TemporaryDirectory(dir=pathlib.Path.cwd()) as directory:
+            path = pathlib.Path(directory) / "checker.py"
+            path.touch()
+            self.assertEqual(resolve_checker(os.path.relpath(path)), path.absolute())
+
     def test_configured_checker_distinguishes_unset_and_empty(self) -> None:
-        """Distinguish a missing setting, an empty setting, and a valid checker path."""
+        """Use the exact setting name and distinguish missing, empty, and valid paths."""
         self.assertIsNone(configured_checker({}))
         with self.assertRaises(AssertionError) as raised:
             configured_checker({CHECKER_ENV: ""})
@@ -685,6 +713,7 @@ class LaneBriefPolicyTest(unittest.TestCase):
             checker.touch()
             raw = str(checker)
             self.assertEqual(configured_checker({CHECKER_ENV: raw}), resolve_checker(raw))
+            self.assertIsNone(configured_checker({CHECKER_ENV.lower(): raw}))
 
     def test_checker_captures_invalid_utf8_as_bytes(self) -> None:
         """Run the checker with the required arguments and preserve its status and non-UTF-8 output."""
@@ -749,11 +778,13 @@ class LaneBriefPolicyTest(unittest.TestCase):
         """Reject rc-1 output with a missing newline, duplicate lines, or wrong text of either length."""
         expected_line = (DISCOVER_SNIPPET + "\n").encode()
         wrong_text = "?" * len(DISCOVER_SNIPPET)
+        uppercase_text = DISCOVER_SNIPPET.upper()
         for case, output, stdout in (
             ("missing newline", "print(*missing, sep='\\n', end='')", expected_line[:-1]),
             ("duplicated lines", "print(*missing, *missing, sep='\\n')", expected_line * 2),
             ("wrong text", "print('wrong requirement')", b"wrong requirement\n"),
             ("same-length wrong text", f"print({wrong_text!r})", (wrong_text + "\n").encode()),
+            ("uppercase text", f"print({uppercase_text!r})", (uppercase_text + "\n").encode()),
         ):
             with self.subTest(case=case):
                 faults = self._stub_checker_faults(
@@ -794,6 +825,11 @@ class LaneBriefPolicyTest(unittest.TestCase):
             (
                 "rc-2 prefix missing space",
                 contract.replace("'refusing: x'", "'refusing:x'"),
+                [name for name, rc, _ in FIXTURE_CASES if rc == 2],
+            ),
+            (
+                "uppercase rc-2 prefix",
+                contract.replace("'refusing: x'", "'REFUSING: x'"),
                 [name for name, rc, _ in FIXTURE_CASES if rc == 2],
             ),
         ):

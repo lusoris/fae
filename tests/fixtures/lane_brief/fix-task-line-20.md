@@ -1,4 +1,4 @@
-# Fixture: A fix header on line 20 is within the task window and its discover command passes.
+# Fixture: An indented fix header on line 20 is within the task window and its discover command passes.
 
 Preamble line 03.
 Preamble line 04.
@@ -17,6 +17,6 @@ Preamble line 16.
 Preamble line 17.
 Preamble line 18.
 Preamble line 19.
-task: fix
+  task: fix
 
 Run `python3 -I -B -m unittest discover -s tests -p 'test_lane_brief_policy.py'`.

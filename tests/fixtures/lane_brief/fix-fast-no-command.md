@@ -1,3 +1,5 @@
-# This fixture pins hyphenated label parsing with `fix-fast`, which the local model accepts as unconfigured and the launcher refuses as unknown (rc 2).
+# Fixture: An indented fix-fast header after uppercase and colonless near misses selects fix-fast, unconfigured locally and unknown to the launcher (rc 2).
 
-task: fix-fast
+TASK: fix
+task fix
+  task: fix-fast
