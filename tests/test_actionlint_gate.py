@@ -1,0 +1,401 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+"""Exercise the pinned workflow syntax gate and the oracle's credit boundary."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import pathlib
+import shutil
+import stat
+import subprocess
+import tarfile
+import tempfile
+import threading
+import unittest
+import urllib.error
+import zipfile
+from unittest import mock
+
+try:
+    import actionlint_gate as gate
+    import test_required_triggers as oracle
+except ModuleNotFoundError:  # pragma: no cover
+    from tests import actionlint_gate as gate  # type: ignore[no-redef]
+    from tests import test_required_triggers as oracle  # type: ignore[no-redef]
+
+PR_WORKFLOW = f"on:\n  pull_request:\n{oracle.TYPES}\nconcurrency: '{oracle.K}'\njobs:\n"
+REUSE_JOB = "  reuse:\n    name: REUSE lint\n    runs-on: ubuntu-latest\n    steps: [{run: echo ok}]\n"
+BASE_JOB = "    runs-on: ubuntu-latest\n    steps: [{run: echo ok}]\n"
+BASE_WORKFLOW = "on: push\njobs:\n  build:\n" + BASE_JOB
+MATRIX_PREFIX = BASE_WORKFLOW + "    strategy:\n      matrix:\n"
+
+
+WORKFLOW_FIELDS = '"concurrency", "defaults", "env", "jobs", "name", "on", "permissions", "run-name"'
+JOB_FIELDS = (
+    '"concurrency", "container", "continue-on-error", "defaults", "env", "environment", "if", '
+    '"name", "needs", "outputs", "permissions", "runs-on", "secrets", "services", "snapshot", '
+    '"steps", "strategy", "timeout-minutes", "uses", "with"'
+)
+STRATEGY_FIELDS = '"fail-fast", "matrix", "max-parallel"'
+RUNNER_LABELS = (
+    "windows-latest", "windows-latest-8-cores", "windows-2025", "windows-2025-vs2026", "windows-2022",
+    "windows-11-arm", "ubuntu-slim", "ubuntu-latest", "ubuntu-latest-4-cores", "ubuntu-latest-8-cores",
+    "ubuntu-latest-16-cores", "ubuntu-24.04", "ubuntu-24.04-arm", "ubuntu-22.04", "ubuntu-22.04-arm",
+    "macos-latest", "macos-latest-xlarge", "macos-latest-large", "macos-26-intel", "macos-26-xlarge",
+    "macos-26-large", "macos-26", "macos-15-intel", "macos-15-xlarge", "macos-15-large", "macos-15",
+    "macos-14-xlarge", "macos-14-large", "macos-14", "self-hosted", "x64", "arm", "arm64", "linux",
+    "macos", "windows", "ubuntu-26.04",
+)
+
+
+def _unknown_key(position: str, key: str, section: str, fields: str) -> str:
+    """Spell the pinned unknown-key diagnostic including its ordered field list."""
+    return f'{position}: unexpected key "{key}" for "{section}" section. expected one of {fields} [syntax-check]'
+
+
+def _asset(binary: str, payload: bytes, *, symlink: bool = False) -> bytes:
+    """Build a fixture archive with a named executable and an unrelated member."""
+    data = io.BytesIO()
+    if binary.endswith(".exe"):
+        with zipfile.ZipFile(data, "w") as archive:
+            entry = zipfile.ZipInfo(binary)
+            entry.create_system = 3
+            entry.external_attr = (stat.S_IFLNK if symlink else stat.S_IFREG) << 16
+            archive.writestr(entry, payload)
+            archive.writestr("unrelated", b"do not extract")
+    else:
+        with tarfile.open(fileobj=data, mode="w:gz") as archive:
+            entry = tarfile.TarInfo(binary)
+            if symlink:
+                entry.type = tarfile.SYMTYPE
+                entry.linkname = "unrelated"
+            else:
+                entry.size = len(payload)
+            archive.addfile(entry, io.BytesIO(payload))
+            other = tarfile.TarInfo("unrelated")
+            archive.addfile(other, io.BytesIO())
+    return data.getvalue()
+
+
+class ActionlintArchiveTest(unittest.TestCase):
+    """Exercise archive trust and tool failures with a private temporary cache."""
+
+    def setUp(self) -> None:
+        """Fix the platform and redirect all cache operations into system temp."""
+        self.folder = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.object(gate.platform, "system", return_value="Linux"))
+        self.enterContext(mock.patch.object(gate.platform, "machine", return_value="x86_64"))
+        path = self.folder / "fae" / "actionlint" / gate.VERSION / "actionlint_1.7.12_linux_amd64.tar.gz"
+        self.enterContext(mock.patch.object(gate, "_cache_path", return_value=path))
+        self.path, self.digest = gate._archive_details()
+        self.files = [self.folder / "test.yml"]
+
+    def test_bad_cached_and_downloaded_archives_are_neither_stored_nor_executed(self) -> None:
+        """Redownload a corrupt cache hit and reject a corrupt response with both digests."""
+        cached = b"corrupt cache"
+        downloaded = b"corrupt response"
+        self.path.parent.mkdir(parents=True)
+        self.path.write_bytes(cached)
+        with (mock.patch.object(gate.urllib.request, "urlopen", return_value=io.BytesIO(downloaded)) as urlopen,
+              mock.patch.object(gate.subprocess, "run") as run,
+              mock.patch.object(gate, "_extract_binary") as extract):
+            with self.assertRaises(gate.ActionlintUnavailable) as raised:
+                gate.lint_workflows(self.folder, self.files, oracle.ACTIONLINT_CONFIG)
+        actual = hashlib.sha256(downloaded).hexdigest()
+        self.assertEqual(str(raised.exception),
+                         f"actionlint 1.7.12 archive {self.path.name}: checksum mismatch "
+                         f"(expected {self.digest}, got {actual}); "
+                         f"connect once to fetch actionlint 1.7.12 into {self.path}")
+        urlopen.assert_called_once_with(f"{gate.RELEASE_URL}/{self.path.name}", timeout=gate.NETWORK_TIMEOUT_S)
+        run.assert_not_called()
+        extract.assert_not_called()
+        self.assertEqual(self.path.read_bytes(), cached)
+
+    def test_valid_download_replaces_a_bad_cache_and_is_reused_at_byte_limit(self) -> None:
+        """Publish verified bytes at the cap and use that cache hit on the next call."""
+        data = b"test"
+        expected = hashlib.sha256(data).hexdigest()
+        self.path.parent.mkdir(parents=True)
+        self.path.write_bytes(b"bad")
+        with (mock.patch.object(gate, "MAX_ARCHIVE_BYTES", len(data)),
+              mock.patch.object(gate.urllib.request, "urlopen", return_value=io.BytesIO(data)) as urlopen):
+            self.assertEqual(gate._verified_archive(self.path, expected), data)
+            self.assertEqual(self.path.read_bytes(), data)
+            self.assertEqual(gate._verified_archive(self.path, expected), data)
+        urlopen.assert_called_once_with(f"{gate.RELEASE_URL}/{self.path.name}", timeout=gate.NETWORK_TIMEOUT_S)
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_download_one_byte_over_limit_cannot_populate_the_cache(self) -> None:
+        """Stop an oversized download before storing it, even with its matching hash."""
+        data = b"12345"
+        with (mock.patch.object(gate, "MAX_ARCHIVE_BYTES", 4),
+              mock.patch.object(gate.urllib.request, "urlopen", return_value=io.BytesIO(data))):
+            with self.assertRaises(gate.ActionlintUnavailable) as raised:
+                gate._verified_archive(self.path, hashlib.sha256(data).hexdigest())
+        self.assertEqual(str(raised.exception),
+                         f"actionlint 1.7.12 archive {self.path.name}: archive exceeds 4 bytes; "
+                         f"connect once to fetch actionlint 1.7.12 into {self.path}")
+        self.assertFalse(self.path.exists())
+
+    def test_overall_download_deadline_covers_a_stalled_open(self) -> None:
+        """A stalled urlopen cannot extend the caller deadline or write the cache later."""
+        proceed, started, finished = threading.Event(), threading.Event(), threading.Event()
+
+        def stalled_open(url: str, timeout: float) -> io.BytesIO:
+            """Hold the network operation past the caller's deadline."""
+            del url, timeout
+            started.set()
+            proceed.wait(timeout=2)
+            finished.set()
+            return io.BytesIO(b"")
+
+        with (mock.patch.object(gate, "DOWNLOAD_DEADLINE_S", 0.25),
+              mock.patch.object(gate.urllib.request, "urlopen", side_effect=stalled_open)):
+            try:
+                with self.assertRaises(gate.ActionlintUnavailable) as raised:
+                    gate._verified_archive(self.path, self.digest)
+                self.assertEqual(str(raised.exception),
+                                 f"actionlint 1.7.12 archive {self.path.name}: download deadline exceeded; "
+                                 f"connect once to fetch actionlint 1.7.12 into {self.path}")
+                self.assertTrue(started.is_set())
+                self.assertFalse(finished.is_set())
+            finally:
+                proceed.set()
+                self.assertTrue(gate._DOWNLOAD_SLOT.acquire(timeout=2))
+                gate._DOWNLOAD_SLOT.release()
+        self.assertFalse(self.path.exists())
+
+    def test_offline_download_reports_the_archive_reason_and_fix(self) -> None:
+        """Treat an unreachable release server as a named failure."""
+        error = urllib.error.URLError("fixture network unavailable")
+        with mock.patch.object(gate.urllib.request, "urlopen", side_effect=error):
+            with self.assertRaises(gate.ActionlintUnavailable) as raised:
+                gate.lint_workflows(self.folder, self.files, oracle.ACTIONLINT_CONFIG)
+        self.assertEqual(str(raised.exception),
+                         f"actionlint 1.7.12 archive {self.path.name}: <urlopen error fixture network unavailable>; "
+                         f"connect once to fetch actionlint 1.7.12 into {self.path}")
+        self.assertFalse(self.path.exists())
+
+    def test_unsupported_platform_names_its_system_and_cpu(self) -> None:
+        """Fail before any attempt to fetch an archive for an unknown port."""
+        with (mock.patch.object(gate.platform, "system", return_value="FreeBSD"),
+              mock.patch.object(gate.platform, "machine", return_value="riscv64"),
+              mock.patch.object(gate.urllib.request, "urlopen") as urlopen):
+            with self.assertRaises(gate.ActionlintUnavailable) as raised:
+                gate.lint_workflows(self.folder, self.files, oracle.ACTIONLINT_CONFIG)
+        self.assertEqual(str(raised.exception), "actionlint 1.7.12 is unavailable for FreeBSD/riscv64")
+        urlopen.assert_not_called()
+
+    def test_archive_members_must_be_regular_and_within_the_binary_limit(self) -> None:
+        """Refuse links and oversized members in both formats; extract only a bounded binary."""
+        for member in ("actionlint", "actionlint.exe"):
+            with self.subTest(member=member), mock.patch.object(gate, "MAX_BINARY_BYTES", 4):
+                binary = self.folder / member
+                with self.assertRaises(gate.ActionlintUnavailable) as raised:
+                    gate._extract_binary(_asset(member, b"link", symlink=True), binary)
+                self.assertEqual(str(raised.exception), f"actionlint archive member {member} is not a regular file")
+                self.assertFalse(binary.exists())
+                with self.assertRaises(gate.ActionlintUnavailable) as raised:
+                    gate._extract_binary(_asset(member, b"12345"), binary)
+                self.assertEqual(str(raised.exception), f"actionlint archive member {member} exceeds 4 bytes")
+                self.assertFalse(binary.exists())
+                gate._extract_binary(_asset(member, b"1234"), binary)
+                self.assertEqual(binary.read_bytes(), b"1234")
+                self.assertFalse((binary.parent / "unrelated").exists())
+
+    def test_process_failures_report_rc_and_first_stderr_line(self) -> None:
+        """Distinguish a tool failure from malformed or unassignable findings at rc 1."""
+        cases = (
+            (2, "", "actionlint 1.7.12 rc 2: first"),
+            (1, "not json", "actionlint 1.7.12 rc 1, invalid JSON findings: first"),
+            (1, "[]", "actionlint 1.7.12 rc 1, invalid JSON findings: first"),
+            (1, '[{"filepath":"other.yml","line":1,"column":1,"message":"m","kind":"k"}]',
+             "actionlint 1.7.12 rc 1, invalid JSON findings: first"),
+        )
+        with (mock.patch.object(gate, "_verified_archive", return_value=b""),
+              mock.patch.object(gate, "_extract_binary")):
+            for rc, stdout, expected in cases:
+                with self.subTest(rc=rc, stdout=stdout):
+                    result = subprocess.CompletedProcess([], rc, stdout=stdout, stderr="first\nsecond\n")
+                    with (mock.patch.object(gate.subprocess, "run", return_value=result),
+                          self.assertRaises(gate.ActionlintUnavailable) as raised):
+                        gate.lint_workflows(self.folder, self.files, oracle.ACTIONLINT_CONFIG)
+                    self.assertEqual(str(raised.exception), expected)
+
+
+class ActionlintGrammarTest(unittest.TestCase):
+    """Replay pinned grammar failures from one isolated archive cache."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        """Seed a private cache from the host archive if one is present."""
+        source, _ = gate._archive_details()
+        folder = pathlib.Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
+        target = folder / source.name
+        if source.is_file():
+            shutil.copyfile(source, target)
+        cls.enterClassContext(mock.patch.object(gate, "_cache_path", return_value=target))
+
+    def test_empty_matrix_never_contributes_required_credit(self) -> None:
+        """Reject a literal name on a zero-row matrix and credit the one-row boundary."""
+        matrix = "    strategy:\n      matrix:\n        include: "
+        source = PR_WORKFLOW + REUSE_JOB + matrix
+        bad = source + "[]\n"
+        finding = 'broken.yml:12:18: "include" section should not be empty [syntax-check]'
+        self.assertEqual(oracle._staged_workflow_findings({"broken.yml": bad}), {"broken.yml": [finding]})
+        self.assertEqual(oracle.required_workflow_faults({"broken.yml": bad}, [], ["REUSE lint"]), [
+            finding, "required checks no workflow holds: REUSE lint",
+        ])
+        self.assertEqual(oracle.required_workflow_faults({"good.yml": source + "[{os: Linux}]\n"}, [], ["REUSE lint"]), [])
+
+    def test_case_duplicate_job_id_never_contributes_required_credit(self) -> None:
+        """Reject the entire duplicate-ID workflow while an independent sibling holds its check."""
+        source = PR_WORKFLOW + REUSE_JOB
+        other_job = "    name: Other\n" + BASE_JOB
+        bad = source + "  REUSE:\n" + other_job
+        other = PR_WORKFLOW + "  other:\n" + other_job
+        finding = ('broken.yml:10:3: key "REUSE" is duplicated in "jobs" section. '
+                   'previously defined at line:6,col:3. note that this key is case insensitive [syntax-check]')
+        workflows = {"broken.yml": bad, "other.yml": other}
+        self.assertEqual(oracle._staged_workflow_findings(workflows), {"broken.yml": [finding]})
+        self.assertEqual(oracle.required_workflow_faults(workflows, [], ["REUSE lint", "Other"]), [
+            finding, "required checks no workflow holds: REUSE lint",
+        ])
+        self.assertEqual(oracle.required_workflow_faults(
+            {"good.yml": source + "  lint:\n" + other_job}, [], ["REUSE lint", "Other"],
+        ), [])
+
+    def _assert_grammar_findings(self, cases: dict[str, tuple[str, list[str]]]) -> None:
+        """Lint fixture workflows together and compare exact findings and positions."""
+        workflows = {filename + ".yml": source for filename, (source, _) in cases.items()}
+        expected = {
+            filename + ".yml": [f"{filename}.yml:{fault}" for fault in faults]
+            for filename, (_, faults) in cases.items() if faults
+        }
+        self.assertEqual(oracle._staged_workflow_findings(workflows), expected)
+
+    def test_actionlint_owns_workflow_and_concurrency_grammar(self) -> None:
+        """Refuse invalid roots, unknown fields and malformed concurrency or jobs sections."""
+        base = BASE_WORKFLOW
+        self._assert_grammar_findings({
+            "valid": (base, []),
+            "root": ("[]\n", [
+                '1:1: "jobs" section is missing in workflow [syntax-check]',
+                '1:1: "on" section is missing in workflow [syntax-check]',
+                '1:1: "workflow" section is sequence node but mapping node is expected [syntax-check]',
+            ]),
+            "expression-key": (base + "${{ 'name' }}: Optional\n",
+                               [_unknown_key("6:1", "${{ 'name' }}", "workflow", WORKFLOW_FIELDS)]),
+            "boolean-key": (base + "true: Optional\n", [_unknown_key("6:1", "true", "workflow", WORKFLOW_FIELDS)]),
+            "workflow-name-context": (base + "name: prefix ${{ github.workflow }}\n", [
+                '6:18: context "github" is not allowed here. no context is available here. see '
+                'https://docs.github.com/en/actions/learn-github-actions/contexts#context-availability '
+                'for more details [expression]',
+            ]),
+            "no-jobs": ("on: push\n", ['1:1: "jobs" section is missing in workflow [syntax-check]']),
+            "jobs-list": ("on: push\njobs: [build]\n",
+                          ['2:7: "jobs" section is sequence node but mapping node is expected [syntax-check]']),
+            "concurrency-key": (base + "concurrency: {group: example, other: false}\n",
+                                [_unknown_key("6:31", "other", "concurrency", '"cancel-in-progress", "group"')]),
+            "concurrency-no-group": (base + "concurrency: {cancel-in-progress: true}\n",
+                                     ['6:1: group name is missing in "concurrency" section [syntax-check]']),
+            "empty-defaults": (base + "defaults: {}\n", [
+                '6:11: "defaults" section should have "run" section [syntax-check]',
+                "6:11: \"defaults\" section should not be empty. please remove this section if it's unnecessary "
+                '[syntax-check]',
+            ]),
+        })
+
+    def test_actionlint_owns_job_and_runner_grammar(self) -> None:
+        """Refuse malformed job fields, IDs, runner declarations and reusable call syntax."""
+        base = BASE_WORKFLOW
+        large_key = "0x" + "f" * 4_000
+        id_error = "job ID must start with a letter or _ and contain only alphanumeric characters, -, or _ [id]"
+        labels = ", ".join(f'"{label}"' for label in RUNNER_LABELS)
+        self._assert_grammar_findings({
+            "expression-key": (base + "    ${{ 'name' }}: Published\n",
+                               [_unknown_key("6:5", "${{ 'name' }}", "job", JOB_FIELDS)]),
+            "unknown-key": (base + "    unknown: Published\n", [_unknown_key("6:5", "unknown", "job", JOB_FIELDS)]),
+            "numeric-key": (base + "    42: Published\n", [_unknown_key("6:5", "42", "job", JOB_FIELDS)]),
+            "large-key": (base + f"    ? {large_key}\n    : Published\n",
+                          [_unknown_key("6:7", large_key, "job", JOB_FIELDS)]),
+            "spaced-id": (base.replace("  build:", '  "x y":'), [f'3:3: invalid job ID "x y". {id_error}']),
+            "numeric-id": (base.replace("  build:", "  42:"), [f'3:3: invalid job ID "42". {id_error}']),
+            "job-list": ("on: push\njobs:\n  build: [x]\n", [
+                '3:3: "runs-on" section is missing in job "build" [syntax-check]',
+                '3:3: "steps" section is missing in job "build" [syntax-check]',
+                '3:10: "build" job is sequence node but mapping node is expected [syntax-check]',
+            ]),
+            "no-runner": (base.replace("    runs-on: ubuntu-latest\n", ""),
+                          ['3:3: "runs-on" section is missing in job "build" [syntax-check]']),
+            "null-runner": (base.replace("ubuntu-latest", "null"), [
+                f'4:14: label "null" is unknown. available labels are {labels}. if it is a custom label for '
+                'self-hosted runner, set list of labels in actionlint.yaml config file [runner-label]',
+            ]),
+            "runner-list": (base.replace("ubuntu-latest", "[self-hosted, x64]"), []),
+            "collection-name": (base + "    name: [a]\n",
+                                ['6:11: expected scalar node for string value but found sequence node with '
+                                 '"!!seq" tag [syntax-check]']),
+            "unclosed-name": (base + "    name: REUSE lint ${{\n",
+                              ["6:25: unexpected EOF while lexing expression [expression]"]),
+            "null-reusable": ("on: push\njobs:\n  build:\n    uses: null\n", [
+                '4:11: reusable workflow call "null" at "uses" is not following the format '
+                '"owner/repo/path/to/workflow.yml@ref" nor "./path/to/workflow.yml". see '
+                'https://docs.github.com/en/actions/learn-github-actions/reusing-workflows for more details '
+                '[workflow-call]',
+            ]),
+        })
+
+    def test_actionlint_owns_strategy_and_matrix_grammar(self) -> None:
+        """Refuse malformed strategies, axes and include rows before Python renders names."""
+        base = BASE_WORKFLOW
+        empty = "section should not be empty. please remove this section if it's unnecessary [syntax-check]"
+        case_tail = "note that this key is case insensitive [syntax-check]"
+        self._assert_grammar_findings({
+            "expression-strategy": (base + "    strategy: ${{ fromJSON('{}') }}\n",
+                                    ['6:15: "strategy" section is scalar node but mapping node is expected '
+                                     '[syntax-check]']),
+            "null-strategy": (base + "    strategy: null\n", [f'6:15: "strategy" {empty}']),
+            "list-strategy": (base + "    strategy: []\n",
+                              ['6:15: "strategy" section is sequence node but mapping node is expected [syntax-check]']),
+            "unknown-strategy-key": (base + "    strategy: {fail_fast: false}\n",
+                                     [_unknown_key("6:16", "fail_fast", "strategy", STRATEGY_FIELDS)]),
+            "expression-strategy-key": (base + "    strategy: {\"${{ 'matrix' }}\": null}\n",
+                                        [_unknown_key("6:16", "${{ 'matrix' }}", "strategy", STRATEGY_FIELDS)]),
+            "empty-matrix": (base + "    strategy: {matrix: {}}\n", [f'6:24: "matrix" {empty}']),
+            "null-matrix": (base + "    strategy: {matrix: null}\n",
+                            ["6:24: expecting a single ${{...}} expression or matrix, but found plain text node "
+                             "[syntax-check]"]),
+            "list-matrix": (base + "    strategy: {matrix: []}\n",
+                            ['6:24: "matrix" section is sequence node but mapping node is expected [syntax-check]']),
+            "empty-axis": (MATRIX_PREFIX + "        os: []\n",
+                           ['8:13: "matrix values" section should not be empty [syntax-check]']),
+            "nonlist-axis": (MATRIX_PREFIX + "        os: foo\n",
+                             ["8:13: expecting a single ${{...}} expression or array value for matrix variations, "
+                              "but found plain text node [syntax-check]"]),
+            "nonmapping-include": (MATRIX_PREFIX + "        include: [foo]\n",
+                                  ["8:19: expecting a single ${{...}} expression or mapping of matrix combination, "
+                                   "but found plain text node [syntax-check]"]),
+            "case-include-key": (MATRIX_PREFIX + "        include: [{Key: 22, key: 23}]\n",
+                                 ['8:29: key "key" is duplicated in element in "include" section. '
+                                  f'previously defined at line:8,col:20. {case_tail}']),
+            "case-axis-key": (MATRIX_PREFIX + "        Key: [22]\n        key: [23]\n",
+                             ['9:9: key "key" is duplicated in "matrix" section. '
+                              f'previously defined at line:8,col:9. {case_tail}']),
+        })
+
+
+class LiveActionlintTest(unittest.TestCase):
+    """Check checkout workflow texts with the real release cache."""
+
+    def test_live_workflows_pass_with_the_repository_runner_labels(self) -> None:
+        """Lint the unmodified repository texts in one run using the ubuntu-26.04 configuration."""
+        workflows = {path.name: oracle._read_workflow_text(path) for path in oracle.workflow_files()}
+        self.assertTrue(workflows)
+        self.assertEqual(oracle._staged_workflow_findings(workflows), {})
+
+
+if __name__ == "__main__":
+    unittest.main()

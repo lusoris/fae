@@ -6,7 +6,11 @@ At most eight readers can be outstanding. Slot admission and collecting child
 output each use the supplied finite deadline. After bounded cleanup, a child without
 an exit status keeps its slot in the locked pending set. Admission polls the
 pending readers before trying for a slot and between timed acquire steps.
-Every observed exit returns its slot, including exits after cleanup times out.
+A single daemon also waits on pending readers for up to five seconds per
+run, with at most 100 rounds. It stops early if the set empties. At the limit
+unreaped children retain their slots for admission to poll. A child added
+during a run and still pending at its limit gets a fresh window. Adding a
+child when the daemon is idle starts it again. Either path returns each slot once.
 A cleanup timeout or interrupt propagates after the slot is accounted for.
 """
 
@@ -17,7 +21,7 @@ import math
 import pathlib
 import subprocess
 import sys
-from threading import BoundedSemaphore, Lock
+from threading import BoundedSemaphore, Lock, Thread
 from time import monotonic
 
 DEFAULT_DEADLINE_S = 10.0
@@ -26,9 +30,13 @@ REAP_DEADLINE_S = 5.0
 ADMISSION_POLLS_PER_SECOND = 20
 ADMISSION_POLL_S = 1 / ADMISSION_POLLS_PER_SECOND
 MAX_OUTSTANDING_READERS = 8
+PENDING_REAP_WINDOW_S = 5.0
+PENDING_REAP_ROUNDS = 100
+PENDING_REAP_STEP_S = PENDING_REAP_WINDOW_S / PENDING_REAP_ROUNDS
 _READER_SLOTS = BoundedSemaphore(MAX_OUTSTANDING_READERS)
 _PENDING_LOCK = Lock()
 _PENDING_READERS: set[subprocess.Popen[bytes]] = set()
+_PENDING_REAPER: Thread | None = None
 
 # Child status 2 is a non-regular file, 3 is another OS error, and 4 is a value error.
 _READER = """\
@@ -99,7 +107,7 @@ def _reap_reader(reader: subprocess.Popen[bytes], path: pathlib.Path) -> None:
             try:
                 reader.wait(timeout=REAP_DEADLINE_S)
             except subprocess.TimeoutExpired:
-                pass  # Preserve the interrupt and let admission poll the reader.
+                pass  # Preserve the interrupt and hand off the pending reader.
             raise
         # On Windows this also joins the pipe reader threads after the child exits.
         reader.communicate(timeout=REAP_DEADLINE_S)
@@ -114,6 +122,50 @@ def _poll_pending_readers() -> None:
             if reader.poll() is not None:
                 _PENDING_READERS.remove(reader)
                 _READER_SLOTS.release()
+
+
+def _wait_pending_reader(reader: subprocess.Popen[bytes], timeout: float) -> None:
+    """Wait outside the lock and return the slot only if admission has not claimed it."""
+    try:
+        reader.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return
+    with _PENDING_LOCK:
+        if reader in _PENDING_READERS:
+            _PENDING_READERS.remove(reader)
+            _READER_SLOTS.release()
+
+
+def _start_pending_reaper() -> None:
+    """Start a reaping window for the current pending set while its lock is held."""
+    global _PENDING_REAPER
+    worker = Thread(target=_reap_pending_readers, args=(_PENDING_READERS.copy(),),
+                    name="bounded-read-reaper", daemon=True)
+    worker.start()
+    _PENDING_REAPER = worker
+
+
+def _reap_pending_readers(initial: set[subprocess.Popen[bytes]]) -> None:
+    """Wait on each pending child in short steps within one bounded cleanup window."""
+    global _PENDING_REAPER
+    deadline = monotonic() + PENDING_REAP_WINDOW_S
+    for _ in range(PENDING_REAP_ROUNDS):
+        with _PENDING_LOCK:
+            if not _PENDING_READERS:
+                _PENDING_REAPER = None
+                return
+            pending = tuple(_PENDING_READERS)
+        for reader in pending:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                break
+            _wait_pending_reader(reader, min(remaining, PENDING_REAP_STEP_S))
+        if monotonic() >= deadline:
+            break
+    with _PENDING_LOCK:
+        _PENDING_REAPER = None
+        if _PENDING_READERS.difference(initial):
+            _start_pending_reaper()
 
 
 def _acquire_reader_slot(deadline_s: float) -> bool:
@@ -137,13 +189,15 @@ def _acquire_reader_slot(deadline_s: float) -> bool:
 
 
 def _finish_reader(reader: subprocess.Popen[bytes] | None) -> None:
-    """Return the slot or retain it with a child whose exit has yet to be observed."""
+    """Return the slot or hand a pending child to the sole daemon reaper."""
     if reader is None or reader.returncode is not None:
         _READER_SLOTS.release()
     else:
         with _PENDING_LOCK:
             # Each pending child already owns a slot, so the set cannot exceed the semaphore bound.
             _PENDING_READERS.add(reader)
+            if _PENDING_REAPER is None:
+                _start_pending_reaper()
 
 
 def _communicate_reader(
