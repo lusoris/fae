@@ -17,7 +17,8 @@ read-only boundary is the tool set this launcher registers:
   other's request in the one shared mailbox;
 - ``viewport_screenshot`` fixed to render mode (with its target path mapped to
   a Wine drive path under Proton), ``get_events`` fixed to ``clear=False``,
-  and ``terrain_stats`` bounded to ``step >= 0.5``;
+  ``terrain_stats`` bounded to ``step >= 0.5``, and ``read_log(mode="new")``
+  serialised under a process-local lock;
 - synchronous tools dispatched on at most ``TOOL_WORKERS`` worker threads so
   the asyncio loop stays responsive while a bridge call waits;
 - every text result, validation error, tool error and JSON report masked:
@@ -45,6 +46,7 @@ import re
 import stat
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path, PurePath
@@ -112,6 +114,7 @@ EVENTS_NOTE = "\n\n(fae launcher: clear is always False; the editor event buffer
 EVENTS_LIMIT_ERR = "[ERR] fae launcher: get_events limit must be an integer of 0 or more"
 TERRAIN_NOTE = "\n\n(fae launcher: step must be a finite number of 0.5 m or more.)"
 TERRAIN_STEP_ERR = "[ERR] fae launcher: terrain_stats step must be a finite number of 0.5 m or more"
+LOG_NOTE = "\n\n(fae launcher: mode='new' runs under a process-local lock across worker threads.)"
 # The editor publishes its response before it deletes the request. Under the
 # mailbox lock, wait up to 10 s for the previous request to disappear before
 # writing, or return an error. This also covers a bridge timeout while Lua
@@ -723,6 +726,11 @@ def patch_bridges(original: Callable, hook: Callable[[Callable], Callable]) -> l
     return patched
 
 
+def _bad_limit(limit: object) -> bool:
+    """True when limit is not a non-boolean int of 0 or more."""
+    return isinstance(limit, bool) or not isinstance(limit, int) or limit < 0
+
+
 def _bad_step(step: object) -> bool:
     """True when step is not a finite int or float of 0.5 or more."""
     if isinstance(step, bool) or not isinstance(step, (int, float)):
@@ -733,8 +741,24 @@ def _bad_step(step: object) -> bool:
         return True
 
 
+def _serialised_log(log_fn: Callable) -> Callable:
+    """Wrap read_log so stateful cursor calls (modes other than tail and errors) hold one lock."""
+    log_lock = threading.Lock()
+
+    @functools.wraps(log_fn)
+    def read_log(lines: int = 60, mode: str = "new"):
+        """Call upstream read_log; hold log_lock across mode='new' cursor reads and updates."""
+        if mode in ("tail", "errors"):
+            return log_fn(lines=lines, mode=mode)
+        with log_lock:
+            return log_fn(lines=lines, mode=mode)
+
+    read_log.__doc__ = (log_fn.__doc__ or "") + LOG_NOTE
+    return read_log
+
+
 def narrow(tools: dict[str, Callable], *, shot_lock: Path, wait_s: float = MAILBOX_WAIT_S) -> dict[str, Callable]:
-    """Pin viewport_screenshot to render mode, get_events to clear=False, and terrain_stats step >= 0.5."""
+    """Pin viewport_screenshot to render mode, get_events to clear=False, terrain_stats step >= 0.5, and lock read_log."""
     shot, events, terrain = tools["viewport_screenshot"], tools["get_events"], tools["terrain_stats"]
 
     def viewport_screenshot(width: int = 1280, height: int = 720):
@@ -751,7 +775,7 @@ def narrow(tools: dict[str, Callable], *, shot_lock: Path, wait_s: float = MAILB
 
     def get_events(limit: int = 50, since: int = 0):
         """Call the upstream event read with clear=False; a limit that is no int of 0 or more is refused."""
-        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
+        if _bad_limit(limit):
             return EVENTS_LIMIT_ERR
         return events(limit=limit, since=since, clear=False)
 
@@ -769,6 +793,7 @@ def narrow(tools: dict[str, Callable], *, shot_lock: Path, wait_s: float = MAILB
         "viewport_screenshot": viewport_screenshot,
         "get_events": get_events,
         "terrain_stats": terrain_stats,
+        "read_log": _serialised_log(tools["read_log"]),
     }
 
 
@@ -883,14 +908,46 @@ def _validation_text(exc: BaseException) -> str | None:
     return None
 
 
+def _raw_arg_error(name: object, arguments: object) -> str | None:
+    """Refuse raw get_events limit or terrain_stats step before FastMCP/Pydantic lax coercion.
+
+    FastMCP disables jsonschema input validation and validates arguments with a
+    default lax Pydantic BaseModel (mcp==1.30.0: mcp/server/fastmcp/server.py:324,359-362,
+    mcp/server/fastmcp/utilities/func_metadata.py:83-85,106-108,277-281;
+    pydantic==2.14.4: pydantic/main.py:748-800), coercing booleans and numeric
+    strings to int/float before the tool wrapper runs.
+    """
+    if not isinstance(arguments, Mapping):
+        return None
+    if name == "get_events" and "limit" in arguments and _bad_limit(arguments["limit"]):
+        return EVENTS_LIMIT_ERR
+    if name == "terrain_stats" and "step" in arguments and _bad_step(arguments["step"]):
+        return TERRAIN_STEP_ERR
+    return None
+
+
+def _raw_tool_result(server: object, name: object, text: str):
+    """Convert a pre-validation refusal string the way FastMCP converts a tool text return."""
+    manager = getattr(server, "_tool_manager", None)
+    if manager is None:
+        return text
+    tool = manager.get_tool(name) if isinstance(name, str) else None
+    return None if tool is None else tool.fn_metadata.convert_result(text)
+
+
 def masking_server(base: type, home_re: re.Pattern[str]) -> type:
-    """Return a subclass of base whose call_tool strips validation inputs and masks every error text."""
+    """Return a subclass of base checking raw args before coercion and masking every error text."""
 
     class MaskingServer(base):
-        """Server subclass masking exceptions raised before or outside tool wrappers."""
+        """Server subclass checking raw tool args and masking exceptions raised before wrappers."""
 
         async def call_tool(self, name, arguments):
-            """Await super().call_tool and re-raise any Exception as a masked RuntimeError."""
+            """Refuse non-strict raw numeric args, else await super().call_tool with masked errors."""
+            raw_err = _raw_arg_error(name, arguments)
+            if raw_err is not None:
+                converted = _raw_tool_result(self, name, mask(raw_err, home_re))
+                if converted is not None:
+                    return converted
             try:
                 return await super().call_tool(name, arguments)
             except Exception as exc:  # noqa: BLE001 - mask validation and dispatch errors before MCP serialises them

@@ -323,11 +323,11 @@ class ProbeSession(unittest.TestCase):
         self.assertIn("extra tool run_lua", report["problems"])
 
     def test_tool_error_is_not_ok(self) -> None:
-        """A tool result flagged isError is not ok."""
-        result = types.SimpleNamespace(content=[types.SimpleNamespace(type="text", text="[ERR] x")], isError=True)
+        """A tool result flagged isError with neutral text sets ok False, is_error True and result_failed False."""
+        result = types.SimpleNamespace(content=[types.SimpleNamespace(type="text", text="x")], isError=True)
         client, _ = fake_client([tool(name) for name in ALLOW], result)
         report = probe.run_probe(client, "ping_editor", {}, 5)
-        self.assertEqual((report["ok"], report["is_error"]), (False, True))
+        self.assertEqual((report["ok"], report["is_error"], report["result_failed"]), (False, True, False))
 
     def call_text(self, text: str) -> dict:
         """Probe one audit_ops call whose result is ``text`` and return the report."""
@@ -1066,12 +1066,17 @@ class Boundary(Fixture):
         self.assertEqual(probe.leaves(ValueError("x"))[0].args, ("x",))
 
     def test_failure_timeout_edges(self) -> None:
-        """failure reports a timeout at the deadline or for a TimeoutError leaf, else one session error."""
+        """failure keeps timeout first, appends non-timeout leaves, omits timeout leaves and keeps the fallback."""
         if EXC_GROUP is None:
             self.skipTest("no builtin ExceptionGroup or exceptiongroup backport")
-        self.assertEqual(probe.failure(ValueError("x"), 5, 5.0), ["timeout after 5 s"])
-        self.assertEqual(probe.failure(ValueError("x"), 5, 4.99), ["session failed: ValueError: x"])
+        mixed = EXC_GROUP("g", [TimeoutError(), OSError("pipe closed")])
+        want_mixed = ["timeout after 5 s", "session failed: OSError: pipe closed"]
+        self.assertEqual(probe.failure(mixed, 5, 5.0), want_mixed)
+        self.assertEqual(probe.failure(mixed, 5, 0.1), want_mixed)
+        self.assertEqual(probe.failure(TimeoutError(), 5, 5.0), ["timeout after 5 s"])
         self.assertEqual(probe.failure(EXC_GROUP("g", [TimeoutError()]), 5, 0.1), ["timeout after 5 s"])
+        self.assertEqual(probe.failure(ValueError("x"), 5, 5.0), ["timeout after 5 s", "session failed: ValueError: x"])
+        self.assertEqual(probe.failure(ValueError("x"), 5, 4.99), ["session failed: ValueError: x"])
         deep = ValueError("leaf")
         for _ in range(probe.MAX_LEAVES + 1):
             deep = EXC_GROUP("g", [deep])

@@ -86,8 +86,16 @@ every MCP client, because the server enforces it.
      `PROTONPATH` and the names in `PASS_ENV` (display, locale, Vulkan
      device and Proton log settings), not the user manager's environment
      (`test_unit_environment_is_only_the_allow_list`). The scene
-     must be an `.i3d` file inside the checkout. `--restart` stops a running
-     unit first. Before the unit starts, the previous `editor_log.txt`
+     must be an `.i3d` file inside the checkout (resolved before its suffix
+     and checkout bounds are checked, with no literal `\` on POSIX;
+     `test_fae_scene_resolves_before_suffix_and_accepts_valid_alias`,
+     `test_windows_path_refuses_literal_backslash_in_basename`). `--restart`
+     stops a running unit first. `--wait` sets the readiness deadline in whole
+     seconds (`POLL_S` = 2 s to `MAX_WAIT` = 3600 s, default `DEFAULT_WAIT` =
+     240 s; values outside `2..3600` exit 2 before touching the unit,
+     `test_wait_below_poll_interval_is_a_usage_error`,
+     `test_wait_upper_bound_and_overflow_are_usage_errors`). Before
+     the unit starts, the previous `editor_log.txt`
      moves to `editor_log.fae-prev.txt`, so an armed line from an earlier
      session never counts (`test_start_rotates_the_log`,
      `test_previous_armed_line_does_not_count`). `start` succeeds when the
@@ -128,7 +136,8 @@ every MCP client, because the server enforces it.
      `launch.mask_json` before JSON encoding, so non-ASCII and Wine backslash
      home paths, and the physical path when the home folder is or lies under a
      symlink, become `~` (`test_masks_non_ascii_and_wine_home_before_json`,
-     `test_editor_main_masks_symlink_home_physical_path`).
+     `test_editor_main_masks_symlink_home_physical_path`,
+     `test_editor_main_masks_symlink_home_start_report`).
    - A `systemctl is-active` answer without a state word, as without a
      user bus, is a refusal, never a stopped unit
      (`test_query_without_a_state_word_refused`).
@@ -141,7 +150,11 @@ every MCP client, because the server enforces it.
    - Proton comes from `FAE_GE_PROTONPATH` (a relative path is taken from
      the folder the command runs in and passed on as an absolute path,
      `test_relative_protonpath_becomes_absolute`), or from the folder named
-     by `FAE_GE_PROTON` (default `Proton 10.0`) in the Steam libraries.
+     by `FAE_GE_PROTON` (default `Proton 10.0`) in the Steam libraries
+     (`libraryfolders.vdf` is opened non-blocking and must be a regular file
+     when present, bounded by `MAX_READ`;
+     `test_steam_libraries_missing_directory_and_regular`,
+     `test_steam_libraries_fifo_refused_without_blocking`).
      Relative Steam library entries are ignored. If no Proton is found, the
      error reports how many relative entries were ignored, if any
      (`test_relative_library_is_skipped_for_absolute_library`,
@@ -283,19 +296,19 @@ after `userdata`.
 | Tool | Group | Reads | fae guard |
 | :--- | :--- | :--- | :--- |
 | `ping_editor` | core | poller liveness | masked |
-| `get_events` | core | editor event buffer | `clear` forced to `False`, a limit that is no int of 0 or more refused (`test_get_events_fixed_to_no_clear`, `test_negative_event_limit_never_reaches_upstream`) |
+| `get_events` | core | editor event buffer | `clear` forced to `False`, raw `limit` checked before Pydantic coercion so any value that is no JSON int of 0 or more is refused (`test_get_events_fixed_to_no_clear`, `test_negative_event_limit_never_reaches_upstream`, `test_raw_arg_error_refuses_coercible_limit_and_step`, `test_fastmcp_raw_limit_and_step_before_pydantic_coercion`) |
 | `get_selection` | nodes | selected scene nodes | masked |
 | `get_scene_tree` | nodes | open scene graph | masked |
 | `find_nodes` | nodes | open scene graph | masked |
 | `node_info` | nodes | one scene node | masked |
 | `list_splines` | splines | splines in the open scene | masked |
 | `spline_info` | splines | one spline's geometry | masked |
-| `terrain_stats` | terrain | height and slope inside a closed spline | `step` must be a finite int or float of 0.5 m or more (`test_terrain_stats_bad_step_never_reaches_upstream`, `test_terrain_stats_valid_steps_pass`) |
+| `terrain_stats` | terrain | height and slope inside a closed spline | raw `step` checked before Pydantic coercion; must be a finite JSON int or float of 0.5 m or more (`test_terrain_stats_bad_step_never_reaches_upstream`, `test_terrain_stats_valid_steps_pass`, `test_raw_arg_error_refuses_coercible_limit_and_step`, `test_fastmcp_raw_limit_and_step_before_pydantic_coercion`) |
 | `audit_ops` | hygiene | scene, file references, textures, collisions, lights | actions `scene`, `file_refs`, `textures`, `collisions`, `lights` only; scene-file hook for `file_refs` and `textures` |
 | `i3d_query` | hygiene | the saved scene file | scene-file hook |
 | `traffic_ops` | traffic | traffic splines | actions `list`, `validate` only |
 | `mod_ops` | assets | `modDesc.xml` and its file references | actions `desc`, `validate`, `placeable_validate` only; a given `path` must lie inside the checkout; an empty `path` is refused (`test_empty_mod_path_never_reaches_upstream`), and for `desc` and `validate` the folder's `modDesc.xml` must resolve inside the checkout too (`test_moddesc_symlink_out_of_root_is_refused`) |
-| `read_log` | vision | `editor_log.txt` | masked |
+| `read_log` | vision | `editor_log.txt` | masked; `mode="new"` serialised under a process-local lock inside the worker thread (`test_read_log_new_mode_serialised_and_tail_unblocked`, `test_read_log_cancelled_request_keeps_lock_until_worker_returns`) |
 | `viewport_screenshot` | vision | engine render of the viewport | `mode` forced to `render`, one call at a time across launchers, render target rewritten to its Wine drive path under Proton and refused outside Windows without a Wine prefix (`test_viewport_fixed_to_render`, `test_screenshot_holds_its_lock_for_the_whole_call`, `test_wine_path_and_shot_bridge_rewrite`, `test_shot_bridge_refuses_missing_prefix_off_windows`) |
 
 **Worker threads.** Tools run through `async_tools` on at most `TOOL_WORKERS`
@@ -327,8 +340,14 @@ and failing closed on any other platform without `O_NOFOLLOW`,
 `test_windows_lock_open_refuses_transient_link_swap`,
 `test_open_lock_fd_fails_closed_without_nofollow`).
 A call waits for the lock in bounded polls (`test_lock_wait_is_bounded`)
-for up to `MAILBOX_WAIT_S` (150 s), longer than the upstream bridge deadline
-plus the consumption wait (`test_lock_wait_covers_upstream_deadline`).
+for up to `MAILBOX_WAIT_S` (150 s), longer than the upstream default bridge
+deadline (`DEFAULT_TIMEOUT` = 120 s) plus the consumption wait
+(`test_lock_wait_covers_upstream_deadline`). Calls with a longer per-tool
+deadline — `terrain_stats` and `traffic_ops` (`list`, `validate`) at 300 s, and
+`audit_ops` (`scene`, `collisions`, `lights`) at 600 s (unregistered upstream
+terrain and batch writers in `terrain.py` and `hygiene.py` also pass 300 s or
+600 s) — can hold the lock past `MAILBOX_WAIT_S` and make a second call report
+a busy mailbox while the first is still running.
 A continuously busy lock or an invalid lock path returns an error before
 any call reaches the editor (`test_mailbox_busy_reaches_tools_as_error`,
 `test_mailbox_lock_refuses_odd_paths`).
@@ -463,8 +482,12 @@ arguments and environment.
    leaves the old pin unchanged and exits 2 with the reason
    (`test_cmd_pin_write_failure_keeps_old_pin`,
    `test_main_pin_write_failure_exit_2`).
-4. Rerun the tests and the probe.
-5. Update section 5 and ADR-0001.
+4. Stop the editor (`python3 -I tools/ge_mcp/editor.py stop`), run
+   `python3 -I tools/ge_mcp/editor.py install` so `AppData/scripts` receives
+   the pinned `lua/ge_mcp_poller.lua`, and start the editor again with the
+   section 2 procedure.
+5. Rerun the tests and the probe.
+6. Update section 5 and ADR-0001.
 
 `test_pin_byte_identity` rebuilds the committed pin from the checkout and
 compares it byte for byte.

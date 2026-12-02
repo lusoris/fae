@@ -187,13 +187,18 @@ def leaves(exc: BaseException) -> list[BaseException]:
     return found
 
 
+TIMEOUTS = (TimeoutError, asyncio.TimeoutError)
+
+
 def failure(exc: BaseException, timeout: int, elapsed: float) -> list[str]:
-    """Name a session failure: a timeout when the deadline passed or a leaf is a timeout, else each leaf."""
+    """Name a session failure: timeout first when timed out, plus each non-timeout leaf (or the nesting fallback)."""
     found = leaves(exc)
-    if elapsed >= timeout or any(isinstance(leaf, (TimeoutError, asyncio.TimeoutError)) for leaf in found):
-        return [f"timeout after {timeout} s"]
-    named = [f"session failed: {type(leaf).__name__}: {leaf}" for leaf in found]
-    return named or [f"session failed: {type(exc).__name__}: {exc} (nested past {MAX_LEAVES} levels)"]
+    timed_out = elapsed >= timeout or any(isinstance(leaf, TIMEOUTS) for leaf in found)
+    prefix = [f"timeout after {timeout} s"] if timed_out else []
+    if not found:
+        return prefix + [f"session failed: {type(exc).__name__}: {exc} (nested past {MAX_LEAVES} levels)"]
+    named = [f"session failed: {type(leaf).__name__}: {leaf}" for leaf in found if not isinstance(leaf, TIMEOUTS)]
+    return prefix + named
 
 
 def run_probe(client: tuple, call: str | None, arguments: dict, timeout: int) -> dict:

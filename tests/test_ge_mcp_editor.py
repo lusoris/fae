@@ -244,6 +244,7 @@ class Fixture(unittest.TestCase):
     def setUp(self) -> None:
         """Build the repo root, pinned checkout, Wine prefix, Steam home, scene and old log."""
         self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
         self.base = pathlib.Path(self.tmp.name).resolve()
         self.root = self.base / "repo"
         self.checkout = editor.fetch.checkout_dir(self.root)
@@ -269,10 +270,6 @@ class Fixture(unittest.TestCase):
         self.env = {"FAE_GE_APPDATA": str(self.appdata), "DISPLAY": ":0", "FAE_PLANTED_SECRET": "planted"}
         self.runtime = self.base / "run"
         self.runtime.mkdir()
-
-    def tearDown(self) -> None:
-        """Remove the temporary folder."""
-        self.tmp.cleanup()
 
     def symlink(self, link: pathlib.Path, target: pathlib.Path) -> None:
         """Create a symlink, or skip the test with the reason this platform or user cannot."""
@@ -605,6 +602,49 @@ class Start(Fixture):
         self.assertEqual(rc, 1)
         self.assertIn("outside the fae checkout", report["error"])
 
+    def test_fae_scene_resolves_before_suffix_and_accepts_valid_alias(self) -> None:
+        """fae_scene rejects an in-checkout .i3d alias to non-.i3d and returns the resolved path for a valid alias."""
+        notes = self.scene.with_name("notes.xml")
+        notes.write_text("<notes/>\n", encoding="utf-8")
+        bad_alias = self.scene.with_name("alias.i3d")
+        self.symlink(bad_alias, notes)
+        with self.assertRaises(editor.EditorError) as caught:
+            editor.fae_scene(str(bad_alias), self.root)
+        self.assertEqual(str(caught.exception), "the scene must be an .i3d file")
+        self.install()
+        run = Units()
+        rc, report = self.main(["start", "--scene", str(bad_alias)], run=run)
+        self.assertEqual(rc, 1)
+        self.assertEqual(report["error"], "the scene must be an .i3d file")
+        self.assertEqual(run.calls, [])
+        good_alias = self.scene.with_name("valid-alias.i3d")
+        self.symlink(good_alias, self.scene)
+        self.assertEqual(editor.fae_scene(str(good_alias), self.root), self.scene.resolve())
+
+    def test_windows_path_maps_nested_ordinary_path(self) -> None:
+        """windows_path maps a nested ordinary host path to Z:\\... exactly."""
+        if self.no_symlink is not None:
+            self.skipTest(self.no_symlink)
+        nested = self.root / "maps" / "region" / "spring.i3d"
+        self.assertEqual(editor.windows_path(nested, self.prefix), "Z:" + str(nested).replace("/", "\\"))
+
+    @unittest.skipIf(os.name == "nt", "Windows uses backslash as a path separator, not a filename byte")
+    def test_windows_path_refuses_literal_backslash_in_basename(self) -> None:
+        """On POSIX a host scene path holding a literal backslash in its basename is refused."""
+        if self.no_symlink is not None:
+            self.skipTest(self.no_symlink)
+        tricky = self.scene.parent / r"maps\spring.i3d"
+        tricky.write_text("<i3D/>\n", encoding="utf-8")
+        with self.assertRaises(editor.EditorError) as caught:
+            editor.windows_path(tricky, self.prefix)
+        self.assertEqual(str(caught.exception), "the scene path must not contain '\\'")
+        self.install()
+        run = Units()
+        rc, report = self.main(["start", "--scene", str(tricky), "--wait", "10"], run=run)
+        self.assertEqual(rc, 1)
+        self.assertEqual(report["error"], "the scene path must not contain '\\'")
+        self.assertEqual(run.calls, [])
+
     def test_z_drive_not_root_refused(self) -> None:
         """A Z: drive that is not / is refused, since the scene path is built through it."""
         self.install()
@@ -738,6 +778,75 @@ class Wait(Fixture):
         with self.assertRaises(SystemExit) as caught, contextlib.redirect_stderr(io.StringIO()):
             editor.parse_args(["start", "--scene", "x.i3d", "--wait", "1"])
         self.assertEqual(caught.exception.code, 2)
+
+    def test_wait_upper_bound_and_overflow_are_usage_errors(self) -> None:
+        """--wait MAX_WAIT is accepted; MAX_WAIT + 1 and 1 followed by 400 zeros exit 2 without touching the unit."""
+        ok_args = editor.parse_args(["start", "--scene", "x.i3d", "--wait", str(editor.MAX_WAIT)])
+        self.assertEqual(ok_args.wait, editor.MAX_WAIT)
+        for bad in (str(editor.MAX_WAIT + 1), "1" + "0" * 400):
+            with self.subTest(wait=bad[:16]):
+                run = Units(active=True)
+                err = io.StringIO()
+                with self.assertRaises(SystemExit) as caught, contextlib.redirect_stderr(err):
+                    editor.main(["start", "--restart", "--scene", str(self.scene), "--wait", bad],
+                                environ=self.env, root=self.root, run=run, home=self.home, runtime=self.runtime)
+                self.assertEqual(caught.exception.code, 2)
+                self.assertIn(f"--wait must be at most {editor.MAX_WAIT} s", err.getvalue())
+                self.assertEqual(run.calls, [])
+                self.assertTrue(run.active)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "POSIX mkfifo is required to test Fixture LIFO FIFO cleanup")
+    def test_fixture_cleanup_runs_lifo_before_tempdir_removal(self) -> None:
+        """A FIFO release registered via addCleanup runs before Fixture removes self.tmp, waking a blocked reader."""
+        state: dict[str, object] = {}
+        with tempfile.TemporaryDirectory() as spare_dir:
+            spare_fifo = pathlib.Path(spare_dir) / "spare.fifo"
+
+            class InnerCase(Fixture):
+                """Nested Fixture test registering a blocking FIFO reader and a cleanup release."""
+
+                def test_fifo_cleanup(self) -> None:
+                    """Block a daemon thread in open(O_RDONLY) and register release_fifo on self."""
+                    fifo = self.base / "blocked.fifo"
+                    os.mkfifo(fifo)
+                    os.link(fifo, spare_fifo)
+                    started = threading.Event()
+
+                    def read_blocking() -> None:
+                        """Signal start and block in open() until a writer opens the FIFO."""
+                        started.set()
+                        with contextlib.suppress(OSError):
+                            os.close(os.open(fifo, os.O_RDONLY))
+
+                    reader = threading.Thread(target=read_blocking, daemon=True)
+                    state["reader"] = reader
+                    state["base"] = self.base
+                    reader.start()
+                    self.assertTrue(started.wait(timeout=2.0))
+
+                    def release_fifo() -> None:
+                        """Wake the reader through fifo inside self.tmp and record whether it exited."""
+                        state["fifo_existed"] = fifo.exists()
+                        with contextlib.suppress(OSError):
+                            os.close(os.open(fifo, os.O_WRONLY | getattr(os, "O_NONBLOCK", 0)))
+                        reader.join(timeout=0.5)
+                        state["alive_after_cleanup"] = reader.is_alive()
+
+                    self.addCleanup(release_fifo)
+
+            result = unittest.TestResult()
+            try:
+                InnerCase("test_fifo_cleanup").run(result)
+            finally:
+                reader = state.get("reader")
+                if isinstance(reader, threading.Thread) and reader.is_alive() and spare_fifo.exists():
+                    with contextlib.suppress(OSError):
+                        os.close(os.open(spare_fifo, os.O_WRONLY | getattr(os, "O_NONBLOCK", 0)))
+                    reader.join(timeout=2.0)
+        self.assertEqual((result.errors, result.failures), ([], []))
+        self.assertIs(state.get("fifo_existed"), True)
+        self.assertIs(state.get("alive_after_cleanup"), False)
+        self.assertFalse(pathlib.Path(str(state["base"])).exists())
 
     def test_wait_armed_checks_the_unit_after_the_armed_line(self) -> None:
         """wait_armed refuses an armed line when the unit is gone."""
@@ -1449,7 +1558,7 @@ class SymlinkHomeMask(Fixture):
                 self.assertEqual(editor.launch.mask(f"{real}/x.i3d", home_re), f"{real}/x.i3d")
 
     def test_editor_main_masks_symlink_home_physical_path(self) -> None:
-        """editor.main with home set to a symlink masks physical home paths in both error and start reports."""
+        """editor.main with home set to a symlink masks physical home paths in error reports."""
         real, link = self._symlink_home()
         wine_real = "Z:" + str(real).replace("/", "\\") + "\\repo\\s.i3d"
 
@@ -1463,20 +1572,25 @@ class SymlinkHomeMask(Fixture):
         self.assertIn(r"~\repo\s.i3d", report["error"])
         self.assertNotIn(str(real), self.raw)
         self.assertNotIn(str(link), self.raw)
+
+    def test_editor_main_masks_symlink_home_start_report(self) -> None:
+        """editor.main with home set to a symlink masks the physical scene path in start reports."""
+        if self.no_symlink is not None:
+            self.skipTest(self.no_symlink)
         self.install()
         with tempfile.TemporaryDirectory() as link_tmp:
             link_home = pathlib.Path(link_tmp).resolve() / "u"
             self.symlink(link_home, self.base)
             sym_scene = link_home / "repo" / ".cache" / "fae-scenes" / "s.i3d"
             env = {**self.env, "FAE_GE_PROTONPATH": str(self.proton)}
-            rc2, report2 = self.main(
+            rc, report = self.main(
                 ["start", "--scene", str(sym_scene), "--wait", "10"],
                 run=Units(),
                 sleep=Sleeper(self.log, NEW_ARMED),
                 env=env,
                 home=link_home,
             )
-        self.assertEqual((rc2, report2["scene"]), (0, "~/repo/.cache/fae-scenes/s.i3d"))
+        self.assertEqual((rc, report["scene"]), (0, "~/repo/.cache/fae-scenes/s.i3d"))
         self.assertNotIn(str(self.base), self.raw)
         self.assertNotIn(str(link_home), self.raw)
 
@@ -1572,6 +1686,48 @@ class Proton(Fixture):
         """A home without libraryfolders.vdf is refused."""
         with self.assertRaisesRegex(editor.EditorError, "Steam libraries"):
             editor.proton_path({}, self.base / "nohome")
+
+    def test_steam_libraries_missing_directory_and_regular(self) -> None:
+        """steam_libraries returns [] when missing, refuses a directory, parses regular files and keeps override."""
+        vdf_path = self.home / ".steam" / "root" / "steamapps" / "libraryfolders.vdf"
+        self.assertEqual(editor.steam_libraries(vdf_path), [self.base / "lib1", self.base / "lib2"])
+        self.assertEqual(editor.steam_libraries(self.base / "missing.vdf"), [])
+        vdf_path.unlink()
+        vdf_path.mkdir()
+        with self.assertRaises(editor.EditorError) as caught:
+            editor.steam_libraries(vdf_path)
+        self.assertEqual(str(caught.exception), "libraryfolders.vdf is not a regular file")
+        self.assertEqual(editor.proton_path({"FAE_GE_PROTONPATH": str(self.proton)}, self.home), self.proton)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "POSIX mkfifo is required to test a named pipe at libraryfolders.vdf")
+    def test_steam_libraries_fifo_refused_without_blocking(self) -> None:
+        """A FIFO at libraryfolders.vdf raises the non-regular error within 5 s without blocking; override skips it."""
+        vdf_path = self.home / ".steam" / "root" / "steamapps" / "libraryfolders.vdf"
+        vdf_path.unlink()
+        os.mkfifo(vdf_path)
+        threads: list[threading.Thread] = []
+
+        def release_fifo() -> None:
+            """Wake any reader blocked on vdf_path and join its daemon thread."""
+            for _ in range(len(threads) + 1):
+                with contextlib.suppress(OSError):
+                    os.close(os.open(vdf_path, os.O_WRONLY | getattr(os, "O_NONBLOCK", 0)))
+            for thread in threads:
+                thread.join(timeout=2.0)
+
+        self.addCleanup(release_fifo)
+        self.assertEqual(editor.proton_path({"FAE_GE_PROTONPATH": str(self.proton)}, self.home), self.proton)
+        outcome: list[object] = []
+        thread = threading.Thread(
+            target=lambda: _capture_call(lambda h: editor.proton_path({}, h), self.home, outcome), daemon=True
+        )
+        threads.append(thread)
+        thread.start()
+        thread.join(timeout=1.5)
+        self.assertFalse(thread.is_alive(), "proton_path blocked on FIFO libraryfolders.vdf")
+        self.assertEqual(len(outcome), 1)
+        self.assertIsInstance(outcome[0], editor.EditorError)
+        self.assertEqual(str(outcome[0]), "libraryfolders.vdf is not a regular file")
 
 
 class Exe(Fixture):

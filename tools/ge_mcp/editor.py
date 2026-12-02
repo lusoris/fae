@@ -74,6 +74,7 @@ PASS_ENV = (
 )
 DEFAULT_PROTON = "Proton 10.0"
 DEFAULT_WAIT = 240
+MAX_WAIT = 3600
 POLL_S = 2
 MIN_QUERY_S = 1
 SYSTEMCTL_TIMEOUT = 60
@@ -85,6 +86,7 @@ MAX_CHUNKS = 64
 MAX_LINE = 64 * 1024
 LOG_NAME = "editor_log.txt"
 PREV_LOG_NAME = "editor_log.fae-prev.txt"
+VDF_NAME = "libraryfolders.vdf"
 LOCK_NAME = "fae-giants-editor.lock"
 USER_RUNTIME_BASE = Path("/run/user")
 INSTALLED = {"poller": "ok", "wrapper": "ok"}
@@ -154,30 +156,40 @@ def wine_prefix(appdata: Path) -> Path:
 
 def windows_path(path: Path, prefix: Path) -> str:
     """Return the editor's view of a host path through drive Z:, which must map to /."""
+    if "\\" in str(path):
+        raise EditorError("the scene path must not contain '\\'")
     if (prefix / "dosdevices" / "z:").resolve(strict=False) != Path("/"):
         raise EditorError("the Wine prefix maps no Z: drive to /")
     return "Z:" + str(path).replace("/", "\\")
 
 
 def fae_scene(raw: str, root: Path) -> Path:
-    """Return the scene path when it is an existing .i3d file inside the fae checkout."""
-    path = Path(raw).expanduser().absolute()
-    if path.suffix.lower() != ".i3d":
+    """Return the resolved scene path when it is an existing .i3d file inside the fae checkout."""
+    try:
+        resolved = Path(raw).expanduser().absolute().resolve(strict=False)
+        exists = resolved.is_file()
+    except (OSError, RuntimeError) as exc:
+        raise EditorError(f"cannot resolve the scene file: {exc}") from exc
+    if resolved.suffix.lower() != ".i3d":
         raise EditorError("the scene must be an .i3d file")
-    if not path.is_file():
+    if not exists:
         raise EditorError("the scene file does not exist")
-    if not launch.inside(path, root):
+    if not launch.inside(resolved, root):
         raise EditorError("the scene lies outside the fae checkout; only fae-owned scenes are opened")
-    return path.resolve()
+    return resolved
 
 
 def steam_libraries(vdf: Path) -> list[Path]:
     """Return the library folders listed in Steam's libraryfolders.vdf (at most MAX_LIBRARIES)."""
     try:
-        with vdf.open("r", encoding="utf-8", errors="replace") as handle:
-            text = handle.read(MAX_READ)
+        opened = _open_regular(vdf, VDF_NAME)
+        if opened is None:
+            return []
+        with opened as handle:
+            raw_bytes = handle.read(MAX_READ)
     except OSError:
         return []
+    text = raw_bytes.decode("utf-8", errors="replace")
     return [Path(raw) for raw in VDF_PATH.findall(text)[:MAX_LIBRARIES]]
 
 
@@ -398,22 +410,22 @@ def rotate_log(appdata: Path) -> Path:
     return log
 
 
-def _open_log(log: Path) -> BinaryIO | None:
-    """Open ``log`` non-blocking when it is a regular file; return None when missing."""
+def _open_regular(path: Path, name: str) -> BinaryIO | None:
+    """Open ``path`` non-blocking when it is a regular file; return None when missing."""
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     try:
-        fd = os.open(log, flags)
+        fd = os.open(path, flags)
     except FileNotFoundError:
         return None
     except IsADirectoryError as exc:
-        raise EditorError(f"{LOG_NAME} is not a regular file") from exc
+        raise EditorError(f"{name} is not a regular file") from exc
     except PermissionError as exc:
-        if log.is_dir():
-            raise EditorError(f"{LOG_NAME} is not a regular file") from exc
+        if path.is_dir():
+            raise EditorError(f"{name} is not a regular file") from exc
         raise
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise EditorError(f"{LOG_NAME} is not a regular file")
+            raise EditorError(f"{name} is not a regular file")
         return os.fdopen(fd, "rb")
     except BaseException:
         with contextlib.suppress(OSError):
@@ -427,7 +439,7 @@ def armed_lines(log: Path) -> list[str]:
     A log past MAX_CHUNKS * CHUNK bytes is refused rather than read without
     a bound; the next editor.py start moves it aside.
     """
-    opened = _open_log(log)
+    opened = _open_regular(log, LOG_NAME)
     if opened is None:
         return []
     found: list[bytes] = []
@@ -548,7 +560,7 @@ def last_armed_line(log: Path) -> str | None:
     last: bytes | None = None
     state = _LineScan()
     try:
-        opened = _open_log(log)
+        opened = _open_regular(log, LOG_NAME)
         if opened is None:
             return None
         with opened as handle:
@@ -728,8 +740,11 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     sub.add_parser("stop", help="stop the editor unit")
     sub.add_parser("status", help="report unit, scripts and the last armed line")
     args = parser.parse_args(argv)
-    if getattr(args, "wait", POLL_S) < POLL_S:
+    wait = getattr(args, "wait", POLL_S)
+    if wait < POLL_S:
         parser.error(f"--wait must be at least {POLL_S} s")
+    if wait > MAX_WAIT:
+        parser.error(f"--wait must be at most {MAX_WAIT} s")
     return args
 
 

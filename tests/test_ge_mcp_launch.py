@@ -1021,6 +1021,104 @@ class Positive(Fixture):
             self.assertEqual((count, flag), (7, True))
         self._check_cancelled_lock_hold(self.appdata / "cancel.lock")
 
+    def test_read_log_new_mode_serialised_and_tail_unblocked(self) -> None:
+        """Concurrent mode='new' calls run strictly one after another while tail and errors stay unblocked."""
+        tools, _ = self.load()
+        first_entered, release_first, second_started = threading.Event(), threading.Event(), threading.Event()
+        events: list[str] = []
+        new_count = 0
+
+        def fake_read_log(lines: int = 60, mode: str = "new") -> str:
+            """Pause the first mode='new' call on release_first; run tail and errors immediately."""
+            nonlocal new_count
+            if mode in ("tail", "errors"):
+                events.append(f"{mode}:{lines}")
+                return f"{mode}:{lines}"
+            new_count += 1
+            slot = new_count
+            if slot == 1:
+                events.append("new1:enter")
+                first_entered.set()
+                release_first.wait(timeout=5.0)
+                events.append("new1:exit")
+                return f"new1:{lines}"
+            second_started.set()
+            events.append("new2:enter")
+            events.append("new2:exit")
+            return f"new2:{lines}"
+
+        built = launch.build(
+            {**tools, "read_log": fake_read_log}, self.prefix, self.home, self.root, shot_lock=self.shot_lock
+        )
+        wrapped_log = built["read_log"]
+        self.assertTrue((wrapped_log.__doc__ or "").endswith(launch.LOG_NOTE))
+        self.assertIn("Pause the first mode='new'", wrapped_log.__doc__ or "")
+        out: dict[str, str] = {}
+        t1 = threading.Thread(target=lambda: out.__setitem__("n1", wrapped_log(lines=10, mode="new")))
+        t2 = threading.Thread(target=lambda: out.__setitem__("n2", wrapped_log()))
+        t_tail = threading.Thread(target=lambda: out.__setitem__("tail", wrapped_log(lines=25, mode="tail")))
+        t_err = threading.Thread(target=lambda: out.__setitem__("err", wrapped_log(lines=15, mode="errors")))
+        t1.start()
+        try:
+            self.assertTrue(first_entered.wait(timeout=5.0))
+            t2.start()
+            self.assertFalse(second_started.wait(timeout=0.05))
+            t_tail.start()
+            t_err.start()
+            t_tail.join(timeout=2.0)
+            t_err.join(timeout=2.0)
+            self.assertFalse(t_tail.is_alive())
+            self.assertFalse(t_err.is_alive())
+            self.assertEqual((out.get("tail"), out.get("err")), ("tail:25", "errors:15"))
+            self.assertFalse(second_started.is_set())
+        finally:
+            release_first.set()
+            t1.join(timeout=5.0)
+            t2.join(timeout=5.0)
+        self.assertFalse(t1.is_alive())
+        self.assertFalse(t2.is_alive())
+        self.assertEqual((out.get("n1"), out.get("n2")), ("new1:10", "new2:60"))
+        self.assertLess(events.index("new1:exit"), events.index("new2:enter"))
+
+    def test_read_log_cancelled_request_keeps_lock_until_worker_returns(self) -> None:
+        """Cancelling an async read_log(mode='new') call keeps log_lock held until the worker returns."""
+        tools, _ = self.load()
+        entered, release, second_ran = threading.Event(), threading.Event(), threading.Event()
+        calls = 0
+
+        def fake_read_log(lines: int = 60, mode: str = "new") -> str:
+            """Hold call 1 until release; mark second_ran when call 2 enters."""
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                entered.set()
+                release.wait(timeout=5.0)
+                return f"first:{lines}:{mode}"
+            second_ran.set()
+            return f"second:{lines}:{mode}"
+
+        built = launch.build(
+            {**tools, "read_log": fake_read_log}, self.prefix, self.home, self.root, shot_lock=self.shot_lock
+        )
+
+        async def run_cancel() -> str:
+            """Cancel call 1 mid-flight, start call 2, verify it waits on log_lock, then release."""
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+                adapted = launch.async_tools({"read_log": built["read_log"]}, executor)
+                first = asyncio.create_task(adapted["read_log"](mode="new"))
+                self.assertTrue(await _await_event(entered))
+                first.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await first
+                second = asyncio.create_task(adapted["read_log"](mode="new"))
+                await asyncio.sleep(0.05)
+                self.assertFalse(second_ran.is_set())
+                release.set()
+                return await asyncio.wait_for(second, timeout=5.0)
+
+        self.assertEqual(asyncio.run(run_cancel()), "second:60:new")
+        self.assertTrue(second_ran.is_set())
+
 
 class Negative(Fixture):
     """What the launcher refuses."""
@@ -1582,6 +1680,92 @@ class Negative(Fixture):
             with self.subTest(payload=bad_payload):
                 self.assertEqual(self._call_masked_server(home_re, bad_outer), want_withheld)
 
+    def test_raw_arg_error_refuses_coercible_limit_and_step(self) -> None:
+        """_raw_arg_error and masking_server refuse bool, string and out-of-range raw limit/step under stdlib."""
+        home_re = launch.home_pattern(self.home)
+
+        class FakeReturning:
+            """Stand-in server base returning (name, arguments) when super().call_tool runs."""
+
+            async def call_tool(self, name: str, arguments: dict) -> tuple[str, dict]:
+                """Return (name, arguments) unchanged."""
+                return (name, arguments)
+
+        srv = launch.masking_server(FakeReturning, home_re)()
+        for bad_limit in (True, False, "5", 1.0, None, -1):
+            with self.subTest(bad_limit=bad_limit):
+                self.assertEqual(launch._raw_arg_error("get_events", {"limit": bad_limit}), launch.EVENTS_LIMIT_ERR)
+                self.assertEqual(asyncio.run(srv.call_tool("get_events", {"limit": bad_limit})), launch.EVENTS_LIMIT_ERR)
+        for ok_args in ({}, {"limit": 0}, {"limit": 3}):
+            with self.subTest(ok_events=ok_args):
+                self.assertIsNone(launch._raw_arg_error("get_events", ok_args))
+                self.assertEqual(asyncio.run(srv.call_tool("get_events", ok_args)), ("get_events", ok_args))
+        for bad_step in (True, False, "2", 0.4999, 0, -1, float("nan"), float("inf"), None):
+            with self.subTest(bad_step=bad_step):
+                args = {"spline": "s", "step": bad_step}
+                self.assertEqual(launch._raw_arg_error("terrain_stats", args), launch.TERRAIN_STEP_ERR)
+                self.assertEqual(asyncio.run(srv.call_tool("terrain_stats", args)), launch.TERRAIN_STEP_ERR)
+        for ok_step in ({"spline": "s"}, {"spline": "s", "step": 0.5}, {"spline": "s", "step": 2}):
+            with self.subTest(ok_terrain=ok_step):
+                self.assertIsNone(launch._raw_arg_error("terrain_stats", ok_step))
+                self.assertEqual(asyncio.run(srv.call_tool("terrain_stats", ok_step)), ("terrain_stats", ok_step))
+        self.assertIsNone(launch._raw_arg_error("get_events", None))
+        self.assertIsNone(launch._raw_arg_error("find_nodes", {"limit": "5"}))
+
+    def test_screenshot_busy_lock_is_an_error(self) -> None:
+        """A screenshot lock held by another launcher gives an error text; upstream never runs."""
+        tools, _ = self.load()
+        calls = []
+
+        def shot(mode="window", width=1280, height=720):
+            """Stand in for upstream: record the call."""
+            calls.append(mode)
+            return ("image", mode, width, height)
+
+        narrowed = launch.narrow({**tools, "viewport_screenshot": shot}, shot_lock=self.shot_lock, wait_s=0)
+        with launch.exclusive_lock(self.shot_lock, 0):
+            out = narrowed["viewport_screenshot"]()
+        self.assertTrue(isinstance(out, str) and out.startswith(launch.SHOT_BUSY), out)
+        self.assertEqual(calls, [])
+
+    def test_empty_mod_path_never_reaches_upstream(self) -> None:
+        """mod_ops without a path, or with a blank one, is refused for every allowed action."""
+        tools, _ = self.load()
+        guarded = launch.guard_actions(tools, launch.ACTIONS, self.prefix, self.home, self.root)
+        refused = [
+            guarded["mod_ops"]("desc", ""),
+            guarded["mod_ops"]("validate"),
+            guarded["mod_ops"]("placeable_validate", "  "),
+        ]
+        self.assertEqual(refused, [launch.MOD_PATH_ERR] * 3)
+        self.assertEqual(self.stub().TOOL_CALLS, [])
+
+    def test_moddesc_symlink_out_of_root_is_refused(self) -> None:
+        """desc and validate refuse a mod folder inside the root whose modDesc.xml links out of it."""
+        outside = self.base / "outside"
+        outside.mkdir()
+        (outside / "modDesc.xml").write_bytes(b"<modDesc/>")
+        mod = self.root / "mods" / "evil"
+        mod.mkdir()
+        os.symlink(outside / "modDesc.xml", mod / "modDesc.xml")
+        tools, _ = self.load()
+        guarded = launch.guard_actions(tools, launch.ACTIONS, self.prefix, self.home, self.root)
+        for action in ("desc", "validate"):
+            with self.subTest(action=action):
+                self.assertEqual(guarded["mod_ops"](action, str(mod)), launch.MOD_PATH_ERR)
+        self.assertEqual(self.stub().TOOL_CALLS, [])
+
+
+class WindowsLockOpen(unittest.TestCase):
+    """Win32 and fallback _open_lock_fd checks needing only a temporary AppData folder (no Wine symlinks)."""
+
+    def setUp(self) -> None:
+        """Create a temporary folder and its AppData directory without Wine symlinks."""
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.appdata = pathlib.Path(self.tmp.name).resolve() / "AppData"
+        self.appdata.mkdir()
+
     def test_windows_lock_open_regular_file(self) -> None:
         """On Windows a regular lock file opens with OPEN_ALWAYS | FILE_FLAG_OPEN_REPARSE_POINT without closing."""
         lock = self.appdata / "win-ok.lock"
@@ -1664,49 +1848,6 @@ class Negative(Fixture):
                 fd = launch._open_lock_fd(lock)
                 os.close(fd)
         self.assertFalse(lock.exists())
-
-    def test_screenshot_busy_lock_is_an_error(self) -> None:
-        """A screenshot lock held by another launcher gives an error text; upstream never runs."""
-        tools, _ = self.load()
-        calls = []
-
-        def shot(mode="window", width=1280, height=720):
-            """Stand in for upstream: record the call."""
-            calls.append(mode)
-            return ("image", mode, width, height)
-
-        narrowed = launch.narrow({**tools, "viewport_screenshot": shot}, shot_lock=self.shot_lock, wait_s=0)
-        with launch.exclusive_lock(self.shot_lock, 0):
-            out = narrowed["viewport_screenshot"]()
-        self.assertTrue(isinstance(out, str) and out.startswith(launch.SHOT_BUSY), out)
-        self.assertEqual(calls, [])
-
-    def test_empty_mod_path_never_reaches_upstream(self) -> None:
-        """mod_ops without a path, or with a blank one, is refused for every allowed action."""
-        tools, _ = self.load()
-        guarded = launch.guard_actions(tools, launch.ACTIONS, self.prefix, self.home, self.root)
-        refused = [
-            guarded["mod_ops"]("desc", ""),
-            guarded["mod_ops"]("validate"),
-            guarded["mod_ops"]("placeable_validate", "  "),
-        ]
-        self.assertEqual(refused, [launch.MOD_PATH_ERR] * 3)
-        self.assertEqual(self.stub().TOOL_CALLS, [])
-
-    def test_moddesc_symlink_out_of_root_is_refused(self) -> None:
-        """desc and validate refuse a mod folder inside the root whose modDesc.xml links out of it."""
-        outside = self.base / "outside"
-        outside.mkdir()
-        (outside / "modDesc.xml").write_bytes(b"<modDesc/>")
-        mod = self.root / "mods" / "evil"
-        mod.mkdir()
-        os.symlink(outside / "modDesc.xml", mod / "modDesc.xml")
-        tools, _ = self.load()
-        guarded = launch.guard_actions(tools, launch.ACTIONS, self.prefix, self.home, self.root)
-        for action in ("desc", "validate"):
-            with self.subTest(action=action):
-                self.assertEqual(guarded["mod_ops"](action, str(mod)), launch.MOD_PATH_ERR)
-        self.assertEqual(self.stub().TOOL_CALLS, [])
 
 
 class Boundary(Fixture):
@@ -2116,19 +2257,19 @@ def _pinned_mcp_installed() -> bool:
 class PinnedFastMCP(Fixture):
     """Verify async_tools and masking_server against the pinned FastMCP 1.30.0."""
 
-    def _assert_masked_validation(self, plain, server, bad_limit: str, want: str) -> None:
-        """Assert pydantic shortens bad_limit with '...' while server and wire return exact masked text."""
+    def _assert_masked_validation(self, plain, server, bad_since: str, want: str) -> None:
+        """Assert pydantic shortens bad_since with '...' while server and wire return exact masked text."""
         from mcp.types import CallToolRequest, CallToolRequestParams
 
         with self.assertRaises(Exception) as raw_caught:
-            asyncio.run(plain.call_tool("get_events", {"limit": bad_limit}))
+            asyncio.run(plain.call_tool("get_events", {"since": bad_since}))
         self.assertIsNotNone(raw_caught.exception.__cause__)
         self.assertIn("...", str(raw_caught.exception.__cause__))
         with self.assertRaises(RuntimeError) as caught:
-            asyncio.run(server.call_tool("get_events", {"limit": bad_limit}))
+            asyncio.run(server.call_tool("get_events", {"since": bad_since}))
         self.assertEqual(str(caught.exception), want)
         handler = server._mcp_server.request_handlers[CallToolRequest]
-        req = CallToolRequest(params=CallToolRequestParams(name="get_events", arguments={"limit": bad_limit}))
+        req = CallToolRequest(params=CallToolRequestParams(name="get_events", arguments={"since": bad_since}))
         wire = asyncio.run(handler(req))
         self.assertTrue(wire.root.isError)
         self.assertEqual(wire.root.content[0].text, want)
@@ -2150,9 +2291,9 @@ class PinnedFastMCP(Fixture):
         server = launch.masking_server(FastMCP, home_re)("ge-mcp")
         want_err = (
             "Error executing tool get_events: validation failed: "
-            "limit: Input should be a valid integer, unable to parse string as an integer"
+            "since: Input should be a valid integer, unable to parse string as an integer"
         )
-        bad_limits = (
+        bad_sinces = (
             f"{self.home}/secret/{FAKE_STEAM_ID}",
             f"{self.home}/x/{FAKE_STEAM_ID}/" + "y" * 30,
             f"{'p' * 14}/{FAKE_STEAM_ID}/" + "y" * 30,
@@ -2170,11 +2311,69 @@ class PinnedFastMCP(Fixture):
             async_schema = asyncio.run(server.list_tools())[0].inputSchema
             self.assertEqual(async_schema, plain_schema)
             ok_blocks = asyncio.run(server.call_tool("get_events", {"limit": 5, "since": 2}))
-            self.assertEqual(ok_blocks[0].text, "events limit=5 since=2")
+            self.assertEqual(ok_blocks[0].text, "events limit={limit} since={since}".format(limit=5, since=2))
             self.assertNotEqual(seen_threads, [threading.get_ident()])
-            for bad_limit in bad_limits:
+            for bad_since in bad_sinces:
+                with self.subTest(bad_since=bad_since):
+                    self._assert_masked_validation(plain, server, bad_since, want_err)
+
+    def test_fastmcp_raw_limit_and_step_before_pydantic_coercion(self) -> None:
+        """Through the registered MCP handler, bool/string/out-of-range limit and step return fae error text."""
+        from mcp.server.fastmcp import FastMCP
+        from mcp.types import CallToolRequest, CallToolRequestParams, ToolAnnotations
+
+        tools, _ = self.load()
+        seen_events: list[tuple[type, object]] = []
+        seen_terrain: list[tuple[str, type, object]] = []
+
+        def fake_events(limit: int = 50, since: int = 0, clear: bool = False) -> str:
+            """Record the exact runtime type and value of limit reaching upstream."""
+            seen_events.append((type(limit), limit))
+            return f"events limit={limit} since={since} clear={clear}"
+
+        def fake_terrain(spline: str, step: float = 2.0) -> str:
+            """Record spline and the runtime type and value of step reaching upstream."""
+            seen_terrain.append((spline, type(step), step))
+            return f"terrain spline={spline} step={step}"
+
+        patched = {**tools, "get_events": fake_events, "terrain_stats": fake_terrain}
+        built = launch.build(patched, self.prefix, self.home, self.root, shot_lock=self.shot_lock)
+        server = launch.masking_server(FastMCP, launch.home_pattern(self.home))("ge-mcp")
+        hints = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=launch.TOOL_WORKERS) as executor:
+            launch.register(server, launch.async_tools(built, executor), hints)
+            schemas = {item.name: item.inputSchema for item in asyncio.run(server.list_tools())}
+            self.assertEqual(schemas["get_events"]["properties"]["limit"]["type"], "integer")
+            self.assertEqual(schemas["terrain_stats"]["properties"]["step"]["type"], "number")
+            handler = server._mcp_server.request_handlers[CallToolRequest]
+
+            def call(name: str, arguments: dict) -> tuple[bool, str]:
+                """Invoke the registered MCP CallToolRequest handler and return (isError, text)."""
+                req = CallToolRequest(params=CallToolRequestParams(name=name, arguments=arguments))
+                res = asyncio.run(handler(req)).root
+                return (bool(res.isError), res.content[0].text)
+
+            for bad_limit in (True, "5", -1):
                 with self.subTest(bad_limit=bad_limit):
-                    self._assert_masked_validation(plain, server, bad_limit, want_err)
+                    self.assertEqual(call("get_events", {"limit": bad_limit}), (False, launch.EVENTS_LIMIT_ERR))
+            self.assertEqual(seen_events, [])
+            for ok_limit in (0, 3):
+                with self.subTest(ok_limit=ok_limit):
+                    is_err, text = call("get_events", {"limit": ok_limit})
+                    self.assertEqual((is_err, text), (False, f"events limit={ok_limit} since=0 clear=False"))
+            self.assertEqual(seen_events, [(int, 0), (int, 3)])
+            for bad_step in (True, "2", 0.4999):
+                with self.subTest(bad_step=bad_step):
+                    args = {"spline": "road1", "step": bad_step}
+                    self.assertEqual(call("terrain_stats", args), (False, launch.TERRAIN_STEP_ERR))
+            self.assertEqual(seen_terrain, [])
+            for ok_step in (0.5, 2):
+                with self.subTest(ok_step=ok_step):
+                    is_err, text = call("terrain_stats", {"spline": "road1", "step": ok_step})
+                    self.assertFalse(is_err)
+                    self.assertTrue(text.startswith("terrain spline=road1 step="), text)
+            self.assertEqual([(sp, tp is not bool, val) for sp, tp, val in seen_terrain],
+                             [("road1", True, 0.5), ("road1", True, 2.0)])
 
 
 class RealPin(unittest.TestCase):
