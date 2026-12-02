@@ -898,6 +898,17 @@ class Failures(Fixture):
         self.assertIn("cannot run systemctl", report["error"])
 
 
+@contextlib.contextmanager
+def _chdir(target: pathlib.Path):
+    """Change the working directory to ``target`` for the block and restore the previous one after."""
+    saved = os.getcwd()
+    os.chdir(target)
+    try:
+        yield
+    finally:
+        os.chdir(saved)
+
+
 class Proton(Fixture):
     def test_found_in_second_library(self) -> None:
         """Proton is found in the second Steam library."""
@@ -908,6 +919,27 @@ class Proton(Fixture):
         self.assertEqual(editor.proton_path({"FAE_GE_PROTONPATH": str(self.proton)}, self.home), self.proton)
         with self.assertRaisesRegex(editor.EditorError, "no proton script"):
             editor.proton_path({"FAE_GE_PROTONPATH": str(self.base)}, self.home)
+
+    def test_relative_protonpath_becomes_absolute(self) -> None:
+        """A relative FAE_GE_PROTONPATH resolves against cwd to an absolute path in proton_path and unit_argv."""
+        before = pathlib.Path.cwd()
+        env = {**self.env, "FAE_GE_PROTONPATH": self.proton.name}
+        with _chdir(self.proton.parent):
+            got = editor.proton_path({"FAE_GE_PROTONPATH": self.proton.name}, self.home)
+            self.assertTrue(got.is_absolute())
+            self.assertEqual(got, self.proton)
+            self.assertEqual(editor.proton_path({"FAE_GE_PROTONPATH": self.proton.name}, self.base / "nohome"),
+                             self.proton)
+            if self.no_symlink is None:
+                with mock.patch.object(editor.shutil, "which", side_effect=WHICH.get):
+                    plan = editor.start_plan(env, self.root, str(self.scene), self.home)
+            else:
+                plan = {"env": ENV, "prefix": self.prefix, "proton": got, "umu": UMU, "exe": self.exe,
+                        "scene_win": "Z:\\s.i3d"}
+            argv = editor.unit_argv(plan, env)
+        self.assertEqual(pathlib.Path.cwd(), before)
+        self.assertEqual(plan["proton"], self.proton)
+        self.assertIn(f"PROTONPATH={self.proton}", argv)
 
     def test_unknown_name_refused(self) -> None:
         """A Proton name found in no library is refused."""

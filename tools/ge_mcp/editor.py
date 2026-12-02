@@ -160,12 +160,13 @@ def steam_libraries(vdf: Path) -> list[Path]:
 
 
 def proton_path(environ: Mapping[str, str], home: Path) -> Path:
-    """Return the Proton folder: FAE_GE_PROTONPATH, else FAE_GE_PROTON looked up in the Steam libraries."""
+    """Return the Proton folder: FAE_GE_PROTONPATH as an absolute path, else FAE_GE_PROTON in the Steam libraries."""
     raw = environ.get("FAE_GE_PROTONPATH", "")
     if raw:
-        if not (Path(raw) / "proton").is_file():
+        path = Path(raw).expanduser().absolute()
+        if not (path / "proton").is_file():
             raise EditorError("FAE_GE_PROTONPATH holds no proton script")
-        return Path(raw)
+        return path
     name = environ.get("FAE_GE_PROTON", "") or DEFAULT_PROTON
     for library in steam_libraries(home / ".steam" / "root" / "steamapps" / "libraryfolders.vdf"):
         candidate = library / "steamapps" / "common" / name

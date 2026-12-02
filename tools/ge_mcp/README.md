@@ -122,8 +122,10 @@ every MCP client, because the server enforces it.
      own startup script defines the listener API, so it waits for that API
      through a temporary metatable on `_G`
      (`test_waits_for_hooks_then_arms_on_each_open`).
-   - Proton comes from `FAE_GE_PROTONPATH`, or from the folder named by
-     `FAE_GE_PROTON` (default `Proton 10.0`) in the Steam libraries.
+   - Proton comes from `FAE_GE_PROTONPATH` (a relative path is taken from
+     the folder the command runs in and passed on as an absolute path,
+     `test_relative_protonpath_becomes_absolute`), or from the folder named
+     by `FAE_GE_PROTON` (default `Proton 10.0`) in the Steam libraries.
 
    The upstream manual route still works: copy the poller into the
    `scripts` folder and start it from **Scripts → GE-MCP Bridge** in each
@@ -174,17 +176,18 @@ the server lists exactly the allow-list, with `readOnlyHint` true on every
 tool, and prints one JSON report. It keeps the tool list when a call later
 times out (`test_timeout_after_listing_keeps_listing`). The upstream tools
 report failures as text, not as MCP errors, so the probe also fails a call
-whose text starts (or starts after a leading `[OK]` line) with `[ERR]`,
-`[ERROR]`, `[BLOCKED]` or one of the untagged `get_events` and `read_log`
-failure heads (`Could not read events (is the poller loaded?).`,
+whose head (start of the text, or after a leading `[OK]` line) opens with
+`[ERR]`, `[ERROR]`, `[BLOCKED]`, one of the untagged `get_events` and
+`read_log` failure heads (`Could not read events (is the poller loaded?).`,
 `Unexpected event payload:`, `Event capture is NOT armed in the poller`,
-`editor_log.txt not found at `), or carries an upstream no-answer or
-scene-file sentence (`test_error_tag_in_text_is_not_ok`,
+`editor_log.txt not found at `), or an upstream no-answer or scene-file
+sentence (`test_error_tag_in_text_is_not_ok`,
 `test_untagged_upstream_failure_heads_are_not_ok`,
 `test_bridge_timeout_text_is_not_ok`, `test_scene_file_refusals_are_not_ok`).
-The untagged heads are checked at the start of the text only, so log lines
-inside a successful `read_log` reply never fail the call
-(`test_read_log_body_and_empty_events_stay_ok`).
+Every check runs on that head only, so log lines inside a successful
+`read_log` reply never fail the call, the no-answer and scene-file
+sentences included (`test_read_log_body_and_empty_events_stay_ok`,
+`test_read_log_body_with_no_answer_lines_stays_ok`).
 
 On Python 3.10 the probe takes exception groups from the
 `exceptiongroup` backport the lock pins
@@ -309,10 +312,15 @@ order:
 
 1. **Pin check.** `pinlib.verify_tree` compares every pinned file's size and
    sha256 (`test_verify_tree_refuses_tampering`,
-   `test_verify_tree_refuses_changed_bytes`). It refuses any entry the pin
-   does not explain: a stale `__pycache__`, a planted package that would
-   shadow a pinned module, a top-level module that would shadow the standard
-   library, an empty folder or any symlink (`test_planted_package_shadows_pinned_module`,
+   `test_verify_tree_refuses_changed_bytes`) and wraps read `OSError`s as
+   `PinError`s that name only the relative path
+   (`test_verify_tree_unreadable_file_is_pin_error`,
+   `test_main_unreadable_pinned_file_is_masked_refusal`,
+   `test_main_check_unreadable_pinned_file_exit_2`). It refuses any entry
+   the pin does not explain: a stale `__pycache__`, a planted package that
+   would shadow a pinned module, a top-level module that would shadow the
+   standard library, an empty folder or any symlink
+   (`test_planted_package_shadows_pinned_module`,
    `test_verify_tree_refuses_unpinned_entries`,
    `test_verify_tree_refuses_symlinked_pinned_folder`).
 2. **Source-only imports.** Upstream modules load from the checked `.py`

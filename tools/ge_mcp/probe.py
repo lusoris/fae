@@ -7,8 +7,8 @@ Run it with the venv interpreter, which carries the mcp client:
 It refuses a tool name outside the launcher allow-list before any process
 starts, checks that the server lists exactly the allow-list with
 readOnlyHint true on every tool, and prints one JSON report on stdout.
-A call whose text carries an upstream error tag or no-answer sentence
-counts as failed even when the MCP result is not an error.
+A call whose head opens with an upstream error tag, failure head or
+no-answer sentence counts as failed even when the MCP result is not an error.
 Exit 0 when the report is ok, 1 when not, 2 on a usage error.
 """
 
@@ -36,16 +36,16 @@ if GROUP is None:
 HERE = Path(__file__).resolve().parent
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_TIMEOUT = 30
-# Upstream tools report a failure in the result text, not as an MCP error:
-# a leading [ERR], [ERROR] or [BLOCKED] tag; the same tag on the line after
-# a leading [OK] (helpers.call_helper and snippets.py prefix the Lua
-# helper's own "[ERR] ..." reply that way); one of the untagged failure
-# heads from get_events (core.py) or read_log (vision.py) at the start of
-# that text (never on later lines, which hold raw editor log lines); or a
-# line that opens with one of the pinned code's no-answer sentences
-# (bridge.py deadline, core.py ping, scene.py save check, the
-# scene-filename lookups and the scene-file read in hygiene.py, terrain.py
-# and fields.py).
+# Upstream tools report a failure at the head of the result text (the start
+# of the text, or right after a leading [OK] line — helpers.call_helper and
+# snippets.py prefix the Lua helper's reply with "[OK]\n"), not as an MCP
+# error: an [ERR], [ERROR] or [BLOCKED] tag; one of the untagged failure
+# heads from get_events (core.py) or read_log (vision.py); or one of the
+# pinned code's no-answer or scene-file sentences (bridge.py deadline,
+# core.py ping, scene.py save check, the scene-filename lookups and the
+# scene-file read in hygiene.py, terrain.py and fields.py). Later lines are
+# never checked, because a successful read_log reply lists raw editor log
+# lines below its heading.
 RESULT_ERROR_TAGS = ("[ERR]", "[ERROR]", "[BLOCKED]")
 RESULT_OK_TAG = "[OK]"
 RESULT_FAIL_HEADS = (
@@ -56,7 +56,7 @@ RESULT_FAIL_HEADS = (
 )
 RESULT_NO_ANSWER = re.compile(r"^(?:No response within \d+s\.|Bridge not (?:responding|answering)\b"
                               r"|Could not get the scene filename from the editor\."
-                              r"|Scene file not found on disk: |Failed to parse map i3d: )", re.MULTILINE)
+                              r"|Scene file not found on disk: |Failed to parse map i3d: )")
 NONFINITE_ERR = "--args holds NaN or Infinity; JSON numbers must be finite"
 
 
@@ -147,9 +147,10 @@ async def _session(client: tuple, call: str | None, arguments: dict, report: dic
 def result_failed(text: str | None) -> bool:
     """True when the tool's text says it failed.
 
-    That is an upstream error tag or untagged failure head first (or right
-    after a leading ``[OK]`` line), or a line that opens with a no-answer
-    sentence.
+    The head (the text after leading whitespace and an optional leading
+    ``[OK]`` line) must open with an upstream error tag, an untagged
+    failure head, or a no-answer or scene-file sentence; later lines are
+    not checked.
     """
     if text is None:
         return False
@@ -160,7 +161,7 @@ def result_failed(text: str | None) -> bool:
     return (
         head.startswith(RESULT_ERROR_TAGS)
         or head.startswith(RESULT_FAIL_HEADS)
-        or RESULT_NO_ANSWER.search(text) is not None
+        or RESULT_NO_ANSWER.match(head) is not None
     )
 
 

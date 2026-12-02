@@ -395,6 +395,24 @@ class ProbeSession(unittest.TestCase):
                 report = self.call_text(text)
                 self.assertEqual((report["ok"], report["result_failed"]), (True, False), text)
 
+    def test_read_log_body_with_no_answer_lines_stays_ok(self) -> None:
+        """No-answer and scene-file sentences inside a read_log body or after a non-head line do not fail."""
+        lines = (
+            "Failed to parse map i3d: invalid token",
+            "No response within 120s. Is ge_mcp_poller.lua loaded?",
+            "Scene file not found on disk: maps/x.i3d",
+            "Bridge not responding (checked for 5s).",
+            "Bridge not answering; cannot verify a save.",
+            "Could not get the scene filename from the editor.",
+        )
+        heading = "3 error/warning line(s) in the log; showing last 3"
+        samples = ("\n".join((heading, *lines[:5])), "\n".join((heading, *lines)),
+                   *(f"[OK]\nlog:\n{line}" for line in lines))
+        for text in samples:
+            with self.subTest(text=text[:40]):
+                report = self.call_text(text)
+                self.assertEqual((report["ok"], report["result_failed"]), (True, False), text)
+
     def test_timeout_reported(self) -> None:
         """A session that hangs before the listing ends on the deadline."""
         client, _ = fake_client([], hang=True)
@@ -774,6 +792,20 @@ class Negative(Fixture):
     def test_main_returns_2_on_failure(self) -> None:
         """main exits 2 when check fails."""
         self.assertEqual(fetch.main(["check"], root=self.root, run=self.runner(head=OTHER)), 2)
+
+    def test_main_check_unreadable_pinned_file_exit_2(self) -> None:
+        """main check exits 2 with ge-mcp fetch: on stderr and no traceback or full path when a file is unreadable."""
+        target = self.checkout / "LICENSE"
+        err = io.StringIO()
+        denied = PermissionError(13, "Permission denied", str(target))
+        with mock.patch.object(pinlib, "sha256_file", side_effect=denied), contextlib.redirect_stderr(err):
+            rc = fetch.main(["check"], root=self.root, run=self.runner())
+        stderr = err.getvalue()
+        self.assertEqual(rc, 2)
+        self.assertTrue(stderr.startswith("ge-mcp fetch:"), stderr)
+        self.assertIn("LICENSE: cannot read: Permission denied", stderr)
+        self.assertNotIn("Traceback", stderr)
+        self.assertNotIn(str(self.checkout), stderr)
 
     def test_check_listing_flags(self) -> None:
         """Extra, missing, duplicate and not-read-only tools are each named."""

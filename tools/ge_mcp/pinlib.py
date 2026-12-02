@@ -54,14 +54,17 @@ def load_pin(path: Path) -> dict:
 
 
 def _check_file(checkout: Path, rel: str, want: dict) -> str:
-    """Return the sha256 of one pinned file after checking type and size."""
+    """Return the sha256 of one pinned file after checking type and size; wrap read OSErrors."""
     path = checkout / rel
-    if not path.is_file() or path.is_symlink():
-        raise PinError(f"{rel}: missing or not a regular file")
-    size = path.stat().st_size
-    if size != want.get("size"):
-        raise PinError(f"{rel}: size {size} != pinned {want.get('size')}")
-    got = sha256_file(path)
+    try:
+        if not path.is_file() or path.is_symlink():
+            raise PinError(f"{rel}: missing or not a regular file")
+        size = path.stat().st_size
+        if size != want.get("size"):
+            raise PinError(f"{rel}: size {size} != pinned {want.get('size')}")
+        got = sha256_file(path)
+    except OSError as exc:
+        raise PinError(f"{rel}: cannot read: {exc.strerror or type(exc).__name__}") from exc
     if got != want.get("sha256"):
         raise PinError(f"{rel}: sha256 {got} != pinned {want.get('sha256')}")
     return got

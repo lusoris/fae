@@ -17,9 +17,11 @@ chunk edges, masking edges).
 from __future__ import annotations
 
 import ast
+import contextlib
 import hashlib
 import importlib.util
 import inspect
+import io
 import json
 import math
 import os
@@ -652,6 +654,71 @@ class Negative(Fixture):
         with self.assertRaises(pinlib.PinError) as caught:
             pinlib.verify_tree(self.src, pin)
         self.assertIn("ge_mcp/tools", str(caught.exception))
+
+    def test_verify_tree_unreadable_file_is_pin_error(self) -> None:
+        """An OSError while checking a pinned file becomes a PinError with rel only, never the checkout path."""
+        checkout = write_tree(self.root / ".cache" / "ge-mcp", GROUPS)
+        pin = fixture_pin(checkout)
+        target = checkout / "LICENSE"
+        real_stat = pathlib.Path.stat
+
+        def deny_stat(self_path, *args, **kwargs):
+            """Raise PermissionError on the pinned LICENSE file only."""
+            if self_path == target:
+                raise PermissionError(13, "Permission denied", str(target))
+            return real_stat(self_path, *args, **kwargs)
+
+        patches = (
+            ("sha256", mock.patch.object(pinlib, "sha256_file",
+                                         side_effect=PermissionError(13, "Permission denied", str(target))),
+             "LICENSE: cannot read: Permission denied"),
+            ("no_strerror", mock.patch.object(pinlib, "sha256_file",
+                                              side_effect=PermissionError(f"leaked {target}")),
+             "LICENSE: cannot read: PermissionError"),
+            ("stat", mock.patch.object(pathlib.Path, "stat", deny_stat),
+             "LICENSE: cannot read: Permission denied"),
+        )
+        for label, patcher, want in patches:
+            with self.subTest(case=label):
+                with patcher, self.assertRaises(pinlib.PinError) as caught:
+                    pinlib.verify_tree(checkout, pin)
+                message = str(caught.exception)
+                self.assertEqual(message, want)
+                self.assertNotIn(str(checkout), message)
+                self.assertNotIn(str(self.home), message)
+                self.assertIsInstance(caught.exception.__cause__, PermissionError)
+
+    def test_main_unreadable_pinned_file_is_masked_refusal(self) -> None:
+        """launch.main handles an unreadable pinned file via its masked PinError refusal path, with no traceback."""
+        checkout = write_tree(self.root / ".cache" / "ge-mcp", GROUPS)
+        pin_path = self.base / "pin.json"
+        pin = fixture_pin(checkout)
+        pin_path.write_text(json.dumps(pin), encoding="utf-8")
+        target = checkout / "LICENSE"
+        env = {"FAE_GE_APPDATA": str(self.appdata), "FAE_GE_GAME_DIR": ""}
+        cases = (
+            (mock.patch.object(pinlib, "sha256_file", return_value="0" * 64),
+             f"ge-mcp launch: LICENSE: sha256 {'0' * 64} != pinned {pin['files']['LICENSE']['sha256']}\n"),
+            (mock.patch.object(pinlib, "sha256_file",
+                               side_effect=PermissionError(13, "Permission denied", str(target))),
+             "ge-mcp launch: LICENSE: cannot read: Permission denied\n"),
+            (mock.patch.object(pinlib, "sha256_file",
+                               side_effect=PermissionError(13, f"Permission denied at {target}", str(target))),
+             "ge-mcp launch: LICENSE: cannot read: Permission denied at ~/repo/.cache/ge-mcp/src/LICENSE\n"),
+        )
+        for patcher, want_err in cases:
+            with self.subTest(want=want_err[:40]):
+                out, err = io.StringIO(), io.StringIO()
+                with mock.patch.dict(os.environ, env, clear=False), \
+                        mock.patch.object(launch, "CHECKOUT", checkout), mock.patch.object(launch, "HERE", self.base), \
+                        mock.patch.object(launch, "ROOT", self.root), \
+                        mock.patch.object(launch.Path, "home", return_value=self.home), patcher, \
+                        contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    rc = launch.main()
+                stderr = err.getvalue()
+                self.assertEqual((rc, out.getvalue(), stderr), (2, "", want_err))
+                self.assertNotIn("Traceback", stderr)
+                self.assertNotIn(str(self.home), stderr)
 
     def test_load_pin_refuses_empty_and_invalid(self) -> None:
         """Empty, malformed, non-object and missing pins are refused."""
