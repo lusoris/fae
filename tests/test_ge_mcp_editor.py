@@ -1209,6 +1209,104 @@ class StatusStop(Fixture):
                     self.assertIn(editor.ARMED, got)
                     self.assertTrue(got.endswith(NEW_ARMED))
 
+    def test_status_long_line_head_marker_bounded(self) -> None:
+        """An overlong line with the marker > MAX_LINE bytes before its end reports a MAX_LINE window from the last marker."""
+        cap = 96
+        newer = NEW_ARMED + "z" * (cap + 45)
+        want = newer[:cap]
+        for chunk in (256, 64):
+            for suffix in ("\nunrelated line\n", ""):
+                with self.subTest(chunk=chunk, terminated=bool(suffix)):
+                    self.log.write_text(OLD_ARMED + "\n" + newer + suffix, encoding="utf-8")
+                    with mock.patch.object(editor, "CHUNK", chunk), mock.patch.object(editor, "MAX_CHUNKS", 2), \
+                            mock.patch.object(editor, "MAX_LINE", cap):
+                        rc, report = self.main(["status"], run=Units(active=True))
+                    got = report.get("last_armed")
+                    self.assertEqual(rc, 0)
+                    self.assertIsInstance(got, str)
+                    self.assertNotEqual(got, OLD_ARMED)
+                    self.assertTrue(got.startswith(editor.ARMED))
+                    self.assertLessEqual(len(got.encode("utf-8")), cap)
+                    self.assertEqual(got, want)
+        self.log.write_text(OLD_ARMED + "z" * (cap + 20) + newer + "\n", encoding="utf-8")
+        with mock.patch.object(editor, "CHUNK", 64), mock.patch.object(editor, "MAX_CHUNKS", 2), \
+                mock.patch.object(editor, "MAX_LINE", cap):
+            rc, report = self.main(["status"], run=Units(active=True))
+        self.assertEqual((rc, report.get("last_armed")), (0, want))
+
+    def test_status_split_marker_in_overlong_line(self) -> None:
+        """An overlong line whose armed marker straddles one or more CHUNK edges still updates last_armed."""
+        cap = 96
+        newer = NEW_ARMED + "z" * (cap + 45)
+        want = newer[:cap]
+        raw = (OLD_ARMED + "\n" + "p" * 2 + newer + "\nunrelated\n").encode("utf-8")
+        for offset in range(64, len(raw), 64):
+            self.assertNotIn(editor.ARMED.encode("utf-8"), raw[offset:offset + 64])
+        self.assertNotIn(editor.ARMED.encode("utf-8"), raw[:64].split(b"\n", 1)[1])
+        for chunk in (64, 8):
+            with self.subTest(chunk=chunk):
+                self.log.write_bytes(raw)
+                with mock.patch.object(editor, "CHUNK", chunk), mock.patch.object(editor, "MAX_CHUNKS", 2), \
+                        mock.patch.object(editor, "MAX_LINE", cap):
+                    rc, report = self.main(["status"], run=Units(active=True))
+                self.assertEqual((rc, report.get("last_armed")), (0, want))
+
+    def test_status_unarmed_long_line_keeps_previous_armed(self) -> None:
+        """Overlong unarmed lines after an armed line leave the older armed line reported."""
+        cap = 96
+        overlong_old = OLD_ARMED + "z" * (cap + 40)
+        cases = (
+            (OLD_ARMED + "\n" + "u" * 300 + "\n" + "v" * 300, OLD_ARMED),
+            (overlong_old + "\n" + "u" * 300 + "\n", overlong_old[:cap]),
+            ("u" * 300 + "\n" + "v" * 300, None),
+        )
+        for body, want in cases:
+            with self.subTest(want_none=want is None, old_len=len(want or "")):
+                self.log.write_text(body, encoding="utf-8")
+                with mock.patch.object(editor, "CHUNK", 64), mock.patch.object(editor, "MAX_CHUNKS", 2), \
+                        mock.patch.object(editor, "MAX_LINE", cap):
+                    rc, report = self.main(["status"], run=Units(active=True))
+                self.assertEqual((rc, report.get("last_armed")), (0, want))
+
+    def test_status_long_line_length_boundaries(self) -> None:
+        """An armed line of MAX_LINE bytes is kept whole; a marker at MAX_LINE + 1 from the end reports MAX_LINE bytes."""
+        cap = 96
+        for exact in ("a" * (cap - len(NEW_ARMED)) + NEW_ARMED, NEW_ARMED + "z" * (cap - len(NEW_ARMED))):
+            for eol in ("\n", "\r\n", ""):
+                with self.subTest(head=exact[0], eol=len(eol)):
+                    self.assertEqual(len(exact.encode("utf-8")), cap)
+                    self.log.write_bytes((OLD_ARMED + "\n" + exact + eol).encode("utf-8"))
+                    with mock.patch.object(editor, "CHUNK", 32), mock.patch.object(editor, "MAX_CHUNKS", 2), \
+                            mock.patch.object(editor, "MAX_LINE", cap):
+                        rc, report = self.main(["status"], run=Units(active=True))
+                    self.assertEqual((rc, report.get("last_armed")), (0, exact))
+        plus_one = NEW_ARMED + "z" * (cap - len(NEW_ARMED) + 1)
+        self.assertEqual(len(plus_one.encode("utf-8")), cap + 1)
+        self.log.write_text(OLD_ARMED + "\n" + "p" * 40 + plus_one + "\n", encoding="utf-8")
+        with mock.patch.object(editor, "CHUNK", 32), mock.patch.object(editor, "MAX_CHUNKS", 2), \
+                mock.patch.object(editor, "MAX_LINE", cap):
+            rc, report = self.main(["status"], run=Units(active=True))
+        self.assertEqual((rc, report.get("last_armed")), (0, plus_one[:cap]))
+
+    def test_status_long_line_window_drops_split_utf8(self) -> None:
+        """A multi-byte UTF-8 character cut at the end of the MAX_LINE marker window gives no replacement character."""
+        cap = 96
+        for char in ("é", "€", "\U0001f69c"):
+            width = len(char.encode("utf-8"))
+            for keep in range(1, width):
+                for pad in ("", "p" * 9):
+                    with self.subTest(char=ord(char), keep=keep, aligned=bool(pad)):
+                        stem = NEW_ARMED + "z" * (cap - len(NEW_ARMED) - keep)
+                        self.log.write_text(OLD_ARMED + "\n" + pad + stem + char * 20 + "\n", encoding="utf-8")
+                        with mock.patch.object(editor, "CHUNK", 32), mock.patch.object(editor, "MAX_CHUNKS", 2), \
+                                mock.patch.object(editor, "MAX_LINE", cap):
+                            rc, report = self.main(["status"], run=Units(active=True))
+                        got = report.get("last_armed")
+                        self.assertEqual(rc, 0)
+                        self.assertIsInstance(got, str)
+                        self.assertNotIn("\ufffd", got)
+                        self.assertEqual(got, stem)
+
     def test_status_reads_fstat_snapshot_only(self) -> None:
         """Bytes beyond the initial fstat size are ignored so status reads a bounded snapshot."""
         head = (OLD_ARMED + "\n").encode("utf-8")
