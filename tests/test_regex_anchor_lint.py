@@ -72,12 +72,17 @@ after closing the output file, using the last path from the validated output. It
 not interrupt a read or close in progress.
 The worker calls git ls-files with a temporary file for stdout and waits within the
 remaining budget before reading it. A nonzero Git exit status raises an error before
-the read. The worker reads from offset zero with at most MAX_TRACKED_OUTPUT_READS
-positional reads and at most MAX_TRACKED_OUTPUT_BYTES plus one byte. It rejects a
-read shorter than the bounded size observed before reading. Git can write more
-than the read byte bound before it exits. On an output I/O, path-output or wait-timeout
-error after Git starts, the worker attempts to kill it, then waits within the cleanup
-bound if the kill call returns.
+checking the output size, reading the output, or parsing paths. Starting at offset zero,
+the worker makes at most MAX_TRACKED_OUTPUT_READS positional reads and reads at most
+MAX_TRACKED_OUTPUT_BYTES plus one byte. It rejects a read shorter than the bounded size
+observed before reading. Git can write more than the read byte bound before it exits.
+A Git descendant that keeps the output descriptor can still change bytes in place before
+the read or write after the second size check, and enumeration rejects a difference between
+the sizes observed by the two checks.
+On OSError, ValueError or a wait timeout from waiting, getting the output descriptor,
+checking sizes, reading the output, or parsing paths, the worker attempts to kill Git,
+then waits within the cleanup bound if the kill call returns. Closing the output file
+is outside that handler.
 
 Oracle (Python stdlib re documentation): '$' matches the end of the string OR just before
 the newline at the end of the string in default single-line mode, so re.match(r"^a$", "a\n")
@@ -484,11 +489,14 @@ def tracked_python_paths(
             if status:
                 raise subprocess.CalledProcessError(status, command)
             fd = output.fileno()
-            size = min(os.fstat(fd).st_size, MAX_TRACKED_OUTPUT_BYTES + 1)
+            initial_size = os.fstat(fd).st_size
+            size = min(initial_size, MAX_TRACKED_OUTPUT_BYTES + 1)
             data = read_worker_bytes(fd, size, 0, max_reads=MAX_TRACKED_OUTPUT_READS)
             if len(data) != size:
                 raise ValueError("incomplete tracked Python path output")
             paths = read_tracked_paths(data)
+            if os.fstat(fd).st_size != initial_size:
+                raise ValueError("tracked Python path output changed size")
         except (OSError, ValueError, subprocess.TimeoutExpired):
             process.kill()
             process.wait(timeout=WORKER_REAP_SECONDS)
@@ -1417,6 +1425,85 @@ class GitCommandTests(unittest.TestCase):
             self.assertEqual(tracked_python_paths(ROOT, 10.0, clock=lambda: 0.0), ["a.py", "b.py"])
         self.assertEqual(reads.call_args_list, [mock.call(fd, len(payload), 0), mock.call(fd, len(first), len(first))])
 
+    def test_git_rejects_output_growth_before_first_read(self) -> None:
+        """An at-cap path passes unchanged and is refused after a one-byte or whole-path append."""
+        payload = b"a.py\0"
+        popen = subprocess.Popen
+        pread = os.pread
+        for suffix in (b"", b"x", b"b.py\0"):
+            with self.subTest(suffix=suffix), tempfile.TemporaryFile(buffering=0) as output:
+                fd = output.fileno()
+
+                def append_before_read(descriptor: int, size: int, offset: int) -> bytes:
+                    """Append the fixture suffix at the original end before the positional read."""
+                    if suffix:
+                        self.assertEqual(os.pwrite(descriptor, suffix, len(payload)), len(suffix))
+                    return pread(descriptor, size, offset)
+
+                with (
+                    self.fake_git(r"printf 'a.py\000'") as root,
+                    mock.patch.dict(globals(), {"MAX_TRACKED_OUTPUT_BYTES": len(payload)}),
+                    mock.patch.object(tempfile, "TemporaryFile", return_value=output),
+                    mock.patch.object(os, "pread", side_effect=append_before_read) as reads,
+                    mock.patch.object(popen, "wait", autospec=True, side_effect=popen.wait) as waits,
+                    mock.patch.object(popen, "kill", autospec=True, side_effect=popen.kill) as kills,
+                ):
+                    if suffix:
+                        with self.assertRaises(ValueError) as ctx:
+                            tracked_python_paths(root, 10.0, clock=lambda: 0.0)
+                        self.assertEqual(str(ctx.exception), "tracked Python path output changed size")
+                    else:
+                        self.assertEqual(tracked_python_paths(root, 10.0, clock=lambda: 0.0), ["a.py"])
+
+                process = waits.call_args_list[0].args[0]
+                self.assertEqual(process.returncode, 0)
+                self.assertEqual(reads.call_args_list, [mock.call(fd, len(payload), 0)])
+                expected_waits = [mock.call(process, timeout=10.0)]
+                if suffix:
+                    expected_waits.append(mock.call(process, timeout=WORKER_REAP_SECONDS))
+                    kills.assert_called_once_with(process)
+                else:
+                    kills.assert_not_called()
+                self.assertEqual(waits.call_args_list, expected_waits)
+
+    def test_git_compares_raw_output_sizes(self) -> None:
+        """With the parser stubbed, compare raw sizes even where the read bound truncates output."""
+        pread = os.pread
+        for payload, suffix in ((b"a.py\0x", b"y"), (b"a.py\0xy", b"")):
+            with self.subTest(payload=payload, suffix=suffix), tempfile.TemporaryFile(buffering=0) as output:
+                self.assertEqual(output.write(payload), len(payload))
+                process = mock.Mock()
+                process.wait.return_value = 0
+                read_paths = mock.Mock(return_value=["a.py"])
+
+                def append_before_read(fd: int, size: int, offset: int) -> bytes:
+                    """Append the fixture suffix without moving the read offset."""
+                    self.assertEqual(os.pwrite(fd, suffix, len(payload)), len(suffix))
+                    return pread(fd, size, offset)
+
+                with (
+                    mock.patch.dict(globals(), {"MAX_TRACKED_OUTPUT_BYTES": 5, "read_tracked_paths": read_paths}),
+                    mock.patch.object(tempfile, "TemporaryFile", return_value=output),
+                    mock.patch.object(subprocess, "Popen", return_value=process),
+                    mock.patch.object(os, "pread", side_effect=append_before_read),
+                ):
+                    if suffix:
+                        with self.assertRaises(ValueError) as ctx:
+                            tracked_python_paths(ROOT, 10.0, clock=lambda: 0.0)
+                        self.assertEqual(str(ctx.exception), "tracked Python path output changed size")
+                    else:
+                        self.assertEqual(tracked_python_paths(ROOT, 10.0, clock=lambda: 0.0), ["a.py"])
+                read_paths.assert_called_once_with(b"a.py\0x")
+
+    def test_git_output_byte_cap_boundary(self) -> None:
+        """A complete path at five bytes passes and a second path already in the file exceeds the cap."""
+        with mock.patch.dict(globals(), {"MAX_TRACKED_OUTPUT_BYTES": 5}):
+            with self.fake_git(r"printf 'a.py\000'") as root:
+                self.assertEqual(tracked_python_paths(root, 10.0, clock=lambda: 0.0), ["a.py"])
+            with self.fake_git(r"printf 'a.py\000b.py\000'") as root, self.assertRaises(ValueError) as ctx:
+                tracked_python_paths(root, 10.0, clock=lambda: 0.0)
+        self.assertEqual(str(ctx.exception), "tracked Python path output exceeds 5 bytes")
+
     def test_git_short_reads_cannot_return_a_complete_prefix_at_the_read_cap(self) -> None:
         """A complete first path cannot pass when the read cap leaves a second path unread."""
         payload = b"a.py\0b.py\0"
@@ -1444,17 +1531,24 @@ class GitCommandTests(unittest.TestCase):
         self.assertEqual(reads.call_args_list, [mock.call(fd, len(payload) - i, i) for i in range(read_cap)])
 
     def test_git_rejects_output_from_nonzero_exit(self) -> None:
-        """Exit status three rejects otherwise valid Git output before parsing."""
+        """Exit status three rejects otherwise valid Git output before stat, read, or parse."""
         read_paths = mock.Mock(wraps=read_tracked_paths)
+        output = self.enterContext(tempfile.TemporaryFile())
+        fd = output.fileno()
         with (
             self.fake_git(r"printf 'a.py\000'; exit 3") as root,
             mock.patch.dict(globals(), {"read_tracked_paths": read_paths}),
+            mock.patch.object(tempfile, "TemporaryFile", return_value=output),
+            mock.patch.object(os, "fstat", wraps=os.fstat) as stats,
+            mock.patch.object(os, "pread", wraps=os.pread) as reads,
             self.assertRaises(subprocess.CalledProcessError) as ctx,
         ):
             tracked_python_paths(root, time.monotonic() + SCAN_DEADLINE_SECONDS)
         read_paths.assert_not_called()
         self.assertEqual(ctx.exception.returncode, 3)
         self.assertEqual(ctx.exception.cmd, ["git", "ls-files", "-z", "--deduplicate"])
+        self.assertEqual([call for call in stats.call_args_list if call.args[0] == fd], [])
+        self.assertEqual([call for call in reads.call_args_list if call.args[0] == fd], [])
 
 
 class ScanWorkerSupportTests(unittest.TestCase):
