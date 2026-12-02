@@ -725,20 +725,50 @@ class SecretsWorkflowTests(unittest.TestCase):
         )
         swapped = base.replace(scope_block + "\n" + scan_block, scan_block + "\n" + scope_block)
         self.assertNotEqual(swapped, base)
+        scope_fault = "scope step must run test_secret_scope.py with FAE_REQUIRE_GITLEAKS: '1'"
+        checkout_fault = "checkout step must set fetch-depth: 0 and persist-credentials: false"
+        install_fault = "install step must fetch v8.30.1 archive and checksums, verify sha256sum -c and set PATH"
         mutations = (
-            ("missing_scope_step", base.replace(scope_block, "")),
-            ("disabled_require_env", base.replace("FAE_REQUIRE_GITLEAKS: '1'", "FAE_REQUIRE_GITLEAKS: '0'")),
-            ("shallow_checkout", base.replace("fetch-depth: 0", "fetch-depth: 1")),
-            ("persisted_credentials", base.replace("persist-credentials: false", "persist-credentials: true")),
-            ("missing_sha256sum", base.replace("sha256sum -c", "true")),
-            ("scan_before_scope", swapped),
+            ("missing_scope_step", base.replace(scope_block, ""), scope_fault),
+            ("disabled_require_env", base.replace("FAE_REQUIRE_GITLEAKS: '1'", "FAE_REQUIRE_GITLEAKS: '0'"),
+             scope_fault),
+            ("shallow_checkout", base.replace("fetch-depth: 0", "fetch-depth: 1"), checkout_fault),
+            ("persisted_credentials", base.replace("persist-credentials: false", "persist-credentials: true"),
+             checkout_fault),
+            ("missing_sha256sum", base.replace("sha256sum -c", "true"), install_fault),
+            ("scan_before_scope", swapped, "step order must be checkout < install < scope < scan, got (1, 2, 4, 3)"),
         )
-        for label, mutated in mutations:
+        for label, mutated, token in mutations:
             with self.subTest(case=label):
-                self.assertTrue(secrets_workflow_faults(mutated, branches))
+                self.assertNotEqual(mutated, base)
+                faults = secrets_workflow_faults(mutated, branches)
+                self.assertEqual(len(faults), 1, faults)
+                self.assertTrue(any(token in fault for fault in faults), faults)
         steps = workflow_steps(base.splitlines())
         self.assertEqual(len(steps), 5)
-        self.assertTrue(secrets_step_faults([steps[0], steps[1], steps[3], steps[2], steps[4]]))
+        self.assertEqual(
+            secrets_step_faults([steps[0], steps[1], steps[3], steps[2], steps[4]]),
+            ["secrets.yml: step order must be checkout < install < scope < scan, got (1, 3, 2, 4)"],
+        )
+
+    def test_secrets_workflow_refuses_missing_or_malformed_archive_sha256(self) -> None:
+        """Install step copies with the archive sha256 removed, 63-hex or 65-hex each give one 64-hex sha256 fault."""
+        branches = ["main", "lts-*"]
+        base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
+        steps = workflow_steps(base.splitlines())
+        self.assertEqual(step_index(steps, "gitleaks_8.30.1_linux_x64.tar.gz"), 2)
+        digest = HEX64_VALUE.search(steps[2]).group(0)
+        self.assertEqual(base.count(digest), 1)
+        expected = ["secrets.yml: install step must carry the expected 64-hex archive sha256"]
+        for label, replacement in (
+            ("digest_removed", ""),
+            ("boundary_63_hex", digest[:-1]),
+            ("boundary_65_hex", digest + "0"),
+        ):
+            with self.subTest(case=label):
+                planted = base.replace(digest, replacement, 1)
+                self.assertNotEqual(planted, base)
+                self.assertEqual(secrets_workflow_faults(planted, branches), expected)
 
     def test_secrets_workflow_refuses_draft_and_runner_regressions(self) -> None:
         """Planted copies missing the stop step, exit 1, non-draft guards or ubuntu-26.04, or misordered, fail."""
@@ -790,7 +820,6 @@ class SecretsWorkflowTests(unittest.TestCase):
         self.assertIn("steps[0]", inverted_faults[0])
 
         dup_stop_if = base.replace("        shell: bash\n", "        if: false\n        shell: bash\n", 1)
-        self.assertTrue(secrets_workflow_faults(dup_stop_if, branches))
         dup_later_if = base.replace(
             "      - name: Scan git history with gitleaks\n"
             "        if: github.event.pull_request.draft != true\n",
@@ -799,10 +828,19 @@ class SecretsWorkflowTests(unittest.TestCase):
             "        if: always()\n",
             1,
         )
-        self.assertTrue(secrets_workflow_faults(dup_later_if, branches))
         commented_exit = base.replace("          exit 1\n", "          # exit 1\n", 1)
-        self.assertTrue(secrets_workflow_faults(commented_exit, branches))
-        self.assertTrue(draft_step_faults([]))
+        stop_token = "steps[0] must be 'Stop on a draft pull request'"
+        for label, mutated, token in (
+            ("dup_stop_if", dup_stop_if, stop_token),
+            ("dup_later_if", dup_later_if, "steps[4] must carry"),
+            ("commented_exit", commented_exit, stop_token),
+        ):
+            with self.subTest(case=label):
+                self.assertNotEqual(mutated, base)
+                faults = secrets_workflow_faults(mutated, branches)
+                self.assertEqual(len(faults), 1, faults)
+                self.assertTrue(any(token in fault for fault in faults), faults)
+        self.assertEqual(draft_step_faults([]), ["secrets.yml: missing draft pull request stop step at steps[0]"])
         with self.assertRaises(ValueError):
             draft_step_faults(["      - name: x"] * (MAX_KEYS + 1))
 
