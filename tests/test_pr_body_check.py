@@ -14,6 +14,7 @@ import io
 import json
 import os
 import pathlib
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -1408,6 +1409,14 @@ class Boundary(unittest.TestCase):
         )
 
 
+def pin_int_digit_limit(case: unittest.TestCase, limit: int) -> None:
+    """Pin CPython's int-to-str digit limit for `case` and restore it on cleanup."""
+    if not hasattr(sys, "set_int_max_str_digits"):
+        return
+    case.addCleanup(sys.set_int_max_str_digits, sys.get_int_max_str_digits())
+    sys.set_int_max_str_digits(limit)
+
+
 class EventCLI(unittest.TestCase):
     """Exercise JSON input and the expected-head check through the CLI."""
 
@@ -1464,25 +1473,40 @@ class EventCLI(unittest.TestCase):
             run_event(over_limit), (2, "", "pr-body: body is 65537 bytes, limit is 65536\n")
         )
 
-    def test_json_integer_body_at_and_above_digit_limit(self) -> None:
-        """An oversized integer is invalid JSON while a 4300-digit one fails the type check."""
-        digits = "1" * 4300
-        with self.assertRaises(ValueError) as limit_error:
-            int(digits + "1")
+    def test_json_integer_body_at_digit_limit(self) -> None:
+        """A 4300-digit integer body parses as JSON and fails the pull_request.body type check."""
+        pin_int_digit_limit(self, 4300)
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / "event.json"
-            for number, message in (
-                (digits + "1", f"invalid JSON ({limit_error.exception})"),
-                (digits, "pull_request.body must be a string or null"),
-            ):
-                with self.subTest(digits=len(number)):
-                    path.write_text(
-                        f'{{"pull_request": {{"body": {number}, "head": {{"sha": "{HEAD}"}}}}}}',
-                        encoding="utf-8",
-                    )
-                    self.assertEqual(
-                        run_cli(["--event", str(path)]), (2, "", f"pr-body: {path}: {message}\n")
-                    )
+            path.write_text(
+                f'{{"pull_request": {{"body": {"1" * 4300}, "head": {{"sha": "{HEAD}"}}}}}}',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                run_cli(["--event", str(path)]),
+                (2, "", f"pr-body: {path}: pull_request.body must be a string or null\n"),
+            )
+
+    @unittest.skipUnless(
+        hasattr(sys, "set_int_max_str_digits"),
+        "requires CPython 3.10.7 / 3.11 int_max_str_digits limit",
+    )
+    def test_json_integer_body_above_digit_limit(self) -> None:
+        """A 4301-digit integer body exceeds the pinned 4300-digit limit as invalid JSON."""
+        pin_int_digit_limit(self, 4300)
+        with self.assertRaises(ValueError) as limit_error:
+            int("1" * 4301)
+        message = str(limit_error.exception)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "event.json"
+            path.write_text(
+                f'{{"pull_request": {{"body": {"1" * 4301}, "head": {{"sha": "{HEAD}"}}}}}}',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                run_cli(["--event", str(path)]),
+                (2, "", f"pr-body: {path}: invalid JSON ({message})\n"),
+            )
 
 
 class BlockStructure(unittest.TestCase):
