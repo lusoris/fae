@@ -13,7 +13,6 @@ import stat
 import subprocess
 import tarfile
 import tempfile
-import threading
 import unittest
 import urllib.error
 import zipfile
@@ -141,52 +140,58 @@ class ActionlintArchiveTest(unittest.TestCase):
         self.assertFalse(self.path.exists())
 
     def test_overall_download_deadline_covers_a_stalled_open(self) -> None:
-        """A stalled urlopen cannot extend the caller deadline or write the cache later."""
-        proceed, started, finished = threading.Event(), threading.Event(), threading.Event()
-        caller = threading.current_thread()
+        """Expire a pending worker and replay its successful response without writing the cache."""
         deadline = 0.25
-        deadline_started = False
-
-        def clock() -> float:
-            """Hold virtual time at zero until urlopen starts, then advance to the deadline."""
-            nonlocal deadline_started
-            if threading.current_thread() is caller:
-                if deadline_started:
-                    self.assertTrue(started.wait(timeout=2), "urlopen never entered the stub")
-                deadline_started = True
-            return deadline if started.is_set() else 0.0
-
-        def stalled_open(url: str, timeout: float) -> io.BytesIO:
-            """Hold the network operation past the caller's deadline."""
-            del url, timeout
-            started.set()
-            if not proceed.wait(timeout=60):
-                raise AssertionError("the caller did not release stalled urlopen")
-            finished.set()
-            return io.BytesIO(b"")
-
+        clock = mock.Mock(return_value=0.0)
+        pending = []
+        data = b"late response with a valid digest"
+        expected = hashlib.sha256(data).hexdigest()
         result = mock.Mock(wraps=gate.Future())
+        slot = mock.Mock(wraps=gate.threading.BoundedSemaphore(1))
+
+        class DeferredThread:
+            """Hold one worker for the test to replay after the caller returns."""
+
+            def __init__(self, *, target, args, daemon):
+                """Capture the requested daemon worker's callback and arguments."""
+                assert daemon
+                self.target = target
+                self.args = args
+
+            def start(self):
+                """Record the pending worker and advance the caller's clock to the deadline."""
+                pending.append((self.target, self.args))
+                clock.return_value = deadline
+
         with (mock.patch.object(gate, "DOWNLOAD_DEADLINE_S", deadline),
-              mock.patch.object(gate, "monotonic", side_effect=clock),
-              mock.patch.object(gate.urllib.request, "urlopen", side_effect=stalled_open),
+              mock.patch.object(gate, "monotonic", clock),
+              mock.patch.object(gate, "_DOWNLOAD_SLOT", slot),
+              mock.patch.object(gate.threading, "Thread", DeferredThread),
+              mock.patch.object(gate.threading.Event, "wait", side_effect=AssertionError("unexpected wait")) as wait,
               mock.patch.object(gate, "Future", return_value=result),
-              mock.patch.object(proceed, "wait", wraps=proceed.wait) as wait_for_release):
-            try:
-                with self.assertRaises(gate.ActionlintUnavailable) as raised:
-                    gate._verified_archive(self.path, self.digest)
-                self.assertEqual(str(raised.exception),
-                                 f"actionlint 1.7.12 archive {self.path.name}: download deadline exceeded; "
-                                 f"connect once to fetch actionlint 1.7.12 into {self.path}")
-                self.assertTrue(started.is_set())
-                self.assertFalse(finished.is_set())
-                result.result.assert_called_once_with(timeout=0.0)
-            finally:
-                proceed.set()
-                self.assertTrue(gate._DOWNLOAD_SLOT.acquire(timeout=2))
-                gate._DOWNLOAD_SLOT.release()
-            wait_for_release.assert_called_once_with(timeout=60)
-            self.assertTrue(finished.is_set())
-        self.assertFalse(self.path.exists())
+              mock.patch.object(gate.urllib.request, "urlopen", return_value=io.BytesIO(data)) as urlopen,
+              mock.patch.object(gate, "_store_archive", wraps=gate._store_archive) as store):
+            with self.assertRaises(gate.ActionlintUnavailable) as raised:
+                gate._verified_archive(self.path, expected)
+            self.assertEqual(str(raised.exception),
+                             f"actionlint 1.7.12 archive {self.path.name}: download deadline exceeded; "
+                             f"connect once to fetch actionlint 1.7.12 into {self.path}")
+            result.result.assert_called_once_with(timeout=0.0)
+            self.assertFalse(result.done())
+            self.assertFalse(self.path.exists())
+            urlopen.assert_not_called()
+            slot.release.assert_not_called()
+
+            # Replay a successful worker result arriving after the caller has failed.
+            clock.return_value = 0.0
+            ((target, args),) = pending
+            target(*args)
+            urlopen.assert_called_once_with(f"{gate.RELEASE_URL}/{self.path.name}", timeout=deadline)
+            self.assertEqual(result.result(timeout=0.0), data)
+            slot.release.assert_called_once_with()
+            store.assert_not_called()
+            wait.assert_not_called()
+            self.assertFalse(self.path.exists())
 
     def test_offline_download_reports_the_archive_reason_and_fix(self) -> None:
         """Treat an unreachable release server as a named failure."""
@@ -270,7 +275,7 @@ class ActionlintGrammarTest(unittest.TestCase):
         ), [refused, missing])
         self.assertEqual(oracle.required_workflow_faults(
             {"pr.yml": caller, "missing.yml": callee}, ["main"], ["inner"],
-        ), ["missing.yml:1: on.workflow_call: trigger is outside the required-workflow allow-list",
+        ), ["missing.yml:1: on: trigger workflow_call is outside the required-workflow allow-list",
              "missing.yml: write the triggers as a mapping under on:", "required checks no workflow holds: inner"])
         self.assertEqual(oracle.required_workflow_faults(
             {"pr.yml": caller, "missing.yml": callee}, ["main"], [],
@@ -323,7 +328,7 @@ class ActionlintGrammarTest(unittest.TestCase):
         """Reject workflow_call beside pull_request while retaining the PR filter diagnostic."""
         source = (PR_WORKFLOW + REUSE_JOB).replace(oracle.TYPES, "  workflow_call:")
         self.assertEqual(oracle.required_workflow_faults({"pr.yml": source}, ["main"], ["REUSE lint"]), [
-            "pr.yml:3: on.workflow_call: trigger is outside the required-workflow allow-list",
+            "pr.yml:3: on.workflow_call: trigger workflow_call is outside the required-workflow allow-list",
             f"pr.yml: {oracle.UNTYPED}",
             "required checks no workflow holds: REUSE lint",
         ])
@@ -337,15 +342,29 @@ class ActionlintGrammarTest(unittest.TestCase):
                 self.assertEqual(oracle.required_workflow_faults({filename: scheduled}, ["main"], contexts), [])
         dispatched = (PR_WORKFLOW + REUSE_JOB).replace("concurrency:", "  workflow_dispatch:\nconcurrency:")
         self.assertEqual(oracle.required_workflow_faults({"pr.yml": dispatched}, ["main"], contexts), [
-            "pr.yml:4: on.workflow_dispatch: trigger is outside the required-workflow allow-list",
+            "pr.yml:4: on.workflow_dispatch: trigger workflow_dispatch is outside the required-workflow allow-list",
             "required checks no workflow holds: REUSE lint",
         ])
+
+    def test_required_trigger_fault_names_the_scalar_or_sequence_entry(self) -> None:
+        """Use the traversed YAML path and retain the event name for nonmapping triggers."""
+        jobs = f"concurrency: '{oracle.K}'\njobs:\n" + REUSE_JOB
+        for trigger, location in (("[pull_request, workflow_dispatch]", "on[1]"), ("workflow_dispatch", "on")):
+            with self.subTest(trigger=trigger):
+                source = f"on: {trigger}\n" + jobs
+                self.assertEqual(oracle.required_workflow_faults({"pr.yml": source}, ["main"], ["REUSE lint"]), [
+                    f"pr.yml:1: {location}: trigger workflow_dispatch is outside the required-workflow allow-list",
+                    "pr.yml: write the triggers as a mapping under on:",
+                    "required checks no workflow holds: REUSE lint",
+                ])
 
     def test_required_workflow_refuses_explicit_yaml_tags(self) -> None:
         """Locate scalar tags even when actionlint validates the underlying scalar text."""
         for old, new, position in (
             ("runs-on: ubuntu-latest", "runs-on: !!null ubuntu-latest", "8: jobs.reuse.runs-on"),
             ("run: echo ok", "run: !!str echo ok", "9: jobs.reuse.steps[0].run"),
+            ("run: echo ok", "run: !!int echo", "9: jobs.reuse.steps[0].run"),
+            ("run: echo ok", "run: !!float x", "9: jobs.reuse.steps[0].run"),
             ("name: REUSE lint", "name: ! REUSE lint", "7: jobs.reuse.name"),
             ("[{run: echo ok}]", "!!seq [{run: echo ok}]", "9: jobs.reuse.steps"),
             ("run: echo ok", "!!str run: echo ok", "9: jobs.reuse.steps[0].run"),
@@ -363,22 +382,44 @@ class ActionlintGrammarTest(unittest.TestCase):
         self.assertEqual(oracle.required_workflow_faults({"pr.yml": optional}, ["main"], []), [
             "pr.yml: invalid YAML: explicit non-specific tag ! is unsupported at line 7",
         ])
+
+    def test_optional_workflow_reports_strict_tag_fault_with_one_load_per_file(self) -> None:
+        """Reuse the first tag diagnostic and load a valid optional peer only once as well."""
         optional_unknown = PR_WORKFLOW + REUSE_JOB.replace("run: echo ok", "run: !local echo ok")
-        self.assertEqual(oracle.required_workflow_faults({"pr.yml": optional_unknown}, ["main"], []), [
-            "pr.yml: invalid YAML: unsupported YAML tag '!local'",
-        ])
+        optional_valid = PR_WORKFLOW + REUSE_JOB.replace("run: echo ok", "run: !!str echo ok")
+        with mock.patch.object(oracle, "load_unique_yaml", wraps=oracle.load_unique_yaml) as load:
+            self.assertEqual(oracle.required_workflow_faults(
+                {"pr.yml": optional_unknown, "valid.yml": optional_valid}, ["main"], [],
+            ), ["pr.yml: invalid YAML: unsupported YAML tag '!local'"])
+        self.assertEqual([call.args for call in load.call_args_list], [(optional_unknown,), (optional_valid,)])
 
     def test_required_workflow_accepts_only_remote_step_actions(self) -> None:
-        """Refuse unresolved local metadata and Docker actions while accepting a remote subpath."""
-        for step in ("uses: ./.github/actions/check, with: {typo: x}", "uses: docker://alpine:3"):
+        """Accept only SHA-pinned remote steps, including remote .github subpaths."""
+        sha = "0123456789abcdef" * 2 + "01234567"
+        invalid = {
+            "uses: ./.github/actions/check, with: {typo: x}": [],
+            "uses: docker://alpine:3": [],
+            'uses: "actions/checkout@${{\'v4\'}}"': [],
+            'uses: "actions/checkout@${{ github.ref }}"': [
+                'pr.yml:9:42: context "github" is not allowed here. no context is available here. see '
+                'https://docs.github.com/en/actions/learn-github-actions/contexts#context-availability '
+                'for more details [expression]',
+            ],
+            "uses: actions/checkout@v4": [],
+            f"uses: actions/checkout@{sha[:-1]}": [],
+        }
+        for step, lint_faults in invalid.items():
             with self.subTest(step=step):
                 source = PR_WORKFLOW + REUSE_JOB.replace("run: echo ok", step)
                 self.assertEqual(oracle.required_workflow_faults({"pr.yml": source}, ["main"], ["REUSE lint"]), [
+                    *lint_faults,
                     "pr.yml:9: jobs.reuse.steps[0].uses: only remote actions are in the required-workflow allow-list",
                     "required checks no workflow holds: REUSE lint",
                 ])
-        source = PR_WORKFLOW + REUSE_JOB.replace("run: echo ok", "uses: github/codeql-action/init@v4")
-        self.assertEqual(oracle.required_workflow_faults({"pr.yml": source}, ["main"], ["REUSE lint"]), [])
+        for action in ("actions/checkout", "github/codeql-action/init", "acme/tools/.github/actions/lint"):
+            with self.subTest(action=action):
+                source = PR_WORKFLOW + REUSE_JOB.replace("run: echo ok", f"uses: {action}@{sha}")
+                self.assertEqual(oracle.required_workflow_faults({"pr.yml": source}, ["main"], ["REUSE lint"]), [])
 
     def test_required_workflow_refuses_backslash_local_actions(self) -> None:
         """Refuse the backslash local spelling while retaining any lint finding."""
@@ -399,6 +440,25 @@ class ActionlintGrammarTest(unittest.TestCase):
             "pr.yml:6: jobs.reuse: only jobs with runs-on and steps are in the required-workflow allow-list",
             "required checks no workflow holds: REUSE lint",
         ])
+
+    def test_required_workflow_runner_must_be_a_literal_scalar_label(self) -> None:
+        """Refuse dynamic, structured and malformed runners while crediting literal labels."""
+        for runner, valid in (
+            ("${{ fromJSON(toJSON(null)) }}", False),
+            ("[ubuntu-latest]", False),
+            ("{group: g}", False),
+            ('"${{ \'ubuntu-latest\' }}"', False),
+            ('".ubuntu-latest"', False),
+            ('"ubuntu-latest\\n"', False),
+            ("ubuntu-26.04", True),
+            ('"ubuntu-latest"', True),
+        ):
+            with self.subTest(runner=runner), mock.patch.object(oracle, "_staged_workflow_findings", return_value={}):
+                source = PR_WORKFLOW + REUSE_JOB.replace("ubuntu-latest", runner)
+                self.assertEqual(oracle.required_workflow_faults({"pr.yml": source}, ["main"], ["REUSE lint"]), [
+                    "pr.yml:8: jobs.reuse.runs-on: only a literal runner label is in the required-workflow allow-list",
+                    "required checks no workflow holds: REUSE lint",
+                ] if not valid else [])
 
     def test_required_workflow_refuses_an_unsupported_sibling_matrix(self) -> None:
         """Withhold credit even when the required job has no matrix of its own."""

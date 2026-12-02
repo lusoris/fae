@@ -46,11 +46,13 @@ must also pass a closed allow-list. The policy checks these candidates even
 when actionlint reports a finding, so each caller gets its own policy fault.
 Triggers may be `pull_request`, `push`, `merge_group` or `schedule` (the
 live `codeql.yml` schedules its analysis).
-Every job must run steps on `runs-on`, with no job-level `uses`. A step
-`uses` must be a remote `owner/repo[/path]@ref` action. Matrices must follow
-the literal limits above. Explicit YAML tags, including `!`, are refused
-using parser events and source marks. A refused shape removes the entire
-workflow's required credit and leaves its other diagnostics in place.
+Every job must run steps on an untagged literal `runs-on` scalar label fully matching
+`[A-Za-z0-9][A-Za-z0-9._-]*`, with no job-level `uses`. A step `uses` must
+be a scalar fully matching `PINNED` from `test_workflow_pins`, a remote
+`owner/repo[/path]` at a 40-character lowercase hexadecimal commit SHA.
+Matrices must follow the literal limits above. Explicit YAML tags, including
+`!`, are refused using parser events and source marks. A refused shape removes
+the entire workflow's required credit and leaves its other diagnostics in place.
 A pull request that needs a refused shape must add it to the allow-list
 and include tests that pin how GitHub and actionlint treat it.
 """
@@ -64,25 +66,27 @@ import pathlib
 import re
 import tempfile
 import unittest
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from functools import partial
 from unittest import mock
 
 try:
     from actionlint_gate import lint_workflows
     from bounded_read import read_text_within
-    from unique_yaml import MAX_DEPTH, MAX_NODES, DuplicateKeyError, YamlSource, YAMLError, load_unique_yaml, yaml
+    from unique_yaml import (MAX_DEPTH, MAX_NODES, DuplicateKeyError, YamlSource, YAMLError,
+                             construct_strict_yaml, load_unique_yaml, yaml)
 except ModuleNotFoundError:  # pragma: no cover
     from tests.actionlint_gate import lint_workflows  # type: ignore[no-redef]
     from tests.bounded_read import read_text_within  # type: ignore[no-redef]
     from tests.unique_yaml import (  # type: ignore[no-redef]
-        MAX_DEPTH, MAX_NODES, DuplicateKeyError, YamlSource, YAMLError, load_unique_yaml, yaml,
+        MAX_DEPTH, MAX_NODES, DuplicateKeyError, YamlSource, YAMLError, construct_strict_yaml, load_unique_yaml, yaml,
     )
 
 try:
-    from test_workflow_pins import MAX_FILES, MAX_LINES, ROOT, SEGMENT, WORKFLOWS, workflow_files
+    from test_workflow_pins import MAX_FILES, MAX_LINES, PINNED, ROOT, WORKFLOWS, workflow_files
 except ModuleNotFoundError:  # pragma: no cover
     from tests.test_workflow_pins import (  # type: ignore[no-redef]
-        MAX_FILES, MAX_LINES, ROOT, SEGMENT, WORKFLOWS, workflow_files,
+        MAX_FILES, MAX_LINES, PINNED, ROOT, WORKFLOWS, workflow_files,
     )
 
 RULESET = ROOT / ".github" / "rulesets" / "main.json"
@@ -96,7 +100,7 @@ GROUP_TEMPLATE_FAULT = f"concurrency group must use {GROUP_TEMPLATE}"
 IDENTIFIER = r"[A-Za-z_][A-Za-z0-9_-]*"
 JOB_ID = re.compile(IDENTIFIER)
 MATRIX_REF = re.compile(rf"matrix\.({IDENTIFIER})", re.IGNORECASE | re.ASCII)
-REMOTE_ACTION = re.compile(rf"{SEGMENT}/{SEGMENT}(?:/{SEGMENT})*@[^\s@\\]+")
+RUNNER_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 ALLOWED_TRIGGERS = frozenset({"pull_request", "push", "merge_group", "schedule"})
 OUTSIDE_ALLOW_LIST = "outside the required-workflow allow-list"
 MAX_MATRIX_JOBS = 256
@@ -331,14 +335,10 @@ def job_patterns(document: object) -> list[re.Pattern[str]]:
     return patterns
 
 
-def _parse_workflow(text: str, name: str, source: YamlSource | None = None) -> tuple[object, list[str]]:
-    """Parse bounded workflow text and turn parser failures into one named diagnostic."""
-    line_count = len(text.splitlines())
-    if line_count > MAX_LINES:
-        return None, [f"{name}: {line_count} lines, more than the bound of {MAX_LINES}"]
+def _workflow_yaml(load: Callable[[], object], name: str) -> tuple[object, list[str]]:
+    """Return the decoded document or a named YAML diagnostic."""
     try:
-        document = load_unique_yaml(text) if source is None else load_unique_yaml(text, source=source)
-        return document, []
+        return load(), []
     except DuplicateKeyError as error:
         return None, [f"{name}: {WORKFLOW_LAYOUT}: {error.problem}"]
     except RecursionError:
@@ -347,6 +347,15 @@ def _parse_workflow(text: str, name: str, source: YamlSource | None = None) -> t
         # PyYAML's scalar constructors can raise built-in exceptions for invalid explicit tags.
         reason = getattr(error, "problem", None) or str(error)
         return None, [f"{name}: invalid YAML: {reason}"]
+
+
+def _parse_workflow(text: str, name: str, source: YamlSource | None = None) -> tuple[object, list[str]]:
+    """Parse workflow text within the line limit and optionally retain its source marks."""
+    line_count = len(text.splitlines())
+    if line_count > MAX_LINES:
+        return None, [f"{name}: {line_count} lines, more than the bound of {MAX_LINES}"]
+    load = partial(load_unique_yaml, text) if source is None else partial(load_unique_yaml, text, source=source)
+    return _workflow_yaml(load, name)
 
 
 def _uncovered_branches(branches: list[str], patterns: set[str]) -> list[str]:
@@ -551,13 +560,18 @@ def _trigger_shape_fault(filename: str, path: tuple, key: yaml.Node | None, node
         return None  # Actionlint reports a malformed event list.
     if trigger in ALLOWED_TRIGGERS:
         return None
-    return _shape_fault(filename, ("on", trigger), mark, f"trigger is {OUTSIDE_ALLOW_LIST}")
+    return _shape_fault(filename, path, mark, f"trigger {trigger} is {OUTSIDE_ALLOW_LIST}")
+
+
+def _scalar_matches(node: yaml.Node, pattern: re.Pattern[str]) -> bool:
+    """Require a scalar YAML node whose entire value matches the pattern."""
+    return isinstance(node, yaml.ScalarNode) and pattern.fullmatch(node.value) is not None
 
 
 def _required_node_fault(
     filename: str, path: tuple, key: yaml.Node | None, node: yaml.Node, document: dict
 ) -> str | None:
-    """Check trigger, job, step action and matrix shapes at their marked locations."""
+    """Check trigger, job, runner, step action and matrix shapes at their marked locations."""
     mark = key or node
     match path:
         case ("on",) | ("on", _):
@@ -568,8 +582,11 @@ def _required_node_fault(
                 return _shape_fault(filename, path, mark, "only jobs with runs-on and steps are in the required-workflow allow-list")
         case ("jobs", _, "uses"):
             return _shape_fault(filename, path, mark, f"reusable workflow calls are {OUTSIDE_ALLOW_LIST}")
+        case ("jobs", _, "runs-on"):
+            if not _scalar_matches(node, RUNNER_LABEL):
+                return _shape_fault(filename, path, mark, "only a literal runner label is in the required-workflow allow-list")
         case ("jobs", _, "steps", int(), "uses"):
-            if not isinstance(node, yaml.ScalarNode) or REMOTE_ACTION.fullmatch(node.value) is None:
+            if not _scalar_matches(node, PINNED):
                 return _shape_fault(filename, path, mark, "only remote actions are in the required-workflow allow-list")
         case ("jobs", job_id, "strategy", "matrix"):
             try:
@@ -600,6 +617,36 @@ def _add_group_owner(owners: dict[str, list[str]], name: str, filename: str, fau
     existing.append(filename)
 
 
+def _workflow_match(
+    document: object, source: YamlSource, filename: str, contexts: list[str]
+) -> tuple[str | None, set[str], list[str], list[str], list[str]]:
+    """Return the group owner, matching contexts and the workflow, job and shape faults."""
+    if not isinstance(document, dict):
+        return None, set(), [], [], []  # Actionlint reports a malformed workflow root.
+    workflow_faults, group_name = _workflow_group_policy(document, filename)
+    patterns, job_faults = _job_patterns_and_faults(document, filename)
+    found = set() if workflow_faults else {
+        context for context in contexts if any(pattern.fullmatch(context) for pattern in patterns)
+    }
+    shape_faults = _required_shape_faults(document, source, filename) if found else []
+    return group_name, found, workflow_faults, job_faults, shape_faults
+
+
+def _inspect_workflow(
+    text: str, filename: str, contexts: list[str], lint_failed: bool
+) -> tuple[object, list[str], str | None, set[str], list[str], list[str], list[str]]:
+    """Inspect marked YAML and use strict construction of the same tree for other workflows."""
+    source = YamlSource()
+    document, parse_faults = _parse_workflow(text, filename, source)
+    match = _workflow_match(document, source, filename, contexts)
+    *_, shape_faults = match
+    strict_needed = source.strict_tag_error is not None or (source.root is not None and bool(source.tags))
+    if not lint_failed and not shape_faults and strict_needed:
+        document, parse_faults = _workflow_yaml(partial(construct_strict_yaml, source), filename)
+        match = _workflow_match(document, source, filename, contexts)
+    return document, parse_faults, *match
+
+
 def required_workflow_faults(workflows: dict[str, str], branches: list[str], contexts: list[str]) -> list[str]:
     """Lint all workflows, refuse unsupported candidates and check coverage and group collisions."""
     if len(workflows) > MAX_FILES:
@@ -613,26 +660,13 @@ def required_workflow_faults(workflows: dict[str, str], branches: list[str], con
         faults.extend(lint_faults)
         if lint_faults and not contexts:
             continue
-        source = YamlSource()
-        document, parse_faults = _parse_workflow(text, filename, source)
-        if parse_faults:
-            if not lint_faults:
-                faults.extend(_parse_workflow(text, filename)[1] if source.relaxed_tag else parse_faults)
-            continue
-        if not isinstance(document, dict):
-            continue  # Actionlint reports a malformed workflow root.
-        workflow_faults, group_name = _workflow_group_policy(document, filename)
-        patterns, job_faults = _job_patterns_and_faults(document, filename)
-        found = set() if workflow_faults else {
-            context for context in contexts if any(pattern.fullmatch(context) for pattern in patterns)
-        }
-        shape_faults = _required_shape_faults(document, source, filename) if found else []
+        document, parse_faults, group_name, found, workflow_faults, job_faults, shape_faults = _inspect_workflow(
+            text, filename, contexts, bool(lint_faults),
+        )
         if lint_faults:
             faults.extend(shape_faults)
             continue
-        if source.relaxed_tag and not shape_faults:
-            faults.extend(_parse_workflow(text, filename)[1])
-            continue
+        faults.extend(parse_faults)
         faults.extend(workflow_faults)
         if group_name is not None:
             _add_group_owner(group_owners, group_name, filename, faults)

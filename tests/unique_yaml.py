@@ -9,9 +9,11 @@ in a mapping as duplicates of one another, preserving a lone NaN key.
 
 Known limits. Anchors, aliases, the explicit non-specific tag `!` and YAML
 1.1 merge keys are refused by the default loader. Source inspection retains
-explicit tag events, including `!`, for workflow policy diagnostics.
-It uses the default tag for each node kind to inspect unsupported tags without
-invoking their constructors. Plain untagged scalars must agree in tag and value
+explicit tag events, including `!`, for workflow policy diagnostics. It reads
+explicitly tagged scalars as text and substitutes the default collection tag
+for a mismatched collection tag. The first strict tag error detected during
+composition is retained. Strict construction can reuse the same composed tree.
+Plain untagged scalars must agree in tag and value
 between the configured PyYAML loader and the YAML 1.2 core schema.
 The configured loader preserves YAML 1.2
 boolean spellings, resolves signed leading-dot floats with an optional signed
@@ -85,15 +87,16 @@ class YamlSource:
     the module is executed under another name (`runpy.run_module`).
     """
 
-    __slots__ = ("root", "tags", "keys", "node_count", "relaxed_tag")
+    __slots__ = ("root", "tags", "keys", "node_count", "strict_tag_error", "plain_scalars")
 
     def __init__(self) -> None:
-        """Start empty: no tree, no tags, no keys, no nodes counted."""
+        """Start with empty source metadata and no strict tag error."""
         self.root: yaml.Node | None = None
         self.tags: dict[yaml.Node, str] = {}
         self.keys: dict[yaml.Node, Hashable] = {}
         self.node_count = 0
-        self.relaxed_tag = False
+        self.strict_tag_error: YAMLError | None = None
+        self.plain_scalars: set[yaml.ScalarNode] = set()
 
 
 def _check_sequence_size(node: yaml.SequenceNode) -> None:
@@ -150,7 +153,8 @@ class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
         self._event_limit = 4 * len(stream) + 4
         self._event_count = 0
         self._depth = 0
-        self._plain_scalars: set[yaml.ScalarNode] = set()
+        self._plain_scalars = set() if source is None else source.plain_scalars
+        self._keys = None if source is None else source.keys
         self._source = source
         super().__init__(stream)
 
@@ -176,22 +180,23 @@ class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
         return event
 
     def _check_explicit_tag(self, event: yaml.Event) -> None:
-        """Keep default tag checks and permit source inspection of otherwise refused tags."""
+        """Validate explicit tags and retain the first strict error during source inspection."""
         tag = getattr(event, "tag", None)
         if tag is None:
             return
         source = self._source
-        if tag == "!":
-            if source is None:
-                raise YAMLError(f"explicit non-specific tag ! is unsupported at line {event.start_mark.line + 1}")
-            source.relaxed_tag = True
-            return
         kind = EVENT_NODE_KINDS[type(event)]
-        if source is not None and NODE_KINDS.get(tag) is not kind:
-            source.relaxed_tag = True
+        try:
+            if tag == "!":
+                raise YAMLError(f"explicit non-specific tag ! is unsupported at line {event.start_mark.line + 1}")
+            if source is not None or kind is not yaml.ScalarNode:
+                _check_tag_kind(tag, kind, event.start_mark)
+        except YAMLError as error:
+            if source is None:
+                raise
+            if source.strict_tag_error is None:
+                source.strict_tag_error = error
             event.tag = None
-        elif kind is not yaml.ScalarNode:
-            _check_tag_kind(tag, kind, event.start_mark)
 
     def compose_node(self, parent: yaml.Node | None, index: yaml.Node | int | None) -> yaml.Node:
         """Associate an explicit parser tag with its exact composed node for source inspection."""
@@ -213,7 +218,9 @@ class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
         return node
 
     def construct_object(self, node: yaml.Node, deep: bool = False) -> object:
-        """Validate the tag and compare eligible scalars using their constructed value."""
+        """Inspect explicit scalar text or validate and construct a node."""
+        if self._source is not None and isinstance(node, yaml.ScalarNode) and node in self._source.tags:
+            return node.value
         _check_tag_kind(node.tag, type(node), node.start_mark)
         actual = super().construct_object(node, deep=deep)
         if isinstance(node, yaml.ScalarNode) and node in self._plain_scalars and not _agrees_with_core(node, actual):
@@ -259,8 +266,8 @@ class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
                     "while constructing a mapping", node.start_mark, f"found duplicate key {key!r}", key_node.start_mark
                 )
             seen.add(typed_key)
-            if self._source is not None:
-                self._source.keys[key_node] = key
+            if self._keys is not None:
+                self._keys[key_node] = key
             mapping[key] = self.construct_object(value_node, deep=deep)
         return mapping
 
@@ -296,5 +303,20 @@ def load_unique_yaml(text: str, *, source: YamlSource | None = None) -> object:
         if source is not None:
             source.root = root
         return loader.construct_document(root) if root is not None else None
+    finally:
+        loader.dispose()
+
+
+def construct_strict_yaml(source: YamlSource) -> object:
+    """Decode the composed tree with strict tags or raise the tag error recorded during composition."""
+    if source.strict_tag_error is not None:
+        raise source.strict_tag_error
+    if source.root is None:
+        return None
+    loader = _UniqueKeyLoader("")
+    loader._plain_scalars = source.plain_scalars
+    loader._keys = source.keys
+    try:
+        return loader.construct_document(source.root)
     finally:
         loader.dispose()
