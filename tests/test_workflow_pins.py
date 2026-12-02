@@ -1,24 +1,15 @@
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""Tests that every action a workflow uses is pinned to a full commit id.
+"""Check action pins in workflows and local action metadata.
 
-A tag or a branch can move to other code after review; a 40-character commit
-id cannot. Each `uses:` line of a workflow under .github/workflows and of a
-local action's action.yml or action.yaml under .github/actions names either
-`owner/repo[/path]@<40 lowercase hex>` followed by a version comment such as
-`# v7.0.1`, or a local action or workflow inside those two folders, whose own
-`uses:` lines this test reads too. The reader is an allow-list: any other
-shape is a fault, and so is any other spelling of a `uses` key (quoted, in a
-flow mapping, with the value on the next line, escaped, continued across lines
-with a backslash, as a complex key with or without properties or in flow, or as
-an alias). Comment lines, the body of a
-`|` or `>` block scalar (with or without an indentation digit or properties)
-and a line that holds one complete key or value (plain, quoted, an empty flow
-mapping or a one-line flow list of names) are not read for keys. The first line
-the reader cannot read that way may open a quote or a flow node that ends on a
-later line, so it ends these exemptions for the rest of the file: from there
-every line is read, and so is a comment line that holds a quote. Planted lines
-show each refusal.
+PyYAML decides which nodes are mapping keys. The reader accepts only a block
+mapping's bare `uses: <value>` with a plain value on the same line. Remote
+references need a full lowercase commit ID and a version comment. Local
+references must point inside the workflow or action directories.
+
+Other forms of the `uses` key, ambiguous duplicate or merge keys, invalid
+YAML, and inputs beyond the line or node limits produce faults. The word
+`uses` can occur in comments and scalar content.
 """
 
 from __future__ import annotations
@@ -26,45 +17,89 @@ from __future__ import annotations
 import itertools
 import pathlib
 import re
+import sys
 import tempfile
 import time
 import unittest
+from contextlib import closing
+from unittest import mock
+
+try:
+    import yaml
+except ModuleNotFoundError:  # pragma: no cover
+    yaml = None  # type: ignore[assignment]
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
 ACTIONS = ROOT / ".github" / "actions"
-USES = re.compile(r"^\s*(?:-\s+)?uses:\s*(?P<ref>\S+)(?P<rest>.*)$")
 PINNED = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$")
 VERSION_COMMENT = re.compile(r"^\s+#\s+v\d+(?:\.\d+)*\S*$")
-OTHER_USES = re.compile(r"""\buses\b["']?\s*:""")
-BLOCK_PREFIX = re.compile(r"\s*(?:-\s+)*")
-KEY_PROPERTY = r"(?:!<[^>\s]*>|[!&][^\s,\[\]{}]*)\s+"
-KEY_PROPERTIES = re.compile(rf"(?:{KEY_PROPERTY})*")
-ALIAS_KEY = re.compile(r"\*[^\s\[\]{},]+\s*:")
-KEY_COLON = re.compile(r"\s*:")
-VALUE_START = re.compile(r":(?=$|[\s\[\]{},])")
-SPACES = re.compile(r"\s*")
-INLINE_COMMENT = re.compile(r"(?<!\S)#")
-SQ = r"'(?:[^'\n]|'')*'"
-DQ = r'"(?:[^"\\\n]|\\.)*"'
-PLAIN = r"""(?:[^\s\-?:,\[\]{}#&*!|>'"%@`]|[-?:](?=\S))(?:[^:\n]|:(?=\S))*?"""
-FLOW_PLAIN = r"""(?:[^\s\-?:,\[\]{}#&*!|>'"%@`]|[-?:](?=[^\s,\[\]{}]))(?:[^:,\[\]{}#'"\n]|:(?=[^\s,\[\]{}]))*"""
-FLOW_ITEM = rf"(?:{SQ}|{DQ}|{FLOW_PLAIN})"
-VALUE = rf"(?:{SQ}|{DQ}|\[\s*(?:{FLOW_ITEM}\s*(?:,\s*{FLOW_ITEM}\s*)*)?\]|\{{\s*\}}|{PLAIN})"
-KEY = r"""(?:(?!uses:)[A-Za-z0-9_-]+|'(?!uses')[A-Za-z0-9_-]+'|"(?!uses")[A-Za-z0-9_-]+")"""
-NODE = re.compile(rf"^ *(?:-\s+)*(?:{KEY}:(?:\s+{VALUE})?|{VALUE})(?:\s+#.*)?\s*$")
-BLOCK_HEADER = r"[|>](?:[1-9][+-]?|[+-][1-9]?)?"
-BLOCK = re.compile(
-    rf"^ *(?:-\s+)*(?!uses:)(?P<key>[A-Za-z0-9_-]+):\s+(?:[!&]\S*\s+)*(?P<header>{BLOCK_HEADER})(?:\s+#.*)?\s*$"
-)
-OPENERS = re.compile(r"""['"\[{]""")
-QUOTE = re.compile(r"""['"]""")
 SEGMENT = r"[A-Za-z0-9_-][A-Za-z0-9_.-]*"
 LOCAL = re.compile(rf"^\./\.github/(?:actions/{SEGMENT}(?:/{SEGMENT})*|workflows/{SEGMENT}\.ya?ml)$")
 COMMENT = re.compile(r"^\s*#")
 MAX_FILES = 64
 MAX_LINES = 5000
 PIN = "3d3c42e5aac5ba805825da76410c181273ba90b1"
+MAX_NODES = 10_000
+UNSUPPORTED_USES = "unsupported uses form; write `uses: owner/repo@<commit>  # v<version>`"
+YAML_BREAK = re.compile(r"\r\n|[\r\n\x85\u2028\u2029]")
+VALUE_SEPARATOR = re.compile(r": +")
+MISSING_YAML = (
+    "PyYAML is required to run the workflow pin oracle tests; install it in an active virtual environment with "
+    "`python3 -m pip install --require-hashes -r requirements-test.txt` or from a distribution package"
+)
+
+
+if yaml is not None:
+
+    class _PinLoader(yaml.SafeLoader):
+        """Compose bounded YAML graphs and reject duplicate scalar and merge keys."""
+
+        def __init__(self, stream: str) -> None:
+            """Start a node budget for the entire stream, including alias occurrences."""
+            super().__init__(stream)
+            self.nodes_left = MAX_NODES
+
+        def parse_block_mapping_key(self) -> yaml.events.Event:
+            """Preserve the explicit key marker's position on the key's event."""
+            token = self.peek_token()
+            event = super().parse_block_mapping_key()
+            if isinstance(token, yaml.tokens.KeyToken) and token.start_mark.index < token.end_mark.index:
+                event.explicit_key_mark = token.start_mark
+            return event
+
+        def compose_node(self, parent: yaml.Node | None, index: object) -> yaml.Node:
+            """Charge each occurrence and retain mapping key locations before aliases are resolved."""
+            event = self.peek_event()
+            if self.nodes_left == 0:
+                raise yaml.composer.ComposerError(None, None, f"node count exceeds {MAX_NODES}", event.start_mark)
+            self.nodes_left -= 1
+            try:
+                node = super().compose_node(parent, index)
+            except RecursionError as exc:
+                raise yaml.composer.ComposerError(
+                    None, None, "YAML nesting exceeds parser recursion limit", event.start_mark,
+                ) from exc
+            if isinstance(parent, yaml.MappingNode) and index is None:
+                if not hasattr(parent, "pin_key_marks"):
+                    parent.pin_key_marks = []
+                parent.pin_key_marks.append(getattr(event, "explicit_key_mark", event.start_mark))
+            return node
+
+        def compose_mapping_node(self, anchor: str | None) -> yaml.MappingNode:
+            """Refuse the second occurrence of each scalar spelling and any YAML merge key."""
+            mapping = super().compose_mapping_node(anchor)
+            seen: set[str] = set()
+            for position, (key, _) in enumerate(mapping.value):
+                if not isinstance(key, yaml.ScalarNode):
+                    continue
+                mark = mapping.pin_key_marks[position]
+                if key.tag == "tag:yaml.org,2002:merge":
+                    raise yaml.composer.ComposerError(None, None, "merge key is not allowed", mark)
+                if key.value in seen:
+                    raise yaml.composer.ComposerError(None, None, f"duplicate scalar key {key.value!r}", mark)
+                seen.add(key.value)
+            return mapping
 
 
 def workflow_files() -> list[pathlib.Path]:
@@ -84,129 +119,6 @@ def action_files(root: pathlib.Path = ACTIONS) -> list[pathlib.Path]:
     return files
 
 
-def quote_tail(line: str, start: int, quote: str) -> tuple[int, bool]:
-    """Locate the closing quote and detect a trailing unpaired backslash. PyYAML validates escape spellings."""
-    skip = False
-    for pos in range(start, len(line)):
-        if skip:
-            skip = False
-            continue
-        ch = line[pos]
-        if quote == '"' and ch == "\\":
-            skip = True
-        elif ch == quote:
-            if quote != "'" or not line.startswith("''", pos):
-                return pos, False
-            skip = True
-    return len(line), skip
-
-
-def scan_quoted_key(line: str, pos: int, position: str) -> tuple[bool, int | None, int]:
-    """Classify a double-quoted key candidate as escaped, continued or neither."""
-    end, continued = quote_tail(line, pos + 1, line[pos])
-    if position != "key" or line[pos] != '"':
-        return False, None, end
-    if continued:
-        return False, pos, end
-    fault = end < len(line) and line.find("\\", pos + 1, end) != -1 and KEY_COLON.match(line, end + 1) is not None
-    return fault, None, end
-
-
-def after_quote(line: str, end: int) -> tuple[int, str]:
-    """A colon after a closing quote may start a flow mapping value even without a following space."""
-    colon = KEY_COLON.match(line, end)
-    return (colon.end(), "value") if colon else (end, "")
-
-
-def scan_key_line(line: str, quote: str = "") -> tuple[bool, int | None, str]:
-    """Return a key fault, the offset of an odd-backslash continued key candidate, and any open quote.
-
-    Consume each quoted span and property prefix at its start, so delimiters within either cannot start a second scan.
-    """
-    if quote:
-        end, _ = quote_tail(line, 0, quote)
-        if end == len(line):
-            return False, None, quote
-        pos, position = after_quote(line, end + 1)
-    else:
-        pos, position = BLOCK_PREFIX.match(line).end(), "key"
-    return scan_line_keys(line, pos, position)
-
-
-def scan_line_keys(line: str, pos: int, position: str) -> tuple[bool, int | None, str]:
-    """Find key candidates after any quote carried over from a previous line."""
-    for _ in range(pos, len(line)):
-        pos = SPACES.match(line, pos).end()
-        if position:
-            pos = KEY_PROPERTIES.match(line, pos).end()
-        if pos == len(line) or INLINE_COMMENT.match(line, pos):
-            break
-        ch = line[pos]
-        if position == "key" and (ch == "?" or ALIAS_KEY.match(line, pos)):
-            return True, None, ""
-        if position and ch in "\"'":
-            fault, continued, end = scan_quoted_key(line, pos, position)
-            if fault:
-                return True, None, ""
-            if end == len(line):
-                return False, continued, ch
-            pos, position = after_quote(line, end + 1)
-            continue
-        position = "key" if ch in "{[," else "value" if VALUE_START.match(line, pos) else ""
-        pos += 1
-    return False, None, ""
-
-
-def continued_key(lines: list[str], index: int, start: int) -> bool:
-    """Return whether the double-quoted scalar opened at `lines[index][start]` closes before optional spaces and `:`.
-
-    A backslash escapes the next character on its line or continues the scalar at the end of a line; an unclosed scalar
-    or one spanning more than `MAX_LINES` lines stays a fault."""
-    for cursor in range(index, len(lines)):
-        if cursor - index >= MAX_LINES:
-            return True
-        line = lines[cursor]
-        offset = start + 1 if cursor == index else 0
-        end, _ = quote_tail(line, offset, '"')
-        if end < len(line):
-            return KEY_COLON.match(line, end + 1) is not None
-    return True
-
-
-def body_end(lines: list[str], start: int, column: int, step: int = 0) -> int:
-    """Return the index of the first line after a block scalar body that starts at index start under a key at column.
-
-    The body ends at the first non-blank line indented to the key's column or less, or below its explicit step or first
-    line."""
-    content = column + step if step else 0
-    for index in range(start, len(lines)):
-        line = lines[index]
-        if not line.strip():
-            continue
-        indent = len(line) - len(line.lstrip(" "))
-        if indent <= column or indent < content:
-            return index
-        content = content or indent
-    return len(lines)
-
-
-def line_fault(lines: list[str], index: int, closed: bool, quote: str) -> tuple[bool, str]:
-    """Return a potential `uses` fault and the quote state after this line.
-
-    While every earlier line was read as complete (closed), a comment line or one complete key or value hides none.
-    After that, a comment line may close an open quote, so one that holds a quote is read too."""
-    line = lines[index]
-    if COMMENT.match(line):
-        if closed or not QUOTE.search(line):
-            return False, quote
-    elif closed and (NODE.match(line) or BLOCK.match(line)):
-        return False, quote
-    if OTHER_USES.search(line):
-        return True, quote
-    fault, start, quote = scan_key_line(line, quote)
-    return fault or (start is not None and continued_key(lines, index, start)), quote
-
-
 def ref_fault(ref: str, rest: str) -> str | None:
     """Return why the reference of one `uses:` line is refused, or None when it passes."""
     if ref.startswith("./"):
@@ -218,39 +130,117 @@ def ref_fault(ref: str, rest: str) -> str | None:
     return None
 
 
-def may_open_multiline_node(line: str) -> bool:
-    """Return whether a line contains an opener and is outside the complete-line allow-list."""
-    return bool(OPENERS.search(line) and not (COMMENT.match(line) or NODE.match(line)))
+def _source(text: str, node: yaml.Node) -> str:
+    """Return the original text between the composed node's source marks."""
+    return text[node.start_mark.index:node.end_mark.index]
+
+
+def _is_uses_key(key: yaml.Node) -> bool:
+    """Identify a scalar mapping key by its composed value."""
+    return isinstance(key, yaml.ScalarNode) and key.value == "uses"
+
+
+def _plain_value(text: str, value: yaml.Node) -> bool:
+    """Require a nonempty plain scalar whose composed value equals its source."""
+    return (isinstance(value, yaml.ScalarNode) and value.style is None
+            and bool(value.value) and _source(text, value) == value.value)
+
+
+def _uses_fault(
+    text: str, mapping: yaml.MappingNode, key: yaml.ScalarNode, value: yaml.Node, mark: yaml.Mark,
+) -> tuple[str | None, int]:
+    """Return a uses form fault or validate and count an accepted source spelling."""
+    start = value.start_mark
+    end = value.end_mark
+    if (mapping.flow_style or mark.index != key.start_mark.index or _source(text, key) != "uses"
+            or mark.line != start.line or mark.line != end.line or key.end_mark.column >= start.column
+            or not VALUE_SEPARATOR.fullmatch(text, key.end_mark.index, start.index)
+            or not _plain_value(text, value)):
+        return UNSUPPORTED_USES, 0
+    line_break = YAML_BREAK.search(text, end.index)
+    line_end = line_break.start() if line_break else len(text)
+    return ref_fault(value.value, text[end.index:line_end]), 1
+
+
+def _mapping_faults(
+    text: str, mapping: yaml.MappingNode, complex_key: yaml.Mark | None, complex_faults: set[int],
+) -> tuple[list[tuple[yaml.Mark, str]], int]:
+    """Check a mapping's uses entries and report an enclosing complex key once."""
+    faults: list[tuple[yaml.Mark, str]] = []
+    count = 0
+    for position, (key, value) in enumerate(mapping.value):
+        if not _is_uses_key(key):
+            continue
+        mark = mapping.pin_key_marks[position]
+        fault, read = _uses_fault(text, mapping, key, value, mark)
+        count += read
+        if fault is not None:
+            faults.append((mark, fault))
+        if complex_key is not None and complex_key.index not in complex_faults:
+            complex_faults.add(complex_key.index)
+            if complex_key.line != mark.line or fault != UNSUPPORTED_USES:
+                faults.append((complex_key, UNSUPPORTED_USES))
+    return faults, count
+
+
+def _walk_uses(text: str, root: yaml.Node, name: str) -> tuple[list[str], int]:
+    """Walk values and keys once by node identity, retaining the site of an enclosing complex key."""
+    stack = [(root, None)]
+    visited: set[int] = set()
+    faults: list[tuple[yaml.Mark, str]] = []
+    complex_faults: set[int] = set()
+    count = 0
+    for _ in range(MAX_NODES):
+        if not stack:
+            break
+        node, complex_key = stack.pop()
+        if id(node) in visited:
+            continue
+        visited.add(id(node))
+        if isinstance(node, yaml.SequenceNode):
+            stack.extend((child, complex_key) for child in reversed(node.value))
+        elif isinstance(node, yaml.MappingNode):
+            found, read = _mapping_faults(text, node, complex_key, complex_faults)
+            faults.extend(found)
+            count += read
+            for position in range(len(node.value) - 1, -1, -1):
+                key, value = node.value[position]
+                mark = node.pin_key_marks[position]
+                stack.append((value, complex_key))
+                stack.append((key, complex_key or mark))
+    if stack:
+        raise yaml.composer.ComposerError(None, None, f"walk exceeds {MAX_NODES} node visits", stack[-1][0].start_mark)
+    faults.sort(key=lambda fault: fault[0].index)
+    return [f"{name}:{mark.line + 1}: {reason}" for mark, reason in faults], count
+
+
+def _yaml_fault(text: str, name: str, error: yaml.YAMLError) -> str:
+    """Format the parser's problem and source line, including unmarked reader errors."""
+    if isinstance(error, yaml.MarkedYAMLError):
+        return f"{name}:{error.problem_mark.line + 1}: YAML error: {error.problem}"
+    position = error.position if isinstance(error, yaml.reader.ReaderError) else 0
+    line = sum(1 for _ in YAML_BREAK.finditer(text, 0, position)) + 1
+    reason = error.reason if isinstance(error, yaml.reader.ReaderError) else str(error)
+    return f"{name}:{line}: YAML error: {reason}"
 
 
 def pin_faults(text: str, name: str) -> tuple[list[str], int]:
-    """Return the pin faults of one workflow text and how many `uses:` lines it holds."""
+    """Return one-based faults and the number of uses keys in the accepted form."""
+    if yaml is None:
+        raise AssertionError(MISSING_YAML)
     lines = text.splitlines()
     if len(lines) > MAX_LINES:
         return [f"{name}: {len(lines)} lines, more than the bound of {MAX_LINES}"], 0
-    faults = []
-    count = skip = 0
-    closed = True
-    quote = ""
-    for number, line in enumerate(lines, start=1):
-        if number <= skip:
-            continue
-        match = None if COMMENT.match(line) else USES.match(line)
-        if match is not None:
-            count += 1
-            fault = ref_fault(match["ref"], match["rest"])
-            if fault is not None:
-                faults.append(f"{name}:{number}: {fault}")
-            continue
-        fault, quote = line_fault(lines, number - 1, closed, quote)
-        if fault:
-            faults.append(f"{name}:{number}: unsupported uses form; write `uses: owner/repo@<commit>  # v<version>`")
-        block = BLOCK.match(line) if closed else None
-        if block is not None:
-            step = next((int(ch) for ch in block["header"] if ch.isdigit()), 0)
-            skip = body_end(lines, number, block.start("key"), step)
-        elif closed and may_open_multiline_node(line):
-            closed = False
+    faults: list[str] = []
+    count = 0
+    try:
+        with closing(yaml.compose_all(text, Loader=_PinLoader)) as documents:
+            for root in itertools.islice(documents, MAX_NODES + 1):
+                found, read = _walk_uses(text, root, name)
+                faults.extend(found)
+                count += read
+    except yaml.YAMLError as exc:
+        return [_yaml_fault(text, name, exc)], 0
     return faults, count
 
 
@@ -271,13 +261,28 @@ class WorkflowPinTest(unittest.TestCase):
         self.assertEqual(faults, [])
 
     def test_pinned_and_local_actions_pass(self) -> None:
-        """A full commit id with a version comment, a local action and a local workflow are accepted."""
-        text = (f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
-                f"        uses: github/codeql-action/init@{PIN}  # v4.39.5\n"
-                "      - uses: ./.github/actions/setup\n"
-                "      - uses: ./.github/actions/a/b\n"
-                "    uses: ./.github/workflows/reuse.yml\n")
+        """Read four step pins and a job-level local workflow pin."""
+        text = (
+            "jobs:\n  check:\n    steps:\n"
+            f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
+            f"      - uses: github/codeql-action/init@{PIN}  # v4.39.5\n"
+            "      - uses: ./.github/actions/setup\n"
+            "      - uses: ./.github/actions/a/b\n"
+            "  reuse:\n"
+            "    uses: ./.github/workflows/reuse.yml\n"
+        )
         self.assertEqual(pin_faults(text, "ok.yml"), ([], 5))
+
+    def test_original_five_reference_fixture_has_duplicate_key(self) -> None:
+        """Refuse the original fixture at its repeated uses key before reaching the indentation error."""
+        text = (
+            f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
+            f"        uses: github/codeql-action/init@{PIN}  # v4.39.5\n"
+            "      - uses: ./.github/actions/setup\n"
+            "      - uses: ./.github/actions/a/b\n"
+            "    uses: ./.github/workflows/reuse.yml\n"
+        )
+        self._assert_yaml_error(text, 2, "duplicate scalar key 'uses'")
 
     def test_local_refs_outside_the_folders_are_refused(self) -> None:
         """A local reference outside .github/actions and .github/workflows, through .. or a hidden name is a fault."""
@@ -356,8 +361,7 @@ class WorkflowPinTest(unittest.TestCase):
         self.assertIn("more than the bound", faults[0])
 
     def test_other_uses_forms_are_refused(self) -> None:
-        """A quoted, flow-mapped, split, spaced, escaped or complex `uses` key (also with properties, nested dashes
-        or in flow) is a fault next to a pinned line."""
+        """Refuse other uses spellings and property placements that PyYAML cannot compose."""
         pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
         for form in ('      - "uses": actions/checkout@v7', "      - {uses: actions/checkout@v7}",
                      f"      - {{uses: actions/checkout@{PIN}}}  # v7.0.1", "      - 'uses': actions/checkout@v7",
@@ -372,43 +376,51 @@ class WorkflowPinTest(unittest.TestCase):
                      "      - [? uses\n        : actions/checkout@v7]",
                      "      - - ? uses\n          : actions/checkout@v7"):
             with self.subTest(form=form):
-                self._assert_one_unsupported_form(form + "\n" + pinned)
+                text = form + "\n" + pinned
+                if form.startswith(("      - &s ?", "      - !!map ?")):
+                    self._assert_yaml_error(text, 1, "mapping keys are not allowed here")
+                else:
+                    self._assert_unsupported(text, 1, count=1)
 
-    def _assert_one_unsupported_form(self, text: str) -> None:
-        """Assert `text` holds one pinned `uses` value and exactly one unsupported-form fault."""
-        faults, count = pin_faults(text, "bad.yml")
-        self.assertEqual(count, 1)
-        self.assertEqual(len(faults), 1, faults)
-        self.assertIn("unsupported uses form", faults[0])
+    def _assert_unsupported(self, text: str, line: int, count: int = 0) -> None:
+        """Assert the exact unsupported-form fault and the number of accepted uses keys."""
+        self.assertEqual(pin_faults(text, "bad.yml"), ([f"bad.yml:{line}: {UNSUPPORTED_USES}"], count))
 
-    def test_continued_double_quoted_key_is_refused(self) -> None:
-        """A key-position double-quoted scalar continued across lines before `:` or left unclosed is refused."""
+    def _assert_yaml_error(self, text: str, line: int, reason: str) -> None:
+        """Assert one YAML fault on the specified line and an empty reference count."""
+        self.assertEqual(pin_faults(text, "bad.yml"), ([f"bad.yml:{line}: YAML error: {reason}"], 0))
+
+    def test_multiline_implicit_keys_raise_yaml_errors(self) -> None:
+        """PyYAML refuses an implicit key split across lines in block or flow syntax."""
         pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
+        block = "mapping values are not allowed here"
+        flow = "expected ',' or '}', but got ':'"
         forms = (
-            '- "us\\\n  es": actions/checkout@v4',
-            '  "us\\\n  es": x',
-            '- {"us\\\n  es": x}',
-            '      - "us\\\n        es": actions/checkout@v7',
-            '      - name: x\n        "us\\\n        es": actions/checkout@v7',
-            '      - !!str &k "us\\\n        es": actions/checkout@v7',
-            '      - &k !<tag:yaml.org,2002:str> "us\\\n        es": actions/checkout@v7',
-            '      - {"us\\\n        es": actions/checkout@v7}',
-            '      - {a: 1, "us\\\n        es": actions/checkout@v7}',
-            '      - ["us\\\n        es": actions/checkout@v7]',
-            '      - "a\\"us\\\\\\\n        es": actions/checkout@v7',
-            '      - "u\\\n        \\"s": actions/checkout@v4',
-            '      - "us\\\n        e\\\n        s": actions/checkout@v4',
+            ('- "us\\\n  es": actions/checkout@v4', 2, block),
+            ('  "us\\\n  es": x', 2, block),
+            ('- {"us\\\n  es": x}', 2, flow),
+            ('      - "us\\\n        es": actions/checkout@v7', 2, block),
+            ('      - name: x\n        "us\\\n        es": actions/checkout@v7', 3, "could not find expected ':'"),
+            ('      - !!str &k "us\\\n        es": actions/checkout@v7', 2, block),
+            ('      - &k !<tag:yaml.org,2002:str> "us\\\n        es": actions/checkout@v7', 2, block),
+            ('      - {"us\\\n        es": actions/checkout@v7}', 2, flow),
+            ('      - {a: 1, "us\\\n        es": actions/checkout@v7}', 2, flow),
+            ('      - ["us\\\n        es": actions/checkout@v7]', 2, "expected ',' or ']', but got ':'"),
+            ('      - "a\\"us\\\\\\\n        es": actions/checkout@v7', 2, block),
+            ('      - "u\\\n        \\"s": actions/checkout@v4', 2, block),
+            ('      - "us\\\n        e\\\n        s": actions/checkout@v4', 3, block),
         )
-        for form in forms:
+        for form, line, reason in forms:
             with self.subTest(form=form):
-                self._assert_one_unsupported_form(form + "\n" + pinned)
-        for unclosed in ('      - "ubuntu-\\\n        24.04\n', '      - "ubuntu-\\\n'):
+                self._assert_yaml_error(form + "\n" + pinned, line, reason)
+
+    def test_unclosed_quoted_values_fail_at_yaml_eof(self) -> None:
+        """PyYAML reports the end of the stream with or without a preceding pinned step."""
+        pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
+        for unclosed, line in (('      - "ubuntu-\\\n        24.04\n', 3), ('      - "ubuntu-\\\n', 2)):
             with self.subTest(unclosed=unclosed):
-                self._assert_one_unsupported_form(pinned + unclosed)
-                faults, count = pin_faults(unclosed, "bad.yml")
-                self.assertEqual(count, 0)
-                self.assertEqual(len(faults), 1, faults)
-                self.assertIn("unsupported uses form", faults[0])
+                self._assert_yaml_error(unclosed, line, "found unexpected end of stream")
+                self._assert_yaml_error(pinned + unclosed, line + 1, "found unexpected end of stream")
 
     def test_continued_double_quoted_value_passes(self) -> None:
         """A double-quoted value continued across lines with a trailing backslash passes `pin_faults`."""
@@ -442,14 +454,17 @@ class WorkflowPinTest(unittest.TestCase):
             with self.subTest(step=step):
                 self.assertEqual(pin_faults(pinned + step, "ok.yml"), ([], 1))
 
-    def test_continued_scalar_closing_boundaries(self) -> None:
-        """Spaces before `:` after a closing quote still fault; comments, flow `,` and even `\\\\` runs do not."""
+    def test_yaml_reads_continued_values_and_refuses_implicit_keys(self) -> None:
+        """PyYAML reads continued values and reports malformed keys at the closing line."""
         pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
-        for key_form in ('      - "us\\\n        es"   : actions/checkout@v4',
-                         '      - {"us\\\n        es" : x}',
-                         '      - "us\\\n        es"\t: x'):
-            with self.subTest(key_form=key_form):
-                self._assert_one_unsupported_form(key_form + "\n" + pinned)
+        keys = (
+            ('      - "us\\\n        es"   : actions/checkout@v4', "mapping values are not allowed here"),
+            ('      - {"us\\\n        es" : x}', "expected ',' or '}', but got ':'"),
+            ('      - "us\\\n        es"\t: x', "found character '\\t' that cannot start any token"),
+        )
+        for form, reason in keys:
+            with self.subTest(form=form):
+                self._assert_yaml_error(form + "\n" + pinned, 2, reason)
         value_forms = (
             '      - "ubuntu-\\\n        24.04" # lts\n',
             '      - "ubuntu-\\\n        24.04" # note: not a key\n',
@@ -459,13 +474,21 @@ class WorkflowPinTest(unittest.TestCase):
         for value_form in value_forms:
             with self.subTest(value_form=value_form):
                 self.assertEqual(pin_faults(pinned + value_form, "ok.yml"), ([], 1))
-        self.assertIsNone(scan_key_line('- "a\\\\')[1])
-        for even in ('- "a\\\\\n  b"\n', '- "a\\\\\n  b": x\n'):
-            with self.subTest(even=even):
-                self.assertEqual(pin_faults(even + pinned, "even.yml"), ([], 1))
 
-    def test_continued_scalar_column_zero_escape_reset(self) -> None:
-        """A trailing backslash continues onto column 0 without escaping its first character."""
+    def test_yaml_parses_even_backslashes_in_a_quoted_run_value(self) -> None:
+        """A continued run value can end a line with even backslashes, with compatible step indentation."""
+        pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
+        self._assert_yaml_error('- "a\\\\', 1, "found unexpected end of stream")
+        self._assert_yaml_error(
+            '- "a\\\\\n  b"\n' + pinned, 3, "expected <block end>, but found '<block sequence start>'",
+        )
+        self._assert_yaml_error('- "a\\\\\n  b": x\n' + pinned, 2, "mapping values are not allowed here")
+        repaired = '      - run: "a\\\\\n          b"\n'
+        self.assertEqual(yaml.compose(repaired).value[0].value[0][1].value, "a\\ b")
+        self.assertEqual(pin_faults(repaired + pinned, "ok.yml"), ([], 1))
+
+    def test_yaml_reads_escaped_quote_but_refuses_a_colon_after_closing_quote(self) -> None:
+        """At column zero, an escaped quote stays scalar text and a closing quote leaves the colon visible."""
         pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
         escaped_quote = (
             "      - run:\n"
@@ -478,53 +501,60 @@ class WorkflowPinTest(unittest.TestCase):
             '": 1"\n'
         )
         self.assertEqual(pin_faults(pinned + escaped_quote, "ok.yml"), ([], 1))
-        negative = pinned + closing_col0
-        echo_lines = [
-            number for number, line in enumerate(negative.splitlines(), start=1)
-            if line.strip() == '"echo \\'
-        ]
-        self.assertEqual(len(echo_lines), 1)
-        faults, count = pin_faults(negative, "bad.yml")
-        self.assertEqual(count, 1)
-        self.assertEqual(
-            faults,
-            [f"bad.yml:{echo_lines[0]}: unsupported uses form; write `uses: owner/repo@<commit>  # v<version>`"],
-        )
+        self._assert_yaml_error(pinned + closing_col0, 4, "mapping values are not allowed here")
         first_line = '  "a\\'
-        self.assertTrue(continued_key([first_line, '": x"'], 0, 2))
-        self.assertFalse(continued_key([first_line, '\\": x"'], 0, 2))
+        self._assert_yaml_error(first_line + '\n": x"', 2, "mapping values are not allowed here")
+        self.assertEqual(pin_faults(first_line + '\n\\": x"', "ok.yml"), ([], 0))
 
-    def test_continued_key_scan_bound_and_inner_uses(self) -> None:
-        """`continued_key` scans at most `MAX_LINES` lines, and `uses:` inside a continued value still faults."""
+    def test_continued_value_line_bound_applies_to_the_document(self) -> None:
+        """A standalone continued scalar at MAX_LINES passes and a longer document hits the line bound."""
         at_bound = ['  "echo \\', *(["  more \\"] * (MAX_LINES - 2)), '  done"']
         over_bound = ['  "echo \\', *(["  more \\"] * (MAX_LINES - 1)), '  done"']
-        self.assertFalse(continued_key(at_bound, 0, 2))
-        self.assertTrue(continued_key(over_bound, 0, 2))
-        self.assertFalse(continued_key(["jobs:", *at_bound], 1, 2))
-        self.assertTrue(continued_key(["jobs:", *over_bound], 1, 2))
+        self.assertEqual(pin_faults("\n".join(at_bound), "ok.yml"), ([], 0))
+        for lines in (over_bound, ["jobs:", *at_bound], ["jobs:", *over_bound]):
+            with self.subTest(lines=len(lines)):
+                self.assertEqual(pin_faults("\n".join(lines), "bad.yml"), (
+                    [f"bad.yml: {len(lines)} lines, more than the bound of {MAX_LINES}"], 0,
+                ))
+
+    def test_uses_text_inside_a_continued_scalar_is_not_a_key(self) -> None:
+        """PyYAML composes only the steps and run keys when the continued run contains uses text."""
         for inner in ('steps:\n- run:\n    "echo \\\n    uses: actions/checkout@v4"\n',
                       'steps:\n- run:\n    "echo \\\n    say uses: actions/checkout@v4"\n'):
             with self.subTest(inner=inner):
-                faults, _ = pin_faults(inner, "bad.yml")
-                self.assertTrue(faults)
+                root = yaml.compose(inner, Loader=_PinLoader)
+                [(key, steps)] = root.value
+                [(run_key, _)] = steps.value[0].value
+                self.assertEqual((key.value, run_key.value), ("steps", "run"))
+                self.assertEqual(pin_faults(inner, "ok.yml"), ([], 0))
 
-    def test_unclosed_quoted_key_with_even_backslashes_is_not_continued_key(self) -> None:
-        """An unclosed quoted key ending in even backslashes is not a continued key; `pin_faults` returns `([], 1)`."""
+    def test_even_backslashes_do_not_make_multiline_implicit_keys_valid(self) -> None:
+        """PyYAML refuses an unclosed quote or an implicit key wrapping onto a second line."""
         pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
-        self.assertIsNone(scan_key_line('      - "us\\\\')[1])
-        for step in ('      - "us\\\\\n        es": actions/checkout@v7\n',
-                     '      - name: x\n        "us\\\\\n        es": actions/checkout@v7\n'):
+        self._assert_yaml_error('      - "us\\\\', 1, "found unexpected end of stream")
+        cases = (
+            ('      - "us\\\\\n        es": actions/checkout@v7\n', 2, "mapping values are not allowed here"),
+            ('      - name: x\n        "us\\\\\n        es": actions/checkout@v7\n', 3, "could not find expected ':'"),
+        )
+        for step, line, reason in cases:
             with self.subTest(step=step):
-                self.assertEqual(pin_faults(step + pinned, "even.yml"), ([], 1))
+                self._assert_yaml_error(step + pinned, line, reason)
 
-    def test_alias_keys_are_refused(self) -> None:
-        """An alias in key position may stand for a `uses` key, so it is a fault; an anchor on a value is none."""
+    def test_unbound_alias_and_alias_to_uses_key_are_refused(self) -> None:
+        """An undefined alias is a YAML error and a defined alias to uses is an unsupported key."""
         pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
         for form in ("      - *k : actions/checkout@v7", "      *k: x", "    {*k : x}", "    - [*k : x]"):
             with self.subTest(form=form):
-                self._assert_one_unsupported_form(form + "\n" + pinned)
+                self._assert_yaml_error(form + "\n" + pinned, 1, "found undefined alias 'k'")
         self.assertEqual(pin_faults("      - name: &k uses\n" + pinned, "ok.yml"), ([], 1))
-        self.assertEqual(pin_faults("    - cron: '41 4 * * 3'\n" + pinned, "ok.yml"), ([], 1))
+        self._assert_unsupported("      - name: &k uses\n      - *k : actions/checkout@v7\n", 2)
+        self.assertEqual(pin_faults("      - name: &k run\n      - *k : x\n", "ok.yml"), ([], 0))
+
+    def test_yaml_reads_quoted_cron_stars_with_consistent_step_indentation(self) -> None:
+        """PyYAML reads stars inside the cron scalar and checks indentation of the next step."""
+        pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
+        self._assert_yaml_error("    - cron: '41 4 * * 3'\n" + pinned, 2, "expected <block end>, but found '-'")
+        self.assertEqual(pin_faults("      - cron: '41 4 * * 3'\n" + pinned, "ok.yml"), ([], 1))
 
     def test_prose_and_comments_naming_uses_pass(self) -> None:
         """A step name using the word and a comment line holding `uses:` are no fault."""
@@ -548,32 +578,31 @@ class WorkflowPinTest(unittest.TestCase):
             with self.subTest(extra=extra):
                 self.assertEqual(pin_faults(pinned + extra + pinned, "ok.yml"), ([], 2))
 
-    def test_skipped_text_ends_where_yaml_ends_it(self) -> None:
-        """A block scalar ends at its key's column, below an explicit indent digit or below its first line; a `uses`
-        key opens no skipped body."""
+    def test_block_scalar_indentation_distinguishes_keys_from_content(self) -> None:
+        """PyYAML distinguishes a sibling uses key, invalid indentation, and scalar content."""
         pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
-        late = "bad.yml:4: actions/checkout@v7 is not pinned to a full commit id"
-        early = "bad.yml:3: actions/checkout@v7 is not pinned to a full commit id"
-        cases = (("      - run: |\n          echo a\n        uses: actions/checkout@v7\n", ([late], 2)),
-                 ("      - run: |\n            echo a\n          uses: actions/checkout@v7\n", ([late], 2)),
-                 ("      - run: |4\n          uses: actions/checkout@v7\n", ([early], 2)),
-                 ("      - uses: |\n          uses: actions/checkout@v7\n",
-                  (["bad.yml:2: | is not pinned to a full commit id", early], 3)))
-        for text, want in cases:
-            with self.subTest(text=text):
-                self.assertEqual(pin_faults(pinned + text, "bad.yml"), want)
+        sibling = "      - run: |\n          echo a\n        uses: actions/checkout@v7\n"
+        self.assertEqual(pin_faults(pinned + sibling, "bad.yml"),
+                         (["bad.yml:4: actions/checkout@v7 is not pinned to a full commit id"], 2))
+        cases = (
+            ("      - run: |\n            echo a\n          uses: actions/checkout@v7\n", 4),
+            ("      - run: |4\n          uses: actions/checkout@v7\n", 3),
+        )
+        for form, line in cases:
+            with self.subTest(form=form):
+                self._assert_yaml_error(pinned + form, line, "expected <block end>, but found '<block mapping start>'")
+        self._assert_unsupported(pinned + "      - uses: |\n          uses: actions/checkout@v7\n", 2, count=1)
 
-    def test_text_after_an_unread_line_gets_no_exemption(self) -> None:
-        """After a line that may open a multi-line quote or flow node, a block key, a quoted value and a comment
-        line holding a quote are read for `uses` keys, since the quote may close there and a key follow it."""
-        for text in ('      - {name: "a\n         # b", uses: actions/checkout@v7}\n',
-                     '      - {name: "a\n         run: |\n           ", uses: actions/checkout@v7}\n',
-                     "      - {a: \"x\n         name: '\", uses: actions/checkout@v7, b: '\n         '}\n"):
+    def test_flow_uses_after_multiline_scalar_is_visible(self) -> None:
+        """A closed multiline scalar leaves later flow keys visible at their source lines."""
+        cases = (
+            ('      - {name: "a\n         # b", uses: actions/checkout@v7}\n', 2),
+            ('      - {name: "a\n         run: |\n           ", uses: actions/checkout@v7}\n', 3),
+            ("      - {a: \"x\n         name: '\", uses: actions/checkout@v7, b: '\n         '}\n", 2),
+        )
+        for text, line in cases:
             with self.subTest(text=text):
-                faults, count = pin_faults(text, "bad.yml")
-                self.assertEqual(count, 0)
-                self.assertEqual(len(faults), 1, faults)
-                self.assertIn("unsupported uses form", faults[0])
+                self._assert_unsupported(text, line)
 
     def test_workflow_file_bound(self) -> None:
         """The workflow list of this repository stays within MAX_FILES."""
@@ -598,118 +627,197 @@ class WorkflowPinTest(unittest.TestCase):
             with self.subTest(step=step):
                 self.assertEqual(pin_faults(pinned + step, "ok.yml"), ([], 1))
 
-    def test_closed_and_flow_continued_escaped_keys_are_refused(self) -> None:
-        """`- "uses":`, single-line escaped keys (`"a\\"b":`) and flow continued escaped keys (`{"x\\": 1 \\`) fault."""
+    def test_escaped_non_uses_keys_are_read_as_their_value(self) -> None:
+        """PyYAML reads the decoded names of escaped keys and only the uses spellings fault."""
         pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
-        expected = (["bad.yml:1: unsupported uses form; write `uses: owner/repo@<commit>  # v<version>`"], 1)
-        forms = (
-            '      - "uses": actions/checkout@v7',
-            '      - "a\\"b": x',
-            '      - "a\\"b\\"": x',
-            r'      - "\u0075\u0073es": actions/checkout@v7',
-            '      - {"x\\": 1 \\\n        y": z}',
-            '      - {a: 1, "x\\": 1 \\\n        y": z}',
-        )
-        for form in forms:
+        for form in ('      - "uses": actions/checkout@v7',
+                     r'      - "\u0075\u0073es": actions/checkout@v7'):
             with self.subTest(form=form):
-                self.assertEqual(pin_faults(form + "\n" + pinned, "bad.yml"), expected)
-
-    def test_escaped_key_closing_boundaries(self) -> None:
-        """Even backslash runs and pre-quote escapes before a closing quote fault as keys and pass as values."""
-        pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
-        expected_fault = (["bad.yml:1: unsupported uses form; write `uses: owner/repo@<commit>  # v<version>`"], 1)
-        for key_form in ('      - "x\\\\": 1', '      - "x\\\\\\\\": 1', '      - "a\\"": 1', '      - "a\\\\\\"": 1'):
-            with self.subTest(key_form=key_form):
-                self.assertEqual(pin_faults(key_form + "\n" + pinned, "bad.yml"), expected_fault)
-        for val_form in ('      - "x\\\\"\n', '      - "x\\\\\\\\"\n', '      - "a\\""\n', '      - "a\\\\\\""\n'):
-            with self.subTest(val_form=val_form):
-                self.assertEqual(pin_faults(val_form + pinned, "ok.yml"), ([], 1))
-
-    def _escaped_scan_cpu_min(self, scale: int) -> float:
-        """Return minimum `time.process_time()` seconds across 3 scans at `scale * 20k` characters.
-
-        Measures the key scan and `pin_faults` on closed-value and continued escaped lines; CPU time sums user
-        and system execution of this process and excludes time spent descheduled under runner load."""
-        repeats = 3
-        pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
-        adv_value = '      - "' + (r'\"' * (10_000 * scale)) + '"'
-        adv_continued = '      - "' + (r'\": 1 ' * (3_400 * scale)) + "\\"
-        self.assertGreaterEqual(len(adv_value), 20_000 * scale)
-        self.assertGreaterEqual(len(adv_continued), 20_000 * scale)
-        value_doc = adv_value + "\n" + pinned
-        continued_doc = adv_continued + '\n        tail"\n' + pinned
-        best = float("inf")
-        for _ in range(repeats):
-            start = time.process_time()
-            value_scan = scan_key_line(adv_value)
-            continued_scan = scan_key_line(adv_continued)
-            value_res = pin_faults(value_doc, "ok.yml")
-            continued_res = pin_faults(continued_doc, "ok.yml")
-            elapsed = time.process_time() - start
-            self.assertEqual(value_scan, (False, None, ""))
-            self.assertEqual(continued_scan, (False, 8, '"'))
-            self.assertEqual(value_res, ([], 1))
-            self.assertEqual(continued_res, ([], 1))
-            best = min(best, elapsed)
-        return best
-
-    def test_escaped_key_linear_scan(self) -> None:
-        """The key scan and `pin_faults` process CPU time scale linearly (`< 22.5x` from `n` to `8n`).
-
-        Uses `time.process_time()` instead of wall time so scheduler contention cannot inflate elapsed durations, and
-        guards the `8n / n` ratio against a sub-resolution baseline via `time.get_clock_info("process_time")`."""
-        max_doublings = 2
-        ratio_bound = 22.5
-        cpu_bound = 1.0
-        min_baseline = 10.0 * time.get_clock_info("process_time").resolution
-        scale = 1
-        base = self._escaped_scan_cpu_min(scale)
-        for _ in range(max_doublings):
-            if base > 0.0 and base >= min_baseline:
-                break
-            scale *= 2
-            base = self._escaped_scan_cpu_min(scale)
-        scaled = self._escaped_scan_cpu_min(8 * scale)
-        if base > 0.0 and base >= min_baseline:
-            ratio = scaled / base
-            self.assertLess(
-                ratio,
-                ratio_bound,
-                f"8n/n CPU ratio {ratio:.2f} >= {ratio_bound} (n={base:.6f}s, 8n={scaled:.6f}s, scale={scale})",
-            )
-            return
-        self.assertLess(
-            scaled,
-            cpu_bound,
-            f"8n CPU time {scaled:.6f}s >= {cpu_bound}s with sub-resolution baseline {base:.6f}s",
+                self._assert_unsupported(form + "\n" + pinned, 1, count=1)
+        cases = (
+            ('      - "a\\"b": x', 'a"b'),
+            ('      - "a\\"b\\"": x', 'a"b"'),
+            ('      - "x\\\\": 1', "x\\"),
+            ('      - "x\\\\\\\\": 1', "x\\\\"),
+            ('      - "a\\"": 1', 'a"'),
+            ('      - "a\\\\\\"": 1', 'a\\"'),
         )
+        for form, expected_key in cases:
+            with self.subTest(form=form):
+                text = form + "\n" + pinned
+                steps = yaml.compose(text, Loader=_PinLoader)
+                self.assertEqual([step.value[0][0].value for step in steps.value], [expected_key, "uses"])
+                self.assertEqual(pin_faults(text, "ok.yml"), ([], 1))
 
-    def _property_scan_cpu_min(self, repeats: int) -> float:
-        """Return the minimum CPU time of the calling thread across three scans of one quoted property-like value.
+    def test_multiline_flow_implicit_keys_raise_yaml_errors(self) -> None:
+        """PyYAML treats an implicit flow key across lines as malformed at the colon."""
+        pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
+        for form in ('      - {"x\\": 1 \\\n        y": z}', '      - {a: 1, "x\\": 1 \\\n        y": z}'):
+            with self.subTest(form=form):
+                self._assert_yaml_error(form + "\n" + pinned, 2, "expected ',' or '}', but got ':'")
 
-        thread_time, not process_time: a worker thread another test left running would charge its CPU to the process.
-        """
-        line = "    env: {MSG: '" + ",&a" * repeats + " end'}"
+    def test_escaped_scalar_values_are_read_as_values(self) -> None:
+        """PyYAML accepts quotes and backslashes as content of sequence values."""
+        pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
+        for form in ('      - "x\\\\"\n', '      - "x\\\\\\\\"\n', '      - "a\\""\n', '      - "a\\\\\\""\n'):
+            with self.subTest(form=form):
+                self.assertEqual(pin_faults(form + pinned, "ok.yml"), ([], 1))
+
+    def test_multiline_step_name_does_not_hide_quoted_uses(self) -> None:
+        """A single- or double-quoted step name leaves the separate quoted uses key visible."""
+        for quote in ("'", '"'):
+            with self.subTest(quote=quote):
+                text = (f"steps:\n- name: {quote}build\n"
+                        f"    uses: ./.github/actions/setup  # label{quote}\n"
+                        '  "uses": null\n')
+                self._assert_unsupported(text, 4)
+
+    def test_plain_step_name_can_contain_escaped_key_text(self) -> None:
+        """PyYAML reads the apparent escaped key inside an ordinary step name as text."""
+        text = '- env: {MODE: ci}\n  name: report, "a\\"b":v1\n  run: echo ok'
+        step = yaml.compose(text, Loader=_PinLoader).value[0]
+        self.assertEqual([(k.value, v.value) for k, v in step.value[1:]], [
+            ("name", r'report, "a\"b":v1'), ("run", "echo ok"),
+        ])
+        self.assertEqual(pin_faults(text, "ok.yml"), ([], 0))
+
+    def test_flow_hash_after_nbsp_and_ascii_space(self) -> None:
+        """U+00A0 keeps the hash inside the name and U+0020 starts a comment before the closing brace."""
+        nbsp = '- {name: qa\u00a0#1, "uses": null}'
+        step = yaml.compose(nbsp, Loader=_PinLoader).value[0]
+        self.assertEqual([(k.value, v.value) for k, v in step.value], [("name", "qa\u00a0#1"), ("uses", "null")])
+        self._assert_unsupported(nbsp, 1)
+        ascii_space = '- {name: qa #1, "uses": null}'
+        self._assert_yaml_error(ascii_space, 1, "expected ',' or '}', but got '<stream end>'")
+
+    def test_flow_uses_key_with_omitted_value_is_refused(self) -> None:
+        """PyYAML composes the flow set entry as a uses mapping key with an empty value."""
+        text = '- {"uses"}'
+        [(key, value)] = yaml.compose(text, Loader=_PinLoader).value[0].value
+        self.assertEqual((key.value, value.value), ("uses", ""))
+        self._assert_unsupported(text, 1)
+
+    def test_uses_value_must_be_a_bare_same_line_scalar(self) -> None:
+        """Quotes, properties, alias, omitted value, collection and continuation are outside the allow-list."""
+        ref = f"actions/checkout@{PIN}"
+        for value in (f'"{ref}"', f"'{ref}'", f"!!str {ref}", f"&value {ref}", "", f"[{ref}]",
+                      f"|\n  {ref}", f"\n  {ref}", f"{ref}\n  extra"):
+            with self.subTest(value=value):
+                self._assert_unsupported(f"uses: {value}\n", 1)
+        self._assert_unsupported(f"anchor: &value {ref}\nuses: *value  # v7\n", 2)
+        self.assertEqual(pin_faults(f"uses: {ref}  # v7\n", "ok.yml"), ([], 1))
+
+    def test_composed_nonplain_style_is_refused_even_with_matching_source(self) -> None:
+        """Isolate the style check by planting a style change on an otherwise unchanged composed scalar."""
+        text = f"uses: actions/checkout@{PIN}  # v7.0.1\n"
+        node = yaml.compose(text, Loader=_PinLoader)
+        node.value[0][1].style = '"'
+        with mock.patch.object(yaml, "compose_all", return_value=(item for item in (node,))):
+            self._assert_unsupported(text, 1)
+
+    def test_duplicate_scalar_key_is_refused_at_second_occurrence(self) -> None:
+        """Equivalent scalar spellings in one mapping fault, and names repeated across mappings pass."""
+        self._assert_yaml_error('name: first\n"name": last\n', 2, "duplicate scalar key 'name'")
+        self._assert_yaml_error("holder: &key name\nname: first\n*key : last\n", 3, "duplicate scalar key 'name'")
+        self.assertEqual(pin_faults("- name: first\n- name: last\n", "ok.yml"), ([], 0))
+
+    def test_merge_key_is_refused_but_quoted_text_is_ordinary(self) -> None:
+        """Refuse a resolved YAML merge key and accept the quoted spelling as an ordinary string key."""
+        self._assert_yaml_error("base: &base {name: demo}\nstep:\n  <<: *base\n", 3, "merge key is not allowed")
+        self.assertEqual(pin_faults('base: &base {name: demo}\nstep:\n  "<<": *base\n', "ok.yml"), ([], 0))
+
+    def test_node_bound_includes_aliases_and_all_documents(self) -> None:
+        """The fourth node occurrence is allowed and the fifth is refused across aliases or documents."""
+        with mock.patch(f"{__name__}.MAX_NODES", 4):
+            self.assertEqual(pin_faults("a: &a [*a]", "ok.yml"), ([], 0))
+            self._assert_yaml_error("a: &a [*a, *a]", 1, "node count exceeds 4")
+            self.assertEqual(pin_faults("1\n---\n2\n---\n3\n---\n4\n", "ok.yml"), ([], 0))
+            self._assert_yaml_error("1\n---\n2\n---\n3\n---\n4\n---\n5\n", 9, "node count exceeds 4")
+
+    def test_recursive_anchor_is_visited_once(self) -> None:
+        """A recursive sequence alongside a pinned action terminates and counts that action once."""
+        text = f"loop: &a [*a]\nuses: actions/checkout@{PIN}  # v7.0.1\n"
+        self.assertEqual(pin_faults(text, "ok.yml"), ([], 1))
+
+    def test_parser_nesting_limit_is_a_yaml_fault(self) -> None:
+        """A shallow sequence passes and exhaustion of PyYAML's call stack yields a marked fault."""
+        self.assertEqual(pin_faults("[[a]]", "ok.yml"), ([], 0))
+        depth = sys.getrecursionlimit()
+        self._assert_yaml_error("[" * depth + "a" + "]" * depth, 1, "YAML nesting exceeds parser recursion limit")
+
+    def test_yaml_error_replaces_partial_document_results(self) -> None:
+        """A malformed later document yields one fault at the parser's problem line."""
+        first = f"uses: actions/checkout@{PIN}  # v7.0.1\n---\n"
+        self.assertEqual(pin_faults(first + "name: ok\n", "ok.yml"), ([], 1))
+        self._assert_yaml_error(first + 'name: "\n', 4, "found unexpected end of stream")
+        self._assert_yaml_error("name: ok\nvalue: \x00\n", 2, "special characters are not allowed")
+
+    def test_every_document_is_checked(self) -> None:
+        """An unpinned reference in a later document faults on its own line."""
+        first = f"uses: actions/checkout@{PIN}  # v7.0.1\n---\n"
+        text = first + "uses: actions/checkout@v7\n"
+        self.assertEqual(pin_faults(text, "bad.yml"), (
+            ["bad.yml:3: actions/checkout@v7 is not pinned to a full commit id"], 2,
+        ))
+
+    def test_missing_pyyaml_fails_when_the_reader_is_called(self) -> None:
+        """Importers can load the module without PyYAML and the reader names the dependency on use."""
+        with mock.patch(f"{__name__}.yaml", None):
+            with self.assertRaises(AssertionError) as caught:
+                pin_faults("", "missing.yml")
+        self.assertEqual(str(caught.exception), MISSING_YAML)
+        self.assertIn("requirements-test.txt", str(caught.exception))
+        self.assertEqual(pin_faults("", "ok.yml"), ([], 0))
+
+    def _parse_cpu_min(self, texts: tuple[str, ...], count: int) -> float:
+        """Return the minimum thread CPU time across three runs and check every result."""
         best = float("inf")
         for _ in range(3):
             start = time.thread_time()
-            result = scan_key_line(line)
+            results = [pin_faults(text, "ok.yml") for text in texts]
             best = min(best, time.thread_time() - start)
-            self.assertEqual(result, (False, None, ""))
+            for result in results:
+                self.assertEqual(result, ([], count))
         return best
 
-    def test_quoted_property_prefix_scan_growth(self) -> None:
+    def _escaped_scalar_cpu_min(self, scale: int) -> float:
+        """Time the original escaped value and continued escaped value at the requested scale."""
+        pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
+        value = '      - "' + (r'\"' * (10_000 * scale)) + '"'
+        continued = '      - "' + (r'\": 1 ' * (3_400 * scale)) + "\\"
+        self.assertGreaterEqual(len(value), 20_000 * scale)
+        self.assertGreaterEqual(len(continued), 20_000 * scale)
+        return self._parse_cpu_min((value + "\n" + pinned, continued + '\n        tail"\n' + pinned), 1)
+
+    def test_escaped_scalar_parse_growth(self) -> None:
+        """Eight times the escaped scalar input takes less than 22.5 times the thread CPU time."""
+        baseline = self._escaped_scalar_cpu_min(1)
+        scaled = self._escaped_scalar_cpu_min(8)
+        self.assertGreater(baseline, 10 * time.get_clock_info("thread_time").resolution)
+        self.assertLess(scaled, 22.5 * baseline)
+
+    def test_quoted_property_prefix_parse_growth(self) -> None:
         """Doubling the quoted property-like input takes at most three times the thread CPU time."""
         n = 1_024
         for _ in range(12):
-            baseline = self._property_scan_cpu_min(2 * n)
+            text = "    env: {MSG: '" + ",&a" * (2 * n) + " end'}"
+            baseline = self._parse_cpu_min((text,), 0)
             if baseline >= 0.020:
                 break
             n *= 2
         else:
-            self.fail("could not calibrate the 2n scan to at least 20 ms of thread CPU time")
-        scaled = self._property_scan_cpu_min(4 * n)
+            self.fail("could not calibrate the 2n parse to at least 20 ms of thread CPU time")
+        larger = "    env: {MSG: '" + ",&a" * (4 * n) + " end'}"
+        scaled = self._parse_cpu_min((larger,), 0)
         self.assertLessEqual(scaled, 3 * baseline, f"4n/2n CPU ratio {scaled / baseline:.2f} at n={n:,}")
+
+    def test_plain_property_prefix_parse_growth(self) -> None:
+        """Eight times the plain property-like input takes less than 16 times the thread CPU time."""
+        n = 16_384
+        baseline = self._parse_cpu_min(("- name: x" + ",!<" * n,), 0)
+        scaled = self._parse_cpu_min(("- name: x" + ",!<" * (8 * n),), 0)
+        self.assertGreater(baseline, 10 * time.get_clock_info("thread_time").resolution)
+        self.assertLess(scaled, 16 * baseline)
 
 
 if __name__ == "__main__":

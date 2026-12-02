@@ -1,30 +1,11 @@
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""Differential PyYAML oracle tests for the workflow action pin reader.
+"""Compare the composed pin reader against a PyYAML construction oracle.
 
-Soundness property: on any workflow text in the generated corpus, whenever
-`test_workflow_pins.pin_faults` reports no faults, `oracle_faults` (backed by
-`yaml.safe_load_all`) is empty too, so no parsed YAML mapping `uses` key holds an
-unpinned or out-of-folder reference. Completeness over ordinary workflows: both
-readers accept every workflow that `must_accept()` and
-`_generated_value_workflows()` generate. The generators sample this domain:
-- `uses:` text appears only in one-line quoted values (including one-line flow
-  lists of strings), block scalars, or comments;
-- generated continued double-quoted scalars carry no `uses:` text.
-
-Separate boundary cases cover two backslash-continued values. The reader refuses
-the line containing `say uses:` after an unread line. It accepts the line starting
-with `#` that contains no quote, because that line cannot close the scalar.
-
-This differential check guards two recurring review findings:
-- `missing-or-weak-test`: escaped `"uses"` keys (such as `"\\u0075ses"` or
-  `"\\u0075\\u0073es"`) behind YAML node properties (tags, anchors, or tag plus
-  anchor) slipping past hand-picked regex tests;
-- `wrong-assumption-or-unverified-claim`: `uses:` text inside block scalars
-  (including tagged, anchored, or explicit-indent `|2` scalars), quoted values,
-  flow lists of strings, and comments, or backslash-continued double-quoted
-  values across positions and scalar styles (including `\\": `), being falsely
-  refused because regex assumptions were not checked against a real YAML parser.
+When pin_faults reports no faults on the generated corpus, the safe_load_all
+oracle finds no unpinned or out-of-folder reference. Both readers accept
+ordinary workflows with uses text in scalar values or comments. The separate
+tests check source spelling, malformed YAML, and four weakened readers.
 """
 
 from __future__ import annotations
@@ -51,10 +32,7 @@ except ModuleNotFoundError:  # pragma: no cover
 Reader = Callable[[str, str], tuple[list[str], int]]
 
 REQUIREMENTS_TEST = test_workflow_pins.ROOT / "requirements-test.txt"
-MISSING_YAML = (
-    "PyYAML is required to run the workflow pin oracle tests; install it in an active virtual environment with "
-    "`python3 -m pip install --require-hashes -r requirements-test.txt` or from a distribution package"
-)
+MISSING_YAML = test_workflow_pins.MISSING_YAML
 MAX_NODES = 10_000
 MAX_TEXTS = 50_000
 MAX_REQ_LINES = 1_000
@@ -91,7 +69,6 @@ SIMPLE_KEYS = (
 )
 
 GENERATED_VALUE_COUNT = 126
-OLD_ESCAPED_KEY = re.compile(r"""(?:^\s*(?:-\s+)*|[{,\[]\s*)(?:[!&]\S*\s+)*"[^"\n]*\\[^"\n]*"\s*:""")
 VALUE_POSITIONS = (
     ("same_line", "      - name: {v}\n        run: true\n", "          "),
     ("next_line", "      - run:\n          {v}\n", "          "),
@@ -107,18 +84,6 @@ VALUE_PAYLOADS = (
     ("uses", "uses: actions/checkout@v7"),
     ("dq_colon", 'x": 1'),
 )
-PROBE_ESCAPED_QUOTE_COLON_SHAPES = tuple(
-    f"{pos}/{style}/dq_colon"
-    for pos in ("next_line", "seq_item", "flow_item")
-    for style in ("dq_cont1", "dq_cont2", "dq_cont_comment")
-)
-CONTINUED_KEY_START_SHAPES = tuple(
-    f"{pos}/{style}/{payload}"
-    for pos in ("next_line", "seq_item", "flow_item")
-    for style in ("dq_cont1", "dq_cont2", "dq_cont_comment", "dq_cont_first")
-    for payload in ("text", "colon", "dq_colon")
-)
-
 COMPLEX_KEYS = (
     "? uses",
     "? 'uses'",
@@ -529,7 +494,7 @@ class _UniteratedMapping(dict):  # type: ignore[type-arg]
 
 
 class PinOracleTest(unittest.TestCase):
-    """Differential checks comparing the line-based workflow pin reader against PyYAML."""
+    """Differential checks comparing composed nodes with safely constructed values."""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -558,44 +523,47 @@ class PinOracleTest(unittest.TestCase):
                 self._assert_both_accept(path.read_text(encoding="utf-8"), rel)
 
     def test_step_alias_reuse_workflow_passes_without_expected_count(self) -> None:
-        """A pinned step anchored as `&s` and reused via `*s` or `<<: *s` passes `_assert_both_accept`."""
-        steps = (
-            f"      - &s\n        uses: actions/checkout@{PIN}  # v7.0.1\n      - *s\n",
-            f"      - &s\n        uses: actions/checkout@{PIN}  # v7.0.1\n      - <<: *s\n        name: merged\n",
-        )
-        for step in steps:
-            with self.subTest(step=step):
-                self._assert_both_accept(_wrap_workflow(step, first_step=""), "alias-reuse.yml")
+        """A pinned step anchored as &s and reused via *s passes both readers."""
+        step = f"      - &s\n        uses: actions/checkout@{PIN}  # v7.0.1\n      - *s\n"
+        self._assert_both_accept(_wrap_workflow(step, first_step=""), "alias-reuse.yml")
 
-    def test_unhashable_complex_mapping_keys_refused_by_yaml_and_reader(self) -> None:
-        """Flow and block `?` keys holding mappings return `None` from `yaml_uses` and faults from `pin_faults`."""
-        steps = (
-            "      - ? {uses: actions/checkout@v7}\n        : true",
-            "      - ?\n          uses: actions/checkout@v7\n        : true",
-            f"      - ?\n          uses: actions/checkout@{PIN}  # v7.0.1\n        : true",
+    def test_merge_form_of_step_reuse_is_refused_by_pin_loader(self) -> None:
+        """The oracle expands the merge and the pin loader faults on the merge line."""
+        step = f"      - &s\n        uses: actions/checkout@{PIN}  # v7.0.1\n      - <<: *s\n        name: merged\n"
+        text = _wrap_workflow(step, first_step="")
+        self.assertEqual(yaml_uses(text), [f"actions/checkout@{PIN}"] * 3)
+        self.assertEqual(oracle_faults(text), [])
+        self.assertEqual(pin_faults(text, "merge-reuse.yml"), (["merge-reuse.yml:8: YAML error: merge key is not allowed"], 0))
+
+    def test_complex_mapping_keys_are_walked_even_when_construction_refuses(self) -> None:
+        """The oracle cannot construct a mapping as a key and the reader checks its contents."""
+        cases = (
+            ("      - ? {uses: actions/checkout@v7}\n        : true", [], 2),
+            ("      - ?\n          uses: actions/checkout@v7\n        : true",
+             ["complex-map-key.yml:9: actions/checkout@v7 is not pinned to a full commit id"], 3),
+            (f"      - ?\n          uses: actions/checkout@{PIN}  # v7.0.1\n        : true", [], 3),
         )
-        for step in steps:
+        for step, extra_faults, count in cases:
             with self.subTest(step=step):
                 text = _wrap_workflow(step)
                 self.assertIsNone(yaml_uses(text))
-                faults, _ = pin_faults(text, "complex-map-key.yml")
-                self.assertTrue(faults)
-                self.assertTrue(any("unsupported uses form" in fault for fault in faults))
+                unsupported = f"complex-map-key.yml:8: {test_workflow_pins.UNSUPPORTED_USES}"
+                self.assertEqual(pin_faults(text, "complex-map-key.yml"), ([unsupported, *extra_faults], count))
 
-    def test_continued_double_quoted_key_refused_by_yaml(self) -> None:
-        """Simple double-quoted keys split across lines return `None` from `yaml_uses` and faults from `pin_faults`."""
-        steps = (
-            '      - "us\\\n        es": actions/checkout@v7',
-            '      - name: x\n        "us\\\n        es": actions/checkout@v7',
-            '      - {"us\\\n        es": actions/checkout@v7}',
+    def test_multiline_implicit_keys_raise_yaml_errors_for_both_readers(self) -> None:
+        """Both parsers refuse multiline implicit keys and the reader reports the YAML problem line."""
+        cases = (
+            ('      - "us\\\n        es": actions/checkout@v7', 9, "mapping values are not allowed here"),
+            ('      - name: x\n        "us\\\n        es": actions/checkout@v7', 10, "could not find expected ':'"),
+            ('      - {"us\\\n        es": actions/checkout@v7}', 9, "expected ',' or '}', but got ':'"),
         )
-        for step in steps:
+        for step, line, reason in cases:
             with self.subTest(step=step):
                 text = _wrap_workflow(step)
                 self.assertIsNone(yaml_uses(text))
-                faults, _ = pin_faults(text, "continued-key.yml")
-                self.assertTrue(faults)
-                self.assertTrue(any("unsupported uses form" in fault for fault in faults))
+                self.assertEqual(pin_faults(text, "continued-key.yml"), (
+                    [f"continued-key.yml:{line}: YAML error: {reason}"], 0,
+                ))
 
     def test_corpus_has_no_disagreement_and_is_non_vacuous(self) -> None:
         """The generated corpus has zero disagreements and meets accepted, refused, and unpinned floors."""
@@ -653,9 +621,9 @@ class PinOracleTest(unittest.TestCase):
         step = '      - {name: "head\n          ", "\\u0075ses": actions/checkout@v7}'
         text = _wrap_workflow(step, first_step=PINNED_STEP)
         self.assertEqual(oracle_faults(text), ["unpinned YAML uses value: 'actions/checkout@v7'"])
-        faults, count = pin_faults(text, "after-quote.yml")
-        self.assertEqual((len(faults), count), (1, 2), faults)
-        self.assertIn("unsupported uses form", faults[0])
+        self.assertEqual(pin_faults(text, "after-quote.yml"), (
+            [f"after-quote.yml:8: {test_workflow_pins.UNSUPPORTED_USES}"], 2,
+        ))
 
     def test_quote_free_comment_shaped_continuation_passes_both_readers(self) -> None:
         """The hash and `uses:` decode as scalar text, and neither can close the open quote."""
@@ -665,73 +633,68 @@ class PinOracleTest(unittest.TestCase):
         self._assert_both_accept(text, "hash-continuation.yml", expected_count=2)
 
     def test_invalid_key_escape_is_refused_by_yaml_and_reader(self) -> None:
-        """PyYAML validates the escape that the reader treats as a possible escaped key."""
+        """PyYAML reports the invalid key escape and the reader returns its line."""
         text = _wrap_workflow(r'      - "\q": x', first_step=PINNED_STEP)
         with self.assertRaisesRegex(yaml.YAMLError, "unknown escape character"):
             yaml.safe_load(text)
-        faults, count = pin_faults(text, "invalid-escape.yml")
-        self.assertEqual((len(faults), count), (1, 2), faults)
-        self.assertIn("unsupported uses form", faults[0])
+        self.assertEqual(pin_faults(text, "invalid-escape.yml"), (
+            ["invalid-escape.yml:7: YAML error: found unknown escape character 'q'"], 0,
+        ))
 
-    def test_uses_text_on_continuation_line_is_fail_closed_boundary(self) -> None:
-        """YAML accepts the non-comment-shaped `say uses:` continuation, and the reader refuses it."""
+    def test_uses_text_inside_a_continued_run_is_not_a_key(self) -> None:
+        """PyYAML reads the say uses text inside the run value and both readers accept."""
         step = '      - run:\n          "head \\\n          say uses: actions/checkout@v7"\n'
         text = _wrap_workflow(step, first_step=PINNED_STEP)
-        self.assertEqual(oracle_faults(text), [])
+        parsed_step = yaml.safe_load(text)["jobs"]["check"]["steps"][1]
+        self.assertEqual(parsed_step, {"run": "head say uses: actions/checkout@v7"})
         self.assertEqual(yaml_uses(text), [f"actions/checkout@{PIN}", f"actions/checkout@{PIN}"])
-        faults, count = pin_faults(text, "fail-closed-boundary.yml")
-        self.assertEqual(
-            (faults, count),
-            (["fail-closed-boundary.yml:9: unsupported uses form; write `uses: owner/repo@<commit>  # v<version>`"], 2),
-        )
+        self._assert_both_accept(text, "continued-run.yml", expected_count=2)
 
-    def test_planted_reader_a_catches_tag_plus_anchor_escaped_key(self) -> None:
-        """Capping the key scan at one property exposes tag+anchor escaped-key disagreements."""
-        mutant = re.compile(rf"(?:{test_workflow_pins.KEY_PROPERTY})?")
-        both_props = re.compile(r'(?:!\S+\s+&\S+|&\S+\s+!\S+)\s+"[^"\n]*\\')
-        with mock.patch.object(test_workflow_pins, "KEY_PROPERTIES", mutant):
-            missed = disagreements(corpus())
-        self.assertTrue(missed)
-        self.assertTrue(any(both_props.search(text) for text in missed))
+    def test_planted_source_key_matcher_misses_decoded_uses(self) -> None:
+        """The oracle catches a source-spelling matcher missing a tagged and anchored escaped uses key."""
+        text = _wrap_workflow(r'      - !!str &k "\u0075ses": actions/checkout@v7')
 
-    def test_planted_reader_b_catches_tagged_or_anchored_block_scalar_refusal(self) -> None:
-        """With `BLOCK` stripped of its property group, `must_accept` catches false block-scalar refusals."""
-        block = test_workflow_pins.BLOCK
-        mutant = re.compile(block.pattern.replace(r"(?:[!&]\S*\s+)*", "", 1))
-        self.assertNotEqual(mutant.pattern, block.pattern)
-        with mock.patch.object(test_workflow_pins, "BLOCK", mutant):
-            refused = [
-                text for index, text in enumerate(must_accept())
-                if test_workflow_pins.pin_faults(text, f"b-{index}.yml")[0]
-            ]
-        self.assertTrue(refused)
-        self.assertTrue(any("run: !" in text or "run: &" in text for text in refused))
+        def matches_source(key: yaml.Node) -> bool:
+            """Compare original source instead of the composed scalar value."""
+            return test_workflow_pins._source(text, key) == "uses"
 
-    def _refused_generated_values(self) -> list[tuple[str, str]]:
-        """Return `(shape, text)` pairs from `_generated_value_workflows()` refused by active `pin_faults`."""
-        return [
-            (shape, text) for shape, text in _generated_value_workflows()
-            if test_workflow_pins.pin_faults(text, f"{shape}.yml")[0]
-        ]
+        with mock.patch.object(test_workflow_pins, "_is_uses_key", side_effect=matches_source):
+            self.assertEqual(disagreements([text]), [text])
 
-    def test_planted_escaped_key_reader_refuses_continued_quote_colon_values(self) -> None:
-        """Adding the 89f0491 regex back exposes all 9 escaped quote-colon false refusals."""
-        scan = test_workflow_pins.scan_key_line
+    def test_planted_reader_that_skips_flow_mapping_disagrees(self) -> None:
+        """The oracle catches a walker ignoring an unpinned uses entry in a flow mapping."""
+        walk = test_workflow_pins._walk_uses
 
-        def scan_with_old_regex(line: str, quote: str) -> tuple[bool, int | None, str]:
-            return (True, None, "") if OLD_ESCAPED_KEY.search(line) else scan(line, quote)
+        def skip_flow(text: str, root: yaml.Node, name: str) -> tuple[list[str], int]:
+            """Return no faults when the document root is a flow mapping."""
+            if isinstance(root, yaml.MappingNode) and root.flow_style:
+                return [], 0
+            return walk(text, root, name)
 
-        with mock.patch.object(test_workflow_pins, "scan_key_line", side_effect=scan_with_old_regex):
-            refused = self._refused_generated_values()
-        self.assertEqual(tuple(shape for shape, _ in refused), PROBE_ESCAPED_QUOTE_COLON_SHAPES)
-        self.assertTrue(all(r'\": ' in text and oracle_faults(text) == [] for _, text in refused))
+        text = "{uses: actions/checkout@v7}"
+        with mock.patch.object(test_workflow_pins, "_walk_uses", side_effect=skip_flow):
+            self.assertEqual(disagreements([text]), [text])
 
-    def test_planted_continued_key_true_refuses_continued_values(self) -> None:
-        """With `continued_key` returning `True`, `_generated_value_workflows` catches 36 continued-value refusals."""
-        with mock.patch.object(test_workflow_pins, "continued_key", return_value=True):
-            refused = self._refused_generated_values()
-        self.assertEqual(tuple(shape for shape, _ in refused), CONTINUED_KEY_START_SHAPES)
-        self.assertTrue(all(oracle_faults(text) == [] for _, text in refused))
+    def test_planted_reader_that_stops_after_first_document_disagrees(self) -> None:
+        """The oracle catches a reader that misses a second document's unpinned reference."""
+        compose = yaml.compose_all
+
+        def first_only(text: str, Loader: type[yaml.SafeLoader]) -> Iterable[yaml.Node]:
+            """Yield only the first document while using the selected loader."""
+            yield from itertools.islice(compose(text, Loader=Loader), 1)
+
+        text = f"uses: actions/checkout@{PIN}  # v7\n---\nuses: actions/checkout@v7\n"
+        with mock.patch.object(yaml, "compose_all", side_effect=first_only):
+            self.assertEqual(disagreements([text]), [text])
+
+    def test_planted_reader_that_ignores_value_spelling_accepts_a_quote(self) -> None:
+        """A permissive value predicate accepts a quoted pin that the reader must refuse."""
+        text = f'uses: "actions/checkout@{PIN}"  # v7\n'
+        self.assertEqual(pin_faults(text, "quoted-pin.yml"), (
+            [f"quoted-pin.yml:1: {test_workflow_pins.UNSUPPORTED_USES}"], 0,
+        ))
+        with mock.patch.object(test_workflow_pins, "_plain_value", return_value=True):
+            self.assertEqual(pin_faults(text, "quoted-pin.yml"), ([], 1))
 
     def test_oracle_self_checks(self) -> None:
         """`yaml_uses`, `oracle_faults`, node bounds, and `MISSING_YAML` behave as specified."""
