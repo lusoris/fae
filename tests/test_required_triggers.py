@@ -6,7 +6,7 @@ The declared branch ruleset (.github/rulesets/main.json) requires named checks
 on pull requests to the branches it includes. A workflow that holds such a
 check but filters its pull_request trigger to fewer branches, by changed paths
 or to fewer event types never starts for some of those pull requests, and they
-wait for the check forever. The reader is an allow-list over the top-level
+wait for the check forever. The reader has an allow-list for the top-level
 keys and the `on:` mapping: an unsupported top-level line (anything at column 0
 other than one leading `---` marker or a plain or quoted key name without
 escapes followed by `:` and whitespace or end of line), a top-level key outside
@@ -25,13 +25,25 @@ reopened, ready_for_review and edited is a fault. Before splitting lines, the
 reader faults the first character outside LF, CR, ASCII space through `~`,
 and printable characters above U+007F (`str.isprintable()`). This rule is
 stricter than YAML: it refuses tabs even in comments, U+0085, U+2028, U+2029
-and a byte order mark. Lines indented under
-top-level keys other than `on` stay unread and are not syntax-checked by this
-reader; for the real workflows, `test_required_check_workflows_agree_with_yaml`
-parses every file with PyYAML. A pull request marked ready for review must
-start the check that its draft run stopped, and a base change must check the
-new base, so the list names those two types beside the three default types. The
-top-level concurrency group of such a workflow names the pull request number
+and a byte order mark. Under other top-level keys, the reader accepts blank
+lines, comments, and consistently indented mappings and sequences. Keys are
+plain `[A-Za-z0-9_][A-Za-z0-9_.-]*` names or quoted names without escapes. An
+empty mapping value opens a child block. A sequence entry with an inline key
+starts a mapping two columns past the dash. Values are one-line quoted or
+plain scalars, empty collections, one-line flow lists, or `|`, `|-`, `>` and
+`>-` block scalars. Plain values start with `[A-Za-z0-9_$./(~+]` and have no
+colon followed by a space or end of value. Scalar content is opaque at or
+beyond the first content indent and ends at or before the key column. This
+subset refuses complex `?` keys, anchors `&`, aliases `*`, tags `!`, directives
+`%`, `@` and backtick starts,
+multiline flow collections and quoted scalars, plain continuation lines, flow
+mappings as block entries, and block scalar indentation indicators. Quote
+date-like plain scalars and integers outside the constructor's safe range.
+Nested blocks also have a depth limit to stay within the oracle's parser
+stack. A pull request marked ready for review must start the check that its
+draft run stopped, and a base change must check the new base, so the list
+names those two types beside the three default types. The top-level
+concurrency group of such a workflow names the pull request number
 and its head commit as expression references
 (`${{ github.event.pull_request.number }}`, not literal text), so two pull
 requests from one head commit (to main and to an lts-* branch) never cancel
@@ -42,6 +54,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import unittest
 
 from test_workflow_pins import COMMENT, MAX_LINES, ROOT, workflow_files
@@ -75,6 +88,8 @@ ACTIVITY_TYPES = (
     "unpinned", "unpublished", "untyped", "updated",
 )
 TAIL = r"(?: +#.*| *)"
+MAX_SIMPLE_KEY = 1024  # YAML simple-key character limit, including quotes.
+MAX_BLOCK_DEPTH = 128  # Leave headroom for PyYAML's recursive document composer.
 TOP_KEY = re.compile(r"""^(?P<key>'[^']*'|"[^"]*"|[A-Za-z_][A-Za-z0-9_-]*):(?P<rest>(?: .*)?)\Z""")
 # Top-level key in on_lines: plain or quoted name without escapes, then : and space or EOL.
 TOP_LINE = re.compile(
@@ -84,7 +99,7 @@ TOP_LINE = re.compile(
 TOP_VALUE = re.compile(
     rf"^(?:{TAIL}| +(?:\{{\}}|\[\]|'[^']*'|\"[^\"\\]*\"|[A-Za-z0-9][A-Za-z0-9 _.,()/+-]*){TAIL})\Z"
 )
-TRIGGER = re.compile(r"^  (?P<key>[a-z_]+):(?P<rest>(?: .*)?)\Z")
+TRIGGER = re.compile(rf"^  (?P<key>[a-z_]{{1,{MAX_SIMPLE_KEY}}}):(?P<rest>(?: .*)?)\Z")
 FILTER = re.compile(r"^    (?P<key>[A-Za-z_-]+):(?P<rest>(?: .*)?)\Z")
 JOB_ID = re.compile(rf"^  (?P<id>[A-Za-z0-9_-]+):{TAIL}\Z")
 JOB_NAME = re.compile(r"^    name: +(?P<name>\S.*?) *\Z")
@@ -93,10 +108,20 @@ FLOW_LIST = re.compile(rf"^[ ]*\[(?P<items>[^\]\[]*)\]{TAIL}$")
 FLOW_ITEM = re.compile(
     rf"""^(?:(?=['"])|(?={PLAIN_SCALAR}\Z))(?P<quote>['"]?)(?P<value>!?[A-Za-z0-9_.*/-]+)(?P=quote)\Z"""
 )
+FLOW_WORD = re.compile(r"[A-Za-z][A-Za-z0-9]*\Z")
+BLOCK_KEY = re.compile(r"""(?P<key>[A-Za-z0-9_][A-Za-z0-9_.-]*|'[^']*'|"[^"\\]*"):(?P<rest> +.*|\Z)""")
+BLOCK_QUOTED = re.compile(rf"""(?:'(?:[^']|'')*'|"[^"\\]*"){TAIL}\Z""")
+BLOCK_PLAIN = re.compile(r"[A-Za-z0-9_$./(~+]")
+SCALAR_HEADERS = ("|", "|-", ">", ">-")
+DATE_LIKE = re.compile(r"[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}(?:[Tt ]|\Z)")
+EMPTY_BASE_INT = re.compile(r"\+?0[bx]_+\Z")
+DECIMAL_INT = re.compile(r"\+?[0-9][0-9_:]*\Z")
+NumberedLines = list[tuple[int, str]]
 SCALAR = rf"""(?:{PLAIN_SCALAR}|'[^']*'|"[^"\\]*")"""
-CHILD_KEY = re.compile(rf"^    (?P<name>[A-Za-z_][A-Za-z0-9_-]*):(?P<rest>{TAIL}| (?P<value>.+))\Z")
+CHILD_NAME = rf"[A-Za-z_][A-Za-z0-9_-]{{0,{MAX_SIMPLE_KEY - 1}}}"
+CHILD_KEY = re.compile(rf"^    (?P<name>{CHILD_NAME}):(?P<rest>{TAIL}| (?P<value>.+))\Z")
 CHILD_SCALAR = re.compile(rf"^{SCALAR}{TAIL}\Z")
-CHILD_LIST = re.compile(rf"^    - (?:[A-Za-z_][A-Za-z0-9_-]*: )?{SCALAR}{TAIL}\Z")
+CHILD_LIST = re.compile(rf"^    - (?:{CHILD_NAME}: )?{SCALAR}{TAIL}\Z")
 GROUP = re.compile(r"^  group:(?P<rest>(?: .*)?)\Z")
 GROUP_KEYS = ("github.event.pull_request.number", "github.event.pull_request.head.sha")
 LITERAL = re.compile(r"'(?:[^']|'')*'")
@@ -177,17 +202,31 @@ def is_doc_start(line: str) -> bool:
     return line == "---" or (line.startswith("--- ") and (not line[3:].strip() or bool(COMMENT.match(line[3:]))))
 
 
-def top_faults(line: str, seen: set[str], where: str) -> tuple[bool, list[str]]:
-    """Return whether a column-0 workflow line opens `on:` and any top-level key or value faults."""
+def plain_constructor_safe(value: str) -> bool:
+    """Exclude implicit dates and integer spellings that can fail during YAML construction."""
+    return (
+        not DATE_LIKE.match(value)
+        and not EMPTY_BASE_INT.fullmatch(value)
+        and (len(value) <= sys.int_info.str_digits_check_threshold or not DECIMAL_INT.fullmatch(value))
+    )
+
+
+def before_comment(text: str) -> str:
+    """Remove a space-delimited comment and trailing spaces from unquoted text."""
+    return text.partition(" #")[0].rstrip(" ")
+
+
+def top_faults(line: str, seen: set[str], where: str) -> tuple[bool, bool | None, list[str]]:
+    """Return whether a line opens `on:`, whether it can open a block (`None` if invalid), and its faults."""
     top = TOP_LINE.match(line)
     if top is None:
-        return False, [
+        return False, None, [
             f"{where}: unsupported top-level line; "
             "write each top-level key as a plain or quoted name without escapes"
         ]
     key = top["key"].strip("'\"")
     if key not in WORKFLOW_KEYS:
-        return False, [f"{where}: unsupported top-level key; use a key the GitHub workflow schema allows"]
+        return False, None, [f"{where}: unsupported top-level key; use a key the GitHub workflow schema allows"]
     inside = key == "on"
     faults: list[str] = []
     if key in seen:
@@ -198,48 +237,146 @@ def top_faults(line: str, seen: set[str], where: str) -> tuple[bool, list[str]]:
         )
     seen.add(key)
     rest = top["rest"]
+    opens_block = not rest.strip(" ") or bool(COMMENT.match(rest))
     if inside:
-        if rest.strip() and not COMMENT.match(rest):
+        if not opens_block:
             faults.append(f"{where}: inline on: value; write the triggers as a mapping")
-    elif not TOP_VALUE.match(rest):
+    elif not TOP_VALUE.match(rest) or not plain_constructor_safe(before_comment(rest.lstrip(" "))):
         faults.append(f"{where}: unsupported top-level value; quote it or move it to a block")
-    return inside, faults
+        return inside, None, faults
+    return inside, opens_block, faults
 
 
-def on_lines(lines: list[str], name: str) -> tuple[list[tuple[int, str]], list[str]]:
-    """Return the numbered lines of the top-level `on:` mapping and any top-level line faults."""
-    block: list[tuple[int, str]] = []
+def on_lines(lines: list[str], name: str) -> tuple[NumberedLines, list[tuple[bool, NumberedLines]], list[str]]:
+    """Split numbered lines into `on:` and other top-level blocks and collect top-level faults."""
+    block: NumberedLines = []
+    other: NumberedLines | None = []
+    others = [(False, other)]
     faults: list[str] = []
     seen: set[str] = set()
     inside = started = False
     for number, line in enumerate(lines, start=1):
-        if not line.strip() or COMMENT.match(line):
+        if not line.strip(" ") or COMMENT.match(line):
+            if other is not None:
+                other.append((number, line))
             continue
         if not started and is_doc_start(line):
             started = True
             continue
         started = True
         if not line.startswith(" "):
-            inside, found = top_faults(line, seen, f"{name}:{number}")
+            inside, opens_block, found = top_faults(line, seen, f"{name}:{number}")
             faults.extend(found)
+            other = None
+            if not inside and opens_block is not None:
+                other = []
+                others.append((opens_block, other))
             continue
         if inside:
             block.append((number, line))
-    return block, faults
+        elif other is not None:
+            other.append((number, line))
+    return block, others, faults
 
 
-def flow_items(rest: str) -> list[str] | None:
+def flow_items(rest: str, *, allow_words: bool = False) -> list[str] | None:
     """Return the items of a one-line `[...]` list of allowed plain or quoted names, or None for any other shape.
 
     A plain item is either an `ACTIVITY_TYPES` name or a letter-first word holding at least one of `_.*/-`; a quoted
     item holds letters, digits and `_.*/-` (with optional leading `!`) without escapes, doubled quotes or commas.
+    Non-trigger lists may also hold letter-first plain words.
     """
     listed = FLOW_LIST.match(rest)
     if listed is None:
         return None
-    matches = [FLOW_ITEM.match(item.strip()) for item in listed["items"].split(",")]
-    values = [match["value"] for match in matches if match is not None]
-    return values if len(values) == len(matches) else None
+    values = []
+    for item in listed["items"].split(","):
+        item = item.strip(" ")
+        match = FLOW_ITEM.match(item)
+        if match is not None:
+            values.append(match["value"])
+        elif allow_words and FLOW_WORD.fullmatch(item):
+            values.append(item)
+        else:
+            return None
+    return values
+
+
+def block_value_allowed(value: str, plain: str) -> bool:
+    """Allow a one-line block value whose spelling is safe to hand to YAML."""
+    if plain in ("", "[]", "{}") or BLOCK_QUOTED.fullmatch(value):
+        return True
+    if value.startswith("["):
+        return flow_items(value, allow_words=True) is not None
+    return bool(BLOCK_PLAIN.match(plain) and ": " not in plain and not plain.endswith(":")
+                and plain_constructor_safe(plain))
+
+
+def block_indent_fault(
+    stack: list[tuple[int, str]], indent: int, kind: str, child_of: int | None,
+) -> str | None:
+    """Move to the line's block or report an invalid indent or a change of kind."""
+    for _ in range(len(stack) - 1):
+        if stack[-1][0] <= indent:
+            break
+        stack.pop()
+    parent, current_kind = stack[-1]
+    if indent > parent:
+        if child_of != parent:
+            return "unsupported block indentation; align siblings and indent children under an empty key"
+        stack.append((indent, kind))
+    elif kind != current_kind:
+        return "mixed mapping and sequence entries; use one kind of entry at this indentation"
+    return None
+
+
+def block_fault(lines: NumberedLines, opens_block: bool, name: str) -> str | None:
+    """Return the first syntax fault below one non-trigger top-level key."""
+    stack = [(0, "map")]
+    child_of = 0 if opens_block else None
+    scalar_key: int | None = None
+    content_indent = leading_blank = 0
+    for number, line in lines:
+        body = line.lstrip(" ")
+        indent = len(line) - len(body)
+        where = f"{name}:{number}"
+        if scalar_key is not None:
+            if not body:
+                if content_indent == 0:
+                    leading_blank = max(leading_blank, indent)
+                continue
+            if indent > scalar_key:
+                content_indent = content_indent or max(leading_blank, indent)
+                if indent < content_indent:
+                    return f"{where}: under-indented block scalar content; align it with the first content line"
+                continue
+            scalar_key = None
+        if not body or COMMENT.match(body):
+            continue
+        sequence = body.startswith("- ")
+        entry = body[2:] if sequence else body
+        key = BLOCK_KEY.fullmatch(entry)
+        if (key is None and not sequence) or (key is not None and (
+            len(key["key"]) > MAX_SIMPLE_KEY or not plain_constructor_safe(key["key"])
+        )):
+            return f"{where}: unsupported block entry; use a mapping key or a sequence item with a supported value"
+        fault = block_indent_fault(stack, indent, "seq" if sequence else "map", child_of)
+        if fault is not None:
+            return f"{where}: {fault}"
+        key_column = indent
+        if sequence and key is not None:
+            key_column += 2
+            stack.append((key_column, "map"))
+        if len(stack) - 1 > MAX_BLOCK_DEPTH:
+            return f"{where}: block depth exceeds {MAX_BLOCK_DEPTH}; reduce the nesting"
+        value = key["rest"].lstrip(" ") if key is not None else entry.lstrip(" ")
+        plain = "" if COMMENT.match(value) else before_comment(value)
+        child_of = key_column if key is not None and not plain else None
+        if key is not None and plain in SCALAR_HEADERS:
+            scalar_key, content_indent, leading_blank = key_column, 0, 0
+        elif (key is None and not plain) or not block_value_allowed(value, plain):
+            return f"{where}: unsupported block value; use a quoted scalar, a plain scalar, or a one-line list"
+    return None
 
 
 def filter_fault(key: str, rest: str, branches: list[str], seen: set[str], where: str) -> str | None:
@@ -326,7 +463,11 @@ def trigger_faults(text: str, branches: list[str], name: str) -> list[str]:
     lines = text.splitlines()
     if len(lines) > MAX_LINES:
         return [f"{name}: {len(lines)} lines, more than the bound of {MAX_LINES}"]
-    block, faults = on_lines(lines, name)
+    block, other_blocks, faults = on_lines(lines, name)
+    for opens_block, numbered in other_blocks:
+        fault = block_fault(numbered, opens_block, name)
+        if fault is not None:
+            faults.append(fault)
     events: set[str] = set()
     filters: set[str] = set()
     event = kind = None
@@ -412,6 +553,55 @@ jobs:
 """
 
 
+def block_cases() -> tuple[tuple[str, list[str]], ...]:
+    """Pair whole workflow texts with their exact non-`on` block faults."""
+    entry = "unsupported block entry; use a mapping key or a sequence item with a supported value"
+    value = "unsupported block value; use a quoted scalar, a plain scalar, or a one-line list"
+    indent = "unsupported block indentation; align siblings and indent children under an empty key"
+    kind = "mixed mapping and sequence entries; use one kind of entry at this indentation"
+    scalar = "under-indented block scalar content; align it with the first content line"
+    return (
+        (f"env:\n  FOO: [\n{GOOD}", [f"x.yml:2: {value}"]),
+        (f"env:\n  FOO: a: b\n{GOOD}", [f"x.yml:2: {value}"]),
+        (f"env:\n  FOO: 'x\n{GOOD}", [f"x.yml:2: {value}"]),
+        (f'env:\n  FOO: "x\n{GOOD}', [f"x.yml:2: {value}"]),
+        (f"env:\n  FOO: x\n   BAR: y\n{GOOD}", [f"x.yml:3: {indent}"]),
+        (f"env:\n  FOO: x\n BAR: y\n{GOOD}", [f"x.yml:3: {indent}"]),
+        (f"env:\n  - a\n  b: c\n{GOOD}", [f"x.yml:3: {kind}"]),
+        (f"env:\n  b: c\n  - a\n{GOOD}", [f"x.yml:3: {kind}"]),
+        (f"env:\n  FOO: *nope\n{GOOD}", [f"x.yml:2: {value}"]),
+        (f"env:\n  FOO: |\n    x\n   y\n{GOOD}", [f"x.yml:4: {scalar}"]),
+        (f"env:\n  FOO: {{a: [}}\n{GOOD}", [f"x.yml:2: {value}"]),
+        (f"env:\n  FOO: ]\n{GOOD}", [f"x.yml:2: {value}"]),
+        (f"env:\n  FOO: x\n    y: z\n{GOOD}", [f"x.yml:3: {indent}"]),
+        (f"env:\n  FOO: !!int x\n{GOOD}", [f"x.yml:2: {value}"]),
+        (f"env:\n  FOO: @x\n{GOOD}", [f"x.yml:2: {value}"]),
+        (f"env:\n  FOO: `x\n{GOOD}", [f"x.yml:2: {value}"]),
+        (f"env:\n  FOO: %x\n{GOOD}", [f"x.yml:2: {value}"]),
+        (f"env:\n  FOO: x # c\n  BAR: 'y' # c\n{GOOD}", []),
+        (f"env:\n  FOO: |\n    a: b\n    - c\n{GOOD}", []),
+        (f"env:\n  FOO: >-\n    x\n\n    y\n{GOOD}", []),
+        (f"env:\n  FOO: [a, b]\n{GOOD}", []),
+        (f"env:\n  FOO: ${{{{ x }}}}\n{GOOD}", []),
+        (f"env:\n  FOO:\n{GOOD}", []),
+        (f"env:\n  # c\n  FOO: x\n{GOOD}", []),
+        (f"env:\n  ? a\n{GOOD}", [f"x.yml:2: {entry}"]),
+        (f"env:\n  {{a: 1}}\n{GOOD}", [f"x.yml:2: {entry}"]),
+        (f"env:\n  FOO:x\n{GOOD}", [f"x.yml:2: {entry}"]),
+        (f"env:\n  FOO: |-\n    x\n  BAR: y\n{GOOD}", []),
+        (f"env:\n  - FOO: >\n       x\n      y\n{GOOD}", [f"x.yml:4: {scalar}"]),
+        (f"env:\n  FOO: |\n     \n    x\n{GOOD}", [f"x.yml:4: {scalar}"]),
+        (f"env:\n  FOO: |\n    x\n# outside the scalar\n    y: z\n{GOOD}", [f"x.yml:5: {indent}"]),
+        (f"env:\n  - FOO: |\n      # part of the scalar\n    BAR: y\n{GOOD}", []),
+        (f"env:\n  - FOO:\n      BAR: y\n    BAZ: z\n  - QUX: x\n{GOOD}", []),
+        (f"env: {{}}\n  FOO: x\n{GOOD}", [f"x.yml:2: {indent}"]),
+        (f"env:\n  FOO: 2026-99-99\n{GOOD}", [f"x.yml:2: {value}"]),
+        (f"env:\n  0x_: x\n{GOOD}", [f"x.yml:2: {entry}"]),
+        (f"env:\n  - FOO: |2\n      x\n{GOOD}", [f"x.yml:2: {value}"]),
+        (f"{GOOD}env:\n  FOO:", []),
+    )
+
+
 class RequiredTriggerTest(unittest.TestCase):
     """Trigger rules for the workflows that hold required checks."""
 
@@ -435,6 +625,16 @@ class RequiredTriggerTest(unittest.TestCase):
         self.assertEqual(trigger_faults(GOOD, ["main", "lts-*"], "ok.yml"), [])
         bare = f"'on':\n  pull_request:\n{TYPES}\n  push:\n"
         self.assertEqual(trigger_faults(bare, ["main", "lts-*"], "ok.yml"), [])
+
+    def test_non_trigger_blocks(self) -> None:
+        """Report exact block faults and preserve supported syntax, including the three required workflows."""
+        workflows = tuple(
+            ((ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8"), [])
+            for name in ("codeql.yml", "reuse.yml", "secrets.yml")
+        )
+        for text, expected in (*block_cases(), *workflows):
+            with self.subTest(text=text[:80]):
+                self.assertEqual(trigger_faults(text, ["main", "lts-*"], "x.yml"), expected)
 
     def test_workflow_character_allow_list(self) -> None:
         """Report only the first unsupported character and preserve CRLF, CR and printable Unicode."""

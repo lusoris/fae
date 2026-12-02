@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Differential PyYAML oracle for the line-based workflow `on:` trigger reader.
 
-Soundness property: whenever `trigger_faults(text, branches, name)` returns
-`[]`, `yaml.safe_load(text)` succeeds and its `on` mapping (key `"on"`, or
+Whole-document soundness property: whenever `trigger_faults(text, branches,
+name)` returns `[]`, `yaml.safe_load(text)` parses and constructs the entire
+workflow. Its `on` mapping (key `"on"`, or
 `True` because PyYAML reads a bare `on` as a YAML 1.1 boolean) holds a
 `pull_request` mapping whose keys are a subset of `{branches, types}`; `types`
 is present, a list of strings holding `opened`, `synchronize`, `reopened`,
@@ -30,6 +31,9 @@ line-based reader where accepted text disagreed with YAML:
 5. Dispatcher review on PR 31: the reader's regex whitespace and `splitlines`
    let tabs, controls and Unicode spaces through where PyYAML found faults.
    `F-char` places 15 characters at 15 workflow positions.
+6. CodeRabbit review on PR 31: the reader skipped non-`on` block syntax,
+   accepting whole workflows with malformed entries such as `env:\n  FOO: [`.
+   `F-block` varies entries, indentation and block scalar boundaries.
 """
 
 from __future__ import annotations
@@ -118,6 +122,9 @@ def yaml_faults(text: str, branches: list[str]) -> list[str]:
     except yaml.YAMLError as exc:
         detail = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
         return [f"YAMLError ({type(exc).__name__}): {detail}"]
+    except ValueError as exc:
+        detail = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+        return [f"YAML constructor error (ValueError): {detail}"]
     triggers, fault = _on_mapping(doc)
     if fault is not None or triggers is None:
         return [fault or "missing top-level on mapping"]
@@ -354,6 +361,25 @@ def _character_variants() -> list[str]:
     return variants
 
 
+def _block_variants() -> list[str]:
+    """Return `F-block`: fixed examples and block shapes crossed with indentation and follower positions."""
+    shapes = ("", "# comment", "A:", "A: x", "- A:", "- A: x", "- x", "A: |", "- A: >-")
+    on = GOOD.partition("jobs:\n")[0]
+    examples = [text for text, _ in reader.block_cases()]
+    for before, after in (("env:\n", GOOD), (on + "jobs:\n  analyze:\n", "")):
+        for indent in range(1, 7):
+            followers = (
+                "name: next\n",
+                f"{' ' * indent}B: y\n",
+                f"{' ' * (indent + 1)}B: y\n",
+                f"{' ' * (indent - 1)}B: y\n" if indent > 1 else "name: shallower\n",
+            )
+            for shape in shapes:
+                for follower in followers:
+                    examples.append(f"{before}{' ' * indent}{shape}\n{follower}{after}")
+    return examples
+
+
 def corpus() -> list[str]:
     """Return deterministic variants of `GOOD` for branches `['main', 'lts-*']`."""
     combined = [
@@ -368,6 +394,7 @@ def corpus() -> list[str]:
         *_implicit_scalar_variants(),
         *_top_key_variants(),
         *_character_variants(),
+        *_block_variants(),
     ]
     return list(dict.fromkeys(combined))
 
@@ -416,8 +443,48 @@ class TriggerOracleTest(unittest.TestCase):
         self.assertEqual(disagreements(texts, branches), [])
         accepted = sum(1 for text in texts if trigger_faults(text, branches, "x.yml") == [])
         refused = len(texts) - accepted
-        self.assertGreaterEqual(accepted, 89, f"expected >= 89 accepted texts, got {accepted}")
-        self.assertGreaterEqual(refused, 522, f"expected >= 522 refused texts, got {refused}")
+        self.assertGreaterEqual(accepted, 333, f"expected >= 333 accepted texts, got {accepted}")
+        self.assertGreaterEqual(refused, 748, f"expected >= 748 refused texts, got {refused}")
+
+    def test_yaml_constructor_value_error_is_a_fault(self) -> None:
+        """Report the first line of the constructor's ValueError for an invalid explicit integer."""
+        text = f"env:\n  FOO: !!int x\n{GOOD}"
+        self.assertEqual(yaml_faults(text, ["main", "lts-*"]),
+                         ["YAML constructor error (ValueError): invalid literal for int() with base 10: 'x'"])
+
+    def test_deep_blocks_stay_within_the_oracle_stack(self) -> None:
+        """The deepest accepted block parses, and the next level gives an exact depth fault."""
+        branches = ["main", "lts-*"]
+        limit = reader.MAX_BLOCK_DEPTH
+        nested = "env:\n" + "".join(f"{' ' * indent}key:\n" for indent in range(1, limit + 1))
+        self.assertEqual(trigger_faults(nested + GOOD, branches, "x.yml"), [])
+        self.assertEqual(yaml_faults(nested + GOOD, branches), [])
+        too_deep = f"{nested}{' ' * (limit + 1)}key:\n{GOOD}"
+        self.assertEqual(trigger_faults(too_deep, branches, "x.yml"),
+                         [f"x.yml:{limit + 2}: block depth exceeds {limit}; reduce the nesting"])
+
+    def test_simple_key_size_matches_the_oracle(self) -> None:
+        """Use YAML's simple-key bound for block entries and for keys under on."""
+        branches = ["main", "lts-*"]
+        on, _, on_tail = GOOD.partition("\n")
+        block = "unsupported block entry; use a mapping key or a sequence item with a supported value"
+        event = "unsupported on: layout; write each event as `  <event>:`"
+        child = ("unsupported child of release; quote each scalar unless it holds one of _.*/- "
+                 "or is a GitHub activity type, or use a one-line [...] list")
+        for before, entry, tail, line, fault in (
+            ("env:\n", "  {}:\n", GOOD, 2, block),
+            (f"{on}\n", "  {}:\n", on_tail, 2, event),
+            (f"{on}\n  release:\n", "    {}:\n", on_tail, 3, child),
+            (f"{on}\n  release:\n", "    - {}: published\n", on_tail, 3, child),
+        ):
+            key = "a" * reader.MAX_SIMPLE_KEY
+            accepted = before + entry.format(key) + tail
+            with self.subTest(before=before, entry=entry):
+                self.assertEqual(trigger_faults(accepted, branches, "x.yml"), [])
+                self.assertEqual(yaml_faults(accepted, branches), [])
+                refused = before + entry.format(key + "a") + tail
+                self.assertEqual(trigger_faults(refused, branches, "x.yml"), [f"x.yml:{line}: {fault}"])
+                self.assertTrue(yaml_faults(refused, branches))
 
     def test_yaml_accepts_character_controls(self) -> None:
         """Pin YAML acceptance for the preserved forms and the reader's stricter character refusals."""
