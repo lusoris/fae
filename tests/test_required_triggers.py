@@ -21,6 +21,18 @@ names the pull request number and its head commit as expression references
 (`${{ github.event.pull_request.number }}`, not literal text), so two pull
 requests from one head commit (to main and to an lts-* branch) never cancel
 each other's required runs. Planted texts show each refusal.
+
+The concurrency reader is an allow-list checked against the PyYAML oracle in
+`tests/test_group_oracle.py`: after an optional leading `---` document marker,
+each column-0 line is blank, a `#` comment, or a plain or unescaped quoted top
+key, with at most one top-level `concurrency:` mapping (whose rest is empty or
+a space-preceded `#` comment) holding two-space `group` and optional
+`cancel-in-progress` keys at most once alongside blank or `#` comment lines. A
+`group:` value is either a `>` or `>-` header (with an optional `#` comment)
+followed by non-blank four-space content lines where `#` is content until the
+first blank or shallower line, or a single-line single-quoted (`''` decoded),
+backslash-free double-quoted, or indicator-safe plain scalar without `: `, a
+trailing `:`, or tabs, optionally followed by spaces and a `#` comment.
 """
 
 from __future__ import annotations
@@ -42,6 +54,18 @@ JOB_NAME = re.compile(r"^    name:\s*(?P<name>.+?)\s*$")
 FLOW_LIST = re.compile(r"^\s*\[(?P<items>[^\]\[]*)\]\s*(?:#.*)?$")
 FLOW_ITEM = re.compile(r"""^(?P<quote>['"]?)(?P<value>!?[A-Za-z0-9_.*/-]+)(?P=quote)$""")
 GROUP = re.compile(r"^  group:(?P<rest>.*)$")
+DOC_START = re.compile(r"^---(?: *| +#.*)$")
+SPACE_COMMENT = re.compile(r"^ *#")
+TAIL_COMMENT = re.compile(r"^(?: *| +#.*)$")
+CONCURRENCY_KEY = re.compile(r"^  (?P<key>[A-Za-z_-]+):(?P<rest>.*)$")
+FOLDED_HEADER = re.compile(r"^>-?(?: *| +#.*)$")
+SINGLE_SCALAR = re.compile(r"^'(?P<value>(?:[^']|'')*)'(?: *| +#.*)$")
+DOUBLE_SCALAR = re.compile(r'^"(?P<value>[^"\\]*)"(?: *| +#.*)$')
+PLAIN_DISALLOWED_START = frozenset("-?:,[]{}#&*!|>'" + '"%@`')
+CONCURRENCY_LAYOUT = (
+    "unsupported concurrency layout; write one top-level `concurrency:` mapping with `group:` and optional "
+    "`cancel-in-progress:`"
+)
 GROUP_KEYS = ("github.event.pull_request.number", "github.event.pull_request.head.sha")
 LITERAL = re.compile(r"'(?:[^']|'')*'")
 DOUBLE_QUOTED = re.compile(r'"[^"]*"')
@@ -195,45 +219,162 @@ def trigger_faults(text: str, branches: list[str], name: str) -> list[str]:
     return faults
 
 
-def concurrency_group(lines: list[str]) -> str | None:
-    """Return the top-level concurrency group, a folded `>-` value joined by spaces, or None without one."""
-    parts: list[str] = []
-    inside = folded = False
-    for line in lines:
-        top = TOP_KEY.match(line)
-        if top is not None:
-            if parts:
-                break
-            inside = top["key"] == "concurrency"
-            continue
-        if not inside or COMMENT.match(line):
-            continue
-        group = GROUP.match(line)
-        if group is not None:
-            folded = group["rest"].strip() in (">", ">-")
-            parts.append("" if folded else group["rest"].strip())
-        elif folded and line.startswith("    "):
-            parts.append(line.strip())
-        else:
+def decode_top_key(line: str) -> tuple[str | None, str | None]:
+    """Decode a column-0 `TOP_KEY` line to `(key, rest)`, or `(None, None)` when unsupported."""
+    top = TOP_KEY.match(line)
+    if top is None:
+        return None, None
+    raw_key, rest = top["key"], top["rest"]
+    if rest and not rest.startswith(" "):
+        return None, None
+    if raw_key.startswith('"'):
+        return (None, None) if "\\" in raw_key else (raw_key[1:-1], rest)
+    if raw_key.startswith("'"):
+        return raw_key[1:-1], rest
+    return raw_key, rest
+
+
+def decode_inline_scalar(body: str) -> str | None:
+    """Decode a single-line single-quoted, backslash-free double-quoted, or plain YAML scalar."""
+    if not body or body.startswith(("#", "\t")):
+        return None
+    single = SINGLE_SCALAR.match(body)
+    if single is not None:
+        return single["value"].replace("''", "'")
+    double = DOUBLE_SCALAR.match(body)
+    if double is not None:
+        return double["value"]
+    if body[0] in PLAIN_DISALLOWED_START:
+        return None
+    comment_at = body.find(" #")
+    raw_val = body[:comment_at] if comment_at != -1 else body
+    value = raw_val.rstrip(" ")
+    if not value or "\t" in raw_val or ": " in value or value.endswith(":"):
+        return None
+    return value
+
+
+def _top_level_step(
+    line: str, seen_top: bool, doc_started: bool, seen_concurrency: bool
+) -> tuple[bool, bool, bool, bool, bool]:
+    """Classify a non-comment column-0 line as `(seen_top, doc_started, seen_concurrency, inside, ok)`."""
+    if not seen_top and not doc_started and DOC_START.match(line):
+        return False, True, False, False, True
+    decoded_key, rest = decode_top_key(line)
+    if decoded_key is None or rest is None:
+        return seen_top, doc_started, seen_concurrency, False, False
+    if decoded_key != "concurrency":
+        return True, doc_started, seen_concurrency, False, True
+    if seen_concurrency:
+        return True, doc_started, True, False, False
+    return True, doc_started, True, True, bool(TAIL_COMMENT.match(rest))
+
+
+def _folded_step(line: str, folded_parts: list[str]) -> tuple[bool, bool]:
+    """Consume one non-blank line of an active folded `group:` scalar as `(consumed, ok)`."""
+    indent = len(line) - len(line.lstrip(" "))
+    if indent < 4:
+        return False, True
+    if indent == 4 and line[4] != "\t":
+        folded_parts.append(line[4:])
+        return True, True
+    return True, False
+
+
+def _concurrency_entry(line: str, seen_keys: set[str]) -> tuple[str | None, bool, bool]:
+    """Parse one non-comment line inside `concurrency:` as `(decoded_group, opens_folded, ok)`."""
+    entry = CONCURRENCY_KEY.match(line)
+    if entry is None:
+        return None, False, False
+    key, rest = entry["key"], entry["rest"]
+    if key not in ("group", "cancel-in-progress") or key in seen_keys:
+        return None, False, False
+    seen_keys.add(key)
+    if not rest.startswith(" "):
+        return None, False, False
+    body = rest[1:].lstrip(" ")
+    if key == "cancel-in-progress":
+        return None, False, decode_inline_scalar(body) is not None
+    if FOLDED_HEADER.match(body):
+        return None, True, True
+    decoded = decode_inline_scalar(body)
+    return decoded, False, decoded is not None
+
+
+def _indented_concurrency_step(
+    line: str, seen_top: bool, inside: bool, seen_keys: set[str]
+) -> tuple[str | None, bool, bool]:
+    """Handle one indented non-comment line outside a folded block as `(decoded_group, opens_folded, ok)`."""
+    if not inside:
+        return None, False, seen_top
+    return _concurrency_entry(line, seen_keys)
+
+
+def concurrency_group(lines: list[str], name: str = "<workflow>") -> tuple[str | None, list[str]]:
+    """Return the decoded top-level concurrency `group` scalar and any allow-list layout faults."""
+    faults: list[str] = []
+    folded_parts: list[str] = []
+    seen_keys: set[str] = set()
+    seen_top = doc_started = seen_concurrency = inside = folded = has_folded = False
+    group: str | None = None
+    for number, line in enumerate(lines, start=1):
+        if line.strip(" ") == "":
             folded = False
-    return " ".join(part for part in parts if part) if parts else None
+            continue
+        if folded:
+            folded, ok = _folded_step(line, folded_parts)
+            if folded:
+                if not ok:
+                    faults.append(f"{name}:{number}: {CONCURRENCY_LAYOUT}")
+                continue
+        if SPACE_COMMENT.match(line):
+            continue
+        if not line.startswith(" "):
+            seen_top, doc_started, seen_concurrency, inside, ok = _top_level_step(
+                line, seen_top, doc_started, seen_concurrency
+            )
+            if inside:
+                seen_keys = set()
+            if not ok:
+                faults.append(f"{name}:{number}: {CONCURRENCY_LAYOUT}")
+            continue
+        decoded, opens_folded, ok = _indented_concurrency_step(line, seen_top, inside, seen_keys)
+        if not ok:
+            faults.append(f"{name}:{number}: {CONCURRENCY_LAYOUT}")
+        elif opens_folded:
+            folded = has_folded = True
+            folded_parts = []
+        elif decoded is not None:
+            group = decoded
+    if has_folded:
+        group = " ".join(folded_parts)
+    return group, faults
 
 
-def group_faults(text: str, name: str) -> list[str]:
-    """Return why the concurrency group of a workflow may let one pull request's run cancel another's.
+def group_expression_faults(group: str, name: str) -> list[str]:
+    """Return why a decoded concurrency `group` string fails the required expression check.
 
     Each key counts only as a whole name inside a `${{ }}` expression, outside its string literals: literal text
     outside an expression is the same for every pull request. GitHub expressions quote strings with single quotes
-    and throw an error on a double-quoted one (Actions expressions reference, Literals), so that is a fault too."""
-    group = concurrency_group(text.splitlines())
-    if group is None:
-        return [f"{name}: no top-level concurrency group; name the pull request number and head commit"]
+    and throw an error on a double-quoted one (Actions expressions reference, Literals), so that is a fault too.
+    """
     spans = [LITERAL.sub("''", span) for span in EXPRESSION.findall(group)]
     double = f"{name}: concurrency group expression holds a double-quoted string, which GitHub refuses"
     faults = [double] if any('"' in span for span in spans) else []
     refs = " ".join(DOUBLE_QUOTED.sub('""', span) for span in spans)
     return faults + [f"{name}: concurrency group misses {key}" for key in GROUP_KEYS
                      if not re.search(rf"(?<![\w.-]){re.escape(key)}(?![\w.-])", refs)]
+
+
+def group_faults(text: str, name: str) -> list[str]:
+    """Return why the concurrency group of a workflow may let one pull request's run cancel another's."""
+    lines = text.splitlines()
+    if len(lines) > MAX_LINES:
+        return [f"{name}: {len(lines)} lines, more than the bound of {MAX_LINES}"]
+    group, faults = concurrency_group(lines, name)
+    if group is None:
+        return faults or [f"{name}: no top-level concurrency group; name the pull request number and head commit"]
+    return faults + group_expression_faults(group, name)
 
 
 TYPES = "    types: [opened, synchronize, reopened, ready_for_review, edited]"
@@ -416,6 +557,31 @@ class RequiredTriggerTest(unittest.TestCase):
         faults = trigger_faults(at_bound + "\n", ["main", "lts-*"], "edge.yml")
         self.assertEqual(len(faults), 1)
         self.assertIn("more than the bound", faults[0])
+        group_over = group_faults(at_bound + "\n", "edge.yml")
+        self.assertEqual(len(group_over), 1)
+        self.assertIn("more than the bound", group_over[0])
+
+    def test_concurrency_comments_quotes_and_unsupported_layouts(self) -> None:
+        """Comments, `#` folded content, single-quoted `''`, and duplicate or malformed layouts behave per YAML."""
+        both = "${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}"
+        self.assertEqual(group_faults(f"{GOOD}concurrency:\n  group: >- # note\n    {both}\n", "ok.yml"), [])
+        self.assertEqual(group_faults(f"{GOOD}concurrency:\n  group: >-\n    # {both}\n", "ok.yml"), [])
+        self.assertEqual(
+            group_faults(f"{GOOD}concurrency:\n  group: x # {both}\n", "bad.yml"),
+            [f"bad.yml: concurrency group misses {key}" for key in GROUP_KEYS],
+        )
+        self.assertEqual(
+            group_faults(
+                f"{GOOD}concurrency:\n  group: '${{{{ ''github.event.pull_request.number'' }}}}-"
+                "${{ github.event.pull_request.head.sha }}'\n",
+                "bad.yml",
+            ),
+            ["bad.yml: concurrency group misses github.event.pull_request.number"],
+        )
+        self.assertEqual(
+            group_faults(f"{GOOD}concurrency:\n  group: {both}\n  group: x\n", "bad.yml"),
+            [f"bad.yml:13: {CONCURRENCY_LAYOUT}"],
+        )
 
 
 if __name__ == "__main__":
