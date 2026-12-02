@@ -37,9 +37,11 @@ The runtime oracle tests pin Python's regex behavior on representative inputs.
 
 The repository scan uses one worker and a shared deadline for Git path enumeration,
 file reads, parsing, and validation of the worker result. Git lists distinct tracked paths
-from the repository directory without a pathspec. The Git process receives only the
-present names in GIT_PATH_ENV_NAMES and LC_ALL=C. The worker keeps names ending in '.py'
-subject to the output byte and Python file count bounds. It sends regular file bytes
+from the repository directory without a pathspec. The Git process receives the present
+names in GIT_PATH_ENV_NAMES, LC_ALL=C, and settings that disable global and system Git
+configuration. Settings defined only there, such as safe.directory, are unavailable
+to enumeration. The worker keeps names ending in '.py' subject to the output byte and
+Python file count bounds. It sends regular file bytes
 within the size bound to the Python parser, which handles line endings, source encoding
 declarations and UTF-8 BOMs.
 File read, decode and parse errors are findings. When progress is readable, deadline
@@ -61,13 +63,18 @@ leader is reaped without group cleanup, surviving members are left alone. During
 cleanup the runner attempts to reap only the leader, so killed group members the runner
 adopts as PID 1 or as a child subreaper can remain zombies until it exits. Reads of the
 unlinked temporary file are bounded in size. The runner checks the deadline before each
-additional result read and uses only progress already read if that check expires.
+additional result read and uses the progress already read if that check expires.
+The diagnostic reads at most MAX_PROGRESS_TAIL_BYTES bytes from the tail. It makes
+at most MAX_PROGRESS_TAIL_READS positional reads, including any check of the byte
+preceding the tail, and reports the last complete progress record in the bytes read.
 It checks the size again after validating the result and checks the deadline
 after closing the output file, using the last path from the validated output. It does
 not interrupt a read or close in progress.
-The worker's only child is git ls-files. On an I/O, path-output or wait-timeout error
-after Git starts, the worker attempts to kill it, then waits within the remaining budget
-if the kill call returns.
+The worker calls git ls-files with a temporary file for stdout and waits within the
+remaining budget before reading it. A nonzero Git exit status raises an error before
+the read. Git can write more than the read byte bound before it exits. On an output
+I/O, path-output or wait-timeout error after Git starts, the worker attempts to kill
+it, then waits within the cleanup bound if the kill call returns.
 
 Oracle (Python stdlib re documentation): '$' matches the end of the string OR just before
 the newline at the end of the string in default single-line mode, so re.match(r"^a$", "a\n")
@@ -103,12 +110,13 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_TRACKED_FILES = 10_000
 MAX_TRACKED_OUTPUT_BYTES = 64 * 1024 * 1024
-GIT_PATH_ENV_NAMES = ("PATH", "HOME", "SYSTEMROOT", "USERPROFILE", "PATHEXT", "TMPDIR", "TEMP", "TMP")
+GIT_PATH_ENV_NAMES = ("PATH", "SYSTEMROOT", "PATHEXT", "TMPDIR", "TEMP", "TMP")
 SCAN_DEADLINE_SECONDS = 30
 WORKER_REAP_SECONDS = 2
 MAX_WORKER_OUTPUT_BYTES = 64 * 1024 * 1024
 # Git output reserves a NUL per path. ASCII JSON uses at most six bytes per input byte.
 MAX_PROGRESS_TAIL_BYTES = 6 * (MAX_TRACKED_OUTPUT_BYTES - 1) + len(b'START ""\n')
+MAX_PROGRESS_TAIL_READS = 64
 SUPERVISED_SCAN_SKIP_REASON = "supervised scan worker needs os.killpg and os.pread"
 # HISS-02: scalar upper bounds on whole-module iterative AST walks and linear pattern scans.
 MAX_AST_NODES = 2 * MAX_FILE_BYTES
@@ -453,29 +461,29 @@ def seconds_left(deadline: float, clock: Callable[[], float] = time.monotonic) -
 
 
 def git_path_environment() -> dict[str, str]:
-    """Copy the present allow-listed variables and set the Git child's locale to C."""
+    """Allow-list the Git child's environment, set its locale, and disable global and system config."""
     env = {name: os.environ[name] for name in GIT_PATH_ENV_NAMES if name in os.environ}
-    env["LC_ALL"] = "C"
+    env.update(LC_ALL="C", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
     return env
 
 
 def tracked_python_paths(
     root: pathlib.Path, deadline: float, *, clock: Callable[[], float] = time.monotonic
 ) -> list[str]:
-    """List sorted, distinct tracked '.py' paths from root using a Git environment allow-list."""
+    """Wait for Git to succeed, then read sorted, distinct tracked '.py' paths from its output file."""
     command = ["git", "ls-files", "-z", "--deduplicate"]
-    process = subprocess.Popen(command, cwd=root, stdout=subprocess.PIPE, env=git_path_environment())
-    assert process.stdout is not None
-    try:
-        with process.stdout:
-            paths = read_tracked_paths(process.stdout)
-        status = process.wait(timeout=seconds_left(deadline, clock))
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        process.kill()
-        process.wait(timeout=seconds_left(deadline, clock))
-        raise
-    if status:
-        raise subprocess.CalledProcessError(status, command)
+    with tempfile.TemporaryFile() as output:
+        process = subprocess.Popen(command, cwd=root, stdout=output, env=git_path_environment())
+        try:
+            status = process.wait(timeout=seconds_left(deadline, clock))
+            if status:
+                raise subprocess.CalledProcessError(status, command)
+            output.seek(0)
+            paths = read_tracked_paths(output)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            process.kill()
+            process.wait(timeout=WORKER_REAP_SECONDS)
+            raise
     return sorted(paths)
 
 
@@ -606,13 +614,14 @@ def supervised_scan_supported() -> bool:
 
 
 def read_worker_bytes(
-    fd: int, size: int, offset: int, *, deadline: float | None = None,
+    fd: int, size: int, offset: int, *, max_reads: int | None = None, deadline: float | None = None,
     clock: Callable[[], float] = time.monotonic, timeout: float = SCAN_DEADLINE_SECONDS,
 ) -> bytes:
-    """Collect positional reads up to size bytes, checking any deadline before continuing."""
+    """Collect up to size bytes within any read cap, checking any deadline before additional reads."""
     chunks = []
     remaining = size
-    for read_index in range(size):
+    read_limit = size if max_reads is None else min(size, max_reads)
+    for read_index in range(read_limit):
         if not remaining:
             break
         if read_index and deadline is not None and clock() >= deadline:
@@ -628,12 +637,12 @@ def read_worker_bytes(
 
 
 def last_progress_path(fd: int) -> str:
-    """Read the bounded output tail, excluding a record cut by its start."""
+    """Report the last complete record within the diagnostic byte and read bounds."""
     with worker_io("scan worker could not stat progress output"):
         size = os.fstat(fd).st_size
     start = max(0, size - MAX_PROGRESS_TAIL_BYTES)
     with worker_io("scan worker could not read progress output"):
-        tail = read_worker_bytes(fd, size - start, start)
+        tail = read_worker_bytes(fd, size - start, start, max_reads=MAX_PROGRESS_TAIL_READS - int(start > 0))
         if start and os.pread(fd, 1, start - 1) != b"\n":
             tail = tail.partition(b"\n")[2]
     return last_started_path(tail)
@@ -1213,40 +1222,47 @@ class BoundaryTests(unittest.TestCase):
         self.assertEqual(len(read_tracked_paths(io.BytesIO(at_cap + other_file))), MAX_TRACKED_FILES)
 
     def test_unterminated_git_output_closes_stdout_and_reaps_child(self) -> None:
-        """A truncated Git path closes stdout, kills the child and waits for the remaining budget."""
-        streaming_output = io.BytesIO(b"incomplete.py")
-        process = mock.Mock(stdout=streaming_output)
+        """A truncated Git path triggers bounded cleanup and closes the output file."""
+        output = io.BytesIO(b"incomplete.py")
+        process = mock.Mock(stdout=output)
+        process.wait.return_value = 0
         with (
+            mock.patch.object(tempfile, "TemporaryFile", return_value=output),
             mock.patch.object(subprocess, "Popen", return_value=process),
             self.assertRaises(ValueError) as ctx,
         ):
             tracked_python_paths(ROOT, 10.0, clock=lambda: 2.5)
         self.assertEqual(str(ctx.exception), "unterminated tracked Python path")
-        self.assertTrue(streaming_output.closed)
+        self.assertTrue(output.closed)
         process.kill.assert_called_once_with()
-        process.wait.assert_called_once_with(timeout=7.5)
+        self.assertEqual(process.wait.call_args_list, [mock.call(timeout=7.5), mock.call(timeout=WORKER_REAP_SECONDS)])
 
     def test_tracked_python_paths_passes_only_allow_listed_environment(self) -> None:
-        """Forward the eight allowed variables when present and set a fixed locale."""
+        """Pass exactly the six allowed variables, the locale, and both config isolation settings."""
         allowed = {
             "PATH": "/fixture/bin",
-            "HOME": "/fixture/home",
             "SYSTEMROOT": "/fixture/system",
-            "USERPROFILE": "/fixture/profile",
             "PATHEXT": ".EXE",
             "TMPDIR": "/fixture/tmpdir",
             "TEMP": "/fixture/temp",
             "TMP": "/fixture/tmp",
         }
-        process = mock.Mock(stdout=io.BytesIO(b"m.py\0"))
+        output = io.BytesIO(b"m.py\0")
+        process = mock.Mock(stdout=output)
         process.wait.return_value = 0
-        parent = {**allowed, "LC_ALL": "fixture-locale", "FAE_PROBE": "ignored", "GIT_DIR": "/other/.git"}
+        parent = {
+            **allowed, "LC_ALL": "fixture-locale", "FAE_PROBE": "ignored", "GIT_DIR": "/other/.git",
+            "HOME": "/fixture/home", "USERPROFILE": "/fixture/profile", "XDG_CONFIG_HOME": "/fixture/xdg",
+        }
         with (
-            mock.patch.object(os, "environ", parent),
+            mock.patch.dict(os.environ, parent, clear=True),
+            mock.patch.object(tempfile, "TemporaryFile", return_value=output),
             mock.patch.object(subprocess, "Popen", return_value=process) as launch,
         ):
             self.assertEqual(tracked_python_paths(ROOT, 10.0, clock=lambda: 0.0), ["m.py"])
-        self.assertEqual(launch.call_args.kwargs.get("env"), {**allowed, "LC_ALL": "C"})
+        self.assertEqual(launch.call_args.kwargs["env"], {
+            **allowed, "LC_ALL": "C", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+        })
 
     def test_python_source_cookie_uses_physical_line_numbers(self) -> None:
         """Ignore a line-three cookie under CR and CRLF, and apply a line-two CR cookie."""
@@ -1287,6 +1303,56 @@ class BoundaryTests(unittest.TestCase):
                 "but no encoding declared; see https://peps.python.org/pep-0263/ for details (bad_utf8.py, line 3)",
                 "bad_syntax.py: SyntaxError: invalid syntax (bad_syntax.py, line 1)",
             ])
+
+
+@unittest.skipUnless(os.name == "posix", "fake Git executables require a POSIX shell")
+class GitCommandTests(unittest.TestCase):
+    """Exercise Git enumeration with a real child and a fixture-only PATH override."""
+
+    @staticmethod
+    @contextmanager
+    def fake_git(body: str) -> Iterator[pathlib.Path]:
+        """Put an executable fixture ahead of the default executable search path."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            script = root / "git"
+            script.write_text(f"#!/bin/sh\n{body}\n", encoding="ascii")
+            script.chmod(0o700)
+            with mock.patch.dict(os.environ, {"PATH": f"{tmp}{os.pathsep}{os.defpath}"}, clear=True):
+                yield root
+
+    def test_git_wait_times_out_with_stdout_open(self) -> None:
+        """A silent Git child holding stdout open expires within the expected time."""
+        with self.fake_git("exec sleep 30") as root:
+            start = time.monotonic()
+            with self.assertRaises(subprocess.TimeoutExpired) as ctx:
+                tracked_python_paths(root, start + 0.5)
+            self.assertLess(time.monotonic() - start, 5)
+        self.assertEqual(ctx.exception.cmd, ["git", "ls-files", "-z", "--deduplicate"])
+
+    def test_git_reads_one_nul_terminated_path_after_success(self) -> None:
+        """A successful Git child returns one NUL-terminated path through a closed-after-use file."""
+        with (
+            self.fake_git(r"printf 'a.py\000'") as root,
+            mock.patch.object(subprocess, "Popen", wraps=subprocess.Popen) as launch,
+        ):
+            self.assertEqual(tracked_python_paths(root, time.monotonic() + SCAN_DEADLINE_SECONDS), ["a.py"])
+        output = launch.call_args.kwargs["stdout"]
+        self.assertIsInstance(output, io.IOBase)
+        self.assertTrue(output.closed)
+
+    def test_git_rejects_output_from_nonzero_exit(self) -> None:
+        """Exit status three rejects otherwise valid Git output before parsing."""
+        read_paths = mock.Mock(wraps=read_tracked_paths)
+        with (
+            self.fake_git(r"printf 'a.py\000'; exit 3") as root,
+            mock.patch.dict(globals(), {"read_tracked_paths": read_paths}),
+            self.assertRaises(subprocess.CalledProcessError) as ctx,
+        ):
+            tracked_python_paths(root, time.monotonic() + SCAN_DEADLINE_SECONDS)
+        read_paths.assert_not_called()
+        self.assertEqual(ctx.exception.returncode, 3)
+        self.assertEqual(ctx.exception.cmd, ["git", "ls-files", "-z", "--deduplicate"])
 
 
 class ScanWorkerSupportTests(unittest.TestCase):
@@ -1513,6 +1579,38 @@ class ScanWorkerTests(unittest.TestCase):
                 self.scan_fixture(b"x" + fake_record)
         self.assertEqual(str(ctx.exception), "scan worker output exceeds 8 bytes at tracked path enumeration")
 
+    def test_deadline_progress_tail_read_cap_keeps_only_complete_records(self) -> None:
+        """The tail stops at its read cap and reports a record only after its newline."""
+        first = b'START "a.py"\n'
+        third = b'START "c.py"\n'
+        stem = "b" * (MAX_PROGRESS_TAIL_READS - len(first) - len(b'START ".py"\n'))
+        cases = (
+            ("ends at newline", f"{stem}.py", 1, f"'{stem}.py'", MAX_PROGRESS_TAIL_READS),
+            ("short of newline", f"{stem}b.py", 1, "'a.py'", MAX_PROGRESS_TAIL_READS),
+            ("full read", "b.py", MAX_PROGRESS_TAIL_READS, "'c.py'", 1),
+        )
+        pread = os.pread
+        timeout = 7.5
+        for name, second_path, read_size, location, count in cases:  # Bounded by three read cases.
+            with self.subTest(case=name):
+                second = f"START {json.dumps(second_path)}\n".encode("ascii")
+                process = mock.Mock()
+                process.wait.return_value = 0
+                self.mock_worker_output(first + second + third, process)
+                clock = mock.Mock(side_effect=(0.0, 0.0, timeout))
+
+                def read_tail(fd: int, size: int, offset: int) -> bytes:
+                    """Return no more than the case's allowed bytes per read."""
+                    return pread(fd, min(size, read_size), offset)
+
+                with (
+                    mock.patch.object(os, "pread", side_effect=read_tail) as reads,
+                    self.assertRaises(AssertionError) as ctx,
+                ):
+                    run_scan_worker(["fixture"], timeout=timeout, clock=clock)
+                self.assertEqual(reads.call_count, count)
+                self.assertEqual(str(ctx.exception), f"scan deadline (7.5 s) exceeded at {location}")
+
     def test_worker_rejects_invalid_protocol_with_last_path(self) -> None:
         """Missing and malformed records report the last complete, valid progress path."""
         cases = (
@@ -1601,28 +1699,32 @@ class ScanWorkerTests(unittest.TestCase):
         )
 
     def test_deadline_stops_result_reads_after_first_short_read(self) -> None:
-        """A one-byte first read that expires the budget prevents a second positional read."""
-        now = 0.0
+        """A short read that expires the budget names its completed progress, if any."""
         timeout = 7.5
         pread = os.pread
-        process = mock.Mock()
-        process.wait.return_value = 0
-        self.mock_worker_output(b"[[],[]]\n", process)
+        cases = ((b"", "tracked path enumeration"), (b'START "a.py"\n', "'a.py'"))
+        for progress, location in cases:  # Bounded by the two progress cases.
+            with self.subTest(progress=progress):
+                now = 0.0
+                payload = progress + b"[[],[]]\n"
+                process = mock.Mock()
+                process.wait.return_value = 0
+                self.mock_worker_output(payload, process)
 
-        def short_read_past_deadline(fd: int, size: int, offset: int) -> bytes:
-            """Read at most one byte and move time past the deadline."""
-            nonlocal now
-            data = pread(fd, min(size, 1), offset)
-            now = timeout + 1
-            return data
+                def short_read_past_deadline(fd: int, size: int, offset: int) -> bytes:
+                    """Read a complete progress record or a single byte, then expire the budget."""
+                    nonlocal now
+                    data = pread(fd, min(size, len(progress) or 1), offset)
+                    now = timeout + 1
+                    return data
 
-        with (
-            mock.patch.object(os, "pread", side_effect=short_read_past_deadline) as reads,
-            self.assertRaises(AssertionError) as ctx,
-        ):
-            run_scan_worker(["fixture"], timeout=timeout, clock=lambda: now)
-        self.assertEqual(str(ctx.exception), "scan deadline (7.5 s) exceeded at tracked path enumeration")
-        reads.assert_called_once_with(mock.ANY, 8, 0)
+                with (
+                    mock.patch.object(os, "pread", side_effect=short_read_past_deadline) as reads,
+                    self.assertRaises(AssertionError) as ctx,
+                ):
+                    run_scan_worker(["fixture"], timeout=timeout, clock=lambda: now)
+                self.assertEqual(str(ctx.exception), f"scan deadline (7.5 s) exceeded at {location}")
+                reads.assert_called_once_with(mock.ANY, len(payload), 0)
 
     def test_deadline_rejects_result_if_validation_exceeds_the_budget(self) -> None:
         """The post-validation check catches time spent in the protocol parser."""
@@ -2021,33 +2123,69 @@ class ScanWorkerTests(unittest.TestCase):
                     self.assertEqual(tracked_python_paths(a, time.monotonic() + SCAN_DEADLINE_SECONDS), ["a.py"])
             self.assertEqual(self.list_fixture_paths(a, {"PATH": env["PATH"]}), ["a.py"])
 
-    def test_tracked_python_paths_list_conflicted_file_once(self) -> None:
-        """An index with three merge stages yields one path and one finding from its working file."""
+    def test_tracked_python_paths_ignore_malformed_user_config(self) -> None:
+        """Validate malformed fixture configs and enumerate with each user config location planted."""
         env = self.git_fixture_environment()
-        name = "conflicted.py"
         with tempfile.TemporaryDirectory() as tmp:
-            root = pathlib.Path(tmp)
-            path = root / name
-            self.run_fixture_git(root, env, "init", "-q", "--template=", "--initial-branch=main")
-            path.write_text('pattern = "base"\n', encoding="utf-8")
-            self.run_fixture_git(root, env, "add", "--force", "--", name)
-            self.run_fixture_git(root, env, "commit", "-qm", "base")
-            self.run_fixture_git(root, env, "switch", "-qc", "incoming")
-            path.write_text('pattern = "theirs"\n', encoding="utf-8")
-            self.run_fixture_git(root, env, "commit", "-qam", "incoming")
-            self.run_fixture_git(root, env, "switch", "-q", "main")
-            path.write_text('pattern = "ours"\n', encoding="utf-8")
-            self.run_fixture_git(root, env, "commit", "-qam", "main")
-            merge = self.run_fixture_git(root, env, "merge", "incoming", check=False)
-            self.assertEqual(merge.returncode, 1)
-            unmerged = self.run_fixture_git(root, env, "ls-files", "--unmerged").stdout.splitlines()
-            self.assertEqual([entry.split()[2:] for entry in unmerged], [
-                [b"1", b"conflicted.py"], [b"2", b"conflicted.py"], [b"3", b"conflicted.py"],
-            ])
-            path.write_text(f'pattern = r"ours{DOLLAR}"\n', encoding="utf-8")
-            paths = tracked_python_paths(root, time.monotonic() + SCAN_DEADLINE_SECONDS)
-            self.assertEqual(paths, [name])
-            self.assertEqual(scan_paths(root, paths), ([f"{name}:1: {FINDING_MESSAGE}"], []))
+            base = pathlib.Path(tmp)
+            root, home, xdg = base / "repo", base / "home", base / "xdg"
+            root.mkdir()
+            home.mkdir()
+            (xdg / "git").mkdir(parents=True)
+            (home / ".gitconfig").write_text("[broken\n", encoding="ascii")
+            (xdg / "git/config").write_text("[broken\n", encoding="ascii")
+            self.run_fixture_git(root, env, "init", "-q", "--template=")
+            (root / "a.py").touch()
+            self.run_fixture_git(root, env, "add", "--force", "--", "a.py")
+            cases = (("HOME", home), ("XDG_CONFIG_HOME", xdg), ("USERPROFILE", home))
+            for setting, directory in cases:  # Bounded by three user config location variables.
+                parent = {"PATH": env["PATH"], setting: str(directory)}
+                with self.subTest(setting=setting), mock.patch.dict(os.environ, parent, clear=True):
+                    control = dict(os.environ)
+                    if setting == "USERPROFILE" and os.name != "nt":
+                        # Git derives HOME from USERPROFILE only on Windows.
+                        control["HOME"] = str(directory)
+                    config = self.run_fixture_git(root, control, "config", "--list", "--global", check=False)
+                    self.assertNotEqual(config.returncode, 0)
+                    self.assertIn(b"bad config line 1", config.stderr)
+                    self.assertEqual(tracked_python_paths(root, time.monotonic() + SCAN_DEADLINE_SECONDS), ["a.py"])
+
+    def test_tracked_python_paths_list_conflicted_file_once(self) -> None:
+        """Override user merge attributes and list a three-stage conflict once."""
+        name = "conflicted.py"
+        base = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        root, home = base / "repo", base / "home"
+        root.mkdir()
+        (home / "git").mkdir(parents=True)
+        (home / "git/attributes").write_text("*.py merge=union\n", encoding="ascii")
+        self.enterContext(mock.patch.dict(os.environ, {"HOME": str(home), "XDG_CONFIG_HOME": str(home)}))
+        env = self.git_fixture_environment()
+        self.run_fixture_git(root, env, "init", "-q", "--template=", "--initial-branch=main")
+        user_merge = self.run_fixture_git(root, env, "check-attr", "merge", "--", name)
+        self.assertEqual(user_merge.stdout, b"conflicted.py: merge: union\n")
+        attributes = root / ".git/info/attributes"
+        attributes.parent.mkdir(exist_ok=True)
+        attributes.write_text(f"{name} merge=text\n", encoding="ascii")
+        path = root / name
+        path.write_text('pattern = "base"\n', encoding="utf-8")
+        self.run_fixture_git(root, env, "add", "--force", "--", name)
+        self.run_fixture_git(root, env, "commit", "-qm", "base")
+        self.run_fixture_git(root, env, "switch", "-qc", "incoming")
+        path.write_text('pattern = "theirs"\n', encoding="utf-8")
+        self.run_fixture_git(root, env, "commit", "-qam", "incoming")
+        self.run_fixture_git(root, env, "switch", "-q", "main")
+        path.write_text('pattern = "ours"\n', encoding="utf-8")
+        self.run_fixture_git(root, env, "commit", "-qam", "main")
+        merge = self.run_fixture_git(root, env, "merge", "incoming", check=False)
+        self.assertEqual(merge.returncode, 1)
+        unmerged = self.run_fixture_git(root, env, "ls-files", "--unmerged").stdout.splitlines()
+        self.assertEqual([entry.split()[2:] for entry in unmerged], [
+            [b"1", b"conflicted.py"], [b"2", b"conflicted.py"], [b"3", b"conflicted.py"],
+        ])
+        path.write_text(f'pattern = r"ours{DOLLAR}"\n', encoding="utf-8")
+        paths = tracked_python_paths(root, time.monotonic() + SCAN_DEADLINE_SECONDS)
+        self.assertEqual(paths, [name])
+        self.assertEqual(scan_paths(root, paths), ([f"{name}:1: {FINDING_MESSAGE}"], []))
 
     def test_tracked_python_path_enumeration_includes_nested_files(self) -> None:
         """List nested Python files under each pathspec setting and apply an exact '.py' suffix."""
