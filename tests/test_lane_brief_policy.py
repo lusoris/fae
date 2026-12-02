@@ -335,7 +335,7 @@ class LaneBriefPolicyTest(unittest.TestCase):
             self.assertEqual(str(raised.exception), f"{path}: size exceeds 65536 bytes")
 
     def test_policy_shape_and_loader_refuse_planted_defects(self) -> None:
-        """Negative replay of schema and PyYAML checks: refuses mutated policy shapes and missing PyYAML."""
+        """Refuse malformed policies, including invalid stage entries, and report missing PyYAML."""
         stages = {"impl": [DISCOVER_SNIPPET], "fix": [DISCOVER_SNIPPET]}
         planted_bad_policies: tuple[object, ...] = (
             None,
@@ -356,6 +356,13 @@ class LaneBriefPolicyTest(unittest.TestCase):
         for index, candidate in enumerate(planted_bad_policies):
             with self.subTest(index=index):
                 self.assertTrue(policy_shape_faults(candidate))
+        for invalid_entry in (1, ""):
+            with self.subTest(invalid_entry=invalid_entry):
+                candidate = {"required_by_stage": {"impl": [DISCOVER_SNIPPET], "fix": [DISCOVER_SNIPPET, invalid_entry]}}
+                self.assertEqual(
+                    policy_shape_faults(candidate),
+                    ["required_by_stage.fix entries must be non-empty strings"],
+                )
         self.assertIn("requirements-test.txt", MISSING_YAML)
         with mock.patch.object(sys.modules[__name__], "yaml", None):
             self.assertEqual(_missing_yaml_outcome(LaneBriefPolicyTest.setUpClass), MISSING_YAML)
