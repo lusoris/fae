@@ -3,8 +3,9 @@
 """Load workflow YAML with bounded depth and collections, unique keys, and an allow-list of tags.
 
 Check event limits and explicit collection tags while composing a single
-parse of the document. Treat all float NaN keys in a mapping as duplicates
-of one another, preserving a lone NaN key in the result.
+parse of the document. Check each collection's size before constructing its
+entries and comparing their plain scalar readings. Treat all float NaN keys
+in a mapping as duplicates of one another, preserving a lone NaN key.
 
 Known limits. Anchors, aliases, the explicit non-specific tag `!` and YAML
 1.1 merge keys are refused. Plain untagged scalars must agree in tag and
@@ -93,13 +94,14 @@ def _core_scalar(value: str) -> tuple[str, object]:
     return TAG_PREFIX + "str", value
 
 
-def _agrees_with_core(loader: _UniqueKeyLoader, node: yaml.ScalarNode) -> bool:
+def _agrees_with_core(node: yaml.ScalarNode, actual: object) -> bool:
     """Compare the configured PyYAML tag and scalar value with the core reading."""
     tag, expected = _core_scalar(node.value)
     if node.tag != tag:
         return False
-    actual = loader.yaml_constructors[tag](loader, node)
-    return actual == expected or (tag == FLOAT_TAG and math.isnan(actual) and math.isnan(expected))
+    if isinstance(actual, float) and isinstance(expected, float) and math.isnan(expected):
+        return math.isnan(actual)
+    return actual == expected
 
 
 def _check_tag_kind(tag: str, actual: type[yaml.Node], mark: yaml.Mark) -> None:
@@ -121,6 +123,7 @@ class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
         self._event_limit = 4 * len(stream) + 4
         self._event_count = 0
         self._depth = 0
+        self._plain_scalars: set[yaml.ScalarNode] = set()
         super().__init__(stream)
 
     def get_event(self) -> yaml.Event | None:
@@ -149,19 +152,21 @@ class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
         return event
 
     def compose_scalar_node(self, anchor: str | None) -> yaml.ScalarNode:
-        """Check plain untagged scalars, leaving merge keys to the merge-key diagnostic."""
+        """Mark plain untagged scalars for comparison during construction, excluding merge keys."""
         event = self.peek_event()
         node = super().compose_scalar_node(anchor)
         if event.tag is None and event.implicit[0] and node.tag != MERGE_TAG:
-            if not _agrees_with_core(self, node):
-                line = node.start_mark.line + 1
-                raise YAMLError(f"plain YAML scalar {node.value!r} disagrees with YAML 1.2 core at line {line}")
+            self._plain_scalars.add(node)
         return node
 
     def construct_object(self, node: yaml.Node, deep: bool = False) -> object:
-        """Check the tag and node kind before dispatching to a PyYAML constructor."""
+        """Validate the tag and compare eligible scalars using their constructed value."""
         _check_tag_kind(node.tag, type(node), node.start_mark)
-        return super().construct_object(node, deep=deep)
+        actual = super().construct_object(node, deep=deep)
+        if isinstance(node, yaml.ScalarNode) and node in self._plain_scalars and not _agrees_with_core(node, actual):
+            line = node.start_mark.line + 1
+            raise YAMLError(f"plain YAML scalar {node.value!r} disagrees with YAML 1.2 core at line {line}")
+        return actual
 
     def construct_sequence(self, node: yaml.Node, deep: bool = False) -> list[object]:
         """Refuse an oversized sequence before constructing its entries."""

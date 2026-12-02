@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""Check that workflows holding required checks run for every ruleset branch.
+"""Check workflow grammar, required trigger coverage and concurrency isolation.
 
 Read each workflow with a byte limit and read deadline, then parse it with the shared
 PyYAML loader. It refuses duplicate mapping keys and YAML merge keys, and
@@ -10,26 +10,34 @@ Require pull_request triggers to cover the ruleset branches and required event t
 including edits and transitions out of draft. Read scalar branch and type
 filters as one-item lists.
 
-Require the following decoded workflow-level group template:
+`required_workflow_faults` checks the grammar of every workflow before
+crediting its jobs. A workflow is a mapping with decoded string keys from
+`name`, `run-name`, `on`, `permissions`, `env`, `defaults`, `concurrency`,
+and `jobs`. An explicit name must be a string without `${{`; an absent name
+uses the repository-relative workflow path. Compare all effective names with
+casefold and report every colliding pair. Workflow concurrency is required:
+either a string or a mapping with `group` and optional `cancel-in-progress`.
+The decoded group string must use this template:
 ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha || github.run_id }}
 The checker compares context paths case-insensitively and ignores whitespace
-at the edges of each span's inner text and around `||`. A `concurrency` key
-on any job is a fault for workflows holding required checks. Among workflows
-using the template, compare effective workflow names with casefold. The effective
-name is the top-level string name or the repository-relative workflow path.
+at the edges of each span's inner text and around `||`.
 
-Known limits. The group checker fails closed for every other shape, including
-scalar concurrency shorthand, another literal separator, literal prefixes
-or suffixes, a bare head SHA, a fallback outside the head SHA span, and
-different span orders or counts. It also refuses other contexts, bracket-index
-paths, whitespace inside dotted paths, other operators, expression literals
-and functions such as `format(...)`. A job can receive credit only if its ID
-is a string, its value is a mapping with no `uses` key, its `strategy`
-is absent or a mapping, its `strategy.matrix` is absent or a mapping, and
-its `name` is absent or a string. Matrix jobs need an explicit name key.
-Job names support literal matrix axes and include entries, with no exclusions
-or dynamic values. Names with matrix references require at least one row,
-and every row must supply every referenced key. Branch coverage credits
+Known limits. Groups with different literal text, span orders, contexts,
+paths, operators, literals or functions fall outside the template. The
+`jobs` key may be absent. When present, it maps string IDs matching
+`[A-Za-z_][A-Za-z0-9_-]*` to mappings with decoded string keys from `name`,
+`runs-on`, `steps`, `timeout-minutes`, `permissions`, `strategy`, `if`,
+`needs`, `env`, `defaults`, `environment`, `outputs`, `continue-on-error`,
+`container`, and `services`. Each job needs a non-null `runs-on`.
+`strategy` can be absent or a mapping with `matrix`, `fail-fast`, and
+`max-parallel` keys. `matrix` can be absent or a literal mapping of nonempty
+axes and include rows with finite literal scalars. It allows up to 256 axis
+combinations, include entries and resolved rows each, with no exclusions.
+Absent job names credit the ID and require an absent matrix. Explicit
+job names must be strings and may use only `${{ matrix.<key> }}` expressions.
+Every referenced key must occur in every row, with at least one row.
+Each invalid job reports its first fault while siblings are still checked.
+Values of other allowed fields fall outside the grammar checks. Branch coverage credits
 exact ruleset patterns, a slash-free star, and a double star, so a different
 glob such as `ma*` receives no credit for `main`. Branch and type filter
 entries must decode as strings. The checker tells the author to quote non-string
@@ -68,6 +76,13 @@ GROUP_TEMPLATE = "${{ " + " }}-${{ ".join((WORKFLOW_REF, GROUP_KEYS[0], f"{GROUP
 GROUP_TEMPLATE_FAULT = f"concurrency group must use {GROUP_TEMPLATE}"
 IDENTIFIER = r"[A-Za-z_][A-Za-z0-9_-]*"
 MATRIX_REF = re.compile(rf"matrix\.({IDENTIFIER})", re.IGNORECASE | re.ASCII)
+WORKFLOW_KEYS = frozenset(("name", "run-name", "on", "permissions", "env", "defaults", "concurrency", "jobs"))
+CONCURRENCY_KEYS = frozenset(("group", "cancel-in-progress"))
+JOB_KEYS = frozenset((
+    "name", "runs-on", "steps", "timeout-minutes", "permissions", "strategy", "if", "needs",
+    "env", "defaults", "environment", "outputs", "continue-on-error", "container", "services",
+))
+STRATEGY_KEYS = frozenset(("matrix", "fail-fast", "max-parallel"))
 MAX_MATRIX_JOBS = 256
 REQUIRED_TYPES = ("opened", "synchronize", "reopened", "ready_for_review", "edited")
 UNTYPED = "pull_request lists no types; the default types miss ready_for_review, edited"
@@ -232,50 +247,72 @@ def name_pattern(name: str, rows: list[dict]) -> re.Pattern[str]:
     return re.compile(r"\A(?:" + "|".join(re.escape(candidate) for candidate in sorted(candidates)) + r")\Z")
 
 
-def _job_shape_fault(workflow: str, job_id: object, job: object) -> str | None:
-    """Return the first fault that prevents credit, naming the workflow and job."""
-    location = f"{workflow}: jobs.{job_id}"
-    if not isinstance(job_id, str):
-        return f"{location}: job ID must be a string"
+def _key_repr(key: object) -> str:
+    """Render a decoded key, using hexadecimal when decimal integer display exceeds its limit."""
+    try:
+        return repr(key)
+    except ValueError:
+        if isinstance(key, int):
+            return hex(key)
+        raise
+
+
+def _job_location(workflow: str, job_id: object) -> str:
+    """Name a job in a diagnostic, escaping nonprintable IDs."""
+    label = job_id if isinstance(job_id, str) and job_id.isprintable() else _key_repr(job_id)
+    return f"{workflow}: jobs.{label}"
+
+
+def _job_matrix(strategy: object) -> dict | None:
+    """Return the literal matrix or raise for unsupported strategy keys or shapes."""
+    if not isinstance(strategy, dict):
+        raise ValueError("strategy must be a mapping to inspect it")
+    for key in strategy:
+        if key not in STRATEGY_KEYS:
+            raise ValueError(f"unsupported strategy key {_key_repr(key)}")
+    if "matrix" in strategy and not isinstance(strategy["matrix"], dict):
+        raise ValueError("strategy.matrix must be a mapping to inspect it")
+    return strategy.get("matrix")
+
+
+def _job_pattern_or_fault(workflow: str, job_id: object, job: object) -> re.Pattern[str] | str:
+    """Validate a job and return its check-name pattern or a fault at its workflow path."""
+    location = _job_location(workflow, job_id)
+    if not isinstance(job_id, str) or re.fullmatch(IDENTIFIER, job_id) is None:
+        return f"{location}: job ID must be a string matching {IDENTIFIER}"
     if not isinstance(job, dict):
         return f"{location}: job must be a mapping"
-    if "uses" in job:
-        return f"{location}: a reusable workflow's published name includes the called job, which this check cannot resolve"
-    strategy = job.get("strategy", {})
-    if not isinstance(strategy, dict):
-        return f"{location}: strategy must be a mapping to inspect it"
-    if "matrix" in strategy and not isinstance(strategy["matrix"], dict):
-        return f"{location}: strategy.matrix must be a mapping to inspect it"
-    if "name" in job and not isinstance(job["name"], str):
-        return f"{location}: name must be a string. Quote it"
-    if "matrix" in strategy and "name" not in job:
-        return f"{location}: a matrix job needs an explicit name"
-    return None
+    for key in job:
+        if key not in JOB_KEYS:
+            return f"{location}: unsupported job key {_key_repr(key)}"
+    if job.get("runs-on") is None:
+        return f"{location}: runs-on must be present and non-null"
+    try:
+        matrix = _job_matrix(job.get("strategy", {}))
+        if "name" not in job:
+            if matrix is not None:
+                raise ValueError("a matrix job needs an explicit name")
+            return name_pattern(job_id, [])
+        if not isinstance(job["name"], str):
+            raise ValueError("name must be a string. Quote it")
+        return name_pattern(job["name"], _matrix_rows(matrix) if matrix is not None else [])
+    except (ValueError, OverflowError) as error:
+        return f"{location}: {error}"
 
 
 def _job_patterns_and_faults(document: object, name: str = "<workflow>") -> tuple[list[re.Pattern[str]], list[str]]:
-    """Return patterns from eligible jobs and one diagnostic per unsupported job shape."""
+    """Return patterns from eligible jobs and the first diagnostic for each invalid job."""
     jobs = document.get("jobs") if isinstance(document, dict) else None
     if not isinstance(jobs, dict):
         return [], []
     patterns = []
     faults = []
     for job_id, job in jobs.items():
-        fault = _job_shape_fault(name, job_id, job)
-        if fault is not None:
-            faults.append(fault)
-            continue
-        try:
-            if "name" in job:
-                matrix = job.get("strategy", {}).get("matrix")
-                rows = _matrix_rows(matrix) if matrix is not None else []
-                patterns.append(name_pattern(job["name"], rows))
-            else:
-                patterns.append(re.compile(r"\A" + re.escape(job_id) + r"\Z"))
-        except MissingMatrixKeyError as error:
-            raise MissingMatrixKeyError(f"job {job_id}: {error}") from error
-        except (ValueError, OverflowError):
-            continue
+        result = _job_pattern_or_fault(name, job_id, job)
+        if isinstance(result, str):
+            faults.append(result)
+        else:
+            patterns.append(result)
     return patterns, faults
 
 
@@ -398,30 +435,40 @@ def _read_workflow_text(path: pathlib.Path) -> str:
 
 
 def _concurrency_faults(concurrency: object, name: str) -> list[str]:
-    """Check a concurrency declaration and its decoded string group."""
+    """Check scalar or mapping concurrency and report unsupported keys and group values."""
+    if isinstance(concurrency, str):
+        return group_expression_faults(concurrency, name)
     if not isinstance(concurrency, dict):
-        return [f"{name}: concurrency must be a mapping with a group key"]
+        return [f"{name}: concurrency must be a group string or a mapping with a group key"]
+    faults = [
+        f"{name}: unsupported concurrency key {_key_repr(key)}" for key in concurrency if key not in CONCURRENCY_KEYS
+    ]
     if "group" not in concurrency:
-        return [f"{name}: missing concurrency group"]
+        return faults + [f"{name}: missing concurrency group"]
     group = concurrency["group"]
     if not isinstance(group, str):
-        return [f"{name}: concurrency group is not a string"]
-    return group_expression_faults(group, name)
+        return faults + [f"{name}: concurrency group is not a string"]
+    return faults + group_expression_faults(group, name)
+
+
+def _top_level_group_faults(document: dict, name: str) -> list[str]:
+    """Require a concurrency declaration and validate it."""
+    if "concurrency" not in document:
+        return [f"{name}: missing top-level concurrency"]
+    return _concurrency_faults(document["concurrency"], name)
 
 
 def _group_faults(document: object, name: str) -> list[str]:
     """Require workflow concurrency and refuse a concurrency key on any job."""
     if not isinstance(document, dict):
-        return [f"{name}: missing top-level concurrency mapping"]
-    faults = (
-        _concurrency_faults(document["concurrency"], name)
-        if "concurrency" in document else [f"{name}: missing top-level concurrency mapping"]
-    )
+        return [f"{name}: missing top-level concurrency"]
+    faults = _top_level_group_faults(document, name)
     jobs = document.get("jobs")
     if isinstance(jobs, dict):
         for job_id, job in jobs.items():
             if isinstance(job, dict) and "concurrency" in job:
-                faults.append(f"{name}: jobs.{job_id}: job-level concurrency is not allowed; use the workflow-level group")
+                location = _job_location(name, job_id)
+                faults.append(f"{location}: job-level concurrency is not allowed; use the workflow-level group")
     return faults
 
 
@@ -437,18 +484,24 @@ def trigger_and_group_faults(text: str, branches: list[str], name: str) -> list[
     return faults or (_trigger_faults(document, branches, name) + _group_faults(document, name))
 
 
-def _workflow_group_name(document: object, filename: str) -> str | None:
-    """Return the casefolded workflow name if its top-level group uses the template."""
-    if not isinstance(document, dict) or _concurrency_faults(document.get("concurrency"), filename):
-        return None
-    name = document.get("name")
-    if not isinstance(name, str):
-        name = (WORKFLOWS.relative_to(ROOT) / filename).as_posix()
-    return name.casefold()
+def _workflow_grammar(document: object, filename: str) -> tuple[list[str], str | None]:
+    """Return workflow shape faults and its casefolded effective name when valid as a name."""
+    if not isinstance(document, dict):
+        return [f"{filename}: workflow must be a mapping"], None
+    faults = [f"{filename}: unsupported workflow key {_key_repr(key)}" for key in document if key not in WORKFLOW_KEYS]
+    fallback = (WORKFLOWS.relative_to(ROOT) / filename).as_posix()
+    name = document.get("name", fallback)
+    if not isinstance(name, str) or "${{" in name:
+        faults.append(f"{filename}: workflow name must be a string without expressions")
+        name = None
+    faults.extend(_top_level_group_faults(document, filename))
+    if "jobs" in document and not isinstance(document["jobs"], dict):
+        faults.append(f"{filename}: jobs must be a mapping")
+    return faults, None if name is None else name.casefold()
 
 
 def required_workflow_faults(workflows: dict[str, str], branches: list[str], contexts: list[str]) -> list[str]:
-    """Check workflow texts keyed by filename for required check coverage and group collisions."""
+    """Check grammar, required check coverage and effective-name collisions in workflow texts."""
     if len(workflows) > MAX_FILES:
         raise ValueError(f"{len(workflows)} workflow files, more than the bound of {MAX_FILES}")
     held: set[str] = set()
@@ -459,23 +512,21 @@ def required_workflow_faults(workflows: dict[str, str], branches: list[str], con
         if parse_faults:
             faults.extend(parse_faults)
             continue
-        group_name = _workflow_group_name(document, filename)
+        workflow_faults, group_name = _workflow_grammar(document, filename)
+        faults.extend(workflow_faults)
         if group_name is not None:
             owners = group_owners.setdefault(group_name, [])
             for other in owners:
                 faults.append(f"{other} and {filename}: concurrency groups collide for github.workflow {group_name!r}")
             owners.append(filename)
-        try:
-            patterns, job_faults = _job_patterns_and_faults(document, filename)
-        except MissingMatrixKeyError as error:
-            faults.append(f"{filename}: {error}")
-            continue
+        patterns, job_faults = _job_patterns_and_faults(document, filename)
         faults.extend(job_faults)
+        if workflow_faults:
+            continue
         found = {context for context in contexts if any(pattern.fullmatch(context) for pattern in patterns)}
         if found:
             held.update(found)
             faults.extend(_trigger_faults(document, branches, filename))
-            faults.extend(_group_faults(document, filename))
     missing = sorted(set(contexts) - held)
     if missing:
         faults.append(f"required checks no workflow holds: {', '.join(missing)}")
@@ -494,14 +545,30 @@ GOOD = """'on':
 jobs:
   analyze:
     name: CodeQL (${{ matrix.language }})
+    runs-on: x
     strategy:
       matrix:
         include: [{language: actions}, {language: python}]
 """
 
 
+def _workflow_source(**fields: object) -> str:
+    """Encode a workflow fixture with valid triggers and group unless explicitly overridden."""
+    baseline = {"on": {"pull_request": {"types": list(REQUIRED_TYPES)}}, "concurrency": {"group": K}}
+    return json.dumps(baseline | fields)
+
+
+def _replace_workflow_name(text: str, replacement: str) -> str:
+    """Replace the workflow name scalar at the decoded YAML node's source offsets."""
+    document = yaml.compose(text, Loader=yaml.BaseLoader)
+    for key, value in document.value:
+        if key.value == "name":
+            return text[:value.start_mark.index] + replacement + text[value.end_mark.index:]
+    raise AssertionError("workflow has no name scalar")
+
+
 class RequiredTriggerTest(unittest.TestCase):
-    """Trigger rules for the workflows that hold required checks."""
+    """Replay workflow grammar, group isolation and required trigger coverage."""
 
     def test_required_check_workflows_cover_branches_and_group_pull_requests(self) -> None:
         """Check required coverage and group isolation in the live repository workflows."""
@@ -522,27 +589,148 @@ class RequiredTriggerTest(unittest.TestCase):
         """Rename only CodeQL and expect the repository check to name both colliding files."""
         read_workflow = _read_workflow_text
 
-        def renamed(path: pathlib.Path) -> str:
-            """Keep the live workflows intact except for CodeQL's workflow name."""
-            text = read_workflow(path)
-            if path.name == "codeql.yml":
-                self.assertIn("\nname: Code scanning\n", text)
-                return text.replace("\nname: Code scanning\n", "\nname: REUSE\n", 1)
-            return text
-
-        with mock.patch(f"{__name__}._read_workflow_text", side_effect=renamed), self.assertRaises(AssertionError) as raised:
-            self.test_required_check_workflows_cover_branches_and_group_pull_requests()
         reason = "codeql.yml and reuse.yml: concurrency groups collide for github.workflow 'reuse'"
-        self.assertEqual(str(raised.exception), reason)
+        codeql = read_workflow(WORKFLOWS / "codeql.yml")
+        self.assertEqual(load_unique_yaml(codeql)["name"], "Code scanning")
+        for spelling in ("Code scanning", "'Code scanning'", '"Code scanning"'):
+            with self.subTest(spelling=spelling):
+                source = _replace_workflow_name(codeql, spelling)
+                self.assertEqual(load_unique_yaml(source)["name"], "Code scanning")
+
+                def renamed(path: pathlib.Path) -> str:
+                    """Keep the live workflows intact except for CodeQL's workflow name."""
+                    if path.name == "codeql.yml":
+                        return _replace_workflow_name(source, "REUSE")
+                    return read_workflow(path)
+
+                with mock.patch(f"{__name__}._read_workflow_text", side_effect=renamed):
+                    with self.assertRaises(AssertionError) as raised:
+                        self.test_required_check_workflows_cover_branches_and_group_pull_requests()
+                self.assertEqual(str(raised.exception), reason)
+
+    def test_workflow_names_require_literal_strings_even_without_required_checks(self) -> None:
+        """Credit quoted numeric names and reject numeric scalars, expressions and partial expressions."""
+        for value in ("${{ 'REUSE' }}", "prefix ${{ github.workflow }}", 42, None, False):
+            with self.subTest(value=value):
+                workflows = {"a.yml": _workflow_source(name=value), "b.yml": _workflow_source(name="42")}
+                self.assertEqual(required_workflow_faults(workflows, [], []),
+                                 ["a.yml: workflow name must be a string without expressions"])
+        self.assertEqual(required_workflow_faults({"a.yml": _workflow_source(name="42")}, [], []), [])
+
+    def test_scalar_concurrency_collides_even_for_an_optional_workflow(self) -> None:
+        """A valid scalar group participates in all workflow-name collisions."""
+        workflows = {"reuse.yml": _workflow_source(name="REUSE")}
+        workflows["audit.yml"] = _workflow_source(name="Audit", concurrency=K)
+        self.assertEqual(required_workflow_faults(workflows, [], []), [])
+        workflows["audit.yml"] = _workflow_source(name="reuse", concurrency=K)
+        self.assertEqual(required_workflow_faults(workflows, [], []), [
+            "audit.yml and reuse.yml: concurrency groups collide for github.workflow 'reuse'",
+        ])
+
+    def test_optional_workflows_must_follow_the_workflow_grammar(self) -> None:
+        """Check workflow and group shapes even when no job name holds a required context."""
+        prefix = "optional.yml: "
+        for source, fault in (
+            ("[]", "workflow must be a mapping"),
+            (_workflow_source(**{"${{ 'name' }}": "Optional"}), "unsupported workflow key \"${{ 'name' }}\""),
+            (f"true: Optional\nconcurrency: '{K}'", "unsupported workflow key True"),
+            ("name: Optional\n", "missing top-level concurrency"),
+            (_workflow_source(concurrency={"group": K, "other": False}), "unsupported concurrency key 'other'"),
+            (_workflow_source(concurrency={"cancel-in-progress": True}), "missing concurrency group"),
+            (_workflow_source(concurrency={"group": None}), "concurrency group is not a string"),
+            (_workflow_source(concurrency=f"{K}-extra"), GROUP_TEMPLATE_FAULT),
+            (_workflow_source(jobs=[]), "jobs must be a mapping"),
+        ):
+            with self.subTest(fault=fault):
+                self.assertEqual(required_workflow_faults({"optional.yml": source}, [], []), [prefix + fault])
+        self.assertEqual(required_workflow_faults(
+            {"optional.yml": _workflow_source(**{"run-name": "Audit", "env": {}, "defaults": {}})}, [], [],
+        ), [])
+        source = _workflow_source(concurrency="invalid", jobs={"build": {"runs-on": "x"}})
+        self.assertEqual(required_workflow_faults({"required.yml": source}, [], ["build"]), [
+            f"required.yml: {GROUP_TEMPLATE_FAULT}", "required checks no workflow holds: build",
+        ])
+
+    def test_expression_and_unknown_job_keys_do_not_get_credit(self) -> None:
+        """Reject both expression and unknown job keys, preserving exact literal job IDs."""
+        for key in ("${{ 'name' }}", "unknown", 42):
+            with self.subTest(key=key):
+                job = {"runs-on": "ubuntu-latest", "steps": [{"run": "echo ok"}], key: "Published"}
+                source = _workflow_source(jobs={"build": job}) if isinstance(key, str) else (
+                    f"concurrency: '{K}'\njobs: {{build: {{runs-on: x, 42: Published}}}}"
+                )
+                self.assertEqual(required_workflow_faults({"t.yml": source}, [], ["build"]), [
+                    f"t.yml: jobs.build: unsupported job key {key!r}", "required checks no workflow holds: build",
+                ])
+        self.assertEqual(required_workflow_faults({
+            "t.yml": _workflow_source(jobs={"build": {"runs-on": "x"}}),
+        }, [], ["build"]), [])
+
+    def test_required_jobs_need_a_non_null_runner(self) -> None:
+        """Credit a runner label or list, and reject a missing or null runner for the same job."""
+        name = {"name": "REUSE lint"}
+        for runner in ({}, {"runs-on": None}):
+            with self.subTest(runner=runner):
+                source = _workflow_source(jobs={"reuse": name | runner})
+                self.assertEqual(required_workflow_faults({"reuse.yml": source}, [], ["REUSE lint"]), [
+                    "reuse.yml: jobs.reuse: runs-on must be present and non-null",
+                    "required checks no workflow holds: REUSE lint",
+                ])
+        for runner in ("x", ["self-hosted", "x"]):
+            with self.subTest(runner=runner):
+                source = _workflow_source(jobs={"reuse": name | {"runs-on": runner}})
+                self.assertEqual(required_workflow_faults({"reuse.yml": source}, [], ["REUSE lint"]), [])
+
+    def test_large_numeric_job_key_is_a_fault_and_sibling_still_counts(self) -> None:
+        """A non-string key outside decimal display limits still produces a named job fault."""
+        key = "0x" + "f" * 4_000
+        try:
+            label = repr(int(key, 16))
+        except ValueError:
+            label = key
+        jobs = f"jobs:\n  test:\n    runs-on: x\n    ? {key}\n    : value\n  build: {{runs-on: x}}"
+        source = f"{GOOD.split('jobs:', 1)[0]}concurrency: '{K}'\n{jobs}"
+        self.assertEqual(required_workflow_faults({"t.yml": source}, [], ["build"]),
+                         [f"t.yml: jobs.test: unsupported job key {label}"])
+
+    def test_optional_workflows_report_job_rendering_errors(self) -> None:
+        """Report unsupported names, malformed spans and overflow beside an already-held required check."""
+        valid = {"name": "REUSE lint", "runs-on": "x"}
+        workflows = {"reuse.yml": _workflow_source(name="REUSE", jobs={"reuse": valid})}
+        for update, fault in (
+            ({"name": "${{ 'REUSE lint' }}"}, "unsupported job name expression"),
+            ({"name": "REUSE lint ${{"}, "unterminated expression"),
+            ({"strategy": {"matrix": {"version": [10**400]}}}, "int too large to convert to float"),
+        ):
+            with self.subTest(fault=fault):
+                workflows["audit.yml"] = _workflow_source(name="Audit", on="push", jobs={"lint": valid | update})
+                self.assertEqual(required_workflow_faults(workflows, [], ["REUSE lint"]), [f"audit.yml: jobs.lint: {fault}"])
+        workflows["audit.yml"] = _workflow_source(name="Audit", on="push", jobs={"lint": valid | {"name": "Optional lint"}})
+        self.assertEqual(required_workflow_faults(workflows, [], ["REUSE lint"]), [])
+
+    def test_missing_matrix_key_preserves_sibling_credit(self) -> None:
+        """Report a missing key in a later row and still credit a sibling in either job order."""
+        test = {"runs-on": "x", "name": "Test ${{ matrix.os }}"}
+        build = {"runs-on": "x", "name": "Build"}
+        for matrix in ({}, {"include": [{"os": "Linux"}, {"other": "macOS"}]}):
+            for ids in (("test", "build"), ("build", "test")):
+                with self.subTest(matrix=matrix, ids=ids):
+                    jobs = {"test": test | {"strategy": {"matrix": matrix}}, "build": build}
+                    source = _workflow_source(jobs={job_id: jobs[job_id] for job_id in ids})
+                    self.assertEqual(required_workflow_faults({"t.yml": source}, [], ["Build"]), [
+                        "t.yml: jobs.test: the job name names a matrix key the job matrix does not declare: os",
+                    ])
+        source = _workflow_source(jobs={"build": build, "test": test | {"strategy": {"matrix": {"os": ["Linux"]}}}})
+        self.assertEqual(required_workflow_faults({"t.yml": source}, [], ["Build", "Test Linux"]), [])
 
     def test_group_collision_uses_casefold_and_reports_each_pair(self) -> None:
-        """Report each matching pair, ignore other groups and check the file limit."""
+        """Report each matching pair and check the file limit."""
         group = f"concurrency:\n  group: {K}\n"
         workflows = {"a.yml": "name: REUSE\n" + group, "b.yml": "name: Other\n" + group}
         self.assertEqual(required_workflow_faults(workflows, [], []), [])
         workflows["b.yml"] = "name: reuse\n" + group
         workflows["c.yml"] = "name: Reuse\n" + group
-        workflows["d.yml"] = "name: REUSE\nconcurrency: {group: another}\n"
+        workflows["d.yml"] = "name: Other\n" + group
         self.assertEqual(required_workflow_faults(workflows, [], []), [
             "a.yml and b.yml: concurrency groups collide for github.workflow 'reuse'",
             "a.yml and c.yml: concurrency groups collide for github.workflow 'reuse'",
@@ -554,11 +742,18 @@ class RequiredTriggerTest(unittest.TestCase):
             with self.assertRaises(ValueError) as raised:
                 required_workflow_faults(workflows, [], [])
         self.assertEqual(str(raised.exception), "5 workflow files, more than the bound of 4")
+        self.assertEqual(required_workflow_faults({
+            "a.yml": "name: reuse\n" + group,
+            "b.yml": "name: Reuse\nconcurrency: bad\n",
+        }, [], []), [
+            f"b.yml: {GROUP_TEMPLATE_FAULT}",
+            "a.yml and b.yml: concurrency groups collide for github.workflow 'reuse'",
+        ])
 
-    def test_group_collision_uses_paths_for_missing_and_non_string_names(self) -> None:
-        """Missing and non-string names use their own repository-relative path."""
+    def test_group_collision_uses_paths_for_missing_names(self) -> None:
+        """Use the full path only when the name key is absent."""
         group = f"concurrency:\n  group: {K}\n"
-        workflows = {"a.yml": group, "b.yml": "name: 42\n" + group, "c.yml": "name: a.yml\n" + group}
+        workflows = {"a.yml": group, "b.yml": group, "c.yml": "name: a.yml\n" + group}
         self.assertEqual(required_workflow_faults(workflows, [], []), [])
         workflows["c.yml"] = "name: .github/workflows/a.yml\n" + group
         workflows["d.yml"] = "name: .github/workflows/b.yml\n" + group
@@ -799,14 +994,19 @@ class RequiredTriggerTest(unittest.TestCase):
             [f"bad.yml: jobs.analyze: {reason}", f"bad.yml: jobs.other: {reason}"],
         )
 
-    def test_concurrency_scalar_shorthand_is_refused_at_both_levels(self) -> None:
-        """Report scalar workflow concurrency and job-level concurrency with their distinct faults."""
+    def test_concurrency_scalar_shorthand_is_allowed_only_at_workflow_level(self) -> None:
+        """Check the scalar workflow group and refuse a job-level scalar group."""
         top = f"concurrency:\n  group: {K}\n"
-        reason = "concurrency must be a mapping with a group key"
         self.assertEqual(group_faults(GOOD + top, "ok.yml"), [])
-        self.assertEqual(group_faults(f"{GOOD}concurrency: {K}\n", "bad.yml"), [f"bad.yml: {reason}"])
+        self.assertEqual(group_faults(f"{GOOD}concurrency: {K}\n", "ok.yml"), [])
+        self.assertEqual(group_faults(f"{GOOD}concurrency: extra-{K}\n", "bad.yml"),
+                         [f"bad.yml: {GROUP_TEMPLATE_FAULT}"])
+        self.assertEqual(group_faults(f"{GOOD}concurrency: null\n", "bad.yml"),
+                         ["bad.yml: concurrency must be a group string or a mapping with a group key"])
         self.assertEqual(group_faults(f"{GOOD}    concurrency: {K}\n{top}", "bad.yml"),
                          ["bad.yml: jobs.analyze: job-level concurrency is not allowed; use the workflow-level group"])
+        self.assertEqual(required_workflow_faults({"bad.yml": f"{GOOD}    concurrency: {K}\n{top}"}, [], []),
+                         ["bad.yml: jobs.analyze: unsupported job key 'concurrency'"])
 
     def test_group_operator_and_function_forms_are_refused(self) -> None:
         """Refuse operators and functions outside the supported fallback form."""
@@ -935,7 +1135,7 @@ class RequiredTriggerTest(unittest.TestCase):
 
     def test_job_names_with_expressions_match_their_checks(self) -> None:
         """A declared matrix value, plain name or job ID can hold a check with the same spelling."""
-        text = GOOD + "  reuse:\n    name: REUSE lint\n  plain:\n    runs-on: x\n"
+        text = GOOD + "  reuse:\n    name: REUSE lint\n    runs-on: x\n  plain:\n    runs-on: x\n"
         patterns = job_patterns(load_unique_yaml(text))
         for context, matches in (("CodeQL (python)", True), ("CodeQL (actions)", True), ("CodeQL ()", False),
                                  ("REUSE lint", True), ("REUSE lint (extra)", False),
@@ -975,7 +1175,7 @@ class RequiredTriggerTest(unittest.TestCase):
         for value in (expression, "null", "[]"):
             for name in ("", "    name: Build\n"):
                 with self.subTest(value=value, name=name):
-                    source = f"jobs:\n  build:\n{name}    strategy: {value}\n"
+                    source = f"jobs:\n  build:\n{name}    runs-on: x\n    strategy: {value}\n"
                     self.assertEqual(_job_patterns_and_faults(load_unique_yaml(source), "shape.yml"),
                                      ([], ["shape.yml: jobs.build: strategy must be a mapping to inspect it"]))
 
@@ -984,7 +1184,7 @@ class RequiredTriggerTest(unittest.TestCase):
         for value in ("${{ fromJSON(needs.make.outputs.matrix) }}", "null", "[]"):
             for name in ("", "    name: Build\n"):
                 with self.subTest(value=value, name=name):
-                    source = f"jobs:\n  build:\n{name}    strategy:\n      matrix: {value}\n"
+                    source = f"jobs:\n  build:\n{name}    runs-on: x\n    strategy:\n      matrix: {value}\n"
                     self.assertEqual(_job_patterns_and_faults(load_unique_yaml(source), "shape.yml"),
                                      ([], ["shape.yml: jobs.build: strategy.matrix must be a mapping to inspect it"]))
 
@@ -994,8 +1194,7 @@ class RequiredTriggerTest(unittest.TestCase):
             for name in ("", "name: REUSE lint, "):
                 with self.subTest(uses=uses, name=name):
                     source = f"jobs: {{reuse: {{{name}uses: {uses}}}}}"
-                    reason = ("shape.yml: jobs.reuse: a reusable workflow's published name includes the called job, "
-                              "which this check cannot resolve")
+                    reason = "shape.yml: jobs.reuse: unsupported job key 'uses'"
                     self.assertEqual(_job_patterns_and_faults(load_unique_yaml(source), "shape.yml"), ([], [reason]))
 
     def test_job_shape_refuses_non_string_names_and_accepts_quoted_names(self) -> None:
@@ -1011,13 +1210,30 @@ class RequiredTriggerTest(unittest.TestCase):
                 self.assertEqual(len(patterns), 1)
                 self.assertIsNotNone(patterns[0].fullmatch(value))
 
-    def test_job_shape_refuses_non_string_ids_and_non_mapping_jobs(self) -> None:
+    def test_job_shape_refuses_invalid_ids_and_non_mapping_jobs(self) -> None:
         """Report malformed jobs individually and still credit a sibling with no name or strategy."""
-        source = "jobs: {42: {name: Build}, broken: [x], plain: {runs-on: x}}"
+        source = 'jobs: {42: {name: Build}, "x y": {runs-on: x}, broken: [x], _p-2: {runs-on: x}}'
         patterns, faults = _job_patterns_and_faults(load_unique_yaml(source), "shape.yml")
-        self.assertEqual(faults, ["shape.yml: jobs.42: job ID must be a string", "shape.yml: jobs.broken: job must be a mapping"])
+        self.assertEqual(faults, [
+            "shape.yml: jobs.42: job ID must be a string matching [A-Za-z_][A-Za-z0-9_-]*",
+            "shape.yml: jobs.x y: job ID must be a string matching [A-Za-z_][A-Za-z0-9_-]*",
+            "shape.yml: jobs.broken: job must be a mapping",
+        ])
         self.assertEqual(len(patterns), 1)
-        self.assertIsNotNone(patterns[0].fullmatch("plain"))
+        self.assertIsNotNone(patterns[0].fullmatch("_p-2"))
+
+    def test_job_strategy_uses_only_literal_supported_keys(self) -> None:
+        """Check strategy keys even if they have no effect on a job's literal name."""
+        job = {"runs-on": "x", "name": "Build"}
+        valid = {"fail-fast": False, "max-parallel": 1, "matrix": {"version": [1]}}
+        source = _workflow_source(jobs={"build": job | {"strategy": valid}})
+        self.assertEqual(required_workflow_faults({"t.yml": source}, [], ["Build"]), [])
+        for key in ("fail_fast", "${{ 'matrix' }}"):
+            with self.subTest(key=key):
+                source = _workflow_source(jobs={"build": job | {"strategy": valid | {key: None}}})
+                self.assertEqual(required_workflow_faults({"t.yml": source}, [], ["Build"]), [
+                    f"t.yml: jobs.build: unsupported strategy key {key!r}", "required checks no workflow holds: Build",
+                ])
 
     def test_job_names_credit_only_declared_matrix_values(self) -> None:
         """Refuse an undeclared value even if another literal matrix row exists."""
@@ -1029,12 +1245,10 @@ class RequiredTriggerTest(unittest.TestCase):
     def test_job_name_reports_missing_matrix_key(self) -> None:
         """Require referenced keys in every rendered row, allowing an explicit empty suffix."""
         source = GOOD.replace("matrix.language }}", "matrix.language }}${{ matrix.suffix }}")
-        reason = "job analyze: the job name names a matrix key the job matrix does not declare: suffix"
+        reason = "matrix.yml: jobs.analyze: the job name names a matrix key the job matrix does not declare: suffix"
         for text in (source, source.replace("language: python", "language: python, suffix: ''")):
             with self.subTest(text=text):
-                with self.assertRaises(ValueError) as raised:
-                    job_patterns(load_unique_yaml(text))
-                self.assertEqual(str(raised.exception), reason)
+                self.assertEqual(_job_patterns_and_faults(load_unique_yaml(text), "matrix.yml"), ([], [reason]))
         document = load_unique_yaml(source.replace("language: ", "suffix: '', language: "))
         self.assertTrue(any(pattern.fullmatch("CodeQL (python)") for pattern in job_patterns(document)))
 
@@ -1054,6 +1268,7 @@ class RequiredTriggerTest(unittest.TestCase):
         text = """jobs:
   build:
     name: Build ${{ matrix.tool }} / ${{ matrix.version }}
+    runs-on: x
     strategy:
       matrix:
         tool: ['a+']
@@ -1071,6 +1286,7 @@ class RequiredTriggerTest(unittest.TestCase):
         text = """jobs:
   build:
     name: Build ${{ matrix.tool }}
+    runs-on: x
     strategy:
       matrix:
         version: [1, 2]
@@ -1085,6 +1301,7 @@ class RequiredTriggerTest(unittest.TestCase):
         text = """jobs:
   build:
     name: Build ${{ matrix.version }}
+    runs-on: x
     strategy:
       matrix:
         version: [1, 2]
@@ -1095,7 +1312,8 @@ class RequiredTriggerTest(unittest.TestCase):
 
     def test_job_names_follow_decoded_mappings(self) -> None:
         """Credit a decoded job name and an unnamed ID, refusing the IDs of jobs with a name key."""
-        text = '"jobs": {"build": {"name": "Build\\x20code"}, plain: {}, invalid: {name: 42}, empty: {name: null}}\n'
+        text = ('"jobs": {"build": {"name": "Build\\x20code", "runs-on": x}, plain: {runs-on: x}, '
+                'invalid: {name: 42, runs-on: x}, empty: {name: null, runs-on: x}}\n')
         patterns = job_patterns(load_unique_yaml(text))
         for name in ("Build code", "plain"):
             self.assertTrue(any(pattern.fullmatch(name) for pattern in patterns), name)
@@ -1115,7 +1333,7 @@ class RequiredTriggerTest(unittest.TestCase):
         """Known limit: A job name using a function or another context receives no credit."""
         for expression in ("format('}}{0}', matrix.language)", "github.event_name"):
             with self.subTest(expression=expression):
-                text = "jobs:\n  build:\n    name: Build ${{ " + expression + " }}\n"
+                text = "jobs:\n  build:\n    runs-on: x\n    name: Build ${{ " + expression + " }}\n"
                 self.assertEqual(job_patterns(load_unique_yaml(text)), [])
 
     def test_scalar_tags_reject_collections_before_construction(self) -> None:
@@ -1209,13 +1427,13 @@ class RequiredTriggerTest(unittest.TestCase):
     def test_workflow_yaml_errors_outside_concurrency(self) -> None:
         """Replay malformed constructs and duplicates anywhere in the workflow; block scalar content passes."""
         cases = (
-            (f'{GOOD}run-name: "\nconcurrency:\n  group: {K}\nname: "\n', "missing top-level concurrency mapping"),
+            (f'{GOOD}run-name: "\nconcurrency:\n  group: {K}\nname: "\n', "missing top-level concurrency"),
             (f"{GOOD}name: a\nname: b\nconcurrency:\n  group: {K}\n", WORKFLOW_LAYOUT),
             (f"{GOOD}name: a\n'name': b\nconcurrency:\n  group: {K}\n", WORKFLOW_LAYOUT),
             (f"{GOOD}env:\n  A: 1\n  A: 2\nconcurrency:\n  group: {K}\n", WORKFLOW_LAYOUT),
             (f"{GOOD}name: a: b\nconcurrency:\n  group: {K}\n", "invalid YAML"),
             (f"{GOOD}env:\n  A: [x\nconcurrency:\n  group: {K}\n", "invalid YAML"),
-            (f'{GOOD}env:\n  A: "\nconcurrency:\n  group: {K}\n  B: "\n', "missing top-level concurrency mapping"),
+            (f'{GOOD}env:\n  A: "\nconcurrency:\n  group: {K}\n  B: "\n', "missing top-level concurrency"),
             (f"{GOOD}env:\n  <<: {{A: 1}}\nconcurrency:\n  group: {K}\n", "merge key"),
             (f"{GOOD}env:\n  A: x\n    y: 1\nconcurrency:\n  group: {K}\n", "invalid YAML"),
         )

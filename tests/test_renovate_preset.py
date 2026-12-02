@@ -10,10 +10,12 @@ that follows the git ref-name rules. The local> form is refused: Renovate looks 
 local preset up on the platform it runs against, which is GitHub only when the
 repository is renovated on GitHub.
 
-The read deadline test starts a child whose wait on an unset event outlasts
-the read deadline. The non-regular file replay uses a FIFO where the platform
+The read deadline test starts a child that waits indefinitely on an unset
+event. The parent enforces the read deadline and the test kills and reaps any
+remaining child. The non-regular file replay uses a FIFO where the platform
 supports `os.mkfifo`.
 """
+import ast
 import json
 import os
 import pathlib
@@ -128,9 +130,9 @@ class Negative(unittest.TestCase):
         assert_regular_file_refusal(self, raised.exception, pipe, communicate)
 
     def test_read_past_the_deadline_is_an_error(self) -> None:
-        """Kill and reap a child waiting on an unset event before reporting the read timeout."""
+        """Bound the untimed child wait with the parent's read deadline and kill-and-reap cleanup."""
         with (
-            mock.patch.object(bounded_read, "_READER", "import threading; threading.Event().wait(timeout=60)"),
+            mock.patch.object(bounded_read, "_READER", "import threading; threading.Event().wait()"),
             mock.patch.object(subprocess.Popen, "communicate", autospec=True,
                               side_effect=subprocess.Popen.communicate) as communicate,
             mock.patch.object(subprocess.Popen, "kill", autospec=True, side_effect=subprocess.Popen.kill) as kill,
@@ -143,6 +145,9 @@ class Negative(unittest.TestCase):
                 kill.assert_called_once_with(reader)
                 self.assertIsNotNone(reader.returncode)
                 self.assertNotEqual(reader.returncode, 0)
+                wait = ast.parse(reader.args[3]).body[-1].value
+                self.assertEqual(ast.unparse(wait.func), "threading.Event().wait")
+                self.assertEqual((wait.args, wait.keywords), ([], []), "only the parent bounds the child wait")
             finally:
                 if communicate.called:
                     reader = communicate.call_args_list[0].args[0]
