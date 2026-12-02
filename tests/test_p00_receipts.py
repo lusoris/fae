@@ -67,18 +67,23 @@ CLUSTER_ROW = re.compile(
 )
 COVERAGE_ROW = re.compile(r"^\| (M[0-9]{2}) [^|]*\| ([^|]*) \|$", re.M)
 UNCOVERED = re.compile(r"^No fleet candidate in a published receipt: ((?:M[0-9]{2}, )*M[0-9]{2})\.$", re.M)
-ORG_ROW = re.compile(r"^\| (lusoris|plurano|tekmora|vidiko|Total) \| ([0-9]+) \| ([0-9]+) \|$", re.M)
-VERDICT_ROW = re.compile(r"^\| (deep|reject|unknown) \([^|)]*\) \| ([0-9]+) \| ([0-9]+) \|$", re.M)
-HELD_ROW = re.compile(r"^\| (public|private) \| ([0-9]+) \| ([0-9]+) \| ([0-9]+) \|$", re.M)
-COUNT_ROW = re.compile(r"^\| `(\w+)` \| ([0-9]+) \|$", re.M)
-CLASS_ROW = re.compile(r"^\| ([a-zA-Z][^|`]*?) \| (compared|partial|not compared) \| [^|]+ \|$", re.M)
+TABLE_ALIGNMENT = re.compile(r"\|(?:[ \t]*:?-{3,}:?[ \t]*\|)+")
+ORG_ROW = re.compile(r"\| ([^|]+?) \| ([0-9]+) \| ([0-9]+) \|")
+VERDICT_ROW = re.compile(r"\| ([^|]+?) \([^|)]*\) \| ([0-9]+) \| ([0-9]+) \|")
+HELD_ROW = re.compile(r"\| ([^|]+?) \| ([0-9]+) \| ([0-9]+) \| ([0-9]+) \|")
+COUNT_ROW = re.compile(r"\| `([^|`]+)` \| ([0-9]+) \|")
+CLASS_ROW = re.compile(r"\| ([^|]+?) \| (compared|partial|not compared) \| [^|]+ \|")
 # The audited breakdown behind the page's count tables, recounted on 2026-11-30: organisation
 # counts from `gh repo list` per visibility, verdicts from the withheld screening file, held-back
 # counts from the withheld receipts. A recount that changes them updates these and the page.
 SCREENED_ORGS = {"lusoris": (21, 26), "plurano": (11, 7), "tekmora": (9, 11), "vidiko": (10, 2)}
 SCREENING_VERDICTS = {"deep": (10, 4), "reject": (39, 31), "unknown": (2, 11)}
 HELD_BACK = {"public": (2, 0, 1), "private": (3, 1, 0)}
+ORG_HEADING = "| Organisation | Public | Private |"
+VERDICT_HEADING = "| Screening verdict | Public | Private |"
 HELD_HEADING = "| Visibility | reject | external_reference | unknown |"
+COUNT_HEADING = "| Decision | Receipts |"
+CLASS_HEADING = "| Class | Status | Source or next step |"
 # Each "Compare alternatives" item of REUSE-FIRST.md and the page classes it stands for.
 REUSE_FIRST_CLASSES = {
     "existing user implementation": ("existing user implementation",),
@@ -420,38 +425,67 @@ def coverage_problems(text: str, recs: dict, modules: set) -> list:
     return out
 
 
-def labelled(pattern: re.Pattern, text: str) -> tuple:
-    """Return (row count, {label: counts}) for one count table; a repeated label leaves fewer keys."""
-    rows = pattern.findall(text)
-    return len(rows), {row[0]: tuple(int(n) for n in row[1:]) for row in rows}
+def table_rows(text: str, name: str, heading: str, pattern: re.Pattern, labels: set) -> tuple:
+    """Read the pipe-prefixed block below the heading, skipping its initial alignment row.
+
+    Return cells by expected label, with findings for a missing heading, malformed rows and label mismatches.
+    """
+    lines = text.splitlines()
+    try:
+        start = lines.index(heading) + 1
+    except ValueError:
+        return {}, [f"{name} table heading is not {heading}"]
+    got, out = {}, []
+    for index in range(start, len(lines)):
+        line = lines[index]
+        if not line.startswith("|"):
+            break
+        if index == start and TABLE_ALIGNMENT.fullmatch(line):
+            continue
+        hit = pattern.fullmatch(line)
+        if not hit:
+            cell = line.split("|", 2)[1].strip().strip("`")
+            out.append(f"{name} table: malformed row for {cell!r}")
+            continue
+        label, *values = hit.groups()
+        if label not in labels:
+            out.append(f"{name} table: unexpected label {label!r}")
+            continue
+        if label in got:
+            out.append(f"{name} table: repeated label {label!r}")
+        got[label] = tuple(values)
+    out += [f"{name} table: missing label {label!r}" for label in sorted(labels - got.keys())]
+    return got, out
 
 
-def count_problems(text: str, recs: dict) -> list:
-    """The screening and held-back tables equal the audited breakdown, label by label, with the held-back
-    heading and prose; the published-decision counts equal the receipts."""
+def count_table(text: str, name: str, heading: str, pattern: re.Pattern, want: dict) -> tuple:
+    """Return counts by expected label and findings for table rows or numeric mismatches."""
+    rows, out = table_rows(text, name, heading, pattern, set(want))
+    got = {label: tuple(map(int, cells)) for label, cells in rows.items()}
+    out += [f"{name} table: {label!r} counts {counts} differ from {want[label]}"
+            for label, counts in got.items() if counts != want[label]]
+    return got, out
+
+
+def count_problems(text: str, recs: dict) -> tuple:
+    """Check page counts and held-back prose, and return the findings and reported unknown counts."""
     total = tuple(sum(v[i] for v in SCREENED_ORGS.values()) for i in (0, 1))
-    tables = (("organisation", ORG_ROW, {**SCREENED_ORGS, "Total": total}),
-              ("screening verdict", VERDICT_ROW, SCREENING_VERDICTS), ("held-back", HELD_ROW, HELD_BACK))
-    out = []
-    for name, pattern, want in tables:
-        rows, got = labelled(pattern, text)
-        if rows != len(want) or got != want:
-            out.append(f"{name} rows differ from the audited breakdown or repeat a label")
+    _, out = count_table(text, "organisation", ORG_HEADING, ORG_ROW, {**SCREENED_ORGS, "Total": total})
+    verdicts, problems = count_table(text, "screening verdict", VERDICT_HEADING, VERDICT_ROW, SCREENING_VERDICTS)
+    out += problems
+    _, problems = count_table(text, "held-back", HELD_HEADING, HELD_ROW, HELD_BACK)
+    out += problems
     if tuple(sum(v[i] for v in SCREENING_VERDICTS.values()) for i in (0, 1)) != total:
         out.append("screening verdicts do not add up to the organisation totals")
-    if HELD_HEADING not in text.splitlines():
-        out.append(f"held-back table heading is not {HELD_HEADING}")
     if sum(map(sum, HELD_BACK.values())) != TOTAL_RECEIPTS - len(recs):
         out.append(f"held-back counts do not add up to {TOTAL_RECEIPTS} minus {len(recs)} published")
     public, private = (sum(HELD_BACK[k]) for k in ("public", "private"))
     if f"{word(public)} cover public repositories and {word(private)} cover private ones" not in flat(text):
         out.append("the held-back prose does not match the held-back table")
-    want = collections.Counter(r.get("decision") for r in recs.values())
-    rows = COUNT_ROW.findall(text)
-    got = {decision: int(n) for decision, n in rows}
-    if len(rows) != len(DECISIONS) or set(got) != DECISIONS or any(got[d] != want[d] for d in DECISIONS):
-        out.append("published decision counts differ from the receipts")
-    return out
+    counts = collections.Counter(r.get("decision") for r in recs.values())
+    _, problems = count_table(text, "published decision", COUNT_HEADING, COUNT_ROW,
+                              {decision: (counts[decision],) for decision in DECISIONS})
+    return out + problems, verdicts.get("unknown", (0, 0))
 
 
 def reuse_first_problems(reuse_first: str) -> list:
@@ -478,31 +512,34 @@ def class_sentence_problems(text: str, got: dict) -> list:
     return [f"the page does not state: {s}" for s in want if s not in flat(text)]
 
 
-def comparison_problems(text: str, reuse_first: str) -> list:
-    """Every REUSE-FIRST comparison class has one status row; an open class needs the partial status line;
-    the fleet screening is not compared while it left repositories unknown; the prose counts match."""
+def comparison_problems(text: str, reuse_first: str, unknown: tuple) -> list:
+    """Check class rows, partial status, unknown screening counts and prose for a complete class set."""
     out = reuse_first_problems(reuse_first)
-    rows = CLASS_ROW.findall(section(text, "## Comparison classes"))
-    got = dict(rows)
-    if len(rows) != len(got) or set(got) != {c for cs in REUSE_FIRST_CLASSES.values() for c in cs}:
-        out.append("comparison classes table must list each REUSE-FIRST class once")
+    labels = {c for cs in REUSE_FIRST_CLASSES.values() for c in cs}
+    rows, problems = table_rows(section(text, "## Comparison classes"), "comparison classes",
+                               CLASS_HEADING, CLASS_ROW, labels)
+    out += problems
+    got = {label: status for label, (status,) in rows.items()}
     if any(status != "compared" for status in got.values()) and STATUS_PARTIAL not in text:
         out.append("a comparison class is open but the page lacks the partial status line")
-    public, private = labelled(VERDICT_ROW, text)[1].get("unknown", (0, 0))
+    public, private = unknown
     if public + private and got.get("existing user implementation") == "compared":
         out.append("existing user implementation is compared while the screening left repositories unknown")
     stated = f"{public} public and {private} private repositories stay unknown at screening"
     if public + private and stated not in text:
         out.append(f"the existing user implementation row does not state: {stated}")
-    return out + class_sentence_problems(text, got)
+    if len(got) == len(labels):
+        out += class_sentence_problems(text, got)
+    return out
 
 
 def doc_problems(text: str, recs: dict, modules: set, snaps: dict, reuse_first: str) -> list:
     """Return mismatches between the summary page and the receipts, snapshots and REUSE-FIRST, and
     inconsistent page counts."""
     out = decision_problems(text, recs) + cluster_row_problems(text, recs)
-    out += coverage_problems(text, recs, modules) + count_problems(text, recs)
-    out += comparison_problems(text, reuse_first)
+    counts, unknown = count_problems(text, recs)
+    out += coverage_problems(text, recs, modules) + counts
+    out += comparison_problems(text, reuse_first, unknown)
     totals = snapshot_totals(text)
     for stem, lines in snaps.items():
         out += [f"{stem}: {p}" for p in snapshot_shape_problems(lines, totals.get(stem), SNAPSHOT_BLANKS.get(stem))]
@@ -675,8 +712,7 @@ class ReceiptTests(unittest.TestCase):
         self.assertNotEqual(snapshot_problems(rec, flipped), [], "states drive the open counts")
 
     def test_planted_snapshot_shape_defects_fail(self) -> None:
-        """An uncited snapshot row removed, added, malformed, repeated or reordered, a blank line added or a
-        changed page total is reported."""
+        """Check the exact findings for uncited row defects, extra blanks and a changed page total."""
         stem = "incumbent-autodrive"
         lines = self.snaps[stem]
         cited = {int(row.split(":")[1]) for row in self.recs[stem]["files_and_lines"]}
@@ -687,17 +723,24 @@ class ReceiptTests(unittest.TestCase):
         swapped = list(lines)
         swapped[first - 1], swapped[first] = lines[first], lines[first - 1]
         plants = {
-            "row removed": lines[:-1],
-            "row added": lines + ["9999\topen\t0\t2026-11-30"],
-            "malformed row": lines[:first - 1] + [f"{number}\topen\tmany\t2026-10-13"] + lines[first:],
-            "repeated issue": lines[:first] + [f"{number}\topen\t0\t2026-10-16"] + lines[first + 1:],
-            "rows out of order": swapped,
-            "blank line added": lines + [""],
+            "row removed": (lines[:-1], ["the snapshot holds 142 issues, the page states 143"]),
+            "row added": (lines + ["9999\topen\t0\t2026-11-30"], ["the snapshot holds 144 issues, the page states 143"]),
+            "malformed row": (
+                lines[:first - 1] + [f"{number}\topen\tmany\t2026-10-13"] + lines[first:],
+                [f"snapshot line {first} is not number, state, comments, created",
+                 "the snapshot holds 142 issues, the page states 143"],
+            ),
+            "repeated issue": (lines[:first] + [f"{number}\topen\t0\t2026-10-16"] + lines[first + 1:],
+                               ["the snapshot names an issue twice"]),
+            "rows out of order": (swapped, ["the snapshot is not sorted by comment count, then issue number"]),
+            "blank line added": (lines + [""], ["blank snapshot lines (68, 146) are not the documented (68,)"]),
         }
-        for name, planted in plants.items():
+        for name, (planted, expected) in plants.items():
             with self.subTest(plant=name):
-                self.assertNotEqual(self.page(self.text, snaps={**self.snaps, stem: planted}), [])
-        self.assertNotEqual(self.page(replaced(self.text, ("all 143 and 167", "all 144 and 167"))), [])
+                self.assertEqual(self.page(self.text, snaps={**self.snaps, stem: planted}),
+                                 [f"{stem}: {problem}" for problem in expected])
+        self.assertEqual(self.page(replaced(self.text, ("all 143 and 167", "all 144 and 167"))),
+                         ["incumbent-autodrive: the snapshot holds 143 issues, the page states 144"])
 
     def test_boundaries_pass(self) -> None:
         """Values at the edge of each rule pass."""
@@ -758,38 +801,104 @@ class ReceiptTests(unittest.TestCase):
         self.assertNotEqual(self.page(text, recs), [])
         self.assertNotEqual(self.problems(recs["incumbent-autodrive"], "incumbent-autodrive"), [])
 
+    def test_audited_tables_check_every_row(self) -> None:
+        """The three audited tables reject extra labels, short rows and missing headings."""
+        tables = (
+            ("organisation", ORG_HEADING, "other", "| other | 1 | 0 |", "| other | 1 |",
+             ("| Total | 51 | 46 |", "{extra}\n| Total | 51 | 46 |"), "| Total | 51 | 46 |"),
+            ("held-back", HELD_HEADING, "internal", "| internal | 0 | 0 | 0 |", "| internal | 0 | 0 |",
+             ("| public | 2 | 0 | 1 |", "| public | 2 | 0 | 1 |\n{extra}"), "| private | 3 | 1 | 0 |"),
+            ("screening verdict", VERDICT_HEADING, "maybe", "| maybe (planted) | 0 | 0 |", "| maybe (planted) | 0 |",
+             ("| 10 | 4 |", "| 10 | 4 |\n{extra}"),
+             "| unknown (overlap not decidable from the screening inputs) | 2 | 11 |"),
+        )
+        for name, heading, label, extra, short, (anchor, insert), last in tables:
+            with self.subTest(table=name, plant="extra label"):
+                self.assertEqual(self.page(replaced(self.text, (anchor, insert.format(extra=extra)))),
+                                 [f"{name} table: unexpected label {label!r}"])
+            with self.subTest(table=name, plant="extra label at end"):
+                text = replaced(self.text, (f"{last}\n\n", f"{last}\n{extra}\n\n"))
+                self.assertEqual(self.page(text), [f"{name} table: unexpected label {label!r}"])
+            with self.subTest(table=name, plant="short row"):
+                self.assertEqual(self.page(replaced(self.text, (anchor, insert.format(extra=short)))),
+                                 [f"{name} table: malformed row for {short.split('|', 2)[1].strip()!r}"])
+            with self.subTest(table=name, plant="missing heading"):
+                self.assertEqual(self.page(replaced(self.text, (f"{heading}\n", ""))),
+                                 [f"{name} table heading is not {heading}"])
+
+    def test_published_decision_and_class_tables_check_every_row(self) -> None:
+        """Check extra decision and class rows, including a bare decision and an invalid class status."""
+        decision_end = "| `reject` | 0 |\n\n"
+        class_start = "| installed mods |"
+        plants = (
+            (decision_end, "| `reject` | 0 |\n| other | 0 |\n\n", "published decision table: malformed row for 'other'"),
+            (decision_end, "| `reject` | 0 |\n| `other` | 0 |\n\n", "published decision table: unexpected label 'other'"),
+            (class_start, f"| other | partial | source |\n{class_start}", "comparison classes table: unexpected label 'other'"),
+            (class_start, f"| installed mods | pending | source |\n{class_start}",
+             "comparison classes table: malformed row for 'installed mods'"),
+            (f"{COUNT_HEADING}\n", "", f"published decision table heading is not {COUNT_HEADING}"),
+            (f"{CLASS_HEADING}\n", "", f"comparison classes table heading is not {CLASS_HEADING}"),
+        )
+        for old, new, expected in plants:
+            with self.subTest(finding=expected):
+                self.assertEqual(self.page(replaced(self.text, (old, new))), [expected])
+
     def test_planted_count_and_coverage_defects_fail(self) -> None:
-        """Each planted count, breakdown, coverage or comparison-class defect on the page is reported."""
-        plants = {
-            "held-back count": (("| public | 2 | 0 | 1 |", "| public | 2 | 0 | 2 |"),),
-            "held-back counts redistributed": (("| public | 2 | 0 | 1 |", "| public | 1 | 1 | 1 |"),),
-            "held-back heading changed": ((HELD_HEADING, "| Visibility | external_reference | reject | unknown |"),),
-            "held-back prose": (("three cover public", "two cover public"),),
-            "organisation count": (("| lusoris | 21 | 26 |", "| lusoris | 22 | 26 |"),),
-            "organisation counts redistributed": (("| lusoris | 21 | 26 |", "| lusoris | 22 | 26 |"),
-                                                  ("| plurano | 11 | 7 |", "| plurano | 10 | 7 |")),
-            "verdict count": (("| 39 | 31 |", "| 38 | 31 |"),),
-            "verdict label repeated": (("| deep (read", "| reject (read"),),
-            "decision count": (("| `unknown` | 2 |", "| `unknown` | 3 |"),),
-            "coverage row": (("| M18 lab | `plurano/cistula`", "| M18 lab | `plurano/amussis`"),),
-            "uncovered list": ((": M01, M02,", ": M02,"),),
-            "comparison class removed": (("| installed mods |", "| installed modules |"),),
-            "partial status removed": ((STATUS_PARTIAL, "Status: complete."),),
-            "class counts in the short answer": (("two are partial", "one is partial"),),
-            "class counts in Unresolved": (("not compared and two", "not compared and one"),),
-            "unknown repositories in the class row": (("2 public and 11 private repositories stay",
-                                                       "2 public and 10 private repositories stay"),),
-            "fleet screening compared": (("| existing user implementation | partial |",
-                                          "| existing user implementation | compared |"),),
-        }
-        for name, pairs in plants.items():
+        """Check exact page findings for each edit and the findings from removing a published receipt."""
+        lusoris_count = ("| lusoris | 21 | 26 |", "| lusoris | 22 | 26 |")
+        lusoris_finding = "organisation table: 'lusoris' counts (22, 26) differ from (21, 26)"
+        plants = (
+            ("held-back count", ["held-back table: 'public' counts (2, 0, 2) differ from (2, 0, 1)"],
+             ("| public | 2 | 0 | 1 |", "| public | 2 | 0 | 2 |")),
+            ("held-back counts redistributed", ["held-back table: 'public' counts (1, 1, 1) differ from (2, 0, 1)"],
+             ("| public | 2 | 0 | 1 |", "| public | 1 | 1 | 1 |")),
+            ("held-back heading changed", [f"held-back table heading is not {HELD_HEADING}"],
+             (HELD_HEADING, "| Visibility | external_reference | reject | unknown |")),
+            ("held-back prose", ["the held-back prose does not match the held-back table"],
+             ("three cover public", "two cover public")),
+            ("organisation count", [lusoris_finding], lusoris_count),
+            ("organisation counts redistributed",
+             [lusoris_finding, "organisation table: 'plurano' counts (10, 7) differ from (11, 7)"],
+             lusoris_count, ("| plurano | 11 | 7 |", "| plurano | 10 | 7 |")),
+            ("verdict count", ["screening verdict table: 'reject' counts (38, 31) differ from (39, 31)"],
+             ("| 39 | 31 |", "| 38 | 31 |")),
+            ("verdict label repeated", ["screening verdict table: repeated label 'reject'",
+                                        "screening verdict table: missing label 'deep'"], ("| deep (read", "| reject (read")),
+            ("decision count", ["published decision table: 'unknown' counts (3,) differ from (2,)"],
+             ("| `unknown` | 2 |", "| `unknown` | 3 |")),
+            ("coverage row", ["module coverage row differs: M18"],
+             ("| M18 lab | `plurano/cistula`", "| M18 lab | `plurano/amussis`")),
+            ("uncovered list", ["uncovered module list is not: M01, M02, M03, M04, M05, M06, M11, M12, M13, M14, M15, M16, M17"],
+             (": M01, M02,", ": M02,")),
+            ("comparison class removed", ["comparison classes table: unexpected label 'installed modules'",
+                                          "comparison classes table: missing label 'installed mods'"],
+             ("| installed mods |", "| installed modules |")),
+            ("partial status removed", ["a comparison class is open but the page lacks the partial status line"],
+             (STATUS_PARTIAL, "Status: complete.")),
+            ("class counts in the short answer", [
+                "the page does not state: None of the seven comparison classes in REUSE-FIRST is fully compared; two are partial",
+            ], ("two are partial", "one is partial")),
+            ("class counts in Unresolved", ["the page does not state: Five comparison classes are not compared and two are partial"],
+             ("not compared and two", "not compared and one")),
+            ("unknown repositories in the class row", [
+                "the existing user implementation row does not state: 2 public and 11 private repositories stay unknown at screening",
+            ], ("2 public and 11 private repositories stay", "2 public and 10 private repositories stay")),
+            ("fleet screening compared", [
+                "existing user implementation is compared while the screening left repositories unknown",
+                "the page does not state: One of the seven comparison classes in REUSE-FIRST is fully compared; one is partial",
+                "the page does not state: Five comparison classes are not compared and one is partial",
+            ], ("| existing user implementation | partial |", "| existing user implementation | compared |")),
+        )
+        for name, expected, *pairs in plants:
             with self.subTest(plant=name):
-                self.assertNotEqual(self.page(replaced(self.text, *pairs)), [])
-        found = self.page(replaced(self.text, *plants["fleet screening compared"]))
-        self.assertIn("existing user implementation is compared while the screening left repositories unknown", found)
+                self.assertEqual(self.page(replaced(self.text, *pairs)), expected)
         fewer = {k: v for k, v in self.recs.items() if k != "vidiko__alveus"}
         text = "\n".join(line for line in self.text.splitlines() if "`vidiko/alveus`" not in line)
-        self.assertNotEqual(self.page(text, fewer) + set_problems(fewer), [])
+        self.assertEqual(self.page(text, fewer) + set_problems(fewer), [
+            "held-back counts do not add up to 14 minus 6 published",
+            "published decision table: 'unknown' counts (2,) differ from (1,)",
+            "published receipts differ from the expected set: missing ['vidiko__alveus'], extra []",
+        ])
 
     def test_planted_reuse_first_changes_fail(self) -> None:
         """A comparison item added to, renamed in or dropped from REUSE-FIRST.md is reported."""
