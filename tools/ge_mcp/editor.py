@@ -50,11 +50,14 @@ import os
 import re
 import shutil
 import signal
+import stat
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
+from typing import BinaryIO
 
 HERE = Path(__file__).resolve().parent
 ROOT = Path(__file__).resolve().parents[2]
@@ -72,6 +75,7 @@ PASS_ENV = (
 DEFAULT_PROTON = "Proton 10.0"
 DEFAULT_WAIT = 240
 POLL_S = 2
+MIN_QUERY_S = 1
 SYSTEMCTL_TIMEOUT = 60
 SIGTERM_EXIT = 143
 MAX_LIBRARIES = 32
@@ -87,6 +91,8 @@ INSTALLED = {"poller": "ok", "wrapper": "ok"}
 # systemctl is-active prints one state word; an unknown or collected unit
 # prints "inactive". No word at all (no user bus, a failed query) is no answer.
 ACTIVE_STATES = frozenset({"active", "reloading", "activating", "deactivating", "refreshing"})
+# Running unit states that count as ready; activating and deactivating are transitions.
+READY_STATES = frozenset({"active", "reloading", "refreshing"})
 INACTIVE_STATES = frozenset({"inactive", "failed"})
 
 Runner = Callable[[list[str], Path, int], tuple[int, str, str]]
@@ -221,11 +227,19 @@ def installed_state(appdata: Path, pin: dict) -> dict[str, str]:
 
 def _copy(source: Path, target: Path) -> None:
     """Replace target with a copy of source through a temporary file in the same folder."""
-    temporary = target.with_name(target.name + ".fae-tmp")
+    handle, raw = tempfile.mkstemp(dir=target.parent, prefix=target.name + ".", suffix=".fae-tmp")
+    temporary = Path(raw)
     try:
-        shutil.copyfile(source, temporary)
+        try:
+            dst = os.fdopen(handle, "wb")
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.close(handle)
+            raise
+        with dst, source.open("rb") as src:
+            shutil.copyfileobj(src, dst)
         os.replace(temporary, target)
-    except OSError:
+    except BaseException:
         with contextlib.suppress(OSError):
             temporary.unlink(missing_ok=True)
         raise
@@ -257,24 +271,32 @@ def cmd_install(appdata: Path, checkout: Path, pin: dict) -> dict:
     return {"installed": state}
 
 
-def systemctl(run: Runner, argv: list[str], root: Path) -> tuple[int, str, str]:
+def systemctl(run: Runner, argv: list[str], root: Path, timeout: int = SYSTEMCTL_TIMEOUT) -> tuple[int, str, str]:
     """Run one systemctl or systemd-run call with its deadline; a timeout or start failure raises FetchError."""
-    return fetch.guarded(run, argv, root, SYSTEMCTL_TIMEOUT)
+    return fetch.guarded(run, argv, root, timeout)
 
 
-def unit_active(run: Runner, root: Path) -> bool:
-    """True when the editor unit runs or changes state, False when it is inactive or failed.
+def unit_state(run: Runner, root: Path, timeout: int = SYSTEMCTL_TIMEOUT) -> str:
+    """Return the editor unit's systemctl is-active state word, or raise when none is known.
 
     Any other answer (no state word: no user bus, a failed query) raises, so
     a query error is never read as a stopped unit.
     """
-    rc, out, err = systemctl(run, ["systemctl", "--user", "is-active", f"{UNIT}.service"], root)
+    rc, out, err = systemctl(run, ["systemctl", "--user", "is-active", f"{UNIT}.service"], root, timeout)
     state = (out.strip().splitlines() or [""])[0].strip()
-    if state in ACTIVE_STATES:
-        return True
-    if state in INACTIVE_STATES:
-        return False
+    if state in ACTIVE_STATES or state in INACTIVE_STATES:
+        return state
     raise EditorError(f"systemctl is-active gave no unit state (rc {rc}, stdout {state[:40]!r}): {err.strip()[:200]}")
+
+
+def unit_active(run: Runner, root: Path) -> bool:
+    """True when the editor unit runs or changes state, False when it is inactive or failed."""
+    return unit_state(run, root) in ACTIVE_STATES
+
+
+def query_budget(deadline: float, clock: Callable[[], float]) -> int:
+    """Return the systemctl timeout in whole seconds left until deadline, clamped to [MIN_QUERY_S, SYSTEMCTL_TIMEOUT]."""
+    return min(SYSTEMCTL_TIMEOUT, max(MIN_QUERY_S, math.ceil(deadline - clock())))
 
 
 def stop_unit(run: Runner, root: Path) -> None:
@@ -376,28 +398,51 @@ def rotate_log(appdata: Path) -> Path:
     return log
 
 
+def _open_log(log: Path) -> BinaryIO | None:
+    """Open ``log`` non-blocking when it is a regular file; return None when missing."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(log, flags)
+    except FileNotFoundError:
+        return None
+    except IsADirectoryError as exc:
+        raise EditorError(f"{LOG_NAME} is not a regular file") from exc
+    except PermissionError as exc:
+        if log.is_dir():
+            raise EditorError(f"{LOG_NAME} is not a regular file") from exc
+        raise
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise EditorError(f"{LOG_NAME} is not a regular file")
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+        raise
+
+
 def armed_lines(log: Path) -> list[str]:
     """Return the log's armed lines, read in CHUNK pieces; a missing log has none.
 
     A log past MAX_CHUNKS * CHUNK bytes is refused rather than read without
     a bound; the next editor.py start moves it aside.
     """
+    opened = _open_log(log)
+    if opened is None:
+        return []
     found: list[bytes] = []
     rest = b""
-    try:
-        with log.open("rb") as handle:
-            for _ in range(MAX_CHUNKS):
-                chunk = handle.read(CHUNK)
-                if not chunk:
-                    break
-                *lines, rest = (rest + chunk).split(b"\n")
-                found += [line for line in lines if ARMED.encode() in line]
-            else:
-                if handle.read(1):
-                    raise EditorError(f"editor log is larger than {MAX_CHUNKS * CHUNK} bytes; "
-                                      "the next editor.py start moves it aside")
-    except FileNotFoundError:
-        return []
+    with opened as handle:
+        for _ in range(MAX_CHUNKS):
+            chunk = handle.read(CHUNK)
+            if not chunk:
+                break
+            *lines, rest = (rest + chunk).split(b"\n")
+            found += [line for line in lines if ARMED.encode() in line]
+        else:
+            if handle.read(1):
+                raise EditorError(f"editor log is larger than {MAX_CHUNKS * CHUNK} bytes; "
+                                  "the next editor.py start moves it aside")
     if ARMED.encode() in rest:
         found.append(rest)
     return [line.decode("utf-8", errors="replace").strip() for line in found]
@@ -503,7 +548,10 @@ def last_armed_line(log: Path) -> str | None:
     last: bytes | None = None
     state = _LineScan()
     try:
-        with log.open("rb") as handle:
+        opened = _open_log(log)
+        if opened is None:
+            return None
+        with opened as handle:
             size = os.fstat(handle.fileno()).st_size
             remaining = size
             for _ in range(size // CHUNK + 2):
@@ -514,15 +562,13 @@ def last_armed_line(log: Path) -> str | None:
                     break
                 remaining -= len(chunk)
                 last = _scan_chunk(state, chunk, marker, last)
-    except FileNotFoundError:
-        return None
     except OSError as exc:
         raise EditorError(f"cannot read {LOG_NAME}: {exc}") from exc
     last = _finish_line(state, marker, last)
     return None if last is None else last.decode("utf-8", errors="replace").strip()
 
 
-def wait_armed(log: Path, wait_s: int, ctx: Mapping[str, object], alive: Callable[[], bool]) -> str:
+def wait_armed(log: Path, wait_s: int, ctx: Mapping[str, object], query: Callable[[], str]) -> str:
     """Wait until wait_s passes for an armed line with the loop playing; stop early when the unit exits.
 
     Polls every POLL_S seconds against a deadline from ctx["clock"], with a
@@ -538,10 +584,13 @@ def wait_armed(log: Path, wait_s: int, ctx: Mapping[str, object], alive: Callabl
         if armed:
             if PLAYING not in armed[-1]:
                 raise EditorError(f"the poller armed with the update loop stopped: {armed[-1]}")
-            if not alive():
-                raise EditorError(f"{UNIT} exited after the poller armed; read {LOG_NAME} and journalctl --user -u {UNIT}")
+            word = query()
+            if word not in READY_STATES:
+                raise EditorError(
+                    f"{UNIT} is {word} after the poller armed; read {LOG_NAME} and journalctl --user -u {UNIT}"
+                )
             return armed[-1]
-        if not alive():
+        if query() not in ACTIVE_STATES:
             raise EditorError(f"{UNIT} exited before the poller armed; read {LOG_NAME} and journalctl --user -u {UNIT}")
         if clock() >= deadline:
             break
@@ -618,7 +667,7 @@ def cmd_start(args: argparse.Namespace, ctx: Mapping[str, object]) -> dict:
     after the poller armed; a failed, interrupted or terminated start
     stops the unit, and a refusal names that outcome.
     """
-    environ, root, run = ctx["environ"], ctx["root"], ctx["run"]
+    environ, root, run, clock = ctx["environ"], ctx["root"], ctx["run"], ctx["clock"]
     plan = start_plan(environ, root, args.scene, ctx["home"])
     state = installed_state(plan["appdata"], ctx["pin"])
     if state != INSTALLED:
@@ -628,15 +677,26 @@ def cmd_start(args: argparse.Namespace, ctx: Mapping[str, object]) -> dict:
             raise EditorError(f"{UNIT} is already running; pass --restart to stop it first")
         stop_unit(run, root)
     log = rotate_log(plan["appdata"])
+
+    def query() -> str:
+        """Return the unit state within the remaining start wait budget."""
+        return unit_state(run, root, query_budget(deadline, clock))
+
     with _sigterm_guard() as guard:
         try:
             rc, _, err = systemctl(run, unit_argv(plan, environ), root)
             if rc != 0:
                 raise EditorError(f"systemd-run failed (rc {rc}): {err.strip()[:200]}")
-            armed = wait_armed(log, args.wait, ctx, lambda: unit_active(run, root))
+            deadline = clock() + args.wait
+            armed = wait_armed(log, args.wait, ctx, query)
             after = installed_state(plan["appdata"], ctx["pin"])
             if after != INSTALLED:
                 raise EditorError(f"editor scripts changed during the start ({after})")
+            word = query()
+            if word not in READY_STATES:
+                raise EditorError(
+                    f"{UNIT} exited during the start ({word}); read {LOG_NAME} and journalctl --user -u {UNIT}"
+                )
         except (EditorError, fetch.FetchError, OSError) as exc:
             outcome = _cleanup(run, root, guard, exc)
             raise EditorError(f"{exc}; {outcome}") from exc

@@ -29,6 +29,7 @@ import pathlib
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -47,16 +48,25 @@ FILES = {"LICENSE": "MIT fixture\n", "lua/ge_mcp_poller.lua": POLLER, "ge_mcp/__
 OLD_ARMED = "[GE-MCP] bridge armed. listener id=1  loop playing=true"
 NEW_ARMED = "[GE-MCP] bridge armed. listener id=7  loop playing=true"
 STOPPED = "[GE-MCP] bridge armed. listener id=8  loop playing=false"
-UMU = "/usr/bin/umu-run"
-ENV = "/usr/bin/env"
+FIXTURE_BIN = pathlib.Path(tempfile.gettempdir(), "fae-fixture-bin").absolute()
+UMU = str(FIXTURE_BIN / "umu-run")
+ENV = str(FIXTURE_BIN / "env")
 WHICH = {"umu-run": UMU, "env": ENV}
 BIG = 9 * 1024 * 1024
 NO_BUS = "Failed to connect to user scope bus via local transport: No such file or directory"
 
 
-def always_alive() -> bool:
-    """Stand in for the unit check: the editor unit never exits."""
-    return True
+def always_alive() -> str:
+    """Stand in for the unit state query: the editor unit stays active."""
+    return "active"
+
+
+def _capture_call(fn, arg, outcome: list) -> None:
+    """Call ``fn(arg)`` and append ``("ok", result)`` or the raised Exception to ``outcome``."""
+    try:
+        outcome.append(("ok", fn(arg)))
+    except Exception as exc:
+        outcome.append(exc)
 
 
 def write_files(base: pathlib.Path, files: dict) -> None:
@@ -174,6 +184,23 @@ class SigtermOnCleanup(Units):
             self.signal_index = len(self.calls) - 1
             os.kill(os.getpid(), signal.SIGTERM)
         return answer
+
+
+class StateUnits(Units):
+    """Fake runner whose active unit reports a chosen systemd state word until stopped."""
+
+    def __init__(self, state_word: str = "active") -> None:
+        """Start inactive; once systemd-run succeeds, report ``state_word`` until stop."""
+        super().__init__()
+        self.state_word = state_word
+
+    def __call__(self, argv, cwd, timeout):
+        """Answer is-active with ``self.state_word`` while active; else delegate to Units."""
+        if argv[:3] == ["systemctl", "--user", "is-active"] and self.active:
+            self.calls.append((list(argv), timeout))
+            rc = 0 if self.state_word in ("active", "reloading", "refreshing") else 3
+            return (rc, f"{self.state_word}\n", "")
+        return super().__call__(argv, cwd, timeout)
 
 
 class Sleeper:
@@ -364,6 +391,52 @@ class Install(Fixture):
         self.install()
         self.assertFalse((scripts / "ge_mcp_poller.lua").is_symlink())
 
+    def test_copy_ignores_symlink_at_fixed_temp_name(self) -> None:
+        """A symlink at <target>.fae-tmp leaves its outside target untouched while _copy writes target."""
+        outside = self.base / "outside.lua"
+        outside.write_bytes(b"outside bytes untouched\n")
+        scripts = self.appdata / "scripts"
+        scripts.mkdir()
+        target = scripts / "ge_mcp_poller.lua"
+        self.symlink(scripts / "ge_mcp_poller.lua.fae-tmp", outside)
+        source = self.checkout / editor.POLLER_REL
+        editor._copy(source, target)
+        self.assertEqual(outside.read_bytes(), b"outside bytes untouched\n")
+        self.assertEqual(target.read_bytes(), source.read_bytes())
+        self.assertFalse(target.is_symlink())
+
+    def test_copy_cleans_temp_on_failure_and_sets_posix_mode(self) -> None:
+        """A failed _copy leaves no *.fae-tmp entry or leaked fd, and POSIX installs use mode 0600."""
+        folder = self.base / "stage"
+        folder.mkdir()
+        with self.assertRaises(FileNotFoundError):
+            editor._copy(self.base / "missing.lua", folder / "ge_mcp_poller.lua")
+        self.assertEqual([entry.name for entry in folder.iterdir() if entry.name.endswith(".fae-tmp")], [])
+        self.assertEqual(list(folder.iterdir()), [])
+        leaked: list[int] = []
+        real_mkstemp = tempfile.mkstemp
+
+        def track_mkstemp(*args, **kwargs):
+            """Record the file descriptor mkstemp returns so the test can check it closed."""
+            fd, raw = real_mkstemp(*args, **kwargs)
+            leaked.append(fd)
+            return fd, raw
+
+        with mock.patch.object(editor.tempfile, "mkstemp", side_effect=track_mkstemp), \
+                mock.patch.object(editor.os, "fdopen", side_effect=OSError("fdopen failed")), \
+                self.assertRaisesRegex(OSError, "fdopen failed"):
+            editor._copy(self.checkout / editor.POLLER_REL, folder / "ge_mcp_poller.lua")
+        self.assertEqual(len(leaked), 1)
+        with self.assertRaises(OSError):
+            os.fstat(leaked[0])
+        self.assertEqual([entry.name for entry in folder.iterdir() if entry.name.endswith(".fae-tmp")], [])
+        self.install()
+        if os.name == "posix":
+            scripts = self.appdata / "scripts"
+            for name in ("ge_mcp_poller.lua", editor.WRAPPER.name):
+                with self.subTest(script=name):
+                    self.assertEqual(stat.S_IMODE((scripts / name).stat().st_mode), 0o600)
+
 
 class Start(Fixture):
     def test_unit_argv_and_fresh_armed_line(self) -> None:
@@ -380,16 +453,24 @@ class Start(Fixture):
         self.assertIn("DISPLAY=:0", argv)
         self.assertEqual(argv[-3:], [UMU, str(self.exe), "Z:" + str(self.scene).replace("/", "\\")])
         self.assertFalse([word for word in argv if "PLANTED" in word or "FAE_GE_APPDATA" in word or "--setenv" in word])
-        self.assertEqual({timeout for _, timeout in run.calls}, {editor.SYSTEMCTL_TIMEOUT})
+        self.assertEqual(
+            [timeout for _, timeout in run.calls],
+            [editor.SYSTEMCTL_TIMEOUT, editor.SYSTEMCTL_TIMEOUT, 8, 6, 6],
+        )
 
     def test_unit_argv_keeps_dollar_signs_literal(self) -> None:
         """systemd-run gets --expand-environment=no, so a $ in a path or variable stays literal."""
-        plan = {"env": ENV, "prefix": "/p$HOME", "proton": "/q", "umu": UMU, "exe": "/e", "scene_win": "Z:\\a${b}c"}
+        prefix = FIXTURE_BIN / "p$HOME"
+        proton = FIXTURE_BIN / "q"
+        exe = FIXTURE_BIN / "e"
+        plan = {"env": ENV, "prefix": prefix, "proton": proton, "umu": UMU, "exe": exe, "scene_win": "Z:\\a${b}c"}
+        self.assertTrue(all(os.path.isabs(str(plan[key])) for key in ("env", "umu", "prefix", "proton", "exe")))
         argv = editor.unit_argv(plan, {"DISPLAY": ":$0"})
         self.assertEqual(argv.index("--expand-environment=no"), 4)
-        self.assertIn("WINEPREFIX=/p$HOME", argv)
+        self.assertIn(f"WINEPREFIX={prefix}", argv)
+        self.assertIn(f"PROTONPATH={proton}", argv)
         self.assertIn("DISPLAY=:$0", argv)
-        self.assertEqual(argv[-1], "Z:\\a${b}c")
+        self.assertEqual(argv[-3:], [UMU, str(exe), "Z:\\a${b}c"])
 
     def test_unit_argv_refuses_each_relative_host_path(self) -> None:
         """Any relative host path is refused with its plan key in the error."""
@@ -425,7 +506,7 @@ class Start(Fixture):
         """An umu-run path holding '=' is refused before systemd-run, since env would read it as a variable."""
         self.install()
         run = Units()
-        with mock.patch.dict(WHICH, {"umu-run": "/opt/a=b/umu-run"}):
+        with mock.patch.dict(WHICH, {"umu-run": str(FIXTURE_BIN / "a=b" / "umu-run")}):
             rc, report = self.start(run, Sleeper())
         self.assertEqual(rc, 1)
         self.assertIn("holds '='", report["error"])
@@ -480,7 +561,7 @@ class Start(Fixture):
         self.assertEqual(rc, 0)
         self.assertEqual(run.heads(), ["systemctl --user is-active", "systemctl --user stop",
                                        "systemctl --user is-active", "systemd-run --user --quiet",
-                                       "systemctl --user is-active"])
+                                       "systemctl --user is-active", "systemctl --user is-active"])
 
     def test_stop_that_leaves_unit_active_refused(self) -> None:
         """A stop that leaves the unit active is refused."""
@@ -546,9 +627,9 @@ class Start(Fixture):
 class Wait(Fixture):
     """The armed-line wait: log rotation, the deadline, the size cap, the last line deciding."""
 
-    def wait(self, wait_s: int, sleeper: Sleeper, alive=always_alive) -> str:
+    def wait(self, wait_s: int, sleeper: Sleeper, query=always_alive) -> str:
         """Run wait_armed on the fixture log with the fake sleep and clock."""
-        return editor.wait_armed(self.log, wait_s, sleeper.ctx(), alive)
+        return editor.wait_armed(self.log, wait_s, sleeper.ctx(), query)
 
     def test_rotate_moves_the_previous_log(self) -> None:
         """rotate_log moves the log to the previous-log name; with no log it is a no-op that keeps the old copy."""
@@ -603,11 +684,13 @@ class Wait(Fixture):
     def test_size_cap(self) -> None:
         """A log of MAX_CHUNKS * CHUNK bytes is read; one byte more is refused."""
         with mock.patch.object(editor, "CHUNK", 64), mock.patch.object(editor, "MAX_CHUNKS", 2):
-            self.log.write_text(NEW_ARMED + "\n" + "z" * (126 - len(NEW_ARMED)) + "\n", encoding="utf-8")
+            body = (NEW_ARMED + "\n" + "z" * (126 - len(NEW_ARMED)) + "\n").encode("utf-8")
+            self.log.write_bytes(body)
             self.assertEqual(self.log.stat().st_size, 128)
             self.assertEqual(editor.armed_lines(self.log), [NEW_ARMED])
-            with self.log.open("a", encoding="utf-8") as handle:
-                handle.write("z")
+            with self.log.open("ab") as handle:
+                handle.write(b"z")
+            self.assertEqual(self.log.stat().st_size, 129)
             with self.assertRaisesRegex(editor.EditorError, "larger than 128 bytes"):
                 editor.armed_lines(self.log)
 
@@ -627,7 +710,7 @@ class Wait(Fixture):
         editor.rotate_log(self.appdata)
         sleeper = Sleeper()
         with self.assertRaisesRegex(editor.EditorError, "exited before the poller armed"):
-            self.wait(240, sleeper, lambda: False)
+            self.wait(240, sleeper, lambda: "inactive")
         self.assertEqual(sleeper.calls, 1)
 
     def test_start_rotates_the_log(self) -> None:
@@ -660,8 +743,127 @@ class Wait(Fixture):
         """wait_armed refuses an armed line when the unit is gone."""
         log = self.base / "x.log"
         log.write_text(NEW_ARMED + "\n", encoding="utf-8")
-        with self.assertRaisesRegex(editor.EditorError, "exited after the poller armed"):
-            editor.wait_armed(log, 10, Sleeper().ctx(), lambda: False)
+        with self.assertRaisesRegex(editor.EditorError, "is inactive after the poller armed"):
+            editor.wait_armed(log, 10, Sleeper().ctx(), lambda: "inactive")
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "POSIX mkfifo is required to test a named pipe at the log path")
+    def test_fifo_log_refused_without_blocking(self) -> None:
+        """A FIFO at editor_log.txt is refused as non-regular by both readers within 5 s without blocking."""
+        self.log.unlink()
+        os.mkfifo(self.log)
+        threads: list[threading.Thread] = []
+
+        def release_fifo() -> None:
+            """Wake any reader blocked on the FIFO and let its daemon thread finish."""
+            for _ in range(len(threads) + 1):
+                with contextlib.suppress(OSError):
+                    wfd = os.open(self.log, os.O_WRONLY | getattr(os, "O_NONBLOCK", 0))
+                    os.close(wfd)
+            for thread in threads:
+                thread.join(timeout=2)
+
+        self.addCleanup(release_fifo)
+        for reader in (editor.armed_lines, editor.last_armed_line):
+            with self.subTest(reader=reader.__name__):
+                outcome: list = []
+                thread = threading.Thread(
+                    target=lambda fn=reader, box=outcome: _capture_call(fn, self.log, box), daemon=True
+                )
+                threads.append(thread)
+                thread.start()
+                thread.join(timeout=5)
+                self.assertFalse(thread.is_alive(), f"{reader.__name__} blocked on FIFO past 5 s")
+                self.assertEqual(len(outcome), 1)
+                self.assertIsInstance(outcome[0], editor.EditorError)
+                self.assertIn(f"{editor.LOG_NAME} is not a regular file", str(outcome[0]))
+
+    def test_directory_and_missing_log_across_readers(self) -> None:
+        """Both log readers refuse a folder as non-regular on every platform and keep missing-log results."""
+        self.log.unlink()
+        self.assertEqual(editor.armed_lines(self.log), [])
+        self.assertIsNone(editor.last_armed_line(self.log))
+        self.log.mkdir()
+        for reader in (editor.armed_lines, editor.last_armed_line):
+            with self.subTest(reader=reader.__name__), self.assertRaisesRegex(
+                editor.EditorError, rf"{re.escape(editor.LOG_NAME)} is not a regular file"
+            ):
+                reader(self.log)
+
+    def test_query_budget_boundaries(self) -> None:
+        """query_budget clamps math.ceil(remaining) to [MIN_QUERY_S, SYSTEMCTL_TIMEOUT]."""
+        cases = ((0.4, 1), (0.0, 1), (-5.0, 1), (2.2, 3), (59.5, 60), (61.0, 60), (240.0, 60))
+        now = 100.0
+        for remaining, want in cases:
+            with self.subTest(remaining=remaining):
+                self.assertEqual(editor.query_budget(now + remaining, lambda: now), want)
+
+    def test_start_wait_bounds_readiness_queries_and_keeps_cleanup_timeout(self) -> None:
+        """cmd_start with --wait 2 caps every readiness is-active timeout at 2 s while cleanup gets SYSTEMCTL_TIMEOUT."""
+        if self.no_symlink is not None:
+            self.skipTest(self.no_symlink)
+        self.install()
+        run_fail = Units()
+        rc_fail, report_fail = self.main(
+            ["start", "--scene", str(self.scene), "--wait", "2"], run=run_fail, sleep=Sleeper()
+        )
+        self.assertEqual(rc_fail, 1)
+        self.assertIn("within 2 s", report_fail["error"])
+        self.assertEqual(
+            [(argv[:3], timeout) for argv, timeout in run_fail.calls],
+            [
+                (["systemctl", "--user", "is-active"], editor.SYSTEMCTL_TIMEOUT),
+                (["systemd-run", "--user", "--quiet"], editor.SYSTEMCTL_TIMEOUT),
+                (["systemctl", "--user", "is-active"], 1),
+                (["systemctl", "--user", "is-active"], editor.SYSTEMCTL_TIMEOUT),
+                (["systemctl", "--user", "stop"], editor.SYSTEMCTL_TIMEOUT),
+                (["systemctl", "--user", "is-active"], editor.SYSTEMCTL_TIMEOUT),
+            ],
+        )
+        run_ok = Units()
+        now = 0.0
+
+        def subsecond_sleep(_seconds: float) -> None:
+            """Advance the fake clock by 0.2 s and write the armed line so 1.8 s remain of --wait 2."""
+            nonlocal now
+            now += 0.2
+            self.log.write_text(NEW_ARMED + "\n", encoding="utf-8")
+
+        subsecond_sleep.clock = lambda: now
+        rc_ok, _ = self.main(["start", "--scene", str(self.scene), "--wait", "2"], run=run_ok, sleep=subsecond_sleep)
+        self.assertEqual(rc_ok, 0)
+        readiness = [timeout for argv, timeout in run_ok.calls[2:] if argv[:3] == ["systemctl", "--user", "is-active"]]
+        self.assertEqual(readiness, [2, 2])
+        self.assertTrue(all(timeout <= 2 for timeout in readiness))
+
+    def test_wait_armed_requires_ready_state_after_arm(self) -> None:
+        """After an armed playing line, only READY_STATES succeed; transition and stopped words raise naming the word."""
+        log = self.base / "ready.log"
+        log.write_text(NEW_ARMED + "\n", encoding="utf-8")
+        for word in ("deactivating", "activating", "inactive", "failed"):
+            with self.subTest(word=word), self.assertRaisesRegex(
+                editor.EditorError, rf"{re.escape(editor.UNIT)} is {word} after the poller armed"
+            ):
+                editor.wait_armed(log, 10, Sleeper().ctx(), lambda w=word: w)
+        for word in ("active", "reloading", "refreshing"):
+            with self.subTest(word=word):
+                self.assertEqual(editor.wait_armed(log, 10, Sleeper().ctx(), lambda w=word: w), NEW_ARMED)
+
+    def test_wait_armed_keeps_polling_for_transitions_before_arm(self) -> None:
+        """Before the armed line, activating and deactivating keep polling while inactive and failed stop early."""
+        for transition in ("activating", "deactivating"):
+            with self.subTest(transition=transition):
+                editor.rotate_log(self.appdata)
+                states = iter([transition, "active"])
+                sleeper = Sleeper(self.log, NEW_ARMED, at=2)
+                self.assertEqual(self.wait(10, sleeper, lambda it=states: next(it)), NEW_ARMED)
+                self.assertEqual(sleeper.calls, 2)
+        for stopped in ("inactive", "failed"):
+            with self.subTest(stopped=stopped):
+                editor.rotate_log(self.appdata)
+                sleeper = Sleeper()
+                with self.assertRaisesRegex(editor.EditorError, "exited before the poller armed"):
+                    self.wait(10, sleeper, lambda w=stopped: w)
+                self.assertEqual(sleeper.calls, 1)
 
 
 class FailedStart(Fixture):
@@ -721,8 +923,40 @@ class FailedStart(Fixture):
         run.run_rc_kills = True
         rc, report = self.start(run, Sleeper(self.log, NEW_ARMED))
         self.assertEqual(rc, 1)
-        self.assertIn("exited after the poller armed", report["error"])
+        self.assertIn("is inactive after the poller armed", report["error"])
         self.assertIn(f"{editor.UNIT} is not running", report["error"])
+
+    def test_exit_during_post_arm_script_check_is_refused(self) -> None:
+        """A unit that leaves READY_STATES during the post-arm script check fails start and runs cleanup."""
+        self.install()
+        real = editor.installed_state
+        for post_word, want_tail, want_outcome in (
+            ("inactive", ["systemctl --user is-active", "systemctl --user is-active"], f"{editor.UNIT} is not running"),
+            ("deactivating", ["systemctl --user stop", "systemctl --user is-active"], f"{editor.UNIT} stopped"),
+        ):
+            with self.subTest(post_word=post_word):
+                run = StateUnits("active")
+                calls = 0
+
+                def flip_on_post_arm(appdata, pin, runner=run, word=post_word):
+                    """Keep the unit active until the post-arm script check, then switch its state."""
+                    nonlocal calls
+                    calls += 1
+                    result = real(appdata, pin)
+                    if calls == 2:
+                        runner.state_word = word
+                        if word == "inactive":
+                            runner.active = False
+                    return result
+
+                with mock.patch.object(editor, "installed_state", side_effect=flip_on_post_arm):
+                    rc, report = self.start(run, Sleeper(self.log, NEW_ARMED))
+                self.assertEqual(calls, 2)
+                self.assertEqual(rc, 1)
+                self.assertIn(f"{editor.UNIT} exited during the start ({post_word})", report["error"])
+                self.assertIn(want_outcome, report["error"])
+                self.assertEqual(run.heads()[-2:], want_tail)
+                self.assertFalse(run.active)
 
     def test_unknown_state_after_failed_start_still_sends_stop(self) -> None:
         """A failed start whose is-active query fails still sends systemctl stop and says so."""
@@ -1045,15 +1279,15 @@ class Failures(Fixture):
 
     def test_copy_failure_names_what_was_copied(self) -> None:
         """A copy that fails after the poller landed is a masked JSON refusal that says the poller was copied."""
-        real = shutil.copyfile
+        real = os.replace
 
-        def flaky(source, target, *args, **kwargs):
-            """Fail the wrapper copy with a permission error; copy everything else."""
-            if pathlib.Path(source).name == editor.WRAPPER.name:
+        def flaky(source, target):
+            """Fail the wrapper replace with a permission error; replace everything else."""
+            if pathlib.Path(target).name == editor.WRAPPER.name:
                 raise PermissionError(13, "Permission denied", str(target))
-            return real(source, target, *args, **kwargs)
+            return real(source, target)
 
-        with mock.patch.object(editor.shutil, "copyfile", side_effect=flaky):
+        with mock.patch.object(editor.os, "replace", side_effect=flaky):
             rc, report = self.main(["install"], home=self.base)
         self.assertEqual(rc, 1)
         self.assertIn("after copying ['ge_mcp_poller.lua']", report["error"])

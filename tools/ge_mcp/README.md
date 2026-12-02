@@ -77,7 +77,8 @@ every MCP client, because the server enforces it.
    - `install` checks the checkout against the pin, then copies
      `lua/ge_mcp_poller.lua` and the fae script
      [editor/fae_ge_mcp_autoload.lua](editor/fae_ge_mcp_autoload.lua) into
-     the `scripts` folder under the editor's AppData folder.
+     the `scripts` folder under the editor's AppData folder. On POSIX the
+     installed scripts become mode 0600; the editor runs as the same user.
    - `start` runs the editor of the version in the AppData folder name
      through `umu-run` and Proton as the systemd user unit
      `fae-giants-editor`, with the scene on its command line. The unit
