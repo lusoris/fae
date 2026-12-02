@@ -9,8 +9,9 @@ local action's action.yml or action.yaml under .github/actions names either
 `# v7.0.1`, or a local action or workflow inside those two folders, whose own
 `uses:` lines this test reads too. The reader is an allow-list: any other
 shape is a fault, and so is any other spelling of a `uses` key (quoted, in a
-flow mapping, with the value on the next line, escaped, as a complex key with
-or without properties or in flow, or as an alias). Comment lines, the body of a
+flow mapping, with the value on the next line, escaped, continued across lines
+with a backslash, as a complex key with or without properties or in flow, or as
+an alias). Comment lines, the body of a
 `|` or `>` block scalar (with or without an indentation digit or properties)
 and a line that holds one complete key or value (plain, quoted, an empty flow
 mapping or a one-line flow list of names) are not read for keys. The first line
@@ -36,6 +37,8 @@ PINNED = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_./-]+)?@[0-
 VERSION_COMMENT = re.compile(r"^\s+#\s+v\d+(?:\.\d+)*\S*$")
 OTHER_USES = re.compile(r"""\buses\b["']?\s*:""")
 ESCAPED_KEY = re.compile(r"""(?:^\s*(?:-\s+)*|[{,\[]\s*)(?:[!&]\S*\s+)*"[^"\n]*\\[^"\n]*"\s*:""")
+# Key-position double-quoted scalar unclosed on this line and ending in an odd backslash run (e.g. `"us\` + `es":`).
+CONTINUED_KEY = re.compile(r"""(?:^\s*(?:-\s+)*|[{,\[]\s*)(?:[!&]\S*\s+)*"(?:[^"\\\r\n]|\\[^\r\n])*\\$""")
 COMPLEX_KEY = re.compile(r"(?:^\s*(?:-\s+)*|[{,\[]\s*)(?:[!&]\S*\s+)*\?")
 ALIAS_KEY = re.compile(r"""(?:^\s*(?:-\s+)*|[{,\[]\s*)\*[^\s\[\]{},]+\s*:""")
 SQ = r"'(?:[^'\n]|'')*'"
@@ -79,8 +82,8 @@ def action_files(root: pathlib.Path = ACTIONS) -> list[pathlib.Path]:
 
 def unsupported_uses(line: str) -> bool:
     """Return whether a line that is not a plain `uses:` line still names or may hide a `uses` key."""
-    return bool(OTHER_USES.search(line) or ESCAPED_KEY.search(line) or COMPLEX_KEY.search(line)
-                or ALIAS_KEY.search(line))
+    return bool(OTHER_USES.search(line) or ESCAPED_KEY.search(line) or CONTINUED_KEY.search(line)
+                or COMPLEX_KEY.search(line) or ALIAS_KEY.search(line))
 
 
 def body_end(lines: list[str], start: int, column: int, step: int = 0) -> int:
@@ -278,6 +281,39 @@ class WorkflowPinTest(unittest.TestCase):
         self.assertEqual(count, 1)
         self.assertEqual(len(faults), 1, faults)
         self.assertIn("unsupported uses form", faults[0])
+
+    def test_continued_double_quoted_key_is_refused(self) -> None:
+        """A key-position double-quoted scalar left open with an odd trailing backslash run is refused."""
+        pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
+        forms = (
+            '      - "us\\\n        es": actions/checkout@v7',
+            '      - name: x\n        "us\\\n        es": actions/checkout@v7',
+            '      - !!str &k "us\\\n        es": actions/checkout@v7',
+            '      - &k !<tag:yaml.org,2002:str> "us\\\n        es": actions/checkout@v7',
+            '      - {"us\\\n        es": actions/checkout@v7}',
+            '      - {a: 1, "us\\\n        es": actions/checkout@v7}',
+            '      - ["us\\\n        es": actions/checkout@v7]',
+            '      - "a\\"us\\\\\\\n        es": actions/checkout@v7',
+        )
+        for form in forms:
+            with self.subTest(form=form):
+                self._assert_one_unsupported_form(form + "\n" + pinned)
+
+    def test_continued_double_quoted_value_passes(self) -> None:
+        """A double-quoted value continued across lines with a trailing backslash passes `pin_faults`."""
+        pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
+        for step in ('      - run: "echo \\\n          hello"\n', '      - "run": "echo \\\n          hello"\n'):
+            with self.subTest(step=step):
+                self.assertEqual(pin_faults(pinned + step, "ok.yml"), ([], 1))
+
+    def test_unclosed_quoted_key_with_even_backslashes_is_not_continued_key(self) -> None:
+        """An unclosed quoted key ending in even backslashes is not a continued key; `pin_faults` returns `([], 1)`."""
+        pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
+        self.assertIsNone(CONTINUED_KEY.search('      - "us\\\\'))
+        for step in ('      - "us\\\\\n        es": actions/checkout@v7\n',
+                     '      - name: x\n        "us\\\\\n        es": actions/checkout@v7\n'):
+            with self.subTest(step=step):
+                self.assertEqual(pin_faults(step + pinned, "even.yml"), ([], 1))
 
     def test_alias_keys_are_refused(self) -> None:
         """An alias in key position may stand for a `uses` key, so it is a fault; an anchor on a value is none."""

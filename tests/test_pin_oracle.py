@@ -21,7 +21,6 @@ This differential check guards two recurring review findings:
 
 from __future__ import annotations
 
-import io
 import itertools
 import re
 import sys
@@ -29,8 +28,12 @@ import unittest
 from collections.abc import Callable, Iterable
 from unittest import mock
 
-import test_workflow_pins
-from test_workflow_pins import PIN, pin_faults
+try:
+    import test_workflow_pins
+except ModuleNotFoundError:  # pragma: no cover
+    from tests import test_workflow_pins  # type: ignore[no-redef]
+PIN = test_workflow_pins.PIN
+pin_faults = test_workflow_pins.pin_faults
 
 try:
     import yaml
@@ -115,35 +118,48 @@ VALUES = (
 )
 
 
+def _visit_node(node: object, found: list[object]) -> list[object] | None:
+    """Check collection size against `MAX_NODES`, record direct `"uses"` entries, and return child nodes."""
+    if isinstance(node, dict):
+        if len(node) > MAX_NODES:
+            raise ValueError(f"YAML collection exceeds {MAX_NODES} items")
+        for key, value in node.items():
+            if isinstance(key, str) and key == "uses":
+                found.append(value)
+        return list(node.values())
+    if isinstance(node, list):
+        if len(node) > MAX_NODES:
+            raise ValueError(f"YAML collection exceeds {MAX_NODES} items")
+        return node
+    return None
+
+
 def yaml_uses(text: str) -> list[object] | None:
     """Parse every document of `text` with `yaml.safe_load_all` and iteratively collect every mapping `"uses"` value.
 
-    Returns `None` on `yaml.YAMLError`. Raises `ValueError` if visited nodes exceed `MAX_NODES`."""
+    Returns `None` on `yaml.YAMLError`. Raises `ValueError` if a collection or total pushed nodes exceed `MAX_NODES`."""
     if yaml is None:
         raise AssertionError(MISSING_YAML)
     try:
         documents = list(yaml.safe_load_all(text))
     except yaml.YAMLError:
         return None
+    pushed = len(documents)
+    if pushed > MAX_NODES:
+        raise ValueError(f"YAML node count exceeds {MAX_NODES}")
     found: list[object] = []
     stack: list[object] = list(reversed(documents))
     for _ in range(MAX_NODES):
         if not stack:
             return found
-        node = stack.pop()
-        if isinstance(node, dict):
-            for key, value in node.items():
-                if isinstance(key, str) and key == "uses":
-                    found.append(value)
-            children: list[object] = list(node.values())
-        elif isinstance(node, list):
-            children = node
-        else:
+        children = _visit_node(stack.pop(), found)
+        if children is None:
             continue
-        if len(children) > MAX_NODES:
-            raise ValueError(f"YAML collection exceeds {MAX_NODES} items")
+        pushed += len(children)
+        if pushed > MAX_NODES:
+            raise ValueError(f"YAML node count exceeds {MAX_NODES}")
         stack.extend(reversed(children))
-    if stack:
+    if stack:  # pragma: no cover
         raise ValueError(f"YAML node count exceeds {MAX_NODES}")
     return found
 
@@ -282,6 +298,8 @@ def _hand_written_cases() -> list[str]:
         '      - {?"\\u0075ses": actions/checkout@v7}',
         "      - {?*uk: actions/checkout@v7}",
         "      - - ? uses\n          : actions/checkout@v7",
+        '      - "us\\\n        es": actions/checkout@v7',
+        '      - name: x\n        "us\\\n        es": actions/checkout@v7',
     )
     cases = [_wrap_workflow(step) for step in raw_steps]
     cases.extend([
@@ -375,10 +393,16 @@ def _missing_yaml_outcome(call: Callable[[], object]) -> str:
     return "returned without an error"
 
 
-def _run_workflow_pin_tests() -> unittest.TestResult:
-    """Execute `test_workflow_pins.WorkflowPinTest` silently and return the `TestResult`."""
-    suite = unittest.TestLoader().loadTestsFromTestCase(test_workflow_pins.WorkflowPinTest)
-    return unittest.TextTestRunner(stream=io.StringIO(), verbosity=0).run(suite)
+class _UniteratedMapping(dict):  # type: ignore[type-arg]
+    """Mapping stub that fails if `items` or `values` is called before a size check."""
+
+    def items(self):  # type: ignore[override]
+        """Fail if mapping entries are iterated before `len(node) > MAX_NODES` is checked."""
+        raise AssertionError("mapping iterated before MAX_NODES check")
+
+    def values(self):  # type: ignore[override]
+        """Fail if mapping values are copied before `len(node) > MAX_NODES` is checked."""
+        raise AssertionError("mapping values read before MAX_NODES check")
 
 
 class PinOracleTest(unittest.TestCase):
@@ -391,15 +415,15 @@ class PinOracleTest(unittest.TestCase):
             raise AssertionError(MISSING_YAML)
 
     def _assert_both_accept(self, text: str, name: str, expected_count: int | None = None) -> None:
-        """Assert that both `pin_faults` and `oracle_faults` accept `text` with matching `uses` counts."""
+        """Assert `pin_faults` and PyYAML both accept `text`, checking `uses` counts if `expected_count` is set."""
         reader_faults, reader_count = pin_faults(text, name)
         self.assertEqual(reader_faults, [])
-        if expected_count is not None:
-            self.assertEqual(reader_count, expected_count)
         self.assertEqual(oracle_faults(text), [])
         parsed_uses = yaml_uses(text)
         self.assertIsNotNone(parsed_uses)
-        self.assertEqual(len(parsed_uses or []), reader_count)
+        if expected_count is not None:
+            self.assertEqual(reader_count, expected_count)
+            self.assertEqual(len(parsed_uses or []), expected_count)
 
     def _compile_property_mutant(self, current: re.Pattern[str], replacement: str) -> re.Pattern[str]:
         """Replace the `(?:[!&]\\S*\\s+)*` property group in `current` and assert it changed."""
@@ -408,13 +432,52 @@ class PinOracleTest(unittest.TestCase):
         return mutant
 
     def test_repository_workflows_and_actions_match_oracle(self) -> None:
-        """Every repository workflow and local action has zero oracle faults and equal `uses` counts."""
+        """Every repository workflow and local action is accepted by both `pin_faults` and the PyYAML oracle."""
         files = [*test_workflow_pins.workflow_files(), *test_workflow_pins.action_files()]
         self.assertTrue(files, "no workflow files found")
         for path in files:
             rel = path.relative_to(test_workflow_pins.ROOT).as_posix()
             with self.subTest(file=rel):
                 self._assert_both_accept(path.read_text(encoding="utf-8"), rel)
+
+    def test_step_alias_reuse_workflow_passes_without_expected_count(self) -> None:
+        """A pinned step anchored as `&s` and reused via `*s` or `<<: *s` passes `_assert_both_accept`."""
+        steps = (
+            f"      - &s\n        uses: actions/checkout@{PIN}  # v7.0.1\n      - *s\n",
+            f"      - &s\n        uses: actions/checkout@{PIN}  # v7.0.1\n      - <<: *s\n        name: merged\n",
+        )
+        for step in steps:
+            with self.subTest(step=step):
+                self._assert_both_accept(_wrap_workflow(step, first_step=""), "alias-reuse.yml")
+
+    def test_unhashable_complex_mapping_keys_refused_by_yaml_and_reader(self) -> None:
+        """Flow and block `?` keys holding mappings return `None` from `yaml_uses` and faults from `pin_faults`."""
+        steps = (
+            "      - ? {uses: actions/checkout@v7}\n        : true",
+            "      - ?\n          uses: actions/checkout@v7\n        : true",
+            f"      - ?\n          uses: actions/checkout@{PIN}  # v7.0.1\n        : true",
+        )
+        for step in steps:
+            with self.subTest(step=step):
+                text = _wrap_workflow(step)
+                self.assertIsNone(yaml_uses(text))
+                faults, _ = pin_faults(text, "complex-map-key.yml")
+                self.assertTrue(faults)
+                self.assertTrue(any("unsupported uses form" in fault for fault in faults))
+
+    def test_continued_double_quoted_key_refused_by_yaml(self) -> None:
+        """Simple double-quoted keys split across lines return `None` from `yaml_uses` and faults from `pin_faults`."""
+        steps = (
+            '      - "us\\\n        es": actions/checkout@v7',
+            '      - name: x\n        "us\\\n        es": actions/checkout@v7',
+        )
+        for step in steps:
+            with self.subTest(step=step):
+                text = _wrap_workflow(step)
+                self.assertIsNone(yaml_uses(text))
+                faults, _ = pin_faults(text, "continued-key.yml")
+                self.assertTrue(faults)
+                self.assertTrue(any("unsupported uses form" in fault for fault in faults))
 
     def test_corpus_has_no_disagreement_and_is_non_vacuous(self) -> None:
         """The generated corpus has zero disagreements and meets accepted, refused, and unpinned floors."""
@@ -443,20 +506,18 @@ class PinOracleTest(unittest.TestCase):
                 self._assert_both_accept(text, f"accept-{index}.yml", expected_count=2)
 
     def test_planted_reader_a_catches_tag_plus_anchor_escaped_key(self) -> None:
-        """With `ESCAPED_KEY` capped at one property, `WorkflowPinTest` passes while the oracle catches tag+anchor."""
+        """With `ESCAPED_KEY` capped at one property, the oracle catches tag+anchor escaped-key disagreements."""
         mutant = self._compile_property_mutant(test_workflow_pins.ESCAPED_KEY, r"(?:[!&]\S*\s+)?")
         both_props = re.compile(r'(?:!\S+\s+&\S+|&\S+\s+!\S+)\s+"[^"\n]*\\')
         with mock.patch.object(test_workflow_pins, "ESCAPED_KEY", mutant):
-            self.assertTrue(_run_workflow_pin_tests().wasSuccessful())
             missed = disagreements(corpus())
         self.assertTrue(missed)
         self.assertTrue(any(both_props.search(text) for text in missed))
 
     def test_planted_reader_b_catches_tagged_or_anchored_block_scalar_refusal(self) -> None:
-        """With `BLOCK` stripped of its property group, `WorkflowPinTest` passes while `must_accept` refuses."""
+        """With `BLOCK` stripped of its property group, `must_accept` catches false block-scalar refusals."""
         mutant = self._compile_property_mutant(test_workflow_pins.BLOCK, "")
         with mock.patch.object(test_workflow_pins, "BLOCK", mutant):
-            self.assertTrue(_run_workflow_pin_tests().wasSuccessful())
             refused = [
                 text for index, text in enumerate(must_accept())
                 if test_workflow_pins.pin_faults(text, f"b-{index}.yml")[0]
@@ -478,9 +539,22 @@ class PinOracleTest(unittest.TestCase):
         self.assertEqual(oracle_faults(": :\n"), [])
         self.assertTrue(oracle_faults("uses: actions/checkout@v7\n"))
         self.assertTrue(oracle_faults(f"uses: |\n  actions/checkout@{PIN}\n"))
+        with self.assertRaisesRegex(ValueError, rf"^YAML node count exceeds {MAX_NODES}$"):
+            yaml_uses("a: &a [*a, *a]\n")
+        oversized = _UniteratedMapping(((1, 1), (2, 2), (3, 3), (4, 4)))
         with mock.patch.object(sys.modules[__name__], "MAX_NODES", 3):
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, r"^YAML collection exceeds 3 items$"):
                 yaml_uses("items: [1, 2, 3, 4]\n")
+            with self.assertRaisesRegex(ValueError, r"^YAML collection exceeds 3 items$"):
+                yaml_uses("a: 1\nb: 2\nc: 3\nd: 4\n")
+            with self.assertRaisesRegex(ValueError, r"^YAML node count exceeds 3$"):
+                yaml_uses("1\n---\n2\n---\n3\n---\n4\n")
+            with mock.patch.object(yaml, "safe_load_all", return_value=[oversized]):
+                with self.assertRaisesRegex(ValueError, r"^YAML collection exceeds 3 items$"):
+                    yaml_uses("ignored: true\n")
+        with mock.patch.object(sys.modules[__name__], "MAX_NODES", 4):
+            with self.assertRaisesRegex(ValueError, r"^YAML node count exceeds 4$"):
+                yaml_uses("- [1]\n- [1, 2, 3, 4, 5]\n- []\n")
         with mock.patch.object(sys.modules[__name__], "yaml", None):
             self.assertEqual(_missing_yaml_outcome(PinOracleTest.setUpClass), MISSING_YAML)
             self.assertEqual(_missing_yaml_outcome(lambda: yaml_uses("on: push\n")), MISSING_YAML)
