@@ -44,7 +44,8 @@ MAX_RAW_BODY_BYTES = MAX_BODY_BYTES * 2
 MAX_EVENT_BYTES = 16 * 1024 * 1024
 
 HEAD_RE = re.compile(r"[0-9a-f]{40}")
-FENCE_OPEN_RE = re.compile(r"^ *(`{3,}|~{3,})(.*)\Z")
+FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)\Z")
+FENCE_CLOSE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*\Z")
 INLINE_CODE_SPAN_RE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 TEMPLATE_ITEM_RE = re.compile(r"^\s*- \[ \](?: ([^\r\n]*))?\Z")
 CHECKLIST_LINE_RE = re.compile(r"^\s*[-*] \[( |x|X)\] ([^\r\n]+)\Z")
@@ -160,8 +161,12 @@ def strip_fences_and_comments(lines: list[str]) -> tuple[list[str], list[str]]:
     comment_line = 0
     for line_no, line in enumerate(lines, start=1):
         if open_char:
-            stripped = line.strip(" ")
-            if len(stripped) >= open_len and stripped == open_char * len(stripped):
+            close = FENCE_CLOSE_RE.match(line)
+            if (
+                close is not None
+                and close.group(1)[0] == open_char
+                and len(close.group(1)) >= open_len
+            ):
                 open_char = ""
                 open_len = 0
                 open_line = 0

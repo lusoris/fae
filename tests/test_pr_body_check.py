@@ -216,6 +216,20 @@ class Positive(unittest.TestCase):
         code, _, err = run_body(body)
         self.assertEqual(code, 0, err)
 
+    def test_closing_fence_with_trailing_tabs_and_spaces_closes(self) -> None:
+        """A closing fence followed by a tab, or spaces then a tab, closes the block."""
+        for fence in ("```", "~~~"):
+            for trailing in ("\t", "   \t", "\t  "):
+                with self.subTest(fence=fence, trailing=repr(trailing)):
+                    desc = (
+                        "Summary before fenced snippet.\n\n"
+                        f"{fence}markdown\n"
+                        "## Pre-Merge Verification Checklist\n"
+                        f"{fence}{trailing}"
+                    )
+                    code, _, err = run_body(make_body(description=desc))
+                    self.assertEqual(code, 0, err)
+
 
 class Negative(unittest.TestCase):
     """Bodies missing sections, items or current head verification fail with exit 1."""
@@ -500,6 +514,46 @@ class Negative(unittest.TestCase):
         self.assertIn(f"unterminated HTML comment at line {mid_line}", err_mid)
         self.assertIn("heading ## Pre-Merge Verification Checklist is missing", err_mid)
 
+    def test_closing_fence_indented_four_spaces_does_not_close(self) -> None:
+        """A closing fence indented four spaces does not close and reports the opening line."""
+        valid = make_body()
+        open_line = len(valid.splitlines()) + 2
+        for fence in ("```", "~~~"):
+            for indent in ("    ", "\t"):
+                with self.subTest(fence=fence, indent=repr(indent)):
+                    body = f"{valid}\n{fence}python\nx = 1\n{indent}{fence}\n"
+                    code, _, err = run_body(body)
+                    self.assertEqual(code, 1)
+                    self.assertEqual(
+                        err, f"pr-body: unclosed code fence opened on line {open_line}\n"
+                    )
+                    mid = make_body(
+                        description=f"Text.\n\n{fence}\nhidden\n{indent}{fence}"
+                    )
+                    code_mid, _, err_mid = run_body(mid)
+                    self.assertEqual(code_mid, 1)
+                    self.assertIn("unclosed code fence opened on line", err_mid)
+                    self.assertIn(
+                        "heading ## Pre-Merge Verification Checklist is missing", err_mid
+                    )
+
+    def test_opening_fence_indented_four_spaces_is_not_a_fence(self) -> None:
+        """An opening fence indented four spaces is not a fence, so later headings count for R1."""
+        for fence in ("```", "~~~"):
+            with self.subTest(fence=fence):
+                unclosed_indented = make_body(
+                    description=f"Indented code sample:\n\n    {fence}python\n    x = 1"
+                )
+                code_ok, _, err_ok = run_body(unclosed_indented)
+                self.assertEqual(code_ok, 0, err_ok)
+                dup_heading = make_body(
+                    after=f"    {fence}markdown\n## Description\n    {fence}"
+                )
+                code_dup, _, err_dup = run_body(dup_heading)
+                self.assertEqual(code_dup, 1)
+                self.assertNotIn("unclosed code fence", err_dup)
+                self.assertIn("heading ## Description is repeated", err_dup)
+
 
 class Boundary(unittest.TestCase):
     """Exact token lengths, input size caps, CLI errors and bad templates."""
@@ -554,6 +608,73 @@ class Boundary(unittest.TestCase):
                 )
                 code_cf, _, err_cf = run_body(make_body(description=desc_cf))
                 self.assertEqual(code_cf, 0, err_cf)
+
+    def test_closing_fence_indented_zero_and_three_spaces_closes(self) -> None:
+        """Closing fences indented 0 and 3 spaces close the fenced block; trailing text does not."""
+        for fence in ("```", "~~~"):
+            for indent in ("", "   "):
+                with self.subTest(fence=fence, indent=len(indent)):
+                    desc = (
+                        "Prose before block.\n\n"
+                        f"{fence}markdown\n## Description\n{indent}{fence}"
+                    )
+                    code, _, err = run_body(make_body(description=desc))
+                    self.assertEqual(code, 0, err)
+                    bad_close = (
+                        "Prose before block.\n\n"
+                        f"{fence}markdown\nx\n{indent}{fence} extra"
+                    )
+                    code_bad, _, err_bad = run_body(make_body(description=bad_close))
+                    self.assertEqual(code_bad, 1)
+                    self.assertIn("unclosed code fence", err_bad)
+
+    def test_opening_fence_indented_three_spaces_is_a_fence(self) -> None:
+        """An opening fence indented three spaces opens a fence that hides inner headings."""
+        valid = make_body()
+        open_line = len(valid.splitlines()) + 2
+        for fence in ("```", "~~~"):
+            with self.subTest(fence=fence):
+                closed = make_body(
+                    description=f"Prose.\n\n   {fence}markdown\n## Description\n{fence}"
+                )
+                code, _, err = run_body(closed)
+                self.assertEqual(code, 0, err)
+                wrapped = f"   {fence}markdown\n{valid}{fence}\n"
+                code_wrap, _, err_wrap = run_body(wrapped)
+                self.assertEqual(code_wrap, 1)
+                self.assertIn("heading ## Description is missing", err_wrap)
+                code_open, _, err_open = run_body(f"{valid}\n   {fence}python\nx = 1\n")
+                self.assertEqual(code_open, 1)
+                self.assertEqual(
+                    err_open, f"pr-body: unclosed code fence opened on line {open_line}\n"
+                )
+
+    def test_closing_fence_run_length_with_trailing_tab_boundaries(self) -> None:
+        """A longer closing run with a trailing tab closes; a shorter run with a tab does not."""
+        valid = make_body()
+        open_line = len(valid.splitlines()) + 2
+        for ch in ("`", "~"):
+            with self.subTest(char=ch):
+                open4 = ch * 4
+                longer5 = f"{ch * 5}\t"
+                shorter3 = f"{ch * 3}\t"
+                other4 = ("~" if ch == "`" else "`") * 4 + "\t"
+                desc_ok = f"Prose.\n\n{open4}markdown\n## Description\n{longer5}"
+                code_ok, _, err_ok = run_body(make_body(description=desc_ok))
+                self.assertEqual(code_ok, 0, err_ok)
+                for non_closing in (shorter3, other4):
+                    code_unclosed, _, err_unclosed = run_body(
+                        f"{valid}\n{open4}\n{non_closing}\n"
+                    )
+                    self.assertEqual(code_unclosed, 1)
+                    self.assertEqual(
+                        err_unclosed,
+                        f"pr-body: unclosed code fence opened on line {open_line}\n",
+                    )
+                    fenced = f"{open4}markdown\n{non_closing}\n{valid}{open4}\n"
+                    code_fenced, _, err_fenced = run_body(fenced)
+                    self.assertEqual(code_fenced, 1)
+                    self.assertIn("heading ## Description is missing", err_fenced)
 
     def test_head_token_length_boundaries(self) -> None:
         """6 hex chars and 41 hex chars fail to bind; 7 hex chars and all 40 bind."""

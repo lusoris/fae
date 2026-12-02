@@ -41,9 +41,12 @@ Body findings exit with code `1`:
 
 - An empty or whitespace-only body.
 - An unclosed ``` or ~~~ code fence, or an unterminated HTML comment (`<!--`
-  without `-->`). Code fences and HTML comments are stripped together in one
-  pass, so neither opens inside the other and lines inside either never count
-  toward headings, description text, checklist items, or head binding.
+  without `-->`). Opening and closing fences allow at most three leading
+  spaces, and a closing fence uses at least as many of the opening character
+  followed only by spaces or tabs. Code fences and HTML comments are stripped
+  together in one pass, so neither opens inside the other and lines inside
+  either never count toward headings, description text, checklist items, or
+  head binding.
 - Any `## ` heading from the template (`Description`,
   `Pre-Merge Verification Checklist`) missing, repeated, or out of order
   outside code fences and HTML comments. Extra `## ` headings between or after
