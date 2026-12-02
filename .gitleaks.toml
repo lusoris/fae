@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+# Secret leak detection policy: the gitleaks defaults plus allow-list entries
+# that each excuse one known non-secret value in one file for one rule
+# (tests/test_secret_scope.py). Never a path-only or rule-only exclusion.
+title = "fae gitleaks policy"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "sha256 of research/18-runtime-api-evidence.md listed by the byte-exact v0.48 research manifest (tools/research_import/check_tree.py, docs/research/v048-members.tsv); gitleaks reads the hex digest beside a key holding api as a key; narrowed from the HISS-12 entry of PR 12 | category: D | entered: 2026-11-30 | expires: 2027-03-30"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''^research/v0\.48/manifest\.json$''']
+regexes = ['''^400aea6836fece0546df03877029e5c46b3d50b651f77e05c89afd76be67f508$''']
