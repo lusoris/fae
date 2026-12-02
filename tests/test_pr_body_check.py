@@ -12,14 +12,19 @@ requests 13 and 19 (issue 34).
 
 from __future__ import annotations
 
+import ast
 import io
 import itertools
 import json
 import os
 import pathlib
+import subprocess
 import sys
 import tempfile
+import time
+import tokenize
 import unittest
+from collections.abc import Sequence
 from contextlib import redirect_stderr, redirect_stdout
 from typing import NamedTuple
 from unittest import mock
@@ -2720,6 +2725,213 @@ class ReviewFollowups(unittest.TestCase):
         end = readme.index("\n  - An unescaped backtick run", start)
         spans = [content for _, content in pr_body.scan_code_spans(readme[start:end])]
         self.assertEqual(spans, [r"\`", r"\\", "`", r"\<", r"\<!--"])
+
+
+MAX_SCAN_FILES = 2000
+MAX_SCAN_FILE_BYTES = 1024 * 1024
+SCAN_GIT_TIMEOUT_S = 30
+STRING_PREFIX_CHARS = "rRuUfFbBtT"
+
+
+def _has_ambiguous_regex_escape(value: str) -> bool:
+    """Return whether `value` contains an unescaped backslash before `v` or `a`."""
+    escaped = False
+    for ch in value:
+        if escaped:
+            if ch in ("v", "a"):
+                return True
+            escaped = False
+        elif ch == "\\":
+            escaped = True
+    return False
+
+
+def _string_token_prefix(token_text: str) -> str:
+    """Return the lowercased string literal prefix before the opening quote."""
+    rest = token_text.lstrip(STRING_PREFIX_CHARS)
+    return token_text[: len(token_text) - len(rest)].lower()
+
+
+def _scan_python_escapes_bytes(
+    rel_path: str, raw: bytes, max_bytes: int = MAX_SCAN_FILE_BYTES
+) -> list[str]:
+    """Report `path:line` for string literals holding `\\v` or `\\a`, or a size-cap fault."""
+    if len(raw) > max_bytes:
+        return [f"{rel_path}: exceeds {max_bytes} bytes"]
+    findings: list[str] = []
+    seen_endmarker = False
+    for tok in itertools.islice(
+        tokenize.tokenize(io.BytesIO(raw).readline), 2 * max_bytes + 5
+    ):
+        if tok.type == tokenize.ENDMARKER:
+            seen_endmarker = True
+            break
+        if tok.type != tokenize.STRING:
+            continue
+        prefix = _string_token_prefix(tok.string)
+        # Skip f-strings (Python < 3.12 emits them as STRING tokens, which
+        # ast.literal_eval rejects as JoinedStr; 3.12+ emits FSTRING_* tokens)
+        # and byte strings (ast.literal_eval evaluates them to bytes rather
+        # than str regex patterns).
+        if "f" in prefix or "b" in prefix:
+            continue
+        value = ast.literal_eval(tok.string)
+        if isinstance(value, str) and _has_ambiguous_regex_escape(value):
+            findings.append(f"{rel_path}:{tok.start[0]}")
+    if not seen_endmarker:
+        findings.append(f"{rel_path}: token count exceeds {2 * max_bytes + 5}")
+    return findings
+
+
+def _tracked_tools_python_paths(root: pathlib.Path = pr_body.ROOT) -> list[str]:
+    """Return sorted tracked `tools/**/*.py` relative paths via `git ls-files`."""
+    proc = subprocess.run(
+        ["git", "ls-files", "-z", "--", ":(glob)tools/**/*.py"],
+        cwd=root,
+        capture_output=True,
+        timeout=SCAN_GIT_TIMEOUT_S,
+        check=True,
+    )
+    return sorted(entry.decode("utf-8") for entry in proc.stdout.split(b"\0") if entry)
+
+
+def _scan_python_escape_files(
+    root: pathlib.Path,
+    rel_paths: Sequence[str],
+    *,
+    max_files: int = MAX_SCAN_FILES,
+    max_bytes: int = MAX_SCAN_FILE_BYTES,
+) -> list[str]:
+    """Scan bounded `rel_paths` under `root` for `\\v` or `\\a` string escapes."""
+    findings: list[str] = []
+    if len(rel_paths) > max_files:
+        findings.append(f"file count {len(rel_paths)} exceeds {max_files}")
+    for rel_path in rel_paths[:max_files]:
+        path = root / rel_path
+        if path.is_symlink() or not path.is_file():
+            findings.append(f"{rel_path}: not a regular file")
+            continue
+        with path.open("rb") as handle:
+            raw = handle.read(max_bytes + 1)
+        findings.extend(_scan_python_escapes_bytes(rel_path, raw, max_bytes=max_bytes))
+    return findings
+
+
+class VerticalTabHexEscapeAndScanner(unittest.TestCase):
+    """Verify `\\x0b` regex behaviour (Q1) and the ambiguous-escape source scanner (Q2)."""
+
+    def test_vertical_tab_hex_escape_positive(self) -> None:
+        """Keep U+000B separating tag names and attributes across both HTML block regexes."""
+        base = make_body()
+        for text, expected in (("<pre\x0bx", "<pre"), ("</div\x0b", "</div")):
+            with self.subTest(paragraph_start=text):
+                match = pr_body.PARAGRAPH_HTML_START_RE.match(text)
+                self.assertIsNotNone(match)
+                self.assertEqual(match.group(0), expected)
+                self.assertEqual(body_findings(f"{text}\n{base}"), [html_block_finding(1)])
+        for text in ("<a\x0bb>", '<a b\x0b=\x0b"c">', "<a b=c\x0bd=e\x0b/>", "</a\x0b>", "<a>\x0b"):
+            with self.subTest(block7=text):
+                match = pr_body.HTML_BLOCK_7_RE.match(text)
+                self.assertIsNotNone(match)
+                self.assertEqual(match.group(0), text)
+                self.assertEqual(body_findings(f"{text}\n{base}"), [html_block_finding(1)])
+
+    def test_vertical_tab_hex_escape_negative(self) -> None:
+        """Treat ASCII `v` as a tag or attribute letter rather than a separator."""
+        self.assertIsNone(pr_body.PARAGRAPH_HTML_START_RE.match("<prev"))
+        self.assertIsNone(pr_body.PARAGRAPH_HTML_START_RE.match("</divv"))
+        for text in ("<a vb>", "<a v1>", "<a b=v>"):
+            with self.subTest(valid_attr=text):
+                match = pr_body.HTML_BLOCK_7_RE.match(text)
+                self.assertIsNotNone(match)
+                self.assertEqual(match.group(0), text)
+        self.assertIsNone(pr_body.HTML_BLOCK_7_RE.match("<a\x0b1>"))
+        self.assertIsNone(pr_body.HTML_BLOCK_7_RE.match("<a b=\x0b>"))
+
+    def test_html_block_7_tv_repetition_boundary(self) -> None:
+        """Match or reject 20,000 `\\tv` repetitions after `<A` in under 1 second."""
+        prefix = "<A" + "\tv" * 20000
+        start_miss = time.perf_counter()
+        miss = pr_body.HTML_BLOCK_7_RE.match(prefix + "!")
+        miss_elapsed = time.perf_counter() - start_miss
+        self.assertIsNone(miss)
+        self.assertLess(miss_elapsed, 1.0)
+        start_hit = time.perf_counter()
+        hit = pr_body.HTML_BLOCK_7_RE.match(prefix + ">")
+        hit_elapsed = time.perf_counter() - start_hit
+        self.assertIsNotNone(hit)
+        self.assertEqual(hit.group(0), prefix + ">")
+        self.assertLess(hit_elapsed, 1.0)
+
+    def test_scanner_planted_ambiguous_escapes_negative(self) -> None:
+        """Flag `r\"[\\v]\"`, `r\"[\\a]\"`, `\"[\\\\v]\"` and odd-backslash raw strings as `path:line`."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "tools").mkdir()
+            (root / "tools" / "planted.py").write_text('PAT = r"[\\v]"\n', encoding="utf-8")
+            (root / "tools" / "multi.py").write_text(
+                'A = r"[\\a]"\nB = "[\\\\v]"\nC = r"\\\\\\v"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                _scan_python_escape_files(root, ["tools/planted.py"]),
+                ["tools/planted.py:1"],
+            )
+            self.assertEqual(
+                _scan_python_escape_files(root, ["tools/multi.py"]),
+                ["tools/multi.py:1", "tools/multi.py:2", "tools/multi.py:3"],
+            )
+
+    def test_scanner_real_vt_escaped_backslash_and_skipped_prefixes_positive(self) -> None:
+        """Allow real U+000B/U+0007 literals, escaped backslashes, f-strings and byte strings."""
+        source = (
+            'REAL_VT = "\\v"\n'
+            'REAL_BEL = "\\a"\n'
+            'ESC_VT = r"\\\\v"\n'
+            'ESC_BEL = r"\\\\a"\n'
+            'HEX_VT = r"[ \\t\\x0b\\f]"\n'
+            'FSTR = f"{REAL_VT}[\\v]"\n'
+            'RFSTR = fr"[\\v]"\n'
+            'BYTES = b"[\\v]"\n'
+            'RBYTES = rb"[\\v]"\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "tools").mkdir()
+            (root / "tools" / "clean.py").write_text(source, encoding="utf-8")
+            self.assertEqual(_scan_python_escape_files(root, ["tools/clean.py"]), [])
+        self.assertEqual(_string_token_prefix('f"[\\v]"'), "f")
+        self.assertEqual(_string_token_prefix('RF"[\\v]"'), "rf")
+        self.assertEqual(_string_token_prefix('RB"[\\v]"'), "rb")
+
+    def test_scanner_file_size_and_count_caps_boundary(self) -> None:
+        """Accept exact 1 MiB and 2,000 files, and report files or counts above the caps."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "tools").mkdir()
+            exact = "#" + ("x" * (MAX_SCAN_FILE_BYTES - 2)) + "\n"
+            (root / "tools" / "exact.py").write_bytes(exact.encode("ascii"))
+            (root / "tools" / "over.py").write_bytes((exact + "x").encode("ascii"))
+            (root / "tools" / "tiny.py").write_text("X = 1\n", encoding="utf-8")
+            self.assertEqual(_scan_python_escape_files(root, ["tools/exact.py"]), [])
+            self.assertEqual(
+                _scan_python_escape_files(root, ["tools/over.py"]),
+                [f"tools/over.py: exceeds {MAX_SCAN_FILE_BYTES} bytes"],
+            )
+            self.assertEqual(
+                _scan_python_escape_files(root, ["tools/tiny.py"] * MAX_SCAN_FILES),
+                [],
+            )
+            self.assertEqual(
+                _scan_python_escape_files(root, ["tools/tiny.py"] * (MAX_SCAN_FILES + 1)),
+                [f"file count {MAX_SCAN_FILES + 1} exceeds {MAX_SCAN_FILES}"],
+            )
+
+    def test_tracked_tools_have_no_ambiguous_regex_escapes(self) -> None:
+        """Ensure every tracked `tools/**/*.py` file is free of `\\v` and `\\a` string escapes."""
+        paths = _tracked_tools_python_paths()
+        self.assertIn("tools/pr_body/check.py", paths)
+        self.assertEqual(_scan_python_escape_files(pr_body.ROOT, paths), [])
 
 
 if __name__ == "__main__":

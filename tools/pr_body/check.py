@@ -74,7 +74,7 @@ UNSUPPORTED_HTML_RE = re.compile(r"</?[A-Za-z][A-Za-z0-9-]*(?=[ />\t]|\Z)|<[!?]"
 # opens type 5) so neither renderer can start an HTML block that the checker
 # reads as text.
 PARAGRAPH_HTML_START_RE = re.compile(
-    r"<(?:pre|script|style|textarea)(?=[ \t\v\f>]|\Z)"
+    r"<(?:pre|script|style|textarea)(?=[ \t\x0b\f>]|\Z)"
     r"|<\?"
     r"|<![A-Za-z]"
     r"|<!\[CDATA\["
@@ -85,21 +85,23 @@ PARAGRAPH_HTML_START_RE = re.compile(
     r"|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol"
     r"|optgroup|option|p|param|search|section|source|summary|table|tbody"
     r"|td|tfoot|th|thead|title|tr|track|ul"
-    r")(?=[ \t\v\f>]|/>|\Z)",
+    r")(?=[ \t\x0b\f>]|/>|\Z)",
     re.IGNORECASE | re.ASCII,
 )
 # HTML block openers of CommonMark 0.31.2 section 4.6 type 7 with the single-line
 # raw HTML tag grammar of section 6.6, unioned with GitHub cmark-gfm's
 # `html_block_start_7` (`src/scanners.re`: `(opentag | closetag) spacechar*`,
-# keeping horizontal `spacechar` `[ \t\v\f]` and not excluding type-1 names).
+# keeping horizontal `spacechar` `[ \t\x0b\f]`, spelled `\x0b` because CodeQL's
+# Python regex model reads `\v` both as U+000B and as the letter `v`, and not
+# excluding type-1 names).
 HTML_BLOCK_7_RE = re.compile(
     r"(?:"
     r"<[A-Za-z][A-Za-z0-9-]*"
-    r"(?:[ \t\v\f]+[A-Za-z_:][A-Za-z0-9_.:-]*"
-    r"(?:[ \t\v\f]*=[ \t\v\f]*(?:[^ \t\v\f\"'=<>`]+|'[^']*'|\"[^\"]*\"))?)*"
-    r"[ \t\v\f]*/?>"
-    r"|</[A-Za-z][A-Za-z0-9-]*[ \t\v\f]*>"
-    r")[ \t\v\f]*\Z",
+    r"(?:[ \t\x0b\f]+[A-Za-z_:][A-Za-z0-9_.:-]*"
+    r"(?:[ \t\x0b\f]*=[ \t\x0b\f]*(?:[^ \t\x0b\f\"'=<>`]+|'[^']*'|\"[^\"]*\"))?)*"
+    r"[ \t\x0b\f]*/?>"
+    r"|</[A-Za-z][A-Za-z0-9-]*[ \t\x0b\f]*>"
+    r")[ \t\x0b\f]*\Z",
     re.ASCII,
 )
 # CommonMark 0.31.2 section 4.7 link reference definitions start only at the
