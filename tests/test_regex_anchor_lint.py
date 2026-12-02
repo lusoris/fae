@@ -7,10 +7,6 @@ The lint reports a trailing unescaped '$' where it recognizes single-line matchi
 the conservative flags or f-string checks described below. Bytes are scanned as latin-1,
 one code point per byte, which preserves ASCII regex syntax.
 
-Imports: module aliases and imported match, search and compile functions use the lint's
-lexical binding model. Module-qualified flags use the same lookup. Bare flag names count
-only when resolved to a single module-scope 'from re import <FLAG> [as <name>]' binding.
-
 Inline flags, comments and flags argument: a linear scan up to MAX_PATTERN_CHARS tracks '\'
 escapes, '[...]' character classes (']' is literal right after '[' or '[^'), '(?#...)' comment
 groups, global '(?<letters>)' groups, scoped '(?aiLmsux-imsx:...)' groups, and active
@@ -23,52 +19,70 @@ MAX_FLAG_NODES ast.expr nodes. If flags are unknown, the lint scans with externa
 off and tries both external VERBOSE settings. Above MAX_PATTERN_CHARS, the scanner only
 checks for an unescaped '$' after dropping trailing ')'.
 
-f-string patterns: module-scope string assignments are indexed in one bounded source-order
-pass. Resolution accepts up to MAX_WALK_NODES parts and MAX_FSTRING_CHARS characters.
-Every interpolation must be a plain '{NAME}' referencing an indexed module string.
-Resolved text is scanned like a string literal.
-For an unresolved f-string passed directly as the pattern argument, a final literal ending
-in an unescaped '$' (after dropping trailing ')') triggers a finding regardless of flags.
+Binding model
 
-Compiled-pattern binding model:
-- Flagged Name bindings come from Assign, AnnAssign (with value), or NamedExpr whose value is a
-  flagged compile call or a flagged alias. Both re.match/search pattern arguments and receivers
-  of .match/.search use those bindings. Within one scope, repeated direct imports and simple
-  name assignments can be ordered by statement end when they account for the binding's writes.
-  For a global or nonlocal, the lint orders supported writes within the current function only.
-  A direct write takes effect at statement end. A subsequent top-level statement containing a
-  possible write restores the conservative lookup. Writes originating in another function
-  are excluded from the destination scope's callable import lookup.
-- Attribute paths include the lexical root owner. A class name and the distinct methods of
-  that class can share a canonical owner for class attributes when the class and method
-  receiver bindings are unique. A bounded work queue propagates flagged aliases.
+1. Module identity. The lint collects bindings throughout the file, including nested and
+   conditional code. A name may be the re module if any binding is an import of that module.
+   Bare dotted imports such as 'import re._parser' bind 're'. Dotted imports with an
+   alias bind the submodule. Calls through possible module names use the re APIs below.
+2. Flags. A qualified flag needs a name whose bindings are all re module imports. A bare
+   flag needs only 'from re import <FLAG>' bindings of the same flag value. Star imports
+   make imported flag names and module-qualified flags unknown. Unknown flags use the
+   MULTILINE-off and dual-VERBOSE scans described above.
+3. Callables. A name may represent any of re.match, re.search and re.compile through
+   a from-re import, a module-qualified assignment, or an assignment from another name.
+   A bounded queue propagates each possible callable kind through aliases independently.
+4. Pattern values. A name or final attribute name (shared by 'a.p', 'self.p' and 'C.p')
+   is flagged if any write to that key supplies a flagged pattern. Writes include
+   assignments, annotated assignments with values, walruses, and import bindings. Matching
+   tuple or list displays without starred values are paired element by element.
+   Starred targets supply no pattern value. Flags are checked on inline
+   patterns and compile calls. A flagged key stays flagged when passed to match or search.
+   Flagged values are single-line trailing-dollar str or bytes literals, f-strings as
+   described below, recognized compile calls of flagged patterns, and aliases of flagged
+   keys. Compile calls require flags that do not establish MULTILINE. A bounded queue
+   propagates flagged keys, including through compile calls with named patterns.
+5. Unknown values. Function parameters, other call results, subscripts, getattr, globals()
+   and dynamic imports supply no pattern or callable value. Their use alone yields no
+   finding. A known write to the same key can still cause a finding.
 
-Tracked regular files are decoded via importlib.util.decode_source (PEP 263 encoding declarations
-and UTF-8 BOM). Decode and parse errors produce findings naming the path and error.
+For a plain '{NAME}' interpolation without conversion or format specifier, the lint
+uses a single file-wide str literal binding. Resolution is bounded by MAX_WALK_NODES
+parts and MAX_FSTRING_CHARS characters. Resolved f-strings use the literal scanner.
+An unresolved f-string with a final literal ending in an unescaped '$' after dropping
+trailing ')' is flagged, even with known flags at a direct match or search call.
+
+The repository scan uses one worker with a shared deadline for Git path enumeration,
+reads, decoding and parsing. Tracked regular files are decoded via importlib.util.decode_source
+with PEP 263 encoding declarations and UTF-8 BOM support. Read, decode and parse errors
+are findings. A timeout reports the last path the worker said it started.
 
 What the lint detects
-- Direct re.match and re.search with constant str or bytes patterns or directly resolved f-strings.
-- The same pattern arguments through re module aliases and from re imports of match, search, or compile.
-- Inline re.compile calls used as match/search receivers or passed as patterns to re.match or re.search.
-- Names and attributes used as match/search receivers or pattern arguments under the compiled-pattern binding model above.
-- Names with a single str or bytes literal binding, or a single resolvable f-string assignment at module scope.
-- An unresolved f-string passed directly as the pattern argument with a final literal ending in an unescaped '$'.
 
-Shapes outside this list are unchecked, and misses there fall outside this lint's rule.
-Runtime oracle tests and review provide the second barrier.
+- Direct match and search calls through a possible re module or imported or assigned
+  re callable, with a flagged str, bytes or f-string pattern.
+- Inline compile results, through the same module and callable forms, used as match or
+  search receivers or passed as patterns to a recognized re.match or re.search call.
+- Flagged names and final attribute names used in either position, including aliases and
+  values assigned by matching tuple or list unpacking.
+
+Shapes outside this closed list are unchecked. Runtime oracle tests and review provide
+the second barrier.
+
+Reported although safe
+
+- A name has a flagged write followed by a safe write before the call.
+- One function reuses a name another function assigned a flagged value.
+- An attribute on one object shares its final name with a flagged attribute on another.
 
 Examples of unchecked shapes
-- Comprehension targets affect the enclosing scope's binding counts. The lint misses the call in `import re; [re for re in ()]; re.search("x$", "x\n")`.
-- Eager comprehensions skip reaching outer writes. The lint misses `from re import search; [search("x$", "x\n") for _ in (0,)]; search = str.endswith` and reports `import re; p = re.compile("x$"); p = re.compile("x"); [p.match("x") for _ in (0,)]`.
-- A later class-local write shadows an earlier read for the lint. It misses `class C: hit = re.search("x$", "x\n"); re = None` after `import re`.
-- A later write discards the earlier literal. The lint misses `import re; p = "x$"; re.search(p, "x\n"); p = "safe"`.
-- Function-local f-string pattern names are unresolved. The lint misses `def f(): p = f"x$"; return re.search(p, "x\n")` after `import re`.
-- Tuple or list unpacking targets carry no values. The lint misses `p, n = re.compile("x$"), 0; re.match(p, "x\n")` after `import re`.
-- Aliasing a variable leaves its attribute bindings with their original owner. The lint misses `b = a; a.p = re.compile("x$"); b.p.search("x\n")` after `import re` and defining `a`.
-- Safe attribute writes leave earlier flagged writes in place. The lint reports `a.p = re.compile("x$"); a.p = re.compile("x"); a.p.search("x")` after `import re` and defining `a`.
-- Unresolved f-string held in a name. The lint misses `import re; prefix = str("x"); p = f"{prefix}$"; re.search(p, "x\n")`.
-- Callable alias. The lint misses `import re; search = re.search; search("x$", "x\n")`.
-- String alias. The lint misses `import re; p = "x$"; q = p; re.search(q, "x\n")`.
+
+- A pattern supplied only by a function parameter, other call result, subscript,
+  getattr or globals() lookup.
+- A regex module or callable obtained only through a dynamic import.
+- Unpacking from a value that is not a tuple or list display of the same length,
+  or from a display with a starred value.
+- An unresolved f-string that ends with an interpolation rather than literal text.
 
 Oracle (Python stdlib re documentation): '$' matches the end of the string OR just before
 the newline at the end of the string in default single-line mode, so re.match(r"^a$", "a\n")
@@ -78,30 +92,35 @@ matches, whereas re.fullmatch(r"a", "a\n") and re.match(r"a\Z", "a\n") return No
 from __future__ import annotations
 
 import ast
-import bisect
 import collections
 import concurrent.futures
 import dataclasses
 import datetime
 import importlib.util
 import io
+import json
 import os
 import pathlib
+import selectors
+import signal
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
-from typing import BinaryIO
+from typing import BinaryIO, Callable
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_TRACKED_FILES = 10_000
 MAX_TRACKED_OUTPUT_BYTES = 64 * 1024 * 1024
-TRACKED_PATH_TIMEOUT = 30
-SCAN_PATH_TIMEOUT = 30
+SCAN_DEADLINE_SECONDS = 30
+WORKER_REAP_SECONDS = 2
+MAX_WORKER_OUTPUT_BYTES = 64 * 1024 * 1024
+WORKER_READ_BYTES = 64 * 1024
 MAX_FLAG_NODES = 64
 MAX_WALK_NODES = 4096
 MAX_FSTRING_CHARS = 65_536
@@ -111,9 +130,10 @@ MAX_PATTERN_CHARS = MAX_FILE_BYTES
 INLINE_FLAG_CHARS = frozenset("aiLmsux")
 NEG_INLINE_FLAG_CHARS = frozenset("imsx")
 VERBOSE_WHITESPACE = frozenset(" \t\n\r\f\v")
-COMPREHENSION_TYPES = (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)
 TYPE_ALIAS_NODE = getattr(ast, "TypeAlias", ())
 CHECKED_METHODS = ("match", "search")
+RE_CALLABLES = (*CHECKED_METHODS, "compile")
+TYPE_PARAM_NODES = tuple(getattr(ast, name) for name in ("TypeVar", "ParamSpec", "TypeVarTuple") if hasattr(ast, name))
 FINDING_MESSAGE = (
     r"pattern ends in $, which also matches before a trailing newline; "
     r"use fullmatch without $, or \Z"
@@ -149,60 +169,19 @@ TRACKED_SCAN_EXCEPTIONS = (
     ),
 )
 
-Position = tuple[int, int]
-
-
-@dataclasses.dataclass(frozen=True)
-class NameBinding:
-    """One lexical name with an optional tracked assignment or import site."""
-
-    scope: int
-    name: str
-    site: ast.AST | None = None
-
-
-@dataclasses.dataclass(frozen=True)
-class AttributeBinding:
-    """An attribute path under a lexical name or its canonical class scope."""
-
-    owner: NameBinding | int
-    path: tuple[str, ...]
-
-
-Binding = NameBinding | AttributeBinding
-
-
-@dataclasses.dataclass
-class ScopeInfo:
-    """Lexical scope state for compiled-pattern bindings, flags, and f-string name resolution."""
-
-    kind: str
-    parent: int | None
-    globals: set[str] = dataclasses.field(default_factory=set)
-    nonlocals: set[str] = dataclasses.field(default_factory=set)
-    raw_counts: dict[str, int] = dataclasses.field(default_factory=dict)
-    raw_definite: set[str] = dataclasses.field(default_factory=set)
-    definite: set[str] = dataclasses.field(default_factory=set)
-    direct_body: set[ast.stmt] = dataclasses.field(default_factory=set)
-    body_starts: list[Position] = dataclasses.field(default_factory=list)
-    receiver_name: str | None = None
-
-
 @dataclasses.dataclass
 class ModuleIndex:
-    """Facts gathered in one bounded iterative pass over a parsed Python module."""
+    """File-wide bindings, value writes, and calls gathered in one bounded AST walk."""
 
-    scopes: list[ScopeInfo]
-    assign_pairs: list[tuple[int, ast.expr, ast.expr]] = dataclasses.field(default_factory=list)
-    calls: list[tuple[int, ast.Call]] = dataclasses.field(default_factory=list)
-    write_positions: dict[NameBinding, list[tuple[Position, ast.AST | None]]] = dataclasses.field(default_factory=dict)
-    versioned_sites: set[ast.AST] = dataclasses.field(default_factory=set)
-    binding_counts: dict[NameBinding, int] = dataclasses.field(default_factory=dict)
-    re_symbols: dict[NameBinding, str] = dataclasses.field(default_factory=dict)
+    bindings: dict[str, list[str | ast.expr | None]] = dataclasses.field(default_factory=dict)
+    writes: list[tuple[str, ast.expr]] = dataclasses.field(default_factory=list)
+    calls: list[ast.Call] = dataclasses.field(default_factory=list)
+    star_import: bool = False
+    may_be_re: set[str] = dataclasses.field(default_factory=set)
+    only_re: set[str] = dataclasses.field(default_factory=set)
+    callables: dict[str, set[str]] = dataclasses.field(default_factory=dict)
     flag_values: dict[str, int] = dataclasses.field(default_factory=dict)
-    constants: dict[NameBinding, ast.Constant] = dataclasses.field(default_factory=dict)
-    classes: dict[NameBinding, int] = dataclasses.field(default_factory=dict)
-    module_strs: dict[str, str] = dataclasses.field(default_factory=dict)
+    strings: dict[str, str] = dataclasses.field(default_factory=dict)
 
 
 @dataclasses.dataclass
@@ -217,15 +196,6 @@ class PatternScanState:
     stack: list[tuple[bool | None, bool | None]] = dataclasses.field(
         default_factory=lambda: [(None, None)]
     )
-
-
-@dataclasses.dataclass
-class AliasGraph:
-    """Indexed alias assignments and work queue for linear-time flagged-binding propagation."""
-
-    watchers: dict[Binding, list[tuple[Binding, ...]]] = dataclasses.field(default_factory=dict)
-    flagged: set[Binding] = dataclasses.field(default_factory=set)
-    queue: collections.deque[Binding] = dataclasses.field(default_factory=collections.deque)
 
 
 _alias_work: collections.Counter[str] | None = None
@@ -249,114 +219,6 @@ def extract_arg(call: ast.Call, index: int, keyword_name: str) -> ast.expr | Non
         if keyword.arg == keyword_name:
             return keyword.value
     return None
-
-
-def non_comprehension_scope(scopes: list[ScopeInfo], scope_id: int) -> int:
-    """Return the innermost enclosing non-comprehension scope ID for NamedExpr bindings."""
-    cur = scope_id
-    for _ in range(len(scopes) + 1):  # HISS-02: bounded by scope count + 1.
-        if scopes[cur].kind != "comprehension" or scopes[cur].parent is None:
-            return cur
-        cur = scopes[cur].parent
-    return 0
-
-
-def nearest_enclosing_function_scope(scopes: list[ScopeInfo], scope_id: int, name: str) -> int:
-    """Find the nearest enclosing function with the name, falling back to an enclosing function."""
-    first_func: int | None = None
-    cur = scopes[scope_id].parent
-    for _ in range(len(scopes) + 1):  # HISS-02: bounded by scope depth <= len(scopes).
-        if cur is None:
-            break
-        if scopes[cur].kind == "function":
-            if first_func is None and name not in scopes[cur].nonlocals:
-                first_func = cur
-            if name in scopes[cur].definite:
-                return cur
-        cur = scopes[cur].parent
-    return first_func if first_func is not None else scope_id
-
-
-def target_scope(scopes: list[ScopeInfo], scope_id: int, name: str) -> int:
-    """Return the destination scope ID for a binding of name written in scope_id."""
-    base = non_comprehension_scope(scopes, scope_id)
-    if name in scopes[base].globals:
-        return 0
-    if name in scopes[base].nonlocals:
-        return nearest_enclosing_function_scope(scopes, base, name)
-    return base
-
-
-def check_scope_binding(
-    name: str,
-    cur: int,
-    scope: ScopeInfo,
-    saw_nonlocal: bool,
-) -> tuple[bool, int | None, bool]:
-    """Inspect one active scope during name lookup; return (done, resolved_scope, saw_nonlocal)."""
-    if cur == 0 or name in scope.globals:
-        return True, (None if saw_nonlocal else 0), saw_nonlocal
-    if name in scope.definite:
-        return True, cur, saw_nonlocal
-    return False, None, (saw_nonlocal or name in scope.nonlocals)
-
-
-def resolve_binding_scope(
-    name: str,
-    start_scope: int,
-    scopes: list[ScopeInfo],
-) -> int | None:
-    """Apply the lint's lexical lookup, using whole-scope binding sets for shadowing."""
-    saw_nonlocal = False
-    cur: int | None = start_scope
-    for _ in range(len(scopes) + 1):  # HISS-02: bounded by scope count + 1.
-        if cur is None:
-            return None
-        scope = scopes[cur]
-        if cur == start_scope or scope.kind != "class":
-            done, resolved, saw_nonlocal = check_scope_binding(
-                name, cur, scope, saw_nonlocal
-            )
-            if done:
-                return resolved
-        cur = scope.parent
-    return None
-
-
-def resolves_to_module_scope(name: str, start_scope: int, scopes: list[ScopeInfo]) -> bool:
-    """Return True when bare identifier name in start_scope resolves to module scope."""
-    return resolve_binding_scope(name, start_scope, scopes) == 0
-
-
-def name_binding_at(node: ast.Name, use_scope: int, index: ModuleIndex) -> NameBinding | None:
-    """Resolve a lexical name and select its latest completed straight-line write when tracked."""
-    scope = resolve_binding_scope(node.id, use_scope, index.scopes)
-    if scope is None:
-        return None
-    binding = NameBinding(scope, node.id)
-    writes = index.write_positions.get(NameBinding(use_scope, node.id))
-    if writes is None:
-        return binding
-    position = (node.lineno, node.col_offset)
-    pos = bisect.bisect_right(writes, position, key=lambda write: write[0])
-    if pos:
-        site = writes[pos - 1][1]
-        return binding if site is None else NameBinding(scope, node.id, site)
-    return binding if scope != use_scope else None
-
-
-def re_symbol_at(node: ast.Name, use_scope: int, index: ModuleIndex) -> str | None:
-    """Resolve an imported re symbol, suppressing it after a possible write in this function."""
-    binding = name_binding_at(node, use_scope, index)
-    if binding is None:
-        return None
-    scope = index.scopes[use_scope]
-    if binding.site is None and scope.kind == "function" and binding.scope != use_scope:
-        if node.id in scope.raw_counts:
-            writes = index.write_positions.get(NameBinding(use_scope, node.id))
-            if not writes or writes[0][0] <= (node.lineno, node.col_offset):
-                return None
-    return index.re_symbols.get(binding)
 
 
 def flag_expr_nodes(flags: ast.expr) -> list[ast.expr]:
@@ -414,23 +276,18 @@ def eval_flag_step(
     stack: list[object],
     re_module: object,
     index: ModuleIndex,
-    use_scope: int,
 ) -> bool:
-    """Evaluate one post-order ast.expr node onto stack; return False when unknown.
-
-    A bare ast.Name counts as a flag only when the lint resolves it to a single module-scope
-    'from re import <FLAG> [as <name>]' binding. Star imports supply no known flag names.
-    """
+    """Evaluate one flags expression node or return False when its value is unknown."""
     if isinstance(node, ast.Constant):
         if isinstance(node.value, int) and not isinstance(node.value, bool):
             stack.append(int(node.value))
             return True
         return False
     if isinstance(node, ast.Name):
-        if node.id in index.flag_values and resolves_to_module_scope(node.id, use_scope, index.scopes):
+        if node.id in index.flag_values:
             stack.append(index.flag_values[node.id])
             return True
-        if re_symbol_at(node, use_scope, index) == "re":
+        if node.id in index.only_re:
             stack.append(re_module)
             return True
         return False
@@ -444,7 +301,7 @@ def eval_flag_step(
     return False
 
 
-def eval_flag_expr(flags: ast.expr, use_scope: int, index: ModuleIndex) -> int | None:
+def eval_flag_expr(flags: ast.expr, index: ModuleIndex) -> int | None:
     """Evaluate flags to an int via a bounded post-order stack, or None if unknown."""
     nodes = flag_expr_nodes(flags)
     if len(nodes) > MAX_FLAG_NODES:
@@ -452,7 +309,7 @@ def eval_flag_expr(flags: ast.expr, use_scope: int, index: ModuleIndex) -> int |
     re_module = object()
     stack: list[object] = []
     for node in nodes:
-        if not eval_flag_step(node, stack, re_module, index, use_scope):
+        if not eval_flag_step(node, stack, re_module, index):
             return None
     if len(stack) == 1 and isinstance(stack[0], int):
         return stack[0]
@@ -647,55 +504,35 @@ def scan_pattern_unanchored_dollar(pattern: str, ext_m: bool, ext_x: bool) -> bo
     return not state.in_class and state.dollar_is_bad
 
 
-def is_unanchored_dollar_pattern(
-    pattern: str, flags_arg: ast.expr | None, use_scope: int, index: ModuleIndex
-) -> bool:
-    """Return True when resolved str/bytes pattern text has a non-MULTILINE trailing '$'."""
-    if flags_arg is None:
-        return scan_pattern_unanchored_dollar(pattern, ext_m=False, ext_x=False)
-    flag_bits = eval_flag_expr(flags_arg, use_scope, index)
+def is_unanchored_dollar_pattern(pattern: str, flag_bits: int | None) -> bool:
+    """Scan a pattern with known flags or both VERBOSE modes if flags are unknown."""
     if flag_bits is None:
         return scan_pattern_unanchored_dollar(
             pattern, ext_m=False, ext_x=False
         ) or scan_pattern_unanchored_dollar(pattern, ext_m=False, ext_x=True)
-    ext_m = (flag_bits & int(re.MULTILINE)) != 0
-    ext_x = (flag_bits & int(re.VERBOSE)) != 0
-    return scan_pattern_unanchored_dollar(pattern, ext_m=ext_m, ext_x=ext_x)
+    return scan_pattern_unanchored_dollar(
+        pattern, ext_m=bool(flag_bits & re.MULTILINE), ext_x=bool(flag_bits & re.VERBOSE)
+    )
 
 
-def resolve_interpolation(
-    part: ast.FormattedValue,
-    use_scope: int,
-    scopes: list[ScopeInfo],
-    module_strs: dict[str, str],
-) -> str | None:
-    """Resolve a plain '{NAME}' FormattedValue against unique module-scope string bindings."""
-    if part.conversion != -1 or part.format_spec is not None:
-        return None
-    if not isinstance(part.value, ast.Name):
-        return None
-    name = part.value.id
-    if name not in module_strs or not resolves_to_module_scope(name, use_scope, scopes):
-        return None
-    return module_strs[name]
+def resolve_interpolation(part: ast.FormattedValue, strings: dict[str, str]) -> str | None:
+    """Resolve a plain '{NAME}' using an unambiguous file-wide str literal binding."""
+    if part.conversion == -1 and part.format_spec is None and isinstance(part.value, ast.Name):
+        return strings.get(part.value.id)
+    return None
 
 
-def resolve_joined_str(
-    node: ast.JoinedStr,
-    use_scope: int,
-    scopes: list[ScopeInfo],
-    module_strs: dict[str, str],
-) -> str | None:
-    """Resolve an f-string up to MAX_FSTRING_CHARS without recursion, or return None."""
+def resolve_joined_str(node: ast.JoinedStr, strings: dict[str, str]) -> str | None:
+    """Resolve an f-string within the part and character bounds, or return None."""
     if len(node.values) > MAX_WALK_NODES:
         return None
     parts: list[str] = []
     total_chars = 0
-    for part in node.values:  # HISS-02: bounded by MAX_WALK_NODES above.
+    for part in node.values:  # Bounded by MAX_WALK_NODES above.
         if isinstance(part, ast.Constant) and isinstance(part.value, str):
             piece: str | None = part.value
         elif isinstance(part, ast.FormattedValue):
-            piece = resolve_interpolation(part, use_scope, scopes, module_strs)
+            piece = resolve_interpolation(part, strings)
         else:
             piece = None
         if piece is None or total_chars + len(piece) > MAX_FSTRING_CHARS:
@@ -708,8 +545,7 @@ def resolve_joined_str(
 def unresolved_joined_str_ends_in_dollar(node: ast.JoinedStr) -> bool:
     """Return True when an unresolved f-string's final part is a literal ending in '$'.
 
-    Fail closed: neither inline flags nor the flags argument can exempt an unresolved
-    f-string, because an interpolation may hold any construct.
+    The suffix alone can establish a possible anchor when an interpolation is unknown.
     """
     if not node.values:
         return False
@@ -721,544 +557,286 @@ def unresolved_joined_str_ends_in_dollar(node: ast.JoinedStr) -> bool:
     )
 
 
-def record_import(node: ast.Import | ast.ImportFrom, scope_id: int, index: ModuleIndex) -> None:
-    """Collect import bindings, including lexically scoped aliases for re and its APIs."""
-    scope = index.scopes[scope_id]
-    for alias in node.names:  # Bounded by MAX_AST_NODES.
+def import_binding(node: ast.Import | ast.ImportFrom, alias: ast.alias) -> str | None:
+    """Identify imports of the re module and supported re callables or flags."""
+    if isinstance(node, ast.Import):
+        if alias.name == "re" or (alias.asname is None and alias.name.startswith("re.")):
+            return "re"
+    elif node.level == 0 and node.module == "re":
+        if alias.name in RE_CALLABLES or alias.name in re.RegexFlag.__members__:
+            return alias.name
+    return None
+
+
+def record_import(node: ast.Import | ast.ImportFrom, index: ModuleIndex) -> None:
+    """Record each named import and uncertainty from star imports."""
+    for alias in node.names:  # Bounded by len(node.names).
         if alias.name == "*":
-            continue
-        name = alias.asname or alias.name.partition(".")[0]
-        record_scope_names(scope, (name,))
-        record_name_write(scope_id, node, name, alias, index)
-        binding = NameBinding(scope_id, name, alias)
-        if isinstance(node, ast.Import):
-            if alias.name == "re":
-                index.re_symbols[binding] = "re"
-        elif node.module == "re" and node.level == 0:
-            if alias.name in (*CHECKED_METHODS, "compile"):
-                index.re_symbols[binding] = alias.name
-            if scope_id == 0 and alias.name in re.RegexFlag.__members__:
-                index.flag_values[name] = int(re.RegexFlag[alias.name])
-
-
-def is_re_call(func: ast.expr, apis: tuple[str, ...], scope: int, index: ModuleIndex) -> bool:
-    """Recognize re APIs through the lexically visible module or callable import."""
-    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
-        return func.attr in apis and re_symbol_at(func.value, scope, index) == "re"
-    if isinstance(func, ast.Name):
-        return re_symbol_at(func, scope, index) in apis
-    return False
-
-
-def literal_pattern_argument(pattern: ast.expr | None, scope: int, index: ModuleIndex) -> ast.expr | None:
-    """Resolve a single-binding literal referenced as a pattern argument."""
-    if not isinstance(pattern, ast.Name):
-        return pattern
-    binding = name_binding_at(pattern, scope, index)
-    literal = index.constants.get(binding)
-    if literal is not None and binding is not None and binding.scope == scope:
-        if (pattern.lineno, pattern.col_offset) < (literal.end_lineno, literal.end_col_offset):
-            return None
-    return literal
-
-
-def is_dollar_regex_call(
-    call: ast.Call, flags_index: int, use_scope: int, index: ModuleIndex
-) -> bool:
-    """Apply the trailing '$' checks to supported str, bytes or f-string pattern arguments.
-
-    Bytes patterns are decoded with latin-1 to preserve ASCII regex syntax. The scanner
-    treats resolved f-strings like str constants. An unresolved f-string passed directly
-    as the pattern argument is flagged if its final literal ends in an unescaped '$' after
-    dropping trailing ')', regardless of flags.
-    """
-    pattern_arg = literal_pattern_argument(extract_arg(call, 0, "pattern"), use_scope, index)
-    flags_arg = extract_arg(call, flags_index, "flags")
-    if isinstance(pattern_arg, ast.Constant):
-        if isinstance(pattern_arg.value, str):
-            return is_unanchored_dollar_pattern(pattern_arg.value, flags_arg, use_scope, index)
-        if isinstance(pattern_arg.value, bytes):
-            text = pattern_arg.value.decode("latin-1")
-            return is_unanchored_dollar_pattern(text, flags_arg, use_scope, index)
-        return False
-    if isinstance(pattern_arg, ast.JoinedStr):
-        resolved = resolve_joined_str(pattern_arg, use_scope, index.scopes, index.module_strs)
-        if resolved is not None:
-            return is_unanchored_dollar_pattern(resolved, flags_arg, use_scope, index)
-        return unresolved_joined_str_ends_in_dollar(pattern_arg)
-    return False
-
-
-def record_scope_names(scope: ScopeInfo, names: list[str] | set[str] | tuple[str, ...]) -> None:
-    """Record one binding site per identifier in scope for definite-binding and uniqueness checks."""
-    for name in names:
-        scope.raw_definite.add(name)
-        scope.raw_counts[name] = scope.raw_counts.get(name, 0) + 1
-
-
-def extract_target_names(target: ast.expr) -> list[str]:
-    """Return Name identifiers bound by a target expression (unpacking Tuple/List/Starred)."""
-    names: list[str] = []
-    todo: list[ast.expr] = [target]
-    for _ in range(MAX_WALK_NODES):  # HISS-02: bounded target-unpacking walk.
-        if not todo:
-            return names
-        cur = todo.pop()
-        if isinstance(cur, ast.Name):
-            names.append(cur.id)
-        elif isinstance(cur, (ast.Tuple, ast.List)):
-            todo.extend(cur.elts)
-        elif isinstance(cur, ast.Starred):
-            todo.append(cur.value)
-    return names
-
-
-def all_param_names(args: ast.arguments) -> set[str]:
-    """Return every parameter name declared by a function or lambda argument list."""
-    params = {arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
-    if args.vararg is not None:
-        params.add(args.vararg.arg)
-    if args.kwarg is not None:
-        params.add(args.kwarg.arg)
-    return params
-
-
-def type_param_names(node: ast.AST) -> list[str]:
-    """Return PEP 695 type parameter names declared on a function or class node."""
-    return [
-        param.name
-        for param in getattr(node, "type_params", ())
-        if isinstance(getattr(param, "name", None), str)
-    ]
-
-
-def function_outer_nodes(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> list[ast.AST]:
-    """Collect defaults, decorators, type parameters and annotations for the outer-scope scan."""
-    outer: list[ast.AST] = [*node.args.defaults]
-    outer.extend(default for default in node.args.kw_defaults if default is not None)
-    if isinstance(node, ast.Lambda):
-        return outer
-    outer.extend(node.decorator_list)
-    outer.extend(getattr(node, "type_params", ()))
-    all_args = (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs, node.args.vararg, node.args.kwarg)
-    for arg in all_args:
-        if arg is not None and arg.annotation is not None:
-            outer.append(arg.annotation)
-    if node.returns is not None:
-        outer.append(node.returns)
-    return outer
-
-
-def enter_comprehension_scope(
-    node: ast.ListComp | ast.SetComp | ast.GeneratorExp | ast.DictComp,
-    scope_id: int,
-    scopes: list[ScopeInfo],
-) -> list[tuple[int, ast.AST]]:
-    """Queue the first iterable in the parent and the remaining nodes in a child scope."""
-    child_id = len(scopes)
-    comp_scope = ScopeInfo(kind="comprehension", parent=scope_id)
-    scopes.append(comp_scope)
-    queued: list[tuple[int, ast.AST]] = []
-    for gen_index, gen in enumerate(node.generators):
-        record_scope_names(comp_scope, extract_target_names(gen.target))
-        iter_scope = scope_id if gen_index == 0 else child_id
-        queued.append((iter_scope, gen.iter))
-        queued.append((child_id, gen.target))
-        queued.extend((child_id, cond) for cond in gen.ifs)
-    if isinstance(node, ast.DictComp):
-        queued.append((child_id, node.key))
-        queued.append((child_id, node.value))
-    else:
-        queued.append((child_id, node.elt))
-    return queued
-
-
-def enter_child_scope(
-    node: ast.AST, scope_id: int, index: ModuleIndex
-) -> list[tuple[int, ast.AST]] | None:
-    """Open and index a function, class or comprehension scope when required."""
-    scopes = index.scopes
-    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-        return enter_function_scope(node, scope_id, scopes)
-    if isinstance(node, ast.ClassDef):
-        record_scope_names(scopes[scope_id], (node.name,))
-        parent_for_class = scope_id
-        tparams = type_param_names(node)
-        if tparams:
-            parent_for_class = len(scopes)
-            tparam_scope = ScopeInfo(kind="function", parent=scope_id)
-            record_scope_names(tparam_scope, tparams)
-            scopes.append(tparam_scope)
-        child_id = len(scopes)
-        scopes.append(ScopeInfo(kind="class", parent=parent_for_class, direct_body=set(node.body)))
-        index.classes[NameBinding(scope_id, node.name)] = child_id
-        queued = [(scope_id, item) for item in node.decorator_list]
-        outer_rest = (*getattr(node, "type_params", ()), *node.bases, *node.keywords)
-        queued.extend((parent_for_class, item) for item in outer_rest)
-        queued.extend((child_id, item) for item in node.body)
-        return queued
-    if isinstance(node, COMPREHENSION_TYPES):
-        return enter_comprehension_scope(node, scope_id, scopes)
-    return None
-
-
-def enter_function_scope(
-    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda, scope_id: int, scopes: list[ScopeInfo]
-) -> list[tuple[int, ast.AST]]:
-    """Record function locals and queue signature expressions in their enclosing scope."""
-    child_id = len(scopes)
-    child_scope = ScopeInfo(kind="function", parent=scope_id)
-    if isinstance(node, ast.Lambda):
-        body = [node.body]
-    else:
-        body = node.body
-        child_scope.direct_body = set(node.body)
-        child_scope.body_starts = [(stmt.lineno, stmt.col_offset) for stmt in body]
-        record_scope_names(scopes[scope_id], (node.name,))
-        if scopes[scope_id].kind == "class":
-            child_scope.receiver_name = method_receiver_name(node)
-    record_scope_names(child_scope, all_param_names(node.args))
-    record_scope_names(child_scope, type_param_names(node))
-    scopes.append(child_scope)
-    queued = [(scope_id, item) for item in function_outer_nodes(node)]
-    queued.extend((child_id, item) for item in body)
-    return queued
-
-
-def method_receiver_name(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:
-    """Return the first argument of an instance or class method when recognizable."""
-    positional = node.args.posonlyargs or node.args.args
-    if not positional:
-        return None
-    for decorator in node.decorator_list:  # Bounded by MAX_AST_NODES.
-        if isinstance(decorator, ast.Name) and decorator.id == "staticmethod":
-            return None
-        if isinstance(decorator, ast.Attribute) and decorator.attr == "staticmethod":
-            return None
-    return positional[0].arg
-
-
-def record_name_write(
-    scope_id: int, stmt: ast.stmt, name: str, site: ast.AST, index: ModuleIndex
-) -> None:
-    """Index completed direct writes and top-level statements containing possible writes."""
-    scope = index.scopes[scope_id]
-    binding = NameBinding(scope_id, name)
-    if stmt in scope.direct_body:
-        end = (stmt.end_lineno, stmt.end_col_offset)
-        index.write_positions.setdefault(binding, []).append((end, site))
-    elif scope.body_starts:
-        # Keep the enclosing statement's position and treat its writes as possible.
-        slot = bisect.bisect_right(scope.body_starts, (stmt.lineno, stmt.col_offset)) - 1
-        index.write_positions.setdefault(binding, []).append((scope.body_starts[slot], None))
-
-
-def record_assignment_node(node: ast.AST, scope_id: int, index: ModuleIndex) -> bool:
-    """Index assignment targets, RHS expressions and unconditional name writes."""
-    scope = index.scopes[scope_id]
-    if isinstance(node, (ast.Assign, ast.AnnAssign)):
-        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-        for target in targets:  # Bounded by MAX_AST_NODES.
-            record_scope_names(scope, extract_target_names(target))
-            if node.value is None:
-                continue
-            if isinstance(target, (ast.Name, ast.Attribute)):
-                index.assign_pairs.append((scope_id, target, node.value))
-            if isinstance(target, ast.Name):
-                record_name_write(scope_id, node, target.id, target, index)
-        return True
-    if isinstance(node, ast.NamedExpr):
-        bind_scope = non_comprehension_scope(index.scopes, scope_id)
-        record_scope_names(index.scopes[bind_scope], extract_target_names(node.target))
-        index.assign_pairs.append((scope_id, node.target, node.value))
-        return True
-    if isinstance(node, ast.AugAssign):
-        record_scope_names(scope, extract_target_names(node.target))
-        return True
-    return False
-
-
-def record_stmt_binding(node: ast.AST, scope: ScopeInfo) -> bool:
-    """Record Global, Nonlocal, For, With and Delete bindings in scope; return True if matched."""
-    if isinstance(node, ast.Global):
-        scope.globals.update(node.names)
-        return True
-    if isinstance(node, ast.Nonlocal):
-        scope.nonlocals.update(node.names)
-        return True
-    if isinstance(node, (ast.For, ast.AsyncFor)):
-        record_scope_names(scope, extract_target_names(node.target))
-        return True
-    if isinstance(node, (ast.With, ast.AsyncWith)):
-        for item in node.items:
-            if item.optional_vars is not None:
-                record_scope_names(scope, extract_target_names(item.optional_vars))
-        return True
-    if isinstance(node, ast.Delete):
-        for target in node.targets:
-            record_scope_names(scope, extract_target_names(target))
-        return True
-    return False
-
-
-def record_other_binding(node: ast.AST, scope: ScopeInfo) -> None:
-    """Record non-assignment bindings (scope declarations, loops, imports, except, del, match)."""
-    if record_stmt_binding(node, scope):
-        return
-    if isinstance(node, ast.ExceptHandler) and node.name is not None:
-        record_scope_names(scope, (node.name,))
-    elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name is not None:
-        record_scope_names(scope, (node.name,))
-    elif isinstance(node, ast.MatchMapping) and node.rest is not None:
-        record_scope_names(scope, (node.rest,))
-    elif TYPE_ALIAS_NODE and isinstance(node, TYPE_ALIAS_NODE):
-        record_scope_names(scope, extract_target_names(node.name))
-
-
-def finalize_binding_counts(index: ModuleIndex) -> collections.Counter[NameBinding]:
-    """Count destination writes and keep usable histories within the tracked scope."""
-    import_names = {NameBinding(binding.scope, binding.name) for binding in index.re_symbols}
-    foreign_writes: collections.Counter[NameBinding] = collections.Counter()
-    for scope in index.scopes:  # Bounded by MAX_AST_NODES.
-        scope.definite = scope.raw_definite - scope.globals - scope.nonlocals
-    for scope_id, scope in enumerate(index.scopes):  # Bounded by MAX_AST_NODES.
-        for name, count in scope.raw_counts.items():  # Bounded by the AST binding sites.
-            dest = target_scope(index.scopes, scope_id, name)
-            binding = NameBinding(dest, name)
-            index.binding_counts[binding] = index.binding_counts.get(binding, 0) + count
-            if scope.kind == "function" and dest != scope_id:
-                foreign_writes[binding] += count
-    histories = {}
-    for binding, writes in index.write_positions.items():  # At most one key per recorded write.
-        scope = index.scopes[binding.scope]
-        if scope.kind == "function" and (binding.name in scope.globals or binding.name in scope.nonlocals):
-            # A same-function write can mask the outer binding for later uses in that function.
-            if len(writes) != scope.raw_counts[binding.name]:
-                continue
+            index.star_import = True
         else:
-            count = index.binding_counts.get(binding, 0)
-            if binding in import_names:
-                count -= foreign_writes[binding]
-            if len(writes) <= 1 or len(writes) != count or any(site is None for _, site in writes):
-                continue
-        histories[binding] = sorted(writes, key=lambda write: write[0])
-        index.versioned_sites.update(site for _, site in writes if site is not None)
-    index.write_positions = histories
-    return foreign_writes
+            name = alias.asname or alias.name.partition(".")[0]
+            index.bindings.setdefault(name, []).append(import_binding(node, alias))
 
 
-def finalize_imports(index: ModuleIndex, foreign_writes: collections.Counter[NameBinding]) -> None:
-    """Keep unconditional import versions and imports having one identity across a scope."""
-    scopes = index.scopes
-    versions = {}
-    totals: dict[NameBinding, collections.Counter[str]] = {}
-    for binding, symbol in index.re_symbols.items():  # Bounded by MAX_AST_NODES.
-        dest = target_scope(scopes, binding.scope, binding.name)
-        base = NameBinding(dest, binding.name)
-        if scopes[binding.scope].kind != "function" or binding.scope == dest:
-            totals.setdefault(base, collections.Counter())[symbol] += 1
-        if binding.site in index.versioned_sites:
-            versions[NameBinding(dest, binding.name, binding.site)] = symbol
-    for binding, symbols in totals.items():
-        if len(symbols) == 1:
-            symbol, count = next(iter(symbols.items()))
-            if count == index.binding_counts[binding] - foreign_writes[binding]:
-                versions[binding] = symbol
-    index.re_symbols = versions
-    index.flag_values = {
-        name: value for name, value in index.flag_values.items()
-        if index.binding_counts.get(NameBinding(0, name)) == 1
-    }
-
-
-def resolve_single_binding_constants(index: ModuleIndex) -> None:
-    """Record literal patterns and resolve unique module-scope string interpolations in source order."""
-    for use_scope, target, rhs in index.assign_pairs:  # Bounded by MAX_AST_NODES.
-        if not isinstance(target, ast.Name) or not isinstance(rhs, (ast.Constant, ast.JoinedStr)):
-            continue
-        dest = target_scope(index.scopes, use_scope, target.id)
-        binding = NameBinding(dest, target.id)
-        if index.binding_counts.get(binding) != 1:
-            continue
-        if isinstance(rhs, ast.Constant):
-            if isinstance(rhs.value, (str, bytes)):
-                index.constants[binding] = rhs
-        elif dest == 0 and use_scope == 0:
-            text = resolve_joined_str(rhs, 0, index.scopes, index.module_strs)
-            if text is not None:
-                index.constants[binding] = ast.copy_location(ast.Constant(text), rhs)
-        literal = index.constants.get(binding)
-        if literal is not None and target in index.versioned_sites:
-            index.constants[NameBinding(dest, target.id, target)] = literal
-        if dest == 0 and use_scope == 0 and literal is not None:
-            if isinstance(literal.value, str) and len(literal.value) <= MAX_FSTRING_CHARS:
-                index.module_strs[target.id] = literal.value
-
-
-def build_module_index(tree: ast.Module, path: str) -> ModuleIndex:
-    """Walk tree iteratively in one bounded pass to collect imports, scopes, assignments and calls."""
-    index = ModuleIndex([ScopeInfo(kind="module", parent=None, direct_body=set(tree.body))])
-    stack: list[tuple[int, ast.AST]] = [(0, tree)]
-    for _ in range(MAX_AST_NODES):  # HISS-02: bounded iterative AST traversal.
-        if not stack:
-            break
-        scope_id, node = stack.pop()
-        queued = enter_child_scope(node, scope_id, index)
-        if queued is not None:
-            stack.extend(reversed(queued))
-            continue
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
-            record_import(node, scope_id, index)
-        elif not record_assignment_node(node, scope_id, index):
-            record_other_binding(node, index.scopes[scope_id])
-        if isinstance(node, ast.Call):
-            index.calls.append((scope_id, node))
-        children = list(ast.iter_child_nodes(node))
-        stack.extend((scope_id, child) for child in reversed(children))
-    if stack:
-        raise ValueError(f"{path}: AST exceeds {MAX_AST_NODES} nodes")
-    foreign_writes = finalize_binding_counts(index)
-    finalize_imports(index, foreign_writes)
-    resolve_single_binding_constants(index)
-    return index
-
-
-def unwrap_named_expr(expr: ast.expr) -> ast.expr:
-    """Strip outer NamedExpr nodes to reach the underlying assigned value expression."""
-    cur = expr
-    for _ in range(MAX_WALK_NODES):  # HISS-02: bounded NamedExpr unwrap.
-        if not isinstance(cur, ast.NamedExpr):
-            return cur
-        cur = cur.value
-    return cur
-
-
-def class_owner(binding: NameBinding, index: ModuleIndex) -> int | None:
-    """Identify a uniquely bound class name or the receiver of one of its methods."""
-    if index.binding_counts.get(binding) != 1:
-        return None
-    scope = index.scopes[binding.scope]
-    if binding.name == scope.receiver_name:
-        return scope.parent
-    return index.classes.get(binding)
-
-
-def attribute_binding(node: ast.Attribute, scope: int, index: ModuleIndex) -> AttributeBinding | None:
-    """Key an attribute by its full access path and its lexically resolved root owner."""
-    path: list[str] = []
-    current: ast.expr = node
-    for _ in range(MAX_WALK_NODES):
-        if not isinstance(current, ast.Attribute):
-            break
-        path.append(current.attr)
-        current = current.value
-    if not isinstance(current, ast.Name):
-        return None
-    binding = name_binding_at(current, scope, index)
-    if binding is None:
-        return None
-    owner = class_owner(binding, index)
-    return AttributeBinding(binding if owner is None else owner, tuple(reversed(path)))
-
-
-def read_binding(node: ast.expr | None, scope: int, index: ModuleIndex) -> Binding | None:
-    """Resolve a candidate pattern receiver or alias expression to its binding."""
-    if isinstance(node, ast.NamedExpr):
-        node = node.target
+def pattern_key(node: ast.expr | None) -> str | None:
+    """Use the bare name or the final attribute name as a pattern key."""
     if isinstance(node, ast.Name):
-        return name_binding_at(node, scope, index)
+        return node.id
     if isinstance(node, ast.Attribute):
-        return attribute_binding(node, scope, index)
+        return node.attr
     return None
 
 
-def write_bindings(target: ast.expr, scope: int, index: ModuleIndex) -> tuple[Binding, ...]:
-    """Return the binding keys to flag for the assignment target."""
-    if isinstance(target, ast.Name):
-        dest = target_scope(index.scopes, scope, target.id)
-        bindings: list[Binding] = [NameBinding(dest, target.id)]
-        if target in index.versioned_sites:
-            bindings.append(NameBinding(dest, target.id, target))
-        if index.scopes[dest].kind == "class":
-            bindings.append(AttributeBinding(dest, (target.id,)))
-        return tuple(bindings)
-    if isinstance(target, ast.Attribute):
-        binding = attribute_binding(target, scope, index)
-        if binding is not None:
-            return (binding,)
+def target_elements(target: ast.Tuple | ast.List, value: ast.expr | None) -> list[ast.expr | None]:
+    """Pair a matching display with its targets or mark each unpacked value unknown."""
+    if isinstance(value, (ast.Tuple, ast.List)) and len(value.elts) == len(target.elts):
+        if not any(isinstance(item, ast.Starred) for item in value.elts):
+            return list(value.elts)
+    return [None] * len(target.elts)
+
+
+def record_target_writes(target: ast.expr, value: ast.expr | None, index: ModuleIndex) -> None:
+    """Collect name bindings and supported pattern values from an assignment target."""
+    todo = [(target, value)]
+    for _ in range(MAX_AST_NODES + 1):
+        if not todo:
+            return
+        target, value = todo.pop()
+        if isinstance(target, (ast.Tuple, ast.List)):
+            todo.extend(zip(target.elts, target_elements(target, value)))
+        elif isinstance(target, ast.Starred):
+            todo.append((target.value, None))
+        else:
+            if isinstance(target, ast.Name):
+                index.bindings.setdefault(target.id, []).append(value)
+            if value is not None and (key := pattern_key(target)) is not None:
+                index.writes.append((key, value))
+    raise ValueError(f"assignment target exceeds {MAX_AST_NODES} AST nodes")
+
+
+def unknown_binding_targets(node: ast.AST) -> tuple[ast.expr, ...] | list[ast.expr]:
+    """Return targets that introduce or invalidate bindings without a supported value."""
+    if isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension, ast.AugAssign)):
+        return (node.target,)
+    if isinstance(node, ast.withitem) and node.optional_vars is not None:
+        return (node.optional_vars,)
+    if isinstance(node, ast.Delete):
+        return node.targets
+    if TYPE_ALIAS_NODE and isinstance(node, TYPE_ALIAS_NODE):
+        return (node.name,)
     return ()
 
 
-def enqueue_flagged(graph: AliasGraph, bindings: tuple[Binding, ...]) -> None:
-    """Flag and enqueue each key at most once."""
-    for binding in bindings:  # At most three keys per assignment.
-        if binding not in graph.flagged:
-            graph.flagged.add(binding)
-            graph.queue.append(binding)
+def declared_name(node: ast.AST) -> str | None:
+    """Return a parameter, definition name, exception binding or match capture."""
+    if isinstance(node, ast.arg):
+        return node.arg
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return node.name
+    if isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar, *TYPE_PARAM_NODES)):
+        return node.name
+    if isinstance(node, ast.MatchMapping):
+        return node.rest
+    return None
 
 
-def is_dollar_compile(node: ast.expr | None, scope: int, index: ModuleIndex) -> bool:
-    """Recognize re.compile calls with a non-MULTILINE trailing '$' pattern."""
-    return (
-        isinstance(node, ast.Call)
-        and is_re_call(node.func, ("compile",), scope, index)
-        and is_dollar_regex_call(node, 1, scope, index)
-    )
+def record_node(node: ast.AST, index: ModuleIndex) -> None:
+    """Collect the facts supplied by one AST node without following scope or order."""
+    if isinstance(node, (ast.Import, ast.ImportFrom)):
+        record_import(node, index)
+    elif isinstance(node, ast.Assign):
+        for target in node.targets:  # Bounded by len(node.targets).
+            record_target_writes(target, node.value, index)
+    elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)):
+        if node.value is not None:
+            record_target_writes(node.target, node.value, index)
+    elif isinstance(node, ast.Call):
+        index.calls.append(node)
+    else:
+        if (name := declared_name(node)) is not None:
+            index.bindings.setdefault(name, []).append(None)
+        for target in unknown_binding_targets(node):  # Bounded by the number of targets.
+            record_target_writes(target, None, index)
 
 
-def propagate_flagged_bindings(index: ModuleIndex) -> set[Binding]:
-    """Propagate flagged compile bindings through a work queue indexed by the alias source."""
-    graph = AliasGraph()
-    for scope, target, rhs in index.assign_pairs:  # Bounded by MAX_AST_NODES.
-        value = unwrap_named_expr(rhs)
-        if is_dollar_compile(value, scope, index):
-            enqueue_flagged(graph, write_bindings(target, scope, index))
-        elif (source := read_binding(value, scope, index)) is not None:
-            graph.watchers.setdefault(source, []).append(write_bindings(target, scope, index))
-    for _ in range(3 * len(index.assign_pairs)):
-        if not graph.queue:
+def unique_flag(bindings: list[str | ast.expr | None]) -> int | None:
+    """Resolve repeated imports only when all bindings denote the same flag value."""
+    bits = set()
+    for binding in bindings:  # Bounded by len(bindings).
+        if not isinstance(binding, str) or binding not in re.RegexFlag.__members__:
+            return None
+        bits.add(int(re.RegexFlag[binding]))
+    return bits.pop() if len(bits) == 1 else None
+
+
+def index_imports_and_strings(index: ModuleIndex) -> None:
+    """Separate possible module identities from definite flag and str bindings."""
+    for name, bindings in index.bindings.items():  # Bounded by the AST node count.
+        if "re" in bindings:
+            index.may_be_re.add(name)
+        if index.star_import:
+            continue
+        if all(binding == "re" for binding in bindings):
+            index.only_re.add(name)
+        if (flag := unique_flag(bindings)) is not None:
+            index.flag_values[name] = flag
+        first = bindings[0]
+        if len(bindings) == 1 and isinstance(first, ast.Constant) and isinstance(first.value, str):
+            index.strings[name] = first.value
+
+
+def build_module_index(tree: ast.Module, path: str) -> ModuleIndex:
+    """Collect the file's bindings and calls in one pass, failing on excess AST nodes."""
+    index = ModuleIndex()
+    todo: list[ast.AST] = [tree]
+    for _ in range(MAX_AST_NODES):
+        if not todo:
             break
-        source = graph.queue.popleft()
-        for targets in graph.watchers.get(source, ()):  # Each alias watches one binding.
+        node = todo.pop()
+        record_node(node, index)
+        todo.extend(ast.iter_child_nodes(node))
+    if todo:
+        raise ValueError(f"{path}: AST exceeds {MAX_AST_NODES} nodes")
+    index_imports_and_strings(index)
+    return index
+
+
+def unwrap_named_expr(node: ast.expr | None) -> ast.expr | None:
+    """Follow nested walrus values within the expression-walk bound."""
+    for _ in range(MAX_WALK_NODES):
+        if not isinstance(node, ast.NamedExpr):
+            return node
+        node = node.value
+    raise ValueError(f"nested walruses exceed {MAX_WALK_NODES} nodes")
+
+
+def propagate_aliases(
+    flagged: set[str], watchers: dict[str, list[str]], edge_bound: int, work_kind: str
+) -> set[str]:
+    """Visit each reachable key and each of its outgoing edges once."""
+    queue = collections.deque(flagged)
+    for _ in range(len(flagged) + edge_bound):
+        if not queue:
+            break
+        source = queue.popleft()
+        for target in watchers.get(source, ()):  # Bounded by the indexed edges.
             if _alias_work is not None:
-                _alias_work["visits"] += 1
-            enqueue_flagged(graph, targets)
-    return graph.flagged
+                _alias_work[work_kind] += 1
+            if target not in flagged:
+                flagged.add(target)
+                queue.append(target)
+    return flagged
 
 
-def is_compiled_dollar_pattern(
-    node: ast.expr | None, scope: int, index: ModuleIndex, flagged: set[Binding]
-) -> bool:
-    """Check a compiled pattern in argument or receiver position."""
-    return read_binding(node, scope, index) in flagged or is_dollar_compile(node, scope, index)
+def index_callables(index: ModuleIndex) -> None:
+    """Seed each re callable kind and propagate it through assignments to bare names."""
+    seeds: dict[str, set[str]] = {kind: set() for kind in RE_CALLABLES}
+    watchers: dict[str, list[str]] = {}
+    edge_count = 0
+    for name, bindings in index.bindings.items():  # Bounded by the AST node count.
+        for binding in bindings:  # Bounded by the writes to this name.
+            value = unwrap_named_expr(binding) if isinstance(binding, ast.expr) else binding
+            if isinstance(value, str) and value in seeds:
+                seeds[value].add(name)
+            elif isinstance(value, ast.Name):
+                watchers.setdefault(value.id, []).append(name)
+                edge_count += 1
+            elif isinstance(value, ast.Attribute) and is_module_callable(value, RE_CALLABLES, index):
+                seeds[value.attr].add(name)
+    for kind, names in seeds.items():  # Three callable kinds.
+        index.callables[kind] = propagate_aliases(names, watchers, edge_count, "callables")
 
 
-def is_flagged_call(call: ast.Call, scope: int, index: ModuleIndex, flagged: set[Binding]) -> bool:
-    """Check re.match/re.search arguments and compiled-pattern receivers."""
-    if is_re_call(call.func, CHECKED_METHODS, scope, index):
-        pattern = extract_arg(call, 0, "pattern")
-        return is_dollar_regex_call(call, 2, scope, index) or is_compiled_dollar_pattern(
-            pattern, scope, index, flagged
-        )
-    return (
-        isinstance(call.func, ast.Attribute)
-        and call.func.attr in CHECKED_METHODS
-        and is_compiled_dollar_pattern(call.func.value, scope, index, flagged)
-    )
+def is_module_callable(node: ast.Attribute, kinds: tuple[str, ...], index: ModuleIndex) -> bool:
+    """Recognize checked module attributes through any possible re import."""
+    return isinstance(node.value, ast.Name) and node.value.id in index.may_be_re and node.attr in kinds
+
+
+def is_re_call(func: ast.expr, kinds: tuple[str, ...], index: ModuleIndex) -> bool:
+    """Recognize a module-qualified callable or any matching kind of a bare callable."""
+    if isinstance(func, ast.Attribute):
+        return is_module_callable(func, kinds, index)
+    return isinstance(func, ast.Name) and any(func.id in index.callables[kind] for kind in kinds)
+
+
+def literal_is_flagged(node: ast.expr | None, flags: int | None) -> bool:
+    """Scan supported literal regex text with known or conservative flags."""
+    if not isinstance(node, ast.Constant):
+        return False
+    if isinstance(node.value, (str, bytes)):
+        pattern = node.value if isinstance(node.value, str) else node.value.decode("latin-1")
+        return is_unanchored_dollar_pattern(pattern, flags)
+    return False
+
+
+def pattern_fact(
+    node: ast.expr | None, flags: int | None, index: ModuleIndex
+) -> bool | str:
+    """Return a direct flag result or a dependency on a named pattern key."""
+    for _ in range(MAX_WALK_NODES):
+        node = unwrap_named_expr(node)
+        if not isinstance(node, ast.Call) or not is_re_call(node.func, ("compile",), index):
+            break
+        flags = call_flags(node, 1, index)
+        if flags is not None and flags & re.MULTILINE:
+            return False
+        node = extract_arg(node, 0, "pattern")
+    else:
+        raise ValueError(f"nested compile calls exceed {MAX_WALK_NODES} nodes")
+    if (key := pattern_key(node)) is not None:
+        return key
+    if isinstance(node, ast.JoinedStr):
+        text = resolve_joined_str(node, index.strings)
+        if text is not None:
+            return is_unanchored_dollar_pattern(text, flags)
+        return unresolved_joined_str_ends_in_dollar(node)
+    return literal_is_flagged(node, flags)
+
+
+def call_flags(call: ast.Call, flags_position: int, index: ModuleIndex) -> int | None:
+    """Read flags at the call's signature position, defaulting omitted flags to zero."""
+    expr = extract_arg(call, flags_position, "flags")
+    return eval_flag_expr(expr, index) if expr is not None else 0
+
+
+def propagate_flagged_bindings(index: ModuleIndex) -> set[str]:
+    """Index direct flagged writes and dependencies, then propagate them to aliases."""
+    seeds: set[str] = set()
+    watchers: dict[str, list[str]] = {}
+    for key, value in index.writes:  # Bounded by the AST node count.
+        fact = pattern_fact(value, 0, index)
+        if isinstance(fact, str):
+            watchers.setdefault(fact, []).append(key)
+        elif fact:
+            seeds.add(key)
+    return propagate_aliases(seeds, watchers, len(index.writes), "patterns")
+
+
+def is_flagged_call(call: ast.Call, index: ModuleIndex, flagged: set[str]) -> bool:
+    """Check both regex function arguments and match/search receivers."""
+    func = call.func
+    if is_re_call(func, CHECKED_METHODS, index):
+        argument = extract_arg(call, 0, "pattern")
+        fact = pattern_fact(argument, call_flags(call, 2, index), index)
+        if fact is True or fact in flagged:
+            return True
+    if isinstance(func, ast.Attribute) and func.attr in CHECKED_METHODS:
+        receiver = unwrap_named_expr(func.value)
+        if isinstance(receiver, (ast.Name, ast.Attribute, ast.Call)):
+            fact = pattern_fact(receiver, 0, index)
+            return fact is True or fact in flagged
+    return False
 
 
 def findings(source: str, path: str) -> list[str]:
-    """Return formatted findings for the lint's supported match/search call shapes."""
-    tree = ast.parse(source, filename=path)
-    index = build_module_index(tree, path)
+    """Return findings for supported match/search calls in source order."""
+    index = build_module_index(ast.parse(source, filename=path), path)
+    index_callables(index)
     flagged = propagate_flagged_bindings(index)
-    hits = [
-        (call.lineno, call.col_offset, f"{path}:{call.lineno}: {FINDING_MESSAGE}")
-        for call_scope, call in index.calls
-        if is_flagged_call(call, call_scope, index, flagged)
-    ]
-    hits.sort()
-    return [text for _, _, text in hits]
+    hits = sorted(
+        (call.lineno, call.col_offset) for call in index.calls if is_flagged_call(call, index, flagged)
+    )
+    return [f"{path}:{line}: {FINDING_MESSAGE}" for line, _ in hits]
 
 
 def decode_python_source(raw: bytes) -> str:
@@ -1293,22 +871,24 @@ def read_tracked_paths(stream: BinaryIO) -> list[str]:
     return paths
 
 
-def tracked_python_paths() -> list[str]:
-    """Read bounded git output with a shared timeout budget for reading and waiting."""
+def seconds_left(deadline: float) -> float:
+    """Return the remaining monotonic budget, clamped to zero."""
+    return max(0, deadline - time.monotonic())
+
+
+def tracked_python_paths(root: pathlib.Path, deadline: float) -> list[str]:
+    """List tracked Python paths within the worker's process group and budget."""
     command = ["git", "ls-files", "-z", "--", "*.py"]
-    deadline = time.monotonic() + TRACKED_PATH_TIMEOUT
-    with subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE) as process:
-        assert process.stdout is not None
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            read = executor.submit(read_tracked_paths, process.stdout)
-            try:
-                paths = read.result(timeout=max(0, deadline - time.monotonic()))
-                status = process.wait(timeout=max(0, deadline - time.monotonic()))
-            except TimeoutError as exc:
-                raise subprocess.TimeoutExpired(command, TRACKED_PATH_TIMEOUT) from exc
-            finally:
-                if process.poll() is None:
-                    process.kill()
+    process = subprocess.Popen(command, cwd=root, stdout=subprocess.PIPE)
+    assert process.stdout is not None
+    try:
+        with process.stdout:
+            paths = read_tracked_paths(process.stdout)
+        status = process.wait(timeout=seconds_left(deadline))
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        process.kill()
+        process.wait(timeout=seconds_left(deadline))
+        raise
     if status:
         raise subprocess.CalledProcessError(status, command)
     return sorted(paths)
@@ -1328,20 +908,18 @@ def read_regular_file(path: pathlib.Path, max_bytes: int) -> bytes:
 
 
 def scan_paths(
-    root: pathlib.Path, rel_paths: list[str], max_bytes: int = MAX_FILE_BYTES
+    root: pathlib.Path,
+    rel_paths: list[str],
+    max_bytes: int = MAX_FILE_BYTES,
+    *,
+    report_started: Callable[[str], None] | None = None,
 ) -> tuple[list[str], list[str]]:
-    """Scan relative paths under root up to max_bytes each; return (findings, skip_reasons).
-
-    Check one scan deadline before opening each file. Refusals and read, decode or parse
-    errors produce findings naming the path.
-    """
+    """Scan supplied paths, reporting each start and recording refusals and errors."""
     all_findings: list[str] = []
     skipped: list[str] = []
-    deadline = time.monotonic() + SCAN_PATH_TIMEOUT
-    for rel_path in rel_paths:  # Bounded by the number of supplied paths.
-        if time.monotonic() >= deadline:
-            all_findings.append(f"{rel_path}: scan deadline exceeded")
-            break
+    for rel_path in rel_paths:  # Bounded by len(rel_paths).
+        if report_started is not None:
+            report_started(rel_path)
         try:
             raw = read_regular_file(root / rel_path, max_bytes)
             if len(raw) > max_bytes:
@@ -1356,15 +934,121 @@ def scan_paths(
     return all_findings, skipped
 
 
+def report_path_started(path: str) -> None:
+    """Send an escaped progress record before a worker opens the path."""
+    print(f"START {json.dumps(path)}", flush=True)
+
+
+def scan_worker_main(root: pathlib.Path, deadline: float) -> None:
+    """Enumerate and scan the repository inside the deadline-supervised process."""
+    paths = tracked_python_paths(root, deadline)
+    result = scan_paths(root, paths, report_started=report_path_started)
+    print(json.dumps(result), flush=True)
+
+
+def read_worker_output(stream: BinaryIO, deadline: float, output: bytearray) -> None:
+    """Read through EOF or raise on the shared deadline or output bound."""
+    fd = stream.fileno()
+    os.set_blocking(fd, False)
+    with selectors.DefaultSelector() as selector:
+        selector.register(fd, selectors.EVENT_READ)
+        for _ in range(MAX_WORKER_OUTPUT_BYTES + 1):
+            remaining = seconds_left(deadline)
+            if not remaining or not selector.select(remaining):
+                raise TimeoutError
+            chunk = os.read(fd, WORKER_READ_BYTES)
+            if not chunk:
+                return
+            output.extend(chunk)
+            if len(output) > MAX_WORKER_OUTPUT_BYTES:
+                break
+    raise ValueError(f"scan worker output exceeds {MAX_WORKER_OUTPUT_BYTES} bytes")
+
+
+def last_started_path(output: bytearray) -> str:
+    """Return the last complete progress record or a diagnostic for enumeration."""
+    end = output.rfind(b"\n")
+    for _ in range(MAX_TRACKED_FILES + 1):
+        if end < 0:
+            break
+        start = output.rfind(b"\n", 0, end) + 1
+        if output.startswith(b"START ", start, end):
+            try:
+                path = json.loads(output[start + 6:end])
+            except ValueError:
+                path = None
+            if isinstance(path, str):
+                return repr(path)
+        end = start - 1
+    return "tracked path enumeration"
+
+
+def stop_scan_worker(process: subprocess.Popen[bytes]) -> None:
+    """Kill the isolated worker group and reap its leader without draining pipes."""
+    group_id = process.pid
+    if group_id <= 1:
+        raise ValueError(f"invalid scan worker process group {group_id}")
+    try:
+        os.killpg(group_id, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    process.wait(timeout=WORKER_REAP_SECONDS)
+
+
+def run_scan_worker(
+    argv: list[str], timeout: float = SCAN_DEADLINE_SECONDS
+) -> bytes:
+    """Run one isolated worker with a budget for output and one final process wait."""
+    deadline = time.monotonic() + timeout
+    process = subprocess.Popen(
+        [*argv, str(deadline)], stdout=subprocess.PIPE, start_new_session=True
+    )
+    assert process.stdout is not None
+    output = bytearray()
+    with process.stdout:
+        try:
+            read_worker_output(process.stdout, deadline, output)
+            status = process.wait(timeout=seconds_left(deadline))
+        except (TimeoutError, subprocess.TimeoutExpired) as exc:
+            cleanup = ""
+            try:
+                stop_scan_worker(process)
+            except subprocess.TimeoutExpired:
+                cleanup = "; worker could not be reaped within the cleanup bound"
+            message = f"scan deadline ({timeout:g} s) exceeded at {last_started_path(output)}"
+            raise AssertionError(message + cleanup) from exc
+        except (KeyboardInterrupt, OSError, ValueError):
+            stop_scan_worker(process)
+            raise
+        if status:
+            raise subprocess.CalledProcessError(status, argv)
+    return bytes(output)
+
+
+def scan_repository(root: pathlib.Path) -> tuple[list[str], list[str]]:
+    """Check all tracked Python files through a single isolated worker."""
+    argv = [sys.executable, "-I", "-B", __file__, "--scan-worker", str(root)]
+    output = run_scan_worker(argv)
+    records = output.splitlines()
+    if not records or any(not line.startswith(b"START ") for line in records[:-1]):
+        raise ValueError("invalid scan worker output")
+    hits, skipped = json.loads(records[-1])
+    if not all(isinstance(group, list) and all(isinstance(item, str) for item in group) for group in (hits, skipped)):
+        raise ValueError("invalid scan worker result")
+    return hits, skipped
+
+
 def apply_scan_exceptions(
     all_findings: list[str], exceptions: tuple[ScanException, ...], today: datetime.date
 ) -> list[str]:
-    """Consume one finding per listed site and require every site to match."""
+    """Consume each active site once and fail on expired or stale exceptions."""
     remaining = all_findings
     for entry in exceptions:  # HISS-02: bounded by len(exceptions).
         name = f"{entry.path} ({entry.rule})"
         if today > entry.expires:
             raise AssertionError(f"{name}: exception expired on {entry.expires}")
+        if today < entry.entered:
+            continue
         expected = collections.Counter(f"{entry.path}:{line}: {FINDING_MESSAGE}" for line in entry.sites)
         missing = expected - collections.Counter(remaining)
         if missing:
@@ -1382,13 +1066,16 @@ def apply_scan_exceptions(
 def assert_scan_clean(
     testcase: unittest.TestCase,
     root: pathlib.Path,
-    paths: list[str],
+    paths: list[str] | None,
     max_bytes: int = MAX_FILE_BYTES,
     *,
     exceptions: tuple[ScanException, ...] = (),
 ) -> None:
     """Require no oversized files or findings outside the supplied exception sites."""
-    all_findings, skipped = scan_paths(root, paths, max_bytes)
+    if paths is None:
+        all_findings, skipped = scan_repository(root)
+    else:
+        all_findings, skipped = scan_paths(root, paths, max_bytes)
     testcase.assertEqual(skipped, [], "; ".join(skipped))
     if exceptions:
         all_findings = apply_scan_exceptions(all_findings, exceptions, datetime.date.today())
@@ -1555,8 +1242,8 @@ class NegativeTests(unittest.TestCase):
             [f"sample.py:3: {FINDING_MESSAGE}"],
         )
 
-    def test_compiled_alias_attribute_and_scope_repros_are_flagged(self) -> None:
-        """Single alias Q = P, self.pattern across methods, and only the '$' scope of two locals report."""
+    def test_compiled_alias_and_attribute_are_flagged(self) -> None:
+        """Compiled aliases and methods sharing an attribute report."""
         alias_src = 'import re\nP = re.compile(r"^a$")\nQ = P\nQ.match(s)\n'
         self.assertEqual(findings(alias_src, "x.py"), [f"x.py:4: {FINDING_MESSAGE}"])
         attr_src = (
@@ -1568,16 +1255,6 @@ class NegativeTests(unittest.TestCase):
             "        return self.pattern.match(s)\n"
         )
         self.assertEqual(findings(attr_src, "x.py"), [f"x.py:6: {FINDING_MESSAGE}"])
-        scope_src = (
-            "import re\n"
-            "def bad(s):\n"
-            '    p = re.compile(r"^a$")\n'
-            "    return p.match(s)\n"
-            "def good(s):\n"
-            '    p = re.compile(r"^a\\Z")\n'
-            "    return p.match(s)\n"
-        )
-        self.assertEqual(findings(scope_src, "x.py"), [f"x.py:4: {FINDING_MESSAGE}"])
 
     def test_alias_chains_of_two_and_five_hops_are_flagged(self) -> None:
         """Multi-hop alias chains Q = P; R = Q and 5-hop chains propagate to a fixed point."""
@@ -1618,12 +1295,12 @@ class NegativeTests(unittest.TestCase):
         self.assertEqual(findings(nonlocal_src, "x.py"), [f"x.py:8: {FINDING_MESSAGE}"])
 
     def test_direct_global_literal_remains_a_pattern_argument(self) -> None:
-        """A tracked global write preserves a uniquely bound string pattern."""
+        """A string assigned in a function is collected even with a global declaration."""
         source = 'import re\ndef f():\n    global p\n    p = "x$"\n    return re.search(p, "x\\n")'
         self.assertEqual(findings(source, "x.py"), [f"x.py:5: {FINDING_MESSAGE}"])
 
     def test_foreign_global_write_does_not_mask_module_import(self) -> None:
-        """The module and a sibling function still see the import after an uncalled reset."""
+        """A callable import remains possible despite a global write in another function."""
         source = (
             "from re import search\n"
             "def reset():\n"
@@ -1634,7 +1311,7 @@ class NegativeTests(unittest.TestCase):
             "def check():\n"
             '    return search("x$", "x\\n")\n'
         )
-        self.assertEqual(findings(source, "x.py"), [f"x.py:{line}: {FINDING_MESSAGE}" for line in (6, 8)])
+        self.assertEqual(findings(source, "x.py"), [f"x.py:{line}: {FINDING_MESSAGE}" for line in (5, 6, 8)])
 
     def test_conditional_global_write_keeps_scope_wide_finding(self) -> None:
         """A direct safe write cannot mask a flagged conditional write in the same function."""
@@ -1650,7 +1327,7 @@ class NegativeTests(unittest.TestCase):
         self.assertEqual(findings(source, "x.py"), [f"x.py:7: {FINDING_MESSAGE}"])
 
     def test_annassign_namedexpr_and_class_body_direct_calls_are_flagged(self) -> None:
-        """AnnAssign, NamedExpr, direct class-body calls, and class-skipped outer bindings report."""
+        """AnnAssign, NamedExpr, and calls in class bodies and methods report."""
         source = (
             "import re\n"
             'ann: re.Pattern[str] = re.compile(r"^a$")\n'
@@ -1674,7 +1351,7 @@ class NegativeTests(unittest.TestCase):
         self.assertEqual(findings(source, "x.py"), expected)
 
     def test_class_attribute_and_chained_attribute_receivers_are_flagged(self) -> None:
-        """Finding 6: class and chained attribute aliases report only on the matching owner."""
+        """Class and chained attributes share their final keys across owners."""
         source = (
             "import re\n"
             "class Cls:\n"
@@ -1692,6 +1369,7 @@ class NegativeTests(unittest.TestCase):
         expected = [
             f"x.py:5: {FINDING_MESSAGE}",
             f"x.py:7: {FINDING_MESSAGE}",
+            f"x.py:10: {FINDING_MESSAGE}",
             f"x.py:12: {FINDING_MESSAGE}",
         ]
         self.assertEqual(findings(source, "x.py"), expected)
@@ -1793,7 +1471,7 @@ class NegativeTests(unittest.TestCase):
             "import re\n"
             "from re import VERBOSE as VX\n"
             're.match(r"^a$  # end", t, VX)\n'
-            're.match(r"(?x:^a$  # end)", t)\n'
+            're.match("(?x:^a$  # end\\n)", t)\n'
             're.match(r"(?-x:^a  # $)", t, re.VERBOSE)\n'
         )
         self.assertEqual(findings(more, "p.py"), [f"p.py:{ln}: {FINDING_MESSAGE}" for ln in (3, 4, 5)])
@@ -1908,99 +1586,6 @@ class PositiveTests(unittest.TestCase):
         path = pathlib.Path(__file__)
         assert_scan_clean(self, path.parent, [path.name])
 
-    def test_global_and_nonlocal_direct_resets_are_clean(self) -> None:
-        """A direct safe write masks the flagged outer binding in the same body."""
-        global_src = (
-            "import re\n"
-            'P = re.compile(r"^a$")\n'
-            "def reset_and_use(s):\n"
-            "    global P\n"
-            '    P = re.compile(r"^a\\Z")\n'
-            "    return P.match(s)\n"
-        )
-        self.assertEqual(findings(global_src, "x.py"), [])
-        nonlocal_src = (
-            "import re\n"
-            "def outer():\n"
-            '    p = re.compile(r"^a$")\n'
-            "    def reset_and_use(s):\n"
-            "        nonlocal p\n"
-            '        p = re.compile(r"^a\\Z")\n'
-            "        return p.match(s)\n"
-        )
-        self.assertEqual(findings(nonlocal_src, "x.py"), [])
-
-    def test_global_direct_write_masks_earlier_conditional_write(self) -> None:
-        """An unconditional safe write supersedes an earlier possible flagged write."""
-        source = (
-            "import re\n"
-            "def check(flag):\n"
-            "    global p\n"
-            "    if flag:\n"
-            '        p = re.compile("x$")\n'
-            '    p = re.compile("x")\n'
-            '    return p.match("x")\n'
-        )
-        self.assertEqual(findings(source, "x.py"), [])
-
-    def test_global_direct_write_leaves_earlier_reads_and_rhs_on_outer_binding(self) -> None:
-        """The version applies after the write, including when both share one line."""
-        source = (
-            "import re\n"
-            'P = re.compile(r"^a$")\n'
-            "def reset_and_use(s):\n"
-            "    global P\n"
-            "    P.match(s)\n"
-            '    P = re.compile(r"^a\\Z") if P.match(s) else None; P.match(s)\n'
-        )
-        self.assertEqual(findings(source, "x.py"), [f"x.py:5: {FINDING_MESSAGE}", f"x.py:6: {FINDING_MESSAGE}"])
-
-    def test_shadowed_re_callable_is_clean(self) -> None:
-        """Finding 5 false positive: lambda search shadows the imported callable."""
-        source = 'from re import search; (lambda search: search("x$", "x"))(str.endswith)'
-        self.assertEqual(findings(source, "t.py"), [])
-        rebound = 'from re import search; search("x$", "x"); search = str.endswith; search("x$", "x")'
-        self.assertEqual(findings(rebound, "t.py"), [f"t.py:1: {FINDING_MESSAGE}"])
-
-    def test_function_local_re_import_stays_in_its_scope(self) -> None:
-        """Finding 5 boundary: local imports report within their scope only."""
-        source = (
-            "def using_re():\n"
-            "    from re import search\n"
-            '    return search("x$", "x")\n'
-            "def using_str(search):\n"
-            '    return search("x$", "x")\n'
-        )
-        self.assertEqual(findings(source, "t.py"), [f"t.py:3: {FINDING_MESSAGE}"])
-
-    def test_unrelated_attribute_owner_is_clean(self) -> None:
-        """Finding 6 false positive: a.p does not taint b.p."""
-        source = (
-            'from types import SimpleNamespace as N; import re; a, b = N(), N(); '
-            'a.p = re.compile("x$"); b.p = re.compile("x"); b.p.match("x")'
-        )
-        self.assertEqual(findings(source, "t.py"), [])
-
-    def test_comprehension_target_shadows_compiled_receiver(self) -> None:
-        """Finding 7 false positive: the comprehension's p is independent of the outer p."""
-        source = 'import re; p = re.compile("x$"); [p.match("x") for p in (re.compile("x"),)]'
-        self.assertEqual(findings(source, "t.py"), [])
-
-    def test_unconditional_compiled_reassignment_is_clean(self) -> None:
-        """Finding 8 false positive: the safe reassignment reaches the only call."""
-        source = 'import re; p = re.compile("x$"); p = re.compile("x"); p.match("x")'
-        self.assertEqual(findings(source, "t.py"), [])
-
-    def test_alias_reads_the_compiled_binding_at_assignment_time(self) -> None:
-        """Finding 8 boundary: aliases capture the value before or after a replacement."""
-        source = (
-            'import re\np = re.compile("x$")\nbefore = p\np = re.compile("x")\n'
-            'after = p\nbefore.match("x")\nafter.match("x")\n'
-        )
-        self.assertEqual(findings(source, "t.py"), [f"t.py:6: {FINDING_MESSAGE}"])
-        conditional = 'import re\np = re.compile("x$")\nif cond:\n    p = re.compile("x")\np.match("x")\n'
-        self.assertEqual(findings(conditional, "t.py"), [f"t.py:5: {FINDING_MESSAGE}"])
-
     def test_evaluated_multiline_flag_expressions_are_clean(self) -> None:
         """Known flags expressions whose evaluated int sets re.MULTILINE produce no finding."""
         self.assertEqual(8, re.MULTILINE)
@@ -2040,67 +1625,6 @@ class PositiveTests(unittest.TestCase):
         other_mod = 'import regex as re2\nre2.match(r"^a$", s)\n'
         self.assertEqual(findings(other_mod, "clean.py"), [])
 
-    def test_shadowing_by_parameter_and_safe_scope_rebinding_are_clean(self) -> None:
-        """Parameters, safe scope rebindings and local definite bindings stop the outward walk."""
-        param_shadow = (
-            "import re\n"
-            'P = re.compile(r"^a$")\n'
-            "def f(P):\n"
-            "    return P.match(s)\n"
-            "g = lambda P: P.match(s)\n"
-        )
-        self.assertEqual(findings(param_shadow, "clean.py"), [])
-        alias_then_safe_scope = (
-            "import re\n"
-            'P = re.compile(r"^a$")\n'
-            "Q = P\n"
-            "def safe_use(s):\n"
-            '    Q = re.compile(r"^a\\Z")\n'
-            "    return Q.match(s)\n"
-            "def safe_rebind_then_alias(s):\n"
-            '    P = re.compile(r"^a\\Z")\n'
-            "    R = P\n"
-            "    return R.match(s)\n"
-        )
-        self.assertEqual(findings(alias_then_safe_scope, "clean.py"), [])
-        other_definite = (
-            "import re\n"
-            'P = re.compile(r"^a$")\n'
-            "def via_for(items, s):\n"
-            "    for P in items:\n"
-            "        P.match(s)\n"
-            "def via_with(ctx, s):\n"
-            "    with ctx as P:\n"
-            "        P.match(s)\n"
-            "def via_except(s):\n"
-            "    try:\n"
-            "        pass\n"
-            "    except Exception as P:\n"
-            "        P.match(s)\n"
-            "def via_import(s):\n"
-            "    import custom as P\n"
-            "    return P.match(s)\n"
-            "def via_def(s):\n"
-            "    def P():\n"
-            "        return None\n"
-            "    return P.match(s)\n"
-        )
-        self.assertEqual(findings(other_definite, "clean.py"), [])
-
-    def test_bare_class_attribute_name_inside_method_is_clean(self) -> None:
-        """Bare PATTERN.match in a method is clean when PATTERN is only a class attribute.
-
-        In Python name resolution, the class scope is invisible to methods.
-        """
-        source = (
-            "import re\n"
-            "class Cls:\n"
-            '    PATTERN = re.compile(r"^a$")\n'
-            "    def check(self, s):\n"
-            "        return PATTERN.match(s)\n"
-        )
-        self.assertEqual(findings(source, "clean.py"), [])
-
     def test_scoped_inline_multiline_groups_are_clean(self) -> None:
         """Scoped (?m:a$), (?-m:(?m:a$)), (?m-i:a$) and post-class []](?m:a$) pass."""
         source = (
@@ -2112,27 +1636,24 @@ class PositiveTests(unittest.TestCase):
         )
         self.assertEqual(findings(source, "clean.py"), [])
 
-    def test_unshadowed_and_global_imported_flag_names_are_clean(self) -> None:
-        """Unshadowed 'from re import M', 'MULTILINE as ML', 'global M', and class-skipped M pass."""
+    def test_repeated_compatible_flag_imports_are_known(self) -> None:
+        """Repeated module imports and equal bare flag imports keep MULTILINE known."""
         source = (
             "import re\n"
-            "from re import M, MULTILINE as ML\n"
-            're.match(r"^x$", s, M)\n'
-            're.match(r"^x$", s, ML)\n'
-            "def use_global(s):\n"
-            "    global M\n"
-            '    return re.match(r"^x$", s, M)\n'
-            "def outer(s):\n"
-            "    M = 0\n"
-            "    def inner():\n"
-            "        global M\n"
-            '        return re.match(r"^x$", s, M)\n'
-            "    return inner()\n"
-            "class Holder:\n"
-            "    M = 0\n"
-            "    def method(self, s):\n"
-            '        return re.match(r"^x$", s, M)\n'
+            "import re._parser\n"
+            "from re import M as ML\n"
+            "def with_imports(s):\n"
+            "    global re\n"
+            "    import re\n"
+            "    from re import MULTILINE as ML\n"
+            '    re.match("x$", s, re.M)\n'
+            '    re.search("x$", s, ML)\n'
         )
+        self.assertEqual(findings(source, "clean.py"), [])
+
+    def test_dotted_import_with_alias_is_not_re(self) -> None:
+        """An aliased dotted import identifies a submodule, even when aliased as re."""
+        source = 'import re._parser as re\nre.search("x$", s)\n'
         self.assertEqual(findings(source, "clean.py"), [])
 
     def test_verbose_comment_dollars_and_escaped_or_class_hashes_are_clean(self) -> None:
@@ -2194,64 +1715,188 @@ class PositiveTests(unittest.TestCase):
         self.assertEqual(findings(source, "clean.py"), [])
 
 
-class KnownLimitTests(unittest.TestCase):
-    """Pin the observable results of the documented limitations."""
+class MayAnalysisTests(unittest.TestCase):
+    """Pin reported calls where bindings may come from any scope or point in the file."""
 
-    def test_comprehension_target_counts_in_enclosing_scope(self) -> None:
-        """Known limit (item 2): Comprehension targets count in the enclosing scope."""
-        source = 'import re; [re for re in ()]; re.search("x$", "x\\n")'
-        self.assertEqual(findings(source, "limit.py"), [])
+    def test_conditional_reimport_preserves_identity_and_flags(self) -> None:
+        """Review item 1. Conditional imports cannot hide re or make re.M unknown."""
+        source = (
+            'import re\nfrom re import match\ndef f(flag):\n'
+            '    global re\n    if flag: import re\n'
+            '    re.search("x$", "x\\n")\n    match("y$", "y\\n", re.M)\n'
+        )
+        self.assertEqual(findings(source, "may.py"), [f"may.py:6: {FINDING_MESSAGE}"])
 
-    def test_eager_comprehension_skips_reaching_outer_write(self) -> None:
-        """Known limit (item 3): Eager comprehensions skip reaching outer writes."""
-        missed = 'from re import search; [search("x$", "x\\n") for _ in (0,)]; search = str.endswith'
-        reported = 'import re; p = re.compile("x$"); p = re.compile("x"); [p.match("x") for _ in (0,)]'
-        self.assertEqual(findings(missed, "limit.py"), [])
-        self.assertEqual(findings(reported, "limit.py"), [f"limit.py:1: {FINDING_MESSAGE}"])
+    def test_mixed_module_bindings_keep_calls_but_not_flags(self) -> None:
+        """The module call is still checked when another binding makes its flags unknown."""
+        source = (
+            'import re\nfrom re import match\ndef shadow(re): pass\n'
+            're.search("x$", "x\\n")\nmatch("x$", "x\\n", re.M)\n'
+        )
+        self.assertEqual(findings(source, "may.py"), [f"may.py:{line}: {FINDING_MESSAGE}" for line in (4, 5)])
 
-    def test_later_class_write_shadows_earlier_read(self) -> None:
-        """Known limit (item 4): A later class-local write shadows an earlier read for the lint."""
+    def test_bare_annotation_adds_no_write(self) -> None:
+        """Review item 2. A bare annotation adds neither a pattern write nor flag uncertainty."""
+        source = 'import re\np: str\np = "x$"\nre.search(p, "x\\n")\n'
+        self.assertEqual(findings(source, "may.py"), [f"may.py:4: {FINDING_MESSAGE}"])
+        flags = 'import re\nre: object\nre.search("x$", s, re.M)\n'
+        self.assertEqual(findings(flags, "may.py"), [])
+
+    def test_dotted_import_binds_root_module(self) -> None:
+        """Review item 3. A bare dotted import binds the re module, with or without a prior import."""
+        for prefix, line in (("import re\n", 3), ("", 2)):
+            with self.subTest(prefix=prefix):
+                source = prefix + 'import re._parser\nre.search("x$", "x\\n")\n'
+                self.assertEqual(findings(source, "may.py"), [f"may.py:{line}: {FINDING_MESSAGE}"])
+
+    def test_repeated_conflicting_bare_flags_are_unknown(self) -> None:
+        """Different imported flag values under one name cannot establish MULTILINE."""
+        source = 'import re\nfrom re import M as F\nfrom re import X as F\nre.search("x$", s, F)\n'
+        self.assertEqual(findings(source, "may.py"), [f"may.py:4: {FINDING_MESSAGE}"])
+
+    def test_star_import_makes_previously_known_flags_unknown(self) -> None:
+        """A star import can hide known flag values while leaving possible re APIs."""
+        source = (
+            'import re\nfrom re import M\nfrom other import *\n'
+            're.search("x$", s, M)\nre.search("x$", s, re.M)\n'
+        )
+        self.assertEqual(findings(source, "may.py"), [f"may.py:{line}: {FINDING_MESSAGE}" for line in (4, 5)])
+
+    def test_safe_write_leaves_earlier_flagged_write(self) -> None:
+        """Reported although safe. A later safe write cannot clear an earlier flagged write."""
+        source = 'import re; p = re.compile("x$"); p = re.compile("x"); p.match("x")'
+        self.assertEqual(findings(source, "may.py"), [f"may.py:1: {FINDING_MESSAGE}"])
+
+    def test_reused_name_in_another_function_reports(self) -> None:
+        """Reported although safe. Functions using the same name share its writes."""
+        source = (
+            'import re\ndef bad(s):\n    p = re.compile(r"^a$")\n    return p.match(s)\n'
+            'def good(s):\n    p = re.compile(r"^a\\Z")\n    return p.match(s)\n'
+        )
+        self.assertEqual(findings(source, "may.py"), [f"may.py:{line}: {FINDING_MESSAGE}" for line in (4, 7)])
+
+    def test_same_attribute_name_on_another_object_reports(self) -> None:
+        """Reported although safe. Attribute owners with the same final key share writes."""
+        source = (
+            'from types import SimpleNamespace as N; import re; a, b = N(), N(); '
+            'a.p = re.compile("x$"); b.p = re.compile("x"); b.p.match("x")'
+        )
+        self.assertEqual(findings(source, "may.py"), [f"may.py:1: {FINDING_MESSAGE}"])
+
+    def test_comprehensions_do_not_hide_possible_bindings(self) -> None:
+        """Comprehension targets and later writes cannot hide re APIs or flagged patterns."""
+        cases = (
+            'import re; [re for re in ()]; re.search("x$", "x\\n")',
+            'from re import search; [search("x$", "x\\n") for _ in (0,)]; search = str.endswith',
+            'import re; p = re.compile("x$"); p = re.compile("x"); [p.match("x") for _ in (0,)]',
+            'import re; p = re.compile("x$"); [p.match("x") for p in (re.compile("x"),)]',
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                self.assertEqual(findings(source, "may.py"), [f"may.py:1: {FINDING_MESSAGE}"])
+
+    def test_later_class_write_does_not_hide_re(self) -> None:
+        """A re import remains possible inside a class with a later same-named write."""
         source = 'import re\nclass C: hit = re.search("x$", "x\\n"); re = None'
-        self.assertEqual(findings(source, "limit.py"), [])
+        self.assertEqual(findings(source, "may.py"), [f"may.py:2: {FINDING_MESSAGE}"])
 
-    def test_later_literal_write_discards_earlier_literal(self) -> None:
-        """Known limit (item 5): A later write discards the earlier literal."""
+    def test_later_literal_write_does_not_hide_flagged_pattern(self) -> None:
+        """A late safe literal does not remove a flagged literal pattern argument."""
         source = 'import re; p = "x$"; re.search(p, "x\\n"); p = "safe"'
+        self.assertEqual(findings(source, "may.py"), [f"may.py:1: {FINDING_MESSAGE}"])
+
+    def test_local_and_unresolved_fstring_keys_report(self) -> None:
+        """A local f-string or an unresolved f-string with a literal suffix can flag a key."""
+        local = 'import re\ndef f(): p = f"x$"; return re.search(p, "x\\n")'
+        unresolved = 'import re; prefix = str("x"); p = f"{prefix}$"; re.search(p, "x\\n")'
+        self.assertEqual(findings(local, "may.py"), [f"may.py:2: {FINDING_MESSAGE}"])
+        self.assertEqual(findings(unresolved, "may.py"), [f"may.py:1: {FINDING_MESSAGE}"])
+
+    def test_unpacking_matching_displays_carries_values(self) -> None:
+        """Matching tuple and list displays supply values to the corresponding keys."""
+        source = (
+            'import re\np, n = re.compile("x$"), 0\nre.match(p, "x\\n")\n'
+            '[q, [safe, r]] = ["y$", ["z", b"w$"]]\n'
+            're.search(q, s)\nre.search(safe, s)\nre.search(r, s)\n'
+            'first, *rest = ("x$", "y$")\nre.search(first, s)\n'
+        )
+        self.assertEqual(findings(source, "may.py"), [f"may.py:{line}: {FINDING_MESSAGE}" for line in (3, 5, 7, 9)])
+
+    def test_attribute_writes_follow_keys_across_owners_and_safe_writes(self) -> None:
+        """An aliased owner and a later safe attribute write both retain the flagged key."""
+        shared = 'import re\nclass C: pass\na = C(); b = a; a.p = re.compile("x$"); b.p.search("x\\n")'
+        mixed = 'import re\nclass C: pass\na = C(); a.p = re.compile("x$"); a.p = re.compile("x"); a.p.search("x")'
+        for source in (shared, mixed):
+            with self.subTest(source=source):
+                self.assertEqual(findings(source, "may.py"), [f"may.py:3: {FINDING_MESSAGE}"])
+
+    def test_callable_and_pattern_aliases_propagate(self) -> None:
+        """Imported and assigned callable aliases and literal pattern aliases report."""
+        source = (
+            'import re\nsearch = re.search\nsearch("x$", "x\\n")\n'
+            'p = "x$"\nq = p\nre.search(q, "x\\n")\n'
+            'obj.p = "y$"\nalias = other.p\nre.match(alias, s)\n'
+        )
+        self.assertEqual(findings(source, "may.py"), [f"may.py:{line}: {FINDING_MESSAGE}" for line in (3, 6, 9)])
+
+    def test_multi_kind_alias_and_compile_dependencies(self) -> None:
+        """A callable can be both search and compile, and compile flags govern its result."""
+        source = (
+            'import re\nfrom re import search as fn\nfn = re.compile\nalias = fn\n'
+            'pattern = "x$"\n'
+            'alias(pattern, s)\n'
+            'compiled = alias(pattern)\ncompiled.search(s)\n'
+            'build = re.compile\nsafe = build(pattern, flags=re.M)\nsafe.match(s)\n'
+            'build(pattern).match(s)\n'
+            're.search(pattern=build(q), string=s)\n'
+            'q = pattern\npattern = q\n'
+        )
+        self.assertEqual(
+            findings(source, "may.py"), [f"may.py:{line}: {FINDING_MESSAGE}" for line in (6, 7, 8, 12, 13)]
+        )
+
+    def test_alias_cycle_without_flagged_seed_is_clean(self) -> None:
+        """A pattern or callable alias cycle alone creates no regex value."""
+        source = 'import re\na = b\nb = a\nre.search(a, s)\na("x$", s)\nb.match(s)\n'
+        self.assertEqual(findings(source, "may.py"), [])
+
+
+class KnownLimitTests(unittest.TestCase):
+    """Pin the exact empty findings for each documented unchecked shape."""
+
+    def test_unknown_pattern_sources(self) -> None:
+        """Known limit: Unseen parameter, call, subscript and dynamic lookup values are unchecked."""
+        cases = (
+            'def f(p): return re.search(p, s)',
+            're.search(make_pattern("x$"), s)',
+            're.search(["x$"][0], s)',
+            're.search(getattr(obj, "pattern"), s)',
+            're.search(globals()["pattern"], s)',
+        )
+        for example in cases:
+            with self.subTest(example=example):
+                self.assertEqual(findings(f"import re\n{example}\n", "limit.py"), [])
+
+    def test_dynamic_imports(self) -> None:
+        """Known limit: A dynamic import does not identify a regex module or callable."""
+        source = (
+            'mod = __import__("re")\nmod.search("x$", s)\n'
+            'search = __import__("re").search\nsearch("x$", s)\n'
+        )
         self.assertEqual(findings(source, "limit.py"), [])
 
-    def test_function_local_fstring_pattern_name_is_unresolved(self) -> None:
-        """Known limit (item 6): Function-local f-string pattern names are unresolved."""
-        source = 'import re\ndef f(): p = f"x$"; return re.search(p, "x\\n")'
+    def test_unpacking_unknown_values(self) -> None:
+        """Known limit: Unpacking requires a matching display without starred values."""
+        source = (
+            'import re\nvalues = ("x$", "y$")\np, q = values\nre.search(p, s)\n'
+            'r, t = ("x$",)\nre.search(r, s)\n'
+            'u, v = (*parts, "x$")\nre.search(v, s)\n'
+        )
         self.assertEqual(findings(source, "limit.py"), [])
 
-    def test_unpacking_targets_carry_no_values(self) -> None:
-        """Known limit (item 7): Tuple or list unpacking targets carry no values."""
-        source = 'import re; p, n = re.compile("x$"), 0; re.match(p, "x\\n")'
-        self.assertEqual(findings(source, "limit.py"), [])
-
-    def test_attribute_owner_uses_variable_name(self) -> None:
-        """Known limit (item 8): Variable aliases leave attribute owners unchanged."""
-        source = 'import re\nclass C: pass\na = C(); b = a; a.p = re.compile("x$"); b.p.search("x\\n")'
-        self.assertEqual(findings(source, "limit.py"), [])
-
-    def test_safe_attribute_write_does_not_clear_flagged_write(self) -> None:
-        """Known limit (item 9): Safe attribute writes leave earlier flagged writes in place."""
-        source = 'import re\nclass C: pass\na = C(); a.p = re.compile("x$"); a.p = re.compile("x"); a.p.search("x")'
-        self.assertEqual(findings(source, "limit.py"), [f"limit.py:3: {FINDING_MESSAGE}"])
-
-    def test_unresolved_fstring_in_name_is_unchecked(self) -> None:
-        """Known limit: Unresolved f-strings held in names are unchecked."""
-        source = 'import re; prefix = str("x"); p = f"{prefix}$"; re.search(p, "x\\n")'
-        self.assertEqual(findings(source, "limit.py"), [])
-
-    def test_callable_alias_is_unchecked(self) -> None:
-        """Known limit: Assigning re.search to a name leaves calls through that alias unchecked."""
-        source = 'import re; search = re.search; search("x$", "x\\n")'
-        self.assertEqual(findings(source, "limit.py"), [])
-
-    def test_string_alias_is_unchecked(self) -> None:
-        """Known limit: String literals are unresolved through assignments from another name."""
-        source = 'import re; p = "x$"; q = p; re.search(q, "x\\n")'
+    def test_unresolved_fstring_ends_in_interpolation(self) -> None:
+        """Known limit: An unresolved final interpolation supplies no literal suffix."""
+        source = 'import re\np = str("x$")\nre.search(f"x{p}", s)\n'
         self.assertEqual(findings(source, "limit.py"), [])
 
 
@@ -2264,7 +1909,7 @@ class BoundaryTests(unittest.TestCase):
         self.assertEqual(findings(source, "edge.py"), [f"edge.py:2: {FINDING_MESSAGE}"])
 
     def test_rebound_compiled_name_still_flags_dollar_binding_use(self) -> None:
-        """Finding 8: the '$' binding reaches the first call only."""
+        """A flagged binding is visible both before and after a safe write."""
         source = (
             "import re\n"
             'P = re.compile(r"^a$")\n'
@@ -2272,7 +1917,7 @@ class BoundaryTests(unittest.TestCase):
             'P = re.compile(r"^a\\Z")\n'
             "P.match(s)\n"
         )
-        expected = [f"edge.py:3: {FINDING_MESSAGE}"]
+        expected = [f"edge.py:{line}: {FINDING_MESSAGE}" for line in (3, 5)]
         self.assertEqual(findings(source, "edge.py"), expected)
 
     def test_nested_scope_compile_and_size_cap_boundary(self) -> None:
@@ -2308,6 +1953,7 @@ class BoundaryTests(unittest.TestCase):
         read = stream.read
 
         def bounded_read(size: int = -1) -> bytes:
+            """Reject attempts to read past the capped prefix."""
             if not 0 <= size <= MAX_FILE_BYTES + 1:
                 raise AssertionError(f"self scan requested an invalid read size: {size}")
             return read(size)
@@ -2318,12 +1964,21 @@ class BoundaryTests(unittest.TestCase):
                     PositiveTests().test_non_constant_pattern_and_self_module_are_clean()
 
     def _assert_fifo_is_refused(self, base: pathlib.Path, name: str) -> None:
-        """Scan one path with open stubbed so a blocking-open regression fails, not hangs."""
-        open_stub = mock.Mock(return_value=io.BytesIO())
-        with mock.patch.dict(globals(), {"open": open_stub}), mock.patch.object(pathlib.Path, "open", open_stub):
-            self.assertEqual(scan_paths(base, [name]), ([f"{name}: ValueError: not a regular file"], []))
+        """Check nonblocking flags before delegating the open to the operating system."""
+        real_open = os.open
 
-    @unittest.skipUnless(hasattr(os, "mkfifo"), "os.mkfifo is unavailable")
+        def checked_open(path: pathlib.Path, flags: int) -> int:
+            """Refuse any attempt to open the FIFO without O_NONBLOCK."""
+            self.assertTrue(flags & os.O_NONBLOCK, "open omitted O_NONBLOCK")
+            if not flags & os.O_NONBLOCK:
+                raise ValueError("fixture refused a blocking open")
+            return real_open(path, flags)
+
+        with mock.patch.object(os, "open", side_effect=checked_open) as open_spy:
+            self.assertEqual(scan_paths(base, [name]), ([f"{name}: ValueError: not a regular file"], []))
+        open_spy.assert_called_once()
+
+    @unittest.skipUnless(hasattr(os, "mkfifo") and hasattr(os, "O_NONBLOCK"), "FIFO support is unavailable")
     def test_scan_refuses_fifo_without_writer(self) -> None:
         """A tracked FIFO with no writer is refused as not a regular file."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -2331,7 +1986,7 @@ class BoundaryTests(unittest.TestCase):
             os.mkfifo(base / "pipe.py")
             self._assert_fifo_is_refused(base, "pipe.py")
 
-    @unittest.skipUnless(hasattr(os, "mkfifo"), "os.mkfifo is unavailable")
+    @unittest.skipUnless(hasattr(os, "mkfifo") and hasattr(os, "O_NONBLOCK"), "FIFO support is unavailable")
     def test_scan_refuses_symlink_to_fifo_without_writer(self) -> None:
         """A tracked symlink to a FIFO is refused after the open follows it."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -2353,17 +2008,6 @@ class BoundaryTests(unittest.TestCase):
         else:
             self.assertTrue(hits[0].startswith("directory.py: "), hits)
 
-    def test_scan_deadline_is_shared_and_names_first_unscanned_path(self) -> None:
-        """One deadline covers all paths; the first path past it is named and the scan stops."""
-        elapsed_times = [0, 0, SCAN_PATH_TIMEOUT]
-        read_file = mock.Mock(return_value=b"")
-        with mock.patch.object(time, "monotonic", side_effect=elapsed_times):
-            with mock.patch.dict(globals(), {"read_regular_file": read_file}):
-                hits, skipped = scan_paths(ROOT, ["first.py", "second.py", "third.py"])
-        read_file.assert_called_once_with(ROOT / "first.py", MAX_FILE_BYTES)
-        self.assertEqual(hits, ["second.py: scan deadline exceeded"])
-        self.assertEqual(skipped, [])
-
     @unittest.skipUnless(os.name == "posix", "arbitrary non-UTF-8 path bytes require POSIX")
     def test_tracked_paths_preserve_non_utf8_filename_bytes(self) -> None:
         """A non-UTF-8 POSIX filename round-trips through os.fsdecode."""
@@ -2383,32 +2027,10 @@ class BoundaryTests(unittest.TestCase):
         at_cap = b"x.py\0" * MAX_TRACKED_FILES
         data = at_cap + b"y.py\0\xff.py\0"
         stream = io.BytesIO(data)
-        with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, data)):
-            with mock.patch.object(subprocess, "Popen") as popen:
-                process = popen.return_value.__enter__.return_value
-                process.stdout = stream
-                process.wait.return_value = 0
-                process.poll.return_value = 0
-                with self.assertRaisesRegex(ValueError, "10001 tracked Python files exceed bound 10000"):
-                    tracked_python_paths()
-                self.assertEqual(stream.tell(), len(at_cap) + 1)
-                process.stdout = io.BytesIO(at_cap)
-                self.assertEqual(len(tracked_python_paths()), MAX_TRACKED_FILES)
-
-    def test_comprehension_target_stops_outward_scope_walk(self) -> None:
-        """Finding 7: an unknown comprehension target does not inherit the module binding."""
-        source = (
-            "import re\n"
-            'P = re.compile(r"^a$")\n'
-            "def run(items, s):\n"
-            "    return [P.match(s) for P in items]\n"
-        )
-        self.assertEqual(findings(source, "edge.py"), [])
-        enclosing_iter = (
-            'import re\nP = re.compile("x$")\n'
-            '[P.match("y") for P in (P.match("x"),)]\n'
-        )
-        self.assertEqual(findings(enclosing_iter, "edge.py"), [f"edge.py:3: {FINDING_MESSAGE}"])
+        with self.assertRaisesRegex(ValueError, "10001 tracked Python files exceed bound 10000"):
+            read_tracked_paths(stream)
+        self.assertEqual(stream.tell(), len(at_cap) + 1)
+        self.assertEqual(len(read_tracked_paths(io.BytesIO(at_cap))), MAX_TRACKED_FILES)
 
     @staticmethod
     def _build_multiline_expr(target_nodes: int) -> str:
@@ -2478,8 +2100,83 @@ class BoundaryTests(unittest.TestCase):
                 work = collections.Counter()
                 with mock.patch.dict(globals(), {"_alias_work": work}):
                     self.assertEqual(findings(source, path), [f"{path}:{n + 4}: {FINDING_MESSAGE}"])
-                self.assertGreaterEqual(work["visits"], n)
-                self.assertLessEqual(work["visits"], 2 * n)
+                self.assertGreaterEqual(work["patterns"], n)
+                self.assertLessEqual(work["patterns"], 2 * n)
+
+
+    def test_callable_alias_work_queue_visits_each_edge_once(self) -> None:
+        """A reverse callable chain propagates through exactly one visit per edge."""
+        n = 4000
+        aliases = "".join(f"a{i} = a{i + 1}\n" for i in range(n))
+        source = f'import re\na{n} = re.search\n{aliases}a0("x$", s)\n'
+        work = collections.Counter()
+        with mock.patch.dict(globals(), {"_alias_work": work}):
+            self.assertEqual(findings(source, "edge.py"), [f"edge.py:{n + 3}: {FINDING_MESSAGE}"])
+        self.assertEqual(work["callables"], n)
+
+
+class ScanWorkerTests(unittest.TestCase):
+    """Cover worker output, the shared deadline, and pipe ownership after exit."""
+
+    @staticmethod
+    def stub(code: str, *args: str) -> list[str]:
+        """Run fixture source with the worker's isolated Python flags."""
+        return [sys.executable, "-I", "-B", "-c", code, *args]
+
+    def test_normal_worker_returns_output(self) -> None:
+        """A child that exits normally returns its original output."""
+        self.assertEqual(run_scan_worker(self.stub('print("worker result")')), b"worker result\n")
+
+    def test_worker_rejects_output_above_cap(self) -> None:
+        """An exact-size result is returned and one more byte fails closed."""
+        with mock.patch.dict(globals(), {"MAX_WORKER_OUTPUT_BYTES": 2}):
+            self.assertEqual(run_scan_worker(self.stub('print("a")')), b"a\n")
+            with self.assertRaisesRegex(ValueError, "worker output exceeds 2 bytes"):
+                run_scan_worker(self.stub('print("ab")'))
+
+    def test_deadline_reports_last_started_path(self) -> None:
+        """A worker sleeping after progress reports the last started path on timeout."""
+        argv = self.stub(
+            'import time; print(\'START "prior.py"\', flush=True); '
+            'print(\'START "a.py"\', flush=True); time.sleep(10)'
+        )
+        with self.assertRaisesRegex(AssertionError, r"deadline \(1 s\) exceeded at 'a\.py'"):
+            run_scan_worker(argv, timeout=1)
+
+    def test_deadline_reports_progress_after_stdout_closes(self) -> None:
+        """A leader that closes stdout can still time out while the parent waits for exit."""
+        argv = self.stub(
+            'import os, time; print(\'START "a.py"\', flush=True); os.close(1); time.sleep(10)'
+        )
+        with self.assertRaisesRegex(AssertionError, r"deadline \(1 s\) exceeded at 'a\.py'"):
+            run_scan_worker(argv, timeout=1)
+
+    def test_exited_worker_with_descendant_holding_pipe_returns_by_deadline(self) -> None:
+        """An exited leader and a descendant outside its group cannot stall cleanup."""
+        holder = (
+            'import pathlib, sys, time\n'
+            'hold = pathlib.Path(sys.argv[1])\n'
+            'for _ in range(700):\n'
+            '    if not hold.exists(): break\n'
+            '    time.sleep(0.1)\n'
+        )
+        leader = (
+            'import subprocess, sys; '
+            'subprocess.Popen([sys.executable, "-I", "-B", "-c", sys.argv[1], sys.argv[2]], '
+            'start_new_session=True, stderr=subprocess.DEVNULL); '
+            'print(\'START "a.py"\', flush=True)'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            hold = pathlib.Path(tmp) / "hold"
+            hold.touch()
+            argv = self.stub(leader, holder, str(hold))
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as supervisor:
+                running = supervisor.submit(run_scan_worker, argv, 1)
+                try:
+                    with self.assertRaisesRegex(AssertionError, r"deadline \(1 s\) exceeded at 'a\.py'"):
+                        running.result(timeout=60)
+                finally:
+                    hold.unlink()
 
 
 class OracleTests(unittest.TestCase):
@@ -2489,8 +2186,8 @@ class OracleTests(unittest.TestCase):
         """Finding 10 weak oracle: the runtime witness also has to produce a lint finding."""
         dollar_anchored = r"^a$"
         self.assertIsNotNone(self.runtime_match(dollar_anchored, "a\n"))
-        self.assertIsNone(re.fullmatch(r"a", "a\n"))
-        self.assertIsNone(re.match(r"a\Z", "a\n"))
+        self.assertIsNone(re.compile(r"a").fullmatch("a\n"))
+        self.assertIsNone(re.compile(r"a\Z").match("a\n"))
         source = f'import re\nre.match({dollar_anchored!r}, "a\\n")\n'
         self.assertEqual(findings(source, "oracle.py"), [f"oracle.py:2: {FINDING_MESSAGE}"])
 
@@ -2510,8 +2207,9 @@ class OracleTests(unittest.TestCase):
         pattern: str | bytes, sample: str | bytes, flags: int = 0, *, compile_first: bool = False
     ) -> re.Match[str] | re.Match[bytes] | None:
         """Run the regex supplied by an oracle fixture using the selected match API."""
+        compiled = re.compile(pattern, flags)
         if compile_first:
-            return re.compile(pattern, flags).match(sample)
+            return compiled.match(sample)
         return re.match(pattern, sample, flags)
 
     def test_scoped_inline_flag_patterns_agree_with_runtime_re_match(self) -> None:
@@ -2546,6 +2244,7 @@ class OracleTests(unittest.TestCase):
         str_cases = (
             ("(?x)# (?m:\n^a$", "0", 0, "a", False),
             (r"^a$  # end", "re.X", re.X, "a", False),
+            ("(?x:^a$  # end\n)", "0", 0, "a", False),
             (r"(?x)^a  # ends with $", "0", 0, "a", True),
             ("(?x)^a\\# (?m:\n$)", "0", 0, "a# ", True),
             (r"(?x)^[#](?m:a$)", "0", 0, "#a", True),
@@ -2573,6 +2272,7 @@ class ScanExceptionTests(unittest.TestCase):
     """Exercise exact exception sites and entry lifetime on a temporary source tree."""
 
     def setUp(self) -> None:
+        """Create a fixture tree and an exception ending on the reference date."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = pathlib.Path(tmp.name)
@@ -2593,6 +2293,7 @@ class ScanExceptionTests(unittest.TestCase):
         self.listed_hits = [f"{self.entry.path}:{line}: {FINDING_MESSAGE}" for line in (2, 3)]
 
     def test_colon_containing_sibling_path_is_not_exempted(self) -> None:
+        """A similarly prefixed path keeps its own finding."""
         other_path = f"{self.entry.path}:other.py"
         other_hits = findings(self.flagged_source, other_path)
         self.assertEqual(other_hits, [f"{other_path}:{line}: {FINDING_MESSAGE}" for line in (2, 3)])
@@ -2600,6 +2301,7 @@ class ScanExceptionTests(unittest.TestCase):
         self.assertEqual(apply_scan_exceptions(hits, (self.entry,), self.today), other_hits)
 
     def test_syntax_error_on_exact_path_is_not_exempted(self) -> None:
+        """An exception consumes only matching lint findings, never syntax errors."""
         self.exempted_file.write_text("def broken(:\n", encoding="utf-8")
         diagnostics, skipped = scan_paths(self.root, [self.entry.path])
         self.assertEqual(skipped, [])
@@ -2611,6 +2313,7 @@ class ScanExceptionTests(unittest.TestCase):
             apply_scan_exceptions(diagnostics, (self.entry,), self.today)
 
     def test_finding_on_unlisted_line_is_not_exempted(self) -> None:
+        """An additional finding on a different line remains."""
         self.exempted_file.write_text(self.flagged_source + 're.search(r"^z$", s)\n', encoding="utf-8")
         hits, skipped = scan_paths(self.root, [self.entry.path])
         self.assertEqual(skipped, [])
@@ -2627,12 +2330,22 @@ class ScanExceptionTests(unittest.TestCase):
         self.assertEqual(apply_scan_exceptions(hits, (self.entry,), self.today), duplicate)
 
     def test_all_listed_sites_are_exempted_on_expiry_date(self) -> None:
+        """The last day of the exception still consumes the listed findings."""
         hits, skipped = scan_paths(self.root, [self.entry.path])
         self.assertEqual(skipped, [])
         self.assertEqual(hits, self.listed_hits)
         self.assertEqual(apply_scan_exceptions(hits, (self.entry,), self.today), [])
 
+    def test_exception_does_not_consume_sites_before_entry(self) -> None:
+        """The three tracked findings remain on the day before the exception begins."""
+        entry, = TRACKED_SCAN_EXCEPTIONS
+        hits = [f"{entry.path}:{line}: {FINDING_MESSAGE}" for line in entry.sites]
+        self.assertEqual(len(hits), 3)
+        self.assertEqual(apply_scan_exceptions(hits, (entry,), datetime.date(2026, 12, 1)), hits)
+        self.assertEqual(apply_scan_exceptions(hits, (entry,), entry.entered), [])
+
     def test_exception_expired_yesterday_fails(self) -> None:
+        """An expired exception fails with its path, rule and expiry date."""
         yesterday = self.today - datetime.timedelta(days=1)
         expired = dataclasses.replace(self.entry, expires=yesterday)
         hits, skipped = scan_paths(self.root, [expired.path])
@@ -2644,6 +2357,7 @@ class ScanExceptionTests(unittest.TestCase):
         )
 
     def test_exception_fails_when_one_listed_site_is_missing(self) -> None:
+        """An active exception fails when it lists a missing finding."""
         self.exempted_file.write_text('import re\nre.search(r"^x$", s)\nre.fullmatch(r"y", s)\n', encoding="utf-8")
         hits, skipped = scan_paths(self.root, [self.entry.path])
         self.assertEqual(skipped, [])
@@ -2661,10 +2375,15 @@ class RepoTests(unittest.TestCase):
     def test_tracked_python_files_have_no_unanchored_dollar_match_or_search(self) -> None:
         """All tracked '*.py' files fit within MAX_FILE_BYTES and produce no unexempted findings."""
         self.maxDiff = None
-        assert_scan_clean(
-            self, ROOT, tracked_python_paths(), MAX_FILE_BYTES, exceptions=TRACKED_SCAN_EXCEPTIONS
-        )
+        with mock.patch.dict(globals(), {
+            "scan_paths": mock.Mock(side_effect=AssertionError("parent attempted to scan paths")),
+            "tracked_python_paths": mock.Mock(side_effect=AssertionError("parent attempted Git enumeration")),
+        }):
+            assert_scan_clean(self, ROOT, None, exceptions=TRACKED_SCAN_EXCEPTIONS)
 
 
 if __name__ == "__main__":
-    unittest.main()
+    if len(sys.argv) == 4 and sys.argv[1] == "--scan-worker":
+        scan_worker_main(pathlib.Path(sys.argv[2]), float(sys.argv[3]))
+    else:
+        unittest.main()
