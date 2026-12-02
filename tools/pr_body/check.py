@@ -10,10 +10,14 @@ command cannot check this repository because it requires a signed exit-0
 receipt that praetorctl gate run never mints without go.mod or Cargo.lock at
 the root. This allow-list check normalises CRLF and lone CR to LF, enforces a
 65536-byte UTF-8 and 2000-line bound, rejects empty bodies (R0), reads Markdown
-blocks relative to their list and quote containers, and hides fenced code and
-`<!-- ... -->` HTML comments while honouring paragraph-scoped inline code spans,
-keeping line numbers and flagging unclosed fences or unterminated comments,
-requires each template `## ` heading (indented zero to three spaces) once in
+blocks relative to their list and quote containers, hides fenced code and
+`<!-- ... -->` HTML comments while honouring paragraph-scoped inline code spans
+and absolute-URI autolinks, keeping line numbers and flagging unclosed fences
+or unterminated comments, refuses link reference definitions, raw HTML blocks
+and any unescaped inline `<` inside checklist entries outside code spans unless
+it opens a comment or absolute-URI autolink or is not followed by an ASCII
+letter, `/`, `?` or `!`, requires each template `## ` heading (indented zero to
+three spaces) once in
 order on visible lines (R1), requires non-blank prose under `## Description`
 (R2), requires every checklist entry (including indented and lazy continuation
 lines) derived from `- [ ] ` lines under `## Pre-Merge Verification Checklist`
@@ -62,6 +66,8 @@ FENCE_CLOSE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*\Z")
 TEMPLATE_ITEM_RE = re.compile(r"^\s*- \[ \](?: ([^\r\n]*))?\Z")
 TASK_CONTENT_RE = re.compile(r"\[( |x|X)\] ([^\r\n]+)\Z")
 ASCII_PUNCTUATION = frozenset(string.punctuation)
+URI_AUTOLINK_RE = re.compile(r"<[A-Za-z][A-Za-z0-9+.\-]{1,31}:[^\x00-\x20\x7f<>]*>")
+DISALLOWED_ANGLE_NEXT = frozenset(string.ascii_letters + "/?!")
 ASCII_WORD_CHARS = frozenset(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
 )
@@ -99,6 +105,7 @@ class _LineScan(NamedTuple):
     comment_line: int
     span_end: tuple[int, int] | None
     spans: list[tuple[CodeSpan, int]]
+    html: int = -1
 
 
 class _Container(NamedTuple):
@@ -470,12 +477,32 @@ def _close_code_span(
     return None
 
 
-def _next_special(line: str, pos: int, strip_comments: bool) -> int:
-    """Return the next index in `line[pos:]` of `\\`, `` ` `` or `<!--`, else `len(line)`."""
-    candidates = [idx for ch in ("\\", "`") if (idx := line.find(ch, pos)) >= 0]
-    if strip_comments and (idx := line.find("<!--", pos)) >= 0:
-        candidates.append(idx)
+def _next_special(line: str, pos: int) -> int:
+    """Return the next index in `line[pos:]` of `\\`, `` ` `` or `<`, else `len(line)`."""
+    candidates = [idx for ch in ("\\", "`", "<") if (idx := line.find(ch, pos)) >= 0]
     return min(candidates, default=len(line))
+
+
+def _consume_angle(
+    line: str, pos: int, strip_comments: bool
+) -> tuple[str, int, bool, bool]:
+    """Classify `<` at `line[pos]` against the checklist inline allow-list."""
+    if strip_comments and line.startswith("<!--", pos):
+        return "", pos + 4, True, False
+    match = URI_AUTOLINK_RE.match(line, pos)
+    if match is not None:
+        return match.group(0), match.end(), False, False
+    if line[pos + 1 : pos + 2] not in DISALLOWED_ANGLE_NEXT:
+        return "<", pos + 1, False, False
+    return "<", pos + 1, False, True
+
+
+def _close_inline_comment(line: str, pos: int, comment_line: int) -> tuple[int, int]:
+    """Advance past `-->` when inside an inline comment, or keep it open."""
+    if not comment_line:
+        return pos, 0
+    end = line.find("-->", pos)
+    return (len(line), comment_line) if end < 0 else (end + 3, 0)
 
 
 def _consume_backticks(
@@ -500,47 +527,43 @@ def _scan_line_inline(
     strip_comments: bool,
     para_end: int,
 ) -> _LineScan:
-    """Scan `lines[line_idx][pos:]` for escapes, code spans and HTML comments."""
+    """Scan `lines[line_idx][pos:]` for escapes, code spans, autolinks and HTML."""
     line = lines[line_idx]
     limit = len(line)
     parts: list[str] = []
     spans: list[tuple[CodeSpan, int]] = []
     visible = 0
+    html = -1
     for _ in range(limit + 1):
-        if pos >= limit:
-            break
-        if comment_line:
-            end = line.find("-->", pos)
-            if end < 0:
-                return _LineScan("".join(parts), comment_line, None, spans)
-            pos = end + 3
-            comment_line = 0
-            continue
-        stop = _next_special(line, pos, strip_comments)
+        pos, comment_line = _close_inline_comment(line, pos, comment_line)
+        stop = _next_special(line, pos)
         parts.append(line[pos:stop])
         visible += stop - pos
         pos = stop
         if pos >= limit:
             break
         if line[pos] == "\\":
-            step = 2 if pos + 1 < limit and line[pos + 1] in ASCII_PUNCTUATION else 1
+            step = 1 + (line[pos + 1 : pos + 2] in ASCII_PUNCTUATION)
             parts.append(line[pos : pos + step])
             pos += step
             visible += step
         elif line[pos] == "`":
-            chunk, pos, span_end, span = _consume_backticks(
-                lines, line_idx, pos, para_end
-            )
+            chunk, pos, span_end, span = _consume_backticks(lines, line_idx, pos, para_end)
             parts.append(chunk)
             if span is not None:
                 spans.append((span, visible))
             visible += len(chunk)
             if span_end is not None:
-                return _LineScan("".join(parts), 0, span_end, spans)
+                return _LineScan("".join(parts), 0, span_end, spans, html)
         else:
-            pos += 4
-            comment_line = line_idx + 1
-    return _LineScan("".join(parts), comment_line, None, spans)
+            chunk, pos, opened, refused = _consume_angle(line, pos, strip_comments)
+            if refused and html < 0:
+                html = stop
+            if opened:
+                comment_line = line_idx + 1
+            parts.append(chunk)
+            visible += len(chunk)
+    return _LineScan("".join(parts), comment_line, None, spans, html)
 
 
 def _paragraph_ends(blocks: list[_BlockLine]) -> list[int]:
@@ -585,6 +608,19 @@ def _literal_tail(
     return ""
 
 
+def _merge_findings(
+    findings: list[tuple[int, str]],
+    block_findings: list[tuple[int, str]],
+    inside_inline_comment: set[int],
+    comment_line: int,
+) -> list[str]:
+    """Combine inline and non-masked block findings in source line order."""
+    if comment_line:
+        findings.append((comment_line - 1, f"unterminated HTML comment at line {comment_line}"))
+    findings.extend(fault for fault in block_findings if fault[0] not in inside_inline_comment)
+    return [message for _, message in sorted(findings)]
+
+
 def _scan_visible(
     lines: list[str],
     inline: list[str],
@@ -615,6 +651,14 @@ def _scan_visible(
             start_col = span_end[1]
             span_end = None
         res = _scan_line_inline(inline, idx, start_col, comment_line, strip, ends[idx])
+        if strip and block.task is not None and res.html >= 0:
+            return _Document(
+                blocks,
+                [""] * len(lines),
+                {},
+                [f"unsupported checklist syntax at line {idx + 1}; use Markdown prose or a fenced block"],
+                True,
+            )
         prefix = " " * block.offset if comment_line else line[:block.offset + start_col]
         plain.append(prefix + res.text)
         if comment_line and not res.comment_line and idx > ends[comment_line - 1]:
@@ -622,10 +666,8 @@ def _scan_visible(
         comment_line = res.comment_line
         span_end = res.span_end
         spans[idx] = [(span, start_col + col) for span, col in res.spans]
-    if comment_line:
-        findings.append((comment_line - 1, f"unterminated HTML comment at line {comment_line}"))
-    findings.extend(fault for fault in block_findings if fault[0] not in inside_inline_comment)
-    return _Document(blocks, plain, spans, [message for _, message in sorted(findings)], False)
+    merged = _merge_findings(findings, block_findings, inside_inline_comment, comment_line)
+    return _Document(blocks, plain, spans, merged, False)
 
 
 def _scan_document(lines: list[str], *, strip: bool) -> _Document:

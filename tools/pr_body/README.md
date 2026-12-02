@@ -62,10 +62,10 @@ Body findings exit with code `1`:
     A list marker interrupts a paragraph within the same containers when it
     has content and is a bullet or an ordered marker numbered 1. A list
     marker outside the paragraph's containers starts a new item. Within a
-    matched code span, `<!--` is literal text. The first matched code span or
-    comment opener takes precedence. Code spans convert line endings to spaces
-    and strip a single space from both ends when surrounded by spaces and
-    containing a non-space character.
+    matched code span, `<!--` is literal text. The first matched code span,
+    absolute-URI autolink, or comment opener takes precedence. Code spans
+    convert line endings to spaces and strip a single space from both ends
+    when surrounded by spaces and containing a non-space character.
 - Markdown nested more than 32 list item or block quote levels deep. Reduce the
   nesting at the reported line.
 - Any `## ` heading (indented zero to three spaces; four spaces are not a
@@ -97,8 +97,15 @@ Body findings exit with code `1`:
     starts four or more columns past its container's content column and
     cannot interrupt an open paragraph.
   - Link reference definitions and raw HTML blocks other than comments
-    trigger a syntax finding inside an entry. Use ordinary Markdown prose
-    or an explicit fenced example at the reported line.
+    trigger a syntax finding inside an entry. Outside code spans, an unescaped
+    `<` inside an entry must open an HTML comment, open an absolute-URI
+    autolink such as `<https://example.com/run/1>` (CommonMark 0.31.2
+    section 6.5; backticks and backslashes inside the URI stay literal), or be
+    followed by end of line or a character other than an ASCII letter, `/`,
+    `?`, or `!` (CommonMark 0.31.2 section 6.6). Inline tags such as `<br>` or
+    `<span>`, other raw HTML, and email autolinks trigger the same finding;
+    write `\<` for a literal `<`, or use ordinary Markdown prose or an
+    explicit fenced block at the reported line.
 - Any head-bound (`make verify-all`) checklist entry whose stripped text names
   a stale commit reference not matching a 7-to-40 hex prefix of the head commit
   (any 7-to-40 hex token in either case between alphanumeric boundaries

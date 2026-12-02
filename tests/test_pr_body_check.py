@@ -158,6 +158,11 @@ def verify_item_findings(item0: str) -> list[str]:
     return body_findings(make_body(items=items))
 
 
+def refused_syntax(line: int) -> str:
+    """Return the checklist refusal finding for 1-based `line`."""
+    return f"unsupported checklist syntax at line {line}; use Markdown prose or a fenced block"
+
+
 class Positive(unittest.TestCase):
     """Valid pull request bodies pass through CLI and event modes."""
 
@@ -412,6 +417,48 @@ class Positive(unittest.TestCase):
                     verify_item_findings(f"{VERIFY_LINE}{suffix}rc 0 at deadbee"),
                     [DEADBEE_FINDING],
                 )
+
+    def test_checklist_inline_allow_list_angles_and_autolinks_pass(self) -> None:
+        """Allowed `<` forms, URI autolinks (out-ranking backticks) and Description HTML pass."""
+        item = f"{VERIFY_LINE} rc 0 at {HEAD[:7]}"
+        scheme32 = "a" + "b0+-." * 6 + "z"
+        self.assertEqual(len(scheme32), 32)
+        allowed = (
+            " <= 60",
+            " < x",
+            " <3",
+            " <",
+            " `<br>`",
+            " <!-- <span> -->",
+            " <https://ci.example/run/1>",
+            " <ab:x>",
+            f" <{scheme32}:x>",
+            " <ab:é>",
+            " <ab:`> <!-- deadbee --> `",
+        )
+        for suffix in allowed:
+            with self.subTest(suffix=suffix):
+                self.assertEqual(verify_item_findings(item + suffix), [])
+        self.assertEqual(
+            verify_item_findings(f"{item} <https://x.y/run> deadbee"),
+            [DEADBEE_FINDING],
+        )
+        copilot = '<span title="<!--">old run at deadbee</span><span title="-->"></span>'
+        self.assertEqual(body_findings(make_body(description=f"<br>{copilot}")), [])
+        self.assertEqual(pr_body.scan_code_spans("<ab:`x`> `y`"), [(9, "y")])
+
+    def test_escaped_angle_keeps_text_visible_and_opens_real_comment(self) -> None:
+        r"""Escaping `\<` keeps `span title="` visible, so `<!--` opens an unclosed comment hiding later items."""
+        item = f"{VERIFY_LINE} rc 0 at {HEAD[:7]}"
+        _, tpl_items = pr_body.parse_template(pr_body.DEFAULT_TEMPLATE)
+        expected = [
+            "unterminated HTML comment at line 10",
+            *(f"checklist item {it.stem} is missing" for it in tpl_items[1:]),
+        ]
+        self.assertEqual(
+            verify_item_findings(rf'{item} \<span title="<!--">x</span>'),
+            expected,
+        )
 
 
 class Negative(unittest.TestCase):
@@ -911,6 +958,41 @@ class Negative(unittest.TestCase):
                     [NO_COMMIT_FINDING],
                 )
 
+    def test_checklist_refuses_inline_html_and_disallowed_angles(self) -> None:
+        """Checklist entries refuse inline tags, declarations, PIs, CDATA, email links and bad URI schemes."""
+        item = f"{VERIFY_LINE} rc 0 at {HEAD[:7]}"
+        copilot = '<span title="<!--">old run at deadbee</span><span title="-->"></span>'
+        suffixes = (
+            f" {copilot}",
+            " <br> ok",
+            " </span> ok",
+            ' <span\n  title="<!--">x</span>',
+            " <?php x ?>",
+            " <!DOCTYPE x>",
+            " <![CDATA[x]]>",
+            " <a@b.co>",
+            " <ab:c d>",
+            " <a:b>",
+            f" <{'a' * 33}:b>",
+            " ` <span>x",
+        )
+        for suffix in suffixes:
+            with self.subTest(suffix=suffix):
+                self.assertEqual(verify_item_findings(item + suffix), [refused_syntax(10)])
+
+    def test_checklist_refuses_inline_html_on_continuations_and_subitems(self) -> None:
+        """Inline HTML on a non-verify continuation line or inside a nested task sub-item is refused at its line."""
+        with self.subTest(case="non_verify_continuation"):
+            items = default_items()
+            items[1] = f"{items[1]}\n  checked with <span>tag</span>"
+            self.assertEqual(body_findings(make_body(items=items)), [refused_syntax(12)])
+        with self.subTest(case="nested_task_subitem"):
+            item = f"{VERIFY_LINE} rc 0 at {HEAD[:7]}"
+            self.assertEqual(
+                verify_item_findings(f"{item}\n  - [x] sub-item with <span>tag</span>"),
+                [refused_syntax(11)],
+            )
+
 
 class Boundary(unittest.TestCase):
     """Exact token lengths, input size caps, CLI errors and bad templates."""
@@ -1284,6 +1366,34 @@ class Boundary(unittest.TestCase):
         self.assertEqual(
             body_findings(comment_para),
             [f"unterminated HTML comment at line {comment_line}"],
+        )
+
+    def test_checklist_inline_angle_and_autolink_scheme_boundaries(self) -> None:
+        """Verify 1/2/32/33 scheme lengths, trailing `<`, `</`, `<! `, control bytes and first-line reporting."""
+        item = f"{VERIFY_LINE} rc 0 at {HEAD[:7]}"
+        scheme32 = "a" + "b0+-." * 6 + "z"
+        scheme_cases = (
+            ("a", [refused_syntax(10)]),
+            ("ab", []),
+            (scheme32, []),
+            ("a" * 33, [refused_syntax(10)]),
+        )
+        for scheme, expected in scheme_cases:
+            with self.subTest(scheme_len=len(scheme)):
+                self.assertEqual(verify_item_findings(f"{item} <{scheme}:x>"), expected)
+        for ok_tail in (" <", " <\n  ok"):
+            with self.subTest(ok_tail=ok_tail):
+                self.assertEqual(verify_item_findings(item + ok_tail), [])
+        for bad_tail in (" </", " </3", " <! ", " <! x", " <ab:x\x1f>", " <ab:x\x7f>"):
+            with self.subTest(bad_tail=bad_tail):
+                self.assertEqual(verify_item_findings(item + bad_tail), [refused_syntax(10)])
+        items = default_items()
+        items[1] = f"{items[1]} <br>"
+        items[3] = f"{items[3]} <span>x</span>"
+        self.assertEqual(body_findings(make_body(items=items)), [refused_syntax(11)])
+        self.assertEqual(
+            verify_item_findings(f"{item}\n  first <br>\n  second <span>x</span>"),
+            [refused_syntax(11)],
         )
 
 
