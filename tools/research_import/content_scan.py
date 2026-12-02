@@ -171,8 +171,8 @@ AT = r"(?:@|\\u0040)"
 LABEL = rf"(?:[^\W_]|[{MARK}{FORMAT}-])+"
 TLD = rf"(?:xn--[A-Za-z0-9-]+|(?:[^\W\d_][{MARK}{FORMAT}]*){{2,}})"
 NAME = r"[A-Za-z_]\w*(?:\s*<\s*[A-Za-z_]\w*\s*>)?"
-STMT_START = (r"(?:^[ \t\f\v]*|(?<![\w.:])(?:do|then|else|repeat|end)[ \t\f\v]+|;[ \t\f\v]*"
-              r"|(?<=[\d)\]}\"'])[ \t\f\v]+)")
+STMT_START = (r"(?:^[ \t\f\x0b]*|(?<![\w.:])(?:do|then|else|repeat|end)[ \t\f\x0b]+|;[ \t\f\x0b]*"
+              r"|(?<=[\d)\]}\"'])[ \t\f\x0b]+)")
 BRACE_BODY = r"(?![^\n]{0,400}\)\s{0,40}(?::[^\n{]{0,200})?\{)"
 LUA_SHARED = (r"(?:`{3,}|~{3,})[ \t]*(?i:lua)\b"
               rf"|{STMT_START}(?:local\s+)?function\s+[A-Za-z_][\w.:]*\s*\({BRACE_BODY}"
