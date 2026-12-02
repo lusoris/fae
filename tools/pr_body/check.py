@@ -9,16 +9,18 @@ review warnings and leave reviewers with stale claims; Praetor's validate-pr
 command cannot check this repository because it requires a signed exit-0
 receipt that praetorctl gate run never mints without go.mod or Cargo.lock at
 the root. This allow-list check normalises CRLF and lone CR to LF, enforces a
-65536-byte UTF-8 and 2000-line bound, rejects empty bodies (R0), ignores lines
-inside ``` or ~~~ code fences and flags unclosed fences, requires each template
-`## ` heading once in order outside fences (R1), requires non-blank prose under
-the first template heading after stripping HTML comments (R2), requires every
+65536-byte UTF-8 and 2000-line bound, rejects empty bodies (R0), strips ``` and
+~~~ code fences and `<!-- ... -->` HTML comments together in one pass while
+keeping line numbers and flagging unclosed fences or unterminated comments,
+requires each template `## ` heading once in order on visible lines (R1),
+requires non-blank prose under the first template heading (R2), requires every
 checklist item derived from `- [ ] ` lines under `## Pre-Merge Verification
 Checklist` in the template (matched by leading stem, case-folded after
 collapsing whitespace) to be ticked or marked `n/a: <reason>` (R3), and
 requires every ticked line of the head-bound (`make verify-all`) checklist item
 to name a 7-to-40 lowercase hex prefix of the 40-hex head commit with no stale
-hex commit token (R4).
+commit reference — any hex token with `a`-`f` or a 7-to-40 digit token in an
+explicit commit position (R4).
 """
 
 from __future__ import annotations
@@ -43,12 +45,19 @@ MAX_EVENT_BYTES = 16 * 1024 * 1024
 
 HEAD_RE = re.compile(r"[0-9a-f]{40}")
 FENCE_OPEN_RE = re.compile(r"^ *(`{3,}|~{3,})(.*)\Z")
-HTML_COMMENT_RE = re.compile(r"<!--(?:.*?-->|.*\Z)", re.DOTALL)
+INLINE_CODE_SPAN_RE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 TEMPLATE_ITEM_RE = re.compile(r"^\s*- \[ \](?: ([^\r\n]*))?\Z")
 CHECKLIST_LINE_RE = re.compile(r"^\s*[-*] \[( |x|X)\] ([^\r\n]+)\Z")
 NA_REASON_RE = re.compile(r"(?<![A-Za-z0-9])n/a:\s*\S", re.IGNORECASE)
 HEX_TOKEN_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
 HEX_LETTERS = frozenset("abcdef")
+# A 7-40 digit token counts as a commit reference only in an explicit commit
+# position: directly after at, @, commit, head, or sha (case-insensitive,
+# optional colon) or alone inside backticks; other digit runs stay ignored.
+DIGIT_COMMIT_LABEL_RE = re.compile(
+    r"(?:\b(?i:at|commit|head|sha)(?:\s+(?::\s*)?|:\s*)|(?<!@)@\s*(?::\s*)?)([0-9]{7,40})\b"
+)
+DIGIT_COMMIT_TOKEN_RE = re.compile(r"[0-9]{7,40}")
 
 
 class ChecklistItem(NamedTuple):
@@ -109,29 +118,69 @@ def check_r0_input(raw_body: str) -> tuple[list[str], list[str]]:
     return lines, []
 
 
-def strip_fences(lines: list[str]) -> tuple[list[str], list[str]]:
-    """Remove ``` and ~~~ fenced code blocks and report any unclosed fence."""
+def _strip_line_comments(
+    line: str, line_no: int, comment_line: int
+) -> tuple[str, int]:
+    """Strip HTML comments from one non-fenced line, tracking open comment line."""
+    parts: list[str] = []
+    pos = 0
+    limit = len(line)
+    for _ in range(limit + 1):
+        if pos >= limit:
+            break
+        if comment_line:
+            end = line.find("-->", pos)
+            if end < 0:
+                return "".join(parts), comment_line
+            pos = end + 3
+            comment_line = 0
+            continue
+        open_idx = line.find("<!--", pos)
+        if open_idx < 0:
+            parts.append(line[pos:])
+            break
+        if "`" in line[pos:open_idx]:
+            code_match = INLINE_CODE_SPAN_RE.search(line, pos)
+            if code_match is not None and code_match.start() < open_idx:
+                parts.append(line[pos : code_match.end()])
+                pos = code_match.end()
+                continue
+        parts.append(line[pos:open_idx])
+        pos = open_idx + 4
+        comment_line = line_no
+    return "".join(parts), comment_line
+
+
+def strip_fences_and_comments(lines: list[str]) -> tuple[list[str], list[str]]:
+    """Strip fenced code blocks and HTML comments in one pass, keeping line count."""
     plain: list[str] = []
     open_char = ""
     open_len = 0
     open_line = 0
+    comment_line = 0
     for line_no, line in enumerate(lines, start=1):
-        if not open_char:
-            match = FENCE_OPEN_RE.match(line)
-            if match and not (match.group(1)[0] == "`" and "`" in match.group(2)):
-                open_char = match.group(1)[0]
-                open_len = len(match.group(1))
-                open_line = line_no
-            else:
-                plain.append(line)
-        else:
+        if open_char:
             stripped = line.strip(" ")
             if len(stripped) >= open_len and stripped == open_char * len(stripped):
                 open_char = ""
                 open_len = 0
                 open_line = 0
+            plain.append("")
+            continue
+        if not comment_line:
+            match = FENCE_OPEN_RE.match(line)
+            if match and not (match.group(1)[0] == "`" and "`" in match.group(2)):
+                open_char = match.group(1)[0]
+                open_len = len(match.group(1))
+                open_line = line_no
+                plain.append("")
+                continue
+        cleaned, comment_line = _strip_line_comments(line, line_no, comment_line)
+        plain.append(cleaned)
     if open_char:
         return plain, [f"unclosed code fence opened on line {open_line}"]
+    if comment_line:
+        return plain, [f"unterminated HTML comment at line {comment_line}"]
     return plain, []
 
 
@@ -207,9 +256,9 @@ def parse_template(
     lines = split_lines_lf(raw.replace("\r\n", "\n").replace("\r", "\n"))
     if len(lines) > MAX_BODY_LINES:
         raise InputError(f"{path}: exceeds {MAX_BODY_LINES} lines")
-    plain, fence_findings = strip_fences(lines)
-    if fence_findings:
-        raise InputError(f"{path}: {fence_findings[0]}")
+    plain, syntax_findings = strip_fences_and_comments(lines)
+    if syntax_findings:
+        raise InputError(f"{path}: {syntax_findings[0]}")
     headings = [line[3:].rstrip(" ") for line in plain if line.startswith("## ")]
     if any(not h for h in headings) or len(headings) < 2:
         raise InputError(f"{path}: template lacks required ## headings")
@@ -223,7 +272,7 @@ def parse_template(
 
 
 def check_r1_headings(plain_lines: list[str], expected: tuple[str, ...]) -> list[str]:
-    """R1: each template `## ` heading occurs once outside fences, in order."""
+    """R1: each template `## ` heading occurs once in order outside fences and comments."""
     seen = [line[3:].rstrip(" ") for line in plain_lines if line.startswith("## ")]
     positions: dict[str, list[int]] = {heading: [] for heading in expected}
     for index, heading in enumerate(seen):
@@ -246,12 +295,11 @@ def check_r1_headings(plain_lines: list[str], expected: tuple[str, ...]) -> list
 
 
 def check_r2_description(plain_lines: list[str], first_heading: str) -> list[str]:
-    """R2: first template section holds non-blank text outside HTML comments."""
+    """R2: first template section holds non-blank text outside fences and comments."""
     section = section_lines(plain_lines, first_heading)
     if section is None:
         return []
-    cleaned = HTML_COMMENT_RE.sub("", "\n".join(section))
-    if not cleaned.strip():
+    if not any(line.strip() for line in section):
         return ["Description section holds no text"]
     return []
 
@@ -295,10 +343,27 @@ def check_r3_checklist(
     return findings
 
 
+def commit_tokens(text: str) -> list[str]:
+    """Return commit reference tokens in appearance order from a checklist line."""
+    positioned: list[tuple[int, str]] = [
+        (match.start(), match.group(0))
+        for match in HEX_TOKEN_RE.finditer(text)
+        if HEX_LETTERS.intersection(match.group(0))
+    ]
+    for match in DIGIT_COMMIT_LABEL_RE.finditer(text):
+        positioned.append((match.start(1), match.group(1)))
+    for match in INLINE_CODE_SPAN_RE.finditer(text):
+        inner = match.group(2)
+        if DIGIT_COMMIT_TOKEN_RE.fullmatch(inner) is not None:
+            positioned.append((match.start(2), inner))
+    positioned.sort(key=lambda pair: pair[0])
+    return list(dict.fromkeys(tok for _, tok in positioned))
+
+
 def check_r4_head(
     plain_lines: list[str], head: str, items: tuple[ChecklistItem, ...]
 ) -> list[str]:
-    """R4: ticked lines of the head-bound item name a head prefix and no stale sha."""
+    """R4: ticked lines of the head-bound item name a head prefix and no stale commit ref."""
     grouped = group_checklist(plain_lines, items)
     findings: list[str] = []
     for item in items:
@@ -307,15 +372,9 @@ def check_r4_head(
         for mark, text in grouped[item.stem]:
             if mark not in ("x", "X"):
                 continue
-            tokens = HEX_TOKEN_RE.findall(text)
+            tokens = commit_tokens(text)
             has_head = any(head.startswith(tok) for tok in tokens)
-            stale = list(
-                dict.fromkeys(
-                    tok
-                    for tok in tokens
-                    if not head.startswith(tok) and bool(HEX_LETTERS.intersection(tok))
-                )
-            )
+            stale = [tok for tok in tokens if not head.startswith(tok)]
             for tok in stale:
                 findings.append(
                     f"{VERIFY_ALL_KEY} line names {tok}, but the head is {head[:12]}; "
@@ -335,14 +394,14 @@ def check_body(
     headings: tuple[str, ...],
     items: tuple[ChecklistItem, ...],
 ) -> list[str]:
-    """Run R0, fence stripping, and R1-R4 against raw_body and head."""
+    """Run R0, fence and HTML comment stripping, and R1-R4 against raw_body and head."""
     if HEAD_RE.fullmatch(head) is None:
         raise InputError("head must be exactly 40 lowercase hex characters")
     lines, r0_findings = check_r0_input(raw_body)
     if r0_findings:
         return r0_findings
-    plain, fence_findings = strip_fences(lines)
-    findings = list(fence_findings)
+    plain, syntax_findings = strip_fences_and_comments(lines)
+    findings = list(syntax_findings)
     findings.extend(check_r1_headings(plain, headings))
     findings.extend(check_r2_description(plain, headings[0]))
     findings.extend(check_r3_checklist(plain, items))

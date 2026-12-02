@@ -185,6 +185,37 @@ class Positive(unittest.TestCase):
         code, _, err = run_body(body)
         self.assertEqual(code, 0, err)
 
+    def test_head_with_counts_dates_and_run_id_passes(self) -> None:
+        """A verify-all line naming the head with test/file counts, dates and a run ID passes."""
+        suffix = (
+            f" (rc 0 at {HEAD[:7]}: 114 tests OK, reuse lint 242 of 242 files, "
+            "20261202, run 1234567890)"
+        )
+        code, _, err = run_body(make_body(items=default_items(suffix)))
+        self.assertEqual(code, 0, err)
+        digit_head = "12345670" * 5
+        for digit_suffix in (" (rc 0 at 12345670, 114 tests OK, run 9876543210)", " (`12345670`)"):
+            with self.subTest(digit_suffix=digit_suffix):
+                code_d, _, err_d = run_body(
+                    make_body(items=default_items(digit_suffix)), head=digit_head
+                )
+                self.assertEqual(code_d, 0, err_d)
+
+    def test_commented_internal_notes_heading_in_description_passes(self) -> None:
+        """A commented ## Internal notes heading before visible Description prose passes."""
+        body = make_body(description="<!--\n## Internal notes\n-->\nReal text.")
+        code, _, err = run_body(body)
+        self.assertEqual(code, 0, err)
+
+    def test_template_placeholder_comment_with_real_text_passes(self) -> None:
+        """The template's own <!-- Summarize ... --> placeholder plus real text passes."""
+        placeholder = "<!-- Summarize the changes and their architectural rationale. -->"
+        self.assertIn(placeholder, pr_body.DEFAULT_TEMPLATE.read_text(encoding="utf-8"))
+        body = make_body(description="Strip HTML comments once before R1-R4.")
+        self.assertIn(placeholder, body)
+        code, _, err = run_body(body)
+        self.assertEqual(code, 0, err)
+
 
 class Negative(unittest.TestCase):
     """Bodies missing sections, items or current head verification fail with exit 1."""
@@ -377,9 +408,152 @@ class Negative(unittest.TestCase):
         for line in out_lines:
             self.assertTrue(line.startswith("::error title=PR body::"), line)
 
+    def test_stale_digit_commit_in_commit_position_fails(self) -> None:
+        """A 7-40 digit token after at/@/commit/head/sha alongside current head fails naming it."""
+        suffixes = (
+            f" rc 0 at 1234567 (current head {HEAD[:7]})",
+            f" (at: 1234567, head {HEAD[:7]})",
+            f" (@1234567, head {HEAD[:7]})",
+            f" (@: 1234567, head {HEAD[:7]})",
+            f" (commit 1234567, head {HEAD[:7]})",
+            f" (HEAD: 1234567, current {HEAD[:7]})",
+            f" (SHA:1234567, current {HEAD[:7]})",
+        )
+        for suffix in suffixes:
+            with self.subTest(suffix=suffix):
+                code, _, err = run_body(make_body(items=default_items(suffix)))
+                self.assertEqual(code, 1)
+                self.assertIn(
+                    f"make verify-all line names 1234567, but the head is {HEAD[:12]}",
+                    err,
+                )
+
+    def test_stale_digit_commit_in_backticks_alone_fails(self) -> None:
+        """A backticked 7-40 digit token alone on verify-all fails naming 1234567."""
+        for suffix in (" `1234567`", " (`1234567`)", " ``1234567``"):
+            with self.subTest(suffix=suffix):
+                code, _, err = run_body(make_body(items=default_items(suffix)))
+                self.assertEqual(code, 1)
+                self.assertIn(
+                    f"make verify-all line names 1234567, but the head is {HEAD[:12]}",
+                    err,
+                )
+        digit_head = "12345670" * 5
+        code_run, _, err_run = run_body(
+            make_body(items=default_items(" (exit 0, run 12345670)")),
+            head=digit_head,
+        )
+        self.assertEqual(code_run, 1)
+        self.assertIn("names no commit", err_run)
+
+    def test_hidden_description_section_inside_comment_fails(self) -> None:
+        """Wrapping the Description heading and prose inside an HTML comment fails."""
+        checklist = "\n".join(default_items())
+        body = (
+            "# Pull Request\n\n"
+            "<!--\n## Description\n\nCommented-out summary.\n-->\n\n"
+            f"## Pre-Merge Verification Checklist\n\n{checklist}\n"
+        )
+        code, _, err = run_body(body)
+        self.assertEqual(code, 1)
+        self.assertIn("heading ## Description is missing", err)
+
+    def test_fully_commented_checklist_fails(self) -> None:
+        """Wrapping the checklist section or its items inside an HTML comment fails."""
+        _, items = pr_body.parse_template(pr_body.DEFAULT_TEMPLATE)
+        checklist = "\n".join(default_items())
+        whole_commented = (
+            "# Pull Request\n\n## Description\n\nVisible prose.\n\n"
+            f"<!--\n## Pre-Merge Verification Checklist\n\n{checklist}\n-->\n"
+        )
+        items_commented = make_body(items=[f"<!--\n{checklist}\n-->"])
+        for label, body, missing_heading in (
+            ("whole", whole_commented, True),
+            ("items", items_commented, False),
+        ):
+            with self.subTest(case=label):
+                code, _, err = run_body(body)
+                self.assertEqual(code, 1)
+                if missing_heading:
+                    self.assertIn(
+                        "heading ## Pre-Merge Verification Checklist is missing", err
+                    )
+                for item in items:
+                    self.assertIn(f"checklist item {item.stem} is missing", err)
+
+    def test_unterminated_html_comment_fails_with_line_number(self) -> None:
+        """An unterminated HTML comment fails naming its 1-based line and hides later lines."""
+        valid = make_body()
+        trailing_line = len(valid.splitlines()) + 2
+        code, _, err = run_body(valid + "\n<!-- trailing unclosed comment\n")
+        self.assertEqual(code, 1)
+        self.assertIn(f"unterminated HTML comment at line {trailing_line}", err)
+        prefix = (
+            "# Pull Request\n\n## Description\n\n<!--\nearlier\ncomment\n-->\n"
+            "Visible text.\n\n"
+        )
+        mid_line = len(prefix.splitlines()) + 1
+        checklist = "\n".join(default_items())
+        mid_body = f"{prefix}<!-- unclosed\n## Pre-Merge Verification Checklist\n\n{checklist}\n"
+        code_mid, _, err_mid = run_body(mid_body)
+        self.assertEqual(code_mid, 1)
+        self.assertIn(f"unterminated HTML comment at line {mid_line}", err_mid)
+        self.assertIn("heading ## Pre-Merge Verification Checklist is missing", err_mid)
+
 
 class Boundary(unittest.TestCase):
     """Exact token lengths, input size caps, CLI errors and bad templates."""
+
+    def test_digit_commit_token_length_boundaries(self) -> None:
+        """A 6-digit token after `at` is not a commit and a 41-digit run stays ignored."""
+        code_6_only, _, err_6_only = run_body(
+            make_body(items=default_items(" (rc 0 at 123456)"))
+        )
+        self.assertEqual(code_6_only, 1)
+        self.assertIn("names no commit", err_6_only)
+        d41 = "1" * 41
+        code_41_only, _, err_41_only = run_body(
+            make_body(items=default_items(f" (rc 0 at {d41})"))
+        )
+        self.assertEqual(code_41_only, 1)
+        self.assertIn("names no commit", err_41_only)
+        ignored_with_head = (
+            f" (rc 0 at 123456, head {HEAD[:7]})",
+            f" (rc 0 at {HEAD[:7]}, {d41})",
+            f" (rc 0 at {d41}, head {HEAD[:7]})",
+            f" (`{d41}`, head {HEAD[:7]})",
+            f" (format: 1234567, sha256:1234567, `cmd` 1234567 `ok`, at {HEAD[:7]})",
+        )
+        for suffix in ignored_with_head:
+            with self.subTest(suffix=suffix):
+                code, _, err = run_body(make_body(items=default_items(suffix)))
+                self.assertEqual(code, 0, err)
+        for in_range in ("1" * 7, "9" * 40):
+            with self.subTest(length=len(in_range)):
+                code_bad, _, err_bad = run_body(
+                    make_body(items=default_items(f" (rc 0 at {in_range}, head {HEAD[:7]})"))
+                )
+                self.assertEqual(code_bad, 1)
+                self.assertIn(f"names {in_range}", err_bad)
+
+    def test_fence_and_comment_coordination_boundaries(self) -> None:
+        """Fenced <!-- leaves later sections visible; commented fence marker does not swallow them."""
+        for fence in ("```", "~~~"):
+            with self.subTest(fenced_comment=fence):
+                desc = (
+                    "Visible summary mentioning `<!--` inline.\n\n"
+                    f"{fence}html\n<!-- unclosed comment inside fence\n"
+                    f"## Pre-Merge Verification Checklist\n{fence}"
+                )
+                code, _, err = run_body(make_body(description=desc))
+                self.assertEqual(code, 0, err)
+            with self.subTest(commented_fence=fence):
+                desc_cf = (
+                    f"<!--\n{fence}markdown\nunclosed fence in comment\n-->\n"
+                    "Visible prose after comment."
+                )
+                code_cf, _, err_cf = run_body(make_body(description=desc_cf))
+                self.assertEqual(code_cf, 0, err_cf)
 
     def test_head_token_length_boundaries(self) -> None:
         """6 hex chars and 41 hex chars fail to bind; 7 hex chars and all 40 bind."""
@@ -468,13 +642,14 @@ class Boundary(unittest.TestCase):
                     self.assertTrue(err.startswith("pr-body: "), err)
 
     def test_bad_templates_exit_2(self) -> None:
-        """A template missing, repeating or misordering ## headings or holding an open fence exits 2."""
+        """A template missing/repeating/misordering ## headings or holding an unclosed fence/comment exits 2."""
         real = pr_body.DEFAULT_TEMPLATE.read_text(encoding="utf-8")
         bad_templates = (
             "# Pull Request\nNo level-two headings here.\n",
             real + "\n## Description\n",
             f"## Pre-Merge Verification Checklist\n\n- [ ] Check: `{pr_body.VERIFY_ALL_KEY}`\n\n## Description\n",
             real + "\n```python\nx = 1\n",
+            real + "\n<!-- unclosed\n",
         )
         with tempfile.TemporaryDirectory() as tmp:
             tpl = pathlib.Path(tmp) / "template.md"

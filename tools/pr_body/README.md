@@ -31,7 +31,8 @@ Input and usage errors exit with code `2`:
   not 40 lowercase hex characters.
 - A body above 65,536 UTF-8 bytes or 2,000 lines after normalising CRLF and
   lone CR to LF.
-- A template missing or repeating `## ` headings, lacking
+- A template holding an unclosed code fence or unterminated HTML comment,
+  missing or repeating `## ` headings, lacking
   `## Pre-Merge Verification Checklist` after the description heading, or having
   `- [ ] ` checklist items with an empty stem, a repeated or case-folded-prefix
   stem, or other than one `make verify-all` item.
@@ -39,24 +40,31 @@ Input and usage errors exit with code `2`:
 Body findings exit with code `1`:
 
 - An empty or whitespace-only body.
-- An unclosed ``` or ~~~ code fence. Lines inside a code fence never count
+- An unclosed ``` or ~~~ code fence, or an unterminated HTML comment (`<!--`
+  without `-->`). Code fences and HTML comments are stripped together in one
+  pass, so neither opens inside the other and lines inside either never count
   toward headings, description text, checklist items, or head binding.
 - Any `## ` heading from the template (`Description`,
   `Pre-Merge Verification Checklist`) missing, repeated, or out of order
-  outside code fences. Extra `## ` headings between or after them are allowed.
-- A `## Description` section with no non-blank text left after removing HTML
-  comments (`<!-- ... -->`).
+  outside code fences and HTML comments. Extra `## ` headings between or after
+  them are allowed, and commented-out `## ` headings are ignored.
+- A `## Description` section with no non-blank text left outside code fences
+  and HTML comments (`<!-- ... -->`), after commented `## ` subheadings inside
+  it are stripped.
 - Any checklist item from the template's `- [ ] ` lines (named by its stem up to
   the first `:` or ` (`, matched at the start of the body's checklist item text
-  case-folded after collapsing whitespace) missing under
-  `## Pre-Merge Verification Checklist`, or left unticked without
-  `n/a: <reason>`. Keep the template's item text at the start of the line
-  and write details or the reason after it, for example
-  `- [ ] 3D Tests included: n/a: no public API changed`; a reworded item
-  counts as missing.
-- A ticked line of the head-bound (`make verify-all`) checklist item that names
-  no 7-to-40 lowercase hex prefix of the head commit, or that names another hex
-  commit token not matching the head.
+  case-folded after collapsing whitespace) missing outside code fences and HTML
+  comments under `## Pre-Merge Verification Checklist`, or left unticked
+  without `n/a: <reason>`. Keep the template's item text at the start of the
+  line and write details or the reason after it, for example
+  `- [ ] 3D Tests included: n/a: no public API changed`; a reworded or
+  commented-out item counts as missing.
+- A ticked line of the head-bound (`make verify-all`) checklist item outside
+  HTML comments that names no commit reference matching a 7-to-40 lowercase hex
+  prefix of the head commit, or that names another commit reference not
+  matching the head (any 7-to-40 lowercase hex token containing `a`-`f`, or a
+  7-to-40 digit token directly after `at`, `@`, `commit`, `head`, or `sha` with
+  an optional colon or alone in backticks; other digit runs stay ignored).
 
 ## Workflow
 
