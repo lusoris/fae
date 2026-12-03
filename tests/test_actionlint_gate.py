@@ -15,6 +15,7 @@ import tempfile
 import unittest
 import urllib.error
 import zipfile
+from functools import partial
 from unittest import mock
 
 try:
@@ -88,6 +89,56 @@ def _seed_archive_cache(source: pathlib.Path, target: pathlib.Path) -> None:
         )
     if archive:
         target.write_bytes(archive)
+
+
+class _VirtualCacheWorkers:
+    """Run cache workers inline or hold one callback until the test replays it."""
+
+    def __init__(self, case: unittest.TestCase, *, defer: int = 0, finish_at_deadline: bool = False) -> None:
+        """Install a virtual clock and intercept thread starts and blocking waits."""
+        self.deadline = 0.25
+        self.now = 0.0
+        self.started = 0
+        self.defer = defer
+        self.finish_at_deadline = finish_at_deadline
+        self.pending = None
+        slot = gate.threading.BoundedSemaphore(1)
+        self.try_acquire = slot.acquire
+        self.acquire = case.enterContext(mock.patch.object(slot, "acquire", side_effect=self._acquire))
+        case.enterContext(mock.patch.object(gate, "_CACHE_SLOT", slot))
+        case.enterContext(mock.patch.object(gate, "CACHE_DEADLINE_S", self.deadline))
+        case.enterContext(mock.patch.object(gate, "monotonic", side_effect=lambda: self.now))
+        case.enterContext(mock.patch.object(gate.threading, "Thread", side_effect=self._thread))
+        self.wait = case.enterContext(mock.patch.object(gate.threading.Condition, "wait", side_effect=self._wait))
+
+    def _acquire(self, *, timeout: float) -> bool:
+        """Advance the clock by the requested timeout if a worker owns the slot."""
+        acquired = self.try_acquire(blocking=False)
+        if not acquired:
+            self.now += timeout
+        return acquired
+
+    def _thread(self, *, target, args, daemon):
+        """Capture the requested daemon callback behind a simulated start method."""
+        assert daemon
+        return mock.Mock(start=partial(self._start, partial(target, *args)))
+
+    def _start(self, worker) -> None:
+        """Hold the selected worker and advance the clock for deadline cases."""
+        self.started += 1
+        deferred = self.started == self.defer
+        if deferred:
+            self.pending = worker
+        else:
+            worker()
+        if deferred or self.finish_at_deadline:
+            self.now += self.deadline
+
+    @staticmethod
+    def _wait(timeout: float) -> bool:
+        """Return immediately only when the caller has no time left to wait."""
+        assert timeout == 0.0, f"unexpected wait of {timeout} seconds"
+        return False
 
 
 class ActionlintArchiveTest(unittest.TestCase):
@@ -175,6 +226,7 @@ class ActionlintArchiveTest(unittest.TestCase):
                 clock.return_value = deadline
 
         with (mock.patch.object(gate, "DOWNLOAD_DEADLINE_S", deadline),
+              mock.patch.object(gate, "_read_cache", return_value=b""),
               mock.patch.object(gate, "monotonic", clock),
               mock.patch.object(gate, "_DOWNLOAD_SLOT", slot),
               mock.patch.object(gate.threading, "Thread", DeferredThread),
@@ -203,6 +255,96 @@ class ActionlintArchiveTest(unittest.TestCase):
             store.assert_not_called()
             wait.assert_not_called()
             self.assertFalse(self.path.exists())
+
+    def _assert_stalled_cache_read(self, *, file_exists: bool) -> None:
+        """Time out before the selected cache operation and replay it without publishing anything."""
+        workers = _VirtualCacheWorkers(self, defer=1)
+        data = b"valid cached bytes"
+        expected = hashlib.sha256(data).hexdigest()
+        opened = mock.mock_open(read_data=data)
+        with (mock.patch.object(pathlib.Path, "is_file", return_value=file_exists) as lookup,
+              mock.patch.object(pathlib.Path, "open", opened),
+              mock.patch.object(gate, "_download", side_effect=AssertionError("unexpected download")) as download,
+              mock.patch.object(gate.urllib.request, "urlopen") as urlopen,
+              mock.patch.object(gate, "_store_archive") as store):
+            with self.assertRaises(gate.ActionlintUnavailable) as raised:
+                gate._verified_archive(self.path, expected)
+            self.assertEqual(str(raised.exception),
+                             f"actionlint 1.7.12 archive {self.path.name}: cache read deadline exceeded; "
+                             f"connect once to fetch actionlint 1.7.12 into {self.path}")
+            workers.wait.assert_called_once_with(0.0)
+            lookup.assert_not_called()
+            opened.assert_not_called()
+            workers.pending()
+            lookup.assert_called_once_with()
+            if file_exists:
+                opened.assert_called_once_with("rb")
+                opened.return_value.read.assert_called_once_with(gate.MAX_ARCHIVE_BYTES + 1)
+            else:
+                opened.assert_not_called()
+            download.assert_not_called()
+            urlopen.assert_not_called()
+            store.assert_not_called()
+        self.assertFalse(self.path.exists())
+
+    def test_cache_deadline_covers_a_stalled_file_read(self) -> None:
+        """Fail closed when the cache worker holds a pending read of an existing file."""
+        self._assert_stalled_cache_read(file_exists=True)
+
+    def test_cache_deadline_covers_a_stalled_file_lookup(self) -> None:
+        """Fail closed when a pending lookup would eventually return a cache miss."""
+        self._assert_stalled_cache_read(file_exists=False)
+
+    def test_cache_deadline_covers_a_stalled_store(self) -> None:
+        """Report a write timeout even after verifying the download, then replay the atomic write."""
+        workers = _VirtualCacheWorkers(self, defer=2)
+        data = b"valid download"
+        expected = hashlib.sha256(data).hexdigest()
+        with (mock.patch.object(gate, "_download", return_value=data) as download,
+              mock.patch.object(gate, "_store_archive", wraps=gate._store_archive) as store):
+            with self.assertRaises(gate.ActionlintUnavailable) as raised:
+                gate._verified_archive(self.path, expected)
+            self.assertEqual(str(raised.exception),
+                             f"actionlint 1.7.12 archive {self.path.name}: cache write deadline exceeded; "
+                             f"connect once to fetch actionlint 1.7.12 into {self.path}")
+            workers.wait.assert_called_once_with(0.0)
+            download.assert_called_once_with(f"{gate.RELEASE_URL}/{self.path.name}")
+            store.assert_not_called()
+            self.assertFalse(self.path.exists())
+            workers.pending()
+            store.assert_called_once_with(self.path, data)
+        self.assertEqual(self.path.read_bytes(), data)
+
+    def test_cache_miss_and_hit_return_verified_bytes_at_the_deadline(self) -> None:
+        """Return completed read and write results with zero remaining wait budget."""
+        workers = _VirtualCacheWorkers(self, finish_at_deadline=True)
+        data = b"valid download"
+        expected = hashlib.sha256(data).hexdigest()
+        results = [mock.Mock(wraps=gate.Future()) for _ in range(3)]
+        with (mock.patch.object(gate, "_download", return_value=data) as download,
+              mock.patch.object(gate, "Future", side_effect=results)):
+            self.assertEqual(gate._verified_archive(self.path, expected), data)
+            self.assertEqual(gate._verified_archive(self.path, expected), data)
+        download.assert_called_once_with(f"{gate.RELEASE_URL}/{self.path.name}")
+        self.assertEqual(workers.started, 3)
+        for result in results:
+            result.result.assert_called_once_with(timeout=0.0)
+        workers.wait.assert_not_called()
+
+    def test_cache_slot_deadline_refuses_a_second_worker(self) -> None:
+        """Keep the cache slot with the pending worker until it completes."""
+        workers = _VirtualCacheWorkers(self, defer=1)
+        with self.assertRaises(TimeoutError) as first:
+            gate._read_cache(self.path)
+        self.assertEqual(str(first.exception), "cache read deadline exceeded")
+        with self.assertRaises(TimeoutError) as second:
+            gate._read_cache(self.path)
+        self.assertEqual(str(second.exception), "cache read deadline exceeded waiting for the cache slot")
+        self.assertEqual(workers.started, 1)
+        self.assertEqual(workers.acquire.call_args_list, [mock.call(timeout=0.25), mock.call(timeout=0.25)])
+        workers.wait.assert_called_once_with(0.0)
+        workers.pending()
+        self.assertEqual(gate._read_cache(self.path), b"")
 
     def test_offline_download_reports_the_archive_reason_and_fix(self) -> None:
         """Treat an unreachable release server as a named failure."""

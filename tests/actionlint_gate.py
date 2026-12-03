@@ -3,8 +3,10 @@
 """Run checksum-pinned actionlint from a fresh temporary executable.
 
 The archive cache stores verified bytes. A download has a 16 MiB archive
-limit and a 30-second caller deadline. A stalled network worker can outlast
-the caller deadline, but only the caller can publish to the cache.
+limit and a 30-second caller deadline. Cache reads and writes each have a
+30-second caller deadline and share one worker slot. A stalled worker can
+outlast its caller. A late download or cache read only returns bytes to its
+future, and a late cache write can only publish verified bytes atomically.
 The lint subprocess has its own 30-second timeout.
 """
 
@@ -24,8 +26,11 @@ import tempfile
 import threading
 import urllib.request
 import zipfile
+from collections.abc import Callable
 from concurrent.futures import Future
+from functools import partial
 from time import monotonic
+from typing import TypeVar
 
 VERSION = "1.7.12"
 RELEASE_URL = f"https://github.com/rhysd/actionlint/releases/download/v{VERSION}"
@@ -42,9 +47,12 @@ MACHINE_ALIASES = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm
 MAX_ARCHIVE_BYTES = 16 * 1024 * 1024
 MAX_BINARY_BYTES = 64 * 1024 * 1024
 DOWNLOAD_DEADLINE_S = 30.0
+CACHE_DEADLINE_S = 30.0
 NETWORK_TIMEOUT_S = 10.0
 ACTIONLINT_TIMEOUT_S = 30.0
 _DOWNLOAD_SLOT = threading.BoundedSemaphore(1)
+_CACHE_SLOT = threading.BoundedSemaphore(1)
+_T = TypeVar("_T")
 
 
 class ActionlintUnavailable(RuntimeError):
@@ -97,42 +105,61 @@ def _read_response(url: str, deadline: float) -> bytes:
     raise ValueError(f"archive exceeds {MAX_ARCHIVE_BYTES} bytes")
 
 
-def _complete_download(result: Future[bytes], url: str, deadline: float) -> None:
-    """Publish the outcome and return the download slot, even on a network failure."""
+def _complete_operation(result: Future[_T], operation: Callable[[], _T], slot: threading.BoundedSemaphore) -> None:
+    """Publish the operation's outcome and release its slot even on failure."""
     try:
-        result.set_result(_read_response(url, deadline))
-    except (OSError, ValueError, http.client.HTTPException) as error:
+        value = operation()
+    except BaseException as error:
         result.set_exception(error)
+    else:
+        result.set_result(value)
     finally:
-        _DOWNLOAD_SLOT.release()
+        slot.release()
 
 
-def _download(url: str) -> bytes:
-    """Bound caller latency even if DNS or response headers stall inside urlopen."""
-    deadline = monotonic() + DOWNLOAD_DEADLINE_S
-    if not _DOWNLOAD_SLOT.acquire(timeout=DOWNLOAD_DEADLINE_S):
-        raise TimeoutError("download deadline exceeded waiting for the download slot")
-    result: Future[bytes] = Future()
-    worker = threading.Thread(target=_complete_download, args=(result, url, deadline), daemon=True)
+def _run_with_deadline(
+    operation: Callable[[], _T], slot: threading.BoundedSemaphore, deadline: float, message: str, slot_name: str,
+) -> _T:
+    """Share one caller deadline between slot admission and the daemon worker's result."""
+    if not slot.acquire(timeout=max(0.0, deadline - monotonic())):
+        raise TimeoutError(f"{message} waiting for the {slot_name} slot")
+    result: Future[_T] = Future()
     try:
+        worker = threading.Thread(target=_complete_operation, args=(result, operation, slot), daemon=True)
         worker.start()
     except RuntimeError:
-        _DOWNLOAD_SLOT.release()
+        slot.release()
         raise
     try:
         return result.result(timeout=max(0.0, deadline - monotonic()))
     except TimeoutError as error:
         if result.done() and result.exception(timeout=0) is error:
             raise
-        raise TimeoutError("download deadline exceeded") from error
+        raise TimeoutError(message) from error
 
 
-def _read_cache(path: pathlib.Path) -> bytes:
+def _download(url: str) -> bytes:
+    """Bound caller latency even if DNS or response headers stall inside urlopen."""
+    deadline = monotonic() + DOWNLOAD_DEADLINE_S
+    return _run_with_deadline(
+        partial(_read_response, url, deadline), _DOWNLOAD_SLOT, deadline, "download deadline exceeded", "download",
+    )
+
+
+def _read_cached_file(path: pathlib.Path) -> bytes:
     """Read at most one byte past the cap from an existing regular cache file."""
     if not path.is_file():
         return b""
     with path.open("rb") as stream:
         return stream.read(MAX_ARCHIVE_BYTES + 1)
+
+
+def _read_cache(path: pathlib.Path) -> bytes:
+    """Bound the caller's wait for both cache lookup and reading."""
+    return _run_with_deadline(
+        partial(_read_cached_file, path), _CACHE_SLOT, monotonic() + CACHE_DEADLINE_S,
+        "cache read deadline exceeded", "cache",
+    )
 
 
 def _store_archive(path: pathlib.Path, archive: bytes) -> None:
@@ -158,7 +185,10 @@ def _verified_archive(path: pathlib.Path, expected: str) -> bytes:
         actual = hashlib.sha256(archive).hexdigest()
         if actual != expected:
             raise ValueError(f"checksum mismatch (expected {expected}, got {actual})")
-        _store_archive(path, archive)
+        _run_with_deadline(
+            partial(_store_archive, path, archive), _CACHE_SLOT, monotonic() + CACHE_DEADLINE_S,
+            "cache write deadline exceeded", "cache",
+        )
         return archive
     except (OSError, ValueError, RuntimeError, http.client.HTTPException) as error:
         raise ActionlintUnavailable(

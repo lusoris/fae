@@ -144,6 +144,8 @@ UNTYPED = "pull_request lists no types; the default types miss ready_for_review,
 MAX_RULES = 64
 READ_DEADLINE_S = 10.0
 MAX_WORKFLOW_BYTES = 1024 * 1024
+_TYPE_NAMES = {dict: "mapping", list: "sequence", str: "string", int: "integer",
+               float: "float", bool: "boolean", type(None): "null"}
 
 # The secrets workflow tests also look for this duplicate-key diagnostic.
 WORKFLOW_LAYOUT = "duplicate YAML mapping key"
@@ -298,13 +300,15 @@ def name_pattern(name: str, rows: list[dict]) -> re.Pattern[str]:
 
 
 def _key_repr(key: object) -> str:
-    """Render a decoded key, using hexadecimal when decimal integer display exceeds its limit."""
-    try:
-        return repr(key)
-    except ValueError:
-        if isinstance(key, int):
+    """Render collections by decoded kind and integers beyond the decimal limit in hexadecimal."""
+    if type(key) in (dict, list):
+        return _TYPE_NAMES[type(key)]
+    if type(key) is int:
+        try:
+            return repr(key)
+        except ValueError:
             return hex(key)
-        raise
+    return repr(key)
 
 
 def _job_location(workflow: str, job_id: object) -> str:
@@ -683,8 +687,6 @@ REQUIRED_WORKFLOW_SCHEMA = _Schema((dict,), keys={
         "timeout-minutes": _Schema((int,)),
     })),
 })
-_TYPE_NAMES = {dict: "mapping", list: "sequence", str: "string", int: "integer",
-               float: "float", bool: "boolean", type(None): "null"}
 
 
 def _child_schema(parent: _Schema, key: object) -> _Schema | None:
@@ -837,6 +839,29 @@ jobs:
 """
 
 FIXTURE_JOB = {"runs-on": "ubuntu-latest", "steps": [{"run": "echo ok"}]}
+REQUIRED_PR = f"""on:
+  pull_request:
+{TYPES}
+concurrency:
+  group: '{K}'
+jobs:
+"""
+REUSE_FIXTURE = "name: REUSE\n" + REQUIRED_PR + """  reuse:
+    name: REUSE lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: echo ok
+"""
+SECRETS_FIXTURE = "name: Secret scan\n" + REQUIRED_PR + f"""  secrets:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@{'a' * 40}
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+"""
 
 
 def _workflow_source(**fields: object) -> str:
@@ -890,50 +915,82 @@ class RequiredTriggerTest(unittest.TestCase):
             self.fail("\n".join(faults))
 
     def test_live_required_workflows_pass_the_decoded_schema(self) -> None:
-        """Walk each live required workflow through the schema on its decoded YAML."""
-        for filename in ("codeql.yml", "reuse.yml", "secrets.yml"):
+        """Require each live workflow to pass the schema and hold its own checks."""
+        for filename, contexts in (
+            ("codeql.yml", ["CodeQL (actions)", "CodeQL (python)"]),
+            ("reuse.yml", ["REUSE lint"]),
+            ("secrets.yml", ["Secret scan"]),
+        ):
             with self.subTest(filename=filename):
                 source = YamlSource()
                 text = _read_workflow_text(WORKFLOWS / filename)
                 self.assertEqual(_parse_workflow(text, filename, source)[1], [])
                 self.assertEqual(_walk_schema(construct_strict_yaml(source), source, filename), [])
+                self.assertEqual(required_workflow_faults({filename: text}, ["main"], contexts), [])
+
+    def test_live_reuse_workflow_keeps_credit_after_a_comment(self) -> None:
+        """Keep the live workflow's credit when a comment shifts every following line."""
+        text = _read_workflow_text(WORKFLOWS / "reuse.yml")
+        first, newline, rest = text.partition("\n")
+        shifted = f"{first}{newline}# Licensing workflow\n{rest}"
+        self.assertEqual(required_workflow_faults({"reuse.yml": shifted}, ["main"], ["REUSE lint"]), [])
 
     def test_unlisted_job_fields_refuse_required_but_not_optional_workflows(self) -> None:
-        """Check job guards and continue-on-error against the live REUSE workflow."""
-        baseline = _read_workflow_text(WORKFLOWS / "reuse.yml")
+        """Refuse unlisted job guards and continue-on-error only on a required candidate."""
+        baseline = REUSE_FIXTURE
         contexts = ["REUSE lint"]
-        self.assertEqual(required_workflow_faults({"reuse.yml": baseline}, [], contexts), [])
+        self.assertEqual(required_workflow_faults({"fixture.yml": baseline}, [], contexts), [])
         for key, value in (("if", "github.event_name == 'push'"), ("continue-on-error", "true")):
             with self.subTest(key=key):
                 text = baseline.replace("    runs-on:", f"    {key}: {value}\n    runs-on:", 1)
-                self.assertEqual(required_workflow_faults({"reuse.yml": text}, [], contexts), [
-                    f"reuse.yml:28: jobs.reuse.{key}: key is outside the required-workflow allow-list",
+                self.assertEqual(required_workflow_faults({"fixture.yml": text}, [], contexts), [
+                    f"fixture.yml:10: jobs.reuse.{key}: key is outside the required-workflow allow-list",
                     "required checks no workflow holds: REUSE lint",
                 ])
                 optional = text.replace("name: REUSE\n", "name: Optional\n").replace("name: REUSE lint", "name: Extra")
-                self.assertEqual(required_workflow_faults({"optional.yml": optional, "reuse.yml": baseline},
+                self.assertEqual(required_workflow_faults({"optional.yml": optional, "fixture.yml": baseline},
                                                           [], contexts), [])
 
     def test_required_job_must_have_steps_and_an_integer_timeout(self) -> None:
-        """Refuse absent steps and boolean timeouts while accepting the live integer."""
-        baseline = _read_workflow_text(WORKFLOWS / "reuse.yml")
+        """Refuse absent steps and boolean timeouts while accepting an integer timeout."""
+        baseline = REUSE_FIXTURE
         contexts = ["REUSE lint"]
         missing = "required checks no workflow holds: REUSE lint"
         no_steps = baseline.partition("    steps:")[0]
-        self.assertEqual(required_workflow_faults({"reuse.yml": no_steps}, [], contexts), [
-            'reuse.yml:26:3: "steps" section is missing in job "reuse" [syntax-check]',
-            "reuse.yml:27: jobs.reuse: required key steps is missing",
+        self.assertEqual(required_workflow_faults({"fixture.yml": no_steps}, [], contexts), [
+            'fixture.yml:8:3: "steps" section is missing in job "reuse" [syntax-check]',
+            "fixture.yml:9: jobs.reuse: required key steps is missing",
             missing,
         ])
         boolean = baseline.replace("timeout-minutes: 10", "timeout-minutes: true")
-        self.assertEqual(required_workflow_faults({"reuse.yml": boolean}, [], contexts), [
-            'reuse.yml:29:22: expected scalar node for float value but found scalar node with "!!bool" tag '
+        self.assertEqual(required_workflow_faults({"fixture.yml": boolean}, [], contexts), [
+            'fixture.yml:11:22: expected scalar node for float value but found scalar node with "!!bool" tag '
             '[syntax-check]',
-            "reuse.yml:29: jobs.reuse.timeout-minutes: boolean is outside the required-workflow allow-list; "
+            "fixture.yml:11: jobs.reuse.timeout-minutes: boolean is outside the required-workflow allow-list; "
             "the schema lists integer",
             missing,
         ])
-        self.assertEqual(required_workflow_faults({"reuse.yml": baseline}, [], contexts), [])
+        self.assertEqual(required_workflow_faults({"fixture.yml": baseline}, [], contexts), [])
+
+    def test_required_checkout_fetch_depth_must_decode_as_an_integer(self) -> None:
+        """Credit an integer fetch-depth and name the step input for string and boolean faults."""
+        contexts = ["Secret scan"]
+        for value, expected in (
+            ("0", []),
+            ("'0'", [
+                "fixture.yml:14: jobs.secrets.steps[0].with.fetch-depth: string is outside the required-workflow "
+                "allow-list; the schema lists integer",
+                "required checks no workflow holds: Secret scan",
+            ]),
+            ("true", [
+                "fixture.yml:14: jobs.secrets.steps[0].with.fetch-depth: boolean is outside the required-workflow "
+                "allow-list; the schema lists integer",
+                "required checks no workflow holds: Secret scan",
+            ]),
+        ):
+            with self.subTest(value=value):
+                text = SECRETS_FIXTURE.replace("fetch-depth: 0", f"fetch-depth: {value}")
+                self.assertEqual(required_workflow_faults({"fixture.yml": text}, ["main"], contexts), expected)
 
     def test_required_schema_fault_does_not_render_a_large_integer_value(self) -> None:
         """Report the numeric kind even when the value cannot be formatted in decimal."""
@@ -1252,6 +1309,30 @@ class RequiredTriggerTest(unittest.TestCase):
         self.assertEqual(trigger_faults(text, branches, "bad.yml"),
                          [f"bad.yml: branch filter entry {key} is not a string; quote it"])
         self.assertEqual(trigger_faults(text.replace(key, repr(key)), branches, "ok.yml"), [])
+
+    def test_collection_filter_entries_report_kinds_and_keep_inspecting_workflows(self) -> None:
+        """Report each collection kind without formatting contents and preserve the peer's fault."""
+        oversized = "0x" + "f" * 4_000
+        _, group_key, job = REUSE_FIXTURE.partition("concurrency:\n")
+        peer = "on: push\nconcurrency: bad\n"
+        for entry, kind in ((f"[{oversized}]", "sequence"), ("{a: 1}", "mapping")):
+            text = f"on:\n  pull_request:\n    branches: [{entry}]\n"
+            trigger = [
+                f"a.yml: branch filter entry {kind} is not a string; quote it",
+                "a.yml: pull_request lists no types; the default types miss ready_for_review, edited",
+            ]
+            with self.subTest(kind=kind, entrypoint="trigger_faults"):
+                self.assertEqual(trigger_faults(text, ["main"], "a.yml"), trigger)
+            workflows = {"a.yml": text + group_key + job, "z.yml": peer}
+            with (self.subTest(kind=kind, entrypoint="required_workflow_faults"),
+                  mock.patch(f"{__name__}._staged_workflow_findings", return_value={})):
+                self.assertEqual(required_workflow_faults(workflows, ["main"], ["REUSE lint"]), [
+                    f"a.yml:3: on.pull_request.branches[0]: {kind} is outside the required-workflow allow-list; "
+                    "the schema lists string",
+                    *trigger,
+                    f"z.yml: {GROUP_TEMPLATE_FAULT}",
+                    "required checks no workflow holds: REUSE lint",
+                ])
 
     def test_concurrency_group_shapes(self) -> None:
         """Accept the folded or inline template, and refuse a missing number, workflow, or group."""
