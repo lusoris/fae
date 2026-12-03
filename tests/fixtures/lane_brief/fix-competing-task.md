@@ -6,3 +6,5 @@ task: review
 label: fixture-fix-competing-task
 
 The first valid task header decides the stage, so this fix brief still needs the discovery command it lacks.
+
+Check for doc-omits-behaviour when describing the code.

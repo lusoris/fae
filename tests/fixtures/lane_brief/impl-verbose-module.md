@@ -4,3 +4,5 @@ task: impl
 label: fixture-impl-verbose-module
 
 Run `python3 -I -B -m unittest -v tests/test_workflow_pins.py`.
+
+Check for doc-omits-behaviour when describing the code.
