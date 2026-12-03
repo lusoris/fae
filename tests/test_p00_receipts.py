@@ -60,12 +60,12 @@ NEVER_PUBLISH = re.compile(
     r"|[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z0-9.-]+"
 )
 DECISION_ROW = re.compile(
-    r"^\| `([\w.-]+/[\w.-]+)` \| `([0-9a-f]{40})` \| ([^|]+?) \| (\w+) \| ([^|]+?) \|", re.M
+    r"\| `([\w.-]+/[\w.-]+)` \| `([0-9a-f]{40})` \| ([^|]+?) \| (\w+) \| ([^|]+?) \| [^|]+ \|"
 )
 CLUSTER_ROW = re.compile(
-    r"^\| (\w+) \| `(\w+)` \| ([0-9]+) \| ([0-9]+) \| ([0-9, ]+) \|", re.M
+    r"\| (\w+) \| `(\w+)` \| ([0-9]+) \| ([0-9]+) \| ([0-9, ]+) \| [^|]+ \|"
 )
-COVERAGE_ROW = re.compile(r"^\| (M[0-9]{2}) [^|]*\| ([^|]*) \|$", re.M)
+COVERAGE_ROW = re.compile(r"\| (M[0-9]{2}) [^|]+ \| ([^|]+) \|")
 UNCOVERED = re.compile(r"^No fleet candidate in a published receipt: ((?:M[0-9]{2}, )*M[0-9]{2})\.$", re.M)
 TABLE_DELIMITER_CELL = re.compile(r":?-+:?")
 ORG_ROW = re.compile(r"\| ([^|]+?) \| ([0-9]+) \| ([0-9]+) \|")
@@ -84,6 +84,15 @@ VERDICT_HEADING = "| Screening verdict | Public | Private |"
 HELD_HEADING = "| Visibility | reject | external_reference | unknown |"
 COUNT_HEADING = "| Decision | Receipts |"
 CLASS_HEADING = "| Class | Status | Source or next step |"
+DECISION_HEADING = "| Repository | Commit | Modules | Decision | Licence | Why |"
+CLUSTER_HEADING = "| Incumbent | Cluster | Issues | Open | Issue numbers | Pain point |"
+COVERAGE_HEADING = "| Module | Reference in a published receipt |"
+CANDIDATES_SECTION = "## How candidates were found"
+DECISIONS_SECTION = "## Decisions"
+COVERAGE_SECTION = "## Module coverage"
+CLASSES_SECTION = "## Comparison classes"
+INCUMBENTS_SECTION = "## Incumbent acceptance targets"
+UNRESOLVED_SECTION = "## Unresolved"
 # Each "Compare alternatives" item of REUSE-FIRST.md and the page classes it stands for.
 REUSE_FIRST_CLASSES = {
     "existing user implementation": ("existing user implementation",),
@@ -308,14 +317,16 @@ def snapshot_problems(rec: dict, lines: list) -> list:
 
 
 def snapshot_totals(text: str) -> dict:
-    """Return {incumbent stem: issue total the page states}; empty when the page states none or two."""
+    """Return issue totals by incumbent stem when the Incumbent acceptance targets section states them once."""
     hits = SNAPSHOT_TOTALS.findall(flat(text))
     return dict(zip(INCUMBENTS.values(), (int(n) for n in hits[0]))) if len(hits) == 1 else {}
 
 
 def snapshot_shape_problems(lines: list, total: int | None, blanks: tuple | None) -> list:
-    """Every snapshot row, cited or not: four fields, unique issue numbers, sorted by comment count (most
-    first) then issue number, blank lines only where documented, and the issue total the page states."""
+    """Check all snapshot rows for shape, unique issues, ordering and documented blank lines.
+
+    Compare the issue count when the Incumbent acceptance targets section supplies a total.
+    """
     if not lines or lines[0] != SNAPSHOT_HEADER:
         return ["snapshot line 1 is not the header number, state, comments, created"]
     out, keys = [], []
@@ -332,8 +343,8 @@ def snapshot_shape_problems(lines: list, total: int | None, blanks: tuple | None
         out.append("the snapshot names an issue twice")
     if keys != sorted(keys):
         out.append("the snapshot is not sorted by comment count, then issue number")
-    if len(keys) != total:
-        out.append(f"the snapshot holds {len(keys)} issues, the page states {total}")
+    if total is not None and len(keys) != total:
+        out.append(f"the snapshot holds {len(keys)} issues, Incumbent acceptance targets states {total}")
     return out
 
 
@@ -363,62 +374,62 @@ def receipt_problems(rec: dict, stem: str, template: dict, modules: set, logs: d
     return out + identity_problems(rec, stem) + cluster_problems(rec)
 
 
-def section(text: str, heading: str) -> str:
-    """Return one level-2 section of the page, heading included; empty when it is missing."""
-    start = text.find(f"\n{heading}\n")
-    if start < 0:
-        return ""
-    end = text.find("\n## ", start + 1)
-    return text[start:] if end < 0 else text[start:end]
+def next_section(lines: list[str], start: int) -> int:
+    """Return the index of the next line starting with '## ', or the line count at EOF."""
+    return next((i for i in range(start, len(lines)) if lines[i].startswith("## ")), len(lines))
 
 
-def decision_problems(text: str, recs: dict) -> list:
-    """Mismatches between the decision table (full commit and licence included) and the receipts."""
+def section(lines: list[str], heading: str) -> tuple:
+    """Return the body under one exact level-2 heading line, or a finding with its occurrence count."""
+    count = lines.count(heading)
+    if count != 1:
+        return None, [f"expected one section heading {heading!r}, found {count}"]
+    start = lines.index(heading) + 1
+    return "\n".join(lines[start:next_section(lines, start)]), []
+
+
+def decision_problems(body: str, recs: dict) -> list:
+    """Check the Decisions section's repository rows against the receipts, with full commits and licences."""
     want = {
         r["repo"]: (r["commit"], ", ".join(r["module_ids"]) or "none", r["decision"], licence(r))
         for r in recs.values()
     }
-    rows = DECISION_ROW.findall(text)
-    got = {repo: (commit, mods, decision, lic) for repo, commit, mods, decision, lic in rows}
-    out = ["decision table names a repository twice"] if len(rows) != len(got) else []
-    out += [f"decision row missing: {repo}" for repo in sorted(set(want) - set(got))]
-    out += [f"decision row without receipt: {repo}" for repo in sorted(set(got) - set(want))]
-    out += [f"decision row differs: {repo} {got[repo]} != {want[repo]}"
-            for repo in sorted(set(want) & set(got)) if got[repo] != want[repo]]
+    rows, out = table_rows(body, "decision", DECISION_HEADING, DECISION_ROW, set(want))
+    out += [f"decision row differs: {repo} {values} != {want[repo]}"
+            for repo, values in rows if values != want[repo]]
     return out
 
 
-def cluster_row_problems(text: str, recs: dict) -> list:
-    """Mismatches between the incumbent cluster rows and the receipts, duplicates kept."""
-    want = collections.Counter()
-    for label, stem in INCUMBENTS.items():
-        for c in clusters_of(recs.get(stem, {})):
-            want[(label, c["cluster"], c.get("count"), c.get("open_count"), tuple(numbers_of(c)))] += 1
-    got = collections.Counter()
-    for label, cluster, count, opened, numbers in CLUSTER_ROW.findall(text):
+def expected_clusters(recs: dict) -> list:
+    """Return each cluster label pair and its expected counts and issue numbers from the receipts."""
+    return [((label, c["cluster"]), (c.get("count"), c.get("open_count"), tuple(numbers_of(c))))
+            for label, stem in INCUMBENTS.items() for c in clusters_of(recs.get(stem, {}))]
+
+
+def cluster_row_problems(body: str, recs: dict) -> list:
+    """Check the Incumbent acceptance targets table against the cluster receipts."""
+    expected = expected_clusters(recs)
+    want = dict(expected)
+    rows, out = table_rows(body, "incumbent cluster", CLUSTER_HEADING, CLUSTER_ROW, set(want))
+    for (incumbent, cluster), (count, opened, numbers) in rows:
         nums = tuple(int(n) for n in numbers.replace(" ", "").split(",") if n)
-        got[(label, cluster, int(count), int(opened), nums)] += 1
-    out = [f"incumbent cluster row differs from receipt: {k[0]} {k[1]}" for k in sorted(got - want, key=repr)]
-    out += [f"receipt cluster has no matching row: {k[0]} {k[1]}" for k in sorted(want - got, key=repr)]
-    for name, rows in (("page", got), ("receipts", want)):
-        keys = [k[:2] for k in rows.elements()]
-        if len(set(keys)) != len(keys):
-            out.append(f"the {name} name an incumbent cluster twice")
+        if (int(count), int(opened), nums) != want[incumbent, cluster]:
+            out.append(f"incumbent cluster row differs from receipt: {incumbent} {cluster}")
+    if len(expected) != len(want):
+        out.append("the receipts name an incumbent cluster twice")
     return out
 
 
-def coverage_problems(text: str, recs: dict, modules: set) -> list:
-    """Mismatches between the module coverage section and the fleet receipts' module ids."""
-    body = section(text, "## Module coverage")
+def coverage_problems(body: str, recs: dict, modules: set) -> list:
+    """Check the Module coverage table and its uncovered list against the fleet receipts."""
     want = collections.defaultdict(set)
     for stem, rec in recs.items():
         if not stem.startswith("incumbent-"):
             for module in rec.get("module_ids") or []:
                 want[module].add(rec.get("repo"))
-    rows = COVERAGE_ROW.findall(body)
-    got = {module: set(re.findall(r"`([\w.-]+/[\w.-]+)`", cell)) for module, cell in rows}
-    out = ["module coverage names a module twice"] if len(rows) != len(got) else []
-    out += [f"module coverage row differs: {m}" for m in sorted(set(want) | set(got)) if want.get(m) != got.get(m)]
+    rows, out = table_rows(body, "module coverage", COVERAGE_HEADING, COVERAGE_ROW, set(want))
+    out += [f"module coverage row differs: {module}" for module, (cell,) in rows
+            if want[module] != set(re.findall(r"`([\w.-]+/[\w.-]+)`", cell))]
     gaps = ", ".join(sorted(modules - set(want)))
     if UNCOVERED.findall(body) != [gaps]:
         out.append(f"uncovered module list is not: {gaps}")
@@ -431,17 +442,26 @@ def delimiter_cell_count(line: str) -> int:
     return len(cells) if all(TABLE_DELIMITER_CELL.fullmatch(cell.strip()) for cell in cells) else 0
 
 
-def row_label_cell(line: str) -> str:
-    """Read the first cell of a malformed row, trimming whitespace and backticks."""
-    return line.strip().removeprefix("|").partition("|")[0].strip().strip("`")
+def malformed_row_labels(line: str, pattern: re.Pattern) -> tuple:
+    """Return a malformed row's diagnostic label and the label used for presence checks."""
+    first, _, rest = line.strip().removeprefix("|").partition("|")
+    first = first.strip().strip("`")
+    if pattern is CLUSTER_ROW:
+        pair = first, rest.partition("|")[0].strip().strip("`")
+        return pair, pair
+    if pattern is COVERAGE_ROW:
+        module = first.split(maxsplit=1)[0] if first else ""
+        return module, module
+    return first, first.partition(" (")[0] if pattern is VERDICT_ROW else first
 
 
 def table_rows(text: str, name: str, heading: str, pattern: re.Pattern, labels: set) -> tuple:
-    """Require one heading and a delimiter with the same width, then read rows up to a blank line or EOF.
+    """Find one table heading in the supplied text, then check its delimiter and rows up to a blank line or EOF.
 
     Every body line must match the row pattern. This is stricter than GFM, which can end a table
     at the start of another block. Return every parsed row with an expected label, keeping repeats.
-    Check label presence and repetition even when a row is malformed.
+    Cluster labels pair the incumbent with the cluster name. Check label presence and repetition
+    even when a row is malformed.
     """
     lines = text.splitlines()
     heading_count = lines.count(heading)
@@ -458,11 +478,14 @@ def table_rows(text: str, name: str, heading: str, pattern: re.Pattern, labels: 
             break
         hit = pattern.fullmatch(line)
         if not hit:
-            cell = row_label_cell(line)
-            out.append(f"{name} table: malformed row for {cell!r}")
-            label = cell.partition(" (")[0] if pattern is VERDICT_ROW else cell
+            display, label = malformed_row_labels(line, pattern)
+            out.append(f"{name} table: malformed row for {display!r}")
+        elif pattern is CLUSTER_ROW:
+            incumbent, cluster, *values = hit.groups()
+            label = incumbent, cluster
         else:
             label, *values = hit.groups()
+        if hit:
             if label in labels:
                 rows.append((label, tuple(values)))
             else:
@@ -484,8 +507,11 @@ def count_table(text: str, name: str, heading: str, pattern: re.Pattern, want: d
     return dict(counts_by_row), out
 
 
-def count_problems(text: str, recs: dict) -> tuple:
-    """Check page counts and held-back prose, and return the findings and reported unknown counts."""
+def count_problems(text: str, candidates: str | None, recs: dict) -> tuple:
+    """Check the page-wide count tables and held-back prose in How candidates were found.
+
+    Return the findings and the reported unknown counts.
+    """
     total = tuple(sum(v[i] for v in SCREENED_ORGS.values()) for i in (0, 1))
     _, out = count_table(text, "organisation", ORG_HEADING, ORG_ROW, {**SCREENED_ORGS, "Total": total})
     verdicts, problems = count_table(text, "screening verdict", VERDICT_HEADING, VERDICT_ROW, SCREENING_VERDICTS)
@@ -497,8 +523,9 @@ def count_problems(text: str, recs: dict) -> tuple:
     if sum(map(sum, HELD_BACK.values())) != TOTAL_RECEIPTS - len(recs):
         out.append(f"held-back counts do not add up to {TOTAL_RECEIPTS} minus {len(recs)} published")
     public, private = (sum(HELD_BACK[k]) for k in ("public", "private"))
-    if f"{word(public)} cover public repositories and {word(private)} cover private ones" not in flat(text):
-        out.append("the held-back prose does not match the held-back table")
+    stated = f"{word(public)} cover public repositories and {word(private)} cover private ones"
+    if candidates is not None and stated not in flat(candidates):
+        out.append(f"the How candidates were found section does not state: {stated}")
     counts = collections.Counter(r.get("decision") for r in recs.values())
     _, problems = count_table(text, "published decision", COUNT_HEADING, COUNT_ROW,
                               {decision: (counts[decision],) for decision in DECISIONS})
@@ -514,33 +541,52 @@ def reuse_first_problems(reuse_first: str) -> list:
     return []
 
 
-def class_sentence_problems(text: str, got: dict) -> list:
-    """The short answer and the Unresolved list state the class counts of the comparison table."""
+def unresolved_items(body: str) -> list[str]:
+    """Return Unresolved's top-level dash items through their first blank line, with whitespace folded."""
+    items = []
+    for item in ("\n" + body).split("\n- ")[1:]:
+        lines = item.splitlines()
+        end = next((i for i in range(len(lines)) if not lines[i].strip()), len(lines))
+        items.append(flat("\n".join(lines[:end])))
+    return items
+
+
+def class_sentence_problems(lead: str, unresolved: str | None, got: dict) -> list:
+    """Check the class counts stated in the lead and in the Unresolved list, when available."""
     count = collections.Counter(got.values())
     done, part, none = count["compared"], count["partial"], count["not compared"]
-    lead = "None" if done == 0 else word(done).capitalize()
+    compared = "None" if done == 0 else word(done).capitalize()
     partial = f"{word(part)} {'is' if part == 1 else 'are'} partial"
-    want = (
-        f"{lead} of the {word(len(got))} comparison classes in REUSE-FIRST {'is' if done < 2 else 'are'} "
-        f"fully compared; {partial}",
-        f"{word(none).capitalize()} comparison {'class is' if none == 1 else 'classes are'} not compared and "
-        f"{partial}",
+    short_answer = (
+        f"{compared} of the {word(len(got))} comparison classes in REUSE-FIRST {'is' if done < 2 else 'are'} "
+        f"fully compared; {partial}"
     )
-    return [f"the page does not state: {s}" for s in want if s not in flat(text)]
+    pending = (f"{word(none).capitalize()} comparison {'class is' if none == 1 else 'classes are'} not compared "
+               f"and {partial}")
+    out = []
+    if short_answer not in flat(lead):
+        out.append(f"the lead does not state: {short_answer}")
+    if unresolved is not None and not any(pending in item for item in unresolved_items(unresolved)):
+        out.append(f"the Unresolved list does not state: {pending}")
+    return out
 
 
-def comparison_problems(text: str, reuse_first: str, unknown: tuple) -> list:
-    """Check class rows, partial status, unknown counts in the existing user implementation source,
-    and the page's class counts when all classes are present.
+def comparison_problems(body: str | None, lead: str, unresolved: str | None,
+                        reuse_first: str, unknown: tuple) -> list:
+    """Check REUSE-FIRST items and the Comparison classes table, including the existing user source.
+
+    Check the partial status line in the lead and, when all classes are present, the class counts
+    in the lead and Unresolved list.
     """
     out = reuse_first_problems(reuse_first)
+    if body is None:
+        return out
     labels = {c for cs in REUSE_FIRST_CLASSES.values() for c in cs}
-    rows, problems = table_rows(section(text, "## Comparison classes"), "comparison classes",
-                               CLASS_HEADING, CLASS_ROW, labels)
+    rows, problems = table_rows(body, "comparison classes", CLASS_HEADING, CLASS_ROW, labels)
     out += problems
     got = {label: status for label, (status, _) in rows}
-    if any(status != "compared" for status in got.values()) and STATUS_PARTIAL not in text:
-        out.append("a comparison class is open but the page lacks the partial status line")
+    if any(status != "compared" for status in got.values()) and STATUS_PARTIAL not in lead.splitlines():
+        out.append(f"the lead does not state on its own line: {STATUS_PARTIAL}")
     public, private = unknown
     if public + private:
         existing_user = "existing user implementation"
@@ -550,20 +596,41 @@ def comparison_problems(text: str, reuse_first: str, unknown: tuple) -> list:
         if any(stated not in source for label, (_, source) in rows if label == existing_user):
             out.append(f"the existing user implementation row does not state: {stated}")
     if len(got) == len(labels):
-        out += class_sentence_problems(text, got)
+        out += class_sentence_problems(lead, unresolved, got)
+    return out
+
+
+def snapshot_page_problems(body: str | None, snaps: dict) -> list:
+    """Check snapshot shape and compare counts against totals in Incumbent acceptance targets."""
+    out = []
+    totals = snapshot_totals(body) if body is not None else {}
+    if body is not None and not totals:
+        out.append("the Incumbent acceptance targets section does not state: one issue total for each incumbent snapshot")
+    for stem, lines in snaps.items():
+        out += [f"{stem}: {p}" for p in snapshot_shape_problems(lines, totals.get(stem), SNAPSHOT_BLANKS.get(stem))]
     return out
 
 
 def doc_problems(text: str, recs: dict, modules: set, snaps: dict, reuse_first: str) -> list:
-    """Return mismatches between the summary page and the receipts, snapshots and REUSE-FIRST, and
-    inconsistent page counts."""
-    out = decision_problems(text, recs) + cluster_row_problems(text, recs)
-    counts, unknown = count_problems(text, recs)
-    out += coverage_problems(text, recs, modules) + counts
-    out += comparison_problems(text, reuse_first, unknown)
-    totals = snapshot_totals(text)
-    for stem, lines in snaps.items():
-        out += [f"{stem}: {p}" for p in snapshot_shape_problems(lines, totals.get(stem), SNAPSHOT_BLANKS.get(stem))]
+    """Check the page's audited sections, lead and counts against the published evidence."""
+    lines = text.splitlines()
+    lead = "\n".join(lines[:next_section(lines, 0)])
+    bodies, out = {}, []
+    for heading in (DECISIONS_SECTION, INCUMBENTS_SECTION, COVERAGE_SECTION,
+                    CANDIDATES_SECTION, CLASSES_SECTION, UNRESOLVED_SECTION):
+        bodies[heading], problems = section(lines, heading)
+        out += problems
+    decisions, incumbents, coverage = (bodies[h] for h in (DECISIONS_SECTION, INCUMBENTS_SECTION, COVERAGE_SECTION))
+    if decisions is not None:
+        out += decision_problems(decisions, recs)
+    if incumbents is not None:
+        out += cluster_row_problems(incumbents, recs)
+    if coverage is not None:
+        out += coverage_problems(coverage, recs, modules)
+    counts, unknown = count_problems(text, bodies[CANDIDATES_SECTION], recs)
+    out += counts
+    out += comparison_problems(bodies[CLASSES_SECTION], lead, bodies[UNRESOLVED_SECTION], reuse_first, unknown)
+    out += snapshot_page_problems(incumbents, snaps)
     hit = NEVER_PUBLISH.search(text)
     if hit:
         out.append(f"never-publish value of length {len(hit.group(0))} in the page")
@@ -613,6 +680,15 @@ class ReceiptTests(unittest.TestCase):
                             self.snaps if snaps is None else snaps,
                             self.reuse_first if reuse_first is None else reuse_first)
 
+    def page_line(self, prefix: str) -> str:
+        """Return the published page line starting with a plant's prefix."""
+        lines = self.text.splitlines()
+        return next(lines[i] for i in range(len(lines)) if lines[i].startswith(prefix))
+
+    def moved_to_page_end(self, fragment: str) -> str:
+        """Remove a fragment from its published location and append it as a new paragraph."""
+        return replaced(self.text, (fragment, "")) + "\n" + fragment.rstrip() + "\n"
+
     def test_every_receipt_passes(self) -> None:
         """Every published receipt has no problems."""
         for stem, rec in self.recs.items():
@@ -627,14 +703,183 @@ class ReceiptTests(unittest.TestCase):
         self.assertNotEqual(set_problems({**self.recs, "plurano__other": {}}), [])
 
     def test_page_matches_receipts(self) -> None:
-        """The page tables equal the receipts, snapshots, audited breakdown and REUSE-FIRST classes."""
+        """The published page passes the receipt, snapshot, screening count and REUSE-FIRST checks."""
         self.assertEqual(self.page(self.text), [])
 
     def test_page_lists_every_incumbent_cluster(self) -> None:
-        """The page has one cluster row per incumbent cluster."""
-        clusters = sum(len(clusters_of(self.recs[stem])) for stem in INCUMBENTS.values())
-        self.assertEqual(len(CLUSTER_ROW.findall(self.text)), clusters)
-        self.assertGreater(clusters, 0)
+        """The Incumbent acceptance targets table has one row per receipt cluster."""
+        expected = expected_clusters(self.recs)
+        body, problems = section(self.text.splitlines(), INCUMBENTS_SECTION)
+        self.assertEqual(problems, [])
+        rows, problems = table_rows(body, "incumbent cluster", CLUSTER_HEADING, CLUSTER_ROW, set(dict(expected)))
+        self.assertEqual(problems, [])
+        self.assertEqual(len(rows), len(expected))
+        self.assertGreater(len(expected), 0)
+
+    def test_decision_row_moved_to_page_end(self) -> None:
+        """A repository row at the page end is missing from Decisions."""
+        row = self.page_line("| `plurano/cistula` |")
+        self.assertEqual(self.page(self.moved_to_page_end(row + "\n")),
+                         ["decision table: missing label 'plurano/cistula'"])
+
+    def test_pipeless_decision_row_in_table(self) -> None:
+        """A row without its leading pipe inside Decisions is malformed."""
+        row = self.page_line("| `lusoris/rhizomorph` |")
+        text = replaced(self.text, (row, row + "\nother | x | M01 | reuse | MIT | why |"))
+        self.assertEqual(self.page(text), ["decision table: malformed row for 'other'"])
+
+    def test_cluster_row_moved_to_page_end(self) -> None:
+        """A cluster row at the page end is missing from Incumbent acceptance targets."""
+        row = self.page_line("| Courseplay | `service_handoff_and_autostart` |")
+        self.assertEqual(self.page(self.moved_to_page_end(row + "\n")),
+                         ["incumbent cluster table: missing label ('Courseplay', 'service_handoff_and_autostart')"])
+
+    def test_pipeless_cluster_row_in_table(self) -> None:
+        """A row without its leading pipe inside Incumbent acceptance targets is malformed."""
+        row = self.page_line("| Courseplay | `service_handoff_and_autostart` |")
+        text = replaced(self.text, (row, row + "\nother | x | 1 | 0 | 1 | y |"))
+        self.assertEqual(self.page(text), ["incumbent cluster table: malformed row for ('other', 'x')"])
+
+    def test_pipeless_coverage_row_in_table(self) -> None:
+        """A line without its leading pipe after M18 is still inside the Module coverage table."""
+        row = self.page_line("| M18 lab |")
+        text = replaced(self.text, (row, row + "\nM01 other | `a/b` |"))
+        self.assertEqual(self.page(text), ["module coverage table: malformed row for 'M01'"])
+
+    def test_partial_status_moved_to_page_end(self) -> None:
+        """A partial status line at the page end does not supply the lead's status."""
+        self.assertEqual(self.page(self.moved_to_page_end(STATUS_PARTIAL + "\n\n")),
+                         ["the lead does not state on its own line: Status: partial, not yet the reuse gate."])
+
+    def test_held_back_prose_moved_to_page_end(self) -> None:
+        """The held-back counts belong in the How candidates were found section."""
+        stated = "three cover public repositories and four cover\nprivate ones"
+        self.assertEqual(self.page(self.moved_to_page_end(stated)), [
+            "the How candidates were found section does not state: three cover public repositories and four cover "
+            "private ones",
+        ])
+
+    def test_short_answer_class_counts_moved_to_page_end(self) -> None:
+        """The short-answer class counts belong in the lead."""
+        stated = "None of the\nseven comparison classes in REUSE-FIRST is fully compared; two are partial"
+        self.assertEqual(self.page(self.moved_to_page_end(stated)), [
+            "the lead does not state: None of the seven comparison classes in REUSE-FIRST is fully compared; "
+            "two are partial",
+        ])
+
+    def test_unresolved_class_counts_moved_to_page_end(self) -> None:
+        """A separate paragraph at the end of Unresolved does not supply the list's class counts."""
+        stated = "Five comparison classes are not compared and two are partial"
+        text = self.moved_to_page_end(stated)
+        expected = ["the Unresolved list does not state: Five comparison classes are not compared and two are partial"]
+        self.assertEqual(self.page(text), expected)
+        before, _, after = text.rpartition("\n\n")
+        self.assertEqual(self.page(before + "\n \n" + after), expected)
+
+    def test_snapshot_totals_moved_to_page_end(self) -> None:
+        """The snapshot totals belong in Incumbent acceptance targets."""
+        stated = "The\nsnapshots hold all 143 and 167 issues fetched on 2026-11-30"
+        self.assertEqual(self.page(self.moved_to_page_end(stated)), [
+            "the Incumbent acceptance targets section does not state: one issue total for each incumbent snapshot",
+        ])
+
+    def test_duplicate_module_coverage_section(self) -> None:
+        """Two Module coverage sections yield one heading-count finding."""
+        text = self.text + "\n## Module coverage\n\n| M01 other | `a/b` |\n"
+        self.assertEqual(self.page(text), ["expected one section heading '## Module coverage', found 2"])
+
+    def test_duplicate_comparison_classes_section(self) -> None:
+        """Two Comparison classes sections yield one heading-count finding."""
+        text = self.text + "\n## Comparison classes\n\n| other | compared | x |\n"
+        self.assertEqual(self.page(text), ["expected one section heading '## Comparison classes', found 2"])
+
+    def test_receipt_tables_read_through_the_last_nonblank_line(self) -> None:
+        """Each receipt table reads a line without its leading pipe immediately before the blank."""
+        plants = (
+            ("| `Courseplay/Courseplay_FS25` |", "other | x | M01 | reuse | MIT | why |",
+             "decision table: malformed row for 'other'"),
+            ("| Courseplay | `service_handoff_and_autostart` |", "other | x | 1 | 0 | 1 | y |",
+             "incumbent cluster table: malformed row for ('other', 'x')"),
+            ("| M18 lab |", "M01 other | `a/b` |", "module coverage table: malformed row for 'M01'"),
+        )
+        for prefix, extra, expected in plants:
+            with self.subTest(row=extra):
+                last = self.page_line(prefix)
+                text = replaced(self.text, (last + "\n\n", f"{last}\n{extra}\n\n"))
+                self.assertEqual(self.page(text), [expected])
+
+    def test_decision_table_moved_into_licence_decisions(self) -> None:
+        """The repository decision table is missing when it only appears under Licence decisions."""
+        table = DECISION_HEADING + self.text.partition(DECISION_HEADING)[2].partition("\n\n")[0]
+        licence_start = "## Licence decisions\n\n"
+        text = replaced(self.text, (table + "\n\n", ""), (licence_start, licence_start + table + "\n\n"))
+        self.assertEqual(self.page(text), [f"decision table: expected one heading {DECISION_HEADING!r}, found 0"])
+
+    def test_partial_status_joined_to_lead_paragraph(self) -> None:
+        """The partial status must occupy a whole line, even when it stays in the lead."""
+        text = replaced(self.text, (STATUS_PARTIAL + "\n\n", STATUS_PARTIAL + " "))
+        self.assertEqual(self.page(text),
+                         ["the lead does not state on its own line: Status: partial, not yet the reuse gate."])
+
+    def test_missing_audited_section(self) -> None:
+        """Removing an audited heading gives one heading-count finding for that section."""
+        text = replaced(self.text, (UNRESOLVED_SECTION, "## Follow-up"))
+        self.assertEqual(self.page(text), ["expected one section heading '## Unresolved', found 0"])
+
+    def test_receipt_tables_require_complete_rows(self) -> None:
+        """Malformed rows retain their repository, cluster pair or module id for diagnostics."""
+        plants = (
+            ("| `plurano/cistula` |", "decision table: malformed row for 'plurano/cistula'"),
+            ("| Courseplay | `service_handoff_and_autostart` |",
+             "incumbent cluster table: malformed row for ('Courseplay', 'service_handoff_and_autostart')"),
+            ("| M18 lab |", "module coverage table: malformed row for 'M18'"),
+        )
+        for prefix, expected in plants:
+            row = self.page_line(prefix)
+            before_last_cell = row.removesuffix(" |").rsplit(" | ", 1)[0]
+            for malformed in (before_last_cell + " |", row + " extra |"):
+                with self.subTest(row=malformed):
+                    self.assertEqual(self.page(replaced(self.text, (row, malformed))), [expected])
+        row = self.page_line("| M18 lab |")
+        self.assertEqual(self.page(replaced(self.text, (row, row.replace("M18 lab", "M18\tlab")))),
+                         ["module coverage table: malformed row for 'M18'"])
+
+    def test_receipt_table_heading_and_delimiter_are_required(self) -> None:
+        """A missing table heading or wrong-width delimiter is reported in each receipt table."""
+        for name, heading, width in (("decision", DECISION_HEADING, 6),
+                                     ("incumbent cluster", CLUSTER_HEADING, 6),
+                                     ("module coverage", COVERAGE_HEADING, 2)):
+            with self.subTest(table=name):
+                self.assertEqual(self.page(replaced(self.text, (heading + "\n", ""))),
+                                 [f"{name} table: expected one heading {heading!r}, found 0"])
+                lines = self.text.splitlines()
+                delimiter = lines[lines.index(heading) + 1]
+                text = replaced(self.text, (f"{heading}\n{delimiter}", f"{heading}\n| :--- |"))
+                self.assertEqual(self.page(text),
+                                 [f"{name} table: expected a {width}-cell delimiter row immediately after the heading"])
+
+    def test_coverage_row_removed(self) -> None:
+        """Removing M18 from the Module coverage table leaves the expected module label missing."""
+        row = self.page_line("| M18 lab |")
+        self.assertEqual(self.page(replaced(self.text, (row + "\n", ""))),
+                         ["module coverage table: missing label 'M18'"])
+
+    def test_receipt_tables_check_duplicate_and_unreceipted_labels(self) -> None:
+        """Repeated receipt labels and well-shaped rows without receipts are reported in each table."""
+        plants = (
+            ("| `plurano/cistula` |", ("`plurano/cistula`", "`a/b`"),
+             "decision table: repeated label 'plurano/cistula'", "decision table: unexpected label 'a/b'"),
+            ("| Courseplay | `service_handoff_and_autostart` |", ("`service_handoff_and_autostart`", "`other`"),
+             "incumbent cluster table: repeated label ('Courseplay', 'service_handoff_and_autostart')",
+             "incumbent cluster table: unexpected label ('Courseplay', 'other')"),
+            ("| M18 lab |", ("M18", "M01"),
+             "module coverage table: repeated label 'M18'", "module coverage table: unexpected label 'M01'"),
+        )
+        for prefix, change, repeated, unexpected in plants:
+            row = self.page_line(prefix)
+            for added, expected in ((row, repeated), (replaced(row, change), unexpected)):
+                with self.subTest(row=added):
+                    self.assertEqual(self.page(replaced(self.text, (row, f"{row}\n{added}"))), [expected])
 
     def test_planted_receipt_defects_fail(self) -> None:
         """Each planted receipt defect is reported, field types and private values included."""
@@ -744,12 +989,13 @@ class ReceiptTests(unittest.TestCase):
         swapped = list(lines)
         swapped[first - 1], swapped[first] = lines[first], lines[first - 1]
         plants = {
-            "row removed": (lines[:-1], ["the snapshot holds 142 issues, the page states 143"]),
-            "row added": (lines + ["9999\topen\t0\t2026-11-30"], ["the snapshot holds 144 issues, the page states 143"]),
+            "row removed": (lines[:-1], ["the snapshot holds 142 issues, Incumbent acceptance targets states 143"]),
+            "row added": (lines + ["9999\topen\t0\t2026-11-30"],
+                          ["the snapshot holds 144 issues, Incumbent acceptance targets states 143"]),
             "malformed row": (
                 lines[:first - 1] + [f"{number}\topen\tmany\t2026-10-13"] + lines[first:],
                 [f"snapshot line {first} is not number, state, comments, created",
-                 "the snapshot holds 142 issues, the page states 143"],
+                 "the snapshot holds 142 issues, Incumbent acceptance targets states 143"],
             ),
             "repeated issue": (lines[:first] + [f"{number}\topen\t0\t2026-10-16"] + lines[first + 1:],
                                ["the snapshot names an issue twice"]),
@@ -761,7 +1007,7 @@ class ReceiptTests(unittest.TestCase):
                 self.assertEqual(self.page(self.text, snaps={**self.snaps, stem: planted}),
                                  [f"{stem}: {problem}" for problem in expected])
         self.assertEqual(self.page(replaced(self.text, ("all 143 and 167", "all 144 and 167"))),
-                         ["incumbent-autodrive: the snapshot holds 143 issues, the page states 144"])
+                         ["incumbent-autodrive: the snapshot holds 143 issues, Incumbent acceptance targets states 144"])
 
     def test_boundaries_pass(self) -> None:
         """Values at the edge of each rule pass."""
@@ -805,7 +1051,7 @@ class ReceiptTests(unittest.TestCase):
             with self.subTest(plant=name):
                 self.assertNotEqual(self.page(text), [])
         found = self.page(plants["count changed"])
-        self.assertIn("incumbent cluster row differs from receipt: AutoDrive parking_and_service", found)
+        self.assertEqual(found, ["incumbent cluster row differs from receipt: AutoDrive parking_and_service"])
         recs = copy.deepcopy(self.recs)
         recs["plurano__cistula"]["commit"] = late
         self.assertNotEqual(self.page(self.text, recs), [], "a receipt commit changed after its twelfth digit")
@@ -958,7 +1204,8 @@ class ReceiptTests(unittest.TestCase):
              ("| public | 2 | 0 | 1 |", "| public | 1 | 1 | 1 |")),
             ("held-back heading changed", [f"held-back table: expected one heading {HELD_HEADING!r}, found 0"],
              (HELD_HEADING, "| Visibility | external_reference | reject | unknown |")),
-            ("held-back prose", ["the held-back prose does not match the held-back table"],
+            ("held-back prose", ["the How candidates were found section does not state: three cover public "
+                                 "repositories and four cover private ones"],
              ("three cover public", "two cover public")),
             ("organisation count", [lusoris_finding], lusoris_count),
             ("organisation counts redistributed",
@@ -979,20 +1226,21 @@ class ReceiptTests(unittest.TestCase):
             ("comparison class removed", ["comparison classes table: unexpected label 'installed modules'",
                                           "comparison classes table: missing label 'installed mods'"],
              ("| installed mods |", "| installed modules |")),
-            ("partial status removed", ["a comparison class is open but the page lacks the partial status line"],
+            ("partial status removed", ["the lead does not state on its own line: Status: partial, not yet the reuse gate."],
              (STATUS_PARTIAL, "Status: complete.")),
             ("class counts in the short answer", [
-                "the page does not state: None of the seven comparison classes in REUSE-FIRST is fully compared; two are partial",
+                "the lead does not state: None of the seven comparison classes in REUSE-FIRST is fully compared; two are partial",
             ], ("two are partial", "one is partial")),
-            ("class counts in Unresolved", ["the page does not state: Five comparison classes are not compared and two are partial"],
+            ("class counts in Unresolved",
+             ["the Unresolved list does not state: Five comparison classes are not compared and two are partial"],
              ("not compared and two", "not compared and one")),
             ("unknown repositories in the class row", [
                 "the existing user implementation row does not state: 2 public and 11 private repositories stay unknown at screening",
             ], ("2 public and 11 private repositories stay", "2 public and 10 private repositories stay")),
             ("fleet screening compared", [
                 "existing user implementation is compared while the screening left repositories unknown",
-                "the page does not state: One of the seven comparison classes in REUSE-FIRST is fully compared; one is partial",
-                "the page does not state: Five comparison classes are not compared and one is partial",
+                "the lead does not state: One of the seven comparison classes in REUSE-FIRST is fully compared; one is partial",
+                "the Unresolved list does not state: Five comparison classes are not compared and one is partial",
             ], ("| existing user implementation | partial |", "| existing user implementation | compared |")),
         )
         for name, expected, *pairs in plants:
