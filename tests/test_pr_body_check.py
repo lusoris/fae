@@ -2640,6 +2640,71 @@ class HtmlBlockAndCommentJoin(unittest.TestCase):
                 self.assertEqual(verify_item_findings(v + suffix), [MARKUP_FINDING])
 
 
+class LogicalOpeningsAndReferenceDefinitions(unittest.TestCase):
+    """Pin blank task openings and reference definitions outside tasks."""
+
+    def test_task_needs_nonblank_logical_opening(self) -> None:
+        """A separate continuation cannot supply the entire task stem."""
+        stem = f"Local verification passed: rc 0 at {HEAD[:7]}"
+        missing = ["checklist item Local verification passed is missing"]
+        for opener in (
+            "- [x]",
+            "- [x] ",
+            "- [x] <!-- c -->",
+            "- [x] <!-- c --> <!-- d -->",
+            "- [x] <!--\n  c --> <!-- d -->",
+            "- [x] <!--\n  c -->",
+        ):
+            with self.subTest(opener=opener):
+                self.assertEqual(verify_item_findings(f"{opener}\n  {stem}"), missing)
+        self.assertEqual(verify_item_findings(f"- [x] <!--\n  c -->{stem}"), [])
+
+    def test_reference_definition_examples(self) -> None:
+        """Complete definitions keep their label, destination and title out of inline scans."""
+        tail = "\n\nText --> <!-- literal\nend -->"
+        for example, description in (
+            ("review replay", '[r]: /url "<!--"'),
+            (196, "[foo]: /url '\ntitle\nline1 <!--\nline2\n'"),
+            (198, "[foo]:\n/url<!--"),
+            (204, "[foo<!--]: first\n[foo<!--]: second"),
+            (208, "[\nfoo <!--\n]: /url\nbar"),
+            (210, '[foo<!--]: /url\n"title" ok'),
+            ("escaped delimiters", r"[fo\[o]: </a\< b\>> (title \( <!-- \))"),
+            ("balanced destination", '[foo]: /a(b(c(d)))\n"title <!--"'),
+        ):
+            with self.subTest(example=example):
+                self.assertEqual(body_findings(make_body(description=description + tail)), [])
+
+    def test_reference_definition_preserves_paragraph_text(self) -> None:
+        """Malformed definitions and paragraph text still report open inline comments."""
+        for example, description, line in (
+            (197, "[foo]: /url 'title <!-- c\n\nwith blank line'", 6),
+            (199, "[foo <!-- c]:", 6),
+            (201, "[foo <!-- c]: <bar>(baz)", 6),
+            (208, "[\nfoo <!--\n]: /url\nbar <!-- c", 9),
+            (209, '[foo]: /url "title <!-- c" ok', 6),
+            (210, '[foo<!--]: /url\n"title <!-- c" ok', 7),
+            (213, 'Foo\n[bar]: /baz "title <!-- c"', 7),
+            ("unescaped bracket", '[foo[bar]: /url "<!-- c"', 6),
+            ("blank label", '[ \t]: /url "<!-- c"', 6),
+            ("unbalanced destination", '[foo]: /a(b "<!-- c"', 6),
+            ("nested angle", '[foo]: </a< b> "<!-- c"', 6),
+            ("nested title", "[foo]: /url (a(b <!-- c)", 6),
+        ):
+            with self.subTest(example=example):
+                self.assertEqual(
+                    body_findings(make_body(description=description)),
+                    [f"unterminated HTML comment at line {line}"],
+                )
+
+    def test_reference_definition_label_length(self) -> None:
+        """Accept a 999-character label and scan a 1000-character label as prose."""
+        for size, expected in ((999, []), (1000, ["unterminated HTML comment at line 6"])):
+            label = "a" * (size - len("<!--")) + "<!--"
+            with self.subTest(size=size):
+                self.assertEqual(body_findings(make_body(description=f"[{label}]: /url")), expected)
+
+
 class ReviewFollowups(unittest.TestCase):
     """Cover helper diagnostics, base probe branches, checklist-scoped task HTML and multiline labels."""
 

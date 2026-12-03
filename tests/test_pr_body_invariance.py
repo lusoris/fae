@@ -15,7 +15,9 @@ The ten items yield 527 comparisons per wrapped comment form, 30 comparisons
 with separate continuations and 14 code-span comparisons. The insertion sweep
 skips 233 comment positions.
 
-The block sweep compares all ten items at 26 paragraph boundaries for 260
+The three wraps break after the opener, before the closer, and at both
+positions. The test strips continuation indentation when checking the placements.
+The block sweep compares all ten items at 26 distinct paragraph boundaries for 260
 comparisons. It covers ticked and unticked minus and asterisk tasks, minus,
 asterisk and plus bullets, ordered markers `1.`, `1)` and `2.`, a block quote,
 an ATX heading, both setext underlines, three thematic breaks,
@@ -130,10 +132,11 @@ class VerificationLineBreakInvariance(unittest.TestCase):
                         self.assertEqual(verify_item_findings(left + form + right), single)
         self.assertLess(sum(skipped.values()), MAX_SKIPPED_POSITIONS, skipped)
         self.assertEqual(compared, {form: 527 for form in WRAPPED_COMMENTS})
-        self.assertEqual(len(set(WRAPPED_COMMENTS)), 3)
+        placements = set()
         for form in WRAPPED_COMMENTS:
-            self.assertIn("\n", form)
-            self.assertNotEqual(form, INLINE_COMMENT)
+            first, *continuations = form.split("\n")
+            placements.add("\n".join([first, *(line.lstrip(" ") for line in continuations)]))
+        self.assertEqual(placements, {"<!--\nc -->", "<!-- c\n-->", "<!--\nc\n-->"})
         self.assertEqual(skipped, {"code span": 207, "autolink": 26})
 
     def test_block_starts_end_inline_comments(self) -> None:
@@ -158,6 +161,7 @@ class VerificationLineBreakInvariance(unittest.TestCase):
                     self.assertEqual(verify_item_findings(opener + tail), expected)
                 compared += 1
         self.assertEqual(compared, 260)
+        self.assertEqual(len(set(starts)), 26)
 
     def test_comment_wraps_keep_separate_continuations_missing(self) -> None:
         """Compare three comment wraps per item when its text starts on a separate line."""
