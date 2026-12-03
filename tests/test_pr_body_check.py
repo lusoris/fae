@@ -528,16 +528,11 @@ class Positive(unittest.TestCase):
         self.assertEqual(pr_body.scan_code_spans("<ab:`x`> `y`"), [(9, "y")])
 
     def test_escaped_angle_keeps_text_visible_and_opens_real_comment(self) -> None:
-        r"""Escaping `\<` keeps `span title="` visible, so `<!--` opens an unclosed comment hiding later items."""
+        r"""Escaping `\<` exposes an unclosed inline comment that stops before the next task."""
         item = f"{VERIFY_LINE} rc 0 at {HEAD[:7]}"
-        _, tpl_items = pr_body.parse_template(pr_body.DEFAULT_TEMPLATE)
-        expected = [
-            "unterminated HTML comment at line 10",
-            *(f"checklist item {it.stem} is missing" for it in tpl_items[1:]),
-        ]
         self.assertEqual(
             verify_item_findings(rf'{item} \<span title="<!--">x</span>'),
-            expected,
+            ["unterminated HTML comment at line 10"],
         )
 
 
@@ -1014,15 +1009,7 @@ class Negative(unittest.TestCase):
         desc_body = make_body(description="Document `the\n\nliteral <!--` marker.")
         _, syntax = pr_body.strip_fences_and_comments(pr_body.split_lines_lf(desc_body))
         self.assertEqual(syntax, ["unterminated HTML comment at line 8"])
-        _, tpl_items = pr_body.parse_template(pr_body.DEFAULT_TEMPLATE)
-        self.assertEqual(
-            body_findings(desc_body),
-            [
-                "unterminated HTML comment at line 8",
-                "heading ## Pre-Merge Verification Checklist is missing",
-                *(f"checklist item {it.stem} is missing" for it in tpl_items),
-            ],
-        )
+        self.assertEqual(body_findings(desc_body), ["unterminated HTML comment at line 8"])
         items = default_items()
         items[3] = "- [ ] Agent contexts in sync: n/a: none `x"
         items[4] = (
@@ -2424,6 +2411,77 @@ class WrappedSpanCommentAndHtmlStart(unittest.TestCase):
             [stale_1234567, DEADBEE_FINDING],
         )
 
+    def test_leading_wrapped_comment_preserves_verification_item(self) -> None:
+        """Accept verification text after one or two comments on the logical opening line."""
+        marker = "- [x] "
+        text = f"Local verification passed: rc 0 at {HEAD[:7]}"
+        for comments in (
+            "<!-- c -->",
+            "<!--\n  c -->",
+            "<!-- c --> <!-- d -->",
+            "<!--\n  c --> <!--\n  d -->",
+            "<!--\n  c --><!--\n  d -->",
+        ):
+            with self.subTest(comments=comments):
+                self.assertEqual(verify_item_findings(marker + comments + text), [])
+
+    def test_leading_wrapped_comment_keeps_separate_continuation_missing(self) -> None:
+        """Report a missing item when its text starts after a break outside the comment."""
+        marker = "- [x] "
+        text = f"Local verification passed: rc 0 at {HEAD[:7]}"
+        missing = ["checklist item Local verification passed is missing"]
+        continuation = "\n  " + text
+        self.assertEqual(verify_item_findings(marker + continuation), missing)
+        self.assertEqual(verify_item_findings(marker.rstrip() + continuation), missing)
+        self.assertEqual(verify_item_findings(marker + "<!-- c -->" + continuation), missing)
+        self.assertEqual(verify_item_findings(marker + "<!--\n  c -->" + continuation), missing)
+
+    def test_interrupted_comment_leaves_prefixed_checkbox_unmatched(self) -> None:
+        """Report the open comment and leave a ticked task with a visible prefix unmatched."""
+        text = f"Local verification passed: rc 0 at {HEAD[:7]}"
+        self.assertEqual(
+            verify_item_findings(f"note <!--\n- [x] hidden --> prefix <!--\n  c -->{text}"),
+            [
+                "unterminated HTML comment at line 10",
+                "checklist item Local verification passed is missing",
+            ],
+        )
+
+    def test_inline_comment_stops_before_unticked_sibling_task(self) -> None:
+        """Keep sibling text out of the empty ticked opener and report the open comment."""
+        text = f"Local verification passed: rc 0 at {HEAD[:7]}"
+        self.assertEqual(
+            verify_item_findings(f"- [x] <!--\n- [ ] hidden -->{text}<!--\n  c -->"),
+            [
+                "unterminated HTML comment at line 10",
+                "checklist item Local verification passed is missing",
+            ],
+        )
+
+    def test_interrupted_comment_and_single_line_control_leave_item_missing(self) -> None:
+        """Keep the stem unmatched in both forms and report the interrupted comment."""
+        text = f"Local verification passed: rc 0 at {HEAD[:7]}"
+        missing = "checklist item Local verification passed is missing"
+        self.assertEqual(
+            verify_item_findings(f"note <!--\n- [x] hidden -->[<!--\n  c --> ] {text}"),
+            ["unterminated HTML comment at line 10", missing],
+        )
+        self.assertEqual(
+            verify_item_findings(f"note <!-- - [x] hidden -->[<!-- c --> ] {text}"),
+            [missing],
+        )
+
+    def test_leading_comment_without_visible_text_leaves_item_missing(self) -> None:
+        """Leave a comment-only task uncollected and report the required item missing."""
+        missing = ["checklist item Local verification passed is missing"]
+        for item in ("- [x] <!-- c -->", "- [x] <!--\n  c -->"):
+            with self.subTest(item=item):
+                document = pr_body._scan_document(item.split("\n"), strip=True)
+                self.assertEqual(verify_item_findings(item), missing)
+                self.assertEqual(
+                    pr_body._collect_checklist_entries(document, (0, len(document.plain))), []
+                )
+
 
 class HtmlBlockAndCommentJoin(unittest.TestCase):
     """Verify HTML-block refusal outside tasks (C1) and comment-stripped span/autolink joins (C2)."""
@@ -2580,6 +2638,71 @@ class HtmlBlockAndCommentJoin(unittest.TestCase):
         ):
             with self.subTest(suffix=suffix):
                 self.assertEqual(verify_item_findings(v + suffix), [MARKUP_FINDING])
+
+
+class LogicalOpeningsAndReferenceDefinitions(unittest.TestCase):
+    """Pin blank task openings and reference definitions outside tasks."""
+
+    def test_task_needs_nonblank_logical_opening(self) -> None:
+        """A separate continuation cannot supply the entire task stem."""
+        stem = f"Local verification passed: rc 0 at {HEAD[:7]}"
+        missing = ["checklist item Local verification passed is missing"]
+        for opener in (
+            "- [x]",
+            "- [x] ",
+            "- [x] <!-- c -->",
+            "- [x] <!-- c --> <!-- d -->",
+            "- [x] <!--\n  c --> <!-- d -->",
+            "- [x] <!--\n  c -->",
+        ):
+            with self.subTest(opener=opener):
+                self.assertEqual(verify_item_findings(f"{opener}\n  {stem}"), missing)
+        self.assertEqual(verify_item_findings(f"- [x] <!--\n  c -->{stem}"), [])
+
+    def test_reference_definition_examples(self) -> None:
+        """Complete definitions keep their label, destination and title out of inline scans."""
+        tail = "\n\nText --> <!-- literal\nend -->"
+        for example, description in (
+            ("review replay", '[r]: /url "<!--"'),
+            (196, "[foo]: /url '\ntitle\nline1 <!--\nline2\n'"),
+            (198, "[foo]:\n/url<!--"),
+            (204, "[foo<!--]: first\n[foo<!--]: second"),
+            (208, "[\nfoo <!--\n]: /url\nbar"),
+            (210, '[foo<!--]: /url\n"title" ok'),
+            ("escaped delimiters", r"[fo\[o]: </a\< b\>> (title \( <!-- \))"),
+            ("balanced destination", '[foo]: /a(b(c(d)))\n"title <!--"'),
+        ):
+            with self.subTest(example=example):
+                self.assertEqual(body_findings(make_body(description=description + tail)), [])
+
+    def test_reference_definition_preserves_paragraph_text(self) -> None:
+        """Malformed definitions and paragraph text still report open inline comments."""
+        for example, description, line in (
+            (197, "[foo]: /url 'title <!-- c\n\nwith blank line'", 6),
+            (199, "[foo <!-- c]:", 6),
+            (201, "[foo <!-- c]: <bar>(baz)", 6),
+            (208, "[\nfoo <!--\n]: /url\nbar <!-- c", 9),
+            (209, '[foo]: /url "title <!-- c" ok', 6),
+            (210, '[foo<!--]: /url\n"title <!-- c" ok', 7),
+            (213, 'Foo\n[bar]: /baz "title <!-- c"', 7),
+            ("unescaped bracket", '[foo[bar]: /url "<!-- c"', 6),
+            ("blank label", '[ \t]: /url "<!-- c"', 6),
+            ("unbalanced destination", '[foo]: /a(b "<!-- c"', 6),
+            ("nested angle", '[foo]: </a< b> "<!-- c"', 6),
+            ("nested title", "[foo]: /url (a(b <!-- c)", 6),
+        ):
+            with self.subTest(example=example):
+                self.assertEqual(
+                    body_findings(make_body(description=description)),
+                    [f"unterminated HTML comment at line {line}"],
+                )
+
+    def test_reference_definition_label_length(self) -> None:
+        """Accept a 999-character label and scan a 1000-character label as prose."""
+        for size, expected in ((999, []), (1000, ["unterminated HTML comment at line 6"])):
+            label = "a" * (size - len("<!--")) + "<!--"
+            with self.subTest(size=size):
+                self.assertEqual(body_findings(make_body(description=f"[{label}]: /url")), expected)
 
 
 class ReviewFollowups(unittest.TestCase):

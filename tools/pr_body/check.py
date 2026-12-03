@@ -14,6 +14,8 @@ blocks relative to their list and quote containers, hides fenced code and
 `<!-- ... -->` HTML comments while honouring paragraph-scoped inline code spans
 and absolute-URI autolinks, keeping line numbers and flagging unclosed fences,
 unterminated comments or non-comment HTML blocks outside checklist entries,
+keeps leading link reference definitions outside tasks in the visible text
+without scanning them for inline syntax,
 refuses link reference definitions and raw HTML blocks in task items
 and any unescaped inline `<` inside checklist entries outside code spans unless
 it opens an allow-listed comment (body not starting with `>` or `->`, holding no
@@ -22,7 +24,10 @@ after `-->`) or absolute-URI autolink or is not followed by an ASCII letter,
 `/`, `?` or `!`, requires each template `## ` heading (indented zero to
 three spaces) once in
 order on visible lines (R1), requires non-blank prose under `## Description`
-(R2), requires every checklist entry (including indented and lazy continuation
+(R2), requires checklist entries to start with non-blank text after comment
+removal, rejecting single-line openings with only whitespace between comments
+that previously could take their stem from a separate continuation,
+and requires every checklist entry (including indented and lazy continuation
 lines) derived from `- [ ] ` lines under `## Pre-Merge Verification Checklist`
 in the template (matched by leading stem without extending a trailing word
 character, case-folded after collapsing whitespace) to be ticked or marked
@@ -104,13 +109,10 @@ HTML_BLOCK_7_RE = re.compile(
     r")[ \t\x0b\f]*\Z",
     re.ASCII,
 )
-# CommonMark 0.31.2 section 4.7 link reference definitions start only at the
-# beginning of a paragraph (section 4.8 strips leading spaces on each joined
-# line) and open with a section 6.3 link label of at most 999 characters inside
-# the brackets followed directly by `:`. Single-line labels match
-# `REFERENCE_DEFINITION_RE` (a fail-closed superset of section 6.3); labels
-# still open at end of line continue across joined paragraph lines up to 999
-# label characters.
+# The task refusal uses a broad single-line label-and-colon pattern and tracks
+# open labels across joined lines up to 999 characters. Outside tasks, the
+# definition reader validates CommonMark 0.31.2 section 4.7 against the block
+# reader's paragraph lines, using section 6.3 for labels, destinations and titles.
 REFERENCE_DEFINITION_RE = re.compile(r"\[(?:[^\]\\]|\\.)*\]:")
 FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)\Z")
 FENCE_CLOSE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*\Z")
@@ -195,9 +197,10 @@ class _BlockLine(NamedTuple):
 
 
 class _Document(NamedTuple):
-    """Block layout, visible source, inline spans, markup, comments and task HTML lines."""
+    """Block layout, raw and visible lines, inline spans, markup, comments and task HTML lines."""
 
     blocks: list[_BlockLine]
+    raw: list[str]
     plain: list[str]
     spans: dict[int, list[tuple[CodeSpan, int]]]
     markup: dict[int, list[int]]
@@ -890,11 +893,11 @@ def _step_block_comment(
 
 
 def _refuse_checklist_syntax(
-    blocks: list[_BlockLine], line_count: int, idx: int
+    blocks: list[_BlockLine], lines: list[str], idx: int
 ) -> _Document:
     """Return a refused `_Document` for unsupported checklist syntax at 0-based `idx`."""
     return _Document(
-        blocks, [""] * line_count, {}, {}, [_checklist_syntax_finding(idx)], True
+        blocks, lines, [""] * len(lines), {}, {}, [_checklist_syntax_finding(idx)], True
     )
 
 
@@ -909,11 +912,9 @@ def _inline_comment_in_task_para(
     )
 
 
-def _inline_comment_escaped_para(
-    comment_line: int, next_comment_line: int, idx: int, ends: list[int]
-) -> bool:
-    """Return whether an inline comment opened at `comment_line` closed past its paragraph."""
-    return bool(comment_line and not next_comment_line and idx > ends[comment_line - 1])
+def _inline_comment_escaped_para(comment_line: int, idx: int, ends: list[int]) -> bool:
+    """Return whether an open inline comment's paragraph ends before `idx`."""
+    return bool(comment_line and idx > ends[comment_line - 1])
 
 
 def _shift_token(tok: _InlineToken, start_col: int) -> _InlineToken:
@@ -1015,14 +1016,129 @@ def _is_task_html(strip: bool, block: _BlockLine, html: int) -> bool:
     return strip and block.task is not None and html >= 0
 
 
+def _reference_label(inline: list[str], start: int, end: int) -> tuple[int, int] | None:
+    """Return the line and offset after a non-blank, colon-terminated link label."""
+    if not inline[start].startswith("["):
+        return None
+    count = 0
+    nonblank = False
+    for row in range(start, min(end + 1, start + MAX_LINK_LABEL_CHARS + 1)):
+        line = inline[row]
+        pos = int(row == start)
+        for _ in range(min(len(line) - pos, MAX_LINK_LABEL_CHARS + 1 - count)):
+            if pos == len(line):
+                break
+            ch = line[pos]
+            if ch == "]":
+                return (row, pos + 2) if nonblank and line[pos + 1 : pos + 2] == ":" else None
+            if ch == "[":
+                return None
+            nonblank |= ch not in " \t"
+            step = 1 + (ch == "\\" and line[pos + 1 : pos + 2] in ASCII_PUNCTUATION)
+            pos += step
+            count += step
+            if count > MAX_LINK_LABEL_CHARS:
+                return None
+        count += 1
+        if count > MAX_LINK_LABEL_CHARS:
+            break
+    return None
+
+
+def _reference_delimiter_end(line: str, pos: int, closer: str, forbidden: str) -> int | None:
+    """Return the offset after a closer, `-1` for a forbidden delimiter, or None at EOL."""
+    for _ in range(len(line) - pos):
+        if pos == len(line):
+            break
+        ch = line[pos]
+        if ch == closer:
+            return pos + 1
+        if ch == forbidden:
+            return -1
+        pos += 1 + (ch == "\\" and line[pos + 1 : pos + 2] in ASCII_PUNCTUATION)
+    return None
+
+
+def _reference_destination_end(line: str) -> int:
+    """Return the offset after a single-line link destination, or `-1` if invalid."""
+    if line.startswith("<"):
+        close = _reference_delimiter_end(line, 1, ">", "<")
+        return -1 if close is None else close
+    pos = depth = 0
+    for _ in range(len(line)):
+        if pos == len(line) or line[pos] in " \t":
+            break
+        ch = line[pos]
+        if ord(ch) < 32 or ord(ch) == 127:
+            return -1
+        depth += (ch == "(") - (ch == ")")
+        if depth < 0:
+            return -1
+        pos += 1 + (ch == "\\" and line[pos + 1 : pos + 2] in ASCII_PUNCTUATION)
+    return pos if pos and depth == 0 else -1
+
+
+def _reference_title_end(inline: list[str], start: int, pos: int, end: int) -> int | None:
+    """Return the line index after a complete title with only spaces or tabs after it."""
+    opener = inline[start][pos : pos + 1]
+    closer = {'"': '"', "'": "'", "(": ")"}.get(opener)
+    if closer is None:
+        return None
+    pos += 1
+    for row in range(start, end + 1):
+        line = inline[row]
+        close = _reference_delimiter_end(line, pos, closer, "(" if opener == "(" else "")
+        if close is not None:
+            return row + 1 if close >= 0 and not line[close:].strip(" \t") else None
+        pos = 0
+    return None
+
+
+def _reference_definition_end(inline: list[str], start: int, end: int) -> int | None:
+    """Return the line index after one complete definition within the paragraph."""
+    label = _reference_label(inline, start, end)
+    if label is None:
+        return None
+    row, pos = label
+    destination = inline[row][pos:].lstrip(" \t")
+    if not destination and row < end:
+        row += 1
+        destination = inline[row]
+    close = _reference_destination_end(destination)
+    if close < 0:
+        return None
+    tail = destination[close:]
+    title = tail.lstrip(" \t")
+    if title:
+        if title == tail:
+            return None
+        return _reference_title_end(inline, row, len(inline[row]) - len(title), end)
+    if row < end:
+        # A failed next-line title leaves the destination line complete.
+        title_end = _reference_title_end(inline, row + 1, 0, end)
+        if title_end is not None:
+            return title_end
+    return row + 1
+
+
+def _leading_reference_lines(inline: list[str], start: int, end: int) -> int:
+    """Count complete leading definition lines in a non-task paragraph."""
+    row = start
+    for _ in range(start, end + 1):
+        if row > end:
+            break
+        next_row = _reference_definition_end(inline, row, end)
+        if next_row is None:
+            break
+        row = next_row
+    return row - start
+
+
 def _scan_visible(
-    lines: list[str],
-    inline: list[str],
-    blocks: list[_BlockLine],
-    block_findings: list[tuple[int, str]],
-    strip: bool,
+    lines: list[str], inline: list[str], blocks: list[_BlockLine],
+    block_findings: list[tuple[int, str]], strip: bool,
 ) -> _Document:
-    """Strip comments and collect spans and markup within inline scopes."""
+    """Keep definition lines intact and scan comments, spans and markup within inline scopes."""
     ends = _paragraph_ends(blocks)
     plain: list[str] = []
     spans: dict[int, list[tuple[CodeSpan, int]]] = {}
@@ -1033,18 +1149,27 @@ def _scan_visible(
     inside_inline_comment: set[int] = set()
     comment_line = 0
     block_comment = False
+    definition_end = 0
     span_end: tuple[int, int] | None = None
     for idx, block in enumerate(blocks):
         line = lines[idx]
+        if _inline_comment_escaped_para(comment_line, idx, ends):
+            findings.append((comment_line - 1, f"unterminated HTML comment at line {comment_line}"))
+            comment_line = 0
         if comment_line:
             inside_inline_comment.add(idx)
         elif block.kind not in ("paragraph", "heading"):
             block_comment, refused = _step_block_comment(block, line, block_comment, strip)
             if refused:
-                return _refuse_checklist_syntax(blocks, len(lines), idx)
+                return _refuse_checklist_syntax(blocks, lines, idx)
             plain.append(_literal_tail(block, line, idx, findings))
             continue
         block_comment = False
+        if not block.joins_paragraph and block.kind == "paragraph" and block.task is None:
+            definition_end = idx + _leading_reference_lines(inline, idx, ends[idx])
+        if idx < definition_end:
+            plain.append(line)
+            continue
         start_col = 0
         if span_end is not None:
             if idx < span_end[0]:
@@ -1059,15 +1184,13 @@ def _scan_visible(
         if _is_task_html(strip, block, res.html):
             task_html.append(idx)
         plain.append(_line_prefix(line, block.offset, start_col, comment_line) + res.text)
-        if _inline_comment_escaped_para(comment_line, res.comment_line, idx, ends):
-            findings.append((comment_line - 1, f"unterminated HTML comment at line {comment_line}"))
         comment_line = res.comment_line
         span_end = res.span_end
         _store_line_scan(idx, start_col, res, spans, markup, tokens)
     _record_joined_tokens(plain, blocks, ends, inside_inline_comment, tokens, markup)
     merged = _merge_findings(findings, block_findings, inside_inline_comment, comment_line)
     return _Document(
-        blocks, plain, spans, markup, merged, False,
+        blocks, lines, plain, spans, markup, merged, False,
         frozenset(inside_inline_comment), tuple(task_html),
     )
 
@@ -1077,7 +1200,7 @@ def _scan_document(lines: list[str], *, strip: bool) -> _Document:
     blocks, block_findings, refused = _read_blocks(lines)
     if refused:
         findings = [message for _, message in block_findings]
-        return _Document(blocks, [""] * len(lines), {}, {}, findings, True)
+        return _Document(blocks, lines, [""] * len(lines), {}, {}, findings, True)
     inline = [line[block.offset:] for line, block in zip(lines, blocks, strict=True)]
     return _scan_visible(lines, inline, blocks, block_findings, strip)
 
@@ -1341,25 +1464,62 @@ def _join_entry(mark: str, lines: list[_EntryLine]) -> _ChecklistEntry:
     return _ChecklistEntry(mark, "".join(parts), spans, markup)
 
 
+def _logical_task_opening(document: _Document, start: int, end: int) -> tuple[str, int]:
+    """Return the visible opening line and the index after its last physical line."""
+    parts = [document.plain[start]]
+    opening_end = start + 1
+    for idx in range(opening_end, end):
+        if idx not in document.comment_lines:
+            break
+        parts.append(document.plain[idx][document.blocks[idx].offset :])
+        opening_end = idx + 1
+    return "".join(parts), opening_end
+
+
+def _task_opening_lines(document: _Document, start: int, end: int, skip: int) -> list[_EntryLine]:
+    """Project the opening lines, removing the marker and its padding across them."""
+    lines: list[_EntryLine] = []
+    for idx in range(start, end):
+        lines.append(_entry_line(document, idx, skip))
+        width = len(document.plain[idx]) - document.blocks[idx].offset
+        skip = max(0, skip - width)
+    return lines
+
+
+# Each line in comment_lines stays within its comment opener's paragraph.
+# A sibling task keeps its own checkbox. A visible prefix before the required
+# stem leaves the item unmatched.
+# Reject blank stems for wrapped and single-line openings, including the
+# single-line case with only whitespace between comments that main accepted.
 def _collect_checklist_entries(
     document: _Document, section: tuple[int, int]
 ) -> list[_ChecklistEntry]:
-    """Collect visible text by task container, blanking code within each entry."""
-    entries: dict[int, tuple[str, list[_EntryLine]]] = {}
-    for idx in range(*section):
+    """Start entries from visible markers and text on logical task opening lines.
+
+    Append later lines owned by each task within the section and preserve
+    their line breaks outside inline comments.
+    """
+    start, end = section
+    entries: dict[int, tuple[str, int, list[_EntryLine]]] = {}
+    for idx in range(start, end):
         block = document.blocks[idx]
         task = block.task
         if task is None:
             continue
-        skip = 0
         if task == idx:
-            match = TASK_CONTENT_RE.match(document.plain[idx], block.offset)
-            if match:
-                entries[task] = (match.group(1), [])
+            # Text after a comment closer can complete the opener. A separate
+            # continuation leaves an opener with no visible text unmatched.
+            opening, opening_end = _logical_task_opening(document, idx, end)
+            match = TASK_CONTENT_RE.fullmatch(opening, block.offset)
+            if match and match.group(2).strip():
                 skip = match.start(2) - block.offset
-        if task in entries:
-            entries[task][1].append(_entry_line(document, idx, skip))
-    return [_join_entry(mark, lines) for mark, lines in entries.values()]
+                lines = _task_opening_lines(document, idx, opening_end, skip)
+                entries[task] = (match.group(1), opening_end, lines)
+        elif task in entries:
+            _, opening_end, lines = entries[task]
+            if idx >= opening_end:
+                lines.append(_entry_line(document, idx, 0))
+    return [_join_entry(mark, lines) for mark, _, lines in entries.values()]
 
 
 def group_checklist(
