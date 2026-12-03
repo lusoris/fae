@@ -1,0 +1,135 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+"""Verify checkout index and attribute handling against isolated Git repositories."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import tool_loader
+
+tree = tool_loader.load_tool("tools/checkout_scope/tree.py")
+# The comprehension visits at most len(os.environ) inherited variables.
+FIXTURE_ENV = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+FIXTURE_ENV.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+
+
+def git(cwd: Path, *arguments: str) -> str:
+    """Run Git with the fixture's isolated configuration."""
+    completed = subprocess.run(
+        ["git", *arguments], cwd=cwd, env=FIXTURE_ENV,
+        timeout=30, check=True, capture_output=True, text=True,
+    )
+    return completed.stdout.strip()
+
+
+def commit(cwd: Path) -> str:
+    """Commit the staged fixture and return its object ID."""
+    git(cwd, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+        "-c", "commit.gpgsign=false", "commit", "-m", "Stage checkout fixture")
+    return git(cwd, "rev-parse", "HEAD")
+
+
+class CheckoutScopeTests(unittest.TestCase):
+    """Check allowed index entries and reject checkout transformations."""
+
+    def test_mode_and_stage_allow_lists(self) -> None:
+        """The two regular modes at stage zero are the only allowed entries."""
+        values = {("p", "filter"): "unspecified", ("p", "working-tree-encoding"): "unset"}
+        cases = (
+            ("100644", 0, None), ("100755", 0, None), ("100664", 0, "mode 100664"),
+            ("120000", 0, "mode 120000"), ("160000", 0, "mode 160000"),
+            ("100644", 1, "stage 1"), ("100644", 2, "stage 2"), ("100644", 3, "stage 3"),
+        )
+        # The matrix contains eight mode and stage combinations.
+        for mode, stage, diagnostic in cases:
+            with self.subTest(mode=mode, stage=stage):
+                faults = tree.tree_faults([(mode, stage, "p")], values)
+                if diagnostic is None:
+                    self.assertEqual(faults, {})
+                else:
+                    self.assertEqual(set(faults), {"p"})
+                    self.assertIn(diagnostic, faults["p"])
+
+    def test_attribute_value_allow_lists(self) -> None:
+        """Unset and unspecified attributes are allowed for filters and encodings."""
+        defaults = {("p", "filter"): "unset", ("p", "working-tree-encoding"): "unspecified"}
+        # There are two checked attributes.
+        for attribute in ("filter", "working-tree-encoding"):
+            # There are five checked attribute values.
+            for value in ("unset", "unspecified", "set", "lfs", "UTF-16LE"):
+                with self.subTest(attribute=attribute, value=value):
+                    values = defaults | {("p", attribute): value}
+                    faults = tree.tree_faults([("100644", 0, "p")], values)
+                    expected = {} if value in ("unset", "unspecified") else {
+                        "p": f"unsupported Git attribute {attribute}: {value!r}",
+                    }
+                    self.assertEqual(faults, expected)
+
+    def test_multiple_faults_for_one_path_are_reported_once(self) -> None:
+        """Conflicting entries produce one diagnostic for the path."""
+        entries = [("120000", 1, "p"), ("100644", 2, "p"), ("100755", 3, "p")]
+        self.assertEqual(tree.tree_faults(entries, {}), {"p": "unsupported Git mode 120000"})
+
+    def test_clean_checkout_and_nul_delimited_paths(self) -> None:
+        """Tabs, newlines and spaces in a tracked path survive both readers."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            name = "a b\tc\nx.py"
+            git(root, "init", "-q", "--template=")
+            (root / name).write_text("pass\n", encoding="utf-8")
+            git(root, "add", "--", name)
+            with mock.patch.object(tree, "git_environment", return_value=FIXTURE_ENV):
+                entries = tree.tracked_entries(root)
+                values = tree.filter_values(root, [name])
+            self.assertEqual(entries, [("100644", 0, name)])
+            self.assertEqual(values, {(name, "filter"): "unspecified", (name, "working-tree-encoding"): "unspecified"})
+            self.assertEqual(tree.tree_faults(entries, values), {})
+
+    def test_committed_symlink_and_gitlink(self) -> None:
+        """Git index modes expose a symlink and a gitlink before scanning."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            git(root, "init", "-q", "--template=")
+            (root / "target.py").write_text("pass\n", encoding="utf-8")
+            (root / "link.py").symlink_to("target.py")
+            git(root, "add", "--", "target.py", "link.py")
+            parent = commit(root)
+            git(root, "update-index", "--add", "--cacheinfo", f"160000,{parent},submodule")
+            self.assertEqual(self.live_faults(root), {
+                "link.py": "unsupported Git mode 120000",
+                "submodule": "unsupported Git mode 160000",
+            })
+
+    def test_tracked_attributes_refuse_filter_and_encoding(self) -> None:
+        """Tracked attributes can request a filter or a worktree encoding."""
+        cases = (
+            ("* filter=x", "filter", "x", "pass\n".encode("utf-8")),
+            ("*.py working-tree-encoding=UTF-16LE", "working-tree-encoding", "UTF-16LE",
+             "pass\n".encode("utf-16-le")),
+        )
+        # There are two checkout transformations in the fixture matrix.
+        for rule, attribute, value, source in cases:
+            with self.subTest(attribute=attribute), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                git(root, "init", "-q", "--template=")
+                (root / ".gitattributes").write_text(rule + "\n", encoding="utf-8")
+                (root / "p.py").write_bytes(source)
+                git(root, "add", "--", ".gitattributes", "p.py")
+                expected = {"p.py": f"unsupported Git attribute {attribute}: {value!r}"}
+                if attribute == "filter":
+                    expected[".gitattributes"] = expected["p.py"]
+                self.assertEqual(self.live_faults(root), expected)
+
+    def live_faults(self, cwd: Path) -> dict[str, str]:
+        """Read the fixture index and its effective attributes."""
+        with mock.patch.object(tree, "git_environment", return_value=FIXTURE_ENV):
+            entries = tree.tracked_entries(cwd)
+            # The comprehension visits at most len(entries) index entries.
+            paths = [path for _, _, path in entries]
+            return tree.tree_faults(entries, tree.filter_values(cwd, paths))

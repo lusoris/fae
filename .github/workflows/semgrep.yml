@@ -54,22 +54,25 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 -m venv "$RUNNER_TEMP/fae-semgrep"
+          python3 -I -m venv "$RUNNER_TEMP/fae-semgrep"
           venv_python="$RUNNER_TEMP/fae-semgrep/bin/python"
           # The override in .config/semgrep/overrides.txt selects mcp 1.30.0 to fix CVE-2026-115563.
           # The install uses --no-deps because pip's resolver would reject the override of Semgrep's mcp pin.
           # Requiring wheels prevents pip from installing unhashed build dependencies for source archives.
-          "$venv_python" -m pip install --require-hashes --no-deps --only-binary=:all: \
+          "$venv_python" -I -m pip install --require-hashes --no-deps --only-binary=:all: \
             -r .config/semgrep/requirements.txt
           # A missing dependency adds a pip check line, so an incomplete lock fails this check.
           # Exit 0 with the single clean line means Semgrep accepts the fixed mcp version.
           # Remove the override and this check, and install without --no-deps when that happens.
           python3 -I - "$venv_python" <<'PY'
+          import os
           import subprocess
           import sys
 
+          # The comprehension visits at most len(os.environ) inherited variables.
+          child_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
           result = subprocess.run(
-              [sys.argv[1], "-m", "pip", "check"],
+              [sys.argv[1], "-I", "-m", "pip", "check"], env=child_env,
               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30, check=False,
           )
           mcp_conflict = b"semgrep 1.187.0 has requirement mcp==1.29.0, but you have mcp 1.30.0."
@@ -155,6 +158,7 @@ jobs:
           FAE_REQUIRE_SEMGREP: '1'
         run: |
           python3 -I -B -m unittest discover -s tests -p test_semgrep_scope.py
+          python3 -I -B -m unittest discover -s tests -p test_checkout_scope.py
 
       - name: Scan the checkout with Semgrep
         if: github.event.pull_request.draft != true
