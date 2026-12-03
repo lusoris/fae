@@ -17,6 +17,9 @@ from unittest import mock
 import tool_loader
 
 scan = tool_loader.load_tool("tools/semgrep_scan/scan.py")
+# The comprehension visits at most len(os.environ) inherited variables.
+FIXTURE_ENV = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+FIXTURE_ENV.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 EXCEPTIONS = ROOT / ".config" / "semgrep" / "exceptions.json"
 INTERVALS = {"B": 3, "C": 10, "D": 120}
@@ -115,9 +118,20 @@ def scope_faults(entries: object, today: dt.date, tracked: set[str]) -> list[str
 def tracked_paths() -> set[str]:
     """Return the file paths recorded in the Git index."""
     completed = subprocess.run(
-        ["git", "ls-files", "--cached", "-z"], cwd=ROOT, check=True, capture_output=True, timeout=30,
+        ["git", "ls-files", "--cached", "-z"], cwd=ROOT, env=FIXTURE_ENV,
+        check=True, capture_output=True, timeout=30,
     )
     return set(os.fsdecode(completed.stdout).split("\0")) - {""}
+
+
+def stage_fixture(root: pathlib.Path, paths: list[str]) -> None:
+    """Create an isolated Git index containing the requested fixture files."""
+    subprocess.run(
+        ["git", "init", "-q", "--template="], cwd=root, env=FIXTURE_ENV, timeout=30, check=True,
+    )
+    subprocess.run(
+        ["git", "add", "--", *paths], cwd=root, env=FIXTURE_ENV, timeout=30, check=True,
+    )
 
 
 def rules_fault(path: str, documented: set[str], observed: set[str]) -> list[str]:
@@ -296,6 +310,15 @@ class SemgrepScopeTests(unittest.TestCase):
         """An empty exception list leaves the base scan arguments intact."""
         self.assertEqual(scan.exclude_args([]), [])
 
+    def test_exclude_args_reject_malformed_entries(self) -> None:
+        """Only lists of objects with string paths can generate exclusions."""
+        cases = ({}, "", [{"path": 1}], ["p.py"])
+        # There are four malformed exception lists.
+        for entries in cases:
+            with self.subTest(entries=entries):
+                with self.assertRaisesRegex(ValueError, "exceptions:"):
+                    scan.exclude_args(entries)
+
     def test_exclude_args_respect_the_entry_limit(self) -> None:
         """Accept exactly the maximum and reject any larger list."""
         entries = [{"path": "p.py"}] * MAX_EXCEPTIONS
@@ -314,6 +337,43 @@ class SemgrepScopeTests(unittest.TestCase):
                 self.missing_semgrep(reason)
         self.assertEqual(str(skipped.exception), reason)
         self.assertEqual(str(failed.exception), reason)
+
+    def test_tracked_semgrepignore_is_refused_at_any_depth(self) -> None:
+        """The exact basename makes both root and nested ignore files invalid."""
+        # There are two placements for the tracked ignore file.
+        for path in (".semgrepignore", "sub/.semgrepignore"):
+            with self.subTest(path=path):
+                self.assertEqual(scan.tracked_ignore_file(["p.py", path]), path)
+
+    def test_similar_tracked_names_are_allowed(self) -> None:
+        """Ordinary paths and lookalike names can stay in the scan."""
+        self.assertIsNone(scan.tracked_ignore_file(["p.py", "sub/p.py"]))
+        self.assertIsNone(scan.tracked_ignore_file(["x.semgrepignore", "sub/.semgrepignore.bak"]))
+
+    def test_scan_report_requires_the_checkout_canary(self) -> None:
+        """An empty, missing or unrelated scan cannot pass the required check."""
+        self.assertFalse(scan.scanned_checkout({"paths": {"scanned": []}}))
+        self.assertFalse(scan.scanned_checkout({}))
+        self.assertFalse(scan.scanned_checkout({"paths": {"scanned": ["p.py"]}}))
+        self.assertFalse(scan.scanned_checkout({"paths": {"scanned": "tools/semgrep_scan/scan.py"}}))
+        self.assertTrue(scan.scanned_checkout({"paths": {"scanned": ["p.py", "tools/semgrep_scan/scan.py"]}}))
+
+    def test_live_scan_report_refuses_an_ignored_checkout(self) -> None:
+        """A tracked ignore file suppresses a planted finding and leaves no scanned paths."""
+        semgrep, rules_dir = self.live_semgrep()
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp) / "checkout"
+            root.mkdir()
+            (root / "p.py").write_text("eval(input())\n", encoding="utf-8")
+            (root / ".semgrepignore").write_text("*\n", encoding="utf-8")
+            stage_fixture(root, ["p.py", ".semgrepignore"])
+            report_path = root.parent / "report.json"
+            command = [*scan.base_argv(semgrep, rules_dir), f"--json-output={report_path}"]
+            completed = self.run_scanner(command, root)
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertEqual(report["paths"]["scanned"], [])
+            self.assertFalse(scan.scanned_checkout(report))
 
     def test_rules_still_flag_each_excluded_file(self) -> None:
         """Run the pinned configs on the exceptions and require exactly their documented rule IDs."""
@@ -334,28 +394,20 @@ class SemgrepScopeTests(unittest.TestCase):
     def test_scan_excludes_only_the_exact_path(self) -> None:
         """Keep the other flagged file when excluding either copy of p.py."""
         semgrep, rules_dir = self.live_semgrep()
-        # The comprehension visits at most len(os.environ) inherited variables.
-        fixture_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-        fixture_env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
         with tempfile.TemporaryDirectory() as temp:
             root = pathlib.Path(temp)
             (root / "nested").mkdir()
             source = "eval(input())\n"
             (root / "p.py").write_text(source, encoding="utf-8")
             (root / "nested" / "p.py").write_text(source, encoding="utf-8")
-            subprocess.run(
-                ["git", "init", "-q", "--template="], cwd=root, env=fixture_env, timeout=30, check=True,
-            )
-            subprocess.run(
-                ["git", "add", "--", "p.py", "nested/p.py"], cwd=root, env=fixture_env, timeout=30, check=True,
-            )
+            stage_fixture(root, ["p.py", "nested/p.py"])
             # The two cases exclude one flagged file each.
             for excluded, remaining in (("p.py", "nested/p.py"), ("nested/p.py", "p.py")):
                 with self.subTest(excluded=excluded):
                     command = [
                         *scan.base_argv(semgrep, rules_dir), *scan.exclude_args([{"path": excluded}]), "--json",
                     ]
-                    self.assertEqual(set(self.run_semgrep(command, root, env=fixture_env)), {remaining})
+                    self.assertEqual(set(self.run_semgrep(command, root)), {remaining})
 
     def semgrep_rules_dir(self) -> pathlib.Path:
         """Require both pinned directories when a rules path is configured."""
@@ -369,23 +421,25 @@ class SemgrepScopeTests(unittest.TestCase):
         return rules_dir
 
     def live_semgrep(self) -> tuple[str, pathlib.Path]:
-        """Resolve the live rules and scanner using the same policy for both tests."""
+        """Resolve the live rules and scanner using the same policy for all tests."""
         rules_dir = self.semgrep_rules_dir()
         semgrep = shutil.which("semgrep")
         if semgrep is None:
             self.missing_semgrep("Semgrep executable is missing")
         return os.path.abspath(semgrep), rules_dir
 
-    def run_semgrep(
-        self, command: list[str], cwd: pathlib.Path, *, env: dict[str, str] | None = None,
-    ) -> dict[str, set[str]]:
-        """Check scanner status and report consistency before grouping findings."""
+    def run_scanner(self, command: list[str], cwd: pathlib.Path) -> subprocess.CompletedProcess[str]:
+        """Run Semgrep with the same Git isolation used to stage the fixtures."""
         try:
-            completed = subprocess.run(
-                [*command], cwd=cwd, env=env, capture_output=True, text=True, timeout=180, check=False,
+            return subprocess.run(
+                [*command], cwd=cwd, env=FIXTURE_ENV, capture_output=True, text=True, timeout=180, check=False,
             )
         except FileNotFoundError:
             self.missing_semgrep("Semgrep executable or its interpreter is missing")
+
+    def run_semgrep(self, command: list[str], cwd: pathlib.Path) -> dict[str, set[str]]:
+        """Check scanner status and report consistency before grouping findings."""
+        completed = self.run_scanner(command, cwd)
         self.assertIn(completed.returncode, (0, 1), completed.stderr)
         report = json.loads(completed.stdout)
         self.assertEqual(report["errors"], [])

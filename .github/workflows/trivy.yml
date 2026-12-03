@@ -88,15 +88,21 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          fixture="$(mktemp -d "${RUNNER_TEMP}/trivy-fixture.XXXXXX")"
-          report="${fixture}/report.json"
+          work_dir="$(mktemp -d "${RUNNER_TEMP}/trivy-fixture.XXXXXX")"
+          report="${work_dir}/report.json"
+          mkdir "${work_dir}/fixture"
+          cd "${work_dir}/fixture"
           # The fixture exercises the custom pip analyzer pattern used by the checkout scan.
-          printf '%s\n' 'jinja2==2.10' > "${fixture}/requirements-test.txt"
+          printf '%s\n' 'jinja2==2.10' > requirements-test.txt
+          printf '%s\n' 'scan:' '  skip-files: [requirements-test.txt]' > trivy.yaml
+          printf '%s\n' 'CVE-2019-10906' > .trivyignore
           status=0
+          # Empty options prevent loading trivy.yaml, .trivyignore and trivy-secret.yaml.
           trivy fs --cache-dir "${RUNNER_TEMP}/trivy-cache" \
+            --config '' --ignorefile '' --secret-config '' \
             --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 1 \
             --skip-version-check --no-progress --format json --output "$report" \
-            --file-patterns "$TRIVY_PIP_FILE_PATTERN" "$fixture" || status=$?
+            --file-patterns "$TRIVY_PIP_FILE_PATTERN" . || status=$?
           # A scanner error can also exit 1, so require the planted finding in the report.
           if [[ "$status" != 1 ]]; then
             echo "::error::Trivy fixture returned ${status}, expected 1"
@@ -108,8 +114,10 @@ jobs:
         if: github.event.pull_request.draft != true
         shell: bash
         run: |
+          # Empty options prevent loading trivy.yaml, .trivyignore and trivy-secret.yaml.
           # The pip analyzer recognises requirements.txt by default and uses the pattern for requirements-test.txt.
           trivy fs --cache-dir "${RUNNER_TEMP}/trivy-cache" \
+            --config '' --ignorefile '' --secret-config '' \
             --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 1 \
             --skip-version-check --no-progress \
             --file-patterns "$TRIVY_PIP_FILE_PATTERN" .
