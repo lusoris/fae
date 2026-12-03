@@ -21,3 +21,5 @@ Preamble line 20.
 task: fix
 
 python3 -I -B -m unittest discover -s tests -p test_lane_brief_policy.py
+
+Check for doc-omits-behaviour when describing the code.
