@@ -28,7 +28,9 @@ python3 -m pip install --require-hashes -r requirements-test.txt
 Alternatively, install the distribution packages (`python-yaml` and
 `python-markdown-it-py` on Arch Linux, `python3-yaml` and `python3-markdown-it`
 on Debian and Ubuntu, or `python3-pyyaml` and `python3-markdown-it-py` on
-Fedora).
+Fedora). The distribution package for markdown-it-py works only at the
+version pinned in `requirements-test.txt`. A version mismatch fails the test
+and reports both the installed and pinned versions.
 
 ### Modernized NASA JPL Power-of-10 Rules
 

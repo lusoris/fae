@@ -27,6 +27,7 @@ import re
 import sys
 import unittest
 from collections.abc import Callable, Iterable
+from importlib import metadata
 from unittest import mock
 
 try:
@@ -51,13 +52,21 @@ MISSING_YAML = (
 MAX_NODES = 10_000
 MAX_TEXTS = 50_000
 MAX_REQ_LINES = 1_000
-REQUIRED_TEST_PACKAGES = {"pyyaml", "markdown-it-py"}
+MARKDOWN_IT_PACKAGE = "markdown-it-py"
+MARKDOWN_IT_DEPENDENCIES = frozenset({"mdurl"})
+REQUIRED_TEST_PACKAGES = {"pyyaml", MARKDOWN_IT_PACKAGE} | MARKDOWN_IT_DEPENDENCIES
+UNCONDITIONAL_DEPENDENCY = re.compile(r"(?P<name>[a-z0-9-]+)~=[0-9]+(?:\.[0-9]+)+")
+MARKDOWN_IT_VERSION_FINDING = (
+    "markdown-it-py installed version {installed!r} differs from pinned version {pinned!r}; "
+    "install with `python3 -m pip install --require-hashes -r requirements-test.txt`"
+)
+MDURL_TEST_PIN = f"mdurl==0.1.2 --hash=sha256:{'0' * 64}\n"
 EXACT_REQUIREMENT = re.compile(
-    r"(?P<name>[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)=="
+    r"(?P<name>[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)==(?P<version>"
     r"v?(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*"
     r"(?:[._-]?(?:alpha|beta|preview|pre|rc|a|b|c)[._-]?[0-9]*)?"
     r"(?:-[0-9]+|[._-]?(?:post|rev|r)[._-]?[0-9]*)?"
-    r"(?:[._-]?dev[._-]?[0-9]*)?(?:\+[a-z0-9]+(?:[._-][a-z0-9]+)*)?",
+    r"(?:[._-]?dev[._-]?[0-9]*)?(?:\+[a-z0-9]+(?:[._-][a-z0-9]+)*)?)",
     re.ASCII | re.IGNORECASE,
 )
 SHA256_HASH = re.compile(r"--hash=sha256:[0-9a-f]{64}")
@@ -229,13 +238,13 @@ def _requirement_entries(lines: list[str]) -> tuple[list[list[str]], list[str]]:
     return entries, faults
 
 
-def requirement_faults(text: str) -> list[str]:
-    """Check exact pins, SHA-256 hashes, unique distribution names and the two required packages."""
+def read_requirements(text: str) -> tuple[dict[str, str], list[str]]:
+    """Read exact versions and check hashes, normalized names and required packages."""
     lines = text.splitlines()
     if len(lines) > MAX_REQ_LINES:
-        return [f"requirements text exceeds {MAX_REQ_LINES} lines"]
+        return {}, [f"requirements text exceeds {MAX_REQ_LINES} lines"]
     entries, faults = _requirement_entries(lines)
-    seen = set()
+    versions = {}
     # The line cap bounds entries. The hash cap bounds each option check.
     for spec, *hashes in entries:
         hit = EXACT_REQUIREMENT.fullmatch(spec)
@@ -243,18 +252,38 @@ def requirement_faults(text: str) -> list[str]:
             faults.append(f"expected exact name==<version> pin, got {spec!r}")
         else:
             name = "-".join(re.split(r"[-_.]+", hit["name"].lower()))
-            if name in seen:
+            if name in versions:
                 faults.append(f"duplicate requirement name: {name}")
-            seen.add(name)
+            versions[name] = hit["version"]
         if len(hashes) > MAX_REQ_LINES:
             faults.append(f"hash options exceed {MAX_REQ_LINES}")
             continue
         if not hashes:
             faults.append(f"{spec} carries no --hash=sha256:<64 hex>")
         faults.extend(f"invalid hash option: {item!r}" for item in hashes if not SHA256_HASH.fullmatch(item))
-    # There are two required test packages.
-    faults.extend(f"missing required package: {name}" for name in sorted(REQUIRED_TEST_PACKAGES - seen))
-    return faults
+    # There are three required test packages.
+    faults.extend(f"missing required package: {name}" for name in sorted(REQUIRED_TEST_PACKAGES - versions.keys()))
+    return versions, faults
+
+
+def requirement_faults(text: str) -> list[str]:
+    """Return all faults from the exact-hash requirements reader."""
+    return read_requirements(text)[1]
+
+
+def markdown_it_version_faults(text: str) -> list[str]:
+    """Compare the installed version with the lockfile's exact markdown-it-py pin."""
+    versions, faults = read_requirements(text)
+    if faults:
+        return faults
+    pinned = versions[MARKDOWN_IT_PACKAGE]
+    try:
+        installed = metadata.version(MARKDOWN_IT_PACKAGE)
+    except metadata.PackageNotFoundError:
+        installed = "not installed"
+    if installed != pinned:
+        return [MARKDOWN_IT_VERSION_FINDING.format(installed=installed, pinned=pinned)]
+    return []
 
 
 def _wrap_workflow(step_block: str, first_step: str = ANCHOR_STEP) -> str:
@@ -617,39 +646,81 @@ class PinOracleTest(unittest.TestCase):
             self.assertEqual(_missing_yaml_outcome(lambda: yaml_uses("on: push\n")), MISSING_YAML)
 
     def test_requirements_test_pins_packages_with_sha256_hashes(self) -> None:
-        """The published lockfile and exact pins with a third package pass."""
+        """The published lockfile and exact pins with an additional package pass."""
         self.assertEqual(requirement_faults(REQUIREMENTS_TEST.read_text(encoding="utf-8")), [])
         digest = "a" * 64
-        text = f"pyyaml==6.0.4 --hash=sha256:{digest}\nmarkdown-it-py==4.3.0 --hash=sha256:{digest}\n"
+        text = MDURL_TEST_PIN + f"pyyaml==6.0.4 --hash=sha256:{digest}\nmarkdown-it-py==4.3.0 --hash=sha256:{digest}\n"
         self.assertEqual(requirement_faults(text), [])
         self.assertEqual(requirement_faults(text + f"third-party==1!2.0rc1.post2.dev3+build --hash=sha256:{digest}\n"), [])
 
+    def test_requirements_require_hashed_markdown_it_dependency(self) -> None:
+        """A missing or unhashed mdurl pin fails even when both direct packages are pinned."""
+        option = f"--hash=sha256:{'a' * 64}"
+        direct = f"pyyaml==6.0.4 {option}\nmarkdown-it-py==4.3.0 {option}\n"
+        self.assertEqual(requirement_faults(direct), ["missing required package: mdurl"])
+        self.assertEqual(requirement_faults(direct + "mdurl==0.1.2\n"),
+                         ["mdurl==0.1.2 carries no --hash=sha256:<64 hex>"])
+        self.assertEqual(requirement_faults(direct + MDURL_TEST_PIN), [])
+
+    def test_markdown_it_dependency_names_match_installed_metadata(self) -> None:
+        """The required markdown-it-py dependencies are its unconditional metadata entries."""
+        entries = metadata.requires(MARKDOWN_IT_PACKAGE)
+        self.assertIsNotNone(entries)
+        self.assertLessEqual(len(entries), MAX_REQ_LINES)
+        names = set()
+        # The assertion caps the metadata walk at MAX_REQ_LINES entries.
+        for entry in entries:
+            if ";" in entry:
+                continue
+            hit = UNCONDITIONAL_DEPENDENCY.fullmatch(entry)
+            self.assertIsNotNone(hit, f"unexpected unconditional markdown-it-py dependency: {entry!r}")
+            names.add(hit["name"])
+        self.assertEqual(names, MARKDOWN_IT_DEPENDENCIES)
+
+    def test_installed_markdown_it_matches_the_published_pin(self) -> None:
+        """The installed markdown-it-py must have the exact version in the published lockfile."""
+        self.assertEqual(markdown_it_version_faults(REQUIREMENTS_TEST.read_text(encoding="utf-8")), [])
+
+    def test_markdown_it_version_mismatch_names_both_versions_and_install_command(self) -> None:
+        """Report exact version mismatches, including a version that is a prefix of the pin."""
+        option = f"--hash=sha256:{'a' * 64}"
+        text = MDURL_TEST_PIN + f"pyyaml==6.0.4 {option}\nmarkdown-it-py==4.20 {option}\n"
+        # One unrelated version and one strict prefix of the fixture pin.
+        for installed in ("5.0", "4.2"):
+            with self.subTest(installed=installed), mock.patch.object(metadata, "version", return_value=installed):
+                self.assertEqual(markdown_it_version_faults(text), [
+                    f"markdown-it-py installed version {installed!r} differs from pinned version '4.20'; "
+                    "install with `python3 -m pip install --require-hashes -r requirements-test.txt`",
+                ])
+
     def test_requirements_require_both_names_and_unique_normalized_names(self) -> None:
-        """Both direct dependencies require pins, and spelling variants identify one distribution."""
+        """Both direct dependencies require pins alongside mdurl, with normalized distribution names."""
         digest = "a" * 64
         yaml_pin = f"pyyaml==6.0.4 --hash=sha256:{digest}\n"
         markdown_pin = f"markdown-it-py==4.3.0 --hash=sha256:{digest}\n"
         other_pin = f"requests==2.32.0 --hash=sha256:{digest}\n"
-        self.assertEqual(requirement_faults(yaml_pin), ["missing required package: markdown-it-py"])
-        self.assertEqual(requirement_faults(markdown_pin), ["missing required package: pyyaml"])
-        self.assertEqual(requirement_faults(other_pin),
+        self.assertEqual(requirement_faults(MDURL_TEST_PIN + yaml_pin), ["missing required package: markdown-it-py"])
+        self.assertEqual(requirement_faults(MDURL_TEST_PIN + markdown_pin), ["missing required package: pyyaml"])
+        self.assertEqual(requirement_faults(MDURL_TEST_PIN + other_pin),
                          ["missing required package: markdown-it-py", "missing required package: pyyaml"])
-        self.assertEqual(requirement_faults(yaml_pin + other_pin), ["missing required package: markdown-it-py"])
-        self.assertEqual(requirement_faults(yaml_pin + markdown_pin + other_pin), [])
-        self.assertEqual(requirement_faults(yaml_pin + markdown_pin.replace("markdown-it-py", "Markdown_It.Py")), [])
-        self.assertEqual(requirement_faults(yaml_pin + markdown_pin + markdown_pin.replace("markdown-it-py", "Markdown_It.Py")),
+        self.assertEqual(requirement_faults(MDURL_TEST_PIN + yaml_pin + other_pin),
+                         ["missing required package: markdown-it-py"])
+        direct_spelling = markdown_pin.replace("markdown-it-py", "Markdown_It.Py")
+        self.assertEqual(requirement_faults(MDURL_TEST_PIN + yaml_pin + markdown_pin + other_pin), [])
+        self.assertEqual(requirement_faults(MDURL_TEST_PIN + yaml_pin + direct_spelling), [])
+        self.assertEqual(requirement_faults(MDURL_TEST_PIN + yaml_pin + markdown_pin + direct_spelling),
                          ["duplicate requirement name: markdown-it-py"])
 
     def test_requirement_faults_refuses_unhashed_or_unpinned_inputs(self) -> None:
         """Every entry needs an exact version and at least one lower-case SHA-256 hash."""
         digest = "0" * 64
         option = f"--hash=sha256:{digest}"
-        yaml_pin = f"pyyaml==6.0.4 {option}\n"
-        markdown_pin = f"markdown-it-py==4.3.0 {option}\n"
+        yaml_pin = MDURL_TEST_PIN + f"pyyaml==6.0.4 {option}\n"
+        markdown_pin = MDURL_TEST_PIN + f"markdown-it-py==4.3.0 {option}\n"
         missing_yaml = "missing required package: pyyaml"
-        missing_both = ["missing required package: markdown-it-py", missing_yaml]
-        self.assertEqual(requirement_faults(""), missing_both)
-        self.assertEqual(requirement_faults("# comment only\n"), missing_both)
+        missing_all = ["missing required package: markdown-it-py", "missing required package: mdurl", missing_yaml]
+        self.assertEqual(requirement_faults(""), missing_all)
+        self.assertEqual(requirement_faults("# comment only\n"), missing_all)
         self.assertEqual(requirement_faults(yaml_pin + "markdown-it-py==4.3.0\n"),
                          ["markdown-it-py==4.3.0 carries no --hash=sha256:<64 hex>"])
         self.assertEqual(requirement_faults(markdown_pin + "pyyaml==6.0.4\n"),
@@ -677,15 +748,15 @@ class PinOracleTest(unittest.TestCase):
         """An index directive and broken continuations each yield their exact faults."""
         option = f"--hash=sha256:{'0' * 64}"
         yaml_pin = f"pyyaml==6.0.4 {option}\n"
-        markdown_pin = f"markdown-it-py==4.3.0 {option}\n"
-        bad_continuation = "line 3: invalid continuation, comment, or backslash in requirement"
+        markdown_pin = MDURL_TEST_PIN + f"markdown-it-py==4.3.0 {option}\n"
+        bad_continuation = "line 4: invalid continuation, comment, or backslash in requirement"
         missing_yaml = "missing required package: pyyaml"
         no_hash = "carries no --hash=sha256:<64 hex>"
         plants = (
             ("--index-url https://example.invalid/simple\n" + yaml_pin,
              ["expected exact name==<version> pin, got '--index-url'",
               "invalid hash option: 'https://example.invalid/simple'"]),
-            ("# comment \\\n" + yaml_pin, ["line 2: comment ends with continuation backslash"]),
+            ("# comment \\\n" + yaml_pin, ["line 3: comment ends with continuation backslash"]),
             (f"pyyaml==6.0.4 \\\n# comment\n    {option}\n",
              [bad_continuation, f"expected exact name==<version> pin, got {option!r}",
               f"{option} {no_hash}", missing_yaml]),
@@ -696,7 +767,7 @@ class PinOracleTest(unittest.TestCase):
              [f"expected exact name==<version> pin, got 'pyyaml==6.0.4{option}'",
               f"pyyaml==6.0.4{option} {no_hash}", missing_yaml]),
             (f"pyyaml==6.0.4 \\ \n    {option}\n",
-             ["line 2: invalid continuation, comment, or backslash in requirement",
+             ["line 3: invalid continuation, comment, or backslash in requirement",
               f"expected exact name==<version> pin, got {option!r}", f"{option} {no_hash}", missing_yaml]),
             (f"pyyaml==6.0.4 {option} \\\n", ["dangling continuation backslash at end of text", missing_yaml]),
         )
@@ -708,8 +779,8 @@ class PinOracleTest(unittest.TestCase):
     def test_requirement_line_and_hash_bounds(self) -> None:
         """Both scalar bounds accept exactly the limit and reject one more."""
         option = f"--hash=sha256:{'0' * 64}"
-        markdown_pin = f"markdown-it-py==4.3.0 {option}\n"
-        at_bound = "# header\n" * (MAX_REQ_LINES - 2) + markdown_pin + f"pyyaml==6.0.4 {option}\n"
+        markdown_pin = MDURL_TEST_PIN + f"markdown-it-py==4.3.0 {option}\n"
+        at_bound = "# header\n" * (MAX_REQ_LINES - 3) + markdown_pin + f"pyyaml==6.0.4 {option}\n"
         self.assertEqual(requirement_faults(at_bound), [])
         self.assertEqual(requirement_faults("# extra\n" + at_bound),
                          [f"requirements text exceeds {MAX_REQ_LINES} lines"])
