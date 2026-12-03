@@ -24,7 +24,18 @@ ROUND_ONE_LOG_OPTS = "--log-opts=--full-history --all --diff-filter=tuxdb --text
 TIMEOUT_S = secret_scope.GITLEAKS_TIMEOUT_S
 
 
+def leak_count_pattern(count: int) -> str:
+    return rf"(?m)(?:\b|\x1b\[1m)leaks found: {count}(?:\x1b\[0m)?$"
+
+
 class ScanHistoryTests(unittest.TestCase):
+    def test_leak_count_pattern_matches_coloured_and_plain_exact_counts(self) -> None:
+        self.assertRegex("\x1b[33mWRN\x1b[0m \x1b[1mleaks found: 2\x1b[0m\n", leak_count_pattern(2))
+        one_leak = leak_count_pattern(1)
+        self.assertRegex("WRN leaks found: 1\n", one_leak)
+        self.assertNotRegex("WRN leaks found: 12\n", one_leak)
+        self.assertNotRegex("WRN leaks found: 2\n", one_leak)
+
     def test_find_first_exact_ignore_basename(self) -> None:
         self.assertEqual(scan_history.first_gitleaksignore([".gitleaksignore"]), ".gitleaksignore")
         paths = [".gitleaksignore.bak", "a/b/.gitleaksignore", ".gitleaksignore"]
@@ -73,6 +84,8 @@ class ScanHistoryReplayTests(unittest.TestCase):
         self.repo = Path(temporary.name)
         # The comprehension examines at most len(os.environ) inherited entries.
         self.env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        # Dropping NO_COLOR exercises coloured gitleaks output even when the caller disables colour.
+        self.env.pop("NO_COLOR", None)
         self.env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
         self.git("init", "--initial-branch=main", "--template=")
         shutil.copyfile(secret_scope.GITLEAKS_PATH, self.repo / ".gitleaks.toml")
@@ -123,7 +136,7 @@ class ScanHistoryReplayTests(unittest.TestCase):
 
     def assert_detected(self, result: subprocess.CompletedProcess[str], count: int = 1) -> None:
         self.assert_exit(result, 1)
-        self.assertRegex(result.stderr, rf"(?m)\bleaks found: {count}$")
+        self.assertRegex(result.stderr, leak_count_pattern(count))
 
     def test_inline_allow_cannot_hide_a_finding(self) -> None:
         self.commit_planted_value(suffix=" # gitleaks:allow")
