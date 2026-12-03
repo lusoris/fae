@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import _thread
 import errno
 import hashlib
 import importlib.util
@@ -18,6 +19,7 @@ import unittest
 import urllib.error
 import zipfile
 from functools import partial
+from time import monotonic
 from unittest import mock
 
 try:
@@ -85,8 +87,10 @@ def _asset(binary: str, payload: bytes, *, symlink: bool = False) -> bytes:
 
 def _seed_archive_cache(system: str, filename: str, target: pathlib.Path) -> None:
     """Seed a nonempty host archive only after a bounded read and size check."""
-    gate._start_workers()
-    source, archive = gate._read_cache(system, filename)
+    gate._start_workers(gate.monotonic() + gate.WORKER_START_DEADLINE_S)
+    source, archive, _store_allowed = gate._read_cache(system, filename)
+    if archive is None:
+        return
     if len(archive) > gate.MAX_ARCHIVE_BYTES:
         raise gate.ActionlintUnavailable(
             f"actionlint cache archive {source.name} exceeds {gate.MAX_ARCHIVE_BYTES} bytes",
@@ -109,20 +113,22 @@ class _VirtualWorkers:
         self.jobs = {}
         self.workers = {"cache": module._CACHE_WORKER, "download": module._DOWNLOAD_WORKER}
         case.enterContext(mock.patch.object(module, "monotonic", side_effect=lambda: self.now))
-        self.thread = case.enterContext(mock.patch.object(module.threading, "Thread"))
+        case.enterContext(mock.patch.object(module, "sleep", side_effect=self._sleep))
+        thread_api = case.enterContext(mock.patch.object(module, "_thread", mock.Mock(spec=_thread)))
+        self.start = thread_api.start_new_thread
         for name in ("cache", "download"):
-            pending = self.workers[name]._queue
-            submit = partial(self._put, name, pending.put)
-            case.enterContext(mock.patch.object(pending, "put", side_effect=submit))
+            worker = self.workers[name]
+            submit = partial(self._submit, name, worker._submit)
+            case.enterContext(mock.patch.object(worker, "_submit", side_effect=submit))
 
-    def _put(self, name, put, job, *, timeout: float) -> None:
-        """Apply the production queue bound and serve the job unless it is held."""
-        self.admissions.append((name, timeout))
-        try:
-            put(job, timeout=0)
-        except gate.queue.Full:
-            self.now += timeout
-            raise
+    def _sleep(self, seconds: float) -> None:
+        """Advance the virtual clock through a full-queue retry."""
+        self.now += seconds
+
+    def _submit(self, name, submit, job, deadline, message) -> None:
+        """Run real queue admission and serve an unheld job after admission ends."""
+        self.admissions.append((name, deadline - self.now))
+        submit(job, deadline, message)
         result, _operation = job
         self.jobs[name] = result
         finish = partial(self._result, name, result, result.result)
@@ -246,9 +252,12 @@ class ActionlintArchiveTest(unittest.TestCase):
         expected = hashlib.sha256(data).hexdigest()
         opened = mock.mock_open(read_data=data)
         lookup_outcome = {} if file_exists else {"side_effect": FileNotFoundError}
-        with (mock.patch.object(pathlib.Path, "stat", return_value=mock.Mock(st_mode=stat.S_IFREG),
-                                **lookup_outcome) as lookup,
-              mock.patch.object(pathlib.Path, "open", opened),
+        metadata = mock.Mock(st_mode=stat.S_IFREG, st_dev=11, st_ino=12)
+        with (mock.patch.object(gate.os, "stat", return_value=metadata, **lookup_outcome) as lookup,
+              mock.patch.object(gate.os, "open", return_value=123) as open_fd,
+              mock.patch.object(gate.os, "fstat", return_value=metadata),
+              mock.patch.object(gate.os, "fdopen", opened),
+              mock.patch.object(gate.os, "close") as close,
               mock.patch.object(gate, "_download", side_effect=AssertionError("unexpected download")) as download,
               mock.patch.object(gate, "_store_archive") as store):
             with self.assertRaises(gate.ActionlintUnavailable) as raised:
@@ -259,11 +268,14 @@ class ActionlintArchiveTest(unittest.TestCase):
             lookup.assert_not_called()
             opened.assert_not_called()
             self.workers.serve("cache")
-            lookup.assert_called_once_with()
+            lookup.assert_called_once_with(self.path)
             if file_exists:
-                opened.assert_called_once_with("rb")
+                open_fd.assert_called_once()
+                opened.assert_called_once_with(123, "rb", closefd=False)
                 opened.return_value.read.assert_called_once_with(gate.MAX_ARCHIVE_BYTES + 1)
+                close.assert_called_once_with(123)
             else:
+                open_fd.assert_not_called()
                 opened.assert_not_called()
             download.assert_not_called()
             store.assert_not_called()
@@ -286,7 +298,7 @@ class ActionlintArchiveTest(unittest.TestCase):
             with self.assertRaises(gate.ActionlintUnavailable) as raised:
                 self._archive(self.digest)
             self.assertEqual(str(raised.exception),
-                             f"actionlint 1.7.12 archive {self.filename}: [Errno {errno.ETIMEDOUT}] x")
+                             f"actionlint 1.7.12 archive {self.filename}: cache lookup refused")
             self.assertIs(raised.exception.__cause__, failure)
         download.assert_not_called()
         store.assert_not_called()
@@ -295,25 +307,63 @@ class ActionlintArchiveTest(unittest.TestCase):
     def test_missing_cache_file_downloads_and_stores(self) -> None:
         """Treat FileNotFoundError as a miss and publish a verified download."""
         data = b"valid download"
-        with (mock.patch.object(pathlib.Path, "stat", side_effect=FileNotFoundError),
-              mock.patch.object(gate, "_download", return_value=data) as download):
+        with mock.patch.object(gate, "_download", return_value=data) as download:
             self.assertEqual(self._archive(hashlib.sha256(data).hexdigest()), data)
         download.assert_called_once_with(f"{gate.RELEASE_URL}/{self.filename}")
         self.assertEqual(self.path.read_bytes(), data)
         self.cache_path.assert_called_once_with(self.system, self.filename)
 
     def test_cache_directory_is_a_miss(self) -> None:
-        """Download for a non-regular cache path without reading it as a file."""
+        """Return verified bytes without replacing the cache directory."""
         self.path.mkdir(parents=True)
         data = b"valid download"
-        with (mock.patch.object(pathlib.Path, "open") as opened,
-              mock.patch.object(gate, "_download", return_value=data) as download,
-              mock.patch.object(gate, "_store_archive") as store):
+        with mock.patch.object(gate, "_download", return_value=data) as download:
             self.assertEqual(self._archive(hashlib.sha256(data).hexdigest()), data)
-        opened.assert_not_called()
         download.assert_called_once_with(f"{gate.RELEASE_URL}/{self.filename}")
-        store.assert_called_once_with(self.path, data)
         self.assertTrue(self.path.is_dir())
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "FIFOs are unavailable")
+    def test_fifo_cache_is_refused_without_download_or_store(self) -> None:
+        """A FIFO at the cache path fails closed and stays in place."""
+        self.path.parent.mkdir(parents=True)
+        os.mkfifo(self.path)
+        data = b"valid download"
+        with (mock.patch.object(gate, "_download", return_value=data) as download,
+              mock.patch.object(gate, "_store_archive", wraps=gate._store_archive) as store,
+              self.assertRaises(gate.ActionlintUnavailable) as raised):
+            self._archive(hashlib.sha256(data).hexdigest())
+        self.assertEqual(str(raised.exception), f"actionlint 1.7.12 archive {self.filename}: cache lookup refused")
+        download.assert_not_called()
+        store.assert_not_called()
+        self.assertTrue(stat.S_ISFIFO(self.path.stat().st_mode))
+
+    def test_changed_cache_descriptor_is_refused_before_reading(self) -> None:
+        """Open nonblocking and refuse a descriptor with a changed type, device or inode."""
+        self.path.parent.mkdir(parents=True)
+        data = b"regular archive"
+        self.path.write_bytes(data)
+        original = self.path.stat()
+        for mode, device, inode in (
+            (stat.S_IFIFO, original.st_dev, original.st_ino),
+            (stat.S_IFREG, original.st_dev + 1, original.st_ino),
+            (stat.S_IFREG, original.st_dev, original.st_ino + 1),
+        ):
+            with self.subTest(mode=mode, device=device, inode=inode):
+                metadata = mock.Mock(st_mode=mode, st_dev=device, st_ino=inode)
+                with (mock.patch.object(gate.os, "open", wraps=os.open) as open_fd,
+                      mock.patch.object(gate.os, "fstat", return_value=metadata),
+                      mock.patch.object(gate.os, "fdopen", wraps=os.fdopen) as fdopen,
+                      mock.patch.object(gate, "_download") as download,
+                      mock.patch.object(gate, "_store_archive") as store,
+                      self.assertRaises(gate.ActionlintUnavailable) as raised):
+                    self._archive(hashlib.sha256(data).hexdigest())
+                self.assertEqual(str(raised.exception),
+                                 f"actionlint 1.7.12 archive {self.filename}: cache lookup refused")
+                flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
+                open_fd.assert_called_once_with(self.path, flags | getattr(os, "O_BINARY", 0))
+                fdopen.assert_not_called()
+                download.assert_not_called()
+                store.assert_not_called()
 
     def test_future_construction_failure_leaves_cache_admission_open(self) -> None:
         """Raise the construction error before admission and allow a subsequent cache read."""
@@ -323,45 +373,84 @@ class ActionlintArchiveTest(unittest.TestCase):
                 gate._read_cache(self.system, self.filename)
             self.assertEqual(str(raised.exception), "fixture future allocation failed")
             self.assertEqual(self.workers.admissions, [])
-            self.assertEqual(gate._read_cache(self.system, self.filename), (self.path, b""))
+            self.assertEqual(gate._read_cache(self.system, self.filename), (self.path, None, True))
         self.assertEqual(self.workers.admissions, [("cache", gate.CACHE_DEADLINE_S)])
 
     def test_lint_uses_prestarted_workers_for_cache_hit_download_and_store(self) -> None:
-        """Refuse thread construction after startup while exercising both archive paths."""
+        """Use real workers for a hit and a verified miss without launching again."""
         self.assertEqual(gate.lint_workflows(self.folder, [], oracle.ACTIONLINT_CONFIG), {})
-        self.workers.thread.assert_not_called()
-        gate._start_workers()
-        self.assertEqual(self.workers.thread.call_count, 2)
-        self.assertEqual(self.workers.thread.return_value.start.call_count, 2)
+        self.workers.start.assert_not_called()
         data = b"verified archive"
         self.path.parent.mkdir(parents=True)
         self.path.write_bytes(data)
         details = self.system, self.filename, hashlib.sha256(data).hexdigest()
-        with (mock.patch.object(gate.threading, "Thread", side_effect=AssertionError("new thread during lint")),
+        starter = mock.Mock(wraps=_thread.start_new_thread)
+        with (mock.patch.object(gate, "_thread", mock.Mock(start_new_thread=starter)),
+              mock.patch.object(gate, "monotonic", monotonic),
+              mock.patch.object(gate, "_CACHE_WORKER", gate._Worker()),
+              mock.patch.object(gate, "_DOWNLOAD_WORKER", gate._Worker()),
               mock.patch.object(gate, "_archive_details", return_value=details),
               mock.patch.object(gate, "_extract_binary") as extract,
               mock.patch.object(gate.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)),
               mock.patch.object(gate.urllib.request, "urlopen", return_value=io.BytesIO(data)) as urlopen):
+            gate._start_workers(gate.monotonic() + gate.WORKER_START_DEADLINE_S)
+            self.assertEqual(starter.call_count, 2)
             self.assertEqual(gate.lint_workflows(self.folder, self.files, oracle.ACTIONLINT_CONFIG), {})
             urlopen.assert_not_called()
             self.path.unlink()
             self.assertEqual(gate.lint_workflows(self.folder, self.files, oracle.ACTIONLINT_CONFIG), {})
             urlopen.assert_called_once()
-        self.assertEqual(self.workers.thread.return_value.start.call_count, 2)
+        self.assertEqual(starter.call_count, 2)
         self.assertEqual(extract.call_count, 2)
         self.assertEqual(self.path.read_bytes(), data)
 
     def test_worker_start_failure_has_a_fixed_fault_and_retries_only_the_failed_start(self) -> None:
         """Report a failed second start before timing jobs and keep the first worker."""
-        start = self.workers.thread.return_value.start
+        start = self.workers.start
         start.side_effect = [None, RuntimeError("fixture bootstrap failure"), None]
         with self.assertRaises(gate.ActionlintUnavailable) as raised:
             gate.lint_workflows(self.folder, self.files, oracle.ACTIONLINT_CONFIG)
         self.assertEqual(str(raised.exception), "actionlint worker failed to start")
         self.assertEqual(self.workers.admissions, [])
-        gate._start_workers()
-        gate._start_workers()
+        gate._start_workers(gate.monotonic() + gate.WORKER_START_DEADLINE_S)
+        gate._start_workers(gate.monotonic() + gate.WORKER_START_DEADLINE_S)
         self.assertEqual(start.call_count, 3)
+
+    def test_cold_workers_that_never_serve_bound_both_lint_callers(self) -> None:
+        """Bound the first cache result wait and the next caller's full-queue wait."""
+        self.workers.hold.add("cache")
+        with mock.patch.object(gate, "_download") as download:
+            for suffix in ("", " waiting for the cache queue"):
+                with self.subTest(suffix=suffix):
+                    with self.assertRaises(gate.ActionlintUnavailable) as raised:
+                        gate.lint_workflows(self.folder, self.files, oracle.ACTIONLINT_CONFIG)
+                    self.assertEqual(str(raised.exception),
+                                     f"actionlint 1.7.12 archive {self.filename}: cache read deadline exceeded{suffix}")
+        self.assertEqual(self.workers.start.call_args_list, [
+            mock.call(gate._DOWNLOAD_WORKER._serve, ()), mock.call(gate._CACHE_WORKER._serve, ()),
+        ])
+        self.assertEqual(self.workers.now, 2 * gate.CACHE_DEADLINE_S)
+        self.assertEqual(self.workers.waits, [("cache", gate.CACHE_DEADLINE_S)])
+        self.cache_path.assert_not_called()
+        download.assert_not_called()
+
+    def test_startup_lock_contention_has_its_own_deadline(self) -> None:
+        """Refuse contention after passing the exact startup budget to the lock."""
+        lock = mock.Mock(spec=gate.threading.Lock(), **{"acquire.return_value": False})
+        with (mock.patch.object(gate, "_WORKER_START_LOCK", lock),
+              self.assertRaises(gate.ActionlintUnavailable) as raised):
+            gate.lint_workflows(self.folder, self.files, oracle.ACTIONLINT_CONFIG)
+        self.assertEqual(str(raised.exception), "actionlint worker startup deadline exceeded")
+        lock.acquire.assert_called_once_with(timeout=gate.WORKER_START_DEADLINE_S)
+        lock.release.assert_not_called()
+        self.workers.start.assert_not_called()
+
+    def test_deadline_workers_use_no_thread_bootstrap_wait(self) -> None:
+        """Refuse a high-level Thread constructor in either deadline helper."""
+        for name in ("actionlint_gate.py", "bounded_read.py"):
+            path = pathlib.Path(gate.__file__).with_name(name)
+            with self.subTest(path=name):
+                self.assertNotIn("Thread(", oracle.read_text_within(path))
 
     def test_home_resolution_uses_the_cache_read_deadline(self) -> None:
         """Hold the cache job before it can enter the home-directory lookup."""
@@ -421,12 +510,29 @@ class ActionlintArchiveTest(unittest.TestCase):
         download.assert_called_once_with(f"{gate.RELEASE_URL}/{self.filename}")
         self.assertEqual(self.workers.waits, [("cache", 0.0)] * 3)
 
+    def test_late_cache_miss_or_error_is_discarded(self) -> None:
+        """At virtual second 31 the result cannot start a download or expose its exception."""
+        self.workers.delay["cache"] = gate.CACHE_DEADLINE_S + 1
+        data = b"valid download"
+        for failure in (None, OSError("late fixture error")):
+            with self.subTest(failure=failure):
+                start = self.workers.now
+                self.cache_path.side_effect = failure
+                with (mock.patch.object(gate, "_download", return_value=data) as download,
+                      self.assertRaises(gate.ActionlintUnavailable) as raised):
+                    self._archive(hashlib.sha256(data).hexdigest())
+                self.assertEqual(str(raised.exception),
+                                 f"actionlint 1.7.12 archive {self.filename}: cache read deadline exceeded")
+                download.assert_not_called()
+                self.assertFalse(self.path.exists())
+                self.assertEqual(self.workers.now - start, gate.CACHE_DEADLINE_S + 1)
+
     def test_cache_queue_deadline_refuses_a_second_waiting_job(self) -> None:
         """Enforce the queue capacity of a fresh production module."""
         spec = importlib.util.spec_from_file_location("fresh_actionlint_gate", gate.__file__)
         fresh_gate = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(fresh_gate)
-        self.workers.thread.assert_not_called()
+        self.workers.start.assert_not_called()
         workers = _VirtualWorkers(self, fresh_gate)
         self.enterContext(mock.patch.object(fresh_gate, "_cache_path", return_value=self.path))
         workers.hold.add("cache")
@@ -440,7 +546,7 @@ class ActionlintArchiveTest(unittest.TestCase):
         self.assertEqual(workers.waits, [("cache", fresh_gate.CACHE_DEADLINE_S)])
         workers.serve("cache")
         workers.hold.clear()
-        self.assertEqual(fresh_gate._read_cache(self.system, self.filename), (self.path, b""))
+        self.assertEqual(fresh_gate._read_cache(self.system, self.filename), (self.path, None, True))
 
     def test_worker_reports_a_base_exception_and_serves_the_next_job(self) -> None:
         """Publish the failed job's exception and complete the following job in the same loop."""
@@ -480,6 +586,54 @@ class ActionlintArchiveTest(unittest.TestCase):
             worker.run(lambda: b"unexpected", self.workers.now + 1, "deadline", "cache")
         self.assertEqual(str(rejected.exception), "actionlint worker loop exhausted")
         self.assertTrue(worker._queue.empty())
+
+    def test_final_drain_is_atomic_with_racing_admission(self) -> None:
+        """Finish the last turn at the attempted enqueue and settle every admitted future."""
+        worker = gate._Worker()
+        lock = worker._admission_lock
+        first, racing = gate.Future(), gate.Future()
+        raw_put = worker._queue.put_nowait
+        raw_get = worker._queue.get_nowait
+
+        def finish_if_unlocked() -> None:
+            """Run the last turn at the first point where closing can enter."""
+            if not lock.locked() and not first.done():
+                worker._serve()
+
+        def race_put(job) -> None:
+            """Attempt to close the worker just before linking the racing job."""
+            finish_if_unlocked()
+            raw_put(job)
+
+        def check_drain() -> tuple:
+            """Check closure holds the admission lock while draining."""
+            self.assertTrue(lock.locked())
+            return raw_get()
+
+        def return_after_release() -> None:
+            """Finish the turn once a correctly locked enqueue releases admission."""
+            lock.release()
+            finish_if_unlocked()
+
+        with (mock.patch.object(gate, "Future", return_value=racing),
+              mock.patch.object(gate, "_MAX_WORKER_TURNS", 1),
+              mock.patch.object(worker, "_serve_one", side_effect=lambda _timeout: first.set_result(b"final")),
+              mock.patch.object(worker, "_admission_lock", wraps=lock) as admission,
+              mock.patch.object(worker._queue, "put_nowait", side_effect=race_put),
+              mock.patch.object(racing, "result", side_effect=lambda *, timeout: type(racing).result(racing, timeout=0)),
+              mock.patch.object(worker._queue, "get_nowait", side_effect=check_drain) as drain):
+            admission.__enter__ = mock.Mock(side_effect=lock.__enter__)
+            admission.__exit__ = mock.Mock(side_effect=lock.__exit__)
+            admission.release.side_effect = return_after_release
+            with self.assertRaises((RuntimeError, TimeoutError)) as raised:
+                worker.run(lambda: b"unexpected", self.workers.now + 1, "deadline", "cache")
+        drain.assert_called_once_with()
+        self.assertEqual(first.result(timeout=0), b"final")
+        self.assertTrue(worker._queue.empty())
+        self.assertTrue(racing.done())
+        self.assertEqual(worker._queue.unfinished_tasks, 0)
+        self.assertIsInstance(raised.exception, RuntimeError)
+        self.assertEqual(str(raised.exception), "actionlint worker loop exhausted")
 
     def test_offline_download_reports_the_archive_reason_and_fix(self) -> None:
         """Treat an unreachable release server as a named failure."""
