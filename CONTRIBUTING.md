@@ -15,16 +15,20 @@ make verify-all
 ### Test Dependencies
 
 `make test` (invoked by `make verify-all`) runs the workflow pin oracle tests
-in `tests/test_pin_oracle.py`, which require PyYAML and fail rather than skip
-when it is missing. Install the hash-pinned package from
-`requirements-test.txt` in an active virtual environment:
+in `tests/test_pin_oracle.py`, which require PyYAML, and the reuse audit page
+tests in `tests/test_p00_receipts.py`, which read `docs/p00/reuse-audit.md`
+through markdown-it-py. Both fail rather than skip when their package is
+missing. Install the hash-pinned packages from `requirements-test.txt` in an
+active virtual environment:
 
 ```bash
 python3 -m pip install --require-hashes -r requirements-test.txt
 ```
 
-Alternatively, install the distribution package (`python-yaml` on Arch Linux,
-`python3-yaml` on Debian and Ubuntu, or `python3-pyyaml` on Fedora).
+Alternatively, install the distribution packages (`python-yaml` and
+`python-markdown-it-py` on Arch Linux, `python3-yaml` and `python3-markdown-it`
+on Debian and Ubuntu, or `python3-pyyaml` and `python3-markdown-it-py` on
+Fedora).
 
 ### Modernized NASA JPL Power-of-10 Rules
 
