@@ -9,6 +9,7 @@ parsing and the scope of other package analyzers are outside these checks.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
@@ -17,6 +18,7 @@ import subprocess
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
+from types import ModuleType
 
 DISABLED_ALLOW_RULES = (
     "dist-info", "tests", "examples", "vendor", "usr-dirs", "locale-dir", "markdown",
@@ -28,8 +30,21 @@ BINARY_PATHS = ("handoff/registries/research.sqlite3",)
 COVERAGE_RULE = "fae-coverage"
 MIN_SECRET_BYTES = 10
 MAX_FAULT_LINES = 50
-GIT_TIMEOUT = 30
 TRIVY_TIMEOUT = 120
+
+
+def load_tree() -> ModuleType:
+    """Load the shared reader from its fixed path while Python runs in isolated mode."""
+    path = Path(__file__).resolve().parents[1] / "checkout_scope" / "tree.py"
+    spec = importlib.util.spec_from_file_location("checkout_scope_tree", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Cannot load the checkout reader: {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+tree = load_tree()
 
 
 def coverage_faults(
@@ -63,17 +78,19 @@ def trivy_overrides(environment: Mapping[str, str]) -> list[str]:
     return sorted(name for name in environment if name.startswith("TRIVY_"))
 
 
-def tracked_paths(root: Path, git_env: dict[str, str] | None = None) -> set[str]:
-    """Read the Git index for the checkout, with optional isolation for test fixtures."""
-    if git_env is None:
-        # The comprehension visits len(os.environ) inherited variables.
-        git_env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
-    completed = subprocess.run(
-        ["git", "ls-files", "-z"], cwd=root, env=git_env, capture_output=True, check=True, timeout=GIT_TIMEOUT,
-    )
-    paths = set(os.fsdecode(completed.stdout).split("\0")) - {""}
+def tracked_paths(root: Path, git_env: dict[str, str] | None = None) -> set[str] | None:
+    """Return tracked paths or report unsupported index entries and checkout attributes."""
+    entries = tree.tracked_entries(root, env=git_env)
+    # The comprehension visits at most len(entries) index entries.
+    paths = {path for _, _, path in entries}
     if not paths:
         raise ValueError("Git index contains no tracked paths")
+    faults = tree.tree_faults(entries, tree.filter_values(root, sorted(paths), env=git_env))
+    if faults:
+        # The reader returns at most len(paths) faults.
+        for path, fault in sorted(faults.items()):
+            error(f"{path}: {fault}")
+        return None
     return paths
 
 
@@ -108,7 +125,7 @@ def run_trivy(
     # PIP_LOCK_NAMES contains the extra pip lock basenames, currently one.
     lock_names = "|".join(re.escape(name) for name in PIP_LOCK_NAMES)
     args = [
-        "trivy", "fs", "--scanners", scanners, "--format", "json",
+        "fs", "--scanners", scanners, "--format", "json",
         "--cache-dir", str(cache), "--cache-backend", "memory",
         "--config", "", "--ignorefile", "", "--secret-config", str(config),
         "--skip-version-check", "--no-progress", "--skip-db-update", "--skip-java-db-update",
@@ -116,7 +133,8 @@ def run_trivy(
     ]
     if not coverage:
         args.extend(("--severity", "HIGH,CRITICAL", "--exit-code", "1"))
-    return subprocess.run([*args, "."], cwd=root, capture_output=True, check=False, timeout=TRIVY_TIMEOUT)
+    # A literal executable lets the pinned rules verify the subprocess target.
+    return subprocess.run(["trivy", *args, "."], cwd=root, capture_output=True, check=False, timeout=TRIVY_TIMEOUT)
 
 
 def report_results(completed: subprocess.CompletedProcess[bytes], *, coverage: bool) -> list[dict]:
@@ -197,6 +215,8 @@ def report_faults(faults: list[str], reason: str) -> None:
 def scan_checkout(root: Path, cache: Path, scanners: str, git_env: dict[str, str] | None) -> int:
     """Check coverage and findings using the same secret configuration path."""
     tracked = tracked_paths(root, git_env)
+    if tracked is None:
+        return 1
     sizes = tracked_sizes(root, tracked)
     with tempfile.TemporaryDirectory() as temp_dir:
         config = Path(temp_dir) / SECRET_CONFIG_NAME

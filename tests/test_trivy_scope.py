@@ -98,6 +98,17 @@ class TrivyLiveTests(unittest.TestCase):
         self.cache = temp / "cache"
         self.cache.mkdir()
 
+    def fixture_git(self, *args: str) -> bytes:
+        """Run Git with the fixture's isolated configuration and return its output."""
+        completed = subprocess.run(
+            [
+                "git", "-c", "user.name=Trivy Fixture", "-c", "user.email=trivy@example.invalid",
+                "-c", "commit.gpgsign=false", *args,
+            ],
+            cwd=self.root, env=FIXTURE_ENV, capture_output=True, check=True, timeout=30,
+        )
+        return completed.stdout
+
     def stage(self, files: dict[str, bytes]):
         """Commit the requested files and a binary at the reviewed exemption path."""
         files = {"handoff/registries/research.sqlite3": BINARY, **files}
@@ -106,14 +117,10 @@ class TrivyLiveTests(unittest.TestCase):
             destination = self.root / path
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(content)
-        git = [
-            "git", "-c", "user.name=Trivy Fixture", "-c", "user.email=trivy@example.invalid",
-            "-c", "commit.gpgsign=false",
-        ]
         commands = (["init", "-q", "--template="], ["add", "--", *files], ["commit", "-qm", "Plant Trivy fixture"])
         # Each fixture runs exactly three Git commands.
         for args in commands:
-            subprocess.run([*git, *args], cwd=self.root, env=FIXTURE_ENV, capture_output=True, check=True, timeout=30)
+            self.fixture_git(*args)
 
     def module_run(self) -> tuple[int, list[str]]:
         """Run the module entry point with only the secret scanner enabled."""
@@ -133,6 +140,46 @@ class TrivyLiveTests(unittest.TestCase):
         )
         self.assertEqual(run.returncode, 0)
         return scan.report_findings(scan.report_results(run, coverage=True))
+
+    def test_tracked_lfs_filter_is_refused_before_scan(self) -> None:
+        """A tracked LFS filter produces one diagnostic per affected path before Trivy runs."""
+        attributes = b"* filter=lfs\n"
+        source = b"print('hello')\n"
+        self.stage({".gitattributes": attributes, "source.py": source})
+        self.assertEqual(self.fixture_git("show", ":.gitattributes"), attributes)
+        self.assertEqual(self.fixture_git("show", ":source.py"), source)
+        with mock.patch.object(scan, "run_trivy", wraps=scan.run_trivy) as run_trivy:
+            status, lines = self.module_run()
+        self.assertEqual(status, 1, lines)
+        self.assertEqual(lines, [
+            "::error::.gitattributes: unsupported Git attribute filter: 'lfs'",
+            "::error::handoff/registries/research.sqlite3: unsupported Git attribute filter: 'lfs'",
+            "::error::source.py: unsupported Git attribute filter: 'lfs'",
+        ])
+        run_trivy.assert_not_called()
+
+    def test_tracked_symlink_is_refused_before_scan(self) -> None:
+        """A tracked symlink is refused with its index mode before Trivy runs."""
+        self.stage({"target.py": b"print('hello')\n"})
+        (self.root / "link.py").symlink_to("target.py")
+        self.fixture_git("add", "--", "link.py")
+        self.assertRegex(self.fixture_git("ls-files", "--stage", "--", "link.py"), rb"^120000 [0-9a-f]+ 0\tlink\.py\n$")
+        with mock.patch.object(scan, "run_trivy", wraps=scan.run_trivy) as run_trivy:
+            status, lines = self.module_run()
+        self.assertEqual(status, 1, lines)
+        self.assertEqual(lines, ["::error::link.py: unsupported Git mode 120000"])
+        run_trivy.assert_not_called()
+
+    def test_tracked_text_eol_attribute_allows_scan(self) -> None:
+        """Tracked text and LF attributes still allow Trivy to check coverage."""
+        attributes = b"* text eol=lf\n"
+        source = b"print('hello')\n"
+        self.stage({".gitattributes": attributes, "source.py": source})
+        self.assertEqual(self.fixture_git("show", ":.gitattributes"), attributes)
+        self.assertEqual(self.fixture_git("show", ":source.py"), source)
+        status, lines = self.module_run()
+        self.assertEqual(status, 0, lines)
+        self.assertEqual(lines, ["Trivy scope: 3 tracked paths, 2 coverage targets, 1 exempt paths"])
 
     def test_checkout_paths_skipped_by_trivy_are_refused(self):
         files = {

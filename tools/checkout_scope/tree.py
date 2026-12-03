@@ -21,11 +21,11 @@ def git_environment() -> dict[str, str]:
     return {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
 
 
-def tracked_entries(cwd: Path) -> list[Entry]:
+def tracked_entries(cwd: Path, *, env: dict[str, str] | None = None) -> list[Entry]:
     """Return mode, stage and path for each index entry."""
     completed = subprocess.run(
         ["git", "ls-files", "--cached", "-s", "-z"], cwd=cwd,
-        env=git_environment(), capture_output=True, timeout=30, check=True,
+        env=git_environment() if env is None else env, capture_output=True, timeout=30, check=True,
     )
     records = os.fsdecode(completed.stdout).split("\0")[:-1]
     entries = []
@@ -37,12 +37,12 @@ def tracked_entries(cwd: Path) -> list[Entry]:
     return entries
 
 
-def filter_values(cwd: Path, paths: list[str]) -> FilterValues:
+def filter_values(cwd: Path, paths: list[str], *, env: dict[str, str] | None = None) -> FilterValues:
     """Return Git's filter and encoding values keyed by path and attribute."""
     data = os.fsencode("\0".join(paths) + "\0") if paths else b""
     completed = subprocess.run(
         ["git", "check-attr", "-z", "--stdin", "filter", "working-tree-encoding"],
-        cwd=cwd, input=data, env=git_environment(), capture_output=True, timeout=30, check=True,
+        cwd=cwd, input=data, env=git_environment() if env is None else env, capture_output=True, timeout=30, check=True,
     )
     fields = os.fsdecode(completed.stdout).split("\0")[:-1]
     # Git emits at most len(fields) // 3 triples of path, attribute and value.

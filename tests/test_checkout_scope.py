@@ -91,6 +91,25 @@ class CheckoutScopeTests(unittest.TestCase):
             self.assertEqual(values, {(name, "filter"): "unspecified", (name, "working-tree-encoding"): "unspecified"})
             self.assertEqual(tree.tree_faults(entries, values), {})
 
+    def test_explicit_git_environment_is_used_by_both_readers(self) -> None:
+        """Both readers use the supplied fixture environment for Git."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            git(root, "init", "-q", "--template=")
+            (root / ".gitattributes").write_text("*.py filter=lfs\n", encoding="utf-8")
+            (root / "source.py").write_text("pass\n", encoding="utf-8")
+            git(root, "add", "--", ".gitattributes", "source.py")
+            with mock.patch.object(tree, "git_environment", side_effect=AssertionError("fixture environment ignored")):
+                with mock.patch.object(tree.subprocess, "run", wraps=subprocess.run) as run:
+                    entries = tree.tracked_entries(root, env=FIXTURE_ENV)
+                    values = tree.filter_values(root, [".gitattributes", "source.py"], env=FIXTURE_ENV)
+            self.assertEqual(entries, [("100644", 0, ".gitattributes"), ("100644", 0, "source.py")])
+            self.assertEqual(tree.tree_faults(entries, values), {"source.py": "unsupported Git attribute filter: 'lfs'"})
+            self.assertEqual(run.call_count, 2)
+            # Each of the two readers runs Git once.
+            for call in run.call_args_list:
+                self.assertIs(call.kwargs["env"], FIXTURE_ENV)
+
     def test_committed_symlink_and_gitlink(self) -> None:
         """Git index modes expose a symlink and a gitlink before scanning."""
         with tempfile.TemporaryDirectory() as temp:
