@@ -4,24 +4,35 @@
 """Refuse unsafe history attributes and tracked or root .gitleaksignore paths before scanning.
 
 Use .gitleaks.toml for finding exemptions.
+The scan walks every local ref and HEAD.
 The scan excludes commits reached through submodule gitlinks and files inside archives.
 """
 
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 from typing import NamedTuple
 
 IGNORE_NAME = ".gitleaksignore"
-# The --all option starts from every ref and HEAD.
+# The --all option starts from every local ref and HEAD.
 # The --full-history option disables history pruning at merges by following every parent.
-# The --diff-filter=uxdb option keeps added, modified, renamed, copied and type-changed entries by excluding
-# only unmerged, unknown, deleted and broken pairs.
-# The --text option forces patches for binary-marked files and files with the -diff attribute.
+# The --diff-filter=uxdb option excludes unmerged, unknown, deleted and broken pairs.
+# The --no-renames option presents renamed content as added at its new path, where different exceptions apply.
+# The --no-textconv and --no-ext-diff options disable external conversion and diff drivers.
+# The --root option diffs root commits against the empty tree regardless of log.showRoot.
 # The -m option diffs merge commits against each parent.
-LOG_OPTS = "--log-opts=--full-history --all --diff-filter=uxdb --text -m"
+HISTORY_OPTS = ("--full-history", "--all", "--diff-filter=uxdb", "--no-renames", "--no-textconv", "--no-ext-diff",
+                "--root", "-m")
+# The --text option forces patches for binary-marked files and files with the -diff attribute.
+LOG_OPTS = (*HISTORY_OPTS, "--text")
 SCAN_TIMEOUT_S = 120
+# Gitleaks 8.30.1 can prefix the level with a clock time and colour both fields.
+GITLEAKS_ERROR_LINE = re.compile(
+    rb"(?m)^(?:(?:\x1b\[90m)?[0-9]{1,2}:[0-9]{2}(?:AM|PM)(?:\x1b\[0m)? )?"
+    rb"(?:ERR|\x1b\[31mERR\x1b\[0m)(?=[ \t\r]|$)"
+)
 ATTRIBUTE_PATHSPEC = ":(top,glob)**/.gitattributes"
 MAX_ATTRIBUTE_FIELDS = 12_288
 MAX_ATTRIBUTE_BLOBS = 256
@@ -31,6 +42,7 @@ OBJECT_ID = rb"[0-9a-f]{40}(?:[0-9a-f]{24})?"
 ATTRIBUTE_DIFF = re.compile(rb"\n?:[0-7]{6} ([0-7]{6}) " + OBJECT_ID + rb" (" + OBJECT_ID + rb") [AMT]")
 ATTRIBUTE_WHITESPACE = re.compile(r"[ \t\r]+")
 BARE_ATTRIBUTES = frozenset({"text", "binary", "diff", "merge", "export-ignore"})
+# The allowed text and eol values normalise line endings. Other values that change content are refused.
 ATTRIBUTE_VALUES = {"text": ("auto",), "eol": ("lf", "crlf")}
 
 
@@ -113,12 +125,11 @@ def attribute_faults(text: str) -> list[str]:
 
 def history_attribute_entries(cwd: Path, env: dict[str, str]) -> list[AttributeEntry]:
     """List the new side of every attribute change, retaining its commit and tree mode."""
-    # A commit hash replaces the empty Git log format so each fault can name its commit.
-    # Disabling renames gives each raw entry one path and preserves adds from non-attribute paths.
+    # The raw log includes the full commit hash so each fault can name its commit.
     listed = subprocess.run(
         [
-            "git", "log", "--all", "--full-history", "-m", "--diff-filter=uxdb", "--no-abbrev", "--raw", "-z",
-            "--format=%H", "--no-renames", "--ignore-submodules=none", "--", ATTRIBUTE_PATHSPEC,
+            "git", "log", *HISTORY_OPTS, "--no-abbrev", "--raw", "-z", "--format=%H", "--ignore-submodules=none",
+            "--", ATTRIBUTE_PATHSPEC,
         ],
         cwd=cwd,
         env=env,
@@ -126,6 +137,7 @@ def history_attribute_entries(cwd: Path, env: dict[str, str]) -> list[AttributeE
         timeout=SCAN_TIMEOUT_S,
         check=True,
     )
+    # The timeout limits the Git read. The field count limits parsing after the read finishes.
     fields = listed.stdout.split(b"\0", MAX_ATTRIBUTE_FIELDS + 1)
     if fields[-1] or len(fields) - 1 > MAX_ATTRIBUTE_FIELDS:
         raise ValueError(f"attribute history is unterminated or exceeds {MAX_ATTRIBUTE_FIELDS} NUL-separated fields")
@@ -200,37 +212,73 @@ def gitleaks_args(binary: str, config: str) -> list[str]:
         "1",
         "--no-banner",
         "--ignore-gitleaks-allow",
-        LOG_OPTS,
+        "--log-opts=" + " ".join(LOG_OPTS),
         ".",
     ]
 
 
+def shallow_repository(cwd: Path, env: dict[str, str]) -> bool:
+    """Ask Git whether this checkout has shallow history."""
+    result = subprocess.run(
+        ["git", "rev-parse", "--is-shallow-repository"],
+        cwd=cwd, env=env, capture_output=True, timeout=SCAN_TIMEOUT_S, check=True,
+    )
+    state = result.stdout.strip()
+    if state not in (b"true", b"false"):
+        raise ValueError("unexpected Git shallow repository status")
+    return state == b"true"
+
+
+def verify_git_history(cwd: Path, env: dict[str, str]) -> None:
+    """Require Git to finish producing the same patches that gitleaks reads."""
+    subprocess.run(
+        ["git", "log", "-p", "-U0", *LOG_OPTS],
+        cwd=cwd, env=env, stdout=subprocess.DEVNULL, timeout=SCAN_TIMEOUT_S, check=True,
+    )
+
+
+def run_gitleaks(cwd: Path, env: dict[str, str]) -> int:
+    """Relay gitleaks output and fail if its logs report an error despite its exit status."""
+    result = subprocess.run(
+        gitleaks_args("gitleaks", ".gitleaks.toml"),
+        cwd=cwd, env=env, capture_output=True, timeout=SCAN_TIMEOUT_S, check=False,
+    )
+    sys.stdout.buffer.write(result.stdout)
+    sys.stderr.buffer.write(result.stderr)
+    if GITLEAKS_ERROR_LINE.search(result.stdout) or GITLEAKS_ERROR_LINE.search(result.stderr):
+        print("::error::Gitleaks logged an error while scanning history.")
+        return 1
+    if result.returncode not in (0, 1):
+        print(f"::error::Gitleaks exited with code {result.returncode}.")
+        return 1
+    return result.returncode
+
+
 def main() -> int:
-    """Run the scan after checking for ignore files and unsafe history attributes."""
+    """Check history scope and Git's patch walk before running gitleaks."""
     # The comprehension examines at most len(os.environ) inherited entries.
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_NO_REPLACE_OBJECTS="1")
     try:
         cwd = Path.cwd()
         ignore_path = refused_ignore_path(cwd, env)
         if ignore_path is not None:
             print(f"::error::Forbidden gitleaks ignore path {ignore_path!r}. Use .gitleaks.toml for exceptions.")
             return 1
+        if shallow_repository(cwd, env):
+            print("::error::Secret history scan requires a full clone. This is a shallow clone.")
+            return 1
         if refuse_history_attributes(cwd, env):
             return 1
-        result = subprocess.run(
-            gitleaks_args("gitleaks", ".gitleaks.toml"),
-            cwd=cwd,
-            env=env,
-            timeout=SCAN_TIMEOUT_S,
-            check=False,
-        )
+        try:
+            verify_git_history(cwd, env)
+        except (OSError, subprocess.SubprocessError) as error:
+            print(f"::error::Git history replay failed: {error}")
+            return 1
+        return run_gitleaks(cwd, env)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"::error::Secret history scan failed: {error}")
         return 1
-    if result.returncode not in (0, 1):
-        print(f"::error::Gitleaks exited with code {result.returncode}.")
-        return 1
-    return result.returncode
 
 
 if __name__ == "__main__":

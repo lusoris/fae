@@ -20,7 +20,7 @@ import tool_loader
 
 MODULE_PATH = "tools/secret_scan/scan_history.py"
 scan_history = tool_loader.load_tool(MODULE_PATH)
-LOG_OPTS = "--log-opts=--full-history --all --diff-filter=uxdb --text -m"
+OLD_LOG_OPTS = "--log-opts=--full-history --all --diff-filter=uxdb --text -m"
 ROUND_ONE_LOG_OPTS = "--log-opts=--full-history --all --diff-filter=tuxdb --text"
 TIMEOUT_S = secret_scope.GITLEAKS_TIMEOUT_S
 
@@ -52,15 +52,17 @@ class ScanHistoryTests(unittest.TestCase):
         self.assertIsNone(scan_history.first_gitleaksignore([]))
 
     def test_arguments_keep_text_and_all_refs_and_ignore_inline_allows(self) -> None:
-        """The gitleaks arguments scan all refs as text, ignore inline allows and use the given config."""
+        """The gitleaks arguments scan all local refs as text, ignore inline allows and use the given config."""
         args = scan_history.gitleaks_args("gitleaks", ".gitleaks.toml")
         self.assertEqual(args, [
             "gitleaks", "git", "--config", ".gitleaks.toml", "--redact", "--exit-code", "1", "--no-banner",
-            "--ignore-gitleaks-allow", LOG_OPTS, ".",
+            "--ignore-gitleaks-allow",
+            "--log-opts=--full-history --all --diff-filter=uxdb --no-renames --no-textconv --no-ext-diff --root -m --text",
+            ".",
         ])
 
     def test_allowed_attributes(self) -> None:
-        """Attribute lines that cannot change scanned content produce no faults."""
+        """Allowed attributes, including line-ending normalisation, produce no faults."""
         attributes = (
             ".devcontainer/Dockerfile.praetor text eol=lf\n"
             "*.png binary\n*.py -diff\ndocs/** linguist-documentation\n"
@@ -99,18 +101,83 @@ class ScanHistoryTests(unittest.TestCase):
         self.assertEqual(scan_history.attribute_faults(at_limit), [])
         self.assertEqual(scan_history.attribute_faults(at_limit + "\n"), [f"attribute file exceeds {limit} lines"])
 
+    def test_attribute_history_field_limit_and_terminator(self) -> None:
+        """Raw attribute history accepts exactly the field limit and rejects excess or unterminated fields."""
+        commit, oid = b"1" * 40, b"2" * 40
+        record = commit + b"\0\n:000000 100644 " + b"0" * 40 + b" " + oid + b" A\0.gitattributes\0"
+        expected = scan_history.AttributeEntry(commit.decode(), ".gitattributes", "100644", oid.decode())
+        result = subprocess.CompletedProcess(["git"], 0, stdout=record)
+        with (
+            mock.patch.object(scan_history, "MAX_ATTRIBUTE_FIELDS", 3),
+            mock.patch.object(scan_history.subprocess, "run", return_value=result),
+        ):
+            self.assertEqual(scan_history.history_attribute_entries(Path.cwd(), {}), [expected])
+            # The loop checks two invalid records immediately beyond the accepted boundary.
+            for bad_record in (record + commit + b"\0", record[:-1]):
+                with self.subTest(record=bad_record):
+                    result.stdout = bad_record
+                    with self.assertRaisesRegex(ValueError, "unterminated or exceeds 3 NUL-separated fields"):
+                        scan_history.history_attribute_entries(Path.cwd(), {})
+
+    def gitleaks_result(self, result: subprocess.CompletedProcess[bytes]) -> tuple[int, bytes, bytes]:
+        """Feed a completed gitleaks process to the scanner and capture the relayed byte streams."""
+        with (
+            io.TextIOWrapper(io.BytesIO(), write_through=True) as output,
+            io.TextIOWrapper(io.BytesIO(), write_through=True) as errors,
+            contextlib.redirect_stdout(output),
+            contextlib.redirect_stderr(errors),
+            mock.patch.object(scan_history.subprocess, "run", return_value=result),
+        ):
+            rc = scan_history.run_gitleaks(Path.cwd(), {})
+            return rc, output.buffer.getvalue(), errors.buffer.getvalue()
+
+    def test_gitleaks_error_logs_refuse_success_exit(self) -> None:
+        """An error log on either stream fails the scan while its original bytes are preserved."""
+        diagnostic = b"::error::Gitleaks logged an error while scanning history.\n"
+        lines = (
+            b"ERR [git] fatal: unable to read blob\n",
+            b"3:01PM ERR [git] fatal: unable to read blob\n",
+            b"\x1b[90m3:01PM\x1b[0m \x1b[31mERR\x1b[0m \x1b[1m[git] fatal: unable to read blob\x1b[0m\n",
+        )
+        report = b"INF no leaks found\r\n"
+        # The loop checks the three supported error prefixes on both streams.
+        for line in lines:
+            with self.subTest(line=line):
+                result = subprocess.CompletedProcess(["gitleaks"], 0, line, report)
+                self.assertEqual(self.gitleaks_result(result), (1, line + diagnostic, report))
+                result = subprocess.CompletedProcess(["gitleaks"], 0, report, line)
+                self.assertEqual(self.gitleaks_result(result), (1, report + diagnostic, line))
+        warning = b"WRN ERR appears in a message\n"
+        result = subprocess.CompletedProcess(["gitleaks"], 0, report, warning)
+        self.assertEqual(self.gitleaks_result(result), (0, report, warning))
+
     def test_main_reports_unexpected_scan_exit(self) -> None:
         """The scan fails and reports an error when gitleaks exits with an unexpected code."""
-        output = io.StringIO()
-        result = subprocess.CompletedProcess(["gitleaks"], 2)
+        result = subprocess.CompletedProcess(["gitleaks"], 2, b"", b"")
+        self.assertEqual(self.gitleaks_result(result), (1, b"::error::Gitleaks exited with code 2.\n", b""))
+
+    def test_main_isolates_git_and_gitleaks_children(self) -> None:
+        """Every child drops inherited Git settings and disables global config, system config and replacements."""
+        # The comprehension creates five results, one per expected subprocess.
+        results = [subprocess.CompletedProcess([], 0, stdout, b"") for stdout in (b"", b"false\n", b"", b"", b"")]
         with (
-            mock.patch.object(scan_history, "refused_ignore_path", return_value=None),
-            mock.patch.object(scan_history, "refuse_history_attributes", return_value=False),
-            mock.patch.object(scan_history.subprocess, "run", return_value=result),
-            contextlib.redirect_stdout(output),
+            mock.patch.dict(os.environ, {"GIT_DIR": "fixture-git-dir"}),
+            mock.patch.object(scan_history.subprocess, "run", side_effect=results) as run,
         ):
-            self.assertNotEqual(scan_history.main(), 0)
-        self.assertIn("::error::Gitleaks exited with code 2.", output.getvalue())
+            self.assertEqual(scan_history.main(), 0)
+        self.assertEqual(run.call_count, len(results))
+        # The loop checks the five mocked subprocesses from one scan.
+        for call in run.call_args_list:
+            env = call.kwargs["env"]
+            # The comprehension examines at most len(env) entries.
+            git_env = {key: value for key, value in env.items() if key.startswith("GIT_")}
+            self.assertEqual(git_env, {
+                "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_NO_REPLACE_OBJECTS": "1",
+            })
+        replay, scan = run.call_args_list[-2:]
+        self.assertEqual(replay.args[0][:4], ["git", "log", "-p", "-U0"])
+        self.assertEqual(scan.args[0][-2], "--log-opts=" + " ".join(replay.args[0][4:]))
+        self.assertIs(replay.kwargs["check"], True)
 
     def test_main_stops_when_git_index_read_fails(self) -> None:
         """The scan fails with an error and runs no further command when the git index read fails."""
@@ -132,32 +199,28 @@ class ScanHistoryReplayTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.repo = Path(temporary.name)
-        # The comprehension examines at most len(os.environ) inherited entries.
-        self.env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-        # Dropping NO_COLOR exercises coloured gitleaks output even when the caller disables colour.
-        self.env.pop("NO_COLOR", None)
-        self.env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        self.env = secret_scope.isolated_git_env()
         self.git("init", "--initial-branch=main", "--template=")
         shutil.copyfile(secret_scope.GITLEAKS_PATH, self.repo / ".gitleaks.toml")
 
-    def invoke(self, args: list[str], *, check: bool = False) -> subprocess.CompletedProcess[str]:
+    def invoke(self, args: list[str], *, check: bool = False, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
         """Run a command in the test repository with the scrubbed environment and return the result."""
         return subprocess.run(
-            args, cwd=self.repo, env=self.env, timeout=TIMEOUT_S, capture_output=True, text=True, check=check,
+            args, cwd=cwd or self.repo, env=self.env, timeout=TIMEOUT_S, capture_output=True, text=True, check=check,
         )
 
-    def git(self, *args: str) -> None:
-        """Run git in the test repository with a fixed identity and signing disabled, and raise on failure."""
-        self.invoke([
+    def git(self, *args: str) -> str:
+        """Run Git with a fixed identity and signing disabled, and return stdout on success."""
+        return self.invoke([
             "git", "-c", "user.name=Secret Scan Tests", "-c", "user.email=secret-scan@example.invalid",
             "-c", "commit.gpgsign=false", *args,
-        ], check=True)
+        ], check=True).stdout
 
     def write(self, name: str, content: str) -> None:
         """Write the content to a file in the test repository and create missing parent directories."""
         target = self.repo / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8")
+        target.write_text(content, encoding="utf-8", newline="\n")
 
     def commit(self, name: str, content: str) -> None:
         """Write the content to a file in the test repository and commit it."""
@@ -182,13 +245,14 @@ class ScanHistoryReplayTests(unittest.TestCase):
             *options, ".",
         ])
 
-    def fixed_scan(self) -> subprocess.CompletedProcess[str]:
-        """Run gitleaks with the arguments built by the scan script and return the result."""
-        return self.invoke(scan_history.gitleaks_args(self.binary, ".gitleaks.toml"))
+    def fixed_scan(self, *options: str) -> subprocess.CompletedProcess[str]:
+        """Run gitleaks with the scan script's arguments and any extra report options."""
+        args = scan_history.gitleaks_args(self.binary, ".gitleaks.toml")
+        return self.invoke([*args[:-1], *options, args[-1]])
 
-    def run_script(self) -> subprocess.CompletedProcess[str]:
+    def run_script(self, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
         """Run the history scan script in the test repository and return the result."""
-        return self.invoke([sys.executable, "-I", "-B", str(tool_loader.ROOT / MODULE_PATH)])
+        return self.invoke([sys.executable, "-I", "-B", str(tool_loader.ROOT / MODULE_PATH)], cwd=cwd)
 
     def assert_exit(self, result: subprocess.CompletedProcess[str], expected: int) -> None:
         """Assert that the result has the expected exit code."""
@@ -316,6 +380,74 @@ class ScanHistoryReplayTests(unittest.TestCase):
         self.commit("README.md", "Clean history.\n")
         self.assert_exit(self.run_script(), 0)
 
+    def test_rename_outside_the_allowlisted_path_is_reported(self) -> None:
+        """Renaming an allowed digest unchanged produces one finding at the new path."""
+        original, renamed = secret_scope.MANIFEST_REL_PATH, secret_scope.OTHER_REL_PATH
+        self.commit(original, secret_scope.manifest_fixture_text("".join(secret_scope.KNOWN_DIGEST_PARTS)))
+        self.assert_exit(self.run_script(), 0)
+        self.git("config", "--local", "diff.renames", "true")
+        self.git("mv", "--", original, renamed)
+        self.git("commit", "-m", "Rename manifest")
+        self.assert_exit(self.old_scan("--ignore-gitleaks-allow", OLD_LOG_OPTS), 0)
+        self.assert_detected(self.run_script())
+        self.assert_detected(self.fixed_scan("--report-format", "json", "--report-path", "report.json"))
+        findings = json.loads((self.repo / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(findings), 1)
+        self.assertEqual((findings[0]["RuleID"], findings[0]["File"]), ("generic-api-key", renamed))
+
+    def test_script_refuses_incomplete_git_patch_walk(self) -> None:
+        """A missing loose blob in a regular file makes the Git replay fail before gitleaks runs."""
+        self.commit("README.md", "Ordinary data.\n")
+        oid = self.git("rev-parse", "HEAD:README.md").strip()
+        (self.repo / ".git" / "objects" / oid[:2] / oid[2:]).unlink()
+        old = self.fixed_scan()
+        self.assert_exit(old, 0)
+        self.assertIn("[git] fatal:", old.stderr)
+        result = self.run_script()
+        self.assert_exit(result, 1)
+        self.assertIn("::error::Git history replay failed:", result.stdout)
+        self.assertNotIn("::error::Gitleaks logged an error", result.stdout)
+        self.assertNotIn("leaks found", result.stderr)
+
+    def test_script_forces_root_diffs_with_show_root_disabled(self) -> None:
+        """The scan and attribute walk both include root changes with log.showRoot disabled."""
+        self.write(".gitattributes", "* text\n")
+        self.git("add", ".gitattributes")
+        self.commit_planted_value()
+        self.git("config", "--local", "log.showRoot", "false")
+        self.assert_exit(self.old_scan("--ignore-gitleaks-allow", OLD_LOG_OPTS), 0)
+        self.assert_detected(self.run_script())
+        entries = scan_history.history_attribute_entries(self.repo, self.env)
+        self.assertEqual(len(entries), 1)
+        self.assertEqual((entries[0].commit, entries[0].path), (self.head(), ".gitattributes"))
+
+    def test_script_ignores_replacement_commit_trees(self) -> None:
+        """Replacing the only commit with an empty tree leaves its original finding in scope."""
+        self.commit_planted_value()
+        original = self.head()
+        self.git("rm", "settings.txt")
+        empty_tree = self.git("write-tree").strip()
+        replacement = self.git("commit-tree", empty_tree, "-m", "Replacement root").strip()
+        self.git("replace", original, replacement)
+        self.assert_exit(self.fixed_scan(), 0)
+        self.assert_detected(self.run_script())
+
+    def test_script_refuses_shallow_clone_and_scans_full_clone(self) -> None:
+        """A shallow clone drops the planted commit and is refused, while a full clone reports it."""
+        self.commit_planted_value()
+        self.git("rm", "settings.txt")
+        self.git("commit", "-m", "Remove fixture file")
+        shallow, full = self.repo / "shallow", self.repo / "full"
+        source = self.repo.as_uri()
+        # The loop creates two local clones, one shallow and one full.
+        for clone, options in ((shallow, ("--depth", "1")), (full, ())):
+            self.git("clone", "--template=", *options, source, str(clone))
+            shutil.copyfile(secret_scope.GITLEAKS_PATH, clone / ".gitleaks.toml")
+        result = self.run_script(shallow)
+        self.assert_exit(result, 1)
+        self.assertRegex(result.stdout, r"(?m)^::error::.*shallow clone")
+        self.assert_detected(self.run_script(full))
+
     def head(self) -> str:
         """Return the commit id of HEAD in the test repository."""
         return self.invoke(["git", "rev-parse", "HEAD"], check=True).stdout.strip()
@@ -338,7 +470,7 @@ class ScanHistoryReplayTests(unittest.TestCase):
         attributes_commit = self.head()
         self.commit_planted_value("s.txt", prefix="token  = ")
         self.assertEqual((self.repo / "s.txt").stat().st_size, 50)
-        self.assert_exit(self.old_scan("--ignore-gitleaks-allow", LOG_OPTS), 0)
+        self.assert_exit(self.old_scan("--ignore-gitleaks-allow", OLD_LOG_OPTS), 0)
         self.assert_detected(self.invoke([
             self.binary, "dir", "--config", ".gitleaks.toml", "--redact", "--exit-code", "1", "--no-banner", ".",
         ]))
@@ -389,6 +521,13 @@ class ScanHistoryReplayTests(unittest.TestCase):
         self.commit(".gitattributes", "#" * (scan_history.MAX_ATTRIBUTE_BYTES + 1))
         self.assert_attributes_refused((self.head(), ".gitattributes", "attribute blob exceeds"))
 
+    def test_script_accepts_attribute_blob_at_byte_limit(self) -> None:
+        """An attribute blob of exactly MAX_ATTRIBUTE_BYTES bytes is accepted."""
+        limit = scan_history.MAX_ATTRIBUTE_BYTES
+        self.commit(".gitattributes", ("#" + " " * 62 + "\n") * (limit // 64))
+        self.assertEqual(int(self.git("cat-file", "-s", "HEAD:.gitattributes")), limit)
+        self.assert_exit(self.run_script(), 0)
+
     def test_attribute_blob_limit_is_inclusive(self) -> None:
         """The attribute blob count limit accepts the limit and refuses one more blob."""
         self.commit(".gitattributes", "* text\n")
@@ -406,4 +545,12 @@ class ScanHistoryReplayTests(unittest.TestCase):
         self.commit(".gitattributes", "* text eol=lf\n")
         self.assert_exit(self.run_script(), 0)
         self.commit_planted_value()
+        self.assert_detected(self.run_script())
+
+    def test_script_reports_finding_after_crlf_normalisation(self) -> None:
+        """A CRLF-terminated fixture normalised by text and eol still produces a finding."""
+        self.commit(".gitattributes", "* text eol=crlf\n")
+        self.commit_planted_value(suffix="\r")
+        stored_bytes = int(self.git("cat-file", "-s", "HEAD:settings.txt"))
+        self.assertEqual(stored_bytes, (self.repo / "settings.txt").stat().st_size - 1)
         self.assert_detected(self.run_script())

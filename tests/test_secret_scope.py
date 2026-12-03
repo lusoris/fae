@@ -8,7 +8,7 @@ Sourcery review 6111260304). Every secret exception therefore lives in .gitleaks
 [extend] useDefault = true, condition = "AND", single-entry targetRules, anchored literal paths and anchored 64-hex
 sha256 value regexes, plus a MEL category, non-future entry date and non-expired expiry date in description;
 .standards.yaml carries no HISS-12 text. Temporary replay fixtures verify gitleaks dir behavior, and workflow checks
-verify .github/workflows/secrets.yml runs these checks before scanning git history.
+verify .github/workflows/secrets.yml scans Git history before running these checks.
 """
 
 import datetime
@@ -73,6 +73,7 @@ GITLEAKS_INSTALL_HINT = (
 HEX64_VALUE = re.compile(r"\b[0-9a-f]{64}\b")
 SCOPE_STEP_CMD = "python3 -I -B -m unittest discover -s tests -p 'test_secret_*.py'"
 SCAN_STEP_CMD = "python3 -I -B tools/secret_scan/scan_history.py"
+RUN_STEP_BODY = re.compile(r"^        run: \|[+-]?(?:[ \t]+#[^\n]*)?\n((?: {10}[^\n]*(?:\n|\Z)|\n)*)", re.MULTILINE)
 DRAFT_STOP_HEADER = (
     "      - name: Stop on a draft pull request\n"
     "        if: github.event.pull_request.draft == true\n"
@@ -502,12 +503,24 @@ def has_all_markers(text: str, markers: tuple[str, ...]) -> bool:
     return all(marker in text for marker in markers)
 
 
+def executable_run_lines(step: str) -> list[str]:
+    """Return the non-comment commands in the step's literal run block."""
+    run = RUN_STEP_BODY.search(step)
+    if run is None:
+        return []
+    lines = run[1].splitlines()
+    # The comprehension examines at most len(lines) lines in the run block.
+    return [line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#")]
+
+
 def secrets_step_faults(steps: list[str]) -> list[str]:
     """Return step-content and step-ordering faults for the secrets.yml job steps."""
     checkout = step_index(steps, "uses: actions/checkout@")
     install = step_index(steps, "gitleaks_8.30.1_linux_x64.tar.gz")
     scope = step_index(steps, SCOPE_STEP_CMD)
-    scan = step_index(steps, SCAN_STEP_CMD)
+    # The comprehension visits at most MAX_KEYS steps, as checked by step_index.
+    scans = [index for index, step in enumerate(steps) if executable_run_lines(step) == [SCAN_STEP_CMD]]
+    scan = scans[0] if len(scans) == 1 else None
     faults: list[str] = []
     if checkout is None or not has_all_markers(steps[checkout], ("fetch-depth: 0", "persist-credentials: false")):
         faults.append("secrets.yml: checkout step must set fetch-depth: 0 and persist-credentials: false")
@@ -519,9 +532,10 @@ def secrets_step_faults(steps: list[str]) -> list[str]:
         faults.append("secrets.yml: scope step must run test_secret_*.py with FAE_REQUIRE_GITLEAKS: '1'")
     if scan is None:
         faults.append("secrets.yml: missing full-history gitleaks git step")
-    order = (checkout, install, scope, scan)
-    if None not in order and list(order) != sorted(order):
-        faults.append(f"secrets.yml: step order must be checkout < install < scope < scan, got {order}")
+    order = (checkout, install, scan, scope)
+    if install is not None and scan is not None and scope is not None and checkout is not None:
+        if not (checkout < install and scan == install + 1 and scan < scope):
+            faults.append(f"secrets.yml: step order must be checkout < install < scan < scope, got {order}")
     return faults
 
 
@@ -553,7 +567,7 @@ def draft_step_faults(steps: list[str]) -> list[str]:
 
 
 def secrets_workflow_faults(text: str, branches: list[str]) -> list[str]:
-    """Return faults when secrets.yml misses triggers, pins, draft guards, checksums or pre-scan expiry checks."""
+    """Return faults when secrets.yml misses triggers, pins, draft guards, checksums or scope checks."""
     lines = text.splitlines()
     if len(lines) > MAX_LINES:
         return [f"secrets.yml: {len(lines)} lines exceed bound of {MAX_LINES}"]
@@ -590,6 +604,14 @@ def gitleaks_dir_args(binary: str, report_path: pathlib.Path) -> list[str]:
     ]
 
 
+def isolated_git_env() -> dict[str, str]:
+    """Build the environment shared by the directory and Git replay fixtures."""
+    # The comprehension examines at most len(os.environ) inherited entries.
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    return env
+
+
 class GitleaksReplayTests(unittest.TestCase):
     """Replay tests that run gitleaks dir against temporary fixtures with the repository .gitleaks.toml."""
 
@@ -611,6 +633,7 @@ class GitleaksReplayTests(unittest.TestCase):
             tmp_root = pathlib.Path(tmp)
             fixture_dir = tmp_root / "fixture"
             fixture_dir.mkdir()
+            # The loop writes at most MAX_KEYS fixture files.
             for rel_path, content in files.items():
                 target = fixture_dir / rel_path
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -619,6 +642,7 @@ class GitleaksReplayTests(unittest.TestCase):
             proc = subprocess.run(
                 gitleaks_dir_args(binary, report_path),
                 cwd=fixture_dir,
+                env=isolated_git_env(),
                 capture_output=True,
                 text=True,
                 timeout=GITLEAKS_TIMEOUT_S,
@@ -634,6 +658,17 @@ class GitleaksReplayTests(unittest.TestCase):
         redact_args = [arg for arg in args[:MAX_KEYS] if arg.startswith("-") and "redact" in arg.lower()]
         self.assertEqual(args.count("--redact"), 1, args)
         self.assertEqual(redact_args, ["--redact"], args)
+
+    def test_scan_fixture_passes_git_isolation_to_gitleaks(self) -> None:
+        """The directory replay passes the same isolated Git environment as the history replay."""
+        with (
+            mock.patch.dict(os.environ, {"GIT_DIR": "fixture-git-dir"}),
+            mock.patch.object(subprocess, "run", wraps=subprocess.run) as run,
+        ):
+            self.assertEqual(self.scan_fixture({"README.md": "Ordinary data.\n"}), (0, []))
+        run.assert_called_once()
+        self.assertEqual(run.call_args.kwargs.get("env"), isolated_git_env())
+        self.assertNotIn("GIT_DIR", run.call_args.kwargs["env"])
 
     def test_known_digest_at_allowlisted_path_is_allowed(self) -> None:
         """The known v0.48 manifest sha256 at research/v0.48/manifest.json exits 0 with an empty report."""
@@ -709,7 +744,7 @@ class GitleaksReplayTests(unittest.TestCase):
 
 
 class SecretsWorkflowTests(unittest.TestCase):
-    """Checks that .github/workflows/secrets.yml enforces draft guards, runner, expiry and scope before gitleaks."""
+    """Check draft guards, the runner and the ordering of scan and scope steps in secrets.yml."""
 
     def _assert_planted_faults(self, base: str, branches: list[str], cases) -> None:
         """Assert each case changes the workflow and reports the expected fault count and tokens."""
@@ -721,7 +756,7 @@ class SecretsWorkflowTests(unittest.TestCase):
                 for token in tokens:
                     self.assertTrue(any(token in fault for fault in faults), faults)
 
-    def test_repository_secrets_workflow_enforces_expiry_before_scan(self) -> None:
+    def test_repository_secrets_workflow_scans_before_scope_tests(self) -> None:
         """The repository secrets.yml passes trigger, pin, runner, draft-stop, checksum and step-ordering checks."""
         branches, _ = ruleset_targets(json.loads(RULESET.read_text(encoding="utf-8")))
         text = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
@@ -749,7 +784,7 @@ class SecretsWorkflowTests(unittest.TestCase):
             "        run: |\n"
             f"          {SCAN_STEP_CMD}\n"
         )
-        swapped = base.replace(scope_block + "\n" + scan_block, scan_block + "\n" + scope_block)
+        swapped = base.replace(scan_block + "\n" + scope_block, scope_block + "\n" + scan_block)
         self.assertNotEqual(swapped, base)
         scope_fault = "scope step must run test_secret_*.py with FAE_REQUIRE_GITLEAKS: '1'"
         checkout_fault = "checkout step must set fetch-depth: 0 and persist-credentials: false"
@@ -762,14 +797,16 @@ class SecretsWorkflowTests(unittest.TestCase):
             ("persisted_credentials", base.replace("persist-credentials: false", "persist-credentials: true"),
              (checkout_fault,)),
             ("missing_sha256sum", base.replace("sha256sum -c", "true"), (install_fault,)),
-            ("scan_before_scope", swapped, ("step order must be checkout < install < scope < scan, got (1, 2, 4, 3)",)),
+            ("scan_after_scope", swapped, ("step order must be checkout < install < scan < scope, got (1, 2, 4, 3)",)),
+            ("commented_scan", base.replace(f"          {SCAN_STEP_CMD}", f"          # {SCAN_STEP_CMD}"),
+             ("missing full-history gitleaks git step",)),
         )
         self._assert_planted_faults(base, branches, mutations)
         steps = workflow_steps(base.splitlines())
         self.assertEqual(len(steps), 5)
         self.assertEqual(
             secrets_step_faults([steps[0], steps[1], steps[3], steps[2], steps[4]]),
-            ["secrets.yml: step order must be checkout < install < scope < scan, got (1, 3, 2, 4)"],
+            ["secrets.yml: step order must be checkout < install < scan < scope, got (1, 3, 2, 4)"],
         )
 
     def test_secrets_workflow_refuses_missing_or_malformed_archive_sha256(self) -> None:
@@ -803,8 +840,8 @@ class SecretsWorkflowTests(unittest.TestCase):
         later_names = (
             (1, "Check out the source"),
             (2, "Install gitleaks v8.30.1"),
-            (3, "Check secret exception scope and expiry"),
-            (4, "Scan git history with gitleaks"),
+            (3, "Scan git history with gitleaks"),
+            (4, "Check secret exception scope and expiry"),
         )
         cases: list[tuple[str, str, tuple[str, ...]]] = [
             ("missing_stop_step", base.replace(stop_block, "", 1), ("steps[0]",)),
@@ -847,7 +884,7 @@ class SecretsWorkflowTests(unittest.TestCase):
         stop_token = "steps[0] must be 'Stop on a draft pull request'"
         cases = (
             ("dup_stop_if", dup_stop_if, (stop_token,)),
-            ("dup_later_if", dup_later_if, ("steps[4] must carry",)),
+            ("dup_later_if", dup_later_if, ("steps[3] must carry",)),
             ("commented_exit", commented_exit, (stop_token,)),
         )
         self._assert_planted_faults(base, branches, cases)
