@@ -47,7 +47,7 @@ CHECKER_SKIP_REASON = "launcher checker not configured: set FAE_LANE_BRIEF_CHECK
 DISCOVER_SNIPPET = "-m unittest discover -s tests"
 NEAR_MISS_SNIPPET = "-m unittest discover -s test"
 DOUBLE_SPACE_SNIPPET = "-m unittest  discover -s tests"
-MODULE_FORM_PATTERN = r"""-m\s*(["']?)unittest\1(?!\s+(["']?)discover\2(?=\s|\Z))"""
+UNITTEST_ALLOWLIST_PATTERN = r"(?m)^(?![ \t]*python3 -I(?: -B)? -m unittest discover -s tests(?: -p [\w.*-]+)?(?: -v)?[ \t]*$).*unittest"
 
 STAGE_SCAN_LINES = 20
 SUBPROCESS_TIMEOUT_S = 60
@@ -91,47 +91,73 @@ MISSING_YAML = (
 HYPHENATED_STAGE_FIXTURE = "fix-fast-no-command.md"
 FIXTURE_CASES: tuple[tuple[str, int, tuple[str, ...]], ...] = (
     ("fix-discover.md", 0, ()),
-    ("fix-module-only.md", 2, ("fix", MODULE_FORM_PATTERN, "-m unittest")),
-    ("fix-prose-and-module.md", 2, ("fix", MODULE_FORM_PATTERN, "-m unittest")),
-    ("fix-joined-module.md", 2, ("fix", MODULE_FORM_PATTERN, "-munittest")),
-    ("fix-testsuite-prefix.md", 2, ("fix", MODULE_FORM_PATTERN, "-m unittest")),
+    ("fix-discover-options.md", 0, ()),
+    ("fix-quoted-m.md", 2, ("fix", UNITTEST_ALLOWLIST_PATTERN, "python3 -I '-m' unittest")),
+    ("fix-continuation.md", 2, ("fix", UNITTEST_ALLOWLIST_PATTERN, "  unittest")),
+    ("fix-newline-borrow.md", 2, ("fix", UNITTEST_ALLOWLIST_PATTERN, "python3 -I -m unittest")),
+    ("fix-semicolon.md", 2, ("fix", UNITTEST_ALLOWLIST_PATTERN, "python3 -I -m unittest")),
+    ("fix-module-only.md", 2, ("fix", UNITTEST_ALLOWLIST_PATTERN, "Run `python3 -I -m unittest")),
+    ("fix-prose-and-module.md", 2, ("fix", UNITTEST_ALLOWLIST_PATTERN, "The usual discovery form is `-m unittest")),
+    ("fix-joined-module.md", 2, ("fix", UNITTEST_ALLOWLIST_PATTERN, "Run `python3 -I -munittest")),
+    ("fix-testsuite-prefix.md", 2, ("fix", UNITTEST_ALLOWLIST_PATTERN, "Run `python3 -I -m unittest")),
     ("impl-discover.md", 0, ()),
-    ("impl-module-only.md", 2, ("impl", MODULE_FORM_PATTERN, "-m unittest")),
-    ("impl-verbose-module.md", 2, ("impl", MODULE_FORM_PATTERN, "-m unittest")),
+    ("impl-module-only.md", 2, ("impl", UNITTEST_ALLOWLIST_PATTERN, "Run `python3 -I -m unittest")),
+    ("impl-verbose-module.md", 2, ("impl", UNITTEST_ALLOWLIST_PATTERN, "Run `python3 -I -B -m unittest")),
     ("impl-no-command.md", 1, (DISCOVER_SNIPPET,)),
     ("review-no-command.md", 0, ()),
     ("review-module.md", 0, ()),
     ("fix-discover-late.md", 0, ()),
-    ("fix-near-miss.md", 2, ("fix", MODULE_FORM_PATTERN, "-m unittest")),
+    ("fix-near-miss.md", 2, ("fix", UNITTEST_ALLOWLIST_PATTERN, "Missing final s: `python3 -I -B -m unittest")),
     ("fix-task-line-20.md", 0, ()),
     ("fix-task-line-21.md", 2, ()),
     ("fix-competing-task.md", 1, (DISCOVER_SNIPPET,)),
     ("review-competing-task.md", 0, ()),
 )
-UNITTEST_FORM_CASES: tuple[tuple[str, str | None], ...] = (
-    ("python3 -I -m unittest 'tests.test_workflow_pins'", "-m unittest"),
-    ("python3 -I -m unittest ./tests/test_workflow_pins.py", "-m unittest"),
-    ("python3 -I -m unittest -k pins tests.test_workflow_pins", "-m unittest"),
-    ("python3 -I -m unittest -k tests testsuite", "-m unittest"),
-    ("python3 -I -m unittest -k tests", "-m unittest"),
-    ("python3 -I -m unittest testsuite tests.test_workflow_pins", "-m unittest"),
-    ("python3 -I -m unittest tests-extra/test_x.py", "-m unittest"),
-    ("python3 -I -m unittest tests.test_x", "-m unittest"),
-    ("python3 -I -munittest tests.test_x", "-munittest"),
-    ("python3 -I -m 'unittest' tests.test_x", "-m 'unittest'"),
-    ("python3 -I -m unittest -v discover -s tests", "-m unittest"),
-    ("python3 -I -m unittest discovery", "-m unittest"),
-    ("python3 -I -m unittest.__main__ tests.test_x", "-m unittest"),
-    ("python3 -I -m unittest testsuite_probe", "-m unittest"),
-    ("python3 -I -m unittest\n", "-m unittest"),
-    ("python3 -I -B -m unittest discover -s tests -p test_x.py\n", None),
-    ("python3 -I -m unittest discover -s tests\n", None),
-    ("python3 -I -munittest discover -s tests\n", None),
-    ("python3 -I -m 'unittest' 'discover' -s tests\n", None),
-    ("python3 -I -m unittest\tdiscover -s tests\n", None),
-    ("python3 -I -m unittest discover", None),
-    ("python3 -I -m unittest 'discover\" -s tests", "-m unittest"),
-    ('python3 -I -m "unittest" "discover" -s tests', None),
+UNITTEST_FORM_CASES: tuple[tuple[str, str, str | None], ...] = (
+    ("a1-plain", "python3 -I -m unittest discover -s tests", None),
+    ("a2-B-p", "python3 -I -B -m unittest discover -s tests -p test_x.py", None),
+    ("a3-glob-v", "python3 -I -B -m unittest discover -s tests -p test_*.py -v", None),
+    ("a4-indent-trailing", "  python3 -I -m unittest discover -s tests\t ", None),
+    ("a5-no-mention", "python3 -I tools/x.py", None),
+    ("limit-hidden-word", "python3 -I -m \\\"unit\\\"\\\"test\\\" tests.test_x", None),
+    ("c18-1a-quoted-m", "python3 -I '-m' unittest tests.test_workflow_pins", "python3 -I '-m' unittest"),
+    ("c18-1b-continuation", "python3 -I -m \\\n  unittest tests.test_workflow_pins", "  unittest"),
+    ("c18-2-newline-borrow", "python3 -I -m unittest\ndiscover -s tests", "python3 -I -m unittest"),
+    ("c18-3-semicolon", "python3 -I -m unittest discover;", "python3 -I -m unittest"),
+    ("c17-quoted-dotted", "python3 -I -m unittest 'tests.test_workflow_pins'", "python3 -I -m unittest"),
+    ("c17-path-operand", "python3 -I -m unittest ./tests/test_workflow_pins.py", "python3 -I -m unittest"),
+    ("c17-k-value", "python3 -I -m unittest -k pins tests.test_workflow_pins", "python3 -I -m unittest"),
+    ("c17-k-tests-testsuite", "python3 -I -m unittest -k tests testsuite", "python3 -I -m unittest"),
+    ("c17-k-tests", "python3 -I -m unittest -k tests", "python3 -I -m unittest"),
+    ("c17-second-operand", "python3 -I -m unittest testsuite tests.test_workflow_pins", "python3 -I -m unittest"),
+    ("c17-hyphen-dir", "python3 -I -m unittest tests-extra/test_x.py", "python3 -I -m unittest"),
+    ("joined-discover", "python3 -I -munittest discover -s tests", "python3 -I -munittest"),
+    ("quoted-discover", "python3 -I -m 'unittest' 'discover' -s tests", "python3 -I -m 'unittest"),
+    ("tab-before-discover", "python3 -I -m unittest\tdiscover -s tests", "python3 -I -m unittest"),
+    ("discover-no-start", "python3 -I -m unittest discover", "python3 -I -m unittest"),
+    ("verbose-first", "python3 -I -m unittest -v discover -s tests", "python3 -I -m unittest"),
+    ("prose", "Run the unittest suite.", "Run the unittest"),
+    ("backticked-in-prose", "Run `python3 -I -m unittest discover -s tests` first.", "Run `python3 -I -m unittest"),
+    ("trailing-command", "python3 -I -m unittest discover -s tests && echo ok", "python3 -I -m unittest"),
+    ("quoted-pattern-value", "python3 -I -m unittest discover -s tests -p 'test_x.py'", "python3 -I -m unittest"),
+    ("crlf", "python3 -I -m unittest discover -s tests\r\n", "python3 -I -m unittest"),
+    ("joined-module", "python3 -I -munittest tests.test_x", "python3 -I -munittest"),
+    ("combined-flags-joined", "python3 -Imunittest tests.test_x", "python3 -Imunittest"),
+    ("identifier-mention", "See test_unittest_forms in the test file.", "See test_unittest"),
+    ("import-form", "python3 -I -c 'import unittest'", "python3 -I -c 'import unittest"),
+    (
+        "second-line-module",
+        "python3 -I -m unittest discover -s tests\npython3 -I -m unittest tests.test_x",
+        "python3 -I -m unittest",
+    ),
+    ("dotted-module", "python3 -I -m unittest tests.test_x", "python3 -I -m unittest"),
+    ("quoted-module", "python3 -I -m 'unittest' tests.test_x", "python3 -I -m 'unittest"),
+    ("discovery-word", "python3 -I -m unittest discovery", "python3 -I -m unittest"),
+    ("module-entry-point", "python3 -I -m unittest.__main__ tests.test_x", "python3 -I -m unittest"),
+    ("testsuite-prefix", "python3 -I -m unittest testsuite_probe", "python3 -I -m unittest"),
+    ("implicit-discovery", "python3 -I -m unittest\n", "python3 -I -m unittest"),
+    ("mismatched-discover-quotes", "python3 -I -m unittest 'discover\" -s tests", "python3 -I -m unittest"),
+    ("double-quoted-discover", "python3 -I -m \"unittest\" \"discover\" -s tests", "python3 -I -m \"unittest"),
 )
 STUB_DIAGNOSTICS = (
     "if rc == 1:\n"
@@ -173,10 +199,23 @@ def _checked_module_name(path: pathlib.PurePosixPath) -> str:
 
 if yaml is not None:
     class UniqueKeySafeLoader(yaml.SafeLoader):
-        """Load safe YAML types and refuse repeated keys in each mapping."""
+        """Load safe YAML types and refuse anchors, aliases, merge keys and duplicate mapping keys."""
+
+        def get_token(self) -> yaml.tokens.Token | None:
+            """Refuse anchor and alias tokens at their one-based source lines."""
+            token = super().get_token()
+            if isinstance(token, yaml.tokens.AnchorToken):
+                raise ValueError(f"YAML anchor at line {token.start_mark.line + 1} is not allowed")
+            if isinstance(token, yaml.tokens.AliasToken):
+                raise ValueError(f"YAML alias at line {token.start_mark.line + 1} is not allowed")
+            return token
 
         def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[object, object]:
-            """Raise ValueError naming the duplicate key and its one-based line after resolving merges."""
+            """Refuse merge keys before flattening and name duplicate keys after construction."""
+            if isinstance(node, yaml.MappingNode):
+                for key_node, _ in node.value:
+                    if key_node.tag == "tag:yaml.org,2002:merge":
+                        raise ValueError(f"YAML merge key at line {key_node.start_mark.line + 1} is not allowed")
             mapping = super().construct_mapping(node, deep=deep)
             seen = set()
             for key_node, _ in node.value:
@@ -188,7 +227,7 @@ if yaml is not None:
 
 
 def load_policy(path: pathlib.Path = POLICY_PATH) -> dict[str, object]:
-    """Load bounded safe YAML, rejecting duplicate mapping keys and requiring a dict at the root."""
+    """Load a bounded safe YAML mapping with no merge keys, anchors, aliases or duplicate keys."""
     if yaml is None:
         raise AssertionError(MISSING_YAML)
     loaded = yaml.load(_read_bounded_text(path, MAX_POLICY_BYTES), Loader=UniqueKeySafeLoader)
@@ -324,8 +363,8 @@ def _forbidden_policy_fault(stages: object) -> str | None:
     except ValueError as exc:
         return str(exc)
     for stage, patterns in compiled.items():
-        if not any(pattern.pattern == MODULE_FORM_PATTERN for pattern in patterns):
-            return f"forbidden_by_stage.{stage} must hold {MODULE_FORM_PATTERN!r}"
+        if not any(pattern.pattern == UNITTEST_ALLOWLIST_PATTERN for pattern in patterns):
+            return f"forbidden_by_stage.{stage} must hold {UNITTEST_ALLOWLIST_PATTERN!r}"
     return None
 
 
@@ -463,7 +502,7 @@ class LaneBriefPolicyTest(unittest.TestCase):
         )
         self.assertEqual(
             policy.get("forbidden_by_stage"),
-            {"impl": [MODULE_FORM_PATTERN], "fix": [MODULE_FORM_PATTERN]},
+            {"impl": [UNITTEST_ALLOWLIST_PATTERN], "fix": [UNITTEST_ALLOWLIST_PATTERN]},
         )
 
     def test_policy_loader_rejects_duplicate_keys_with_line_numbers(self) -> None:
@@ -473,24 +512,83 @@ class LaneBriefPolicyTest(unittest.TestCase):
             f"  impl: ['{DISCOVER_SNIPPET}']\n"
             f"  fix: ['{DISCOVER_SNIPPET}']\n"
         )
-        yaml_pattern = MODULE_FORM_PATTERN.replace("'", "''")
-        forbidden = f"forbidden_by_stage:\n  fix: ['{yaml_pattern}']\n"
+        forbidden = f"forbidden_by_stage:\n  fix: ['{UNITTEST_ALLOWLIST_PATTERN}']\n"
         expected = {"required_by_stage": {"impl": [DISCOVER_SNIPPET], "fix": [DISCOVER_SNIPPET]}}
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / "policy.yaml"
             path.write_text(required, encoding="utf-8")
             self.assertEqual(load_policy(path), expected)
             path.write_text(required + forbidden, encoding="utf-8")
-            self.assertEqual(load_policy(path), dict(expected, forbidden_by_stage={"fix": [MODULE_FORM_PATTERN]}))
+            self.assertEqual(load_policy(path), dict(expected, forbidden_by_stage={"fix": [UNITTEST_ALLOWLIST_PATTERN]}))
             for document, line in (
                 (required.replace("  fix:", "  fix: []\n  fix:"), 4),
                 (required + forbidden.replace("  fix:", "  fix: []\n  fix:"), 6),
+                ("required_by_stage: {fix: [], impl: [], fix: []}\n", 1),
             ):
                 with self.subTest(line=line):
                     path.write_text(document, encoding="utf-8")
                     with self.assertRaises(ValueError) as raised:
                         load_policy(path)
                     self.assertEqual(str(raised.exception), f"duplicate YAML key 'fix' at line {line}")
+
+    def test_policy_loader_refuses_yaml_merges_anchors_and_aliases(self) -> None:
+        """Check exact syntax faults and preserve quoted spellings as ordinary strings."""
+        cases = (
+            (
+                "l1-merge-duplicate",
+                "required_by_stage: {<<: {impl: ['-m unittest discover -s tests']}, "
+                "<<: {fix: ['-m unittest discover -s tests']}}\n",
+                "YAML merge key at line 1 is not allowed",
+            ),
+            (
+                "l2-merge-override",
+                "required_by_stage: {<<: {fix: [old]}, fix: [new]}\n",
+                "YAML merge key at line 1 is not allowed",
+            ),
+            (
+                "l3-anchored-key-and-alias-key",
+                "required_by_stage:\n  &stage fix: []\n  *stage: []\n",
+                "YAML anchor at line 2 is not allowed",
+            ),
+            (
+                "l4-anchor-on-value",
+                "required_by_stage:\n  fix: &cmds ['-m unittest discover -s tests']\n",
+                "YAML anchor at line 2 is not allowed",
+            ),
+            (
+                "l5-alias-on-line-3",
+                "required_by_stage:\n  impl: &cmds ['-m unittest discover -s tests']\n  fix: *cmds\n",
+                "YAML anchor at line 2 is not allowed",
+            ),
+            ("undefined-alias", "required_by_stage:\n  fix: *cmds\n", "YAML alias at line 2 is not allowed"),
+            (
+                "explicit-merge-tag",
+                "required_by_stage:\n  !!merge 'merge-key': {fix: []}\n",
+                "YAML merge key at line 2 is not allowed",
+            ),
+            (
+                "l7-same-key-in-two-mappings",
+                "required_by_stage: {fix: ['-m unittest discover -s tests']}\nforbidden_by_stage: {fix: ['x']}\n",
+                {"required_by_stage": {"fix": [DISCOVER_SNIPPET]}, "forbidden_by_stage": {"fix": ["x"]}},
+            ),
+            (
+                "l8-quoted-merge-spelling",
+                "required_by_stage: {'<<': [], fix: ['-m unittest discover -s tests']}\n",
+                {"required_by_stage": {"<<": [], "fix": [DISCOVER_SNIPPET]}},
+            ),
+            ("quoted-anchor-and-alias", "required_by_stage: {'&fix': ['*cmds']}\n", {"required_by_stage": {"&fix": ["*cmds"]}}),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "policy.yaml"
+            for name, document, expected in cases:
+                with self.subTest(case=name):
+                    path.write_text(document, encoding="utf-8")
+                    if isinstance(expected, str):
+                        with self.assertRaises(ValueError) as raised:
+                            load_policy(path)
+                        self.assertEqual(str(raised.exception), expected)
+                    else:
+                        self.assertEqual(load_policy(path), expected)
 
     def test_policy_size_cap_is_65536_bytes(self) -> None:
         """Load a 65,536-byte policy and read one extra byte to detect overflow."""
@@ -547,7 +645,7 @@ class LaneBriefPolicyTest(unittest.TestCase):
             self.assertEqual(str(raised.exception), f"{path}: size exceeds 65536 bytes")
 
     def test_policy_shape_and_loader_refuse_planted_defects(self) -> None:
-        """Refuse malformed schema values and YAML roots, and distinguish missing-PyYAML outcomes."""
+        """Refuse malformed schema values, YAML roots and mapping nodes, and check missing-PyYAML outcomes."""
         stages = {"impl": [DISCOVER_SNIPPET], "fix": [DISCOVER_SNIPPET]}
         planted_bad_policies: tuple[object, ...] = (
             None,
@@ -587,6 +685,10 @@ class LaneBriefPolicyTest(unittest.TestCase):
                     with self.assertRaises(AssertionError) as raised:
                         load_policy(path)
                     self.assertEqual(str(raised.exception), f"{path}: expected YAML mapping at root, got list")
+            path.write_text("required_by_stage: !!map [fix]\n", encoding="utf-8")
+            with self.assertRaises(yaml.constructor.ConstructorError) as raised:
+                load_policy(path)
+            self.assertEqual(raised.exception.problem, "expected a mapping node, but found sequence")
         skipped = mock.Mock(side_effect=unittest.SkipTest("planted missing-YAML skip"))
         try:
             skip_outcome = _missing_yaml_outcome(skipped)
@@ -674,15 +776,15 @@ class LaneBriefPolicyTest(unittest.TestCase):
         for forbidden, expected in (
             (None, "forbidden_by_stage must be a mapping"),
             (
-                dict.fromkeys(range(9), [MODULE_FORM_PATTERN]),
+                dict.fromkeys(range(9), [UNITTEST_ALLOWLIST_PATTERN]),
                 "forbidden_by_stage must have at most 8 stages",
             ),
             (
-                dict.fromkeys(range(8), [MODULE_FORM_PATTERN]),
+                dict.fromkeys(range(8), [UNITTEST_ALLOWLIST_PATTERN]),
                 "forbidden_by_stage stage 0 must be one of ['fix', 'impl']",
             ),
             (
-                {"review": [MODULE_FORM_PATTERN]},
+                {"review": [UNITTEST_ALLOWLIST_PATTERN]},
                 "forbidden_by_stage stage 'review' must be one of ['fix', 'impl']",
             ),
         ):
@@ -691,24 +793,24 @@ class LaneBriefPolicyTest(unittest.TestCase):
                 self.assertEqual(policy_shape_faults(candidate), [expected])
 
     def test_forbidden_shape_rejects_bad_patterns(self) -> None:
-        """Report exact faults for invalid list sizes, entries, regexes, or a missing module pattern."""
+        """Report exact faults for invalid list sizes, entries, regexes, or a missing allow-list pattern."""
         required = {"impl": [DISCOVER_SNIPPET], "fix": [DISCOVER_SNIPPET]}
         invalid_list = "forbidden_by_stage.fix must be a list of 1 to 16 patterns"
         invalid_entry = "forbidden_by_stage.fix entries must be non-blank strings up to 200 characters"
         for entries, expected in (
-            ((MODULE_FORM_PATTERN,), invalid_list),
+            ((UNITTEST_ALLOWLIST_PATTERN,), invalid_list),
             ([], invalid_list),
-            ([MODULE_FORM_PATTERN] * 17, invalid_list),
-            ([MODULE_FORM_PATTERN, 1], invalid_entry),
-            ([MODULE_FORM_PATTERN, ""], invalid_entry),
-            ([MODULE_FORM_PATTERN, " \t"], invalid_entry),
-            ([MODULE_FORM_PATTERN, "é" * 201], invalid_entry),
-            ([MODULE_FORM_PATTERN, "("], "forbidden_by_stage.fix entry is not a valid regex: '('"),
+            ([UNITTEST_ALLOWLIST_PATTERN] * 17, invalid_list),
+            ([UNITTEST_ALLOWLIST_PATTERN, 1], invalid_entry),
+            ([UNITTEST_ALLOWLIST_PATTERN, ""], invalid_entry),
+            ([UNITTEST_ALLOWLIST_PATTERN, " \t"], invalid_entry),
+            ([UNITTEST_ALLOWLIST_PATTERN, "é" * 201], invalid_entry),
+            ([UNITTEST_ALLOWLIST_PATTERN, "("], "forbidden_by_stage.fix entry is not a valid regex: '('"),
             (
-                [MODULE_FORM_PATTERN, "x{99999999999999}"],
+                [UNITTEST_ALLOWLIST_PATTERN, "x{99999999999999}"],
                 "forbidden_by_stage.fix entry is not a valid regex: 'x{99999999999999}'",
             ),
-            (["x"], f"forbidden_by_stage.fix must hold {MODULE_FORM_PATTERN!r}"),
+            (["x"], f"forbidden_by_stage.fix must hold {UNITTEST_ALLOWLIST_PATTERN!r}"),
         ):
             with self.subTest(entries=entries):
                 candidate = {"required_by_stage": required, "forbidden_by_stage": {"fix": entries}}
@@ -720,12 +822,12 @@ class LaneBriefPolicyTest(unittest.TestCase):
             "required_by_stage": {"impl": [DISCOVER_SNIPPET], "fix": [DISCOVER_SNIPPET]},
             "credential_stub_tests": [],
             "forbidden_by_stage": {
-                "impl": [MODULE_FORM_PATTERN],
-                "fix": [MODULE_FORM_PATTERN, *("é" * 200 for _ in range(15))],
+                "impl": [UNITTEST_ALLOWLIST_PATTERN],
+                "fix": [UNITTEST_ALLOWLIST_PATTERN, *("é" * 200 for _ in range(15))],
             },
         }
         self.assertEqual(policy_shape_faults(policy), [])
-        policy["forbidden_by_stage"]["fix"] = ["extra", MODULE_FORM_PATTERN]
+        policy["forbidden_by_stage"]["fix"] = ["extra", UNITTEST_ALLOWLIST_PATTERN]
         self.assertEqual(policy_shape_faults(policy), [])
 
     def test_shape_caps_key_inspection_for_oversized_mappings(self) -> None:
@@ -787,22 +889,27 @@ class LaneBriefPolicyTest(unittest.TestCase):
                 brief_text = _read_bounded_text(FIXTURES_DIR / name, MAX_BRIEF_BYTES)
                 self.assertEqual(policy_verdict(policy, brief_text), (expected_rc, list(expected)))
 
-    def test_unittest_forms_are_discover_only_for_impl_and_fix(self) -> None:
-        """Replay the same command variants under fix, impl, and unrestricted review."""
+    def test_unittest_one_line_allowlist_applies_to_impl_and_fix(self) -> None:
+        """Replay each text case in fix and impl, and verify that review accepts every case."""
         policy = load_policy()
         for stage in ("fix", "impl", "review"):
-            for command, matched_text in UNITTEST_FORM_CASES:
-                with self.subTest(stage=stage, command=command):
-                    brief = f"task: {stage}\npython3 -I -B {DISCOVER_SNIPPET}\n{command}"
+            for name, text, matched_text in UNITTEST_FORM_CASES:
+                with self.subTest(stage=stage, case=name):
+                    brief = f"task: {stage}\npython3 -I -B {DISCOVER_SNIPPET}\n{text}"
                     expected = (0, [])
                     if stage != "review" and matched_text is not None:
-                        expected = (2, [stage, MODULE_FORM_PATTERN, matched_text])
+                        expected = (2, [stage, UNITTEST_ALLOWLIST_PATTERN, matched_text])
                     self.assertEqual(policy_verdict(policy, brief), expected)
 
-    def test_discover_at_end_of_brief_only_misses_required_string(self) -> None:
-        """Allow the explicit subcommand at end of text and still require the full discovery string."""
-        brief = "task: fix\npython3 -I -m unittest discover"
-        self.assertEqual(policy_verdict(load_policy(), brief), (1, [DISCOVER_SNIPPET]))
+    def test_discover_at_end_of_brief_requires_full_line(self) -> None:
+        """Accept discovery at EOF without LF and refuse the incomplete command there."""
+        policy = load_policy()
+        brief = f"task: fix\npython3 -I {DISCOVER_SNIPPET}"
+        self.assertEqual(policy_verdict(policy, brief), (0, []))
+        self.assertEqual(
+            policy_verdict(policy, brief.removesuffix(" -s tests")),
+            (2, ["fix", UNITTEST_ALLOWLIST_PATTERN, "python3 -I -m unittest"]),
+        )
 
     def test_forbidden_command_after_stage_scan_window_is_refused(self) -> None:
         """Refuse a command on line 21 even when discovery appears on line 2."""
@@ -811,7 +918,7 @@ class LaneBriefPolicyTest(unittest.TestCase):
         lines.append("python3 -I -m unittest tests.test_workflow_pins")
         self.assertEqual(
             policy_verdict(load_policy(), "\n".join(lines)),
-            (2, ["fix", MODULE_FORM_PATTERN, "-m unittest"]),
+            (2, ["fix", UNITTEST_ALLOWLIST_PATTERN, "python3 -I -m unittest"]),
         )
 
     def test_local_reader_preserves_hyphenated_stage(self) -> None:
@@ -871,7 +978,10 @@ class LaneBriefPolicyTest(unittest.TestCase):
         policy = load_policy()
         for snippet in (NEAR_MISS_SNIPPET, DOUBLE_SPACE_SNIPPET):
             with self.subTest(snippet=snippet):
-                self.assertEqual(policy_verdict(policy, f"task: fix\n{snippet}"), (1, [DISCOVER_SNIPPET]))
+                self.assertEqual(
+                    policy_verdict(policy, f"task: fix\n{snippet}"),
+                    (2, ["fix", UNITTEST_ALLOWLIST_PATTERN, "-m unittest"]),
+                )
 
         for line_number in (STAGE_SCAN_LINES, STAGE_SCAN_LINES + 1):
             with self.subTest(line_number=line_number):
@@ -902,7 +1012,7 @@ class LaneBriefPolicyTest(unittest.TestCase):
     def test_forbidden_brief_size_applies_only_to_stages_with_patterns(self) -> None:
         """Accept 65,536 characters in fix and 65,537 in review, but refuse 65,537 in fix."""
         policy = load_policy()
-        header = f"task: fix\n{DISCOVER_SNIPPET}\n"
+        header = f"task: fix\npython3 -I {DISCOVER_SNIPPET}\n"
         at_cap = header + "é" * (65_536 - len(header))
         self.assertEqual(len(at_cap), 65_536)
         self.assertEqual(policy_verdict(policy, at_cap), (0, []))
@@ -937,7 +1047,7 @@ class LaneBriefPolicyTest(unittest.TestCase):
 
     def test_forbidden_only_policy_requires_a_resolved_task_header(self) -> None:
         """Refuse a missing task label even with only the forbidden table declared."""
-        for stages in ({}, {"fix": [MODULE_FORM_PATTERN]}):
+        for stages in ({}, {"fix": [UNITTEST_ALLOWLIST_PATTERN]}):
             with self.subTest(stages=stages):
                 policy = {"forbidden_by_stage": stages}
                 self.assertEqual(policy_verdict(policy, "no task header\n"), (2, []))
@@ -1164,7 +1274,7 @@ class LaneBriefPolicyTest(unittest.TestCase):
 
     def test_stub_diagnostic_uses_windows_path_separators(self) -> None:
         """Run the stub diagnostic with PureWindowsPath and compare the entire refusal line."""
-        details = ("fix", MODULE_FORM_PATTERN, "-m unittest")
+        details = ("fix", UNITTEST_ALLOWLIST_PATTERN, "python3 -I -m unittest")
         script = (
             "import pathlib\n"
             "import sys\n"
@@ -1181,8 +1291,8 @@ class LaneBriefPolicyTest(unittest.TestCase):
             check=False,
         )
         expected = (
-            rf"refusing: C:\repo\brief.md: stage fix forbids {MODULE_FORM_PATTERN} "
-            r"(forbidden_by_stage in C:\repo\.config\lane-brief.yaml): -m unittest" "\n"
+            rf"refusing: C:\repo\brief.md: stage fix forbids {UNITTEST_ALLOWLIST_PATTERN} "
+            r"(forbidden_by_stage in C:\repo\.config\lane-brief.yaml): python3 -I -m unittest" "\n"
         )
         self.assertEqual((completed.returncode, completed.stdout, completed.stderr), (2, expected.encode(), b""))
 

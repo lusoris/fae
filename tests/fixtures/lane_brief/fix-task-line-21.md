@@ -20,4 +20,4 @@ Preamble line 19.
 Preamble line 20.
 task: fix
 
-Run `python3 -I -B -m unittest discover -s tests -p 'test_lane_brief_policy.py'`.
+python3 -I -B -m unittest discover -s tests -p test_lane_brief_policy.py

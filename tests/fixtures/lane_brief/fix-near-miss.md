@@ -1,4 +1,4 @@
-# Fixture: A fix brief with uppercase DISCOVER is refused before checking for the exact discovery string.
+# Fixture: A fix brief refuses the first malformed discovery mention before checking for the required string.
 
 task: fix
 label: fixture-fix-near-miss

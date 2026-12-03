@@ -1,4 +1,4 @@
-# Fixture: An impl brief forbids a module-form command even with a unittest option before the path.
+# Fixture: An impl brief forbids a module-form command even with a verbosity option before the path.
 
 task: impl
 label: fixture-impl-verbose-module

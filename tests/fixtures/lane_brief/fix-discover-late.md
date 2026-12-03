@@ -20,4 +20,4 @@ Context line 19.
 Context line 20.
 Context line 21.
 
-Run `python3 -I -B -m unittest discover -s tests -p 'test_lane_brief_policy.py'`.
+python3 -I -B -m unittest discover -s tests -p test_lane_brief_policy.py

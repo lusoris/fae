@@ -3,16 +3,21 @@
 # refuses a brief without them (praetor tools/lanes/brief_stage.py).
 # fae runs Python in isolated mode (-I), where the module form
 # `python3 -I -m unittest tests.<name>` cannot import the repository's
-# test module: Python reports "No module named 'tests'", or
+# test module. Python reports "No module named 'tests'", or
 # "No module named 'tests.<name>'" when another `tests` package is
 # installed, and runs that package's module instead when it holds one of
-# the same name. Impl and fix briefs name unittest only in the explicit discover form.
-# The launcher applies the text rule to the whole brief, including prose, without
-# parsing shell syntax. CPython's unittest.TestProgram.parseArgs
-# recognizes the explicit discovery subcommand only as the first argument.
-# The text rule requires lowercase discover and refuses implicit discovery so the
-# allowed form is checkable. The presence check alone accepts a brief that mentions
-# discovery in prose but runs another form.
+# the same name.
+# In impl and fix briefs, the allowed single-line command is
+# `python3 -I [-B] -m unittest discover -s tests [-p GLOB] [-v]`, with single
+# spaces between arguments and optional spaces or tabs at either end.
+# The unquoted glob can contain word characters, dots, asterisks and hyphens.
+# Briefs use LF line endings.
+# Every other line containing `unittest` is refused, including prose,
+# identifiers and valid shell spellings such as `discover;`.
+# The launcher searches the whole brief as text and parses no shell syntax.
+# The rule checks briefs the dispatcher writes for its own lanes. Spellings
+# that hide `unittest` from the text, such as split quoting, variables or
+# command substitution, fall outside its scope.
 required_by_stage:
   impl:
     - "-m unittest discover -s tests"
@@ -20,6 +25,6 @@ required_by_stage:
     - "-m unittest discover -s tests"
 forbidden_by_stage:
   impl:
-    - '-m\s*(["'']?)unittest\1(?!\s+(["'']?)discover\2(?=\s|\Z))'
+    - '(?m)^(?![ \t]*python3 -I(?: -B)? -m unittest discover -s tests(?: -p [\w.*-]+)?(?: -v)?[ \t]*$).*unittest'
   fix:
-    - '-m\s*(["'']?)unittest\1(?!\s+(["'']?)discover\2(?=\s|\Z))'
+    - '(?m)^(?![ \t]*python3 -I(?: -B)? -m unittest discover -s tests(?: -p [\w.*-]+)?(?: -v)?[ \t]*$).*unittest'

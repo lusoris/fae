@@ -1,4 +1,4 @@
-# Fixture: A discovery mention in prose cannot authorize a module-form command.
+# Fixture: A discovery mention in prose is refused before the later module-form command.
 
 task: fix
 label: fixture-fix-prose-and-module
