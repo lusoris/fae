@@ -2884,12 +2884,11 @@ class VerticalTabHexEscapeAndScanner(unittest.TestCase):
                 self.assertEqual(pr_body.check_r0_input(raw), ([raw], []))
                 # The block reader expands tabs to four-column stops before matching.
                 line = raw.expandtabs(4)
-                start = time.perf_counter()
+                start = time.thread_time()
                 match = pr_body.HTML_BLOCK_7_RE.match(line, first)
-                elapsed = time.perf_counter() - start
+                elapsed = time.thread_time() - start
                 self.assertEqual(match, None)
-                # At the raw byte limit, the measured medians of 0.6 to 1.5 ms were over 100 times below this bound.
-                # A backtracking pattern takes seconds or longer at these lengths.
+                # Across 21 runs per family at the byte limit, median thread times ranged from 1.10 to 2.66 ms.
                 self.assertLess(elapsed, 0.25)
 
     def test_scanner_planted_ambiguous_escapes_negative(self) -> None:

@@ -28,6 +28,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+    env:
+      TRIVY_PIP_FILE_PATTERN: 'pip:(^|/)requirements-test\.txt\z'
     steps:
       - name: Stop on a draft pull request
         if: github.event.pull_request.draft == true
@@ -88,12 +90,13 @@ jobs:
           set -euo pipefail
           fixture="$(mktemp -d "${RUNNER_TEMP}/trivy-fixture.XXXXXX")"
           report="${fixture}/report.json"
-          printf '%s\n' 'jinja2==2.10' > "${fixture}/requirements.txt"
+          # The fixture exercises the custom pip analyzer pattern used by the checkout scan.
+          printf '%s\n' 'jinja2==2.10' > "${fixture}/requirements-test.txt"
           status=0
           trivy fs --cache-dir "${RUNNER_TEMP}/trivy-cache" \
             --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 1 \
             --skip-version-check --no-progress --format json --output "$report" \
-            "$fixture" || status=$?
+            --file-patterns "$TRIVY_PIP_FILE_PATTERN" "$fixture" || status=$?
           # A scanner error can also exit 1, so require the planted finding in the report.
           if [[ "$status" != 1 ]]; then
             echo "::error::Trivy fixture returned ${status}, expected 1"
@@ -105,8 +108,8 @@ jobs:
         if: github.event.pull_request.draft != true
         shell: bash
         run: |
-          # The pip analyzer recognises requirements.txt by default, including both .config locks.
+          # The pip analyzer recognises requirements.txt by default and uses the pattern for requirements-test.txt.
           trivy fs --cache-dir "${RUNNER_TEMP}/trivy-cache" \
             --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 1 \
             --skip-version-check --no-progress \
-            --file-patterns 'pip:(^|/)requirements-test\.txt\z' .
+            --file-patterns "$TRIVY_PIP_FILE_PATTERN" .

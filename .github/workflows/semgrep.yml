@@ -58,7 +58,9 @@ jobs:
           venv_python="$RUNNER_TEMP/fae-semgrep/bin/python"
           # The override in .config/semgrep/overrides.txt selects mcp 1.30.0 to fix CVE-2026-115563.
           # The install uses --no-deps because pip's resolver would reject the override of Semgrep's mcp pin.
-          "$venv_python" -m pip install --require-hashes --no-deps -r .config/semgrep/requirements.txt
+          # Requiring wheels prevents pip from installing unhashed build dependencies for source archives.
+          "$venv_python" -m pip install --require-hashes --no-deps --only-binary=:all: \
+            -r .config/semgrep/requirements.txt
           # A missing dependency adds a pip check line, so an incomplete lock fails this check.
           # Exit 0 with the single clean line means Semgrep accepts the fixed mcp version.
           # Remove the override and this check, and install without --no-deps when that happens.
@@ -98,6 +100,12 @@ jobs:
           git init -q
           timeout 120s git fetch --depth 1 https://github.com/semgrep/semgrep-rules.git "$RULES_COMMIT"
           git checkout --detach "$RULES_COMMIT"
+          # Only regular files and directories belong in the trees passed to Semgrep.
+          unexpected="$(find python yaml/github-actions ! -type f ! -type d -print)"
+          if [[ -n "$unexpected" ]]; then
+            echo "::error::Semgrep rule trees contain an entry other than a regular file or directory"
+            exit 1
+          fi
           actual="$(find python yaml/github-actions -type f -print0 \
             | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum)"
           if [[ "${actual%% *}" != "$RULES_SHA256" ]]; then
@@ -152,21 +160,4 @@ jobs:
         if: github.event.pull_request.draft != true
         shell: bash
         run: |
-          python3 -I - <<'PY'
-          import json
-          import os
-          import subprocess
-          from pathlib import Path
-
-          rules = Path(os.environ["FAE_SEMGREP_RULES"])
-          entries = json.loads(Path(".config/semgrep/exceptions.json").read_text(encoding="utf-8"))
-          command = [
-              "semgrep", "scan", "--metrics=off", "--disable-version-check", "--error", "--strict",
-              "--no-rewrite-rule-ids", "--config", str(rules / "python"),
-              "--config", str(rules / "yaml/github-actions"),
-          ]
-          # The scope step validated every entry and capped the list at 64 paths.
-          for entry in entries:
-              command.extend(("--exclude", "/" + entry["path"]))
-          raise SystemExit(subprocess.run(command, timeout=300, check=False).returncode)
-          PY
+          python3 -I -B tools/semgrep_scan/scan.py

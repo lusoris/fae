@@ -14,16 +14,18 @@ import unittest
 from typing import NoReturn
 from unittest import mock
 
+import tool_loader
+
+scan = tool_loader.load_tool("tools/semgrep_scan/scan.py")
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 EXCEPTIONS = ROOT / ".config" / "semgrep" / "exceptions.json"
 INTERVALS = {"B": 3, "C": 10, "D": 120}
 FIELDS = ("path", "rules", "reason", "category", "entered", "expires")
-MAX_EXCEPTIONS = 64
+MAX_EXCEPTIONS = scan.MAX_EXCEPTIONS
 MAX_RULES = 32
 MAX_FINDINGS = 65_536
 FILE_PATH = re.compile(r"[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*")
 RULE_ID = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*")
-RULE_DIRS = ("python", "yaml/github-actions")
 TODAY = dt.date(2026, 12, 3)
 PLANTED_PATH = "tools/fs25_census/census.py"
 PLANTED_RULE = "use-defused-xml"
@@ -150,20 +152,6 @@ def valid_entry() -> dict:
     }
 
 
-def semgrep_rule_configs() -> list[pathlib.Path]:
-    """Return both rule directories from the configured path or report what is missing."""
-    configured = os.getenv("FAE_SEMGREP_RULES")
-    if not configured:
-        raise ValueError("Set FAE_SEMGREP_RULES to the pinned Semgrep rules directory")
-    rules_dir = pathlib.Path(configured)
-    # RULE_DIRS contains the two pinned config directories.
-    configs = [rules_dir / directory for directory in RULE_DIRS]
-    # There are two config directories to check.
-    if not all(config.is_dir() for config in configs):
-        raise ValueError("FAE_SEMGREP_RULES must contain the python and yaml/github-actions directories")
-    return configs
-
-
 class SemgrepScopeTests(unittest.TestCase):
     """Check live exceptions and exercise malformed, stale and boundary cases."""
 
@@ -256,7 +244,7 @@ class SemgrepScopeTests(unittest.TestCase):
         self.assertEqual(str(error.exception), "Semgrep report exceeds 3 findings")
 
     def test_rule_configs_use_the_configured_path(self) -> None:
-        """Return both rule directories under the explicit root in scan order."""
+        """Return the absolute rules root when both pinned directories exist."""
         with tempfile.TemporaryDirectory() as temp:
             root = pathlib.Path(temp)
             python_rules = root / "python"
@@ -265,27 +253,55 @@ class SemgrepScopeTests(unittest.TestCase):
             actions_rules.mkdir(parents=True)
             setting = {"FAE_SEMGREP_RULES": temp}
             with mock.patch.object(os.environ, "get", setting.get):
-                self.assertEqual(semgrep_rule_configs(), [python_rules, actions_rules])
+                self.assertEqual(self.semgrep_rules_dir(), root.resolve())
 
-    def test_rule_configs_reject_missing_setting_or_directories(self) -> None:
-        """Report an unset or empty setting and either missing rule directory exactly."""
+    def test_unset_or_empty_rules_setting_is_only_optional_outside_ci(self) -> None:
+        """An unset or empty rules setting skips locally and fails in CI."""
+        message = "Set FAE_SEMGREP_RULES to the pinned Semgrep rules directory"
+        # There are two cases without a configured path.
+        for setting in ({}, {"FAE_SEMGREP_RULES": ""}):
+            with self.subTest(setting=setting), mock.patch.object(os.environ, "get", setting.get):
+                with self.assertRaisesRegex(unittest.SkipTest, message):
+                    self.semgrep_rules_dir()
+                with mock.patch.object(os.environ, "get", dict(setting, FAE_REQUIRE_SEMGREP="1").get):
+                    with self.assertRaises((AssertionError, unittest.SkipTest)) as raised:
+                        self.semgrep_rules_dir()
+                    self.assertEqual((type(raised.exception), str(raised.exception)), (AssertionError, message))
+
+    def test_configured_rules_path_with_missing_directories_fails_locally(self) -> None:
+        """A missing or incomplete configured directory fails even in local mode."""
         with tempfile.TemporaryDirectory() as temp:
             root = pathlib.Path(temp)
             python_only = root / "python-only"
             actions_only = root / "actions-only"
             (python_only / "python").mkdir(parents=True)
             (actions_only / "yaml" / "github-actions").mkdir(parents=True)
-            setting_fault = "Set FAE_SEMGREP_RULES to the pinned Semgrep rules directory"
             directory_fault = "FAE_SEMGREP_RULES must contain the python and yaml/github-actions directories"
-            cases = ((None, setting_fault), ("", setting_fault),
-                     (str(python_only), directory_fault), (str(actions_only), directory_fault))
-            # There are four invalid configuration cases.
-            for value, expected in cases:
-                setting = {} if value is None else {"FAE_SEMGREP_RULES": value}
+            # There are three invalid configured roots.
+            for value in (root / "missing", python_only, actions_only):
+                setting = {"FAE_SEMGREP_RULES": str(value), "FAE_REQUIRE_SEMGREP": "0"}
                 with self.subTest(value=value), mock.patch.object(os.environ, "get", setting.get):
-                    with self.assertRaises(ValueError) as error:
-                        semgrep_rule_configs()
-                    self.assertEqual(str(error.exception), expected)
+                    with self.assertRaises((AssertionError, unittest.SkipTest)) as raised:
+                        self.semgrep_rules_dir()
+                    self.assertEqual((type(raised.exception), str(raised.exception)), (AssertionError, directory_fault))
+
+    def test_exclude_args_anchor_paths_in_order(self) -> None:
+        """Root both single-segment and nested paths in their configured order."""
+        self.assertEqual(
+            scan.exclude_args([{"path": "p.py"}, {"path": "nested/p.py"}]),
+            ["--exclude", "/p.py", "--exclude", "/nested/p.py"],
+        )
+
+    def test_no_exceptions_add_no_arguments(self) -> None:
+        """An empty exception list leaves the base scan arguments intact."""
+        self.assertEqual(scan.exclude_args([]), [])
+
+    def test_exclude_args_respect_the_entry_limit(self) -> None:
+        """Accept exactly the maximum and reject any larger list."""
+        entries = [{"path": "p.py"}] * MAX_EXCEPTIONS
+        self.assertEqual(len(scan.exclude_args(entries)), 2 * MAX_EXCEPTIONS)
+        with self.assertRaisesRegex(ValueError, f"at most {MAX_EXCEPTIONS} entries"):
+            scan.exclude_args([*entries, {"path": "nested/p.py"}])
 
     def test_missing_scanner_is_only_optional_outside_ci(self) -> None:
         """A missing dependency raises a skip locally and fails explicitly in CI."""
@@ -301,34 +317,80 @@ class SemgrepScopeTests(unittest.TestCase):
 
     def test_rules_still_flag_each_excluded_file(self) -> None:
         """Run the pinned configs on the exceptions and require exactly their documented rule IDs."""
-        semgrep = shutil.which("semgrep")
-        if semgrep is None:
-            self.missing_semgrep("Semgrep executable is missing")
-        try:
-            configs = semgrep_rule_configs()
-        except ValueError as error:
-            self.missing_semgrep(str(error))
+        semgrep, rules_dir = self.live_semgrep()
         entries = json.loads(EXCEPTIONS.read_text(encoding="utf-8"))
         self.assertEqual(scope_faults(entries, dt.date.today(), tracked_paths()), [])
         if not entries:
             return
-        command = [semgrep, "scan", "--metrics=off", "--disable-version-check", "--error", "--strict",
-                   "--no-rewrite-rule-ids", "--config", str(configs[0]), "--config", str(configs[1]), "--json", "--"]
+        command = [*scan.base_argv(semgrep, rules_dir), "--json", "--"]
         # The validated list contains at most MAX_EXCEPTIONS exact paths.
         command.extend(entry["path"] for entry in entries)
-        try:
-            completed = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=180, check=False)
-        except FileNotFoundError:
-            self.missing_semgrep("Semgrep executable or its interpreter is missing")
-        self.assertEqual(completed.returncode in (0, 1), True, completed.stderr)
-        report = json.loads(completed.stdout)
-        self.assertEqual(report["errors"], [])
-        self.assertEqual(completed.returncode, int(bool(report["results"])))
-        found = findings_by_path(report["results"])
+        found = self.run_semgrep(command, ROOT)
         # The validated list contains at most MAX_EXCEPTIONS paths.
         for entry in entries:
             path = entry["path"]
             self.assertEqual(rules_fault(path, set(entry["rules"]), found.get(path, set())), [])
+
+    def test_scan_excludes_only_the_exact_path(self) -> None:
+        """Keep the other flagged file when excluding either copy of p.py."""
+        semgrep, rules_dir = self.live_semgrep()
+        # The comprehension visits at most len(os.environ) inherited variables.
+        fixture_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        fixture_env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            (root / "nested").mkdir()
+            source = "eval(input())\n"
+            (root / "p.py").write_text(source, encoding="utf-8")
+            (root / "nested" / "p.py").write_text(source, encoding="utf-8")
+            subprocess.run(
+                ["git", "init", "-q", "--template="], cwd=root, env=fixture_env, timeout=30, check=True,
+            )
+            subprocess.run(
+                ["git", "add", "--", "p.py", "nested/p.py"], cwd=root, env=fixture_env, timeout=30, check=True,
+            )
+            # The two cases exclude one flagged file each.
+            for excluded, remaining in (("p.py", "nested/p.py"), ("nested/p.py", "p.py")):
+                with self.subTest(excluded=excluded):
+                    command = [
+                        *scan.base_argv(semgrep, rules_dir), *scan.exclude_args([{"path": excluded}]), "--json",
+                    ]
+                    self.assertEqual(set(self.run_semgrep(command, root, env=fixture_env)), {remaining})
+
+    def semgrep_rules_dir(self) -> pathlib.Path:
+        """Require both pinned directories when a rules path is configured."""
+        configured = os.getenv("FAE_SEMGREP_RULES")
+        if not configured:
+            self.missing_semgrep("Set FAE_SEMGREP_RULES to the pinned Semgrep rules directory")
+        rules_dir = pathlib.Path(configured).resolve()
+        # RULE_DIRS contains two pinned config directories.
+        if not all((rules_dir / directory).is_dir() for directory in scan.RULE_DIRS):
+            self.fail("FAE_SEMGREP_RULES must contain the python and yaml/github-actions directories")
+        return rules_dir
+
+    def live_semgrep(self) -> tuple[str, pathlib.Path]:
+        """Resolve the live rules and scanner using the same policy for both tests."""
+        rules_dir = self.semgrep_rules_dir()
+        semgrep = shutil.which("semgrep")
+        if semgrep is None:
+            self.missing_semgrep("Semgrep executable is missing")
+        return os.path.abspath(semgrep), rules_dir
+
+    def run_semgrep(
+        self, command: list[str], cwd: pathlib.Path, *, env: dict[str, str] | None = None,
+    ) -> dict[str, set[str]]:
+        """Check scanner status and report consistency before grouping findings."""
+        try:
+            completed = subprocess.run(
+                [*command], cwd=cwd, env=env, capture_output=True, text=True, timeout=180, check=False,
+            )
+        except FileNotFoundError:
+            self.missing_semgrep("Semgrep executable or its interpreter is missing")
+        self.assertIn(completed.returncode, (0, 1), completed.stderr)
+        report = json.loads(completed.stdout)
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(completed.returncode, int(bool(report["results"])))
+        return findings_by_path(report["results"])
 
     def missing_semgrep(self, reason: str) -> NoReturn:
         """Require the scanner in CI and give a skip reason on an incomplete local setup."""
