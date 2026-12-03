@@ -256,14 +256,14 @@ class TrivyLiveTests(unittest.TestCase):
         self.cache = temp / "cache"
         self.cache.mkdir()
 
-    def fixture_git(self, *args: str) -> bytes:
-        """Run Git with the fixture's isolated configuration and return its output."""
+    def fixture_git(self, *args: str, input_data: bytes | None = None) -> bytes:
+        """Run Git with isolated fixture configuration and optional stdin bytes, then return stdout."""
         completed = subprocess.run(
             [
                 "git", "-c", "user.name=Trivy Fixture", "-c", "user.email=trivy@example.invalid",
                 "-c", "commit.gpgsign=false", *args,
             ],
-            cwd=self.root, env=FIXTURE_ENV, capture_output=True, check=True, timeout=30,
+            cwd=self.root, env=FIXTURE_ENV, input=input_data, capture_output=True, check=True, timeout=30,
         )
         return completed.stdout
 
@@ -377,6 +377,18 @@ class TrivyLiveTests(unittest.TestCase):
         self.assertEqual(status, 1, lines)
         self.assertIn("::error::big.txt: missing secret coverage or stale binary exemption", lines)
 
+    def test_replace_ref_cannot_exempt_truncated_working_file(self) -> None:
+        """A 9-byte replacement blob leaves coverage required for a 10-byte index blob and 9-byte working file."""
+        self.stage({"big.txt": b"1234567890"})
+        staged_blob = self.fixture_git("rev-parse", ":0:big.txt").decode("ascii").strip()
+        small = b"123456789"
+        replacement_blob = self.fixture_git("hash-object", "-w", "--stdin", input_data=small).decode("ascii").strip()
+        self.fixture_git("replace", "-f", staged_blob, replacement_blob)
+        (self.root / "big.txt").write_bytes(small)
+        status, lines = self.module_run()
+        self.assertEqual(status, 1, lines)
+        self.assertIn("::error::big.txt: missing secret coverage or stale binary exemption", lines)
+
     def test_grown_working_file_counts_as_covered(self) -> None:
         """A working file grown from 9 to 10 bytes earns a coverage target when Trivy scans it."""
         self.stage({"nine.txt": b"123456789"})
@@ -412,6 +424,14 @@ class TrivyLiveTests(unittest.TestCase):
             with self.subTest(record=record), mock.patch.object(scan.subprocess, "run", return_value=run):
                 with self.assertRaisesRegex(ValueError, r"^source\.txt:"):
                     scan.tracked_sizes(self.root, {"source.txt"}, FIXTURE_ENV)
+
+    def test_tracked_sizes_reject_trailing_bytes_after_complete_record(self) -> None:
+        """Reject trailing bytes after a complete record with a ValueError naming the path."""
+        self.stage({"source.txt": b"1234567890"})
+        run = subprocess.CompletedProcess("git", 0, b"blob 10\0blob 10")
+        with mock.patch.object(scan.subprocess, "run", return_value=run):
+            with self.assertRaisesRegex(ValueError, r"^source\.txt:"):
+                scan.tracked_sizes(self.root, {"source.txt"}, FIXTURE_ENV)
 
     def test_default_allow_rules_hide_all_thirteen_plants(self) -> None:
         """Defaults hide all thirteen matching plants, and the module reports each one."""

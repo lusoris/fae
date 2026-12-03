@@ -3,9 +3,9 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Check Trivy's secret coverage and pip targets, then report HIGH and CRITICAL findings.
 
-The small-file exemption requires both the stage-0 index blob and the working
-file to be under 10 bytes. Trivy scans the working tree, so it reads dirty
-working files as they stand.
+The small-file exemption requires both the stage-0 index blob, with replace
+refs ignored, and the working file to be under 10 bytes. Trivy scans the working
+tree, so it reads dirty working files as they stand.
 
 Secret rule accuracy, vulnerability database completeness, individual dependency
 parsing and the scope of other package analyzers are outside these checks.
@@ -155,7 +155,11 @@ def tracked_paths(root: Path, git_env: dict[str, str] | None = None) -> set[str]
 
 
 def tracked_sizes(root: Path, tracked: set[str], git_env: dict[str, str] | None = None) -> dict[str, int]:
-    """Keep the larger stage-0 blob and regular working file size so both must be under 10 bytes for exemption."""
+    """Read each stage-0 index blob size with replace refs ignored, require a regular working file, and keep the larger size.
+
+    Raise ValueError naming the path for a missing object, a non-blob, an unparsable or unterminated record,
+    a record count mismatch, or a non-regular working file.
+    """
     if not tracked:
         return {}
     paths = sorted(tracked)
@@ -176,10 +180,7 @@ def tracked_sizes(root: Path, tracked: set[str], git_env: dict[str, str] | None 
         match = re.fullmatch(rb"blob ([0-9]+)", record)
         if match is None:
             raise ValueError(f"{path}: expected a Git index blob size")
-        try:
-            blob_size = int(match[1])
-        except ValueError as exc:
-            raise ValueError(f"{path}: invalid Git index blob size") from exc
+        blob_size = int(match[1])
         info = (root / path).lstat()
         if not stat.S_ISREG(info.st_mode):
             raise ValueError(f"{path}: expected a tracked regular file")
