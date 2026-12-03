@@ -195,8 +195,7 @@ class StubReplay(unittest.TestCase):
             self.fail("launcher did not reply on request 3 within its ping deadline")
         self.assertEqual(reply["content"], [{
             "type": "text",
-            "text": "Bridge not responding (checked for 5s). Open GIANTS Editor, load your map, run Scripts > "
-                    "GE-MCP Bridge, then ping again. `setup` shows the full chain status.",
+            "text": "fae launcher tool ping_editor: upstream reported an error (details withheld)",
         }])
         self.assertEqual(reply["isError"], False)
 
@@ -315,7 +314,7 @@ class StubReplay(unittest.TestCase):
         self.fail(f"launcher stdout never filled: {count[0]}/{size} bytes, requests={self.seen}")
 
     def test_unknown_tool_masks_protocol_result_and_sdk_log(self) -> None:
-        """The SDK warning and the protocol error redact both identifiers."""
+        """The SDK warning and the protocol error omit both supplied identifiers."""
         asyncio.run(self._check_unknown_tool())
 
     async def _check_unknown_tool(self) -> None:
@@ -340,8 +339,8 @@ class StubReplay(unittest.TestCase):
             if process.returncode is None:
                 process.kill()
                 await asyncio.wait_for(process.communicate(), timeout=10)
-        self.assertIn("Tool '~/x/<steam-id>' not listed", stderr.decode())
-        self.assertIn("~/x/<steam-id>", result["content"][0]["text"])
+        self.assertIn("WARNING mcp.server.lowlevel.server: message withheld\n", stderr.decode())
+        self.assertEqual(result["content"][0]["text"], "fae launcher: unknown tool")
         for output in (result["content"][0]["text"], stderr.decode()):
             self.assertNotIn(str(home), output)
             self.assertNotIn(steam, output)

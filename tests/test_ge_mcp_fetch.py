@@ -189,6 +189,10 @@ DIAGNOSTIC_VALUES = {
     "launch.py": {
         "SnapshotFinder.__init__": ("rel",),  # Validated pin key.
         "_ToolAdmission.reserve": ("TOOL_BUSY",),
+        "_win_oserror": ("fallback",),
+        "get_prompt": (),
+        "masking_server.MaskingServer.get_prompt": ("emit_error(emit.Message.NO_PROMPTS, functools.partial(mask, home_re=home_re))",),
+        "masking_server.MaskingServer.read_resource": ("emit_error(emit.Message.NO_RESOURCES, functools.partial(mask, home_re=home_re))",),
         "_acquire": ("wait_s",),
         "_guarded.wrapper": ("pinlib.error_kind(exc)",),
         "_import_group": ("pinlib.error_kind(exc)",),
@@ -199,11 +203,9 @@ DIAGNOSTIC_VALUES = {
         "helper_snapshot": ("HELPERS_REL",),
         "main": ("error",),  # Fixed home startup rule.
         "masked.wrapper": (
-            "pinlib.error_kind(exc)", "type(exc).__name__",
-            "mask_exception(exc, home_re)",  # Preserve masked upstream non-OSError tool diagnostics.
+            "exc",  # The emitter reads only the checked diagnostic or the exception kind.
         ),
-        # Preserve masked non-OSError dispatch and validation errors from the SDK.
-        "masking_server.MaskingServer.call_tool": ("mask(text, home_re)", "pinlib.error_kind(exc)"),
+        "masking_server.MaskingServer.call_tool": ("emit_error(emit.Message.UNKNOWN_TOOL, mask_text)", "failure"),
         "register": ("len(extra)", "len(missing)"),
         "requirements_bytes": ("pinlib.error_kind(exc)",),
         "upstream_bridge": ("pinlib.error_kind(exc)",),
@@ -220,7 +222,9 @@ DIAGNOSTIC_VALUES = {
         "extra_entries": ("MAX_ENTRIES",),
         "extra_entries.refuse": ("error_kind(exc)",),
         "load_pin": ("MAX_PIN_BYTES", "error_kind(exc)"),
-        "open_regular": ("errno.EINVAL",),
+        "open_regular": ("errno.EINVAL", "errno.ENOTSUP"),
+        "sha256_file": ("errno.EINVAL",),
+        "open_windows_fd": ("label", "errno.EINVAL"),  # The two fixed Win32 open labels.
         "verify_tree": ("rel", "len(extra)"),  # The license name is already in the validated file list.
     },
     "fetch.py": {
@@ -247,6 +251,57 @@ DIAGNOSTIC_VALUES = {
         "verify": ("len(missing)", "len(extra)", "exc.diagnostic"),  # Checked pin verification refusal.
     },
 }
+
+DIAGNOSTIC_CLASSES = {
+    "DiagnosticError", "PinError", "EditorError", "FetchError", "CheckoutConversions",
+    "LaunchError", "LockBusy", "ProbeError", "ToolFailure",
+}
+DIAGNOSTIC_CONSTANTS = {
+    "editor.py": {"PROTON_NOT_FOUND"},
+    "launch.py": {"TOOL_BUSY", "VENV_REQUIRED"},
+    "probe.py": {"NONFINITE_ERR"},
+}
+
+
+def diagnostic_classes(tree: ast.AST) -> set[str]:
+    """Find checked error subclasses even when this file defines a new one."""
+    classes = [node for node in ast.walk(tree) if isinstance(node, ast.ClassDef)]
+    names = set(DIAGNOSTIC_CLASSES)
+    for _ in range(len(classes)):
+        expanded = {node.name for node in classes
+                    if any(ast.unparse(base).rsplit(".", 1)[-1] in names for base in node.bases)}
+        if expanded <= names:
+            break
+        names.update(expanded)
+    return names
+
+
+def bare_checked_raise(node: ast.AST, classes: set[str], constants: set[str]) -> bool:
+    """Reject an indirect diagnostic unless it is an explicitly approved module constant."""
+    if not isinstance(node, ast.Raise) or not isinstance(node.exc, ast.Call) or not node.exc.args:
+        return False
+    if ast.unparse(node.exc.func).rsplit(".", 1)[-1] not in classes:
+        return False
+    value = node.exc.args[0]
+    if isinstance(value, ast.Name):
+        return value.id not in constants
+    if isinstance(value, ast.Call):
+        return not isinstance(value.func, ast.Attribute) or value.func.attr != "format"
+    return isinstance(value, (ast.Attribute, ast.Subscript))
+
+
+def argparse_findings(source: str) -> list[str]:
+    """Report each argparse exit message that can reflect untrusted arguments."""
+    findings = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute) or node.func.attr != "exit":
+            continue
+        messages = node.args[1:2] + [item.value for item in node.keywords if item.arg == "message"]
+        for message in messages:
+            if not isinstance(message, ast.Constant) or not isinstance(message.value, (str, type(None))):
+                findings.append(f"line {node.lineno}: nonliteral argparse exit message")
+    return findings
+
 
 def diagnostic_messages(tree: ast.AST):
     """Yield the tracked diagnostic builders and the functions that contain them."""
@@ -304,10 +359,17 @@ def diagnostic_parts(message: ast.expr):
             yield node
 
 
-def diagnostic_findings(source: str, approved: dict[str, tuple[str, ...]]) -> list[str]:
+def diagnostic_findings(source: str, approved: dict[str, tuple[str, ...]], constants=frozenset()) -> list[str]:
     """Report each diagnostic expression missing from its function's source allow-list."""
+    tree = ast.parse(source)
+    classes = diagnostic_classes(tree)
+    bare = {node.exc.args[0] for node in ast.walk(tree) if bare_checked_raise(node, classes, constants)}
     findings = []
-    for owner, message in diagnostic_messages(ast.parse(source)):
+    for owner, message in diagnostic_messages(tree):
+        if message in bare:
+            segment = ast.get_source_segment(source, message)
+            findings.append(f"line {message.lineno}: indirect checked diagnostic {segment}")
+            continue
         allowed = approved.get(owner, ())
         for node in diagnostic_parts(message):
             segment = ast.get_source_segment(source, node)
@@ -325,14 +387,13 @@ class DiagnosticSources(unittest.TestCase):
             approved = DIAGNOSTIC_VALUES[name]
             source = (ROOT / "tools" / "ge_mcp" / name).read_text(encoding="utf-8")
             with self.subTest(file=name):
-                self.assertEqual(diagnostic_findings(source, approved), [])
+                self.assertEqual(diagnostic_findings(source, approved, DIAGNOSTIC_CONSTANTS.get(name, set())), [])
 
     def test_diagnostic_guard_refuses_planted_values(self) -> None:
         """Reject path-bearing expressions across message styles and diagnostic surfaces."""
         cases = (
             ('raise EditorError(f"cannot read {path}")', "path"),
-            ('raise PinError(str(exc))', "str(exc)"),
-            ('print(f"command failed {err}", file=sys.stderr)', "err"),
+                        ('print(f"command failed {err}", file=sys.stderr)', "err"),
             ('raise LaunchError("could not open %s" % path)', "path"),
             ('raise FetchError("could not open {}".format(path))', "path"),
             ('report = {"error": "could not open " + path}', "path"),
@@ -340,6 +401,23 @@ class DiagnosticSources(unittest.TestCase):
         for source, value in cases:
             with self.subTest(source=source):
                 self.assertEqual(diagnostic_findings(source, {}), [f"line 1: unapproved diagnostic value {value}"])
+
+    def test_checked_raise_rejects_indirect_arguments_even_if_approved(self) -> None:
+        """Keep diagnostic literals at checked raise sites, including new subclasses."""
+        for expression in ("message", "exc.diagnostic", "format_message()", "values[0]"):
+            with self.subTest(expression=expression):
+                source = f"class LocalError(PinError): pass\nraise LocalError({expression})"
+                self.assertEqual(diagnostic_findings(source, {"": (expression,)}),
+                                 [f"line 2: indirect checked diagnostic {expression}"])
+
+    def test_argparse_exit_uses_fixed_message(self) -> None:
+        """Check each argparse wrapper for computed exit text and prove a planted use fails."""
+        for name in ("editor.py", "fetch.py", "probe.py"):
+            with self.subTest(name=name):
+                self.assertEqual(argparse_findings((ROOT / "tools/ge_mcp" / name).read_text(encoding="utf-8")), [])
+        self.assertEqual(argparse_findings("self.exit(2, message)"), ["line 1: nonliteral argparse exit message"])
+        self.assertEqual(argparse_findings("self.exit(2, message='fixed')"), [])
+
 
 
 class Fixture(unittest.TestCase):
@@ -1292,6 +1370,23 @@ class Negative(Fixture):
                                                     "removing temporary metadata failed: PermissionError (UNKNOWN_ERRNO)")
         for leftover in out.parent.glob(f".{out.name}.*.tmp"):
             os.unlink(leftover)
+
+    def test_main_pin_refuses_missing_old_license(self) -> None:
+        """Return the fixed old-pin metadata error before a replacement can be written."""
+        self.pin.pop("license")
+        self.pin_file.write_text(json.dumps(self.pin), encoding="utf-8")
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            rc = fetch.main(["pin", "--tag", "v0.0.1", "--commit", COMMIT], root=self.root, run=self.runner())
+        self.assertEqual((rc, err.getvalue()), (2, "ge-mcp fetch: pin has no license object\n"))
+
+    def test_fetch_cli_withholds_unknown_option(self) -> None:
+        """An unknown option exits 2 with exactly the fixed usage line."""
+        token = "--planted-private-option"
+        command = [sys.executable, "-I", "-B", str(ROOT / "tools/ge_mcp/fetch.py"), "check", token]
+        result = subprocess.run(command, env={"PATH": os.defpath}, capture_output=True, text=True, timeout=10, check=False)
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (2, "", "fetch.py: invalid arguments; see --help\n"))
+        self.assertNotIn(token, result.stderr)
 
     def test_main_pin_write_failure_exit_2(self) -> None:
         """main returns 2 and prints ge-mcp fetch: writing ... with no traceback when writing the pin fails."""

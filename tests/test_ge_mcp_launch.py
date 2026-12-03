@@ -19,6 +19,7 @@ import ast
 import asyncio
 import concurrent.futures
 import contextlib
+import functools
 import errno
 import hashlib
 import importlib.metadata
@@ -384,7 +385,7 @@ class FakeKernel32:
     def CreateFileW(self, path, access, share, security, disposition, flags, template):
         """Record arguments; follow to target_handle only when OPEN_REPARSE_POINT is omitted."""
         self.creates.append((path, access, share, security, disposition, flags, template))
-        if self.target_handle is not None and not (flags & launch.FILE_FLAG_OPEN_REPARSE_POINT):
+        if self.target_handle is not None and not (flags & pinlib.FILE_FLAG_OPEN_REPARSE_POINT):
             return self.target_handle
         return self.open_handle
 
@@ -826,54 +827,27 @@ class Positive(Fixture):
                 )
 
     def test_mask_home_before_exception_and_log_formatting(self) -> None:
-        """Mask raw exception and log values on POSIX and Windows before repr escapes them."""
-        cases = (
-            (pathlib.PurePosixPath(r"/srv/team\alice"), r"/srv/team\alice/map.i3d", "~/map.i3d"),
-            (pathlib.PureWindowsPath(r"C:\Users\alice"), r"C:\Users\alice\map.i3d", r"~\map.i3d"),
-        )
-        for home, path, safe in cases:
-            with self.subTest(home=home):
-                self._assert_masked_exception_and_logs(home, path, safe)
-        other = "/srv/team/alice/map.i3d"
-        self._assert_masked_exception_and_logs(cases[0][0], other, other)
-
-    def _assert_masked_exception_and_logs(self, home: pathlib.PurePath, path: str, safe: str) -> None:
-        """Check tool, SDK, startup and logging output along with unchanged exception fields."""
-        pattern = launch.home_pattern(home)
-        error = FileNotFoundError(2, "No such file or directory", path, None, path + ".tmp")
-        expected = f"[Errno 2] No such file or directory: {safe!r} -> {safe + '.tmp'!r}"
-        original_args = error.args
-
-        def fail() -> None:
-            """Raise the same exception the log and launcher will also render."""
-            raise error
-
-        with self.assertRaises(RuntimeError) as caught:
-            launch.masked(fail, pattern)()
-        self.assertEqual(str(caught.exception), "fae launcher tool: FileNotFoundError (ENOENT)")
-        self.assertEqual(Negative._call_masked_server(pattern, error), "fae launcher tool: FileNotFoundError (ENOENT)")
-        string_args = ValueError("open", path)
-        self.assertEqual(launch.mask_exception(string_args, pattern), str(ValueError("open", safe)))
-        self.assertEqual(string_args.args, ("open", path))
-        with contextlib.ExitStack() as lifetime, mock.patch.object(launch.Path, "home", return_value=home), \
-                mock.patch.object(launch.os.path, "samefile", side_effect=error), \
-                self.assertRaises(launch.LaunchError) as startup:
-            launch._mcp_server(lifetime, pattern)
-        self.assertEqual(str(startup.exception), "ge-mcp launcher must run inside the cache venv; "
-                         "use the interpreter under .cache/ge-mcp/venv: FileNotFoundError (ENOENT)")
+        """Get only exception kind in logs even for a filename outside the home."""
+        mask_text = functools.partial(launch.mask, home_re=self.home_re)
+        path = "/srv/outside-team/map.i3d"
+        error = FileNotFoundError(errno.ENOENT, "planted error text", path)
         stream = io.StringIO()
         logger = logging.getLogger("fixture.mask")
-        with mock.patch.object(logging.getLogger(), "handlers", [logging.StreamHandler(stream)]), launch.mask_logs(pattern):
-            logger.error("open %r", path)
-            logger.error("open %(path)r", {"path": path})
+        with mock.patch.object(logging.getLogger(), "handlers", [logging.StreamHandler(stream)]), launch.emit.logs(mask_text):
+            logger.warning("open %s", path)
+            logger.warning("open %(failure)s", {"failure": error})
             try:
-                fail()
+                raise error
             except FileNotFoundError:
-                logger.exception("open %r failed", path)
-        lines = stream.getvalue().splitlines()
-        self.assertEqual(lines[:3], [f"open {safe!r}", f"open {safe!r}", f"open {safe!r} failed"])
-        self.assertEqual(lines[-1], f"FileNotFoundError: {expected}")
-        self.assertEqual((error.args, error.filename, error.filename2), (original_args, path, path + ".tmp"))
+                logger.exception("open %s failed", path)
+                frame_line = error.__traceback__.tb_lineno
+        self.assertEqual(stream.getvalue().splitlines(), [
+            "WARNING fixture.mask: message withheld",
+            "WARNING fixture.mask: FileNotFoundError (ENOENT)",
+            "ERROR fixture.mask: FileNotFoundError (ENOENT)",
+            f"test_ge_mcp_launch.py:{frame_line} in test_mask_home_before_exception_and_log_formatting",
+        ])
+        self.assertEqual(error.filename, path)
 
     def test_mask_longer_home_alternative_in_logs_and_tool_results(self) -> None:
         """Use the longest logical or physical match without leaving its trailing component."""
@@ -890,8 +864,8 @@ class Positive(Fixture):
         pattern = launch.home_pattern(home)
         stream = io.StringIO()
         handler = logging.StreamHandler(stream)
-        handler.addFilter(launch.MaskLog(pattern))
-        record = logging.LogRecord("fixture", logging.WARNING, __file__, 1, "%s", (raw,), None)
+        handler.addFilter(launch.emit.MaskLog(functools.partial(launch.mask, home_re=pattern)))
+        record = logging.LogRecord("fixture", logging.INFO, __file__, 1, "%s", (raw,), None)
         handler.handle(record)
         self.assertEqual(stream.getvalue(), expected + "\n")
 
@@ -1330,13 +1304,11 @@ raise AssertionError("watchdog returned with a live worker")
             with self.subTest(data=data, error=error):
                 order = []
 
-                def log(_record: logging.LogRecord) -> None:
+                def log(*_args, **_kwargs) -> None:
                     """Record entry and wait on a signal no test path sets."""
                     order.append("diagnostic")
                     blocked.wait(timeout=0.1)
 
-                logger, handler = logging.Logger("terminal-input-fixture"), logging.Handler()
-                logger.addHandler(handler)
                 pump = launch.StdinLines.__new__(launch.StdinLines)
                 pump.loop = mock.Mock()
                 pump.loop.call_soon_threadsafe.side_effect = lambda *_: order.append("EOF")
@@ -1349,8 +1321,7 @@ raise AssertionError("watchdog returned with a live worker")
                         mock.patch.object(launch.os, "fdopen", return_value=source), \
                         mock.patch.object(launch, "MAX_STDIN_FRAME_BYTES", 4), \
                         mock.patch.object(shutdown, "watch_eof", side_effect=lambda: order.append("armed")), \
-                        mock.patch.object(handler, "emit", side_effect=log), \
-                        mock.patch.object(launch.logging, "error", side_effect=logger.error):
+                        mock.patch.object(launch, "emit_error", side_effect=log):
                     pump._pump(0, shutdown)
                 self.assertEqual(order, ["armed", "EOF"] + (["diagnostic"] if diagnostic else []))
 
@@ -1943,11 +1914,13 @@ raise AssertionError("watchdog returned with a live worker")
 class HomeStartup(unittest.TestCase):
     """Launcher and probe enforce the same home allow-list before loading dependencies."""
 
-    def run_startup(self, program: str, home: pathlib.PurePath) -> tuple[int, str, int]:
+    def run_startup(self, program: str, home: pathlib.PurePath, raw: str | None = None) -> tuple[int, str, int]:
         """Run an entry point with its upstream boundary replaced by a recording stub."""
         before = {name for name in sys.modules if name == "ge_mcp" or name.startswith("ge_mcp.")}
         with contextlib.ExitStack() as stack:
             stack.enter_context(mock.patch.object(pathlib.Path, "home", return_value=home))
+            if raw is not None:
+                stack.enter_context(mock.patch.dict(os.environ, {"HOME": raw}))
             err = stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             if program == "launcher":
@@ -1966,16 +1939,17 @@ class HomeStartup(unittest.TestCase):
         self.assertEqual(after, before)
         return rc, err.getvalue(), upstream.call_count
 
-    def assert_home_refused(self, home: pathlib.PurePath, withheld: str) -> None:
+    def assert_home_refused(self, home: pathlib.PurePath, withheld: str, raw: str | None = None) -> None:
         """Check status, exact stderr and the upstream boundary for both programs."""
         for program, status in (("launcher", 1), ("probe", 2)):
             with self.subTest(program=program, home=home):
-                rc, stderr, upstream_calls = self.run_startup(program, home)
+                rc, stderr, upstream_calls = self.run_startup(program, home, raw)
                 self.assertEqual(stderr,
                                  f"ge-mcp {program}: refusing to start: the home must resolve to an existing folder within the "
                                  "startup deadline. The logical and resolved paths must be absolute, have at least "
                                  "one component beyond the root, use only ASCII letters, digits, '.', '_', '-' and "
-                                 "space in path components, and must not contain a userdata folder. Set HOME on "
+                                 "space in path components, and must not contain a userdata folder. The configured "
+                                 "home must not contain '.', '..' or empty interior components. Set HOME on "
                                  "POSIX or USERPROFILE on Windows to an existing folder that meets these rules\n")
                 self.assertEqual(rc, status)
                 self.assertNotIn(withheld, stderr)
@@ -1990,6 +1964,19 @@ class HomeStartup(unittest.TestCase):
             for program in ("launcher", "probe"):
                 with self.subTest(home=home, program=program):
                     self.assertEqual(self.run_startup(program, home), (0, "", 1))
+
+    @unittest.skipUnless(os.name == "posix", "uses the POSIX HOME separator")
+    def test_home_start_refuses_raw_dot_and_empty_components(self) -> None:
+        """Reject lexical aliases even when the path returned by pathlib would be valid."""
+        with tempfile.TemporaryDirectory() as folder:
+            home = pathlib.Path(folder) / "srv" / "team" / "qa"
+            home.mkdir(parents=True)
+            base = f"{folder}/srv"
+            self.assert_home_refused(home, base, f"{base}/./team/qa")
+            self.assert_home_refused(home, base, f"{base}/team/../team/qa")
+            self.assert_home_refused(home, base, f"{base}//team/qa")
+            for program in ("launcher", "probe"):
+                self.assertEqual(self.run_startup(program, home, f"{base}/team/qa/"), (0, "", 1))
 
     def test_home_start_refuses_disallowed_components(self) -> None:
         """Refuse backslash, Unicode and newline components on native or Windows paths."""
@@ -2093,8 +2080,8 @@ class HomeStartup(unittest.TestCase):
 class Negative(Fixture):
     """What the launcher refuses."""
 
-    def test_tool_error_masks_physical_home_after_symlink_retarget(self) -> None:
-        """Upstream tool errors use the frozen pattern and binding errors use fixed text."""
+    def test_tool_error_omits_physical_home_after_symlink_retarget(self) -> None:
+        """Exception and binding errors use fixed text even after the home symlink changes."""
         home, new_target = self.base / "home-alias", self.base / "new-target"
         new_target.mkdir()
         self.link_directory(home, self.home)
@@ -2113,7 +2100,7 @@ class Negative(Fixture):
                              shot_lock=self.shot_lock, home_re=pattern)
         with self.assertRaises(RuntimeError) as caught:
             built["ping_editor"]()
-        self.assertEqual(str(caught.exception), "ValueError: could not open ~/private.txt")
+        self.assertEqual(str(caught.exception), "fae launcher tool ping_editor: ValueError")
         expected = "[ERR] fae launcher: cannot bind tool arguments: TypeError"
         self.assertEqual(built["mod_ops"]("desc", **{path: ""}), expected)
 
@@ -2565,11 +2552,11 @@ class Negative(Fixture):
                 mock.patch.object(launch, "_mcp_server", return_value=(BrokenStdio, dict)), \
                 contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(launch.main(), 1)
-        self.assertEqual(err.getvalue(), "ge-mcp launch: ExceptionGroup: BrokenPipeError (UNKNOWN_ERRNO)\n")
+        self.assertEqual(err.getvalue(), "ge-mcp launch: ExceptionGroup\n")
 
     def test_uncaught_process_and_daemon_thread_errors_are_masked(self) -> None:
         """The launcher hooks mask both uncaught exception paths without printing a traceback."""
-        raw_error = RuntimeError(f"failure at {self.home}/repo")
+        raw_error = FileNotFoundError(errno.ENOENT, "raw exception message", "/srv/outside-team/map.i3d")
 
         def crash() -> None:
             """Trigger the real threading exception hook."""
@@ -2585,7 +2572,7 @@ class Negative(Fixture):
             thread.start()
             thread.join(5.0)
             self.assertFalse(thread.is_alive())
-        self.assertEqual(err.getvalue(), "ge-mcp launch: failure at ~/repo\n" * 2)
+        self.assertEqual(err.getvalue(), "ge-mcp launch: FileNotFoundError (ENOENT)\n" * 2)
 
     @unittest.skipIf(os.name == "nt", "on Windows a drive path without a Wine prefix is a host path")
     def test_scene_hook_refuses_drive_path_without_prefix(self) -> None:
@@ -2707,8 +2694,8 @@ class Negative(Fixture):
 
         for tool in (failing, wrapped):
             with self.subTest(tool=tool.__name__), self.assertRaises(RuntimeError) as caught:
-                launch.masked(tool, self.home_re)()
-            self.assertEqual(str(caught.exception), "fae launcher tool: PermissionError (EACCES)")
+                launch.masked(tool, self.home_re, name="mod_ops")()
+            self.assertEqual(str(caught.exception), "fae launcher tool mod_ops: PermissionError (EACCES)")
 
     def test_startup_oserror_omits_filename(self) -> None:
         """The startup failure sink omits an OS error's filename and wrapper text."""
@@ -2730,9 +2717,9 @@ class Negative(Fixture):
                 raise RuntimeError("planted wrapper text") from exc
 
         wrapped = launch._guarded("audit_ops", action, ("scene",), None, self.home, self.root, self.home_re)
-        with self.assertRaises(launch.LaunchError) as caught:
-            wrapped("scene")
-        expected = "fae launcher tool: FileNotFoundError (ENOENT)"
+        with self.assertRaises(RuntimeError) as caught:
+            launch.masked(wrapped, self.home_re, name="mod_ops")("scene")
+        expected = "fae launcher tool mod_ops: FileNotFoundError (ENOENT)"
         self.assertEqual(str(caught.exception), expected)
         self.assertEqual(self._call_masked_server(self.home_re, caught.exception), expected)
 
@@ -2754,7 +2741,7 @@ class Negative(Fixture):
         self.assertEqual(hooked(SCENE), {"ok": True, "result": ""})
 
     def test_masked_error_hides_home(self) -> None:
-        """A tool error is re-raised masked, without its original cause or context."""
+        """An upstream exception contributes just its type and registered tool name."""
         home_re = launch.home_pattern(self.home)
 
         def boom():
@@ -2762,11 +2749,21 @@ class Negative(Fixture):
             raise ValueError(f"cannot read {self.home}/repo/x for {FAKE_STEAM_ID}")
 
         with self.assertRaises(RuntimeError) as caught:
-            launch.masked(boom, home_re)()
+            launch.masked(boom, home_re, name="ping_editor")()
         message = str(caught.exception)
-        self.assertEqual(message, "ValueError: cannot read ~/repo/x for <steam-id>")
+        self.assertEqual(message, "fae launcher tool ping_editor: ValueError")
         self.assertIsNone(caught.exception.__cause__)
         self.assertTrue(caught.exception.__suppress_context__)
+
+    def test_tagged_upstream_replies_withhold_details(self) -> None:
+        """Suppress tagged error values while preserving ordinary success data."""
+        path = "/srv/outside-team/map.i3d"
+        for tag in ("[ERR]", "[ERROR]", "[BLOCKED]", "[NOHELPERS]"):
+            with self.subTest(tag=tag):
+                fn = launch.masked(lambda: f" \n{tag} {path}", self.home_re, name="mod_ops")
+                self.assertEqual(fn(), f"fae launcher tool mod_ops: upstream reported {tag} (details withheld)")
+        result = launch.masked(lambda: f"[OK] {self.home}/map", self.home_re, name="mod_ops")
+        self.assertEqual(result(), "[OK] ~/map")
 
     def test_masked_keeps_non_str_object(self) -> None:
         """A non-str result passes through as the same object."""
@@ -2914,10 +2911,9 @@ class Negative(Fixture):
         with self.assertRaises(RuntimeError) as caught:
             asyncio.run(launch.masking_server(BoundRaising, home_re)().call_tool("get_events", {}))
         text = str(caught.exception)
-        self.assertEqual(text, "get_events field limit invalid: input_value='~/secret/<steam-id>'")
+        self.assertEqual(text, "fae launcher tool get_events: ValueError")
         self.assertNotIn(str(self.home), text)
         self.assertNotIn(FAKE_STEAM_ID, text)
-        self.assertIn("limit", text)
         self.assertIsNone(caught.exception.__cause__)
         self.assertTrue(caught.exception.__suppress_context__)
 
@@ -2951,50 +2947,14 @@ class Negative(Fixture):
             return str(caught)
         raise AssertionError("masking_server did not raise RuntimeError")
 
-    def test_masking_server_strips_validation_inputs(self) -> None:
-        """masking_server renders callable errors() as masked loc/msg pairs and withholds broken error details."""
-        home_re = launch.home_pattern(self.home)
-        seen_flags: list[tuple[bool, bool, bool]] = []
-        outer_home = self.home
-
-        class FakeValidationError(Exception):
-            """Stand-in validation error with Pydantic-2 keyword-only errors()."""
-
-            def errors(self, *, include_url: bool, include_input: bool, include_context: bool) -> list[dict]:
-                """Record keyword flags and return two field error mappings."""
-                seen_flags.append((include_url, include_input, include_context))
-                return [{"loc": ("limit",), "msg": "bad"}, {"loc": (f"{outer_home}/k", 0), "msg": "extra"}]
-
-        cut_leak = f"cut='{str(self.home)[:12]}...{FAKE_STEAM_ID[-8:]}'"
-        wrapped = RuntimeError(f"Error executing tool get_events: {cut_leak}")
-        wrapped.__cause__ = FakeValidationError("unmasked body")
-        want = "Error executing tool get_events: validation failed: limit: bad; ~/k.0: extra"
-        self.assertEqual(self._call_masked_server(home_re, wrapped), want)
-        self.assertEqual(seen_flags, [(False, False, False)])
-
-        class BrokenErrors(Exception):
-            """Stand-in exception whose errors() raises TypeError."""
-
-            def errors(self, *, include_url: bool, include_input: bool, include_context: bool) -> list[dict]:
-                """Fail with TypeError."""
-                raise TypeError("unexpected signature")
-
-        broken_outer = RuntimeError(f"Error executing tool get_events: {cut_leak}")
-        broken_outer.__cause__ = BrokenErrors("raw")
-        want_withheld = "Error executing tool get_events: validation failed; details withheld"
-        self.assertEqual(self._call_masked_server(home_re, broken_outer), want_withheld)
-        for bad_payload in (None, [], ["not-dict"], [{"loc": ("a",)}], [{"loc": "a", "msg": "b"}], [{"loc": ("a",), "msg": 1}]):
-            class BadShapeError(Exception):
-                """Stand-in exception whose errors() returns a non-conforming payload."""
-
-                def errors(self, payload=bad_payload, *, include_url: bool, include_input: bool, include_context: bool):
-                    """Return the scripted malformed payload."""
-                    return payload
-
-            bad_outer = RuntimeError(f"Error executing tool get_events: {cut_leak}")
-            bad_outer.__cause__ = BadShapeError("raw")
-            with self.subTest(payload=bad_payload):
-                self.assertEqual(self._call_masked_server(home_re, bad_outer), want_withheld)
+    def test_masking_server_discards_validation_messages(self) -> None:
+        """Do not ask an SDK error object for validation locations or messages."""
+        wrapped = RuntimeError("planted outer value")
+        validation = RuntimeError("planted inner value")
+        validation.errors = mock.Mock(return_value=[{"loc": ("limit",), "msg": "/outside-home"}])
+        wrapped.__cause__ = validation
+        self.assertEqual(self._call_masked_server(self.home_re, wrapped), "fae launcher tool get_events: RuntimeError")
+        validation.errors.assert_not_called()
 
     def test_raw_arg_error_refuses_coercible_limit_and_step(self) -> None:
         """Refuse invalid raw event limits under stdlib, before the SDK can coerce them."""
@@ -3047,6 +3007,26 @@ class Negative(Fixture):
         self.assertEqual(refused, [launch.MOD_PATH_ERR] * 3)
         self.assertEqual(self.stub().TOOL_CALLS, [])
 
+    def test_mod_path_resolves_once_before_using_it_upstream(self) -> None:
+        """The resolver's first, owned answer is the exact path passed upstream."""
+        selected = self.root / "mod.xml"
+        selected.touch()
+        outside = self.base / "outside.xml"
+        outside.touch()
+        calls = []
+
+        def upstream(action: str, path: str) -> str:
+            """Record the exact path the guard passed through."""
+            calls.append((action, path))
+            return "checked"
+
+        wrapped = launch._guarded("mod_ops", upstream, launch.ACTIONS["mod_ops"],
+                                  self.prefix, self.home, self.root, self.home_re)
+        with mock.patch.object(type(selected), "resolve", side_effect=(selected, outside)) as resolve:
+            self.assertEqual(wrapped("placeable_validate", str(selected)), "checked")
+        resolve.assert_called_once_with(strict=True)
+        self.assertEqual(calls, [("placeable_validate", str(selected))])
+
     def test_moddesc_symlink_out_of_root_is_refused(self) -> None:
         """desc and validate refuse a mod folder inside the root whose modDesc.xml links out of it."""
         outside = self.base / "outside"
@@ -3076,7 +3056,7 @@ class WindowsLockOpen(unittest.TestCase):
     def test_windows_lock_open_regular_file(self) -> None:
         """On Windows a regular lock file opens with OPEN_ALWAYS | FILE_FLAG_OPEN_REPARSE_POINT without closing."""
         lock = self.appdata / "win-ok.lock"
-        kernel32 = FakeKernel32({100: launch.FILE_ATTRIBUTE_NORMAL}, open_handle=100)
+        kernel32 = FakeKernel32({100: pinlib.FILE_ATTRIBUTE_NORMAL}, open_handle=100)
         osf_calls: list[tuple[int, int]] = []
         with _stub_msvcrt(lambda handle, flags: osf_calls.append((handle, flags)) or 42):
             fd = launch._open_lock_fd_windows(lock, kernel32=kernel32)
@@ -3085,39 +3065,39 @@ class WindowsLockOpen(unittest.TestCase):
         self.assertEqual(kernel32.closed, [])
         [(path, access, share, sec, disp, flags, tpl)] = kernel32.creates
         self.assertEqual(path, str(lock))
-        self.assertEqual(access, launch.GENERIC_READ | launch.GENERIC_WRITE)
-        self.assertEqual(share, launch.FILE_SHARE_READ | launch.FILE_SHARE_WRITE)
+        self.assertEqual(access, pinlib.GENERIC_READ | pinlib.GENERIC_WRITE)
+        self.assertEqual(share, pinlib.FILE_SHARE_READ | pinlib.FILE_SHARE_WRITE)
         self.assertIsNone(sec)
-        self.assertEqual(disp, launch.OPEN_ALWAYS)
-        self.assertTrue(bool(flags & launch.FILE_FLAG_OPEN_REPARSE_POINT))
-        self.assertEqual(flags, launch.FILE_ATTRIBUTE_NORMAL | launch.FILE_FLAG_OPEN_REPARSE_POINT)
+        self.assertEqual(disp, pinlib.OPEN_ALWAYS)
+        self.assertTrue(bool(flags & pinlib.FILE_FLAG_OPEN_REPARSE_POINT))
+        self.assertEqual(flags, pinlib.FILE_ATTRIBUTE_NORMAL | pinlib.FILE_FLAG_OPEN_REPARSE_POINT)
         self.assertIsNone(tpl)
         dll_mock = mock.MagicMock()
         dll_mock.CreateFileW.side_effect = kernel32.CreateFileW
         dll_mock.GetFileInformationByHandle.side_effect = kernel32.GetFileInformationByHandle
         dll_mock.CloseHandle.side_effect = kernel32.CloseHandle
         with _stub_msvcrt(lambda _h, _f: 43), mock.patch.object(launch.os, "name", "nt"), \
-                mock.patch.object(launch.ctypes, "WinDLL", return_value=dll_mock, create=True) as windll:
+                mock.patch.object(pinlib.ctypes, "WinDLL", return_value=dll_mock, create=True) as windll:
             self.assertEqual(launch._open_lock_fd(lock), 43)
         windll.assert_called_once_with("kernel32", use_last_error=True)
-        self.assertIs(dll_mock.CreateFileW.restype, launch.ctypes.c_void_p)
+        self.assertIs(dll_mock.CreateFileW.restype, pinlib.ctypes.c_void_p)
         self.assertEqual(len(dll_mock.CreateFileW.argtypes), 7)
 
     def test_windows_lock_open_refuses_reparse_dir_and_bad_handle(self) -> None:
         """Reparse points, directories, INVALID_HANDLE_VALUE, failed queries and fd failures raise OSError cleanly."""
         lock = self.appdata / "win-bad.lock"
-        for label, attrs in (("reparse", launch.FILE_ATTRIBUTE_REPARSE_POINT),
-                             ("reparse-normal", launch.FILE_ATTRIBUTE_NORMAL | launch.FILE_ATTRIBUTE_REPARSE_POINT),
-                             ("directory", launch.FILE_ATTRIBUTE_DIRECTORY)):
+        for label, attrs in (("reparse", pinlib.FILE_ATTRIBUTE_REPARSE_POINT),
+                             ("reparse-normal", pinlib.FILE_ATTRIBUTE_NORMAL | pinlib.FILE_ATTRIBUTE_REPARSE_POINT),
+                             ("directory", pinlib.FILE_ATTRIBUTE_DIRECTORY)):
             kernel32 = FakeKernel32({100: attrs}, open_handle=100)
             with self.subTest(case=label), _stub_msvcrt(lambda *_a: self.fail("open_osfhandle called")):
                 with self.assertRaises(OSError) as caught:
                     launch._open_lock_fd_windows(lock, kernel32=kernel32)
                 self.assertEqual(str(caught.exception), "lock path is a reparse point or directory")
                 self.assertEqual(kernel32.closed, [100])
-        bad_open = FakeKernel32({}, open_handle=launch.INVALID_HANDLE_VALUE)
-        with mock.patch.object(launch.ctypes, "get_last_error", return_value=5, create=True), \
-                mock.patch.object(launch.ctypes, "WinError", side_effect=lambda c: OSError(c, "denied"), create=True), \
+        bad_open = FakeKernel32({}, open_handle=pinlib.INVALID_HANDLE_VALUE)
+        with mock.patch.object(pinlib.ctypes, "get_last_error", return_value=5, create=True), \
+                mock.patch.object(pinlib.ctypes, "WinError", side_effect=lambda c: OSError(c, "denied"), create=True), \
                 self.assertRaisesRegex(OSError, "denied"):
             launch._open_lock_fd_windows(lock, kernel32=bad_open)
         self.assertEqual(bad_open.closed, [])
@@ -3125,7 +3105,7 @@ class WindowsLockOpen(unittest.TestCase):
         with _stub_msvcrt(lambda *_a: 99), self.assertRaises(OSError):
             launch._open_lock_fd_windows(lock, kernel32=no_info)
         self.assertEqual(no_info.closed, [100])
-        bad_fd = FakeKernel32({100: launch.FILE_ATTRIBUTE_NORMAL}, open_handle=100)
+        bad_fd = FakeKernel32({100: pinlib.FILE_ATTRIBUTE_NORMAL}, open_handle=100)
         with _stub_msvcrt(mock.Mock(side_effect=OSError("crt full"))), self.assertRaisesRegex(OSError, "crt full"):
             launch._open_lock_fd_windows(lock, kernel32=bad_fd)
         self.assertEqual(bad_fd.closed, [100])
@@ -3135,7 +3115,7 @@ class WindowsLockOpen(unittest.TestCase):
         lock = self.appdata / "transient-swap.lock"
         lock.write_text("regular\n", encoding="utf-8")
         kernel32 = FakeKernel32(
-            {100: launch.FILE_ATTRIBUTE_REPARSE_POINT, 200: launch.FILE_ATTRIBUTE_NORMAL},
+            {100: pinlib.FILE_ATTRIBUTE_REPARSE_POINT, 200: pinlib.FILE_ATTRIBUTE_NORMAL},
             open_handle=100,
             target_handle=200,
         )
@@ -3146,6 +3126,22 @@ class WindowsLockOpen(unittest.TestCase):
         self.assertTrue(lock.is_file() and not lock.is_symlink())
         self.assertEqual(str(caught.exception), "lock path is a reparse point or directory")
         self.assertEqual(kernel32.closed, [100])
+
+    def test_windows_pin_open_refuses_reparse_handle_without_path_precheck(self) -> None:
+        """Find the reparse point on the opened handle even when O_NOFOLLOW is absent."""
+        candidate = self.appdata / "pin.json"
+        candidate.write_text("fixture", encoding="utf-8")
+        kernel = FakeKernel32({100: pinlib.FILE_ATTRIBUTE_REPARSE_POINT}, open_handle=100)
+        with mock.patch.object(pinlib.os, "O_NOFOLLOW", 0, create=True), \
+                mock.patch.object(pinlib.os, "name", "nt"), mock.patch.object(pinlib, "_win_kernel32", return_value=kernel), \
+                mock.patch.object(type(candidate), "is_symlink", side_effect=AssertionError("path precheck")) as symlink, \
+                self.assertRaises(OSError) as caught:
+            pinlib.open_regular(candidate)
+        self.assertEqual(str(caught.exception), "[Errno 22] expected a regular file")
+        self.assertEqual(kernel.closed, [100])
+        self.assertEqual(kernel.creates[0][4], pinlib.OPEN_EXISTING)
+        self.assertEqual(kernel.creates[0][5], pinlib.FILE_ATTRIBUTE_NORMAL | pinlib.FILE_FLAG_OPEN_REPARSE_POINT)
+        symlink.assert_not_called()
 
     def test_open_lock_fd_fails_closed_without_nofollow(self) -> None:
         """Outside Windows, NOFOLLOW=0 raises OSError before opening or creating any lock file."""
@@ -3530,38 +3526,17 @@ class Boundary(Fixture):
         self.assertEqual(holder_err, [])
 
     def test_masking_server_cause_bound_and_context_cycle(self) -> None:
-        """masking_server finds errors() 8 links down, stops before 9 links, and terminates on a __context__ cycle."""
-        home_re = launch.home_pattern(self.home)
-        outer_home = self.home
-
-        class FakeValidationError(Exception):
-            """Stand-in validation error with Pydantic-2 keyword-only errors()."""
-
-            def errors(self, *, include_url: bool, include_input: bool, include_context: bool) -> list[dict]:
-                """Return field and home-keyed nested error mappings."""
-                return [{"loc": ("limit",), "msg": "bad"}, {"loc": (f"{outer_home}/k", 0), "msg": "extra"}]
-
-        def chain_cause(links: int) -> RuntimeError:
-            """Wrap FakeValidationError under links RuntimeError __cause__ hops."""
-            current: Exception = FakeValidationError("leaf")
-            for step in range(links):
-                wrapper = RuntimeError(f"hop-{step} at {outer_home}/tail")
-                wrapper.__cause__ = current
-                current = wrapper
-            self.assertIsInstance(current, RuntimeError)
-            return current
-
-        want = "Error executing tool get_events: validation failed: limit: bad; ~/k.0: extra"
-        self.assertEqual(Negative._call_masked_server(home_re, chain_cause(8)), want)
-        self.assertEqual(Negative._call_masked_server(home_re, chain_cause(9)), "hop-8 at ~/tail")
-        ctx_wrap = RuntimeError("context wrapper")
-        ctx_wrap.__context__ = FakeValidationError("via context")
-        self.assertEqual(Negative._call_masked_server(home_re, ctx_wrap), want)
-        cycle_a = RuntimeError(f"cycle-a {self.home}/loop")
-        cycle_b = RuntimeError("cycle-b")
-        cycle_a.__context__ = cycle_b
-        cycle_b.__context__ = cycle_a
-        self.assertEqual(Negative._call_masked_server(home_re, cycle_a), "cycle-a ~/loop")
+        """Kind extraction respects the cause limit and terminates on a cycle."""
+        current = FileNotFoundError(errno.ENOENT, "planted", "/outside-home")
+        for _ in range(pinlib.MAX_CAUSES):
+            wrapped = RuntimeError("planted")
+            wrapped.__cause__ = current
+            current = wrapped
+        expected = "fae launcher tool get_events: RuntimeError"
+        self.assertEqual(Negative._call_masked_server(self.home_re, current), expected)
+        cycle = RuntimeError("planted context")
+        cycle.__context__ = cycle
+        self.assertEqual(Negative._call_masked_server(self.home_re, cycle), expected)
 
 
 def _pinned_mcp_installed() -> bool:
@@ -3653,10 +3628,10 @@ class PinnedFastMCP(Fixture):
             self.assertFalse(any(task.done() for task in calls + logs))
             extra = await asyncio.wait_for(handle(ping), timeout=1.0)
             self.assertTrue(extra.root.isError)
-            self.assertEqual(extra.root.content[0].text, f"Error executing tool ping_editor: {launch.TOOL_BUSY}")
+            self.assertEqual(extra.root.content[0].text, launch.TOOL_BUSY)
             extra_log = await asyncio.wait_for(handle(log), timeout=1.0)
             self.assertTrue(extra_log.root.isError)
-            self.assertEqual(extra_log.root.content[0].text, f"Error executing tool read_log: {launch.TOOL_BUSY}")
+            self.assertEqual(extra_log.root.content[0].text, launch.TOOL_BUSY)
         finally:
             release.set()
             done = await asyncio.wait_for(asyncio.gather(*calls, *logs), timeout=5.0)
@@ -3724,10 +3699,7 @@ class PinnedFastMCP(Fixture):
         plain.tool(name="get_events")(get_events)
         home_re = launch.home_pattern(self.home)
         server = launch.masking_server(FastMCP, home_re)("ge-mcp")
-        want_err = (
-            "Error executing tool get_events: validation failed: "
-            "since: Input should be a valid integer, unable to parse string as an integer"
-        )
+        want_err = "fae launcher tool get_events: ToolError"
         bad_sinces = (
             f"{self.home}/secret/{FAKE_STEAM_ID}",
             f"{self.home}/x/{FAKE_STEAM_ID}/" + "y" * 30,
@@ -3795,10 +3767,10 @@ class PinnedFastMCP(Fixture):
             self.assertEqual(seen_events, [(int, 0), (int, 3)])
             for name in sorted(RECURSIVE):
                 with self.subTest(tool=name):
-                    self.assertEqual(call(name, {}), (True, f"Unknown tool: {name}"))
+                    self.assertEqual(call(name, {}), (True, "fae launcher: unknown tool"))
             for step in (0.25, 0.5, 2):
                 self.assertEqual(call("terrain_stats", {"spline": "road1", "step": step}),
-                                 (True, "Unknown tool: terrain_stats"))
+                                 (True, "fae launcher: unknown tool"))
 
 
 class RealPin(unittest.TestCase):

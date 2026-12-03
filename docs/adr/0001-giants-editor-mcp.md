@@ -136,6 +136,10 @@ project-scoped stdio tooling, read-only by default:
    absolute with a component beyond the root,
    must use only ASCII letters, digits, `.`, `_`, `-` and space in path
    components, and must not contain a `userdata` folder, ignoring case.
+   The launcher, probe and editor reject `.`, `..` and empty interior
+   components in the configured home before path normalization. They allow
+   one trailing separator (`test_home_start_refuses_raw_dot_and_empty_components`,
+   `test_editor_refuses_raw_home_aliases`).
    Local refusals name the rule without exposing a user path. An OS failure
    reports the exception class and symbolic errno. Non-ASCII homes
    are refused because the masker cannot cover every escaped or normalised
@@ -146,13 +150,14 @@ project-scoped stdio tooling, read-only by default:
    startup home spellings with `~` in Linux, Windows and Wine forms, comparing
    path components after Unicode NFD normalisation and case folding
    (`test_mask_steam_ids_before_home`,
-   `test_home_start_accepts_and_masks_unc_child`). Tool results, logs and
-   non-OSError upstream tool errors reuse that pattern after a home symlink
-   retarget. Logs and exception hooks mask exception arguments, OS error
-   filenames and logging string arguments before formatting, then mask the
-   rendered text again. Uncaught launcher and background-thread exceptions
-   use the startup pattern once it exists
-   (`test_tool_error_masks_physical_home_after_symlink_retarget`,
+   `test_home_start_accepts_and_masks_unc_child`). The emitter uses checked
+   diagnostics and exception kinds for failures. For tagged upstream replies
+   it keeps the registered tool name and tag. The upstream stderr writer
+   permits the pinned tool-count line. Warnings, exception logs and uncaught
+   hooks withhold raw exception text. The masker covers every diagnostic
+   (`test_tagged_upstream_replies_withhold_details`,
+   `test_stderr_only_allows_the_pinned_print_shape`,
+   `test_mask_home_before_exception_and_log_formatting`,
    `test_uncaught_process_and_daemon_thread_errors_are_masked`).
 8. **Scene paths converted for the Linux host.** Under Proton the editor
    reports the open scene as a Windows path (`getSceneFilename()`), which
@@ -163,8 +168,9 @@ project-scoped stdio tooling, read-only by default:
    that holds the AppData folder, maps the drive letter through that
    prefix's `dosdevices` link and resolves symlinks. It returns the host path
    only when the file lies inside the fae checkout; any other scene gets a
-   refusal. The required `path` for `mod_ops` goes through the same conversion
-   and checkout check.
+   refusal. The launcher strictly resolves the converted `mod_ops` path once,
+   checks that value against the checkout and passes it upstream
+   (`test_mod_path_resolves_once_before_using_it_upstream`).
 9. **Pin checked at every start.** Before any upstream import the launcher
    loads a bounded regular pin file, checks its relative POSIX names and
    file metadata, compares the size and SHA-256 of every pinned file, and

@@ -133,7 +133,10 @@ every MCP client, because the server enforces it.
    them (section 4, **Cleanup**).
 
    - `install` reads `lua/ge_mcp_poller.lua` once and checks the captured
-     bytes against the pin. It writes those bytes and the fae script
+     bytes against the pin. It refuses a snapshot larger than the launcher
+     snapshot limit or the opened source file
+     (`test_install_refuses_snapshot_size_above_limit`). It writes those bytes
+     and the fae script
      [editor/fae_ge_mcp_autoload.lua](editor/fae_ge_mcp_autoload.lua) into
      the `scripts` folder under the editor's AppData folder. Each file is
      flushed and synced before replacement. On POSIX the installed scripts
@@ -161,7 +164,9 @@ every MCP client, because the server enforces it.
      `DEFAULT_WAIT` for install, stop and status. A resolution timeout
      returns exit 1 and a JSON error before any systemd call
      (`test_stalled_home_resolution_respects_command_deadline`,
-     `test_home_resolution_just_before_deadline_uses_original_budget`).
+     `test_home_resolution_just_before_deadline_uses_original_budget`). The
+     configured home cannot contain `.`, `..` or empty interior components.
+     One trailing separator is allowed (`test_editor_refuses_raw_home_aliases`).
      Each startup systemd call gets the time left in the `--wait` budget, capped at
      `SYSTEMCTL_TIMEOUT`. Start checks the deadline before stopping a running
      editor and before rotating its log. Failed-start cleanup has its own
@@ -226,11 +231,13 @@ every MCP client, because the server enforces it.
      `status` only reads, takes no lock and scans the whole log in bounded
      chunks; a missing `editor_log.txt` reports `last_armed` null, while any
      other log read error (such as a folder at the log path) is a refusal
-     (`test_status_refuses_directory_log`). `stop` needs
+     (`test_status_refuses_directory_log`). Installed scripts are hashed
+     through regular-file descriptors, so a FIFO yields a JSON refusal
+     (`test_status_refuses_fifo_instead_of_waiting_for_a_writer`). `stop` needs
      no pin, so a broken checkout never keeps the editor running
-     (`test_stop_runs_without_a_pin`). After home resolution, every
-     `editor.py` report is masked with `launch.mask_json` using the pattern
-     from that resolution before JSON encoding. The masker covers non-ASCII
+     (`test_stop_runs_without_a_pin`). The emitter masks successful
+     `editor.py` reports with `launch.mask_json` using the startup pattern
+     before JSON encoding. The masker covers non-ASCII
      home paths, Wine spellings and the physical home path in successful reports
      (`test_editor_main_masks_symlink_home_start_report`). Error reports omit
      user paths (`test_status_oserror_omits_filename_with_newline`).
@@ -239,13 +246,17 @@ every MCP client, because the server enforces it.
      (`test_query_without_a_state_word_refused`).
    - The autoload script is marked `AlwaysLoaded`, so the editor runs it at
      every start. It arms the poller each time a scene opens, never while it
-     loads (`test_arms_nothing_while_loading`). The editor runs it before its
+     loads (`test_arms_nothing_while_loading`). The scene-open message is the
+     fixed marker `[fae] scene opened, arming the GE-MCP poller`
+     (`test_lua_output_is_literal`). The editor runs it before its
      own startup script defines the listener API, so it waits for that API
      through a temporary metatable on `_G`
      (`test_waits_for_hooks_then_arms_on_each_open`).
    - Proton comes from `FAE_GE_PROTONPATH` (a relative path is taken from
      the folder the command runs in and passed on as an absolute path,
-     `test_relative_protonpath_becomes_absolute`), or from the folder named
+     `test_relative_protonpath_becomes_absolute`). An expansion failure
+     returns a fixed JSON refusal (`test_start_refuses_unexpandable_proton_home`).
+     Without `FAE_GE_PROTONPATH`, Proton comes from the folder named
      by `FAE_GE_PROTON` (default `Proton 10.0`) in the Steam libraries
      (`libraryfolders.vdf` is opened non-blocking and must be a regular file
      when present, bounded by `MAX_READ`;
@@ -320,7 +331,8 @@ It keeps the tool list when a call later
 times out (`test_timeout_after_listing_keeps_listing`). The upstream tools
 report failures as text, not as MCP errors, so the probe also fails a call
 whose head (start of the text, or after a leading `[OK]` line) opens with
-`[ERR]`, `[ERROR]`, `[BLOCKED]`, one of the untagged `get_events` and
+the launcher's `upstream reported … (details withheld)` diagnostic,
+`[ERR]`, `[ERROR]`, `[BLOCKED]`, `[NOHELPERS]`, one of the untagged `get_events` and
 `read_log` failure heads (`Could not read events (is the poller loaded?).`,
 `Unexpected event payload:`, `Event capture is NOT armed in the poller`,
 `editor_log.txt not found at `), or an upstream no-answer or scene-file
@@ -349,33 +361,37 @@ backslash-escaped Windows or Wine form
 ## 5. Allow-list
 
 The seven tools come from `ALLOW` in [launch.py](launch.py). The "group" column
-names the upstream module under `ge_mcp/tools/`. The launcher masks tool
-results and log messages before emission. Logs and exception hooks mask
-exception string arguments, OS error filenames and logging string arguments
-before formatting, then mask the rendered text again
-(`test_mask_home_before_exception_and_log_formatting`). The launcher and
+names the upstream module under `ge_mcp/tools/`. The launcher and
 probe resolve the home once at startup with `os.path.realpath(..., strict=True)`
 under a 5-second deadline. The resolved home must be an existing folder.
 Both the logical and resolved home paths must be absolute with a component
-beyond the root. Their components may contain ASCII letters, digits, `.`, `_`, `-` and space, and may not include a
-`userdata` folder, ignoring case. The refusal names the rule and omits the
-path. Non-ASCII homes, such as a home with an accented user name, are
-refused because the masker cannot cover every escaped or normalised spelling
-(`test_home_start_accepts_allowed_components`,
-`test_home_start_refuses_disallowed_components`,
-`test_home_start_refuses_disallowed_physical_home`,
-`test_home_start_refuses_unresolved_physical_home`,
-`test_home_start_refuses_regular_file`,
-`test_home_start_refuses_symlink_loop`,
-`test_home_start_refuses_anchor_only_and_relative_paths`,
-`test_home_start_refuses_userdata`).
-Launcher, editor, fetch and probe diagnostics omit user paths. They name the rule,
-variable or command. OS failures report the exception class and symbolic errno.
-A diagnostic may identify a repository file or a validated pin-relative name.
-The masker is a second barrier for logs and tracebacks. It also masks residual
-upstream tool and SDK error text outside the OSError path. This text can contain
-upstream values. The masker retains the original physical home spelling when a
-home symlink is retargeted (`test_tool_error_masks_physical_home_after_symlink_retarget`).
+beyond the root. Their components may contain ASCII letters, digits, `.`, `_`, `-`
+and space. The launcher and probe refuse a `userdata` folder, ignoring case, and
+non-ASCII home paths. The configured home for the launcher, probe and editor
+must also omit `.`, `..` and empty interior components. One trailing separator
+is allowed (`test_home_start_refuses_raw_dot_and_empty_components`,
+`test_editor_refuses_raw_home_aliases`).
+
+[emit.py](emit.py) publishes fixed diagnostics, checked local refusals and
+exception kinds. OS failures report the class and symbolic errno. A checked
+local diagnostic may identify a repository file or a validated pin-relative name.
+For tagged upstream errors, including the `[BLOCKED]` name suggestions from
+`run_lua`, callers see only the registered tool name and tag. Known untagged
+upstream failures receive a fixed details-withheld reply with the tool name.
+Success replies keep the usual masking
+(`test_tagged_upstream_replies_withhold_details`,
+`test_untagged_upstream_error_uses_catalogue`). The upstream stderr stream
+allows the pinned tool count line and replaces other lines with
+`upstream stderr line withheld` (`test_stderr_only_allows_the_pinned_print_shape`).
+
+Logging records at WARNING or above and records carrying exception or stack
+information publish the level, checked logger name and exception kind or
+`message withheld`. Exception frames carry a checked Python basename, line
+number and function name or `<frame>`. Lower-level progress still uses the
+startup pattern (`test_mask_home_before_exception_and_log_formatting`,
+`test_log_metadata_and_multiple_handlers`). The masker is the second barrier
+on every diagnostic and keeps the original physical home spelling after a
+symlink retarget (`test_error_masks_checked_diagnostic_at_sink`).
 The masker chooses the longest matching spelling and substitutes `~` in
 Linux, Windows (including UNC) and Wine paths, including backslash-escaped
 forms. It compares components after Unicode NFD normalisation and case
@@ -406,15 +422,14 @@ main-thread and background-thread exceptions use the startup mask once
 resolved and the configured logical home before then
 (`test_main_omits_exception_group_values_from_server_run`,
 `test_uncaught_process_and_daemon_thread_errors_are_masked`).
-Argument validation errors raised before a tool runs are reported by field and
-message only, without the input value, and then masked
-(`test_masking_server_masks_call_tool_error`,
-`test_masking_server_strips_validation_inputs`,
+SDK validation failures raised before a tool runs report the registered tool
+name and exception kind (`test_masking_server_masks_call_tool_error`,
+`test_masking_server_discards_validation_messages`,
 `test_fastmcp_async_adapter_and_masked_validation`).
 Prompt and resource lookups return fixed errors
 (`test_prompt_and_resource_handlers_return_fixed_errors`).
-The SDK's pre-dispatch unknown-tool warning and matching protocol error
-both redact the supplied tool name
+The SDK's pre-dispatch unknown-tool warning and protocol error use fixed
+messages
 (`test_unknown_tool_masks_protocol_result_and_sdk_log`).
 The public individual desktop range is `76561197960265728` through
 `76561202255233023`, from `(1 << 56) | (1 << 52) | (1 << 32)` plus a 32-bit
@@ -438,7 +453,7 @@ after `userdata`.
 | `get_events` | core | editor event buffer | scoped to events after the scene checkpoint (`test_histories_start_at_a_verified_scene_checkpoint`), `clear` forced to `False`, raw `limit` checked before Pydantic coercion so any value that is no JSON int of 0 or more is refused (`test_get_events_fixed_to_no_clear`, `test_negative_event_limit_never_reaches_upstream`, `test_raw_arg_error_refuses_coercible_limit_and_step`, `test_fastmcp_raw_limit_and_step_before_pydantic_coercion`) |
 | `get_selection` | nodes | selected scene nodes | masked |
 | `i3d_query` | hygiene | the saved scene file | scene-file hook |
-| `mod_ops` | assets | `modDesc.xml` and its file references | The schema lists `desc`, `validate` and `placeable_validate` and requires `path` (`test_served_mod_ops_schema_requires_path_and_lists_only_allowed_actions`). The path must exist inside the checkout. For `desc` and `validate`, the folder's `modDesc.xml` must also exist and resolve inside the checkout (`test_moddesc_symlink_out_of_root_is_refused`). |
+| `mod_ops` | assets | `modDesc.xml` and its file references | The schema lists `desc`, `validate` and `placeable_validate` and requires `path` (`test_served_mod_ops_schema_requires_path_and_lists_only_allowed_actions`). The launcher resolves the path once, checks that value is inside the checkout and passes it upstream (`test_mod_path_resolves_once_before_using_it_upstream`). For `desc` and `validate`, the folder's `modDesc.xml` must also exist and resolve inside the checkout (`test_moddesc_symlink_out_of_root_is_refused`). |
 | `read_log` | vision | `editor_log.txt` | Complete lines appended after the scene checkpoint (`test_histories_start_at_a_verified_scene_checkpoint`). The launcher uses one `SceneHistory` lock for event reads and every log mode, including updates to the `mode="new"` cursor (`test_scene_history_read_log_contends_with_events`). |
 | `viewport_screenshot` | vision | engine render of the viewport | `mode` forced to `render`, one call at a time across launchers, render target rewritten to its Wine drive path under Proton and refused outside Windows without a Wine prefix (`test_viewport_fixed_to_render`, `test_screenshot_holds_its_lock_for_the_whole_call`, `test_wine_path_and_shot_bridge_rewrite`, `test_shot_bridge_refuses_missing_prefix_off_windows`) |
 
@@ -526,9 +541,11 @@ paths without following links
 also covers a bridge call that timed out while the editor
 was still running Lua, or a request left by a killed launcher. The poller
 clears stale requests at startup. If a regular request file remains after
-`MAILBOX_CONSUME_S` (10 s), the tool returns
+`MAILBOX_CONSUME_S` (10 s), the bridge returns
 `[ERR] fae launcher: previous editor request was not consumed within the wait: 10 s`
 and sends no request (`test_mailbox_bridge_refuses_unconsumed_entries`).
+The tool reply uses the upstream error rule above when the tool wraps that
+bridge failure.
 The lock coordinates fae launchers. Other mailbox writers can bypass it (R1).
 
 **Screenshot lock and Wine target path.** Upstream `viewport_screenshot`
@@ -674,7 +691,8 @@ arguments and environment.
 2. Check it out in `.cache/ge-mcp/src`.
 3. Run `python3 -I tools/ge_mcp/fetch.py pin --tag <tag> --commit <sha>`.
    It refuses unless the checkout `HEAD` is that commit and the tracked
-   files match it, writes the new pin to a temporary file in the same
+   files match it. It validates the old name, repository URL and licence
+   fields, then writes the new pin to a temporary file in the same
    folder and replaces [pin.json](pin.json) in one step; a failed write
    leaves the old pin unchanged and exits 2 with the reason
    (`test_cmd_pin_write_failure_keeps_old_pin`,

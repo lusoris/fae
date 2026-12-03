@@ -118,7 +118,9 @@ class Terminated(BaseException):
 _FETCH = importlib.util.spec_from_file_location("ge_mcp_fetch", HERE / "fetch.py")
 fetch = importlib.util.module_from_spec(_FETCH)
 _FETCH.loader.exec_module(fetch)
-launch = fetch.load_sibling("launch")
+launch = fetch.launch
+emit = launch.emit
+emit_error = emit.error
 _read_before = launch._read_before
 pinlib = fetch.pinlib
 Runner = fetch.Runner
@@ -137,7 +139,7 @@ def appdata_from_env(environ: Mapping[str, str]) -> Path:
     try:
         return launch.require_appdata(environ)
     except launch.LaunchError as exc:
-        raise EditorError(exc.diagnostic) from exc
+        raise EditorError(f"{exc.diagnostic}") from exc
 
 
 def editor_exe(prefix: Path, appdata: Path) -> Path:
@@ -203,7 +205,10 @@ def proton_path(environ: Mapping[str, str], home: Path) -> Path:
     """Return the Proton folder: FAE_GE_PROTONPATH as an absolute path, else FAE_GE_PROTON in the Steam libraries."""
     raw = environ.get("FAE_GE_PROTONPATH", "")
     if raw:
-        path = Path(raw).expanduser().absolute()
+        try:
+            path = Path(raw).expanduser().absolute()
+        except RuntimeError as exc:
+            raise EditorError("FAE_GE_PROTONPATH could not expand its home folder") from exc
         if not (path / "proton").is_file():
             raise EditorError("FAE_GE_PROTONPATH holds no proton script")
         return path
@@ -222,8 +227,13 @@ def proton_path(environ: Mapping[str, str], home: Path) -> Path:
 
 
 def _sha(path: Path) -> str | None:
-    """Return the file's sha256, or None when it is missing or a symlink."""
-    return pinlib.sha256_file(path) if path.is_file() and not path.is_symlink() else None
+    """Hash the opened regular file, treating missing or symlinked scripts as absent."""
+    if path.is_symlink():
+        return None
+    try:
+        return pinlib.sha256_file(path)
+    except FileNotFoundError:
+        return None
 
 
 def installed_state(appdata: Path, pin: dict) -> dict[str, str]:
@@ -695,18 +705,18 @@ def cmd_status(environ: Mapping[str, str], root: Path, run: Runner, pin: dict) -
 
 
 WAIT_TYPE_ERROR = "--wait must be a whole number of seconds"
-WAIT_MIN_ERROR = f"--wait must be at least {POLL_S} s"
-WAIT_MAX_ERROR = f"--wait must be at most {MAX_WAIT} s"
 
 
-class _ValueFreeArgumentParser(argparse.ArgumentParser):
+class _ValueFreeArgumentParser(emit.ArgumentParser):
     """Emit fixed usage diagnostics for the editor and its subcommands."""
 
+    output_mask = staticmethod(launch._lexical_mask)
+    usage_error = emit.Message.EDITOR_USAGE
+
     def error(self, message: str) -> None:
-        """Keep the three fixed wait errors and use one diagnostic for other usage errors."""
-        for fixed in (f"argument --wait: {WAIT_TYPE_ERROR}", WAIT_MIN_ERROR, WAIT_MAX_ERROR):
-            if message == fixed:
-                super().error(fixed)
+        """Keep the fixed type error and withhold supplied option values."""
+        if message == f"argument --wait: {WAIT_TYPE_ERROR}":
+            self.usage_failure(emit.Message.WAIT_TYPE)
         self.exit(2, "editor.py: invalid arguments; see --help\n")
 
 
@@ -732,9 +742,9 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     wait = getattr(args, "wait", POLL_S)
     if wait < POLL_S:
-        parser.error(WAIT_MIN_ERROR)
+        parser.usage_failure(emit.Message.WAIT_MIN, number=POLL_S)
     if wait > MAX_WAIT:
-        parser.error(WAIT_MAX_ERROR)
+        parser.usage_failure(emit.Message.WAIT_MAX, number=MAX_WAIT)
     return args
 
 
@@ -770,14 +780,20 @@ def _failure_detail(exc: BaseException) -> str:
     return f"filesystem or process operation failed: {pinlib.error_kind(exc)}"
 
 
-def _command_failure(exc: BaseException, command: str) -> str:
-    """Render a checked refusal or name the editor command and OS failure."""
-    label = {"install": "install", "start": "start", "stop": "stop", "status": "status"}.get(command, "command")
-    if isinstance(exc, pinlib.DiagnosticError):
-        if pinlib.os_error_cause(exc) is None:
-            return exc.diagnostic
-        return f"editor.py {label}: {pinlib.checked_diagnostic(exc)}"
-    return f"editor.py {label}: {_failure_detail(exc)}"
+EDITOR_COMMAND_PREFIX = {
+    "install": emit.Message.EDITOR_INSTALL,
+    "start": emit.Message.EDITOR_START,
+    "stop": emit.Message.EDITOR_STOP,
+    "status": emit.Message.EDITOR_STATUS,
+}
+
+
+def _command_failure(exc: BaseException, command: str, mask_text: emit.Mask) -> None:
+    """Emit the checked diagnostic or the OS classification as a JSON refusal."""
+    checked = isinstance(exc, pinlib.DiagnosticError)
+    prefix = EDITOR_COMMAND_PREFIX[command] if not checked or pinlib.os_error_cause(exc) is not None else None
+    emit_error(exc if checked else emit.Message.EDITOR_FILESYSTEM, mask_text,
+               prefix=prefix, cause=exc, json_output=True)
 
 
 def main(
@@ -798,31 +814,35 @@ def main(
     try:
         startup = _read_before(resolve, deadline, clock, "ge-mcp-editor-home")
     except (OSError, RuntimeError):
-        return _home_refusal()
+        return _home_refusal(emit.Message.HOME_UNRESOLVED)
     if startup is None:
-        return _home_refusal(wait)
+        return _home_refusal(emit.Message.HOME_TIMEOUT, wait)
     home, home_re = startup
+    if not home_re.raw_allowed:
+        return _home_refusal(emit.Message.HOME_COMPONENTS)
     if not home_re.resolved:
-        return _home_refusal()
+        return _home_refusal(emit.Message.HOME_UNRESOLVED)
     ctx = {"environ": os.environ if environ is None else environ, "root": root, "run": run, "sleep": sleep,
            "clock": clock, "home": home, "runtime": runtime}
+    mask_text = functools.partial(launch.mask, home_re=home_re)
     try:
-        report, rc = {"ok": True, **dispatch(args, ctx, deadline)}, 0
-    except (EditorError, pinlib.PinError, fetch.FetchError, OSError) as exc:
-        report, rc = {"ok": False, "error": _command_failure(exc, args.command)}, 1
+        report = {"ok": True, **dispatch(args, ctx, deadline)}
+    except (pinlib.DiagnosticError, OSError) as exc:
+        _command_failure(exc, args.command, mask_text)
+        return 1
     except Terminated as exc:
-        report, rc = {"ok": False, "error": exc.diagnostic()}, SIGTERM_EXIT
-    masked = launch.mask_json(report, home_re)
-    print(json.dumps(masked, indent=2, sort_keys=True))
-    return rc
+        emit_error(EditorError(f"{exc.diagnostic()}"), mask_text, json_output=True)
+        return SIGTERM_EXIT
+    emit.report(report, functools.partial(launch.mask_json, home_re=home_re), json_output=True)
+    return 0
 
 
-def _home_refusal(wait: int | None = None) -> int:
-    """Report a fixed diagnostic before there is a resolved home pattern."""
-    error = "could not resolve the home folder" if wait is None else f"resolving the home folder timed out after {wait} s"
-    print(json.dumps({"ok": False, "error": error}, indent=2, sort_keys=True))
+def _home_refusal(message: emit.Message, wait: int = 0) -> int:
+    """Emit a fixed JSON refusal with the lexical home masker."""
+    emit_error(message, launch._lexical_mask, number=wait, json_output=True)
     return 1
 
 
 if __name__ == "__main__":
+    emit.install_hooks(launch._lexical_mask, emit.Message.EDITOR_FAILURE)
     sys.exit(main())

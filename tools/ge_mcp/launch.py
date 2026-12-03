@@ -38,7 +38,6 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextlib
-import ctypes
 import errno
 import functools
 import hashlib
@@ -46,8 +45,8 @@ import importlib
 import importlib.abc
 import importlib.util
 import inspect
-import logging
 import math
+import ntpath
 import os
 import re
 import stat
@@ -55,7 +54,7 @@ import sys
 import threading
 import time
 import unicodedata
-from collections.abc import Callable, Iterator, Mapping, Sequence, Set
+from collections.abc import Callable, Iterator, Mapping, Set
 from pathlib import Path, PurePath, PureWindowsPath
 from types import FunctionType, ModuleType, SimpleNamespace
 from typing import BinaryIO, Literal, TypeVar, get_args
@@ -79,16 +78,6 @@ ACTIONS: dict[str, tuple[str, ...]] = {"mod_ops": get_args(ModAction)}
 
 MAX_LEAVES = 100
 NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
-GENERIC_READ = 0x80000000
-GENERIC_WRITE = 0x40000000
-FILE_SHARE_READ = 0x00000001
-FILE_SHARE_WRITE = 0x00000002
-OPEN_ALWAYS = 4
-FILE_ATTRIBUTE_DIRECTORY = 0x00000010
-FILE_ATTRIBUTE_NORMAL = 0x00000080
-FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400
-FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
-INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 DRIVE_LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 SCENE_CODE = "return getSceneFilename()"
 HELPERS_REL = "lua/ge_mcp_helpers.lua"
@@ -117,20 +106,16 @@ HOME_CONTINUATION = re.compile(r"[\w\u0300-\u036f]")
 HOME_ALLOWED_COMPONENT = re.compile(r"[A-Za-z0-9._ -]+\Z")
 HOME_RESOLVE_TIMEOUT = 5
 OUTSIDE = "fae launcher: the open scene is outside the fae checkout; only fae-owned scenes are served"
-SCENE_UNVERIFIED = "[ERR] fae launcher: open scene could not be verified before and after the read"
-MOD_PATH_ERR = "[ERR] fae launcher: mod_ops reads fae-owned files inside the checkout only"
 MOD_DESC_ACTIONS = ("desc", "validate")
 RENDER_NOTE = "\n\n(fae launcher: mode is always render; window capture is not served.)"
 EVENTS_NOTE = "\n\n(fae launcher: clear is always False; the editor event buffer is never wiped.)"
-EVENTS_LIMIT_ERR = "[ERR] fae launcher: get_events limit must be an integer of 0 or more"
 LOG_NOTE = "\n\n(fae launcher: mode='new' runs under a process-local lock across worker threads.)"
-HISTORY_UNAVAILABLE = "[ERR] fae launcher: editor history withheld until a fae scene session is verified"
 HISTORY_TIMEOUT = 6.0
 LOG_BUSY_S = 0.25
 HISTORY_LOG = "editor_log.txt"
 HISTORY_LOG_MAX = 8 * 1024 * 1024
 HISTORY_EVENT_WINDOW = 300
-SCENE_OPEN_RECORD = b"[fae] scene opened, arming the GE-MCP poller:"
+SCENE_OPEN_RECORD = b"[fae] scene opened, arming the GE-MCP poller"
 LOG_ERRORS = re.compile(r"error|warning|exception|failed|callstack", re.IGNORECASE)
 # These objects are recreated by the pinned poller on each successful arm.
 HISTORY_CODE = (
@@ -165,7 +150,6 @@ MAILBOX_ENTRY_ERR = "[ERR] fae launcher: editor mailbox entry is not a regular f
 # takes the mailbox lock.
 SHOT_FILE = "mcp_shot.png"
 SHOT_LOCK = "mcp_screenshot.fae.lock"
-SHOT_BUSY = "[ERR] fae launcher: screenshot busy: "
 SHOT_LOCK_ERR = "[ERR] fae launcher: cannot take the screenshot lock: "
 SHOT_WINE_ERR = "[ERR] fae launcher: the screenshot target has no Wine drive path"
 SHOT_PREFIX_ERR = (
@@ -176,18 +160,13 @@ SHOT_PREFIX_ERR = (
 TOOL_WORKERS = 4
 TOOL_CALL_CAP = 16
 LOG_CALL_CAP = 4
-TOOL_BUSY = "fae launcher: tool admission is busy; retry after an outstanding call completes"
 TOOL_WAIT_S = 3600.0
-MAX_ERROR_PARTS = 32
 SHUTDOWN_WAIT_S = 5.0  # Best-effort shutdown target, including the flush.
 SHUTDOWN_FLUSH_S = 0.25  # Time reserved in the target for a best-effort flush.
 MAX_STDIN_FRAMES = 2**31 - 1
 MAX_STDIN_FRAME_BYTES = 1024 * 1024
 MAX_PENDING_STDIN = 32
 MAX_BRIDGE_FUNCTIONS = 128
-# HISS-02 scalar upper bound on exception-chain links walked in _validation_text.
-MAX_CAUSES = 8
-VALIDATION_WITHHELD = "validation failed; details withheld"
 VENV_REQUIRED = "ge-mcp launcher must run inside the cache venv; use the interpreter under .cache/ge-mcp/venv"
 
 
@@ -264,11 +243,7 @@ class Shutdown:
     @staticmethod
     def _flush() -> None:
         """Report a stalled shutdown and attempt to flush both streams."""
-        with contextlib.suppress(OSError, ValueError):
-            print("ge-mcp launch: transport or workers still running at the watchdog flush target", file=sys.stderr)
-            sys.stderr.flush()
-        with contextlib.suppress(OSError, ValueError):
-            sys.stdout.flush()
+        emit.flush_shutdown(_lexical_mask)
 
 
 class StdinLines:
@@ -292,18 +267,18 @@ class StdinLines:
                     if not data or shutdown.finished.is_set():
                         return
                     if len(data) > MAX_STDIN_FRAME_BYTES or not self.slots.acquire(blocking=False):
-                        diagnostic = "ge-mcp launch: stdio input frame or pending queue exceeds its limit"
+                        diagnostic = emit.Message.STDIN_LIMIT
                         return
                     self.loop.call_soon_threadsafe(self.lines.put_nowait, data.decode("utf-8", errors="replace"))
         except (OSError, ValueError, RuntimeError):
-            diagnostic = "ge-mcp launch: stdio input closed unexpectedly"
+            diagnostic = emit.Message.STDIN_CLOSED
         finally:
             if not shutdown.finished.is_set():
                 shutdown.watch_eof()
                 with contextlib.suppress(RuntimeError):
                     self.loop.call_soon_threadsafe(self.lines.put_nowait, None)
             if diagnostic is not None:
-                logging.error(diagnostic)
+                emit_error(diagnostic, _lexical_mask, stderr=True)
 
     def __aiter__(self) -> StdinLines:
         """Supply the SDK with an asynchronous iterator over JSON-RPC lines."""
@@ -318,17 +293,26 @@ class StdinLines:
         return line
 
 
-def _load_pinlib() -> ModuleType:
-    """Load pinlib.py from this folder by path (tools/ge_mcp is not a package)."""
-    spec = importlib.util.spec_from_file_location("ge_mcp_pinlib", HERE / "pinlib.py")
+def _load_emit() -> ModuleType:
+    """Load the output boundary beside the launcher under isolated Python."""
+    spec = importlib.util.spec_from_file_location("ge_mcp_emit", HERE / "emit.py")
     if spec is None or spec.loader is None:
-        raise ImportError("cannot load pinlib.py next to launch.py")
+        raise ImportError("cannot load emit.py next to launch.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-pinlib = _load_pinlib()
+emit = _load_emit()
+pinlib = emit.pinlib
+emit_error = emit.error
+SCENE_UNVERIFIED = emit.Message.SCENE_UNVERIFIED.value
+MOD_PATH_ERR = emit.Message.MOD_PATH.value
+EVENTS_LIMIT_ERR = emit.Message.EVENTS_LIMIT.value
+HISTORY_UNAVAILABLE = emit.Message.HISTORY_UNAVAILABLE.value
+SHOT_BUSY = emit.Message.SHOT_BUSY.value
+TOOL_BUSY = emit.Message.TOOL_BUSY.value
+MAX_SNAPSHOT_BYTES = 8 * 1024 * 1024
 
 
 class LaunchError(pinlib.DiagnosticError):
@@ -419,9 +403,14 @@ def _pinned_bytes(checkout: Path, pin: dict, rel: str, kind: str) -> bytes:
     record = pin["files"].get(rel)
     if not isinstance(record, dict) or type(record.get("size")) is not int or record["size"] < 0:
         raise LaunchError(f"{rel}: missing or invalid pin")
+    size = record["size"]
+    if size > MAX_SNAPSHOT_BYTES:
+        raise LaunchError("pinned snapshot exceeds its size limit")
     try:
         with _open_regular(checkout / rel) as handle:
-            data = handle.read(record["size"] + 1)
+            if size > os.fstat(handle.fileno()).st_size:
+                raise LaunchError(f"{rel}: {kind} changed during verification")
+            data = handle.read(size + 1)
     except OSError as exc:
         raise LaunchError(f"{rel}: cannot read pinned {kind}: {pinlib.error_kind(exc)}") from exc
     if len(data) != record["size"] or hashlib.sha256(data).hexdigest() != str(record.get("sha256", "")).lower():
@@ -610,90 +599,9 @@ def _acquire(
         raise LockBusy(f"another process held the lock for {wait_s:g} s")
 
 
-class _FileTime(ctypes.Structure):
-    """Win32 FILETIME (minwinbase.h): low and high 32-bit words of a timestamp."""
-
-    _fields_ = [("dwLowDateTime", ctypes.c_uint32), ("dwHighDateTime", ctypes.c_uint32)]
-
-
-class _ByHandleFileInformation(ctypes.Structure):
-    """Win32 BY_HANDLE_FILE_INFORMATION (fileapi.h) filled by GetFileInformationByHandle."""
-
-    _fields_ = [
-        ("dwFileAttributes", ctypes.c_uint32),
-        ("ftCreationTime", _FileTime),
-        ("ftLastAccessTime", _FileTime),
-        ("ftLastWriteTime", _FileTime),
-        ("dwVolumeSerialNumber", ctypes.c_uint32),
-        ("nFileSizeHigh", ctypes.c_uint32),
-        ("nFileSizeLow", ctypes.c_uint32),
-        ("nNumberOfLinks", ctypes.c_uint32),
-        ("nFileIndexHigh", ctypes.c_uint32),
-        ("nFileIndexLow", ctypes.c_uint32),
-    ]
-
-
-def _win_kernel32():
-    """Load kernel32 with use_last_error=True and set argtypes and restype for lock-open calls."""
-    dll = ctypes.WinDLL("kernel32", use_last_error=True)
-    dll.CreateFileW.argtypes = (
-        ctypes.c_wchar_p,
-        ctypes.c_uint32,
-        ctypes.c_uint32,
-        ctypes.c_void_p,
-        ctypes.c_uint32,
-        ctypes.c_uint32,
-        ctypes.c_void_p,
-    )
-    dll.CreateFileW.restype = ctypes.c_void_p
-    dll.GetFileInformationByHandle.argtypes = (
-        ctypes.c_void_p,
-        ctypes.POINTER(_ByHandleFileInformation),
-    )
-    dll.GetFileInformationByHandle.restype = ctypes.c_int32
-    dll.CloseHandle.argtypes = (ctypes.c_void_p,)
-    dll.CloseHandle.restype = ctypes.c_int32
-    return dll
-
-
-def _win_oserror(fallback: str) -> OSError:
-    """Build an OSError via ctypes.WinError(ctypes.get_last_error()) on Windows, else fallback."""
-    win_error = getattr(ctypes, "WinError", None)
-    get_last = getattr(ctypes, "get_last_error", None)
-    if win_error is not None and get_last is not None:
-        return win_error(get_last())
-    return OSError(fallback)
-
-
 def _open_lock_fd_windows(path: Path, kernel32=None) -> int:
-    """Open path on Windows without following reparse points, validate the handle and return an fd."""
-    dll = _win_kernel32() if kernel32 is None else kernel32
-    handle = dll.CreateFileW(
-        str(path),
-        GENERIC_READ | GENERIC_WRITE,
-        FILE_SHARE_READ | FILE_SHARE_WRITE,
-        None,
-        OPEN_ALWAYS,
-        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
-        None,
-    )
-    if handle in (None, -1, INVALID_HANDLE_VALUE):
-        raise _win_oserror("cannot open lock path")
-    try:
-        info = _ByHandleFileInformation()
-        if not dll.GetFileInformationByHandle(handle, ctypes.pointer(info)):
-            raise _win_oserror("cannot inspect lock handle")
-        if info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY):
-            raise OSError("lock path is a reparse point or directory")
-        import msvcrt
-
-        fd = msvcrt.open_osfhandle(handle, os.O_RDWR)
-        if fd < 0:
-            raise OSError("open_osfhandle failed for lock path")
-        return fd
-    except BaseException:
-        dll.CloseHandle(handle)
-        raise
+    """Open or create the lock through the shared checked Win32 opener."""
+    return pinlib.open_windows_fd(path, lock=True, kernel32=kernel32)
 
 
 def _open_lock_fd(path: Path) -> int:
@@ -759,19 +667,17 @@ def _allowed_home(path: PurePath) -> bool:
     parts = _home_parts(path)
     if not path.is_absolute() or not parts:
         return False
-    return all(HOME_ALLOWED_COMPONENT.fullmatch(part) and part.casefold() != "userdata"
+    return all(HOME_ALLOWED_COMPONENT.fullmatch(part) and part.casefold() not in {".", "..", "userdata"}
                for part in _unc_parts(path) + parts)
 
 
-def home_start_error(home_re: HomePattern | None, *, program: str) -> str | None:
+def home_start_error(home_re: HomePattern | None, *, program: str, stderr: bool = False) -> str | None:
     """Refuse an unresolved or disallowed home without disclosing any path."""
-    if home_re is not None and home_re.resolved and home_re.paths and all(_allowed_home(path) for path in home_re.paths):
+    if (home_re is not None and home_re.resolved and home_re.raw_allowed and home_re.paths
+            and all(_allowed_home(path) for path in home_re.paths)):
         return None
-    label = "ge-mcp probe" if program == "probe" else "ge-mcp launcher"
-    return (f"{label}: refusing to start: the home must resolve to an existing folder within the startup deadline. "
-            "The logical and resolved paths must be absolute, have at least one component beyond the root, "
-            "use only ASCII letters, digits, '.', '_', '-' and space in path components, and must not contain "
-            "a userdata folder. Set HOME on POSIX or USERPROFILE on Windows to an existing folder that meets these rules")
+    prefix = emit.Message.PROBE_FAILURE if program == "probe" else emit.Message.LAUNCH_HOME
+    return emit_error(emit.Message.HOME_START, _lexical_mask, prefix=prefix, stderr=stderr)
 
 
 def _canonical_component(part: str) -> str:
@@ -826,6 +732,7 @@ class HomePattern:
         """Store the candidate paths and the forms used when masking text."""
         self.paths = paths
         self.resolved = resolved
+        self.raw_allowed = True
         # A Steam ID in a home component has already been redacted when matching begins.
         forms = tuple(type(path)(_mask_steam(str(path))) for path in paths if _home_parts(path))
         self.spellings = tuple(map(str, forms))
@@ -930,6 +837,12 @@ def _read_before(
 
 def resolve_startup_home(home: Path | None = None) -> tuple[Path, HomePattern]:
     """Get the logical home and resolve its masking pattern once in the startup worker."""
+    raw = _configured_home() if home is None else None
+    if raw is not None and not _allowed_home_spelling(raw):
+        logical = Path(raw)
+        pattern = HomePattern((logical,), windows=os.name == "nt", resolved=False)
+        pattern.raw_allowed = False
+        return logical, pattern
     logical = Path.home() if home is None else home
     return logical, home_pattern(logical)
 
@@ -966,41 +879,42 @@ def mask(text: str, home_re: HomePattern) -> str:
     return home_re.sub("~", _mask_steam(text))
 
 
-def _mask_string(value, home_re: HomePattern):
-    """Mask a string value and preserve other values for their formatter."""
-    return mask(value, home_re) if isinstance(value, str) else value
+def _configured_home() -> str | None:
+    """Read the lexical home from the same environment variables as expanduser."""
+    if os.name == "nt":
+        profile = os.environ.get("USERPROFILE")
+        if profile is not None:
+            return profile
+        tail = os.environ.get("HOMEPATH")
+        return None if tail is None else ntpath.join(os.environ.get("HOMEDRIVE", ""), tail)
+    return os.environ.get("HOME")
+
+
+def _allowed_home_spelling(raw: str) -> bool:
+    """Check components before pathlib can discard dots or repeated separators."""
+    if os.name == "nt":
+        raw = raw.replace("\\", "/")
+        if raw.startswith("//"):
+            raw = raw[2:]
+        elif len(raw) >= 3 and raw[0] in DRIVE_LETTERS and raw[1:3] == ":/":
+            raw = raw[3:]
+        else:
+            raw = raw.removeprefix("/")
+    else:
+        raw = raw.removeprefix("/")
+    parts = raw.removesuffix("/").split("/")
+    return all(part not in {"", ".", ".."} for part in parts)
 
 
 def _diagnostic_home() -> HomePattern:
-    """Use only the configured logical home for diagnostics before startup resolution."""
-    if os.name == "nt":
-        raw = os.environ.get("USERPROFILE") or os.environ.get("HOMEDRIVE", "") + os.environ.get("HOMEPATH", "")
-    else:
-        raw = os.environ.get("HOME", "")
-    home = PurePath(raw)
+    """Use only the configured logical home before startup resolution."""
+    home = PurePath(_configured_home() or "")
     return HomePattern((home,), windows=isinstance(home, PureWindowsPath), resolved=False)
 
 
-def mask_exception(exc: BaseException, home_re: HomePattern) -> str:
-    """Render a masked exception without modifying it or constructing its original type."""
-    args = tuple(_mask_string(value, home_re) for value in exc.args)
-    if isinstance(exc, OSError) and (exc.filename is not None or exc.filename2 is not None):
-        first = _mask_string(exc.filename, home_re)
-        second = _mask_string(exc.filename2, home_re)
-        text = str(OSError(exc.errno, _mask_string(exc.strerror, home_re), first,
-                           getattr(exc, "winerror", None), second))
-    elif args == exc.args:
-        text = str(exc)
-    elif isinstance(exc, OSError):
-        text = str(OSError(*args))
-    elif isinstance(exc, KeyError):
-        text = str(KeyError(*args))
-    elif isinstance(getattr(exc, "exceptions", None), tuple):
-        count = len(exc.exceptions)
-        text = f"{args[0]} ({count} sub-exception{'s' if count != 1 else ''})"
-    else:
-        text = str(BaseException(*args))
-    return mask(text, home_re)
+def _lexical_mask(text: str) -> str:
+    """Mask a diagnostic with the configured home before resolving it."""
+    return mask(text, _diagnostic_home())
 
 
 def _is_steam_id64(value: object) -> bool:
@@ -1036,23 +950,25 @@ def mask_json(value, home_re: HomePattern):
     return f"<masked: nested past {MAX_LEAVES} containers>" if stack else top[0]
 
 
-def masked(fn: Callable, home_re: HomePattern) -> Callable:
-    """Wrap a tool: mask str results and every error text; keep other results as they are."""
+def masked(fn: Callable, home_re: HomePattern, *, name: str = "unknown") -> Callable:
+    """Wrap a registered tool with the shared reply and exception boundary."""
+    mask_text = functools.partial(mask, home_re=home_re)
 
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
-        """Call the tool; mask a str result and turn any error into a masked RuntimeError."""
+        """Call the tool and emit a checked reply or exception."""
         try:
             result = fn(*args, **kwargs)
-        except Exception as exc:  # noqa: BLE001 - mask every tool error text before FastMCP serialises it
-            if pinlib.os_error_cause(exc) is not None:
-                raise RuntimeError(f"fae launcher tool: {pinlib.error_kind(exc)}") from None
-            raise RuntimeError(f"{type(exc).__name__}: {mask_exception(exc, home_re)}") from None
-        if isinstance(result, str):
-            return mask(result, home_re)
-        return result
+        except Exception as exc:  # noqa: BLE001 - prevent SDK formatting of upstream details
+            raise emit.tool_failure(exc, mask_text, name, ALLOW) from None
+        return emit.tool_result(result, mask_text, name, ALLOW)
 
     return wrapper
+
+
+def _local_reply(message: emit.Message, **fields) -> str:
+    """Mark a local catalogue refusal before the final tool masker."""
+    return emit_error(message, _lexical_mask, **fields)
 
 
 def _prefix_above(path: Path) -> Path | None:
@@ -1169,14 +1085,14 @@ def scene_data(tool: Callable, mailbox: Mailbox, bridge: Callable) -> Callable:
         """Check the verified scene on both sides of the tool call."""
         with mailbox.hold() as error:
             if error is not None:
-                return SCENE_UNVERIFIED
+                return _local_reply(emit.Message.SCENE_UNVERIFIED)
             before = bridge(SCENE_CODE, timeout=HISTORY_TIMEOUT)
             if not before["ok"] or not before["result"].strip():
-                return SCENE_UNVERIFIED
+                return _local_reply(emit.Message.SCENE_UNVERIFIED)
             data = tool(*args, **kwargs)
             after = bridge(SCENE_CODE, timeout=HISTORY_TIMEOUT)
             if after != before:
-                return SCENE_UNVERIFIED
+                return _local_reply(emit.Message.SCENE_UNVERIFIED)
             return data
 
     return checked
@@ -1443,35 +1359,35 @@ class SceneHistory:
     def events(self, read: Callable, limit: int, since: int) -> str:
         """Serve only events after the checkpoint, discarding replies across a scene change."""
         if not self.lock.acquire(timeout=HISTORY_TIMEOUT):
-            return HISTORY_UNAVAILABLE
+            return _local_reply(emit.Message.HISTORY_UNAVAILABLE)
         try:
             observed = self._observe_session(self.bridge)
             if observed is None or self.session is None:
-                return HISTORY_UNAVAILABLE
+                return _local_reply(emit.Message.HISTORY_UNAVAILABLE)
             result = read(limit=limit, since=max(since, self.session[2]), clear=False)
             if _same_history(observed, self._observe(self.bridge)):
                 return result
             self.session = None
-            return HISTORY_UNAVAILABLE
+            return _local_reply(emit.Message.HISTORY_UNAVAILABLE)
         finally:
             self.lock.release()
 
     def read_log(self, lines: int = 60, mode: str = "new") -> str:
         """Serve complete log lines appended in the verified scene session."""
         if not self.lock.acquire(timeout=LOG_BUSY_S):
-            return HISTORY_UNAVAILABLE
+            return _local_reply(emit.Message.HISTORY_UNAVAILABLE)
         try:
             observed = self._observe_session(self.log_bridge)
             if observed is None:
-                return HISTORY_UNAVAILABLE
+                return _local_reply(emit.Message.HISTORY_UNAVAILABLE)
             with _open_regular(self.path) as handle:
                 data = self._log_data(handle, observed)
             if data is None:
-                return HISTORY_UNAVAILABLE
+                return _local_reply(emit.Message.HISTORY_UNAVAILABLE)
             return self._format_log(data, max(0, lines), mode)
         except OSError:
             self.log_key = None
-            return HISTORY_UNAVAILABLE
+            return _local_reply(emit.Message.HISTORY_UNAVAILABLE)
         finally:
             self.lock.release()
 
@@ -1542,7 +1458,7 @@ def _serialised_log(log_fn: Callable) -> Callable:
         if mode in ("tail", "errors"):
             return log_fn(lines=lines, mode=mode)
         if not log_lock.acquire(timeout=HISTORY_TIMEOUT):
-            return HISTORY_UNAVAILABLE
+            return _local_reply(emit.Message.HISTORY_UNAVAILABLE)
         try:
             return log_fn(lines=lines, mode=mode)
         finally:
@@ -1565,16 +1481,16 @@ def narrow(
         try:
             stack.enter_context(exclusive_lock(shot_lock, wait_s, sleep=shutdown.sleep if shutdown else time.sleep))
         except LockBusy as exc:
-            return SHOT_BUSY + exc.diagnostic
+            return emit_error(exc, _lexical_mask, prefix=emit.Message.SHOT_BUSY)
         except OSError as exc:
-            return SHOT_LOCK_ERR + pinlib.error_kind(exc)
+            return _local_reply(emit.Message.SHOT_LOCK, cause=exc)
         with stack:
             return shot(mode="render", width=width, height=height)
 
     def get_events(limit: int = 50, since: int = 0):
         """Call the upstream event read with clear=False; a limit that is no int of 0 or more is refused."""
         if _bad_limit(limit):
-            return EVENTS_LIMIT_ERR
+            return _local_reply(emit.Message.EVENTS_LIMIT)
         if history is not None:
             return history.events(events, limit, since)
         return events(limit=limit, since=since, clear=False)
@@ -1598,13 +1514,19 @@ def _mod_path(bound: inspect.BoundArguments, prefix: Path | None, home: Path, ro
     """
     raw = str(bound.arguments.get("path", ""))
     if raw.strip() == "":
-        return MOD_PATH_ERR
-    path = host_path(raw, prefix, home)
-    if path is None or not inside(path, root):
-        return MOD_PATH_ERR
-    if bound.arguments.get("action") in MOD_DESC_ACTIONS and not inside(path / "modDesc.xml", root):
-        return MOD_PATH_ERR
-    bound.arguments["path"] = str(path.resolve(strict=False))
+        return _local_reply(emit.Message.MOD_PATH)
+    path = host_path(raw, prefix, home, resolve_drive=False)
+    if path is None:
+        return _local_reply(emit.Message.MOD_PATH)
+    try:
+        resolved = path.resolve(strict=True)
+        if not _owned_path(resolved, os.stat(resolved), root):
+            return _local_reply(emit.Message.MOD_PATH)
+    except (OSError, RuntimeError, ValueError):
+        return _local_reply(emit.Message.MOD_PATH)
+    if bound.arguments.get("action") in MOD_DESC_ACTIONS and not inside(resolved / "modDesc.xml", root):
+        return _local_reply(emit.Message.MOD_PATH)
+    bound.arguments["path"] = str(resolved)
     return None
 
 
@@ -1620,20 +1542,15 @@ def _guarded(
         try:
             bound = signature.bind(*args, **kwargs)
         except TypeError as exc:
-            return f"[ERR] fae launcher: cannot bind tool arguments: {pinlib.error_kind(exc)}"
+            return _local_reply(emit.Message.BIND, cause=exc)
         bound.apply_defaults()
         if bound.arguments.get("action") not in allowed:
-            return f"[ERR] fae launcher allows {name} actions: " + ", ".join(allowed)
+            return _local_reply(emit.Message.MOD_ACTIONS)
         if name == "mod_ops":
             refusal = _mod_path(bound, prefix, home, root)
             if refusal is not None:
                 return refusal
-        try:
-            return original(*bound.args, **bound.kwargs)
-        except Exception as exc:
-            if pinlib.os_error_cause(exc) is None:
-                raise
-            raise LaunchError(f"fae launcher tool: {pinlib.error_kind(exc)}") from exc
+        return original(*bound.args, **bound.kwargs)
 
     return wrapper
 
@@ -1657,58 +1574,7 @@ def build(
     """Compose narrow -> guard_actions -> masked (masking outermost) over every tool."""
     narrowed = narrow(tools, shot_lock=shot_lock, history=history, shutdown=shutdown)
     guarded = guard_actions(narrowed, ACTIONS, prefix, home, root, home_re=home_re)
-    return {name: masked(fn, home_re) for name, fn in guarded.items()}
-
-
-def _format_validation_item(item: object) -> str | None:
-    """Format one {'loc': ..., 'msg': ...} mapping as 'loc: msg', or None when malformed."""
-    if not isinstance(item, Mapping) or "loc" not in item or "msg" not in item:
-        return None
-    raw_loc, msg = item["loc"], item["msg"]
-    if not isinstance(raw_loc, Sequence) or isinstance(raw_loc, (str, bytes, bytearray)) or not isinstance(msg, str):
-        return None
-    try:
-        loc = ".".join(str(raw_loc[index]) for index in range(len(raw_loc)))
-    except Exception:  # noqa: BLE001 - broken __str__ on a loc part falls back to withheld text
-        return None
-    return f"{loc}: {msg}"
-
-
-def _format_validation_errors(errors_fn: Callable) -> str:
-    """Call a Pydantic-2-compatible errors() without inputs and join field messages, or withhold details.
-
-    Keyword arguments follow pydantic_core.ValidationError.errors
-    (pydantic-core==2.50.5, pydantic_core/_pydantic_core/__init__.pyi:750-763).
-    """
-    try:
-        items = errors_fn(include_url=False, include_input=False, include_context=False)
-    except Exception:  # noqa: BLE001 - any incompatible or failing errors() falls back to withheld text
-        return VALIDATION_WITHHELD
-    if not isinstance(items, list) or not items:
-        return VALIDATION_WITHHELD
-    formatted: list[str] = []
-    for index in range(len(items)):
-        rendered = _format_validation_item(items[index])
-        if rendered is None:
-            return VALIDATION_WITHHELD
-        formatted.append(rendered)
-    return "validation failed: " + "; ".join(formatted)
-
-
-def _validation_text(exc: BaseException) -> str | None:
-    """Walk exc, then __cause__ (else __context__), at most MAX_CAUSES links, for a callable errors()."""
-    current: BaseException | None = exc
-    for _ in range(MAX_CAUSES + 1):
-        if current is None:
-            return None
-        try:
-            errors_fn = getattr(current, "errors", None)
-        except Exception:  # noqa: BLE001 - broken descriptor on an exception falls back to withheld text
-            return VALIDATION_WITHHELD
-        if callable(errors_fn):
-            return _format_validation_errors(errors_fn)
-        current = current.__cause__ if current.__cause__ is not None else current.__context__
-    return None
+    return {name: masked(fn, home_re, name=name) for name, fn in guarded.items()}
 
 
 def _raw_arg_error(name: object, arguments: object) -> str | None:
@@ -1723,7 +1589,7 @@ def _raw_arg_error(name: object, arguments: object) -> str | None:
     if not isinstance(arguments, Mapping):
         return None
     if name == "get_events" and "limit" in arguments and _bad_limit(arguments["limit"]):
-        return EVENTS_LIMIT_ERR
+        return _local_reply(emit.Message.EVENTS_LIMIT)
     return None
 
 
@@ -1756,91 +1622,30 @@ def masking_server(base: type, home_re: HomePattern, shutdown: Shutdown | None =
                 )
 
         async def call_tool(self, name, arguments):
-            """Refuse non-strict raw numeric args, else await super().call_tool with masked errors."""
+            """Refuse raw bad arguments and preserve only checked SDK errors."""
+            mask_text = functools.partial(mask, home_re=home_re)
+            if hasattr(self, "_tool_manager") and (not isinstance(name, str) or name not in ALLOW):
+                raise RuntimeError(emit_error(emit.Message.UNKNOWN_TOOL, mask_text))
             raw_err = _raw_arg_error(name, arguments)
             if raw_err is not None:
-                converted = _raw_tool_result(self, name, mask(raw_err, home_re))
+                converted = _raw_tool_result(self, name, mask_text(raw_err))
                 if converted is not None:
                     return converted
             try:
                 return await super().call_tool(name, arguments)
-            except Exception as exc:  # noqa: BLE001 - mask validation and dispatch errors before MCP serialises them
-                if pinlib.os_error_cause(exc) is not None:
-                    raise RuntimeError(f"fae launcher tool: {pinlib.error_kind(exc)}") from None
-                detail = _validation_text(exc)
-                text = f"Error executing tool {name}: {detail}" if detail is not None else mask_exception(exc, home_re)
-                raise RuntimeError(mask(text, home_re)) from None
+            except Exception as exc:  # noqa: BLE001 - SDK dispatch values must not enter the wire response
+                failure = exc.__cause__ if isinstance(exc.__cause__, pinlib.DiagnosticError) else exc
+                raise emit.tool_failure(failure, mask_text, name, ALLOW) from None
 
         async def get_prompt(self, name, arguments=None):
             """Reject the unused prompt method with a fixed, input-free message."""
-            raise ValueError("This server serves no prompts")
+            raise ValueError(emit_error(emit.Message.NO_PROMPTS, functools.partial(mask, home_re=home_re)))
 
         async def read_resource(self, uri):
             """Reject the unused resource method with a fixed, input-free message."""
-            raise ValueError("This server serves no resources")
+            raise ValueError(emit_error(emit.Message.NO_RESOURCES, functools.partial(mask, home_re=home_re)))
 
     return MaskingServer
-
-
-class MaskLog(logging.Filter):
-    """Redact interpolated messages, including exception and stack text, before emission."""
-
-    def __init__(self, home_re: HomePattern) -> None:
-        """Use the same home and Steam masking as the protocol responses."""
-        super().__init__()
-        self.home_re = home_re
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        """Replace raw message fields with masked text and retain the record."""
-        if isinstance(record.args, Mapping):
-            record.args = {key: _mask_string(value, self.home_re) for key, value in record.args.items()}
-        elif record.args:
-            record.args = tuple(_mask_string(value, self.home_re) for value in record.args)
-        if isinstance(record.msg, BaseException):
-            record.msg = mask_exception(record.msg, self.home_re)
-        fields = [record.getMessage()]
-        if record.exc_info:
-            _, exc, trace = record.exc_info
-            for _ in range(MAX_ERROR_PARTS):
-                if trace is None:
-                    break
-                code = trace.tb_frame.f_code
-                fields.append(f'  File "{code.co_filename}", line {trace.tb_lineno}, in {code.co_name}')
-                trace = trace.tb_next
-            if exc is not None:
-                fields.append(f"{type(exc).__name__}: {_exception_text(exc, self.home_re, include_masked_text=True)}")
-        elif record.exc_text:
-            fields.append(record.exc_text)
-        if record.stack_info:
-            fields.append(record.stack_info)
-        record.msg = mask("\n".join(fields), self.home_re)
-        record.args = ()
-        record.exc_info = record.exc_text = record.stack_info = None
-        return True
-
-
-@contextlib.contextmanager
-def mask_logs(home_re: HomePattern) -> Iterator[None]:
-    """Filter root handlers before SDK construction and throughout stdio shutdown."""
-    root = logging.getLogger()
-    level = root.level
-    own = logging.StreamHandler() if not root.handlers else None
-    if own is not None:
-        root.addHandler(own)
-        root.setLevel(logging.INFO)
-    handlers = tuple(root.handlers)
-    redactor = MaskLog(home_re)
-    for handler in handlers:
-        handler.addFilter(redactor)
-    try:
-        yield
-    finally:
-        for handler in handlers:
-            handler.removeFilter(redactor)
-        if own is not None:
-            root.removeHandler(own)
-            root.setLevel(level)
-            own.close()
 
 
 class _ToolAdmission:
@@ -1854,7 +1659,7 @@ class _ToolAdmission:
     def reserve(self) -> None:
         """Reject a new call immediately if all slots are already reserved."""
         if self.outstanding >= self.limit:
-            raise RuntimeError(TOOL_BUSY)
+            raise LaunchError(TOOL_BUSY)
         self.outstanding += 1
 
     def release(self) -> None:
@@ -1938,70 +1743,16 @@ def register(server, tools: dict[str, Callable], annotations, log_annotations) -
     return names
 
 
-def _exception_text(exc: BaseException, home_re: HomePattern, *, include_masked_text: bool = False) -> str:
-    """Describe ordinary errors and group leaves in a bounded list without their tracebacks."""
-    pending = [exc]
-    parts = []
-    for _ in range(MAX_ERROR_PARTS):
-        if not pending:
-            break
-        current = pending.pop()
-        if include_masked_text:
-            parts.append(mask_exception(current, home_re) or type(current).__name__)
-        elif isinstance(current, (LaunchError, pinlib.PinError)):
-            parts.append(pinlib.checked_diagnostic(current))
-        else:
-            parts.append(pinlib.error_kind(current))
-        # Both the Python 3.11 group and the pinned 3.10 backport expose this tuple.
-        children = getattr(current, "exceptions", ())
-        if isinstance(children, tuple):
-            pending.extend(reversed(children[:MAX_ERROR_PARTS]))
-    return ": ".join(parts)
-
-
-def _print_failure(detail: str, home_re: HomePattern) -> None:
-    """Mask a launcher diagnostic and keep it on one stderr line."""
-    try:
-        line = " ".join(mask(detail, home_re).splitlines())
-    except Exception:  # noqa: BLE001 - malformed diagnostics must not escape the reporting boundary
-        line = "diagnostic unavailable"
-    with contextlib.suppress(OSError, ValueError):
-        print(f"ge-mcp launch: {line}", file=sys.stderr)
-
-
 def _fail(exc: BaseException, home_re: HomePattern) -> int:
-    """Report one launcher failure and return its exit status."""
-    try:
-        if pinlib.os_error_cause(exc) is not None:
-            detail = (pinlib.checked_diagnostic(exc) if isinstance(exc, (LaunchError, pinlib.PinError))
-                      else pinlib.error_kind(exc))
-        else:
-            detail = _exception_text(exc, home_re)
-    except Exception:  # noqa: BLE001 - malformed exceptions must not escape the reporting boundary
-        detail = type(exc).__name__
-    _print_failure(detail, home_re)
+    """Report one launcher failure through the shared boundary."""
+    emit_error(exc, functools.partial(mask, home_re=home_re), prefix=emit.Message.LAUNCH_FAILURE, stderr=True)
     return 1
 
 
 def _install_exception_hooks(home_re: HomePattern | None = None) -> None:
-    """Mask uncaught exceptions on the main thread and on launcher background threads."""
-
-    def report(_kind, exc: BaseException, _traceback) -> None:
-        """Use the startup pattern, or a lexical fallback if startup has yet to resolve it."""
-        startup_pattern = home_re if home_re is not None else _diagnostic_home()
-        try:
-            detail = _exception_text(exc, startup_pattern, include_masked_text=True)
-        except Exception:  # noqa: BLE001 - malformed exceptions must not escape the hook
-            detail = type(exc).__name__
-        _print_failure(detail, startup_pattern)
-
-    def report_thread(args: threading.ExceptHookArgs) -> None:
-        """Mask an uncaught thread exception while keeping the default silence for SystemExit."""
-        if not isinstance(args.exc_value, SystemExit):
-            report(args.exc_type, args.exc_value, args.exc_traceback)
-
-    sys.excepthook = report
-    threading.excepthook = report_thread
+    """Select the startup or lexical mask for the common exception hooks."""
+    mask_text = _lexical_mask if home_re is None else functools.partial(mask, home_re=home_re)
+    emit.install_hooks(mask_text, emit.Message.LAUNCH_FAILURE)
 
 
 def _set_editor_env(appdata: Path, game: Path | None) -> None:
@@ -2065,8 +1816,7 @@ def main(*, install_hooks: bool = False) -> int:
         startup = read_startup_home()
         if startup is not None:
             home, home_re = startup
-        if error := home_start_error(home_re, program="launcher"):
-            print(error, file=sys.stderr)
+        if home_start_error(home_re, program="launcher", stderr=True) is not None:
             return 1
         if install_hooks:
             _install_exception_hooks(home_re)
@@ -2075,7 +1825,8 @@ def main(*, install_hooks: bool = False) -> int:
             pin = pinlib.load_pin(HERE / "pin.json")
             pinlib.verify_tree(CHECKOUT, pin)
             helpers = helper_snapshot(CHECKOUT, pin)
-            with mask_logs(home_re):
+            mask_text = functools.partial(mask, home_re=home_re)
+            with emit.logs(mask_text), emit.upstream_stderr(mask_text):
                 FastMCP, ToolAnnotations = _mcp_server(lifetime, home_re)
                 _set_editor_env(appdata, game)
                 _serve(appdata, home, pin, helpers, FastMCP, ToolAnnotations, home_re)

@@ -40,8 +40,8 @@ local function faeGeMcpPollerPath()
     return base .. "scripts/" .. FAE_GE_MCP_POLLER
 end
 
-local function faeGeMcpArm(filepath)
-    print("[fae] scene opened, arming the GE-MCP poller: " .. tostring(filepath))
+local function faeGeMcpArm()
+    print("[fae] scene opened, arming the GE-MCP poller")
     source(faeGeMcpPollerPath())
 end
 

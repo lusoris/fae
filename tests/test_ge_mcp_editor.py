@@ -441,6 +441,15 @@ class Install(Fixture):
         self.assertEqual(opened, [source])
         self.assertEqual((self.appdata / "scripts" / source.name).read_bytes(), POLLER.encode())
 
+    def test_install_refuses_snapshot_size_above_limit(self) -> None:
+        """A malicious integer length is refused before reaching the file read."""
+        self.pin["files"][editor.POLLER_REL]["size"] = 9223372036854775807
+        write_files(self.root, {"tools/ge_mcp/pin.json": json.dumps(self.pin)})
+        self.assertEqual(self.main(["install"]), (1, {
+            "ok": False, "error": "checkout differs from pin.json: pinned snapshot exceeds its size limit",
+        }))
+        self.assertNotIn("OverflowError", self.raw)
+
     def test_bad_poller_digest_keeps_installed_bytes(self) -> None:
         """A same-size source with a bad digest leaves the previous poller installed."""
         self.install()
@@ -668,6 +677,28 @@ class Start(Fixture):
                 release.set()
                 if entered.is_set():
                     self.assertIs(future_type.result(result, timeout=3), pattern)
+
+    @unittest.skipUnless(os.name == "posix", "uses the POSIX HOME separator")
+    def test_editor_refuses_raw_home_aliases(self) -> None:
+        """Reject dots and empty interior components before dispatching, but accept a trailing slash."""
+        base = self.base / "srv"
+        home = base / "team" / "qa"
+        home.mkdir(parents=True)
+        for raw in (f"{base}/./team/qa", f"{base}/team/../team/qa", f"{base}//team/qa", f"{home}/"):
+            output = io.StringIO()
+            status = {"unit": "inactive", "scripts": {}, "last_armed": None}
+            with self.subTest(raw=raw), contextlib.redirect_stdout(output), \
+                    mock.patch.dict(os.environ, {"HOME": raw}), \
+                    mock.patch.object(editor, "dispatch", return_value=status) as dispatch:
+                rc = editor.main(["status"])
+            if raw.endswith("/"):
+                self.assertEqual((rc, json.loads(output.getvalue())), (0, {"ok": True, **status}))
+                dispatch.assert_called_once()
+            else:
+                self.assertEqual((rc, json.loads(output.getvalue())), (1, {
+                    "ok": False, "error": "The configured home must not contain '.', '..' or empty interior components",
+                }))
+                dispatch.assert_not_called()
 
     def test_home_resolution_just_before_deadline_uses_original_budget(self) -> None:
         """A home returned before the deadline proceeds with the remaining start budget."""
@@ -2291,6 +2322,15 @@ def _chdir(target: pathlib.Path):
 
 
 class Proton(Fixture):
+    @unittest.skipUnless(os.name == "posix", "named-user expansion uses the POSIX account lookup")
+    def test_start_refuses_unexpandable_proton_home(self) -> None:
+        """A missing named Proton home produces the fixed JSON error."""
+        env = {**self.env, "FAE_GE_PROTONPATH": "~fae-ge-test-nonexistent-user/Proton"}
+        rc, report = self.main(["start", "--scene", str(self.scene)], env=env)
+        self.assertEqual((rc, report), (1, {"ok": False, "error": "FAE_GE_PROTONPATH could not expand its home folder"}))
+        self.assertNotIn("Traceback", self.raw)
+
+
     def test_found_in_second_library(self) -> None:
         """Proton is found in the second Steam library."""
         self.assertEqual(editor.proton_path({}, self.home), self.proton)
@@ -2434,6 +2474,27 @@ class Exe(Fixture):
 
 
 class StatusStop(Fixture):
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "os.mkfifo is unavailable on this platform")
+    def test_status_refuses_fifo_instead_of_waiting_for_a_writer(self) -> None:
+        """Hash a FIFO from status in a child whose wait is independently bounded."""
+        scripts = self.appdata / "scripts"
+        scripts.mkdir()
+        os.mkfifo(scripts / pathlib.Path(editor.POLLER_REL).name)
+        script = """
+import pathlib, runpy, sys
+api = runpy.run_path(sys.argv[1])
+root, home, appdata = map(pathlib.Path, sys.argv[2:])
+sys.exit(api['main'](['status'], environ={'FAE_GE_APPDATA': str(appdata)}, root=root,
+                    run=lambda *_: (3, 'inactive\\n', ''), home=home))
+"""
+        command = [sys.executable, "-I", "-B", "-c", script, str(ROOT / "tools/ge_mcp/editor.py"),
+                   str(self.root), str(self.home), str(self.appdata)]
+        result = subprocess.run(command, env={"PATH": os.defpath}, capture_output=True, text=True, timeout=5, check=False)
+        self.assertEqual((result.returncode, result.stderr, json.loads(result.stdout)), (1, "", {
+            "ok": False, "error": "editor.py status: filesystem or process operation failed: OSError (EINVAL)",
+        }))
+
+
     def test_status_reports_unit_scripts_and_last_armed(self) -> None:
         """Status reports the unit state, the installed scripts and the last armed line."""
         rc, report = self.main(["status"], run=Units(active=True))

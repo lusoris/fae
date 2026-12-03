@@ -84,7 +84,10 @@ def load_sibling(name: str) -> ModuleType:
     return module
 
 
-pinlib = load_sibling("pinlib")
+launch = load_sibling("launch")
+emit = launch.emit
+pinlib = launch.pinlib
+emit_error = emit.error
 
 
 class FetchError(pinlib.DiagnosticError):
@@ -283,7 +286,8 @@ def rematerialize(
         argv = ["git", "checkout-index", "--force", "--ignore-skip-worktree-bits", "--", path]
         _call(run, argv, checkout, GIT_TIMEOUT)
     if report_restored:
-        print(f"ge-mcp fetch: restored pinned line endings (files: {len(paths)})", file=sys.stderr)
+        emit.report(f"ge-mcp fetch: restored pinned line endings (files: {len(paths)})",
+                    launch._lexical_mask, stderr=True)
 
 
 def read_pin(root: Path) -> dict:
@@ -291,11 +295,11 @@ def read_pin(root: Path) -> dict:
     try:
         pin = pinlib.load_pin(root / "tools" / "ge_mcp" / "pin.json")
     except pinlib.PinError as exc:
-        raise FetchError(exc.diagnostic) from exc
+        raise FetchError(f"{exc.diagnostic}") from exc
     commit = pin.get("commit")
     if not isinstance(commit, str) or not COMMIT.fullmatch(commit):
         raise FetchError("pin commit is not a 40-digit lowercase hex sha")
-    if not str(pin.get("repo", "")).startswith("https://"):
+    if not isinstance(pin.get("repo"), str) or not pin["repo"].startswith("https://"):
         raise FetchError("pin repo is not an https URL")
     return pin
 
@@ -353,7 +357,8 @@ def clone_fresh(root: Path, checkout: Path, pin: dict, run: Runner) -> None:
                 detail = f"cannot remove incomplete clone: {pinlib.error_kind(cleanup)}"
                 if isinstance(exc, FetchError):
                     raise FetchError(f"{exc.diagnostic}; {detail}") from exc
-                print(f"ge-mcp fetch: {detail}", file=sys.stderr)
+                emit_error(emit.Message.REMOVE_CLONE, launch._lexical_mask,
+                           prefix=emit.Message.FETCH_FAILURE, cause=cleanup, stderr=True)
         raise
 
 
@@ -464,7 +469,8 @@ def update_existing(checkout: Path, pin: dict, run: Runner) -> None:
     if converted or recorded:
         # Finish repairing the old index before checking out a possibly different pin.
         if converted:
-            print("ge-mcp fetch: rematerializing the checkout once under the byte policy", file=sys.stderr)
+            emit.report("ge-mcp fetch: rematerializing the checkout once under the byte policy",
+                        launch._lexical_mask, stderr=True)
             rematerialize(checkout, "HEAD", run, converted)
         try:
             refuse_local_edits(checkout, "HEAD", run, {}, use_checkout_policy=False)
@@ -475,7 +481,8 @@ def update_existing(checkout: Path, pin: dict, run: Runner) -> None:
     try:
         verify(checkout, pin, run, find_conversions=not (converted or recorded))
     except CheckoutConversions as exc:
-        print("ge-mcp fetch: rematerializing the checkout once under the byte policy", file=sys.stderr)
+        emit.report("ge-mcp fetch: rematerializing the checkout once under the byte policy",
+                        launch._lexical_mask, stderr=True)
         _write_repair_journal(journal, exc.paths)
         rematerialize(checkout, pin["commit"], run, exc.paths, report_restored=True)
         verify(checkout, pin, run)
@@ -517,7 +524,6 @@ def sync_venv(root: Path, run: Runner) -> None:
 def _venv_sync_lock(root: Path) -> Iterator[ModuleType]:
     """Exclude launchers and other fetches while changing the cache checkout or venv."""
     refuse_linked_venv(root)
-    launch = load_sibling("launch")
     try:
         with launch.exclusive_lock(venv_dir(root).parent / launch.SYNC_LOCK, launch.SYNC_WAIT_S):
             yield launch
@@ -712,7 +718,8 @@ def refuse_local_edits(
     filemode = _call(run, ["git", "config", "--bool", "--default=true", "--get", "core.fileMode"],
                      checkout, GIT_TIMEOUT).strip() != "false"
     if not filemode:
-        print("ge-mcp fetch: skipping executable-bit comparison because core.fileMode is false", file=sys.stderr)
+        emit.report("ge-mcp fetch: skipping executable-bit comparison because core.fileMode is false",
+                    launch._lexical_mask, stderr=True)
     repairs = {}
     for rel, entry in blobs.items():
         converted = _blob_conversion(checkout, rel, entry, run, rel in recorded or rel in crlf_paths, filemode)
@@ -752,6 +759,22 @@ def file_digests(path: Path, width: int) -> tuple[str, str, int]:
     return plain.hexdigest(), blob.hexdigest(), size
 
 
+def _old_pin_license(pin: dict) -> dict:
+    """Check all reused metadata before accessing the reviewed checkout."""
+    licence = pin.get("license")
+    if not isinstance(licence, dict):
+        raise FetchError("pin has no license object")
+    if not isinstance(licence.get("file"), str) or not licence["file"]:
+        raise FetchError("pin license.file must be a non-empty string")
+    if not isinstance(licence.get("spdx"), str) or not licence["spdx"]:
+        raise FetchError("pin license.spdx must be a non-empty string")
+    if not isinstance(pin.get("name"), str) or not pin["name"]:
+        raise FetchError("pin name must be a non-empty string")
+    if not isinstance(pin.get("repo"), str) or not pin["repo"].startswith("https://"):
+        raise FetchError("pin repo is not an https URL")
+    return licence
+
+
 def build_pin(checkout: Path, pin_old: dict, tag: str, commit: str, reviewed: str, run: Runner) -> dict:
     """Return a new pin over every file of ``commit``, keys in the committed order.
 
@@ -759,6 +782,7 @@ def build_pin(checkout: Path, pin_old: dict, tag: str, commit: str, reviewed: st
     equals the commit's entries, every index blob and mode matches, and
     each working file's blob id equals the committed one.
     """
+    licence = _old_pin_license(pin_old)
     _, tracked = tree_state(checkout, run)
     blobs = committed_blobs(checkout, commit, run)
     if set(blobs) != tracked:
@@ -779,7 +803,6 @@ def build_pin(checkout: Path, pin_old: dict, tag: str, commit: str, reviewed: st
         if blob != expected:
             raise FetchError("a working file differs from the reviewed commit; pin only a clean checkout")
         files[rel] = {"sha256": sha256, "size": size}
-    licence = pin_old["license"]
     if licence["file"] not in files:
         raise FetchError("the pin license file is not tracked at the reviewed commit")
     return {
@@ -832,7 +855,7 @@ def cmd_pin(root: Path, tag: str, commit: str, reviewed: str, out: Path, run: Ru
     try:
         pinlib._pin_files(pin)
     except pinlib.PinError as exc:
-        raise FetchError(exc.diagnostic) from exc
+        raise FetchError(f"{exc.diagnostic}") from exc
     text = json.dumps(pin, indent=2) + "\n"
     data = text.encode("utf-8")
     if len(data) > pinlib.MAX_PIN_BYTES:
@@ -840,8 +863,11 @@ def cmd_pin(root: Path, tag: str, commit: str, reviewed: str, out: Path, run: Ru
     _publish(out, data)
 
 
-class _ValueFreeArgumentParser(argparse.ArgumentParser):
+class _ValueFreeArgumentParser(emit.ArgumentParser):
     """Emit one fixed usage diagnostic for fetch and its subcommands."""
+
+    output_mask = staticmethod(launch._lexical_mask)
+    usage_error = emit.Message.FETCH_USAGE
 
     def error(self, message: str) -> None:
         """Refuse invalid arguments without rendering their values."""
@@ -875,11 +901,13 @@ def main(argv: list[str] | None = None, root: Path = ROOT, run: Runner = subproc
             out = args.out or root / "tools" / "ge_mcp" / "pin.json"
             cmd_pin(root, args.tag, args.commit, args.reviewed, out, run)
     except (FetchError, OSError) as exc:
-        print(f"ge-mcp fetch: {_failure_detail(exc)}", file=sys.stderr)
+        diagnostic = exc if isinstance(exc, FetchError) else emit.Message.FETCH_FILESYSTEM
+        emit_error(diagnostic, launch._lexical_mask, prefix=emit.Message.FETCH_FAILURE, cause=exc, stderr=True)
         return 2
-    print(f"ge-mcp fetch: {command} ok", file=sys.stderr)
+    emit.report(f"ge-mcp fetch: {command} ok", launch._lexical_mask, stderr=True)
     return 0
 
 
 if __name__ == "__main__":
+    emit.install_hooks(launch._lexical_mask, emit.Message.FETCH_FAILURE)
     sys.exit(main())
