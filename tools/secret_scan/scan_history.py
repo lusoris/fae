@@ -1,14 +1,23 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""Refuse tracked or root .gitleaksignore paths so findings can only be exempted in .gitleaks.toml."""
+"""Refuse tracked or root .gitleaksignore paths so findings can only be exempted in .gitleaks.toml.
+
+The scan excludes commits reached through submodule gitlinks and files inside archives.
+"""
 
 import os
 import subprocess
 from pathlib import Path
 
 IGNORE_NAME = ".gitleaksignore"
-LOG_OPTS = "--log-opts=--full-history --all --diff-filter=tuxdb --text"
+# The --all option starts from every ref and HEAD.
+# The --full-history option disables history pruning at merges by following every parent.
+# The --diff-filter=uxdb option keeps added, modified, renamed, copied and type-changed entries by excluding
+# only unmerged, unknown, deleted and broken pairs.
+# The --text option forces patches for binary-marked files and files with the -diff attribute.
+# The -m option diffs merge commits against each parent.
+LOG_OPTS = "--log-opts=--full-history --all --diff-filter=uxdb --text -m"
 SCAN_TIMEOUT_S = 120
 
 

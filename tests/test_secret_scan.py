@@ -19,7 +19,8 @@ import tool_loader
 
 MODULE_PATH = "tools/secret_scan/scan_history.py"
 scan_history = tool_loader.load_tool(MODULE_PATH)
-LOG_OPTS = "--log-opts=--full-history --all --diff-filter=tuxdb --text"
+LOG_OPTS = "--log-opts=--full-history --all --diff-filter=uxdb --text -m"
+ROUND_ONE_LOG_OPTS = "--log-opts=--full-history --all --diff-filter=tuxdb --text"
 TIMEOUT_S = secret_scope.GITLEAKS_TIMEOUT_S
 
 
@@ -82,7 +83,10 @@ class ScanHistoryReplayTests(unittest.TestCase):
         )
 
     def git(self, *args: str) -> None:
-        self.invoke(["git", *args], check=True)
+        self.invoke([
+            "git", "-c", "user.name=Secret Scan Tests", "-c", "user.email=secret-scan@example.invalid",
+            "-c", "commit.gpgsign=false", *args,
+        ], check=True)
 
     def write(self, name: str, content: str) -> None:
         target = self.repo / name
@@ -91,11 +95,11 @@ class ScanHistoryReplayTests(unittest.TestCase):
 
     def commit(self, name: str, content: str) -> None:
         self.write(name, content)
+        self.commit_path(name)
+
+    def commit_path(self, name: str) -> None:
         self.git("add", "--", name)
-        self.git(
-            "-c", "user.name=Secret Scan Tests", "-c", "user.email=secret-scan@example.invalid",
-            "-c", "commit.gpgsign=false", "commit", "-m", f"Add {name}",
-        )
+        self.git("commit", "-m", f"Add {name}")
 
     def commit_planted_value(self, name: str = "settings.txt", suffix: str = "") -> None:
         parts = ("ghp_", *secret_scope.PLANTED_VALUE_CHUNKS, "4Ht8")
@@ -117,9 +121,9 @@ class ScanHistoryReplayTests(unittest.TestCase):
     def assert_exit(self, result: subprocess.CompletedProcess[str], expected: int) -> None:
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
 
-    def assert_detected(self, result: subprocess.CompletedProcess[str]) -> None:
+    def assert_detected(self, result: subprocess.CompletedProcess[str], count: int = 1) -> None:
         self.assert_exit(result, 1)
-        self.assertIn("leaks found: 1", result.stderr)
+        self.assertRegex(result.stderr, rf"(?m)\bleaks found: {count}$")
 
     def test_inline_allow_cannot_hide_a_finding(self) -> None:
         self.commit_planted_value(suffix=" # gitleaks:allow")
@@ -146,6 +150,34 @@ class ScanHistoryReplayTests(unittest.TestCase):
         self.assert_detected(self.old_scan())
         self.assert_exit(self.old_scan("--log-opts=--text"), 0)
         self.assert_detected(self.fixed_scan())
+
+    def test_type_change_is_scanned(self) -> None:
+        name = "settings.txt"
+        link = self.repo / name
+        try:
+            os.symlink("target", link)
+        except (NotImplementedError, OSError) as error:
+            reason = f"Cannot create a symlink in the test repository: {error}"
+            if os.environ.get("FAE_REQUIRE_GITLEAKS") == "1":
+                self.fail(reason)
+            self.skipTest(reason)
+        self.commit_path(name)
+        link.unlink()
+        self.commit_planted_value(name)
+        self.assert_exit(self.old_scan(ROUND_ONE_LOG_OPTS), 0)
+        self.assert_exit(self.old_scan(), 0)
+        self.assert_detected(self.fixed_scan())
+
+    def test_content_added_by_merge_is_scanned(self) -> None:
+        self.commit("README.md", "Clean main branch.\n")
+        self.git("switch", "-c", "side")
+        self.commit("side.txt", "Clean side branch.\n")
+        self.git("switch", "main")
+        self.git("merge", "--no-ff", "--no-commit", "side")
+        self.commit_planted_value()
+        self.assert_exit(self.old_scan(ROUND_ONE_LOG_OPTS), 0)
+        self.assert_exit(self.old_scan(), 0)
+        self.assert_detected(self.fixed_scan(), count=2)
 
     def planted_fingerprint(self) -> str:
         self.commit_planted_value()
