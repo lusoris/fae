@@ -1,0 +1,18 @@
+[
+  {
+    "path": "tools/fs25_census/census.py",
+    "rules": ["use-defused-xml"],
+    "reason": "The census rejects DTDs before parsing and feeds each size-checked XML file once to ElementTree. The Python 3.10 XML security notes describe its external entity refusal and Expat's expansion protections.",
+    "category": "D",
+    "entered": "2026-12-03",
+    "expires": "2027-04-02"
+  },
+  {
+    "path": "tools/pr_body/check.py",
+    "rules": ["regex_dos"],
+    "reason": "The test test_html_block_7_near_misses_at_body_limit checks that near misses at the maximum body size finish in under 0.25 seconds.",
+    "category": "D",
+    "entered": "2026-12-03",
+    "expires": "2027-04-02"
+  }
+]

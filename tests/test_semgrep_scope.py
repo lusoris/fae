@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Check each Semgrep file exclusion against its exact path, lifetime and findings."""
 
+import contextlib
 import datetime as dt
+import io
 import json
 import os
 import pathlib
@@ -11,7 +13,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from typing import NoReturn
+from typing import Callable, NoReturn
 from unittest import mock
 
 import tool_loader
@@ -22,6 +24,7 @@ FIXTURE_ENV = {key: value for key, value in os.environ.items() if not key.starts
 FIXTURE_ENV.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 EXCEPTIONS = ROOT / ".config" / "semgrep" / "exceptions.json"
+INLINE_EXCEPTIONS = ROOT / ".config" / "semgrep" / "inline-exceptions.json"
 INTERVALS = {"B": 3, "C": 10, "D": 120}
 FIELDS = ("path", "rules", "reason", "category", "entered", "expires")
 MAX_EXCEPTIONS = scan.MAX_EXCEPTIONS
@@ -171,8 +174,40 @@ class SemgrepScopeTests(unittest.TestCase):
 
     def test_repository_exceptions_have_valid_scope(self) -> None:
         """Every configured exception names one tracked file and is currently valid."""
-        entries = json.loads(EXCEPTIONS.read_text(encoding="utf-8"))
-        self.assertEqual(scope_faults(entries, dt.date.today(), tracked_paths()), [])
+        today = dt.date.today()
+        tracked = tracked_paths()
+        # There are two repository exception lists.
+        for manifest in (EXCEPTIONS, INLINE_EXCEPTIONS):
+            with self.subTest(manifest=manifest.name):
+                entries = json.loads(manifest.read_text(encoding="utf-8"))
+                self.assertEqual(scope_faults(entries, today, tracked), [])
+
+    def test_inline_exceptions_require_both_path_and_rule(self) -> None:
+        """Only findings with an exact listed path and rule can be suppressed."""
+        allowed = {"path": PLANTED_PATH, "check_id": PLANTED_RULE}
+        other_path = dict(allowed, path="p.py")
+        other_rule = dict(allowed, check_id="eval-detected")
+        entries = [valid_entry()]
+        self.assertEqual(scan.unlisted_inline_findings([allowed], entries), [])
+        self.assertEqual(
+            scan.unlisted_inline_findings([allowed, other_path, other_rule], entries),
+            [other_path, other_rule],
+        )
+        self.assertEqual(scan.unlisted_inline_findings([], entries), [])
+
+    def test_inline_exceptions_reject_malformed_lists(self) -> None:
+        """A malformed list fails even when the report has no findings."""
+        cases = (
+            {}, "", [{"path": 1}], ["p.py"], [{"path": "p.py"}],
+            [{"path": "p.py", "rules": "eval-detected"}], [{"path": "p.py", "rules": [1]}],
+        )
+        # There are seven malformed inline exception lists.
+        for entries in cases:
+            with self.subTest(entries=entries):
+                with self.assertRaisesRegex(ValueError, "exceptions:"):
+                    scan.unlisted_inline_findings([], entries)
+        with self.assertRaisesRegex(ValueError, f"at most {MAX_EXCEPTIONS} entries"):
+            scan.unlisted_inline_findings([], [valid_entry()] * (MAX_EXCEPTIONS + 1))
 
     def test_missing_and_empty_fields_are_refused(self) -> None:
         """Every missing or empty field produces an exact diagnostic."""
@@ -358,6 +393,60 @@ class SemgrepScopeTests(unittest.TestCase):
         self.assertFalse(scan.scanned_checkout({"paths": {"scanned": "tools/semgrep_scan/scan.py"}}))
         self.assertTrue(scan.scanned_checkout({"paths": {"scanned": ["p.py", "tools/semgrep_scan/scan.py"]}}))
 
+    def test_checkout_refuses_unlisted_inline_findings(self) -> None:
+        """A clean primary run fails when the second scan finds an unlisted suppression."""
+        finding = {"path": "p.py", "start": {"line": 2}, "check_id": "eval-detected"}
+        output = io.StringIO()
+        run = self.checkout_run([finding])
+        with mock.patch.object(scan.subprocess, "run", side_effect=run), contextlib.redirect_stdout(output):
+            self.assertEqual(scan.scan_checkout(pathlib.Path("rules"), [], []), 1)
+        self.assertEqual(output.getvalue(), "::error::p.py:2: unlisted inline suppression for eval-detected\n")
+
+    def test_checkout_refuses_incomplete_reports(self) -> None:
+        """Either scan can fail the checkout if its report shows an incomplete scan."""
+        errors = {"errors": [{"type": "Timeout"}]}
+        cases = (
+            (False, errors, "primary.json must have an empty errors list"),
+            (True, errors, "inline.json must have an empty errors list"),
+            (True, {"paths": {"scanned": []}}, "inline.json must list"),
+            (True, {"results": None}, "inline.json findings do not match"),
+        )
+        # There are four invalid report cases.
+        for inline, fields, message in cases:
+            reports = {inline: fields}
+            run = self.checkout_run([], reports)
+            with self.subTest(message=message), mock.patch.object(scan.subprocess, "run", side_effect=run):
+                with self.assertRaisesRegex(ValueError, message):
+                    scan.scan_checkout(pathlib.Path("rules"), [], [])
+
+    def checkout_run(
+        self, inline_findings: list[dict], reports: dict[bool, dict] | None = None,
+    ) -> Callable[..., subprocess.CompletedProcess[bytes]]:
+        """Stub Git and Semgrep while writing reports through the scanner's output path."""
+        overrides = reports or {}
+
+        def run(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+            if command[0] == "git":
+                return subprocess.CompletedProcess(command, 0, stdout=os.fsencode(scan.SCAN_PATH) + b"\0")
+            inline = "--disable-nosem" in command
+            results = inline_findings if inline else []
+            report = {
+                "paths": {"scanned": [scan.SCAN_PATH]},
+                "errors": [],
+                "results": results,
+                **overrides.get(inline, {}),
+            }
+            # The stub checks at most len(command) arguments for the JSON output path.
+            output = next(arg.split("=", 1)[1] for arg in command if arg.startswith("--json-output="))
+            pathlib.Path(output).write_text(json.dumps(report), encoding="utf-8")
+            return subprocess.CompletedProcess(command, int(bool(results)))
+
+        return run
+
+    def test_base_command_disables_target_size_limit(self) -> None:
+        """The base command includes targets above Semgrep's default size limit."""
+        self.assertIn("--max-target-bytes=0", scan.base_argv("semgrep", pathlib.Path("rules")))
+
     def test_live_scan_report_refuses_an_ignored_checkout(self) -> None:
         """A tracked ignore file suppresses a planted finding and leaves no scanned paths."""
         semgrep, rules_dir = self.live_semgrep()
@@ -377,19 +466,62 @@ class SemgrepScopeTests(unittest.TestCase):
 
     def test_rules_still_flag_each_excluded_file(self) -> None:
         """Run the pinned configs on the exceptions and require exactly their documented rule IDs."""
+        self.check_exception_findings(EXCEPTIONS)
+
+    def test_rules_still_flag_each_inline_exception(self) -> None:
+        """Every listed rule still finds the target and is suppressed by its comment."""
+        self.check_exception_findings(INLINE_EXCEPTIONS)
+
+    def check_exception_findings(self, manifest: pathlib.Path) -> None:
+        """Compare live findings with the manifest and verify any inline suppressions."""
         semgrep, rules_dir = self.live_semgrep()
-        entries = json.loads(EXCEPTIONS.read_text(encoding="utf-8"))
+        entries = json.loads(manifest.read_text(encoding="utf-8"))
         self.assertEqual(scope_faults(entries, dt.date.today(), tracked_paths()), [])
         if not entries:
             return
-        command = [*scan.base_argv(semgrep, rules_dir), "--json", "--"]
+        command = [*scan.base_argv(semgrep, rules_dir), "--json"]
         # The validated list contains at most MAX_EXCEPTIONS exact paths.
-        command.extend(entry["path"] for entry in entries)
-        found = self.run_semgrep(command, ROOT)
+        targets = ["--", *(entry["path"] for entry in entries)]
+        if manifest == INLINE_EXCEPTIONS:
+            with_suppressions = findings_by_path(self.run_semgrep([*command, *targets], ROOT))
+            command.append("--disable-nosem")
+        else:
+            with_suppressions = {}
+        found = findings_by_path(self.run_semgrep([*command, *targets], ROOT))
         # The validated list contains at most MAX_EXCEPTIONS paths.
         for entry in entries:
             path = entry["path"]
-            self.assertEqual(rules_fault(path, set(entry["rules"]), found.get(path, set())), [])
+            with self.subTest(path=path):
+                rules = set(entry["rules"])
+                self.assertEqual(rules_fault(path, rules, found.get(path, set())), [])
+                self.assertEqual(rules & with_suppressions.get(path, set()), set())
+
+    def test_live_scan_detects_unlisted_inline_suppressions(self) -> None:
+        """A second scan reveals findings suppressed on the same or previous line."""
+        semgrep, rules_dir = self.live_semgrep()
+        command = [*scan.base_argv(semgrep, rules_dir), "--json"]
+        cases = ("eval(input())  # nosemgrep\n", "# nosemgrep\neval(input())\n")
+        # There are two placements for the suppression comment.
+        for source in cases:
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as temp:
+                root = pathlib.Path(temp)
+                (root / "p.py").write_text(source, encoding="utf-8")
+                stage_fixture(root, ["p.py"])
+                self.assertEqual(self.run_semgrep(command, root), [])
+                findings = self.run_semgrep([*command, "--disable-nosem"], root)
+                self.assertEqual(findings_by_path(findings), {"p.py": {"eval-detected"}})
+                self.assertEqual(scan.unlisted_inline_findings(findings, []), findings)
+
+    def test_live_scan_finds_a_large_tracked_file(self) -> None:
+        """The normal scan reports findings from a tracked file over 1,000,000 bytes."""
+        semgrep, rules_dir = self.live_semgrep()
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            source = "eval(input())\n" + ("#" + "x" * 100 + "\n") * 10_000
+            (root / "big.py").write_text(source, encoding="utf-8")
+            stage_fixture(root, ["big.py"])
+            command = [*scan.base_argv(semgrep, rules_dir), "--json"]
+            self.assertEqual(findings_by_path(self.run_semgrep(command, root)), {"big.py": {"eval-detected"}})
 
     def test_scan_excludes_only_the_exact_path(self) -> None:
         """Keep the other flagged file when excluding either copy of p.py."""
@@ -407,7 +539,7 @@ class SemgrepScopeTests(unittest.TestCase):
                     command = [
                         *scan.base_argv(semgrep, rules_dir), *scan.exclude_args([{"path": excluded}]), "--json",
                     ]
-                    self.assertEqual(set(self.run_semgrep(command, root)), {remaining})
+                    self.assertEqual(set(findings_by_path(self.run_semgrep(command, root))), {remaining})
 
     def semgrep_rules_dir(self) -> pathlib.Path:
         """Require both pinned directories when a rules path is configured."""
@@ -437,14 +569,14 @@ class SemgrepScopeTests(unittest.TestCase):
         except FileNotFoundError:
             self.missing_semgrep("Semgrep executable or its interpreter is missing")
 
-    def run_semgrep(self, command: list[str], cwd: pathlib.Path) -> dict[str, set[str]]:
-        """Check scanner status and report consistency before grouping findings."""
+    def run_semgrep(self, command: list[str], cwd: pathlib.Path) -> list[dict]:
+        """Check scanner status and report consistency before returning findings."""
         completed = self.run_scanner(command, cwd)
         self.assertIn(completed.returncode, (0, 1), completed.stderr)
         report = json.loads(completed.stdout)
         self.assertEqual(report["errors"], [])
         self.assertEqual(completed.returncode, int(bool(report["results"])))
-        return findings_by_path(report["results"])
+        return report["results"]
 
     def missing_semgrep(self, reason: str) -> NoReturn:
         """Require the scanner in CI and give a skip reason on an incomplete local setup."""
