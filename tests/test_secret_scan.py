@@ -433,6 +433,22 @@ class ScanHistoryReplayTests(unittest.TestCase):
         self.commit("README.md", "Clean history.\n")
         self.assert_exit(self.run_script(), 0)
 
+    def test_inherited_path_allowlist_skips_root_policy(self) -> None:
+        """Pin a known limit of the inherited defaults so a Gitleaks upgrade that scans this path fails here."""
+        policy = (self.repo / ".gitleaks.toml").read_text(encoding="utf-8")
+        self.commit_path(".gitleaks.toml")
+        self.commit_planted_value(".gitleaks.toml", prefix=policy + "\n# ")
+        self.assert_exit(self.run_script(), 0)
+
+    def test_inherited_path_allowlist_leaves_notes_in_scope(self) -> None:
+        """Require the script to reject the same comment in notes.txt and Gitleaks to report github-pat."""
+        self.commit_planted_value("notes.txt", prefix="# ")
+        self.assert_detected(self.run_script())
+        self.assert_detected(self.fixed_scan("--report-format", "json", "--report-path", "report.json"))
+        findings = json.loads((self.repo / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(findings), 1)
+        self.assertEqual((findings[0]["RuleID"], findings[0]["File"]), ("github-pat", "notes.txt"))
+
     def test_script_detects_a_finding_in_historical_root_config(self) -> None:
         """With a fixture rule, an external config copy exposes the token in the root config on another ref."""
         config_name = ".gitleaks.toml"

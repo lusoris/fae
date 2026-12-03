@@ -6,6 +6,23 @@
 Use .gitleaks.toml for finding exemptions.
 The scan walks every local ref and HEAD.
 The scan excludes commits reached through submodule gitlinks and files inside archives.
+
+The repository policy extends the Gitleaks 8.30.1 defaults, whose global allow-lists are appended in
+config/config.go:487. The global path allow-list in config/gitleaks.toml:22–50 skips every matching path
+before rule checks in detect/detect.go:302–304. A secret in a matching path passes this scan. This includes
+any path containing gitleaks.toml, including the root .gitleaks.toml. The other patterns cover selected image
+and font extensions, Word and Excel documents, and the pdf, bin, socket, vsidx, v2, suo, wsuo, pdb, exe, and
+gltf extensions. These extension patterns ignore case. The dll alternative requires one character between
+the extension dot and dll. Go matches include paths ending in go.mod, go.sum, go.work, or go.work.sum,
+plus vendor/modules.txt and vendor trees for github.com,
+golang.org/x, google.golang.org, gopkg.in, istio.io, k8s.io, and sigs.k8s.io. The defaults also cover Gradle
+and Maven wrapper scripts, Gradle lockfiles and verification-metadata.xml paths, and MavenWrapperDownloader.java
+under .mvn/wrapper. JavaScript matches include node_modules and bower_components trees, Deno, npm, pnpm,
+and Yarn lockfiles, javascript.json, and selected Angular, Bootstrap, jQuery, jQuery UI, Plotly, and Swagger UI
+scripts and source maps. Python matches include Pipfile.lock, poetry.lock, library trees under env, venv,
+and virtualenv, versioned Python 2 and 3 library trees, and versioned .dist-info metadata paths. Ruby matches
+include vendor/bundle and vendor/ruby trees and .gem files. The list also covers paths containing Database
+followed by one character and refactorlog, and paths ending in a .git component.
 """
 
 import os
