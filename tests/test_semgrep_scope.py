@@ -9,7 +9,9 @@ import pathlib
 import re
 import shutil
 import subprocess
+import tempfile
 import unittest
+from typing import NoReturn
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -148,6 +150,20 @@ def valid_entry() -> dict:
     }
 
 
+def semgrep_rule_configs() -> list[pathlib.Path]:
+    """Return both rule directories from the configured path or report what is missing."""
+    configured = os.getenv("FAE_SEMGREP_RULES")
+    if not configured:
+        raise ValueError("Set FAE_SEMGREP_RULES to the pinned Semgrep rules directory")
+    rules_dir = pathlib.Path(configured)
+    # RULE_DIRS contains the two pinned config directories.
+    configs = [rules_dir / directory for directory in RULE_DIRS]
+    # There are two config directories to check.
+    if not all(config.is_dir() for config in configs):
+        raise ValueError("FAE_SEMGREP_RULES must contain the python and yaml/github-actions directories")
+    return configs
+
+
 class SemgrepScopeTests(unittest.TestCase):
     """Check live exceptions and exercise malformed, stale and boundary cases."""
 
@@ -239,9 +255,41 @@ class SemgrepScopeTests(unittest.TestCase):
                 findings_by_path([first] * 4)
         self.assertEqual(str(error.exception), "Semgrep report exceeds 3 findings")
 
+    def test_rule_configs_use_the_configured_path(self) -> None:
+        """Return both rule directories under the explicit root in scan order."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            python_rules = root / "python"
+            actions_rules = root / "yaml" / "github-actions"
+            python_rules.mkdir()
+            actions_rules.mkdir(parents=True)
+            setting = {"FAE_SEMGREP_RULES": temp}
+            with mock.patch.object(os.environ, "get", setting.get):
+                self.assertEqual(semgrep_rule_configs(), [python_rules, actions_rules])
+
+    def test_rule_configs_reject_missing_setting_or_directories(self) -> None:
+        """Report an unset or empty setting and either missing rule directory exactly."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            python_only = root / "python-only"
+            actions_only = root / "actions-only"
+            (python_only / "python").mkdir(parents=True)
+            (actions_only / "yaml" / "github-actions").mkdir(parents=True)
+            setting_fault = "Set FAE_SEMGREP_RULES to the pinned Semgrep rules directory"
+            directory_fault = "FAE_SEMGREP_RULES must contain the python and yaml/github-actions directories"
+            cases = ((None, setting_fault), ("", setting_fault),
+                     (str(python_only), directory_fault), (str(actions_only), directory_fault))
+            # There are four invalid configuration cases.
+            for value, expected in cases:
+                setting = {} if value is None else {"FAE_SEMGREP_RULES": value}
+                with self.subTest(value=value), mock.patch.object(os.environ, "get", setting.get):
+                    with self.assertRaises(ValueError) as error:
+                        semgrep_rule_configs()
+                    self.assertEqual(str(error.exception), expected)
+
     def test_missing_scanner_is_only_optional_outside_ci(self) -> None:
         """A missing dependency raises a skip locally and fails explicitly in CI."""
-        reason = "Semgrep executable or pinned rule directories are missing"
+        reason = "Semgrep executable is missing"
         with mock.patch.dict(os.environ, {"FAE_REQUIRE_SEMGREP": "0"}):
             with self.assertRaises(unittest.SkipTest) as skipped:
                 self.missing_semgrep(reason)
@@ -254,11 +302,12 @@ class SemgrepScopeTests(unittest.TestCase):
     def test_rules_still_flag_each_excluded_file(self) -> None:
         """Run the pinned configs on the exceptions and require exactly their documented rule IDs."""
         semgrep = shutil.which("semgrep")
-        rules_dir = pathlib.Path(os.environ.get("FAE_SEMGREP_RULES", ROOT / ".tmp" / "lib" / "semgrep-rules"))
-        # RULE_DIRS contains the two pinned config directories.
-        configs = [rules_dir / directory for directory in RULE_DIRS]
-        if semgrep is None or not all(config.is_dir() for config in configs):
-            self.missing_semgrep("Semgrep executable or pinned rule directories are missing")
+        if semgrep is None:
+            self.missing_semgrep("Semgrep executable is missing")
+        try:
+            configs = semgrep_rule_configs()
+        except ValueError as error:
+            self.missing_semgrep(str(error))
         entries = json.loads(EXCEPTIONS.read_text(encoding="utf-8"))
         self.assertEqual(scope_faults(entries, dt.date.today(), tracked_paths()), [])
         if not entries:
@@ -281,7 +330,7 @@ class SemgrepScopeTests(unittest.TestCase):
             path = entry["path"]
             self.assertEqual(rules_fault(path, set(entry["rules"]), found.get(path, set())), [])
 
-    def missing_semgrep(self, reason: str) -> None:
+    def missing_semgrep(self, reason: str) -> NoReturn:
         """Require the scanner in CI and give a skip reason on an incomplete local setup."""
         if os.environ.get("FAE_REQUIRE_SEMGREP") == "1":
             self.fail(reason)

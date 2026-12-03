@@ -2863,6 +2863,35 @@ class VerticalTabHexEscapeAndScanner(unittest.TestCase):
         self.assertEqual(hit.group(0), prefix + ">")
         self.assertLess(hit_elapsed, 1.0)
 
+    def test_html_block_7_near_misses_at_body_limit(self) -> None:
+        """Reject attribute, whitespace and unterminated-tag near misses at the body byte limit."""
+        limit = pr_body.MAX_BODY_BYTES
+        first = 0
+        prefix = "<a"
+        attribute = ' b="c"'
+        suffix = "><"
+        repetitions, padding = divmod(limit - len(prefix) - len(suffix), len(attribute))
+        # A tab in every remaining byte maximises the expanded width of a tag opener.
+        cases = (
+            ("repeated attributes", prefix + attribute * repetitions + " " * padding + suffix),
+            ("whitespace", prefix + "\t" * (limit - len(prefix))),
+            ("unterminated tag", prefix + "x" * (limit - len(prefix))),
+        )
+        # There are three near-miss families.
+        for family, raw in cases:
+            with self.subTest(family=family):
+                self.assertEqual(len(raw.encode("ascii")), limit)
+                self.assertEqual(pr_body.check_r0_input(raw), ([raw], []))
+                # The block reader expands tabs to four-column stops before matching.
+                line = raw.expandtabs(4)
+                start = time.perf_counter()
+                match = pr_body.HTML_BLOCK_7_RE.match(line, first)
+                elapsed = time.perf_counter() - start
+                self.assertEqual(match, None)
+                # At the raw byte limit, the measured medians of 0.6 to 1.5 ms were over 100 times below this bound.
+                # A backtracking pattern takes seconds or longer at these lengths.
+                self.assertLess(elapsed, 0.25)
+
     def test_scanner_planted_ambiguous_escapes_negative(self) -> None:
         """Flag `r\"[\\v]\"`, `r\"[\\a]\"`, `\"[\\\\v]\"` and odd-backslash raw strings as `path:line`."""
         with tempfile.TemporaryDirectory() as tmp:
