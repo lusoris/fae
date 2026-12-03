@@ -1613,6 +1613,33 @@ class ScanWorkerSupportTests(unittest.TestCase):
 class ScanWorkerTests(unittest.TestCase):
     """Cover worker output, the launch and wait deadline, and group cleanup."""
 
+    def test_stop_scan_worker_rejects_reserved_group_ids(self) -> None:
+        """Reject groups zero and one before attempting to signal or wait."""
+        for pid in (0, 1):  # Bounded by the two reserved group IDs.
+            process = mock.Mock(pid=pid)
+            with self.subTest(pid=pid), mock.patch.object(os, "killpg") as kill_group:
+                with self.assertRaises(ValueError) as ctx:
+                    stop_scan_worker(process)
+                self.assertEqual(str(ctx.exception), f"invalid scan worker process group {pid}")
+                kill_group.assert_not_called()
+                process.wait.assert_not_called()
+
+    def test_stop_scan_worker_signals_group_two(self) -> None:
+        """Signal group two and wait for its leader within the cleanup bound."""
+        process = mock.Mock(pid=2)
+        with mock.patch.object(os, "killpg") as kill_group:
+            stop_scan_worker(process)
+        kill_group.assert_called_once_with(2, signal.SIGKILL)
+        process.wait.assert_called_once_with(timeout=WORKER_REAP_SECONDS)
+
+    def test_stop_scan_worker_waits_when_group_has_vanished(self) -> None:
+        """Wait for the leader within the cleanup bound even when the signal finds no group."""
+        process = mock.Mock(pid=2)
+        with mock.patch.object(os, "killpg", side_effect=ProcessLookupError) as kill_group:
+            stop_scan_worker(process)
+        kill_group.assert_called_once_with(2, signal.SIGKILL)
+        process.wait.assert_called_once_with(timeout=WORKER_REAP_SECONDS)
+
     @staticmethod
     def stub(code: str, *args: str) -> list[str]:
         """Run fixture source with the worker's isolated Python flags."""
@@ -1701,32 +1728,34 @@ class ScanWorkerTests(unittest.TestCase):
                     run_scan_worker(["fixture"])
                 self.assertEqual(str(ctx.exception), f"scan worker output changed size at {location}")
 
-    def test_worker_rejects_output_growth_after_parsing(self) -> None:
-        """One byte appended after a valid at-cap result parses still causes a size change error."""
+    def test_worker_rejects_output_resize_after_parsing(self) -> None:
+        """Reject one-byte growth or shrinkage after parsing a valid at-cap result."""
         payload = b'START "a.py"\n[[],[]]\n'
-        process = mock.Mock()
-        process.wait.return_value = 0
         parse = parse_scan_output
-        with tempfile.TemporaryFile() as output:
-            self.assertEqual(output.write(payload), len(payload))
-            output.flush()
+        for size in (len(payload) - 1, len(payload) + 1):  # Bounded by two one-byte resizes.
+            with self.subTest(size=size), tempfile.TemporaryFile(buffering=0) as output:
+                self.assertEqual(output.write(payload), len(payload))
+                process = mock.Mock()
+                process.wait.return_value = 0
 
-            def append_after_parse(data: bytes) -> tuple[list[str], list[str]]:
-                """Complete protocol parsing before adding a byte to the output file."""
-                result = parse(data)
-                self.assertEqual(os.write(output.fileno(), b"x"), 1)
-                return result
+                def resize_after_parse(data: bytes) -> tuple[list[str], list[str]]:
+                    """Parse the original bytes with the real parser before resizing the file."""
+                    result = parse(data)
+                    output.truncate(size)
+                    return result
 
-            with (
-                mock.patch.object(tempfile, "TemporaryFile", return_value=output),
-                mock.patch.object(subprocess, "Popen", return_value=process),
-                mock.patch.dict(globals(), {
-                    "parse_scan_output": append_after_parse, "MAX_WORKER_OUTPUT_BYTES": len(payload),
-                }),
-                self.assertRaises(AssertionError) as ctx,
-            ):
-                run_scan_worker(["fixture"])
-        self.assertEqual(str(ctx.exception), "scan worker output changed size at 'a.py'")
+                parser = mock.Mock(side_effect=resize_after_parse)
+                with (
+                    mock.patch.object(tempfile, "TemporaryFile", return_value=output),
+                    mock.patch.object(subprocess, "Popen", return_value=process),
+                    mock.patch.dict(globals(), {
+                        "parse_scan_output": parser, "MAX_WORKER_OUTPUT_BYTES": len(payload),
+                    }),
+                    self.assertRaises(AssertionError) as ctx,
+                ):
+                    run_scan_worker(["fixture"])
+                parser.assert_called_once_with(payload)
+                self.assertEqual(str(ctx.exception), "scan worker output changed size at 'a.py'")
 
     def test_worker_rejects_oversized_file_with_offset_at_a_valid_result(self) -> None:
         """The stat size rejects bytes hidden before a valid result at the shared offset."""
@@ -2334,10 +2363,20 @@ class ScanWorkerTests(unittest.TestCase):
 
     @staticmethod
     def git_fixture_environment() -> dict[str, str]:
-        """Strip inherited Git settings and disable global and system config for fixture setup."""
+        """Strip inherited Git settings, disable global and system config, and supply PATH if absent."""
         env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
         env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        env.setdefault("PATH", os.defpath)
         return env
+
+    def test_git_fixture_environment_preserves_or_defaults_path(self) -> None:
+        """Use os.defpath for an absent PATH and preserve an explicit PATH verbatim."""
+        parent = os.environ.copy()
+        parent.pop("PATH", None)
+        with mock.patch.object(os, "environ", parent):
+            self.assertEqual(self.git_fixture_environment()["PATH"], os.defpath)
+            parent["PATH"] = "/opt/git/bin"
+            self.assertEqual(self.git_fixture_environment()["PATH"], "/opt/git/bin")
 
     @staticmethod
     def run_fixture_git(
@@ -2363,9 +2402,7 @@ class ScanWorkerTests(unittest.TestCase):
         return json.loads(result.stdout)
 
     def test_tracked_python_paths_ignore_inherited_git_environment(self) -> None:
-        """Enumerate A despite inherited Git overrides and use the default path when PATH is absent."""
-        self.enterContext(mock.patch.object(os, "environ", os.environ.copy()))
-        os.environ.pop("PATH", None)
+        """Enumerate A despite inherited Git overrides or an environment containing only PATH."""
         env = self.git_fixture_environment()
         with tempfile.TemporaryDirectory() as tmp:
             a, b = pathlib.Path(tmp) / "a", pathlib.Path(tmp) / "b"
@@ -2389,12 +2426,10 @@ class ScanWorkerTests(unittest.TestCase):
                     mock.patch.dict(os.environ, {**env, **overrides}, clear=True),
                 ):
                     self.assertEqual(tracked_python_paths(a, time.monotonic() + SCAN_DEADLINE_SECONDS), ["a.py"])
-            self.assertEqual(self.list_fixture_paths(a, {"PATH": env.get("PATH", os.defpath)}), ["a.py"])
+            self.assertEqual(self.list_fixture_paths(a, {"PATH": env["PATH"]}), ["a.py"])
 
     def test_tracked_python_paths_ignore_malformed_user_config(self) -> None:
-        """Use the default path when PATH is absent and enumerate despite each malformed config."""
-        self.enterContext(mock.patch.object(os, "environ", os.environ.copy()))
-        os.environ.pop("PATH", None)
+        """Validate the malformed fixture configs and enumerate with each user config location set."""
         env = self.git_fixture_environment()
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
@@ -2409,7 +2444,7 @@ class ScanWorkerTests(unittest.TestCase):
             self.run_fixture_git(root, env, "add", "--force", "--", "a.py")
             cases = (("HOME", home), ("XDG_CONFIG_HOME", xdg), ("USERPROFILE", home))
             for setting, directory in cases:  # Bounded by three user config location variables.
-                parent = {"PATH": env.get("PATH", os.defpath), setting: str(directory)}
+                parent = {"PATH": env["PATH"], setting: str(directory)}
                 with self.subTest(setting=setting), mock.patch.dict(os.environ, parent, clear=True):
                     control = dict(os.environ)
                     if setting == "USERPROFILE" and os.name != "nt":
