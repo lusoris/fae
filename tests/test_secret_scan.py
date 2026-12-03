@@ -224,12 +224,16 @@ class ScanHistoryReplayTests(unittest.TestCase):
         self.assert_exit(self.old_scan(), 0)
         self.assert_detected(self.fixed_scan())
 
-    def test_content_added_by_merge_is_scanned(self) -> None:
+    def start_merge_with_side_branch(self) -> None:
+        """Start merging the side branch into main and leave the merge uncommitted."""
         self.commit("README.md", "Clean main branch.\n")
         self.git("switch", "-c", "side")
         self.commit("side.txt", "Clean side branch.\n")
         self.git("switch", "main")
         self.git("merge", "--no-ff", "--no-commit", "side")
+
+    def test_content_added_by_merge_is_scanned(self) -> None:
+        self.start_merge_with_side_branch()
         self.commit_planted_value()
         self.assert_exit(self.old_scan(ROUND_ONE_LOG_OPTS), 0)
         self.assert_exit(self.old_scan(), 0)
@@ -319,11 +323,7 @@ class ScanHistoryReplayTests(unittest.TestCase):
         self.assert_attributes_refused((attributes_commit, ".gitattributes", "filter"))
 
     def test_script_refuses_attributes_added_by_merge(self) -> None:
-        self.commit("README.md", "Clean main branch.\n")
-        self.git("switch", "-c", "side")
-        self.commit("side.txt", "Clean side branch.\n")
-        self.git("switch", "main")
-        self.git("merge", "--no-ff", "--no-commit", "side")
+        self.start_merge_with_side_branch()
         self.commit(".gitattributes", "* filter=lfs\n")
         self.assert_attributes_refused((self.head(), ".gitattributes", "filter"))
 
