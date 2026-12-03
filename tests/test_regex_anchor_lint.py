@@ -1817,21 +1817,23 @@ class ChildStatusTests(unittest.TestCase):
         self.assertEqual(str(ctx.exception), "fixture child capture deadline exceeded while reading stdout")
         reads.assert_called_once_with(stdout, 3, 0)
 
-    def test_fixture_capture_checks_deadline_before_reading_stderr(self) -> None:
-        """If stdout reaches EOF after expiry, stderr is never read."""
-        reads, stdout, _ = self.mock_fixture_capture_reads(("stdout", 2), SCAN_DEADLINE_SECONDS + 1)
+    def assert_capture_stops_before_stderr(
+        self, advance_at: tuple[str, int | None], new_time: float, *, stderr_payload: bytes = b"cd",
+    ) -> None:
+        """Expect the stderr deadline failure after the three stdout reads and no stderr read."""
+        reads, stdout, _ = self.mock_fixture_capture_reads(advance_at, new_time, stderr_payload=stderr_payload)
         with self.assertRaises(AssertionError) as ctx:
             capture_fixture_child(["fixture"])
         self.assertEqual(str(ctx.exception), "fixture child capture deadline exceeded while reading stderr")
         self.assertEqual(reads.call_args_list, [mock.call(stdout, 3, 0), mock.call(stdout, 2, 1), mock.call(stdout, 1, 2)])
 
+    def test_fixture_capture_checks_deadline_before_reading_stderr(self) -> None:
+        """If stdout reaches EOF after expiry, stderr is never read."""
+        self.assert_capture_stops_before_stderr(("stdout", 2), SCAN_DEADLINE_SECONDS + 1)
+
     def test_fixture_capture_checks_deadline_after_resolving_stderr_descriptor(self) -> None:
         """Reaching the deadline during descriptor lookup prevents even an empty stderr read."""
-        reads, stdout, _ = self.mock_fixture_capture_reads(("stderr", None), SCAN_DEADLINE_SECONDS, stderr_payload=b"")
-        with self.assertRaises(AssertionError) as ctx:
-            capture_fixture_child(["fixture"])
-        self.assertEqual(str(ctx.exception), "fixture child capture deadline exceeded while reading stderr")
-        self.assertEqual(reads.call_args_list, [mock.call(stdout, 3, 0), mock.call(stdout, 2, 1), mock.call(stdout, 1, 2)])
+        self.assert_capture_stops_before_stderr(("stderr", None), SCAN_DEADLINE_SECONDS, stderr_payload=b"")
 
     def test_fixture_capture_stops_stderr_reads_at_deadline(self) -> None:
         """An expired first short stderr read prevents a second stderr read."""
