@@ -292,7 +292,7 @@ class SemgrepScopeTests(unittest.TestCase):
     def test_checkout_validates_both_exception_lists_before_scanning(self) -> None:
         """A malformed or oversize list cannot change either scan."""
         cases = ({}, "", [{"path": 1}], ["p.py"], [{"path": "p.py"}])
-        with mock.patch.object(scan, "checkout_paths", return_value={PLANTED_PATH}):
+        with mock.patch.object(scan, "checkout_paths", return_value=({PLANTED_PATH}, [])):
             with mock.patch.object(scan, "run_semgrep") as runner:
                 # There are five malformed lists, each checked in both manifest placements.
                 for entries in cases:
@@ -400,7 +400,7 @@ class SemgrepScopeTests(unittest.TestCase):
             runtime = {"PATH": temp, "HOME": temp, "LANG": "C", "LC_ALL": "C", "TMPDIR": temp, "NO_COLOR": "1"}
             with mock.patch.dict(os.environ, dict(runtime, GIT_DIR="unwanted", FAE_EXTRA="unwanted")):
                 with mock.patch.object(scan.tree, "git_environment", return_value=FIXTURE_ENV):
-                    with mock.patch.object(scan, "checkout_paths", return_value={"p.py"}):
+                    with mock.patch.object(scan, "checkout_paths", return_value=({"p.py"}, [])):
                         with contextlib.redirect_stdout(io.StringIO()):
                             self.assertEqual(scan.scan_checkout(root, [], [], cwd=root), 0)
             expected = sorted([*runtime, "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"])
@@ -421,7 +421,7 @@ class SemgrepScopeTests(unittest.TestCase):
         output = io.StringIO()
         run = self.checkout_run([finding])
         with mock.patch.object(scan, "run_semgrep", side_effect=run), contextlib.redirect_stdout(output):
-            with mock.patch.object(scan, "checkout_paths", return_value={"p.py"}):
+            with mock.patch.object(scan, "checkout_paths", return_value=({"p.py"}, [])):
                 self.assertEqual(scan.scan_checkout(pathlib.Path("rules"), [], []), 1)
         self.assertEqual(output.getvalue(), "::error::p.py:2: unlisted inline suppression for eval-detected\n")
 
@@ -450,7 +450,7 @@ class SemgrepScopeTests(unittest.TestCase):
             (True, {"paths": {"scanned": None}}, "inline.json must list paths.scanned"),
             (True, {"results": None}, "inline.json findings do not match"),
         )
-        with mock.patch.object(scan, "checkout_paths", return_value={"p.py"}):
+        with mock.patch.object(scan, "checkout_paths", return_value=({"p.py"}, [])):
             # There are four invalid report cases.
             for inline, fields, message in cases:
                 run = self.checkout_run([], {inline: fields})
@@ -460,7 +460,7 @@ class SemgrepScopeTests(unittest.TestCase):
 
     def test_checkout_requires_coverage_in_each_report(self) -> None:
         """An otherwise clean scan fails if either report lacks a tracked path."""
-        with mock.patch.object(scan, "checkout_paths", return_value={"p.py"}):
+        with mock.patch.object(scan, "checkout_paths", return_value=({"p.py"}, [])):
             # Either the primary report or the inline report can omit the path.
             for inline in (False, True):
                 run = self.checkout_run([], {inline: {"paths": {"scanned": []}}})
@@ -523,10 +523,12 @@ class SemgrepScopeTests(unittest.TestCase):
             targets = ["clean", "omitted", "parse-error"]
             with mock.patch.object(scan, "run_semgrep", return_value=123), contextlib.redirect_stdout(output):
                 self.assertFalse(scan.scan_suffixless_python(root, targets, root, report_path, FIXTURE_ENV))
-        lines = [line for line in output.getvalue().splitlines() if "needs a suffix" in line]
+        lines = [line for line in output.getvalue().splitlines() if "failed the forced Python scan" in line]
         self.assertEqual(lines, [
-            "::error::Suffixless path 'omitted' needs a suffix, a recognised shebang or a reviewed entry in REVIEWED_SUFFIXLESS_TEXT",
-            "::error::Suffixless path 'parse-error' needs a suffix, a recognised shebang or a reviewed entry in REVIEWED_SUFFIXLESS_TEXT",
+            "::error::Suffixless path 'omitted' failed the forced Python scan. "
+            "Use a file suffix or add a reviewed entry in REVIEWED_SUFFIXLESS_TEXT.",
+            "::error::Suffixless path 'parse-error' failed the forced Python scan. "
+            "Use a file suffix or add a reviewed entry in REVIEWED_SUFFIXLESS_TEXT.",
         ])
 
     def test_checkout_refuses_a_worktree_symlink_at_a_reviewed_suffixless_path(self) -> None:
@@ -539,11 +541,83 @@ class SemgrepScopeTests(unittest.TestCase):
             stage_fixture(root, ["Makefile", "plain.py"])
             makefile.unlink()
             makefile.symlink_to("plain.py")
-            with mock.patch.object(scan.tree, "git_environment", return_value=FIXTURE_ENV):
+            with mock.patch.object(scan.tree, "git_environment", return_value=FIXTURE_ENV), mock.patch.object(
+                scan, "REVIEWED_SUFFIXLESS_TEXT", ("Makefile",),
+            ):
                 with mock.patch.object(scan, "run_semgrep", side_effect=self.checkout_run([])) as runner:
-                    with self.assertRaisesRegex(ValueError, r"'Makefile': expected a regular tracked file"):
+                    with self.assertRaisesRegex(ValueError, r"'Makefile': stale suffixless exemption"):
                         scan.scan_checkout(root, [], [], cwd=root)
                     runner.assert_not_called()
+
+    def test_checkout_refuses_missing_reviewed_index_entry(self) -> None:
+        """A tracked child cannot keep an exemption active for its parent directory."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            (root / "Makefile").mkdir()
+            (root / "Makefile/child.py").write_text("pass\n", encoding="utf-8")
+            stage_fixture(root, ["Makefile/child.py"])
+            with mock.patch.object(scan.tree, "git_environment", return_value=FIXTURE_ENV), mock.patch.object(
+                scan, "REVIEWED_SUFFIXLESS_TEXT", ("Makefile",),
+            ):
+                with self.assertRaisesRegex(ValueError, r"'Makefile': stale suffixless exemption"):
+                    scan.checkout_paths(root)
+
+    def test_checkout_checks_literal_python_consumers(self) -> None:
+        """Refuse an ordinary Python script suffix, a reviewed script and unsupported options."""
+        cases = (
+            ("python3 tools/check.txt", "'tools/check.txt' a .py suffix"),
+            ('"/usr/bin/python3.10" "${GITHUB_WORKSPACE}/tools/check.txt"', "'tools/check.txt' a .py suffix"),
+            ('python3 "$GITHUB_WORKSPACE/tools/check.txt"', "'tools/check.txt' a .py suffix"),
+            ("python3 " + "\\" + "\n    ./tools/check.txt", "'tools/check.txt' a .py suffix"),
+            ("python3 Makefile", "'Makefile' a .py suffix"),
+            ("python3 --unknown tools/x.py", "unsupported Python option '--unknown'"),
+            ("python3 -I -B tools/x.py", None),
+            ("python -IBOO -W ignore -X dev tools/check", None),
+            ('python3 -m tools/check.txt; python3 -c "tools/check.txt"; python3 - tools/check.txt', None),
+            ('python3 "$@"; python3 absent.txt', None),
+        )
+        workflow = ".github/workflows/check.yaml"
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            (root / workflow).parent.mkdir(parents=True)
+            (root / "tools").mkdir()
+            files = ("Makefile", "tools/check", "tools/check.txt", "tools/x.py")
+            # The fixture contains four script paths, including the reviewed Makefile.
+            for path in files:
+                (root / path).write_text("pass\n", encoding="utf-8")
+            (root / workflow).touch()
+            stage_fixture(root, [workflow, *files])
+            # The fixture matrix contains ten Python invocation cases.
+            for command, diagnostic in cases:
+                with self.subTest(command=command):
+                    (root / workflow).write_text(
+                        f"# python3 tools/check.txt\nrun: {command}\n", encoding="utf-8",
+                    )
+                    with mock.patch.object(scan.tree, "git_environment", return_value=FIXTURE_ENV), mock.patch.object(
+                        scan, "REVIEWED_SUFFIXLESS_TEXT", ("Makefile",),
+                    ):
+                        if diagnostic is None:
+                            self.assertEqual(scan.checkout_paths(root)[1], ["tools/check"])
+                        else:
+                            with self.assertRaises(ValueError) as fault:
+                                scan.checkout_paths(root)
+                            self.assertIn(f"{workflow}:2:", str(fault.exception))
+                            self.assertIn(diagnostic, str(fault.exception))
+
+    def test_checkout_refuses_executable_python_with_ordinary_suffix(self) -> None:
+        """An executable Python shebang requires coverage even without a tracked caller."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            script = root / "tools/run.txt"
+            script.parent.mkdir()
+            script.write_text("#!/usr/bin/env python3\npass\n", encoding="utf-8")
+            script.chmod(0o755)
+            stage_fixture(root, ["tools/run.txt"])
+            with mock.patch.object(scan.tree, "git_environment", return_value=FIXTURE_ENV), mock.patch.object(
+                scan, "REVIEWED_SUFFIXLESS_TEXT", (),
+            ):
+                with self.assertRaisesRegex(ValueError, r"tools/run\.txt:1: .* 'tools/run\.txt' a \.py suffix"):
+                    scan.checkout_paths(root)
 
     def test_unlisted_suffixless_targets_are_forced(self) -> None:
         """Exact path membership keeps an unlisted suffixless path in the Python pass."""
@@ -551,7 +625,8 @@ class SemgrepScopeTests(unittest.TestCase):
             root = pathlib.Path(temp)
             (root / "Makefile").write_text("all:\n", encoding="utf-8")
             (root / "check").write_text("pass\n", encoding="utf-8")
-            self.assertEqual(scan.suffixless_targets(root, {"Makefile", "check"}), ["check"])
+            with mock.patch.object(scan, "REVIEWED_SUFFIXLESS_TEXT", ("Makefile",)):
+                self.assertEqual(scan.suffixless_targets(root, {"Makefile", "check"}), ["check"])
 
     def test_live_checkout_scans_suffixless_python(self) -> None:
         """Find the pinned Python rule with or without an executable Python shebang."""
@@ -569,7 +644,9 @@ class SemgrepScopeTests(unittest.TestCase):
                         source.chmod(0o755)
                 stage_fixture(root, list(paths))
                 output = io.StringIO()
-                with mock.patch.object(scan.tree, "git_environment", return_value=FIXTURE_ENV):
+                with mock.patch.object(scan.tree, "git_environment", return_value=FIXTURE_ENV), mock.patch.object(
+                    scan, "REVIEWED_SUFFIXLESS_TEXT", (),
+                ):
                     with contextlib.redirect_stdout(output):
                         self.assertEqual(scan.scan_checkout(rules_dir, [], [], cwd=root), 1)
                 # Each case contains at most two fixture files.
@@ -585,11 +662,14 @@ class SemgrepScopeTests(unittest.TestCase):
             (root / path).write_text("This is an unreviewed text file.\n", encoding="utf-8")
             stage_fixture(root, [path])
             output = io.StringIO()
-            with mock.patch.object(scan.tree, "git_environment", return_value=FIXTURE_ENV):
+            with mock.patch.object(scan.tree, "git_environment", return_value=FIXTURE_ENV), mock.patch.object(
+                scan, "REVIEWED_SUFFIXLESS_TEXT", (),
+            ):
                 with contextlib.redirect_stdout(output):
                     self.assertEqual(scan.scan_checkout(rules_dir, [], [], cwd=root), 1)
             self.assertIn(
-                "::error::Suffixless path 'NOTES' needs a suffix, a recognised shebang or a reviewed entry in REVIEWED_SUFFIXLESS_TEXT",
+                "::error::Suffixless path 'NOTES' failed the forced Python scan. "
+                "Use a file suffix or add a reviewed entry in REVIEWED_SUFFIXLESS_TEXT.",
                 output.getvalue().splitlines(),
             )
 
@@ -653,7 +733,9 @@ class SemgrepScopeTests(unittest.TestCase):
             command = [*scan.base_argv(semgrep, rules_dir), "--json"]
             self.assertEqual(self.run_semgrep(command, root), [])
             output = io.StringIO()
-            with mock.patch.object(scan.tree, "git_environment", return_value=FIXTURE_ENV):
+            with mock.patch.object(scan.tree, "git_environment", return_value=FIXTURE_ENV), mock.patch.object(
+                scan, "REVIEWED_SUFFIXLESS_TEXT", (),
+            ):
                 with contextlib.redirect_stdout(output):
                     self.assertEqual(scan.scan_checkout(rules_dir, [], [], cwd=root), 1)
             self.assertIn("::error::Semgrep did not scan tracked path 'vendor/v.py'", output.getvalue())

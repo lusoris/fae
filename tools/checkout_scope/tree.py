@@ -5,15 +5,17 @@
 from __future__ import annotations
 
 import os
+import shlex
+import stat
 import subprocess
-from collections.abc import Mapping
-from pathlib import Path
+from collections.abc import Iterator, Mapping
+from pathlib import Path, PurePosixPath
 
 ATTRIBUTES = ("filter", "working-tree-encoding")
 ALLOWED_MODES = frozenset({"100644", "100755"})
-ALLOWED_VALUES = frozenset({"unspecified", "unset"})
 Entry = tuple[str, int, str]
-FilterValues = dict[tuple[str, str], str]
+AttributeValues = dict[tuple[str, str], str]
+SHELL_OPERATORS = "();<>|&"
 PYTHON_IMPORT_SETTINGS = frozenset({"PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE"})
 SCANNER_ENV_NAMES = (
     "PATH",  # Resolves the installed scanner and its helper executables.
@@ -59,38 +61,114 @@ def tracked_entries(cwd: Path, *, env: dict[str, str] | None = None) -> list[Ent
     return entries
 
 
-def filter_values(cwd: Path, paths: list[str], *, env: dict[str, str] | None = None) -> FilterValues:
-    """Return Git's filter and encoding values keyed by path and attribute."""
-    data = os.fsencode("\0".join(paths) + "\0") if paths else b""
+def read_attributes(cwd: Path, data: bytes, env: dict[str, str], *, cached: bool) -> AttributeValues:
+    """Read explicit filter and encoding attributes from one Git view."""
+    view = ["--cached"] if cached else []
     completed = subprocess.run(
-        ["git", "check-attr", "-z", "--stdin", "filter", "working-tree-encoding"],
-        cwd=cwd, input=data, env=git_environment() if env is None else env, capture_output=True, timeout=30, check=True,
+        ["git", "check-attr", "--all", "-z", "--stdin", *view],
+        cwd=cwd, input=data, env=env, capture_output=True, timeout=30, check=True,
     )
     fields = os.fsdecode(completed.stdout).split("\0")[:-1]
     # Git emits at most len(fields) // 3 triples of path, attribute and value.
-    return {(path, attribute): value for path, attribute, value in zip(fields[::3], fields[1::3], fields[2::3])}
+    return {
+        (path, attribute): value
+        for path, attribute, value in zip(fields[::3], fields[1::3], fields[2::3])
+        if attribute in ATTRIBUTES
+    }
 
 
-def entry_fault(mode: str, stage: int, path: str, values: FilterValues) -> str | None:
-    """Return the first unsupported index or attribute setting for this entry."""
-    if mode not in ALLOWED_MODES:
-        return f"unsupported Git mode {mode}"
-    if stage != 0:
-        return f"unsupported Git stage {stage}"
-    # ATTRIBUTES contains two Git attribute names.
-    for attribute in ATTRIBUTES:
-        value = values.get((path, attribute))
-        if value not in ALLOWED_VALUES:
-            return f"unsupported Git attribute {attribute}: {value!r}"
-    return None
+def unset_filter_configured(cwd: Path, env: dict[str, str]) -> bool:
+    """Check whether any Git config key defines a filter named unset."""
+    completed = subprocess.run(
+        ["git", "config", "--get-regexp", r"^filter\.unset\."], cwd=cwd, env=env,
+        capture_output=True, timeout=30, check=False,
+    )
+    if completed.returncode not in (0, 1):
+        completed.check_returncode()
+    return bool(completed.stdout)
 
 
-def tree_faults(entries: list[Entry], values: FilterValues) -> dict[str, str]:
-    """Return one fault per path with unsupported index or attribute settings."""
+def attribute_faults(cwd: Path, paths: list[str], *, env: dict[str, str] | None = None) -> dict[str, str]:
+    """Refuse checkout transformations and attribute disagreements between Git views."""
+    env = git_environment() if env is None else env
+    data = os.fsencode("\0".join(paths) + "\0") if paths else b""
+    indexed = read_attributes(cwd, data, env, cached=True)
+    working = read_attributes(cwd, data, env, cached=False)
+    # The index view contains at most two attributes per supplied path.
+    has_unset = any(attribute == "filter" and value == "unset" for (_, attribute), value in indexed.items())
+    allow_unset = not has_unset or not unset_filter_configured(cwd, env)
     faults = {}
+    # Each view contains at most two attributes per supplied path.
+    for path, attribute in sorted(indexed.keys() | working.keys()):
+        key = (path, attribute)
+        index_value, working_value = indexed.get(key), working.get(key)
+        if index_value != working_value:
+            index_label = repr(index_value) if index_value is not None else "absent"
+            working_label = repr(working_value) if working_value is not None else "absent"
+            fault = f"Git attribute {attribute} differs: index {index_label}, working tree {working_label}"
+        elif attribute == "filter" and index_value == "unset" and allow_unset:
+            continue
+        else:
+            fault = f"unsupported Git attribute {attribute}: {index_value!r}"
+        faults[path] = f"{faults[path]} | {fault}" if path in faults else fault
+    return faults
+
+
+def tree_faults(entries: list[Entry], attributes: dict[str, str]) -> dict[str, str]:
+    """Combine index and attribute faults, prioritizing unsupported index entries."""
+    faults: dict[str, str] = {}
     # The index has at most len(entries) entries, including conflict stages.
     for mode, stage, path in entries:
-        fault = entry_fault(mode, stage, path, values)
-        if fault is not None:
-            faults.setdefault(path, fault)
-    return faults
+        if mode not in ALLOWED_MODES:
+            faults.setdefault(path, f"unsupported Git mode {mode}")
+        elif stage != 0:
+            faults.setdefault(path, f"unsupported Git stage {stage}")
+    return attributes | faults
+
+
+def consumer_lines(cwd: Path, tracked: set[str]) -> Iterator[tuple[str, int, str]]:
+    """Yield tracked consumer lines with continuations joined and full-line comments skipped."""
+    # The Git index supplies len(tracked) candidate paths.
+    for path in sorted(tracked):
+        relative = PurePosixPath(path)
+        workflow = relative.parent == PurePosixPath(".github/workflows") and relative.suffix in (".yml", ".yaml")
+        if not (workflow or path in ("Makefile", "lefthook.yml") or relative.suffix == ".sh"):
+            continue
+        source = cwd / path
+        if not stat.S_ISREG(source.lstat().st_mode):
+            raise ValueError(f"{path}: expected a tracked regular consumer file")
+        lines = source.read_text(encoding="utf-8", errors="surrogateescape").split("\n")
+        start = 1
+        pending: list[str] = []
+        # A consumer supplies len(lines) physical lines.
+        for number, line in enumerate(lines, start=1):
+            if line.lstrip().startswith("#"):
+                continue
+            if not pending:
+                start = number
+            trailing_backslashes = len(line) - len(line.rstrip("\\"))
+            if trailing_backslashes % 2:
+                pending.append(line[:-1])
+                continue
+            pending.append(line)
+            yield path, start, "".join(pending)
+            pending.clear()
+        if pending:
+            yield path, start, "".join(pending)
+
+
+def shell_words(line: str) -> list[str]:
+    """Read shell-like words and operators without evaluating expansions."""
+    lexer = shlex.shlex(line, posix=True, punctuation_chars=SHELL_OPERATORS)
+    lexer.whitespace_split = True
+    words = []
+    # Each token consumes at least one of the len(line) input characters.
+    for _ in range(len(line)):
+        try:
+            word = lexer.get_token()
+        except ValueError:
+            break
+        if word is None:
+            break
+        words.append(word)
+    return words

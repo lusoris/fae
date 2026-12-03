@@ -40,7 +40,6 @@ class CheckoutScopeTests(unittest.TestCase):
 
     def test_mode_and_stage_allow_lists(self) -> None:
         """The two regular modes at stage zero are the only allowed entries."""
-        values = {("p", "filter"): "unspecified", ("p", "working-tree-encoding"): "unset"}
         cases = (
             ("100644", 0, None), ("100755", 0, None), ("100664", 0, "mode 100664"),
             ("120000", 0, "mode 120000"), ("160000", 0, "mode 160000"),
@@ -49,7 +48,7 @@ class CheckoutScopeTests(unittest.TestCase):
         # The matrix contains eight mode and stage combinations.
         for mode, stage, diagnostic in cases:
             with self.subTest(mode=mode, stage=stage):
-                faults = tree.tree_faults([(mode, stage, "p")], values)
+                faults = tree.tree_faults([(mode, stage, "p")], {})
                 if diagnostic is None:
                     self.assertEqual(faults, {})
                 else:
@@ -57,19 +56,47 @@ class CheckoutScopeTests(unittest.TestCase):
                     self.assertIn(diagnostic, faults["p"])
 
     def test_attribute_value_allow_lists(self) -> None:
-        """Unset and unspecified attributes are allowed for filters and encodings."""
-        defaults = {("p", "filter"): "unset", ("p", "working-tree-encoding"): "unspecified"}
-        # There are two checked attributes.
-        for attribute in ("filter", "working-tree-encoding"):
-            # There are five checked attribute values.
-            for value in ("unset", "unspecified", "set", "lfs", "UTF-16LE"):
-                with self.subTest(attribute=attribute, value=value):
-                    values = defaults | {("p", attribute): value}
-                    faults = tree.tree_faults([("100644", 0, "p")], values)
-                    expected = {} if value in ("unset", "unspecified") else {
-                        "p": f"unsupported Git attribute {attribute}: {value!r}",
-                    }
-                    self.assertEqual(faults, expected)
+        """Only absent attributes and an unconfigured unset filter are accepted."""
+        cases = (
+            ("", None), ("-filter", None), ("filter=unset", None),
+            ("filter=unspecified", "unsupported Git attribute filter: 'unspecified'"),
+            ("working-tree-encoding=unset", "unsupported Git attribute working-tree-encoding: 'unset'"),
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            git(root, "init", "-q", "--template=")
+            (root / "p.py").write_text("pass\n", encoding="utf-8")
+            git(root, "add", "--", "p.py")
+            attrs = root / ".gitattributes"
+            # The fixture matrix contains five attribute cases.
+            for rule, diagnostic in cases:
+                with self.subTest(rule=rule):
+                    attrs.write_text(f"p.py {rule}\n" if rule else "", encoding="utf-8")
+                    git(root, "add", "--", ".gitattributes")
+                    self.assertEqual(self.live_faults(root), {"p.py": diagnostic} if diagnostic else {})
+            attrs.write_text("p.py filter=unset\n", encoding="utf-8")
+            git(root, "add", "--", ".gitattributes")
+            git(root, "config", "filter.unset.clean", "cat")
+            self.assertEqual(self.live_faults(root), {"p.py": "unsupported Git attribute filter: 'unset'"})
+
+    def test_attributes_must_agree_in_index_and_worktree(self) -> None:
+        """Refuse an attribute visible in only one Git view and name both values."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            git(root, "init", "-q", "--template=")
+            attrs = root / ".gitattributes"
+            attrs.write_text("", encoding="utf-8")
+            (root / "p.py").write_text("pass\n", encoding="utf-8")
+            git(root, "add", "--", ".gitattributes", "p.py")
+            attrs.write_text("p.py -filter\n", encoding="utf-8")
+            self.assertEqual(self.live_faults(root), {
+                "p.py": "Git attribute filter differs: index absent, working tree 'unset'",
+            })
+            git(root, "add", "--", ".gitattributes")
+            attrs.write_text("", encoding="utf-8")
+            self.assertEqual(self.live_faults(root), {
+                "p.py": "Git attribute filter differs: index 'unset', working tree absent",
+            })
 
     def test_multiple_faults_for_one_path_are_reported_once(self) -> None:
         """Conflicting entries produce one diagnostic for the path."""
@@ -86,9 +113,9 @@ class CheckoutScopeTests(unittest.TestCase):
             git(root, "add", "--", name)
             with mock.patch.object(tree, "git_environment", return_value=FIXTURE_ENV):
                 entries = tree.tracked_entries(root)
-                values = tree.filter_values(root, [name])
+                values = tree.attribute_faults(root, [name])
             self.assertEqual(entries, [("100644", 0, name)])
-            self.assertEqual(values, {(name, "filter"): "unspecified", (name, "working-tree-encoding"): "unspecified"})
+            self.assertEqual(values, {})
             self.assertEqual(tree.tree_faults(entries, values), {})
 
     def test_explicit_git_environment_is_used_by_both_readers(self) -> None:
@@ -102,11 +129,11 @@ class CheckoutScopeTests(unittest.TestCase):
             with mock.patch.object(tree, "git_environment", side_effect=AssertionError("fixture environment ignored")):
                 with mock.patch.object(tree.subprocess, "run", wraps=subprocess.run) as run:
                     entries = tree.tracked_entries(root, env=FIXTURE_ENV)
-                    values = tree.filter_values(root, [".gitattributes", "source.py"], env=FIXTURE_ENV)
+                    values = tree.attribute_faults(root, [".gitattributes", "source.py"], env=FIXTURE_ENV)
             self.assertEqual(entries, [("100644", 0, ".gitattributes"), ("100644", 0, "source.py")])
             self.assertEqual(tree.tree_faults(entries, values), {"source.py": "unsupported Git attribute filter: 'lfs'"})
-            self.assertEqual(run.call_count, 2)
-            # Each of the two readers runs Git once.
+            self.assertEqual(run.call_count, 3)
+            # Git runs once for the entries and once per attribute view.
             for call in run.call_args_list:
                 self.assertIs(call.kwargs["env"], FIXTURE_ENV)
 
@@ -151,4 +178,4 @@ class CheckoutScopeTests(unittest.TestCase):
             entries = tree.tracked_entries(cwd)
             # The comprehension visits at most len(entries) index entries.
             paths = [path for _, _, path in entries]
-            return tree.tree_faults(entries, tree.filter_values(cwd, paths))
+            return tree.tree_faults(entries, tree.attribute_faults(cwd, paths))

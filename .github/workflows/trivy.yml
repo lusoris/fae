@@ -78,7 +78,7 @@ jobs:
           tar --no-same-owner -xzf "${work_dir}/${archive}" \
             -C "${bin_dir}" trivy
           chmod 0755 "${bin_dir}/trivy"
-          "${bin_dir}/trivy" --version
+          env -i PATH=/usr/bin:/bin HOME="$HOME" "${bin_dir}/trivy" --version
           printf '%s\n' "${bin_dir}" >> "${GITHUB_PATH}"
 
       - name: Check Trivy scan scope
@@ -133,9 +133,12 @@ jobs:
           cp README.md tests/settings.py
           # Include a binary at the path of the checkout's only binary exemption.
           printf '\000\001\002\003\004\005\006\007\010\011\012\013' > handoff/registries/research.sqlite3
-          python3 -I -B - <<'PY'
+          status=0
+          python3 -I -B - "${GITHUB_WORKSPACE}" > "$report" 2>&1 <<'PY' || status=$?
           import os
+          import runpy
           import subprocess
+          import sys
 
           # The comprehension visits len(os.environ) inherited variables.
           env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
@@ -147,9 +150,9 @@ jobs:
           # Each fixture runs exactly three Git commands.
           for args in (["init", "-q", "--template="], ["add", "--", "."], ["commit", "-qm", "Plant Trivy fixture"]):
               subprocess.run([*git, *args], env=env, check=True, timeout=30)
+          scan = runpy.run_path(os.path.join(sys.argv[1], "tools/trivy_scan/scan.py"))
+          raise SystemExit(scan["main"](git_env=env))
           PY
-          status=0
-          python3 -I -B "${GITHUB_WORKSPACE}/tools/trivy_scan/scan.py" > "$report" 2>&1 || status=$?
           if [[ "$status" != 1 ]]; then
             echo "::error::Trivy fixture returned ${status}, expected 1"
             exit 1

@@ -10,6 +10,7 @@ import importlib.util
 import json
 import os
 import re
+import stat
 import subprocess
 import tempfile
 from collections.abc import Iterable
@@ -24,9 +25,11 @@ MAX_RULES = 32
 FILE_PATH = re.compile(r"[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*")
 RULE_ID = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*")
 MAX_MISSING_DIAGNOSTICS = 20
+PYTHON_INTERPRETER = re.compile(r"python(?:3(?:\.[0-9]+)?)?")
+PYTHON_FLAGS = re.compile(r"-[IBEsSuOqbdvP]+")
 # LICENSE files contain licence text, and SHA256SUMS files list checksums.
 # The dotfiles configure Clang-Tidy, editors, Git or agent rules. Makefile contains Make rules.
-# Each new suffixless path needs a suffix, a shebang Semgrep recognises or a reviewed entry here.
+# The forced Python pass scans every unlisted suffixless path. A failure in that pass fails the job.
 REVIEWED_SUFFIXLESS_TEXT = (
     ".agents/skills/adhd-format/LICENSE",
     ".agents/skills/caveman/LICENSE",
@@ -206,19 +209,89 @@ def semgrep_environment_ok(names: Iterable[str]) -> bool:
     return not variables
 
 
-def checkout_paths(cwd: Path) -> set[str]:
-    """Verify index entries, checkout attributes and tracked ignore files."""
+def python_word(word: str) -> bool:
+    """Recognize a Python interpreter by its final path component."""
+    return PYTHON_INTERPRETER.fullmatch(word.rsplit("/", 1)[-1]) is not None
+
+
+def python_script(arguments: list[str], location: str) -> str | None:
+    """Read the script after supported interpreter options."""
+    skip_argument = False
+    # The invocation supplies at most len(arguments) words.
+    for word in arguments:
+        if skip_argument:
+            skip_argument = False
+        elif word and not word.strip(tree.SHELL_OPERATORS):
+            break
+        elif word in ("-m", "-c", "-"):
+            break
+        elif word in ("-W", "-X"):
+            skip_argument = True
+        elif not word.startswith("-"):
+            return word.removeprefix("${GITHUB_WORKSPACE}/").removeprefix("$GITHUB_WORKSPACE/").removeprefix("./")
+        elif not PYTHON_FLAGS.fullmatch(word):
+            raise ValueError(f"{location}: unsupported Python option {word!r}")
+    return None
+
+
+def check_python_consumers(cwd: Path, tracked: set[str], suffixless: list[str]) -> None:
+    """Require coverage for tracked Python scripts and skip script words with a remaining dollar sign."""
+    forced = set(suffixless)
+    # The reader yields at most one logical line per physical line across the tracked consumers.
+    for consumer, number, line in tree.consumer_lines(cwd, tracked):
+        if consumer == "Makefile" and line.startswith("\t"):
+            line = line.lstrip().lstrip("@+-")
+        words = tree.shell_words(line)
+        location = f"{consumer}:{number}"
+        # The lexer supplies at most len(line) shell words.
+        for index, word in enumerate(words):
+            if not python_word(word):
+                continue
+            script = python_script(words[index + 1:], location)
+            if script is not None and "$" not in script and script in tracked:
+                if not script.endswith(".py") and script not in forced:
+                    raise ValueError(f"{location}: give Python script {script!r} a .py suffix")
+
+
+def check_python_shebangs(cwd: Path, entries: list[tree.Entry]) -> None:
+    """Require executables with Python shebangs to have a .py suffix or no suffix."""
+    # The Git index supplies len(entries) candidate paths.
+    for mode, _, path in entries:
+        if mode != "100755" or PurePosixPath(path).suffix in ("", ".", ".py"):
+            continue
+        source = cwd / path
+        if not stat.S_ISREG(source.lstat().st_mode):
+            raise ValueError(f"{path}: expected a tracked regular executable file")
+        with source.open("rb") as stream:
+            first = stream.readline()
+        if not first.startswith(b"#!"):
+            continue
+        words = tree.shell_words(os.fsdecode(first[2:]))
+        if not words:
+            continue
+        # An env shebang supplies at most len(words) candidate interpreter words.
+        env_python = words[0].rsplit("/", 1)[-1] == "env" and any(python_word(word) for word in words[1:])
+        if python_word(words[0]) or env_python:
+            raise ValueError(f"{path}:1: give Python script {path!r} a .py suffix")
+
+
+def checkout_paths(cwd: Path) -> tuple[set[str], list[str]]:
+    """Verify checkout scope and return the tracked paths and forced Python targets."""
     entries = tree.tracked_entries(cwd)
     # The comprehension visits at most len(entries) index entries.
     paths = sorted({path for _, _, path in entries})
-    faults = tree.tree_faults(entries, tree.filter_values(cwd, paths))
+    faults = tree.tree_faults(entries, tree.attribute_faults(cwd, paths))
     if faults:
         # The reader returns at most len(paths) faults.
         raise ValueError("\n::error::".join(f"{path!r}: {fault}" for path, fault in faults.items()))
     ignored = tracked_ignore_file(paths)
     if ignored is not None:
         raise ValueError(f"Tracked .semgrepignore is forbidden: {ignored!r}")
-    return set(paths)
+    tracked = set(paths)
+    suffixless = suffixless_targets(cwd, tracked)
+    check_python_consumers(cwd, tracked, suffixless)
+    check_python_shebangs(cwd, entries)
+    return tracked, suffixless
 
 
 def run_semgrep(
@@ -280,19 +353,17 @@ def inline_scope_ok(results: list[dict], entries: list[dict]) -> bool:
 
 
 def suffixless_targets(cwd: Path, tracked: set[str]) -> list[str]:
-    """Select unreviewed suffixless paths and refuse non-regular reviewed paths."""
-    targets = []
-    # The Git index supplies len(tracked) paths.
-    for path in sorted(tracked):
-        if PurePosixPath(path).suffix not in ("", "."):
-            continue
-        if path not in REVIEWED_SUFFIXLESS_TEXT:
-            targets.append(path)
-            continue
+    """Select unreviewed suffixless paths and require every reviewed path to be a tracked regular file."""
+    # The exemption tuple contains len(REVIEWED_SUFFIXLESS_TEXT) reviewed paths.
+    for path in REVIEWED_SUFFIXLESS_TEXT:
         source = cwd / path
-        if source.is_symlink() or not source.is_file():
-            raise ValueError(f"{path!r}: expected a regular tracked file for the suffixless exemption")
-    return targets
+        if path not in tracked or source.is_symlink() or not source.is_file():
+            raise ValueError(f"{path!r}: stale suffixless exemption, expected a regular tracked file")
+    # The Git index supplies len(tracked) paths.
+    return [
+        path for path in sorted(tracked - set(REVIEWED_SUFFIXLESS_TEXT))
+        if PurePosixPath(path).suffix in ("", ".")
+    ]
 
 
 def failed_suffixless_targets(report_path: Path, targets: list[str]) -> set[str]:
@@ -329,8 +400,8 @@ def scan_suffixless_python(
     if status not in (0, 1):
         # The failed report can name at most len(targets) distinct targets.
         for path in sorted(failed_suffixless_targets(report_path, targets)):
-            print(f"::error::Suffixless path {path!r} needs a suffix, a recognised shebang "
-                  "or a reviewed entry in REVIEWED_SUFFIXLESS_TEXT")
+            print(f"::error::Suffixless path {path!r} failed the forced Python scan. "
+                  "Use a file suffix or add a reviewed entry in REVIEWED_SUFFIXLESS_TEXT.")
         print(f"::error::Semgrep suffixless Python scan exited {status}")
         return False
     report = read_scan_report(report_path, status)
@@ -349,8 +420,7 @@ def scan_checkout(rules_dir: Path, entries: object, inline_entries: object, *, c
     if not semgrep_environment_ok(os.environ):
         return 1
     cwd = cwd if cwd is not None else Path.cwd()
-    tracked = checkout_paths(cwd)
-    suffixless = suffixless_targets(cwd, tracked)
+    tracked, suffixless = checkout_paths(cwd)
     today = dt.date.today()
     exclusions = exception_entries(entries, today, tracked, cwd)
     inline_entries = exception_entries(inline_entries, today, tracked, cwd)

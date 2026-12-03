@@ -17,10 +17,16 @@ from unittest import mock
 import tool_loader
 
 scan = tool_loader.load_tool("tools/trivy_scan/scan.py")
+ROOT = Path(__file__).resolve().parent.parent
 # The comprehension visits len(os.environ) inherited variables.
 FIXTURE_ENV = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
 FIXTURE_ENV.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
-TOKEN_PATHS = ("README.md", "tests/a.py", "examples/a.py", "vendor/a.py", "sub/vendor/a.py")
+TOKEN_PATHS = (
+    "sample.dist-info/a.py", "tests/a.py", "examples/a.py", "sub/vendor/a.py",
+    "usr/share/a.py", "sub/locales/a.py", "README.md", "opt/yarn-v1.2/a.py",
+    "usr/local/go/a.py", "usr/local/lib/python3.10/a.py", "usr/lib/gems/a.py",
+    "usr/src/wordpress/a.py", "var/log/anaconda/a.py",
+)
 BINARY = bytes(range(32))
 
 
@@ -49,6 +55,74 @@ class TrivyScopeTests(unittest.TestCase):
         extra = "nested/requirements-dev.txt"
         self.assertEqual(scan.lock_faults(tracked | {extra}, tracked | {extra}), [extra])
 
+    def test_consumed_repository_locks_pass(self) -> None:
+        """The two tracked workflow installs reference the pip targets expected from this repository."""
+        locks = {".config/semgrep/requirements.txt", ".config/reuse/requirements.txt"}
+        tracked = locks | {".github/workflows/semgrep.yml", ".github/workflows/reuse.yml"}
+        self.assertTrue(scan.consumer_locks_ok(ROOT, tracked, locks))
+        # Neither of the two workflow locks may be absent from the pip report.
+        for path in sorted(locks):
+            output = io.StringIO()
+            with self.subTest(path=path), contextlib.redirect_stdout(output):
+                self.assertFalse(scan.consumer_locks_ok(ROOT, tracked, locks - {path}))
+            self.assertIn(repr(path), output.getvalue())
+
+    def test_scan_requires_each_consumed_lock(self) -> None:
+        """Fail the scan for missing coverage or tracking across supported pip lock forms."""
+        commands = (
+            "pip install -r locks/deps.txt",
+            "pip3 install --requirement=locks/deps.txt",
+            "python3 -m pip install -c locks/deps.txt",
+            "pip install " + "\\" + "\n  --constraint=locks/deps.txt",
+            "pip install -rlocks/deps.txt",
+            "pip install -c=locks/deps.txt",
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            consumer, lock = "install.sh", "locks/deps.txt"
+            (root / lock).parent.mkdir()
+            (root / lock).write_text("jinja2==2.10\n", encoding="utf-8")
+            template = {"SchemaVersion": 2, "ArtifactName": ".", "ArtifactType": "filesystem"}
+            covered = dict(template, Results=[{"Target": lock, "Class": "lang-pkgs", "Type": "pip"}])
+            # The fixture matrix contains six pip install forms.
+            for command in commands:
+                (root / consumer).write_text(f"# pip install -r ignored.txt\n{command}\n", encoding="utf-8")
+                # Each install form has three tracking and pip coverage combinations.
+                for tracked, report, expected in (
+                    ({consumer, lock}, covered, 0), ({consumer, lock}, template, 1), ({consumer}, covered, 1),
+                ):
+                    run = subprocess.CompletedProcess("trivy", 0, json.dumps(report).encode())
+                    output = io.StringIO()
+                    with self.subTest(command=command, tracked=tracked, expected=expected):
+                        with (
+                            mock.patch.object(scan, "tracked_paths", return_value=tracked),
+                            mock.patch.object(scan, "BINARY_PATHS", ()),
+                            mock.patch.object(scan, "coverage_targets", return_value=(tracked, set())),
+                            mock.patch.object(scan, "run_trivy", return_value=run),
+                            contextlib.redirect_stdout(output),
+                        ):
+                            self.assertEqual(scan.scan_checkout(root, root, "vuln,secret", FIXTURE_ENV), expected)
+                        if expected:
+                            self.assertIn(f"::error::{consumer}:2: pip lock {lock!r}", output.getvalue())
+
+    def test_workflow_uses_allow_list_and_fixture_isolation(self) -> None:
+        """The install check and same-process fixture scan use their respective isolated environments."""
+        workflow = (ROOT / ".github/workflows/trivy.yml").read_text(encoding="utf-8")
+        install = workflow.split("- name: Install Trivy v0.76.2", 1)[1].split("- name:", 1)[0]
+        self.assertIn('env -i PATH=/usr/bin:/bin HOME="$HOME" "${bin_dir}/trivy" --version', install)
+        planted = workflow.split("- name: Check that Trivy rejects planted findings", 1)[1].split("- name:", 1)[0]
+        self.assertEqual(planted.count("python3 -I -B"), 1)
+        self.assertIn('env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")', planted)
+        self.assertIn('subprocess.run([*git, *args], env=env,', planted)
+        self.assertIn('raise SystemExit(scan["main"](git_env=env))', planted)
+
+    def test_disabled_allow_rules_match_pinned_trivy(self) -> None:
+        """Pin the exact order of the thirteen Trivy 0.76.2 path allow-rule IDs."""
+        self.assertEqual(scan.DISABLED_ALLOW_RULES, (
+            "dist-info", "tests", "examples", "vendor", "usr-dirs", "locale-dir", "markdown",
+            "node.js", "golang", "python", "rubygems", "wordpress", "anaconda-log",
+        ))
+
     def test_trivy_override_name_boundaries(self):
         self.assertEqual(scan.trivy_overrides({"PATH": "x"}), [])
         self.assertEqual(scan.trivy_overrides({"TRIVY": "x", "XTRIVY_A": "x"}), [])
@@ -74,7 +148,7 @@ class TrivyScopeTests(unittest.TestCase):
         self.assertIn("::error::FAE_TRIVY_CACHE must name a cache directory", output.getvalue())
 
     def test_findings_must_agree_with_exit_status(self):
-        finding = ("requirements-test.txt", "CVE-2019-10906", "HIGH")
+        finding = ("requirements-test.txt", "CVE-2019-10906", "HIGH", "Vulnerabilities")
         scan.validate_finding_status(0, [])
         scan.validate_finding_status(1, [finding])
         with self.assertRaisesRegex(ValueError, "exit status 1"):
@@ -96,6 +170,7 @@ class TrivyScopeTests(unittest.TestCase):
                     secrets.append({"RuleID": "fixture-rule", "Severity": severity})
                 reports = {"SchemaVersion": 2, "ArtifactName": ".", "ArtifactType": "filesystem"}
                 coverage = dict(reports, Results=[{"Target": path, "Secrets": secrets}])
+                # The fixture supplies a coverage report and an empty findings report.
                 runs = [
                     subprocess.CompletedProcess("trivy", 0, json.dumps(report).encode())
                     for report in (coverage, reports)
@@ -111,6 +186,24 @@ class TrivyScopeTests(unittest.TestCase):
                     "Trivy scope: 1 tracked paths, 1 coverage targets, 0 exempt paths"
                 )
                 self.assertEqual(output.getvalue().splitlines(), [message])
+
+    def test_only_critical_secret_canary_earns_coverage(self) -> None:
+        """An ID collision or lower secret severity cannot credit a target."""
+        report = {
+            "SchemaVersion": 2, "ArtifactName": ".", "ArtifactType": "filesystem",
+            "Results": [
+                {"Target": "vuln.txt", "Vulnerabilities": [{"VulnerabilityID": "fae-coverage", "Severity": "CRITICAL"}]},
+                {"Target": "high.txt", "Secrets": [{"RuleID": "fae-coverage", "Severity": "HIGH"}]},
+                {"Target": "critical.txt", "Secrets": [{"RuleID": "fae-coverage", "Severity": "CRITICAL"}]},
+            ],
+        }
+        run = subprocess.CompletedProcess("trivy", 0, json.dumps(report).encode())
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            with mock.patch.object(scan, "run_trivy", return_value=run), contextlib.redirect_stdout(io.StringIO()):
+                targets, secrets = scan.coverage_targets(root, root, root / "config.yaml", FIXTURE_ENV)
+        self.assertEqual(targets, {"critical.txt"})
+        self.assertEqual(secrets, {("high.txt", "fae-coverage", "HIGH")})
 
     def test_main_refuses_pythonpath_before_scanning(self) -> None:
         """An inherited Python import setting causes an error before Trivy starts."""
@@ -190,7 +283,7 @@ class TrivyLiveTests(unittest.TestCase):
             status = scan.main(self.root, scanners="secret", git_env=FIXTURE_ENV)
         return status, output.getvalue().splitlines()
 
-    def default_findings(self, *args: str) -> list[tuple[str, str, str]]:
+    def default_findings(self, *args: str) -> list[scan.Finding]:
         """Read finding metadata from Trivy without the module's configuration."""
         self.assertTrue(scan.trivy_environment_ok(os.environ))
         run = subprocess.run(
@@ -272,15 +365,18 @@ class TrivyLiveTests(unittest.TestCase):
         self.assertEqual(status, 0, lines)
         self.assertEqual(lines, ["Trivy scope: 3 tracked paths, 1 coverage targets, 2 exempt paths"])
 
-    def test_default_allow_rules_hide_four_plants(self):
-        # TOKEN_PATHS contains five paths, four suppressed by default Trivy allow rules.
-        self.stage({path: planted_token() for path in TOKEN_PATHS})
-        # Trivy's vendor allow rule matches /vendor/ within a relative path.
-        self.assertEqual(self.default_findings("--secret-config", ""), [("vendor/a.py", "github-pat", "CRITICAL")])
+    def test_default_allow_rules_hide_all_thirteen_plants(self) -> None:
+        """Defaults hide all thirteen matching plants, and the module reports each one."""
+        paths = (*TOKEN_PATHS, "vendor/a.py")
+        # The fixture plants one secret per allow rule and one unfiltered control.
+        self.stage({path: planted_token() for path in paths})
+        self.assertEqual(
+            self.default_findings("--secret-config", ""), [("vendor/a.py", "github-pat", "CRITICAL", "Secrets")],
+        )
         status, lines = self.module_run()
         self.assertEqual(status, 1, lines)
-        # TOKEN_PATHS contains five paths with a planted secret each.
-        self.assertEqual(lines, [f"::error::{path}: github-pat (CRITICAL)" for path in sorted(TOKEN_PATHS)])
+        # All fourteen fixture paths contain a planted secret.
+        self.assertEqual(lines, [f"::error::{path}: github-pat (CRITICAL)" for path in sorted(paths)])
 
     def test_checkout_configuration_does_not_hide_the_plant(self):
         self.stage({
@@ -292,7 +388,7 @@ class TrivyLiveTests(unittest.TestCase):
         self.assertEqual(self.default_findings(), [])
         self.assertEqual(
             self.default_findings("--config", "", "--ignorefile", "", "--secret-config", ""),
-            [("settings.py", "github-pat", "CRITICAL")],
+            [("settings.py", "github-pat", "CRITICAL", "Secrets")],
         )
         status, lines = self.module_run()
         self.assertEqual(status, 1, lines)

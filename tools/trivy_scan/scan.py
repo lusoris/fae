@@ -16,8 +16,8 @@ import re
 import stat
 import subprocess
 import tempfile
-from collections.abc import Mapping
-from pathlib import Path
+from collections.abc import Iterator, Mapping
+from pathlib import Path, PurePosixPath
 from types import ModuleType
 
 DISABLED_ALLOW_RULES = (
@@ -26,11 +26,13 @@ DISABLED_ALLOW_RULES = (
 )
 SECRET_CONFIG_NAME = "fae-trivy-secret.yaml"
 PIP_LOCK_NAMES = ("requirements-test.txt",)
+PIP_LOCK_OPTIONS = ("--requirement", "--constraint", "-r", "-c")
 BINARY_PATHS = ("handoff/registries/research.sqlite3",)
 COVERAGE_RULE = "fae-coverage"
 MIN_SECRET_BYTES = 10
 MAX_FAULT_LINES = 50
 TRIVY_TIMEOUT = 120
+Finding = tuple[str, str, str, str]
 
 
 def load_tree() -> ModuleType:
@@ -72,6 +74,47 @@ def lock_faults(tracked: set[str], pip_targets: set[str]) -> list[str]:
     return faults
 
 
+def pip_lock_arguments(arguments: list[str]) -> Iterator[str]:
+    """Yield separate, equals-delimited and attached pip lock arguments."""
+    takes_path = False
+    # Each invocation supplies at most len(arguments) argument words.
+    for word in arguments:
+        if takes_path:
+            yield word
+            takes_path = False
+        elif word and not word.strip(tree.SHELL_OPERATORS):
+            break
+        elif word in PIP_LOCK_OPTIONS:
+            takes_path = True
+        elif word.startswith(("--requirement=", "--constraint=")):
+            yield word.partition("=")[2]
+        elif word.startswith(("-r", "-c")):
+            yield word[2:].removeprefix("=")
+    if takes_path:
+        yield ""
+
+
+def consumer_locks_ok(root: Path, tracked: set[str], pip_targets: set[str]) -> bool:
+    """Check pip lock paths from the repository root without following a consumer's cd commands."""
+    ok = True
+    covered = tracked & pip_targets
+    # The reader yields at most one logical line per physical line across the tracked consumers.
+    for consumer, number, line in tree.consumer_lines(root, tracked):
+        if consumer == "Makefile" and line.startswith("\t"):
+            line = line.lstrip().lstrip("@+-")
+        words = tree.shell_words(line)
+        # There are at most len(words) adjacent pairs from the logical line.
+        for index, (word, action) in enumerate(zip(words, words[1:])):
+            if word.rsplit("/", 1)[-1] not in ("pip", "pip3") or action != "install":
+                continue
+            # The invocation supplies at most len(words) lock arguments.
+            for path in pip_lock_arguments(words[index + 2:]):
+                if PurePosixPath(path).as_posix() not in covered:
+                    error(f"{consumer}:{number}: pip lock {path!r} must be tracked and reported as a pip target")
+                    ok = False
+    return ok
+
+
 def trivy_overrides(environment: Mapping[str, str]) -> list[str]:
     """Return only the names of inherited Trivy option variables."""
     # The comprehension visits len(environment) variable names.
@@ -98,7 +141,7 @@ def tracked_paths(root: Path, git_env: dict[str, str] | None = None) -> set[str]
     paths = {path for _, _, path in entries}
     if not paths:
         raise ValueError("Git index contains no tracked paths")
-    faults = tree.tree_faults(entries, tree.filter_values(root, sorted(paths), env=git_env))
+    faults = tree.tree_faults(entries, tree.attribute_faults(root, sorted(paths), env=git_env))
     if faults:
         # The reader returns at most len(paths) faults.
         for path, fault in sorted(faults.items()):
@@ -180,8 +223,8 @@ def report_results(completed: subprocess.CompletedProcess[bytes], *, coverage: b
     return results
 
 
-def report_findings(results: list[dict]) -> list[tuple[str, str, str]]:
-    """Extract only paths, IDs and severities from the Trivy report."""
+def report_findings(results: list[dict]) -> list[Finding]:
+    """Extract paths, IDs, severities and finding types from the Trivy report."""
     findings = []
     # The validated report supplies len(results) rows.
     for row in results:
@@ -197,7 +240,7 @@ def report_findings(results: list[dict]) -> list[tuple[str, str, str]]:
                 severity = entry.get("Severity")
                 if severity not in ("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL"):
                     raise ValueError(f"Trivy report contains a {field} finding without a valid severity")
-                findings.append((row["Target"], entry[id_field], severity))
+                findings.append((row["Target"], entry[id_field], severity, field))
     return findings
 
 
@@ -211,10 +254,10 @@ def coverage_targets(
     targets = set()
     secrets = set()
     # The secret-only report contains len(findings) canary and real findings.
-    for path, rule, severity in findings:
-        if rule == COVERAGE_RULE:
+    for path, rule, severity, kind in findings:
+        if kind == "Secrets" and rule == COVERAGE_RULE and severity == "CRITICAL":
             targets.add(path)
-        elif severity in ("HIGH", "CRITICAL"):
+        elif kind == "Secrets" and severity in ("HIGH", "CRITICAL"):
             secrets.add((path, rule, severity))
     # There are at most len(findings) distinct secret diagnostics.
     for path, rule, severity in sorted(secrets):
@@ -222,7 +265,7 @@ def coverage_targets(
     return targets, secrets
 
 
-def validate_finding_status(status: int, findings: list[tuple[str, str, str]]) -> None:
+def validate_finding_status(status: int, findings: list[Finding]) -> None:
     """Distinguish a successful or finding-bearing report from a scanner failure."""
     if status != int(bool(findings)):
         raise ValueError(f"Trivy findings do not match exit status {status}")
@@ -264,11 +307,12 @@ def scan_checkout(root: Path, cache: Path, scanners: str, git_env: dict[str, str
     faults = lock_faults(tracked, pip_targets)
     if faults:
         report_faults(faults, "unlisted pip lock name or missing pip coverage")
+    consumed_locks_ok = consumer_locks_ok(root, tracked, pip_targets)
     # The report supplies len(findings) findings to annotate.
-    for path, rule, severity in sorted(findings):
-        if (path, rule, severity) not in coverage_secrets:
+    for path, rule, severity, kind in sorted(findings):
+        if kind != "Secrets" or (path, rule, severity) not in coverage_secrets:
             error(f"{path}: {rule} ({severity})")
-    if faults or findings or coverage_secrets:
+    if faults or not consumed_locks_ok or findings or coverage_secrets:
         return 1
     print(
         f"Trivy scope: {len(tracked)} tracked paths, {len(targets)} coverage targets, "
