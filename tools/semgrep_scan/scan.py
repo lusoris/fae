@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import datetime as dt
-import hashlib
 import importlib.util
 import json
 import os
@@ -25,28 +24,29 @@ MAX_RULES = 32
 FILE_PATH = re.compile(r"[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*")
 RULE_ID = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*")
 MAX_MISSING_DIAGNOSTICS = 20
-MAX_REVIEWED_TEXT_BYTES = 16_384
-# These exact non-Python files produce parse errors when forced through Python rules.
-REVIEWED_SUFFIXLESS_TEXT = {
-    ".agents/skills/adhd-format/LICENSE": "8acbb618089b738404f76ac60fca1aaa995d9a87995eddf95f0b777acd7f7d2c",
-    ".agents/skills/caveman/LICENSE": "94fe75d355887f84ee7eefca68e06d8d082a23dad47a8e1f58a94d98900edf5b",
-    ".agents/skills/social-text/LICENSE": "8acbb618089b738404f76ac60fca1aaa995d9a87995eddf95f0b777acd7f7d2c",
-    ".clang-tidy": "9a205a0436137a56978084287998b72e84eac463f313782e1919fc8441e80f1e",
-    ".claude/skills/adhd-format/LICENSE": "8acbb618089b738404f76ac60fca1aaa995d9a87995eddf95f0b777acd7f7d2c",
-    ".claude/skills/caveman/LICENSE": "94fe75d355887f84ee7eefca68e06d8d082a23dad47a8e1f58a94d98900edf5b",
-    ".claude/skills/social-text/LICENSE": "8acbb618089b738404f76ac60fca1aaa995d9a87995eddf95f0b777acd7f7d2c",
-    ".editorconfig": "2ecc61685956442a89e3fd3df42b5a0e96ee8df458ce3bf37f21bb43b24cb3ee",
-    ".gitattributes": "97aa18937c5f8224dc2328e8c450e7be9491400c401413f27f85189e361335c9",
-    ".gitignore": "c11edcdedb48cf29cb12c46904f47db33d513702ff947fbb09702b88b61f94db",
-    ".windsurfrules": "31ce93bbbf7cc21b1580709826c8f5321839322ef3d41464e86addf1c62ba4d5",
-    "LICENSE": "57fb42fbcd0b037ce528ed8f72f1ec095d67bc6825ecf1448ff39be1fe68a4b4",
-    "Makefile": "f16df2dae459fc4b4c3716d53169466837fdf1577757667214ed9ebd6612ab01",
-    "handoff/evidence/recent/FAE-v0.43-delta/SHA256SUMS": "e1627abb18985ee9e91195193d9ce54843be07bd6488fa8b4d8454dbaefa2c01",
-    "handoff/evidence/recent/FAE-v0.44-delta/SHA256SUMS": "7ecead278249330036cf25ab4a8268835338869a0eb3cc350716b97e81a43863",
-    "handoff/evidence/recent/FAE-v0.45-delta/SHA256SUMS": "ffa6e3e66cd41e3a3187436d6c2eb076a12542e14432454bea85b2fde0736145",
-    "handoff/evidence/recent/FAE-v0.46-delta/SHA256SUMS": "a86598511e775a26aae1512a000dac5fde831628dadb98a2814066093e4a2b75",
-    "handoff/evidence/recent/FAE-v0.47-delta/SHA256SUMS": "c3bff3d67fe05b72bbf7291cdb483ff20dffcfce21e7792ef48588aefbe8bcdd",
-}
+# LICENSE files contain licence text, and SHA256SUMS files list checksums.
+# The dotfiles configure Clang-Tidy, editors, Git or agent rules. Makefile contains Make rules.
+# Each new suffixless path needs a suffix, a shebang Semgrep recognises or a reviewed entry here.
+REVIEWED_SUFFIXLESS_TEXT = (
+    ".agents/skills/adhd-format/LICENSE",
+    ".agents/skills/caveman/LICENSE",
+    ".agents/skills/social-text/LICENSE",
+    ".clang-tidy",
+    ".claude/skills/adhd-format/LICENSE",
+    ".claude/skills/caveman/LICENSE",
+    ".claude/skills/social-text/LICENSE",
+    ".editorconfig",
+    ".gitattributes",
+    ".gitignore",
+    ".windsurfrules",
+    "LICENSE",
+    "Makefile",
+    "handoff/evidence/recent/FAE-v0.43-delta/SHA256SUMS",
+    "handoff/evidence/recent/FAE-v0.44-delta/SHA256SUMS",
+    "handoff/evidence/recent/FAE-v0.45-delta/SHA256SUMS",
+    "handoff/evidence/recent/FAE-v0.46-delta/SHA256SUMS",
+    "handoff/evidence/recent/FAE-v0.47-delta/SHA256SUMS",
+)
 
 
 def load_tree() -> ModuleType:
@@ -279,33 +279,58 @@ def inline_scope_ok(results: list[dict], entries: list[dict]) -> bool:
     return not (unlisted or stale)
 
 
-def reviewed_text(cwd: Path, path: str) -> bool:
-    """Recognize the exact reviewed bytes of a known non-Python file."""
-    digest = REVIEWED_SUFFIXLESS_TEXT.get(path)
-    if digest is None:
-        return False
-    source = cwd / path
-    if source.is_symlink() or not source.is_file():
-        return False
-    with source.open("rb") as stream:
-        content = stream.read(MAX_REVIEWED_TEXT_BYTES + 1)
-    return hashlib.sha256(content).hexdigest() == digest
+def suffixless_targets(cwd: Path, tracked: set[str]) -> list[str]:
+    """Select unreviewed suffixless paths and refuse non-regular reviewed paths."""
+    targets = []
+    # The Git index supplies len(tracked) paths.
+    for path in sorted(tracked):
+        if PurePosixPath(path).suffix not in ("", "."):
+            continue
+        if path not in REVIEWED_SUFFIXLESS_TEXT:
+            targets.append(path)
+            continue
+        source = cwd / path
+        if source.is_symlink() or not source.is_file():
+            raise ValueError(f"{path!r}: expected a regular tracked file for the suffixless exemption")
+    return targets
+
+
+def failed_suffixless_targets(report_path: Path, targets: list[str]) -> set[str]:
+    """Return targets with reported errors or without evidence that they were scanned."""
+    try:
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set(targets)
+    if not isinstance(report, dict):
+        return set(targets)
+    paths = report.get("paths")
+    scanned = paths.get("scanned") if isinstance(paths, dict) else None
+    if not isinstance(scanned, list):
+        return set(targets)
+    # The report supplies at most len(scanned) path values.
+    missing = set(targets) - {path for path in scanned if isinstance(path, str)}
+    errors = report.get("errors")
+    if isinstance(errors, list):
+        # The report supplies at most len(errors) error entries.
+        errored = {error["path"] for error in errors if isinstance(error, dict) and isinstance(error.get("path"), str)}
+        missing.update(errored.intersection(targets))
+    return missing
 
 
 def scan_suffixless_python(
-    cwd: Path, tracked: set[str], rules_dir: Path, report_path: Path, git_env: dict[str, str],
+    cwd: Path, targets: list[str], rules_dir: Path, report_path: Path, git_env: dict[str, str],
 ) -> bool:
     """Force Python rules on suffixless targets and require a complete, clean report."""
-    # The Git index supplies len(tracked) paths.
-    targets = sorted(
-        path for path in tracked if PurePosixPath(path).suffix in ("", ".") and not reviewed_text(cwd, path)
-    )
     if not targets:
         return True
     _, *arguments = base_argv("semgrep", rules_dir, ("python",))
     arguments.extend(("--scan-unknown-extensions", "--disable-nosem", "--", *targets))
     status = run_semgrep(arguments, report_path, cwd, git_env, capture=True)
     if status not in (0, 1):
+        # The failed report can name at most len(targets) distinct targets.
+        for path in sorted(failed_suffixless_targets(report_path, targets)):
+            print(f"::error::Suffixless path {path!r} needs a suffix, a recognised shebang "
+                  "or a reviewed entry in REVIEWED_SUFFIXLESS_TEXT")
         print(f"::error::Semgrep suffixless Python scan exited {status}")
         return False
     report = read_scan_report(report_path, status)
@@ -325,6 +350,7 @@ def scan_checkout(rules_dir: Path, entries: object, inline_entries: object, *, c
         return 1
     cwd = cwd if cwd is not None else Path.cwd()
     tracked = checkout_paths(cwd)
+    suffixless = suffixless_targets(cwd, tracked)
     today = dt.date.today()
     exclusions = exception_entries(entries, today, tracked, cwd)
     inline_entries = exception_entries(inline_entries, today, tracked, cwd)
@@ -345,7 +371,7 @@ def scan_checkout(rules_dir: Path, entries: object, inline_entries: object, *, c
             print(f"::error::Semgrep scan with inline suppressions disabled exited {status}")
             return status
         inline = read_scan_report(inline_path, status)
-        suffixless_ok = scan_suffixless_python(cwd, tracked, rules_dir, Path(temp) / "suffixless.json", git_env)
+        suffixless_ok = scan_suffixless_python(cwd, suffixless, rules_dir, Path(temp) / "suffixless.json", git_env)
     complete = coverage_ok(tracked, primary, inline, paths)
     inline_ok = inline_scope_ok(inline["results"], inline_entries)
     if not (complete and inline_ok and suffixless_ok) or primary_status:
