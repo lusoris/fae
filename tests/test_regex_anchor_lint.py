@@ -52,11 +52,11 @@ Supervisor limits
 
 The deadline starts before launch. Accepted risk: an exec stall inside Popen can
 outlast the deadline. A leader wait timeout triggers a process-group signal. After a wait
-OSError the runner retries once within the remaining budget and uses the same group cleanup
-if the retry times out or raises OSError. The stage assertion keeps the first OSError
-as its cause and adds a note for any group cleanup failure, including its cause when
-available. An output close failure is a separate stage assertion, or a note if another
-failure is in progress.
+OSError other than a lost status, the runner retries once within the remaining budget and
+uses the same group cleanup if the retry times out or raises OSError. For these failures the
+stage assertion keeps the first OSError as its cause and adds a note for any group cleanup
+failure, including its cause when available. An output close failure is a separate stage
+assertion, or a note if another failure is in progress.
 If the signal succeeds or the group is gone, the runner waits for the leader within a cleanup bound.
 Accepted risk: group members can outlive a leader that exited on its own. When the
 leader is reaped without group cleanup, surviving members are left alone. During group
@@ -71,19 +71,19 @@ It checks the size again after validating the result and checks the deadline
 after closing the output file, using the last path from the validated output. It does
 not interrupt a read or close in progress.
 The worker calls git ls-files with a temporary file for stdout and waits within the
-remaining budget before reading it. A nonzero Git exit status raises an error before
-checking the output size, reading the output, or parsing paths. Both launchers refuse
-to start a child if SIGCHLD is ignored because its exit status may be lost. Starting at
-offset zero, the worker makes at most MAX_TRACKED_OUTPUT_READS positional reads and reads at most
+remaining budget before reading it. A nonzero exit status or a lost status (ECHILD)
+fails the scan before Git paths or worker results are accepted, whatever disposition
+or reaper caused the loss. Both launchers refuse to start a child if SIGCHLD is ignored
+and skip signal cleanup when the status wait detects ECHILD. Starting at offset zero,
+the worker makes at most MAX_TRACKED_OUTPUT_READS positional reads and reads at most
 MAX_TRACKED_OUTPUT_BYTES plus one byte. It rejects a read shorter than the bounded size
 observed before reading. Git can write more than the read byte bound before it exits.
 A Git descendant that keeps the output descriptor can still change bytes in place before
 the read or write after the second size check, and enumeration rejects a difference between
 the sizes observed by the two checks.
-The worker handles OSError, ValueError and wait timeouts from the initial wait through
-the size recheck by calling kill(), then wait() with a cleanup timeout if kill() returns.
-Git has already exited when the size recheck detects a change. Closing the output file
-is outside that handler.
+If a Git wait fails and the child remains unaccounted for, the worker calls kill(),
+then wait() with a cleanup timeout if kill() returns. It reads paths only after
+reaping Git. Closing the output file is outside the wait error handler.
 
 Oracle (Python stdlib re documentation): '$' matches the end of the string OR just before
 the newline at the end of the string in default single-line mode, so re.match(r"^a$", "a\n")
@@ -99,6 +99,7 @@ import datetime
 import errno
 import io
 import json
+import math
 import os
 import pathlib
 import re
@@ -124,6 +125,9 @@ GIT_ARGV = ("git",)
 GIT_PATH_ENV_NAMES = ("PATH", "SYSTEMROOT", "PATHEXT", "TMPDIR", "TEMP", "TMP")
 SCAN_DEADLINE_SECONDS = 30
 WORKER_REAP_SECONDS = 2
+CHILD_STATUS_POLL_SECONDS = 0.01
+# Outside the POSIX exit and signal range. A non-None returncode keeps Popen from calling waitpid.
+LOST_CHILD_STATUS = sys.maxsize
 MAX_WORKER_OUTPUT_BYTES = 64 * 1024 * 1024
 # Git output reserves a NUL per path. ASCII JSON uses at most six bytes per input byte.
 MAX_PROGRESS_TAIL_BYTES = 6 * (MAX_TRACKED_OUTPUT_BYTES - 1) + len(b'START ""\n')
@@ -476,9 +480,33 @@ def git_path_environment() -> dict[str, str]:
 
 
 def require_child_exit_status(error_type: type[Exception]) -> None:
-    """Refuse to start a child when the current process ignores SIGCHLD."""
+    """Refuse an ignored SIGCHLD before launch. The wait still checks for a lost status."""
     if hasattr(signal, "SIGCHLD") and signal.getsignal(signal.SIGCHLD) is signal.SIG_IGN:
         raise error_type("cannot start child process with SIGCHLD set to SIG_IGN")
+
+
+def wait_child_status(
+    process: subprocess.Popen[bytes], timeout: float, error_type: type[Exception],
+    *, clock: Callable[[], float] = time.monotonic,
+) -> int:
+    """Poll for a terminal child status and raise error_type if waitpid loses it (ECHILD)."""
+    deadline = clock() + timeout
+    poll_limit = math.ceil(timeout / CHILD_STATUS_POLL_SECONDS) + 1
+    for poll in range(poll_limit):  # Bounded by one immediate poll and the budget in poll intervals.
+        try:
+            pid, status = os.waitpid(process.pid, os.WNOHANG)
+        except ChildProcessError as exc:
+            # CPython Popen._try_wait maps ECHILD to zero. Cache a terminal marker for Popen cleanup.
+            process.returncode = LOST_CHILD_STATUS
+            raise error_type("child process exit status was lost") from exc
+        if pid and not os.WIFSTOPPED(status):
+            process.returncode = os.waitstatus_to_exitcode(status)
+            return process.returncode
+        remaining = seconds_left(deadline, clock)
+        if not remaining or poll + 1 == poll_limit:
+            break
+        time.sleep(min(remaining, CHILD_STATUS_POLL_SECONDS))
+    raise subprocess.TimeoutExpired(process.args, timeout)
 
 
 def tracked_python_paths(
@@ -486,7 +514,7 @@ def tracked_python_paths(
 ) -> list[str]:
     """Return sorted, distinct tracked '.py' paths after Git succeeds.
 
-    Raise OSError before launching Git if SIGCHLD is ignored.
+    Raise OSError if SIGCHLD is ignored before launch or Git's status is lost.
     Repository scans call this in the deadline-supervised worker, gated by
     supervised_scan_supported() for os.pread availability.
     """
@@ -495,22 +523,23 @@ def tracked_python_paths(
     with tempfile.TemporaryFile() as output:
         process = subprocess.Popen(command, cwd=root, stdout=output, env=git_path_environment())
         try:
-            status = process.wait(timeout=seconds_left(deadline, clock))
-            if status:
-                raise subprocess.CalledProcessError(status, command)
-            fd = output.fileno()
-            initial_size = os.fstat(fd).st_size
-            size = min(initial_size, MAX_TRACKED_OUTPUT_BYTES + 1)
-            data = read_worker_bytes(fd, size, 0, max_reads=MAX_TRACKED_OUTPUT_READS)
-            if len(data) != size:
-                raise ValueError("incomplete tracked Python path output")
-            paths = read_tracked_paths(data)
-            if os.fstat(fd).st_size != initial_size:
-                raise ValueError("tracked Python path output changed size")
-        except (OSError, ValueError, subprocess.TimeoutExpired):
-            process.kill()
-            process.wait(timeout=WORKER_REAP_SECONDS)
+            status = wait_child_status(process, seconds_left(deadline, clock), OSError)
+        except (OSError, subprocess.TimeoutExpired):
+            if process.returncode is None:
+                process.kill()
+                process.wait(timeout=WORKER_REAP_SECONDS)
             raise
+        if status:
+            raise subprocess.CalledProcessError(status, command)
+        fd = output.fileno()
+        initial_size = os.fstat(fd).st_size
+        size = min(initial_size, MAX_TRACKED_OUTPUT_BYTES + 1)
+        data = read_worker_bytes(fd, size, 0, max_reads=MAX_TRACKED_OUTPUT_READS)
+        if len(data) != size:
+            raise ValueError("incomplete tracked Python path output")
+        paths = read_tracked_paths(data)
+        if os.fstat(fd).st_size != initial_size:
+            raise ValueError("tracked Python path output changed size")
     return sorted(paths)
 
 
@@ -693,10 +722,10 @@ def timed_out_worker_failure(process: subprocess.Popen[bytes], fd: int, timeout:
 def worker_wait_failure(
     process: subprocess.Popen[bytes], deadline: float, clock: Callable[[], float]
 ) -> AssertionError:
-    """Retry a failed wait once and attach any subsequent group cleanup failure as a note."""
+    """Retry a failed wait once. A lost status fails immediately without group cleanup."""
     failure = AssertionError("scan worker could not wait for its leader")
     try:
-        process.wait(timeout=seconds_left(deadline, clock))
+        wait_child_status(process, seconds_left(deadline, clock), AssertionError)
     except (OSError, subprocess.TimeoutExpired):
         try:
             stop_scan_worker(process)
@@ -739,7 +768,7 @@ def run_scan_worker(
 ) -> tuple[list[str], list[str]]:
     """Supervise the leader, accepting a validated result if closing the output leaves time.
 
-    Raise AssertionError before launching the worker if SIGCHLD is ignored.
+    Raise AssertionError if SIGCHLD is ignored before launch or the leader's status is lost.
     """
     require_child_exit_status(AssertionError)
     deadline = clock() + timeout
@@ -749,7 +778,7 @@ def run_scan_worker(
         with worker_io("scan worker could not start at tracked path enumeration"):
             process = subprocess.Popen([*argv, str(deadline)], stdout=output_file, start_new_session=True)
         try:
-            status = process.wait(timeout=seconds_left(deadline, clock))
+            status = wait_child_status(process, seconds_left(deadline, clock), AssertionError)
         except subprocess.TimeoutExpired as exc:
             raise timed_out_worker_failure(process, fd, timeout) from exc
         except OSError as exc:
@@ -1252,22 +1281,18 @@ class BoundaryTests(unittest.TestCase):
         self.assertEqual(len(read_tracked_paths(at_cap + other_file)), MAX_TRACKED_FILES)
 
     @unittest.skipUnless(hasattr(os, "pread"), "Git output reads require os.pread")
-    def test_unterminated_git_output_closes_stdout_and_reaps_child(self) -> None:
-        """A truncated Git path triggers bounded cleanup and closes the output file."""
-        output = self.enterContext(tempfile.TemporaryFile(buffering=0))
-        output.write(b"incomplete.py")
-        process = mock.Mock(stdout=output)
-        process.wait.return_value = 0
+    def test_unterminated_git_output_closes_stdout_after_reap(self) -> None:
+        """A truncated Git path closes output without signalling the already reaped child."""
         with (
-            mock.patch.object(tempfile, "TemporaryFile", return_value=output),
-            mock.patch.object(subprocess, "Popen", return_value=process),
+            completed_child_output(b"incomplete.py") as (output, process),
             self.assertRaises(ValueError) as ctx,
         ):
             tracked_python_paths(ROOT, 10.0, clock=lambda: 2.5)
         self.assertEqual(str(ctx.exception), "unterminated tracked Python path")
         self.assertTrue(output.closed)
-        process.kill.assert_called_once_with()
-        self.assertEqual(process.wait.call_args_list, [mock.call(timeout=7.5), mock.call(timeout=WORKER_REAP_SECONDS)])
+        self.assertEqual(process.returncode, 0)
+        process.kill.assert_not_called()
+        process.wait.assert_not_called()
 
     @unittest.skipUnless(hasattr(os, "pread"), "Git output reads require os.pread")
     def test_tracked_python_paths_passes_only_allow_listed_environment(self) -> None:
@@ -1280,23 +1305,18 @@ class BoundaryTests(unittest.TestCase):
             "TEMP": "/fixture/temp",
             "TMP": "/fixture/tmp",
         }
-        output = self.enterContext(tempfile.TemporaryFile(buffering=0))
-        output.write(b"m.py\0")
-        process = mock.Mock(stdout=output)
-        process.wait.return_value = 0
         parent = {
             **allowed, "LC_ALL": "fixture-locale", "FAE_PROBE": "ignored", "GIT_DIR": "/other/.git",
             "HOME": "/fixture/home", "USERPROFILE": "/fixture/profile", "XDG_CONFIG_HOME": "/fixture/xdg",
         }
         with (
             mock.patch.dict(os.environ, parent, clear=True),
-            mock.patch.object(tempfile, "TemporaryFile", return_value=output),
-            mock.patch.object(subprocess, "Popen", return_value=process) as launch,
+            completed_child_output(b"m.py\0"),
         ):
             self.assertEqual(tracked_python_paths(ROOT, 10.0, clock=lambda: 0.0), ["m.py"])
-        self.assertEqual(launch.call_args.kwargs["env"], {
-            **allowed, "LC_ALL": "C", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
-        })
+            self.assertEqual(subprocess.Popen.call_args.kwargs["env"], {
+                **allowed, "LC_ALL": "C", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+            })
 
     def test_python_source_cookie_uses_physical_line_numbers(self) -> None:
         """Ignore a line-three cookie under CR and CRLF, and apply a line-two CR cookie."""
@@ -1340,9 +1360,10 @@ class BoundaryTests(unittest.TestCase):
 
 
 def run_child_exit_fixture(disposition: str, code: str, *args: str) -> str:
-    """Run fixture code with its own SIGCHLD disposition and return its printed result."""
+    """Run fixture code in a bounded child after checking the parent's SIGCHLD disposition."""
+    require_child_exit_status(AssertionError)
     setup = (
-        "import pathlib, signal, stat, subprocess, sys, time\n"
+        "import os, pathlib, signal, stat, subprocess, sys, time\n"
         "from unittest import mock\n"
         "sys.path.insert(0, sys.argv[1])\n"
         "import test_regex_anchor_lint as scanner\n"
@@ -1353,6 +1374,139 @@ def run_child_exit_fixture(disposition: str, code: str, *args: str) -> str:
         check=True, capture_output=True, text=True, timeout=SCAN_DEADLINE_SECONDS,
     )
     return result.stdout
+
+
+@contextmanager
+def reap_fixture_child_after_launch(enabled: bool) -> Iterator[None]:
+    """Let a foreign reaper consume the fixture's exit status before the scanner waits."""
+    popen = subprocess.Popen
+
+    def launch(*args: object, **kwargs: object) -> subprocess.Popen[bytes]:
+        """Start the short-lived fixture and discard its status within the interpreter timeout."""
+        process = popen(*args, **kwargs)
+        # The enclosing run_child_exit_fixture has a timeout.
+        os.waitpid(process.pid, 0)
+        return process
+
+    with mock.patch.object(subprocess, "Popen", side_effect=launch if enabled else popen):
+        yield
+
+
+@contextmanager
+def completed_child_output(payload: bytes) -> Iterator[tuple[BinaryIO, mock.Mock]]:
+    """Supply an unbuffered output file and the mock status of a successfully exited child."""
+    process = mock.Mock(pid=42, returncode=None)
+    with tempfile.TemporaryFile(buffering=0) as output:
+        if output.write(payload) != len(payload):
+            raise AssertionError("incomplete fixture output")
+        with (
+            mock.patch.object(tempfile, "TemporaryFile", return_value=output),
+            mock.patch.object(subprocess, "Popen", return_value=process),
+            mock.patch.object(os, "waitpid", return_value=(process.pid, 0)),
+        ):
+            yield output, process
+
+
+@unittest.skipUnless(os.name == "posix", "child status waits require POSIX waitpid")
+class ChildStatusTests(unittest.TestCase):
+    """Check that the wait distinguishes a status, a lost status, and a pending child."""
+
+    def test_wait_child_status_records_nonzero_exit(self) -> None:
+        """Return the decoded status and cache it after exactly one poll."""
+        process = mock.Mock(pid=42, returncode=None)
+        with mock.patch.object(os, "waitpid", return_value=(42, 3 << 8)) as wait:
+            self.assertEqual(wait_child_status(process, 0, AssertionError), 3)
+        wait.assert_called_once_with(42, os.WNOHANG)
+        self.assertEqual(process.returncode, 3)
+
+    def test_wait_child_status_marks_echild_as_lost(self) -> None:
+        """Record a terminal state outside the exit range and report the exact failure."""
+        process = mock.Mock(pid=42, returncode=None)
+        error = ChildProcessError(errno.ECHILD, "fixture status consumed")
+        with mock.patch.object(os, "waitpid", side_effect=error), self.assertRaises(OSError) as ctx:
+            wait_child_status(process, 0, OSError)
+        self.assertEqual(str(ctx.exception), "child process exit status was lost")
+        self.assertIs(ctx.exception.__cause__, error)
+        self.assertEqual(process.returncode, LOST_CHILD_STATUS)
+        process.kill.assert_not_called()
+
+    def test_wait_child_status_stops_at_deadline(self) -> None:
+        """An expired deadline stops polling a pending child even with poll slots left."""
+        process = mock.Mock(pid=42, returncode=None, args=["fixture"])
+        clock = mock.Mock(side_effect=[0.0, 0.02, 0.02, 0.02])
+        with (
+            mock.patch.object(os, "waitpid", return_value=(0, 0)) as wait,
+            mock.patch.object(time, "sleep") as sleep,
+            self.assertRaises(subprocess.TimeoutExpired) as ctx,
+        ):
+            wait_child_status(process, 0.02, AssertionError, clock=clock)
+        self.assertEqual(str(ctx.exception), "Command '['fixture']' timed out after 0.02 seconds")
+        self.assertIsNone(process.returncode)
+        wait.assert_called_once_with(42, os.WNOHANG)
+        sleep.assert_not_called()
+
+    def test_wait_child_status_stops_at_poll_limit(self) -> None:
+        """A stalled clock still allows only the configured number of polls."""
+        process = mock.Mock(pid=42, returncode=None, args=["fixture"])
+        with (
+            mock.patch.object(os, "waitpid", side_effect=[(0, 0)] * 3) as wait,
+            mock.patch.object(time, "sleep") as sleep,
+            self.assertRaises(subprocess.TimeoutExpired) as ctx,
+        ):
+            wait_child_status(process, 0.02, AssertionError, clock=lambda: 0.0)
+        self.assertEqual(str(ctx.exception), "Command '['fixture']' timed out after 0.02 seconds")
+        self.assertEqual(wait.call_args_list, [mock.call(42, os.WNOHANG)] * 3)
+        self.assertEqual(sleep.call_args_list, [mock.call(0.01)] * 2)
+
+    def test_wait_child_status_passes_over_a_stopped_child(self) -> None:
+        """A traced child's stop status leaves the wait pending until a terminal status."""
+        process = mock.Mock(pid=42, returncode=None, args=["fixture"])
+        with (
+            mock.patch.object(os, "waitpid", side_effect=[(42, 0x7f), (42, signal.SIGKILL)]),
+            mock.patch.object(os, "WIFSTOPPED", side_effect=[True, False]),
+            mock.patch.object(time, "sleep"),
+        ):
+            self.assertEqual(wait_child_status(process, 0.01, AssertionError, clock=lambda: 0.0), -signal.SIGKILL)
+        self.assertEqual(process.returncode, -signal.SIGKILL)
+
+    @unittest.skipUnless(hasattr(signal, "SIGCHLD"), "child exit disposition tests require SIGCHLD")
+    def test_fixture_launchers_refuse_ignored_sigchld_before_launch(self) -> None:
+        """Each fixture launcher refuses to start its marker-writing child."""
+        result = run_child_exit_fixture("signal.SIG_IGN", '''
+import tempfile
+
+run = subprocess.run
+marker_code = "import pathlib, sys; pathlib.Path(sys.argv[1]).touch(); print('[]')"
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = pathlib.Path(tmp)
+    fixture = scanner.ScanWorkerTests()
+    env = fixture.git_fixture_environment()
+    cases = (
+        ("child exit", lambda: scanner.run_child_exit_fixture("signal.SIG_DFL", "sys.exit(3)")),
+        ("fixture Git", lambda: fixture.run_fixture_git(root, env, "status")),
+        ("fixture paths", lambda: fixture.list_fixture_paths(root, env)),
+    )
+    for label, invoke in cases:  # Bounded by the three fixture launchers.
+        marker = root / label
+
+        def launch(argv, **kwargs):
+            """Use a marker-writing child in place of each launcher's command."""
+            return run([sys.executable, "-I", "-B", "-c", marker_code, str(marker)], **kwargs)
+
+        with mock.patch.object(subprocess, "run", side_effect=launch) as start:
+            try:
+                invoke()
+            except AssertionError as exc:
+                print(label, type(exc).__name__, exc)
+        print(start.call_count, marker.exists())
+''')
+        self.assertEqual(
+            result,
+            "child exit AssertionError cannot start child process with SIGCHLD set to SIG_IGN\n0 False\n"
+            "fixture Git AssertionError cannot start child process with SIGCHLD set to SIG_IGN\n0 False\n"
+            "fixture paths AssertionError cannot start child process with SIGCHLD set to SIG_IGN\n0 False\n",
+        )
 
 
 @unittest.skipUnless(os.name == "posix" and hasattr(os, "pread"), "fake Git tests require a POSIX shell and os.pread")
@@ -1375,11 +1529,17 @@ class GitCommandTests(unittest.TestCase):
                 yield root
 
     @staticmethod
-    def git_exit_fixture(disposition: str, status: int) -> str:
-        """Report enumeration's result and whether the fake Git process reached its marker."""
+    def git_exit_fixture(disposition: str, status: int, *, foreign_reaper: bool = False) -> str:
+        """Report enumeration's result, marker and signal attempts in an isolated interpreter."""
         return run_child_exit_fixture(disposition, r"""
 body = rf": > started; printf 'a.py\000'; exit {sys.argv[2]}"
-with scanner.GitCommandTests.fake_git(body) as root:
+popen = subprocess.Popen
+with (
+    scanner.GitCommandTests.fake_git(body) as root,
+    scanner.reap_fixture_child_after_launch(sys.argv[3] == "True"),
+    mock.patch.object(os, "kill") as kill,
+    mock.patch.object(popen, "send_signal") as send_signal,
+):
     try:
         paths = scanner.tracked_python_paths(root, time.monotonic() + scanner.SCAN_DEADLINE_SECONDS)
     except OSError as exc:
@@ -1389,25 +1549,41 @@ with scanner.GitCommandTests.fake_git(body) as root:
     else:
         print(paths, oct(stat.S_IMODE((root / "git").stat().st_mode)))
     print((root / "started").exists())
-""", str(status))
+    print(kill.call_count, send_signal.call_count)
+""", str(status), str(foreign_reaper))
 
     @unittest.skipUnless(hasattr(signal, "SIGCHLD"), "child exit disposition tests require SIGCHLD")
     def test_git_refuses_ignored_sigchld_without_launching(self) -> None:
         """Refuse ignored SIGCHLD before Git can write a marker or lose its failure status."""
         self.assertEqual(
             self.git_exit_fixture("signal.SIG_IGN", 3),
-            "OSError cannot start child process with SIGCHLD set to SIG_IGN\nFalse\n",
+            "OSError cannot start child process with SIGCHLD set to SIG_IGN\nFalse\n0 0\n",
         )
 
     @unittest.skipUnless(hasattr(signal, "SIGCHLD"), "child exit disposition tests require SIGCHLD")
     def test_git_reports_nonzero_exit_with_python_sigchld_handler(self) -> None:
         """With a Python signal handler, reject the path despite receiving it from Git."""
-        self.assertEqual(self.git_exit_fixture("lambda *_: None", 3), "CalledProcessError 3\nTrue\n")
+        self.assertEqual(self.git_exit_fixture("lambda *_: None", 3), "CalledProcessError 3\nTrue\n0 0\n")
 
     @unittest.skipUnless(hasattr(signal, "SIGCHLD"), "child exit disposition tests require SIGCHLD")
     def test_git_returns_paths_with_default_sigchld(self) -> None:
         """With default SIGCHLD, accept the path from the non-executable script."""
-        self.assertEqual(self.git_exit_fixture("signal.SIG_DFL", 0), "['a.py'] 0o600\nTrue\n")
+        self.assertEqual(self.git_exit_fixture("signal.SIG_DFL", 0), "['a.py'] 0o600\nTrue\n0 0\n")
+
+    @unittest.skipUnless(hasattr(signal, "SIGCHLD"), "child exit disposition tests require SIGCHLD")
+    def test_git_rejects_lost_exit_status_without_signalling(self) -> None:
+        """A foreign reaper makes both successful and failing Git output unusable."""
+        for status in (0, 3):  # Bounded by the two exit statuses.
+            with self.subTest(status=status):
+                self.assertEqual(
+                    self.git_exit_fixture("signal.SIG_DFL", status, foreign_reaper=True),
+                    "OSError child process exit status was lost\nTrue\n0 0\n",
+                )
+
+    @unittest.skipUnless(hasattr(signal, "SIGCHLD"), "child exit disposition tests require SIGCHLD")
+    def test_git_reports_nonzero_exit_with_default_sigchld(self) -> None:
+        """Without a foreign reaper, preserve exit three as a CalledProcessError."""
+        self.assertEqual(self.git_exit_fixture("signal.SIG_DFL", 3), "CalledProcessError 3\nTrue\n0 0\n")
 
     def test_git_wait_times_out_with_stdout_open(self) -> None:
         """A timed-out Git child is killed and reaped with the distinct wait budgets."""
@@ -1435,13 +1611,11 @@ with scanner.GitCommandTests.fake_git(body) as root:
             self.assertRaises(subprocess.TimeoutExpired) as ctx,
         ):
             tracked_python_paths(root, 3.0, clock=lambda: 2.5)
-        process = waits.call_args_list[0].args[0]
+        waits.assert_called_once_with(mock.ANY, timeout=WORKER_REAP_SECONDS)
+        process = waits.call_args.args[0]
         self.assertEqual(ctx.exception.cmd, ["/bin/sh", str(root / "git"), "ls-files", "-z", "--deduplicate"])
         self.assertEqual(ctx.exception.timeout, 0.5)
         self.assertEqual(process.returncode, -signal.SIGKILL)
-        self.assertEqual(waits.call_args_list, [
-            mock.call(process, timeout=0.5), mock.call(process, timeout=WORKER_REAP_SECONDS),
-        ])
 
     def test_git_reads_one_nul_terminated_path_after_success(self) -> None:
         """A successful Git child returns one NUL-terminated path through a closed-after-use file."""
@@ -1458,11 +1632,8 @@ with scanner.GitCommandTests.fake_git(body) as root:
         """Moving the shared offset before each short read preserves both tracked paths."""
         first = b"b.py\0"
         payload = first + b"a.py\0"
-        output = self.enterContext(tempfile.TemporaryFile(buffering=0))
-        self.assertEqual(output.write(payload), len(payload))
+        output, _ = self.enterContext(completed_child_output(payload))
         fd = output.fileno()
-        process = mock.Mock()
-        process.wait.return_value = 0
         pread = os.pread
         read = output.read
         read_fd = os.read
@@ -1484,8 +1655,6 @@ with scanner.GitCommandTests.fake_git(body) as root:
 
         with (
             mock.patch.dict(globals(), {"MAX_TRACKED_OUTPUT_READS": 2}),
-            mock.patch.object(tempfile, "TemporaryFile", return_value=output),
-            mock.patch.object(subprocess, "Popen", return_value=process),
             mock.patch.object(output, "read", side_effect=move_before_read),
             mock.patch.object(os, "read", side_effect=move_before_fd_read),
             mock.patch.object(os, "pread", side_effect=move_before_pread) as reads,
@@ -1494,22 +1663,12 @@ with scanner.GitCommandTests.fake_git(body) as root:
         self.assertEqual(reads.call_args_list, [mock.call(fd, len(payload), 0), mock.call(fd, len(first), len(first))])
 
     def test_git_rejects_output_growth_before_first_read(self) -> None:
-        """An unchanged at-cap path passes.
-
-        A one-byte or whole-path append is refused. The handler calls kill() and
-        wait() after Git has exited.
-        """
+        """Refuse a one-byte or whole-path append without signalling the reaped child."""
         payload = b"a.py\0"
         popen = subprocess.Popen
         pread = os.pread
-        kill = popen.kill
 
-        def kill_after_exit(process: subprocess.Popen[bytes]) -> None:
-            """Check Git's exit status before calling the real kill()."""
-            self.assertEqual(process.returncode, 0)
-            kill(process)
-
-        for suffix in (b"", b"x", b"b.py\0"):
+        for suffix in (b"", b"x", b"b.py\0"):  # Bounded by the three append cases.
             with self.subTest(suffix=suffix), tempfile.TemporaryFile(buffering=0) as output:
                 fd = output.fileno()
 
@@ -1524,8 +1683,8 @@ with scanner.GitCommandTests.fake_git(body) as root:
                     mock.patch.dict(globals(), {"MAX_TRACKED_OUTPUT_BYTES": len(payload)}),
                     mock.patch.object(tempfile, "TemporaryFile", return_value=output),
                     mock.patch.object(os, "pread", side_effect=append_before_read) as reads,
-                    mock.patch.object(popen, "wait", autospec=True, side_effect=popen.wait) as waits,
-                    mock.patch.object(popen, "kill", autospec=True, side_effect=kill_after_exit) as kills,
+                    mock.patch.object(popen, "wait", autospec=True) as waits,
+                    mock.patch.object(popen, "kill", autospec=True) as kills,
                 ):
                     if suffix:
                         with self.assertRaises(ValueError) as ctx:
@@ -1534,26 +1693,16 @@ with scanner.GitCommandTests.fake_git(body) as root:
                     else:
                         self.assertEqual(tracked_python_paths(root, 10.0, clock=lambda: 0.0), ["a.py"])
 
-                process = waits.call_args_list[0].args[0]
-                self.assertEqual(process.returncode, 0)
                 self.assertEqual(reads.call_args_list, [mock.call(fd, len(payload), 0)])
-                expected_waits = [mock.call(process, timeout=10.0)]
-                if suffix:
-                    expected_waits.append(mock.call(process, timeout=WORKER_REAP_SECONDS))
-                    kills.assert_called_once_with(process)
-                else:
-                    kills.assert_not_called()
-                self.assertEqual(waits.call_args_list, expected_waits)
+                kills.assert_not_called()
+                waits.assert_not_called()
 
     def test_git_rejects_output_resize_during_path_parsing(self) -> None:
         """Reject one-byte growth or shrinkage before the parser returns and accept an unchanged size."""
         payload = b"a.py\0"
         parse_paths = read_tracked_paths
-        for size in (len(payload) - 1, len(payload), len(payload) + 1):
-            with self.subTest(size=size), tempfile.TemporaryFile(buffering=0) as output:
-                self.assertEqual(output.write(payload), len(payload))
-                process = mock.Mock()
-                process.wait.return_value = 0
+        for size in (len(payload) - 1, len(payload), len(payload) + 1):  # Bounded by the three sizes.
+            with self.subTest(size=size), completed_child_output(payload) as (output, process):
 
                 def resize_before_return(data: bytes) -> list[str]:
                     """Parse the original bytes with the real parser, then resize the file before returning."""
@@ -1562,30 +1711,21 @@ with scanner.GitCommandTests.fake_git(body) as root:
                     return paths
 
                 parser = mock.Mock(side_effect=resize_before_return)
-                with (
-                    mock.patch.dict(globals(), {"read_tracked_paths": parser}),
-                    mock.patch.object(tempfile, "TemporaryFile", return_value=output),
-                    mock.patch.object(subprocess, "Popen", return_value=process),
-                ):
-                    expected_calls = [mock.call.wait(timeout=10.0)]
+                with mock.patch.dict(globals(), {"read_tracked_paths": parser}):
                     if size == len(payload):
                         self.assertEqual(tracked_python_paths(ROOT, 10.0, clock=lambda: 0.0), ["a.py"])
                     else:
                         with self.assertRaises(ValueError) as ctx:
                             tracked_python_paths(ROOT, 10.0, clock=lambda: 0.0)
                         self.assertEqual(str(ctx.exception), "tracked Python path output changed size")
-                        expected_calls.extend((mock.call.kill(), mock.call.wait(timeout=WORKER_REAP_SECONDS)))
                 parser.assert_called_once_with(payload)
-                self.assertEqual(process.mock_calls, expected_calls)
+                self.assertEqual(process.mock_calls, [])
 
     def test_git_compares_raw_output_sizes(self) -> None:
         """With the parser stubbed, compare raw sizes even where the read bound truncates output."""
         pread = os.pread
-        for payload, suffix in ((b"a.py\0x", b"y"), (b"a.py\0xy", b"")):
-            with self.subTest(payload=payload, suffix=suffix), tempfile.TemporaryFile(buffering=0) as output:
-                self.assertEqual(output.write(payload), len(payload))
-                process = mock.Mock()
-                process.wait.return_value = 0
+        for payload, suffix in ((b"a.py\0x", b"y"), (b"a.py\0xy", b"")):  # Bounded by two suffix cases.
+            with self.subTest(suffix=suffix), completed_child_output(payload):
                 read_paths = mock.Mock(return_value=["a.py"])
 
                 def append_before_read(fd: int, size: int, offset: int) -> bytes:
@@ -1595,8 +1735,6 @@ with scanner.GitCommandTests.fake_git(body) as root:
 
                 with (
                     mock.patch.dict(globals(), {"MAX_TRACKED_OUTPUT_BYTES": 5, "read_tracked_paths": read_paths}),
-                    mock.patch.object(tempfile, "TemporaryFile", return_value=output),
-                    mock.patch.object(subprocess, "Popen", return_value=process),
                     mock.patch.object(os, "pread", side_effect=append_before_read),
                 ):
                     if suffix:
@@ -1619,11 +1757,8 @@ with scanner.GitCommandTests.fake_git(body) as root:
     def test_git_short_reads_cannot_return_a_complete_prefix_at_the_read_cap(self) -> None:
         """A complete first path cannot pass when the read cap leaves a second path unread."""
         payload = b"a.py\0b.py\0"
-        output = self.enterContext(tempfile.TemporaryFile(buffering=0))
-        self.assertEqual(output.write(payload), len(payload))
+        output, _ = self.enterContext(completed_child_output(payload))
         fd = output.fileno()
-        process = mock.Mock()
-        process.wait.return_value = 0
         pread = os.pread
         read_cap = len(b"a.py\0")
 
@@ -1633,8 +1768,6 @@ with scanner.GitCommandTests.fake_git(body) as root:
 
         with (
             mock.patch.dict(globals(), {"MAX_TRACKED_OUTPUT_READS": read_cap}),
-            mock.patch.object(tempfile, "TemporaryFile", return_value=output),
-            mock.patch.object(subprocess, "Popen", return_value=process),
             mock.patch.object(os, "pread", side_effect=read_one) as reads,
             self.assertRaises(ValueError) as ctx,
         ):
@@ -1693,6 +1826,38 @@ with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpect
     print(launch.call_count)
 """)
         self.assertEqual(result, "AssertionError cannot start child process with SIGCHLD set to SIG_IGN\n0\n")
+
+    @staticmethod
+    def worker_exit_fixture(disposition: str, *, foreign_reaper: bool = False) -> str:
+        """Report isolated worker supervision and any attempts to signal its child or group."""
+        return run_child_exit_fixture(disposition, '''
+popen = subprocess.Popen
+argv = scanner.ScanWorkerTests.stub("print('[[],[]]')")
+with (
+    scanner.reap_fixture_child_after_launch(sys.argv[2] == "True"),
+    mock.patch.object(os, "kill") as kill,
+    mock.patch.object(popen, "send_signal") as send_signal,
+    mock.patch.object(os, "killpg") as kill_group,
+):
+    try:
+        print(scanner.run_scan_worker(argv))
+    except AssertionError as exc:
+        print(type(exc).__name__, exc)
+    print(kill.call_count, send_signal.call_count, kill_group.call_count)
+''', str(foreign_reaper))
+
+    @unittest.skipUnless(hasattr(signal, "SIGCHLD"), "child exit disposition tests require SIGCHLD")
+    def test_scan_worker_rejects_lost_exit_status_without_signalling(self) -> None:
+        """A reaped leader's valid protocol result still fails without process or group signalling."""
+        self.assertEqual(
+            self.worker_exit_fixture("signal.SIG_DFL", foreign_reaper=True),
+            "AssertionError child process exit status was lost\n0 0 0\n",
+        )
+
+    @unittest.skipUnless(hasattr(signal, "SIGCHLD"), "child exit disposition tests require SIGCHLD")
+    def test_scan_worker_accepts_result_with_python_sigchld_handler(self) -> None:
+        """A callable handler that leaves the status available permits successful supervision."""
+        self.assertEqual(self.worker_exit_fixture("lambda *_: None"), "([], [])\n0 0 0\n")
 
     def test_stop_scan_worker_rejects_reserved_group_ids(self) -> None:
         """Reject groups zero and one before attempting to signal or wait."""
@@ -1757,8 +1922,12 @@ with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpect
                 self.assertEqual(self.scan_fixture(b'[["worker result"],[]]\n'), (["worker result"], []))
         kill_group.assert_not_called()
 
-    def mock_worker_output(self, output: bytes, process: mock.Mock, *, offset: int | None = None) -> None:
-        """Write fixture output into the real temporary file without launching a process."""
+    def mock_worker_output(
+        self, output: bytes, *, process: mock.Mock | None = None, offset: int | None = None,
+    ) -> None:
+        """Supply output and an exited status without launching a process."""
+        if process is None:
+            process = mock.Mock(pid=42, returncode=None)
 
         def launch(argv: list[str], *, stdout: BinaryIO, start_new_session: bool) -> mock.Mock:
             """Fill the stdout descriptor and optionally reposition its shared offset."""
@@ -1769,6 +1938,7 @@ with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpect
             return process
 
         self.enterContext(mock.patch.object(subprocess, "Popen", side_effect=launch))
+        self.enterContext(mock.patch.object(os, "waitpid", return_value=(process.pid, 0)))
 
     def test_worker_rejects_output_above_cap(self) -> None:
         """A valid result at the cap is accepted and one extra byte is refused."""
@@ -1781,15 +1951,13 @@ with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpect
 
     def test_worker_rejects_output_growth_after_initial_size_check(self) -> None:
         """A one-byte append before the first read invalidates an otherwise valid at-cap result."""
-        process = mock.Mock()
-        process.wait.return_value = 0
         pread = os.pread
         result = b"[[],[]]\n"
         cases = ((b"", "tracked path enumeration"), (b'START "a.py"\n', "'a.py'"))
         for progress, location in cases:
             with self.subTest(progress=progress):
                 payload = progress + result
-                self.mock_worker_output(payload, process)
+                self.mock_worker_output(payload)
                 appended = False
 
                 def append_before_read(fd: int, size: int, offset: int) -> bytes:
@@ -1814,10 +1982,7 @@ with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpect
         payload = b'START "a.py"\n[[],[]]\n'
         parse = parse_scan_output
         for size in (len(payload) - 1, len(payload) + 1):  # Bounded by two one-byte resizes.
-            with self.subTest(size=size), tempfile.TemporaryFile(buffering=0) as output:
-                self.assertEqual(output.write(payload), len(payload))
-                process = mock.Mock()
-                process.wait.return_value = 0
+            with self.subTest(size=size), completed_child_output(payload) as (output, _):
 
                 def resize_after_parse(data: bytes) -> tuple[list[str], list[str]]:
                     """Parse the original bytes with the real parser before resizing the file."""
@@ -1827,8 +1992,6 @@ with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpect
 
                 parser = mock.Mock(side_effect=resize_after_parse)
                 with (
-                    mock.patch.object(tempfile, "TemporaryFile", return_value=output),
-                    mock.patch.object(subprocess, "Popen", return_value=process),
                     mock.patch.dict(globals(), {
                         "parse_scan_output": parser, "MAX_WORKER_OUTPUT_BYTES": len(payload),
                     }),
@@ -1840,9 +2003,7 @@ with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpect
 
     def test_worker_rejects_oversized_file_with_offset_at_a_valid_result(self) -> None:
         """The stat size rejects bytes hidden before a valid result at the shared offset."""
-        process = mock.Mock()
-        process.wait.return_value = 0
-        self.mock_worker_output(b"xxxxxxxx[[],[]]\n", process, offset=8)
+        self.mock_worker_output(b"xxxxxxxx[[],[]]\n", offset=8)
         with (
             mock.patch.dict(globals(), {"MAX_WORKER_OUTPUT_BYTES": 8, "MAX_PROGRESS_TAIL_BYTES": 8}),
             mock.patch.object(os, "pread", wraps=os.pread) as pread,
@@ -1855,9 +2016,7 @@ with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpect
     def test_worker_reads_from_zero_even_if_a_stdout_holder_seeks(self) -> None:
         """A seek immediately before the body read does not change the result."""
         payload = b'START "a.py"\n[["hit"],[]]\n'
-        process = mock.Mock()
-        process.wait.return_value = 0
-        self.mock_worker_output(payload, process)
+        self.mock_worker_output(payload)
         pread = os.pread
         read = os.read
 
@@ -1880,9 +2039,7 @@ with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpect
 
     def test_worker_collects_short_positional_reads(self) -> None:
         """A short read advances by the bytes received and still parses the whole result."""
-        process = mock.Mock()
-        process.wait.return_value = 0
-        self.mock_worker_output(b"[[],[]]\n", process)
+        self.mock_worker_output(b"[[],[]]\n")
         pread = os.pread
 
         def short_read(fd: int, size: int, offset: int) -> bytes:
@@ -1897,9 +2054,7 @@ with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpect
 
     def test_worker_rejects_short_output_even_when_its_prefix_parses(self) -> None:
         """A concurrent truncation cannot make a smaller valid result pass the size check."""
-        process = mock.Mock()
-        process.wait.return_value = 0
-        self.mock_worker_output(b"[[],[]]\ntruncated", process)
+        self.mock_worker_output(b"[[],[]]\ntruncated")
         pread = os.pread
 
         def truncate_before_read(fd: int, size: int, offset: int) -> bytes:
@@ -1944,9 +2099,7 @@ with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpect
         for name, second_path, read_size, location, count in cases:  # Bounded by three read cases.
             with self.subTest(case=name):
                 second = f"START {json.dumps(second_path)}\n".encode("ascii")
-                process = mock.Mock()
-                process.wait.return_value = 0
-                self.mock_worker_output(first + second + third, process)
+                self.mock_worker_output(first + second + third)
                 clock = mock.Mock(side_effect=(0.0, 0.0, timeout))
 
                 def read_tail(fd: int, size: int, offset: int) -> bytes:
@@ -2010,44 +2163,45 @@ with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpect
     def test_launch_time_counts_against_deadline(self) -> None:
         """A launch that returns at the deadline leaves the final wait zero budget."""
         now = 0.0
-        popen = subprocess.Popen
-        wait = popen.wait
+        self.mock_worker_output(b'START "a.py"\n[[],[]]\n')
+        popen = subprocess.Popen.side_effect
+        wait = mock.Mock(wraps=wait_child_status)
 
-        def launch(argv: list[str], **kwargs: object) -> subprocess.Popen[bytes]:
-            """Finish the fixture inside the simulated launch delay."""
+        def launch(argv: list[str], **kwargs: object) -> mock.Mock:
+            """Set the clock to the deadline before handing back an exited child."""
             nonlocal now
             self.assertEqual(float(argv[-1]), SCAN_DEADLINE_SECONDS)
             process = popen(argv, **kwargs)
-            self.addCleanup(self.reap_fixture, process)
-            self.assertEqual(wait(process, timeout=SCAN_DEADLINE_SECONDS), 0)
             now = float(SCAN_DEADLINE_SECONDS)
             return process
 
-        argv = self.stub('print(\'START "a.py"\\n[[], []]\')')
-        with mock.patch.object(popen, "wait", autospec=True, side_effect=wait) as final_wait:
-            with mock.patch.object(subprocess, "Popen", side_effect=launch), mock.patch.object(os, "killpg") as kill_group:
-                with self.assertRaises(AssertionError) as ctx:
-                    run_scan_worker(argv, clock=lambda: now)
-        final_wait.assert_called_once_with(mock.ANY, timeout=0)
+        with (
+            mock.patch.dict(globals(), {"wait_child_status": wait}),
+            mock.patch.object(subprocess, "Popen", side_effect=launch),
+            mock.patch.object(os, "killpg") as kill_group,
+            self.assertRaises(AssertionError) as ctx,
+        ):
+            run_scan_worker(["fixture"], clock=lambda: now)
+        wait.assert_called_once_with(mock.ANY, 0, AssertionError)
         kill_group.assert_not_called()
         self.assertEqual(str(ctx.exception), f"scan deadline ({SCAN_DEADLINE_SECONDS} s) exceeded at 'a.py'")
 
     def test_deadline_rejects_complete_result_after_final_wait(self) -> None:
         """A successful final wait at the deadline fails without signalling the reaped leader's group."""
         now = 0.0
-        wait = subprocess.Popen.wait
+        wait = wait_child_status
 
-        def finish_wait(process: subprocess.Popen[bytes], timeout: float) -> int:
+        def finish_wait(process: subprocess.Popen[bytes], timeout: float, error_type: type[Exception]) -> int:
             """Reach the deadline after reaping the successful worker."""
             nonlocal now
-            status = wait(process, timeout=timeout)
+            status = wait(process, timeout, error_type)
             self.assertEqual(status, 0)
             now = float(SCAN_DEADLINE_SECONDS)
             return status
 
         argv = self.stub('print(\'START "a.py"\\n[[], []]\')')
         with mock.patch.object(os, "killpg") as kill_group:
-            with mock.patch.object(subprocess.Popen, "wait", autospec=True, side_effect=finish_wait):
+            with mock.patch.dict(globals(), {"wait_child_status": finish_wait}):
                 with self.assertRaises(AssertionError) as ctx:
                     run_scan_worker(argv, clock=lambda: now)
         kill_group.assert_not_called()
@@ -2057,9 +2211,7 @@ with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpect
         """A valid result read past the deadline is refused even when the leader exited in time."""
         now = 0.0
         pread = os.pread
-        process = mock.Mock()
-        process.wait.return_value = 0
-        self.mock_worker_output(b"[[],[]]\n", process)
+        self.mock_worker_output(b"[[],[]]\n")
 
         def read_at_deadline(fd: int, size: int, offset: int) -> bytes:
             """Advance the clock past the deadline during the read."""
@@ -2083,9 +2235,7 @@ with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpect
             with self.subTest(progress=progress):
                 now = 0.0
                 payload = progress + b"[[],[]]\n"
-                process = mock.Mock()
-                process.wait.return_value = 0
-                self.mock_worker_output(payload, process)
+                self.mock_worker_output(payload)
 
                 def short_read_past_deadline(fd: int, size: int, offset: int) -> bytes:
                     """Read a complete progress record or a single byte, then expire the budget."""
@@ -2106,9 +2256,7 @@ with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpect
         """The post-validation check catches time spent in the protocol parser."""
         now = 0.0
         parse = parse_scan_output
-        process = mock.Mock()
-        process.wait.return_value = 0
-        self.mock_worker_output(b'START "a.py"\n[[],[]]\n', process)
+        self.mock_worker_output(b'START "a.py"\n[[],[]]\n')
 
         def parse_at_deadline(output: bytes) -> tuple[list[str], list[str]]:
             """Validate a good result, then advance the injected clock."""
@@ -2124,8 +2272,7 @@ with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpect
 
     def test_deadline_includes_output_close(self) -> None:
         """Closing one step before the deadline passes, while equality and overrun fail."""
-        process = mock.Mock()
-        self.mock_worker_output(b'START "a.py"\n[[],[]]\n', process)
+        self.mock_worker_output(b'START "a.py"\n[[],[]]\n')
         step = 0.125
         cases = (SCAN_DEADLINE_SECONDS - step, SCAN_DEADLINE_SECONDS, SCAN_DEADLINE_SECONDS + 1)
         for close_time in cases:  # Bounded by the three close times.
@@ -2133,11 +2280,11 @@ with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpect
                 now = 0.0
                 close = output.close
 
-                def finish_wait(timeout: float) -> int:
+                def finish_wait(pid: int, flags: int) -> tuple[int, int]:
                     """Reap the leader one second before the deadline."""
                     nonlocal now
                     now = SCAN_DEADLINE_SECONDS - 1
-                    return 0
+                    return pid, 0
 
                 def close_on_clock() -> None:
                     """Advance the clock to the case's final time after closing the output."""
@@ -2145,8 +2292,8 @@ with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpect
                     close()
                     now = close_time
 
-                process.wait.side_effect = finish_wait
                 with (
+                    mock.patch.object(os, "waitpid", side_effect=finish_wait),
                     mock.patch.object(tempfile, "TemporaryFile", return_value=output),
                     mock.patch.object(output, "close", side_effect=close_on_clock),
                     mock.patch.object(os, "killpg") as kill_group,
@@ -2184,9 +2331,7 @@ with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpect
 
     def test_result_pread_oserror_names_stage_without_retrying(self) -> None:
         """A failed read keeps its cause and is never retried for progress, even past the deadline."""
-        process = mock.Mock()
-        process.wait.return_value = 0
-        self.mock_worker_output(b'START "a.py"\n[[],[]]\n', process)
+        self.mock_worker_output(b'START "a.py"\n[[],[]]\n')
         now = 0.0
         error = OSError(errno.EIO, "fixture read failure")
         progress = mock.Mock()
@@ -2212,10 +2357,9 @@ with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpect
         """A wait error and retry timeout signal and reap the live leader while preserving the first error."""
         error = OSError(errno.EIO, "fixture wait failure")
         popen = subprocess.Popen
-        wait = popen.wait
+        wait = wait_child_status
         leader = None
         now = 0.0
-        waits = []
 
         def cleanup() -> None:
             """Release the fixture on failure or verify its signalled exit and close the pipe."""
@@ -2230,23 +2374,24 @@ with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpect
             self.addCleanup(cleanup)
             return leader
 
-        def wait_with_error(process: subprocess.Popen[bytes], timeout: float) -> int:
+        def wait_with_error(process: subprocess.Popen[bytes], timeout: float, error_type: type[Exception]) -> int:
             """Raise EIO on the live leader's first wait and delegate subsequent waits."""
             nonlocal now
-            waits.append(timeout)
-            if len(waits) == 1:
+            if now == 0.0:
                 self.assertIsNone(process.poll())
                 now = SCAN_DEADLINE_SECONDS - 0.125
                 raise error
-            return wait(process, timeout=timeout)
+            return wait(process, timeout, error_type)
 
+        waits = mock.Mock(side_effect=wait_with_error)
         argv = self.stub(
             "import select, sys; "
             "assert select.select([sys.stdin], [], [], 600)[0]; assert sys.stdin.buffer.read(1) == b''"
         )
         with (
             mock.patch.object(subprocess, "Popen", side_effect=launch),
-            mock.patch.object(popen, "wait", autospec=True, side_effect=wait_with_error),
+            mock.patch.dict(globals(), {"wait_child_status": waits}),
+            mock.patch.object(popen, "wait", autospec=True, side_effect=popen.wait) as reap,
             mock.patch.object(os, "killpg", wraps=os.killpg) as kill_group,
             self.assertRaises(AssertionError) as ctx,
         ):
@@ -2256,21 +2401,45 @@ with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpect
         assert leader is not None
         self.assertEqual(leader.returncode, -signal.SIGKILL)
         kill_group.assert_called_once_with(leader.pid, signal.SIGKILL)
-        self.assertEqual(waits, [SCAN_DEADLINE_SECONDS, 0.125, WORKER_REAP_SECONDS])
+        self.assertEqual(waits.call_args_list, [
+            mock.call(leader, SCAN_DEADLINE_SECONDS, AssertionError), mock.call(leader, 0.125, AssertionError),
+        ])
+        reap.assert_called_once_with(leader, timeout=WORKER_REAP_SECONDS)
 
     def test_wait_error_retry_reaps_without_signalling_at_zero_budget(self) -> None:
         """An immediate successful retry at zero remaining budget needs no group cleanup."""
         error = OSError(errno.EIO, "fixture wait failure")
-        process = mock.Mock(pid=42)
-        process.wait.side_effect = [error, 0]
-        self.mock_worker_output(b"", process)
+        self.mock_worker_output(b"")
         clock = mock.Mock(side_effect=[0, 0, SCAN_DEADLINE_SECONDS])
-        with mock.patch.object(os, "killpg") as kill_group, self.assertRaises(AssertionError) as ctx:
+        wait = mock.Mock(wraps=wait_child_status)
+        with (
+            mock.patch.dict(globals(), {"wait_child_status": wait}),
+            mock.patch.object(os, "waitpid", side_effect=[error, (42, 0)]),
+            mock.patch.object(os, "killpg") as kill_group,
+            self.assertRaises(AssertionError) as ctx,
+        ):
             run_scan_worker(["fixture"], clock=clock)
         self.assertEqual(str(ctx.exception), "scan worker could not wait for its leader")
         self.assertIs(ctx.exception.__cause__, error)
         kill_group.assert_not_called()
-        self.assertEqual(process.wait.call_args_list, [mock.call(timeout=SCAN_DEADLINE_SECONDS), mock.call(timeout=0)])
+        self.assertEqual(wait.call_args_list, [
+            mock.call(mock.ANY, SCAN_DEADLINE_SECONDS, AssertionError), mock.call(mock.ANY, 0, AssertionError),
+        ])
+
+    def test_wait_error_retry_detects_lost_exit_status_without_signalling(self) -> None:
+        """ECHILD on the retry aborts supervision without signalling the former group."""
+        first_error = OSError(errno.EIO, "fixture wait failure")
+        lost_error = ChildProcessError(errno.ECHILD, "fixture status consumed")
+        self.mock_worker_output(b"[[],[]]\n")
+        with (
+            mock.patch.object(os, "waitpid", side_effect=[first_error, lost_error]),
+            mock.patch.object(os, "killpg") as kill_group,
+            self.assertRaises(AssertionError) as ctx,
+        ):
+            run_scan_worker(["fixture"], clock=lambda: 0.0)
+        self.assertEqual(str(ctx.exception), "child process exit status was lost")
+        self.assertIs(ctx.exception.__cause__, lost_error)
+        kill_group.assert_not_called()
 
     def test_wait_retry_and_cleanup_failures_preserve_first_wait_error(self) -> None:
         """Failed group signalling and output close are notes on the first wait failure."""
@@ -2278,13 +2447,12 @@ with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpect
         retry_error = OSError(errno.EIO, "fixture retry failure")
         signal_error = OSError(errno.EPERM, "fixture signal failure")
         close_error = OSError("fixture close failure")
-        process = mock.Mock(pid=42)
-        process.wait.side_effect = [first_error, retry_error]
+        self.mock_worker_output(b"")
         with tempfile.TemporaryFile() as output:
             with (
                 mock.patch.object(tempfile, "TemporaryFile", return_value=output),
                 mock.patch.object(output, "close", side_effect=close_error),
-                mock.patch.object(subprocess, "Popen", return_value=process),
+                mock.patch.object(os, "waitpid", side_effect=[first_error, retry_error]) as wait,
                 mock.patch.object(os, "killpg", side_effect=signal_error) as kill_group,
                 self.assertRaises(AssertionError) as ctx,
             ):
@@ -2297,13 +2465,14 @@ with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpect
             "scan worker could not close its output file: fixture close failure",
         ])
         kill_group.assert_called_once_with(42, signal.SIGKILL)
-        self.assertEqual(process.wait.call_count, 2)
+        self.assertEqual(wait.call_args_list, [mock.call(42, os.WNOHANG)] * 2)
 
     def test_worker_io_errors_preserve_stage_and_cause(self) -> None:
         """Supervisor descriptor, close, signal, reap and progress errors keep their own causes."""
         error = OSError(errno.EIO, "fixture stage failure")
         timeout = subprocess.TimeoutExpired(["fixture"], SCAN_DEADLINE_SECONDS)
         process = mock.Mock(pid=42)
+        wait = mock.Mock()
         with tempfile.TemporaryFile() as output:
             payload = b'START "a.py"\n[[],[]]\n'
             self.assertEqual(output.write(payload), len(payload))
@@ -2311,7 +2480,7 @@ with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpect
             cases = (
                 (output, "fileno", False, "inspect its output file descriptor"),
                 (os, "killpg", True, "signal its process group"),
-                (process.wait, "side_effect", True, "reap its timed-out leader"),
+                (process, "wait", True, "reap its timed-out leader"),
                 (os, "fstat", True, "stat progress output"),
                 (os, "pread", True, "read progress output"),
                 (output, "close", False, "close its output file"),
@@ -2319,18 +2488,19 @@ with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpect
             with (
                 mock.patch.object(tempfile, "TemporaryFile", return_value=output),
                 mock.patch.object(subprocess, "Popen", return_value=process),
+                mock.patch.dict(globals(), {"wait_child_status": wait}),
                 mock.patch.object(os, "killpg"),
             ):
                 for target, attribute, timed_out, stage in cases:  # Bounded by the six stages.
                     with self.subTest(stage=stage):
-                        process.wait.side_effect = [timeout, 0] if timed_out else [0]
+                        wait.side_effect = timeout if timed_out else None
+                        wait.return_value = 0
                         # Keep the shared file open between cases unless close itself is under test.
                         with mock.patch.object(output, "close"):
-                            patch = (
-                                mock.patch.object(target, attribute, [timeout, error])
-                                if target is process.wait else mock.patch.object(target, attribute, side_effect=error)
-                            )
-                            with patch, self.assertRaises(AssertionError) as ctx:
+                            with (
+                                mock.patch.object(target, attribute, side_effect=error),
+                                self.assertRaises(AssertionError) as ctx,
+                            ):
                                 run_scan_worker(["fixture"], clock=lambda: 0.0)
                         self.assertEqual(str(ctx.exception), f"scan worker could not {stage}")
                         self.assertIs(ctx.exception.__cause__, error)
@@ -2338,10 +2508,8 @@ with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpect
     def test_result_stat_oserrors_identify_both_size_checks(self) -> None:
         """Stat failures identify which result size check failed and keep the original cause."""
         error = OSError(errno.EIO, "fixture stat failure")
-        process = mock.Mock()
-        process.wait.return_value = 0
         result = b"[[],[]]\n"
-        self.mock_worker_output(result, process)
+        self.mock_worker_output(result)
         stat_result = types.SimpleNamespace(st_size=len(result))
         cases = (([error], "before reading"), ([stat_result, error], "after validation"))
         for effects, stage in cases:
@@ -2355,15 +2523,17 @@ with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpect
         """Timeout cleanup passes its own fixed wait budget after signalling the group."""
         process = mock.Mock(pid=42)
         timeout = subprocess.TimeoutExpired(["fixture"], SCAN_DEADLINE_SECONDS)
-        process.wait.side_effect = [timeout, -signal.SIGKILL]
-        self.mock_worker_output(b'START "a.py"\n', process)
-        with mock.patch.object(os, "killpg") as kill_group:
-            with self.assertRaises(AssertionError) as ctx:
-                run_scan_worker(["fixture"], clock=lambda: 0.0)
+        wait = mock.Mock(side_effect=timeout)
+        self.mock_worker_output(b'START "a.py"\n', process=process)
+        with (
+            mock.patch.dict(globals(), {"wait_child_status": wait}),
+            mock.patch.object(os, "killpg") as kill_group,
+            self.assertRaises(AssertionError) as ctx,
+        ):
+            run_scan_worker(["fixture"], clock=lambda: 0.0)
         kill_group.assert_called_once_with(42, signal.SIGKILL)
-        self.assertEqual(process.wait.call_args_list, [
-            mock.call(timeout=SCAN_DEADLINE_SECONDS), mock.call(timeout=WORKER_REAP_SECONDS),
-        ])
+        wait.assert_called_once_with(process, SCAN_DEADLINE_SECONDS, AssertionError)
+        process.wait.assert_called_once_with(timeout=WORKER_REAP_SECONDS)
         self.assertIs(ctx.exception.__cause__, timeout)
         self.assertEqual(str(ctx.exception), f"scan deadline ({SCAN_DEADLINE_SECONDS} s) exceeded at 'a.py'")
 
@@ -2372,18 +2542,22 @@ with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpect
         process = mock.Mock(pid=42)
         timeout = subprocess.TimeoutExpired(["fixture"], SCAN_DEADLINE_SECONDS)
         cleanup = subprocess.TimeoutExpired(["fixture"], WORKER_REAP_SECONDS)
-        process.wait.side_effect = [timeout, cleanup]
+        process.wait.side_effect = cleanup
         first = b'START "a.py"\n'
         second = b'START "b.py"\n'
-        self.mock_worker_output(first + second, process)
+        self.mock_worker_output(first + second, process=process)
         with (
             mock.patch.object(os, "killpg") as kill_group,
-            mock.patch.dict(globals(), {"MAX_WORKER_OUTPUT_BYTES": len(first), "MAX_PROGRESS_TAIL_BYTES": len(second)}),
+            mock.patch.dict(globals(), {
+                "MAX_WORKER_OUTPUT_BYTES": len(first),
+                "MAX_PROGRESS_TAIL_BYTES": len(second),
+                "wait_child_status": mock.Mock(side_effect=timeout),
+            }),
         ):
             with self.assertRaises(AssertionError) as ctx:
                 run_scan_worker(["fixture"], clock=lambda: 0.0)
         kill_group.assert_called_once_with(42, signal.SIGKILL)
-        self.assertEqual(process.wait.call_count, 2)
+        process.wait.assert_called_once_with(timeout=WORKER_REAP_SECONDS)
         self.assertEqual(
             str(ctx.exception),
             f"scan deadline ({SCAN_DEADLINE_SECONDS} s) exceeded at 'b.py'; "
@@ -2479,7 +2653,8 @@ with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpect
     def run_fixture_git(
         root: pathlib.Path, env: dict[str, str], *args: str, check: bool = True
     ) -> subprocess.CompletedProcess[bytes]:
-        """Run fixture Git with explicit identity, signing disabled and bounded execution."""
+        """Check SIGCHLD, then run bounded fixture Git with explicit identity and signing disabled."""
+        require_child_exit_status(AssertionError)
         return subprocess.run(
             ["git", "-c", "user.name=Fae Fixture", "-c", "user.email=fixture@example.invalid",
              "-c", "commit.gpgsign=false", *args],
@@ -2487,7 +2662,8 @@ with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpect
         )
 
     def list_fixture_paths(self, root: pathlib.Path, env: dict[str, str]) -> list[str]:
-        """Run enumeration in an isolated Python process with the supplied fixture environment."""
+        """Check SIGCHLD, then run enumeration in an isolated Python with the fixture environment."""
+        require_child_exit_status(AssertionError)
         argv = self.stub(
             "import json, pathlib, runpy, sys, time; "
             "module = runpy.run_path(sys.argv[1]); "
