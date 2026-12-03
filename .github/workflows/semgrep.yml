@@ -57,10 +57,11 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/fae-semgrep"
           venv_python="$RUNNER_TEMP/fae-semgrep/bin/python"
           # The override in .config/semgrep/overrides.txt selects mcp 1.30.0 to fix CVE-2026-115563.
-          # Use --no-deps because resolving dependencies would reject the override of Semgrep's mcp pin.
+          # The install uses --no-deps because pip's resolver would reject the override of Semgrep's mcp pin.
           "$venv_python" -m pip install --require-hashes --no-deps -r .config/semgrep/requirements.txt
-          # pip check reports missing dependencies as well as version mismatches, so an incomplete lock fails.
-          # Remove the override and this check, and restore dependency resolution, when Semgrep accepts fixed mcp.
+          # A missing dependency adds a pip check line, so an incomplete lock fails this check.
+          # Exit 0 with the single clean line means Semgrep accepts the fixed mcp version.
+          # Remove the override and this check, and install without --no-deps when that happens.
           python3 -I - "$venv_python" <<'PY'
           import subprocess
           import sys
@@ -69,12 +70,17 @@ jobs:
               [sys.argv[1], "-m", "pip", "check"],
               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30, check=False,
           )
-          allowed = [b"semgrep 1.187.0 has requirement mcp==1.29.0, but you have mcp 1.30.0."]
+          mcp_conflict = b"semgrep 1.187.0 has requirement mcp==1.29.0, but you have mcp 1.30.0."
           lines = result.stdout.splitlines()
-          if not lines:
-              raise SystemExit("pip check produced no output. Remove .config/semgrep/overrides.txt and this check.")
-          if result.returncode != 1 or lines != allowed:
-              raise SystemExit(f"Unexpected pip check result (exit {result.returncode}): {lines!r}")
+          outcome = (result.returncode, lines)
+          if outcome == (1, [mcp_conflict]):
+              raise SystemExit(0)
+          if outcome == (0, [b"No broken requirements found."]):
+              raise SystemExit(
+                  "The mcp override is no longer needed. Remove .config/semgrep/overrides.txt and this check, "
+                  "and install without --no-deps."
+              )
+          raise SystemExit(f"Unexpected pip check result (exit {result.returncode}): {lines!r}")
           PY
           printf '%s\n' "$RUNNER_TEMP/fae-semgrep/bin" >> "$GITHUB_PATH"
 
