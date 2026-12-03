@@ -71,8 +71,8 @@ GITLEAKS_INSTALL_HINT = (
     "or the gitleaks v8.30.1 release archive binary"
 )
 HEX64_VALUE = re.compile(r"\b[0-9a-f]{64}\b")
-SCOPE_STEP_CMD = "python3 -I -B -m unittest discover -s tests -p 'test_secret_scope.py'"
-SCAN_STEP_CMD = "gitleaks git --config .gitleaks.toml --redact --exit-code 1 --no-banner ."
+SCOPE_STEP_CMD = "python3 -I -B -m unittest discover -s tests -p 'test_secret_*.py'"
+SCAN_STEP_CMD = "python3 -I -B tools/secret_scan/scan_history.py"
 DRAFT_STOP_HEADER = (
     "      - name: Stop on a draft pull request\n"
     "        if: github.event.pull_request.draft == true\n"
@@ -516,7 +516,7 @@ def secrets_step_faults(steps: list[str]) -> list[str]:
     elif HEX64_VALUE.search(steps[install]) is None:
         faults.append("secrets.yml: install step must carry the expected 64-hex archive sha256")
     if scope is None or "FAE_REQUIRE_GITLEAKS: '1'" not in steps[scope]:
-        faults.append("secrets.yml: scope step must run test_secret_scope.py with FAE_REQUIRE_GITLEAKS: '1'")
+        faults.append("secrets.yml: scope step must run test_secret_*.py with FAE_REQUIRE_GITLEAKS: '1'")
     if scan is None:
         faults.append("secrets.yml: missing full-history gitleaks git step")
     order = (checkout, install, scope, scan)
@@ -751,7 +751,7 @@ class SecretsWorkflowTests(unittest.TestCase):
         )
         swapped = base.replace(scope_block + "\n" + scan_block, scan_block + "\n" + scope_block)
         self.assertNotEqual(swapped, base)
-        scope_fault = "scope step must run test_secret_scope.py with FAE_REQUIRE_GITLEAKS: '1'"
+        scope_fault = "scope step must run test_secret_*.py with FAE_REQUIRE_GITLEAKS: '1'"
         checkout_fault = "checkout step must set fetch-depth: 0 and persist-credentials: false"
         install_fault = "install step must fetch v8.30.1 archive and checksums, verify sha256sum -c and set PATH"
         mutations = (

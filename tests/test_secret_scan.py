@@ -1,0 +1,189 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+"""Replay checkout inputs that can narrow the required gitleaks history scan."""
+
+import contextlib
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import test_secret_scope as secret_scope
+import tool_loader
+
+MODULE_PATH = "tools/secret_scan/scan_history.py"
+scan_history = tool_loader.load_tool(MODULE_PATH)
+LOG_OPTS = "--log-opts=--full-history --all --diff-filter=tuxdb --text"
+TIMEOUT_S = secret_scope.GITLEAKS_TIMEOUT_S
+
+
+class ScanHistoryTests(unittest.TestCase):
+    def test_find_first_exact_ignore_basename(self) -> None:
+        self.assertEqual(scan_history.first_gitleaksignore([".gitleaksignore"]), ".gitleaksignore")
+        paths = [".gitleaksignore.bak", "a/b/.gitleaksignore", ".gitleaksignore"]
+        self.assertEqual(scan_history.first_gitleaksignore(paths), "a/b/.gitleaksignore")
+
+    def test_ignore_name_lookalikes_are_allowed(self) -> None:
+        paths = [".gitleaksignore.bak", "x.gitleaksignore", "gitleaksignore"]
+        self.assertIsNone(scan_history.first_gitleaksignore(paths))
+        self.assertIsNone(scan_history.first_gitleaksignore([]))
+
+    def test_arguments_keep_text_and_all_refs_and_ignore_inline_allows(self) -> None:
+        args = scan_history.gitleaks_args("gitleaks", ".gitleaks.toml")
+        self.assertEqual(args, [
+            "gitleaks", "git", "--config", ".gitleaks.toml", "--redact", "--exit-code", "1", "--no-banner",
+            "--ignore-gitleaks-allow", LOG_OPTS, ".",
+        ])
+
+    def test_main_reports_unexpected_scan_exit(self) -> None:
+        output = io.StringIO()
+        result = subprocess.CompletedProcess(["gitleaks"], 2)
+        with (
+            mock.patch.object(scan_history, "refused_ignore_path", return_value=None),
+            mock.patch.object(scan_history.subprocess, "run", return_value=result),
+            contextlib.redirect_stdout(output),
+        ):
+            self.assertNotEqual(scan_history.main(), 0)
+        self.assertIn("::error::Gitleaks exited with code 2.", output.getvalue())
+
+    def test_main_stops_when_git_index_read_fails(self) -> None:
+        output = io.StringIO()
+        error = subprocess.CalledProcessError(128, ["git", "ls-files", "--cached", "-z"])
+        with mock.patch.object(scan_history.subprocess, "run", side_effect=error) as run:
+            with contextlib.redirect_stdout(output):
+                self.assertNotEqual(scan_history.main(), 0)
+        run.assert_called_once()
+        self.assertIn("::error::Secret history scan failed:", output.getvalue())
+
+
+class ScanHistoryReplayTests(unittest.TestCase):
+    resolve_gitleaks = secret_scope.GitleaksReplayTests.resolve_gitleaks
+
+    def setUp(self) -> None:
+        self.binary = self.resolve_gitleaks()
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.repo = Path(temporary.name)
+        # The comprehension examines at most len(os.environ) inherited entries.
+        self.env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        self.env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        self.git("init", "--initial-branch=main", "--template=")
+        shutil.copyfile(secret_scope.GITLEAKS_PATH, self.repo / ".gitleaks.toml")
+
+    def invoke(self, args: list[str], *, check: bool = False) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            args, cwd=self.repo, env=self.env, timeout=TIMEOUT_S, capture_output=True, text=True, check=check,
+        )
+
+    def git(self, *args: str) -> None:
+        self.invoke(["git", *args], check=True)
+
+    def write(self, name: str, content: str) -> None:
+        target = self.repo / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+
+    def commit(self, name: str, content: str) -> None:
+        self.write(name, content)
+        self.git("add", "--", name)
+        self.git(
+            "-c", "user.name=Secret Scan Tests", "-c", "user.email=secret-scan@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "-m", f"Add {name}",
+        )
+
+    def commit_planted_value(self, name: str = "settings.txt", suffix: str = "") -> None:
+        parts = ("ghp_", *secret_scope.PLANTED_VALUE_CHUNKS, "4Ht8")
+        value = "".join(parts)
+        self.commit(name, f"{value}{suffix}\n")
+
+    def old_scan(self, *options: str) -> subprocess.CompletedProcess[str]:
+        return self.invoke([
+            self.binary, "git", "--config", ".gitleaks.toml", "--redact", "--exit-code", "1", "--no-banner",
+            *options, ".",
+        ])
+
+    def fixed_scan(self) -> subprocess.CompletedProcess[str]:
+        return self.invoke(scan_history.gitleaks_args(self.binary, ".gitleaks.toml"))
+
+    def run_script(self) -> subprocess.CompletedProcess[str]:
+        return self.invoke([sys.executable, "-I", "-B", str(tool_loader.ROOT / MODULE_PATH)])
+
+    def assert_exit(self, result: subprocess.CompletedProcess[str], expected: int) -> None:
+        self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+
+    def assert_detected(self, result: subprocess.CompletedProcess[str]) -> None:
+        self.assert_exit(result, 1)
+        self.assertIn("leaks found: 1", result.stderr)
+
+    def test_inline_allow_cannot_hide_a_finding(self) -> None:
+        self.commit_planted_value(suffix=" # gitleaks:allow")
+        self.assert_exit(self.old_scan(), 0)
+        self.assert_detected(self.fixed_scan())
+
+    def test_root_diff_attribute_cannot_hide_a_finding(self) -> None:
+        self.commit_planted_value()
+        self.commit(".gitattributes", "* -diff\n")
+        self.assert_exit(self.old_scan(), 0)
+        self.assert_detected(self.fixed_scan())
+
+    def test_nested_binary_attribute_cannot_hide_a_finding(self) -> None:
+        self.commit_planted_value("sub/settings.txt")
+        self.commit("sub/.gitattributes", "* binary\n")
+        self.assert_exit(self.old_scan(), 0)
+        self.assert_detected(self.fixed_scan())
+
+    def test_forcing_text_keeps_side_branch_in_scope(self) -> None:
+        self.commit("README.md", "Clean main branch.\n")
+        self.git("switch", "-c", "side")
+        self.commit_planted_value()
+        self.git("switch", "main")
+        self.assert_detected(self.old_scan())
+        self.assert_exit(self.old_scan("--log-opts=--text"), 0)
+        self.assert_detected(self.fixed_scan())
+
+    def planted_fingerprint(self) -> str:
+        self.commit_planted_value()
+        self.assert_detected(self.old_scan("--report-format", "json", "--report-path", "report.json"))
+        findings = json.loads((self.repo / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0]["RuleID"], "github-pat")
+        return findings[0]["Fingerprint"] + "\n"
+
+    def assert_ignore_refused(self, name: str) -> None:
+        result = self.run_script()
+        self.assertNotEqual(result.returncode, 0)
+        lines = result.stdout.splitlines()
+        self.assertEqual(len(lines), 1, result.stdout + result.stderr)
+        self.assertTrue(lines[0].startswith("::error::"), lines[0])
+        self.assertIn(name, lines[0])
+        self.assertEqual(result.stderr, "")
+
+    def test_script_refuses_tracked_root_ignore_file(self) -> None:
+        self.commit(".gitleaksignore", self.planted_fingerprint())
+        self.assert_exit(self.old_scan(), 0)
+        self.assert_ignore_refused(".gitleaksignore")
+
+    def test_script_refuses_untracked_root_ignore_file(self) -> None:
+        self.write(".gitleaksignore", self.planted_fingerprint())
+        self.assert_exit(self.old_scan(), 0)
+        self.assert_ignore_refused(".gitleaksignore")
+
+    def test_script_refuses_nested_tracked_ignore_file(self) -> None:
+        name = "sub/.gitleaksignore"
+        self.commit(name, self.planted_fingerprint())
+        self.assert_detected(self.old_scan())
+        self.assert_ignore_refused(name)
+
+    def test_script_exits_one_for_a_plain_finding(self) -> None:
+        self.commit_planted_value()
+        self.assert_detected(self.run_script())
+
+    def test_script_exits_zero_for_clean_history(self) -> None:
+        self.commit("README.md", "Clean history.\n")
+        self.assert_exit(self.run_script(), 0)
