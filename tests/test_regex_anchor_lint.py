@@ -72,8 +72,9 @@ after closing the output file, using the last path from the validated output. It
 not interrupt a read or close in progress.
 The worker calls git ls-files with a temporary file for stdout and waits within the
 remaining budget before reading it. A nonzero Git exit status raises an error before
-checking the output size, reading the output, or parsing paths. Starting at offset zero,
-the worker makes at most MAX_TRACKED_OUTPUT_READS positional reads and reads at most
+checking the output size, reading the output, or parsing paths. Both launchers refuse
+to start a child if SIGCHLD is ignored because its exit status may be lost. Starting at
+offset zero, the worker makes at most MAX_TRACKED_OUTPUT_READS positional reads and reads at most
 MAX_TRACKED_OUTPUT_BYTES plus one byte. It rejects a read shorter than the bounded size
 observed before reading. Git can write more than the read byte bound before it exits.
 A Git descendant that keeps the output descriptor can still change bytes in place before
@@ -119,6 +120,7 @@ MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_TRACKED_FILES = 10_000
 MAX_TRACKED_OUTPUT_BYTES = 64 * 1024 * 1024
 MAX_TRACKED_OUTPUT_READS = 64
+GIT_ARGV = ("git",)
 GIT_PATH_ENV_NAMES = ("PATH", "SYSTEMROOT", "PATHEXT", "TMPDIR", "TEMP", "TMP")
 SCAN_DEADLINE_SECONDS = 30
 WORKER_REAP_SECONDS = 2
@@ -473,15 +475,23 @@ def git_path_environment() -> dict[str, str]:
     return env
 
 
+def require_child_exit_status(error_type: type[Exception]) -> None:
+    """Refuse to start a child when the current process ignores SIGCHLD."""
+    if hasattr(signal, "SIGCHLD") and signal.getsignal(signal.SIGCHLD) is signal.SIG_IGN:
+        raise error_type("cannot start child process with SIGCHLD set to SIG_IGN")
+
+
 def tracked_python_paths(
     root: pathlib.Path, deadline: float, *, clock: Callable[[], float] = time.monotonic
 ) -> list[str]:
     """Return sorted, distinct tracked '.py' paths after Git succeeds.
 
+    Raise OSError before launching Git if SIGCHLD is ignored.
     Repository scans call this in the deadline-supervised worker, gated by
     supervised_scan_supported() for os.pread availability.
     """
-    command = ["git", "ls-files", "-z", "--deduplicate"]
+    require_child_exit_status(OSError)
+    command = [*GIT_ARGV, "ls-files", "-z", "--deduplicate"]
     with tempfile.TemporaryFile() as output:
         process = subprocess.Popen(command, cwd=root, stdout=output, env=git_path_environment())
         try:
@@ -727,7 +737,11 @@ def read_worker_result(
 def run_scan_worker(
     argv: list[str], timeout: float = SCAN_DEADLINE_SECONDS, *, clock: Callable[[], float] = time.monotonic
 ) -> tuple[list[str], list[str]]:
-    """Supervise the leader, accepting a validated result if closing the output leaves time."""
+    """Supervise the leader, accepting a validated result if closing the output leaves time.
+
+    Raise AssertionError before launching the worker if SIGCHLD is ignored.
+    """
+    require_child_exit_status(AssertionError)
     deadline = clock() + timeout
     with worker_output_file() as output_file:
         with worker_io("scan worker could not inspect its output file descriptor"):
@@ -1325,6 +1339,22 @@ class BoundaryTests(unittest.TestCase):
             ])
 
 
+def run_child_exit_fixture(disposition: str, code: str, *args: str) -> str:
+    """Run fixture code with its own SIGCHLD disposition and return its printed result."""
+    setup = (
+        "import pathlib, signal, stat, subprocess, sys, time\n"
+        "from unittest import mock\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "import test_regex_anchor_lint as scanner\n"
+        f"signal.signal(signal.SIGCHLD, {disposition})\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", setup + code, str(pathlib.Path(__file__).resolve().parent), *args],
+        check=True, capture_output=True, text=True, timeout=SCAN_DEADLINE_SECONDS,
+    )
+    return result.stdout
+
+
 @unittest.skipUnless(os.name == "posix" and hasattr(os, "pread"), "fake Git tests require a POSIX shell and os.pread")
 class GitCommandTests(unittest.TestCase):
     """Exercise Git enumeration with real and mocked children."""
@@ -1332,14 +1362,52 @@ class GitCommandTests(unittest.TestCase):
     @staticmethod
     @contextmanager
     def fake_git(body: str) -> Iterator[pathlib.Path]:
-        """Put an executable fixture ahead of the default executable search path."""
+        """Run a non-executable Git fixture script through /bin/sh."""
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             script = root / "git"
-            script.write_text(f"#!/bin/sh\n{body}\n", encoding="ascii")
-            script.chmod(0o700)
-            with mock.patch.dict(os.environ, {"PATH": f"{tmp}{os.pathsep}{os.defpath}"}, clear=True):
+            script.write_text(f"{body}\n", encoding="ascii")
+            script.chmod(0o600)
+            with (
+                mock.patch.dict(globals(), {"GIT_ARGV": ("/bin/sh", str(script))}),
+                mock.patch.dict(os.environ, {"PATH": f"{tmp}{os.pathsep}{os.defpath}"}, clear=True),
+            ):
                 yield root
+
+    @staticmethod
+    def git_exit_fixture(disposition: str, status: int) -> str:
+        """Report enumeration's result and whether the fake Git process reached its marker."""
+        return run_child_exit_fixture(disposition, r"""
+body = rf": > started; printf 'a.py\000'; exit {sys.argv[2]}"
+with scanner.GitCommandTests.fake_git(body) as root:
+    try:
+        paths = scanner.tracked_python_paths(root, time.monotonic() + scanner.SCAN_DEADLINE_SECONDS)
+    except OSError as exc:
+        print(type(exc).__name__, exc)
+    except subprocess.CalledProcessError as exc:
+        print(type(exc).__name__, exc.returncode)
+    else:
+        print(paths, oct(stat.S_IMODE((root / "git").stat().st_mode)))
+    print((root / "started").exists())
+""", str(status))
+
+    @unittest.skipUnless(hasattr(signal, "SIGCHLD"), "child exit disposition tests require SIGCHLD")
+    def test_git_refuses_ignored_sigchld_without_launching(self) -> None:
+        """Refuse ignored SIGCHLD before Git can write a marker or lose its failure status."""
+        self.assertEqual(
+            self.git_exit_fixture("signal.SIG_IGN", 3),
+            "OSError cannot start child process with SIGCHLD set to SIG_IGN\nFalse\n",
+        )
+
+    @unittest.skipUnless(hasattr(signal, "SIGCHLD"), "child exit disposition tests require SIGCHLD")
+    def test_git_reports_nonzero_exit_with_python_sigchld_handler(self) -> None:
+        """With a Python signal handler, reject the path despite receiving it from Git."""
+        self.assertEqual(self.git_exit_fixture("lambda *_: None", 3), "CalledProcessError 3\nTrue\n")
+
+    @unittest.skipUnless(hasattr(signal, "SIGCHLD"), "child exit disposition tests require SIGCHLD")
+    def test_git_returns_paths_with_default_sigchld(self) -> None:
+        """With default SIGCHLD, accept the path from the non-executable script."""
+        self.assertEqual(self.git_exit_fixture("signal.SIG_DFL", 0), "['a.py'] 0o600\nTrue\n")
 
     def test_git_wait_times_out_with_stdout_open(self) -> None:
         """A timed-out Git child is killed and reaped with the distinct wait budgets."""
@@ -1368,7 +1436,7 @@ class GitCommandTests(unittest.TestCase):
         ):
             tracked_python_paths(root, 3.0, clock=lambda: 2.5)
         process = waits.call_args_list[0].args[0]
-        self.assertEqual(ctx.exception.cmd, ["git", "ls-files", "-z", "--deduplicate"])
+        self.assertEqual(ctx.exception.cmd, ["/bin/sh", str(root / "git"), "ls-files", "-z", "--deduplicate"])
         self.assertEqual(ctx.exception.timeout, 0.5)
         self.assertEqual(process.returncode, -signal.SIGKILL)
         self.assertEqual(waits.call_args_list, [
@@ -1590,7 +1658,7 @@ class GitCommandTests(unittest.TestCase):
             tracked_python_paths(root, time.monotonic() + SCAN_DEADLINE_SECONDS)
         read_paths.assert_not_called()
         self.assertEqual(ctx.exception.returncode, 3)
-        self.assertEqual(ctx.exception.cmd, ["git", "ls-files", "-z", "--deduplicate"])
+        self.assertEqual(ctx.exception.cmd, ["/bin/sh", str(root / "git"), "ls-files", "-z", "--deduplicate"])
         self.assertEqual([call for call in stats.call_args_list if call.args[0] == fd], [])
         self.assertEqual([call for call in reads.call_args_list if call.args[0] == fd], [])
 
@@ -1612,6 +1680,19 @@ class ScanWorkerSupportTests(unittest.TestCase):
 @unittest.skipUnless(supervised_scan_supported(), SUPERVISED_SCAN_SKIP_REASON)
 class ScanWorkerTests(unittest.TestCase):
     """Cover worker output, the launch and wait deadline, and group cleanup."""
+
+    @unittest.skipUnless(hasattr(signal, "SIGCHLD"), "child exit disposition tests require SIGCHLD")
+    def test_scan_worker_refuses_ignored_sigchld_without_launching(self) -> None:
+        """Refuse ignored SIGCHLD before invoking the worker launcher."""
+        result = run_child_exit_fixture("signal.SIG_IGN", """
+with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected worker launch")) as launch:
+    try:
+        scanner.run_scan_worker(["fixture"])
+    except AssertionError as exc:
+        print(type(exc).__name__, exc)
+    print(launch.call_count)
+""")
+        self.assertEqual(result, "AssertionError cannot start child process with SIGCHLD set to SIG_IGN\n0\n")
 
     def test_stop_scan_worker_rejects_reserved_group_ids(self) -> None:
         """Reject groups zero and one before attempting to signal or wait."""
@@ -2371,12 +2452,28 @@ class ScanWorkerTests(unittest.TestCase):
 
     def test_git_fixture_environment_preserves_or_defaults_path(self) -> None:
         """Use os.defpath for an absent PATH and preserve an explicit PATH verbatim."""
-        parent = os.environ.copy()
-        parent.pop("PATH", None)
+        parent: dict[str, str] = {}
         with mock.patch.object(os, "environ", parent):
             self.assertEqual(self.git_fixture_environment()["PATH"], os.defpath)
             parent["PATH"] = "/opt/git/bin"
             self.assertEqual(self.git_fixture_environment()["PATH"], "/opt/git/bin")
+
+    def test_git_fixture_environment_replaces_inherited_git_settings(self) -> None:
+        """Discard Git overrides and preserve the non-Git value from a synthetic parent."""
+        parent = {
+            "GIT_INDEX_FILE": "/fixture/index",
+            "GIT_DIR": "/fixture/.git",
+            "GIT_CONFIG_GLOBAL": "/fixture/parent.gitconfig",
+            "GIT_CONFIG_NOSYSTEM": "0",
+            "FIXTURE_LABEL": " keep verbatim ",
+        }
+        with mock.patch.object(os, "environ", parent):
+            self.assertEqual(self.git_fixture_environment(), {
+                "PATH": os.defpath,
+                "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "FIXTURE_LABEL": " keep verbatim ",
+            })
 
     @staticmethod
     def run_fixture_git(
