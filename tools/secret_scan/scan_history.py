@@ -259,6 +259,9 @@ def main() -> int:
     # The comprehension examines at most len(os.environ) inherited entries.
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_NO_REPLACE_OBJECTS="1")
+    # Git prints messages in English so gitleaks 8.30.1 can match them.
+    env["LC_ALL"] = "C"
+    env.pop("LANGUAGE", None)
     try:
         cwd = Path.cwd()
         ignore_path = refused_ignore_path(cwd, env)

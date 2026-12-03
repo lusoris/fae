@@ -66,6 +66,7 @@ OTHER_DIGEST_PARTS = (
 )
 PLANTED_VALUE_CHUNKS = ("zx9Qm7Lp", "4vBn8kRt", "2wYc6hJf", "3gDs5pWz")
 GITLEAKS_TIMEOUT_S = 120
+GERMAN_LOCALE = {"LANG": "de_DE.UTF-8", "LC_ALL": "de_DE.UTF-8", "LANGUAGE": "de"}
 GITLEAKS_INSTALL_HINT = (
     "gitleaks not on PATH; install with mise use --global gitleaks@8.30.1 "
     "or the gitleaks v8.30.1 release archive binary"
@@ -605,10 +606,12 @@ def gitleaks_dir_args(binary: str, report_path: pathlib.Path) -> list[str]:
 
 
 def isolated_git_env() -> dict[str, str]:
-    """Build the environment shared by the directory and Git replay fixtures."""
+    """Build the isolated C locale environment shared by the directory and Git replays."""
     # The comprehension examines at most len(os.environ) inherited entries.
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    env["LC_ALL"] = "C"
+    env.pop("LANGUAGE", None)
     return env
 
 
@@ -660,15 +663,18 @@ class GitleaksReplayTests(unittest.TestCase):
         self.assertEqual(redact_args, ["--redact"], args)
 
     def test_scan_fixture_passes_git_isolation_to_gitleaks(self) -> None:
-        """The directory replay passes the same isolated Git environment as the history replay."""
+        """The directory replay uses the isolated Git environment and the C locale."""
         with (
-            mock.patch.dict(os.environ, {"GIT_DIR": "fixture-git-dir"}),
+            mock.patch.dict(os.environ, {"GIT_DIR": "fixture-git-dir", **GERMAN_LOCALE}),
             mock.patch.object(subprocess, "run", wraps=subprocess.run) as run,
         ):
             self.assertEqual(self.scan_fixture({"README.md": "Ordinary data.\n"}), (0, []))
-        run.assert_called_once()
-        self.assertEqual(run.call_args.kwargs.get("env"), isolated_git_env())
-        self.assertNotIn("GIT_DIR", run.call_args.kwargs["env"])
+            run.assert_called_once()
+            env = run.call_args.kwargs["env"]
+            self.assertTrue(env == isolated_git_env(), "Unexpected fixture environment")
+        self.assertFalse("GIT_DIR" in env, "GIT_DIR reached gitleaks")
+        self.assertEqual(env.get("LC_ALL"), "C")
+        self.assertFalse("LANGUAGE" in env, "LANGUAGE reached gitleaks")
 
     def test_known_digest_at_allowlisted_path_is_allowed(self) -> None:
         """The known v0.48 manifest sha256 at research/v0.48/manifest.json exits 0 with an empty report."""

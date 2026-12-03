@@ -179,6 +179,24 @@ class ScanHistoryTests(unittest.TestCase):
         self.assertEqual(scan.args[0][-2], "--log-opts=" + " ".join(replay.args[0][4:]))
         self.assertIs(replay.kwargs["check"], True)
 
+    def test_main_pins_git_and_gitleaks_to_c_locale(self) -> None:
+        """Every Git and gitleaks child uses the C locale without a language override."""
+        attribute_record = b"1" * 40 + b"\0\n:000000 100644 " + b"0" * 40 + b" " + b"2" * 40 + b" A\0.gitattributes\0"
+        outputs = (b"", b"false\n", attribute_record, b"7\n", b"* text\n", b"", b"")
+        # The comprehension creates seven results, one per expected subprocess.
+        results = [subprocess.CompletedProcess([], 0, stdout, b"") for stdout in outputs]
+        with (
+            mock.patch.dict(os.environ, secret_scope.GERMAN_LOCALE),
+            mock.patch.object(scan_history.subprocess, "run", side_effect=results) as run,
+        ):
+            self.assertEqual(scan_history.main(), 0)
+        self.assertEqual(run.call_count, len(results))
+        # The loop checks the seven mocked subprocesses from one scan.
+        for call in run.call_args_list:
+            env = call.kwargs["env"]
+            self.assertEqual(env.get("LC_ALL"), "C", call.args[0])
+            self.assertFalse("LANGUAGE" in env, call.args[0])
+
     def test_main_stops_when_git_index_read_fails(self) -> None:
         """The scan fails with an error and runs no further command when the git index read fails."""
         output = io.StringIO()
@@ -396,16 +414,21 @@ class ScanHistoryReplayTests(unittest.TestCase):
         self.assertEqual((findings[0]["RuleID"], findings[0]["File"]), ("generic-api-key", renamed))
 
     def test_script_refuses_incomplete_git_patch_walk(self) -> None:
-        """A missing loose blob in a regular file makes the Git replay fail before gitleaks runs."""
+        """With German locale settings, a missing blob fails the replay with English Git diagnostics."""
         self.commit("README.md", "Ordinary data.\n")
         oid = self.git("rev-parse", "HEAD:README.md").strip()
         (self.repo / ".git" / "objects" / oid[:2] / oid[2:]).unlink()
-        old = self.fixed_scan()
-        self.assert_exit(old, 0)
-        self.assertIn("[git] fatal:", old.stderr)
-        result = self.run_script()
+        with mock.patch.dict(os.environ, secret_scope.GERMAN_LOCALE):
+            self.env = secret_scope.isolated_git_env()
+            old = self.fixed_scan()
+            self.assert_exit(old, 0)
+            self.assertIn("[git] fatal:", old.stderr)
+            # The Python entry point inherits German settings so it must reset the locale itself.
+            with mock.patch.dict(self.env, secret_scope.GERMAN_LOCALE):
+                result = self.run_script()
         self.assert_exit(result, 1)
         self.assertIn("::error::Git history replay failed:", result.stdout)
+        self.assertIn("fatal:", result.stderr)
         self.assertNotIn("::error::Gitleaks logged an error", result.stdout)
         self.assertNotIn("leaks found", result.stderr)
 
