@@ -1617,13 +1617,22 @@ class ChildStatusTests(unittest.TestCase):
     def test_wait_child_status_passes_over_a_stopped_child(self) -> None:
         """A traced child's stop status leaves the wait pending until a terminal status."""
         process = mock.Mock(pid=42, returncode=None, args=["fixture"])
+        stopped = (signal.SIGSTOP << 8) | 0x7f
         with (
-            mock.patch.object(os, "waitpid", side_effect=[(42, 0x7f), (42, signal.SIGKILL)]),
-            mock.patch.object(os, "WIFSTOPPED", side_effect=[True, False]),
+            mock.patch.object(os, "waitpid", side_effect=[(42, stopped), (42, signal.SIGKILL)]) as wait,
             mock.patch.object(time, "sleep"),
         ):
             self.assertEqual(wait_child_status(process, 0.01, AssertionError, clock=lambda: 0.0), -signal.SIGKILL)
         self.assertEqual(process.returncode, -signal.SIGKILL)
+        self.assertEqual(wait.call_args_list, [mock.call(42, os.WNOHANG)] * 2)
+
+    def test_wait_child_status_records_signal_on_first_poll(self) -> None:
+        """A terminal signal status returns and is cached on the first poll."""
+        process = mock.Mock(pid=42, returncode=None)
+        with mock.patch.object(os, "waitpid", return_value=(42, signal.SIGKILL)) as wait:
+            self.assertEqual(wait_child_status(process, 0.0, AssertionError, clock=lambda: 0.0), -signal.SIGKILL)
+        self.assertEqual(process.returncode, -signal.SIGKILL)
+        wait.assert_called_once_with(42, os.WNOHANG)
 
     @unittest.skipUnless(hasattr(signal, "SIGCHLD"), "child exit disposition tests require SIGCHLD")
     def test_fixture_launchers_refuse_ignored_sigchld_before_launch(self) -> None:
@@ -1886,10 +1895,28 @@ class ChildStatusTests(unittest.TestCase):
         self.assertEqual(str(ctx.exception), "fixture child output exceeds 2 bytes per stream")
         self.assertEqual(self.capture_with_shifted_stdout(3).stdout, b"abc")
 
+    def wait_for_fixture_exit(self, pid: int, clock: Callable[[], float]) -> None:
+        """Observe a waitable exit within the fixture budget without consuming its status."""
+        limit = int(SCAN_DEADLINE_SECONDS / CHILD_STATUS_POLL_SECONDS)
+        deadline = clock() + SCAN_DEADLINE_SECONDS
+        for _ in range(limit):  # Bounded by the poll count and the real monotonic deadline.
+            if clock() >= deadline:
+                break
+            if os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None:
+                if clock() < deadline:
+                    return
+                break
+            remaining = deadline - clock()
+            if remaining <= 0:
+                break
+            time.sleep(min(remaining, CHILD_STATUS_POLL_SECONDS))
+        self.fail("fixture did not exit before the first poll failed")
+
     def assert_fixture_wait_error_reaped(self, *, child_exits: bool) -> None:
         """Inject EIO into the first poll and verify the owned child's real reap status."""
         require_fixture_pread()
         popen, waitpid = subprocess.Popen, os.waitpid
+        real_monotonic = time.monotonic
         first_error = OSError(errno.EIO, "fixture poll failure")
         clock = mock.Mock(return_value=10.0)
         deadline = 10.0 + SCAN_DEADLINE_SECONDS
@@ -1911,13 +1938,7 @@ class ChildStatusTests(unittest.TestCase):
             """Expire the capture budget on EIO, optionally observing a waitable exit first."""
             if polls.call_count == 1:
                 if child_exits:
-                    limit = int(SCAN_DEADLINE_SECONDS / CHILD_STATUS_POLL_SECONDS)
-                    for _ in range(limit):  # Bounded by the capture budget in poll intervals.
-                        if os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None:
-                            break
-                        time.sleep(CHILD_STATUS_POLL_SECONDS)
-                    else:
-                        self.fail("fixture did not exit before the first poll failed")
+                    self.wait_for_fixture_exit(pid, real_monotonic)
                 clock.return_value = deadline
                 raise first_error
             return waitpid(pid, flags)
@@ -2272,15 +2293,22 @@ with (
             self.assertEqual(tracked_python_paths(ROOT, 10.0, clock=lambda: 0.0), ["a.py", "b.py"])
         self.assertEqual(reads.call_args_list, [mock.call(fd, len(payload), 0), mock.call(fd, len(first), len(first))])
 
+    def assert_size_check(self, *, changed: bool) -> None:
+        """Expect the size-change refusal for changed output, else the single fixture path."""
+        if not changed:
+            self.assertEqual(tracked_python_paths(ROOT, 10.0, clock=lambda: 0.0), ["a.py"])
+            return
+        with self.assertRaises(ValueError) as ctx:
+            tracked_python_paths(ROOT, 10.0, clock=lambda: 0.0)
+        self.assertEqual(str(ctx.exception), "tracked Python path output changed size")
+
     def test_git_rejects_output_growth_before_first_read(self) -> None:
-        """Refuse a one-byte or whole-path append without signalling the reaped child."""
-        skip_if_sigchld_ignored()
+        """Accept unchanged output and reject a one-byte or whole-path append before the first read."""
         payload = b"a.py\0"
-        popen = subprocess.Popen
         pread = os.pread
 
         for suffix in (b"", b"x", b"b.py\0"):  # Bounded by the three append cases.
-            with self.subTest(suffix=suffix), tempfile.TemporaryFile(buffering=0) as output:
+            with self.subTest(suffix=suffix), completed_child_output(payload) as (output, process):
                 fd = output.fileno()
 
                 def append_before_read(descriptor: int, size: int, offset: int) -> bytes:
@@ -2290,23 +2318,14 @@ with (
                     return pread(descriptor, size, offset)
 
                 with (
-                    self.fake_git(r"printf 'a.py\000'") as root,
                     mock.patch.dict(globals(), {"MAX_TRACKED_OUTPUT_BYTES": len(payload)}),
-                    mock.patch.object(tempfile, "TemporaryFile", return_value=output),
                     mock.patch.object(os, "pread", side_effect=append_before_read) as reads,
-                    mock.patch.object(popen, "wait", autospec=True) as waits,
-                    mock.patch.object(popen, "kill", autospec=True) as kills,
                 ):
-                    if suffix:
-                        with self.assertRaises(ValueError) as ctx:
-                            tracked_python_paths(root, 10.0, clock=lambda: 0.0)
-                        self.assertEqual(str(ctx.exception), "tracked Python path output changed size")
-                    else:
-                        self.assertEqual(tracked_python_paths(root, 10.0, clock=lambda: 0.0), ["a.py"])
+                    self.assert_size_check(changed=bool(suffix))
 
                 self.assertEqual(reads.call_args_list, [mock.call(fd, len(payload), 0)])
-                kills.assert_not_called()
-                waits.assert_not_called()
+                process.kill.assert_not_called()
+                process.wait.assert_not_called()
 
     def test_git_rejects_output_resize_during_path_parsing(self) -> None:
         """Reject one-byte growth or shrinkage before the parser returns and accept an unchanged size."""
@@ -2323,12 +2342,7 @@ with (
 
                 parser = mock.Mock(side_effect=resize_before_return)
                 with mock.patch.dict(globals(), {"read_tracked_paths": parser}):
-                    if size == len(payload):
-                        self.assertEqual(tracked_python_paths(ROOT, 10.0, clock=lambda: 0.0), ["a.py"])
-                    else:
-                        with self.assertRaises(ValueError) as ctx:
-                            tracked_python_paths(ROOT, 10.0, clock=lambda: 0.0)
-                        self.assertEqual(str(ctx.exception), "tracked Python path output changed size")
+                    self.assert_size_check(changed=size != len(payload))
                 parser.assert_called_once_with(payload)
                 self.assertEqual(process.mock_calls, [])
 
@@ -2348,22 +2362,16 @@ with (
                     mock.patch.dict(globals(), {"MAX_TRACKED_OUTPUT_BYTES": 5, "read_tracked_paths": read_paths}),
                     mock.patch.object(os, "pread", side_effect=append_before_read),
                 ):
-                    if suffix:
-                        with self.assertRaises(ValueError) as ctx:
-                            tracked_python_paths(ROOT, 10.0, clock=lambda: 0.0)
-                        self.assertEqual(str(ctx.exception), "tracked Python path output changed size")
-                    else:
-                        self.assertEqual(tracked_python_paths(ROOT, 10.0, clock=lambda: 0.0), ["a.py"])
+                    self.assert_size_check(changed=bool(suffix))
                 read_paths.assert_called_once_with(b"a.py\0x")
 
     def test_git_output_byte_cap_boundary(self) -> None:
         """A complete path at five bytes passes and a second path already in the file exceeds the cap."""
-        skip_if_sigchld_ignored()
         with mock.patch.dict(globals(), {"MAX_TRACKED_OUTPUT_BYTES": 5}):
-            with self.fake_git(r"printf 'a.py\000'") as root:
-                self.assertEqual(tracked_python_paths(root, 10.0, clock=lambda: 0.0), ["a.py"])
-            with self.fake_git(r"printf 'a.py\000b.py\000'") as root, self.assertRaises(ValueError) as ctx:
-                tracked_python_paths(root, 10.0, clock=lambda: 0.0)
+            with completed_child_output(b"a.py\0"):
+                self.assertEqual(tracked_python_paths(ROOT, 10.0, clock=lambda: 0.0), ["a.py"])
+            with completed_child_output(b"a.py\0b.py\0"), self.assertRaises(ValueError) as ctx:
+                tracked_python_paths(ROOT, 10.0, clock=lambda: 0.0)
         self.assertEqual(str(ctx.exception), "tracked Python path output exceeds 5 bytes")
 
     def test_git_short_reads_cannot_return_a_complete_prefix_at_the_read_cap(self) -> None:
