@@ -13,9 +13,11 @@ pending lock before using _thread.start_new_thread, which returns without
 waiting for Python thread bootstrap. The daemon stops early if the set
 empties. At the limit it starts a fresh window if a child added during the
 run is still pending. Adding a child when the daemon is idle starts it again.
-If starting the daemon raises RuntimeError, the calling thread waits for one window in
-the same bounded steps without holding the pending lock. Admission and both
-reaping paths together return each slot once. A cleanup timeout keeps its PID
+If starting the daemon fails, the caller clears its reservation if it still
+owns it. For RuntimeError, the calling thread waits for one window in the
+same bounded steps without holding the pending lock. Other start errors
+propagate after rollback. Admission and both reaping paths together return
+each slot once. A cleanup timeout keeps its PID
 diagnostic and receives a note about the start failure. A cleanup timeout or
 interrupt propagates after the slot is accounted for.
 
@@ -162,14 +164,20 @@ def _wait_pending_reader(reader: subprocess.Popen[bytes], deadline: float) -> No
 
 
 def _start_pending_reaper(initial: set[subprocess.Popen[bytes]]) -> RuntimeError | None:
-    """Start the reserved daemon outside the lock, clearing the reservation on failure."""
+    """Start outside the lock and roll back only this reservation on failure.
+
+    Return RuntimeError for the bounded fallback and re-raise other failures.
+    """
     global _PENDING_REAPER
     try:
         _thread.start_new_thread(_reap_pending_readers, (initial,))
-    except RuntimeError as error:
+    except BaseException as error:
         with _PENDING_LOCK:
-            _PENDING_REAPER = None
-        return error
+            if _PENDING_REAPER is initial:
+                _PENDING_REAPER = None
+        if isinstance(error, RuntimeError):
+            return error
+        raise
     return None
 
 
@@ -235,7 +243,7 @@ def _acquire_reader_slot(deadline_s: float) -> bool:
 
 
 def _finish_reader(reader: subprocess.Popen[bytes] | None, cleanup_error: BaseException | None = None) -> None:
-    """Return the slot or hand off a pending child, falling back if the daemon cannot start."""
+    """Return the slot or hand off a pending child, falling back on a start RuntimeError."""
     global _PENDING_REAPER
     if reader is None or reader.returncode is not None:
         _READER_SLOTS.release()

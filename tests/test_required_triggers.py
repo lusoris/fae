@@ -3,9 +3,9 @@
 """Check required trigger coverage and workflow concurrency after actionlint.
 
 `required_workflow_faults` stages the supplied workflow texts in a temporary
-.github/workflows directory and runs checksum-pinned actionlint once on each
-nonempty set. Actionlint checks workflow syntax, structure, runner labels and
-expressions. It uses the repository runner-label configuration, with
+.github/workflows directory and runs the digest-pinned actionlint binary from
+PATH once on each nonempty set. Actionlint checks workflow syntax, structure,
+runner labels and expressions. It uses the repository runner-label configuration, with
 shellcheck and pyflakes disabled. The staged tree contains the supplied workflow
 texts and an empty `.git` marker so actionlint resolves local reusable calls
 against that tree. A workflow with any actionlint finding cannot contribute a

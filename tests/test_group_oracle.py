@@ -578,6 +578,50 @@ class BoundedReadTest(unittest.TestCase):
                 pending_lock.release.assert_not_called()
                 popen.assert_not_called()
 
+    def test_memory_error_during_reaper_start_allows_second_handoff(self) -> None:
+        """Release the failed reservation and start a daemon on the next handoff."""
+        module = self._isolated_reader_state()
+        first, second = self._stalled_reader(), self._stalled_reader()
+        slots = module["_READER_SLOTS"]
+        start = module["_thread"].start_new_thread
+        failure = MemoryError("reaper allocation failed")
+        start.side_effect = [failure, None]
+
+        self.assertTrue(slots.acquire(timeout=0))
+        with self.assertRaises(MemoryError) as raised:
+            module["_finish_reader"](first)
+        self.assertIs(raised.exception, failure)
+        self.assertIsNone(module["_PENDING_REAPER"])
+        self.assertEqual(module["_PENDING_READERS"], {first})
+
+        self.assertTrue(slots.acquire(timeout=0))
+        module["_finish_reader"](second)
+        target = module["_reap_pending_readers"]
+        self.assertEqual(start.call_args_list, [mock.call(target, ({first},)), mock.call(target, ({first, second},))])
+        self.assertIs(module["_PENDING_REAPER"], start.call_args.args[1][0])
+
+    def test_failed_reaper_start_preserves_a_replaced_reservation(self) -> None:
+        """Preserve another caller's reservation even when it contains the same readers."""
+        module = self._isolated_reader_state()
+        reader = self._stalled_reader()
+        replacement = {reader}
+        failure = MemoryError("reaper allocation failed")
+
+        def replace_and_fail(_target, args) -> None:
+            """Publish a distinct reservation under the lock before raising the start error."""
+            with module["_PENDING_LOCK"]:
+                self.assertIs(module["_PENDING_REAPER"], args[0])
+                self.assertIsNot(replacement, args[0])
+                module["_PENDING_REAPER"] = replacement
+            raise failure
+
+        module["_thread"].start_new_thread.side_effect = replace_and_fail
+        self.assertTrue(module["_READER_SLOTS"].acquire(timeout=0))
+        with self.assertRaises(MemoryError) as raised:
+            module["_finish_reader"](reader)
+        self.assertIs(raised.exception, failure)
+        self.assertIs(module["_PENDING_REAPER"], replacement)
+
     def test_failed_reaper_start_preserves_timeout_and_reaps_during_fallback(self) -> None:
         """Retain the PID error and return the slot once if the fallback sees the exit."""
         module = self._isolated_reader_state()
