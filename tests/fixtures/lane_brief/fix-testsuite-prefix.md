@@ -1,4 +1,4 @@
-# Fixture: A fix brief with discovery permits a module name starting with tests followed by more word characters.
+# Fixture: A fix brief with discovery also refuses a module command targeting testsuite_probe.
 
 task: fix
 label: fixture-fix-testsuite-prefix

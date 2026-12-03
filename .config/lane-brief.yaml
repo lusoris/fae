@@ -6,10 +6,13 @@
 # test module: Python reports "No module named 'tests'", or
 # "No module named 'tests.<name>'" when another `tests` package is
 # installed, and runs that package's module instead when it holds one of
-# the same name. Impl and fix briefs must run the suite in the discover form.
-# Impl and fix briefs must also omit the module form everywhere. The launcher
-# searches the whole brief, including prose. The presence check alone accepts
-# a brief that mentions discovery in prose but runs a module-form command.
+# the same name. Impl and fix briefs name unittest only in the explicit discover form.
+# The launcher applies the text rule to the whole brief, including prose, without
+# parsing shell syntax. CPython's unittest.TestProgram.parseArgs
+# recognizes the explicit discovery subcommand only as the first argument.
+# The text rule requires lowercase discover and refuses implicit discovery so the
+# allowed form is checkable. The presence check alone accepts a brief that mentions
+# discovery in prose but runs another form.
 required_by_stage:
   impl:
     - "-m unittest discover -s tests"
@@ -17,6 +20,6 @@ required_by_stage:
     - "-m unittest discover -s tests"
 forbidden_by_stage:
   impl:
-    - '-m\s*unittest\s+(?:-\S+\s+)*tests\b'
+    - '-m\s*(["'']?)unittest\1(?!\s+(["'']?)discover\2(?=\s|\Z))'
   fix:
-    - '-m\s*unittest\s+(?:-\S+\s+)*tests\b'
+    - '-m\s*(["'']?)unittest\1(?!\s+(["'']?)discover\2(?=\s|\Z))'

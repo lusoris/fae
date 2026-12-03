@@ -1,4 +1,4 @@
-# Fixture: A fix brief still requires discovery when the command has a singular directory, an extra space, or uppercase DISCOVER.
+# Fixture: A fix brief with uppercase DISCOVER is refused before checking for the exact discovery string.
 
 task: fix
 label: fixture-fix-near-miss
