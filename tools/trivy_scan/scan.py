@@ -78,6 +78,19 @@ def trivy_overrides(environment: Mapping[str, str]) -> list[str]:
     return sorted(name for name in environment if name.startswith("TRIVY_"))
 
 
+def trivy_environment_ok(environment: Mapping[str, str]) -> bool:
+    """Report inherited Trivy and Python import settings by name."""
+    import_settings = tree.PYTHON_IMPORT_SETTINGS.intersection(environment)
+    # PYTHON_IMPORT_SETTINGS contains three variable names.
+    for name in sorted(import_settings):
+        error(f"remove inherited Python import setting {name}")
+    overrides = trivy_overrides(environment)
+    # There are len(overrides) offending environment names.
+    for name in overrides:
+        error(f"remove inherited Trivy option {name}")
+    return not (import_settings or overrides)
+
+
 def tracked_paths(root: Path, git_env: dict[str, str] | None = None) -> set[str] | None:
     """Return tracked paths or report unsupported index entries and checkout attributes."""
     entries = tree.tracked_entries(root, env=git_env)
@@ -120,6 +133,7 @@ def secret_config(*, coverage: bool) -> str:
 
 def run_trivy(
     root: Path, cache: Path, config: Path, scanners: str, *, coverage: bool = False,
+    git_env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     """Run Trivy without checkout configuration, cached results, or database updates."""
     # PIP_LOCK_NAMES contains the extra pip lock basenames, currently one.
@@ -134,7 +148,10 @@ def run_trivy(
     if not coverage:
         args.extend(("--severity", "HIGH,CRITICAL", "--exit-code", "1"))
     # A literal executable lets the pinned rules verify the subprocess target.
-    return subprocess.run(["trivy", *args, "."], cwd=root, capture_output=True, check=False, timeout=TRIVY_TIMEOUT)
+    return subprocess.run(
+        ["trivy", *args, "."], cwd=root, env=tree.scanner_environment(git_env),
+        capture_output=True, check=False, timeout=TRIVY_TIMEOUT,
+    )
 
 
 def report_results(completed: subprocess.CompletedProcess[bytes], *, coverage: bool) -> list[dict]:
@@ -184,13 +201,25 @@ def report_findings(results: list[dict]) -> list[tuple[str, str, str]]:
     return findings
 
 
-def coverage_targets(root: Path, cache: Path, config: Path) -> set[str]:
-    """Return the targets that matched the canary in the coverage scan."""
+def coverage_targets(
+    root: Path, cache: Path, config: Path, git_env: dict[str, str] | None,
+) -> tuple[set[str], set[tuple[str, str, str]]]:
+    """Return the canary targets and report any HIGH or CRITICAL secrets."""
     config.write_text(secret_config(coverage=True), encoding="utf-8")
-    run = run_trivy(root, cache, config, "secret", coverage=True)
+    run = run_trivy(root, cache, config, "secret", coverage=True, git_env=git_env)
     findings = report_findings(report_results(run, coverage=True))
-    # The list contains len(findings) findings from the secret-only scan.
-    return {path for path, rule, _ in findings if rule == COVERAGE_RULE}
+    targets = set()
+    secrets = set()
+    # The secret-only report contains len(findings) canary and real findings.
+    for path, rule, severity in findings:
+        if rule == COVERAGE_RULE:
+            targets.add(path)
+        elif severity in ("HIGH", "CRITICAL"):
+            secrets.add((path, rule, severity))
+    # There are at most len(findings) distinct secret diagnostics.
+    for path, rule, severity in sorted(secrets):
+        error(f"{path}: {rule} ({severity})")
+    return targets, secrets
 
 
 def validate_finding_status(status: int, findings: list[tuple[str, str, str]]) -> None:
@@ -220,13 +249,13 @@ def scan_checkout(root: Path, cache: Path, scanners: str, git_env: dict[str, str
     sizes = tracked_sizes(root, tracked)
     with tempfile.TemporaryDirectory() as temp_dir:
         config = Path(temp_dir) / SECRET_CONFIG_NAME
-        targets = coverage_targets(root, cache, config)
+        targets, coverage_secrets = coverage_targets(root, cache, config, git_env)
         faults = coverage_faults(tracked, sizes, targets, BINARY_PATHS)
         if faults:
             report_faults(faults, "missing secret coverage or stale binary exemption")
             return 1
         config.write_text(secret_config(coverage=False), encoding="utf-8")
-        run = run_trivy(root, cache, config, scanners)
+        run = run_trivy(root, cache, config, scanners, git_env=git_env)
     results = report_results(run, coverage=False)
     findings = report_findings(results)
     validate_finding_status(run.returncode, findings)
@@ -237,8 +266,9 @@ def scan_checkout(root: Path, cache: Path, scanners: str, git_env: dict[str, str
         report_faults(faults, "unlisted pip lock name or missing pip coverage")
     # The report supplies len(findings) findings to annotate.
     for path, rule, severity in sorted(findings):
-        error(f"{path}: {rule} ({severity})")
-    if faults or findings:
+        if (path, rule, severity) not in coverage_secrets:
+            error(f"{path}: {rule} ({severity})")
+    if faults or findings or coverage_secrets:
         return 1
     print(
         f"Trivy scope: {len(tracked)} tracked paths, {len(targets)} coverage targets, "
@@ -249,11 +279,7 @@ def scan_checkout(root: Path, cache: Path, scanners: str, git_env: dict[str, str
 
 def main(root: Path | None = None, *, scanners: str = "vuln,secret", git_env: dict[str, str] | None = None) -> int:
     """Reject inherited overrides before using the configured cache and scanner."""
-    overrides = trivy_overrides(os.environ)
-    if overrides:
-        # There are len(overrides) offending environment names.
-        for name in overrides:
-            error(f"remove inherited Trivy option {name}")
+    if not trivy_environment_ok(os.environ):
         return 1
     cache = os.environ.get("FAE_TRIVY_CACHE")
     if not cache:

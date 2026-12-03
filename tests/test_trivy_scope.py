@@ -4,9 +4,11 @@
 
 import contextlib
 import io
+import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -80,6 +82,65 @@ class TrivyScopeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exit status 0"):
             scan.validate_finding_status(0, [finding])
 
+    def test_coverage_findings_are_checked_even_when_the_real_scan_is_clean(self) -> None:
+        """A clean findings report cannot cancel a HIGH or CRITICAL coverage secret."""
+        cases = ((None, 0), ("MEDIUM", 0), ("HIGH", 1), ("CRITICAL", 1))
+        # The four cases cover a canary alone and three severities.
+        for severity, expected in cases:
+            with self.subTest(severity=severity), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                path = "source.txt"
+                (root / path).write_text("a regular fixture\n", encoding="utf-8")
+                secrets = [{"RuleID": "fae-coverage", "Severity": "CRITICAL"}]
+                if severity:
+                    secrets.append({"RuleID": "fixture-rule", "Severity": severity})
+                reports = {"SchemaVersion": 2, "ArtifactName": ".", "ArtifactType": "filesystem"}
+                coverage = dict(reports, Results=[{"Target": path, "Secrets": secrets}])
+                runs = [
+                    subprocess.CompletedProcess("trivy", 0, json.dumps(report).encode())
+                    for report in (coverage, reports)
+                ]
+                output = io.StringIO()
+                with mock.patch.object(scan, "tracked_paths", return_value={path}):
+                    with mock.patch.object(scan, "BINARY_PATHS", ()):
+                        with mock.patch.object(scan, "run_trivy", side_effect=runs) as runner:
+                            with contextlib.redirect_stdout(output):
+                                self.assertEqual(scan.scan_checkout(root, root, "secret", FIXTURE_ENV), expected)
+                self.assertEqual(runner.call_count, 2)
+                message = f"::error::{path}: fixture-rule ({severity})" if expected else (
+                    "Trivy scope: 1 tracked paths, 1 coverage targets, 0 exempt paths"
+                )
+                self.assertEqual(output.getvalue().splitlines(), [message])
+
+    def test_main_refuses_pythonpath_before_scanning(self) -> None:
+        """An inherited Python import setting causes an error before Trivy starts."""
+        output = io.StringIO()
+        with mock.patch.dict(os.environ, {"PYTHONPATH": "fixture-value", "FAE_TRIVY_CACHE": "unused"}):
+            with mock.patch.object(scan, "run_trivy") as runner, contextlib.redirect_stdout(output):
+                self.assertEqual(scan.main(), 1)
+            runner.assert_not_called()
+        self.assertEqual(output.getvalue(), "::error::remove inherited Python import setting PYTHONPATH\n")
+
+    def test_trivy_children_receive_only_allow_listed_environment(self) -> None:
+        """The coverage and findings subprocesses omit GIT_DIR and unrelated names."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            stub = root / "trivy"
+            stub.write_text(
+                f"#!{sys.executable} -I\nimport json, os\nprint(json.dumps(sorted(os.environ)))\n",
+                encoding="utf-8",
+            )
+            stub.chmod(0o755)
+            runtime = {"PATH": temp, "HOME": temp, "LANG": "C", "LC_ALL": "C", "TMPDIR": temp, "NO_COLOR": "1"}
+            expected = sorted([*runtime, "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"])
+            with mock.patch.dict(os.environ, dict(runtime, GIT_DIR="unwanted", FAE_EXTRA="unwanted")):
+                # The module runs one coverage scan and one findings scan.
+                for coverage in (True, False):
+                    with self.subTest(coverage=coverage):
+                        run = scan.run_trivy(root, root, root / "config", "secret", coverage=coverage, git_env=FIXTURE_ENV)
+                        self.assertEqual(run.returncode, 0, run.stderr)
+                        self.assertEqual(json.loads(run.stdout), expected)
+
 
 class TrivyLiveTests(unittest.TestCase):
     """Compare the protected secret scan with Trivy's defaults on planted inputs."""
@@ -131,12 +192,14 @@ class TrivyLiveTests(unittest.TestCase):
 
     def default_findings(self, *args: str) -> list[tuple[str, str, str]]:
         """Read finding metadata from Trivy without the module's configuration."""
+        self.assertTrue(scan.trivy_environment_ok(os.environ))
         run = subprocess.run(
             [
                 "trivy", "fs", "--scanners", "secret", "--format", "json", "--cache-dir", str(self.cache),
                 "--skip-version-check", "--disable-telemetry", "--skip-db-update", "--skip-java-db-update", *args, ".",
             ],
-            cwd=self.root, capture_output=True, check=False, timeout=120,
+            cwd=self.root, env=scan.tree.scanner_environment(FIXTURE_ENV),
+            capture_output=True, check=False, timeout=120,
         )
         self.assertEqual(run.returncode, 0)
         return scan.report_findings(scan.report_results(run, coverage=True))

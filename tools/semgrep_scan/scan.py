@@ -1,15 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""Scan the checkout with the pinned Semgrep rules and audit inline suppressions.
-
-Semgrep may list a path as scanned even if no rule covers its language.
-An extensionless Python script without a shebang is one example.
-"""
+"""Scan the checkout with pinned Semgrep rules, including suffixless Python targets."""
 
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import importlib.util
 import json
 import os
@@ -28,6 +25,28 @@ MAX_RULES = 32
 FILE_PATH = re.compile(r"[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*")
 RULE_ID = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*")
 MAX_MISSING_DIAGNOSTICS = 20
+MAX_REVIEWED_TEXT_BYTES = 16_384
+# These exact non-Python files produce parse errors when forced through Python rules.
+REVIEWED_SUFFIXLESS_TEXT = {
+    ".agents/skills/adhd-format/LICENSE": "8acbb618089b738404f76ac60fca1aaa995d9a87995eddf95f0b777acd7f7d2c",
+    ".agents/skills/caveman/LICENSE": "94fe75d355887f84ee7eefca68e06d8d082a23dad47a8e1f58a94d98900edf5b",
+    ".agents/skills/social-text/LICENSE": "8acbb618089b738404f76ac60fca1aaa995d9a87995eddf95f0b777acd7f7d2c",
+    ".clang-tidy": "9a205a0436137a56978084287998b72e84eac463f313782e1919fc8441e80f1e",
+    ".claude/skills/adhd-format/LICENSE": "8acbb618089b738404f76ac60fca1aaa995d9a87995eddf95f0b777acd7f7d2c",
+    ".claude/skills/caveman/LICENSE": "94fe75d355887f84ee7eefca68e06d8d082a23dad47a8e1f58a94d98900edf5b",
+    ".claude/skills/social-text/LICENSE": "8acbb618089b738404f76ac60fca1aaa995d9a87995eddf95f0b777acd7f7d2c",
+    ".editorconfig": "2ecc61685956442a89e3fd3df42b5a0e96ee8df458ce3bf37f21bb43b24cb3ee",
+    ".gitattributes": "97aa18937c5f8224dc2328e8c450e7be9491400c401413f27f85189e361335c9",
+    ".gitignore": "c11edcdedb48cf29cb12c46904f47db33d513702ff947fbb09702b88b61f94db",
+    ".windsurfrules": "31ce93bbbf7cc21b1580709826c8f5321839322ef3d41464e86addf1c62ba4d5",
+    "LICENSE": "57fb42fbcd0b037ce528ed8f72f1ec095d67bc6825ecf1448ff39be1fe68a4b4",
+    "Makefile": "f16df2dae459fc4b4c3716d53169466837fdf1577757667214ed9ebd6612ab01",
+    "handoff/evidence/recent/FAE-v0.43-delta/SHA256SUMS": "e1627abb18985ee9e91195193d9ce54843be07bd6488fa8b4d8454dbaefa2c01",
+    "handoff/evidence/recent/FAE-v0.44-delta/SHA256SUMS": "7ecead278249330036cf25ab4a8268835338869a0eb3cc350716b97e81a43863",
+    "handoff/evidence/recent/FAE-v0.45-delta/SHA256SUMS": "ffa6e3e66cd41e3a3187436d6c2eb076a12542e14432454bea85b2fde0736145",
+    "handoff/evidence/recent/FAE-v0.46-delta/SHA256SUMS": "a86598511e775a26aae1512a000dac5fde831628dadb98a2814066093e4a2b75",
+    "handoff/evidence/recent/FAE-v0.47-delta/SHA256SUMS": "c3bff3d67fe05b72bbf7291cdb483ff20dffcfce21e7792ef48588aefbe8bcdd",
+}
 
 
 def load_tree() -> ModuleType:
@@ -44,14 +63,14 @@ def load_tree() -> ModuleType:
 tree = load_tree()
 
 
-def base_argv(semgrep: str, rules_dir: Path) -> list[str]:
+def base_argv(semgrep: str, rules_dir: Path, rule_dirs: tuple[str, ...] = RULE_DIRS) -> list[str]:
     """Build the scanner arguments shared by the checkout scan and scope tests."""
     command = [
         semgrep, "scan", "--metrics=off", "--disable-version-check", "--error", "--strict",
         "--no-rewrite-rule-ids", "--max-target-bytes=0",
     ]
-    # RULE_DIRS contains two pinned config directories.
-    for directory in RULE_DIRS:
+    # The caller supplies one or two pinned config directories.
+    for directory in rule_dirs:
         command.extend(("--config", str(rules_dir / directory)))
     return command
 
@@ -178,9 +197,9 @@ def missing_tracked_paths(tracked: Iterable[str], scanned: Iterable[str], except
 
 
 def semgrep_environment_ok(names: Iterable[str]) -> bool:
-    """Refuse inherited Semgrep settings and report only their names."""
+    """Refuse inherited Semgrep and Python import settings by name."""
     # The scan supplies at most len(os.environ) inherited names.
-    variables = sorted(name for name in names if name.startswith("SEMGREP_"))
+    variables = sorted(name for name in names if name.startswith("SEMGREP_") or name in tree.PYTHON_IMPORT_SETTINGS)
     # The loop visits at most len(variables) matching names.
     for name in variables:
         print(f"::error::Inherited Semgrep setting is forbidden: {name!r}")
@@ -208,8 +227,8 @@ def run_semgrep(
     """Run Semgrep and write its JSON report with optional text capture."""
     # A literal executable lets the pinned rules verify the subprocess target.
     completed = subprocess.run(
-        ["semgrep", *arguments, f"--json-output={report_path}"], cwd=cwd,
-        env=git_env, timeout=300, check=False, capture_output=capture,
+        ["semgrep", arguments[0], f"--json-output={report_path}", *arguments[1:]], cwd=cwd,
+        env=tree.scanner_environment(git_env), timeout=300, check=False, capture_output=capture,
     )
     return completed.returncode
 
@@ -243,13 +262,61 @@ def coverage_ok(tracked: set[str], primary: dict, inline: dict, exclusions: list
 
 
 def inline_scope_ok(results: list[dict], entries: list[dict]) -> bool:
-    """Report findings that inline comments suppressed without an exception."""
+    """Require the disabled-suppression scan to match each declared path and rule."""
     unlisted = unlisted_inline_findings(results, entries)
     # Every unlisted result came from the inline report, so there are at most len(unlisted) diagnostics.
     for result in unlisted:
         location = f'{result["path"]}:{result["start"]["line"]}'
         print(f'::error::{location}: unlisted inline suppression for {result["check_id"]}')
-    return not unlisted
+    # The report supplies at most len(results) observed pairs.
+    observed = {(result["path"], result["check_id"]) for result in results}
+    # There are at most MAX_EXCEPTIONS entries with at most MAX_RULES rules each.
+    declared = {(entry["path"], rule) for entry in entries for rule in entry["rules"]}
+    stale = declared - observed
+    # There are at most MAX_EXCEPTIONS times MAX_RULES stale declarations.
+    for path, rule in sorted(stale):
+        print(f"::error::{path}: unused inline suppression for {rule}")
+    return not (unlisted or stale)
+
+
+def reviewed_text(cwd: Path, path: str) -> bool:
+    """Recognize the exact reviewed bytes of a known non-Python file."""
+    digest = REVIEWED_SUFFIXLESS_TEXT.get(path)
+    if digest is None:
+        return False
+    source = cwd / path
+    if source.is_symlink() or not source.is_file():
+        return False
+    with source.open("rb") as stream:
+        content = stream.read(MAX_REVIEWED_TEXT_BYTES + 1)
+    return hashlib.sha256(content).hexdigest() == digest
+
+
+def scan_suffixless_python(
+    cwd: Path, tracked: set[str], rules_dir: Path, report_path: Path, git_env: dict[str, str],
+) -> bool:
+    """Force Python rules on suffixless targets and require a complete, clean report."""
+    # The Git index supplies len(tracked) paths.
+    targets = sorted(
+        path for path in tracked if PurePosixPath(path).suffix in ("", ".") and not reviewed_text(cwd, path)
+    )
+    if not targets:
+        return True
+    _, *arguments = base_argv("semgrep", rules_dir, ("python",))
+    arguments.extend(("--scan-unknown-extensions", "--disable-nosem", "--", *targets))
+    status = run_semgrep(arguments, report_path, cwd, git_env, capture=True)
+    if status not in (0, 1):
+        print(f"::error::Semgrep suffixless Python scan exited {status}")
+        return False
+    report = read_scan_report(report_path, status)
+    missing = set(targets) - set(report["paths"]["scanned"])
+    # The explicit command contains at most len(targets) missing paths.
+    for path in sorted(missing):
+        print(f"::error::Semgrep Python rules did not scan suffixless path {path!r}")
+    # The report supplies len(report["results"]) findings.
+    for finding in report["results"]:
+        print(f'::error::{finding["path"]!r}: suffixless Python finding {finding["check_id"]}')
+    return not (missing or status)
 
 
 def scan_checkout(rules_dir: Path, entries: object, inline_entries: object, *, cwd: Path | None = None) -> int:
@@ -278,9 +345,10 @@ def scan_checkout(rules_dir: Path, entries: object, inline_entries: object, *, c
             print(f"::error::Semgrep scan with inline suppressions disabled exited {status}")
             return status
         inline = read_scan_report(inline_path, status)
-    if not coverage_ok(tracked, primary, inline, paths) or primary_status:
-        return 1
-    if not inline_scope_ok(inline["results"], inline_entries):
+        suffixless_ok = scan_suffixless_python(cwd, tracked, rules_dir, Path(temp) / "suffixless.json", git_env)
+    complete = coverage_ok(tracked, primary, inline, paths)
+    inline_ok = inline_scope_ok(inline["results"], inline_entries)
+    if not (complete and inline_ok and suffixless_ok) or primary_status:
         return 1
     print(f"Semgrep scanned {len(primary['paths']['scanned'])} files.")
     return 0

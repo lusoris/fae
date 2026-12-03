@@ -10,6 +10,7 @@ import os
 import pathlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from typing import Callable, NoReturn
@@ -24,7 +25,6 @@ FIXTURE_ENV.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 EXCEPTIONS = ROOT / ".config" / "semgrep" / "exceptions.json"
 INLINE_EXCEPTIONS = ROOT / ".config" / "semgrep" / "inline-exceptions.json"
-MAX_EXCEPTIONS = scan.MAX_EXCEPTIONS
 MAX_FINDINGS = 65_536
 TODAY = dt.date(2026, 12, 3)
 PLANTED_PATH = "tools/fs25_census/census.py"
@@ -144,6 +144,32 @@ class SemgrepScopeTests(unittest.TestCase):
         duplicate = dict(entry, rules=[PLANTED_RULE, PLANTED_RULE])
         self.assertEqual(scan.scope_faults([duplicate], TODAY, tracked, ROOT), ["exceptions[0].rules: expected 1 to 32 distinct literal rule IDs"])
 
+    def test_exception_path_count_boundary(self) -> None:
+        """Accept 64 distinct tracked exception paths and refuse 65."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            # The fixture contains exactly 65 distinct files.
+            paths = [f"source-{index}.py" for index in range(65)]
+            # There are 65 fixture paths to write.
+            for path in paths:
+                (root / path).touch()
+            # There are 65 paths, with one exception entry per path.
+            entries = [dict(valid_entry(), path=path) for path in paths]
+            self.assertEqual(scan.scope_faults(entries[:64], TODAY, set(paths), root), [])
+            self.assertEqual(scan.scope_faults(entries, TODAY, set(paths), root), [
+                "exceptions: expected a list of at most 64 entries",
+            ])
+
+    def test_exception_rule_count_boundary(self) -> None:
+        """Accept 32 distinct rule IDs in an exception and refuse 33."""
+        # The fixture contains exactly 33 distinct rule IDs.
+        rules = [f"rule-{index}" for index in range(33)]
+        tracked = {PLANTED_PATH}
+        self.assertEqual(scan.scope_faults([dict(valid_entry(), rules=rules[:32])], TODAY, tracked, ROOT), [])
+        self.assertEqual(scan.scope_faults([dict(valid_entry(), rules=rules)], TODAY, tracked, ROOT), [
+            "exceptions[0].rules: expected 1 to 32 distinct literal rule IDs",
+        ])
+
     def test_category_intervals_and_expiry_boundaries(self) -> None:
         """Exact B, C and D intervals pass and A accepts any later stated date."""
         tracked = {PLANTED_PATH}
@@ -255,8 +281,8 @@ class SemgrepScopeTests(unittest.TestCase):
                             scan.scan_checkout(pathlib.Path("rules"), entries, [])
                         with self.assertRaisesRegex(ValueError, "exceptions"):
                             scan.scan_checkout(pathlib.Path("rules"), [], entries)
-                oversize = [valid_entry()] * (MAX_EXCEPTIONS + 1)
-                with self.assertRaisesRegex(ValueError, f"at most {MAX_EXCEPTIONS} entries"):
+                oversize = [valid_entry()] * 65
+                with self.assertRaisesRegex(ValueError, "at most 64 entries"):
                     scan.scan_checkout(pathlib.Path("rules"), oversize, [])
                 runner.assert_not_called()
 
@@ -320,9 +346,45 @@ class SemgrepScopeTests(unittest.TestCase):
         self.assertEqual(output.getvalue(), "::error::Inherited Semgrep setting is forbidden: 'SEMGREP_EXAMPLE'\n")
 
     def test_environment_accepts_unrelated_names_and_prefix_lookalikes(self) -> None:
-        """Only names beginning with the exact SEMGREP_ prefix are refused."""
-        self.assertTrue(scan.semgrep_environment_ok(["PATH"]))
+        """Unrelated names and lookalikes of blocked names are accepted."""
+        self.assertTrue(scan.semgrep_environment_ok(["PATH", "PYTHONPATH_EXTRA"]))
         self.assertTrue(scan.semgrep_environment_ok(["SEMGREP", "XSEMGREP_A"]))
+
+    def test_checkout_refuses_python_import_settings(self) -> None:
+        """Refuse each Python import setting before invoking Semgrep."""
+        # The three Python variables can change the interpreter's import paths.
+        for name in ("PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE"):
+            output = io.StringIO()
+            with self.subTest(name=name), mock.patch.dict(os.environ, {name: "fixture-value"}):
+                with mock.patch.object(scan, "run_semgrep") as runner, contextlib.redirect_stdout(output):
+                    self.assertEqual(scan.scan_checkout(pathlib.Path("rules"), [], []), 1)
+                runner.assert_not_called()
+            self.assertEqual(output.getvalue(), f"::error::Inherited Semgrep setting is forbidden: {name!r}\n")
+
+    def test_checkout_passes_only_allow_listed_environment_to_semgrep(self) -> None:
+        """Both checkout scans keep runtime settings and Git fixture isolation only."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            stub = root / "semgrep"
+            stub.write_text(
+                f"#!{sys.executable} -I\n"
+                "import json, os, sys\n"
+                "from pathlib import Path\n"
+                "with Path('environment.jsonl').open('a') as log:\n"
+                "    log.write(json.dumps(sorted(os.environ)) + '\\n')\n"
+                "report = {'paths': {'scanned': ['p.py']}, 'errors': [], 'results': []}\n"
+                "Path(sys.argv[2].split('=', 1)[1]).write_text(json.dumps(report))\n",
+                encoding="utf-8",
+            )
+            stub.chmod(0o755)
+            runtime = {"PATH": temp, "HOME": temp, "LANG": "C", "LC_ALL": "C", "TMPDIR": temp, "NO_COLOR": "1"}
+            with mock.patch.dict(os.environ, dict(runtime, GIT_DIR="unwanted", FAE_EXTRA="unwanted")):
+                with mock.patch.object(scan.tree, "git_environment", return_value=FIXTURE_ENV):
+                    with mock.patch.object(scan, "checkout_paths", return_value={"p.py"}):
+                        with contextlib.redirect_stdout(io.StringIO()):
+                            self.assertEqual(scan.scan_checkout(root, [], [], cwd=root), 0)
+            expected = sorted([*runtime, "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"])
+            self.assertEqual((root / "environment.jsonl").read_text().splitlines(), [json.dumps(expected)] * 2)
 
     def test_install_step_uses_isolated_python(self) -> None:
         """The venv, pip install and child pip check all use Python isolated mode."""
@@ -342,6 +404,22 @@ class SemgrepScopeTests(unittest.TestCase):
             with mock.patch.object(scan, "checkout_paths", return_value={"p.py"}):
                 self.assertEqual(scan.scan_checkout(pathlib.Path("rules"), [], []), 1)
         self.assertEqual(output.getvalue(), "::error::p.py:2: unlisted inline suppression for eval-detected\n")
+
+    def test_inline_audit_refuses_unused_declarations(self) -> None:
+        """Reject a missing rule even when another finding uses the same path."""
+        first = {"path": "p.py", "check_id": "first"}
+        entry = dict(valid_entry(), path="p.py", rules=["first", "second"])
+        cases = (
+            ([], ["::error::p.py: unused inline suppression for first", "::error::p.py: unused inline suppression for second"]),
+            ([first], ["::error::p.py: unused inline suppression for second"]),
+            ([first, dict(first, check_id="second")], []),
+        )
+        # The three reports omit both pairs, omit one pair or match both.
+        for results, expected in cases:
+            output = io.StringIO()
+            with self.subTest(results=results), contextlib.redirect_stdout(output):
+                self.assertEqual(scan.inline_scope_ok(results, [entry]), not expected)
+            self.assertEqual(output.getvalue().splitlines(), expected)
 
     def test_checkout_refuses_incomplete_reports(self) -> None:
         """Either scan can fail the checkout if its report shows an incomplete scan."""
@@ -379,6 +457,7 @@ class SemgrepScopeTests(unittest.TestCase):
         overrides = reports or {}
 
         def run(arguments: list[str], output: pathlib.Path, *_args: object, **_kwargs: object) -> int:
+            """Write one mock primary or inline scan report."""
             inline = "--disable-nosem" in arguments
             results = inline_findings if inline else []
             report = {
@@ -395,6 +474,71 @@ class SemgrepScopeTests(unittest.TestCase):
     def test_base_command_disables_target_size_limit(self) -> None:
         """The base command includes targets above Semgrep's default size limit."""
         self.assertIn("--max-target-bytes=0", scan.base_argv("semgrep", pathlib.Path("rules")))
+
+    def test_suffixless_pass_requires_each_explicit_path_in_its_report(self) -> None:
+        """Reject an omitted suffixless path even when every normal report is clean."""
+        output = io.StringIO()
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            with mock.patch.object(scan, "run_semgrep", side_effect=self.checkout_run([])):
+                with contextlib.redirect_stdout(output):
+                    self.assertFalse(scan.scan_suffixless_python(root, {"check"}, root, root / "extra.json", FIXTURE_ENV))
+        self.assertEqual(output.getvalue(), "::error::Semgrep Python rules did not scan suffixless path 'check'\n")
+
+    def test_live_checkout_scans_suffixless_python(self) -> None:
+        """Find the pinned Python rule with or without an executable Python shebang."""
+        _, rules_dir = self.live_semgrep()
+        cases = ((("check", "check."), ""), (("script",), "#!/usr/bin/env python3\n"), (("LICENSE",), ""))
+        # The three cases cover missing suffixes, a shebang and replaced reviewed text.
+        for paths, shebang in cases:
+            with self.subTest(paths=paths), tempfile.TemporaryDirectory() as temp:
+                root = pathlib.Path(temp)
+                # Each case contains at most two fixture files.
+                for path in paths:
+                    source = root / path
+                    source.write_text(shebang + "eval(input())\n", encoding="utf-8")
+                    if shebang:
+                        source.chmod(0o755)
+                stage_fixture(root, list(paths))
+                output = io.StringIO()
+                with mock.patch.object(scan.tree, "git_environment", return_value=FIXTURE_ENV):
+                    with contextlib.redirect_stdout(output):
+                        self.assertEqual(scan.scan_checkout(rules_dir, [], [], cwd=root), 1)
+                # Each case contains at most two fixture files.
+                for path in paths:
+                    self.assertIn(f"::error::{path!r}: suffixless Python finding eval-detected", output.getvalue())
+
+    def test_live_checkout_accepts_reviewed_suffixless_text(self) -> None:
+        """The eighteen reviewed text files stay covered by the normal checkout scans."""
+        _, rules_dir = self.live_semgrep()
+        paths = sorted(scan.REVIEWED_SUFFIXLESS_TEXT)
+        self.assertEqual(len(paths), 18)
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            # The fixture copies exactly 18 reviewed Git paths.
+            for path in paths:
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / path, root / path)
+            stage_fixture(root, paths)
+            output = io.StringIO()
+            with mock.patch.object(scan.tree, "git_environment", return_value=FIXTURE_ENV):
+                with contextlib.redirect_stdout(output):
+                    self.assertEqual(scan.scan_checkout(rules_dir, [], [], cwd=root), 0)
+            self.assertIn("Semgrep scanned 18 files.", output.getvalue())
+
+    def test_live_rules_reject_workflow_expression_interpolation(self) -> None:
+        """The pinned GitHub Actions rules still find a planted shell interpolation."""
+        semgrep, rules_dir = self.live_semgrep()
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            path = ".github/workflows/unsafe.yml"
+            (root / path).parent.mkdir(parents=True)
+            (root / path).write_text(
+                "name: Fixture\n'on': issues\njobs:\n  issue:\n    runs-on: ubuntu-26.04\n    steps:\n"
+                "      - run: echo '" + "$" + "{{ github.event.issue.title }}'\n", encoding="utf-8",
+            )
+            command = [*scan.base_argv(semgrep, rules_dir), "--json", "--", path]
+            self.assertEqual(findings_by_path(self.run_semgrep(command, root)), {path: {"run-shell-injection"}})
 
     def test_live_checkout_refuses_a_tracked_nested_ignore(self) -> None:
         """The scanner first sees the finding, then refuses the tracked nested ignore."""
@@ -541,9 +685,11 @@ class SemgrepScopeTests(unittest.TestCase):
 
     def run_scanner(self, command: list[str], cwd: pathlib.Path) -> subprocess.CompletedProcess[str]:
         """Run Semgrep with the same Git isolation used to stage the fixtures."""
+        self.assertTrue(scan.semgrep_environment_ok(os.environ))
         try:
             return subprocess.run(
-                [*command], cwd=cwd, env=FIXTURE_ENV, capture_output=True, text=True, timeout=180, check=False,
+                [*command], cwd=cwd, env=scan.tree.scanner_environment(FIXTURE_ENV),
+                capture_output=True, text=True, timeout=180, check=False,
             )
         except FileNotFoundError:
             self.missing_semgrep("Semgrep executable or its interpreter is missing")

@@ -96,8 +96,23 @@ jobs:
         env:
           FAE_TRIVY_CACHE: ${{ runner.temp }}/trivy-cache
         run: |
-          trivy fs --config '' --cache-dir "$FAE_TRIVY_CACHE" --download-db-only \
-            --skip-version-check --no-progress --disable-telemetry .
+          python3 -I -B - <<'PY'
+          import os
+          import runpy
+          import subprocess
+          from pathlib import Path
+
+          scan = runpy.run_path(str(Path(os.environ["GITHUB_WORKSPACE"]) / "tools/trivy_scan/scan.py"))
+          if not scan["trivy_environment_ok"](os.environ):
+              raise SystemExit(1)
+          env = scan["tree"].scanner_environment()
+          subprocess.run(["trivy", "--version"], env=env, check=True, timeout=30)
+          subprocess.run(
+              ["trivy", "fs", "--config", "", "--cache-dir", os.environ["FAE_TRIVY_CACHE"],
+               "--download-db-only", "--skip-version-check", "--no-progress", "--disable-telemetry", "."],
+              env=env, check=True, timeout=120,
+          )
+          PY
 
       - name: Check that Trivy rejects planted findings
         if: github.event.pull_request.draft != true

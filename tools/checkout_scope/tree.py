@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 
 ATTRIBUTES = ("filter", "working-tree-encoding")
@@ -13,12 +14,33 @@ ALLOWED_MODES = frozenset({"100644", "100755"})
 ALLOWED_VALUES = frozenset({"unspecified", "unset"})
 Entry = tuple[str, int, str]
 FilterValues = dict[tuple[str, str], str]
+PYTHON_IMPORT_SETTINGS = frozenset({"PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE"})
+SCANNER_ENV_NAMES = (
+    "PATH",  # Resolves the installed scanner and its helper executables.
+    "HOME",  # Supplies the scanner's home directory for runtime state.
+    "LANG", "LC_ALL",  # Select the scanner's locale and text encoding.
+    "TMPDIR",  # Selects the directory for temporary scanner files.
+    "NO_COLOR",  # Preserves the caller's diagnostic color preference.
+)
 
 
 def git_environment() -> dict[str, str]:
     """Remove inherited Git overrides before inspecting the checkout."""
     # The comprehension visits at most len(os.environ) inherited variables.
     return {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+
+
+def scanner_environment(git_env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Keep scanner runtime settings and preserve explicit Git fixture isolation."""
+    # SCANNER_ENV_NAMES contains six runtime variable names.
+    env = {name: os.environ[name] for name in SCANNER_ENV_NAMES if name in os.environ}
+    if git_env is not None:
+        # These exact fixture values disable global and system Git configuration.
+        if git_env.get("GIT_CONFIG_GLOBAL") == os.devnull:
+            env["GIT_CONFIG_GLOBAL"] = os.devnull
+        if git_env.get("GIT_CONFIG_NOSYSTEM") == "1":
+            env["GIT_CONFIG_NOSYSTEM"] = "1"
+    return env
 
 
 def tracked_entries(cwd: Path, *, env: dict[str, str] | None = None) -> list[Entry]:
