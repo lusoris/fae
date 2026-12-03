@@ -4,6 +4,7 @@
 """Scan Git history from the checkout top level with Python 3.11 or newer.
 
 The scanner refuses invocation outside the top level and shallow history.
+Both walks use --no-color to disable diff colour regardless of local Git configuration.
 Both walks force a separate diff against each merge parent regardless of local Git configuration.
 The scanner refuses excess refs and any of the checkout's named refs or HEAD that does not peel to a commit.
 The attribute walk refuses unsafe attributes, excess bytes or fields, and reads past its deadline.
@@ -58,15 +59,17 @@ from threading import Thread
 from typing import BinaryIO, NamedTuple
 
 IGNORE_NAME = ".gitleaksignore"
-# The --all option starts from every local ref and HEAD.
+# The --all option starts from every ref under refs/ visible in this worktree, its HEAD, and other worktrees' HEADs.
+# Only this worktree's per-worktree refs are walked.
 # The --full-history option disables history pruning at merges by following every parent.
 # The --diff-filter=uxdb option excludes unmerged, unknown, deleted and broken pairs.
 # The --no-renames option presents renamed content as added at its new path, where different exceptions apply.
 # The --no-textconv and --no-ext-diff options disable external conversion and diff drivers.
 # The --root option diffs root commits against the empty tree regardless of log.showRoot.
 # The --diff-merges=separate option diffs each merge against every parent regardless of log.diffMerges.
+# The --no-color option disables diff colour regardless of color.ui and color.diff.
 HISTORY_OPTS = ("--full-history", "--all", "--diff-filter=uxdb", "--no-renames", "--no-textconv", "--no-ext-diff",
-                "--root", "--diff-merges=separate")
+                "--root", "--diff-merges=separate", "--no-color")
 # The --text option forces patches for binary-marked files and files with the -diff attribute.
 LOG_OPTS = (*HISTORY_OPTS, "--text")
 SCAN_TIMEOUT_S = 120
@@ -478,7 +481,10 @@ def require_checkout_root(cwd: Path, env: dict[str, str]) -> None:
 
 
 def require_commit_refs(cwd: Path, env: dict[str, str]) -> None:
-    """Refuse excess refs, Git diagnostics, and any local ref or HEAD that fails to peel to a commit."""
+    """Check the refs listed in this worktree plus its HEAD.
+
+    Refuse excess refs, Git diagnostics and refs that fail to peel to a commit.
+    """
     listed = subprocess.run(
         ["git", "for-each-ref", f"--count={MAX_HISTORY_REFS}", "--format=%(refname)"],
         cwd=cwd, env=env, capture_output=True, timeout=SCAN_TIMEOUT_S, check=True,

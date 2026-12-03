@@ -53,13 +53,13 @@ class ScanHistoryTests(unittest.TestCase):
         self.assertIsNone(scan_history.first_gitleaksignore([]))
 
     def test_arguments_keep_text_and_all_refs_and_ignore_inline_allows(self) -> None:
-        """The pinned arguments force text and merge diffs across all refs, ignore inline allows, and request JSON."""
+        """Pin uncoloured text and merge diffs across all refs, ignored inline allows, and redacted JSON."""
         args = scan_history.gitleaks_args("gitleaks", ".gitleaks.toml", "report.json")
         self.assertEqual(args, [
             "gitleaks", "git", "--config", ".gitleaks.toml", "--redact", "--exit-code", "1", "--no-banner",
             "--ignore-gitleaks-allow", "--report-format", "json", "--report-path", "report.json",
             "--log-opts=--full-history --all --diff-filter=uxdb --no-renames --no-textconv --no-ext-diff "
-            "--root --diff-merges=separate --text",
+            "--root --diff-merges=separate --no-color --text",
             ".",
         ])
 
@@ -440,6 +440,18 @@ class ScanHistoryReplayTests(unittest.TestCase):
         self.assert_exit(self.old_scan(), 0)
         self.git("config", "--local", "log.diffMerges", "off")
         self.assert_detected(self.run_script(), count=2)
+
+    def test_script_reports_finding_with_color_ui_always(self) -> None:
+        """The script reports one planted finding when local color.ui is always."""
+        self.commit_planted_value()
+        self.git("config", "--local", "color.ui", "always")
+        self.assert_detected(self.run_script())
+
+    def test_script_reports_finding_with_color_diff_always(self) -> None:
+        """The script reports one planted finding when local color.diff is always."""
+        self.commit_planted_value()
+        self.git("config", "--local", "color.diff", "always")
+        self.assert_detected(self.run_script())
 
     def planted_fingerprint(self) -> str:
         """Commit the planted value, check one github-pat finding and return its fingerprint line."""
