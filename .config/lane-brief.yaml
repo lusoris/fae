@@ -1,6 +1,13 @@
 ---
-# Strings every lane brief of a stage must hold; `agy-run.sh --check-brief`
-# refuses a brief without them (praetor tools/lanes/brief_stage.py).
+# This file lists the required strings for each lane brief stage.
+# `agy-run.sh --check-brief` refuses a brief missing a required string
+# (praetor tools/lanes/brief_stage.py).
+# Every outcome-stage lane brief must name the class doc-omits-behaviour.
+# A lane writing or judging a comment, docstring or document checks it
+# against the code for omitted behaviour.
+# For this rule, the launcher checks only whether the class name appears
+# in the brief. The writing lane and its reviewer judge whether the text
+# accurately and fully describes the code's behaviour.
 # fae runs Python in isolated mode (-I), where the module form
 # `python3 -I -m unittest tests.<name>` cannot import the repository's
 # test module. Python reports "No module named 'tests'", or
@@ -22,8 +29,16 @@
 required_by_stage:
   impl:
     - "-m unittest discover -s tests"
+    - "doc-omits-behaviour"
   fix:
     - "-m unittest discover -s tests"
+    - "doc-omits-behaviour"
+  review:
+    - "doc-omits-behaviour"
+  audit:
+    - "doc-omits-behaviour"
+  research:
+    - "doc-omits-behaviour"
 forbidden_by_stage:
   impl:
     - '(?m)^(?![ \t]*python3 -I(?: -B)? -m unittest discover -s tests(?: -p [\w.-]+)?(?: -v)?[ \t]*$).*unittest'

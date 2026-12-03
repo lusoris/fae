@@ -3,3 +3,5 @@
 TASK: fix
 task fix
   task: fix-fast
+
+Check for doc-omits-behaviour when describing the code.

@@ -4,3 +4,5 @@ task: impl
 label: fixture-impl-no-command
 
 Implement the change and report the result.
+
+Check for doc-omits-behaviour when describing the code.
