@@ -96,6 +96,7 @@ class TrivyScopeTests(unittest.TestCase):
                     with self.subTest(command=command, tracked=tracked, expected=expected):
                         with (
                             mock.patch.object(scan, "tracked_paths", return_value=tracked),
+                            mock.patch.object(scan, "tracked_sizes", return_value={}),
                             mock.patch.object(scan, "BINARY_PATHS", ()),
                             mock.patch.object(scan, "coverage_targets", return_value=(tracked, set())),
                             mock.patch.object(scan, "run_trivy", return_value=run),
@@ -176,7 +177,10 @@ class TrivyScopeTests(unittest.TestCase):
                     for report in (coverage, reports)
                 ]
                 output = io.StringIO()
-                with mock.patch.object(scan, "tracked_paths", return_value={path}):
+                with (
+                    mock.patch.object(scan, "tracked_paths", return_value={path}),
+                    mock.patch.object(scan, "tracked_sizes", return_value={}),
+                ):
                     with mock.patch.object(scan, "BINARY_PATHS", ()):
                         with mock.patch.object(scan, "run_trivy", side_effect=runs) as runner:
                             with contextlib.redirect_stdout(output):
@@ -364,6 +368,50 @@ class TrivyLiveTests(unittest.TestCase):
         status, lines = self.module_run()
         self.assertEqual(status, 0, lines)
         self.assertEqual(lines, ["Trivy scope: 3 tracked paths, 1 coverage targets, 2 exempt paths"])
+
+    def test_truncated_working_file_still_requires_coverage(self) -> None:
+        """A 10-byte index blob requires coverage even after its working file shrinks to 9 bytes."""
+        self.stage({"big.txt": b"1234567890"})
+        (self.root / "big.txt").write_bytes(b"123456789")
+        status, lines = self.module_run()
+        self.assertEqual(status, 1, lines)
+        self.assertIn("::error::big.txt: missing secret coverage or stale binary exemption", lines)
+
+    def test_grown_working_file_counts_as_covered(self) -> None:
+        """A working file grown from 9 to 10 bytes earns a coverage target when Trivy scans it."""
+        self.stage({"nine.txt": b"123456789"})
+        (self.root / "nine.txt").write_bytes(b"1234567890")
+        status, lines = self.module_run()
+        self.assertEqual(status, 0, lines)
+        self.assertEqual(lines, ["Trivy scope: 2 tracked paths, 1 coverage targets, 1 exempt paths"])
+
+    def test_tracked_sizes_use_larger_file_and_index_sizes(self) -> None:
+        """The reader handles a colon and space in a path and keeps the larger size in either direction."""
+        self.stage({"1:a b.txt": b"12345678", "grown.txt": b"123456789", "shrunk.txt": b"1234567890"})
+        (self.root / "1:a b.txt").write_bytes(b"1234567")
+        (self.root / "grown.txt").write_bytes(b"1234567890")
+        (self.root / "shrunk.txt").write_bytes(b"123456789")
+        expected = {"1:a b.txt": 8, "grown.txt": 10, "shrunk.txt": 10}
+        self.assertEqual(scan.tracked_sizes(self.root, set(expected), FIXTURE_ENV), expected)
+
+    def test_tracked_sizes_reject_short_object_response(self) -> None:
+        """A batch with one record for two paths names the path without a record."""
+        self.stage({"a.txt": b"1234567890", "b.txt": b"1234567890"})
+        run = subprocess.CompletedProcess("git", 0, b"blob 10\0")
+        with mock.patch.object(scan.subprocess, "run", return_value=run):
+            with self.assertRaisesRegex(ValueError, r"^b\.txt:"):
+                scan.tracked_sizes(self.root, {"a.txt", "b.txt"}, FIXTURE_ENV)
+
+    def test_tracked_sizes_reject_invalid_object_records(self) -> None:
+        """A missing object, non-blob, malformed size or unterminated record names its path."""
+        self.stage({"source.txt": b"1234567890"})
+        records = (b":0:source.txt missing\0", b"tree 10\0", b"blob -10\0", b"blob 10")
+        # The fixture supplies four invalid batch responses for one path.
+        for record in records:
+            run = subprocess.CompletedProcess("git", 0, record)
+            with self.subTest(record=record), mock.patch.object(scan.subprocess, "run", return_value=run):
+                with self.assertRaisesRegex(ValueError, r"^source\.txt:"):
+                    scan.tracked_sizes(self.root, {"source.txt"}, FIXTURE_ENV)
 
     def test_default_allow_rules_hide_all_thirteen_plants(self) -> None:
         """Defaults hide all thirteen matching plants, and the module reports each one."""

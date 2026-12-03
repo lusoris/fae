@@ -3,6 +3,10 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Check Trivy's secret coverage and pip targets, then report HIGH and CRITICAL findings.
 
+The small-file exemption requires both the stage-0 index blob and the working
+file to be under 10 bytes. Trivy scans the working tree, so it reads dirty
+working files as they stand.
+
 Secret rule accuracy, vulnerability database completeness, individual dependency
 parsing and the scope of other package analyzers are outside these checks.
 """
@@ -150,15 +154,36 @@ def tracked_paths(root: Path, git_env: dict[str, str] | None = None) -> set[str]
     return paths
 
 
-def tracked_sizes(root: Path, tracked: set[str]) -> dict[str, int]:
-    """Require a regular file at each tracked path and record its size."""
+def tracked_sizes(root: Path, tracked: set[str], git_env: dict[str, str] | None = None) -> dict[str, int]:
+    """Keep the larger stage-0 blob and regular working file size so both must be under 10 bytes for exemption."""
+    if not tracked:
+        return {}
+    paths = sorted(tracked)
+    # The batch requests one stage-0 blob for each of the len(paths) paths.
+    data = os.fsencode("".join(f":0:{path}\0" for path in paths))
+    completed = subprocess.run(
+        ["git", "--no-replace-objects", "cat-file", "--batch-check=%(objecttype) %(objectsize)", "-Z"],
+        cwd=root, input=data, env=tree.git_environment() if git_env is None else git_env,
+        capture_output=True, timeout=30, check=True,
+    )
+    *records, trailing = completed.stdout.split(b"\0")
+    if trailing or len(records) != len(paths):
+        path = paths[min(len(records), len(paths) - 1)]
+        raise ValueError(f"{path}: expected one NUL-terminated Git index record per tracked path")
     sizes = {}
-    # The Git index supplies len(tracked) paths.
-    for path in sorted(tracked):
+    # The batch has one record for each of the len(paths) paths.
+    for path, record in zip(paths, records):
+        match = re.fullmatch(rb"blob ([0-9]+)", record)
+        if match is None:
+            raise ValueError(f"{path}: expected a Git index blob size")
+        try:
+            blob_size = int(match[1])
+        except ValueError as exc:
+            raise ValueError(f"{path}: invalid Git index blob size") from exc
         info = (root / path).lstat()
         if not stat.S_ISREG(info.st_mode):
             raise ValueError(f"{path}: expected a tracked regular file")
-        sizes[path] = info.st_size
+        sizes[path] = max(blob_size, info.st_size)
     return sizes
 
 
@@ -289,7 +314,7 @@ def scan_checkout(root: Path, cache: Path, scanners: str, git_env: dict[str, str
     tracked = tracked_paths(root, git_env)
     if tracked is None:
         return 1
-    sizes = tracked_sizes(root, tracked)
+    sizes = tracked_sizes(root, tracked, git_env)
     with tempfile.TemporaryDirectory() as temp_dir:
         config = Path(temp_dir) / SECRET_CONFIG_NAME
         targets, coverage_secrets = coverage_targets(root, cache, config, git_env)
