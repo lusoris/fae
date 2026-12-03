@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""Refuse unsafe history attributes and tracked or root .gitleaksignore paths before scanning.
+"""Scan Git history from the checkout top level with Python 3.11 or newer.
 
-Use .gitleaks.toml for finding exemptions.
-The scan walks every local ref and HEAD.
+The scanner refuses invocation outside the top level and shallow history.
+Both walks force a separate diff against each merge parent regardless of local Git configuration.
+The scanner refuses excess refs and any of the checkout's named refs or HEAD that does not peel to a commit.
+The attribute walk refuses unsafe attributes, excess bytes or fields, and reads past its deadline.
+The scanner refuses tracked or root .gitleaksignore paths and validates the copied .gitleaks.toml policy
+before Gitleaks starts, refusing invalid policies and expired exceptions.
+The scanner refuses Gitleaks errors and missing or invalid JSON reports. Exit 0 requires the pinned empty
+array followed by a newline, and exit 1 requires a non-empty JSON list.
 The scan excludes commits reached through submodule gitlinks and files inside archives.
 
 The repository policy extends the Gitleaks 8.30.1 defaults, whose global allow-lists are appended in
@@ -37,13 +43,19 @@ under /Users and selected Unix directories. The two stopwords are a specific UUI
 English alphabet in order (config/gitleaks.toml:51–69).
 """
 
+import datetime
+import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
+import time
+import tomllib
+from concurrent.futures import Future
 from pathlib import Path
-from typing import NamedTuple
+from threading import Thread
+from typing import BinaryIO, NamedTuple
 
 IGNORE_NAME = ".gitleaksignore"
 # The --all option starts from every local ref and HEAD.
@@ -52,12 +64,16 @@ IGNORE_NAME = ".gitleaksignore"
 # The --no-renames option presents renamed content as added at its new path, where different exceptions apply.
 # The --no-textconv and --no-ext-diff options disable external conversion and diff drivers.
 # The --root option diffs root commits against the empty tree regardless of log.showRoot.
-# The -m option diffs merge commits against each parent.
+# The --diff-merges=separate option diffs each merge against every parent regardless of log.diffMerges.
 HISTORY_OPTS = ("--full-history", "--all", "--diff-filter=uxdb", "--no-renames", "--no-textconv", "--no-ext-diff",
-                "--root", "-m")
+                "--root", "--diff-merges=separate")
 # The --text option forces patches for binary-marked files and files with the -diff attribute.
 LOG_OPTS = (*HISTORY_OPTS, "--text")
 SCAN_TIMEOUT_S = 120
+CHILD_REAP_TIMEOUT_S = 5
+MAX_HISTORY_REFS = 16_384
+# Gitleaks 8.30.1 writes this exact JSON report when a scan exits successfully without findings.
+EMPTY_GITLEAKS_REPORT = b"[]\n"
 # Gitleaks 8.30.1 can prefix the level with a clock time and colour both fields.
 GITLEAKS_ERROR_LINE = re.compile(
     rb"(?m)^(?:(?:\x1b\[90m)?[0-9]{1,2}:[0-9]{2}(?:AM|PM)(?:\x1b\[0m)? )?"
@@ -65,6 +81,8 @@ GITLEAKS_ERROR_LINE = re.compile(
 )
 ATTRIBUTE_PATHSPEC = ":(top,glob)**/.gitattributes"
 MAX_ATTRIBUTE_FIELDS = 12_288
+MAX_ATTRIBUTE_HISTORY_BYTES = 8 * 1024 * 1024
+ATTRIBUTE_READ_CHUNK_BYTES = 65_536
 MAX_ATTRIBUTE_BLOBS = 256
 MAX_ATTRIBUTE_BYTES = 65_536
 MAX_ATTRIBUTE_LINES = 1_024
@@ -76,11 +94,153 @@ BARE_ATTRIBUTES = frozenset({"text", "binary", "diff", "merge", "export-ignore"}
 ATTRIBUTE_VALUES = {"text": ("auto",), "eol": ("lf", "crlf")}
 
 
+INTERVALS = {"B": 3, "C": 10, "D": 120}
+ALLOWED_TOP_KEYS = frozenset({"title", "extend", "allowlists"})
+ALLOWED_ITEM_KEYS = ("description", "condition", "targetRules", "paths", "regexes")
+ESCAPED_CHAR = re.compile(r"\\(.)")
+SHA256_REGEX = re.compile(r"\^[0-9a-f]{64}\$")
+DESCRIPTION = re.compile(
+    r"(?P<reason>.+\S) \| category: (?P<category>[ABCD])"
+    r" \| entered: (?P<entered>\d{4}-\d{2}-\d{2})"
+    r" \| expires: (?P<expires>\d{4}-\d{2}-\d{2})"
+)
+MAX_ALLOWLISTS = 64
+MAX_POLICY_KEYS = 32
+
+
 class AttributeEntry(NamedTuple):
     commit: str
     path: str
     mode: str
     oid: str
+
+
+def is_rule_id(value: str) -> bool:
+    """Return True when value is a non-empty trimmed rule identifier."""
+    return bool(value) and value == value.strip()
+
+
+def is_literal_path(pattern: str) -> bool:
+    """Return True when pattern equals '^' + re.escape(literal) + '$' for its own non-empty literal."""
+    if len(pattern) < 3 or not pattern.startswith("^") or not pattern.endswith("$"):
+        return False
+    literal = ESCAPED_CHAR.sub(r"\1", pattern[1:-1])
+    return bool(literal) and pattern == f"^{re.escape(literal)}$"
+
+
+def is_sha256_regex(pattern: str) -> bool:
+    """Return True when pattern matches one anchored 64-character lowercase hex sha256 value."""
+    return SHA256_REGEX.fullmatch(pattern) is not None
+
+
+def string_list_faults(item: dict, index: int, key: str, check, requirement: str) -> list[str]:
+    """Return the faults of a required single-entry string list on allowlists[index]."""
+    where = f"allowlists[{index}].{key}"
+    values = item.get(key)
+    if not isinstance(values, list):
+        return [f"{where}: must be a single-entry list ({requirement}), got {type(values).__name__}"]
+    if len(values) != 1:
+        return [f"{where}: must hold exactly 1 entry ({requirement}), got {len(values)}"]
+    entry = values[0]
+    if not isinstance(entry, str) or not check(entry):
+        return [f"{where}: invalid entry {entry!r} ({requirement})"]
+    return []
+
+
+def description_faults(value: object, index: int, today: datetime.date) -> list[str]:
+    """Return the faults of allowlists[index].description against MEL category, interval and expiry."""
+    where = f"allowlists[{index}].description"
+    if not isinstance(value, str):
+        return [f"{where}: missing or non-string description"]
+    match = DESCRIPTION.fullmatch(value)
+    if match is None:
+        return [f"{where}: must match '<reason> | category: <A-D> | entered: YYYY-MM-DD | expires: YYYY-MM-DD'"]
+    try:
+        entered = datetime.date.fromisoformat(match["entered"])
+        expires = datetime.date.fromisoformat(match["expires"])
+    except ValueError as error:
+        return [f"{where}: invalid calendar date ({error})"]
+    faults: list[str] = []
+    category = match["category"]
+    if category in INTERVALS:
+        expected = entered + datetime.timedelta(days=INTERVALS[category])
+        if expires != expected:
+            faults.append(
+                f"{where}: category {category} expires {expires} != entered {entered} + "
+                f"{INTERVALS[category]} days ({expected})"
+            )
+    elif expires <= entered:
+        faults.append(f"{where}: category A expires {expires} must be after entered {entered}")
+    if entered > today:
+        faults.append(f"{where}: entered {entered} is after today {today}")
+    if expires < today:
+        faults.append(f"{where}: expired on {expires} (today is {today})")
+    return faults
+
+
+def item_faults(item: object, index: int, today: datetime.date) -> list[str]:
+    """Return all allow-list faults of allowlists[index]."""
+    if not isinstance(item, dict):
+        return [f"allowlists[{index}]: expected table, got {type(item).__name__}"]
+    if len(item) > MAX_POLICY_KEYS:
+        return [f"allowlists[{index}]: {len(item)} keys exceed bound of {MAX_POLICY_KEYS}"]
+    # The comprehension examines at most MAX_POLICY_KEYS item keys.
+    faults = [
+        f"allowlists[{index}].{key}: unexpected key; allowed keys are {', '.join(ALLOWED_ITEM_KEYS)}"
+        for key in sorted(set(item) - set(ALLOWED_ITEM_KEYS))
+    ]
+    faults.extend(description_faults(item.get("description"), index, today))
+    if item.get("condition") != "AND":
+        faults.append(f"allowlists[{index}].condition: must be 'AND', got {item.get('condition')!r}")
+    faults.extend(string_list_faults(item, index, "targetRules", is_rule_id, "non-empty rule id string"))
+    faults.extend(string_list_faults(item, index, "paths", is_literal_path, "anchored re.escape(literal) path"))
+    faults.extend(string_list_faults(item, index, "regexes", is_sha256_regex, "anchored 64-hex sha256 value"))
+    return faults
+
+
+def top_level_faults(config: dict) -> list[str]:
+    """Return top-level and [extend] faults of a parsed gitleaks configuration."""
+    if len(config) > MAX_POLICY_KEYS:
+        return [f"config: {len(config)} keys exceed bound of {MAX_POLICY_KEYS}"]
+    faults: list[str] = []
+    if "allowlist" in config:
+        faults.append("allowlist: legacy singular [allowlist] table is forbidden; use [[allowlists]]")
+    # The loop examines at most MAX_POLICY_KEYS top-level keys.
+    for key in sorted(set(config) - ALLOWED_TOP_KEYS - {"allowlist"}):
+        faults.append(f"{key}: unexpected top-level key; allowed keys are title, extend, allowlists")
+    if "title" in config and not isinstance(config["title"], str):
+        faults.append("title: must be a string")
+    extend = config.get("extend")
+    if not isinstance(extend, dict):
+        faults.append("extend.useDefault: [extend] table with useDefault = true is required")
+    elif len(extend) > MAX_POLICY_KEYS:
+        faults.append(f"extend: {len(extend)} keys exceed bound of {MAX_POLICY_KEYS}")
+    else:
+        if extend.get("useDefault") is not True:
+            faults.append(f"extend.useDefault: must be true, got {extend.get('useDefault')!r}")
+        # The loop examines at most MAX_POLICY_KEYS extension keys.
+        for key in sorted(set(extend) - {"useDefault"}):
+            faults.append(f"extend.{key}: unexpected key in [extend]; only useDefault is permitted")
+    return faults
+
+
+def allowlist_faults(config: dict, today: datetime.date) -> list[str]:
+    """Return policy faults of a parsed .gitleaks.toml dict evaluated on today."""
+    if not isinstance(today, datetime.date) or isinstance(today, datetime.datetime):
+        raise TypeError("today must be a datetime.date")
+    if not isinstance(config, dict):
+        return ["config: expected top-level table"]
+    faults = top_level_faults(config)
+    allowlists = config.get("allowlists", [])
+    if not isinstance(allowlists, list):
+        faults.append("allowlists: must be a list of tables")
+    elif len(allowlists) > MAX_ALLOWLISTS:
+        faults.append(f"allowlists: {len(allowlists)} entries exceed bound of {MAX_ALLOWLISTS}")
+    else:
+        # The loop visits at most MAX_ALLOWLISTS exceptions.
+        for index, item in enumerate(allowlists):
+            faults.extend(item_faults(item, index, today))
+    return faults
 
 
 def first_gitleaksignore(tracked_paths: list[str]) -> str | None:
@@ -154,21 +314,14 @@ def attribute_faults(text: str) -> list[str]:
 
 
 def history_attribute_entries(cwd: Path, env: dict[str, str]) -> list[AttributeEntry]:
-    """List the new side of every attribute change, retaining its commit and tree mode."""
+    """Parse bounded raw Git history into attribute changes with their commits and tree modes."""
     # The raw log includes the full commit hash so each fault can name its commit.
-    listed = subprocess.run(
-        [
-            "git", "log", *HISTORY_OPTS, "--no-abbrev", "--raw", "-z", "--format=%H", "--ignore-submodules=none",
-            "--", ATTRIBUTE_PATHSPEC,
-        ],
-        cwd=cwd,
-        env=env,
-        capture_output=True,
-        timeout=SCAN_TIMEOUT_S,
-        check=True,
-    )
-    # The timeout limits the Git read. The field count limits parsing after the read finishes.
-    fields = listed.stdout.split(b"\0", MAX_ATTRIBUTE_FIELDS + 1)
+    args = [
+        "git", "log", *HISTORY_OPTS, "--no-abbrev", "--raw", "-z", "--format=%H", "--ignore-submodules=none",
+        "--", ATTRIBUTE_PATHSPEC,
+    ]
+    # The read enforces a byte limit and a deadline before the field limit is checked.
+    fields = bounded_attribute_history(args, cwd, env).split(b"\0", MAX_ATTRIBUTE_FIELDS + 1)
     if fields[-1] or len(fields) - 1 > MAX_ATTRIBUTE_FIELDS:
         raise ValueError(f"attribute history is unterminated or exceeds {MAX_ATTRIBUTE_FIELDS} NUL-separated fields")
     entries = {}
@@ -189,6 +342,56 @@ def history_attribute_entries(cwd: Path, env: dict[str, str]) -> list[AttributeE
         entry = AttributeEntry(commit, path, mode.decode("ascii"), oid.decode("ascii"))
         entries[entry] = None
     return list(entries)
+
+
+def read_attribute_history(stream: BinaryIO, result: Future[bytearray]) -> None:
+    """Read bounded chunks through EOF and deliver the bytes or a read or size error."""
+    output = bytearray()
+    try:
+        # At most MAX_ATTRIBUTE_HISTORY_BYTES + 1 reads reach EOF or overflow because each read makes progress.
+        for _ in range(MAX_ATTRIBUTE_HISTORY_BYTES + 1):
+            remaining = MAX_ATTRIBUTE_HISTORY_BYTES - len(output)
+            chunk = stream.read(min(ATTRIBUTE_READ_CHUNK_BYTES, remaining + 1))
+            if len(output) + len(chunk) > MAX_ATTRIBUTE_HISTORY_BYTES:
+                raise ValueError(f"attribute history exceeds {MAX_ATTRIBUTE_HISTORY_BYTES} bytes")
+            if not chunk:
+                break
+            output.extend(chunk)
+    except (OSError, ValueError) as error:
+        result.set_exception(error)
+    else:
+        result.set_result(output)
+
+
+def bounded_attribute_history(args: list[str], cwd: Path, env: dict[str, str]) -> bytes:
+    """Read Git attribute history until EOF and exit, killing and reaping Git on excess bytes or time."""
+    deadline = time.monotonic() + SCAN_TIMEOUT_S
+    child = subprocess.Popen(args, cwd=cwd, env=env, stdout=subprocess.PIPE, bufsize=0)
+    stream = child.stdout
+    try:
+        if stream is None:
+            raise ValueError("Git attribute history pipe is missing")
+        result: Future[bytearray] = Future()
+        # One reader keeps the deadline enforceable while reading from a pipe on any platform.
+        reader = Thread(target=read_attribute_history, args=(stream, result), daemon=True)
+        reader.start()
+        output = result.result(timeout=max(0, deadline - time.monotonic()))
+        status = child.wait(timeout=max(0, deadline - time.monotonic()))
+        if time.monotonic() >= deadline:
+            raise TimeoutError
+        if status:
+            raise subprocess.CalledProcessError(status, args)
+        return bytes(output)
+    except (TimeoutError, subprocess.TimeoutExpired) as error:
+        raise ValueError(f"attribute history exceeded the {SCAN_TIMEOUT_S:g}-second deadline") from error
+    finally:
+        try:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=CHILD_REAP_TIMEOUT_S)
+        finally:
+            if stream is not None:
+                stream.close()
 
 
 def read_attribute_faults(oid: str, cwd: Path, env: dict[str, str]) -> list[str]:
@@ -230,8 +433,8 @@ def refuse_history_attributes(cwd: Path, env: dict[str, str]) -> bool:
     return refused
 
 
-def gitleaks_args(binary: str, config: str) -> list[str]:
-    """Build the redacted history scan with inline suppressions disabled and Git patches forced to text."""
+def gitleaks_args(binary: str, config: str, report: str) -> list[str]:
+    """Request a redacted JSON report, ignore inline suppressions, and force Git patches to text."""
     return [
         binary,
         "git",
@@ -242,6 +445,10 @@ def gitleaks_args(binary: str, config: str) -> list[str]:
         "1",
         "--no-banner",
         "--ignore-gitleaks-allow",
+        "--report-format",
+        "json",
+        "--report-path",
+        report,
         "--log-opts=" + " ".join(LOG_OPTS),
         ".",
     ]
@@ -259,6 +466,45 @@ def shallow_repository(cwd: Path, env: dict[str, str]) -> bool:
     return state == b"true"
 
 
+def require_checkout_root(cwd: Path, env: dict[str, str]) -> None:
+    """Refuse a scan when the resolved working directory differs from Git's checkout top level."""
+    result = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"],
+        cwd=cwd, env=env, capture_output=True, timeout=SCAN_TIMEOUT_S, check=True,
+    )
+    root = Path(os.fsdecode(result.stdout.removesuffix(b"\n")))
+    if not root.is_absolute() or cwd.resolve() != root.resolve():
+        raise ValueError("run the secret history scan from the Git checkout top level")
+
+
+def require_commit_refs(cwd: Path, env: dict[str, str]) -> None:
+    """Refuse excess refs, Git diagnostics, and any local ref or HEAD that fails to peel to a commit."""
+    listed = subprocess.run(
+        ["git", "for-each-ref", f"--count={MAX_HISTORY_REFS}", "--format=%(refname)"],
+        cwd=cwd, env=env, capture_output=True, timeout=SCAN_TIMEOUT_S, check=True,
+    )
+    if listed.stderr:
+        raise ValueError(f"Git could not enumerate all refs cleanly: {os.fsdecode(listed.stderr).strip()!r}")
+    refs = [b"HEAD", *listed.stdout.splitlines()]
+    if len(refs) > MAX_HISTORY_REFS:
+        raise ValueError(f"history exceeds the ref limit ({MAX_HISTORY_REFS} including HEAD)")
+    # The comprehension sends at most MAX_HISTORY_REFS fully peeled ref queries.
+    queries = b"".join(ref + b"^{}\n" for ref in refs)
+    checked = subprocess.run(
+        ["git", "cat-file", "--batch-check=%(objecttype)"], input=queries,
+        cwd=cwd, env=env, capture_output=True, timeout=SCAN_TIMEOUT_S, check=True,
+    )
+    types = checked.stdout.splitlines()
+    if len(types) != len(refs):
+        raise ValueError("Git returned the wrong number of peeled ref types")
+    # The loop checks at most MAX_HISTORY_REFS paired refs and object types.
+    for ref, object_type in zip(refs, types, strict=True):
+        if object_type != b"commit":
+            raise ValueError(f"ref {os.fsdecode(ref)!r} does not peel to a commit")
+    if checked.stderr:
+        raise ValueError(f"Git could not peel all refs cleanly: {os.fsdecode(checked.stderr).strip()!r}")
+
+
 def verify_git_history(cwd: Path, env: dict[str, str]) -> None:
     """Require Git to finish producing the same patches that gitleaks reads."""
     subprocess.run(
@@ -267,8 +513,50 @@ def verify_git_history(cwd: Path, env: dict[str, str]) -> None:
     )
 
 
+def copied_policy_faults(policy: bytes) -> list[str]:
+    """Parse the copied UTF-8 TOML policy and return its syntax or current allow-list faults."""
+    try:
+        return allowlist_faults(tomllib.loads(policy.decode("utf-8")), datetime.date.today())
+    except (ValueError, OverflowError, RecursionError) as error:
+        return [str(error)]
+
+
+def reject_non_json_number(value: str) -> None:
+    """Reject NaN and infinity tokens that Python's JSON decoder accepts by default."""
+    raise ValueError(f"invalid JSON number {value}")
+
+
+def gitleaks_report_exit(result: subprocess.CompletedProcess[bytes], path: Path) -> int:
+    """Relay Gitleaks logs and refuse errors, unsupported exits, and reports inconsistent with the exit."""
+    sys.stdout.buffer.write(result.stdout)
+    sys.stderr.buffer.write(result.stderr)
+    if GITLEAKS_ERROR_LINE.search(result.stdout) or GITLEAKS_ERROR_LINE.search(result.stderr):
+        print("::error::Gitleaks logged an error while scanning history.")
+        return 1
+    if result.returncode not in (0, 1):
+        print(f"::error::Gitleaks exited with code {result.returncode}.")
+        return 1
+    try:
+        raw = path.read_bytes()
+    except OSError as error:
+        print(f"::error::Gitleaks JSON report is missing or unreadable: {error}")
+        return 1
+    try:
+        findings = json.loads(raw, parse_constant=reject_non_json_number)
+    except (ValueError, RecursionError):
+        print("::error::Gitleaks report is invalid JSON.")
+        return 1
+    if result.returncode == 0 and raw != EMPTY_GITLEAKS_REPORT:
+        print("::error::Gitleaks exit code 0 requires the pinned empty JSON report.")
+        return 1
+    if result.returncode == 1 and (not isinstance(findings, list) or not findings):
+        print("::error::Gitleaks exit code 1 requires a non-empty JSON list of findings.")
+        return 1
+    return result.returncode
+
+
 def run_gitleaks(cwd: Path, env: dict[str, str]) -> int:
-    """Scan with an external copy of the checkout policy and treat gitleaks error logs as failures."""
+    """Validate an exact external policy copy, run Gitleaks, and check its diagnostics and JSON report."""
     checkout = cwd.resolve()
     temp_parent = Path(tempfile.gettempdir()).resolve()
     if temp_parent.is_relative_to(checkout):
@@ -279,24 +567,23 @@ def run_gitleaks(cwd: Path, env: dict[str, str]) -> int:
     # in detect/detect.go:293–298. The external absolute path cannot match a repository-relative Git path.
     with tempfile.TemporaryDirectory(dir=temp_parent) as temporary:
         config_copy = Path(temporary) / ".gitleaks.toml"
-        config_copy.write_bytes((cwd / ".gitleaks.toml").read_bytes())
+        report = Path(temporary) / "report.json"
+        policy = (cwd / ".gitleaks.toml").read_bytes()
+        config_copy.write_bytes(policy)
+        faults = copied_policy_faults(policy)
+        if faults:
+            message = re.sub(r"[\r\n]", " ", " | ".join(faults))
+            print(f"::error::.gitleaks.toml policy refused: {message}")
+            return 1
         result = subprocess.run(
-            gitleaks_args("gitleaks", str(config_copy)),
+            gitleaks_args("gitleaks", str(config_copy), str(report)),
             cwd=cwd, env=env, capture_output=True, timeout=SCAN_TIMEOUT_S, check=False,
         )
-    sys.stdout.buffer.write(result.stdout)
-    sys.stderr.buffer.write(result.stderr)
-    if GITLEAKS_ERROR_LINE.search(result.stdout) or GITLEAKS_ERROR_LINE.search(result.stderr):
-        print("::error::Gitleaks logged an error while scanning history.")
-        return 1
-    if result.returncode not in (0, 1):
-        print(f"::error::Gitleaks exited with code {result.returncode}.")
-        return 1
-    return result.returncode
+        return gitleaks_report_exit(result, report)
 
 
 def main() -> int:
-    """Check history scope and Git's patch walk before running gitleaks."""
+    """Require the checkout top level, complete commit history and safe attributes before scanning."""
     # The comprehension examines at most len(os.environ) inherited entries.
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_NO_REPLACE_OBJECTS="1")
@@ -305,6 +592,7 @@ def main() -> int:
     env.pop("LANGUAGE", None)
     try:
         cwd = Path.cwd()
+        require_checkout_root(cwd, env)
         ignore_path = refused_ignore_path(cwd, env)
         if ignore_path is not None:
             print(f"::error::Forbidden gitleaks ignore path {ignore_path!r}. Use .gitleaks.toml for exceptions.")
@@ -312,6 +600,7 @@ def main() -> int:
         if shallow_repository(cwd, env):
             print("::error::Secret history scan requires a full clone. This is a shallow clone.")
             return 1
+        require_commit_refs(cwd, env)
         if refuse_history_attributes(cwd, env):
             return 1
         try:

@@ -26,27 +26,20 @@ from unittest import mock
 from test_required_triggers import RULESET, group_faults, ruleset_targets, trigger_faults
 from test_workflow_pins import MAX_LINES, pin_faults
 
+import tool_loader
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+scan_history = tool_loader.load_tool("tools/secret_scan/scan_history.py")
+allowlist_faults = scan_history.allowlist_faults
 GITLEAKS_PATH = ROOT / ".gitleaks.toml"
 STANDARDS_PATH = ROOT / ".standards.yaml"
 SECRETS_WORKFLOW_PATH = ROOT / ".github" / "workflows" / "secrets.yml"
 
-INTERVALS = {"B": 3, "C": 10, "D": 120}
-ALLOWED_TOP_KEYS = frozenset({"title", "extend", "allowlists"})
-ALLOWED_ITEM_KEYS = ("description", "condition", "targetRules", "paths", "regexes")
-ESCAPED_CHAR = re.compile(r"\\(.)")
-SHA256_REGEX = re.compile(r"\^[0-9a-f]{64}\$")
-DESCRIPTION = re.compile(
-    r"(?P<reason>.+\S) \| category: (?P<category>[ABCD])"
-    r" \| entered: (?P<entered>\d{4}-\d{2}-\d{2})"
-    r" \| expires: (?P<expires>\d{4}-\d{2}-\d{2})"
-)
 STANDARDS_HISS12_FAULT = (
     "secret exceptions live in .gitleaks.toml [[allowlists]] scoped by value with category and expiry "
     "(tests/test_secret_scope.py); a HISS-12 entry excuses every finding of its rule in its path, and a "
     "fingerprint entry binds one commit"
 )
-MAX_ALLOWLISTS = 64
 MAX_KEYS = 32
 
 PLANTED_DIGEST = "a" * 64
@@ -108,130 +101,6 @@ DELETED_HISS12_ENTRY = (
     '    expires: "2027-03-30"\n'
     "    category: D\n"
 )
-
-
-def is_rule_id(value: str) -> bool:
-    """Return True when value is a non-empty trimmed rule identifier."""
-    return bool(value) and value == value.strip()
-
-
-def is_literal_path(pattern: str) -> bool:
-    """Return True when pattern equals '^' + re.escape(literal) + '$' for its own non-empty literal."""
-    if len(pattern) < 3 or not pattern.startswith("^") or not pattern.endswith("$"):
-        return False
-    literal = ESCAPED_CHAR.sub(r"\1", pattern[1:-1])
-    return bool(literal) and pattern == f"^{re.escape(literal)}$"
-
-
-def is_sha256_regex(pattern: str) -> bool:
-    """Return True when pattern matches one anchored 64-character lowercase hex sha256 value."""
-    return SHA256_REGEX.fullmatch(pattern) is not None
-
-
-def string_list_faults(item: dict, index: int, key: str, check, requirement: str) -> list[str]:
-    """Return the faults of a required single-entry string list on allowlists[index]."""
-    where = f"allowlists[{index}].{key}"
-    values = item.get(key)
-    if not isinstance(values, list):
-        return [f"{where}: must be a single-entry list ({requirement}), got {type(values).__name__}"]
-    if len(values) != 1:
-        return [f"{where}: must hold exactly 1 entry ({requirement}), got {len(values)}"]
-    entry = values[0]
-    if not isinstance(entry, str) or not check(entry):
-        return [f"{where}: invalid entry {entry!r} ({requirement})"]
-    return []
-
-
-def description_faults(value: object, index: int, today: datetime.date) -> list[str]:
-    """Return the faults of allowlists[index].description against MEL category, interval and expiry."""
-    where = f"allowlists[{index}].description"
-    if not isinstance(value, str):
-        return [f"{where}: missing or non-string description"]
-    match = DESCRIPTION.fullmatch(value)
-    if match is None:
-        return [f"{where}: must match '<reason> | category: <A-D> | entered: YYYY-MM-DD | expires: YYYY-MM-DD'"]
-    try:
-        entered = datetime.date.fromisoformat(match["entered"])
-        expires = datetime.date.fromisoformat(match["expires"])
-    except ValueError as error:
-        return [f"{where}: invalid calendar date ({error})"]
-    faults: list[str] = []
-    category = match["category"]
-    if category in INTERVALS:
-        expected = entered + datetime.timedelta(days=INTERVALS[category])
-        if expires != expected:
-            faults.append(
-                f"{where}: category {category} expires {expires} != entered {entered} + "
-                f"{INTERVALS[category]} days ({expected})"
-            )
-    elif expires <= entered:
-        faults.append(f"{where}: category A expires {expires} must be after entered {entered}")
-    if entered > today:
-        faults.append(f"{where}: entered {entered} is after today {today}")
-    if expires < today:
-        faults.append(f"{where}: expired on {expires} (today is {today})")
-    return faults
-
-
-def item_faults(item: object, index: int, today: datetime.date) -> list[str]:
-    """Return all allow-list faults of allowlists[index]."""
-    if not isinstance(item, dict):
-        return [f"allowlists[{index}]: expected table, got {type(item).__name__}"]
-    if len(item) > MAX_KEYS:
-        return [f"allowlists[{index}]: {len(item)} keys exceed bound of {MAX_KEYS}"]
-    faults = [
-        f"allowlists[{index}].{key}: unexpected key; allowed keys are {', '.join(ALLOWED_ITEM_KEYS)}"
-        for key in sorted(set(item) - set(ALLOWED_ITEM_KEYS))
-    ]
-    faults.extend(description_faults(item.get("description"), index, today))
-    if item.get("condition") != "AND":
-        faults.append(f"allowlists[{index}].condition: must be 'AND', got {item.get('condition')!r}")
-    faults.extend(string_list_faults(item, index, "targetRules", is_rule_id, "non-empty rule id string"))
-    faults.extend(string_list_faults(item, index, "paths", is_literal_path, "anchored re.escape(literal) path"))
-    faults.extend(string_list_faults(item, index, "regexes", is_sha256_regex, "anchored 64-hex sha256 value"))
-    return faults
-
-
-def top_level_faults(config: dict) -> list[str]:
-    """Return top-level and [extend] faults of a parsed gitleaks configuration."""
-    if len(config) > MAX_KEYS:
-        return [f"config: {len(config)} keys exceed bound of {MAX_KEYS}"]
-    faults: list[str] = []
-    if "allowlist" in config:
-        faults.append("allowlist: legacy singular [allowlist] table is forbidden; use [[allowlists]]")
-    for key in sorted(set(config) - ALLOWED_TOP_KEYS - {"allowlist"}):
-        faults.append(f"{key}: unexpected top-level key; allowed keys are title, extend, allowlists")
-    if "title" in config and not isinstance(config["title"], str):
-        faults.append("title: must be a string")
-    extend = config.get("extend")
-    if not isinstance(extend, dict):
-        faults.append("extend.useDefault: [extend] table with useDefault = true is required")
-    elif len(extend) > MAX_KEYS:
-        faults.append(f"extend: {len(extend)} keys exceed bound of {MAX_KEYS}")
-    else:
-        if extend.get("useDefault") is not True:
-            faults.append(f"extend.useDefault: must be true, got {extend.get('useDefault')!r}")
-        for key in sorted(set(extend) - {"useDefault"}):
-            faults.append(f"extend.{key}: unexpected key in [extend]; only useDefault is permitted")
-    return faults
-
-
-def allowlist_faults(config: dict, today: datetime.date) -> list[str]:
-    """Return policy faults of a parsed .gitleaks.toml dict evaluated on today."""
-    if not isinstance(today, datetime.date) or isinstance(today, datetime.datetime):
-        raise TypeError("today must be a datetime.date")
-    if not isinstance(config, dict):
-        return ["config: expected top-level table"]
-    faults = top_level_faults(config)
-    allowlists = config.get("allowlists", [])
-    if not isinstance(allowlists, list):
-        faults.append("allowlists: must be a list of tables")
-    elif len(allowlists) > MAX_ALLOWLISTS:
-        faults.append(f"allowlists: {len(allowlists)} entries exceed bound of {MAX_ALLOWLISTS}")
-    else:
-        for index, item in enumerate(allowlists):
-            faults.extend(item_faults(item, index, today))
-    return faults
 
 
 def standards_faults(text: str) -> list[str]:
@@ -514,14 +383,21 @@ def executable_run_lines(step: str) -> list[str]:
     return [line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#")]
 
 
+def run_step_index(steps: list[str], command: str) -> int | None:
+    """Return the index of the unique step whose sole executable run line matches command."""
+    if len(steps) > MAX_KEYS:
+        raise ValueError(f"workflow step count {len(steps)} exceeds {MAX_KEYS}")
+    # The comprehension examines at most MAX_KEYS steps.
+    matches = [index for index, step in enumerate(steps) if executable_run_lines(step) == [command]]
+    return matches[0] if len(matches) == 1 else None
+
+
 def secrets_step_faults(steps: list[str]) -> list[str]:
     """Return step-content and step-ordering faults for the secrets.yml job steps."""
     checkout = step_index(steps, "uses: actions/checkout@")
     install = step_index(steps, "gitleaks_8.30.1_linux_x64.tar.gz")
-    scope = step_index(steps, SCOPE_STEP_CMD)
-    # The comprehension visits at most MAX_KEYS steps, as checked by step_index.
-    scans = [index for index, step in enumerate(steps) if executable_run_lines(step) == [SCAN_STEP_CMD]]
-    scan = scans[0] if len(scans) == 1 else None
+    scope = run_step_index(steps, SCOPE_STEP_CMD)
+    scan = run_step_index(steps, SCAN_STEP_CMD)
     faults: list[str] = []
     if checkout is None or not has_all_markers(steps[checkout], ("fetch-depth: 0", "persist-credentials: false")):
         faults.append("secrets.yml: checkout step must set fetch-depth: 0 and persist-credentials: false")
@@ -771,7 +647,7 @@ class SecretsWorkflowTests(unittest.TestCase):
         self.assertNotIn("          # yamllint", text)
 
     def test_secrets_workflow_refuses_missing_or_misordered_steps(self) -> None:
-        """Removing the scope check, FAE_REQUIRE_GITLEAKS, fetch-depth or sha256sum, or swapping steps, fails."""
+        """Missing or commented commands, disabled gate settings, and misordered steps are refused."""
         branches = ["main", "lts-*"]
         base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
         scope_block = (
@@ -797,6 +673,8 @@ class SecretsWorkflowTests(unittest.TestCase):
         install_fault = "install step must fetch v8.30.1 archive and checksums, verify sha256sum -c and set PATH"
         mutations = (
             ("missing_scope_step", base.replace(scope_block, ""), (scope_fault,)),
+            ("commented_scope", base.replace(f"          {SCOPE_STEP_CMD}", f"          # {SCOPE_STEP_CMD}"),
+             (scope_fault,)),
             ("disabled_require_env", base.replace("FAE_REQUIRE_GITLEAKS: '1'", "FAE_REQUIRE_GITLEAKS: '0'"),
              (scope_fault,)),
             ("shallow_checkout", base.replace("fetch-depth: 0", "fetch-depth: 1"), (checkout_fault,)),
