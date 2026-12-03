@@ -8,21 +8,33 @@ The scan walks every local ref and HEAD.
 The scan excludes commits reached through submodule gitlinks and files inside archives.
 
 The repository policy extends the Gitleaks 8.30.1 defaults, whose global allow-lists are appended in
-config/config.go:487. The global path allow-list in config/gitleaks.toml:22–50 skips every matching path
-before rule checks in detect/detect.go:302–304. A secret in a matching path passes this scan. This includes
-any path containing gitleaks.toml, including the root .gitleaks.toml. The other patterns cover selected image
-and font extensions, Word and Excel documents, and the pdf, bin, socket, vsidx, v2, suo, wsuo, pdb, exe, and
-gltf extensions. These extension patterns ignore case. The dll alternative requires one character between
-the extension dot and dll. Go matches include paths ending in go.mod, go.sum, go.work, or go.work.sum,
-plus vendor/modules.txt and vendor trees for github.com,
-golang.org/x, google.golang.org, gopkg.in, istio.io, k8s.io, and sigs.k8s.io. The defaults also cover Gradle
-and Maven wrapper scripts, Gradle lockfiles and verification-metadata.xml paths, and MavenWrapperDownloader.java
-under .mvn/wrapper. JavaScript matches include node_modules and bower_components trees, Deno, npm, pnpm,
-and Yarn lockfiles, javascript.json, and selected Angular, Bootstrap, jQuery, jQuery UI, Plotly, and Swagger UI
-scripts and source maps. Python matches include Pipfile.lock, poetry.lock, library trees under env, venv,
-and virtualenv, versioned Python 2 and 3 library trees, and versioned .dist-info metadata paths. Ruby matches
+config/config.go:487. The global path patterns in config/gitleaks.toml:24–50 skip every matching path before
+rule checks in detect/detect.go:302–304. A secret in a matching path passes this scan. The first path pattern
+matches any path containing the case-sensitive gitleaks.toml substring, including the root .gitleaks.toml.
+The remaining path patterns ignore case because config/utils.go:29 joins them into one alternation and the
+image pattern sets the flag for the rest. They cover selected image and font extensions, Word and Excel
+documents, and the pdf, bin, socket, vsidx, v2, suo, wsuo, pdb, exe, and gltf extensions. The dll alternative
+requires one character between the extension dot and dll. Go matches include paths ending in go.mod, go.sum,
+go.work, or go.work.sum, plus vendor/modules.txt and vendor trees for github.com, golang.org/x,
+google.golang.org, gopkg.in, istio.io, k8s.io, and sigs.k8s.io. The defaults also cover Gradle and Maven wrapper
+scripts, Gradle lockfiles and paths containing verification-metadata.xml, and MavenWrapperDownloader.java
+under .mvn/wrapper. JavaScript matches include node_modules and bower_components trees, Deno, npm, pnpm, and
+Yarn lockfiles, javascript.json, and selected Angular, Bootstrap, jQuery, jQuery UI, Plotly, and Swagger UI
+scripts and source maps. Python matches include Pipfile.lock, poetry.lock, library trees under env, venv, and
+virtualenv, versioned Python 2 and 3 library trees, and versioned .dist-info metadata paths. Ruby matches
 include vendor/bundle and vendor/ruby trees and .gem files. The list also covers paths containing Database
 followed by one character and refactorlog, and paths ending in a .git component.
+
+Under the default OR condition, detect/detect.go:557 drops a finding at any path if a default regex matches
+the secret value (the default regex target) or the lowercased secret contains a stopword. The first regex
+matches values that start with true, contain false anywhere, or end with null. Its case-insensitive flag
+applies to the entire value alternation. The other regexes cover repetitions of a single letter, asterisk,
+or period, dollar-prefixed positional parameters and shell variable references with optional braces,
+double-brace template expressions, GitHub Actions expressions with env, github, secrets, or vars references,
+percent-delimited environment variables, single-character printf-style format specifiers with an optional flag,
+brace-delimited placeholders with zero to two digits, at-sign-delimited placeholders, and absolute paths
+under /Users and selected Unix directories. The two stopwords are a specific UUID and the full lowercase
+English alphabet in order (config/gitleaks.toml:51–69).
 """
 
 import os

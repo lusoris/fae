@@ -316,6 +316,13 @@ class ScanHistoryReplayTests(unittest.TestCase):
         self.assert_exit(result, 1)
         self.assertRegex(result.stderr, leak_count_pattern(count))
 
+    def assert_reported_finding(self, rule_id: str, path: str) -> None:
+        """Run Gitleaks and assert that its JSON report contains exactly one finding for the rule and path."""
+        self.assert_detected(self.fixed_scan("--report-format", "json", "--report-path", "report.json"))
+        findings = json.loads((self.repo / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(findings), 1)
+        self.assertEqual((findings[0]["RuleID"], findings[0]["File"]), (rule_id, path))
+
     def test_inline_allow_cannot_hide_a_finding(self) -> None:
         """A gitleaks:allow comment does not hide a planted finding."""
         self.commit_planted_value(suffix=" # gitleaks:allow")
@@ -444,10 +451,13 @@ class ScanHistoryReplayTests(unittest.TestCase):
         """Require the script to reject the same comment in notes.txt and Gitleaks to report github-pat."""
         self.commit_planted_value("notes.txt", prefix="# ")
         self.assert_detected(self.run_script())
-        self.assert_detected(self.fixed_scan("--report-format", "json", "--report-path", "report.json"))
-        findings = json.loads((self.repo / "report.json").read_text(encoding="utf-8"))
-        self.assertEqual(len(findings), 1)
-        self.assertEqual((findings[0]["RuleID"], findings[0]["File"]), ("github-pat", "notes.txt"))
+        self.assert_reported_finding("github-pat", "notes.txt")
+
+    def test_inherited_value_allowlist_skips_pat_containing_false(self) -> None:
+        """Pin a known limit of the inherited defaults so an upgrade that reports this token fails here."""
+        value = "".join(("ghp_", "zx9Qm7Lp4vBn8kRt", "false", "2wYc6hJf3gDs5pW"))
+        self.commit("notes.txt", value + "\n")
+        self.assert_exit(self.run_script(), 0)
 
     def test_script_detects_a_finding_in_historical_root_config(self) -> None:
         """With a fixture rule, an external config copy exposes the token in the root config on another ref."""
@@ -472,10 +482,7 @@ class ScanHistoryReplayTests(unittest.TestCase):
         self.git("commit", "-m", "Rename manifest")
         self.assert_exit(self.old_scan("--ignore-gitleaks-allow", OLD_LOG_OPTS), 0)
         self.assert_detected(self.run_script())
-        self.assert_detected(self.fixed_scan("--report-format", "json", "--report-path", "report.json"))
-        findings = json.loads((self.repo / "report.json").read_text(encoding="utf-8"))
-        self.assertEqual(len(findings), 1)
-        self.assertEqual((findings[0]["RuleID"], findings[0]["File"]), ("generic-api-key", renamed))
+        self.assert_reported_finding("generic-api-key", renamed)
 
     def test_script_refuses_incomplete_git_patch_walk(self) -> None:
         """With German locale settings, a missing blob fails the replay with English Git diagnostics."""

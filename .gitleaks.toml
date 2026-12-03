@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
 # Each repository allow-list entry excuses one known non-secret value in one file for one rule
-# (tests/test_secret_scope.py). The inherited Gitleaks defaults add path-only exclusions.
+# (tests/test_secret_scope.py). The inherited Gitleaks defaults add path-only exclusions
+# and value exclusions based on secret regexes and stopwords.
 # See the module docstring in tools/secret_scan/scan_history.py for their scope.
 title = "fae gitleaks policy"
 
