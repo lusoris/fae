@@ -1386,9 +1386,9 @@ def skip_if_sigchld_ignored() -> None:
 
 @contextmanager
 def mock_waitable_popen(**kwargs: object) -> Iterator[mock.Mock]:
-    """Simulate a waitable launch without changing the runner's signal disposition."""
+    """Stub the exit-status guard and Popen, preserving signal disposition reads."""
     with (
-        mock.patch.object(signal, "getsignal", return_value=signal.SIG_DFL),
+        mock.patch.dict(globals(), {"require_child_exit_status": mock.Mock()}),
         mock.patch.object(subprocess, "Popen", **kwargs) as launch,
     ):
         yield launch
@@ -1405,10 +1405,15 @@ def finish_fixture_child(
     before the signal, SIGKILL can reach an unrelated process. Only the forced foreign-reap
     tests introduce such a reaper. If the poll sees a traced child stop, Popen caches the
     negative stop signal as its return code and cleanup neither signals nor reaps the child.
-    A reap error other than a lost status after the signal adds a note to the original
-    failure and ends cleanup without retrying. For this Linux waitpid call, EINTR is the only
-    transient errno and PEP 475 retries it when the signal handler returns normally. With
-    these arguments, any other waitpid errno apart from a lost status requires injection.
+    If code in this test process sets SA_NOCLDWAIT for SIGCHLD, signal.getsignal does not
+    report the flag, so the launch guard accepts any handler except SIG_IGN, while Linux
+    discards the exit status whatever the handler, opening the same PID reuse window
+    through kernel auto-reap. Linux clears signal flags
+    at execve, so a runner cannot pass this flag to the test process, and no test sets it.
+    A failed post-signal wait adds a note to the original failure and ends cleanup without
+    retrying, including when a child is still pending at the cleanup deadline. On Linux,
+    PEP 475 retries waitpid on EINTR when the signal handler returns normally. With these
+    waitpid arguments, errnos other than EINTR and ECHILD are injected in these fixtures.
     """
     if process.returncode is not None:
         return
@@ -1448,9 +1453,9 @@ def capture_fixture_child(
     Read at most MAX_FIXTURE_OUTPUT_BYTES plus one overflow byte per stream and reject
     overflow. Child writes to the unlinked temporary files can exceed the read cap.
     The deadline includes launch and cannot interrupt Popen or file I/O. Check it
-    before every additional read of a stream and before starting stderr. The child
-    has been reaped before either stream is read, so capture errors do not run child
-    cleanup. Skip platforms without os.pread.
+    before every additional read of a stream and after resolving the stderr descriptor.
+    The child has been reaped before either stream is read, so capture errors do not
+    run child cleanup. Skip platforms without os.pread.
     """
     require_fixture_pread()
     require_child_exit_status(AssertionError)
@@ -1468,10 +1473,11 @@ def capture_fixture_child(
             stdout.fileno(), cap + 1, 0, deadline=deadline, clock=clock,
             deadline_failure=lambda: fixture_capture_deadline("stdout"),
         )
+        stderr_fd = stderr.fileno()
         if clock() >= deadline:
             raise fixture_capture_deadline("stderr")
         err = read_worker_bytes(
-            stderr.fileno(), cap + 1, 0, deadline=deadline, clock=clock,
+            stderr_fd, cap + 1, 0, deadline=deadline, clock=clock,
             deadline_failure=lambda: fixture_capture_deadline("stderr"),
         )
         if max(len(out), len(err)) > cap:
@@ -1654,6 +1660,30 @@ class ChildStatusTests(unittest.TestCase):
                     start.assert_not_called()
 
     @unittest.skipUnless(hasattr(signal, "SIGCHLD"), "child exit disposition tests require SIGCHLD")
+    def test_mock_waitable_popen_preserves_ignored_sigchld(self) -> None:
+        """Check the mock with SIG_IGN in a fixture child or in the SIG_IGN wrapper."""
+        require_fixture_pread()
+        if signal.getsignal(signal.SIGCHLD) is signal.SIG_IGN:
+            self.assert_mock_waitable_popen_preserves_ignored_sigchld()
+            return
+        result = run_child_exit_fixture(
+            "signal.SIG_IGN", "scanner.ChildStatusTests().assert_mock_waitable_popen_preserves_ignored_sigchld()",
+        )
+        self.assertEqual(result, "")
+
+    def assert_mock_waitable_popen_preserves_ignored_sigchld(self) -> None:
+        """Compare SIGCHLD reads before and inside the mock and verify that capture launches."""
+        before = signal.getsignal(signal.SIGCHLD)
+        self.assertEqual(before, signal.SIG_IGN)
+        with (
+            mock_waitable_popen() as launch,
+            mock.patch.dict(globals(), {"wait_child_status": mock.Mock(return_value=0)}),
+        ):
+            self.assertEqual(signal.getsignal(signal.SIGCHLD), before)
+            self.assertEqual(capture_fixture_child(["fixture"]).returncode, 0)
+        launch.assert_called_once()
+
+    @unittest.skipUnless(hasattr(signal, "SIGCHLD"), "child exit disposition tests require SIGCHLD")
     def test_child_exit_fixture_rejects_reaped_success_and_failure(self) -> None:
         """A foreign reap rejects either status before reading either capture stream or signalling."""
         skip_if_sigchld_ignored()
@@ -1743,17 +1773,23 @@ class ChildStatusTests(unittest.TestCase):
             self.assertLessEqual(sum(count for _, _, count in stream_reads), 3)
 
     def mock_fixture_capture_reads(
-        self, advance_at: tuple[str, int], new_time: float,
+        self, advance_at: tuple[str, int | None], new_time: float, *, stderr_payload: bytes = b"cd",
     ) -> tuple[mock.Mock, int, int]:
-        """Simulate one-byte reads, advancing the clock at the selected stream offset."""
+        """Advance the clock at a one-byte read offset or at stderr descriptor lookup for None."""
         require_fixture_pread()
         out_file = self.enterContext(tempfile.TemporaryFile())
         err_file = self.enterContext(tempfile.TemporaryFile())
         stdout, stderr = out_file.fileno(), err_file.fileno()
-        files = {stdout: ("stdout", b"ab"), stderr: ("stderr", b"cd")}
+        files = {stdout: ("stdout", b"ab"), stderr: ("stderr", stderr_payload)}
         process = mock.Mock(pid=42, returncode=None)
         clock = mock.Mock(return_value=0.0)
         cleanup = mock.Mock()
+
+        def stderr_descriptor() -> int:
+            """Resolve the descriptor and advance the clock when selected."""
+            if advance_at == ("stderr", None):
+                clock.return_value = new_time
+            return stderr
 
         def pread(fd: int, size: int, offset: int) -> bytes:
             """Check that the child is reaped, then return one byte or EOF."""
@@ -1764,6 +1800,7 @@ class ChildStatusTests(unittest.TestCase):
             return data[offset:offset + min(size, 1)]
 
         self.enterContext(mock.patch.object(tempfile, "TemporaryFile", side_effect=[out_file, err_file]))
+        self.enterContext(mock.patch.object(err_file, "fileno", side_effect=stderr_descriptor))
         self.enterContext(mock_waitable_popen(return_value=process))
         self.enterContext(mock.patch.object(os, "waitpid", return_value=(process.pid, 0)))
         self.enterContext(mock.patch.object(time, "monotonic", clock))
@@ -1783,6 +1820,14 @@ class ChildStatusTests(unittest.TestCase):
     def test_fixture_capture_checks_deadline_before_reading_stderr(self) -> None:
         """If stdout reaches EOF after expiry, stderr is never read."""
         reads, stdout, _ = self.mock_fixture_capture_reads(("stdout", 2), SCAN_DEADLINE_SECONDS + 1)
+        with self.assertRaises(AssertionError) as ctx:
+            capture_fixture_child(["fixture"])
+        self.assertEqual(str(ctx.exception), "fixture child capture deadline exceeded while reading stderr")
+        self.assertEqual(reads.call_args_list, [mock.call(stdout, 3, 0), mock.call(stdout, 2, 1), mock.call(stdout, 1, 2)])
+
+    def test_fixture_capture_checks_deadline_after_resolving_stderr_descriptor(self) -> None:
+        """Reaching the deadline during descriptor lookup prevents even an empty stderr read."""
+        reads, stdout, _ = self.mock_fixture_capture_reads(("stderr", None), SCAN_DEADLINE_SECONDS, stderr_payload=b"")
         with self.assertRaises(AssertionError) as ctx:
             capture_fixture_child(["fixture"])
         self.assertEqual(str(ctx.exception), "fixture child capture deadline exceeded while reading stderr")
@@ -1864,8 +1909,8 @@ class ChildStatusTests(unittest.TestCase):
             """Expire the capture budget on EIO, optionally observing a waitable exit first."""
             if polls.call_count == 1:
                 if child_exits:
-                    limit = int(WORKER_REAP_SECONDS / CHILD_STATUS_POLL_SECONDS)
-                    for _ in range(limit):  # Bounded by the cleanup budget in poll intervals.
+                    limit = int(SCAN_DEADLINE_SECONDS / CHILD_STATUS_POLL_SECONDS)
+                    for _ in range(limit):  # Bounded by the capture budget in poll intervals.
                         if os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None:
                             break
                         time.sleep(CHILD_STATUS_POLL_SECONDS)
