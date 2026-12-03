@@ -638,9 +638,9 @@ def worker_io(failure: str) -> Iterator[None]:
 
 
 @contextmanager
-def worker_output_file() -> Iterator[BinaryIO]:
-    """Report creation and close failures, preserving any earlier failure on close."""
-    with worker_io("scan worker could not create its output file"):
+def child_output_file(owner: str) -> Iterator[BinaryIO]:
+    """Create temporary child output and record close failures on any pending exception."""
+    with worker_io(f"{owner} could not create its output file"):
         output_file = tempfile.TemporaryFile()
     failure = None
     try:
@@ -650,12 +650,13 @@ def worker_output_file() -> Iterator[BinaryIO]:
         raise
     finally:
         try:
-            with worker_io("scan worker could not close its output file"):
+            with worker_io(f"{owner} could not close its output file"):
                 output_file.close()
-        except AssertionError as exc:
+        except BaseException as exc:
             if failure is None:
                 raise
-            failure.add_note(f"{exc}: {exc.__cause__}")
+            note = f"{exc}: {exc.__cause__}" if exc.__cause__ is not None else str(exc)
+            failure.add_note(note)
 
 
 def stop_scan_worker(process: subprocess.Popen[bytes]) -> None:
@@ -685,7 +686,7 @@ def read_worker_bytes(
     chunks = []
     remaining = size
     read_limit = size if max_reads is None else min(size, max_reads)
-    for read_index in range(read_limit):
+    for read_index in range(read_limit):  # Bounded by size and any caller-supplied read cap.
         if not remaining:
             break
         if read_index and deadline is not None and clock() >= deadline:
@@ -780,7 +781,7 @@ def run_scan_worker(
     """
     require_child_exit_status(AssertionError)
     deadline = clock() + timeout
-    with worker_output_file() as output_file:
+    with child_output_file("scan worker") as output_file:
         with worker_io("scan worker could not inspect its output file descriptor"):
             fd = output_file.fileno()
         with worker_io("scan worker could not start at tracked path enumeration"):
@@ -1365,34 +1366,74 @@ class BoundaryTests(unittest.TestCase):
             ])
 
 
+def require_fixture_pread() -> None:
+    """Skip fixture capture on platforms without positional file reads."""
+    if not hasattr(os, "pread"):
+        raise unittest.SkipTest("fixture capture requires os.pread")
+
+
+def finish_fixture_child(
+    process: subprocess.Popen[bytes], deadline: float, clock: Callable[[], float], failure: BaseException,
+) -> None:
+    """Retry within the original deadline, then signal and reap with a separate cleanup bound."""
+    if process.returncode is not None:
+        return
+    try:
+        wait_child_status(process, deadline, AssertionError, clock=clock)
+    except subprocess.TimeoutExpired:
+        pass
+    except BaseException as exc:
+        failure.add_note(f"fixture child status retry failed: {exc}")
+    if process.returncode is not None:
+        return
+
+    try:
+        process.kill()
+    except BaseException as exc:
+        failure.add_note(f"fixture child signal failed: {exc}")
+    if process.returncode == 0:
+        # The internal poll in Popen.kill can map a foreign reap to zero.
+        process.returncode = LOST_CHILD_STATUS
+        failure.add_note("fixture child exit status could not be verified during signalling")
+    elif process.returncode is None:
+        try:
+            reap_deadline = clock() + WORKER_REAP_SECONDS
+            wait_child_status(process, reap_deadline, AssertionError, clock=clock)
+        except BaseException as exc:
+            failure.add_note(f"fixture child exit status unavailable after cleanup: {exc}")
+
+
 def capture_fixture_child(
     argv: list[str], *, cwd: pathlib.Path | None = None, env: dict[str, str] | None = None, check: bool = True,
 ) -> subprocess.CompletedProcess[bytes]:
-    """Capture a fixture's status and up to MAX_FIXTURE_OUTPUT_BYTES from each stream.
+    """Verify the exit status before reading either capture stream from offset zero.
 
-    Use unlinked files and read one extra byte per stream to detect overflow.
-    The wait deadline includes launch, but cannot interrupt Popen or file I/O.
+    Read at most MAX_FIXTURE_OUTPUT_BYTES plus one overflow byte per stream and
+    accept output within the cap. The child's writes to the unlinked temporary
+    files are limited by its behavior and the deadline. The deadline includes
+    launch and cannot interrupt Popen or file I/O. Skip Windows and other
+    platforms without os.pread.
     """
+    require_fixture_pread()
     require_child_exit_status(AssertionError)
     clock = time.monotonic
     deadline = clock() + SCAN_DEADLINE_SECONDS
-    with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+    failure = None
+    with child_output_file("fixture child") as stdout, child_output_file("fixture child") as stderr:
         process = subprocess.Popen(argv, cwd=cwd, env=env, stdout=stdout, stderr=stderr)
         try:
             status = wait_child_status(process, deadline, AssertionError, clock=clock)
-        except subprocess.TimeoutExpired:
-            if process.returncode is None:
-                cleanup_deadline = clock() + WORKER_REAP_SECONDS
-                process.kill()
-                if process.returncode is None:
-                    wait_child_status(process, cleanup_deadline, AssertionError, clock=clock)
+            cap = MAX_FIXTURE_OUTPUT_BYTES
+            out = read_worker_bytes(stdout.fileno(), cap + 1, 0)
+            err = read_worker_bytes(stderr.fileno(), cap + 1, 0)
+            if max(len(out), len(err)) > cap:
+                raise AssertionError(f"fixture child output exceeds {cap} bytes per stream")
+        except BaseException as exc:
+            failure = exc
             raise
-        stdout.seek(0)
-        stderr.seek(0)
-        out = stdout.read(MAX_FIXTURE_OUTPUT_BYTES + 1)
-        err = stderr.read(MAX_FIXTURE_OUTPUT_BYTES + 1)
-        if max(len(out), len(err)) > MAX_FIXTURE_OUTPUT_BYTES:
-            raise AssertionError(f"fixture child output exceeds {MAX_FIXTURE_OUTPUT_BYTES} bytes per stream")
+        finally:
+            if failure is not None:
+                finish_fixture_child(process, deadline, clock, failure)
     result = subprocess.CompletedProcess(argv, status, out, err)
     if check:
         result.check_returncode()
@@ -1546,12 +1587,19 @@ with tempfile.TemporaryDirectory() as tmp:
     root = pathlib.Path(tmp)
     fixture = scanner.ScanWorkerTests()
     env = fixture.git_fixture_environment()
+
+    def enter_group_child():
+        """Enter the same launcher used for both group children."""
+        with fixture.blocked_group_child(0):
+            raise AssertionError("unexpected group child")
+
     cases = (
         ("child exit", lambda: scanner.run_child_exit_fixture("signal.SIG_DFL", "sys.exit(3)")),
         ("fixture Git", lambda: fixture.run_fixture_git(root, env, "status")),
         ("fixture paths", lambda: fixture.list_fixture_paths(root, env)),
+        ("group child", enter_group_child),
     )
-    for label, invoke in cases:  # Bounded by the three fixture launchers.
+    for label, invoke in cases:  # Bounded by the four fixture launchers.
         with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected fixture launch")) as start:
             try:
                 invoke()
@@ -1563,17 +1611,24 @@ with tempfile.TemporaryDirectory() as tmp:
             result,
             "child exit AssertionError cannot start child process with SIGCHLD set to SIG_IGN\n0\n"
             "fixture Git AssertionError cannot start child process with SIGCHLD set to SIG_IGN\n0\n"
-            "fixture paths AssertionError cannot start child process with SIGCHLD set to SIG_IGN\n0\n",
+            "fixture paths AssertionError cannot start child process with SIGCHLD set to SIG_IGN\n0\n"
+            "group child AssertionError cannot start child process with SIGCHLD set to SIG_IGN\n0\n",
         )
 
     @unittest.skipUnless(hasattr(signal, "SIGCHLD"), "child exit disposition tests require SIGCHLD")
     def test_child_exit_fixture_rejects_reaped_success_and_failure(self) -> None:
-        """A foreign reap rejects either status even when the child printed valid stdout."""
-        self.assertIs(signal.getsignal(signal.SIGCHLD), signal.SIG_DFL)
+        """A foreign reap rejects either status before reading either capture stream or signalling."""
+        require_fixture_pread()
         popen = subprocess.Popen
         for status in (0, 3):  # Bounded by the two fixture exit statuses.
             with self.subTest(status=status):
                 with (
+                    tempfile.TemporaryFile() as stdout,
+                    tempfile.TemporaryFile() as stderr,
+                    mock.patch.object(tempfile, "TemporaryFile", side_effect=[stdout, stderr]),
+                    mock.patch.object(stdout, "read", wraps=stdout.read) as stdout_read,
+                    mock.patch.object(stderr, "read", wraps=stderr.read) as stderr_read,
+                    mock.patch.object(os, "pread", wraps=os.pread) as pread,
                     mock.patch.object(popen, "kill") as kill,
                     mock.patch.object(popen, "send_signal") as send_signal,
                     mock.patch.object(os, "kill") as kill_pid,
@@ -1583,6 +1638,8 @@ with tempfile.TemporaryDirectory() as tmp:
                     run_child_exit_fixture("signal.SIG_DFL", f"print('ok'); sys.exit({status})")
                 self.assertEqual(str(ctx.exception), "child process exit status was lost")
                 self.assertIsInstance(ctx.exception.__cause__, ChildProcessError)
+                self.assertEqual(ctx.exception.__cause__.errno, errno.ECHILD)
+                self.assertEqual((stdout_read.call_count, stderr_read.call_count, pread.call_count), (0, 0, 0))
                 kill.assert_not_called()
                 send_signal.assert_not_called()
                 kill_pid.assert_not_called()
@@ -1608,15 +1665,255 @@ with tempfile.TemporaryDirectory() as tmp:
                         capture_fixture_child(stub(f"import sys; sys.{stream}.write('abc')"))
                     self.assertEqual(str(ctx.exception), "fixture child output exceeds 2 bytes per stream")
 
+    def test_fixture_capture_resumes_short_reads_within_each_stream_cap(self) -> None:
+        """After a verified exit, bound each request and the total read from each stream."""
+        require_fixture_pread()
+        pread = os.pread
+        process = mock.Mock(pid=42, returncode=None)
+        requests: dict[int, list[tuple[int, int, int]]] = {}
+
+        def short_read(fd: int, size: int, offset: int) -> bytes:
+            """Record the request and force a short read at the beginning of each stream."""
+            self.assertEqual(process.returncode, 0)
+            self.assertLessEqual(size, 3)
+            data = pread(fd, min(size, 1) if offset == 0 else size, offset)
+            requests[fd].append((size, offset, len(data)))
+            return data
+
+        with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+            for stream, data in ((stdout, b"ab"), (stderr, b"cdef")):  # Bounded by the two capture streams.
+                self.assertEqual(stream.write(data), len(data))
+                stream.flush()
+                requests[stream.fileno()] = []
+            stdout_reads, stderr_reads = requests[stdout.fileno()], requests[stderr.fileno()]
+            with (
+                mock.patch.dict(globals(), {"MAX_FIXTURE_OUTPUT_BYTES": 2}),
+                mock.patch.object(tempfile, "TemporaryFile", side_effect=[stdout, stderr]),
+                mock.patch.object(subprocess, "Popen", return_value=process),
+                mock.patch.object(os, "waitpid", return_value=(process.pid, 0)),
+                mock.patch.object(os, "pread", side_effect=short_read),
+                self.assertRaises(AssertionError) as ctx,
+            ):
+                capture_fixture_child(["fixture"])
+        self.assertEqual(str(ctx.exception), "fixture child output exceeds 2 bytes per stream")
+        self.assertEqual(stdout_reads, [(3, 0, 1), (2, 1, 1), (1, 2, 0)])
+        self.assertEqual(stderr_reads, [(3, 0, 1), (2, 1, 2)])
+        for stream_reads in requests.values():  # Bounded by the two capture descriptors.
+            self.assertLessEqual(sum(count for _, _, count in stream_reads), 3)
+
+    def capture_with_shifted_stdout(self, cap: int) -> subprocess.CompletedProcess[bytes]:
+        """Move a duplicate of stdout to EOF before capture and after any attempted rewind."""
+        require_fixture_pread()
+        wait_status = wait_child_status
+        with tempfile.TemporaryFile(buffering=0) as stdout, tempfile.TemporaryFile() as stderr:
+            with os.fdopen(os.dup(stdout.fileno()), "rb", buffering=0) as duplicate:
+                seek = stdout.seek
+
+                def shift_after_wait(*args: object, **kwargs: object) -> int:
+                    """Verify the exit and move the shared position before the consumer reads."""
+                    status = wait_status(*args, **kwargs)
+                    self.assertEqual(os.lseek(duplicate.fileno(), 0, os.SEEK_END), 3)
+                    return status
+
+                def shift_after_rewind(offset: int) -> int:
+                    """Model a descriptor holder moving the offset between seek and read."""
+                    result = seek(offset)
+                    self.assertEqual(os.lseek(duplicate.fileno(), 0, os.SEEK_END), 3)
+                    return result
+
+                with (
+                    mock.patch.dict(globals(), {"MAX_FIXTURE_OUTPUT_BYTES": cap, "wait_child_status": shift_after_wait}),
+                    mock.patch.object(tempfile, "TemporaryFile", side_effect=[stdout, stderr]),
+                    mock.patch.object(stdout, "seek", side_effect=shift_after_rewind),
+                ):
+                    return capture_fixture_child(ScanWorkerTests.stub("print('abc', end='')"))
+
+    def test_fixture_capture_ignores_shared_offset_at_eof(self) -> None:
+        """Length three overflows a cap of two and is captured at a cap of three."""
+        with self.assertRaises(AssertionError) as ctx:
+            self.capture_with_shifted_stdout(2)
+        self.assertEqual(str(ctx.exception), "fixture child output exceeds 2 bytes per stream")
+        self.assertEqual(self.capture_with_shifted_stdout(3).stdout, b"abc")
+
+    def assert_fixture_wait_error_reaped(self, *, child_exits: bool) -> None:
+        """Inject EIO into the first poll and verify the owned child's real reap status."""
+        require_fixture_pread()
+        popen, waitpid = subprocess.Popen, os.waitpid
+        first_error = OSError(errno.EIO, "fixture poll failure")
+        child = None
+        code = "pass" if child_exits else (
+            "import select, sys; "
+            f"select.select([sys.stdin], [], [], {WORKER_REAP_SECONDS + 1})"
+        )
+
+        def launch(*args: object, **kwargs: object) -> subprocess.Popen[bytes]:
+            """Hold the child's stdin open and register cleanup if the assertion fails."""
+            nonlocal child
+            child = popen(*args, stdin=subprocess.PIPE, **kwargs)
+            assert child.stdin is not None
+            self.addCleanup(ScanWorkerTests.reap_fixture, child)
+            self.addCleanup(child.stdin.close)
+            return child
+
+        def first_poll_error(pid: int, flags: int) -> tuple[int, int]:
+            """On the first poll, optionally observe a waitable exit without reaping."""
+            if polls.call_count == 1:
+                if child_exits:
+                    limit = int(WORKER_REAP_SECONDS / CHILD_STATUS_POLL_SECONDS)
+                    for _ in range(limit):  # Bounded by the cleanup budget in poll intervals.
+                        if os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None:
+                            break
+                        time.sleep(CHILD_STATUS_POLL_SECONDS)
+                    else:
+                        self.fail("fixture did not exit before the first poll failed")
+                raise first_error
+            return waitpid(pid, flags)
+
+        started = time.monotonic()
+        with (
+            mock.patch.dict(globals(), {"SCAN_DEADLINE_SECONDS": 0.25}),
+            mock.patch.object(subprocess, "Popen", side_effect=launch) as start,
+            mock.patch.object(popen, "kill", autospec=True, side_effect=popen.kill) as kill,
+            mock.patch.object(os, "waitpid", side_effect=first_poll_error) as polls,
+            self.assertRaises(OSError) as ctx,
+        ):
+            capture_fixture_child(ScanWorkerTests.stub(code))
+        self.assertIs(ctx.exception, first_error)
+        self.assertLess(time.monotonic() - started, WORKER_REAP_SECONDS + 1)
+        start.assert_called_once()
+        assert child is not None
+        self.assertEqual(child.returncode, 0 if child_exits else -signal.SIGKILL)
+        if child_exits:
+            kill.assert_not_called()
+        else:
+            kill.assert_called_once_with(child)
+        with self.assertRaises(ChildProcessError):
+            waitpid(child.pid, os.WNOHANG)
+
+    def test_fixture_capture_kills_pending_child_after_wait_error(self) -> None:
+        """EIO propagates unchanged after one kill and a bounded reap of the pending child."""
+        self.assert_fixture_wait_error_reaped(child_exits=False)
+
+    @unittest.skipUnless(hasattr(os, "waitid"), "observing an exit without reaping requires os.waitid")
+    def test_fixture_capture_reaps_exit_after_wait_error_without_signalling(self) -> None:
+        """The retry reaps an already exited child without sending any signal."""
+        self.assert_fixture_wait_error_reaped(child_exits=True)
+
+    def test_fixture_capture_keeps_first_error_when_retry_loses_status(self) -> None:
+        """Loss on retry is recorded on the original error and suppresses signalling."""
+        process = mock.Mock(pid=42, returncode=None)
+        first_error = OSError(errno.EIO, "fixture poll failure")
+        lost_error = ChildProcessError(errno.ECHILD, "fixture status consumed")
+        with (
+            mock.patch.object(subprocess, "Popen", return_value=process),
+            mock.patch.object(os, "waitpid", side_effect=[first_error, lost_error]),
+            self.assertRaises(OSError) as ctx,
+        ):
+            capture_fixture_child(["fixture"])
+        self.assertIs(ctx.exception, first_error)
+        self.assertEqual(process.returncode, LOST_CHILD_STATUS)
+        self.assertEqual(ctx.exception.__notes__, ["fixture child status retry failed: child process exit status was lost"])
+        process.kill.assert_not_called()
+
+    def test_fixture_capture_attempts_reap_when_signalling_fails(self) -> None:
+        """Attach retry, signal, reap, and file-close errors to the original wait error."""
+        process = mock.Mock(returncode=None)
+        first_error = OSError(errno.EIO, "fixture poll failure")
+        signal_error = OSError(errno.EPERM, "fixture signal failure")
+        process.kill.side_effect = signal_error
+        cleanup = subprocess.TimeoutExpired(["fixture"], WORKER_REAP_SECONDS)
+        wait = mock.Mock(side_effect=[first_error, first_error, cleanup])
+        clock = mock.Mock(return_value=10)
+        close_error = OSError(errno.ENOSPC, "fixture close failure")
+        with (
+            tempfile.TemporaryFile() as stdout,
+            tempfile.TemporaryFile() as stderr,
+            mock.patch.object(tempfile, "TemporaryFile", side_effect=[stdout, stderr]),
+            mock.patch.object(stdout, "close", side_effect=close_error),
+            mock.patch.object(time, "monotonic", clock),
+            mock.patch.dict(globals(), {"wait_child_status": wait}),
+            mock.patch.object(subprocess, "Popen", return_value=process),
+            self.assertRaises(OSError) as ctx,
+        ):
+            capture_fixture_child(["fixture"])
+        self.assertIs(ctx.exception, first_error)
+        self.assertEqual(ctx.exception.__notes__, [
+            f"fixture child status retry failed: {first_error}",
+            f"fixture child signal failed: {signal_error}",
+            f"fixture child exit status unavailable after cleanup: {cleanup}",
+            f"fixture child could not close its output file: {close_error}",
+        ])
+        self.assertEqual(wait.call_args_list, [
+            mock.call(process, 40, AssertionError, clock=clock),
+            mock.call(process, 40, AssertionError, clock=clock),
+            mock.call(process, 12, AssertionError, clock=clock),
+        ])
+        process.kill.assert_called_once_with()
+
+    def test_fixture_capture_records_status_consumed_inside_kill(self) -> None:
+        """Keep the wait failure when Popen.kill's poll maps an intervening reap to zero."""
+        popen = subprocess.Popen
+        kill = popen.kill
+        waitpid = os.waitpid
+        first_error = OSError(errno.EIO, "fixture poll failure")
+
+        def launch(*args: object, **kwargs: object) -> subprocess.Popen[bytes]:
+            """Keep the real fixture owned even if capture misses its cleanup."""
+            process = popen(*args, **kwargs)
+            self.addCleanup(ScanWorkerTests.reap_fixture, process)
+            return process
+
+        def inject_wait_error(pid: int, flags: int) -> tuple[int, int]:
+            """Fail the first poll, report pending on retry, and allow the foreign reap."""
+            if polls.call_count == 1:
+                raise first_error
+            if polls.call_count == 2:
+                return (0, 0)
+            return waitpid(pid, flags)
+
+        def foreign_reap_then_kill(process: subprocess.Popen[bytes]) -> None:
+            """Consume the child's status immediately before CPython's signalling poll."""
+            with mock.patch.dict(globals(), {"SCAN_DEADLINE_SECONDS": WORKER_REAP_SECONDS}):
+                self.assertEqual(consume_fixture_status(process), 3)
+            kill(process)
+            self.assertEqual(process.returncode, 0)
+
+        with (
+            mock.patch.dict(globals(), {"SCAN_DEADLINE_SECONDS": 0.0}),
+            mock.patch.object(os, "waitpid", side_effect=inject_wait_error) as polls,
+            mock.patch.object(popen, "kill", autospec=True, side_effect=foreign_reap_then_kill) as cleanup,
+            mock.patch.object(subprocess, "Popen", side_effect=launch),
+            mock.patch.object(os, "kill") as signal_pid,
+            self.assertRaises(OSError) as ctx,
+        ):
+            capture_fixture_child(ScanWorkerTests.stub("raise SystemExit(3)"))
+        self.assertIs(ctx.exception, first_error)
+        self.assertEqual(ctx.exception.__notes__, ["fixture child exit status could not be verified during signalling"])
+        cleanup.assert_called_once()
+        self.assertEqual(cleanup.call_args.args[0].returncode, LOST_CHILD_STATUS)
+        signal_pid.assert_not_called()
+
+    def test_fixture_capture_skips_without_pread_before_launch(self) -> None:
+        """Refuse the fixture before launch if positional reads are unavailable."""
+        with (
+            mock.patch.dict(vars(os)),
+            mock.patch.object(subprocess, "Popen") as start,
+            self.assertRaises(unittest.SkipTest) as ctx,
+        ):
+            vars(os).pop("pread", None)
+            capture_fixture_child(["fixture"])
+        self.assertEqual(str(ctx.exception), "fixture capture requires os.pread")
+        start.assert_not_called()
+
     def test_fixture_capture_timeout_kills_and_reaps_within_cleanup_budget(self) -> None:
-        """A pending status at the deadline triggers one kill and an immediate cleanup reap."""
+        """A pending status at both deadline polls triggers one kill and a bounded reap."""
         process = mock.Mock(pid=42, returncode=None, args=["fixture"])
-        clock = mock.Mock(side_effect=[10, 40, 40, 41, 43])
+        clock = mock.Mock(side_effect=[10, 40, 40, 40, 40, 41, 43])
         wait_status = mock.Mock(wraps=wait_child_status)
         with (
             mock.patch.object(time, "monotonic", clock),
             mock.patch.object(subprocess, "Popen", return_value=process),
-            mock.patch.object(os, "waitpid", side_effect=[(0, 0), (42, signal.SIGKILL)]) as wait,
+            mock.patch.object(os, "waitpid", side_effect=[(0, 0), (0, 0), (42, signal.SIGKILL)]) as wait,
             mock.patch.object(time, "sleep") as sleep,
             mock.patch.dict(globals(), {"wait_child_status": wait_status}),
             self.assertRaises(subprocess.TimeoutExpired) as ctx,
@@ -1624,9 +1921,11 @@ with tempfile.TemporaryDirectory() as tmp:
             capture_fixture_child(process.args)
         self.assertEqual(str(ctx.exception), "Command '['fixture']' timed out after 0 seconds")
         self.assertEqual(process.returncode, -signal.SIGKILL)
-        self.assertEqual(wait.call_args_list, [mock.call(42, os.WNOHANG)] * 2)
+        self.assertEqual(wait.call_args_list, [mock.call(42, os.WNOHANG)] * 3)
         self.assertEqual(wait_status.call_args_list, [
-            mock.call(process, 40, AssertionError, clock=clock), mock.call(process, 43, AssertionError, clock=clock),
+            mock.call(process, 40, AssertionError, clock=clock),
+            mock.call(process, 40, AssertionError, clock=clock),
+            mock.call(process, 43, AssertionError, clock=clock),
         ])
         process.kill.assert_called_once_with()
         sleep.assert_not_called()
@@ -2810,7 +3109,6 @@ with (
 
     def test_git_fixture_launchers_reject_reaped_status(self) -> None:
         """Unchecked Git preserves exit 128, and both launchers reject a foreign reap."""
-        self.assertIs(signal.getsignal(signal.SIGCHLD), signal.SIG_DFL)
         env = self.git_fixture_environment()
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -2976,7 +3274,8 @@ with (
 
     @contextmanager
     def blocked_group_child(self, group_id: int) -> Iterator[subprocess.Popen[bytes]]:
-        """Own one child in the selected group and reap it after releasing its stdin."""
+        """Check SIGCHLD before launch and reap the group child after releasing stdin."""
+        require_child_exit_status(AssertionError)
         code = (
             "import select, sys; "
             f"assert select.select([sys.stdin], [], [], {SCAN_DEADLINE_SECONDS})[0]; "
