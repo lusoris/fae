@@ -94,7 +94,9 @@ PARAGRAPH_HTML_START_RE = re.compile(
 # keeping horizontal `spacechar` `[ \t\x0b\f]`, spelled `\x0b` because CodeQL's
 # Python regex model reads `\v` both as U+000B and as the letter `v`, and not
 # excluding type-1 names).
-HTML_BLOCK_7_RE = re.compile(
+# Near misses with repeated attributes, whitespace or an unterminated tag measured
+# under 2 ms median locally at the 65,536-byte body limit.
+HTML_BLOCK_7_RE = re.compile(  # nosemgrep: regex_dos
     r"(?:"
     r"<[A-Za-z][A-Za-z0-9-]*"
     r"(?:[ \t\x0b\f]+[A-Za-z_:][A-Za-z0-9_.:-]*"

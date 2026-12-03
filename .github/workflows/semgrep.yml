@@ -1,0 +1,146 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+---
+name: Semgrep scan
+
+'on':
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+  push:
+    branches: ['main']
+  merge_group:
+
+permissions: {}
+
+concurrency:
+  # One group per pull request number and head commit: an event for an older
+  # head cannot cancel the run of a newer one, and two pull requests from one
+  # head commit keep their own runs (tests/test_required_triggers.py).
+  group: >-
+    ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{
+    github.event.pull_request.head.sha || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  semgrep:
+    name: Semgrep scan
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Stop on a draft pull request
+        if: github.event.pull_request.draft == true
+        shell: bash
+        env:
+          TITLE: Gate not run on a draft
+          MESSAGE: >-
+            The gate did not run because the pull request is a draft.
+            It runs when the pull request is marked ready for review.
+        run: |
+          echo "::error title=$TITLE::$MESSAGE"
+          echo "$MESSAGE" >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+
+      - name: Check out the source
+        if: github.event.pull_request.draft != true
+        # yamllint disable-line rule:line-length
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Semgrep from the hash-locked requirements
+        if: github.event.pull_request.draft != true
+        shell: bash
+        run: |
+          python3 -m venv "$RUNNER_TEMP/fae-semgrep"
+          "$RUNNER_TEMP/fae-semgrep/bin/python" -m pip install \
+            --require-hashes -r .config/semgrep/requirements.txt
+          printf '%s\n' "$RUNNER_TEMP/fae-semgrep/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch and verify the Semgrep rules
+        if: github.event.pull_request.draft != true
+        shell: bash
+        env:
+          RULES_COMMIT: a5ad1714f00c9f7fde980cab0ea1d6dc6d414fd2
+          RULES_SHA256: 866f26fd0feea509249687ed8f6054215ab0c450b70ac9ff656f5cdff93e7e50
+        run: |
+          set -euo pipefail
+          # Fetch semgrep-rules at runtime to keep Semgrep Rules License v1.0 material out of this checkout.
+          rules="$(mktemp -d "${RUNNER_TEMP}/semgrep-rules.XXXXXX")"
+          cd "$rules"
+          git init -q
+          timeout 120s git fetch --depth 1 https://github.com/semgrep/semgrep-rules.git "$RULES_COMMIT"
+          git checkout --detach "$RULES_COMMIT"
+          actual="$(find python yaml/github-actions -type f -print0 \
+            | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum)"
+          if [[ "${actual%% *}" != "$RULES_SHA256" ]]; then
+            echo "::error::Semgrep rule set digest mismatch"
+            exit 1
+          fi
+          printf 'FAE_SEMGREP_RULES=%s\n' "$rules" >> "$GITHUB_ENV"
+
+      - name: Check that Semgrep rejects the planted findings
+        if: github.event.pull_request.draft != true
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="$(mktemp -d "${RUNNER_TEMP}/semgrep-fixture.XXXXXX")"
+          mkdir -p "$fixture/.github/workflows"
+          printf '%s\n' 'eval(input())' > "$fixture/unsafe.py"
+          cat > "$fixture/.github/workflows/unsafe.yml" <<'YAML'
+          name: Fixture
+          'on': issues
+          jobs:
+            issue:
+              runs-on: ubuntu-26.04
+              steps:
+          YAML
+          # Split the opening delimiter so Actions leaves the fixture expression for Semgrep.
+          printf "      - run: echo '%s%s'\n" '$' '{{ github.event.issue.title }}' \
+            >> "$fixture/.github/workflows/unsafe.yml"
+          cd "$fixture"
+          status=0
+          # Keep the upstream rule IDs stable when the temporary rules directory changes.
+          semgrep scan --metrics=off --disable-version-check --error --strict \
+            --no-rewrite-rule-ids --config "$FAE_SEMGREP_RULES/python" \
+            --config "$FAE_SEMGREP_RULES/yaml/github-actions" --json \
+            unsafe.py .github/workflows/unsafe.yml > report.json || status=$?
+          if [[ "$status" != 1 ]]; then
+            echo "::error::Semgrep fixture returned ${status}, expected 1"
+            exit 1
+          fi
+          jq -e '.errors == [] and
+            ([.results[].check_id] | index("eval-detected") != null and index("run-shell-injection") != null)' \
+            report.json
+
+      - name: Check Semgrep exception scope and expiry
+        if: github.event.pull_request.draft != true
+        shell: bash
+        env:
+          FAE_REQUIRE_SEMGREP: '1'
+        run: |
+          python3 -I -B -m unittest discover -s tests -p test_semgrep_scope.py
+
+      - name: Scan the checkout with Semgrep
+        if: github.event.pull_request.draft != true
+        shell: bash
+        run: |
+          python3 -I - <<'PY'
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          rules = Path(os.environ["FAE_SEMGREP_RULES"])
+          entries = json.loads(Path(".config/semgrep/exceptions.json").read_text(encoding="utf-8"))
+          command = [
+              "semgrep", "scan", "--metrics=off", "--disable-version-check", "--error", "--strict",
+              "--no-rewrite-rule-ids", "--config", str(rules / "python"),
+              "--config", str(rules / "yaml/github-actions"),
+          ]
+          # The scope step validated every entry and capped the list at 64 paths.
+          for entry in entries:
+              command.extend(("--exclude", "/" + entry["path"]))
+          raise SystemExit(subprocess.run(command, timeout=300, check=False).returncode)
+          PY

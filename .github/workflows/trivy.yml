@@ -1,0 +1,112 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+---
+name: Trivy scan
+
+'on':
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+  push:
+    branches: ['main']
+  merge_group:
+
+permissions: {}
+
+concurrency:
+  # One group per pull request number and head commit: an event for an older
+  # head cannot cancel the run of a newer one, and two pull requests from one
+  # head commit keep their own runs (tests/test_required_triggers.py).
+  group: >-
+    ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{
+    github.event.pull_request.head.sha || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  trivy:
+    name: Trivy scan
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Stop on a draft pull request
+        if: github.event.pull_request.draft == true
+        shell: bash
+        env:
+          TITLE: Gate not run on a draft
+          MESSAGE: >-
+            The gate did not run because the pull request is a draft.
+            It runs when the pull request is marked ready for review.
+        run: |
+          echo "::error title=$TITLE::$MESSAGE"
+          echo "$MESSAGE" >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+
+      - name: Check out the source
+        if: github.event.pull_request.draft != true
+        # yamllint disable-line rule:line-length
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Trivy v0.76.2
+        if: github.event.pull_request.draft != true
+        shell: bash
+        env:
+          ARCHIVE_SHA256: >-
+            bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
+        run: |
+          set -euo pipefail
+          archive="trivy_0.76.2_Linux-64bit.tar.gz"
+          checksums="trivy_0.76.2_checksums.txt"
+          base="https://github.com/aquasecurity/trivy/releases/download/v0.76.2"
+          work_dir="$(mktemp -d "${RUNNER_TEMP}/trivy.XXXXXX")"
+          bin_dir="${work_dir}/bin"
+          mkdir -p "${bin_dir}"
+          curl --proto '=https' --tlsv1.2 -fsSL \
+            --connect-timeout 15 --max-time 120 \
+            -o "${work_dir}/${archive}" "${base}/${archive}"
+          curl --proto '=https' --tlsv1.2 -fsSL \
+            --connect-timeout 15 --max-time 120 \
+            -o "${work_dir}/${checksums}" "${base}/${checksums}"
+          grep -Fx -- "${ARCHIVE_SHA256}  ${archive}" \
+            "${work_dir}/${checksums}" >/dev/null
+          (
+            cd "${work_dir}"
+            printf '%s  %s\n' "${ARCHIVE_SHA256}" "${archive}" | sha256sum -c -
+          )
+          tar --no-same-owner -xzf "${work_dir}/${archive}" \
+            -C "${bin_dir}" trivy
+          chmod 0755 "${bin_dir}/trivy"
+          "${bin_dir}/trivy" --version
+          printf '%s\n' "${bin_dir}" >> "${GITHUB_PATH}"
+
+      - name: Check that Trivy rejects a vulnerable pin
+        if: github.event.pull_request.draft != true
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="$(mktemp -d "${RUNNER_TEMP}/trivy-fixture.XXXXXX")"
+          report="${fixture}/report.json"
+          printf '%s\n' 'jinja2==2.10' > "${fixture}/requirements.txt"
+          status=0
+          trivy fs --cache-dir "${RUNNER_TEMP}/trivy-cache" \
+            --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 1 \
+            --skip-version-check --no-progress --format json --output "$report" \
+            "$fixture" || status=$?
+          # A scanner error can also exit 1, so require the planted finding in the report.
+          if [[ "$status" != 1 ]]; then
+            echo "::error::Trivy fixture returned ${status}, expected 1"
+            exit 1
+          fi
+          jq -e 'any(.Results[]?.Vulnerabilities[]?; .VulnerabilityID == "CVE-2019-10906")' "$report"
+
+      - name: Scan the checkout with Trivy
+        if: github.event.pull_request.draft != true
+        shell: bash
+        run: |
+          # The pip analyzer recognises requirements.txt by default, including both .config locks.
+          trivy fs --cache-dir "${RUNNER_TEMP}/trivy-cache" \
+            --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 1 \
+            --skip-version-check --no-progress \
+            --file-patterns 'pip:(^|/)requirements-test\.txt\z' .
