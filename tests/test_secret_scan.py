@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -53,11 +54,49 @@ class ScanHistoryTests(unittest.TestCase):
             "--ignore-gitleaks-allow", LOG_OPTS, ".",
         ])
 
+    def test_allowed_attributes(self) -> None:
+        attributes = (
+            ".devcontainer/Dockerfile.praetor text eol=lf\n"
+            "*.png binary\n*.py -diff\ndocs/** linguist-documentation\n"
+            "\n# Comment\n * -text -binary diff -merge export-ignore\r\n"
+            "* text=auto eol=crlf !linguist-generated linguist-language=Python\n"
+        )
+        self.assertEqual(scan_history.attribute_faults(attributes), [])
+
+    def test_refused_attributes(self) -> None:
+        cases = {
+            "*.txt working-tree-encoding=UTF-16LE": "working-tree-encoding",
+            "* filter=lfs": "filter",
+            "* ident": "ident",
+            "* diff=x": "diff",
+            "* text=x": "text",
+            "* eol=cr": "eol",
+            "* !text": "text",
+            "* -eol=lf": "eol",
+            "[attr]m filter=x": "[attr]",
+            '"a b" text': "quoted pattern",
+            '\ufeff"a" text': "quoted pattern",
+            "\u00a0# filter=lfs": "filter",
+        }
+        # The loop visits one case per dictionary entry.
+        for attributes, expected in cases.items():
+            with self.subTest(attributes=attributes):
+                faults = scan_history.attribute_faults(attributes)
+                self.assertEqual(len(faults), 1, faults)
+                self.assertIn(expected, faults[0])
+
+    def test_attribute_line_limit_is_inclusive(self) -> None:
+        limit = scan_history.MAX_ATTRIBUTE_LINES
+        at_limit = "* text\n" * limit
+        self.assertEqual(scan_history.attribute_faults(at_limit), [])
+        self.assertEqual(scan_history.attribute_faults(at_limit + "\n"), [f"attribute file exceeds {limit} lines"])
+
     def test_main_reports_unexpected_scan_exit(self) -> None:
         output = io.StringIO()
         result = subprocess.CompletedProcess(["gitleaks"], 2)
         with (
             mock.patch.object(scan_history, "refused_ignore_path", return_value=None),
+            mock.patch.object(scan_history, "refuse_history_attributes", return_value=False),
             mock.patch.object(scan_history.subprocess, "run", return_value=result),
             contextlib.redirect_stdout(output),
         ):
@@ -114,10 +153,10 @@ class ScanHistoryReplayTests(unittest.TestCase):
         self.git("add", "--", name)
         self.git("commit", "-m", f"Add {name}")
 
-    def commit_planted_value(self, name: str = "settings.txt", suffix: str = "") -> None:
+    def commit_planted_value(self, name: str = "settings.txt", suffix: str = "", *, prefix: str = "") -> None:
         parts = ("ghp_", *secret_scope.PLANTED_VALUE_CHUNKS, "4Ht8")
         value = "".join(parts)
-        self.commit(name, f"{value}{suffix}\n")
+        self.commit(name, f"{prefix}{value}{suffix}\n")
 
     def old_scan(self, *options: str) -> subprocess.CompletedProcess[str]:
         return self.invoke([
@@ -164,16 +203,20 @@ class ScanHistoryReplayTests(unittest.TestCase):
         self.assert_exit(self.old_scan("--log-opts=--text"), 0)
         self.assert_detected(self.fixed_scan())
 
-    def test_type_change_is_scanned(self) -> None:
-        name = "settings.txt"
+    def create_symlink(self, name: str, target: str) -> Path:
         link = self.repo / name
         try:
-            os.symlink("target", link)
+            os.symlink(target, link)
         except (NotImplementedError, OSError) as error:
             reason = f"Cannot create a symlink in the test repository: {error}"
             if os.environ.get("FAE_REQUIRE_GITLEAKS") == "1":
                 self.fail(reason)
             self.skipTest(reason)
+        return link
+
+    def test_type_change_is_scanned(self) -> None:
+        name = "settings.txt"
+        link = self.create_symlink(name, "target")
         self.commit_path(name)
         link.unlink()
         self.commit_planted_value(name)
@@ -232,3 +275,88 @@ class ScanHistoryReplayTests(unittest.TestCase):
     def test_script_exits_zero_for_clean_history(self) -> None:
         self.commit("README.md", "Clean history.\n")
         self.assert_exit(self.run_script(), 0)
+
+    def head(self) -> str:
+        return self.invoke(["git", "rev-parse", "HEAD"], check=True).stdout.strip()
+
+    def assert_attributes_refused(self, *faults: tuple[str, str, str]) -> None:
+        result = self.run_script()
+        self.assert_exit(result, 1)
+        lines = result.stdout.splitlines()
+        self.assertEqual(len(lines), len(faults), result.stdout + result.stderr)
+        # The loop visits the expected faults once each.
+        for commit, path, attribute in faults:
+            expected = rf"(?m)^::error::{commit} {re.escape(repr(path))}: .*{re.escape(attribute)}"
+            self.assertRegex(result.stdout, expected)
+        self.assertEqual(result.stderr, "")
+
+    def test_script_refuses_encoding_that_hides_a_finding(self) -> None:
+        self.commit(".gitattributes", "*.txt working-tree-encoding=UTF-16LE\n")
+        attributes_commit = self.head()
+        self.commit_planted_value("s.txt", prefix="token  = ")
+        self.assertEqual((self.repo / "s.txt").stat().st_size, 50)
+        self.assert_exit(self.old_scan("--ignore-gitleaks-allow", LOG_OPTS), 0)
+        self.assert_detected(self.invoke([
+            self.binary, "dir", "--config", ".gitleaks.toml", "--redact", "--exit-code", "1", "--no-banner", ".",
+        ]))
+        self.assert_attributes_refused((attributes_commit, ".gitattributes", "working-tree-encoding"))
+
+    def test_script_checks_root_and_nested_attribute_paths(self) -> None:
+        self.commit(".gitattributes", "* ident diff=driver\n")
+        root_commit = self.head()
+        self.commit("sub/.gitattributes", "* filter=lfs\n")
+        self.assert_attributes_refused(
+            (root_commit, ".gitattributes", "'ident'"),
+            (root_commit, ".gitattributes", "'diff'"),
+            (self.head(), "sub/.gitattributes", "'filter'"),
+        )
+
+    def test_script_refuses_deleted_attributes(self) -> None:
+        self.commit(".gitattributes", "* filter=lfs\n")
+        attributes_commit = self.head()
+        self.git("rm", "--", ".gitattributes")
+        self.git("commit", "-m", "Delete attributes")
+        self.assert_attributes_refused((attributes_commit, ".gitattributes", "filter"))
+
+    def test_script_refuses_attributes_added_by_merge(self) -> None:
+        self.commit("README.md", "Clean main branch.\n")
+        self.git("switch", "-c", "side")
+        self.commit("side.txt", "Clean side branch.\n")
+        self.git("switch", "main")
+        self.git("merge", "--no-ff", "--no-commit", "side")
+        self.commit(".gitattributes", "* filter=lfs\n")
+        self.assert_attributes_refused((self.head(), ".gitattributes", "filter"))
+
+    def test_script_refuses_attributes_on_side_ref(self) -> None:
+        self.commit("README.md", "Clean main branch.\n")
+        self.git("switch", "-c", "side")
+        self.commit(".gitattributes", "* filter=lfs\n")
+        attributes_commit = self.head()
+        self.git("switch", "main")
+        self.assert_attributes_refused((attributes_commit, ".gitattributes", "filter"))
+
+    def test_script_refuses_non_regular_attribute_mode(self) -> None:
+        self.create_symlink(".gitattributes", "* text")
+        self.commit_path(".gitattributes")
+        self.assert_attributes_refused((self.head(), ".gitattributes", "mode 120000"))
+
+    def test_script_refuses_oversized_attribute_blob(self) -> None:
+        self.commit(".gitattributes", "#" * (scan_history.MAX_ATTRIBUTE_BYTES + 1))
+        self.assert_attributes_refused((self.head(), ".gitattributes", "attribute blob exceeds"))
+
+    def test_attribute_blob_limit_is_inclusive(self) -> None:
+        self.commit(".gitattributes", "* text\n")
+        with mock.patch.object(scan_history, "MAX_ATTRIBUTE_BLOBS", 1):
+            self.assertFalse(scan_history.refuse_history_attributes(self.repo, self.env))
+            self.commit("sub/.gitattributes", "* -text\n")
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertTrue(scan_history.refuse_history_attributes(self.repo, self.env))
+        self.assertIn("::error::", output.getvalue())
+        self.assertIn("history exceeds the attribute blob limit (1)", output.getvalue())
+
+    def test_script_scans_with_allowed_attributes(self) -> None:
+        self.commit(".gitattributes", "* text eol=lf\n")
+        self.assert_exit(self.run_script(), 0)
+        self.commit_planted_value()
+        self.assert_detected(self.run_script())

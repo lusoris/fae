@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""Refuse tracked or root .gitleaksignore paths so findings can only be exempted in .gitleaks.toml.
+"""Refuse unsafe history attributes and tracked or root .gitleaksignore paths before scanning.
 
+Use .gitleaks.toml for finding exemptions.
 The scan excludes commits reached through submodule gitlinks and files inside archives.
 """
 
 import os
+import re
 import subprocess
 from pathlib import Path
+from typing import NamedTuple
 
 IGNORE_NAME = ".gitleaksignore"
 # The --all option starts from every ref and HEAD.
@@ -19,6 +22,23 @@ IGNORE_NAME = ".gitleaksignore"
 # The -m option diffs merge commits against each parent.
 LOG_OPTS = "--log-opts=--full-history --all --diff-filter=uxdb --text -m"
 SCAN_TIMEOUT_S = 120
+ATTRIBUTE_PATHSPEC = ":(top,glob)**/.gitattributes"
+MAX_ATTRIBUTE_FIELDS = 12_288
+MAX_ATTRIBUTE_BLOBS = 256
+MAX_ATTRIBUTE_BYTES = 65_536
+MAX_ATTRIBUTE_LINES = 1_024
+OBJECT_ID = rb"[0-9a-f]{40}(?:[0-9a-f]{24})?"
+ATTRIBUTE_DIFF = re.compile(rb"\n?:[0-7]{6} ([0-7]{6}) " + OBJECT_ID + rb" (" + OBJECT_ID + rb") [AMT]")
+ATTRIBUTE_WHITESPACE = re.compile(r"[ \t\r]+")
+BARE_ATTRIBUTES = frozenset({"text", "binary", "diff", "merge", "export-ignore"})
+ATTRIBUTE_VALUES = {"text": ("auto",), "eol": ("lf", "crlf")}
+
+
+class AttributeEntry(NamedTuple):
+    commit: str
+    path: str
+    mode: str
+    oid: str
 
 
 def first_gitleaksignore(tracked_paths: list[str]) -> str | None:
@@ -50,6 +70,124 @@ def refused_ignore_path(cwd: Path, env: dict[str, str]) -> str | None:
     return IGNORE_NAME
 
 
+def attribute_name_if_refused(token: str) -> str | None:
+    """Return the attribute name when its spelling or state is outside the allow-list."""
+    marked = token.startswith(("-", "!"))
+    name, equals, value = (token[1:] if marked else token).partition("=")
+    if re.fullmatch(r"linguist-[a-zA-Z0-9_.-]*", name) and not (marked and equals):
+        return None
+    if not equals and not token.startswith("!") and name in BARE_ATTRIBUTES:
+        return None
+    if not marked and equals and value in ATTRIBUTE_VALUES.get(name, ()):
+        return None
+    return name
+
+
+def attribute_faults(text: str) -> list[str]:
+    """Return the line-numbered faults in one .gitattributes blob."""
+    lines = text.removeprefix("\ufeff").removesuffix("\n").split("\n", MAX_ATTRIBUTE_LINES)
+    if len(lines) > MAX_ATTRIBUTE_LINES:
+        return [f"attribute file exceeds {MAX_ATTRIBUTE_LINES} lines"]
+    faults = []
+    # The loop visits at most MAX_ATTRIBUTE_LINES lines.
+    for number, line in enumerate(lines, start=1):
+        line = line.strip(" \t\r")
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith('"'):
+            faults.append(f"line {number}: forbidden quoted pattern")
+            continue
+        if line.startswith("[attr]"):
+            faults.append(f"line {number}: forbidden [attr] macro")
+            continue
+        _, *tokens = ATTRIBUTE_WHITESPACE.split(line)
+        if not tokens:
+            faults.append(f"line {number}: pattern has no attribute tokens")
+        # The loop visits at most len(line) tokens.
+        for token in tokens:
+            name = attribute_name_if_refused(token)
+            if name is not None:
+                faults.append(f"line {number}: forbidden attribute {name!r}")
+    return faults
+
+
+def history_attribute_entries(cwd: Path, env: dict[str, str]) -> list[AttributeEntry]:
+    """List the new side of every attribute change, retaining its commit and tree mode."""
+    # A commit hash replaces the empty Git log format so each fault can name its commit.
+    # Disabling renames gives each raw entry one path and preserves adds from non-attribute paths.
+    listed = subprocess.run(
+        [
+            "git", "log", "--all", "--full-history", "-m", "--diff-filter=uxdb", "--no-abbrev", "--raw", "-z",
+            "--format=%H", "--no-renames", "--ignore-submodules=none", "--", ATTRIBUTE_PATHSPEC,
+        ],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        timeout=SCAN_TIMEOUT_S,
+        check=True,
+    )
+    fields = listed.stdout.split(b"\0", MAX_ATTRIBUTE_FIELDS + 1)
+    if fields[-1] or len(fields) - 1 > MAX_ATTRIBUTE_FIELDS:
+        raise ValueError(f"attribute history is unterminated or exceeds {MAX_ATTRIBUTE_FIELDS} NUL-separated fields")
+    entries = {}
+    commit = None
+    remaining = iter(fields[:-1])
+    # The loop consumes at most MAX_ATTRIBUTE_FIELDS fields, including paths read with next().
+    for field in remaining:
+        if re.fullmatch(OBJECT_ID, field):
+            commit = field.decode("ascii")
+            continue
+        match = ATTRIBUTE_DIFF.fullmatch(field)
+        if match is None or commit is None:
+            raise ValueError("unexpected Git raw attribute history record")
+        path = os.fsdecode(next(remaining, b""))
+        if path.rpartition("/")[2] != ".gitattributes":
+            raise ValueError("unexpected path in Git raw attribute history")
+        mode, oid = match.groups()
+        entry = AttributeEntry(commit, path, mode.decode("ascii"), oid.decode("ascii"))
+        entries[entry] = None
+    return list(entries)
+
+
+def read_attribute_faults(oid: str, cwd: Path, env: dict[str, str]) -> list[str]:
+    """Read an attribute blob without Git's checkout transformations."""
+    size = subprocess.run(
+        ["git", "cat-file", "-s", oid], cwd=cwd, env=env, capture_output=True, timeout=SCAN_TIMEOUT_S, check=True,
+    )
+    if int(size.stdout) > MAX_ATTRIBUTE_BYTES:
+        return [f"attribute blob exceeds {MAX_ATTRIBUTE_BYTES} bytes"]
+    blob = subprocess.run(
+        ["git", "cat-file", "blob", oid], cwd=cwd, env=env, capture_output=True, timeout=SCAN_TIMEOUT_S, check=True,
+    )
+    return attribute_faults(blob.stdout.decode("utf-8", errors="surrogateescape"))
+
+
+def refuse_history_attributes(cwd: Path, env: dict[str, str]) -> bool:
+    """Print every attribute fault and indicate whether to refuse the history scan."""
+    by_oid: dict[str, list[str]] = {}
+    refused = False
+    # The loop visits at most MAX_ATTRIBUTE_FIELDS history entries.
+    for commit, path, mode, oid in history_attribute_entries(cwd, env):
+        if mode not in {"100644", "100755"}:
+            faults = [f"forbidden attribute file mode {mode}"]
+        elif oid in by_oid:
+            faults = by_oid[oid]
+        elif len(by_oid) >= MAX_ATTRIBUTE_BLOBS:
+            print(f"::error::{commit} {path!r}: history exceeds the attribute blob limit ({MAX_ATTRIBUTE_BLOBS})")
+            return True
+        else:
+            try:
+                faults = read_attribute_faults(oid, cwd, env)
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                faults = [f"cannot read attribute blob: {error}"]
+            by_oid[oid] = faults
+        # The loop visits at most one fault per byte in a bounded blob, or one read or mode fault.
+        for fault in faults:
+            print(f"::error::{commit} {path!r}: {fault}")
+            refused = True
+    return refused
+
+
 def gitleaks_args(binary: str, config: str) -> list[str]:
     """Build the redacted history scan with inline suppressions disabled and Git patches forced to text."""
     return [
@@ -68,7 +206,7 @@ def gitleaks_args(binary: str, config: str) -> list[str]:
 
 
 def main() -> int:
-    """Run the history scan only when the checkout passes the ignore-file check."""
+    """Run the scan after checking for ignore files and unsafe history attributes."""
     # The comprehension examines at most len(os.environ) inherited entries.
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     try:
@@ -77,6 +215,8 @@ def main() -> int:
         if ignore_path is not None:
             print(f"::error::Forbidden gitleaks ignore path {ignore_path!r}. Use .gitleaks.toml for exceptions.")
             return 1
+        if refuse_history_attributes(cwd, env):
+            return 1
         result = subprocess.run(
             gitleaks_args("gitleaks", ".gitleaks.toml"),
             cwd=cwd,
@@ -84,7 +224,7 @@ def main() -> int:
             timeout=SCAN_TIMEOUT_S,
             check=False,
         )
-    except (OSError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"::error::Secret history scan failed: {error}")
         return 1
     if result.returncode not in (0, 1):
