@@ -2,12 +2,16 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Run checksum-pinned actionlint from a fresh temporary executable.
 
-The archive cache stores verified bytes. A download has a 16 MiB archive
-limit and a 30-second caller deadline. Cache reads and writes each have a
-30-second caller deadline and share one worker slot. A stalled worker can
-outlast its caller. A late download or cache read only returns bytes to its
-future, and a late cache write can only publish verified bytes atomically.
-The lint subprocess has its own 30-second timeout.
+Each nonempty lint ensures one daemon each for downloads and cache I/O
+has started outside every operation deadline. CPython Thread.start waits
+for thread bootstrap without a timeout.
+Each worker queues at most one waiting job. Downloads have a 16 MiB limit.
+Cache path resolution, lookup and reading share one 30-second deadline.
+Downloads and cache writes each have their own 30-second caller deadline.
+A stalled worker can outlast its caller. A late download or cache read
+only completes its future. Cache writes that finish late use the same
+verified bytes and atomic replacement. The lint subprocess has its own
+30-second timeout.
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ import json
 import os
 import pathlib
 import platform
+import queue
 import stat
 import subprocess
 import tarfile
@@ -50,13 +55,96 @@ DOWNLOAD_DEADLINE_S = 30.0
 CACHE_DEADLINE_S = 30.0
 NETWORK_TIMEOUT_S = 10.0
 ACTIONLINT_TIMEOUT_S = 30.0
-_DOWNLOAD_SLOT = threading.BoundedSemaphore(1)
-_CACHE_SLOT = threading.BoundedSemaphore(1)
+_WORKER_POLL_S = 60.0
+# Bound lifetime by one million turns, including idle polls.
+_MAX_WORKER_TURNS = 1_000_000
+_WORKER_EXHAUSTED = "actionlint worker loop exhausted"
+_WORKER_START_LOCK = threading.Lock()
 _T = TypeVar("_T")
 
 
 class ActionlintUnavailable(RuntimeError):
     """The pinned tool or a usable lint result could not be obtained."""
+
+
+class _Worker:
+    """Run one operation at a time with room for one waiting job."""
+
+    def __init__(self) -> None:
+        """Create an empty queue and startup and exhaustion state."""
+        self._queue: queue.Queue[tuple[Future, Callable[[], object]]] = queue.Queue(maxsize=1)
+        self._started = False
+        self._exhausted = threading.Event()
+
+    def start(self) -> None:
+        """Start the worker once while holding the module startup lock."""
+        if self._started:
+            return
+        try:
+            threading.Thread(target=self._serve, daemon=True).start()
+        except Exception as error:
+            raise ActionlintUnavailable("actionlint worker failed to start") from error
+        self._started = True
+
+    def _serve_one(self, timeout: float) -> None:
+        """Dequeue one job and publish its result or exception."""
+        result, operation = self._queue.get(timeout=timeout)
+        try:
+            value = operation()
+        except BaseException as error:
+            result.set_exception(error)
+        else:
+            result.set_result(value)
+        finally:
+            self._queue.task_done()
+
+    def _serve(self) -> None:
+        """Serve bounded turns, then refuse submissions and fail queued jobs."""
+        for _ in range(_MAX_WORKER_TURNS):
+            try:
+                self._serve_one(_WORKER_POLL_S)
+            except queue.Empty:
+                continue
+        self._exhausted.set()
+        for _ in range(self._queue.maxsize):
+            try:
+                result, _operation = self._queue.get_nowait()
+            except queue.Empty:
+                break
+            result.set_exception(RuntimeError(_WORKER_EXHAUSTED))
+            self._queue.task_done()
+
+    def run(self, operation: Callable[[], _T], deadline: float, message: str, name: str) -> _T:
+        """Share a deadline between queue admission and waiting for the result."""
+        result: Future[_T] = Future()
+        if self._exhausted.is_set():
+            raise RuntimeError(_WORKER_EXHAUSTED)
+        try:
+            self._queue.put((result, operation), timeout=max(0.0, deadline - monotonic()))
+        except queue.Full as error:
+            if self._exhausted.is_set():
+                raise RuntimeError(_WORKER_EXHAUSTED) from error
+            raise TimeoutError(f"{message} waiting for the {name} queue") from error
+        # A submission can race with the final drain after checking for exhaustion.
+        if self._exhausted.is_set() and not result.done():
+            raise RuntimeError(_WORKER_EXHAUSTED)
+        try:
+            return result.result(timeout=max(0.0, deadline - monotonic()))
+        except TimeoutError as error:
+            if result.done() and result.exception(timeout=0) is error:
+                raise
+            raise TimeoutError(message) from error
+
+
+_DOWNLOAD_WORKER = _Worker()
+_CACHE_WORKER = _Worker()
+
+
+def _start_workers() -> None:
+    """Serialize startup separately from timed cache and download jobs."""
+    with _WORKER_START_LOCK:
+        _DOWNLOAD_WORKER.start()
+        _CACHE_WORKER.start()
 
 
 def _cache_path(system: str, archive: str) -> pathlib.Path:
@@ -74,14 +162,14 @@ def _cache_path(system: str, archive: str) -> pathlib.Path:
     return cache / "fae" / "actionlint" / VERSION / archive
 
 
-def _archive_details() -> tuple[pathlib.Path, str]:
-    """Select the pinned file and digest for the current system and CPU."""
+def _archive_details() -> tuple[str, str, str]:
+    """Select the system, pinned filename and digest for the current platform."""
     system, machine = platform.system(), platform.machine()
     key = system, MACHINE_ALIASES.get(machine.lower())
     if key not in ARCHIVES:
         raise ActionlintUnavailable(f"actionlint {VERSION} is unavailable for {system}/{machine}")
     suffix, digest = ARCHIVES[key]
-    return _cache_path(system, f"actionlint_{VERSION}_{suffix}"), digest
+    return system, f"actionlint_{VERSION}_{suffix}", digest
 
 
 def _read_response(url: str, deadline: float) -> bytes:
@@ -105,59 +193,36 @@ def _read_response(url: str, deadline: float) -> bytes:
     raise ValueError(f"archive exceeds {MAX_ARCHIVE_BYTES} bytes")
 
 
-def _complete_operation(result: Future[_T], operation: Callable[[], _T], slot: threading.BoundedSemaphore) -> None:
-    """Publish the operation's outcome and release its slot even on failure."""
-    try:
-        value = operation()
-    except BaseException as error:
-        result.set_exception(error)
-    else:
-        result.set_result(value)
-    finally:
-        slot.release()
-
-
-def _run_with_deadline(
-    operation: Callable[[], _T], slot: threading.BoundedSemaphore, deadline: float, message: str, slot_name: str,
-) -> _T:
-    """Share one caller deadline between slot admission and the daemon worker's result."""
-    if not slot.acquire(timeout=max(0.0, deadline - monotonic())):
-        raise TimeoutError(f"{message} waiting for the {slot_name} slot")
-    result: Future[_T] = Future()
-    try:
-        worker = threading.Thread(target=_complete_operation, args=(result, operation, slot), daemon=True)
-        worker.start()
-    except RuntimeError:
-        slot.release()
-        raise
-    try:
-        return result.result(timeout=max(0.0, deadline - monotonic()))
-    except TimeoutError as error:
-        if result.done() and result.exception(timeout=0) is error:
-            raise
-        raise TimeoutError(message) from error
-
-
 def _download(url: str) -> bytes:
     """Bound caller latency even if DNS or response headers stall inside urlopen."""
     deadline = monotonic() + DOWNLOAD_DEADLINE_S
-    return _run_with_deadline(
-        partial(_read_response, url, deadline), _DOWNLOAD_SLOT, deadline, "download deadline exceeded", "download",
+    return _DOWNLOAD_WORKER.run(
+        partial(_read_response, url, deadline), deadline, "download deadline exceeded", "download",
     )
 
 
 def _read_cached_file(path: pathlib.Path) -> bytes:
-    """Read at most one byte past the cap from an existing regular cache file."""
-    if not path.is_file():
+    """Read at most one byte past the cap after a regular-file stat."""
+    try:
+        mode = path.stat().st_mode
+    except FileNotFoundError:
+        return b""
+    if not stat.S_ISREG(mode):
         return b""
     with path.open("rb") as stream:
         return stream.read(MAX_ARCHIVE_BYTES + 1)
 
 
-def _read_cache(path: pathlib.Path) -> bytes:
-    """Bound the caller's wait for both cache lookup and reading."""
-    return _run_with_deadline(
-        partial(_read_cached_file, path), _CACHE_SLOT, monotonic() + CACHE_DEADLINE_S,
+def _locate_and_read_cache(system: str, filename: str) -> tuple[pathlib.Path, bytes]:
+    """Resolve the cache path and return it with the bytes found there."""
+    path = _cache_path(system, filename)
+    return path, _read_cached_file(path)
+
+
+def _read_cache(system: str, filename: str) -> tuple[pathlib.Path, bytes]:
+    """Bound the caller's combined wait for cache resolution, lookup and reading."""
+    return _CACHE_WORKER.run(
+        partial(_locate_and_read_cache, system, filename), monotonic() + CACHE_DEADLINE_S,
         "cache read deadline exceeded", "cache",
     )
 
@@ -175,18 +240,23 @@ def _store_archive(path: pathlib.Path, archive: bytes) -> None:
             temporary.unlink(missing_ok=True)
 
 
-def _verified_archive(path: pathlib.Path, expected: str) -> bytes:
+def _verified_archive(system: str, filename: str, expected: str) -> bytes:
     """Return a verified cache hit or download, verify and publish its replacement."""
     try:
-        cached = _read_cache(path)
+        path, cached = _read_cache(system, filename)
+    except ActionlintUnavailable:
+        raise
+    except (OSError, ValueError, RuntimeError) as error:
+        raise ActionlintUnavailable(f"actionlint {VERSION} archive {filename}: {error}") from error
+    try:
         if len(cached) <= MAX_ARCHIVE_BYTES and hashlib.sha256(cached).hexdigest() == expected:
             return cached
         archive = _download(f"{RELEASE_URL}/{path.name}")
         actual = hashlib.sha256(archive).hexdigest()
         if actual != expected:
             raise ValueError(f"checksum mismatch (expected {expected}, got {actual})")
-        _run_with_deadline(
-            partial(_store_archive, path, archive), _CACHE_SLOT, monotonic() + CACHE_DEADLINE_S,
+        _CACHE_WORKER.run(
+            partial(_store_archive, path, archive), monotonic() + CACHE_DEADLINE_S,
             "cache write deadline exceeded", "cache",
         )
         return archive
@@ -250,11 +320,12 @@ def lint_workflows(folder: pathlib.Path, files: list[pathlib.Path], config: path
     """Lint the paths relative to folder and return formatted findings grouped by path."""
     if not files:
         return {}
-    archive_path, digest = _archive_details()
-    archive = _verified_archive(archive_path, digest)
+    _start_workers()
+    system, filename, digest = _archive_details()
+    archive = _verified_archive(system, filename, digest)
     relative = [path.relative_to(folder).as_posix() for path in files]
     with tempfile.TemporaryDirectory() as directory:
-        binary = pathlib.Path(directory) / ("actionlint.exe" if archive_path.suffix == ".zip" else "actionlint")
+        binary = pathlib.Path(directory) / ("actionlint.exe" if filename.endswith(".zip") else "actionlint")
         _extract_binary(archive, binary)
         command = [
             str(binary), "-no-color", "-shellcheck=", "-pyflakes=",

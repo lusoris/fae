@@ -6,6 +6,7 @@ Check event limits and explicit collection tags while composing a single
 parse of the document. Check each collection's size before constructing its
 entries and comparing their plain scalar readings. Treat all float NaN keys
 in a mapping as duplicates of one another, preserving a lone NaN key.
+Render duplicate integer keys in hexadecimal when decimal conversion fails.
 
 Known limits. Anchors, aliases, the explicit non-specific tag `!` and YAML
 1.1 merge keys are refused by the default loader. Source inspection retains
@@ -98,6 +99,21 @@ class YamlSource:
         self.node_count = 0
         self.strict_tag_error: YAMLError | None = None
         self.plain_scalars: set[yaml.ScalarNode] = set()
+
+
+def render_decoded_key(key: object) -> str:
+    """Render decoded collections by kind and oversized decimal integers in hexadecimal."""
+    kind = type(key)
+    if kind is dict:
+        return "mapping"
+    if kind is list:
+        return "sequence"
+    if kind not in (str, int, float, bool, type(None)):
+        return "unsupported type"
+    try:
+        return repr(key)
+    except ValueError:
+        return hex(key)
 
 
 def _check_sequence_size(node: yaml.SequenceNode) -> None:
@@ -264,7 +280,8 @@ class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
             typed_key = (type(key), comparable)
             if typed_key in seen or key in mapping:
                 raise DuplicateKeyError(
-                    "while constructing a mapping", node.start_mark, f"found duplicate key {key!r}", key_node.start_mark
+                    "while constructing a mapping", node.start_mark,
+                    f"found duplicate key {render_decoded_key(key)}", key_node.start_mark,
                 )
             seen.add(typed_key)
             if self._keys is not None:

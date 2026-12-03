@@ -92,11 +92,13 @@ fault removes the entire workflow's required credit.
 
 from __future__ import annotations
 
+import ast
 import itertools
 import json
 import math
 import pathlib
 import re
+import sys
 import tempfile
 import unittest
 from collections.abc import Callable, Iterator
@@ -108,12 +110,13 @@ try:
     from actionlint_gate import lint_workflows
     from bounded_read import read_text_within
     from unique_yaml import (MAX_DEPTH, MAX_NODES, DuplicateKeyError, YamlSource, YAMLError,
-                             construct_strict_yaml, load_unique_yaml, yaml)
+                             construct_strict_yaml, load_unique_yaml, render_decoded_key, yaml)
 except ModuleNotFoundError:  # pragma: no cover
     from tests.actionlint_gate import lint_workflows  # type: ignore[no-redef]
     from tests.bounded_read import read_text_within  # type: ignore[no-redef]
     from tests.unique_yaml import (  # type: ignore[no-redef]
-        MAX_DEPTH, MAX_NODES, DuplicateKeyError, YamlSource, YAMLError, construct_strict_yaml, load_unique_yaml, yaml,
+        MAX_DEPTH, MAX_NODES, DuplicateKeyError, YamlSource, YAMLError, construct_strict_yaml, load_unique_yaml,
+        render_decoded_key, yaml,
     )
 
 try:
@@ -299,21 +302,9 @@ def name_pattern(name: str, rows: list[dict]) -> re.Pattern[str]:
     return re.compile(r"\A(?:" + "|".join(re.escape(candidate) for candidate in sorted(candidates)) + r")\Z")
 
 
-def _key_repr(key: object) -> str:
-    """Render collections by decoded kind and integers beyond the decimal limit in hexadecimal."""
-    if type(key) in (dict, list):
-        return _TYPE_NAMES[type(key)]
-    if type(key) is int:
-        try:
-            return repr(key)
-        except ValueError:
-            return hex(key)
-    return repr(key)
-
-
 def _job_location(workflow: str, job_id: object) -> str:
     """Name a job in a diagnostic, quoting empty IDs and escaping nonprintable IDs."""
-    label = job_id if isinstance(job_id, str) and job_id and job_id.isprintable() else _key_repr(job_id)
+    label = job_id if isinstance(job_id, str) and job_id and job_id.isprintable() else render_decoded_key(job_id)
     return f"{workflow}: jobs.{label}"
 
 
@@ -407,13 +398,13 @@ def _uncovered_branches(branches: list[str], patterns: set[str]) -> list[str]:
 def _filter_faults(key: object, items: object, branches: list[str], name: str) -> list[str]:
     """Require string entries and check coverage of all required branches or event types."""
     if key not in ("branches", "types"):
-        return [f"{name}: pull_request filter {_key_repr(key)} may skip pull requests to ruleset branches"]
+        return [f"{name}: pull_request filter {render_decoded_key(key)} may skip pull requests to ruleset branches"]
     if isinstance(items, (str, int, float)):
         items = [items]
     if not isinstance(items, list):
         return [f"{name}: pull_request {key} must be a string or a list of strings"]
     label = "branch" if key == "branches" else "type"
-    faults = [f"{name}: {label} filter entry {_key_repr(item)} is not a string; quote it"
+    faults = [f"{name}: {label} filter entry {render_decoded_key(item)} is not a string; quote it"
               for item in items if not isinstance(item, str)]
     if faults:
         return faults
@@ -883,8 +874,95 @@ def _replace_workflow_name(text: str, original: str, replacement: str) -> str:
     raise AssertionError(f"workflow has no name scalar with value {original!r}")
 
 
+_NON_KEY_REPRS = {
+    "unique_yaml.py": {
+        ("_check_tag_kind", "tag"),
+        ("construct_object", "node.value"),
+        ("_construct_bool", "value"),
+    },
+    "test_required_triggers.py": {
+        ("ruleset_targets", "ref"),
+        ("_staged_workflow_findings", "filename"),
+        ("_source_location", "spelling"),
+        ("_add_group_owner", "name"),
+        ("_replace_workflow_name", "original"),
+        ("_assert_codeql_rename_collision", "peer_name.casefold()"),
+        ("test_numeric_filter_entries_must_be_strings", "token"),
+        ("test_hexadecimal_branch_filter_exceeds_decimal_display_limit", "key"),
+        ("test_boolean_tags_and_plain_values_use_yaml_12_spellings", "value"),
+    },
+}
+
+
+def _repr_operand(node: ast.AST) -> ast.expr | None:
+    """Find the operand of an f-string repr conversion or a repr call."""
+    if isinstance(node, ast.FormattedValue) and node.conversion == ord("r"):
+        return node.value
+    if isinstance(node, ast.Call) and node.args:
+        target = node.func
+        if isinstance(target, ast.Name) and target.id == "repr":
+            return node.args[0]
+        if isinstance(target, ast.Attribute) and target.attr == "repr":
+            return node.args[0]
+    return None
+
+
+def _decoded_key_repr_faults(filename: str, text: str) -> list[str]:
+    """Reject repr uses outside the renderer and listed non-key expressions."""
+    pending = [(ast.parse(text), "")]
+    faults = []
+    # AST nodes include operator and context markers without separate source text.
+    for _ in range(4 * len(text) + 1):
+        if not pending:
+            return sorted(faults)
+        node, owner = pending.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            owner = node.name
+        operand = _repr_operand(node)
+        if operand is not None and (filename, owner) != ("unique_yaml.py", "render_decoded_key"):
+            spelling = ast.unparse(operand)
+            if (owner, spelling) not in _NON_KEY_REPRS[filename]:
+                faults.append(f"{filename}:{operand.lineno}: render {spelling} with render_decoded_key")
+        pending.extend((child, owner) for child in ast.iter_child_nodes(node))
+    raise AssertionError(f"{filename}: source AST exceeds the inspection bound")
+
+
 class RequiredTriggerTest(unittest.TestCase):
     """Replay workflow grammar, group isolation and required trigger coverage."""
+
+    def test_decoded_key_repr_has_one_implementation(self) -> None:
+        """Check both modules and reject both forms of raw repr on a planted key."""
+        for filename, planted in (
+            ("unique_yaml.py", "def construct_mapping(key):\n    return f'{key!r}'\n"),
+            ("test_required_triggers.py", "def _filter_faults(key):\n    return repr(key)\n"),
+        ):
+            with self.subTest(filename=filename):
+                source = _read_workflow_text(ROOT / "tests" / filename)
+                self.assertEqual(_decoded_key_repr_faults(filename, source), [])
+                self.assertEqual(_decoded_key_repr_faults(filename, planted),
+                                 [f"{filename}:2: render key with render_decoded_key"])
+
+    @unittest.skipUnless(hasattr(sys, "set_int_max_str_digits"), "requires an integer decimal conversion limit")
+    def test_large_duplicate_key_keeps_its_duplicate_diagnostic(self) -> None:
+        """Render the review key in hexadecimal after hitting the decimal limit."""
+        self.addCleanup(sys.set_int_max_str_digits, sys.get_int_max_str_digits())
+        sys.set_int_max_str_digits(sys.int_info.default_max_str_digits)
+        key = "0x" + "f" * 4_000
+        with self.assertRaises(DuplicateKeyError) as raised:
+            load_unique_yaml(f"? {key}\n: a\n? {key}\n: b\n")
+        self.assertEqual(raised.exception.problem, f"found duplicate key {key}")
+
+    def test_decoded_key_renderer_preserves_small_keys_and_names_collection_kinds(self) -> None:
+        """Render small integers in decimal and describe decoded collections by kind."""
+        with self.assertRaises(DuplicateKeyError) as raised:
+            load_unique_yaml("? 0x10\n: a\n? 0x10\n: b\n")
+        self.assertEqual(raised.exception.problem, "found duplicate key 16")
+        mapping, sequence = load_unique_yaml("[{foo: 16}, [16]]")
+        self.assertEqual(render_decoded_key(mapping), "mapping")
+        self.assertEqual(render_decoded_key(sequence), "sequence")
+        with self.assertRaises(YAMLError) as raised:
+            load_unique_yaml("? {foo: 16}\n: a\n? {foo: 16}\n: b\n")
+        self.assertEqual(raised.exception.problem, "found unhashable key")
 
     def test_job_id_policy_matches_the_whole_string(self) -> None:
         """Accept valid boundary IDs and refuse empty, invalid leading and invalid trailing characters."""
