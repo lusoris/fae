@@ -1,0 +1,194 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+"""Check Trivy's scope and run the secret scanner against isolated Git fixtures."""
+
+import contextlib
+import io
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import tool_loader
+
+scan = tool_loader.load_tool("tools/trivy_scan/scan.py")
+# The comprehension visits len(os.environ) inherited variables.
+FIXTURE_ENV = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+FIXTURE_ENV.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+TOKEN_PATHS = ("README.md", "tests/a.py", "examples/a.py", "vendor/a.py", "sub/vendor/a.py")
+BINARY = bytes(range(32))
+
+
+class TrivyScopeTests(unittest.TestCase):
+    """Check coverage decisions and refusal of conflicting scanner options."""
+
+    def test_secret_coverage_requires_ten_bytes(self):
+        covered = "scanned.txt"
+        small = "nine.txt"
+        missing = "ten.txt"
+        binary = "known.bin"
+        sizes = {covered: 20, small: 9, missing: 10, binary: 64}
+        self.assertEqual(scan.coverage_faults(set(sizes), sizes, {covered}, (binary,)), [missing])
+
+    def test_stale_binary_exemptions(self):
+        sizes = {"scanned.bin": 20}
+        self.assertEqual(
+            scan.coverage_faults(set(sizes), sizes, set(sizes), ("untracked.bin", "scanned.bin")),
+            ["scanned.bin", "untracked.bin"],
+        )
+
+    def test_pip_lock_coverage(self):
+        tracked = {"a/requirements.txt", "requirements-test.txt", "README.md"}
+        self.assertEqual(scan.lock_faults(tracked, {"requirements-test.txt", "README.md"}), ["a/requirements.txt"])
+        self.assertEqual(scan.lock_faults(tracked, tracked - {"README.md"}), [])
+        extra = "nested/requirements-dev.txt"
+        self.assertEqual(scan.lock_faults(tracked | {extra}, tracked | {extra}), [extra])
+
+    def test_trivy_override_name_boundaries(self):
+        self.assertEqual(scan.trivy_overrides({"PATH": "x"}), [])
+        self.assertEqual(scan.trivy_overrides({"TRIVY": "x", "XTRIVY_A": "x"}), [])
+        self.assertEqual(scan.trivy_overrides({"TRIVY_SKIP_FILES": "x", "TRIVY_": "y"}), ["TRIVY_", "TRIVY_SKIP_FILES"])
+
+    def test_trivy_override_stops_before_scan_and_omits_value(self):
+        overrides = {"TRIVY_SKIP_FILES": "omitted-value", "TRIVY_CACHE_DIR": "another-omitted-value"}
+        output = io.StringIO()
+        with mock.patch.dict(os.environ, {"FAE_TRIVY_CACHE": "dummy", **overrides}), contextlib.redirect_stdout(output):
+            with mock.patch.object(scan, "scan_checkout") as checkout:
+                self.assertEqual(scan.main(), 1)
+        checkout.assert_not_called()
+        self.assertIn("::error::remove inherited Trivy option TRIVY_SKIP_FILES", output.getvalue().splitlines())
+        self.assertIn("::error::remove inherited Trivy option TRIVY_CACHE_DIR", output.getvalue().splitlines())
+        self.assertNotIn("omitted-value", output.getvalue())
+
+    def test_empty_cache_stops_before_scan(self):
+        output = io.StringIO()
+        with mock.patch.dict(os.environ, {"FAE_TRIVY_CACHE": ""}), contextlib.redirect_stdout(output):
+            with mock.patch.object(scan, "scan_checkout") as checkout:
+                self.assertEqual(scan.main(), 1)
+        checkout.assert_not_called()
+        self.assertIn("::error::FAE_TRIVY_CACHE must name a cache directory", output.getvalue())
+
+    def test_findings_must_agree_with_exit_status(self):
+        finding = ("requirements-test.txt", "CVE-2019-10906", "HIGH")
+        scan.validate_finding_status(0, [])
+        scan.validate_finding_status(1, [finding])
+        with self.assertRaisesRegex(ValueError, "exit status 1"):
+            scan.validate_finding_status(1, [])
+        with self.assertRaisesRegex(ValueError, "exit status 0"):
+            scan.validate_finding_status(0, [finding])
+
+
+class TrivyLiveTests(unittest.TestCase):
+    """Compare the protected secret scan with Trivy's defaults on planted inputs."""
+
+    def setUp(self):
+        if shutil.which("trivy") is None:
+            message = "Trivy v0.76.2 is required on PATH for the live scope cases"
+            if os.environ.get("FAE_REQUIRE_TRIVY") == "1":
+                self.fail(message)
+            self.skipTest(message)
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        temp = Path(temp_dir.name)
+        self.root = temp / "checkout"
+        self.root.mkdir()
+        self.cache = temp / "cache"
+        self.cache.mkdir()
+
+    def stage(self, files: dict[str, bytes]):
+        """Commit the requested files and a binary at the reviewed exemption path."""
+        files = {"handoff/registries/research.sqlite3": BINARY, **files}
+        # The fixture specifies len(files) paths, including the reviewed binary.
+        for path, content in files.items():
+            destination = self.root / path
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(content)
+        git = [
+            "git", "-c", "user.name=Trivy Fixture", "-c", "user.email=trivy@example.invalid",
+            "-c", "commit.gpgsign=false",
+        ]
+        commands = (["init", "-q", "--template="], ["add", "--", *files], ["commit", "-qm", "Plant Trivy fixture"])
+        # Each fixture runs exactly three Git commands.
+        for args in commands:
+            subprocess.run([*git, *args], cwd=self.root, env=FIXTURE_ENV, capture_output=True, check=True, timeout=30)
+
+    def module_run(self) -> tuple[int, list[str]]:
+        """Run the module entry point with only the secret scanner enabled."""
+        output = io.StringIO()
+        with mock.patch.dict(os.environ, {"FAE_TRIVY_CACHE": str(self.cache)}), contextlib.redirect_stdout(output):
+            status = scan.main(self.root, scanners="secret", git_env=FIXTURE_ENV)
+        return status, output.getvalue().splitlines()
+
+    def default_findings(self, *args: str) -> list[tuple[str, str, str]]:
+        """Read finding metadata from Trivy without the module's configuration."""
+        run = subprocess.run(
+            [
+                "trivy", "fs", "--scanners", "secret", "--format", "json", "--cache-dir", str(self.cache),
+                "--skip-version-check", "--disable-telemetry", "--skip-db-update", "--skip-java-db-update", *args, ".",
+            ],
+            cwd=self.root, capture_output=True, check=False, timeout=120,
+        )
+        self.assertEqual(run.returncode, 0)
+        return scan.report_findings(scan.report_results(run, coverage=True))
+
+    def test_checkout_paths_skipped_by_trivy_are_refused(self):
+        files = {
+            "dev/a.py": b"ignored = True\n",
+            "node_modules/a.py": b"ignored = True\n",
+            "sub/node_modules/a.py": b"ignored = True\n",
+            "fae-trivy-secret.yaml": b"ignored: true\n",
+            "unlisted.bin": BINARY,
+        }
+        self.stage(files)
+        status, lines = self.module_run()
+        self.assertEqual(status, 1, lines)
+        self.assertEqual(
+            lines[:-1],
+            [
+                "::error::dev/a.py: missing secret coverage or stale binary exemption",
+                "::error::fae-trivy-secret.yaml: missing secret coverage or stale binary exemption",
+                "::error::node_modules/a.py: missing secret coverage or stale binary exemption",
+                "::error::sub/node_modules/a.py: missing secret coverage or stale binary exemption",
+                "::error::unlisted.bin: missing secret coverage or stale binary exemption",
+            ],
+        )
+
+    def test_nested_dev_is_scanned_and_small_files_are_exempt(self):
+        self.stage({"sub/dev/a.py": b"1234567890", "nine.txt": b"123456789"})
+        status, lines = self.module_run()
+        self.assertEqual(status, 0, lines)
+        self.assertEqual(lines, ["Trivy scope: 3 tracked paths, 1 coverage targets, 2 exempt paths"])
+
+    def test_default_allow_rules_hide_four_plants(self):
+        # TOKEN_PATHS contains five paths, four suppressed by default Trivy allow rules.
+        self.stage({path: planted_token() for path in TOKEN_PATHS})
+        # Trivy's vendor allow rule matches /vendor/ within a relative path.
+        self.assertEqual(self.default_findings("--secret-config", ""), [("vendor/a.py", "github-pat", "CRITICAL")])
+        status, lines = self.module_run()
+        self.assertEqual(status, 1, lines)
+        # TOKEN_PATHS contains five paths with a planted secret each.
+        self.assertEqual(lines, [f"::error::{path}: github-pat (CRITICAL)" for path in sorted(TOKEN_PATHS)])
+
+    def test_checkout_configuration_does_not_hide_the_plant(self):
+        self.stage({
+            "settings.py": planted_token(),
+            "trivy-secret.yaml": b"disable-rules: [github-pat]\n",
+            "trivy.yaml": b"scan:\n  skip-files: [settings.py]\n",
+            ".trivyignore": b"github-pat\n",
+        })
+        self.assertEqual(self.default_findings(), [])
+        self.assertEqual(
+            self.default_findings("--config", "", "--ignorefile", "", "--secret-config", ""),
+            [("settings.py", "github-pat", "CRITICAL")],
+        )
+        status, lines = self.module_run()
+        self.assertEqual(status, 1, lines)
+        self.assertEqual(lines, ["::error::settings.py: github-pat (CRITICAL)"])
+
+
+def planted_token() -> bytes:
+    """Assemble a synthetic GitHub token in memory for the fixture."""
+    return b"token = '" + b"gh" + b"p_" + b"k9Qm7Lp2F3Vx" + b"1yNb4R8t6JwS" + b"u0Gd5CzAaEoH" + b"'\n"

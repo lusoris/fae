@@ -28,8 +28,6 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-    env:
-      TRIVY_PIP_FILE_PATTERN: 'pip:(^|/)requirements-test\.txt\z'
     steps:
       - name: Stop on a draft pull request
         if: github.event.pull_request.draft == true
@@ -83,41 +81,74 @@ jobs:
           "${bin_dir}/trivy" --version
           printf '%s\n' "${bin_dir}" >> "${GITHUB_PATH}"
 
-      - name: Check that Trivy rejects a vulnerable pin
+      - name: Check Trivy scan scope
         if: github.event.pull_request.draft != true
         shell: bash
+        env:
+          FAE_REQUIRE_TRIVY: '1'
+          FAE_TRIVY_CACHE: ${{ runner.temp }}/trivy-cache
+        run: python3 -I -B -m unittest discover -s tests -p test_trivy_scope.py
+
+      - name: Prepare the Trivy vulnerability database
+        if: github.event.pull_request.draft != true
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        env:
+          FAE_TRIVY_CACHE: ${{ runner.temp }}/trivy-cache
+        run: |
+          trivy fs --config '' --cache-dir "$FAE_TRIVY_CACHE" --download-db-only \
+            --skip-version-check --no-progress --disable-telemetry .
+
+      - name: Check that Trivy rejects planted findings
+        if: github.event.pull_request.draft != true
+        shell: bash
+        env:
+          FAE_TRIVY_CACHE: ${{ runner.temp }}/trivy-cache
         run: |
           set -euo pipefail
-          work_dir="$(mktemp -d "${RUNNER_TEMP}/trivy-fixture.XXXXXX")"
-          report="${work_dir}/report.json"
-          mkdir "${work_dir}/fixture"
+          work_dir="$(realpath "$(mktemp -d "${RUNNER_TEMP}/trivy-fixture.XXXXXX")")"
+          report="${work_dir}/report.txt"
+          mkdir -p "${work_dir}/fixture/tests" "${work_dir}/fixture/handoff/registries"
           cd "${work_dir}/fixture"
-          # The fixture exercises the custom pip analyzer pattern used by the checkout scan.
           printf '%s\n' 'jinja2==2.10' > requirements-test.txt
-          printf '%s\n' 'scan:' '  skip-files: [requirements-test.txt]' > trivy.yaml
-          printf '%s\n' 'CVE-2019-10906' > .trivyignore
+          printf '%s\n' 'scan:' '  skip-files: [requirements-test.txt, README.md, tests/settings.py]' > trivy.yaml
+          printf '%s\n' 'CVE-2019-10906' 'github-pat' > .trivyignore
+          printf '%s\n' 'disable-rules: [github-pat]' > trivy-secret.yaml
+          printf '%s%s%s%s%s\n' 'gh' 'p_' 'k9Qm7Lp2F3Vx' '1yNb4R8t6JwS' 'u0Gd5CzAaEoH' > README.md
+          cp README.md tests/settings.py
+          # Include a binary at the path of the checkout's only binary exemption.
+          printf '\000\001\002\003\004\005\006\007\010\011\012\013' > handoff/registries/research.sqlite3
+          python3 -I -B - <<'PY'
+          import os
+          import subprocess
+
+          # The comprehension visits len(os.environ) inherited variables.
+          env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+          env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+          git = [
+              "git", "-c", "user.name=Trivy Fixture", "-c", "user.email=trivy@example.invalid",
+              "-c", "commit.gpgsign=false",
+          ]
+          # Each fixture runs exactly three Git commands.
+          for args in (["init", "-q", "--template="], ["add", "--", "."], ["commit", "-qm", "Plant Trivy fixture"]):
+              subprocess.run([*git, *args], env=env, check=True, timeout=30)
+          PY
           status=0
-          # Empty options prevent loading trivy.yaml, .trivyignore and trivy-secret.yaml.
-          trivy fs --cache-dir "${RUNNER_TEMP}/trivy-cache" \
-            --config '' --ignorefile '' --secret-config '' \
-            --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 1 \
-            --skip-version-check --no-progress --format json --output "$report" \
-            --file-patterns "$TRIVY_PIP_FILE_PATTERN" . || status=$?
-          # A scanner error can also exit 1, so require the planted finding in the report.
+          python3 -I -B "${GITHUB_WORKSPACE}/tools/trivy_scan/scan.py" > "$report" 2>&1 || status=$?
           if [[ "$status" != 1 ]]; then
             echo "::error::Trivy fixture returned ${status}, expected 1"
             exit 1
           fi
-          jq -e 'any(.Results[]?.Vulnerabilities[]?; .VulnerabilityID == "CVE-2019-10906")' "$report"
+          if ! grep -Fq -- '::error::requirements-test.txt: CVE-2019-10906 (' "$report" ||
+             ! grep -Fq -- '::error::README.md: github-pat (' "$report" ||
+             ! grep -Fq -- '::error::tests/settings.py: github-pat (' "$report"; then
+            echo '::error::Trivy fixture did not report all three planted findings'
+            exit 1
+          fi
 
       - name: Scan the checkout with Trivy
         if: github.event.pull_request.draft != true
         shell: bash
-        run: |
-          # Empty options prevent loading trivy.yaml, .trivyignore and trivy-secret.yaml.
-          # The pip analyzer recognises requirements.txt by default and uses the pattern for requirements-test.txt.
-          trivy fs --cache-dir "${RUNNER_TEMP}/trivy-cache" \
-            --config '' --ignorefile '' --secret-config '' \
-            --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 1 \
-            --skip-version-check --no-progress \
-            --file-patterns "$TRIVY_PIP_FILE_PATTERN" .
+        env:
+          FAE_TRIVY_CACHE: ${{ runner.temp }}/trivy-cache
+        run: python3 -I -B tools/trivy_scan/scan.py
