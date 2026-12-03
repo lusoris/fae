@@ -51,8 +51,16 @@ MISSING_YAML = (
 MAX_NODES = 10_000
 MAX_TEXTS = 50_000
 MAX_REQ_LINES = 1_000
-PINNED_PYYAML = re.compile(r"^pyyaml==[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?(?:\.post[0-9]+)?$")
-SHA256_HASH = re.compile(r"^--hash=sha256:[0-9a-f]{64}$")
+REQUIRED_TEST_PACKAGES = {"pyyaml", "markdown-it-py"}
+EXACT_REQUIREMENT = re.compile(
+    r"(?P<name>[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)=="
+    r"v?(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*"
+    r"(?:[._-]?(?:alpha|beta|preview|pre|rc|a|b|c)[._-]?[0-9]*)?"
+    r"(?:-[0-9]+|[._-]?(?:post|rev|r)[._-]?[0-9]*)?"
+    r"(?:[._-]?dev[._-]?[0-9]*)?(?:\+[a-z0-9]+(?:[._-][a-z0-9]+)*)?",
+    re.ASCII | re.IGNORECASE,
+)
+SHA256_HASH = re.compile(r"--hash=sha256:[0-9a-f]{64}")
 PINNED_STEP = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
 ANCHOR_STEP = f"      - name: &uk uses\n        uses: actions/checkout@{PIN}  # v7.0.1\n"
 
@@ -222,24 +230,30 @@ def _requirement_entries(lines: list[str]) -> tuple[list[list[str]], list[str]]:
 
 
 def requirement_faults(text: str) -> list[str]:
-    """Return faults if `text` does not pin `pyyaml==<version>` as its sole requirement with `sha256` hashes."""
+    """Check exact pins, SHA-256 hashes, unique distribution names and the two required packages."""
     lines = text.splitlines()
     if len(lines) > MAX_REQ_LINES:
         return [f"requirements text exceeds {MAX_REQ_LINES} lines"]
     entries, faults = _requirement_entries(lines)
-    if len(entries) != 1:
-        faults.append(f"expected exactly 1 requirement, found {len(entries)}")
-        return faults
-    spec, *hashes = entries[0]
-    if len(hashes) > MAX_REQ_LINES:
-        return [*faults, f"hash options exceed {MAX_REQ_LINES}"]
-    if not PINNED_PYYAML.fullmatch(spec):
-        faults.append(f"expected exact pyyaml==<version> pin, got {spec!r}")
-    if not hashes:
-        faults.append(f"{spec} carries no --hash=sha256:<64 hex>")
-    for item in hashes:
-        if not SHA256_HASH.fullmatch(item):
-            faults.append(f"invalid hash option: {item!r}")
+    seen = set()
+    # The line cap bounds entries. The hash cap bounds each option check.
+    for spec, *hashes in entries:
+        hit = EXACT_REQUIREMENT.fullmatch(spec)
+        if hit is None:
+            faults.append(f"expected exact name==<version> pin, got {spec!r}")
+        else:
+            name = "-".join(re.split(r"[-_.]+", hit["name"].lower()))
+            if name in seen:
+                faults.append(f"duplicate requirement name: {name}")
+            seen.add(name)
+        if len(hashes) > MAX_REQ_LINES:
+            faults.append(f"hash options exceed {MAX_REQ_LINES}")
+            continue
+        if not hashes:
+            faults.append(f"{spec} carries no --hash=sha256:<64 hex>")
+        faults.extend(f"invalid hash option: {item!r}" for item in hashes if not SHA256_HASH.fullmatch(item))
+    # There are two required test packages.
+    faults.extend(f"missing required package: {name}" for name in sorted(REQUIRED_TEST_PACKAGES - seen))
     return faults
 
 
@@ -602,53 +616,112 @@ class PinOracleTest(unittest.TestCase):
             self.assertEqual(_missing_yaml_outcome(PinOracleTest.setUpClass), MISSING_YAML)
             self.assertEqual(_missing_yaml_outcome(lambda: yaml_uses("on: push\n")), MISSING_YAML)
 
-    def test_requirements_test_pins_pyyaml_with_sha256_hashes(self) -> None:
-        """`requirements-test.txt` holds one exact `pyyaml==<version>` pin with `sha256` hashes."""
-        self.assertTrue(REQUIREMENTS_TEST.is_file(), "requirements-test.txt is missing")
+    def test_requirements_test_pins_packages_with_sha256_hashes(self) -> None:
+        """The published lockfile and exact pins with a third package pass."""
         self.assertEqual(requirement_faults(REQUIREMENTS_TEST.read_text(encoding="utf-8")), [])
-        self.assertEqual(requirement_faults(f"pyyaml==6.0.4 --hash=sha256:{'a' * 64}\n"), [])
+        digest = "a" * 64
+        text = f"pyyaml==6.0.4 --hash=sha256:{digest}\nmarkdown-it-py==4.3.0 --hash=sha256:{digest}\n"
+        self.assertEqual(requirement_faults(text), [])
+        self.assertEqual(requirement_faults(text + f"third-party==1!2.0rc1.post2.dev3+build --hash=sha256:{digest}\n"), [])
+
+    def test_requirements_require_both_names_and_unique_normalized_names(self) -> None:
+        """Both direct dependencies require pins, and spelling variants identify one distribution."""
+        digest = "a" * 64
+        yaml_pin = f"pyyaml==6.0.4 --hash=sha256:{digest}\n"
+        markdown_pin = f"markdown-it-py==4.3.0 --hash=sha256:{digest}\n"
+        other_pin = f"requests==2.32.0 --hash=sha256:{digest}\n"
+        self.assertEqual(requirement_faults(yaml_pin), ["missing required package: markdown-it-py"])
+        self.assertEqual(requirement_faults(markdown_pin), ["missing required package: pyyaml"])
+        self.assertEqual(requirement_faults(other_pin),
+                         ["missing required package: markdown-it-py", "missing required package: pyyaml"])
+        self.assertEqual(requirement_faults(yaml_pin + other_pin), ["missing required package: markdown-it-py"])
+        self.assertEqual(requirement_faults(yaml_pin + markdown_pin + other_pin), [])
+        self.assertEqual(requirement_faults(yaml_pin + markdown_pin.replace("markdown-it-py", "Markdown_It.Py")), [])
+        self.assertEqual(requirement_faults(yaml_pin + markdown_pin + markdown_pin.replace("markdown-it-py", "Markdown_It.Py")),
+                         ["duplicate requirement name: markdown-it-py"])
 
     def test_requirement_faults_refuses_unhashed_or_unpinned_inputs(self) -> None:
-        """`requirement_faults` refuses missing hashes, `>=` ranges, extra packages, and bad continuations."""
+        """Every entry needs an exact version and at least one lower-case SHA-256 hash."""
         digest = "0" * 64
-        bad_inputs = (
-            "",
-            "# comment only\n",
-            "pyyaml==6.0.4\n",
-            "pyyaml>=6\n",
-            f"pyyaml>=6 --hash=sha256:{digest}\n",
-            f"pyyaml~=6.0 --hash=sha256:{digest}\n",
-            f"pyyaml==6.* --hash=sha256:{digest}\n",
-            f"pyyaml===6.0.4 --hash=sha256:{digest}\n",
-            f"requests==2.32.0 --hash=sha256:{digest}\n",
-            f"pyyaml==6.0.4 --hash=sha256:{digest}\nrequests==2.32.0 --hash=sha256:{digest}\n",
-            f"--index-url https://example.invalid/simple\npyyaml==6.0.4 --hash=sha256:{digest}\n",
-            f"pyyaml==6.0.4 --hash=sha256:{'0' * 63}\n",
-            f"pyyaml==6.0.4 --hash=sha256:{'0' * 65}\n",
-            f"pyyaml==6.0.4 --hash=sha256:{'A' * 64}\n",
-            f"pyyaml==6.0.4 --hash=sha256:{'0' * 63}g\n",
-            f"pyyaml==6.0.4 --hash=sha512:{digest}\n",
-            f"# comment \\\npyyaml==6.0.4 --hash=sha256:{digest}\n",
-            f"pyyaml==6.0.4 \\\n# comment\n    --hash=sha256:{digest}\n",
-            f"pyyaml==6.0.4 \\\n\n    --hash=sha256:{digest}\n",
-            f"pyyaml==6.0.4\\\n--hash=sha256:{digest}\n",
-            f"pyyaml==6.0.4 \\ \n    --hash=sha256:{digest}\n",
-            f"pyyaml==6.0.4 --hash=sha256:{digest} \\\n",
+        option = f"--hash=sha256:{digest}"
+        yaml_pin = f"pyyaml==6.0.4 {option}\n"
+        markdown_pin = f"markdown-it-py==4.3.0 {option}\n"
+        missing_yaml = "missing required package: pyyaml"
+        missing_both = ["missing required package: markdown-it-py", missing_yaml]
+        self.assertEqual(requirement_faults(""), missing_both)
+        self.assertEqual(requirement_faults("# comment only\n"), missing_both)
+        self.assertEqual(requirement_faults(yaml_pin + "markdown-it-py==4.3.0\n"),
+                         ["markdown-it-py==4.3.0 carries no --hash=sha256:<64 hex>"])
+        self.assertEqual(requirement_faults(markdown_pin + "pyyaml==6.0.4\n"),
+                         ["pyyaml==6.0.4 carries no --hash=sha256:<64 hex>"])
+        self.assertEqual(requirement_faults(yaml_pin + f"markdown-it-py>=4.3.0 {option}\n"), [
+            "expected exact name==<version> pin, got 'markdown-it-py>=4.3.0'",
+            "missing required package: markdown-it-py",
+        ])
+        self.assertEqual(requirement_faults(markdown_pin + "pyyaml>=6\n"), [
+            "expected exact name==<version> pin, got 'pyyaml>=6'",
+            "pyyaml>=6 carries no --hash=sha256:<64 hex>", missing_yaml,
+        ])
+        # Four invalid PyYAML specifiers and five invalid hash options.
+        for spec in ("pyyaml>=6", "pyyaml~=6.0", "pyyaml==6.*", "pyyaml===6.0.4"):
+            with self.subTest(spec=spec):
+                self.assertEqual(requirement_faults(markdown_pin + f"{spec} {option}\n"),
+                                 [f"expected exact name==<version> pin, got {spec!r}", missing_yaml])
+        for bad_hash in (f"sha256:{'0' * 63}", f"sha256:{'0' * 65}", f"sha256:{'A' * 64}",
+                         f"sha256:{'0' * 63}g", f"sha512:{digest}"):
+            with self.subTest(bad_hash=bad_hash):
+                self.assertEqual(requirement_faults(markdown_pin + f"pyyaml==6.0.4 --hash={bad_hash}\n"),
+                                 [f"invalid hash option: '--hash={bad_hash}'"])
+
+    def test_requirements_reject_directives_and_invalid_continuations(self) -> None:
+        """An index directive and broken continuations each yield their exact faults."""
+        option = f"--hash=sha256:{'0' * 64}"
+        yaml_pin = f"pyyaml==6.0.4 {option}\n"
+        markdown_pin = f"markdown-it-py==4.3.0 {option}\n"
+        bad_continuation = "line 3: invalid continuation, comment, or backslash in requirement"
+        missing_yaml = "missing required package: pyyaml"
+        no_hash = "carries no --hash=sha256:<64 hex>"
+        plants = (
+            ("--index-url https://example.invalid/simple\n" + yaml_pin,
+             ["expected exact name==<version> pin, got '--index-url'",
+              "invalid hash option: 'https://example.invalid/simple'"]),
+            ("# comment \\\n" + yaml_pin, ["line 2: comment ends with continuation backslash"]),
+            (f"pyyaml==6.0.4 \\\n# comment\n    {option}\n",
+             [bad_continuation, f"expected exact name==<version> pin, got {option!r}",
+              f"{option} {no_hash}", missing_yaml]),
+            (f"pyyaml==6.0.4 \\\n\n    {option}\n",
+             [bad_continuation, f"expected exact name==<version> pin, got {option!r}",
+              f"{option} {no_hash}", missing_yaml]),
+            (f"pyyaml==6.0.4\\\n{option}\n",
+             [f"expected exact name==<version> pin, got 'pyyaml==6.0.4{option}'",
+              f"pyyaml==6.0.4{option} {no_hash}", missing_yaml]),
+            (f"pyyaml==6.0.4 \\ \n    {option}\n",
+             ["line 2: invalid continuation, comment, or backslash in requirement",
+              f"expected exact name==<version> pin, got {option!r}", f"{option} {no_hash}", missing_yaml]),
+            (f"pyyaml==6.0.4 {option} \\\n", ["dangling continuation backslash at end of text", missing_yaml]),
         )
-        for bad in bad_inputs:
-            with self.subTest(bad=bad):
-                self.assertTrue(requirement_faults(bad), f"accepted invalid requirement text: {bad!r}")
+        # Seven fixed malformed requirement fragments.
+        for fragment, expected in plants:
+            with self.subTest(fragment=fragment):
+                self.assertEqual(requirement_faults(markdown_pin + fragment), expected)
+
+    def test_requirement_line_and_hash_bounds(self) -> None:
+        """Both scalar bounds accept exactly the limit and reject one more."""
+        option = f"--hash=sha256:{'0' * 64}"
+        markdown_pin = f"markdown-it-py==4.3.0 {option}\n"
+        at_bound = "# header\n" * (MAX_REQ_LINES - 2) + markdown_pin + f"pyyaml==6.0.4 {option}\n"
+        self.assertEqual(requirement_faults(at_bound), [])
+        self.assertEqual(requirement_faults("# extra\n" + at_bound),
+                         [f"requirements text exceeds {MAX_REQ_LINES} lines"])
+        many_hashes = " ".join([option] * MAX_REQ_LINES)
+        self.assertEqual(requirement_faults(markdown_pin + f"pyyaml==6.0.4 {many_hashes}\n"), [])
+        self.assertEqual(requirement_faults(markdown_pin + f"pyyaml==6.0.4 {many_hashes} {option}\n"),
+                         [f"hash options exceed {MAX_REQ_LINES}"])
 
     def test_missing_yaml_names_requirements_test(self) -> None:
-        """`MISSING_YAML` names `requirements-test.txt` and the hash-checked install command; line bounds hold."""
+        """`MISSING_YAML` names `requirements-test.txt` and the hash-checked install command."""
         self.assertIn("requirements-test.txt", MISSING_YAML)
         self.assertIn("python3 -m pip install --require-hashes -r requirements-test.txt", MISSING_YAML)
-        at_bound = "# header\n" * (MAX_REQ_LINES - 1) + f"pyyaml==6.0.4 --hash=sha256:{'0' * 64}\n"
-        self.assertEqual(requirement_faults(at_bound), [])
-        self.assertTrue(requirement_faults("# extra\n" + at_bound))
-        many_hashes = " ".join(f"--hash=sha256:{'0' * 64}" for _ in range(MAX_REQ_LINES))
-        self.assertEqual(requirement_faults(f"pyyaml==6.0.4 {many_hashes}\n"), [])
-        self.assertTrue(requirement_faults(f"pyyaml==6.0.4 {many_hashes} --hash=sha256:{'0' * 64}\n"))
 
 
 if __name__ == "__main__":
