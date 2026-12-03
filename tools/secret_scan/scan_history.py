@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import NamedTuple
 
@@ -238,11 +239,22 @@ def verify_git_history(cwd: Path, env: dict[str, str]) -> None:
 
 
 def run_gitleaks(cwd: Path, env: dict[str, str]) -> int:
-    """Relay gitleaks output and fail if its logs report an error despite its exit status."""
-    result = subprocess.run(
-        gitleaks_args("gitleaks", ".gitleaks.toml"),
-        cwd=cwd, env=env, capture_output=True, timeout=SCAN_TIMEOUT_S, check=False,
-    )
+    """Scan with an external copy of the checkout policy and treat gitleaks error logs as failures."""
+    checkout = cwd.resolve()
+    temp_parent = Path(tempfile.gettempdir()).resolve()
+    if temp_parent.is_relative_to(checkout):
+        temp_parent = checkout.parent
+        if temp_parent == checkout:
+            raise ValueError("Cannot place the gitleaks config copy outside the checkout.")
+    # Gitleaks 8.30.1 sets the config path in cmd/root.go:274–282 and skips a fragment at that exact path
+    # in detect/detect.go:293–298. The external absolute path cannot match a repository-relative Git path.
+    with tempfile.TemporaryDirectory(dir=temp_parent) as temporary:
+        config_copy = Path(temporary) / ".gitleaks.toml"
+        config_copy.write_bytes((cwd / ".gitleaks.toml").read_bytes())
+        result = subprocess.run(
+            gitleaks_args("gitleaks", str(config_copy)),
+            cwd=cwd, env=env, capture_output=True, timeout=SCAN_TIMEOUT_S, check=False,
+        )
     sys.stdout.buffer.write(result.stdout)
     sys.stderr.buffer.write(result.stderr)
     if GITLEAKS_ERROR_LINE.search(result.stdout) or GITLEAKS_ERROR_LINE.search(result.stderr):

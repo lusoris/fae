@@ -156,6 +156,41 @@ class ScanHistoryTests(unittest.TestCase):
         result = subprocess.CompletedProcess(["gitleaks"], 2, b"", b"")
         self.assertEqual(self.gitleaks_result(result), (1, b"::error::Gitleaks exited with code 2.\n", b""))
 
+    def test_scan_config_copy_is_outside_checkout_and_removed(self) -> None:
+        """Gitleaks reads an exact external config copy that is removed on success, failure and timeout."""
+        with tempfile.TemporaryDirectory() as temporary:
+            cwd = Path(temporary).resolve() / "checkout"
+            cwd.mkdir()
+            contents = b'# \xc3\xa9\r\ntitle = "test config"\r\n'
+            (cwd / ".gitleaks.toml").write_bytes(contents)
+
+            def scan(args: list[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+                """Check the config while gitleaks can read it, then return or raise the staged result."""
+                config = Path(args[args.index("--config") + 1])
+                self.assertTrue(config.is_absolute(), config)
+                self.assertFalse(config.resolve().is_relative_to(cwd), config)
+                self.assertEqual(config.read_bytes(), contents)
+                if returncode is None:
+                    raise subprocess.TimeoutExpired(args, TIMEOUT_S)
+                return subprocess.CompletedProcess(args, returncode, b"", b"")
+
+            # The loop checks three subprocess outcomes with the default temp location inside the checkout.
+            for returncode in (0, 1, None):
+                with (
+                    self.subTest(returncode=returncode),
+                    mock.patch("tempfile.gettempdir", return_value=str(cwd)),
+                    mock.patch.object(scan_history.subprocess, "run", side_effect=scan) as run,
+                ):
+                    if returncode is None:
+                        with self.assertRaises(subprocess.TimeoutExpired):
+                            scan_history.run_gitleaks(cwd, {})
+                    else:
+                        self.assertEqual(scan_history.run_gitleaks(cwd, {}), returncode)
+                    run.assert_called_once()
+                    args = run.call_args.args[0]
+                    config = Path(args[args.index("--config") + 1])
+                    self.assertFalse(config.parent.exists(), config.parent)
+
     def test_main_isolates_git_and_gitleaks_children(self) -> None:
         """Every child drops inherited Git settings and disables global config, system config and replacements."""
         # The comprehension creates five results, one per expected subprocess.
@@ -397,6 +432,19 @@ class ScanHistoryReplayTests(unittest.TestCase):
         """The script exits with code 0 for a clean history."""
         self.commit("README.md", "Clean history.\n")
         self.assert_exit(self.run_script(), 0)
+
+    def test_script_detects_a_finding_in_historical_root_config(self) -> None:
+        """With a fixture rule, an external config copy exposes the token in the root config on another ref."""
+        config_name = ".gitleaks.toml"
+        # This fixture isolates the config-path skip from the inherited global path allow-list.
+        config = '[[rules]]\nid = "planted-token"\nregex = "ghp_[0-9a-zA-Z]{36}"\n'
+        self.commit(config_name, config)
+        self.git("switch", "-c", "historical-config")
+        self.commit_planted_value(config_name, prefix=config + "\n# ")
+        self.git("switch", "main")
+        old_args = scan_history.gitleaks_args(self.binary, config_name)
+        self.assert_exit(self.invoke(old_args), 0)
+        self.assert_detected(self.run_script())
 
     def test_rename_outside_the_allowlisted_path_is_reported(self) -> None:
         """Renaming an allowed digest unchanged produces one finding at the new path."""
