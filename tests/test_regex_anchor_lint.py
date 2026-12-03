@@ -1476,50 +1476,41 @@ class ChildStatusTests(unittest.TestCase):
         self.assertEqual(process.returncode, LOST_CHILD_STATUS)
         process.kill.assert_not_called()
 
-    def test_wait_child_status_stops_at_deadline(self) -> None:
-        """An expired deadline stops polling a pending child even with poll slots left."""
+    def pending_child_timeout(
+        self, deadline: float, clock: Callable[[], float],
+    ) -> tuple[mock.Mock, subprocess.TimeoutExpired]:
+        """Wait on a child that stays pending; require one poll, no sleep, and return the timeout."""
         process = mock.Mock(pid=42, returncode=None, args=["fixture"])
-        clock = mock.Mock(side_effect=[0.0, 0.02, 0.02, 0.02, 0.02])
-        with (
-            mock.patch.object(os, "waitpid", return_value=(0, 0)) as wait,
-            mock.patch.object(time, "sleep") as sleep,
-            self.assertRaises(subprocess.TimeoutExpired) as ctx,
-        ):
-            wait_child_status(process, 0.02, AssertionError, clock=clock)
-        self.assertEqual(str(ctx.exception), "Command '['fixture']' timed out after 0.02 seconds")
-        self.assertIsNone(process.returncode)
-        wait.assert_called_once_with(42, os.WNOHANG)
-        sleep.assert_not_called()
-
-    def test_wait_child_status_polls_once_after_expiry(self) -> None:
-        """An already expired deadline still polls once and reports a zero timeout."""
-        process = mock.Mock(pid=42, returncode=None, args=["fixture"])
-        with (
-            mock.patch.object(os, "waitpid", return_value=(0, 0)) as wait,
-            mock.patch.object(time, "sleep") as sleep,
-            self.assertRaises(subprocess.TimeoutExpired) as ctx,
-        ):
-            wait_child_status(process, 10.0, AssertionError, clock=lambda: 11.0)
-        self.assertEqual(str(ctx.exception), "Command '['fixture']' timed out after 0 seconds")
-        wait.assert_called_once_with(42, os.WNOHANG)
-        sleep.assert_not_called()
-        self.assertIsNone(process.returncode)
-
-    def test_wait_child_status_honors_deadline_after_caller_delay(self) -> None:
-        """A budget sampled just before a caller stalls cannot extend the wait."""
-        process = mock.Mock(pid=42, returncode=None, args=["fixture"])
-        deadline = 10.0
-        clock = mock.Mock(side_effect=[9.0, 11.0, 11.0])
-        self.assertEqual(seconds_left(deadline, clock), 1.0)
         with (
             mock.patch.object(os, "waitpid", return_value=(0, 0)) as wait,
             mock.patch.object(time, "sleep") as sleep,
             self.assertRaises(subprocess.TimeoutExpired) as ctx,
         ):
             wait_child_status(process, deadline, AssertionError, clock=clock)
-        self.assertEqual(ctx.exception.timeout, 0)
         wait.assert_called_once_with(42, os.WNOHANG)
         sleep.assert_not_called()
+        return process, ctx.exception
+
+    def test_wait_child_status_stops_at_deadline(self) -> None:
+        """An expired deadline stops polling a pending child even with poll slots left."""
+        clock = mock.Mock(side_effect=[0.0, 0.02, 0.02, 0.02, 0.02])
+        process, error = self.pending_child_timeout(0.02, clock)
+        self.assertEqual(str(error), "Command '['fixture']' timed out after 0.02 seconds")
+        self.assertIsNone(process.returncode)
+
+    def test_wait_child_status_polls_once_after_expiry(self) -> None:
+        """An already expired deadline still polls once and reports a zero timeout."""
+        process, error = self.pending_child_timeout(10.0, lambda: 11.0)
+        self.assertEqual(str(error), "Command '['fixture']' timed out after 0 seconds")
+        self.assertIsNone(process.returncode)
+
+    def test_wait_child_status_honors_deadline_after_caller_delay(self) -> None:
+        """A budget sampled just before a caller stalls cannot extend the wait."""
+        deadline = 10.0
+        clock = mock.Mock(side_effect=[9.0, 11.0, 11.0])
+        self.assertEqual(seconds_left(deadline, clock), 1.0)
+        _, error = self.pending_child_timeout(deadline, clock)
+        self.assertEqual(error.timeout, 0)
 
     def test_wait_child_status_stops_at_poll_limit(self) -> None:
         """A stalled clock still allows only the configured number of polls."""
