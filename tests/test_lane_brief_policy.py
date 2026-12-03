@@ -47,11 +47,12 @@ CHECKER_SKIP_REASON = "launcher checker not configured: set FAE_LANE_BRIEF_CHECK
 DISCOVER_SNIPPET = "-m unittest discover -s tests"
 NEAR_MISS_SNIPPET = "-m unittest discover -s test"
 DOUBLE_SPACE_SNIPPET = "-m unittest  discover -s tests"
-UNITTEST_ALLOWLIST_PATTERN = r"(?m)^(?![ \t]*python3 -I(?: -B)? -m unittest discover -s tests(?: -p [\w.*-]+)?(?: -v)?[ \t]*$).*unittest"
+UNITTEST_ALLOWLIST_PATTERN = r"(?m)^(?![ \t]*python3 -I(?: -B)? -m unittest discover -s tests(?: -p [\w.-]+)?(?: -v)?[ \t]*$).*unittest"
 
 STAGE_SCAN_LINES = 20
 SUBPROCESS_TIMEOUT_S = 60
 MAX_POLICY_BYTES = 65_536
+MAX_POLICY_NODES = 4_096
 MAX_BRIEF_BYTES = 1_048_576
 MAX_BRIEF_LINES = 10_000
 MAX_STAGE_ENTRIES = 64
@@ -92,6 +93,7 @@ HYPHENATED_STAGE_FIXTURE = "fix-fast-no-command.md"
 FIXTURE_CASES: tuple[tuple[str, int, tuple[str, ...]], ...] = (
     ("fix-discover.md", 0, ()),
     ("fix-discover-options.md", 0, ()),
+    ("fix-glob-p.md", 2, ("fix", UNITTEST_ALLOWLIST_PATTERN, "python3 -I -B -m unittest")),
     ("fix-quoted-m.md", 2, ("fix", UNITTEST_ALLOWLIST_PATTERN, "python3 -I '-m' unittest")),
     ("fix-continuation.md", 2, ("fix", UNITTEST_ALLOWLIST_PATTERN, "  unittest")),
     ("fix-newline-borrow.md", 2, ("fix", UNITTEST_ALLOWLIST_PATTERN, "python3 -I -m unittest")),
@@ -116,10 +118,17 @@ FIXTURE_CASES: tuple[tuple[str, int, tuple[str, ...]], ...] = (
 UNITTEST_FORM_CASES: tuple[tuple[str, str, str | None], ...] = (
     ("a1-plain", "python3 -I -m unittest discover -s tests", None),
     ("a2-B-p", "python3 -I -B -m unittest discover -s tests -p test_x.py", None),
-    ("a3-glob-v", "python3 -I -B -m unittest discover -s tests -p test_*.py -v", None),
+    ("a3-glob-v", "python3 -I -B -m unittest discover -s tests -p test_*.py -v", "python3 -I -B -m unittest"),
+    ("a3-plain-p-v", "python3 -I -B -m unittest discover -s tests -p test_lane-brief.py -v", None),
+    ("p-question", "python3 -I -B -m unittest discover -s tests -p test_?.py -v", "python3 -I -B -m unittest"),
+    ("p-bracket", "python3 -I -B -m unittest discover -s tests -p test_[x.py -v", "python3 -I -B -m unittest"),
+    ("p-brace", "python3 -I -B -m unittest discover -s tests -p test_{x.py -v", "python3 -I -B -m unittest"),
+    ("p-tilde", "python3 -I -B -m unittest discover -s tests -p ~test_x.py -v", "python3 -I -B -m unittest"),
+    ("p-dollar", "python3 -I -B -m unittest discover -s tests -p test_$x.py -v", "python3 -I -B -m unittest"),
+    ("p-quote", 'python3 -I -B -m unittest discover -s tests -p test_"x.py -v', "python3 -I -B -m unittest"),
     ("a4-indent-trailing", "  python3 -I -m unittest discover -s tests\t ", None),
     ("a5-no-mention", "python3 -I tools/x.py", None),
-    ("limit-hidden-word", "python3 -I -m \\\"unit\\\"\\\"test\\\" tests.test_x", None),
+    ("limit-hidden-word", 'python3 -I -m "unit""test" tests.test_x', None),
     ("c18-1a-quoted-m", "python3 -I '-m' unittest tests.test_workflow_pins", "python3 -I '-m' unittest"),
     ("c18-1b-continuation", "python3 -I -m \\\n  unittest tests.test_workflow_pins", "  unittest"),
     ("c18-2-newline-borrow", "python3 -I -m unittest\ndiscover -s tests", "python3 -I -m unittest"),
@@ -199,7 +208,11 @@ def _checked_module_name(path: pathlib.PurePosixPath) -> str:
 
 if yaml is not None:
     class UniqueKeySafeLoader(yaml.SafeLoader):
-        """Load safe YAML types and refuse anchors, aliases, merge keys and duplicate mapping keys."""
+        """Refuse anchor and alias tokens, then bound and check the composed node tree.
+
+        Refuse merge keys, value keys and non-scalar mapping keys during the walk,
+        then refuse duplicate mapping keys during safe YAML construction.
+        """
 
         def get_token(self) -> yaml.tokens.Token | None:
             """Refuse anchor and alias tokens at their one-based source lines."""
@@ -210,12 +223,34 @@ if yaml is not None:
                 raise ValueError(f"YAML alias at line {token.start_mark.line + 1} is not allowed")
             return token
 
+        def construct_document(self, node: yaml.Node) -> object:
+            """Check mapping keys and the node count before constructing any values."""
+            pending = [node]
+            for visited in range(1, MAX_POLICY_NODES + 1):
+                current = pending.pop()
+                remaining = MAX_POLICY_NODES - visited - len(pending)
+                if isinstance(current, yaml.MappingNode):
+                    if 2 * len(current.value) > remaining:
+                        break
+                    for key_node, value_node in current.value:
+                        line = key_node.start_mark.line + 1
+                        if key_node.tag == "tag:yaml.org,2002:merge":
+                            raise ValueError(f"YAML merge key at line {line} is not allowed")
+                        if key_node.tag == "tag:yaml.org,2002:value":
+                            raise ValueError(f"YAML value key at line {line} is not allowed")
+                        if not isinstance(key_node, yaml.ScalarNode):
+                            raise ValueError(f"YAML non-scalar mapping key at line {line} is not allowed")
+                        pending.extend((key_node, value_node))
+                elif isinstance(current, yaml.SequenceNode):
+                    if len(current.value) > remaining:
+                        break
+                    pending.extend(current.value)
+                if not pending:
+                    return super().construct_document(node)
+            raise ValueError(f"YAML document exceeds {MAX_POLICY_NODES} nodes")
+
         def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[object, object]:
-            """Refuse merge keys before flattening and name duplicate keys after construction."""
-            if isinstance(node, yaml.MappingNode):
-                for key_node, _ in node.value:
-                    if key_node.tag == "tag:yaml.org,2002:merge":
-                        raise ValueError(f"YAML merge key at line {key_node.start_mark.line + 1} is not allowed")
+            """Name duplicate mapping keys after constructing the mapping."""
             mapping = super().construct_mapping(node, deep=deep)
             seen = set()
             for key_node, _ in node.value:
@@ -227,7 +262,12 @@ if yaml is not None:
 
 
 def load_policy(path: pathlib.Path = POLICY_PATH) -> dict[str, object]:
-    """Load a bounded safe YAML mapping with no merge keys, anchors, aliases or duplicate keys."""
+    """Read bounded UTF-8 YAML and require a mapping at the root.
+
+    Refuse anchors and aliases during parsing, enforce the node limit and refuse merge
+    keys, value keys and non-scalar keys before construction, and refuse duplicate
+    mapping keys during construction.
+    """
     if yaml is None:
         raise AssertionError(MISSING_YAML)
     loaded = yaml.load(_read_bounded_text(path, MAX_POLICY_BYTES), Loader=UniqueKeySafeLoader)
@@ -531,6 +571,18 @@ class LaneBriefPolicyTest(unittest.TestCase):
                         load_policy(path)
                     self.assertEqual(str(raised.exception), f"duplicate YAML key 'fix' at line {line}")
 
+    def assert_policy_cases(self, path: pathlib.Path, cases: tuple[tuple[str, str, object], ...]) -> None:
+        """Load each case document: a string expectation is the exact ValueError text, else the loaded mapping."""
+        for name, document, expected in cases:  # Bounded by the literal case table.
+            with self.subTest(case=name):
+                path.write_text(document, encoding="utf-8")
+                if isinstance(expected, str):
+                    with self.assertRaises(ValueError) as raised:
+                        load_policy(path)
+                    self.assertEqual(str(raised.exception), expected)
+                else:
+                    self.assertEqual(load_policy(path), expected)
+
     def test_policy_loader_refuses_yaml_merges_anchors_and_aliases(self) -> None:
         """Check exact syntax faults and preserve quoted spellings as ordinary strings."""
         cases = (
@@ -580,15 +632,72 @@ class LaneBriefPolicyTest(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / "policy.yaml"
-            for name, document, expected in cases:
-                with self.subTest(case=name):
-                    path.write_text(document, encoding="utf-8")
-                    if isinstance(expected, str):
-                        with self.assertRaises(ValueError) as raised:
-                            load_policy(path)
-                        self.assertEqual(str(raised.exception), expected)
-                    else:
-                        self.assertEqual(load_policy(path), expected)
+            self.assert_policy_cases(path, cases)
+
+    def test_policy_loader_checks_composed_mapping_keys(self) -> None:
+        """Check pre-construction faults, quoted strings, and ordinary scalar-constructor errors."""
+        cases = (
+            (
+                "merge-after-ordinary-key",
+                "required_by_stage: {fix: [], <<: {impl: []}}\n",
+                "YAML merge key at line 1 is not allowed",
+            ),
+            (
+                "tagged-string-with-value-and-merge",
+                f"required_by_stage: !!str {{=: '{DISCOVER_SNIPPET}', <<: {{}}}}\n",
+                "YAML value key at line 1 is not allowed",
+            ),
+            (
+                "tagged-string-with-two-value-keys",
+                f"required_by_stage: !!str\n  =: '{DISCOVER_SNIPPET}'\n  =: second\n",
+                "YAML value key at line 2 is not allowed",
+            ),
+            (
+                "nested-value-key",
+                "required_by_stage:\n  fix:\n    =: ignored\n",
+                "YAML value key at line 3 is not allowed",
+            ),
+            (
+                "value-key-inside-sequence",
+                "required_by_stage:\n  fix:\n    - {=: ignored}\n",
+                "YAML value key at line 3 is not allowed",
+            ),
+            (
+                "sequence-key",
+                "required_by_stage:\n  ? [fix]\n  : []\n",
+                "YAML non-scalar mapping key at line 2 is not allowed",
+            ),
+            (
+                "flow-mapping-key",
+                "required_by_stage:\n  ? {fix: []}\n  : []\n",
+                "YAML non-scalar mapping key at line 2 is not allowed",
+            ),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "policy.yaml"
+            self.assert_policy_cases(path, cases)
+            path.write_text(f"'=': '{DISCOVER_SNIPPET}'\n", encoding="utf-8")
+            self.assertEqual(load_policy(path), {"=": DISCOVER_SNIPPET})
+            path.write_text("required_by_stage: !!str {a: b}\n", encoding="utf-8")
+            with self.assertRaises(yaml.constructor.ConstructorError) as raised:
+                load_policy(path)
+            self.assertEqual(
+                str(raised.exception),
+                'expected a scalar node, but found mapping\n  in "<unicode string>", line 1, column 20:\n'
+                "    required_by_stage: !!str {a: b}\n                       ^",
+            )
+
+    def test_policy_loader_node_cap_counts_mapping_keys_and_sequence_items(self) -> None:
+        """Accept 4,096 composed nodes and refuse 4,097, counting the root and mapping keys."""
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "policy.yaml"
+            items = ["x"] * 4_091
+            path.write_text("required_by_stage: {fix: [" + ", ".join(items) + "]}\n", encoding="utf-8")
+            self.assertEqual(load_policy(path), {"required_by_stage": {"fix": items}})
+            path.write_text("required_by_stage: {fix: [" + ", ".join([*items, "x"]) + "]}\n", encoding="utf-8")
+            with self.assertRaises(ValueError) as raised:
+                load_policy(path)
+            self.assertEqual(str(raised.exception), "YAML document exceeds 4096 nodes")
 
     def test_policy_size_cap_is_65536_bytes(self) -> None:
         """Load a 65,536-byte policy and read one extra byte to detect overflow."""

@@ -8,9 +8,10 @@
 # installed, and runs that package's module instead when it holds one of
 # the same name.
 # In impl and fix briefs, the allowed single-line command is
-# `python3 -I [-B] -m unittest discover -s tests [-p GLOB] [-v]`, with single
+# `python3 -I [-B] -m unittest discover -s tests [-p NAME] [-v]`, with single
 # spaces between arguments and optional spaces or tabs at either end.
-# The unquoted glob can contain word characters, dots, asterisks and hyphens.
+# The `-p` value holds only word characters, dots and hyphens, so an allowed
+# line carries no glob, quote, dollar, brace or tilde.
 # Briefs use LF line endings.
 # Every other line containing `unittest` is refused, including prose,
 # identifiers and valid shell spellings such as `discover;`.
@@ -25,6 +26,6 @@ required_by_stage:
     - "-m unittest discover -s tests"
 forbidden_by_stage:
   impl:
-    - '(?m)^(?![ \t]*python3 -I(?: -B)? -m unittest discover -s tests(?: -p [\w.*-]+)?(?: -v)?[ \t]*$).*unittest'
+    - '(?m)^(?![ \t]*python3 -I(?: -B)? -m unittest discover -s tests(?: -p [\w.-]+)?(?: -v)?[ \t]*$).*unittest'
   fix:
-    - '(?m)^(?![ \t]*python3 -I(?: -B)? -m unittest discover -s tests(?: -p [\w.*-]+)?(?: -v)?[ \t]*$).*unittest'
+    - '(?m)^(?![ \t]*python3 -I(?: -B)? -m unittest discover -s tests(?: -p [\w.-]+)?(?: -v)?[ \t]*$).*unittest'
