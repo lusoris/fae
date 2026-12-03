@@ -1032,7 +1032,7 @@ class LaneBriefPolicyTest(unittest.TestCase):
         required = EXPECTED_REQUIRED_BY_STAGE
         invalid_list = "forbidden_by_stage.fix must be a list of 1 to 16 patterns"
         invalid_entry = "forbidden_by_stage.fix entries must be non-blank strings up to 200 characters"
-        # Check nine invalid pattern lists.
+        # Check ten invalid pattern lists.
         for entries, expected in (
             ((UNITTEST_ALLOWLIST_PATTERN,), invalid_list),
             ([], invalid_list),
@@ -1134,7 +1134,7 @@ class LaneBriefPolicyTest(unittest.TestCase):
         policy = load_policy()
         # Replay three configured stages.
         for stage in ("fix", "impl", "review"):
-            # Each stage uses the fixed UNITTEST_FORM_CASES table.
+            # Each stage replays all 47 entries in UNITTEST_FORM_CASES.
             for name, text, matched_text in UNITTEST_FORM_CASES:
                 with self.subTest(stage=stage, case=name):
                     brief = f"task: {stage}\n{DOC_OMITS_BEHAVIOUR}\npython3 -I -B {DISCOVER_SNIPPET}\n{text}"
@@ -1172,6 +1172,8 @@ class LaneBriefPolicyTest(unittest.TestCase):
         match = STAGE_LINE_RE.fullmatch(task_line.strip())
         with self.subTest(check="stage reader"):
             self.assertEqual(match.group(1) if match is not None else None, "fix-fast")
+        # The local replay applies no repository-policy requirements to `fix-fast`,
+        # and the launcher refuses the unknown label with exit status 2.
         with self.subTest(check="repository policy"):
             self.assertEqual(policy_verdict(load_policy(), brief_text), (0, []))
         with self.subTest(check="fix-only policy"):

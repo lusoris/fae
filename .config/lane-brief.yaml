@@ -22,6 +22,10 @@
 # Briefs use LF line endings.
 # Every other line containing `unittest` is refused, including prose,
 # identifiers and valid shell spellings such as `discover;`.
+# The reader uses the first `task:` header within the first 20 lines and
+# refuses briefs without one in that window. It refuses briefs over 65,536
+# characters for stages with forbidden patterns, which are `impl` and `fix`
+# in this policy.
 # The launcher searches the whole brief as text and parses no shell syntax.
 # The rule checks briefs the dispatcher writes for its own lanes. Spellings
 # that hide `unittest` from the text, such as split quoting, variables or
