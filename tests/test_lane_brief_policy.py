@@ -53,6 +53,8 @@ STAGE_SCAN_LINES = 20
 SUBPROCESS_TIMEOUT_S = 60
 MAX_POLICY_BYTES = 65_536
 MAX_POLICY_NODES = 4_096
+# Count the root collection and cap depth at 32 to leave room for PyYAML's recursive composition.
+MAX_POLICY_DEPTH = 32
 MAX_BRIEF_BYTES = 1_048_576
 MAX_BRIEF_LINES = 10_000
 MAX_STAGE_ENTRIES = 64
@@ -208,11 +210,23 @@ def _checked_module_name(path: pathlib.PurePosixPath) -> str:
 
 if yaml is not None:
     class UniqueKeySafeLoader(yaml.SafeLoader):
-        """Refuse anchor and alias tokens, then bound and check the composed node tree.
+        """Refuse anchors and aliases at token consumption and excess nesting at collection starts.
 
-        Refuse merge keys, value keys and non-scalar mapping keys during the walk,
-        then refuse duplicate mapping keys during safe YAML construction.
+        Before construction, enforce the node budget, allow only the string, sequence and
+        mapping tags on their respective node kinds, and require scalar mapping keys.
+        Refuse duplicate mapping keys during construction.
         """
+
+        _NODE_TAGS = {
+            yaml.ScalarNode: "tag:yaml.org,2002:str",
+            yaml.SequenceNode: "tag:yaml.org,2002:seq",
+            yaml.MappingNode: "tag:yaml.org,2002:map",
+        }
+
+        def __init__(self, stream: str) -> None:
+            """Initialize the loader with no open YAML collections."""
+            super().__init__(stream)
+            self._collection_depth = 0
 
         def get_token(self) -> yaml.tokens.Token | None:
             """Refuse anchor and alias tokens at their one-based source lines."""
@@ -223,28 +237,39 @@ if yaml is not None:
                 raise ValueError(f"YAML alias at line {token.start_mark.line + 1} is not allowed")
             return token
 
+        def get_event(self) -> yaml.events.Event | None:
+            """Bound open collections before the composer visits their children."""
+            event = super().get_event()
+            if isinstance(event, (yaml.events.SequenceStartEvent, yaml.events.MappingStartEvent)):
+                if self._collection_depth >= MAX_POLICY_DEPTH:
+                    line = event.start_mark.line + 1
+                    raise ValueError(f"YAML nesting deeper than {MAX_POLICY_DEPTH} at line {line} is not allowed")
+                self._collection_depth += 1
+            elif isinstance(event, (yaml.events.SequenceEndEvent, yaml.events.MappingEndEvent)):
+                self._collection_depth -= 1
+            return event
+
         def construct_document(self, node: yaml.Node) -> object:
-            """Check mapping keys and the node count before constructing any values."""
-            pending = [node]
+            """Check the node budget, tags and scalar mapping keys before constructing values."""
+            pending = [(node, False)]
             for visited in range(1, MAX_POLICY_NODES + 1):
-                current = pending.pop()
+                current, is_mapping_key = pending.pop()
+                expected_tag = self._NODE_TAGS.get(type(current))
+                if expected_tag is None or current.tag != expected_tag:
+                    raise ValueError(f"YAML tag {current.tag} at line {current.start_mark.line + 1} is not allowed")
+                if is_mapping_key and not isinstance(current, yaml.ScalarNode):
+                    raise ValueError(f"YAML non-scalar mapping key at line {current.start_mark.line + 1} is not allowed")
                 remaining = MAX_POLICY_NODES - visited - len(pending)
+                # Push children in reverse so the stack visits them in document order.
                 if isinstance(current, yaml.MappingNode):
                     if 2 * len(current.value) > remaining:
                         break
-                    for key_node, value_node in current.value:
-                        line = key_node.start_mark.line + 1
-                        if key_node.tag == "tag:yaml.org,2002:merge":
-                            raise ValueError(f"YAML merge key at line {line} is not allowed")
-                        if key_node.tag == "tag:yaml.org,2002:value":
-                            raise ValueError(f"YAML value key at line {line} is not allowed")
-                        if not isinstance(key_node, yaml.ScalarNode):
-                            raise ValueError(f"YAML non-scalar mapping key at line {line} is not allowed")
-                        pending.extend((key_node, value_node))
+                    for key_node, value_node in reversed(current.value):
+                        pending.extend(((value_node, False), (key_node, True)))
                 elif isinstance(current, yaml.SequenceNode):
                     if len(current.value) > remaining:
                         break
-                    pending.extend(current.value)
+                    pending.extend((item, False) for item in reversed(current.value))
                 if not pending:
                     return super().construct_document(node)
             raise ValueError(f"YAML document exceeds {MAX_POLICY_NODES} nodes")
@@ -262,11 +287,12 @@ if yaml is not None:
 
 
 def load_policy(path: pathlib.Path = POLICY_PATH) -> dict[str, object]:
-    """Read bounded UTF-8 YAML and require a mapping at the root.
+    """Require PyYAML, then read bounded UTF-8 YAML.
 
-    Refuse anchors and aliases during parsing, enforce the node limit and refuse merge
-    keys, value keys and non-scalar keys before construction, and refuse duplicate
-    mapping keys during construction.
+    Refuse anchors, aliases and excess nesting during parsing. Enforce the node budget,
+    matching string, sequence and mapping tags, and scalar mapping keys before
+    construction. Refuse duplicate mapping keys during construction, then require a
+    mapping at the root.
     """
     if yaml is None:
         raise AssertionError(MISSING_YAML)
@@ -590,12 +616,12 @@ class LaneBriefPolicyTest(unittest.TestCase):
                 "l1-merge-duplicate",
                 "required_by_stage: {<<: {impl: ['-m unittest discover -s tests']}, "
                 "<<: {fix: ['-m unittest discover -s tests']}}\n",
-                "YAML merge key at line 1 is not allowed",
+                "YAML tag tag:yaml.org,2002:merge at line 1 is not allowed",
             ),
             (
                 "l2-merge-override",
                 "required_by_stage: {<<: {fix: [old]}, fix: [new]}\n",
-                "YAML merge key at line 1 is not allowed",
+                "YAML tag tag:yaml.org,2002:merge at line 1 is not allowed",
             ),
             (
                 "l3-anchored-key-and-alias-key",
@@ -616,7 +642,7 @@ class LaneBriefPolicyTest(unittest.TestCase):
             (
                 "explicit-merge-tag",
                 "required_by_stage:\n  !!merge 'merge-key': {fix: []}\n",
-                "YAML merge key at line 2 is not allowed",
+                "YAML tag tag:yaml.org,2002:merge at line 2 is not allowed",
             ),
             (
                 "l7-same-key-in-two-mappings",
@@ -635,32 +661,37 @@ class LaneBriefPolicyTest(unittest.TestCase):
             self.assert_policy_cases(path, cases)
 
     def test_policy_loader_checks_composed_mapping_keys(self) -> None:
-        """Check pre-construction faults, quoted strings, and ordinary scalar-constructor errors."""
+        """Check exact tag and node-kind faults on mapping keys and accept a quoted equals sign."""
         cases = (
             (
                 "merge-after-ordinary-key",
                 "required_by_stage: {fix: [], <<: {impl: []}}\n",
-                "YAML merge key at line 1 is not allowed",
+                "YAML tag tag:yaml.org,2002:merge at line 1 is not allowed",
             ),
             (
-                "tagged-string-with-value-and-merge",
-                f"required_by_stage: !!str {{=: '{DISCOVER_SNIPPET}', <<: {{}}}}\n",
-                "YAML value key at line 1 is not allowed",
+                "value-before-merge",
+                f"required_by_stage: {{=: '{DISCOVER_SNIPPET}', <<: {{}}}}\n",
+                "YAML tag tag:yaml.org,2002:value at line 1 is not allowed",
             ),
             (
-                "tagged-string-with-two-value-keys",
-                f"required_by_stage: !!str\n  =: '{DISCOVER_SNIPPET}'\n  =: second\n",
-                "YAML value key at line 2 is not allowed",
+                "first-of-two-value-keys",
+                f"required_by_stage:\n  =: '{DISCOVER_SNIPPET}'\n  =: second\n",
+                "YAML tag tag:yaml.org,2002:value at line 2 is not allowed",
             ),
             (
                 "nested-value-key",
                 "required_by_stage:\n  fix:\n    =: ignored\n",
-                "YAML value key at line 3 is not allowed",
+                "YAML tag tag:yaml.org,2002:value at line 3 is not allowed",
             ),
             (
                 "value-key-inside-sequence",
                 "required_by_stage:\n  fix:\n    - {=: ignored}\n",
-                "YAML value key at line 3 is not allowed",
+                "YAML tag tag:yaml.org,2002:value at line 3 is not allowed",
+            ),
+            (
+                "explicit-value-tag",
+                "x: {!!value 'label': ok}\n",
+                "YAML tag tag:yaml.org,2002:value at line 1 is not allowed",
             ),
             (
                 "sequence-key",
@@ -672,32 +703,107 @@ class LaneBriefPolicyTest(unittest.TestCase):
                 "required_by_stage:\n  ? {fix: []}\n  : []\n",
                 "YAML non-scalar mapping key at line 2 is not allowed",
             ),
+            ("quoted-value-key", f"'=': '{DISCOVER_SNIPPET}'\n", {"=": DISCOVER_SNIPPET}),
         )
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / "policy.yaml"
             self.assert_policy_cases(path, cases)
-            path.write_text(f"'=': '{DISCOVER_SNIPPET}'\n", encoding="utf-8")
-            self.assertEqual(load_policy(path), {"=": DISCOVER_SNIPPET})
-            path.write_text("required_by_stage: !!str {a: b}\n", encoding="utf-8")
-            with self.assertRaises(yaml.constructor.ConstructorError) as raised:
-                load_policy(path)
-            self.assertEqual(
-                str(raised.exception),
-                'expected a scalar node, but found mapping\n  in "<unicode string>", line 1, column 20:\n'
-                "    required_by_stage: !!str {a: b}\n                       ^",
-            )
+
+    def test_policy_loader_allows_only_string_scalar_tags(self) -> None:
+        """Refuse other scalar tags at their own lines and keep explicit and quoted strings."""
+        cases = (
+            (
+                "nan-keys",
+                "x: {!!float nan: first, !!float nan: second}\n",
+                "YAML tag tag:yaml.org,2002:float at line 1 is not allowed",
+            ),
+            (
+                "first-nan-key-line",
+                "x:\n  !!float nan: first\n  !!float nan: second\n",
+                "YAML tag tag:yaml.org,2002:float at line 2 is not allowed",
+            ),
+            ("binary", "x: !!binary aGVsbG8=\n", "YAML tag tag:yaml.org,2002:binary at line 1 is not allowed"),
+            ("date", "x: 2026-12-03\n", "YAML tag tag:yaml.org,2002:timestamp at line 1 is not allowed"),
+            ("integer", "[1]\n", "YAML tag tag:yaml.org,2002:int at line 1 is not allowed"),
+            ("boolean", "x: true\n", "YAML tag tag:yaml.org,2002:bool at line 1 is not allowed"),
+            ("null", "x: ~\n", "YAML tag tag:yaml.org,2002:null at line 1 is not allowed"),
+            ("empty-value", "x:\n", "YAML tag tag:yaml.org,2002:null at line 1 is not allowed"),
+            ("local-tag", "x: !x a\n", "YAML tag !x at line 1 is not allowed"),
+            ("nested-integer", "x:\n  fix:\n    - 1\n", "YAML tag tag:yaml.org,2002:int at line 3 is not allowed"),
+            ("explicit-string", "x: !!str a\n", {"x": "a"}),
+            (
+                "quoted-scalars",
+                "x: ['1', 'true', '~', '2026-12-03', '<<', '=']\n",
+                {"x": ["1", "true", "~", "2026-12-03", "<<", "="]},
+            ),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            self.assert_policy_cases(pathlib.Path(directory) / "policy.yaml", cases)
+
+    def test_policy_loader_allows_only_matching_collection_tags(self) -> None:
+        """Require the sequence or mapping tag for each collection kind."""
+        cases = (
+            (
+                "ordered-map",
+                "x: !!omap [{fix: first}, {fix: second}]\n",
+                "YAML tag tag:yaml.org,2002:omap at line 1 is not allowed",
+            ),
+            (
+                "pairs",
+                "x: !!pairs [{fix: first}, {fix: second}]\n",
+                "YAML tag tag:yaml.org,2002:pairs at line 1 is not allowed",
+            ),
+            ("set", "x: !!set {a, b}\n", "YAML tag tag:yaml.org,2002:set at line 1 is not allowed"),
+            ("mapping-as-string", "x: !!str {a: b}\n", "YAML tag tag:yaml.org,2002:str at line 1 is not allowed"),
+            (
+                "sequence-as-mapping",
+                "required_by_stage: !!map [fix]\n",
+                "YAML tag tag:yaml.org,2002:map at line 1 is not allowed",
+            ),
+            ("explicit-sequence", "x: !!seq [a]\n", {"x": ["a"]}),
+            ("explicit-mapping", "x: !!map {a: b}\n", {"x": {"a": "b"}}),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            self.assert_policy_cases(pathlib.Path(directory) / "policy.yaml", cases)
+
+    def test_policy_loader_nesting_cap_counts_open_collections(self) -> None:
+        """Count the root and open collections, accept width, and diagnose excess depth by line."""
+        nested: object = "v"
+        for _ in range(31):
+            nested = [nested]
+        cases = (
+            ("at-cap", "x: " + "[" * 31 + "v" + "]" * 31, {"x": nested}),
+            (
+                "one-past-cap",
+                "x: [\n" + "[" * 31 + "v" + "]" * 32,
+                "YAML nesting deeper than 32 at line 2 is not allowed",
+            ),
+            (
+                "deep-input",
+                "x: " + "[" * 1000 + "v" + "]" * 1000,
+                "YAML nesting deeper than 32 at line 1 is not allowed",
+            ),
+            ("wide-input", "x: [" + ", ".join(["{}"] * 100) + "]", {"x": [{} for _ in range(100)]}),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            self.assert_policy_cases(pathlib.Path(directory) / "policy.yaml", cases)
 
     def test_policy_loader_node_cap_counts_mapping_keys_and_sequence_items(self) -> None:
         """Accept 4,096 composed nodes and refuse 4,097, counting the root and mapping keys."""
+        items = ["x"] * 4_091
+        fault = "YAML document exceeds 4096 nodes"
+        cases = (
+            (
+                "scalar-items-at-cap",
+                "required_by_stage: {fix: [" + ", ".join(items) + "]}\n",
+                {"required_by_stage": {"fix": items}},
+            ),
+            ("scalar-items-over-cap", "required_by_stage: {fix: [" + ", ".join([*items, "x"]) + "]}\n", fault),
+            ("mapping-items-at-cap", "x: [" + ", ".join(["{}"] * 4_093) + "]", {"x": [{} for _ in range(4_093)]}),
+            ("mapping-items-over-cap", "x: [" + ", ".join(["{}"] * 4_094) + "]", fault),
+        )
         with tempfile.TemporaryDirectory() as directory:
-            path = pathlib.Path(directory) / "policy.yaml"
-            items = ["x"] * 4_091
-            path.write_text("required_by_stage: {fix: [" + ", ".join(items) + "]}\n", encoding="utf-8")
-            self.assertEqual(load_policy(path), {"required_by_stage": {"fix": items}})
-            path.write_text("required_by_stage: {fix: [" + ", ".join([*items, "x"]) + "]}\n", encoding="utf-8")
-            with self.assertRaises(ValueError) as raised:
-                load_policy(path)
-            self.assertEqual(str(raised.exception), "YAML document exceeds 4096 nodes")
+            self.assert_policy_cases(pathlib.Path(directory) / "policy.yaml", cases)
 
     def test_policy_size_cap_is_65536_bytes(self) -> None:
         """Load a 65,536-byte policy and read one extra byte to detect overflow."""
@@ -754,7 +860,7 @@ class LaneBriefPolicyTest(unittest.TestCase):
             self.assertEqual(str(raised.exception), f"{path}: size exceeds 65536 bytes")
 
     def test_policy_shape_and_loader_refuse_planted_defects(self) -> None:
-        """Refuse malformed schema values, YAML roots and mapping nodes, and check missing-PyYAML outcomes."""
+        """Refuse malformed schema values and YAML roots, and check missing-PyYAML outcomes."""
         stages = {"impl": [DISCOVER_SNIPPET], "fix": [DISCOVER_SNIPPET]}
         planted_bad_policies: tuple[object, ...] = (
             None,
@@ -782,22 +888,19 @@ class LaneBriefPolicyTest(unittest.TestCase):
                     policy_shape_faults(candidate),
                     ["required_by_stage.fix entries must be non-empty strings"],
                 )
+        self.assertEqual(policy_shape_faults([1]), ["policy root must be a dict, got list"])
         self.assertIn("requirements-test.txt", MISSING_YAML)
         with mock.patch.object(sys.modules[__name__], "yaml", None):
             self.assertEqual(_missing_yaml_outcome(LaneBriefPolicyTest.setUpClass), MISSING_YAML)
             self.assertEqual(_missing_yaml_outcome(load_policy), MISSING_YAML)
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / "policy.yaml"
-            for document in ("[]\n", "[1]\n"):
+            for document in ("[]\n", "['1']\n"):
                 with self.subTest(document=document):
                     path.write_text(document, encoding="utf-8")
                     with self.assertRaises(AssertionError) as raised:
                         load_policy(path)
                     self.assertEqual(str(raised.exception), f"{path}: expected YAML mapping at root, got list")
-            path.write_text("required_by_stage: !!map [fix]\n", encoding="utf-8")
-            with self.assertRaises(yaml.constructor.ConstructorError) as raised:
-                load_policy(path)
-            self.assertEqual(raised.exception.problem, "expected a mapping node, but found sequence")
         skipped = mock.Mock(side_effect=unittest.SkipTest("planted missing-YAML skip"))
         try:
             skip_outcome = _missing_yaml_outcome(skipped)
