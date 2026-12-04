@@ -162,24 +162,26 @@ Body findings exit with code `1`:
   The raw pass reads the remaining Markdown source, including the text after
   that `-->` on the same line, code spans, link and image destinations,
   titles, autolinks, raw inline HTML tags and inline comments. Three whole
-  deletion views of the same stem-masked source remove every `*`, `_` and `~`.
+  deletion views of the same stem-masked source remove every `*`, `_` and `~`,
+  every character of Unicode category `Cf` (format) and a backslash directly
+  before a line feed, which CommonMark renders as a hard line break.
   One keeps all inline comments, one removes the R0 comment ranges and line
   breaks inside them, and one scans left to right for `<!-->`, `<!--->` or
   `<!--` through the first later `-->`, regardless of surrounding markup.
   A fourth reading takes each opener inside a local comment range and joins
   text since the previous opener to the local view after the range ends,
-  deleting `*`, `_` and `~` in both parts. In each part it counts a run of
-  spaces, tabs and line feeds as one character, keeping a line feed if the
-  run contains one. It takes at most 24 characters on each side of the join.
+  deleting the same characters in both parts. In each part it counts a run of
+  Unicode whitespace as one character. It takes at most 24 characters on each
+  side of the join.
   Each view match must pass word boundaries on either the
   view or the source. R5 reports the same entry at the same source start once
   across all passes. Matches stay within a paragraph, heading or comment-block
   tail because R0 ends a paragraph at a blank source line and R5 reads each
-  block separately. Backslashes stay literal. This scan can report wording a
-  renderer hides or splits with literal delimiters. For example, `deep\n**\ndive`
-  produces `deep dive` even though CommonMark renders the `**`. R5 also reports
-  `deep\n~~<!-- a -->~~\ndive` as `deep dive`, whether the tildes render in
-  CommonMark or form an empty strikethrough on GitHub.
+  block separately. Other backslashes stay literal. This scan can report
+  wording a renderer hides or splits with literal delimiters. For example,
+  `deep\n**\ndive` produces `deep dive` even though CommonMark renders the
+  `**`. R5 also reports `deep\n~~<!-- a -->~~\ndive` as `deep dive`, whether
+  the tildes render in CommonMark or form an empty strikethrough on GitHub.
   In `A <!-- a piv<!-- b -->otal`, the fourth reading reports `pivotal` even
   though the comment hides `piv`.
   A Markdown syntax refusal stops the check before R5.
@@ -187,10 +189,20 @@ Body findings exit with code `1`:
   R5 cannot join a listed word or phrase across other inline syntax, including
   code-span backticks, link or image brackets and destinations, autolinks,
   raw HTML tags and character references such as `&#111;` or `&amp;`.
-  Matches use Unicode case folding. ASCII letters and digits are word
+  Matches use Unicode case folding, which does not normalise compatibility
+  forms such as fullwidth letters, and R5 does not match letters from other
+  scripts that look like ASCII letters. ASCII letters and digits are word
   characters. A touching run of underscores permits a boundary at a text
   edge or when the character beyond the run is neither an ASCII letter nor
-  a digit. A run of spaces, tabs and line feeds can separate phrase words.
+  a digit. A run of Unicode whitespace can separate phrase words. Unicode
+  whitespace is `str.isspace()` of the Python that runs the check: every
+  CommonMark 0.31.2 Unicode whitespace character plus U+000B, U+001C to
+  U+001F, U+0085, U+2028 and U+2029. The `Cf` set comes from the Unicode
+  database of that Python. R5 reports the following inputs although a
+  renderer shows the characters: a phrase split by one of those extra
+  whitespace characters, a visible format character such as U+0600 ARABIC
+  NUMBER SIGN between two parts of a listed word, and a backslash before a
+  line feed inside a code span.
   The listed contraction accepts straight or curly apostrophes, and phrases
   listed with `!` require it. Entries ending in `!` have only a left boundary
   check, so `Certainly!_id` is reported. The fixed list contains 35 word forms

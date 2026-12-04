@@ -42,21 +42,22 @@ stops at the stem's end on the final line.
 The raw pass reads the remaining Markdown source, including the text after
 that `-->` on the same line, code spans, link and image destinations, titles,
 autolinks, raw inline HTML tags and inline comments. Three whole deletion
-views of the same stem-masked source remove every `*`, `_` and `~`. One keeps
+views of the same stem-masked source remove every `*`, `_` and `~`, every
+character of Unicode category `Cf` (format) and a backslash directly before a
+line feed, which CommonMark renders as a hard line break. One keeps
 all inline comments, one removes the R0 comment ranges and line breaks inside
 them, and one scans left to right for `<!-->`, `<!--->` or `<!--` through
 the first later `-->`, regardless of surrounding markup. A fourth reading
 takes each opener inside a local comment range and joins text since the
-previous opener to the local view after the range ends, deleting `*`, `_` and
-`~` in both parts. In each part it counts a run of spaces, tabs and line feeds
-as one character, keeping a line feed if the run contains one. It takes at
-most 24 characters on each side of the join.
+previous opener to the local view after the range ends, deleting the same
+characters in both parts. In each part it counts a run of Unicode whitespace
+as one character. It takes at most 24 characters on each side of the join.
 Each view match must pass word boundaries on either the view or the source.
 R5 reports the same entry at the same source start once across all passes.
 Matches stay within a paragraph, heading or comment-block tail because R0
 ends a paragraph at a blank source line and R5 reads each block separately.
-Backslashes stay literal. This scan can report wording a renderer hides or
-splits with literal delimiters. For example, `deep\\n**\\ndive` produces
+Other backslashes stay literal. This scan can report wording a renderer hides
+or splits with literal delimiters. For example, `deep\\n**\\ndive` produces
 `deep dive` even though CommonMark renders the `**`. R5 also reports
 `deep\\n~~<!-- a -->~~\\ndive` as `deep dive`, whether the tildes render in
 CommonMark or form an empty strikethrough on GitHub.
@@ -66,10 +67,19 @@ before R5.
 Until issue #38, R5 cannot join a listed word or phrase across other inline
 syntax, including code-span backticks, link or image brackets and destinations,
 autolinks, raw HTML tags and character references such as `&#111;` or `&amp;`.
-Matches use Unicode case folding. ASCII letters and digits are word
+Matches use Unicode case folding, which does not normalise compatibility
+forms such as fullwidth letters, and R5 does not match letters from other
+scripts that look like ASCII letters. ASCII letters and digits are word
 characters. A touching run of underscores permits a boundary at a text edge
 or when the character beyond the run is neither an ASCII letter nor a digit.
-A run of spaces, tabs and line feeds can separate phrase words.
+A run of Unicode whitespace can separate phrase words. Unicode whitespace is
+`str.isspace()` of the Python that runs the check: every CommonMark 0.31.2
+Unicode whitespace character plus U+000B, U+001C to U+001F, U+0085, U+2028 and
+U+2029. The `Cf` set comes from the Unicode database of that Python. R5 reports
+the following inputs although a renderer shows the characters: a phrase split
+by one of those extra whitespace characters, a visible format character such as
+U+0600 ARABIC NUMBER SIGN between two parts of a listed word, and a backslash
+before a line feed inside a code span.
 The listed contraction accepts straight and curly apostrophes, and listed
 `!` marks are required. Entries ending in `!` have only a left boundary check,
 so `Certainly!_id` is reported.
@@ -84,6 +94,7 @@ import pathlib
 import re
 import string
 import sys
+import unicodedata
 from bisect import bisect_right
 from collections.abc import Iterator
 from functools import cache
@@ -192,9 +203,15 @@ AI_TYPICAL_PHRASES = (
 # Keep one character of boundary context beyond the longest collapsed entry (23).
 R5_OPENER_WINDOW = max(map(len, AI_TYPICAL_WORDS + AI_TYPICAL_PHRASES)) + 1
 # R5 reads one R0 paragraph, heading or comment-block tail at a time.
-# Blank source lines end a paragraph. Deletion within it can leave adjacent LFs.
-PHRASE_SEPARATOR = r"[ \t\n]+"
-# Bound: 42 fixed entries, with one run of spaces, tabs and LFs between words.
+# R0 ends a paragraph only at a blank source line (spaces and tabs alone), so a
+# whitespace run cannot cross one. Deletion within a paragraph can leave
+# adjacent LFs. `\s` is Python's Unicode whitespace, `str.isspace()`: every
+# CommonMark 0.31.2 Unicode whitespace character plus U+000B, U+001C to U+001F,
+# U+0085, U+2028 and U+2029, which report fail-closed.
+PHRASE_SEPARATOR = r"\s+"
+# One predicate for whitespace in the collapse and join code, matching `\s`.
+_r5_is_space = str.isspace
+# Bound: 42 fixed entries, with one run of Unicode whitespace between words.
 AI_TYPICAL_PATTERNS = tuple(
     (
         entry,
@@ -1690,6 +1707,20 @@ def _r5_local_comments(text: str) -> list[tuple[int, int]]:
     return ranges
 
 
+def _r5_deleted(text: str, pos: int) -> bool:
+    """Return whether the source character at `pos` leaves nothing in the rendered text.
+
+    These are `*`, `_` and `~`, any Unicode `Cf` format character of the running Python,
+    and a backslash directly before a line feed (a hard line break).
+    """
+    char = text[pos]
+    return (
+        char in "*_~"
+        or unicodedata.category(char) == "Cf"
+        or (char == "\\" and text.startswith("\n", pos + 1))
+    )
+
+
 def _r5_view_matches(text: str, removed: list[tuple[int, int]]) -> Iterator[tuple[int, str]]:
     """Match a deletion view and project its boundaries back to the masked source."""
     characters: list[str] = []
@@ -1699,9 +1730,8 @@ def _r5_view_matches(text: str, removed: list[tuple[int, int]]) -> Iterator[tupl
     for start, end in (*removed, (len(text), len(text))):
         # At most start - cursor source characters outside the removed ranges.
         for pos in range(cursor, start):
-            char = text[pos]
-            if char not in "*_~":
-                characters.append(char)
+            if not _r5_deleted(text, pos):
+                characters.append(text[pos])
                 source_offsets.append(pos)
         cursor = end
     view = "".join(characters)
@@ -1713,15 +1743,13 @@ def _r5_view_matches(text: str, removed: list[tuple[int, int]]) -> Iterator[tupl
 
 
 def _r5_collapse_segment(text: str, positions: range, view: list[tuple[str, int]]) -> None:
-    """Append source characters in scan order, deleting delimiters and collapsing whitespace."""
+    """Append source characters in scan order, deleting what `_r5_deleted` names, collapsing whitespace."""
     # At most len(positions) source characters, each visited once across all windows.
     for pos in positions:
         char = text[pos]
-        if char in "*_~":
+        if _r5_deleted(text, pos):
             continue
-        if char in " \t\n" and view and view[-1][0] in " \t\n":
-            if char == "\n" and view[-1][0] != "\n":
-                view[-1] = (char, pos)
+        if _r5_is_space(char) and view and _r5_is_space(view[-1][0]):
             continue
         view.append((char, pos))
 
@@ -1750,11 +1778,8 @@ def _r5_covered_views(text: str, ranges: list[tuple[int, int]]) -> Iterator[list
             prefix = prefix[-R5_OPENER_WINDOW:]
             if prefix and tail:
                 left, right = prefix[-1][0], tail[0][0]
-                if left in " \t" and right in " \t\n":
+                if _r5_is_space(left) and _r5_is_space(right):
                     prefix.pop()
-                elif left == "\n" and right in " \t":
-                    yield prefix + tail[1:]
-                    continue
             yield prefix + tail
 
 

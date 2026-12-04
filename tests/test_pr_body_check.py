@@ -19,11 +19,13 @@ import itertools
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
 import time
 import tokenize
+import unicodedata
 import unittest
 from collections.abc import Sequence
 from contextlib import redirect_stderr, redirect_stdout
@@ -38,6 +40,8 @@ import test_workflow_pins
 pr_body = load_tool("tools/pr_body/check.py")
 
 HEAD = "efcf1f5a9bc0123456789abcdef0123456789abc"
+# CommonMark 0.31.2 §2.1 Unicode whitespace beyond tab, LF, FF, CR and U+0020.
+UNICODE_SPACES = ("\u00a0", "\u1680", "\u2003", "\u2007", "\u2009", "\u200a", "\u202f", "\u205f", "\u3000")
 STALE = "1a2b3c4"
 
 
@@ -3501,6 +3505,175 @@ class AITypicalWording(unittest.TestCase):
             self.finding("let me know", 7), self.finding("delve", 8),
         ]
         self.assertEqual(body_findings(make_body(description=prose)), expected)
+
+    def test_unicode_whitespace_separates_phrase_words(self) -> None:
+        """Count any CommonMark Unicode whitespace run as one phrase separator (spec §2.1).
+
+        A line holding only a no-break space is not blank, so the paragraph continues.
+        """
+        cases = [(f"deep{space}dive", "deep dive") for space in UNICODE_SPACES] + [
+            ("deep\u00a0 \tdive", "deep dive"),
+            ("deep\u00a0\ndive", "deep dive"),
+            ("deep\n\u00a0\ndive", "deep dive"),
+            ("is\u00a0there\u00a0anything\u00a0else", "is there anything else"),
+            ("deep\n*<!-- a -->*\u00a0\ndive", "deep dive"),
+            ("`<!--` deep<!-- x -->\u00a0dive", "deep dive"),
+            ("`<!--` deep\u00a0<!-- x --> dive", "deep dive"),
+        ]
+        # Bound by the nine single-character fixtures plus seven mixed fixtures.
+        for prose, entry in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), [self.finding(entry)])
+
+    def test_separator_matches_every_unicode_whitespace_character(self) -> None:
+        """The phrase separator and `str.isspace()` agree on every code point.
+
+        Each `Zs` character, tab, line feed, form feed and carriage return is a separator.
+        The only further separators are the eight controls the README names (fail-closed).
+        """
+        separator = re.compile(pr_body.PHRASE_SEPARATOR)
+        missing: list[int] = []
+        disagree: list[int] = []
+        extra: list[int] = []
+        # Bound: every code point up to sys.maxunicode (0x10FFFF), once each.
+        for code in range(sys.maxunicode + 1):
+            char = chr(code)
+            matched = separator.fullmatch(char) is not None
+            commonmark = unicodedata.category(char) == "Zs" or char in "\t\n\f\r"
+            if commonmark and not matched:
+                missing.append(code)
+            if matched != char.isspace() or pr_body._r5_is_space(char) != char.isspace():
+                disagree.append(code)
+            if matched and not commonmark:
+                extra.append(code)
+        documented = [0x0B, 0x1C, 0x1D, 0x1E, 0x1F, 0x85, 0x2028, 0x2029]
+        self.assertEqual((missing, disagree, extra), ([], [], documented))
+
+    def test_unicode_whitespace_run_counts_once_in_covered_window(self) -> None:
+        """A run of 40 Unicode spaces fits the 24-character covered window as one character."""
+        run = "\u00a0\u2003" * 20
+        cases = (
+            '<a title="<!--"> deep<!-- x -->' + run + "dive",
+            '<a title="<!--"> deep' + run + "<!-- x -->dive",
+        )
+        # Bound: two window sides.
+        for prose in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), [self.finding("deep dive")])
+
+    def test_format_characters_leave_listed_words_whole(self) -> None:
+        """A `Cf` format character renders with no width, so each word reads whole.
+
+        The soft hyphen, zero width space, non-joiner, joiner, word joiner and byte order
+        mark each split a word; the phrase rows put one beside the separator.
+        """
+        cases = (
+            ("del\u00adve", "delve"), ("piv\u200botal", "pivotal"),
+            ("inter\u200cplay", "interplay"), ("cru\u200dcial", "crucial"),
+            ("vib\u2060rant", "vibrant"), ("tap\ufeffestry", "tapestry"),
+            ("deep\u2060 dive", "deep dive"), ("deep \u200bdive", "deep dive"),
+            ("let me\u00ad know", "let me know"),
+            ("`<!--` piv<!-- x -->\u200botal", "pivotal"),
+            ("`<!--` piv\u200b<!-- x -->otal", "pivotal"),
+        )
+        # Bound: eleven word and phrase fixtures.
+        for prose, entry in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), [self.finding(entry)])
+
+    def test_every_format_character_is_deleted(self) -> None:
+        """Each `Cf` code point of the running Python's Unicode database leaves `delve` whole."""
+        # Bound: every code point up to sys.maxunicode (0x10FFFF), once each.
+        format_chars = [chr(code) for code in range(sys.maxunicode + 1)
+                        if unicodedata.category(chr(code)) == "Cf"]
+        self.assertGreater(len(format_chars), 100)
+        # At most the `Cf` characters collected above.
+        for char in format_chars:
+            with self.subTest(code=f"U+{ord(char):04X}"):
+                body = make_body(description=f"del{char}ve")
+                self.assertEqual(body_findings(body), [self.finding("delve")])
+
+    def test_backslash_before_line_feed_is_a_hard_break(self) -> None:
+        """CommonMark 0.31.2 §6.7 renders `deep<br />` then `dive`; the phrase reads across it."""
+        cases = (("deep\\\ndive", "deep dive"), ("let me\\\nknow", "let me know"))
+        # Bound: two hard-break phrase fixtures.
+        for prose, entry in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), [self.finding(entry)])
+
+    def test_underscore_after_delimiter_is_not_a_word_character(self) -> None:
+        """Look past underscores touching a word: cmark renders `x*_delve` with `delve` visible."""
+        cases = ("x*_delve", "x~_delve", "x_*delve")
+        # Bound: three delimiter and underscore orders.
+        for prose in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), [self.finding("delve")])
+
+    def test_invisible_and_escaped_text_keeps_words_apart(self) -> None:
+        """Skip inputs where the renderer keeps the characters between the parts visible."""
+        cases = (
+            "piv otal",
+            "piv\u00a0otal",
+            "deep\u2060dive",
+            "piv\\\notal",
+            "x_delve",
+            "deep\n\ndive",
+            "deep\n\n\u00a0dive",
+            "deep\\\\\ndive",
+        )
+        # Bound: eight negative fixtures.
+        for prose in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), [])
+
+    def test_comment_hides_line_feeds_inside_it(self) -> None:
+        """Remove the line feed before each continuation line of a multi-line inline comment.
+
+        cmark 0.31.2 renders `deep<!-- a\\nb -->dive` as `deepdive`, so only the line feed
+        after the closer separates the words in the last row.
+        """
+        cases = (
+            ("deep<!-- a\nb -->dive", []),
+            ("deep<!--\nb -->dive", []),
+            ("`<!--` deep<!-- a\nb -->dive", []),
+            ("deep<!-- a\n-->\ndive", [self.finding("deep dive")]),
+        )
+        # Bound: three negative and one positive comment fixtures.
+        for prose, expected in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), expected)
+
+    def test_case_folding_does_not_normalise_lookalike_forms(self) -> None:
+        """Match the listed spelling after Unicode case folding only.
+
+        Fullwidth letters and a Cyrillic `\u0435` that looks like ASCII `e` stay unmatched.
+        """
+        cases = (
+            ("DELVE", [self.finding("delve")]),
+            ("\uff44\uff45\uff4c\uff56\uff45", []),
+            ("d\u0435lve", []),
+        )
+        # Bound: one folded and two lookalike fixtures.
+        for prose, expected in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), expected)
+
+    def test_fail_closed_whitespace_and_hard_break_inputs_report(self) -> None:
+        """Accept the fail-closed direction: R5 deletes more than a renderer hides.
+
+        U+0600 is a visible `Cf` character and a backslash before a line feed inside a code
+        span stays literal in cmark (`<code>deep\\ dive</code>`); a vertical tab is not
+        CommonMark whitespace. Each still reports its entry.
+        """
+        cases = (
+            ("del\u0600ve", "delve"),
+            ("`deep\\\ndive`", "deep dive"),
+            ("deep\x0bdive", "deep dive"),
+        )
+        # Bound: three fail-closed fixtures.
+        for prose, entry in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), [self.finding(entry)])
 
 
 if __name__ == "__main__":
