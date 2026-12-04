@@ -3,22 +3,30 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Scan Git history from the checkout top level with Python 3.11 or newer.
 
-The scanner refuses invocation outside the top level and shallow history.
+The scanner refuses invocation outside the top level and shallow history. It refuses any entry at Git's
+resolved info/grafts path before the history walks and after Gitleaks returns, including dangling symlinks.
+A graft path created and removed between checks can escape detection.
 The history walks use --no-color, --diff-merges=separate and --no-show-signature regardless of local Git configuration.
 The preflight lists paths with --format=, --name-only and -z over the same revisions and diff filters as
 the patch walk. It refuses an unterminated list or a path outside slash-separated ASCII segments made
 of letters, digits, dot, underscore and hyphen. The path and attribute walks each refuse output above
 8 MiB or past the deadline. The attribute walk also refuses unsafe attributes and excess fields.
 The patch walk uses --default-prefix to fix the path prefixes at a/ and b/, --pretty=medium to fix
-the commit header format, and --no-abbrev-commit to keep the full commit ID.
-The scanner refuses excess refs and any of the checkout's named refs or HEAD that does not peel to a commit.
-It also refuses excess tips, Git diagnostics or malformed tip IDs in either snapshot, and differences between
-the distinct commit tips before the attribute walk and after Gitleaks returns. A tip change reversed between
-the two snapshots can escape detection.
-The scanner refuses tracked or root .gitleaksignore paths. It refuses a .gitleaks.toml policy that is
-not a regular file, changes device or inode at open, exceeds 64 KiB, is invalid, or has expired exceptions.
+the commit header format, --no-abbrev-commit to keep the full commit ID, and --date=default to override
+log.date with a layout that go-gitdiff 0.9.1 parses.
+Before and after the scan, the scanner refuses excess refs and any of the checkout's named refs or HEAD
+that does not peel to a commit. A new ref at an existing commit tip passes within the ref limit.
+It refuses Git diagnostics, empty or unterminated tip listings, excess tips, and malformed tip IDs in
+either snapshot. It compares distinct commit tips before the attribute walk and after Gitleaks returns.
+A ref or tip change reversed before its final check can escape detection.
+The scanner refuses tracked or root .gitleaksignore paths before and after the scan.
+An ignore file created and removed while Gitleaks runs can escape detection.
+It refuses a .gitleaks.toml policy that is not a regular file, changes device or inode at open,
+exceeds 64 KiB, is invalid, or has expired exceptions.
 Where supported, it opens the policy without following symlinks or waiting on a substituted FIFO.
 Policy value faults identify the field and the offending list index when present without echoing its value.
+Invalid TOML diagnostics give only a line and column when present at the end of the parser error,
+or report an unknown position. They omit the parser's fault text and policy content.
 The scanner refuses Gitleaks errors and missing or invalid JSON reports. Exit 0 requires the pinned empty
 array followed by a newline, and exit 1 requires a non-empty JSON list.
 Gitleaks scans added patch lines. Commit messages and annotated tag messages are outside the scan.
@@ -85,7 +93,8 @@ HISTORY_OPTS = ("--full-history", "--all", "--diff-filter=uxdb", "--no-renames",
 # The --text option forces patches for binary-marked files and files with the -diff attribute.
 # The --default-prefix option overrides diff.noprefix, diff.srcPrefix, diff.dstPrefix and diff.mnemonicPrefix.
 # The --pretty=medium option overrides format.pretty, and --no-abbrev-commit overrides log.abbrevCommit.
-LOG_OPTS = (*HISTORY_OPTS, "--text", "--default-prefix", "--pretty=medium", "--no-abbrev-commit")
+# The --date=default option overrides log.date with a layout that go-gitdiff 0.9.1 parses.
+LOG_OPTS = (*HISTORY_OPTS, "--text", "--default-prefix", "--pretty=medium", "--no-abbrev-commit", "--date=default")
 SCAN_TIMEOUT_S = 120
 CHILD_REAP_TIMEOUT_S = 5
 MAX_HISTORY_REFS = 16_384
@@ -305,6 +314,15 @@ def refused_ignore_path(cwd: Path, env: dict[str, str]) -> str | None:
     return IGNORE_NAME
 
 
+def refuse_gitleaksignore(cwd: Path, env: dict[str, str]) -> bool:
+    """Report whether the index or checkout root contains an ignore path and name the first one found."""
+    ignore_path = refused_ignore_path(cwd, env)
+    if ignore_path is None:
+        return False
+    print(f"::error::Forbidden gitleaks ignore path {ignore_path!r}. Use .gitleaks.toml for exceptions.")
+    return True
+
+
 def attribute_name_if_refused(token: str) -> str | None:
     """Return the attribute name when its spelling or state is outside the allow-list."""
     marked = token.startswith(("-", "!"))
@@ -499,6 +517,26 @@ def shallow_repository(cwd: Path, env: dict[str, str]) -> bool:
     return state == b"true"
 
 
+def require_no_grafts(cwd: Path, env: dict[str, str]) -> None:
+    """Refuse Git path lookup errors, malformed output, or any entry at the resolved graft path.
+
+    Resolve a relative path from the checkout root and inspect the entry without following symlinks.
+    An entry created and removed between checks can escape detection.
+    """
+    result = subprocess.run(
+        ["git", "rev-parse", "--git-path", "info/grafts"],
+        cwd=cwd, env=env, capture_output=True, timeout=SCAN_TIMEOUT_S, check=True,
+    )
+    path = result.stdout.removesuffix(b"\n")
+    if result.stderr or not path or not result.stdout.endswith(b"\n") or b"\0" in path:
+        raise ValueError("Git could not resolve the grafts path cleanly")
+    try:
+        os.lstat(cwd / os.fsdecode(path))
+    except FileNotFoundError:
+        return
+    raise ValueError("Git grafts path info/grafts exists")
+
+
 def require_checkout_root(cwd: Path, env: dict[str, str]) -> None:
     """Refuse a scan when the resolved working directory differs from Git's checkout top level."""
     result = subprocess.run(
@@ -542,7 +580,10 @@ def require_commit_refs(cwd: Path, env: dict[str, str]) -> None:
 
 
 def history_tips(cwd: Path, env: dict[str, str]) -> tuple[bytes, ...]:
-    """Return sorted unique Git log start tips, refusing diagnostics, excess records and malformed IDs."""
+    """Return sorted unique Git log start tips from a nonempty, newline-terminated listing.
+
+    Refuse Git diagnostics, excess records and malformed object IDs.
+    """
     # One extra record detects overflow. Git walks ancestors if --max-count comes after --no-walk.
     listed = subprocess.run(
         ["git", "log", "--all", f"--max-count={MAX_HISTORY_REFS + 1}", "--no-walk=unsorted", "--format=%H",
@@ -551,6 +592,8 @@ def history_tips(cwd: Path, env: dict[str, str]) -> tuple[bytes, ...]:
     )
     if listed.stderr:
         raise ValueError(f"Git could not enumerate history tips cleanly: {os.fsdecode(listed.stderr).strip()!r}")
+    if not listed.stdout.endswith(b"\n"):
+        raise ValueError("unexpected Git history tip record")
     tips = listed.stdout.splitlines()
     if len(tips) > MAX_HISTORY_REFS:
         raise ValueError(f"history tip snapshot exceeds the limit ({MAX_HISTORY_REFS})")
@@ -614,11 +657,19 @@ def read_policy(path: Path) -> bytes:
 
 
 def copied_policy_faults(policy: bytes) -> list[str]:
-    """Parse the copied UTF-8 TOML policy and return its syntax or current allow-list faults."""
+    """Return current allow-list faults or a fixed diagnostic for an exception.
+
+    Only TOML parse errors can carry a source position. Other decoding or validation errors
+    report an unknown position.
+    """
     try:
         return allowlist_faults(tomllib.loads(policy.decode("utf-8")), datetime.date.today())
-    except (ValueError, OverflowError, RecursionError) as error:
-        return [str(error)]
+    except tomllib.TOMLDecodeError as error:
+        match = re.search(r"\(at (line [0-9]+, column [0-9]+)\)\Z", str(error))
+        position = match[1] if match else "position unknown"
+        return [f"policy is not valid TOML ({position})"]
+    except (ValueError, OverflowError, RecursionError):
+        return ["policy could not be decoded or validated (position unknown)"]
 
 
 def reject_non_json_number(value: str) -> None:
@@ -682,11 +733,21 @@ def run_gitleaks(cwd: Path, env: dict[str, str]) -> int:
         return gitleaks_report_exit(result, report)
 
 
-def main() -> int:
-    """Check the checkout, refs, attributes and patch paths before scanning with the validated policy.
+def final_history_status(cwd: Path, env: dict[str, str], before: tuple[bytes, ...], status: int) -> int:
+    """Recheck ignore paths, grafts and commit refs, and compare the distinct tip sets before accepting the scan.
 
-    Compare the tip snapshots before returning the Gitleaks result.
+    A change reversed before its final check can escape detection.
     """
+    if refuse_gitleaksignore(cwd, env):
+        return 1
+    require_no_grafts(cwd, env)
+    require_commit_refs(cwd, env)
+    require_unchanged_history_tips(cwd, env, before)
+    return status
+
+
+def main() -> int:
+    """Preflight the checkout, history and policy, then recheck history inputs after Gitleaks returns."""
     # The comprehension examines at most len(os.environ) inherited entries.
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_NO_REPLACE_OBJECTS="1")
@@ -696,13 +757,12 @@ def main() -> int:
     try:
         cwd = Path.cwd()
         require_checkout_root(cwd, env)
-        ignore_path = refused_ignore_path(cwd, env)
-        if ignore_path is not None:
-            print(f"::error::Forbidden gitleaks ignore path {ignore_path!r}. Use .gitleaks.toml for exceptions.")
+        if refuse_gitleaksignore(cwd, env):
             return 1
         if shallow_repository(cwd, env):
             print("::error::Secret history scan requires a full clone. This is a shallow clone.")
             return 1
+        require_no_grafts(cwd, env)
         require_commit_refs(cwd, env)
         before = history_tips(cwd, env)
         if refuse_history_attributes(cwd, env):
@@ -714,8 +774,7 @@ def main() -> int:
             return 1
         require_patch_paths(cwd, env)
         status = run_gitleaks(cwd, env)
-        require_unchanged_history_tips(cwd, env, before)
-        return status
+        return final_history_status(cwd, env, before, status)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"::error::Secret history scan failed: {error}")
         return 1

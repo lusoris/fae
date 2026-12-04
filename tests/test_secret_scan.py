@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
@@ -60,7 +61,7 @@ class ScanHistoryTests(unittest.TestCase):
             "--ignore-gitleaks-allow", "--report-format", "json", "--report-path", "report.json",
             "--log-opts=--full-history --all --diff-filter=uxdb --no-renames --no-textconv --no-ext-diff "
             "--root --diff-merges=separate --no-color --no-show-signature "
-            "--text --default-prefix --pretty=medium --no-abbrev-commit",
+            "--text --default-prefix --pretty=medium --no-abbrev-commit --date=default",
             ".",
         ])
 
@@ -245,8 +246,12 @@ class ScanHistoryTests(unittest.TestCase):
         """All children use isolated Git configuration, no replacements, and the C locale without LANGUAGE."""
         tip = b"1" * 40
         attribute_record = tip + b"\0\n:000000 100644 " + b"0" * 40 + b" " + b"2" * 40 + b" A\0.gitattributes\0"
-        outputs = (os.fsencode(Path.cwd()) + b"\n", b"", b"false\n", b"refs/heads/main\n", b"commit\ncommit\n",
-                   tip + b"\n", b"7\n", b"* text\n", b"", b"", tip + b"\n")
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        graft_path = os.fsencode(Path(temporary.name) / "grafts") + b"\n"
+        refs, types, snapshot = b"refs/heads/main\n", b"commit\ncommit\n", tip + b"\n"
+        outputs = (os.fsencode(Path.cwd()) + b"\n", b"", b"false\n", graft_path, refs, types, snapshot,
+                   b"7\n", b"* text\n", b"", b"", b"", graft_path, refs, types, snapshot)
         pending = iter(outputs)
         attribute_child = mock.Mock(stdout=io.BytesIO(attribute_record), wait=mock.Mock(return_value=0),
                                     poll=mock.Mock(return_value=0))
@@ -267,7 +272,7 @@ class ScanHistoryTests(unittest.TestCase):
             self.assertEqual(scan_history.main(), 0)
         self.assertEqual(run.call_count, len(outputs))
         self.assertEqual(started.call_count, 2)
-        # The loop checks eleven completed children, including both snapshots, and two streamed walks.
+        # The loop checks sixteen completed children, including both sets of history checks, and two streamed walks.
         for call in [*run.call_args_list, *started.call_args_list]:
             env = call.kwargs["env"]
             # The comprehension examines at most len(env) entries.
@@ -277,8 +282,8 @@ class ScanHistoryTests(unittest.TestCase):
             })
             self.assertEqual(env.get("LC_ALL"), "C", call.args[0])
             self.assertNotIn("LANGUAGE", env, call.args[0])
-        replay, scan, final_snapshot = run.call_args_list[-3:]
-        self.assertEqual(run.call_args_list[5], final_snapshot)
+        replay, scan = run.call_args_list[9:11]
+        self.assertEqual(run.call_args_list[6], run.call_args_list[-1])
         self.assertEqual(replay.args[0][:4], ["git", "log", "-p", "-U0"])
         self.assertEqual(scan.args[0][-2], "--log-opts=" + " ".join(replay.args[0][4:]))
         self.assertIs(replay.kwargs["check"], True)
@@ -290,6 +295,19 @@ class ScanHistoryTests(unittest.TestCase):
         with mock.patch.object(scan_history, "bounded_git_history", return_value=b"notes.txt"):
             with self.assertRaisesRegex(ValueError, "Git patch path history is not NUL-terminated"):
                 scan_history.require_patch_paths(Path.cwd(), {})
+
+    def test_history_tips_require_a_nonempty_newline_terminated_listing(self) -> None:
+        """A successful Git process must emit at least one tip and terminate the last record."""
+        tip = b"1" * 40
+        result = subprocess.CompletedProcess(["git"], 0, tip + b"\n", b"")
+        with mock.patch.object(scan_history.subprocess, "run", return_value=result):
+            self.assertEqual(scan_history.history_tips(Path.cwd(), {}), (tip,))
+            # The loop checks the empty listing and one unterminated record.
+            for listing in (b"", tip):
+                with self.subTest(listing=listing):
+                    result.stdout = listing
+                    with self.assertRaisesRegex(ValueError, "unexpected Git history tip record"):
+                        scan_history.history_tips(Path.cwd(), {})
 
     def test_policy_refuses_inode_changed_between_stat_and_open(self) -> None:
         """A different regular file opened after lstat is refused before its contents are read."""
@@ -483,11 +501,38 @@ class ScanHistoryReplayTests(unittest.TestCase):
         self.git("config", "--local", "log.abbrevCommit", "true")
         self.assert_reported_finding("github-pat", path, self.head())
 
+    def test_report_keeps_commit_with_relative_or_human_log_date(self) -> None:
+        """Relative and human local date settings leave the finding's full commit ID intact."""
+        path = "notes.txt"
+        self.commit_planted_value(path)
+        # The loop checks the two local date formats that go-gitdiff 0.9.1 cannot parse.
+        for date_format in ("relative", "human"):
+            with self.subTest(date_format=date_format):
+                self.git("config", "--local", "log.date", date_format)
+                self.assert_reported_finding("github-pat", path, self.head())
+
+    def test_report_keeps_utc_commit_with_relative_log_date(self) -> None:
+        """A commit with UTC author and committer dates retains its ID under log.date=relative."""
+        path = "notes.txt"
+        date = "2026-01-02T03:04:05 +0000"
+        with mock.patch.dict(self.env, {"GIT_AUTHOR_DATE": date, "GIT_COMMITTER_DATE": date}):
+            self.commit_planted_value(path)
+        self.git("config", "--local", "log.date", "relative")
+        self.assert_reported_finding("github-pat", path, self.head())
+
     def test_stated_limit_commit_messages_are_not_scanned(self) -> None:
         """A token present only in a commit message produces no finding and the scan exits zero."""
         self.write("README.md", "Clean history.\n")
         self.git("add", "--", "README.md")
         self.git("commit", "-m", "Add README", "-m", self.planted_pat())
+        result = self.run_script()
+        self.assert_exit(result, 0)
+        self.assertIn("no leaks found", result.stderr)
+
+    def test_stated_limit_annotated_tag_messages_are_not_scanned(self) -> None:
+        """A token present only in an annotated tag message produces no finding and exit zero."""
+        self.commit("README.md", "Clean history.\n")
+        self.git("tag", "-a", "-m", self.planted_pat(), "fixture")
         result = self.run_script()
         self.assert_exit(result, 0)
         self.assertIn("no leaks found", result.stderr)
@@ -605,6 +650,18 @@ class ScanHistoryReplayTests(unittest.TestCase):
         self.assert_exit(self.old_scan(), 0)
         self.assert_ignore_refused(".gitleaksignore")
 
+    def test_scan_refuses_root_ignore_created_during_gitleaks(self) -> None:
+        """Refuse a root ignore file containing the finding fingerprint after either Gitleaks exit."""
+        fingerprint = self.planted_fingerprint()
+        diagnostic = "::error::Forbidden gitleaks ignore path '.gitleaksignore'. Use .gitleaks.toml for exceptions.\n"
+        # The loop checks both clean and finding results, with and without the late ignore file.
+        for status in (0, 1):
+            with self.subTest(status=status):
+                self.assertEqual(self.scan_during_gitleaks(status=status), (status, ""))
+                written = self.scan_during_gitleaks(lambda: self.write(".gitleaksignore", fingerprint), status=status)
+                (self.repo / ".gitleaksignore").unlink()
+                self.assertEqual(written, (1, diagnostic))
+
     def test_script_refuses_nested_tracked_ignore_file(self) -> None:
         """The script refuses a tracked nested ignore file."""
         name = "sub/.gitleaksignore"
@@ -641,8 +698,8 @@ class ScanHistoryReplayTests(unittest.TestCase):
         self.env["PATH"] = os.pathsep.join((str(self.repo / "bin"), self.env.get("PATH", os.defpath)))
         return marker
 
-    def assert_policy_refused(self, policy: str, expected: str) -> None:
-        """Require one policy diagnostic and prove that the Gitleaks stub never starts."""
+    def assert_policy_refused(self, policy: str, expected: str) -> subprocess.CompletedProcess[str]:
+        """Require one policy diagnostic before the Gitleaks stub starts and return the captured result."""
         self.commit("README.md", "Clean history.\n")
         self.write(".gitleaks.toml", policy)
         marker = self.install_fake_gitleaks(report=b"[]\n")
@@ -652,6 +709,7 @@ class ScanHistoryReplayTests(unittest.TestCase):
         self.assertEqual(len(result.stdout.splitlines()), 1)
         self.assertTrue(result.stdout.startswith("::error::.gitleaks.toml policy refused:"))
         self.assertIn(expected, result.stdout)
+        return result
 
     def test_script_refuses_policy_without_default_rules(self) -> None:
         """A policy that omits useDefault is refused before Gitleaks starts."""
@@ -672,8 +730,16 @@ class ScanHistoryReplayTests(unittest.TestCase):
         self.assert_policy_refused(policy, "allowlists[0].description: expired on 2000-01-04")
 
     def test_script_refuses_invalid_toml_policy(self) -> None:
-        """Invalid TOML produces one policy diagnostic before Gitleaks starts."""
-        self.assert_policy_refused("[extend", "Expected ']'")
+        """An unterminated TOML table reports an unknown position before Gitleaks starts."""
+        self.assert_policy_refused("[extend", "policy is not valid TOML (position unknown)")
+
+    def test_script_refuses_duplicate_toml_table_without_echoing_name(self) -> None:
+        """A duplicate table reports its line and column without exposing the table name."""
+        sentinel = "PRIVATE_SENTINEL"
+        result = self.assert_policy_refused(f"[{sentinel}]\n[{sentinel}]\n",
+                                            "policy is not valid TOML (line 2, column 18)")
+        self.assertNotIn(sentinel, result.stdout)
+        self.assertNotIn(sentinel, result.stderr)
 
     def test_script_refuses_policy_symlink(self) -> None:
         """A symlink to a valid policy outside the checkout is refused as a non-regular file."""
@@ -801,13 +867,13 @@ class ScanHistoryReplayTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "history tip snapshot exceeds the limit \\(2\\)"):
                 scan_history.history_tips(self.repo, self.env)
 
-    def scan_with_ref_change(self, *git_args: str) -> tuple[int, str]:
-        """Run the scan with a clean Gitleaks result after an optional Git command in the fixture."""
+    def scan_during_gitleaks(self, change: Callable[[], object] | None = None, *, status: int = 0) -> tuple[int, str]:
+        """Return the scanner's status and stdout after an optional mutation and a staged Gitleaks exit."""
         def finish(_cwd: Path, _env: dict[str, str]) -> int:
-            """Apply the optional Git command while Gitleaks is running, then return success."""
-            if git_args:
-                self.git(*git_args)
-            return 0
+            """Apply the optional fixture mutation before returning the staged Gitleaks exit."""
+            if change is not None:
+                change()
+            return status
 
         output = io.StringIO()
         runner = mock.Mock(side_effect=finish)
@@ -823,16 +889,33 @@ class ScanHistoryReplayTests(unittest.TestCase):
     def test_scan_refuses_ref_advance_with_unchanged_tip_count(self) -> None:
         """A clean scan passes with stable refs and fails when the only tip advances."""
         self.commit("README.md", "Clean history.\n")
-        self.assertEqual(self.scan_with_ref_change(), (0, ""))
+        self.assertEqual(self.scan_during_gitleaks(), (0, ""))
         self.assertEqual(
-            self.scan_with_ref_change("commit", "--allow-empty", "-m", "Advance main during scan"),
+            self.scan_during_gitleaks(lambda: self.git("commit", "--allow-empty", "-m", "Advance main during scan")),
             (1, "::error::Secret history scan failed: history tips changed during scan (1 added, 1 removed)\n"),
         )
 
     def test_scan_accepts_ref_added_at_existing_tip(self) -> None:
-        """Adding another branch at the current tip leaves the snapshot unchanged."""
+        """Adding a lightweight tag at the current tip passes within the ref limit."""
         self.commit("README.md", "Clean history.\n")
-        self.assertEqual(self.scan_with_ref_change("branch", "alias"), (0, ""))
+        self.assertEqual(self.scan_during_gitleaks(lambda: self.git("tag", "alias")), (0, ""))
+
+    def test_scan_refuses_blob_tag_added_during_gitleaks(self) -> None:
+        """A late lightweight tag on a blob is refused even when the commit tips are unchanged."""
+        self.commit("README.md", "Clean history.\n")
+        self.assertEqual(
+            self.scan_during_gitleaks(lambda: self.git("tag", "blob", "HEAD:README.md")),
+            (1, "::error::Secret history scan failed: ref 'refs/tags/blob' does not peel to a commit\n"),
+        )
+
+    def test_scan_refuses_ref_limit_crossed_during_gitleaks(self) -> None:
+        """A late alias is refused when it brings the ref count over the bound including HEAD."""
+        self.commit("README.md", "Clean history.\n")
+        with mock.patch.object(scan_history, "MAX_HISTORY_REFS", 2):
+            self.assertEqual(
+                self.scan_during_gitleaks(lambda: self.git("tag", "alias")),
+                (1, "::error::Secret history scan failed: history exceeds the ref limit (2 including HEAD)\n"),
+            )
 
     def test_scan_refuses_deleting_last_ref_at_reachable_tip(self) -> None:
         """Removing the last ref at an ancestor changes the tip set even while HEAD can reach it."""
@@ -840,9 +923,9 @@ class ScanHistoryReplayTests(unittest.TestCase):
         self.git("branch", "older")
         self.git("branch", "older-alias")
         self.commit("README.md", "Second commit.\n")
-        self.assertEqual(self.scan_with_ref_change("branch", "-d", "older-alias"), (0, ""))
+        self.assertEqual(self.scan_during_gitleaks(lambda: self.git("branch", "-d", "older-alias")), (0, ""))
         self.assertEqual(
-            self.scan_with_ref_change("branch", "-d", "older"),
+            self.scan_during_gitleaks(lambda: self.git("branch", "-d", "older")),
             (1, "::error::Secret history scan failed: history tips changed during scan (0 added, 1 removed)\n"),
         )
 
@@ -997,6 +1080,52 @@ class ScanHistoryReplayTests(unittest.TestCase):
         self.git("replace", original, replacement)
         self.assert_exit(self.fixed_scan(), 0)
         self.assert_detected(self.run_script())
+
+    def assert_grafts_refused(self) -> None:
+        """Require one graft-path diagnostic and no Gitleaks output."""
+        result = self.run_script()
+        self.assert_exit(result, 1)
+        self.assertEqual(result.stdout, "::error::Secret history scan failed: Git grafts path info/grafts exists\n")
+        self.assertEqual(result.stderr, "")
+
+    def test_script_refuses_grafts_with_deprecation_advice_disabled(self) -> None:
+        """A graft that cuts off a planted ancestor is refused even when Git prints no advice."""
+        self.commit_planted_value()
+        self.git("rm", "settings.txt")
+        self.git("commit", "-m", "Remove fixture file")
+        self.git("config", "--local", "advice.graftFileDeprecated", "false")
+        self.assert_detected(self.run_script())
+        self.write(".git/info/grafts", self.head() + "\n")
+        self.assert_grafts_refused()
+
+    def test_script_refuses_empty_grafts(self) -> None:
+        """An empty graft file at the resolved path is refused."""
+        self.commit("README.md", "Clean history.\n")
+        self.write(".git/info/grafts", "")
+        self.assert_grafts_refused()
+
+    def test_script_refuses_grafts_directory(self) -> None:
+        """A directory at the resolved graft path is refused."""
+        self.commit("README.md", "Clean history.\n")
+        (self.repo / ".git/info/grafts").mkdir(parents=True)
+        self.assert_grafts_refused()
+
+    def test_script_refuses_dangling_grafts_symlink(self) -> None:
+        """A dangling symlink at the resolved graft path is refused."""
+        self.commit("README.md", "Clean history.\n")
+        (self.repo / ".git/info").mkdir(exist_ok=True)
+        self.create_symlink(".git/info/grafts", "missing")
+        self.assert_grafts_refused()
+
+    def test_scan_refuses_grafts_created_during_gitleaks(self) -> None:
+        """A graft file left by a clean runner is refused even when the tip set is unchanged."""
+        self.commit("README.md", "Clean history.\n")
+        self.git("config", "--local", "advice.graftFileDeprecated", "false")
+        graft = self.head() + "\n"
+        self.assertEqual(
+            self.scan_during_gitleaks(lambda: self.write(".git/info/grafts", graft)),
+            (1, "::error::Secret history scan failed: Git grafts path info/grafts exists\n"),
+        )
 
     def test_script_refuses_shallow_clone_and_scans_full_clone(self) -> None:
         """A shallow clone drops the planted commit and is refused, while a full clone reports it."""
