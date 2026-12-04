@@ -158,7 +158,7 @@ def tracked_sizes(root: Path, tracked: set[str], git_env: dict[str, str] | None 
     """Read each stage-0 index blob size with replace refs ignored, require a regular working file, and keep the larger size.
 
     Raise ValueError naming the path for a missing object, a non-blob, an unparsable or unterminated record,
-    a record count mismatch, or a non-regular working file.
+    a size with more than 20 digits, a record count mismatch, or a non-regular working file.
     """
     if not tracked:
         return {}
@@ -177,7 +177,7 @@ def tracked_sizes(root: Path, tracked: set[str], git_env: dict[str, str] | None 
     sizes = {}
     # The batch has one record for each of the len(paths) paths.
     for path, record in zip(paths, records):
-        match = re.fullmatch(rb"blob ([0-9]+)", record)
+        match = re.fullmatch(rb"blob ([0-9]{1,20})", record)
         if match is None:
             raise ValueError(f"{path}: expected a Git index blob size")
         blob_size = int(match[1])

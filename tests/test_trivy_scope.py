@@ -425,6 +425,25 @@ class TrivyLiveTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, r"^source\.txt:"):
                     scan.tracked_sizes(self.root, {"source.txt"}, FIXTURE_ENV)
 
+    def test_tracked_sizes_reject_sizes_longer_than_twenty_digits(self) -> None:
+        """The reader names the tracked path when the index size has 21 or 4301 digits."""
+        self.stage({"source.txt": b"1234567890"})
+        # The fixture checks two digit counts above the limit.
+        for digits in (21, 4301):
+            run = subprocess.CompletedProcess("git", 0, b"blob " + b"1" * digits + b"\0")
+            with self.subTest(digits=digits), mock.patch.object(scan.subprocess, "run", return_value=run):
+                with self.assertRaisesRegex(ValueError, r"^source\.txt:"):
+                    scan.tracked_sizes(self.root, {"source.txt"}, FIXTURE_ENV)
+
+    def test_tracked_sizes_accept_twenty_digit_size(self) -> None:
+        """The reader returns the maximum unsigned 64-bit index size for a smaller working file."""
+        self.stage({"source.txt": b"1234567890"})
+        run = subprocess.CompletedProcess("git", 0, b"blob 18446744073709551615\0")
+        with mock.patch.object(scan.subprocess, "run", return_value=run):
+            self.assertEqual(
+                scan.tracked_sizes(self.root, {"source.txt"}, FIXTURE_ENV), {"source.txt": 18446744073709551615},
+            )
+
     def test_tracked_sizes_reject_trailing_bytes_after_complete_record(self) -> None:
         """Reject trailing bytes after a complete record with a ValueError naming the path."""
         self.stage({"source.txt": b"1234567890"})
