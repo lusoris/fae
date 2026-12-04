@@ -15,6 +15,8 @@ of letters, digits, dot, underscore and hyphen. The path and attribute walks eac
 The patch walk uses --default-prefix to fix the path prefixes at a/ and b/, --pretty=medium to fix
 the commit header format, --no-abbrev-commit to keep the full commit ID, and --date=default to override
 log.date with a layout that go-gitdiff 0.9.1 parses.
+The deadline-bound header walk refuses output over 8 MiB or rendered lines over 16,384 bytes so Gitleaks
+does not lose a finding's commit ID to the parser's 64 KiB line limit.
 Before and after the scan, the scanner refuses excess refs and any of the checkout's named refs or HEAD
 that does not peel to a commit. A new ref at an existing commit tip passes within the ref limit.
 It refuses Git diagnostics, empty or unterminated tip listings, excess tips, and malformed tip IDs in
@@ -31,6 +33,8 @@ Invalid TOML diagnostics give only a line and column when present at the end of 
 or report an unknown position. They omit the parser's fault text and policy content.
 The scanner refuses Gitleaks errors and missing or invalid JSON reports. Exit 0 requires the pinned empty
 array followed by a newline, and exit 1 requires a non-empty JSON list.
+It relays Gitleaks' commit count, byte count and duration, no-leaks summary, and leak count, and withholds
+and counts every other Gitleaks output line.
 Gitleaks scans added patch lines. Commit messages and annotated tag messages are outside the scan.
 The scan excludes commits reached through submodule gitlinks and files inside archives.
 
@@ -65,6 +69,7 @@ English alphabet in order (config/gitleaks.toml:51–69).
 """
 
 import datetime
+import io
 import json
 import os
 import re
@@ -101,13 +106,37 @@ LOG_OPTS = (*HISTORY_OPTS, "--text", "--default-prefix", "--pretty=medium", "--n
 SCAN_TIMEOUT_S = 120
 CHILD_REAP_TIMEOUT_S = 5
 MAX_HISTORY_REFS = 16_384
+# go-gitdiff 0.9.1 uses bufio.Scanner's 64 KiB limit in gitdiff/patch_header.go:239 and
+# discards the header parse error in gitdiff/parser.go:45, leaving findings without a commit ID.
+MAX_HEADER_LINE_BYTES = 16_384
 # Gitleaks 8.30.1 writes this exact JSON report when a scan exits successfully without findings.
 EMPTY_GITLEAKS_REPORT = b"[]\n"
 # Gitleaks 8.30.1 can prefix the level with a clock time and colour both fields.
+GITLEAKS_CLOCK = rb"(?:(?:\x1b\[90m)?[0-9]{1,2}:[0-9]{2}(?:AM|PM)(?:\x1b\[0m)? )?"
 GITLEAKS_ERROR_LINE = re.compile(
-    rb"(?m)^(?:(?:\x1b\[90m)?[0-9]{1,2}:[0-9]{2}(?:AM|PM)(?:\x1b\[0m)? )?"
-    rb"(?:ERR|\x1b\[31mERR\x1b\[0m)(?=[ \t\r]|$)"
+    rb"(?m)^" + GITLEAKS_CLOCK + rb"(?:ERR|\x1b\[31mERR\x1b\[0m)(?=[ \t\r]|$)"
 )
+GITLEAKS_SUMMARY_PREFIX = re.compile(
+    GITLEAKS_CLOCK + rb"(?:(?P<info>INF|\x1b\[32mINF\x1b\[0m)|WRN|\x1b\[33mWRN\x1b\[0m) "
+)
+# bytesConvert omits the unit at zero and the fractional part when it rounds to .00.
+GITLEAKS_SIZE_FRACTION = rb"(?:\.(?:0[1-9]|[1-9][0-9]))?"
+GITLEAKS_SUMMARY_SIZE = (
+    rb"(?:0|[1-9][0-9]{0,2} bytes|(?:[1-9][0-9]{0,2}" + GITLEAKS_SIZE_FRACTION + rb"|1000) [KM]B|"
+    rb"[1-9][0-9]{0,10}" + GITLEAKS_SIZE_FRACTION + rb" GB)"
+)
+# FormatDuration rounds to at most two fractional digits per unit, then Go omits trailing zeros.
+GITLEAKS_SUMMARY_DURATION = (
+    rb"(?:[1-9][0-9]{0,2}ns|[1-9][0-9]{0,2}(?:\.[0-9]?[1-9])?(?:\xc2\xb5s|ms)|"
+    rb"0s|(?:[1-5][0-9]|[1-9])(?:\.[0-9]?[1-9])?s|"
+    rb"(?:[1-9][0-9]{0,6}h(?:[1-5][0-9]|[0-9])|[1-5][0-9]|[1-9])m"
+    rb"(?:[1-5][0-9]|[0-9])(?:\.[0-9]?[1-9])?s)"
+)
+GITLEAKS_INFO_SUMMARY = re.compile(
+    rb"(?:[0-9]+ commits scanned\.|no leaks found|scanned ~[0-9]+ bytes \("
+    + GITLEAKS_SUMMARY_SIZE + rb"\) in " + GITLEAKS_SUMMARY_DURATION + rb")"
+)
+GITLEAKS_WARNING_SUMMARY = re.compile(rb"leaks found: [0-9]+")
 ATTRIBUTE_PATHSPEC = ":(top,glob)**/.gitattributes"
 MAX_ATTRIBUTE_FIELDS = 12_288
 MAX_HISTORY_OUTPUT_BYTES = 8 * 1024 * 1024
@@ -117,6 +146,7 @@ MAX_ATTRIBUTE_BLOBS = 256
 MAX_ATTRIBUTE_BYTES = 65_536
 MAX_ATTRIBUTE_LINES = 1_024
 OBJECT_ID = rb"[0-9a-f]{40}(?:[0-9a-f]{24})?"
+HEADER_COMMIT_ID = re.compile(rb"commit (" + OBJECT_ID + rb")(?= |$)")
 ATTRIBUTE_DIFF = re.compile(rb"\n?:[0-7]{6} ([0-7]{6}) " + OBJECT_ID + rb" (" + OBJECT_ID + rb") [AMT]")
 ATTRIBUTE_WHITESPACE = re.compile(r"[ \t\r]+")
 BARE_ATTRIBUTES = frozenset({"text", "binary", "diff", "merge", "export-ignore"})
@@ -634,6 +664,21 @@ def verify_git_history(cwd: Path, env: dict[str, str]) -> None:
     )
 
 
+def require_commit_headers(cwd: Path, env: dict[str, str]) -> None:
+    """Refuse oversized rendered header lines after the bounded walk, naming only a validated commit ID."""
+    args = ["git", "log", *LOG_OPTS, "--no-patch"]
+    headers = bounded_git_history(args, cwd, env, "commit header history")
+    commit = None
+    # Each line consumes at least one byte, so the loop visits at most MAX_HISTORY_OUTPUT_BYTES lines.
+    for raw in io.BytesIO(headers):
+        line = raw.removesuffix(b"\n")
+        if line.startswith(b"commit "):
+            commit = HEADER_COMMIT_ID.match(line)
+        if len(line) > MAX_HEADER_LINE_BYTES:
+            location = f" in commit {commit[1].decode('ascii')}" if commit else ""
+            raise ValueError(f"Git commit header line exceeds {MAX_HEADER_LINE_BYTES} bytes{location}.")
+
+
 def require_patch_paths(cwd: Path, env: dict[str, str]) -> None:
     """Refuse patch paths outside the ASCII segment allow-list or an unterminated Git path list."""
     args = ["git", "log", *HISTORY_OPTS, "--format=", "--name-only", "-z"]
@@ -688,10 +733,36 @@ def reject_non_json_number(value: str) -> None:
     raise ValueError(f"invalid JSON number {value}")
 
 
+def is_gitleaks_summary(line: bytes) -> bool:
+    """Match only the four pinned summaries with their optional clock, level colour and message bolding."""
+    prefix = GITLEAKS_SUMMARY_PREFIX.match(line)
+    if prefix is None:
+        return False
+    message = line[prefix.end():]
+    if message.startswith(b"\x1b[1m") and message.endswith(b"\x1b[0m"):
+        message = message[4:-4]
+    summary = GITLEAKS_INFO_SUMMARY if prefix["info"] else GITLEAKS_WARNING_SUMMARY
+    return summary.fullmatch(message) is not None
+
+
+def relay_gitleaks_summaries(result: subprocess.CompletedProcess[bytes]) -> None:
+    """Relay summaries on their original streams and print one combined count of withheld lines if any."""
+    withheld = 0
+    # The loop visits the two captured streams.
+    for stream, target in ((result.stdout, sys.stdout), (result.stderr, sys.stderr)):
+        # LF delimits log records, so the loop visits at most len(stream) lines.
+        for line in io.BytesIO(stream):
+            if is_gitleaks_summary(line.removesuffix(b"\r\n").removesuffix(b"\n")):
+                target.buffer.write(line if line.endswith(b"\n") else line + b"\n")
+            else:
+                withheld += 1
+    if withheld:
+        print(f"Gitleaks output lines withheld: {withheld}.")
+
+
 def gitleaks_report_exit(result: subprocess.CompletedProcess[bytes], path: Path) -> int:
-    """Relay Gitleaks logs and refuse errors, unsupported exits, and reports inconsistent with the exit."""
-    sys.stdout.buffer.write(result.stdout)
-    sys.stderr.buffer.write(result.stderr)
+    """Relay only Gitleaks summaries and refuse raw error logs, unsupported exits and inconsistent reports."""
+    relay_gitleaks_summaries(result)
     if GITLEAKS_ERROR_LINE.search(result.stdout) or GITLEAKS_ERROR_LINE.search(result.stderr):
         print("::error::Gitleaks logged an error while scanning history.")
         return 1
@@ -700,8 +771,8 @@ def gitleaks_report_exit(result: subprocess.CompletedProcess[bytes], path: Path)
         return 1
     try:
         raw = path.read_bytes()
-    except OSError as error:
-        print(f"::error::Gitleaks JSON report is missing or unreadable: {error}")
+    except OSError:
+        print("::error::Gitleaks wrote no readable JSON report.")
         return 1
     try:
         findings = json.loads(raw, parse_constant=reject_non_json_number)
@@ -786,6 +857,7 @@ def main() -> int:
         before = history_tips(cwd, env)
         if refuse_history_attributes(cwd, env):
             return 1
+        require_commit_headers(cwd, env)
         try:
             verify_git_history(cwd, env)
         except (OSError, subprocess.SubprocessError) as error:
