@@ -3234,14 +3234,107 @@ class AITypicalWording(unittest.TestCase):
             with self.subTest(prose=prose):
                 self.assertEqual(body_findings(make_body(description=prose)), expected)
 
+    def test_comment_block_tail_uses_deletion_views(self) -> None:
+        """Check only the closing line's tail, including wording split there by inline syntax."""
+        cases = (
+            ("<!-- lead -->A piv<!-- note -->otal change.", [self.finding("pivotal", 8)]),
+            ("<!-- lead -->_deep_ dive", [self.finding("deep dive", 8)]),
+            ("<!-- pivotal -->", []),
+            ("<!-- lead -->A pivotal change.", [self.finding("pivotal", 8)]),
+            ("<!-- lead\n-->piv<!-- note -->otal", [self.finding("pivotal", 9)]),
+            ("<!-- lead -->piv*\n*otal", []),
+        )
+        # Bound: six block-comment fixtures.
+        for prose, expected in cases:
+            with self.subTest(prose=prose):
+                body = make_body(description=f"Plain prose.\n\n{prose}")
+                self.assertEqual(body_findings(body), expected)
+
+    def test_inline_comment_readings_cover_each_others_gaps(self) -> None:
+        """Join where a destination backtick or a comment opener in code skews one reading."""
+        cases = (
+            ("[r](a`b) piv<!--n-->otal `x`", [self.finding("pivotal")]),
+            ("piv<!-->otal", [self.finding("pivotal")]),
+            ("piv<!--->otal", [self.finding("pivotal")]),
+            ("piv<!-- <!-- x -->otal", [self.finding("pivotal")]),
+            ("`<!--` piv<!-- x -->otal", [self.finding("pivotal")]),
+            ("piv<!-- x", []),
+        )
+        # Bound: six comment-reading fixtures.
+        for prose, expected in cases:
+            with self.subTest(prose=prose):
+                findings = body_findings(make_body(description=prose))
+                # At most len(findings), including R0's separate short-comment diagnostics.
+                wording = [item for item in findings if item.startswith("AI-typical wording ")]
+                self.assertEqual(wording, expected)
+
+    def test_delimiter_deletion_keeps_word_and_block_boundaries(self) -> None:
+        """Join split entries within a paragraph and report each source start once."""
+        cases = (
+            ("_deep_ dive", [self.finding("deep dive")]),
+            ("deep _dive_", [self.finding("deep dive")]),
+            ("*deep* dive", [self.finding("deep dive")]),
+            ("**deep** dive", [self.finding("deep dive")]),
+            ("~~deep~~ dive", [self.finding("deep dive")]),
+            ("_deep_\ndive", [self.finding("deep dive")]),
+            ("piv**otal**", [self.finding("pivotal")]),
+            ("piv*ot*al", [self.finding("pivotal")]),
+            ("piv_otal", [self.finding("pivotal")]),
+            ("**pivotal**", [self.finding("pivotal")]),
+            ("_pivotal_", [self.finding("pivotal")]),
+            ("piv<!-- n -->_otal**change", [self.finding("pivotal")]),
+            ("ﬃ piv<!-- n -->_otal_, crucial.", [self.finding("pivotal"), self.finding("crucial")]),
+            ("piv<!-- n\n-->**otal**", [self.finding("pivotal")]),
+            ("deep**dive**", []),
+            ("piv*\n\n*otal", []),
+            ("is_pivotal_flag", []),
+            ("_pivotal_flag", []),
+            ("snake_pivotal_", []),
+            ("pivotal_2", []),
+        )
+        # Bound: twenty delimiter and boundary fixtures.
+        for prose, expected in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), expected)
+
+    def test_exclamation_entries_skip_only_the_right_boundary(self) -> None:
+        """Require the exclamation mark and a left boundary even before an identifier suffix."""
+        cases = (
+            ("Certainly!_id", [self.finding("Certainly!")]),
+            ("NotCertainly!_id", []),
+            ("Certainly_id", []),
+        )
+        # Bound: three exclamation-entry fixtures.
+        for prose, expected in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), expected)
+
+    def test_repeated_description_scans_only_first_section(self) -> None:
+        """Retain the R1 heading diagnostic and limit R5 to the first Description."""
+        cases = (
+            ("Pivotal change.", [self.finding("pivotal")]),
+            ("Ordinary change.", []),
+        )
+        # Bound: two first-section fixtures.
+        for prose, expected in cases:
+            with self.subTest(prose=prose):
+                body = make_body(description=prose, between="## Description\n\nCrucial change.")
+                self.assertEqual(body_findings(body), ["heading ## Description is repeated", *expected])
+
     def test_source_word_splits_are_preserved(self) -> None:
-        """Keep punctuation, escapes and character references in the text used for matching."""
-        cases = ("pi*vot*al", "pi~~vot~~al", r"pi\*vot\*al", "piv&#111;tal", "piv&amp;otal")
-        # Bound by the five interrupted-word fixtures.
-        for prose in cases:
+        """Join delimiter splits while preserving backslashes and character references."""
+        cases = (
+            ("pi*vot*al", [self.finding("pivotal")]),
+            ("pi~~vot~~al", [self.finding("pivotal")]),
+            (r"pi\*vot\*al", []),
+            ("piv&#111;tal", []),
+            ("piv&amp;otal", []),
+        )
+        # Bound: five interrupted-word fixtures.
+        for prose, expected in cases:
             with self.subTest(prose=prose):
                 body = make_body(description=f"{prose} Crucial.")
-                self.assertEqual(body_findings(body), [self.finding("crucial")])
+                self.assertEqual(body_findings(body), [*expected, self.finding("crucial")])
 
     def test_malformed_link_destination_is_visible(self) -> None:
         """Check text after a bracket when no valid inline link closes."""

@@ -151,37 +151,43 @@ Body findings exit with code `1`:
     link, image, and footnote opens with an unescaped `[`, which the entry
     refuses.
 - R5 reports each listed AI-typical word or phrase at its starting body line
-  in `## Description` and `## Pre-Merge Verification Checklist`. Each section
-  ends at the next top-level `## ` heading, so appended sections such as
-  `## Summary by Sourcery` fall outside the check. R5 skips fenced and
-  indented code blocks, HTML comment blocks through the first `-->` on the
-  closing line, and the matched template stem of each checklist entry.
-  For a wrapped stem it masks all source on each stem line before the last
-  and stops at the stem's end on the final line.
-  It reads the rest as Markdown source, including text after that `-->`, code
-  spans, link and image destinations, titles, autolinks, raw inline HTML tags
-  and inline comments. A second pass also finds words and phrases joined by
-  deleting inline comments recorded by R0 within the paragraph, including
-  line breaks inside them. Both passes use the same stem mask. R5 reports
-  the same entry at the same source position once. Backslash escapes stay
-  literal. A Markdown syntax refusal stops the check before R5. This
-  fail-closed scan can report a word that a renderer hides. Issue #38 tracks
-  reading inline Markdown with a pinned parser. Emphasis or strikethrough
-  delimiters inside a word and character references such as `&#111;` and
-  `&amp;` stay literal, so a listed word split by any of these forms goes
-  unreported.
+  in the first `## Description` and the first
+  `## Pre-Merge Verification Checklist`. Each section ends at the next
+  top-level `## ` heading recognised by R0 or the end of the body, so
+  appended sections such as `## Summary by Sourcery` fall outside the check.
+  R5 skips fenced and indented code blocks, HTML comment blocks through the
+  first `-->` on the closing line, and the matched template stem of each
+  checklist entry. For a wrapped stem it masks all source on each stem line
+  before the last and stops at the stem's end on the final line.
+  The raw pass reads the remaining Markdown source, including the text after
+  that `-->` on the same line, code spans, link and image destinations,
+  titles, autolinks, raw inline HTML tags and inline comments. Three deletion
+  views of the same stem-masked source remove every `*`, `_` and `~`.
+  One keeps all inline comments, one removes the R0 comment ranges and line
+  breaks inside them, and one scans left to right for `<!-->`, `<!--->` or
+  `<!--` through the first later `-->`, regardless of surrounding markup.
+  Each view match must pass word boundaries on either the
+  view or the source. R5 reports the same entry at the same source start once
+  across all passes. Matches stay within a paragraph, heading or comment-block
+  tail. Backslashes stay literal. This scan can report wording a renderer
+  hides or splits with literal delimiters. A Markdown syntax refusal stops
+  the check before R5.
+  Issue #38 tracks reading inline Markdown with a pinned parser. Until then,
+  R5 cannot join a listed word or phrase across other inline syntax, including
+  code-span backticks, link or image brackets and destinations, autolinks,
+  raw HTML tags and character references such as `&#111;` or `&amp;`.
   Matches use Unicode case folding. ASCII letters and digits are word
-  characters. A touching run of underscores permits a boundary at a
-  paragraph edge or when the character beyond the run is neither an ASCII
-  letter nor a digit.
-  Phrase words can be separated by spaces, tabs or one line break within a
-  paragraph. A blank line ends the paragraph. The listed contraction accepts
-  straight or curly apostrophes, and phrases listed with `!` require it. The
-  fixed list contains 35 word forms and seven phrases drawn from Wikipedia's
-  *Signs of AI writing*, revision 1389425302, sections *High density of AI
-  vocabulary words* and *Collaborative communication*. Findings are in body
-  order by line, then position on the line. For `vibrant, crucial` on line 9,
-  the first diagnostic is
+  characters. A touching run of underscores permits a boundary at a text
+  edge or when the character beyond the run is neither an ASCII letter nor
+  a digit. Spaces, tabs or one line break can separate phrase words.
+  The listed contraction accepts straight or curly apostrophes, and phrases
+  listed with `!` require it. Entries ending in `!` have only a left boundary
+  check, so `Certainly!_id` is reported. The fixed list contains 35 word forms
+  and seven phrases drawn from Wikipedia's *Signs of AI writing*, revision
+  1389425302, sections *High density of AI vocabulary words* and
+  *Collaborative communication*. Findings are in body order by line, then
+  position on the line. For `vibrant, crucial` on line 9, the first diagnostic
+  is
 
   ```text
   pr-body: AI-typical wording 'vibrant' at line 9 (Wikipedia: Signs of AI writing, revision 1389425302); rephrase in plain words

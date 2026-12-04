@@ -32,29 +32,35 @@ checklist entry for unescaped markup or alnum-joined code spans or autolinks
 and for stale commit tokens while requiring every ticked entry to
 name a 7-to-40 hex prefix (case-folded to lowercase, alphanumeric-bounded) of
 the 40-hex head commit (R4). R5 reports each listed AI-typical word or phrase
-at its starting body line, in source order. It reads Description and
-Pre-Merge Verification Checklist up to each section's next top-level `## `
-heading. It skips fenced and indented code blocks, HTML comment blocks
-through the first `-->` on the closing line, and matched checklist stems.
+at its starting body line, in source order. It reads the first Description
+and the first Pre-Merge Verification Checklist up to the next top-level
+`## ` heading recognised by R0 or the end of the body. It skips fenced and
+indented code blocks, HTML comment blocks through the first `-->` on the
+closing line, and matched checklist stems.
 For a wrapped stem it masks all source on each stem line before the last and
 stops at the stem's end on the final line.
-It reads the rest as Markdown source, including text after that `-->`, code
-spans, link and image destinations, titles, autolinks, raw inline HTML tags
-and inline comments. A second pass also finds words and phrases joined by
-deleting inline comments recorded by R0 within the paragraph, including
-line breaks inside them. Both passes use the same stem mask. R5 reports
-the same entry at the same source position once. Escapes stay literal.
-This can report words a renderer hides. A Markdown syntax refusal stops
-the check before R5.
-Emphasis and strikethrough delimiters and encoded character references
-split words, so a listed word written with any of these interruptions goes
-unreported. Matches use Unicode case folding. ASCII letters and digits are
-word characters. A touching run of underscores permits a boundary at a
-paragraph edge or when the character beyond the run is neither an ASCII
-letter nor a digit.
-Spaces, tabs or one line break within a paragraph can separate phrase words.
+The raw pass reads the remaining Markdown source, including the text after
+that `-->` on the same line, code spans, link and image destinations, titles,
+autolinks, raw inline HTML tags and inline comments. Three deletion views of
+the same stem-masked source remove every `*`, `_` and `~`. One keeps all
+inline comments, one removes the R0 comment ranges and line breaks inside
+them, and one scans left to right for `<!-->`, `<!--->` or `<!--` through
+the first later `-->`, regardless of surrounding markup.
+Each view match must pass word boundaries on either the view or the source.
+R5 reports the same entry at the same source start once across all passes.
+Matches stay within a paragraph, heading or comment-block tail. Backslashes
+stay literal. This scan can report wording a renderer hides or splits with
+literal delimiters. A Markdown syntax refusal stops the check before R5.
+Until issue #38, R5 cannot join a listed word or phrase across other inline
+syntax, including code-span backticks, link or image brackets and destinations,
+autolinks, raw HTML tags and character references such as `&#111;` or `&amp;`.
+Matches use Unicode case folding. ASCII letters and digits are word
+characters. A touching run of underscores permits a boundary at a text edge
+or when the character beyond the run is neither an ASCII letter nor a digit.
+Spaces, tabs or one line break can separate phrase words.
 The listed contraction accepts straight and curly apostrophes, and listed
-`!` marks are required.
+`!` marks are required. Entries ending in `!` have only a left boundary check,
+so `Certainly!_id` is reported.
 """
 
 from __future__ import annotations
@@ -67,6 +73,7 @@ import re
 import string
 import sys
 from bisect import bisect_right
+from collections.abc import Iterator
 from typing import NamedTuple, NoReturn
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -170,7 +177,7 @@ AI_TYPICAL_PHRASES = (
     "You're absolutely right", "is there anything else", "let me know",
 )
 PHRASE_SEPARATOR = r"(?:[ \t]*\n[ \t]*|[ \t]+)"
-# Compile the 42 fixed entries with horizontal whitespace or a single LF between words.
+# Bound: 42 fixed entries, with horizontal whitespace or a single LF between words.
 AI_TYPICAL_PATTERNS = tuple(
     (
         entry,
@@ -1618,39 +1625,86 @@ def _r5_word_neighbor(text: str, index: int, step: int) -> bool:
     return False
 
 
-def _r5_matches(text: str) -> list[tuple[int, str]]:
-    """Return listed matches in source order, with offsets measured before case-folding."""
+def _r5_boundaries(text: str, start: int, end: int, entry: str) -> bool:
+    """Apply word boundaries, waiving the right boundary for entries ending in punctuation."""
+    return not _r5_word_neighbor(text, start - 1, -1) and (
+        entry[-1] not in ASCII_ALNUM or not _r5_word_neighbor(text, end, 1)
+    )
+
+
+def _r5_candidates(text: str) -> Iterator[tuple[int, int, str]]:
+    """Yield listed entries at offsets before case-folding, for boundary checks by the caller."""
     folded = text.casefold()
     offsets = None if text.isascii() else _casefold_offsets(text)
-    matches: list[tuple[int, str]] = []
     # At most 42 listed entries.
     for entry, pattern in AI_TYPICAL_PATTERNS:
-        # A nonempty match consumes at least one of the len(folded) characters.
+        # At most len(folded) nonempty matches per pattern.
         for match in pattern.finditer(folded):
             start, end = match.span()
             if offsets is not None:
                 start, end = offsets.get(start, -1), offsets.get(end, -1)
                 if start < 0 or end < 0:
                     continue
-            if _r5_word_neighbor(text, start - 1, -1):
-                continue
-            if entry[-1] in ASCII_ALNUM and _r5_word_neighbor(text, end, 1):
-                continue
-            matches.append((start, entry))
-    return sorted(matches)
+            yield start, end, entry
 
 
-def _r5_comment_joined_matches(text: str, removed: list[tuple[int, int]]) -> list[tuple[int, str]]:
-    """Match across deleted comment ranges and return starts in the original paragraph."""
-    parts: list[str] = []
+def _r5_local_comments(text: str) -> list[tuple[int, int]]:
+    """Locate inline comment forms without interpreting any surrounding Markdown."""
+    ranges: list[tuple[int, int]] = []
+    cursor = 0
+    # Avoid rescanning the suffix when several openers have no closer.
+    last_closer = text.rfind("-->")
+    # At most len(text) iterations, advancing at least one character each time.
+    for _ in range(len(text)):
+        start = text.find("<!--", cursor)
+        if start < 0:
+            break
+        if text.startswith("<!-->", start):
+            end = start + 5
+        elif text.startswith("<!--->", start):
+            end = start + 6
+        elif last_closer >= start + 4:
+            end = text.find("-->", start + 4) + 3
+        else:
+            cursor = start + 1
+            continue
+        ranges.append((start, end))
+        cursor = end
+    return ranges
+
+
+def _r5_view_matches(text: str, removed: list[tuple[int, int]]) -> Iterator[tuple[int, str]]:
+    """Match a deletion view and project its boundaries back to the masked source."""
+    characters: list[str] = []
     source_offsets: list[int] = []
     cursor = 0
     # At most len(removed) ordered, nonoverlapping ranges plus the final source segment.
     for start, end in (*removed, (len(text), len(text))):
-        parts.append(text[cursor:start])
-        source_offsets.extend(range(cursor, start))
+        # At most start - cursor source characters outside the removed ranges.
+        for pos in range(cursor, start):
+            char = text[pos]
+            if char not in "*_~":
+                characters.append(char)
+                source_offsets.append(pos)
         cursor = end
-    return [(source_offsets[pos], entry) for pos, entry in _r5_matches("".join(parts))]
+    view = "".join(characters)
+    # At most 42 matches per character of the R0-bounded paragraph.
+    for start, end, entry in _r5_candidates(view):
+        source_start, source_end = source_offsets[start], source_offsets[end - 1] + 1
+        if _r5_boundaries(view, start, end, entry) or _r5_boundaries(text, source_start, source_end, entry):
+            yield source_start, entry
+
+
+def _r5_matches(text: str, r0_comments: list[tuple[int, int]]) -> list[tuple[int, str]]:
+    """Combine raw and deletion-view matches in source order, once per entry and start."""
+    # At most 42 matches per character of the R0-bounded paragraph.
+    matches = {
+        (start, entry) for start, end, entry in _r5_candidates(text) if _r5_boundaries(text, start, end, entry)
+    }
+    # Bound: three comment readings of the same stem-masked source.
+    for removed in ([], r0_comments, _r5_local_comments(text)):
+        matches.update(_r5_view_matches(text, removed))
+    return sorted(matches)
 
 
 def _r5_paragraph(
@@ -1675,11 +1729,11 @@ def _r5_paragraph(
             hidden.append((base, base + stem_end))
         if idx > start and idx in document.comment_lines:
             removed.append((base - 1, base))
-        removed.extend((base + left, base + right) for left, right in comments.get(idx, ()))
+        # At most the R0 comment ranges on this source line.
+        for left, right in comments.get(idx, ()):
+            removed.append((base + left, base + right))
     prose = _mask_prose(text, hidden)
-    matches = _r5_matches(prose)
-    if removed:
-        matches = sorted(set(matches).union(_r5_comment_joined_matches(prose, removed)))
+    matches = _r5_matches(prose, removed)
     line_starts = list(bases.values())
     # At most 42 matches per character of the R0-bounded paragraph.
     return [
@@ -1696,8 +1750,10 @@ def check_r5_wording(
     ends = _paragraph_ends(document.blocks)
     stems = _checklist_stem_columns(lines, document, grouped)
     findings: list[str] = []
-    # The caller supplies two optional section bounds, which may be reversed in the body.
-    for start, end in sorted(section for section in sections if section is not None):
+    # At most two optional section bounds supplied by the caller.
+    selected = [section for section in sections if section is not None]
+    # At most len(selected) sections, which may be reversed in the body.
+    for start, end in sorted(selected):
         # At most end - start lines within the R0 section bounds.
         for idx in range(start, end):
             block = document.blocks[idx]
