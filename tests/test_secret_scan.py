@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Replay checkout inputs that can narrow the required gitleaks history scan."""
 
+import ast
 import contextlib
 import hashlib
 import io
@@ -15,7 +16,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from unittest import mock
 
@@ -27,6 +28,89 @@ scan_history = secret_scope.scan_history
 OLD_LOG_OPTS = "--log-opts=--full-history --all --diff-filter=uxdb --text -m"
 ROUND_ONE_LOG_OPTS = "--log-opts=--full-history --all --diff-filter=tuxdb --text"
 TIMEOUT_S = secret_scope.GITLEAKS_TIMEOUT_S
+FINDING = dict.fromkeys((
+    "RuleID", "Description", "StartLine", "EndLine", "StartColumn", "EndColumn", "Match", "Secret",
+    "File", "SymlinkFile", "Commit", "Entropy", "Author", "Email", "Date", "Message", "Tags", "Fingerprint",
+)) | {"RuleID": "fixture", "File": "notes.txt", "Commit": "1" * 40}
+SCANNER_FORMAT_FIELDS = {
+    "re.escape(literal)": "Escaped candidate used only in an internal regex comparison.",
+    "path": "Fixed policy location or escaped historic attribute path used as a locator.",
+    "index": "Zero-based policy or finding entry index.",
+    "key": "Fixed policy field name supplied by the caller.",
+    "where": "Policy location composed of fixed field names and indexes.",
+    "requirement": "Fixed policy constraint supplied by the caller.",
+    "type(values).__name__": "TOML value type name.",
+    "extra": "Policy location with a fixed extra-entry index.",
+    "len(values)": "Count of values in a policy field.",
+    "category": "MEL category constrained to A through D.",
+    "expires": "Parsed policy expiry date.",
+    "entered": "Parsed policy entry date.",
+    "INTERVALS[category]": "Fixed day count for the validated MEL category.",
+    "expected": "Calculated MEL expiry date.",
+    "today": "Current calendar date.",
+    "position": "One-based token, ref or path position, or a numeric TOML parser position.",
+    "constraint": "Fixed constraint supplied by the caller.",
+    "type(item).__name__": "TOML table entry type name.",
+    "len(item)": "Policy table key count.",
+    "MAX_POLICY_KEYS": "Fixed policy table key limit.",
+    "allowed_keys": "Joined constant policy key names.",
+    "len(config)": "Top-level policy key count.",
+    "policy_field('title', config['title'])": "Fixed title locator with an optional fixed list index.",
+    "len(extend)": "Count of keys in the extend table.",
+    "len(allowlists)": "Count of policy exceptions.",
+    "MAX_ALLOWLISTS": "Fixed policy exception count limit.",
+    "ignore_path": "Escaped tracked or root .gitleaksignore path used as a locator.",
+    "MAX_ATTRIBUTE_LINES": "Fixed attribute line limit.",
+    "number": "One-based attribute line number.",
+    "documented_name": "Attribute name drawn from the fixed Git manual allow-list.",
+    "MAX_ATTRIBUTE_FIELDS": "Fixed raw history field count limit.",
+    "label": "Fixed Git read label supplied by the caller.",
+    "MAX_HISTORY_OUTPUT_BYTES": "Fixed byte limit for a history walk.",
+    "SCAN_TIMEOUT_S": "Fixed Git read deadline in seconds.",
+    "status": "Git child exit status.",
+    "MAX_ATTRIBUTE_BYTES": "Fixed attribute blob byte limit.",
+    "mode": "Six octal digits validated by the Git raw record parser.",
+    "commit": "Full commit ID validated by the Git raw record parser.",
+    "MAX_ATTRIBUTE_BLOBS": "Fixed distinct attribute blob limit.",
+    "type(error).__name__": "Exception class name.",
+    "fault": "Scanner-built diagnostic from fixed text and checked values.",
+    "MAX_HISTORY_REFS": "Fixed ref and tip count limit.",
+    "MAX_HISTORY_REFS + 1": "Internal Git max-count option with one overflow record.",
+    "added": "Count of added distinct tips.",
+    "removed": "Count of removed distinct tips.",
+    "MAX_HEADER_LINE_BYTES": "Fixed commit header line byte limit.",
+    "commit[1].decode('ascii')": "Full commit ID validated by the header marker regex.",
+    "location": "Fixed header locator containing a validated commit ID, or empty.",
+    "MAX_POLICY_BYTES": "Fixed policy byte limit.",
+    "match[1]": "Decimal TOML parser line number.",
+    "match[2]": "Decimal TOML parser column number.",
+    "withheld": "Count of withheld Gitleaks log lines.",
+    "result.returncode": "Gitleaks exit status.",
+    "message": "Joined scanner-built policy faults with raw line breaks removed.",
+}
+
+
+def literal_format_fields(tree: ast.AST) -> Iterator[ast.expr]:
+    """Yield the interpolation arguments of literal f-strings, %-formats and .format calls."""
+    # The walk visits each node of the parsed scanner module once.
+    for node in ast.walk(tree):
+        if isinstance(node, ast.JoinedStr):
+            # There are at most len(node.values) interpolation fields.
+            yield from (part.value for part in node.values if isinstance(part, ast.FormattedValue))
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod) and is_string_literal(node.left):
+            # A percent format has one operand or len(node.right.elts) positional arguments.
+            yield from node.right.elts if isinstance(node.right, ast.Tuple) else (node.right,)
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+              and node.func.attr == "format" and is_string_literal(node.func.value)):
+            # There are at most len(node.args) positional interpolation fields.
+            yield from node.args
+            # There are at most len(node.keywords) keyword interpolation fields.
+            yield from (keyword.value for keyword in node.keywords)
+
+
+def is_string_literal(node: ast.AST) -> bool:
+    """Recognise string and bytes literals that can serve as %-format operands."""
+    return isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes))
 
 
 def leak_count_pattern(count: int) -> str:
@@ -35,6 +119,15 @@ def leak_count_pattern(count: int) -> str:
 
 
 class ScanHistoryTests(unittest.TestCase):
+    def test_scanner_literal_interpolations_are_allowlisted(self) -> None:
+        """Check each literal formatting argument against the reviewed expressions and their origins."""
+        source = (secret_scope.ROOT / MODULE_PATH).read_text(encoding="utf-8")
+        # The loop checks each literal interpolation argument in the parsed scanner module.
+        for field in literal_format_fields(ast.parse(source)):
+            expression = ast.unparse(field)
+            with self.subTest(line=field.lineno, expression=expression):
+                self.assertIn(expression, SCANNER_FORMAT_FIELDS)
+
     def test_leak_count_pattern_matches_coloured_and_plain_exact_counts(self) -> None:
         """The leak count pattern matches coloured and plain lines and rejects other counts."""
         self.assertRegex("\x1b[33mWRN\x1b[0m \x1b[1mleaks found: 2\x1b[0m\n", leak_count_pattern(2))
@@ -100,6 +193,28 @@ class ScanHistoryTests(unittest.TestCase):
                 self.assertEqual(len(faults), 1, faults)
                 self.assertIn(expected, faults[0])
 
+    def test_attribute_fault_omits_unlisted_name_and_value(self) -> None:
+        """Report line and token positions and disclose only a documented attribute name."""
+        attributes = "# comment\n*.txt text REVIEW_SENTINEL !diff=PRIVATE_VALUE\n"
+        self.assertEqual(scan_history.attribute_faults(attributes), [
+            "line 2, token 2: forbidden unlisted attribute",
+            "line 2, token 3: forbidden attribute 'diff'",
+        ])
+
+    def test_attribute_blob_fault_omits_exception_text(self) -> None:
+        """A blob read exception contributes its class, with the commit and attribute path as locators."""
+        commit = "1" * 40
+        entry = scan_history.AttributeEntry(commit, "sub/.gitattributes", "100644", "2" * 40)
+        output = io.StringIO()
+        with (
+            mock.patch.object(scan_history, "history_attribute_entries", return_value=[entry]),
+            mock.patch.object(scan_history, "read_attribute_faults", side_effect=OSError("PRIVATE_EXCEPTION")),
+            contextlib.redirect_stdout(output),
+        ):
+            self.assertTrue(scan_history.refuse_history_attributes(Path.cwd(), {}))
+        self.assertEqual(output.getvalue(), f"::error::{commit} 'sub/.gitattributes': cannot read attribute blob: "
+                                            "OSError\n")
+
     def test_attribute_line_limit_is_inclusive(self) -> None:
         """An attribute file at the line limit is accepted and one line more is refused."""
         limit = scan_history.MAX_ATTRIBUTE_LINES
@@ -163,8 +278,17 @@ class ScanHistoryTests(unittest.TestCase):
                 self.assertIsNotNone(child.returncode)
                 self.assertNotEqual(child.returncode, 0)
 
-    def gitleaks_result(self, result: subprocess.CompletedProcess[bytes]) -> tuple[int, bytes, bytes]:
-        """Validate a canned Gitleaks result with an empty report and capture both streams."""
+    def test_bounded_git_history_reports_read_label_and_exit_status(self) -> None:
+        """A child exit is reported by read label and status without its arguments."""
+        env = secret_scope.isolated_git_env()
+        args = [sys.executable, "-I", "-B", "-c", "raise SystemExit(7)", "PRIVATE_ARGUMENT"]
+        with self.assertRaisesRegex(ValueError, r"^Git attribute history exited with code 7\.$"):
+            scan_history.bounded_git_history(args, Path.cwd(), env, "attribute history")
+
+    def gitleaks_result(
+        self, result: subprocess.CompletedProcess[bytes], raw_report: bytes = b"[]\n",
+    ) -> tuple[int, bytes, bytes]:
+        """Validate a canned Gitleaks report and capture both streams."""
         with (
             tempfile.TemporaryDirectory() as temporary,
             io.TextIOWrapper(io.BytesIO(), newline="\n", write_through=True) as output,
@@ -173,7 +297,7 @@ class ScanHistoryTests(unittest.TestCase):
             contextlib.redirect_stderr(errors),
         ):
             report = Path(temporary) / "report.json"
-            report.write_bytes(b"[]\n")
+            report.write_bytes(raw_report)
             rc = scan_history.gitleaks_report_exit(result, report)
             return rc, output.buffer.getvalue(), errors.buffer.getvalue()
 
@@ -182,19 +306,18 @@ class ScanHistoryTests(unittest.TestCase):
         diagnostic = b"::error::Gitleaks logged an error while scanning history.\n"
         withheld = b"Gitleaks output lines withheld: 1.\n"
         lines = (
-            b"ERR [git] fatal: unable to read blob\n",
             b"3:01PM ERR [git] fatal: unable to read blob\n",
             b"\x1b[90m3:01PM\x1b[0m \x1b[31mERR\x1b[0m \x1b[1m[git] fatal: unable to read blob\x1b[0m\n",
         )
-        report = b"INF no leaks found\r\n"
-        # The loop checks the three supported error prefixes on both streams.
+        report = b"3:01PM INF no leaks found\r\n"
+        # The loop checks the two supported error prefixes on both streams.
         for line in lines:
             with self.subTest(line=line):
                 result = subprocess.CompletedProcess(["gitleaks"], 0, line, report)
                 self.assertEqual(self.gitleaks_result(result), (1, withheld + diagnostic, report))
                 result = subprocess.CompletedProcess(["gitleaks"], 0, report, line)
                 self.assertEqual(self.gitleaks_result(result), (1, report + withheld + diagnostic, b""))
-        warning = b"WRN ERR appears in a message\n"
+        warning = b"3:01PM WRN ERR appears in a message\n"
         result = subprocess.CompletedProcess(["gitleaks"], 0, report, warning)
         self.assertEqual(self.gitleaks_result(result), (0, report + withheld, b""))
 
@@ -207,12 +330,12 @@ class ScanHistoryTests(unittest.TestCase):
             (b"INF", b"32", b"no leaks found"),
             (b"WRN", b"33", b"leaks found: 1"),
         )
-        # The loop checks each of the four summaries under the four clock and colour combinations.
+        # The loop checks each of the four summaries in both emitter colour modes.
         for level, colour, message in forms:
             plain = level + b" " + message
             coloured = b"\x1b[" + colour + b"m" + level + b"\x1b[0m \x1b[1m" + message + b"\x1b[0m"
             accepted = b"\n".join((
-                plain, b"3:01PM " + plain, coloured, b"\x1b[90m3:01PM\x1b[0m " + coloured, b"",
+                b"3:01PM " + plain, b"\x1b[90m3:01PM\x1b[0m " + coloured, b"",
             ))
             with self.subTest(message=message):
                 result = subprocess.CompletedProcess(
@@ -223,17 +346,17 @@ class ScanHistoryTests(unittest.TestCase):
                     self.gitleaks_result(result), (0, accepted + b"Gitleaks output lines withheld: 2.\n", accepted),
                 )
         rejected = (
-            b'FTL Failed to load config error="' + sentinel + b'"',
-            b"WRN config/config.go:487 " + sentinel,
-            b"WRN Auto packing the repository in background for optimum performance. " + sentinel,
-            b"WRN partial scan completed in 5ms",
-            b"INF scanned ~16 bytes (" + sentinel + b" bytes) in 5ms",
-            b"INF scanned ~16 bytes (16 bytes) in 5" + sentinel + b"ms",
-            b"INF scanned ~16 bytes (16.00 bytes) in 5ms",
-            b"INF scanned ~16 bytes (16 bytes) in 5.000ms",
-            b"INF leaks found: 1",
-            b"WRN no leaks found",
-            b"WRN 1 commits scanned.",
+            b'3:01PM FTL Failed to load config error="' + sentinel + b'"',
+            b"3:01PM WRN config/config.go:487 " + sentinel,
+            b"3:01PM WRN Auto packing the repository in background for optimum performance. " + sentinel,
+            b"3:01PM WRN partial scan completed in 5ms",
+            b"3:01PM INF scanned ~16 bytes (" + sentinel + b" bytes) in 5ms",
+            b"3:01PM INF scanned ~16 bytes (16 bytes) in 5" + sentinel + b"ms",
+            b"3:01PM INF scanned ~16 bytes (16.00 bytes) in 5ms",
+            b"3:01PM INF scanned ~16 bytes (16 bytes) in 5.000ms",
+            b"3:01PM INF leaks found: 1",
+            b"3:01PM WRN no leaks found",
+            b"3:01PM WRN 1 commits scanned.",
         )
         result = subprocess.CompletedProcess(
             ["gitleaks"], 0, b"\n".join((*rejected[:4], b"")), b"\n".join((*rejected[4:], b"")),
@@ -243,6 +366,24 @@ class ScanHistoryTests(unittest.TestCase):
         self.assertNotIn(sentinel, stderr)
         self.assertEqual(outcome, (0, b"Gitleaks output lines withheld: 11.\n", b""))
 
+    def test_gitleaks_summaries_withhold_missing_and_mixed_colours(self) -> None:
+        """Withhold clockless, partially coloured and mixed records while relaying both emitter forms."""
+        plain = b"INF no leaks found\n"
+        coloured = b"\x1b[32mINF\x1b[0m \x1b[1mno leaks found\x1b[0m\n"
+        accepted = b"3:01PM " + plain + b"\x1b[90m3:01PM\x1b[0m " + coloured
+        withheld = (
+            plain + coloured
+            + b"\x1b[90m3:01PM " + plain
+            + b"3:01PM\x1b[0m " + plain
+            + b"\x1b[90m3:01PM " + coloured
+            + b"\x1b[90m3:01PM\x1b[0m " + plain
+            + b"3:01PM " + coloured
+            + b"3:01PM INF \x1b[1mno leaks found\x1b[0m\n"
+            + b"\x1b[90m3:01PM\x1b[0m \x1b[32mINF\x1b[0m no leaks found\n"
+        )
+        result = subprocess.CompletedProcess(["gitleaks"], 0, accepted, withheld)
+        self.assertEqual(self.gitleaks_result(result), (0, accepted + b"Gitleaks output lines withheld: 9.\n", b""))
+
     def test_gitleaks_summaries_withhold_invalid_clocks_and_counts(self) -> None:
         """Reject each invalid Kitchen clock and each noncanonical or overlong count."""
         lines = (
@@ -250,10 +391,10 @@ class ScanHistoryTests(unittest.TestCase):
             b"13:00PM INF no leaks found",
             b"0:30AM INF no leaks found",
             b"03:04PM INF no leaks found",
-            b"INF 0002 commits scanned.",
-            b"WRN leaks found: 01",
-            b"INF scanned ~01 bytes (1 bytes) in 1ms",
-            b"INF 10000000000000000000 commits scanned.",
+            b"3:01PM INF 0002 commits scanned.",
+            b"3:01PM WRN leaks found: 01",
+            b"3:01PM INF scanned ~01 bytes (1 bytes) in 1ms",
+            b"3:01PM INF 10000000000000000000 commits scanned.",
         )
         # Each of the eight rows must add one withheld line.
         for line in lines:
@@ -266,10 +407,41 @@ class ScanHistoryTests(unittest.TestCase):
         lines = (
             b"12:59AM INF 0 commits scanned.\n"
             b"1:00PM WRN leaks found: 1\n"
-            b"INF scanned ~9223372036854775807 bytes (9223372036 GB) in 1ms\n"
+            b"1:00PM INF scanned ~9223372036854775807 bytes (9223372036 GB) in 1ms\n"
         )
         result = subprocess.CompletedProcess(["gitleaks"], 0, b"", lines)
         self.assertEqual(self.gitleaks_result(result), (0, b"", lines))
+
+    def test_gitleaks_report_refuses_malformed_findings_without_entry_text(self) -> None:
+        """Exit 1 requires exactly one final LF and a pinned finding object at every index."""
+        valid = json.dumps([FINDING]).encode("ascii")
+        entry_fault = b"::error::Gitleaks report has an invalid finding at index 0.\n"
+        newline_fault = b"::error::Gitleaks findings report must end with exactly one newline.\n"
+        without_commit = dict(FINDING)
+        del without_commit["Commit"]
+        cases = (
+            ("null entry", b"[null]\n", entry_fault),
+            ("integer entry", b"[1]\n", entry_fault),
+            ("missing newline", valid, newline_fault),
+            ("extra key", json.dumps([FINDING | {"PRIVATE_KEY": "PRIVATE_VALUE"}]).encode("ascii") + b"\n",
+             entry_fault),
+            ("missing commit", json.dumps([without_commit]).encode("ascii") + b"\n", entry_fault),
+            ("short commit", json.dumps([FINDING | {"Commit": "1" * 39}]).encode("ascii") + b"\n", entry_fault),
+            ("extra newline", valid + b"\n\n", newline_fault),
+            ("empty rule", json.dumps([FINDING | {"RuleID": ""}]).encode("ascii") + b"\n", entry_fault),
+            ("non-string file", json.dumps([FINDING | {"File": 1}]).encode("ascii") + b"\n", entry_fault),
+            ("second entry", valid[:-1] + b",null]\n",
+             b"::error::Gitleaks report has an invalid finding at index 1.\n"),
+        )
+        result = subprocess.CompletedProcess(["gitleaks"], 1, b"", b"")
+        # The loop checks the ten malformed report cases independently.
+        for case, report, diagnostic in cases:
+            with self.subTest(case=case):
+                self.assertEqual(self.gitleaks_result(result, report), (1, diagnostic, b""))
+        self.assertEqual(self.gitleaks_result(result, valid + b"\n"), (1, b"", b""))
+        with_optional_keys = FINDING | {"Link": "fixture", "Fragment": {}, "Commit": "1" * 64}
+        report = json.dumps([with_optional_keys]).encode("ascii") + b"\n"
+        self.assertEqual(self.gitleaks_result(result, report), (1, b"", b""))
 
     def test_commit_header_accepts_known_fields_and_signed_date_limits(self) -> None:
         """Accept each supported field, both signed date limits, and free text after the blank line."""
@@ -304,12 +476,16 @@ class ScanHistoryTests(unittest.TestCase):
         for field in fields:
             with self.subTest(field=field):
                 headers = b"commit " + commit + b"\n" + field + b"\n\n"
-                with mock.patch.object(scan_history, "bounded_git_history", return_value=headers):
-                    with self.assertRaises(ValueError) as error:
-                        scan_history.require_commit_headers(Path.cwd(), {})
-                self.assertEqual(
-                    str(error.exception), f"Unsupported Git commit header field in commit {commit.decode('ascii')}.",
+                self.assert_commit_headers_rejected(
+                    headers, f"Unsupported Git commit header field in commit {commit.decode('ascii')}.",
                 )
+
+    def assert_commit_headers_rejected(self, headers: bytes, diagnostic: str) -> None:
+        """Check that the header walk raises exactly the expected fault for the staged bytes."""
+        with mock.patch.object(scan_history, "bounded_git_history", return_value=headers):
+            with self.assertRaises(ValueError) as error:
+                scan_history.require_commit_headers(Path.cwd(), {})
+        self.assertEqual(str(error.exception), diagnostic)
 
     def test_commit_header_refuses_oversized_lines_with_only_validated_ids(self) -> None:
         """Refuse a 16,385-byte line and omit a commit marker that is outside the ID pattern."""
@@ -319,10 +495,7 @@ class ScanHistoryTests(unittest.TestCase):
         for commit, location in cases:
             with self.subTest(commit=commit):
                 headers = b"commit " + commit + b"\n" + line + b"\n\n"
-                with mock.patch.object(scan_history, "bounded_git_history", return_value=headers):
-                    with self.assertRaises(ValueError) as error:
-                        scan_history.require_commit_headers(Path.cwd(), {})
-                self.assertEqual(str(error.exception), f"Git commit header line exceeds 16384 bytes{location}.")
+                self.assert_commit_headers_rejected(headers, f"Git commit header line exceeds 16384 bytes{location}.")
 
     def test_main_reports_unexpected_scan_exit(self) -> None:
         """The scan fails and reports an error when gitleaks exits with an unexpected code."""
@@ -348,7 +521,7 @@ class ScanHistoryTests(unittest.TestCase):
                 self.assertFalse(report.exists())
                 if returncode is None:
                     raise subprocess.TimeoutExpired(args, TIMEOUT_S)
-                report.write_bytes(b"[]\n" if returncode == 0 else b"[{}]\n")
+                report.write_bytes(json.dumps([FINDING] if returncode else []).encode("ascii") + b"\n")
                 return subprocess.CompletedProcess(args, returncode, b"", b"")
 
             # The loop checks three subprocess outcomes with the default temp location inside the checkout.
@@ -437,6 +610,8 @@ class ScanHistoryTests(unittest.TestCase):
             })
             self.assertEqual(env.get("LC_ALL"), "C", call.args[0])
             self.assertNotIn("LANGUAGE", env, call.args[0])
+            if call.args[0][0] == "git":
+                self.assertIn(call.kwargs.get("stderr"), (subprocess.PIPE, subprocess.DEVNULL), call.args[0])
         replay, scan = run.call_args_list[9:11]
         self.assertEqual(run.call_args_list[6], run.call_args_list[-1])
         self.assertEqual(replay.args[0][:4], ["git", "log", "-p", "-U0"])
@@ -482,16 +657,27 @@ class ScanHistoryTests(unittest.TestCase):
                     scan_history.read_policy(path)
 
     def test_main_stops_when_git_index_read_fails(self) -> None:
-        """The scan fails with an error and runs no further command when the git index read fails."""
+        """An index read failure stops the scan with only the read label and exit status."""
         output = io.StringIO()
-        error = subprocess.CalledProcessError(128, ["git", "ls-files", "--cached", "-z"])
+        error = subprocess.CalledProcessError(128, ["git", "ls-files", "--cached", "-z"], stderr=b"PRIVATE_STDERR")
         top_level = subprocess.CompletedProcess([], 0, stdout=os.fsencode(Path.cwd()) + b"\n")
         with mock.patch.object(scan_history.subprocess, "run", side_effect=[top_level, error]) as run:
             with contextlib.redirect_stdout(output):
                 self.assertNotEqual(scan_history.main(), 0)
         self.assertEqual(run.call_count, 2)
         self.assertEqual(run.call_args.args[0], error.cmd)
-        self.assertIn("::error::Secret history scan failed:", output.getvalue())
+        self.assertEqual(output.getvalue(),
+                         "::error::Secret history scan failed: Git index read exited with code 128.\n")
+
+    def test_main_reports_unexpected_exception_class_only(self) -> None:
+        """Unknown Git launch errors contribute their class and omit exception text."""
+        output = io.StringIO()
+        with (
+            mock.patch.object(scan_history.subprocess, "run", side_effect=OSError("PRIVATE_EXCEPTION")),
+            contextlib.redirect_stdout(output),
+        ):
+            self.assertEqual(scan_history.main(), 1)
+        self.assertEqual(output.getvalue(), "::error::Secret history scan failed: OSError\n")
 
 
 class ScanHistoryReplayTests(unittest.TestCase):
@@ -593,10 +779,12 @@ class ScanHistoryReplayTests(unittest.TestCase):
             self.assertEqual(findings[0]["Date"], date)
 
     def assert_unsupported_patch_path(self, name: str) -> None:
-        """Require the escaped path refusal and no Gitleaks scan summary."""
+        """Require a numbered path refusal without the rejected path or a Gitleaks scan summary."""
         result = self.run_script()
         self.assert_exit(result, 1)
-        self.assertIn(f"unsupported Git patch path {ascii(name)}\n", result.stdout)
+        self.assertRegex(result.stdout, r"\A::error::Secret history scan failed: "
+                         r"unsupported Git patch path at position [1-9][0-9]*\n\Z")
+        self.assertNotIn(ascii(name), result.stdout)
         self.assertNotIn("commits scanned", result.stderr)
         self.assertNotIn("leaks found", result.stderr)
 
@@ -619,14 +807,14 @@ class ScanHistoryReplayTests(unittest.TestCase):
         self.assert_unsupported_patch_path(name)
 
     @unittest.skipIf(os.name == "nt", "Windows disallows tabs in file names.")
-    def test_script_escapes_refused_tab_in_patch_path(self) -> None:
-        """A tab in a patch path is refused and shown as an escape in the diagnostic."""
+    def test_script_omits_refused_tab_in_patch_path(self) -> None:
+        """A tab in a patch path results in a numbered diagnostic without the path text."""
         name = "nested/tab\tname.txt"
         self.commit_planted_value(name)
         self.assert_unsupported_patch_path(name)
 
     def test_script_refuses_non_ascii_patch_path(self) -> None:
-        """A non-ASCII patch path is refused with its non-ASCII character escaped."""
+        """A non-ASCII patch path results in a numbered diagnostic without the path text."""
         name = "nested/caf\u00e9.txt"
         self.commit_planted_value(name)
         self.assert_unsupported_patch_path(name)
@@ -1097,7 +1285,7 @@ class ScanHistoryReplayTests(unittest.TestCase):
         self.assertIn(f".gitleaks.toml policy exceeds {cap} bytes", result.stdout)
 
     def test_script_checks_report_against_fake_gitleaks_exit(self) -> None:
-        """Only pinned empty success and a non-empty finding list agree with the corresponding exits."""
+        """Check report validation diagnostics for both supported scanner exits."""
         self.commit("README.md", "Clean history.\n")
         cases = (
             (0, None, 1, "Gitleaks wrote no readable JSON report."),
@@ -1107,7 +1295,7 @@ class ScanHistoryReplayTests(unittest.TestCase):
             (0, b"[]", 1, "exit code 0 requires the pinned empty JSON report"),
             (1, b"[]\n", 1, "exit code 1 requires a non-empty JSON list"),
             (1, b"[NaN]\n", 1, "report is invalid JSON"),
-            (1, b'[{"RuleID":"fixture"}]\n', 1, ""),
+            (1, b'[{"RuleID":"fixture"}]\n', 1, "invalid finding at index 0"),
             (0, b"[]\n", 0, ""),
         )
         # The loop checks each of the nine report and exit combinations once.
@@ -1123,11 +1311,11 @@ class ScanHistoryReplayTests(unittest.TestCase):
                     self.assertEqual(result.stdout, "")
 
     def assert_ref_refused(self, name: str) -> None:
-        """Require the script to exit 1 with a diagnostic naming the non-commit ref."""
+        """Require exit 1 and a ref position without the non-commit ref's name."""
         result = self.run_script()
         self.assert_exit(result, 1)
-        self.assertIn(f"::error::Secret history scan failed: ref 'refs/tags/{name}' does not peel to a commit",
-                      result.stdout)
+        self.assertIn("::error::Secret history scan failed: ref at position 3 does not peel to a commit", result.stdout)
+        self.assertNotIn(f"refs/tags/{name}", result.stdout)
 
     def test_script_refuses_lightweight_tag_on_blob(self) -> None:
         """A lightweight tag pointing at a blob prevents the history scan."""
@@ -1220,7 +1408,7 @@ class ScanHistoryReplayTests(unittest.TestCase):
         self.commit("README.md", "Clean history.\n")
         self.assertEqual(
             self.scan_during_gitleaks(lambda: self.git("tag", "blob", "HEAD:README.md")),
-            (1, "::error::Secret history scan failed: ref 'refs/tags/blob' does not peel to a commit\n"),
+            (1, "::error::Secret history scan failed: ref at position 3 does not peel to a commit\n"),
         )
 
     def test_scan_refuses_ref_limit_crossed_during_gitleaks(self) -> None:
@@ -1346,7 +1534,7 @@ class ScanHistoryReplayTests(unittest.TestCase):
         self.assert_reported_finding("generic-api-key", renamed)
 
     def test_script_refuses_incomplete_git_patch_walk(self) -> None:
-        """A missing blob logs English Git errors in both color modes and the replay refuses the scan."""
+        """A missing blob produces Git errors in both Gitleaks modes and the scanner reports the replay status."""
         self.commit("README.md", "Ordinary data.\n")
         oid = self.git("rev-parse", "HEAD:README.md").strip()
         (self.repo / ".git" / "objects" / oid[:2] / oid[2:]).unlink()
@@ -1368,8 +1556,9 @@ class ScanHistoryReplayTests(unittest.TestCase):
                     with mock.patch.dict(self.env, secret_scope.GERMAN_LOCALE):
                         result = self.run_script()
                     self.assert_exit(result, 1)
-                    self.assertIn("::error::Git history replay failed:", result.stdout)
-                    self.assertIn("fatal:", result.stderr)
+                    self.assertEqual(result.stdout,
+                                     "::error::Secret history scan failed: Git history replay exited with code 128.\n")
+                    self.assertEqual(result.stderr, "")
                     self.assertNotIn("::error::Gitleaks logged an error", result.stdout)
                     self.assertNotIn("leaks found", result.stderr)
 
