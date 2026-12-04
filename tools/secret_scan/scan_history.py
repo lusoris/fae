@@ -129,13 +129,26 @@ GITLEAKS_OPTIONAL_KEYS = frozenset({"Link", "Fragment"})
 # Both emitters always include a Kitchen clock: Gitleaks 8.30.1 logging/log.go:13–15 and cmd/root.go:269–272,
 # with the latter copying zerolog 1.33.0 log/log.go:14–18. Zerolog console.go:283–334,374–387,397–498
 # uses the same colour setting for the clock, level and message.
+# Two patterns read these logs and they differ on purpose.
+# The relay (GITLEAKS_SUMMARY_LINE) is an allow-list of two shapes only. Plain: a clock, INF or WRN, and a message.
+# Coloured: the clock in colour 90, INF in colour 32 or WRN in colour 33, and the message in bold, each closed by
+# a reset. Both need the clock and one colour mode throughout, and the message must be one of the four pinned
+# summaries. Every other line is withheld and counted, so unknown or private text never reaches the CI log.
+# A withheld line does not fail the scan by itself.
+# The error refusal (GITLEAKS_ERROR_LINE) is the fail-closed barrier and is deliberately wider than anything
+# Gitleaks prints. It runs on the stream with every SGR sequence removed and matches at the start of a line an
+# optional clock and one space, then ERR, FTL or PNC (the three levels zerolog names at globals.go:141-149 and
+# colours red at globals.go:129-137), then a space, tab, carriage return or the end of the line. A missing
+# clock, one-sided colour or mixed colours still count, and the scan then fails whatever status Gitleaks returned.
+# A level token other than those three (for example the ??? that zerolog console.go:32,437-447 prints for an
+# unknown level) or ERR inside a message is not refused and is only withheld.
+# The two differ because a missed shape in the relay costs only an unprinted line, while a missed error shape
+# in the refusal lets a failed scan pass, so the relay may stay narrow and the refusal may not shrink with it.
 GITLEAKS_CLOCK = rb"(?:1[0-2]|[1-9]):[0-5][0-9](?:AM|PM)"
 GITLEAKS_PLAIN_PREFIX = GITLEAKS_CLOCK + rb" "
 GITLEAKS_COLOURED_PREFIX = rb"\x1b\[90m" + GITLEAKS_CLOCK + rb"\x1b\[0m "
-GITLEAKS_ERROR_LINE = re.compile(
-    rb"(?m)^(?:" + GITLEAKS_PLAIN_PREFIX + rb"ERR|" + GITLEAKS_COLOURED_PREFIX
-    + rb"\x1b\[31mERR\x1b\[0m)(?=[ \t\r]|$)"
-)
+GITLEAKS_SGR = re.compile(rb"\x1b\[[0-9;]*m")
+GITLEAKS_ERROR_LINE = re.compile(rb"(?m)^(?:" + GITLEAKS_CLOCK + rb" )?(?:ERR|FTL|PNC)(?=[ \t\r]|$)")
 GITLEAKS_SUMMARY_LINE = re.compile(
     GITLEAKS_PLAIN_PREFIX + rb"(?:(?P<plain_info>INF)|WRN) (?P<plain_message>.*)|"
     + GITLEAKS_COLOURED_PREFIX + rb"\x1b\[(?:32m(?P<coloured_info>INF)|33mWRN)\x1b\[0m "
@@ -812,6 +825,11 @@ def is_gitleaks_summary(line: bytes) -> bool:
     return summary.fullmatch(message) is not None
 
 
+def has_gitleaks_error_line(stream: bytes) -> bool:
+    """Return True when any line, once SGR sequences are removed, starts with an optional clock and ERR, FTL or PNC."""
+    return GITLEAKS_ERROR_LINE.search(GITLEAKS_SGR.sub(b"", stream)) is not None
+
+
 def relay_gitleaks_summaries(result: subprocess.CompletedProcess[bytes]) -> None:
     """Relay summaries on their original streams and print one combined count of withheld lines if any."""
     withheld = 0
@@ -858,9 +876,9 @@ def refuse_findings_report(raw: bytes, findings: object) -> bool:
 
 
 def gitleaks_report_exit(result: subprocess.CompletedProcess[bytes], path: Path) -> int:
-    """Relay only Gitleaks summaries and refuse raw error logs, unsupported exits and inconsistent reports."""
+    """Relay only Gitleaks summaries and refuse error-level lines in any colour shape, bad exits and bad reports."""
     relay_gitleaks_summaries(result)
-    if GITLEAKS_ERROR_LINE.search(result.stdout) or GITLEAKS_ERROR_LINE.search(result.stderr):
+    if has_gitleaks_error_line(result.stdout) or has_gitleaks_error_line(result.stderr):
         print("::error::Gitleaks logged an error while scanning history.")
         return 1
     if result.returncode not in (0, 1):

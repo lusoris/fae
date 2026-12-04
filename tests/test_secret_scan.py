@@ -33,79 +33,118 @@ FINDING = dict.fromkeys((
     "File", "SymlinkFile", "Commit", "Entropy", "Author", "Email", "Date", "Message", "Tags", "Fingerprint",
 )) | {"RuleID": "fixture", "File": "notes.txt", "Commit": "1" * 40}
 SCANNER_FORMAT_FIELDS = {
-    "re.escape(literal)": "Escaped candidate used only in an internal regex comparison.",
-    "path": "Fixed policy location or escaped historic attribute path used as a locator.",
-    "index": "Zero-based policy or finding entry index.",
-    "key": "Fixed policy field name supplied by the caller.",
-    "where": "Policy location composed of fixed field names and indexes.",
-    "requirement": "Fixed policy constraint supplied by the caller.",
-    "type(values).__name__": "TOML value type name.",
-    "extra": "Policy location with a fixed extra-entry index.",
-    "len(values)": "Count of values in a policy field.",
-    "category": "MEL category constrained to A through D.",
-    "expires": "Parsed policy expiry date.",
-    "entered": "Parsed policy entry date.",
-    "INTERVALS[category]": "Fixed day count for the validated MEL category.",
-    "expected": "Calculated MEL expiry date.",
-    "today": "Current calendar date.",
-    "position": "One-based token, ref or path position, or a numeric TOML parser position.",
-    "constraint": "Fixed constraint supplied by the caller.",
-    "type(item).__name__": "TOML table entry type name.",
-    "len(item)": "Policy table key count.",
-    "MAX_POLICY_KEYS": "Fixed policy table key limit.",
-    "allowed_keys": "Joined constant policy key names.",
-    "len(config)": "Top-level policy key count.",
-    "policy_field('title', config['title'])": "Fixed title locator with an optional fixed list index.",
-    "len(extend)": "Count of keys in the extend table.",
-    "len(allowlists)": "Count of policy exceptions.",
-    "MAX_ALLOWLISTS": "Fixed policy exception count limit.",
-    "ignore_path": "Escaped tracked or root .gitleaksignore path used as a locator.",
-    "MAX_ATTRIBUTE_LINES": "Fixed attribute line limit.",
-    "number": "One-based attribute line number.",
-    "documented_name": "Attribute name drawn from the fixed Git manual allow-list.",
-    "MAX_ATTRIBUTE_FIELDS": "Fixed raw history field count limit.",
-    "label": "Fixed Git read label supplied by the caller.",
-    "MAX_HISTORY_OUTPUT_BYTES": "Fixed byte limit for a history walk.",
-    "SCAN_TIMEOUT_S": "Fixed Git read deadline in seconds.",
-    "status": "Git child exit status.",
-    "MAX_ATTRIBUTE_BYTES": "Fixed attribute blob byte limit.",
-    "mode": "Six octal digits validated by the Git raw record parser.",
-    "commit": "Full commit ID validated by the Git raw record parser.",
-    "MAX_ATTRIBUTE_BLOBS": "Fixed distinct attribute blob limit.",
-    "type(error).__name__": "Exception class name.",
-    "fault": "Scanner-built diagnostic from fixed text and checked values.",
-    "MAX_HISTORY_REFS": "Fixed ref and tip count limit.",
-    "MAX_HISTORY_REFS + 1": "Internal Git max-count option with one overflow record.",
-    "added": "Count of added distinct tips.",
-    "removed": "Count of removed distinct tips.",
-    "MAX_HEADER_LINE_BYTES": "Fixed commit header line byte limit.",
-    "commit[1].decode('ascii')": "Full commit ID validated by the header marker regex.",
-    "location": "Fixed header locator containing a validated commit ID, or empty.",
-    "MAX_POLICY_BYTES": "Fixed policy byte limit.",
-    "match[1]": "Decimal TOML parser line number.",
-    "match[2]": "Decimal TOML parser column number.",
-    "withheld": "Count of withheld Gitleaks log lines.",
-    "result.returncode": "Gitleaks exit status.",
-    "message": "Joined scanner-built policy faults with raw line breaks removed.",
+    ("is_literal_path", "re.escape(literal)"): "Escaped candidate used only in an internal regex comparison.",
+    ("policy_field", "path"): "Fixed policy field locator supplied by the caller.",
+    ("string_list_faults", "index"): "Zero-based allowlists entry index.",
+    ("string_list_faults", "key"): "Fixed policy field name supplied by the caller.",
+    ("string_list_faults", "requirement"): "Fixed policy constraint text supplied by the caller.",
+    ("string_list_faults", "type(values).__name__"): "TOML value type name.",
+    ("string_list_faults", "where"): "Policy location composed of the entry index and a fixed field name.",
+    ("string_list_faults", "extra"): "Policy location with a fixed extra-entry index.",
+    ("string_list_faults", "len(values)"): "Count of values in a policy field.",
+    ("description_faults", "index"): "Zero-based allowlists entry index.",
+    ("description_faults", "where"): "Policy location from the entry index and the fixed description field name.",
+    ("description_faults", "INTERVALS[category]"): "Fixed day count for the validated MEL category.",
+    ("description_faults", "category"): "MEL category constrained to A through D.",
+    ("description_faults", "entered"): "Parsed policy entry date.",
+    ("description_faults", "expected"): "Calculated MEL expiry date.",
+    ("description_faults", "expires"): "Parsed policy expiry date.",
+    ("description_faults", "today"): "Current calendar date.",
+    ("unexpected_key_faults", "constraint"): "Fixed constraint text supplied by the caller.",
+    ("unexpected_key_faults", "position"): "One-based position of a key in the size-checked parsed table.",
+    ("unexpected_key_faults", "where"): "Policy location supplied by the caller from fixed field names and indexes.",
+    ("item_faults", "index"): "Zero-based allowlists entry index.",
+    ("item_faults", "type(item).__name__"): "TOML table entry type name.",
+    ("item_faults", "MAX_POLICY_KEYS"): "Fixed policy table key limit.",
+    ("item_faults", "len(item)"): "Policy table key count.",
+    ("item_faults", "allowed_keys"): "Joined constant policy key names.",
+    ("item_faults", "where"): "Policy location from the entry index and the fixed condition field name.",
+    ("top_level_faults", "MAX_POLICY_KEYS"): "Fixed policy table key limit.",
+    ("top_level_faults", "len(config)"): "Top-level policy key count.",
+    ("top_level_faults", "where"): "Fixed top-level locator with an optional fixed list index.",
+    ("top_level_faults", "policy_field('title', config['title'])"):
+        "Fixed title locator with an optional fixed list index.",
+    ("top_level_faults", "len(extend)"): "Count of keys in the extend table.",
+    ("allowlist_faults", "MAX_ALLOWLISTS"): "Fixed policy exception count limit.",
+    ("allowlist_faults", "len(allowlists)"): "Count of policy exceptions.",
+    ("git_exit_fault", "label"): "Fixed Git read label supplied by the caller.",
+    ("git_exit_fault", "status"): "Git child exit status.",
+    ("refuse_gitleaksignore", "ignore_path"): "Tracked or root .gitleaksignore path shown through repr as a locator.",
+    ("attribute_faults", "MAX_ATTRIBUTE_LINES"): "Fixed attribute line limit.",
+    ("attribute_faults", "number"): "One-based attribute line number.",
+    ("attribute_faults", "documented_name"): "Attribute name drawn from the fixed Git manual allow-list.",
+    ("attribute_faults", "fault"): "Attribute diagnostic from fixed text and a documented attribute name.",
+    ("attribute_faults", "position"): "One-based attribute token position on a line.",
+    ("history_attribute_entries", "MAX_ATTRIBUTE_FIELDS"): "Fixed raw history field count limit.",
+    ("read_git_history", "MAX_HISTORY_OUTPUT_BYTES"): "Fixed byte limit for a history walk.",
+    ("read_git_history", "label"): "Fixed Git read label supplied by the caller.",
+    ("bounded_git_history", "label"): "Fixed Git read label supplied by the caller.",
+    ("bounded_git_history", "SCAN_TIMEOUT_S"): "Fixed Git read deadline in seconds.",
+    ("read_attribute_faults", "MAX_ATTRIBUTE_BYTES"): "Fixed attribute blob byte limit.",
+    ("refuse_history_attributes", "mode"): "Six octal digits validated by the Git raw record parser.",
+    ("refuse_history_attributes", "MAX_ATTRIBUTE_BLOBS"): "Fixed distinct attribute blob limit.",
+    ("refuse_history_attributes", "commit"): "Full commit ID validated by the Git raw record parser.",
+    ("refuse_history_attributes", "path"): "Historic attribute path shown through repr as a locator.",
+    ("refuse_history_attributes", "type(error).__name__"): "Exception class name.",
+    ("refuse_history_attributes", "fault"): "Attribute diagnostic from fixed text and a documented attribute name.",
+    ("require_commit_refs", "MAX_HISTORY_REFS"): "Fixed ref and tip count limit.",
+    ("require_commit_refs", "position"): "One-based position of a ref in the list with HEAD first.",
+    ("history_tips", "MAX_HISTORY_REFS + 1"): "Internal Git max-count option with one overflow record.",
+    ("history_tips", "MAX_HISTORY_REFS"): "Fixed ref and tip count limit.",
+    ("require_unchanged_history_tips", "added"): "Count of added distinct tips.",
+    ("require_unchanged_history_tips", "removed"): "Count of removed distinct tips.",
+    ("require_commit_headers", "MAX_HEADER_LINE_BYTES"): "Fixed commit header line byte limit.",
+    ("require_commit_headers", "commit[1].decode('ascii')"): "Full commit ID validated by the header marker regex.",
+    ("require_commit_headers", "fault"): "Fixed diagnostic text, with the fixed header line limit.",
+    ("require_commit_headers", "location"): "Fixed header locator containing a validated commit ID, or empty.",
+    ("require_patch_paths", "position"): "One-based position of the patch path; the path text is not printed.",
+    ("read_policy", "MAX_POLICY_BYTES"): "Fixed policy byte limit.",
+    ("copied_policy_faults", "match[1]"): "Decimal TOML parser line number.",
+    ("copied_policy_faults", "match[2]"): "Decimal TOML parser column number.",
+    ("copied_policy_faults", "position"): "Numeric TOML parser line and column, or the fixed text position unknown.",
+    ("relay_gitleaks_summaries", "withheld"): "Count of withheld Gitleaks log lines.",
+    ("refuse_findings_report", "index"): "Zero-based finding entry index.",
+    ("gitleaks_report_exit", "result.returncode"): "Gitleaks exit status.",
+    ("run_gitleaks", "message"): "Joined scanner-built policy faults with raw line breaks removed.",
+    ("main", "type(error).__name__"): "Exception class name.",
 }
 
 
-def literal_format_fields(tree: ast.AST) -> Iterator[ast.expr]:
-    """Yield the interpolation arguments of literal f-strings, %-formats and .format calls."""
-    # The walk visits each node of the parsed scanner module once.
-    for node in ast.walk(tree):
-        if isinstance(node, ast.JoinedStr):
-            # There are at most len(node.values) interpolation fields.
-            yield from (part.value for part in node.values if isinstance(part, ast.FormattedValue))
-        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod) and is_string_literal(node.left):
-            # A percent format has one operand or len(node.right.elts) positional arguments.
-            yield from node.right.elts if isinstance(node.right, ast.Tuple) else (node.right,)
-        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-              and node.func.attr == "format" and is_string_literal(node.func.value)):
-            # There are at most len(node.args) positional interpolation fields.
-            yield from node.args
-            # There are at most len(node.keywords) keyword interpolation fields.
-            yield from (keyword.value for keyword in node.keywords)
+MODULE_SCOPE = "<module>"
+
+
+def literal_format_fields(tree: ast.AST) -> Iterator[tuple[str, ast.expr]]:
+    """Yield (innermost enclosing function name, argument) for each literal interpolation.
+
+    The interpolations are those of f-strings, %-formats and .format calls. Code outside every function reports
+    the fixed scope name MODULE_SCOPE.
+    """
+    stack = [(tree, MODULE_SCOPE)]
+    # Each node of the parsed scanner module has one parent, so the walk pops each node once.
+    while stack:
+        node, scope = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            scope = node.name
+        # A node has a bounded number of children, so this pushes each node's children once.
+        stack.extend((child, scope) for child in ast.iter_child_nodes(node))
+        # There are at most as many fields as the node's f-string values, operands or call arguments.
+        yield from ((scope, field) for field in node_format_fields(node))
+
+
+def node_format_fields(node: ast.AST) -> Iterator[ast.expr]:
+    """Yield the interpolation arguments of one literal f-string, %-format or .format call node."""
+    if isinstance(node, ast.JoinedStr):
+        # There are at most len(node.values) interpolation fields.
+        yield from (part.value for part in node.values if isinstance(part, ast.FormattedValue))
+    elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod) and is_string_literal(node.left):
+        # A percent format has one operand or len(node.right.elts) positional arguments.
+        yield from node.right.elts if isinstance(node.right, ast.Tuple) else (node.right,)
+    elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+          and node.func.attr == "format" and is_string_literal(node.func.value)):
+        # There are at most len(node.args) positional interpolation fields.
+        yield from node.args
+        # There are at most len(node.keywords) keyword interpolation fields.
+        yield from (keyword.value for keyword in node.keywords)
 
 
 def is_string_literal(node: ast.AST) -> bool:
@@ -120,13 +159,27 @@ def leak_count_pattern(count: int) -> str:
 
 class ScanHistoryTests(unittest.TestCase):
     def test_scanner_literal_interpolations_are_allowlisted(self) -> None:
-        """Check each literal formatting argument against the reviewed expressions and their origins."""
+        """Bind each allow-list key to one (function name, expression text) pair of the scanner module.
+
+        An interpolation passes only when its innermost enclosing function has an entry for its exact expression
+        text, so an expression allowed in one function stays refused in every other function and at module level
+        (scope MODULE_SCOPE). A failure names the function, line and expression. The test also fails for each
+        listed key that no longer occurs, so a stale entry cannot hide drift. One key binds one function name to one
+        exact expression text. It does not bind the line, the number of occurrences in that function, or the value
+        the expression holds at run time, which only the reason text describes.
+        """
         source = (secret_scope.ROOT / MODULE_PATH).read_text(encoding="utf-8")
+        seen = set()
         # The loop checks each literal interpolation argument in the parsed scanner module.
-        for field in literal_format_fields(ast.parse(source)):
+        for function, field in literal_format_fields(ast.parse(source)):
             expression = ast.unparse(field)
-            with self.subTest(line=field.lineno, expression=expression):
-                self.assertIn(expression, SCANNER_FORMAT_FIELDS)
+            seen.add((function, expression))
+            with self.subTest(function=function, line=field.lineno, expression=expression):
+                self.assertIn((function, expression), SCANNER_FORMAT_FIELDS)
+        # The loop visits at most len(SCANNER_FORMAT_FIELDS) listed keys.
+        for function, expression in sorted(set(SCANNER_FORMAT_FIELDS) - seen):
+            with self.subTest(stale_function=function, stale_expression=expression):
+                self.fail(f"stale allow-list entry: {expression!r} no longer occurs in {function}")
 
     def test_leak_count_pattern_matches_coloured_and_plain_exact_counts(self) -> None:
         """The leak count pattern matches coloured and plain lines and rejects other counts."""
@@ -302,24 +355,50 @@ class ScanHistoryTests(unittest.TestCase):
             return rc, output.buffer.getvalue(), errors.buffer.getvalue()
 
     def test_gitleaks_error_logs_refuse_success_exit(self) -> None:
-        """An error log on either raw stream fails the scan and contributes to the withheld count."""
+        """An error-level line in any colour shape on either raw stream fails the scan and is also withheld.
+
+        The refusal removes every SGR sequence, then accepts an optional clock and ERR, FTL or PNC at the line start,
+        so a missing clock, a one-sided colour and every colour mix are refused, while WRN lines that merely mention
+        ERR in their message are neither refused nor relayed.
+        """
         diagnostic = b"::error::Gitleaks logged an error while scanning history.\n"
         withheld = b"Gitleaks output lines withheld: 1.\n"
-        lines = (
-            b"3:01PM ERR [git] fatal: unable to read blob\n",
-            b"\x1b[90m3:01PM\x1b[0m \x1b[31mERR\x1b[0m \x1b[1m[git] fatal: unable to read blob\x1b[0m\n",
-        )
+        message = b"[git] fatal: unable to read blob"
+        bold = b"\x1b[1m" + message + b"\x1b[0m"
+        rows = [
+            (b"ERR", b"3:01PM ERR " + message),
+            (b"ERR", b"ERR " + message),
+            (b"ERR", b"3:01PM ERR"),
+            (b"ERR", b"3:01PM ERR " + message + b"\r"),
+            (b"ERR", b"\x1b[90m3:01PM\x1b[0m \x1b[31mERR\x1b[0m " + bold),
+            (b"ERR", b"\x1b[90m3:01PM ERR " + message),
+            (b"ERR", b"3:01PM\x1b[0m ERR " + message),
+            (b"ERR", b"\x1b[90m3:01PM\x1b[0m ERR " + message),
+            (b"ERR", b"3:01PM \x1b[31mERR\x1b[0m " + message),
+            (b"ERR", b"\x1b[31mERR\x1b[0m " + bold),
+        ]
+        # The loop adds two rows (plain and coloured) for each of the two other error levels.
+        for level in (b"FTL", b"PNC"):
+            rows.append((level, b"3:01PM " + level + b" " + message))
+            rows.append((level, b"\x1b[90m3:01PM\x1b[0m \x1b[31m" + level + b"\x1b[0m " + bold))
         report = b"3:01PM INF no leaks found\r\n"
-        # The loop checks the two supported error prefixes on both streams.
-        for line in lines:
-            with self.subTest(line=line):
+        # The loop checks each row on both streams.
+        for level, row in rows:
+            line = row + b"\n"
+            with self.subTest(level=level, line=line):
                 result = subprocess.CompletedProcess(["gitleaks"], 0, line, report)
                 self.assertEqual(self.gitleaks_result(result), (1, withheld + diagnostic, report))
                 result = subprocess.CompletedProcess(["gitleaks"], 0, report, line)
                 self.assertEqual(self.gitleaks_result(result), (1, report + withheld + diagnostic, b""))
-        warning = b"3:01PM WRN ERR appears in a message\n"
-        result = subprocess.CompletedProcess(["gitleaks"], 0, report, warning)
-        self.assertEqual(self.gitleaks_result(result), (0, report + withheld, b""))
+        warnings = (
+            b"3:01PM WRN ERR appears in a message\n",
+            b"\x1b[90m3:01PM\x1b[0m \x1b[33mWRN\x1b[0m \x1b[1mERR appears in a message\x1b[0m\n",
+        )
+        # The loop checks both warning rows, which are withheld and not refused.
+        for warning in warnings:
+            with self.subTest(warning=warning):
+                result = subprocess.CompletedProcess(["gitleaks"], 0, report, warning)
+                self.assertEqual(self.gitleaks_result(result), (0, report + withheld, b""))
 
     def test_gitleaks_summaries_relay_only_exact_forms(self) -> None:
         """Both streams relay pinned summaries and contribute all other lines to one withheld count."""
@@ -346,7 +425,6 @@ class ScanHistoryTests(unittest.TestCase):
                     self.gitleaks_result(result), (0, accepted + b"Gitleaks output lines withheld: 2.\n", accepted),
                 )
         rejected = (
-            b'3:01PM FTL Failed to load config error="' + sentinel + b'"',
             b"3:01PM WRN config/config.go:487 " + sentinel,
             b"3:01PM WRN Auto packing the repository in background for optimum performance. " + sentinel,
             b"3:01PM WRN partial scan completed in 5ms",
@@ -359,15 +437,15 @@ class ScanHistoryTests(unittest.TestCase):
             b"3:01PM WRN 1 commits scanned.",
         )
         result = subprocess.CompletedProcess(
-            ["gitleaks"], 0, b"\n".join((*rejected[:4], b"")), b"\n".join((*rejected[4:], b"")),
+            ["gitleaks"], 0, b"\n".join((*rejected[:3], b"")), b"\n".join((*rejected[3:], b"")),
         )
         _, stdout, stderr = outcome = self.gitleaks_result(result)
         self.assertNotIn(sentinel, stdout)
         self.assertNotIn(sentinel, stderr)
-        self.assertEqual(outcome, (0, b"Gitleaks output lines withheld: 11.\n", b""))
+        self.assertEqual(outcome, (0, b"Gitleaks output lines withheld: 10.\n", b""))
 
     def test_gitleaks_summaries_withhold_missing_and_mixed_colours(self) -> None:
-        """Withhold clockless, partially coloured and mixed records while relaying both emitter forms."""
+        """Withhold clockless, partly coloured and mixed records, plain or bold, and relay both emitter forms."""
         plain = b"INF no leaks found\n"
         coloured = b"\x1b[32mINF\x1b[0m \x1b[1mno leaks found\x1b[0m\n"
         accepted = b"3:01PM " + plain + b"\x1b[90m3:01PM\x1b[0m " + coloured
@@ -380,9 +458,12 @@ class ScanHistoryTests(unittest.TestCase):
             + b"3:01PM " + coloured
             + b"3:01PM INF \x1b[1mno leaks found\x1b[0m\n"
             + b"\x1b[90m3:01PM\x1b[0m \x1b[32mINF\x1b[0m no leaks found\n"
+            + b"\x1b[90m3:01PM\x1b[0m INF \x1b[1mno leaks found\x1b[0m\n"
+            + b"\x1b[90m3:01PM\x1b[0m WRN \x1b[1mleaks found: 1\x1b[0m\n"
+            + b"3:01PM \x1b[33mWRN\x1b[0m \x1b[1mleaks found: 1\x1b[0m\n"
         )
         result = subprocess.CompletedProcess(["gitleaks"], 0, accepted, withheld)
-        self.assertEqual(self.gitleaks_result(result), (0, accepted + b"Gitleaks output lines withheld: 9.\n", b""))
+        self.assertEqual(self.gitleaks_result(result), (0, accepted + b"Gitleaks output lines withheld: 12.\n", b""))
 
     def test_gitleaks_summaries_withhold_invalid_clocks_and_counts(self) -> None:
         """Reject each invalid Kitchen clock and each noncanonical or overlong count."""
@@ -1072,7 +1153,7 @@ class ScanHistoryReplayTests(unittest.TestCase):
         self.assert_exit(result, 1)
         self.assertNotIn(sentinel, result.stdout)
         self.assertNotIn(sentinel, result.stderr)
-        self.assertIn("::error::Gitleaks wrote no readable JSON report.\n", result.stdout)
+        self.assertIn("::error::Gitleaks logged an error while scanning history.\n", result.stdout)
 
     def commit_with_subject_line(self, length: int) -> str:
         """Commit a finding with an ASCII subject that renders at the specified byte length."""
@@ -1550,7 +1631,7 @@ class ScanHistoryReplayTests(unittest.TestCase):
                     old = self.fixed_scan()
                     self.assert_exit(old, 0)
                     self.assertIn("[git] fatal:", old.stderr)
-                    self.assertRegex(old.stderr.encode(), scan_history.GITLEAKS_ERROR_LINE)
+                    self.assertTrue(scan_history.has_gitleaks_error_line(old.stderr.encode()))
                     self.assertEqual("\x1b[31mERR\x1b[0m" in old.stderr, no_color is None)
                     # The Python entry point inherits German settings so it must reset the locale itself.
                     with mock.patch.dict(self.env, secret_scope.GERMAN_LOCALE):
