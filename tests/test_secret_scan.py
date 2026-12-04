@@ -357,9 +357,11 @@ class ScanHistoryTests(unittest.TestCase):
     def test_gitleaks_error_logs_refuse_success_exit(self) -> None:
         """An error-level line in any colour shape on either raw stream fails the scan and is also withheld.
 
-        The refusal removes every SGR sequence, then accepts an optional clock and ERR, FTL or PNC at the line start,
-        so a missing clock, a one-sided colour and every colour mix are refused, while WRN lines that merely mention
-        ERR in their message are neither refused nor relayed.
+        The refusal removes every SGR sequence, including one whose parameters carry a semicolon, then matches an
+        optional clock and ERR, FTL or PNC at the start of any line. The level must be followed by a space, a tab, a
+        carriage return or the end of the line. So a missing clock, a one-sided colour, every colour mix, a tab or a
+        carriage return after the level and a semicolon SGR are refused. The two tests after this one pin the shapes
+        that are withheld without a refusal and the error line that follows a relayed summary line.
         """
         diagnostic = b"::error::Gitleaks logged an error while scanning history.\n"
         withheld = b"Gitleaks output lines withheld: 1.\n"
@@ -376,6 +378,12 @@ class ScanHistoryTests(unittest.TestCase):
             (b"ERR", b"\x1b[90m3:01PM\x1b[0m ERR " + message),
             (b"ERR", b"3:01PM \x1b[31mERR\x1b[0m " + message),
             (b"ERR", b"\x1b[31mERR\x1b[0m " + bold),
+            (b"ERR", b"3:01PM ERR\t" + message),
+            (b"ERR", b"3:01PM ERR\r"),
+            (b"ERR", b"3:01PM ERR\r" + message),
+            (b"ERR", b"\x1b[1;31mERR\x1b[0m " + message),
+            (b"ERR", b"3:01PM \x1b[1;31mERR\x1b[0m " + message),
+            (b"ERR", b"\x1b[90m3:01PM\x1b[0m \x1b[1;31mERR\x1b[0m " + bold),
         ]
         # The loop adds two rows (plain and coloured) for each of the two other error levels.
         for level in (b"FTL", b"PNC"):
@@ -390,15 +398,53 @@ class ScanHistoryTests(unittest.TestCase):
                 self.assertEqual(self.gitleaks_result(result), (1, withheld + diagnostic, report))
                 result = subprocess.CompletedProcess(["gitleaks"], 0, report, line)
                 self.assertEqual(self.gitleaks_result(result), (1, report + withheld + diagnostic, b""))
+
+    def test_gitleaks_warning_and_letter_lines_withheld_not_refused(self) -> None:
+        """A WRN line naming ERR and a level token followed by a letter are withheld, counted and not refused.
+
+        ERRx, ERRORS, FTLx and PNCx at the line start, plain or coloured, with or without the clock, fail the
+        level lookahead (a space, tab, carriage return or the end of the line), so the scan keeps the exit status 0.
+        """
+        withheld = b"Gitleaks output lines withheld: 1.\n"
+        report = b"3:01PM INF no leaks found\r\n"
+        letters = (
+            b"3:01PM ERRx appears\n",
+            b"\x1b[90m3:01PM\x1b[0m \x1b[31mERRx\x1b[0m \x1b[1mappears\x1b[0m\n",
+            b"ERRORS appear\n",
+            b"\x1b[31mERRORS\x1b[0m \x1b[1mappear\x1b[0m\n",
+            b"3:01PM FTLx appears\n",
+            b"\x1b[31mPNCx\x1b[0m \x1b[1mappears\x1b[0m\n",
+        )
         warnings = (
             b"3:01PM WRN ERR appears in a message\n",
             b"\x1b[90m3:01PM\x1b[0m \x1b[33mWRN\x1b[0m \x1b[1mERR appears in a message\x1b[0m\n",
+            *letters,
         )
-        # The loop checks both warning rows, which are withheld and not refused.
+        # The loop checks each warning and letter row on both streams, withheld and not refused.
         for warning in warnings:
             with self.subTest(warning=warning):
                 result = subprocess.CompletedProcess(["gitleaks"], 0, report, warning)
                 self.assertEqual(self.gitleaks_result(result), (0, report + withheld, b""))
+                result = subprocess.CompletedProcess(["gitleaks"], 0, warning, report)
+                self.assertEqual(self.gitleaks_result(result), (0, withheld, report))
+
+    def test_gitleaks_error_after_relayed_summary_refuses_success_exit(self) -> None:
+        """An error line after a relayed summary line, with LF or CRLF endings, is refused on either stream.
+
+        The refusal matches the start of every line, not only the start of the stream. The summary line is still
+        relayed on its own stream, the error line is withheld and counted, and the diagnostic follows the count.
+        """
+        diagnostic = b"::error::Gitleaks logged an error while scanning history.\n"
+        withheld = b"Gitleaks output lines withheld: 1.\n"
+        error = b"3:01PM ERR [git] fatal: unable to read blob\n"
+        # The loop checks the two line endings of the summary line.
+        for ending in (b"\n", b"\r\n"):
+            summary = b"3:01PM INF no leaks found" + ending
+            with self.subTest(ending=ending):
+                result = subprocess.CompletedProcess(["gitleaks"], 0, summary + error, b"")
+                self.assertEqual(self.gitleaks_result(result), (1, summary + withheld + diagnostic, b""))
+                result = subprocess.CompletedProcess(["gitleaks"], 0, b"", summary + error)
+                self.assertEqual(self.gitleaks_result(result), (1, withheld + diagnostic, summary))
 
     def test_gitleaks_summaries_relay_only_exact_forms(self) -> None:
         """Both streams relay pinned summaries and contribute all other lines to one withheld count."""
