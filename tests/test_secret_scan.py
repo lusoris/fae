@@ -59,7 +59,8 @@ class ScanHistoryTests(unittest.TestCase):
             "gitleaks", "git", "--config", ".gitleaks.toml", "--redact", "--exit-code", "1", "--no-banner",
             "--ignore-gitleaks-allow", "--report-format", "json", "--report-path", "report.json",
             "--log-opts=--full-history --all --diff-filter=uxdb --no-renames --no-textconv --no-ext-diff "
-            "--root --diff-merges=separate --no-color --text --default-prefix --pretty=medium --no-abbrev-commit",
+            "--root --diff-merges=separate --no-color --no-show-signature "
+            "--text --default-prefix --pretty=medium --no-abbrev-commit",
             ".",
         ])
 
@@ -242,9 +243,10 @@ class ScanHistoryTests(unittest.TestCase):
 
     def test_main_isolates_git_and_gitleaks_children(self) -> None:
         """All children use isolated Git configuration, no replacements, and the C locale without LANGUAGE."""
-        attribute_record = b"1" * 40 + b"\0\n:000000 100644 " + b"0" * 40 + b" " + b"2" * 40 + b" A\0.gitattributes\0"
+        tip = b"1" * 40
+        attribute_record = tip + b"\0\n:000000 100644 " + b"0" * 40 + b" " + b"2" * 40 + b" A\0.gitattributes\0"
         outputs = (os.fsencode(Path.cwd()) + b"\n", b"", b"false\n", b"refs/heads/main\n", b"commit\ncommit\n",
-                   b"7\n", b"* text\n", b"", b"")
+                   tip + b"\n", b"7\n", b"* text\n", b"", b"", tip + b"\n")
         pending = iter(outputs)
         attribute_child = mock.Mock(stdout=io.BytesIO(attribute_record), wait=mock.Mock(return_value=0),
                                     poll=mock.Mock(return_value=0))
@@ -265,7 +267,7 @@ class ScanHistoryTests(unittest.TestCase):
             self.assertEqual(scan_history.main(), 0)
         self.assertEqual(run.call_count, len(outputs))
         self.assertEqual(started.call_count, 2)
-        # The loop checks the nine completed children and the two streamed history walks.
+        # The loop checks eleven completed children, including both snapshots, and two streamed walks.
         for call in [*run.call_args_list, *started.call_args_list]:
             env = call.kwargs["env"]
             # The comprehension examines at most len(env) entries.
@@ -275,7 +277,8 @@ class ScanHistoryTests(unittest.TestCase):
             })
             self.assertEqual(env.get("LC_ALL"), "C", call.args[0])
             self.assertNotIn("LANGUAGE", env, call.args[0])
-        replay, scan = run.call_args_list[-2:]
+        replay, scan, final_snapshot = run.call_args_list[-3:]
+        self.assertEqual(run.call_args_list[5], final_snapshot)
         self.assertEqual(replay.args[0][:4], ["git", "log", "-p", "-U0"])
         self.assertEqual(scan.args[0][-2], "--log-opts=" + " ".join(replay.args[0][4:]))
         self.assertIs(replay.kwargs["check"], True)
@@ -784,6 +787,65 @@ class ScanHistoryReplayTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "ref limit \\(2 including HEAD\\)"):
                 scan_history.require_commit_refs(self.repo, self.env)
 
+    def test_history_tip_snapshot_limit_is_inclusive(self) -> None:
+        """The snapshot accepts two distinct tips at a limit of two and refuses a third."""
+        self.commit("README.md", "First commit.\n")
+        first = self.head().encode("ascii")
+        self.git("branch", "first")
+        self.commit("README.md", "Second commit.\n")
+        second = self.head().encode("ascii")
+        with mock.patch.object(scan_history, "MAX_HISTORY_REFS", 2):
+            self.assertEqual(scan_history.history_tips(self.repo, self.env), tuple(sorted((first, second))))
+            self.git("branch", "second")
+            self.commit("README.md", "Third commit.\n")
+            with self.assertRaisesRegex(ValueError, "history tip snapshot exceeds the limit \\(2\\)"):
+                scan_history.history_tips(self.repo, self.env)
+
+    def scan_with_ref_change(self, *git_args: str) -> tuple[int, str]:
+        """Run the scan with a clean Gitleaks result after an optional Git command in the fixture."""
+        def finish(_cwd: Path, _env: dict[str, str]) -> int:
+            """Apply the optional Git command while Gitleaks is running, then return success."""
+            if git_args:
+                self.git(*git_args)
+            return 0
+
+        output = io.StringIO()
+        runner = mock.Mock(side_effect=finish)
+        with (
+            mock.patch.object(scan_history.Path, "cwd", return_value=self.repo),
+            mock.patch.object(scan_history, "run_gitleaks", runner),
+            contextlib.redirect_stdout(output),
+        ):
+            status = scan_history.main()
+        runner.assert_called_once()
+        return status, output.getvalue()
+
+    def test_scan_refuses_ref_advance_with_unchanged_tip_count(self) -> None:
+        """A clean scan passes with stable refs and fails when the only tip advances."""
+        self.commit("README.md", "Clean history.\n")
+        self.assertEqual(self.scan_with_ref_change(), (0, ""))
+        self.assertEqual(
+            self.scan_with_ref_change("commit", "--allow-empty", "-m", "Advance main during scan"),
+            (1, "::error::Secret history scan failed: history tips changed during scan (1 added, 1 removed)\n"),
+        )
+
+    def test_scan_accepts_ref_added_at_existing_tip(self) -> None:
+        """Adding another branch at the current tip leaves the snapshot unchanged."""
+        self.commit("README.md", "Clean history.\n")
+        self.assertEqual(self.scan_with_ref_change("branch", "alias"), (0, ""))
+
+    def test_scan_refuses_deleting_last_ref_at_reachable_tip(self) -> None:
+        """Removing the last ref at an ancestor changes the tip set even while HEAD can reach it."""
+        self.commit("README.md", "First commit.\n")
+        self.git("branch", "older")
+        self.git("branch", "older-alias")
+        self.commit("README.md", "Second commit.\n")
+        self.assertEqual(self.scan_with_ref_change("branch", "-d", "older-alias"), (0, ""))
+        self.assertEqual(
+            self.scan_with_ref_change("branch", "-d", "older"),
+            (1, "::error::Secret history scan failed: history tips changed during scan (0 added, 1 removed)\n"),
+        )
+
     def test_script_refuses_subdirectory_with_policy(self) -> None:
         """A Git subdirectory carrying its own valid policy is refused with the top-level diagnostic."""
         self.commit("README.md", "Clean history.\n")
@@ -1031,6 +1093,35 @@ class ScanHistoryReplayTests(unittest.TestCase):
         limit = scan_history.MAX_ATTRIBUTE_BYTES
         self.commit(".gitattributes", ("#" + " " * 62 + "\n") * (limit // 64))
         self.assertEqual(int(self.git("cat-file", "-s", "HEAD:.gitattributes")), limit)
+        self.assert_exit(self.run_script(), 0)
+
+    def test_script_accepts_signed_attributes_with_log_show_signature(self) -> None:
+        """A signed allowed attribute change passes even when local Git would print verification text."""
+        ssh_keygen = shutil.which("ssh-keygen", path=self.env.get("PATH", ""))
+        if ssh_keygen is None:
+            self.fail("ssh-keygen is required to exercise signed attribute history")
+        key = self.repo / "signing-key"
+        self.invoke([ssh_keygen, "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+        signer = "secret-scan@example.invalid"
+        public_key = key.with_suffix(".pub").read_text(encoding="ascii")
+        self.write("allowed-signers", f"{signer} {public_key}")
+        self.git("config", "--local", "gpg.ssh.allowedSignersFile", str(self.repo / "allowed-signers"))
+        self.git("config", "--local", "gpg.format", "ssh")
+        self.git("config", "--local", "user.signingkey", str(key))
+        self.git("config", "--local", "commit.gpgsign", "true")
+        self.git("config", "--local", "log.showSignature", "true")
+        self.write(".gitattributes", "* text\n")
+        self.git("add", "--", ".gitattributes")
+        self.invoke([
+            "git", "-c", "user.name=Secret Scan Tests", "-c", f"user.email={signer}",
+            "commit", "-m", "Add signed attributes",
+        ], check=True)
+
+        # The filter visits len(HISTORY_OPTS) options and leaves Git's local signature setting in effect.
+        options = [opt for opt in scan_history.HISTORY_OPTS if opt != "--no-show-signature"]
+        raw = self.git("log", *options, "--no-abbrev", "--raw", "-z", "--format=%H", "--ignore-submodules=none",
+                       "--", scan_history.ATTRIBUTE_PATHSPEC)
+        self.assertIn(f'Good "git" signature for {signer}', raw)
         self.assert_exit(self.run_script(), 0)
 
     def test_attribute_blob_limit_is_inclusive(self) -> None:

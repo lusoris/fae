@@ -4,7 +4,7 @@
 """Scan Git history from the checkout top level with Python 3.11 or newer.
 
 The scanner refuses invocation outside the top level and shallow history.
-The history walks use --no-color and --diff-merges=separate regardless of local Git configuration.
+The history walks use --no-color, --diff-merges=separate and --no-show-signature regardless of local Git configuration.
 The preflight lists paths with --format=, --name-only and -z over the same revisions and diff filters as
 the patch walk. It refuses an unterminated list or a path outside slash-separated ASCII segments made
 of letters, digits, dot, underscore and hyphen. The path and attribute walks each refuse output above
@@ -12,6 +12,9 @@ of letters, digits, dot, underscore and hyphen. The path and attribute walks eac
 The patch walk uses --default-prefix to fix the path prefixes at a/ and b/, --pretty=medium to fix
 the commit header format, and --no-abbrev-commit to keep the full commit ID.
 The scanner refuses excess refs and any of the checkout's named refs or HEAD that does not peel to a commit.
+It also refuses excess tips, Git diagnostics or malformed tip IDs in either snapshot, and differences between
+the distinct commit tips before the attribute walk and after Gitleaks returns. A tip change reversed between
+the two snapshots can escape detection.
 The scanner refuses tracked or root .gitleaksignore paths. It refuses a .gitleaks.toml policy that is
 not a regular file, changes device or inode at open, exceeds 64 KiB, is invalid, or has expired exceptions.
 Where supported, it opens the policy without following symlinks or waiting on a substituted FIFO.
@@ -76,8 +79,9 @@ IGNORE_NAME = ".gitleaksignore"
 # The --root option diffs root commits against the empty tree regardless of log.showRoot.
 # The --diff-merges=separate option diffs each merge against every parent regardless of log.diffMerges.
 # The --no-color option disables diff colour regardless of color.ui and color.diff.
+# The --no-show-signature option keeps signature verification text out of the walks regardless of log.showSignature.
 HISTORY_OPTS = ("--full-history", "--all", "--diff-filter=uxdb", "--no-renames", "--no-textconv", "--no-ext-diff",
-                "--root", "--diff-merges=separate", "--no-color")
+                "--root", "--diff-merges=separate", "--no-color", "--no-show-signature")
 # The --text option forces patches for binary-marked files and files with the -diff attribute.
 # The --default-prefix option overrides diff.noprefix, diff.srcPrefix, diff.dstPrefix and diff.mnemonicPrefix.
 # The --pretty=medium option overrides format.pretty, and --no-abbrev-commit overrides log.abbrevCommit.
@@ -537,6 +541,37 @@ def require_commit_refs(cwd: Path, env: dict[str, str]) -> None:
         raise ValueError(f"Git could not peel all refs cleanly: {os.fsdecode(checked.stderr).strip()!r}")
 
 
+def history_tips(cwd: Path, env: dict[str, str]) -> tuple[bytes, ...]:
+    """Return sorted unique Git log start tips, refusing diagnostics, excess records and malformed IDs."""
+    # One extra record detects overflow. Git walks ancestors if --max-count comes after --no-walk.
+    listed = subprocess.run(
+        ["git", "log", "--all", f"--max-count={MAX_HISTORY_REFS + 1}", "--no-walk=unsorted", "--format=%H",
+         "--no-show-signature", "--"],
+        cwd=cwd, env=env, capture_output=True, timeout=SCAN_TIMEOUT_S, check=True,
+    )
+    if listed.stderr:
+        raise ValueError(f"Git could not enumerate history tips cleanly: {os.fsdecode(listed.stderr).strip()!r}")
+    tips = listed.stdout.splitlines()
+    if len(tips) > MAX_HISTORY_REFS:
+        raise ValueError(f"history tip snapshot exceeds the limit ({MAX_HISTORY_REFS})")
+    # The check visits at most MAX_HISTORY_REFS records.
+    if any(re.fullmatch(OBJECT_ID, tip) is None for tip in tips):
+        raise ValueError("unexpected Git history tip record")
+    return tuple(sorted(set(tips)))
+
+
+def require_unchanged_history_tips(cwd: Path, env: dict[str, str], before: tuple[bytes, ...]) -> None:
+    """Refuse differences between the snapshots and report added and removed tip counts.
+
+    A tip change reversed between the two snapshots can escape detection.
+    """
+    after = history_tips(cwd, env)
+    if before != after:
+        added = len(set(after).difference(before))
+        removed = len(set(before).difference(after))
+        raise ValueError(f"history tips changed during scan ({added} added, {removed} removed)")
+
+
 def verify_git_history(cwd: Path, env: dict[str, str]) -> None:
     """Require Git to finish producing the same patches that gitleaks reads."""
     subprocess.run(
@@ -648,7 +683,10 @@ def run_gitleaks(cwd: Path, env: dict[str, str]) -> int:
 
 
 def main() -> int:
-    """Check the checkout, refs, attributes and patch paths before scanning with the validated policy."""
+    """Check the checkout, refs, attributes and patch paths before scanning with the validated policy.
+
+    Compare the tip snapshots before returning the Gitleaks result.
+    """
     # The comprehension examines at most len(os.environ) inherited entries.
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_NO_REPLACE_OBJECTS="1")
@@ -666,6 +704,7 @@ def main() -> int:
             print("::error::Secret history scan requires a full clone. This is a shallow clone.")
             return 1
         require_commit_refs(cwd, env)
+        before = history_tips(cwd, env)
         if refuse_history_attributes(cwd, env):
             return 1
         try:
@@ -674,7 +713,9 @@ def main() -> int:
             print(f"::error::Git history replay failed: {error}")
             return 1
         require_patch_paths(cwd, env)
-        return run_gitleaks(cwd, env)
+        status = run_gitleaks(cwd, env)
+        require_unchanged_history_tips(cwd, env, before)
+        return status
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"::error::Secret history scan failed: {error}")
         return 1
