@@ -148,6 +148,19 @@ Body findings exit with code `1`:
     adjacent letters and digits with a space. A `]` stays allowed because every
     link, image, and footnote opens with an unescaped `[`, which the entry
     refuses.
+- R5 reports each listed AI-typical word or phrase at its starting body line
+  in `## Description` and `## Pre-Merge Verification Checklist`. Each section
+  ends at the next top-level `## ` heading, so appended sections such as
+  `## Summary by Sourcery` fall outside the check. The scan skips fenced code,
+  HTML comments, inline code spans, inline link destinations and absolute-URI
+  autolinks. Link labels and any title text are checked. Matches use Unicode
+  case folding and ASCII letters, digits and underscores as word characters.
+  Phrase words can be separated by spaces, tabs or one line break within a
+  paragraph. A blank line ends the paragraph. The listed contraction accepts
+  straight or curly apostrophes, and phrases listed with `!` require it. The
+  fixed list contains 35 word forms and seven phrases drawn from Wikipedia's
+  *Signs of AI writing*, revision 1389425302, sections *High density of AI
+  vocabulary words* and *Collaborative communication*.
 
 ## Workflow
 

@@ -5,7 +5,7 @@
 Every body, event payload and custom template is built in memory or inside a
 temporary directory; no fixture files are stored on disk. Negative cases replay
 the missing-section and stale-verification-count pull request body shapes as
-well as each individual rule R0-R4 and code-fence refusal. The PR13_WARNED and
+well as each individual rule R0-R5 and code-fence refusal. The PR13_WARNED and
 PR19_WARNED fixtures are reduced from the bodies CodeRabbit warned on in pull
 requests 13 and 19 (issue 34).
 """
@@ -2932,6 +2932,134 @@ class VerticalTabHexEscapeAndScanner(unittest.TestCase):
         paths = _tracked_tools_python_paths()
         self.assertIn("tools/pr_body/check.py", paths)
         self.assertEqual(_scan_python_escape_files(pr_body.ROOT, paths), [])
+
+
+class AITypicalWording(unittest.TestCase):
+    """Exercise R5 findings through the CLI with a valid body and head."""
+
+    @staticmethod
+    def finding(entry: str, line: int = 6) -> str:
+        """Return the exact R5 diagnostic for the supplied entry and 1-based line."""
+        return (
+            f"AI-typical wording '{entry}' at line {line} "
+            "(Wikipedia: Signs of AI writing, revision 1389425302); rephrase in plain words"
+        )
+
+    def test_each_description_entry_is_refused(self) -> None:
+        """Give every listed entry its own Description body and exact finding."""
+        entries = (
+            "boasts", "bolstered", "crucial", "delve", "delves", "delved", "delving",
+            "emphasizing", "enduring", "fostering", "garner", "garnered", "interplay",
+            "intricate", "intricacies", "meticulous", "meticulously", "pivotal",
+            "showcase", "showcases", "showcased", "showcasing", "tapestry", "testament",
+            "vibrant", "dependable", "echoed", "foster", "fosters", "multifaceted",
+            "quietly", "universally", "leverage", "leverages", "leveraging",
+            "deep dive", "I hope this helps", "Of course!", "Certainly!",
+            "You're absolutely right", "is there anything else", "let me know",
+        )
+        # Bound by the 42 fixed word forms and phrases.
+        for entry in entries:
+            with self.subTest(entry=entry):
+                self.assertEqual(body_findings(make_body(description=entry)), [self.finding(entry)])
+
+    def test_checklist_free_text_is_refused(self) -> None:
+        """A ticked entry still gets checked after its template stem."""
+        items = default_items()
+        items[-1] += ": pivotal"
+        self.assertEqual(body_findings(make_body(items=items)), [self.finding("pivotal", 14)])
+
+    def test_link_text_is_refused(self) -> None:
+        """Check the label even if the same word also appears in the destination."""
+        description = "Read [pivotal](https://example.com/pivotal)."
+        self.assertEqual(body_findings(make_body(description=description)), [self.finding("pivotal")])
+
+    def test_hidden_content_passes(self) -> None:
+        """Ignore each hidden syntax form with ordinary prose beside it."""
+        fragments = (
+            "`pivotal`",
+            "```\npivotal\n```",
+            "<!-- pivotal -->",
+            "[target](https://example.com/pivotal)",
+            "<https://example.com/pivotal>",
+            "`code\npivotal\nend`",
+            "[target](https://example.com/(pivotal))",
+            "[target](<https://example.com/pivotal> \"reference\")",
+            "[tar\nget](\nhttps://example.com/pivotal)",
+        )
+        # Bound by the nine hidden-content fixtures.
+        for fragment in fragments:
+            with self.subTest(fragment=fragment):
+                self.assertEqual(body_findings(make_body(description=f"Words.\n\n{fragment}")), [])
+
+    def test_other_section_passes(self) -> None:
+        """An out-of-scope bot heading ends the checklist's R5 scan."""
+        body = make_body(after="## Summary by Sourcery\n\npivotal")
+        self.assertEqual(body_findings(body), [])
+
+    def test_filled_template_passes(self) -> None:
+        """Tick the template's entries and name the head on the local verification line."""
+        body = pr_body.DEFAULT_TEMPLATE.read_text(encoding="utf-8")
+        body = body.replace("## Description\n", "## Description\n\nCheck pull request prose.\n", 1)
+        body = body.replace("- [ ] ", "- [x] ").replace(
+            "`make verify-all`", f"`make verify-all` (rc 0 at {HEAD[:7]})"
+        )
+        self.assertEqual(body_findings(body), [])
+
+    def test_word_boundaries_and_casefold(self) -> None:
+        """ASCII punctuation and non-ASCII neighbours bound case-folded words."""
+        cases = (
+            ("Delve", "delve"), ("PIVOTAL", "pivotal"), ("(pivotal),", "pivotal"),
+            ("éſhowcaseé", "showcase"), ("ﬃ pivotal", "pivotal"), ("foﬆer", "foster"),
+        )
+        # Bound by the six word-boundary fixtures.
+        for prose, entry in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), [self.finding(entry)])
+
+    def test_word_substrings_and_missing_punctuation_pass(self) -> None:
+        """ASCII word characters and missing exclamation marks prevent matches."""
+        prose = "testamentary fostered_by _pivotal pivotal2 Of course Certainly."
+        self.assertEqual(body_findings(make_body(description=prose)), [])
+
+    def test_phrase_spacing_and_apostrophe(self) -> None:
+        """Accept tabs, spaces and a single paragraph line break as phrase separators."""
+        cases = (
+            ("deep\ndive", "deep dive"), ("deep\t  dive", "deep dive"),
+            ("You’re absolutely right", "You're absolutely right"),
+        )
+        # Bound by the three phrase spelling and spacing fixtures.
+        for prose, entry in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), [self.finding(entry)])
+
+    def test_phrase_cannot_cross_blocks_or_hidden_inline_text(self) -> None:
+        """Keep phrase matches within one paragraph and outside inline code."""
+        cases = ("deep\n\ndive", "- deep\n- dive", "deep `code` dive")
+        # Bound by the three interrupted-phrase fixtures.
+        for prose in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), [])
+
+    def test_malformed_link_destination_is_visible(self) -> None:
+        """Check text after a bracket when no valid inline link closes."""
+        prose = "[target](pivotal extra) and (pivotal next to a bracket]."
+        self.assertEqual(body_findings(make_body(description=prose)), [self.finding("pivotal")] * 2)
+
+    def test_findings_follow_body_order(self) -> None:
+        """Report two matches in body order even when their list order is reversed."""
+        prose = "pivotal.\ncrucial."
+        self.assertEqual(body_findings(make_body(description=prose)), [
+            self.finding("pivotal"), self.finding("crucial", 7),
+        ])
+
+    def test_findings_follow_columns_and_wrapped_phrase_start(self) -> None:
+        """Report by position within a line and report wrapped phrases at their opening line."""
+        prose = "vibrant, crucial.\nlet me\nknow, and delve."
+        expected = [
+            self.finding("vibrant"), self.finding("crucial"),
+            self.finding("let me know", 7), self.finding("delve", 8),
+        ]
+        self.assertEqual(body_findings(make_body(description=prose)), expected)
 
 
 if __name__ == "__main__":

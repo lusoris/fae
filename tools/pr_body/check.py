@@ -31,7 +31,14 @@ punctuation and `n/a:` (R3), and checks every head-bound (`make verify-all`)
 checklist entry for unescaped markup or alnum-joined code spans or autolinks
 and for stale commit tokens while requiring every ticked entry to
 name a 7-to-40 hex prefix (case-folded to lowercase, alphanumeric-bounded) of
-the 40-hex head commit (R4).
+the 40-hex head commit (R4). R5 reports each listed AI-typical word or phrase
+in the visible Description and Pre-Merge Verification Checklist lines, up to
+the next top-level `## ` heading. It skips fenced code, HTML comments, inline
+code spans, inline link destinations and absolute-URI autolinks, and checks
+link text. Matches case-fold and use ASCII word boundaries. Spaces, tabs or
+one line break within a paragraph can separate phrase words. The listed
+contraction accepts straight and curly apostrophes, and listed `!` marks are
+required.
 """
 
 from __future__ import annotations
@@ -43,6 +50,7 @@ import pathlib
 import re
 import string
 import sys
+from bisect import bisect_right
 from typing import NamedTuple, NoReturn
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -129,6 +137,40 @@ UNSUPPORTED_MARKUP_FINDING = (
 ASCII_WORD_CHARS = frozenset(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
 )
+# Wikipedia's Signs of AI writing, revision 1389425302, sections “High density
+# of AI vocabulary words” and “Collaborative communication”. Words with a
+# common technical sense (key, robust, enhance, underscore, highlight, landscape,
+# valuable, practical, prioritize, align with, Additionally) stay off the list.
+AI_TYPICAL_WORDS = (
+    "boasts", "bolstered", "crucial", "delve", "delves", "delved", "delving",
+    "emphasizing", "enduring", "fostering", "garner", "garnered", "interplay",
+    "intricate", "intricacies", "meticulous", "meticulously", "pivotal", "showcase",
+    "showcases", "showcased", "showcasing", "tapestry", "testament", "vibrant",
+    "dependable", "echoed", "foster", "fosters", "multifaceted", "quietly",
+    "universally", "leverage", "leverages", "leveraging",
+)
+AI_TYPICAL_PHRASES = (
+    "deep dive", "I hope this helps", "Of course!", "Certainly!",
+    "You're absolutely right", "is there anything else", "let me know",
+)
+PHRASE_SEPARATOR = r"(?:[ \t]*\n[ \t]*|[ \t]+)"
+# Compile the 42 fixed entries with horizontal whitespace or a single LF between words.
+AI_TYPICAL_PATTERNS = tuple(
+    (
+        entry,
+        re.compile(re.escape(entry.casefold())
+                   .replace(r"\ ", PHRASE_SEPARATOR).replace(re.escape("'"), "['’]")),
+    )
+    for entry in AI_TYPICAL_WORDS + AI_TYPICAL_PHRASES
+)
+LINK_BRACKET_RE = re.compile(r"[\[\]]")
+LINK_SPACE_RE = re.compile(r"[ \t\n]*")
+ANGLE_DESTINATION_RE = re.compile(r"<(?:\\[<>\\]|[^<>\n\\]|\\(?![<>\\]))*>")
+LINK_TAIL_RE = re.compile(
+    r"[ \t\n]*(?:(?<=[ \t\n])"
+    r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))"""
+    r"[ \t\n]*)?\)"
+)
 # Matched only in the text after the checklist stem: n/a: counts only when
 # nothing but whitespace stands between it and either the start of that text or
 # the previous non-word, non-space character, followed by a non-blank reason,
@@ -157,12 +199,13 @@ class CodeSpan(NamedTuple):
 
 
 class _InlineToken(NamedTuple):
-    """Visible delimiter bounds `(open_line, open_col, close_line, close_col)` of a span or autolink."""
+    """Visible bounds of a code span, autolink, or unescaped square bracket."""
 
     open_line: int
     open_col: int
     close_line: int
     close_col: int
+    bracket: str = ""
 
 
 class _LineScan(NamedTuple):
@@ -195,7 +238,7 @@ class _BlockLine(NamedTuple):
 
 
 class _Document(NamedTuple):
-    """Block layout, visible source, inline spans, markup, comments and task HTML lines."""
+    """Block layout, visible source, findings, and inline records at visible columns."""
 
     blocks: list[_BlockLine]
     plain: list[str]
@@ -205,6 +248,7 @@ class _Document(NamedTuple):
     refused: bool
     comment_lines: frozenset[int] = frozenset()
     task_html_lines: tuple[int, ...] = ()
+    inline_tokens: dict[int, list[_InlineToken]] | None = None
 
 
 class _ChecklistEntry(NamedTuple):
@@ -738,6 +782,16 @@ def _plain_markup_cols(segment: str, base_col: int) -> list[int]:
     return [base_col + idx for idx, ch in enumerate(segment) if ch in MARKUP_CHARS]
 
 
+def _record_brackets(
+    segment: str, line: int, column: int, tokens: list[_InlineToken]
+) -> None:
+    """Record square brackets from plain segments outside escapes and inline tokens."""
+    # At most len(segment) one-character matches.
+    for match in LINK_BRACKET_RE.finditer(segment):
+        start = column + match.start()
+        tokens.append(_InlineToken(line, start, line, start + 1, match.group()))
+
+
 def _consume_backticks(
     lines: list[str], line_idx: int, pos: int, para_end: int
 ) -> tuple[str, int, tuple[int, int] | None, CodeSpan | None]:
@@ -761,7 +815,7 @@ def _scan_line_inline(
     para_end: int,
     check_open_comment: bool = False,
 ) -> _LineScan:
-    """Scan `lines[line_idx][pos:]` for escapes, code spans, autolinks, HTML and markup."""
+    """Scan from `pos`, recording code, autolinks and unescaped markup in visible columns."""
     line = lines[line_idx]
     limit = len(line)
     parts: list[str] = []
@@ -771,13 +825,16 @@ def _scan_line_inline(
     visible = 0
     html = -1
     check_body = check_open_comment
+    # At most len(line) consumed characters plus the end-of-line step.
     for _ in range(limit + 1):
         old_pos = pos
         pos, comment_line, bad_comment = _close_inline_comment(line, pos, comment_line)
         html = _first_col(html, old_pos, check_body and bad_comment)
         stop = _next_special(line, pos)
-        markup.extend(_plain_markup_cols(line[pos:stop], visible))
-        parts.append(line[pos:stop])
+        segment = line[pos:stop]
+        markup.extend(_plain_markup_cols(segment, visible))
+        _record_brackets(segment, line_idx, visible, tokens)
+        parts.append(segment)
         visible += stop - pos
         pos = stop
         if pos >= limit:
@@ -922,7 +979,7 @@ def _shift_token(tok: _InlineToken, start_col: int) -> _InlineToken:
         start_col + tok.close_col if tok.close_line == tok.open_line else tok.close_col
     )
     return _InlineToken(
-        tok.open_line, start_col + tok.open_col, tok.close_line, close_col
+        tok.open_line, start_col + tok.open_col, tok.close_line, close_col, tok.bracket
     )
 
 
@@ -933,10 +990,11 @@ def _paragraph_slice(
     start: int,
     end: int,
 ) -> tuple[str, dict[int, int]]:
-    """Join visible paragraph lines in `start..end` and return per-line offsets."""
+    """Join lines `start..end` without block prefixes or breaks inside HTML comments."""
     parts: list[str] = []
     bases: dict[int, int] = {}
     offset = 0
+    # At most MAX_BODY_LINES body lines, or the template's bounded line count.
     for idx in range(start, end + 1):
         if idx > start and idx not in inside_inline_comment:
             parts.append("\n")
@@ -976,16 +1034,22 @@ def _record_joined_tokens(
     markup: dict[int, list[int]],
 ) -> None:
     """Flag code spans and autolinks joined to letters or digits after stripping comments."""
+    # At most len(blocks) paragraph starts.
     for start, block in enumerate(blocks):
         if block.joins_paragraph:
             continue
         end = ends[start]
-        para_tokens = [tok for idx in range(start, end + 1) for tok in tokens.get(idx, ())]
+        # Bound by the paragraph's line and token counts. Brackets have no R4 join rule.
+        para_tokens = [
+            tok for idx in range(start, end + 1) for tok in tokens.get(idx, ()) if not tok.bracket
+        ]
         if not para_tokens:
             continue
         text, bases = _paragraph_slice(plain, blocks, inside_inline_comment, start, end)
+        # At most len(para_tokens) code spans and URI autolinks.
         for tok in para_tokens:
             _flag_token(tok, text, bases, markup)
+        # At most end - start + 1 paragraph lines.
         for idx in range(start, end + 1):
             if idx in markup:
                 markup[idx].sort()
@@ -1022,7 +1086,7 @@ def _scan_visible(
     block_findings: list[tuple[int, str]],
     strip: bool,
 ) -> _Document:
-    """Strip comments and collect spans and markup within inline scopes."""
+    """Strip comments and collect inline tokens and markup in each inline scope."""
     ends = _paragraph_ends(blocks)
     plain: list[str] = []
     spans: dict[int, list[tuple[CodeSpan, int]]] = {}
@@ -1034,6 +1098,7 @@ def _scan_visible(
     comment_line = 0
     block_comment = False
     span_end: tuple[int, int] | None = None
+    # Read each of the len(blocks) source lines at most once here.
     for idx, block in enumerate(blocks):
         line = lines[idx]
         if comment_line:
@@ -1068,7 +1133,7 @@ def _scan_visible(
     merged = _merge_findings(findings, block_findings, inside_inline_comment, comment_line)
     return _Document(
         blocks, plain, spans, markup, merged, False,
-        frozenset(inside_inline_comment), tuple(task_html),
+        frozenset(inside_inline_comment), tuple(task_html), tokens,
     )
 
 
@@ -1464,13 +1529,151 @@ def _first_section_task_html(
     return next((idx for idx in task_html_lines if start <= idx < end), None)
 
 
+def _bare_destination_end(text: str, start: int) -> int | None:
+    """Stop a bare link destination at a separator or outer `)` when its parentheses balance."""
+    depth = 0
+    skip = False
+    # At most len(text) - start characters of the R0-bounded paragraph.
+    for pos in range(start, len(text)):
+        if skip:
+            skip = False
+            continue
+        char = text[pos]
+        if char <= " " or char == "\x7f":
+            return pos if depth == 0 else None
+        if char == ")":
+            if depth == 0:
+                return pos
+            depth -= 1
+        elif char == "(":
+            depth += 1
+        elif char == "\\":
+            skip = text[pos + 1 : pos + 2] in ASCII_PUNCTUATION
+    return None
+
+
+def _inline_destination(text: str, bracket: int) -> tuple[int, int, int] | None:
+    """Return destination bounds and the resume offset for `](` closed within the paragraph."""
+    if not text.startswith("](", bracket):
+        return None
+    start = LINK_SPACE_RE.match(text, bracket + 2).end()
+    if text.startswith("<", start):
+        angle = ANGLE_DESTINATION_RE.match(text, start)
+        end = angle.end() if angle else None
+    else:
+        end = _bare_destination_end(text, start)
+    if end is None:
+        return None
+    tail = LINK_TAIL_RE.match(text, end)
+    return (start, end, tail.end()) if tail is not None else None
+
+
+def _prose_exclusions(
+    text: str, bases: dict[int, int], tokens: dict[int, list[_InlineToken]]
+) -> list[tuple[int, int]]:
+    """Find spans to mask using the paragraph's code, URI and bracket records."""
+    hidden: list[tuple[int, int]] = []
+    depth = 0
+    resume = 0
+    # Bound by the paragraph's line count and the inline tokens on those lines.
+    for token in (token for idx in bases for token in tokens.get(idx, ())):
+        pos = bases[token.open_line] + token.open_col
+        if not token.bracket:
+            hidden.append((pos, bases[token.close_line] + token.close_col))
+        elif pos >= resume:
+            if token.bracket == "[":
+                depth += 1
+            elif depth:
+                depth -= 1
+                destination = _inline_destination(text, pos)
+                if destination is not None:
+                    start, end, resume = destination
+                    hidden.append((start, end))
+    return hidden
+
+
+def _mask_prose(text: str, hidden: list[tuple[int, int]]) -> str:
+    """Mask inline exclusions without joining either side or shifting source offsets."""
+    parts: list[str] = []
+    cursor = 0
+    # At most len(hidden) code spans, URI autolinks and link destinations.
+    for start, end in sorted(hidden):
+        if end <= cursor:
+            continue
+        start = max(start, cursor)
+        parts.extend((text[cursor:start], "\0" * (end - start)))
+        cursor = end
+    return "".join(parts) + text[cursor:]
+
+
+def _casefold_offsets(text: str) -> dict[int, int]:
+    """Map folded character boundaries to source offsets so ASCII boundaries use source text."""
+    offset = 0
+    offsets = {0: 0}
+    # At most len(text) characters of the R0-bounded paragraph.
+    for index, char in enumerate(text, 1):
+        offset += len(char.casefold())
+        offsets[offset] = index
+    return offsets
+
+
+def _r5_matches(text: str) -> list[tuple[int, str]]:
+    """Return listed matches in source order, with offsets measured before case-folding."""
+    folded = text.casefold()
+    offsets = None if text.isascii() else _casefold_offsets(text)
+    matches: list[tuple[int, str]] = []
+    # At most 42 listed entries.
+    for entry, pattern in AI_TYPICAL_PATTERNS:
+        # A nonempty match consumes at least one of the len(folded) characters.
+        for match in pattern.finditer(folded):
+            start, end = match.span()
+            if offsets is not None:
+                start, end = offsets.get(start, -1), offsets.get(end, -1)
+                if start < 0 or end < 0:
+                    continue
+            if start and text[start - 1] in ASCII_WORD_CHARS:
+                continue
+            if entry[-1] in ASCII_WORD_CHARS and text[end : end + 1] in ASCII_WORD_CHARS:
+                continue
+            matches.append((start, entry))
+    return sorted(matches)
+
+
+def check_r5_wording(
+    document: _Document, *sections: tuple[int, int] | None
+) -> list[str]:
+    """Report listed wording in the supplied sections, excluding recorded inline syntax."""
+    ends = _paragraph_ends(document.blocks)
+    tokens = document.inline_tokens or {}
+    findings: list[str] = []
+    # The caller supplies two optional section bounds, which may be reversed in the body.
+    for start, end in sorted(section for section in sections if section is not None):
+        # At most end - start lines within the R0 section bounds.
+        for idx in range(start, end):
+            if document.blocks[idx].joins_paragraph:
+                continue
+            text, bases = _paragraph_slice(
+                document.plain, document.blocks, document.comment_lines, idx, min(ends[idx], end - 1)
+            )
+            prose = _mask_prose(text, _prose_exclusions(text, bases, tokens))
+            line_starts = list(bases.values())
+            # At most 42 matches per character of the R0-bounded paragraph.
+            for pos, entry in _r5_matches(prose):
+                line = idx + bisect_right(line_starts, pos)
+                findings.append(
+                    f"AI-typical wording '{entry}' at line {line} "
+                    "(Wikipedia: Signs of AI writing, revision 1389425302); rephrase in plain words"
+                )
+    return findings
+
+
 def check_body(
     raw_body: str,
     head: str,
     headings: tuple[str, ...],
     items: tuple[ChecklistItem, ...],
 ) -> list[str]:
-    """Run R0, fence and HTML comment stripping, and R1-R4 against raw_body and head."""
+    """Apply R0-R5 to the body and head, stopping early on refused Markdown syntax."""
     if HEAD_RE.fullmatch(head) is None:
         raise InputError("head must be exactly 40 lowercase hex characters")
     lines, r0_findings = check_r0_input(raw_body)
@@ -1480,6 +1683,7 @@ def check_body(
     if document.refused:
         return document.findings
     plain = _section_view(document)
+    description_section = section_bounds(plain, DESCRIPTION_HEADING)
     checklist_section = section_bounds(plain, CHECKLIST_HEADING)
     refused_idx = _first_section_task_html(document.task_html_lines, checklist_section)
     if refused_idx is not None:
@@ -1487,9 +1691,10 @@ def check_body(
     grouped = group_checklist(document, checklist_section, items)
     findings = list(document.findings)
     findings.extend(check_r1_headings(plain, headings))
-    findings.extend(check_r2_description(document, section_bounds(plain, DESCRIPTION_HEADING)))
+    findings.extend(check_r2_description(document, description_section))
     findings.extend(check_r3_checklist(grouped, items))
     findings.extend(check_r4_head(grouped, head, items))
+    findings.extend(check_r5_wording(document, description_section, checklist_section))
     return findings
 
 
