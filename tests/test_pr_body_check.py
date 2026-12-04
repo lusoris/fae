@@ -3675,6 +3675,73 @@ class AITypicalWording(unittest.TestCase):
             with self.subTest(prose=prose):
                 self.assertEqual(body_findings(make_body(description=prose)), [self.finding(entry)])
 
+    def wording_for(self, prose: str) -> list[str]:
+        """Return the R5 diagnostics for one Description paragraph."""
+        return self.wording_findings(body_findings(make_body(description=prose)))
+
+    def test_overlapping_occurrence_is_reported(self) -> None:
+        """Positive: cmark 0.31.2 pairs `**e**` and leaves `testament` visible after a literal `*`.
+
+        The deletion view reads `xtestamentestament`. The match at view offset 1 fails its
+        left boundary and the overlapping match at offset 9 is the visible word.
+        """
+        self.assertEqual(self.wording_for("A xtestamen*t**e**stament b"), [self.finding("testament")])
+
+    def test_overlapping_occurrence_fail_closed_boundaries(self) -> None:
+        """Boundary, accepted fail-closed direction: a `*` as the source left neighbour reports.
+
+        cmark renders `*` and `**` literally in the first input and `<em>t</em>` in the second,
+        so no listed word is visible in either. The overlapping view match has a `*` as its
+        source left neighbour and passes the source boundary, so each reports one `testament`.
+        """
+        cases = ("xtestamen*t**estament", "A xtestamen*t*estament b")
+        # Bound: two fixtures.
+        for prose in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(self.wording_for(prose), [self.finding("testament")])
+
+    def test_overlapping_occurrences_with_letter_neighbours_stay_clean(self) -> None:
+        """Negative: every overlapping match has a letter neighbour in the view and the source."""
+        cases = ("A xtestamentestament b", "A testamentestament b")
+        # Bound: two fixtures.
+        for prose in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(self.wording_for(prose), [])
+
+    def test_covered_window_edge_reads_source_neighbour(self) -> None:
+        """Negative: a window edge cut at 24 characters has a letter in the source.
+
+        cmark 0.31.2 renders `pivotalx` and `xpivotal` visible, so no listed word shows.
+        The 17-dot inputs put the match at the cut edge; 16 and 18 dots do not.
+        """
+        # Bound: three dot counts around the cut, three inputs each.
+        for dots in (16, 17, 18):
+            pad = "." * dots
+            inputs = (
+                "Z <!-- c <!-- d -->" + pad + "pivotalx",
+                "`<!--` a<!-- d -->" + pad + "pivotalx",
+                "`<!--` xpivotal" + pad + "<!-- d --> b",
+            )
+            # Bound: three inputs per dot count.
+            for prose in inputs:
+                with self.subTest(dots=dots, prose=prose):
+                    self.assertEqual(self.wording_for(prose), [])
+
+    def test_covered_window_edge_keeps_visible_words(self) -> None:
+        """Positive: the same inputs with a space or the paragraph end beside `pivotal` report once."""
+        # Bound: three dot counts around the cut, three inputs each.
+        for dots in (16, 17, 18):
+            pad = "." * dots
+            inputs = (
+                "Z <!-- c <!-- d -->" + pad + "pivotal",
+                "Z <!-- c <!-- d -->" + pad + "pivotal x",
+                "`<!--` x pivotal" + pad + "<!-- d --> b",
+            )
+            # Bound: three inputs per dot count.
+            for prose in inputs:
+                with self.subTest(dots=dots, prose=prose):
+                    self.assertEqual(self.wording_for(prose), [self.finding("pivotal")])
+
 
 if __name__ == "__main__":
     unittest.main()

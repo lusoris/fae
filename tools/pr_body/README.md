@@ -172,13 +172,17 @@ Body findings exit with code `1`:
   text since the previous opener to the local view after the range ends,
   deleting the same characters in both parts. In each part it counts a run of
   Unicode whitespace as one character. It takes at most 24 characters on each
-  side of the join.
+  side of the join. A match that starts at the first character or ends at the
+  last character of such a window reads that neighbour from the source, because
+  the cut leaves no neighbour in the window.
   Each view match must pass word boundaries on either the
-  view or the source. R5 reports the same entry at the same source start once
-  across all passes. Matches stay within a paragraph, heading or comment-block
-  tail because R0 ends a paragraph at a blank source line and R5 reads each
-  block separately. Other backslashes stay literal. This scan can report
-  wording a renderer hides or splits with literal delimiters. For example,
+  view or the source. Every pass checks every occurrence of an entry,
+  overlapping occurrences included. R5 reports the same entry at the same
+  source start once across all passes. Matches stay within a paragraph,
+  heading or comment-block tail because R0 ends a paragraph at a blank source
+  line and R5 reads each block separately. Other backslashes stay literal.
+  This scan can report wording a renderer hides or splits with literal
+  delimiters. For example,
   `deep\n**\ndive` produces `deep dive` even though CommonMark renders the
   `**`. R5 also reports `deep\n~~<!-- a -->~~\ndive` as `deep dive`, whether
   the tildes render in CommonMark or form an empty strikethrough on GitHub.

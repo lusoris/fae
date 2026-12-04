@@ -52,8 +52,13 @@ takes each opener inside a local comment range and joins text since the
 previous opener to the local view after the range ends, deleting the same
 characters in both parts. In each part it counts a run of Unicode whitespace
 as one character. It takes at most 24 characters on each side of the join.
+A match that starts at the first character or ends at the last character of
+such a window reads that neighbour from the source, because the cut leaves no
+neighbour in the window.
 Each view match must pass word boundaries on either the view or the source.
-R5 reports the same entry at the same source start once across all passes.
+Every pass checks every occurrence of an entry, overlapping occurrences
+included. R5 reports the same entry at the same source start once across all
+passes.
 Matches stay within a paragraph, heading or comment-block tail because R0
 ends a paragraph at a blank source line and R5 reads each block separately.
 Other backslashes stay literal. This scan can report wording a renderer hides
@@ -1672,9 +1677,15 @@ def _r5_candidates(text: str) -> Iterator[tuple[int, int, str]]:
     offsets = None if text.isascii() else _casefold_offsets(text)
     # At most 42 listed entries.
     for entry, pattern in AI_TYPICAL_PATTERNS:
-        # At most len(folded) nonempty matches per pattern.
-        for match in pattern.finditer(folded):
+        cursor = 0
+        # Bound: at most len(folded) + 1 searches per pattern; each resumes one character
+        # past the previous match start, so overlapping matches of one entry are all found.
+        for _ in range(len(folded) + 1):
+            match = pattern.search(folded, cursor)
+            if match is None:
+                break
             start, end = match.span()
+            cursor = start + 1
             if offsets is not None:
                 start, end = offsets.get(start, -1), offsets.get(end, -1)
                 if start < 0 or end < 0:
@@ -1783,6 +1794,23 @@ def _r5_covered_views(text: str, ranges: list[tuple[int, int]]) -> Iterator[list
             yield prefix + tail
 
 
+def _r5_window_boundaries(
+    view: str, span: tuple[int, int], entry: str, source: tuple[bool, bool]
+) -> bool:
+    """Apply word boundaries in a covered window, reading a cut window edge from the source.
+
+    `source` says whether the source has a boundary at the match's left and right. A match at the
+    first or last character of the view has no view neighbour there, so only the source decides.
+    """
+    start, end = span
+    left = source[0] if start == 0 else not _r5_word_neighbor(view, start - 1, -1)
+    if entry[-1] not in ASCII_ALNUM:
+        right = True
+    else:
+        right = source[1] if end == len(view) else not _r5_word_neighbor(view, end, 1)
+    return (left and right) or (source[0] and source[1])
+
+
 def _r5_covered_matches(text: str, ranges: list[tuple[int, int]]) -> Iterator[tuple[int, str]]:
     """Match covered-opener windows using their view or original source boundaries."""
     # A match starts and ends on non-underscores. Cache each run's two possible lookups.
@@ -1794,10 +1822,11 @@ def _r5_covered_matches(text: str, ranges: list[tuple[int, int]]) -> Iterator[tu
         # At most 42 matches per character of the 48-character window.
         for start, end, entry in _r5_candidates(view):
             source_start, source_end = window[start][1], window[end - 1][1] + 1
-            if _r5_boundaries(view, start, end, entry) or (
-                not source_neighbor(source_start - 1, -1)
-                and (entry[-1] not in ASCII_ALNUM or not source_neighbor(source_end, 1))
-            ):
+            source = (
+                not source_neighbor(source_start - 1, -1),
+                entry[-1] not in ASCII_ALNUM or not source_neighbor(source_end, 1),
+            )
+            if _r5_window_boundaries(view, (start, end), entry, source):
                 yield source_start, entry
 
 
