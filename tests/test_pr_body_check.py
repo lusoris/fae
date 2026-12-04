@@ -13,6 +13,7 @@ requests 13 and 19 (issue 34).
 from __future__ import annotations
 
 import ast
+import hashlib
 import io
 import itertools
 import json
@@ -2934,6 +2935,9 @@ class VerticalTabHexEscapeAndScanner(unittest.TestCase):
         self.assertEqual(_scan_python_escape_files(pr_body.ROOT, paths), [])
 
 
+AI_TYPICAL_ENTRIES_SHA256 = "31f6ed765115e2e5950968761d9adb04c855b243c055db7441a55277fd5b4a5a"
+
+
 class AITypicalWording(unittest.TestCase):
     """Exercise R5 findings through the CLI with a valid body and head."""
 
@@ -2946,17 +2950,15 @@ class AITypicalWording(unittest.TestCase):
         )
 
     def test_each_description_entry_is_refused(self) -> None:
-        """Give every listed entry its own Description body and exact finding."""
-        entries = (
-            "boasts", "bolstered", "crucial", "delve", "delves", "delved", "delving",
-            "emphasizing", "enduring", "fostering", "garner", "garnered", "interplay",
-            "intricate", "intricacies", "meticulous", "meticulously", "pivotal",
-            "showcase", "showcases", "showcased", "showcasing", "tapestry", "testament",
-            "vibrant", "dependable", "echoed", "foster", "fosters", "multifaceted",
-            "quietly", "universally", "leverage", "leverages", "leveraging",
-            "deep dive", "I hope this helps", "Of course!", "Certainly!",
-            "You're absolutely right", "is there anything else", "let me know",
-        )
+        """Each entry renders in full as paragraph text (CommonMark 0.31.2 §4.8).
+
+        Join the entries with LF, encode as UTF-8, and take the SHA-256 hex digest.
+        Update the pinned digest in the same commit as a deliberate list change.
+        """
+        entries = pr_body.AI_TYPICAL_WORDS + pr_body.AI_TYPICAL_PHRASES
+        self.assertEqual(len(entries), 42)
+        digest = hashlib.sha256("\n".join(entries).encode("utf-8")).hexdigest()
+        self.assertEqual(digest, AI_TYPICAL_ENTRIES_SHA256)
         # Bound by the 42 fixed word forms and phrases.
         for entry in entries:
             with self.subTest(entry=entry):
@@ -2972,6 +2974,58 @@ class AITypicalWording(unittest.TestCase):
         """Check the listed word in the label and skip the different word in the URL."""
         description = "Read [pivotal](https://example.com/crucial)."
         self.assertEqual(body_findings(make_body(description=description)), [self.finding("pivotal")])
+
+    def test_escaped_backtick_leaves_word_visible(self) -> None:
+        """CommonMark 0.31.2 §§2.4 and 6.1 render both ticks and pivotal literally.
+
+        The first tick is escaped and the second has no closer.
+        """
+        body = make_body(description=r"See \`pivotal` here.")
+        self.assertEqual(body_findings(body), [self.finding("pivotal")])
+
+    def test_escaped_bracket_leaves_word_visible(self) -> None:
+        """CommonMark 0.31.2 §2.4 makes the escaped bracket literal.
+
+        The bracket opens no link, so `(pivotal)` stays visible as prose.
+        """
+        body = make_body(description=r"See \[ref](pivotal) here.")
+        self.assertEqual(body_findings(body), [self.finding("pivotal")])
+
+    def test_escaped_parenthesis_keeps_destination_hidden(self) -> None:
+        """CommonMark 0.31.2 §6.3 puts the escaped close in the destination.
+
+        The link renders as `ref` followed by prose with crucial. The `href`
+        contains pivotal, which is hidden from the rendered text.
+        """
+        body = make_body(description=r"See [ref](a\)pivotal) here, crucial.")
+        self.assertEqual(body_findings(body), [self.finding("crucial")])
+
+    def test_angle_destination_with_space_is_hidden(self) -> None:
+        """CommonMark 0.31.2 §6.3 allows spaces in angle-bracketed destinations.
+
+        The link renders as `ref` followed by prose with crucial. The `href`
+        contains pivotal, which is hidden from the rendered text.
+        """
+        body = make_body(description="See [ref](<a, pivotal>) here, crucial.")
+        self.assertEqual(body_findings(body), [self.finding("crucial")])
+
+    def test_space_prevents_nested_parentheses_in_bare_destination(self) -> None:
+        """CommonMark 0.31.2 §6.3 forbids a space inside a bare destination.
+
+        The link fails to form, so the brackets, parentheses and pivotal all
+        render as literal text.
+        """
+        body = make_body(description="See [ref](a(b pivotal)) here.")
+        self.assertEqual(body_findings(body), [self.finding("pivotal")])
+
+    def test_unmatched_backtick_runs_leave_word_visible(self) -> None:
+        """CommonMark 0.31.2 §6.1 requires whole runs of equal width for a span.
+
+        The two-tick run and the one-tick run stay literal, with pivotal
+        visible as prose between them.
+        """
+        body = make_body(description="See ``pivotal` here.")
+        self.assertEqual(body_findings(body), [self.finding("pivotal")])
 
     def test_hidden_content_excludes_only_the_hidden_word(self) -> None:
         """Ignore each hidden syntax form while still reporting the visible word."""
