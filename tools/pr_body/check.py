@@ -37,7 +37,18 @@ next top-level `## ` heading. It skips fenced and indented code blocks, HTML
 comments, inline code spans, inline link and image destinations, absolute-URI
 autolinks and matched checklist stems. It checks link labels and image alt
 text as inline prose and titles as plain text. Link references and bare URLs
-have no special handling. Matches case-fold and use ASCII word boundaries.
+have no special handling. When no inline link forms, as with a parenthesized
+title containing an unescaped parenthesis, the bracketed and parenthesized
+text is checked as prose. R5 matches Markdown source. Emphasis or strikethrough
+delimiters split words, and character references such as `&#111;` and `&amp;`
+stay encoded. A listed word split by any of these forms goes unreported. R5
+reads raw inline HTML tags as source text, including attribute values, so it
+can report a listed word that appears only in an attribute and is absent from
+the rendered text. A backtick in a raw tag can pair with a later backtick
+as a code span and hide the text between them. For an inline comment, R5 looks
+for the next `-->` after `<!--`, so `<!-->` and `<!--->` hide text up to a later
+`-->`. In Description prose, if the closing `-->` is missing, the body check
+reports `unterminated HTML comment`. Matches case-fold and use ASCII word boundaries.
 Spaces, tabs or one line break within a paragraph can separate phrase words. The listed
 contraction accepts straight and curly apostrophes, and listed `!` marks are
 required.
