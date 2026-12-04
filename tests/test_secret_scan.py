@@ -3,11 +3,13 @@
 """Replay checkout inputs that can narrow the required gitleaks history scan."""
 
 import contextlib
+import hashlib
 import io
 import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -243,7 +245,7 @@ class ScanHistoryTests(unittest.TestCase):
                     self.assertFalse(config.parent.exists(), config.parent)
 
     def test_main_isolates_git_and_gitleaks_children(self) -> None:
-        """All children use isolated Git configuration, no replacements, and the C locale without LANGUAGE."""
+        """All children use the C locale without LANGUAGE and isolated Git settings that disable replacements and graphs."""
         tip = b"1" * 40
         attribute_record = tip + b"\0\n:000000 100644 " + b"0" * 40 + b" " + b"2" * 40 + b" A\0.gitattributes\0"
         temporary = tempfile.TemporaryDirectory()
@@ -279,6 +281,7 @@ class ScanHistoryTests(unittest.TestCase):
             git_env = {key: value for key, value in env.items() if key.startswith("GIT_")}
             self.assertEqual(git_env, {
                 "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_NO_REPLACE_OBJECTS": "1",
+                "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.commitGraph", "GIT_CONFIG_VALUE_0": "false",
             })
             self.assertEqual(env.get("LC_ALL"), "C", call.args[0])
             self.assertNotIn("LANGUAGE", env, call.args[0])
@@ -348,7 +351,7 @@ class ScanHistoryReplayTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.repo = Path(temporary.name)
         self.env = secret_scope.isolated_git_env()
-        self.git("init", "--initial-branch=main", "--template=")
+        self.git("init", "--initial-branch=main", "--template=", "--object-format=sha1")
         shutil.copyfile(secret_scope.GITLEAKS_PATH, self.repo / ".gitleaks.toml")
 
     def invoke(
@@ -414,11 +417,16 @@ class ScanHistoryReplayTests(unittest.TestCase):
         self.assert_exit(result, 1)
         self.assertRegex(result.stderr, leak_count_pattern(count))
 
-    def assert_reported_finding(self, rule_id: str, path: str, commit: str | None = None) -> None:
-        """Require one fresh JSON finding matching the rule, path and any specified commit."""
+    def assert_reported_finding(
+        self, rule_id: str, path: str, commit: str | None = None, *, scan: Callable[[Path], None] | None = None,
+    ) -> None:
+        """Check one fresh JSON finding from direct Gitleaks or a supplied scanner for the rule, path and optional commit."""
         report = self.repo / "report.json"
         report.unlink(missing_ok=True)
-        self.assert_detected(self.fixed_scan())
+        if scan is None:
+            self.assert_detected(self.fixed_scan())
+        else:
+            scan(report)
         findings = json.loads(report.read_text(encoding="utf-8"))
         self.assertEqual(len(findings), 1)
         self.assertEqual((findings[0]["RuleID"], findings[0]["File"]), (rule_id, path))
@@ -1080,6 +1088,67 @@ class ScanHistoryReplayTests(unittest.TestCase):
         self.git("replace", original, replacement)
         self.assert_exit(self.fixed_scan(), 0)
         self.assert_detected(self.run_script())
+
+    def write_two_commit_graph(self) -> str:
+        """Write a single-file graph for a planted addition and its deletion, with graph reads enabled locally."""
+        self.commit_planted_value()
+        addition = self.head()
+        self.git("rm", "settings.txt")
+        self.git("commit", "-m", "Remove fixture file")
+        self.git("config", "--local", "core.commitGraph", "true")
+        self.git("-c", "commitGraph.generationVersion=1", "commit-graph", "write", "--reachable")
+        return addition
+
+    def remove_tip_parent_from_commit_graph(self) -> None:
+        """Remove HEAD's first parent from the two-commit SHA-1 graph and update its checksum."""
+        path = self.repo / ".git/objects/info/commit-graph"
+        graph = bytearray(path.read_bytes())
+        self.assertEqual(graph[:6], b"CGPH\x01\x01")
+        chunks = {}
+        # The one-byte header count bounds the table to 255 entries, excluding the terminator.
+        for offset in range(8, 8 + graph[6] * 12, 12):
+            name, start = struct.unpack_from(">4sQ", graph, offset)
+            chunks[name] = start
+        commit_ids = struct.unpack_from(">20s20s", graph, chunks[b"OIDL"])
+        tip_index = commit_ids.index(bytes.fromhex(self.head()))
+        # Each SHA-1 CDAT entry starts with a 20-byte tree ID followed by the first parent.
+        first_parent = chunks[b"CDAT"] + tip_index * 36 + 20
+        struct.pack_into(">I", graph, first_parent, 0x70000000)
+        graph[-20:] = hashlib.sha1(graph[:-20], usedforsecurity=False).digest()
+        path.chmod(0o644)
+        path.write_bytes(graph)
+
+    def scan_with_report(self, report: Path) -> None:
+        """Run main with real Git and Gitleaks, require a single finding, and save its report before cleanup."""
+        report_exit = scan_history.gitleaks_report_exit
+
+        def copy_report(result: subprocess.CompletedProcess[bytes], path: Path) -> int:
+            """Copy Gitleaks' report before returning the scanner's normal report validation result."""
+            shutil.copyfile(path, report)
+            return report_exit(result, path)
+
+        with (
+            io.TextIOWrapper(io.BytesIO(), encoding="utf-8") as errors,
+            mock.patch.object(scan_history.Path, "cwd", return_value=self.repo),
+            mock.patch.object(scan_history, "gitleaks_report_exit", side_effect=copy_report),
+            contextlib.redirect_stderr(errors),
+        ):
+            status = scan_history.main()
+            diagnostics = errors.buffer.getvalue().decode("utf-8", errors="replace")
+        self.assertEqual(status, 1, diagnostics)
+        self.assertRegex(diagnostics, leak_count_pattern(1))
+
+    def test_script_reports_addition_with_unedited_commit_graph(self) -> None:
+        """An unedited commit-graph leaves the planted addition visible after deletion."""
+        addition = self.write_two_commit_graph()
+        self.assert_reported_finding("github-pat", "settings.txt", addition, scan=self.scan_with_report)
+
+    def test_script_reports_addition_with_edited_commit_graph(self) -> None:
+        """The scan finds the addition even when a graph read hides it from Git's default walk."""
+        addition = self.write_two_commit_graph()
+        self.remove_tip_parent_from_commit_graph()
+        self.assertEqual(self.git("log", "--all", "--format=%H").splitlines(), [self.head()])
+        self.assert_reported_finding("github-pat", "settings.txt", addition, scan=self.scan_with_report)
 
     def assert_grafts_refused(self) -> None:
         """Require one graft-path diagnostic and no Gitleaks output."""

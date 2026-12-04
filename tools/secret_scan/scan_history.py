@@ -6,6 +6,7 @@
 The scanner refuses invocation outside the top level and shallow history. It refuses any entry at Git's
 resolved info/grafts path before the history walks and after Gitleaks returns, including dangling symlinks.
 A graft path created and removed between checks can escape detection.
+The history walks and Gitleaks ignore replace objects and commit-graph files regardless of local Git configuration.
 The history walks use --no-color, --diff-merges=separate and --no-show-signature regardless of local Git configuration.
 The preflight lists paths with --format=, --name-only and -z over the same revisions and diff filters as
 the patch walk. It refuses an unterminated list or a path outside slash-separated ASCII segments made
@@ -751,6 +752,8 @@ def main() -> int:
     # The comprehension examines at most len(os.environ) inherited entries.
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_NO_REPLACE_OBJECTS="1")
+    # Force Git to read parents from commit objects even when local configuration enables commit-graph reads.
+    env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.commitGraph", GIT_CONFIG_VALUE_0="false")
     # Git prints messages in English so gitleaks 8.30.1 can match them.
     env["LC_ALL"] = "C"
     env.pop("LANGUAGE", None)
