@@ -2969,12 +2969,12 @@ class AITypicalWording(unittest.TestCase):
         self.assertEqual(body_findings(make_body(items=items)), [self.finding("pivotal", 14)])
 
     def test_link_text_is_refused(self) -> None:
-        """Check the label even if the same word also appears in the destination."""
-        description = "Read [pivotal](https://example.com/pivotal)."
+        """Check the listed word in the label and skip the different word in the URL."""
+        description = "Read [pivotal](https://example.com/crucial)."
         self.assertEqual(body_findings(make_body(description=description)), [self.finding("pivotal")])
 
-    def test_hidden_content_passes(self) -> None:
-        """Ignore each hidden syntax form with ordinary prose beside it."""
+    def test_hidden_content_excludes_only_the_hidden_word(self) -> None:
+        """Ignore each hidden syntax form while still reporting the visible word."""
         fragments = (
             "`pivotal`",
             "```\npivotal\n```",
@@ -2989,21 +2989,123 @@ class AITypicalWording(unittest.TestCase):
         # Bound by the nine hidden-content fixtures.
         for fragment in fragments:
             with self.subTest(fragment=fragment):
-                self.assertEqual(body_findings(make_body(description=f"Words.\n\n{fragment}")), [])
+                body = make_body(description=f"Crucial words.\n\n{fragment}")
+                self.assertEqual(body_findings(body), [self.finding("crucial")])
 
-    def test_other_section_passes(self) -> None:
-        """An out-of-scope bot heading ends the checklist's R5 scan."""
-        body = make_body(after="## Summary by Sourcery\n\npivotal")
-        self.assertEqual(body_findings(body), [])
+    def test_other_section_is_skipped(self) -> None:
+        """Check Description but skip text after the bot heading ends the checklist."""
+        body = make_body(description="Crucial words.", after="## Summary by Sourcery\n\npivotal")
+        self.assertEqual(body_findings(body), [self.finding("crucial")])
 
     def test_filled_template_passes(self) -> None:
-        """Tick the template's entries and name the head on the local verification line."""
+        """A filled template passes until a listed word appears in its Description."""
         body = pr_body.DEFAULT_TEMPLATE.read_text(encoding="utf-8")
         body = body.replace("## Description\n", "## Description\n\nCheck pull request prose.\n", 1)
         body = body.replace("- [ ] ", "- [x] ").replace(
             "`make verify-all`", f"`make verify-all` (rc 0 at {HEAD[:7]})"
         )
         self.assertEqual(body_findings(body), [])
+        body = body.replace("Check pull request prose.", "Check pivotal pull request prose.")
+        self.assertEqual(body_findings(body), [self.finding("pivotal", 5)])
+
+    def test_destination_backtick_cannot_open_code(self) -> None:
+        """After a link forms, its destination cannot pair backticks with prose after it."""
+        body = make_body(description="See [ref](a`b) pivotal `end` here.")
+        self.assertEqual(body_findings(body), [self.finding("pivotal")])
+        body = make_body(description="See [ref](a`b) crucial `pivotal` here.")
+        self.assertEqual(body_findings(body), [self.finding("crucial")])
+
+    def test_link_title_is_plain_text(self) -> None:
+        """Backticks, autolink-shaped text and a comment opener in titles stay literal."""
+        titles = ("`pivotal`", "<https://example.com/pivotal>", "<!-- pivotal -->")
+        # Bound by the three literal title fixtures.
+        for title in titles:
+            with self.subTest(title=title):
+                body = make_body(description=f'See [ref](url "{title}") here.')
+                self.assertEqual(body_findings(body), [self.finding("pivotal")])
+
+    def test_code_span_after_link_is_hidden(self) -> None:
+        """A span after the link passes alone and stays hidden beside a visible word."""
+        body = make_body(description="See [ref](url) and `pivotal` here.")
+        self.assertEqual(body_findings(body), [])
+        body = make_body(description="See [ref](url) and `pivotal` here, crucial.")
+        self.assertEqual(body_findings(body), [self.finding("crucial")])
+
+    def test_code_span_before_label_close_prevents_link(self) -> None:
+        """CommonMark example 342 renders `[not a ` then code `link](/foo` and prose `) pivotal`."""
+        body = make_body(description="[not a `link](/foo`) pivotal")
+        self.assertEqual(body_findings(body), [self.finding("pivotal")])
+        body = make_body(description="[not a `crucial](/foo`) pivotal")
+        self.assertEqual(body_findings(body), [self.finding("pivotal")])
+
+    def test_comment_cannot_join_link_delimiters(self) -> None:
+        """Only source-adjacent delimiters make the parenthesized word a destination."""
+        body = make_body(description="See [ref]<!-- gap -->(pivotal) here.")
+        self.assertEqual(body_findings(body), [self.finding("pivotal")])
+        body = make_body(description="See [ref]<!--\ngap -->(pivotal) here.")
+        self.assertEqual(body_findings(body), [self.finding("pivotal", 7)])
+        body = make_body(description="See [ref](pivotal) here.")
+        self.assertEqual(body_findings(body), [])
+
+    def test_inner_link_deactivates_outer_link(self) -> None:
+        """Leave the outer destination visible and hide the formed inner destination."""
+        body = make_body(description="See [outer [inner](url)](pivotal) here.")
+        self.assertEqual(body_findings(body), [self.finding("pivotal")])
+        body = make_body(description="See [outer [inner](crucial)](pivotal) here.")
+        self.assertEqual(body_findings(body), [self.finding("pivotal")])
+
+    def test_image_inside_link_preserves_outer_link(self) -> None:
+        """An image, including a bracket in its destination, leaves the link opener active."""
+        destinations = ("img.png", "img].png")
+        # Bound by the two image destinations.
+        for destination in destinations:
+            with self.subTest(destination=destination):
+                body = make_body(description=f"See [![alt]({destination})](pivotal) here.")
+                self.assertEqual(body_findings(body), [])
+
+    def test_inner_link_leaves_image_opener_active(self) -> None:
+        """Keep an enclosing image active when a link forms within its alt text."""
+        body = make_body(description="See ![alt [ref](url)](pivotal) here, crucial.")
+        self.assertEqual(body_findings(body), [self.finding("crucial")])
+
+    def test_checklist_ignores_only_matched_stem(self) -> None:
+        """Hide the required stem, including wrapped or comment-joined source, and check its tail."""
+        template_text = (
+            "## Description\n\n## Pre-Merge Verification Checklist\n\n"
+            "- [ ] Local verification passed: `make verify-all`\n- [ ] Crucial checks\n"
+        )
+        cases = (
+            ("Crucial checks", 11),
+            ("Crucial\n  checks", 12),
+            ("Cru<!-- note -->cial checks", 11),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            template = pathlib.Path(tmp) / "template.md"
+            template.write_text(template_text, encoding="utf-8")
+            # Bound by the three spellings of the required stem.
+            for stem, line in cases:
+                with self.subTest(stem=stem):
+                    base = [default_items()[0], f"- [x] {stem}"]
+                    self.assertEqual(run_body(make_body(items=base), template=template)[0], 0)
+                    items = [base[0], base[1] + ": crucial"]
+                    code, out, err = run_body(make_body(items=items), template=template)
+                    self.assertEqual(
+                        (code, out, err), (1, "", f"pr-body: {self.finding('crucial', line)}\n")
+                    )
+
+    def test_indented_code_after_blank_line_is_hidden(self) -> None:
+        """Hide indented blocks in Description and checklist while checking visible text."""
+        body = make_body(description="Words.\n\n    pivotal")
+        self.assertEqual(body_findings(body), [])
+        items = default_items()
+        items[-1] += "\n\n      pivotal"
+        body = make_body(description="Crucial words.\n\n    pivotal", items=items)
+        self.assertEqual(body_findings(body), [self.finding("crucial")])
+
+    def test_indented_paragraph_continuation_is_checked(self) -> None:
+        """Four spaces on a continuation line cannot start an indented code block."""
+        body = make_body(description="Words.\n    pivotal")
+        self.assertEqual(body_findings(body), [self.finding("pivotal", 7)])
 
     def test_word_boundaries_and_casefold(self) -> None:
         """ASCII punctuation and non-ASCII neighbours bound case-folded words."""
@@ -3016,10 +3118,12 @@ class AITypicalWording(unittest.TestCase):
             with self.subTest(prose=prose):
                 self.assertEqual(body_findings(make_body(description=prose)), [self.finding(entry)])
 
-    def test_word_substrings_and_missing_punctuation_pass(self) -> None:
-        """ASCII word characters and missing exclamation marks prevent matches."""
+    def test_word_substrings_and_missing_punctuation_are_skipped(self) -> None:
+        """Report the standalone word while skipping substrings and incomplete phrases."""
         prose = "testamentary fostered_by _pivotal pivotal2 Of course Certainly."
-        self.assertEqual(body_findings(make_body(description=prose)), [])
+        self.assertEqual(
+            body_findings(make_body(description=f"{prose} Crucial.")), [self.finding("crucial")]
+        )
 
     def test_phrase_spacing_and_apostrophe(self) -> None:
         """Accept tabs, spaces and a single paragraph line break as phrase separators."""
@@ -3033,12 +3137,13 @@ class AITypicalWording(unittest.TestCase):
                 self.assertEqual(body_findings(make_body(description=prose)), [self.finding(entry)])
 
     def test_phrase_cannot_cross_blocks_or_hidden_inline_text(self) -> None:
-        """Keep phrase matches within one paragraph and outside inline code."""
+        """Keep phrase matches within one paragraph and outside inline code, checking visible words."""
         cases = ("deep\n\ndive", "- deep\n- dive", "deep `code` dive")
         # Bound by the three interrupted-phrase fixtures.
         for prose in cases:
             with self.subTest(prose=prose):
-                self.assertEqual(body_findings(make_body(description=prose)), [])
+                body = make_body(description=f"Crucial words.\n\n{prose}")
+                self.assertEqual(body_findings(body), [self.finding("crucial")])
 
     def test_malformed_link_destination_is_visible(self) -> None:
         """Check text after a bracket when no valid inline link closes."""

@@ -32,11 +32,13 @@ checklist entry for unescaped markup or alnum-joined code spans or autolinks
 and for stale commit tokens while requiring every ticked entry to
 name a 7-to-40 hex prefix (case-folded to lowercase, alphanumeric-bounded) of
 the 40-hex head commit (R4). R5 reports each listed AI-typical word or phrase
-in the visible Description and Pre-Merge Verification Checklist lines, up to
-the next top-level `## ` heading. It skips fenced code, HTML comments, inline
-code spans, inline link destinations and absolute-URI autolinks, and checks
-link text. Matches case-fold and use ASCII word boundaries. Spaces, tabs or
-one line break within a paragraph can separate phrase words. The listed
+in body order in Description and Pre-Merge Verification Checklist, up to the
+next top-level `## ` heading. It skips fenced and indented code blocks, HTML
+comments, inline code spans, inline link and image destinations, absolute-URI
+autolinks and matched checklist stems. It checks link labels and image alt
+text as inline prose and titles as plain text. Link references and bare URLs
+have no special handling. Matches case-fold and use ASCII word boundaries.
+Spaces, tabs or one line break within a paragraph can separate phrase words. The listed
 contraction accepts straight and curly apostrophes, and listed `!` marks are
 required.
 """
@@ -163,13 +165,13 @@ AI_TYPICAL_PATTERNS = tuple(
     )
     for entry in AI_TYPICAL_WORDS + AI_TYPICAL_PHRASES
 )
-LINK_BRACKET_RE = re.compile(r"[\[\]]")
-LINK_SPACE_RE = re.compile(r"[ \t\n]*")
+LINK_SPACE_RE = re.compile(r"[ \t]*(?:\n[ \t]*)?")
+PUNCTUATION_ESCAPE_RE = re.compile(r"\\[" + re.escape(string.punctuation) + "]")
+BACKTICK_RUN_RE = re.compile(r"`+")
 ANGLE_DESTINATION_RE = re.compile(r"<(?:\\[<>\\]|[^<>\n\\]|\\(?![<>\\]))*>")
-LINK_TAIL_RE = re.compile(
-    r"[ \t\n]*(?:(?<=[ \t\n])"
-    r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))"""
-    r"[ \t\n]*)?\)"
+LINK_TITLE_RE = re.compile(
+    r"""(?:"(?:\\["\\]|[^"\\]|\\(?!["\\]))*"|'(?:\\['\\]|[^'\\]|\\(?!['\\]))*'|"""
+    r"""\((?:\\[()\\]|[^()\\]|\\(?![()\\]))*\))"""
 )
 # Matched only in the text after the checklist stem: n/a: counts only when
 # nothing but whitespace stands between it and either the start of that text or
@@ -199,17 +201,16 @@ class CodeSpan(NamedTuple):
 
 
 class _InlineToken(NamedTuple):
-    """Visible bounds of a code span, autolink, or unescaped square bracket."""
+    """Visible bounds of a code span or absolute-URI autolink for R4."""
 
     open_line: int
     open_col: int
     close_line: int
     close_col: int
-    bracket: str = ""
 
 
 class _LineScan(NamedTuple):
-    """Inline scan outcome for one line starting from a column offset."""
+    """Scan result with visible inline columns and removed comment ranges in source columns."""
 
     text: str
     comment_line: int
@@ -217,6 +218,7 @@ class _LineScan(NamedTuple):
     spans: list[tuple[CodeSpan, int]]
     markup: list[int]
     tokens: list[_InlineToken]
+    removed: list[tuple[int, int]]
     html: int = -1
 
 
@@ -238,7 +240,7 @@ class _BlockLine(NamedTuple):
 
 
 class _Document(NamedTuple):
-    """Block layout, visible source, findings, and inline records at visible columns."""
+    """Block layout, findings, visible inline records and source ranges removed as comments."""
 
     blocks: list[_BlockLine]
     plain: list[str]
@@ -248,16 +250,17 @@ class _Document(NamedTuple):
     refused: bool
     comment_lines: frozenset[int] = frozenset()
     task_html_lines: tuple[int, ...] = ()
-    inline_tokens: dict[int, list[_InlineToken]] | None = None
+    removed: dict[int, list[tuple[int, int]]] | None = None
 
 
 class _ChecklistEntry(NamedTuple):
-    """Checklist mark, visible entry text, inline code spans and markup offsets."""
+    """Checklist mark, visible text, inline records and each line's entry and source offsets."""
 
     mark: str
     text: str
     spans: list[tuple[int, str]]
     markup: list[int]
+    line_starts: list[tuple[int, int, int]]
 
 
 class ChecklistItem(NamedTuple):
@@ -782,16 +785,6 @@ def _plain_markup_cols(segment: str, base_col: int) -> list[int]:
     return [base_col + idx for idx, ch in enumerate(segment) if ch in MARKUP_CHARS]
 
 
-def _record_brackets(
-    segment: str, line: int, column: int, tokens: list[_InlineToken]
-) -> None:
-    """Record square brackets from plain segments outside escapes and inline tokens."""
-    # At most len(segment) one-character matches.
-    for match in LINK_BRACKET_RE.finditer(segment):
-        start = column + match.start()
-        tokens.append(_InlineToken(line, start, line, start + 1, match.group()))
-
-
 def _consume_backticks(
     lines: list[str], line_idx: int, pos: int, para_end: int
 ) -> tuple[str, int, tuple[int, int] | None, CodeSpan | None]:
@@ -815,13 +808,14 @@ def _scan_line_inline(
     para_end: int,
     check_open_comment: bool = False,
 ) -> _LineScan:
-    """Scan from `pos`, recording code, autolinks and unescaped markup in visible columns."""
+    """Scan from `pos`, recording visible tokens and source ranges removed as comments."""
     line = lines[line_idx]
     limit = len(line)
     parts: list[str] = []
     spans: list[tuple[CodeSpan, int]] = []
     markup: list[int] = []
     tokens: list[_InlineToken] = []
+    removed: list[tuple[int, int]] = []
     visible = 0
     html = -1
     check_body = check_open_comment
@@ -829,11 +823,12 @@ def _scan_line_inline(
     for _ in range(limit + 1):
         old_pos = pos
         pos, comment_line, bad_comment = _close_inline_comment(line, pos, comment_line)
+        if pos > old_pos:
+            removed.append((old_pos, pos))
         html = _first_col(html, old_pos, check_body and bad_comment)
         stop = _next_special(line, pos)
         segment = line[pos:stop]
         markup.extend(_plain_markup_cols(segment, visible))
-        _record_brackets(segment, line_idx, visible, tokens)
         parts.append(segment)
         visible += stop - pos
         pos = stop
@@ -850,17 +845,18 @@ def _scan_line_inline(
             _record_span(span, line_idx, len(chunk), visible, spans, tokens)
             visible += len(chunk)
             if span_end is not None:
-                return _LineScan("".join(parts), 0, span_end, spans, markup, tokens, html)
+                return _LineScan("".join(parts), 0, span_end, spans, markup, tokens, removed, html)
         else:
             chunk, pos, opened, refused = _consume_angle(line, pos, strip_comments)
             html = _first_col(html, stop, refused)
             if opened:
+                removed.append((stop, pos))
                 comment_line = line_idx + 1
                 check_body = True
             _record_autolink(chunk, line_idx, visible, tokens)
             parts.append(chunk)
             visible += len(chunk)
-    return _LineScan("".join(parts), comment_line, None, spans, markup, tokens, html)
+    return _LineScan("".join(parts), comment_line, None, spans, markup, tokens, removed, html)
 
 
 def _paragraph_ends(blocks: list[_BlockLine]) -> list[int]:
@@ -978,19 +974,17 @@ def _shift_token(tok: _InlineToken, start_col: int) -> _InlineToken:
     close_col = (
         start_col + tok.close_col if tok.close_line == tok.open_line else tok.close_col
     )
-    return _InlineToken(
-        tok.open_line, start_col + tok.open_col, tok.close_line, close_col, tok.bracket
-    )
+    return _InlineToken(tok.open_line, start_col + tok.open_col, tok.close_line, close_col)
 
 
 def _paragraph_slice(
     plain: list[str],
     blocks: list[_BlockLine],
-    inside_inline_comment: set[int],
+    inside_inline_comment: set[int] | frozenset[int],
     start: int,
     end: int,
 ) -> tuple[str, dict[int, int]]:
-    """Join lines `start..end` without block prefixes or breaks inside HTML comments."""
+    """Join lines without block prefixes or breaks on the supplied comment continuations."""
     parts: list[str] = []
     bases: dict[int, int] = {}
     offset = 0
@@ -1039,9 +1033,9 @@ def _record_joined_tokens(
         if block.joins_paragraph:
             continue
         end = ends[start]
-        # Bound by the paragraph's line and token counts. Brackets have no R4 join rule.
+        # Bound by the paragraph's line and code-span and autolink counts.
         para_tokens = [
-            tok for idx in range(start, end + 1) for tok in tokens.get(idx, ()) if not tok.bracket
+            tok for idx in range(start, end + 1) for tok in tokens.get(idx, ())
         ]
         if not para_tokens:
             continue
@@ -1086,12 +1080,13 @@ def _scan_visible(
     block_findings: list[tuple[int, str]],
     strip: bool,
 ) -> _Document:
-    """Strip comments and collect inline tokens and markup in each inline scope."""
+    """Project visible text and markup, retaining removed comment ranges for source offsets."""
     ends = _paragraph_ends(blocks)
     plain: list[str] = []
     spans: dict[int, list[tuple[CodeSpan, int]]] = {}
     markup: dict[int, list[int]] = {}
     tokens: dict[int, list[_InlineToken]] = {}
+    removed: dict[int, list[tuple[int, int]]] = {}
     findings: list[tuple[int, str]] = []
     task_html: list[int] = []
     inside_inline_comment: set[int] = set()
@@ -1128,12 +1123,14 @@ def _scan_visible(
             findings.append((comment_line - 1, f"unterminated HTML comment at line {comment_line}"))
         comment_line = res.comment_line
         span_end = res.span_end
+        if res.removed:
+            removed[idx] = res.removed
         _store_line_scan(idx, start_col, res, spans, markup, tokens)
     _record_joined_tokens(plain, blocks, ends, inside_inline_comment, tokens, markup)
     merged = _merge_findings(findings, block_findings, inside_inline_comment, comment_line)
     return _Document(
         blocks, plain, spans, markup, merged, False,
-        frozenset(inside_inline_comment), tuple(task_html), tokens,
+        frozenset(inside_inline_comment), tuple(task_html), removed,
     )
 
 
@@ -1353,6 +1350,7 @@ def _after_stem(text: str, folded_stem: str) -> str:
     target = len(folded_stem)
     folded_len = 0
     in_space = True
+    # At most len(text) characters in the R0-bounded entry.
     for idx, ch in enumerate(text):
         if ch.isspace():
             if not in_space:
@@ -1367,43 +1365,49 @@ def _after_stem(text: str, folded_stem: str) -> str:
 
 
 class _EntryLine(NamedTuple):
-    """Projected visible text, code spans, markup columns and inline-comment continuation flag."""
+    """Visible text and inline records with the source line and its skipped task marker."""
 
     text: str
     spans: list[tuple[int, str]]
     markup: list[int]
     in_comment: bool
+    number: int
+    skip: int
 
 
 def _entry_line(document: _Document, idx: int, skip: int) -> _EntryLine:
     """Project one checklist line with offsets relative to its visible text."""
     block = document.blocks[idx]
     visible = document.plain[idx][block.offset + skip :]
+    # Bound by the code spans and markup columns recorded on this line.
     spans = [
         (col - skip, span.content)
         for span, col in document.spans.get(idx, ())
         if col >= skip
     ]
     markup = [col - skip for col in document.markup.get(idx, ()) if col >= skip]
-    return _EntryLine(visible, spans, markup, idx in document.comment_lines)
+    return _EntryLine(visible, spans, markup, idx in document.comment_lines, idx, skip)
 
 
 def _join_entry(mark: str, lines: list[_EntryLine]) -> _ChecklistEntry:
-    """Join entry lines and translate their span and markup positions into entry offsets."""
+    """Join visible entry lines, preserving their source locations and rebasing inline records."""
     offset = 0
     parts: list[str] = []
     spans: list[tuple[int, str]] = []
     markup: list[int] = []
+    line_starts: list[tuple[int, int, int]] = []
+    # At most MAX_BODY_LINES lines in the entry, each with its recorded inline spans and markup.
     for idx, line in enumerate(lines):
         if idx:
             sep = "" if line.in_comment else "\n"
             parts.append(sep)
             offset += len(sep)
+        line_starts.append((offset, line.number, line.skip))
         parts.append(line.text)
         spans.extend((offset + col, content) for col, content in line.spans)
         markup.extend(offset + col for col in line.markup)
         offset += len(line.text)
-    return _ChecklistEntry(mark, "".join(parts), spans, markup)
+    return _ChecklistEntry(mark, "".join(parts), spans, markup, line_starts)
 
 
 def _collect_checklist_entries(
@@ -1529,74 +1533,151 @@ def _first_section_task_html(
     return next((idx for idx in task_html_lines if start <= idx < end), None)
 
 
-def _bare_destination_end(text: str, start: int) -> int | None:
-    """Stop a bare link destination at a separator or outer `)` when its parentheses balance."""
-    depth = 0
-    skip = False
-    # At most len(text) - start characters of the R0-bounded paragraph.
-    for pos in range(start, len(text)):
-        if skip:
-            skip = False
-            continue
+def _bare_destination_ends(text: str) -> list[int | None]:
+    """Index the first separator or outer close reachable through balanced parentheses."""
+    # At most len(text) characters, with each escape consuming two.
+    escaped = {match.start() + 1 for match in PUNCTUATION_ESCAPE_RE.finditer(text)}
+    ends: list[int | None] = [None] * (len(text) + 1)
+    closes: list[int] = []
+    # One reverse pass over len(text) characters. Each close is pushed and removed once.
+    for pos in range(len(text) - 1, -1, -1):
         char = text[pos]
         if char <= " " or char == "\x7f":
-            return pos if depth == 0 else None
-        if char == ")":
-            if depth == 0:
-                return pos
-            depth -= 1
-        elif char == "(":
-            depth += 1
-        elif char == "\\":
-            skip = text[pos + 1 : pos + 2] in ASCII_PUNCTUATION
-    return None
+            closes.clear()
+            ends[pos] = pos
+        elif char == ")" and pos not in escaped:
+            closes.append(pos)
+            ends[pos] = pos
+        elif char == "(" and pos not in escaped:
+            if closes:
+                ends[pos] = ends[closes.pop() + 1]
+        else:
+            ends[pos] = ends[pos + 1]
+    return ends
 
 
-def _inline_destination(text: str, bracket: int) -> tuple[int, int, int] | None:
-    """Return destination bounds and the resume offset for `](` closed within the paragraph."""
-    if not text.startswith("](", bracket):
-        return None
-    start = LINK_SPACE_RE.match(text, bracket + 2).end()
+def _link_tail_end(text: str, end: int) -> int | None:
+    """Return the offset after a closing parenthesis, allowing a whitespace-separated title."""
+    after_space = LINK_SPACE_RE.match(text, end).end()
+    if after_space > end:
+        title = LINK_TITLE_RE.match(text, after_space)
+        if title:
+            after_space = LINK_SPACE_RE.match(text, title.end()).end()
+    return after_space + 1 if text.startswith(")", after_space) else None
+
+
+def _inline_destination(
+    text: str, opening: int, bare_ends: list[int | None]
+) -> tuple[int, int, int] | None:
+    """Return destination bounds and the offset after the full link, including any title."""
+    start = LINK_SPACE_RE.match(text, opening + 1).end()
     if text.startswith("<", start):
         angle = ANGLE_DESTINATION_RE.match(text, start)
         end = angle.end() if angle else None
     else:
-        end = _bare_destination_end(text, start)
-    if end is None:
-        return None
-    tail = LINK_TAIL_RE.match(text, end)
-    return (start, end, tail.end()) if tail is not None else None
+        end = bare_ends[start]
+    if end is not None:
+        resume = _link_tail_end(text, end)
+        if resume is not None:
+            return start, end, resume
+    return None
 
 
-def _prose_exclusions(
-    text: str, bases: dict[int, int], tokens: dict[int, list[_InlineToken]]
-) -> list[tuple[int, int]]:
-    """Find spans to mask using the paragraph's code, URI and bracket records."""
+class _ProseLinks:
+    """Resolve inline link and image openers within one raw paragraph."""
+
+    def __init__(self) -> None:
+        """Start with no pending openers and defer indexing until the first candidate."""
+        self.openers: list[tuple[int, bool]] = []
+        self.last_link = -1
+        self.bare_ends: list[int | None] | None = None
+
+    def close(self, text: str, pos: int) -> tuple[int, int, int] | None:
+        """Pop the latest opener and return the suffix offsets if it forms an inline link or image."""
+        if not self.openers:
+            return None
+        opener, image = self.openers.pop()
+        if (not image and opener < self.last_link) or not text.startswith("(", pos + 1):
+            return None
+        if self.bare_ends is None:
+            self.bare_ends = _bare_destination_ends(text)
+        destination = _inline_destination(text, pos + 1, self.bare_ends)
+        if destination is not None and not image:
+            # CommonMark 0.31.2 deactivates preceding link openers. Image openers stay active.
+            self.last_link = pos
+        return destination
+
+
+def _backtick_positions(text: str) -> dict[int, list[int]]:
+    """Index raw backtick runs by width so an opener can find its first equal-width closer."""
+    positions: dict[int, list[int]] = {}
+    # Each run consumes at least one of the len(text) characters.
+    for match in BACKTICK_RUN_RE.finditer(text):
+        width = match.end() - match.start()
+        positions.setdefault(width, []).append(match.start())
+    return positions
+
+
+def _prose_angle(
+    text: str, pos: int, hidden: list[tuple[int, int]], comments: list[tuple[int, int]]
+) -> int:
+    """Consume an HTML comment or absolute-URI autolink, else advance past a literal angle."""
+    if text.startswith("<!--", pos):
+        end = text.find("-->", pos + 4)
+        resume = len(text) if end < 0 else end + 3
+        comments.append((pos, resume))
+        return resume
+    autolink = URI_AUTOLINK_RE.match(text, pos)
+    if autolink is not None:
+        hidden.append((pos, autolink.end()))
+        return autolink.end()
+    return pos + 1
+
+
+def _prose_exclusions(text: str) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
+    """Find source ranges to mask as inline syntax or remove as HTML comments."""
+    # R4 uses the shared scanner's code spans for head tokens and markup refusals.
+    # R5 reads original source so ]( can consume the destination and title before
+    # their backticks, angles or square brackets are read as inline syntax.
     hidden: list[tuple[int, int]] = []
-    depth = 0
+    comments: list[tuple[int, int]] = []
+    links = _ProseLinks()
+    ticks = _backtick_positions(text)
     resume = 0
-    # Bound by the paragraph's line count and the inline tokens on those lines.
-    for token in (token for idx in bases for token in tokens.get(idx, ())):
-        pos = bases[token.open_line] + token.open_col
-        if not token.bracket:
-            hidden.append((pos, bases[token.close_line] + token.close_col))
-        elif pos >= resume:
-            if token.bracket == "[":
-                depth += 1
-            elif depth:
-                depth -= 1
-                destination = _inline_destination(text, pos)
-                if destination is not None:
-                    start, end, resume = destination
-                    hidden.append((start, end))
-    return hidden
+    # At most len(text) characters, ignoring any already consumed by an inline construct.
+    for pos, char in enumerate(text):
+        if pos < resume:
+            continue
+        if char == "\\" and text[pos + 1 : pos + 2] in ASCII_PUNCTUATION:
+            resume = pos + 2
+        elif char == "`":
+            width = _backtick_run_len(text, pos)
+            closers = ticks.get(width, ())
+            index = bisect_right(closers, pos)
+            resume = pos + width
+            if index < len(closers):
+                resume = closers[index] + width
+                hidden.append((pos, resume))
+        elif char == "<":
+            resume = _prose_angle(text, pos, hidden, comments)
+        elif char == "!" and text.startswith("[", pos + 1):
+            links.openers.append((pos, True))
+            resume = pos + 2
+        elif char == "[":
+            links.openers.append((pos, False))
+        elif char == "]":
+            destination = links.close(text, pos)
+            if destination is not None:
+                start, end, resume = destination
+                hidden.append((start, end))
+    return hidden, comments
 
 
 def _mask_prose(text: str, hidden: list[tuple[int, int]]) -> str:
     """Mask inline exclusions without joining either side or shifting source offsets."""
     parts: list[str] = []
     cursor = 0
-    # At most len(hidden) code spans, URI autolinks and link destinations.
+    # At most len(hidden) code spans, URI autolinks, destinations and stem ranges.
     for start, end in sorted(hidden):
         if end <= cursor:
             continue
@@ -1604,6 +1685,64 @@ def _mask_prose(text: str, hidden: list[tuple[int, int]]) -> str:
         parts.extend((text[cursor:start], "\0" * (end - start)))
         cursor = end
     return "".join(parts) + text[cursor:]
+
+
+def _remove_prose_comments(
+    text: str, comments: list[tuple[int, int]]
+) -> tuple[str, list[int] | None]:
+    """Remove comments and map surviving offsets back to the original paragraph."""
+    if not comments:
+        return text, None
+    parts: list[str] = []
+    source: list[int] = []
+    cursor = 0
+    # At most len(comments) disjoint ranges and len(text) surviving characters in total.
+    for start, end in comments:
+        parts.append(text[cursor:start])
+        source.extend(range(cursor, start))
+        cursor = end
+    source.extend(range(cursor, len(text)))
+    return "".join(parts) + text[cursor:], source
+
+
+def _source_column(visible_end: int, removed: list[tuple[int, int]]) -> int:
+    """Translate a visible end column to source, excluding comments after that column."""
+    # At most len(removed) nonoverlapping ranges on the source line.
+    for start, end in removed:
+        if start >= visible_end:
+            break
+        visible_end += end - start
+    return visible_end
+
+
+def _entry_stem_columns(
+    document: _Document, entry: _ChecklistEntry, folded_stem: str
+) -> dict[int, int]:
+    """Return original end columns, relative to block content, for a matched stem's lines."""
+    end = len(entry.text) - len(_after_stem(entry.text, folded_stem))
+    removed = document.removed or {}
+    columns: dict[int, int] = {}
+    # At most len(entry.line_starts) body lines in this matched entry.
+    for offset, idx, skip in entry.line_starts:
+        if offset >= end:
+            break
+        visible = len(document.plain[idx]) - document.blocks[idx].offset
+        columns[idx] = _source_column(min(visible, skip + end - offset), removed.get(idx, []))
+    return columns
+
+
+def _checklist_stem_columns(
+    document: _Document, grouped: dict[str, list[_ChecklistEntry]]
+) -> dict[int, int]:
+    """Locate only the leading template stems accepted by the checklist matcher."""
+    columns: dict[int, int] = {}
+    # Bound by the template's item count and the body's task count.
+    for stem, entries in grouped.items():
+        folded_stem = fold_ws(stem)
+        # At most len(entries) task entries matched to this stem.
+        for entry in entries:
+            columns.update(_entry_stem_columns(document, entry, folded_stem))
+    return columns
 
 
 def _casefold_offsets(text: str) -> dict[int, int]:
@@ -1639,27 +1778,56 @@ def _r5_matches(text: str) -> list[tuple[int, str]]:
     return sorted(matches)
 
 
+def _r5_paragraph(
+    lines: list[str], blocks: list[_BlockLine], stems: dict[int, int], start: int, end: int
+) -> list[tuple[int, str]]:
+    """Find listed wording and 1-based body lines in a paragraph or a comment line's tail."""
+    block = blocks[start]
+    if block.kind == "comment":
+        closer = lines[start].find("-->", block.offset)
+        if closer < 0:
+            return []
+        text, bases = lines[start][closer + 3 :], {start: 0}
+    else:
+        text, bases = _paragraph_slice(lines, blocks, frozenset(), start, end)
+    hidden, comments = _prose_exclusions(text)
+    # At most len(bases) lines, each with at most one matched stem prefix.
+    for idx, base in bases.items():
+        if stem_end := stems.get(idx):
+            hidden.append((base, base + stem_end))
+    prose, source = _remove_prose_comments(_mask_prose(text, hidden), comments)
+    line_starts = list(bases.values())
+    # At most 42 matches per character of the R0-bounded paragraph.
+    return [
+        (start + bisect_right(line_starts, pos if source is None else source[pos]), entry)
+        for pos, entry in _r5_matches(prose)
+    ]
+
+
 def check_r5_wording(
-    document: _Document, *sections: tuple[int, int] | None
+    lines: list[str], document: _Document, grouped: dict[str, list[_ChecklistEntry]],
+    *sections: tuple[int, int] | None,
 ) -> list[str]:
-    """Report listed wording in the supplied sections, excluding recorded inline syntax."""
+    """Report listed wording in body order across the supplied sections and checklist tails."""
     ends = _paragraph_ends(document.blocks)
-    tokens = document.inline_tokens or {}
+    stems = _checklist_stem_columns(document, grouped)
     findings: list[str] = []
     # The caller supplies two optional section bounds, which may be reversed in the body.
     for start, end in sorted(section for section in sections if section is not None):
         # At most end - start lines within the R0 section bounds.
         for idx in range(start, end):
-            if document.blocks[idx].joins_paragraph:
+            block = document.blocks[idx]
+            if block.joins_paragraph:
                 continue
-            text, bases = _paragraph_slice(
-                document.plain, document.blocks, document.comment_lines, idx, min(ends[idx], end - 1)
+            if block.kind == "indented":
+                continue
+            if block.kind in ("fence", "blank", "break", "setext", "html"):
+                continue
+            matches = _r5_paragraph(
+                lines, document.blocks, stems, idx, min(ends[idx], end - 1)
             )
-            prose = _mask_prose(text, _prose_exclusions(text, bases, tokens))
-            line_starts = list(bases.values())
             # At most 42 matches per character of the R0-bounded paragraph.
-            for pos, entry in _r5_matches(prose):
-                line = idx + bisect_right(line_starts, pos)
+            for line, entry in matches:
                 findings.append(
                     f"AI-typical wording '{entry}' at line {line} "
                     "(Wikipedia: Signs of AI writing, revision 1389425302); rephrase in plain words"
@@ -1694,7 +1862,7 @@ def check_body(
     findings.extend(check_r2_description(document, description_section))
     findings.extend(check_r3_checklist(grouped, items))
     findings.extend(check_r4_head(grouped, head, items))
-    findings.extend(check_r5_wording(document, description_section, checklist_section))
+    findings.extend(check_r5_wording(lines, document, grouped, description_section, checklist_section))
     return findings
 
 
