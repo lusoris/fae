@@ -3208,6 +3208,58 @@ class AITypicalWording(unittest.TestCase):
             with self.subTest(prose=prose):
                 self.assertEqual(body_findings(make_body(description=prose)), [self.finding(entry)])
 
+    def test_phrase_crosses_lines_emptied_by_comment_deletion(self) -> None:
+        """Report one phrase at its first word even across many emptied lines."""
+        cases = (
+            ("deep\n*<!-- a -->*\ndive", "deep dive", 6),
+            ("deep\n_<!-- a -->_\ndive", "deep dive", 6),
+            ("deep\n*<!-- a -->*\n*<!-- b -->*\ndive", "deep dive", 6),
+            ("deep \t\n\t *<!-- a -->* \t\n\tdive", "deep dive", 6),
+            ("let\n*<!-- a -->*\nme know", "let me know", 6),
+            ("deep\n    <!-- a -->\ndive", "deep dive", 6),
+            ("`<!--` deep<!-- x -->\n*<!-- a -->*\ndive", "deep dive", 6),
+            ("`<!--` deep<!-- x -->\n" + "*<!-- a -->*\n" * 40 + "dive", "deep dive", 6),
+            ('<a title="<!--"> deep<!-- x -->\n' + "*<!-- a -->*\n" * 40 + "dive", "deep dive", 6),
+            ("deep\n" + "_<!-- a -->_\n" * 40 + "dive", "deep dive", 6),
+            ("Details:\nlet\n*<!-- a -->*\nme know", "let me know", 7),
+        )
+        # Bound: eleven phrase fixtures with emptied lines.
+        for prose, entry, line in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), [self.finding(entry, line)])
+
+    def test_phrase_crosses_lines_emptied_by_short_comments(self) -> None:
+        """Check the R5 findings independently of the unclosed-comment diagnostics from R0."""
+        cases = ("deep\n*<!-->*\ndive", "deep\n*<!--->*\ndive")
+        # Bound: two short-comment fixtures.
+        for prose in cases:
+            with self.subTest(prose=prose):
+                findings = body_findings(make_body(description=prose))
+                self.assertEqual(self.wording_findings(findings), [self.finding("deep dive")])
+
+    def test_emptied_lines_keep_word_and_paragraph_boundaries(self) -> None:
+        """Keep whitespace between word fragments and stop at text, blank lines and headings."""
+        cases = (
+            "piv\n*<!-- a -->*\notal",
+            "deep\n*x*\ndive",
+            "deep\n\ndive",
+            "deep\n\n*<!-- a -->*\n\ndive",
+            "deep\n \t\ndive",
+            "# deep\ndive",
+        )
+        # Bound: six word and paragraph boundary fixtures.
+        for prose in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), [])
+
+    def test_phrase_crosses_literal_delimiter_lines(self) -> None:
+        """Accept the fail-closed direction when a renderer keeps the delimiters visible."""
+        cases = ("deep\n**\ndive", "deep\n~~<!-- a -->~~\ndive")
+        # Bound: two literal-delimiter fixtures.
+        for prose in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), [self.finding("deep dive")])
+
     def test_phrase_crosses_inline_comments_but_keeps_block_boundaries(self) -> None:
         """Join a phrase across an inline comment within a single paragraph."""
         cases = (
@@ -3335,6 +3387,26 @@ class AITypicalWording(unittest.TestCase):
         """The covered view ends before dive; the raw and prior views also find no phrase."""
         prose = "`<!--` deep<!-- x --> " + "." * 24 + " dive"
         self.assertEqual(body_findings(make_body(description=prose)), [])
+
+    def test_covered_opener_keeps_right_boundary_after_longest_phrase(self) -> None:
+        """Read the character after the 23-character phrase before accepting a boundary."""
+        prose = "`<!--` <!-- x -->You're absolutely rightx"
+        self.assertEqual(body_findings(make_body(description=prose)), [])
+
+    def test_covered_opener_tail_fits_long_phrase(self) -> None:
+        """Read the full phrase when the suffix after the comment needs more than eight characters."""
+        prose = "A <!-- a You're<!-- b --> absolutely right"
+        self.assertEqual(body_findings(make_body(description=prose)), [self.finding("You're absolutely right")])
+
+    def test_covered_opener_accepts_source_boundary(self) -> None:
+        """Use the boundary at a source comment when deletion joins a letter to the word."""
+        prose = "A <!-- a piv<!-- b -->otal<!-- n -->z"
+        self.assertEqual(body_findings(make_body(description=prose)), [self.finding("pivotal")])
+
+    def test_covered_opener_deletes_delimiters_within_word(self) -> None:
+        """Recover a word split by a delimiter inside the covered opener's prefix."""
+        prose = "A <!-- a p*iv<!-- b -->otal"
+        self.assertEqual(body_findings(make_body(description=prose)), [self.finding("pivotal")])
 
     def test_many_openers_in_one_local_range(self) -> None:
         """Find the single word before the final covered opener in a large range."""

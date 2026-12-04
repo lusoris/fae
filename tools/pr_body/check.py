@@ -48,23 +48,28 @@ them, and one scans left to right for `<!-->`, `<!--->` or `<!--` through
 the first later `-->`, regardless of surrounding markup. A fourth reading
 takes each opener inside a local comment range and joins text since the
 previous opener to the local view after the range ends, deleting `*`, `_` and
-`~` in both parts. It counts a run of spaces and tabs as one character,
-keeping any adjacent line feed in its place, and takes at most 24 characters
-on each side of the join.
+`~` in both parts. In each part it counts a run of spaces, tabs and line feeds
+as one character, keeping a line feed if the run contains one. It takes at
+most 24 characters on each side of the join.
 Each view match must pass word boundaries on either the view or the source.
 R5 reports the same entry at the same source start once across all passes.
-Matches stay within a paragraph, heading or comment-block tail. Backslashes
-stay literal. This scan can report wording a renderer hides or splits with
-literal delimiters. In `A <!-- a piv<!-- b -->otal`, the fourth reading
-reports `pivotal` even though the comment hides `piv`. A Markdown syntax
-refusal stops the check before R5.
+Matches stay within a paragraph, heading or comment-block tail because R0
+ends a paragraph at a blank source line and R5 reads each block separately.
+Backslashes stay literal. This scan can report wording a renderer hides or
+splits with literal delimiters. For example, `deep\\n**\\ndive` produces
+`deep dive` even though CommonMark renders the `**`. R5 also reports
+`deep\\n~~<!-- a -->~~\\ndive` as `deep dive`, whether the tildes render in
+CommonMark or form an empty strikethrough on GitHub.
+In `A <!-- a piv<!-- b -->otal`, the fourth reading reports `pivotal` even
+though the comment hides `piv`. A Markdown syntax refusal stops the check
+before R5.
 Until issue #38, R5 cannot join a listed word or phrase across other inline
 syntax, including code-span backticks, link or image brackets and destinations,
 autolinks, raw HTML tags and character references such as `&#111;` or `&amp;`.
 Matches use Unicode case folding. ASCII letters and digits are word
 characters. A touching run of underscores permits a boundary at a text edge
 or when the character beyond the run is neither an ASCII letter nor a digit.
-Spaces, tabs or one line break can separate phrase words.
+A run of spaces, tabs and line feeds can separate phrase words.
 The listed contraction accepts straight and curly apostrophes, and listed
 `!` marks are required. Entries ending in `!` have only a left boundary check,
 so `Certainly!_id` is reported.
@@ -186,8 +191,10 @@ AI_TYPICAL_PHRASES = (
 )
 # Keep one character of boundary context beyond the longest collapsed entry (23).
 R5_OPENER_WINDOW = max(map(len, AI_TYPICAL_WORDS + AI_TYPICAL_PHRASES)) + 1
-PHRASE_SEPARATOR = r"(?:[ \t]*\n[ \t]*|[ \t]+)"
-# Bound: 42 fixed entries, with horizontal whitespace or a single LF between words.
+# R5 reads one R0 paragraph, heading or comment-block tail at a time.
+# Blank source lines end a paragraph. Deletion within it can leave adjacent LFs.
+PHRASE_SEPARATOR = r"[ \t\n]+"
+# Bound: 42 fixed entries, with one run of spaces, tabs and LFs between words.
 AI_TYPICAL_PATTERNS = tuple(
     (
         entry,
@@ -1713,10 +1720,9 @@ def _r5_collapse_segment(text: str, positions: range, view: list[tuple[str, int]
         if char in "*_~":
             continue
         if char in " \t\n" and view and view[-1][0] in " \t\n":
-            if char != "\n":
-                continue
-            if view[-1][0] != "\n":
-                view.pop()
+            if char == "\n" and view[-1][0] != "\n":
+                view[-1] = (char, pos)
+            continue
         view.append((char, pos))
 
 

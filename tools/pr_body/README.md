@@ -168,15 +168,20 @@ Body findings exit with code `1`:
   `<!--` through the first later `-->`, regardless of surrounding markup.
   A fourth reading takes each opener inside a local comment range and joins
   text since the previous opener to the local view after the range ends,
-  deleting `*`, `_` and `~` in both parts. It counts a run of spaces and tabs
-  as one character, keeping any adjacent line feed in its place, and takes
-  at most 24 characters on each side of the join.
+  deleting `*`, `_` and `~` in both parts. In each part it counts a run of
+  spaces, tabs and line feeds as one character, keeping a line feed if the
+  run contains one. It takes at most 24 characters on each side of the join.
   Each view match must pass word boundaries on either the
   view or the source. R5 reports the same entry at the same source start once
   across all passes. Matches stay within a paragraph, heading or comment-block
-  tail. Backslashes stay literal. This scan can report wording a renderer
-  hides or splits with literal delimiters. In `A <!-- a piv<!-- b -->otal`,
-  the fourth reading reports `pivotal` even though the comment hides `piv`.
+  tail because R0 ends a paragraph at a blank source line and R5 reads each
+  block separately. Backslashes stay literal. This scan can report wording a
+  renderer hides or splits with literal delimiters. For example, `deep\n**\ndive`
+  produces `deep dive` even though CommonMark renders the `**`. R5 also reports
+  `deep\n~~<!-- a -->~~\ndive` as `deep dive`, whether the tildes render in
+  CommonMark or form an empty strikethrough on GitHub.
+  In `A <!-- a piv<!-- b -->otal`, the fourth reading reports `pivotal` even
+  though the comment hides `piv`.
   A Markdown syntax refusal stops the check before R5.
   Issue #38 tracks reading inline Markdown with a pinned parser. Until then,
   R5 cannot join a listed word or phrase across other inline syntax, including
@@ -185,7 +190,7 @@ Body findings exit with code `1`:
   Matches use Unicode case folding. ASCII letters and digits are word
   characters. A touching run of underscores permits a boundary at a text
   edge or when the character beyond the run is neither an ASCII letter nor
-  a digit. Spaces, tabs or one line break can separate phrase words.
+  a digit. A run of spaces, tabs and line feeds can separate phrase words.
   The listed contraction accepts straight or curly apostrophes, and phrases
   listed with `!` require it. Entries ending in `!` have only a left boundary
   check, so `Certainly!_id` is reported. The fixed list contains 35 word forms
