@@ -53,9 +53,11 @@ Body findings exit with code `1`:
   to its enclosing list item or block quote. Close it in the same container
   with at least as many of the opening character followed only by spaces or
   tabs. The closing fence can have a smaller indentation than the opening
-  fence. Fenced code and HTML comments are hidden from the checks. Outside
-  checklist entries, a line that starts an HTML block other than a comment
-  (CommonMark types 1 and 3-7) refuses the body.
+  fence. The heading, Description, checklist and head-commit rules skip
+  fenced code and HTML comments. See R5 below for the wording rule's handling
+  of comment blocks and inline comments. Outside checklist entries, a line
+  that starts an HTML block other than a comment (CommonMark types 1 and 3-7)
+  refuses the body.
   - Outside code spans, a backslash before an ASCII punctuation character makes
     that character literal: `` \` `` never opens or joins a backtick string,
     `\\` followed by `` ` `` opens a code span normally, and `\<` prevents
@@ -154,16 +156,24 @@ Body findings exit with code `1`:
   `## Summary by Sourcery` fall outside the check. R5 skips fenced and
   indented code blocks, HTML comment blocks through the first `-->` on the
   closing line, and the matched template stem of each checklist entry.
+  For a wrapped stem it masks all source on each stem line before the last
+  and stops at the stem's end on the final line.
   It reads the rest as Markdown source, including text after that `-->`, code
   spans, link and image destinations, titles, autolinks, raw inline HTML tags
-  and inline comments. Backslash escapes stay literal. A Markdown syntax
-  refusal stops the check before R5. This fail-closed scan can report a word
-  that a renderer hides. Issue #38 tracks reading inline Markdown with a
-  pinned parser. Emphasis or strikethrough delimiters inside a word and
-  character references such as `&#111;` and `&amp;` stay literal, so a listed
-  word split by any of these forms goes unreported.
-  Matches use Unicode case folding and ASCII letters, digits and underscores
-  as word characters.
+  and inline comments. A second pass also finds words and phrases joined by
+  deleting inline comments recorded by R0 within the paragraph, including
+  line breaks inside them. Both passes use the same stem mask. R5 reports
+  the same entry at the same source position once. Backslash escapes stay
+  literal. A Markdown syntax refusal stops the check before R5. This
+  fail-closed scan can report a word that a renderer hides. Issue #38 tracks
+  reading inline Markdown with a pinned parser. Emphasis or strikethrough
+  delimiters inside a word and character references such as `&#111;` and
+  `&amp;` stay literal, so a listed word split by any of these forms goes
+  unreported.
+  Matches use Unicode case folding. ASCII letters and digits are word
+  characters. A touching run of underscores permits a boundary at a
+  paragraph edge or when the character beyond the run is neither an ASCII
+  letter nor a digit.
   Phrase words can be separated by spaces, tabs or one line break within a
   paragraph. A blank line ends the paragraph. The listed contraction accepts
   straight or curly apostrophes, and phrases listed with `!` require it. The

@@ -36,13 +36,22 @@ at its starting body line, in source order. It reads Description and
 Pre-Merge Verification Checklist up to each section's next top-level `## `
 heading. It skips fenced and indented code blocks, HTML comment blocks
 through the first `-->` on the closing line, and matched checklist stems.
+For a wrapped stem it masks all source on each stem line before the last and
+stops at the stem's end on the final line.
 It reads the rest as Markdown source, including text after that `-->`, code
 spans, link and image destinations, titles, autolinks, raw inline HTML tags
-and inline comments. Escapes stay literal. This can report words a renderer
-hides. A Markdown syntax refusal stops the check before R5.
+and inline comments. A second pass also finds words and phrases joined by
+deleting inline comments recorded by R0 within the paragraph, including
+line breaks inside them. Both passes use the same stem mask. R5 reports
+the same entry at the same source position once. Escapes stay literal.
+This can report words a renderer hides. A Markdown syntax refusal stops
+the check before R5.
 Emphasis and strikethrough delimiters and encoded character references
 split words, so a listed word written with any of these interruptions goes
-unreported. Matches use Unicode case folding and ASCII word boundaries.
+unreported. Matches use Unicode case folding. ASCII letters and digits are
+word characters. A touching run of underscores permits a boundary at a
+paragraph edge or when the character beyond the run is neither an ASCII
+letter nor a digit.
 Spaces, tabs or one line break within a paragraph can separate phrase words.
 The listed contraction accepts straight and curly apostrophes, and listed
 `!` marks are required.
@@ -1555,23 +1564,27 @@ def _source_column(visible_end: int, removed: list[tuple[int, int]]) -> int:
 
 
 def _entry_stem_columns(
-    document: _Document, entry: _ChecklistEntry, folded_stem: str
+    lines: list[str], document: _Document, entry: _ChecklistEntry, folded_stem: str
 ) -> dict[int, int]:
     """Return original end columns, relative to block content, for a matched stem's lines."""
     end = len(entry.text) - len(_after_stem(entry.text, folded_stem))
     removed = document.removed or {}
     columns: dict[int, int] = {}
     # At most len(entry.line_starts) body lines in this matched entry.
-    for offset, idx, skip in entry.line_starts:
+    for pos, (offset, idx, skip) in enumerate(entry.line_starts):
         if offset >= end:
             break
-        visible = len(document.plain[idx]) - document.blocks[idx].offset
+        block_offset = document.blocks[idx].offset
+        if pos + 1 < len(entry.line_starts) and entry.line_starts[pos + 1][0] < end:
+            columns[idx] = len(lines[idx]) - block_offset
+            continue
+        visible = len(document.plain[idx]) - block_offset
         columns[idx] = _source_column(min(visible, skip + end - offset), removed.get(idx, []))
     return columns
 
 
 def _checklist_stem_columns(
-    document: _Document, grouped: dict[str, list[_ChecklistEntry]]
+    lines: list[str], document: _Document, grouped: dict[str, list[_ChecklistEntry]]
 ) -> dict[int, int]:
     """Locate only the leading template stems accepted by the checklist matcher."""
     columns: dict[int, int] = {}
@@ -1580,7 +1593,7 @@ def _checklist_stem_columns(
         folded_stem = fold_ws(stem)
         # At most len(entries) task entries matched to this stem.
         for entry in entries:
-            columns.update(_entry_stem_columns(document, entry, folded_stem))
+            columns.update(_entry_stem_columns(lines, document, entry, folded_stem))
     return columns
 
 
@@ -1593,6 +1606,16 @@ def _casefold_offsets(text: str) -> dict[int, int]:
         offset += len(char.casefold())
         offsets[offset] = index
     return offsets
+
+
+def _r5_word_neighbor(text: str, index: int, step: int) -> bool:
+    """Check for an adjacent ASCII letter or digit, looking past any touching underscores."""
+    stop = len(text) if step == 1 else -1
+    # At most len(text) characters, stopping just beyond the adjacent underscore run.
+    for pos in range(index, stop, step):
+        if text[pos] != "_":
+            return text[pos] in ASCII_ALNUM
+    return False
 
 
 def _r5_matches(text: str) -> list[tuple[int, str]]:
@@ -1609,37 +1632,59 @@ def _r5_matches(text: str) -> list[tuple[int, str]]:
                 start, end = offsets.get(start, -1), offsets.get(end, -1)
                 if start < 0 or end < 0:
                     continue
-            if start and text[start - 1] in ASCII_WORD_CHARS:
+            if _r5_word_neighbor(text, start - 1, -1):
                 continue
-            if entry[-1] in ASCII_WORD_CHARS and text[end : end + 1] in ASCII_WORD_CHARS:
+            if entry[-1] in ASCII_ALNUM and _r5_word_neighbor(text, end, 1):
                 continue
             matches.append((start, entry))
     return sorted(matches)
 
 
+def _r5_comment_joined_matches(text: str, removed: list[tuple[int, int]]) -> list[tuple[int, str]]:
+    """Match across deleted comment ranges and return starts in the original paragraph."""
+    parts: list[str] = []
+    source_offsets: list[int] = []
+    cursor = 0
+    # At most len(removed) ordered, nonoverlapping ranges plus the final source segment.
+    for start, end in (*removed, (len(text), len(text))):
+        parts.append(text[cursor:start])
+        source_offsets.extend(range(cursor, start))
+        cursor = end
+    return [(source_offsets[pos], entry) for pos, entry in _r5_matches("".join(parts))]
+
+
 def _r5_paragraph(
-    lines: list[str], blocks: list[_BlockLine], stems: dict[int, int], start: int, end: int
+    lines: list[str], document: _Document, stems: dict[int, int], start: int, end: int
 ) -> list[tuple[int, str]]:
     """Find listed wording and 1-based body lines in a paragraph or a comment line's tail."""
-    block = blocks[start]
+    block = document.blocks[start]
     if block.kind == "comment":
         closer = lines[start].find("-->", block.offset)
         if closer < 0:
             return []
         text, bases = lines[start][closer + 3 :], {start: 0}
+        comments = {}
     else:
-        text, bases = _paragraph_slice(lines, blocks, frozenset(), start, end)
+        text, bases = _paragraph_slice(lines, document.blocks, frozenset(), start, end)
+        comments = document.removed or {}
     hidden: list[tuple[int, int]] = []
-    # At most len(bases) lines, each with at most one matched stem prefix.
+    removed: list[tuple[int, int]] = []
+    # At most len(bases) lines, each with one possible stem prefix and its R0 comment ranges.
     for idx, base in bases.items():
         if stem_end := stems.get(idx):
             hidden.append((base, base + stem_end))
+        if idx > start and idx in document.comment_lines:
+            removed.append((base - 1, base))
+        removed.extend((base + left, base + right) for left, right in comments.get(idx, ()))
     prose = _mask_prose(text, hidden)
+    matches = _r5_matches(prose)
+    if removed:
+        matches = sorted(set(matches).union(_r5_comment_joined_matches(prose, removed)))
     line_starts = list(bases.values())
     # At most 42 matches per character of the R0-bounded paragraph.
     return [
         (start + bisect_right(line_starts, pos), entry)
-        for pos, entry in _r5_matches(prose)
+        for pos, entry in matches
     ]
 
 
@@ -1649,7 +1694,7 @@ def check_r5_wording(
 ) -> list[str]:
     """Report listed wording in body order across the supplied sections and checklist tails."""
     ends = _paragraph_ends(document.blocks)
-    stems = _checklist_stem_columns(document, grouped)
+    stems = _checklist_stem_columns(lines, document, grouped)
     findings: list[str] = []
     # The caller supplies two optional section bounds, which may be reversed in the body.
     for start, end in sorted(section for section in sections if section is not None):
@@ -1662,9 +1707,7 @@ def check_r5_wording(
                 continue
             if block.kind in ("fence", "blank", "break", "setext", "html"):
                 continue
-            matches = _r5_paragraph(
-                lines, document.blocks, stems, idx, min(ends[idx], end - 1)
-            )
+            matches = _r5_paragraph(lines, document, stems, idx, min(ends[idx], end - 1))
             # At most 42 matches per character of the R0-bounded paragraph.
             for line, entry in matches:
                 findings.append(

@@ -2955,6 +2955,7 @@ class AITypicalWording(unittest.TestCase):
         Join the entries with LF, encode as UTF-8, and take the SHA-256 hex digest.
         Update the pinned digest in the same commit as a deliberate list change.
         """
+        self.assertEqual(body_findings(make_body(description="pivotal")), [self.finding("pivotal")])
         entries = getattr(pr_body, "AI_TYPICAL_WORDS", ()) + getattr(pr_body, "AI_TYPICAL_PHRASES", ())
         self.assertEqual(len(entries), 42)
         digest = hashlib.sha256("\n".join(entries).encode("utf-8")).hexdigest()
@@ -3040,7 +3041,7 @@ class AITypicalWording(unittest.TestCase):
                 self.assertEqual(body_findings(body), [*earlier, self.finding("pivotal", line)])
 
     def test_excluded_source_is_skipped(self) -> None:
-        """Allow listed wording in the excluded blocks, matched stem and later section."""
+        """Report the listed prose word beside each excluded occurrence."""
         with tempfile.TemporaryDirectory() as tmp:
             template = pathlib.Path(tmp) / "template.md"
             template.write_text(
@@ -3048,20 +3049,24 @@ class AITypicalWording(unittest.TestCase):
                 "- [ ] Local verification passed: `make verify-all`\n- [ ] Pivotal checks\n",
                 encoding="utf-8",
             )
-            items = [default_items()[0], "- [x] Pivotal checks"]
+            items = [default_items()[0], "- [x] Pivotal checks: crucial"]
             cases = (
-                ("fenced block", make_body(description="Text.\n\n```\npivotal\n```"), None),
-                ("indented block", make_body(description="Text.\n\n    pivotal"), None),
-                ("single-line comment block", make_body(description="Text.\n\n<!-- pivotal -->"), None),
-                ("multiline comment block", make_body(description="Text.\n\n<!-- note\npivotal\n-->"), None),
-                ("matched stem", make_body(items=items), template),
-                ("later section", make_body(after="## Summary by Sourcery\n\npivotal"), None),
+                ("fenced block", make_body(description="Crucial.\n\n```\npivotal\n```"), None, 6),
+                ("indented block", make_body(description="Crucial.\n\n    pivotal"), None, 6),
+                ("single-line comment block", make_body(description="Crucial.\n\n<!-- pivotal -->"), None, 6),
+                ("multiline comment block", make_body(description="Crucial.\n\n<!-- note\npivotal\n-->"), None, 6),
+                ("matched stem", make_body(items=items), template, 11),
+                (
+                    "later section",
+                    make_body(description="Crucial.", after="## Summary by Sourcery\n\npivotal"), None, 6,
+                ),
             )
             # Bound by the six excluded-source fixtures.
-            for form, body, selected_template in cases:
+            for form, body, selected_template, line in cases:
                 with self.subTest(form=form):
                     self.assertEqual(
-                        run_body(body, template=selected_template), (0, f"pr-body: ok (head {HEAD[:12]})\n", ""),
+                        run_body(body, template=selected_template),
+                        (1, "", f"pr-body: {self.finding('crucial', line)}\n"),
                     )
 
     def test_other_section_is_skipped(self) -> None:
@@ -3105,6 +3110,34 @@ class AITypicalWording(unittest.TestCase):
                         (code, out, err), (1, "", f"pr-body: {self.finding('crucial', line)}\n")
                     )
 
+    def test_checklist_masks_nonfinal_stem_lines(self) -> None:
+        """Mask a comment that opens where the visible part of a wrapped stem ends."""
+        stem = "Commit messages adhere to Conventional Commits format"
+        wrapped = "Com<!-- pivotal\n  -->mit messages adhere to Conventional Commits format"
+        cases = (
+            (wrapped + ": vibrant", [self.finding("vibrant", 12)]),
+            (stem + ": vibrant", [self.finding("vibrant", 11)]),
+            (wrapped + ": pivotal", [self.finding("pivotal", 12)]),
+            (wrapped, []),
+            (stem + "<!-- pivotal -->: vibrant", [self.finding("pivotal", 11), self.finding("vibrant", 11)]),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            template = pathlib.Path(tmp) / "template.md"
+            template.write_text(
+                "## Description\n\n## Pre-Merge Verification Checklist\n\n"
+                f"- [ ] Local verification passed: `make verify-all`\n- [ ] {stem}\n",
+                encoding="utf-8",
+            )
+            # Bound by the five stem and tail fixtures.
+            for entry, findings in cases:
+                with self.subTest(entry=entry):
+                    body = make_body(items=[default_items()[0], f"- [x] {entry}"])
+                    expected = (
+                        (1, "", "".join(f"pr-body: {finding}\n" for finding in findings))
+                        if findings else (0, f"pr-body: ok (head {HEAD[:12]})\n", "")
+                    )
+                    self.assertEqual(run_body(body, template=template), expected)
+
     def test_indented_code_after_blank_line_is_hidden(self) -> None:
         """Hide indented blocks in Description and checklist while checking visible text."""
         body = make_body(description="Words.\n\n    pivotal")
@@ -3132,10 +3165,31 @@ class AITypicalWording(unittest.TestCase):
 
     def test_word_substrings_and_missing_punctuation_are_skipped(self) -> None:
         """Report the standalone word while skipping substrings and incomplete phrases."""
-        prose = "testamentary fostered_by _pivotal pivotal2 Of course Certainly."
+        prose = "testamentary fostered_by pivotal2 Of course Certainly."
         self.assertEqual(
             body_findings(make_body(description=f"{prose} Crucial.")), [self.finding("crucial")]
         )
+
+    def test_underscore_runs_bound_words_and_phrases(self) -> None:
+        """Accept underscore emphasis and keep ASCII identifier fragments out of findings."""
+        cases = (
+            ("A _pivotal_ change.", [self.finding("pivotal")]),
+            ("A __pivotal__ change.", [self.finding("pivotal")]),
+            ("A (_pivotal_) change.", [self.finding("pivotal")]),
+            ("_pivotal_ change.", [self.finding("pivotal")]),
+            ("A change\nis _pivotal_\nfor users.", [self.finding("pivotal", 7)]),
+            ("_pivotal_", [self.finding("pivotal")]),
+            ("is_pivotal_flag", []),
+            ("_pivotal_flag", []),
+            ("snake_pivotal_", []),
+            ("pivotal_2", []),
+            ("_deep dive_", [self.finding("deep dive")]),
+            ("_deep dive_more", []),
+        )
+        # Bound by the twelve emphasis and identifier fixtures.
+        for prose, expected in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), expected)
 
     def test_phrase_spacing_and_apostrophe(self) -> None:
         """Accept tabs, spaces and a single paragraph line break as phrase separators."""
@@ -3148,14 +3202,37 @@ class AITypicalWording(unittest.TestCase):
             with self.subTest(prose=prose):
                 self.assertEqual(body_findings(make_body(description=prose)), [self.finding(entry)])
 
-    def test_phrase_cannot_cross_blocks_or_intervening_source(self) -> None:
-        """Keep phrase matches within one paragraph with only whitespace between words."""
-        cases = ("deep\n\ndive", "- deep\n- dive", "deep `code` dive", "deep <!-- note -->dive")
+    def test_phrase_crosses_inline_comments_but_keeps_block_boundaries(self) -> None:
+        """Join a phrase across an inline comment within a single paragraph."""
+        cases = (
+            ("deep\n\ndive", []), ("- deep\n- dive", []), ("deep `code` dive", []),
+            ("deep <!-- note -->dive", [self.finding("deep dive", 8)]),
+        )
         # Bound by the four interrupted-phrase fixtures.
-        for prose in cases:
+        for prose, expected in cases:
             with self.subTest(prose=prose):
                 body = make_body(description=f"Crucial words.\n\n{prose}")
-                self.assertEqual(body_findings(body), [self.finding("crucial")])
+                self.assertEqual(body_findings(body), [self.finding("crucial"), *expected])
+
+    def test_inline_comment_joined_matches_use_source_order_and_lines(self) -> None:
+        """Report joined words and phrases alongside source matches without duplicates."""
+        cases = (
+            ("A piv<!-- note -->otal change.", [self.finding("pivotal")]),
+            ("A deep <!-- note -->dive here.", [self.finding("deep dive")]),
+            ("A piv<!-- note\ncontinued -->otal change.", [self.finding("pivotal")]),
+            ("A pivotal <!-- note --> change.", [self.finding("pivotal")]),
+            ("A <!-- note\n-->piv<!-- note -->otal change.", [self.finding("pivotal", 7)]),
+            (
+                "piv<!-- crucial -->otal, pivotal.",
+                [self.finding("pivotal"), self.finding("crucial"), self.finding("pivotal")],
+            ),
+            ("Text.\n\n```\npiv<!-- note -->otal\n```", []),
+            ("Text.\n\n<!-- piv<!-- note -->otal", []),
+        )
+        # Bound by the eight inline and block fixtures.
+        for prose, expected in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), expected)
 
     def test_source_word_splits_are_preserved(self) -> None:
         """Keep punctuation, escapes and character references in the text used for matching."""
