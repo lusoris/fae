@@ -63,7 +63,7 @@ class ScanHistoryTests(unittest.TestCase):
             "--ignore-gitleaks-allow", "--report-format", "json", "--report-path", "report.json",
             "--log-opts=--full-history --all --diff-filter=uxdb --no-renames --no-textconv --no-ext-diff "
             "--root --diff-merges=separate --no-color --no-show-signature "
-            "--text --default-prefix --pretty=medium --no-abbrev-commit --date=default",
+            "--text --default-prefix --pretty=medium --no-abbrev-commit --date=unix",
             ".",
         ])
 
@@ -164,20 +164,17 @@ class ScanHistoryTests(unittest.TestCase):
                 self.assertNotEqual(child.returncode, 0)
 
     def gitleaks_result(self, result: subprocess.CompletedProcess[bytes]) -> tuple[int, bytes, bytes]:
-        """Mock Gitleaks writing a clean report and capture the scanner's two output streams."""
-        def finish(args: list[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
-            """Write the pinned empty JSON report and return the staged process outcome."""
-            Path(args[args.index("--report-path") + 1]).write_bytes(b"[]\n")
-            return result
-
+        """Validate a canned Gitleaks result with an empty report and capture both streams."""
         with (
+            tempfile.TemporaryDirectory() as temporary,
             io.TextIOWrapper(io.BytesIO(), newline="\n", write_through=True) as output,
             io.TextIOWrapper(io.BytesIO(), newline="\n", write_through=True) as errors,
             contextlib.redirect_stdout(output),
             contextlib.redirect_stderr(errors),
-            mock.patch.object(scan_history.subprocess, "run", side_effect=finish),
         ):
-            rc = scan_history.run_gitleaks(Path.cwd(), {})
+            report = Path(temporary) / "report.json"
+            report.write_bytes(b"[]\n")
+            rc = scan_history.gitleaks_report_exit(result, report)
             return rc, output.buffer.getvalue(), errors.buffer.getvalue()
 
     def test_gitleaks_error_logs_refuse_success_exit(self) -> None:
@@ -234,6 +231,9 @@ class ScanHistoryTests(unittest.TestCase):
             b"INF scanned ~16 bytes (16 bytes) in 5" + sentinel + b"ms",
             b"INF scanned ~16 bytes (16.00 bytes) in 5ms",
             b"INF scanned ~16 bytes (16 bytes) in 5.000ms",
+            b"INF leaks found: 1",
+            b"WRN no leaks found",
+            b"WRN 1 commits scanned.",
         )
         result = subprocess.CompletedProcess(
             ["gitleaks"], 0, b"\n".join((*rejected[:4], b"")), b"\n".join((*rejected[4:], b"")),
@@ -241,7 +241,88 @@ class ScanHistoryTests(unittest.TestCase):
         _, stdout, stderr = outcome = self.gitleaks_result(result)
         self.assertNotIn(sentinel, stdout)
         self.assertNotIn(sentinel, stderr)
-        self.assertEqual(outcome, (0, b"Gitleaks output lines withheld: 8.\n", b""))
+        self.assertEqual(outcome, (0, b"Gitleaks output lines withheld: 11.\n", b""))
+
+    def test_gitleaks_summaries_withhold_invalid_clocks_and_counts(self) -> None:
+        """Reject each invalid Kitchen clock and each noncanonical or overlong count."""
+        lines = (
+            b"99:99AM INF no leaks found",
+            b"13:00PM INF no leaks found",
+            b"0:30AM INF no leaks found",
+            b"03:04PM INF no leaks found",
+            b"INF 0002 commits scanned.",
+            b"WRN leaks found: 01",
+            b"INF scanned ~01 bytes (1 bytes) in 1ms",
+            b"INF 10000000000000000000 commits scanned.",
+        )
+        # Each of the eight rows must add one withheld line.
+        for line in lines:
+            with self.subTest(line=line):
+                result = subprocess.CompletedProcess(["gitleaks"], 0, b"", line + b"\n")
+                self.assertEqual(self.gitleaks_result(result), (0, b"Gitleaks output lines withheld: 1.\n", b""))
+
+    def test_gitleaks_summaries_relay_clock_and_count_boundaries(self) -> None:
+        """Relay valid clock endpoints and zero, unit and 19-digit counts."""
+        lines = (
+            b"12:59AM INF 0 commits scanned.\n"
+            b"1:00PM WRN leaks found: 1\n"
+            b"INF scanned ~9223372036854775807 bytes (9223372036 GB) in 1ms\n"
+        )
+        result = subprocess.CompletedProcess(["gitleaks"], 0, b"", lines)
+        self.assertEqual(self.gitleaks_result(result), (0, b"", lines))
+
+    def test_commit_header_accepts_known_fields_and_signed_date_limits(self) -> None:
+        """Accept each supported field, both signed date limits, and free text after the blank line."""
+        commit = b"1" * 40
+        headers = (
+            b"commit " + commit + b" (from " + b"2" * 40 + b")\n"
+            b"Merge: 2222222 3333333\n"
+            b"Author: Fixture <author@example.invalid>\n"
+            b"Commit: Fixture without an email\n"
+            b"Date:   0\n"
+            b"AuthorDate: -9223372036854775808\n"
+            b"CommitDate: 9223372036854775807\n"
+            b"\n"
+            b"    Unknown: commit message text\n"
+        )
+        with mock.patch.object(scan_history, "bounded_git_history", return_value=headers):
+            scan_history.require_commit_headers(Path.cwd(), {})
+
+    def test_commit_header_refuses_fields_outside_allowlist(self) -> None:
+        """Refuse unsupported fields with a fixed fault and a validated commit ID."""
+        commit = b"1" * 40
+        fields = (
+            b"Author: Fixture <unclosed",
+            b"Commit: Fixture > <unclosed",
+            b"Date:   today",
+            b"Date:   ",
+            b"AuthorDate: 9223372036854775808",
+            b"CommitDate: -9223372036854775809",
+            b"Unknown: fixture",
+        )
+        # The loop checks the seven fields above independently.
+        for field in fields:
+            with self.subTest(field=field):
+                headers = b"commit " + commit + b"\n" + field + b"\n\n"
+                with mock.patch.object(scan_history, "bounded_git_history", return_value=headers):
+                    with self.assertRaises(ValueError) as error:
+                        scan_history.require_commit_headers(Path.cwd(), {})
+                self.assertEqual(
+                    str(error.exception), f"Unsupported Git commit header field in commit {commit.decode('ascii')}.",
+                )
+
+    def test_commit_header_refuses_oversized_lines_with_only_validated_ids(self) -> None:
+        """Refuse a 16,385-byte line and omit a commit marker that is outside the ID pattern."""
+        line = b"Author: " + b"a" * (16_385 - len(b"Author: "))
+        cases = ((b"1" * 64, " in commit " + "1" * 64), (b"1" * 40 + b"sentinel", ""))
+        # The loop checks one valid SHA-256 ID and one malformed marker.
+        for commit, location in cases:
+            with self.subTest(commit=commit):
+                headers = b"commit " + commit + b"\n" + line + b"\n\n"
+                with mock.patch.object(scan_history, "bounded_git_history", return_value=headers):
+                    with self.assertRaises(ValueError) as error:
+                        scan_history.require_commit_headers(Path.cwd(), {})
+                self.assertEqual(str(error.exception), f"Git commit header line exceeds 16384 bytes{location}.")
 
     def test_main_reports_unexpected_scan_exit(self) -> None:
         """The scan fails and reports an error when gitleaks exits with an unexpected code."""
@@ -315,9 +396,11 @@ class ScanHistoryTests(unittest.TestCase):
         attribute_record = tip + b"\0\n:000000 100644 " + b"0" * 40 + b" " + b"2" * 40 + b" A\0.gitattributes\0"
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        graft_path = os.fsencode(Path(temporary.name) / "grafts") + b"\n"
+        checkout = Path(temporary.name).resolve()
+        (checkout / ".gitleaks.toml").write_bytes(b"[extend]\nuseDefault = true\n")
+        graft_path = os.fsencode(checkout / "grafts") + b"\n"
         refs, types, snapshot = b"refs/heads/main\n", b"commit\ncommit\n", tip + b"\n"
-        outputs = (os.fsencode(Path.cwd()) + b"\n", b"", b"false\n", graft_path, refs, types, snapshot,
+        outputs = (os.fsencode(checkout) + b"\n", b"", b"false\n", graft_path, refs, types, snapshot,
                    b"7\n", b"* text\n", b"", b"", b"", b"false\n", graft_path, refs, types, snapshot)
         pending = iter(outputs)
         attribute_child = mock.Mock(stdout=io.BytesIO(attribute_record), wait=mock.Mock(return_value=0),
@@ -335,6 +418,7 @@ class ScanHistoryTests(unittest.TestCase):
 
         with (
             mock.patch.dict(os.environ, {"GIT_DIR": "fixture-git-dir", **secret_scope.GERMAN_LOCALE}),
+            mock.patch.object(scan_history.Path, "cwd", return_value=checkout),
             mock.patch.object(scan_history.subprocess, "Popen",
                               side_effect=[attribute_child, header_child, path_child]) as started,
             mock.patch.object(scan_history.subprocess, "run", side_effect=finish) as run,
@@ -487,11 +571,12 @@ class ScanHistoryReplayTests(unittest.TestCase):
         self.assertRegex(result.stderr, leak_count_pattern(count))
 
     def assert_reported_finding(
-        self, rule_id: str, path: str, commit: str | None = None, *, scan: Callable[[Path], None] | None = None,
+        self, rule_id: str, path: str, commit: str | None = None, *,
+        scan: Callable[[Path], None] | None = None, date: str | None = None,
     ) -> None:
         """Check one fresh JSON finding from direct Gitleaks or a supplied scanner.
 
-        The finding must match the rule, path and optional commit.
+        The finding must match the rule, path and any supplied commit or date.
         """
         report = self.repo / "report.json"
         report.unlink(missing_ok=True)
@@ -504,6 +589,8 @@ class ScanHistoryReplayTests(unittest.TestCase):
         self.assertEqual((findings[0]["RuleID"], findings[0]["File"]), (rule_id, path))
         if commit is not None:
             self.assertEqual(findings[0]["Commit"], commit)
+        if date is not None:
+            self.assertEqual(findings[0]["Date"], date)
 
     def assert_unsupported_patch_path(self, name: str) -> None:
         """Require the escaped path refusal and no Gitleaks scan summary."""
@@ -599,6 +686,24 @@ class ScanHistoryReplayTests(unittest.TestCase):
             self.commit_planted_value(path)
         self.git("config", "--local", "log.date", "relative")
         self.assert_reported_finding("github-pat", path, self.head())
+
+    def test_report_keeps_commit_with_author_year_10000(self) -> None:
+        """A year-10000 author date retains the full commit ID in a real scan finding."""
+        self.resolve_gitleaks()
+        path = "notes.txt"
+        with mock.patch.dict(self.env, {"GIT_AUTHOR_DATE": "@253402300800 +0000"}):
+            self.commit_planted_value(path)
+        self.assert_reported_finding("github-pat", path, self.head(), scan=self.scan_with_report)
+
+    def test_report_keeps_utc_date_with_non_utc_author_zone(self) -> None:
+        """A +0530 author date still yields the same UTC instant in a real scan finding."""
+        self.resolve_gitleaks()
+        path = "notes.txt"
+        with mock.patch.dict(self.env, {"GIT_AUTHOR_DATE": "@1700000000 +0530"}):
+            self.commit_planted_value(path)
+        self.assert_reported_finding(
+            "github-pat", path, self.head(), scan=self.scan_with_report, date="2023-11-14T22:13:20Z",
+        )
 
     def test_stated_limit_commit_messages_are_not_scanned(self) -> None:
         """A token present only in a commit message produces no finding and the scan exits zero."""

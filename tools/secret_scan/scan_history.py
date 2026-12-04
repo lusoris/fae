@@ -13,10 +13,12 @@ the patch walk. It refuses an unterminated list or a path outside slash-separate
 of letters, digits, dot, underscore and hyphen. The path and attribute walks each refuse output above
 8 MiB or past the deadline. The attribute walk also refuses unsafe attributes and excess fields.
 The patch walk uses --default-prefix to fix the path prefixes at a/ and b/, --pretty=medium to fix
-the commit header format, --no-abbrev-commit to keep the full commit ID, and --date=default to override
-log.date with a layout that go-gitdiff 0.9.1 parses.
-The deadline-bound header walk refuses output over 8 MiB or rendered lines over 16,384 bytes so Gitleaks
-does not lose a finding's commit ID to the parser's 64 KiB line limit.
+the commit header format, --no-abbrev-commit to keep the full commit ID, and --date=unix to override
+log.date with Unix seconds that go-gitdiff 0.9.1 parses as a signed 64-bit integer.
+The header walk refuses Git launch, pipe read or exit failures, a missing pipe, output over 8 MiB,
+timeouts, and rendered lines over 16,384 bytes. Between a commit marker and its first blank line,
+it accepts only Author: and Commit: fields without an unclosed first angle bracket, Date:, AuthorDate:
+and CommitDate: fields with signed 64-bit decimal seconds after optional spaces, and Merge: fields.
 Before and after the scan, the scanner refuses excess refs and any of the checkout's named refs or HEAD
 that does not peel to a commit. A new ref at an existing commit tip passes within the ref limit.
 It refuses Git diagnostics, empty or unterminated tip listings, excess tips, and malformed tip IDs in
@@ -101,8 +103,8 @@ HISTORY_OPTS = ("--full-history", "--all", "--diff-filter=uxdb", "--no-renames",
 # The --text option forces patches for binary-marked files and files with the -diff attribute.
 # The --default-prefix option overrides diff.noprefix, diff.srcPrefix, diff.dstPrefix and diff.mnemonicPrefix.
 # The --pretty=medium option overrides format.pretty, and --no-abbrev-commit overrides log.abbrevCommit.
-# The --date=default option overrides log.date with a layout that go-gitdiff 0.9.1 parses.
-LOG_OPTS = (*HISTORY_OPTS, "--text", "--default-prefix", "--pretty=medium", "--no-abbrev-commit", "--date=default")
+# The --date=unix option overrides log.date with Unix seconds for go-gitdiff 0.9.1's signed 64-bit parser.
+LOG_OPTS = (*HISTORY_OPTS, "--text", "--default-prefix", "--pretty=medium", "--no-abbrev-commit", "--date=unix")
 SCAN_TIMEOUT_S = 120
 CHILD_REAP_TIMEOUT_S = 5
 MAX_HISTORY_REFS = 16_384
@@ -111,8 +113,8 @@ MAX_HISTORY_REFS = 16_384
 MAX_HEADER_LINE_BYTES = 16_384
 # Gitleaks 8.30.1 writes this exact JSON report when a scan exits successfully without findings.
 EMPTY_GITLEAKS_REPORT = b"[]\n"
-# Gitleaks 8.30.1 can prefix the level with a clock time and colour both fields.
-GITLEAKS_CLOCK = rb"(?:(?:\x1b\[90m)?[0-9]{1,2}:[0-9]{2}(?:AM|PM)(?:\x1b\[0m)? )?"
+# Gitleaks 8.30.1 logging/log.go:13 and cmd/root.go:269 use zerolog 1.33.0's time.Kitchen default (console.go:44).
+GITLEAKS_CLOCK = rb"(?:(?:\x1b\[90m)?(?:1[0-2]|[1-9]):[0-5][0-9](?:AM|PM)(?:\x1b\[0m)? )?"
 GITLEAKS_ERROR_LINE = re.compile(
     rb"(?m)^" + GITLEAKS_CLOCK + rb"(?:ERR|\x1b\[31mERR\x1b\[0m)(?=[ \t\r]|$)"
 )
@@ -132,11 +134,13 @@ GITLEAKS_SUMMARY_DURATION = (
     rb"(?:[1-9][0-9]{0,6}h(?:[1-5][0-9]|[0-9])|[1-5][0-9]|[1-9])m"
     rb"(?:[1-5][0-9]|[0-9])(?:\.[0-9]?[1-9])?s)"
 )
+# Gitleaks 8.30.1 detect/detect.go:262 and cmd/root.go:445,449 print counts with %d.
+GITLEAKS_COUNT = rb"(?:0|[1-9][0-9]{0,18})"
 GITLEAKS_INFO_SUMMARY = re.compile(
-    rb"(?:[0-9]+ commits scanned\.|no leaks found|scanned ~[0-9]+ bytes \("
+    rb"(?:" + GITLEAKS_COUNT + rb" commits scanned\.|no leaks found|scanned ~" + GITLEAKS_COUNT + rb" bytes \("
     + GITLEAKS_SUMMARY_SIZE + rb"\) in " + GITLEAKS_SUMMARY_DURATION + rb")"
 )
-GITLEAKS_WARNING_SUMMARY = re.compile(rb"leaks found: [0-9]+")
+GITLEAKS_WARNING_SUMMARY = re.compile(rb"leaks found: " + GITLEAKS_COUNT)
 ATTRIBUTE_PATHSPEC = ":(top,glob)**/.gitattributes"
 MAX_ATTRIBUTE_FIELDS = 12_288
 MAX_HISTORY_OUTPUT_BYTES = 8 * 1024 * 1024
@@ -147,6 +151,8 @@ MAX_ATTRIBUTE_BYTES = 65_536
 MAX_ATTRIBUTE_LINES = 1_024
 OBJECT_ID = rb"[0-9a-f]{40}(?:[0-9a-f]{24})?"
 HEADER_COMMIT_ID = re.compile(rb"commit (" + OBJECT_ID + rb")(?= |$)")
+# Drop leading zeros from the integer conversion and bound the remaining input to 19 digits and a sign.
+HEADER_UNIX_DATE = re.compile(rb" *([+-]?)0*([0-9]{1,19})")
 ATTRIBUTE_DIFF = re.compile(rb"\n?:[0-7]{6} ([0-7]{6}) " + OBJECT_ID + rb" (" + OBJECT_ID + rb") [AMT]")
 ATTRIBUTE_WHITESPACE = re.compile(r"[ \t\r]+")
 BARE_ATTRIBUTES = frozenset({"text", "binary", "diff", "merge", "export-ignore"})
@@ -664,19 +670,44 @@ def verify_git_history(cwd: Path, env: dict[str, str]) -> None:
     )
 
 
+def is_supported_commit_field(line: bytes) -> bool:
+    """Allow Merge fields and identity and Unix date fields within go-gitdiff's parse limits."""
+    field, colon, value = line.partition(b":")
+    if not colon:
+        return False
+    if field in (b"Author", b"Commit"):
+        _, opening, email = value.partition(b"<")
+        return not opening or b">" in email
+    if field in (b"Date", b"AuthorDate", b"CommitDate"):
+        match = HEADER_UNIX_DATE.fullmatch(value)
+        return match is not None and -(1 << 63) <= int(match[1] + match[2]) < (1 << 63)
+    return field == b"Merge"
+
+
 def require_commit_headers(cwd: Path, env: dict[str, str]) -> None:
-    """Refuse oversized rendered header lines after the bounded walk, naming only a validated commit ID."""
+    """Bound the walk and line lengths, then check fields before the first blank line of each header."""
     args = ["git", "log", *LOG_OPTS, "--no-patch"]
     headers = bounded_git_history(args, cwd, env, "commit header history")
     commit = None
+    in_fields = False
     # Each line consumes at least one byte, so the loop visits at most MAX_HISTORY_OUTPUT_BYTES lines.
     for raw in io.BytesIO(headers):
         line = raw.removesuffix(b"\n")
-        if line.startswith(b"commit "):
+        starts_header = not in_fields and line.startswith(b"commit ")
+        if starts_header:
             commit = HEADER_COMMIT_ID.match(line)
+            in_fields = True
         if len(line) > MAX_HEADER_LINE_BYTES:
-            location = f" in commit {commit[1].decode('ascii')}" if commit else ""
-            raise ValueError(f"Git commit header line exceeds {MAX_HEADER_LINE_BYTES} bytes{location}.")
+            fault = f"Git commit header line exceeds {MAX_HEADER_LINE_BYTES} bytes"
+        elif not line:
+            in_fields = False
+            continue
+        elif in_fields and not starts_header and not is_supported_commit_field(line):
+            fault = "Unsupported Git commit header field"
+        else:
+            continue
+        location = f" in commit {commit[1].decode('ascii')}" if commit else ""
+        raise ValueError(f"{fault}{location}.")
 
 
 def require_patch_paths(cwd: Path, env: dict[str, str]) -> None:
