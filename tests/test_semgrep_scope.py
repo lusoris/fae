@@ -20,7 +20,10 @@ import tool_loader
 
 scan = tool_loader.load_tool("tools/semgrep_scan/scan.py")
 # The comprehension visits at most len(os.environ) inherited variables.
-FIXTURE_ENV = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+FIXTURE_ENV = {
+    key: value for key, value in os.environ.items()
+    if not key.startswith("GIT_") and key not in scan.tree.PYTHON_IMPORT_SETTINGS
+}
 FIXTURE_ENV.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 EXCEPTIONS = ROOT / ".config" / "semgrep" / "exceptions.json"
@@ -103,6 +106,15 @@ def valid_entry() -> dict:
 
 class SemgrepScopeTests(unittest.TestCase):
     """Check live exceptions and exercise malformed, stale and boundary cases."""
+
+    def setUp(self) -> None:
+        """Remove inherited Python import settings for this test and restore the environment afterward."""
+        environment = mock.patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        # The shared set contains three Python import settings.
+        for name in scan.tree.PYTHON_IMPORT_SETTINGS:
+            os.environ.pop(name, None)
 
     def test_repository_exceptions_have_valid_scope(self) -> None:
         """Every configured exception names one tracked file and is currently valid."""
@@ -373,7 +385,7 @@ class SemgrepScopeTests(unittest.TestCase):
     def test_checkout_refuses_python_import_settings(self) -> None:
         """Refuse each Python import setting before invoking Semgrep."""
         # The three Python variables can change the interpreter's import paths.
-        for name in ("PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE"):
+        for name in sorted(scan.tree.PYTHON_IMPORT_SETTINGS):
             output = io.StringIO()
             with self.subTest(name=name), mock.patch.dict(os.environ, {name: "fixture-value"}):
                 with mock.patch.object(scan, "run_semgrep") as runner, contextlib.redirect_stdout(output):
@@ -572,6 +584,9 @@ class SemgrepScopeTests(unittest.TestCase):
             ("python3 Makefile", "'Makefile' a .py suffix"),
             ("python3 --unknown tools/x.py", "unsupported Python option '--unknown'"),
             ("python3 -I -B tools/x.py", None),
+            ("python3 -I -- tools/x.py", None),
+            ('python3 -I -- "${GITHUB_WORKSPACE}/tools/check.txt"', "'tools/check.txt' a .py suffix"),
+            ("python3 -I --", None),
             ("python -IBOO -W ignore -X dev tools/check", None),
             ('python3 -m tools/check.txt; python3 -c "tools/check.txt"; python3 - tools/check.txt', None),
             ('python3 "$@"; python3 absent.txt', None),
@@ -587,7 +602,7 @@ class SemgrepScopeTests(unittest.TestCase):
                 (root / path).write_text("pass\n", encoding="utf-8")
             (root / workflow).touch()
             stage_fixture(root, [workflow, *files])
-            # The fixture matrix contains ten Python invocation cases.
+            # The fixture matrix contains len(cases) Python invocation forms.
             for command, diagnostic in cases:
                 with self.subTest(command=command):
                     (root / workflow).write_text(

@@ -215,20 +215,23 @@ def python_word(word: str) -> bool:
 
 
 def python_script(arguments: list[str], location: str) -> str | None:
-    """Read the script after supported interpreter options."""
+    """Read a script after supported interpreter options or an explicit options terminator."""
     skip_argument = False
+    options_ended = False
     # The invocation supplies at most len(arguments) words.
     for word in arguments:
         if skip_argument:
             skip_argument = False
         elif word and not word.strip(tree.SHELL_OPERATORS):
             break
+        elif options_ended or not word.startswith("-"):
+            return word.removeprefix("${GITHUB_WORKSPACE}/").removeprefix("$GITHUB_WORKSPACE/").removeprefix("./")
+        elif word == "--":
+            options_ended = True
         elif word in ("-m", "-c", "-"):
             break
         elif word in ("-W", "-X"):
             skip_argument = True
-        elif not word.startswith("-"):
-            return word.removeprefix("${GITHUB_WORKSPACE}/").removeprefix("$GITHUB_WORKSPACE/").removeprefix("./")
         elif not PYTHON_FLAGS.fullmatch(word):
             raise ValueError(f"{location}: unsupported Python option {word!r}")
     return None

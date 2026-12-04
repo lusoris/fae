@@ -16,6 +16,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import posixpath
 import re
 import stat
 import subprocess
@@ -31,6 +32,21 @@ DISABLED_ALLOW_RULES = (
 SECRET_CONFIG_NAME = "fae-trivy-secret.yaml"
 PIP_LOCK_NAMES = ("requirements-test.txt",)
 PIP_LOCK_OPTIONS = ("--requirement", "--constraint", "-r", "-c")
+PIP_GLOBAL_VALUES = frozenset({
+    "--python", "--log", "--keyring-provider", "--proxy", "--retries", "--timeout", "--exists-action",
+    "--trusted-host", "--cert", "--client-cert", "--cache-dir", "--use-feature", "--use-deprecated", "--resume-retries",
+})
+PIP_GLOBAL_FLAGS = frozenset({
+    "--debug", "--isolated", "--require-virtualenv", "--verbose", "--quiet", "--no-input",
+    "--no-proxy-env", "--no-cache-dir", "--disable-pip-version-check", "--no-color",
+})
+TRIVY_ERROR_LOG = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?"
+    r"(?:[Zz]|[+-][0-9]{2}:[0-9]{2})\t(?:ERROR|FATAL)\t.+"
+)
+URL_USERINFO = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/\s?#]*@")
+TRIVY_LOG_LINES = 5
+TRIVY_LOG_WIDTH = 300
 BINARY_PATHS = ("handoff/registries/research.sqlite3",)
 COVERAGE_RULE = "fae-coverage"
 MIN_SECRET_BYTES = 10
@@ -98,8 +114,54 @@ def pip_lock_arguments(arguments: list[str]) -> Iterator[str]:
         yield ""
 
 
+def pip_install_arguments(arguments: list[str]) -> list[str]:
+    """Skip allow-listed pip global options, refuse unknown options and return arguments only for install."""
+    takes_value = False
+    # Each iteration consumes one of the invocation's len(arguments) words.
+    for index, word in enumerate(arguments):
+        if word and not word.strip(tree.SHELL_OPERATORS):
+            break
+        if takes_value:
+            takes_value = False
+        elif not word.startswith("-"):
+            return arguments[index + 1:] if word == "install" else []
+        else:
+            option, equals, _ = word.partition("=")
+            if option in PIP_GLOBAL_VALUES:
+                takes_value = not equals
+            elif word not in PIP_GLOBAL_FLAGS and not re.fullmatch(r"-[vq]+", word):
+                raise ValueError(f"unsupported pip option {word!r} before the subcommand")
+    return []
+
+
+def check_consumer_locks(
+    root: Path, consumer: str, number: int, paths: list[str], covered: set[str],
+) -> bool:
+    """Resolve lock arguments within the checkout and report each path absent from pip coverage."""
+    if not paths:
+        return True
+    directory = "."
+    if tree.is_workflow(PurePosixPath(consumer)):
+        directory = tree.workflow_working_directory(root, consumer, number)
+    ok = True
+    # The invocation supplies len(paths) lock arguments.
+    for path in paths:
+        try:
+            if not path:
+                raise ValueError("the requirement or constraint option needs a path")
+            resolved = tree.repository_path(posixpath.join(directory, path))
+        except ValueError as exc:
+            error(f"{consumer}:{number}: pip lock {path!r}: {exc}")
+            ok = False
+            continue
+        if resolved not in covered:
+            error(f"{consumer}:{number}: pip lock {resolved!r} must be tracked and reported as a pip target")
+            ok = False
+    return ok
+
+
 def consumer_locks_ok(root: Path, tracked: set[str], pip_targets: set[str]) -> bool:
-    """Check pip lock paths from the repository root without following a consumer's cd commands."""
+    """Require tracked pip targets relative to the workflow step's effective directory or the root for Makefile, lefthook.yml and shell scripts, ignoring cd commands."""
     ok = True
     covered = tracked & pip_targets
     # The reader yields at most one logical line per physical line across the tracked consumers.
@@ -107,15 +169,17 @@ def consumer_locks_ok(root: Path, tracked: set[str], pip_targets: set[str]) -> b
         if consumer == "Makefile" and line.startswith("\t"):
             line = line.lstrip().lstrip("@+-")
         words = tree.shell_words(line)
-        # There are at most len(words) adjacent pairs from the logical line.
-        for index, (word, action) in enumerate(zip(words, words[1:])):
-            if word.rsplit("/", 1)[-1] not in ("pip", "pip3") or action != "install":
+        # The logical line supplies len(words) words that could name pip.
+        for index, word in enumerate(words):
+            if word.rsplit("/", 1)[-1] not in ("pip", "pip3"):
                 continue
-            # The invocation supplies at most len(words) lock arguments.
-            for path in pip_lock_arguments(words[index + 2:]):
-                if PurePosixPath(path).as_posix() not in covered:
-                    error(f"{consumer}:{number}: pip lock {path!r} must be tracked and reported as a pip target")
+            try:
+                paths = list(pip_lock_arguments(pip_install_arguments(words[index + 1:])))
+                if not check_consumer_locks(root, consumer, number, paths, covered):
                     ok = False
+            except ValueError as exc:
+                error(f"{consumer}:{number}: {exc}")
+                ok = False
     return ok
 
 
@@ -223,15 +287,33 @@ def run_trivy(
     )
 
 
+def trivy_failure(message: str, stderr: bytes | None) -> ValueError:
+    """Append the last five RFC 3339 ERROR or FATAL log lines with printable ASCII, URL redaction, a 300-character cap and an omission count when needed."""
+    lines = (stderr or b"").decode("utf-8", errors="replace").split("\n")
+    # The captured stderr contains len(lines) newline-delimited lines.
+    severe = [line for line in lines if TRIVY_ERROR_LOG.fullmatch(line)]
+    excerpt = []
+    # The slice contains at most TRIVY_LOG_LINES severe log lines.
+    for line in severe[-TRIVY_LOG_LINES:]:
+        redacted = URL_USERINFO.sub(r"\1***@", line)
+        # The slice contains at most TRIVY_LOG_WIDTH characters.
+        excerpt.append("".join(character if " " <= character <= "~" else "?" for character in redacted[:TRIVY_LOG_WIDTH]))
+    omitted = len(severe) - len(excerpt)
+    if omitted:
+        excerpt.append(f"({omitted} earlier lines omitted)")
+    return ValueError(message + ": " + "\n".join(excerpt) if excerpt else message)
+
+
 def report_results(completed: subprocess.CompletedProcess[bytes], *, coverage: bool) -> list[dict]:
     """Require a filesystem report from a successful scan or a scan with findings."""
     label = "coverage" if coverage else "findings"
     if completed.returncode not in ((0,) if coverage else (0, 1)):
-        raise ValueError(f"Trivy {label} scan exited {completed.returncode}")
+        raise trivy_failure(f"Trivy {label} scan exited {completed.returncode}", completed.stderr)
     try:
         report = json.loads(completed.stdout)
     except ValueError as exc:
-        raise ValueError(f"Trivy {label} scan exited {completed.returncode} without a valid JSON report") from exc
+        message = f"Trivy {label} scan exited {completed.returncode} without a valid JSON report"
+        raise trivy_failure(message, completed.stderr) from exc
     # Trivy reports a local filesystem scan as a repository when it finds a Git HEAD.
     if (
         not isinstance(report, dict) or report.get("SchemaVersion") != 2

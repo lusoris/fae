@@ -38,6 +38,23 @@ def commit(cwd: Path) -> str:
 class CheckoutScopeTests(unittest.TestCase):
     """Check allowed index entries and reject checkout transformations."""
 
+    def test_shell_comments_start_at_word_boundaries(self) -> None:
+        """Keep quoted, escaped and embedded hashes while discarding comments at word boundaries."""
+        pip = ["pip", "install", "-r"]
+        cases = (
+            ("pip install -r fixtures#old/requirements.txt", [*pip, "fixtures#old/requirements.txt"]),
+            ("pip install -r ${dir#./}/requirements.txt", [*pip, "${dir#./}/requirements.txt"]),
+            ("pip install -r requirements.txt # comment", [*pip, "requirements.txt"]),
+            ("echo a;# c", ["echo", "a", ";"]),
+            ("""echo '#' "a#b" """, ["echo", "#", "a#b"]),
+            (r"echo a\ #b \#c", ["echo", "a #b", "#c"]),
+            ("""echo ''#a "b "#c""", ["echo", "#a", "b #c"]),
+        )
+        # The fixture contains len(cases) placements of a hash.
+        for line, words in cases:
+            with self.subTest(line=line):
+                self.assertEqual(tree.shell_words(line), words)
+
     def test_mode_and_stage_allow_lists(self) -> None:
         """The two regular modes at stage zero are the only allowed entries."""
         cases = (

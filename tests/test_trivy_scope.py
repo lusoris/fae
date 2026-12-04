@@ -19,7 +19,10 @@ import tool_loader
 scan = tool_loader.load_tool("tools/trivy_scan/scan.py")
 ROOT = Path(__file__).resolve().parent.parent
 # The comprehension visits len(os.environ) inherited variables.
-FIXTURE_ENV = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+FIXTURE_ENV = {
+    name: value for name, value in os.environ.items()
+    if not name.startswith("GIT_") and name not in scan.tree.PYTHON_IMPORT_SETTINGS
+}
 FIXTURE_ENV.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
 TOKEN_PATHS = (
     "sample.dist-info/a.py", "tests/a.py", "examples/a.py", "sub/vendor/a.py",
@@ -32,6 +35,15 @@ BINARY = bytes(range(32))
 
 class TrivyScopeTests(unittest.TestCase):
     """Check coverage decisions and refusal of conflicting scanner options."""
+
+    def setUp(self) -> None:
+        """Remove inherited Python import settings for this test and restore the environment afterward."""
+        environment = mock.patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        # The shared set contains three Python import settings.
+        for name in scan.tree.PYTHON_IMPORT_SETTINGS:
+            os.environ.pop(name, None)
 
     def test_secret_coverage_requires_ten_bytes(self):
         covered = "scanned.txt"
@@ -56,9 +68,9 @@ class TrivyScopeTests(unittest.TestCase):
         self.assertEqual(scan.lock_faults(tracked | {extra}, tracked | {extra}), [extra])
 
     def test_consumed_repository_locks_pass(self) -> None:
-        """The two tracked workflow installs reference the pip targets expected from this repository."""
+        """Check the two repository pip locks and skip the Trivy step with no pip install."""
         locks = {".config/semgrep/requirements.txt", ".config/reuse/requirements.txt"}
-        tracked = locks | {".github/workflows/semgrep.yml", ".github/workflows/reuse.yml"}
+        tracked = locks | {".github/workflows/semgrep.yml", ".github/workflows/reuse.yml", ".github/workflows/trivy.yml"}
         self.assertTrue(scan.consumer_locks_ok(ROOT, tracked, locks))
         # Neither of the two workflow locks may be absent from the pip report.
         for path in sorted(locks):
@@ -76,6 +88,9 @@ class TrivyScopeTests(unittest.TestCase):
             "pip install " + "\\" + "\n  --constraint=locks/deps.txt",
             "pip install -rlocks/deps.txt",
             "pip install -c=locks/deps.txt",
+            "pip --isolated install -r locks/deps.txt",
+            "python3 -m pip --cache-dir build/cache -q install -r locks/deps.txt",
+            "pip3 --cache-dir=build/cache -vv -qq install -r locks/deps.txt",
         )
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -84,7 +99,7 @@ class TrivyScopeTests(unittest.TestCase):
             (root / lock).write_text("jinja2==2.10\n", encoding="utf-8")
             template = {"SchemaVersion": 2, "ArtifactName": ".", "ArtifactType": "filesystem"}
             covered = dict(template, Results=[{"Target": lock, "Class": "lang-pkgs", "Type": "pip"}])
-            # The fixture matrix contains six pip install forms.
+            # The fixture matrix contains len(commands) pip install forms.
             for command in commands:
                 (root / consumer).write_text(f"# pip install -r ignored.txt\n{command}\n", encoding="utf-8")
                 # Each install form has three tracking and pip coverage combinations.
@@ -105,6 +120,98 @@ class TrivyScopeTests(unittest.TestCase):
                             self.assertEqual(scan.scan_checkout(root, root, "vuln,secret", FIXTURE_ENV), expected)
                         if expected:
                             self.assertIn(f"::error::{consumer}:2: pip lock {lock!r}", output.getvalue())
+
+    def test_unknown_pip_global_option_is_refused(self) -> None:
+        """Name an unsupported global option before checking the subcommand."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "install.sh").write_text("pip --no-such-option install -r x.txt\n", encoding="utf-8")
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertFalse(scan.consumer_locks_ok(root, {"install.sh"}, set()))
+        self.assertEqual(
+            output.getvalue(),
+            "::error::install.sh:1: unsupported pip option '--no-such-option' before the subcommand\n",
+        )
+
+    def test_pip_locks_resolve_from_workflow_working_directory(self) -> None:
+        """Resolve step, job and workflow directories in precedence order and require the effective lock."""
+        consumer = ".github/workflows/install.yml"
+        lock = "tools/example/requirements.txt"
+        defaults = "defaults:\n  run:\n    working-directory: tools/example\n"
+        jobs = "jobs:\n  build:\n"
+        steps = "    steps:\n      - run: pip install -r requirements.txt\n"
+        job_defaults = "    defaults:\n      run:\n        working-directory: tools/example\n"
+        step_directory = "        working-directory: tools/example\n"
+        cases = {
+            "step": jobs + steps + step_directory,
+            "job": jobs + job_defaults + steps,
+            "workflow": defaults + jobs + steps,
+            "step overrides job": jobs + job_defaults.replace("tools/example", "other") + steps + step_directory,
+            "job overrides workflow": defaults.replace("tools/example", "other") + jobs + job_defaults + steps,
+            "job defaults after steps": jobs + steps + job_defaults,
+            "block run": jobs + steps.replace("run: pip", "run: |-\n          pip") + step_directory,
+            "preceding step": jobs + steps.replace("      - run:", "      - name: First step\n"
+                                                   "        working-directory: other\n      - run:") + step_directory,
+            "literal with comment": jobs + steps + '        working-directory: "./tools/example" # directory\n',
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / consumer).parent.mkdir(parents=True)
+            # The fixture has len(cases) working-directory placements.
+            for label, workflow in cases.items():
+                with self.subTest(placement=label):
+                    (root / consumer).write_text(workflow, encoding="utf-8")
+                    line = workflow[:workflow.index("pip install")].count("\n") + 1
+                    self.assertTrue(scan.consumer_locks_ok(root, {consumer, lock}, {lock}))
+                    output = io.StringIO()
+                    with contextlib.redirect_stdout(output):
+                        root_lock = {"requirements.txt"}
+                        self.assertFalse(scan.consumer_locks_ok(root, {consumer} | root_lock, root_lock))
+                    self.assertIn(f"::error::{consumer}:{line}: pip lock {lock!r}", output.getvalue())
+
+    def test_shell_script_beside_workflows_resolves_locks_from_root(self) -> None:
+        """A shell script in the workflows directory still resolves pip locks from the checkout root."""
+        consumer = ".github/workflows/install.sh"
+        lock = "requirements.txt"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / consumer).parent.mkdir(parents=True)
+            (root / consumer).write_text(f"pip install -r {lock}\n", encoding="utf-8")
+            self.assertTrue(scan.consumer_locks_ok(root, {consumer, lock}, {lock}))
+
+    def test_pip_locks_refuse_unsupported_workflow_paths_and_structures(self) -> None:
+        """Name the install line when its directory or YAML placement cannot be resolved."""
+        consumer = ".github/workflows/install.yml"
+        steps = "jobs:\n  build:\n    steps:\n"
+        run = "      - run: pip install -r requirements.txt\n"
+        cases = (
+            (steps + run + '        working-directory: ${{ runner.temp }}\n', "working-directory"),
+            (steps + run + "        working-directory: ../x\n", "working-directory"),
+            (steps + run + "        working-directory: /tmp\n", "working-directory"),
+            (steps + run.replace("requirements.txt", "../../requirements.txt"), "pip lock"),
+            (steps + run.replace("      ", "\t"), "cannot place command"),
+            (steps + "      - {run: pip install -r requirements.txt}\n", "cannot place command"),
+            (steps.replace("steps:", "steps: [") + run + "    ]\n", "cannot place command"),
+            (steps.replace("build:", "build: &build") + run, "cannot place command"),
+            (steps + run.replace("run: pip", "run: &script pip"), "cannot place command"),
+            (steps + run + "        working-directory: *dir\n", "working-directory"),
+            (steps + run + "        <<: *common\n", "cannot place command"),
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / consumer).parent.mkdir(parents=True)
+            # The fixture exercises len(cases) unsupported paths and YAML shapes.
+            for workflow, diagnostic in cases:
+                with self.subTest(workflow=workflow):
+                    (root / consumer).write_text(workflow, encoding="utf-8")
+                    line = workflow[:workflow.index("pip install")].count("\n") + 1
+                    output = io.StringIO()
+                    with contextlib.redirect_stdout(output):
+                        tracked = {consumer, "requirements.txt"}
+                        self.assertFalse(scan.consumer_locks_ok(root, tracked, {"requirements.txt"}))
+                    self.assertIn(f"::error::{consumer}:{line}:", output.getvalue())
+                    self.assertIn(diagnostic, output.getvalue())
 
     def test_workflow_uses_allow_list_and_fixture_isolation(self) -> None:
         """The install check and same-process fixture scan use their respective isolated environments."""
@@ -147,6 +254,43 @@ class TrivyScopeTests(unittest.TestCase):
                 self.assertEqual(scan.main(), 1)
         checkout.assert_not_called()
         self.assertIn("::error::FAE_TRIVY_CACHE must name a cache directory", output.getvalue())
+
+    def test_scan_reports_bounded_redacted_trivy_errors(self) -> None:
+        """Report only the last five severe Trivy log lines with URL user information removed."""
+        stamp = "2026-12-03T22:39:29+01:00"
+        # The stub writes seven severe log lines, including a URL and an overlong line.
+        severe = [f"{stamp}\tERROR\terror {index}" for index in range(6)]
+        severe.append(f"{stamp}\tFATAL\tFatal error\trun error: https://user:planted@proxy.example café " + "x" * 300 + "outside-cap")
+        stderr = "\n".join(["unstructured planted-token", f"{stamp}\tINFO\tinfo-token", *severe])
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            stub = root / "trivy"
+            # The two stub statuses cover process failure and malformed JSON after exit 0.
+            for status, reason in ((2, "exited 2"), (0, "exited 0 without a valid JSON report")):
+                stub.write_text(
+                    f"#!{sys.executable} -I\nimport sys\nsys.stderr.write({stderr!r})\nsys.exit({status})\n",
+                    encoding="utf-8",
+                )
+                stub.chmod(0o755)
+                output = io.StringIO()
+                with (
+                    self.subTest(status=status),
+                    mock.patch.dict(os.environ, {"PATH": temp, "FAE_TRIVY_CACHE": temp}),
+                    mock.patch.object(scan, "tracked_paths", return_value={"tracked.txt"}),
+                    mock.patch.object(scan, "tracked_sizes", return_value={}),
+                    contextlib.redirect_stdout(output),
+                ):
+                    self.assertEqual(scan.main(root, git_env=FIXTURE_ENV), 1)
+                    annotation, = output.getvalue().splitlines()
+                    self.assertTrue(annotation.startswith(f"::error::Trivy coverage scan {reason}: "))
+                    self.assertIn("Fatal error?run error: https://***@proxy.example caf?", annotation)
+                    self.assertIn("(2 earlier lines omitted)", annotation)
+                    self.assertEqual(annotation.count(f"{stamp}?ERROR?"), 4)
+                    self.assertIn("error 2", annotation)
+                    self.assertNotIn("error 1", annotation)
+                    self.assertNotIn("planted", annotation)
+                    self.assertNotIn("info-token", annotation)
+                    self.assertNotIn("outside-cap", annotation)
 
     def test_findings_must_agree_with_exit_status(self):
         finding = ("requirements-test.txt", "CVE-2019-10906", "HIGH", "Vulnerabilities")
@@ -242,7 +386,14 @@ class TrivyScopeTests(unittest.TestCase):
 class TrivyLiveTests(unittest.TestCase):
     """Compare the protected secret scan with Trivy's defaults on planted inputs."""
 
-    def setUp(self):
+    def setUp(self) -> None:
+        """Remove inherited Python import settings and create the live fixture checkout and cache."""
+        environment = mock.patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        # The shared set contains three Python import settings.
+        for name in scan.tree.PYTHON_IMPORT_SETTINGS:
+            os.environ.pop(name, None)
         if shutil.which("trivy") is None:
             message = "Trivy v0.76.2 is required on PATH for the live scope cases"
             if os.environ.get("FAE_REQUIRE_TRIVY") == "1":

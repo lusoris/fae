@@ -13,11 +13,11 @@ name: Semgrep scan
 permissions: {}
 
 concurrency:
-  # One group per pull request number and head commit: an event for an older
-  # head cannot cancel the run of a newer one, and two pull requests from one
-  # head commit keep their own runs (tests/test_required_triggers.py).
+  # Draft and ready runs for the same pull request head use separate groups.
+  # Different pull requests and different heads also keep their own runs.
   group: >-
     ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{
+    github.event.pull_request.draft }}-${{
     github.event.pull_request.head.sha || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
