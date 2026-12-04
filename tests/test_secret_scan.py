@@ -245,7 +245,10 @@ class ScanHistoryTests(unittest.TestCase):
                     self.assertFalse(config.parent.exists(), config.parent)
 
     def test_main_isolates_git_and_gitleaks_children(self) -> None:
-        """All children use the C locale without LANGUAGE and isolated Git settings that disable replacements and graphs."""
+        """All children use the C locale without LANGUAGE and isolated Git settings.
+
+        The isolated Git settings disable replacements and graphs.
+        """
         tip = b"1" * 40
         attribute_record = tip + b"\0\n:000000 100644 " + b"0" * 40 + b" " + b"2" * 40 + b" A\0.gitattributes\0"
         temporary = tempfile.TemporaryDirectory()
@@ -420,7 +423,10 @@ class ScanHistoryReplayTests(unittest.TestCase):
     def assert_reported_finding(
         self, rule_id: str, path: str, commit: str | None = None, *, scan: Callable[[Path], None] | None = None,
     ) -> None:
-        """Check one fresh JSON finding from direct Gitleaks or a supplied scanner for the rule, path and optional commit."""
+        """Check one fresh JSON finding from direct Gitleaks or a supplied scanner.
+
+        The finding must match the rule, path and optional commit.
+        """
         report = self.repo / "report.json"
         report.unlink(missing_ok=True)
         if scan is None:
