@@ -41,16 +41,23 @@ For a wrapped stem it masks all source on each stem line before the last and
 stops at the stem's end on the final line.
 The raw pass reads the remaining Markdown source, including the text after
 that `-->` on the same line, code spans, link and image destinations, titles,
-autolinks, raw inline HTML tags and inline comments. Three deletion views of
-the same stem-masked source remove every `*`, `_` and `~`. One keeps all
-inline comments, one removes the R0 comment ranges and line breaks inside
+autolinks, raw inline HTML tags and inline comments. Three whole deletion
+views of the same stem-masked source remove every `*`, `_` and `~`. One keeps
+all inline comments, one removes the R0 comment ranges and line breaks inside
 them, and one scans left to right for `<!-->`, `<!--->` or `<!--` through
-the first later `-->`, regardless of surrounding markup.
+the first later `-->`, regardless of surrounding markup. A fourth reading
+takes each opener inside a local comment range and joins text since the
+previous opener to the local view after the range ends, deleting `*`, `_` and
+`~` in both parts. It counts a run of spaces and tabs as one character,
+keeping any adjacent line feed in its place, and takes at most 24 characters
+on each side of the join.
 Each view match must pass word boundaries on either the view or the source.
 R5 reports the same entry at the same source start once across all passes.
 Matches stay within a paragraph, heading or comment-block tail. Backslashes
 stay literal. This scan can report wording a renderer hides or splits with
-literal delimiters. A Markdown syntax refusal stops the check before R5.
+literal delimiters. In `A <!-- a piv<!-- b -->otal`, the fourth reading
+reports `pivotal` even though the comment hides `piv`. A Markdown syntax
+refusal stops the check before R5.
 Until issue #38, R5 cannot join a listed word or phrase across other inline
 syntax, including code-span backticks, link or image brackets and destinations,
 autolinks, raw HTML tags and character references such as `&#111;` or `&amp;`.
@@ -74,6 +81,7 @@ import string
 import sys
 from bisect import bisect_right
 from collections.abc import Iterator
+from functools import cache
 from typing import NamedTuple, NoReturn
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -176,6 +184,8 @@ AI_TYPICAL_PHRASES = (
     "deep dive", "I hope this helps", "Of course!", "Certainly!",
     "You're absolutely right", "is there anything else", "let me know",
 )
+# Keep one character of boundary context beyond the longest collapsed entry (23).
+R5_OPENER_WINDOW = max(map(len, AI_TYPICAL_WORDS + AI_TYPICAL_PHRASES)) + 1
 PHRASE_SEPARATOR = r"(?:[ \t]*\n[ \t]*|[ \t]+)"
 # Bound: 42 fixed entries, with horizontal whitespace or a single LF between words.
 AI_TYPICAL_PATTERNS = tuple(
@@ -1695,15 +1705,82 @@ def _r5_view_matches(text: str, removed: list[tuple[int, int]]) -> Iterator[tupl
             yield source_start, entry
 
 
+def _r5_collapse_segment(text: str, positions: range, view: list[tuple[str, int]]) -> None:
+    """Append source characters in scan order, deleting delimiters and collapsing whitespace."""
+    # At most len(positions) source characters, each visited once across all windows.
+    for pos in positions:
+        char = text[pos]
+        if char in "*_~":
+            continue
+        if char in " \t\n" and view and view[-1][0] in " \t\n":
+            if char != "\n":
+                continue
+            if view[-1][0] != "\n":
+                view.pop()
+        view.append((char, pos))
+
+
+def _r5_covered_views(text: str, ranges: list[tuple[int, int]]) -> Iterator[list[tuple[str, int]]]:
+    """Yield source-mapped windows around each opener hidden by the local reading."""
+    suffix: list[tuple[str, int]] = []
+    cursor = len(text)
+    # At most len(ranges) disjoint ranges. Build the collapsed local suffix once, backwards.
+    for start, end in reversed(ranges):
+        _r5_collapse_segment(text, range(cursor - 1, end - 1, -1), suffix)
+        cursor = start
+        tail = suffix[-R5_OPENER_WINDOW:][::-1]
+        previous = start
+        # A covered opener shares the first closer (CommonMark 0.31.2 §6.6).
+        # The local scan takes the first `-->` after `<!--`; `<!-->` and
+        # `<!--->` can end at that same closer starting within the opener.
+        # At most end - start source characters in disjoint searches, plus 48 per window.
+        for _ in range(end - start):
+            opener = text.find("<!--", previous + 4, end)
+            if opener < 0:
+                break
+            prefix: list[tuple[str, int]] = []
+            _r5_collapse_segment(text, range(previous + 4, opener), prefix)
+            previous = opener
+            prefix = prefix[-R5_OPENER_WINDOW:]
+            if prefix and tail:
+                left, right = prefix[-1][0], tail[0][0]
+                if left in " \t" and right in " \t\n":
+                    prefix.pop()
+                elif left == "\n" and right in " \t":
+                    yield prefix + tail[1:]
+                    continue
+            yield prefix + tail
+
+
+def _r5_covered_matches(text: str, ranges: list[tuple[int, int]]) -> Iterator[tuple[int, str]]:
+    """Match covered-opener windows using their view or original source boundaries."""
+    # A match starts and ends on non-underscores. Cache each run's two possible lookups.
+    source_neighbor = cache(lambda index, step: _r5_word_neighbor(text, index, step))
+    # Bound: linear source scan plus one window of at most 48 characters per covered opener.
+    for window in _r5_covered_views(text, ranges):
+        # At most 48 character/offset pairs.
+        view = "".join(char for char, _ in window)
+        # At most 42 matches per character of the 48-character window.
+        for start, end, entry in _r5_candidates(view):
+            source_start, source_end = window[start][1], window[end - 1][1] + 1
+            if _r5_boundaries(view, start, end, entry) or (
+                not source_neighbor(source_start - 1, -1)
+                and (entry[-1] not in ASCII_ALNUM or not source_neighbor(source_end, 1))
+            ):
+                yield source_start, entry
+
+
 def _r5_matches(text: str, r0_comments: list[tuple[int, int]]) -> list[tuple[int, str]]:
     """Combine raw and deletion-view matches in source order, once per entry and start."""
     # At most 42 matches per character of the R0-bounded paragraph.
     matches = {
         (start, entry) for start, end, entry in _r5_candidates(text) if _r5_boundaries(text, start, end, entry)
     }
-    # Bound: three comment readings of the same stem-masked source.
-    for removed in ([], r0_comments, _r5_local_comments(text)):
+    local_comments = _r5_local_comments(text)
+    # Bound: three whole deletion views of the same stem-masked source.
+    for removed in ([], r0_comments, local_comments):
         matches.update(_r5_view_matches(text, removed))
+    matches.update(_r5_covered_matches(text, local_comments))
     return sorted(matches)
 
 

@@ -161,17 +161,23 @@ Body findings exit with code `1`:
   before the last and stops at the stem's end on the final line.
   The raw pass reads the remaining Markdown source, including the text after
   that `-->` on the same line, code spans, link and image destinations,
-  titles, autolinks, raw inline HTML tags and inline comments. Three deletion
-  views of the same stem-masked source remove every `*`, `_` and `~`.
+  titles, autolinks, raw inline HTML tags and inline comments. Three whole
+  deletion views of the same stem-masked source remove every `*`, `_` and `~`.
   One keeps all inline comments, one removes the R0 comment ranges and line
   breaks inside them, and one scans left to right for `<!-->`, `<!--->` or
   `<!--` through the first later `-->`, regardless of surrounding markup.
+  A fourth reading takes each opener inside a local comment range and joins
+  text since the previous opener to the local view after the range ends,
+  deleting `*`, `_` and `~` in both parts. It counts a run of spaces and tabs
+  as one character, keeping any adjacent line feed in its place, and takes
+  at most 24 characters on each side of the join.
   Each view match must pass word boundaries on either the
   view or the source. R5 reports the same entry at the same source start once
   across all passes. Matches stay within a paragraph, heading or comment-block
   tail. Backslashes stay literal. This scan can report wording a renderer
-  hides or splits with literal delimiters. A Markdown syntax refusal stops
-  the check before R5.
+  hides or splits with literal delimiters. In `A <!-- a piv<!-- b -->otal`,
+  the fourth reading reports `pivotal` even though the comment hides `piv`.
+  A Markdown syntax refusal stops the check before R5.
   Issue #38 tracks reading inline Markdown with a pinned parser. Until then,
   R5 cannot join a listed word or phrase across other inline syntax, including
   code-span backticks, link or image brackets and destinations, autolinks,

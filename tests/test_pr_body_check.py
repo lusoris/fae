@@ -2949,6 +2949,12 @@ class AITypicalWording(unittest.TestCase):
             "(Wikipedia: Signs of AI writing, revision 1389425302); rephrase in plain words"
         )
 
+    @staticmethod
+    def wording_findings(findings: list[str]) -> list[str]:
+        """Keep R5 diagnostics when short comment forms also trigger R0 findings."""
+        # At most len(findings) diagnostics from the CLI.
+        return [item for item in findings if item.startswith("AI-typical wording ")]
+
     def test_each_description_entry_is_refused(self) -> None:
         """Each entry renders in full as paragraph text (CommonMark 0.31.2 §4.8).
 
@@ -3264,9 +3270,76 @@ class AITypicalWording(unittest.TestCase):
         for prose, expected in cases:
             with self.subTest(prose=prose):
                 findings = body_findings(make_body(description=prose))
-                # At most len(findings), including R0's separate short-comment diagnostics.
-                wording = [item for item in findings if item.startswith("AI-typical wording ")]
-                self.assertEqual(wording, expected)
+                self.assertEqual(self.wording_findings(findings), expected)
+
+    def test_covered_short_comment_openers(self) -> None:
+        """Join across covered short comments while ignoring the separate R0 findings."""
+        expected = [self.finding("pivotal")]
+        known = body_findings(make_body(description="piv<!-->otal"))
+        self.assertEqual(self.wording_findings(known), expected)
+        cases = (
+            ("`<!--` piv<!-->otal", expected),
+            ("`<!--` piv<!--->otal", expected),
+            ("`<!--` p<!-->iv<!-- <!-- x -->otal", expected),
+            ("`<!--` pivo<!-->ted", []),
+        )
+        # At most four short-comment fixtures.
+        for prose, wording in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(self.wording_findings(body_findings(make_body(description=prose))), wording)
+
+    def test_covered_openers(self) -> None:
+        """Recover text after decoy openers and keep one diagnostic per source start."""
+        cases = (
+            ("[r](a`b) `<!--` piv<!--n-->otal", "pivotal", 6),
+            ('<a title="<!--"> piv<!-- x -->otal', "pivotal", 6),
+            ('<a title="<!--"> piv<!-- <!-- x -->otal', "pivotal", 6),
+            ("`<!--` `<!--` piv<!-- x -->otal", "pivotal", 6),
+            ("`<!--` _deep_ <!-- x -->dive", "deep dive", 6),
+            ("`<!--` piv<!-- x -->otal", "pivotal", 6),
+            ('A\n<a title="<!--"> piv<!-- x\n-->otal', "pivotal", 7),
+            ("A <!-- a piv<!-- b -->otal", "pivotal", 6),
+        )
+        # At most eight covered-opener fixtures.
+        for prose, entry, line in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), [self.finding(entry, line)])
+
+    def test_covered_openers_need_both_word_parts(self) -> None:
+        """Skip unrelated, missing or separate word parts; preserve unclosed-comment errors."""
+        cases = (
+            ('<a title="<!--"> pivo<!-- x -->ted', []),
+            ("`<!--` <!-- x -->otal", []),
+            ("`<!--` piv<!-- x -->\n\notal", []),
+            ("`<!--` piv<!-- x", ["unterminated HTML comment at line 6", *_missing_template_findings()[1:]]),
+        )
+        # At most four negative covered-opener fixtures.
+        for prose, expected in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), expected)
+
+    def test_covered_openers_collapse_whitespace(self) -> None:
+        """Count a long horizontal whitespace run once, including at a soft line break."""
+        cases = (
+            ("`<!--` deep<!-- x -->" + " " * 40 + "dive", "deep dive"),
+            ('<a title="<!--"> deep<!-- x -->' + " " * 40 + "dive", "deep dive"),
+            ('<a title="<!--"> deep \t<!-- x -->' + " \t" * 20 + "\n    dive", "deep dive"),
+            ('<a title="<!--"> You’re absolutely<!-- x -->' + " " * 40 + "right", "You're absolutely right"),
+        )
+        # At most four whitespace-run fixtures.
+        for prose, entry in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), [self.finding(entry)])
+
+    def test_covered_opener_suffix_stops_at_24_characters(self) -> None:
+        """The covered view ends before dive; the raw and prior views also find no phrase."""
+        prose = "`<!--` deep<!-- x --> " + "." * 24 + " dive"
+        self.assertEqual(body_findings(make_body(description=prose)), [])
+
+    def test_many_openers_in_one_local_range(self) -> None:
+        """Find the single word before the final covered opener in a large range."""
+        prose = "`<!--` " + "<!-- " * 1999 + "piv<!-- x -->otal"
+        self.assertEqual(body_findings(make_body(description=prose)), [self.finding("pivotal")])
 
     def test_delimiter_deletion_keeps_word_and_block_boundaries(self) -> None:
         """Join split entries within a paragraph and report each source start once."""
