@@ -221,7 +221,14 @@ class SecretScopeTests(unittest.TestCase):
             with self.subTest(key=extra_key):
                 faults = allowlist_faults(valid_config([valid_item(**{extra_key: extra_val})]), TODAY_SAMPLE)
                 self.assertEqual(len(faults), 1, faults)
-                self.assertIn(f"allowlists[0].{extra_key}", faults[0])
+                if extra_key == "commits":
+                    self.assertEqual(
+                        faults[0],
+                        "allowlists[0].commits[0]: unexpected key; "
+                        "allowed keys are description, condition, targetRules, paths, regexes",
+                    )
+                else:
+                    self.assertIn(f"allowlists[0].{extra_key}", faults[0])
 
     def test_refused_policy_lists_name_fields_and_indices_without_values(self) -> None:
         """Invalid entries, forbidden list fields and lists in scalar fields omit the rejected strings."""

@@ -206,10 +206,10 @@ def item_faults(item: object, index: int, today: datetime.date) -> list[str]:
         return [f"allowlists[{index}]: expected table, got {type(item).__name__}"]
     if len(item) > MAX_POLICY_KEYS:
         return [f"allowlists[{index}]: {len(item)} keys exceed bound of {MAX_POLICY_KEYS}"]
+    allowed_keys = ", ".join(ALLOWED_ITEM_KEYS)
     # The comprehension examines at most MAX_POLICY_KEYS item keys.
     faults = [
-        f"{policy_field(f'allowlists[{index}].{key}', item[key])}: unexpected key; "
-        f"allowed keys are {', '.join(ALLOWED_ITEM_KEYS)}"
+        f"{policy_field(f'allowlists[{index}].{key}', item[key])}: unexpected key; allowed keys are {allowed_keys}"
         for key in sorted(set(item) - set(ALLOWED_ITEM_KEYS))
     ]
     faults.extend(description_faults(item.get("description"), index, today))
