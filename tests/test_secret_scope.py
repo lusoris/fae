@@ -7,8 +7,9 @@ merge invalidates), excusing every finding of that rule in the file instead of o
 Sourcery review 6111260304). Every secret exception therefore lives in .gitleaks.toml under [[allowlists]] with
 [extend] useDefault = true, condition = "AND", single-entry targetRules, anchored literal paths and anchored 64-hex
 sha256 value regexes, plus a MEL category, non-future entry date and non-expired expiry date in description;
-.standards.yaml carries no HISS-12 text. Temporary replay fixtures verify gitleaks dir behavior, and workflow checks
-verify .github/workflows/secrets.yml scans Git history before running these checks.
+.standards.yaml carries no HISS-12 text. Temporary replay fixtures verify gitleaks dir behavior. The workflow checks
+allow-list root, secrets job and step keys in the checked-in block layout, require literal ``shell: bash`` for every
+run step, and require the Git history scan before the scope checks.
 """
 
 import datetime
@@ -23,8 +24,8 @@ import tomllib
 import unittest
 from unittest import mock
 
-from test_required_triggers import RULESET, group_faults, ruleset_targets, trigger_faults
-from test_workflow_pins import MAX_LINES, pin_faults
+from test_required_triggers import RULESET, TOP_KEY, group_faults, ruleset_targets, trigger_faults
+from test_workflow_pins import COMMENT, MAX_LINES, pin_faults
 
 import tool_loader
 
@@ -67,6 +68,9 @@ GITLEAKS_INSTALL_HINT = (
 HEX64_VALUE = re.compile(r"\b[0-9a-f]{64}\b")
 SCOPE_STEP_CMD = "python3 -I -B -m unittest discover -s tests -p 'test_secret_*.py'"
 SCAN_STEP_CMD = "python3 -I -B tools/secret_scan/scan_history.py"
+WORKFLOW_KEYS = frozenset({"name", "on", "permissions", "concurrency", "jobs"})
+SECRETS_JOB_KEYS = frozenset({"name", "runs-on", "timeout-minutes", "permissions", "steps"})
+SECRETS_STEP_KEYS = frozenset({"name", "if", "shell", "env", "run", "uses", "with"})
 RUN_STEP_BODY = re.compile(r"^        run: \|[+-]?(?:[ \t]+#[^\n]*)?\n((?: {10}[^\n]*(?:\n|\Z)|\n)*)", re.MULTILINE)
 DRAFT_STOP_HEADER = (
     "      - name: Stop on a draft pull request\n"
@@ -219,6 +223,25 @@ class SecretScopeTests(unittest.TestCase):
                 self.assertEqual(len(faults), 1, faults)
                 self.assertIn(f"allowlists[0].{extra_key}", faults[0])
 
+    def test_refused_policy_lists_name_fields_and_indices_without_values(self) -> None:
+        """Invalid entries, forbidden list fields and lists in scalar fields omit the rejected strings."""
+        sentinel = "value-must-stay-out-of-faults"
+        # The loop checks each of the nine item field mutations below.
+        for field in ("regexes", "paths", "stopwords", "commits", "targetRules", "condition", "description",
+                      "futureField", "regexTarget"):
+            with self.subTest(field=field):
+                faults = allowlist_faults(valid_config([valid_item(**{field: [f" {sentinel} "]})]), TODAY_SAMPLE)
+                self.assertEqual(len(faults), 1, faults)
+                self.assertIn(f"allowlists[0].{field}[0]", faults[0])
+                self.assertNotIn(sentinel, faults[0])
+        config = valid_config(extend={"useDefault": [sentinel], "path": [sentinel]}, title=[sentinel])
+        faults = allowlist_faults(config, TODAY_SAMPLE)
+        self.assertEqual(len(faults), 3, faults)
+        self.assertNotIn(sentinel, "\n".join(faults))
+        # The comprehension extracts the field path from each of the three faults.
+        self.assertEqual([fault.split(":", 1)[0] for fault in faults],
+                         ["title[0]", "extend.useDefault[0]", "extend.path[0]"])
+
     def test_legacy_allowlist_and_non_default_extend_are_refused(self) -> None:
         """A legacy singular [allowlist] table and [extend] useDefault = false are both refused."""
         legacy = tomllib.loads('[extend]\nuseDefault = true\n\n[allowlist]\npaths = ["^a$"]\n')
@@ -360,6 +383,60 @@ def workflow_steps(lines: list[str]) -> list[str]:
     return ["\n".join(step) for step in steps]
 
 
+def workflow_block(lines: list[str], header: str) -> list[str]:
+    """Return the lines indented under an exact block header, or an empty list if absent."""
+    if header not in lines:
+        return []
+    prefix = " " * (len(header) - len(header.lstrip(" ")) + 1)
+    block = []
+    # The loop visits at most len(lines) lines after the header.
+    for line in lines[lines.index(header) + 1:]:
+        if line.strip() and not COMMENT.match(line) and not line.startswith(prefix):
+            break
+        block.append(line)
+    return block
+
+
+def workflow_mapping_keys(
+    lines: list[str], indent: int, allowed: frozenset[str], where: str,
+) -> tuple[dict[str, list[str]], list[str]]:
+    """Collect values of allowed mapping keys at exact indentation and flag unrecognized entries."""
+    keys: dict[str, list[str]] = {}
+    faults: list[str] = []
+    # The loop examines at most len(lines) input lines.
+    for line in lines:
+        entry = line.lstrip(" ")
+        if len(line) - len(entry) != indent or not entry.strip() or COMMENT.match(entry):
+            continue
+        if indent == 0 and entry == "---":
+            continue
+        match = TOP_KEY.fullmatch(entry)
+        if match is None:
+            faults.append(f"secrets.yml: {where} must use block mapping keys")
+            continue
+        raw_key = match["key"]
+        key = raw_key[1:-1] if raw_key.startswith(("'", '"')) else raw_key
+        if key not in allowed:
+            faults.append(f"secrets.yml: {where}.{key} is not an allowed key")
+            continue
+        keys.setdefault(key, []).append(match["rest"].strip())
+    return keys, faults
+
+
+def secrets_step_key_faults(steps: list[str]) -> list[str]:
+    """Reject unrecognized step keys and require one literal bash shell for every run step."""
+    faults: list[str] = []
+    # The loop checks at most len(steps) steps from the bounded workflow text.
+    for index, step in enumerate(steps):
+        where = f"jobs.secrets.steps[{index}]"
+        lines = step.replace("      - ", "        ", 1).splitlines()
+        keys, unexpected = workflow_mapping_keys(lines, 8, SECRETS_STEP_KEYS, where)
+        faults.extend(unexpected)
+        if "run" in keys and keys.get("shell") != ["bash"]:
+            faults.append(f"secrets.yml: {where} with run must set shell: bash")
+    return faults
+
+
 def step_index(steps: list[str], needle: str) -> int | None:
     """Return the single step index containing needle, or None when absent or duplicated."""
     if len(steps) > MAX_KEYS:
@@ -393,12 +470,12 @@ def run_step_index(steps: list[str], command: str) -> int | None:
 
 
 def secrets_step_faults(steps: list[str]) -> list[str]:
-    """Return step-content and step-ordering faults for the secrets.yml job steps."""
+    """Check step keys, run-step shells, checkout and scan commands, and their required order."""
     checkout = step_index(steps, "uses: actions/checkout@")
     install = step_index(steps, "gitleaks_8.30.1_linux_x64.tar.gz")
     scope = run_step_index(steps, SCOPE_STEP_CMD)
     scan = run_step_index(steps, SCAN_STEP_CMD)
-    faults: list[str] = []
+    faults = secrets_step_key_faults(steps)
     if checkout is None or not has_all_markers(steps[checkout], ("fetch-depth: 0", "persist-credentials: false")):
         faults.append("secrets.yml: checkout step must set fetch-depth: 0 and persist-credentials: false")
     if install is None or not has_all_markers(steps[install], INSTALL_STEP_MARKERS):
@@ -444,11 +521,15 @@ def draft_step_faults(steps: list[str]) -> list[str]:
 
 
 def secrets_workflow_faults(text: str, branches: list[str]) -> list[str]:
-    """Return faults when secrets.yml misses triggers, pins, draft guards, checksums or scope checks."""
+    """Check allowed keys, triggers, pins, runner, draft guards, checksums and scan and scope steps."""
     lines = text.splitlines()
     if len(lines) > MAX_LINES:
         return [f"secrets.yml: {len(lines)} lines exceed bound of {MAX_LINES}"]
     faults = trigger_faults(text, branches, "secrets.yml") + group_faults(text, "secrets.yml")
+    _, workflow_faults = workflow_mapping_keys(lines, 0, WORKFLOW_KEYS, "workflow")
+    job = workflow_block(workflow_block(lines, "jobs:"), "  secrets:")
+    _, job_faults = workflow_mapping_keys(job, 4, SECRETS_JOB_KEYS, "jobs.secrets")
+    faults.extend(workflow_faults + job_faults)
     pins, pin_count = pin_faults(text, ".github/workflows/secrets.yml")
     faults.extend(pins)
     if pin_count < 1:
@@ -456,7 +537,7 @@ def secrets_workflow_faults(text: str, branches: list[str]) -> list[str]:
     for required in ("permissions: {}", "    runs-on: ubuntu-26.04", "      contents: read"):
         if required not in lines:
             faults.append(f"secrets.yml: missing `{required.strip()}`")
-    steps = workflow_steps(lines)
+    steps = workflow_steps(job)
     faults.extend(draft_step_faults(steps))
     faults.extend(secrets_step_faults(steps))
     return faults
@@ -639,12 +720,32 @@ class SecretsWorkflowTests(unittest.TestCase):
                     self.assertTrue(any(token in fault for fault in faults), faults)
 
     def test_repository_secrets_workflow_scans_before_scope_tests(self) -> None:
-        """The repository secrets.yml passes trigger, pin, runner, draft-stop, checksum and step-ordering checks."""
+        """The checked-in workflow uses allowed keys and passes its runner, trigger, pin and step checks."""
         branches, _ = ruleset_targets(json.loads(RULESET.read_text(encoding="utf-8")))
         text = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
         self.assertEqual(secrets_workflow_faults(text, branches), [])
         self.assertIn("        # yamllint disable-line rule:line-length\n        uses: actions/checkout@", text)
         self.assertNotIn("          # yamllint", text)
+
+    def test_secrets_workflow_refuses_skip_and_error_masking_keys_and_wrong_shell(self) -> None:
+        """Job and scan-step bypass keys, top-level defaults and a non-bash scan shell each give a fault."""
+        base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
+        secrets_job = "  secrets:\n"
+        scan_run = f"        run: |\n          {SCAN_STEP_CMD}\n"
+        scan_shell = "        shell: bash\n" + scan_run
+        cases = (
+            ("job_continue", base.replace(secrets_job, secrets_job + "    continue-on-error: true\n"),
+             ("jobs.secrets.continue-on-error",)),
+            ("step_continue", base.replace(scan_run, "        continue-on-error: true\n" + scan_run),
+             ("steps[3].continue-on-error",)),
+            ("job_if", base.replace(secrets_job, secrets_job + "    if: false\n"), ("jobs.secrets.if",)),
+            ("defaults", base.replace("jobs:\n", "defaults:\n  run:\n    shell: sh\njobs:\n"),
+             ("workflow.defaults",)),
+            ("scan_shell", base.replace(scan_shell, "        shell: sh\n" + scan_run),
+             ("steps[3] with run must set shell: bash",)),
+            ("missing_scan_shell", base.replace(scan_shell, scan_run), ("steps[3] with run must set shell: bash",)),
+        )
+        self._assert_planted_faults(base, ["main", "lts-*"], cases)
 
     def test_secrets_workflow_refuses_missing_or_misordered_steps(self) -> None:
         """Missing or commented commands, disabled gate settings, and misordered steps are refused."""

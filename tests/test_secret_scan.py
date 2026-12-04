@@ -53,13 +53,13 @@ class ScanHistoryTests(unittest.TestCase):
         self.assertIsNone(scan_history.first_gitleaksignore([]))
 
     def test_arguments_keep_text_and_all_refs_and_ignore_inline_allows(self) -> None:
-        """Pin uncoloured text and merge diffs across all refs, ignored inline allows, and redacted JSON."""
+        """Pin the Git patch options, redacted JSON and ignored inline suppressions."""
         args = scan_history.gitleaks_args("gitleaks", ".gitleaks.toml", "report.json")
         self.assertEqual(args, [
             "gitleaks", "git", "--config", ".gitleaks.toml", "--redact", "--exit-code", "1", "--no-banner",
             "--ignore-gitleaks-allow", "--report-format", "json", "--report-path", "report.json",
             "--log-opts=--full-history --all --diff-filter=uxdb --no-renames --no-textconv --no-ext-diff "
-            "--root --diff-merges=separate --no-color --text",
+            "--root --diff-merges=separate --no-color --text --default-prefix --pretty=medium --no-abbrev-commit",
             ".",
         ])
 
@@ -110,7 +110,7 @@ class ScanHistoryTests(unittest.TestCase):
         expected = scan_history.AttributeEntry(commit.decode(), ".gitattributes", "100644", oid.decode())
         with (
             mock.patch.object(scan_history, "MAX_ATTRIBUTE_FIELDS", 3),
-            mock.patch.object(scan_history, "bounded_attribute_history", return_value=record) as read,
+            mock.patch.object(scan_history, "bounded_git_history", return_value=record) as read,
         ):
             self.assertEqual(scan_history.history_attribute_entries(Path.cwd(), {}), [expected])
             # The loop checks two invalid records immediately beyond the accepted boundary.
@@ -124,10 +124,11 @@ class ScanHistoryTests(unittest.TestCase):
         """The streaming reader accepts four bytes and refuses five before returning the buffered output."""
         env = secret_scope.isolated_git_env()
         args = [sys.executable, "-I", "-B", "-c", "import sys; sys.stdout.buffer.write(b'x' * int(sys.argv[1]))"]
-        with mock.patch.object(scan_history, "MAX_ATTRIBUTE_HISTORY_BYTES", 4):
-            self.assertEqual(scan_history.bounded_attribute_history([*args, "4"], Path.cwd(), env), b"xxxx")
+        with mock.patch.object(scan_history, "MAX_HISTORY_OUTPUT_BYTES", 4):
+            self.assertEqual(scan_history.bounded_git_history([*args, "4"], Path.cwd(), env, "attribute history"),
+                             b"xxxx")
             with self.assertRaisesRegex(ValueError, "attribute history exceeds 4 bytes"):
-                scan_history.bounded_attribute_history([*args, "5"], Path.cwd(), env)
+                scan_history.bounded_git_history([*args, "5"], Path.cwd(), env, "attribute history")
 
     def test_attribute_history_deadline_kills_and_reaps_child(self) -> None:
         """The deadline kills and reaps a stalled child with either an open or a closed stdout."""
@@ -152,7 +153,7 @@ class ScanHistoryTests(unittest.TestCase):
                     mock.patch.object(scan_history.subprocess, "Popen", side_effect=start),
                     self.assertRaisesRegex(ValueError, "attribute history exceeded the 0.25-second deadline"),
                 ):
-                    scan_history.bounded_attribute_history(args, Path.cwd(), env)
+                    scan_history.bounded_git_history(args, Path.cwd(), env, "attribute history")
                 self.assertEqual(len(children), 1)
                 child = children[0]
                 self.assertIsNotNone(child.returncode)
@@ -245,8 +246,10 @@ class ScanHistoryTests(unittest.TestCase):
         outputs = (os.fsencode(Path.cwd()) + b"\n", b"", b"false\n", b"refs/heads/main\n", b"commit\ncommit\n",
                    b"7\n", b"* text\n", b"", b"")
         pending = iter(outputs)
-        child = mock.Mock(stdout=io.BytesIO(attribute_record), wait=mock.Mock(return_value=0),
-                          poll=mock.Mock(return_value=0))
+        attribute_child = mock.Mock(stdout=io.BytesIO(attribute_record), wait=mock.Mock(return_value=0),
+                                    poll=mock.Mock(return_value=0))
+        path_child = mock.Mock(stdout=io.BytesIO(b".gitattributes\0"), wait=mock.Mock(return_value=0),
+                               poll=mock.Mock(return_value=0))
 
         def finish(args: list[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
             """Return the next mocked output and write a clean report for the Gitleaks invocation."""
@@ -256,14 +259,14 @@ class ScanHistoryTests(unittest.TestCase):
 
         with (
             mock.patch.dict(os.environ, {"GIT_DIR": "fixture-git-dir", **secret_scope.GERMAN_LOCALE}),
-            mock.patch.object(scan_history.subprocess, "Popen", return_value=child) as started,
+            mock.patch.object(scan_history.subprocess, "Popen", side_effect=[attribute_child, path_child]) as started,
             mock.patch.object(scan_history.subprocess, "run", side_effect=finish) as run,
         ):
             self.assertEqual(scan_history.main(), 0)
         self.assertEqual(run.call_count, len(outputs))
-        started.assert_called_once()
-        # The loop checks the nine completed children and the streamed attribute walk.
-        for call in [*run.call_args_list, started.call_args]:
+        self.assertEqual(started.call_count, 2)
+        # The loop checks the nine completed children and the two streamed history walks.
+        for call in [*run.call_args_list, *started.call_args_list]:
             env = call.kwargs["env"]
             # The comprehension examines at most len(env) entries.
             git_env = {key: value for key, value in env.items() if key.startswith("GIT_")}
@@ -276,6 +279,30 @@ class ScanHistoryTests(unittest.TestCase):
         self.assertEqual(replay.args[0][:4], ["git", "log", "-p", "-U0"])
         self.assertEqual(scan.args[0][-2], "--log-opts=" + " ".join(replay.args[0][4:]))
         self.assertIs(replay.kwargs["check"], True)
+        self.assertEqual(started.call_args.args[0],
+                         ["git", "log", *scan_history.HISTORY_OPTS, "--format=", "--name-only", "-z"])
+
+    def test_patch_paths_require_nul_termination(self) -> None:
+        """The path preflight refuses a path record with no final NUL separator."""
+        with mock.patch.object(scan_history, "bounded_git_history", return_value=b"notes.txt"):
+            with self.assertRaisesRegex(ValueError, "Git patch path history is not NUL-terminated"):
+                scan_history.require_patch_paths(Path.cwd(), {})
+
+    def test_policy_refuses_inode_changed_between_stat_and_open(self) -> None:
+        """A different regular file opened after lstat is refused before its contents are read."""
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / ".gitleaks.toml"
+            other = path.with_suffix(".other.toml")
+            path.touch()
+            other.touch()
+
+            def open_other(_path: str, flags: int) -> int:
+                """Open the other regular file in place of the path inspected by lstat."""
+                return os.open(other, flags)
+
+            with mock.patch.object(scan_history, "open_policy_readonly", side_effect=open_other):
+                with self.assertRaisesRegex(ValueError, "policy changed while opening"):
+                    scan_history.read_policy(path)
 
     def test_main_stops_when_git_index_read_fails(self) -> None:
         """The scan fails with an error and runs no further command when the git index read fails."""
@@ -303,10 +330,12 @@ class ScanHistoryReplayTests(unittest.TestCase):
         self.git("init", "--initial-branch=main", "--template=")
         shutil.copyfile(secret_scope.GITLEAKS_PATH, self.repo / ".gitleaks.toml")
 
-    def invoke(self, args: list[str], *, check: bool = False, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
-        """Run a command in the test repository with the scrubbed environment and return the result."""
+    def invoke(
+        self, args: list[str], *, check: bool = False, cwd: Path | None = None, timeout: int = TIMEOUT_S,
+    ) -> subprocess.CompletedProcess[str]:
+        """Run a command with the scrubbed fixture environment and the given timeout."""
         return subprocess.run(
-            args, cwd=cwd or self.repo, env=self.env, timeout=TIMEOUT_S, capture_output=True, text=True, check=check,
+            args, cwd=cwd or self.repo, env=self.env, timeout=timeout, capture_output=True, text=True, check=check,
         )
 
     def git(self, *args: str) -> str:
@@ -351,9 +380,9 @@ class ScanHistoryReplayTests(unittest.TestCase):
         """Run Gitleaks directly with the scanner's arguments and write report.json in the fixture."""
         return self.invoke(scan_history.gitleaks_args(self.binary, config, "report.json"))
 
-    def run_script(self, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
-        """Run the history scan script in the test repository and return the result."""
-        return self.invoke([sys.executable, "-I", "-B", str(tool_loader.ROOT / MODULE_PATH)], cwd=cwd)
+    def run_script(self, cwd: Path | None = None, *, timeout: int = TIMEOUT_S) -> subprocess.CompletedProcess[str]:
+        """Run the history scan script in the fixture with the given timeout."""
+        return self.invoke([sys.executable, "-I", "-B", str(tool_loader.ROOT / MODULE_PATH)], cwd=cwd, timeout=timeout)
 
     def assert_exit(self, result: subprocess.CompletedProcess[str], expected: int) -> None:
         """Assert that the result has the expected exit code."""
@@ -364,12 +393,101 @@ class ScanHistoryReplayTests(unittest.TestCase):
         self.assert_exit(result, 1)
         self.assertRegex(result.stderr, leak_count_pattern(count))
 
-    def assert_reported_finding(self, rule_id: str, path: str) -> None:
-        """Run Gitleaks and assert that its JSON report contains exactly one finding for the rule and path."""
+    def assert_reported_finding(self, rule_id: str, path: str, commit: str | None = None) -> None:
+        """Require one fresh JSON finding matching the rule, path and any specified commit."""
+        report = self.repo / "report.json"
+        report.unlink(missing_ok=True)
         self.assert_detected(self.fixed_scan())
-        findings = json.loads((self.repo / "report.json").read_text(encoding="utf-8"))
+        findings = json.loads(report.read_text(encoding="utf-8"))
         self.assertEqual(len(findings), 1)
         self.assertEqual((findings[0]["RuleID"], findings[0]["File"]), (rule_id, path))
+        if commit is not None:
+            self.assertEqual(findings[0]["Commit"], commit)
+
+    def assert_unsupported_patch_path(self, name: str) -> None:
+        """Require the escaped path refusal and no Gitleaks scan summary."""
+        result = self.run_script()
+        self.assert_exit(result, 1)
+        self.assertIn(f"unsupported Git patch path {ascii(name)}\n", result.stdout)
+        self.assertNotIn("commits scanned", result.stderr)
+        self.assertNotIn("leaks found", result.stderr)
+
+    @unittest.skipIf(os.name == "nt", "Windows reserves backslashes as path separators.")
+    def test_script_refuses_lone_path_with_trailing_backslash(self) -> None:
+        """A commit with only a backslash-ending patch path is refused before Gitleaks starts."""
+        name = "nested/x\\"
+        self.commit_planted_value(name)
+        self.assert_unsupported_patch_path(name)
+
+    @unittest.skipIf(os.name == "nt", "Windows reserves backslashes as path separators.")
+    def test_script_refuses_trailing_backslash_alongside_safe_path(self) -> None:
+        """A safe finding in the same commit cannot mask the refusal of a backslash-ending patch path."""
+        name = "a\\"
+        value = self.planted_pat() + "\n"
+        self.write(name, value)
+        self.write("b.txt", value)
+        self.git("add", "--", name, "b.txt")
+        self.git("commit", "-m", "Add two paths")
+        self.assert_unsupported_patch_path(name)
+
+    @unittest.skipIf(os.name == "nt", "Windows disallows tabs in file names.")
+    def test_script_escapes_refused_tab_in_patch_path(self) -> None:
+        """A tab in a patch path is refused and shown as an escape in the diagnostic."""
+        name = "nested/tab\tname.txt"
+        self.commit_planted_value(name)
+        self.assert_unsupported_patch_path(name)
+
+    def test_script_refuses_non_ascii_patch_path(self) -> None:
+        """A non-ASCII patch path is refused with its non-ASCII character escaped."""
+        name = "nested/caf\u00e9.txt"
+        self.commit_planted_value(name)
+        self.assert_unsupported_patch_path(name)
+
+    def test_script_scans_nested_path_with_all_allowed_characters(self) -> None:
+        """Mixed case, digits, dot, underscore and hyphen in nested paths allow the finding through."""
+        self.commit_planted_value("Dir_0/Inner-9/MiX_ed-12.txt")
+        self.assert_detected(self.run_script())
+
+    def test_report_keeps_path_when_diff_noprefix_is_true(self) -> None:
+        """The report retains the complete repository-relative path with diff.noprefix enabled."""
+        path = "nested/deeper/notes.txt"
+        self.commit_planted_value(path)
+        self.git("config", "--local", "diff.noprefix", "true")
+        self.assert_reported_finding("github-pat", path)
+
+    def test_report_keeps_path_with_custom_diff_prefixes(self) -> None:
+        """The report retains the repository-relative path with single- or multi-segment custom prefixes."""
+        path = "nested/deeper/notes.txt"
+        self.commit_planted_value(path)
+        # The loop checks two prefix pairs, one with one segment and one with two.
+        for source, destination in (("x/", "y/"), ("x/prefix/", "y/prefix/")):
+            with self.subTest(destination=destination):
+                self.git("config", "--local", "diff.srcPrefix", source)
+                self.git("config", "--local", "diff.dstPrefix", destination)
+                self.assert_reported_finding("github-pat", path)
+
+    def test_report_keeps_commit_with_oneline_pretty_format(self) -> None:
+        """The report retains the full commit ID when the local default format is oneline."""
+        path = "notes.txt"
+        self.commit_planted_value(path)
+        self.git("config", "--local", "format.pretty", "oneline")
+        self.assert_reported_finding("github-pat", path, self.head())
+
+    def test_report_keeps_commit_with_abbrev_commit_true(self) -> None:
+        """The report retains the full commit ID when local configuration requests abbreviation."""
+        path = "notes.txt"
+        self.commit_planted_value(path)
+        self.git("config", "--local", "log.abbrevCommit", "true")
+        self.assert_reported_finding("github-pat", path, self.head())
+
+    def test_stated_limit_commit_messages_are_not_scanned(self) -> None:
+        """A token present only in a commit message produces no finding and the scan exits zero."""
+        self.write("README.md", "Clean history.\n")
+        self.git("add", "--", "README.md")
+        self.git("commit", "-m", "Add README", "-m", self.planted_pat())
+        result = self.run_script()
+        self.assert_exit(result, 0)
+        self.assertIn("no leaks found", result.stderr)
 
     def test_inline_allow_cannot_hide_a_finding(self) -> None:
         """A gitleaks:allow comment does not hide a planted finding."""
@@ -553,6 +671,44 @@ class ScanHistoryReplayTests(unittest.TestCase):
     def test_script_refuses_invalid_toml_policy(self) -> None:
         """Invalid TOML produces one policy diagnostic before Gitleaks starts."""
         self.assert_policy_refused("[extend", "Expected ']'")
+
+    def test_script_refuses_policy_symlink(self) -> None:
+        """A symlink to a valid policy outside the checkout is refused as a non-regular file."""
+        self.commit("README.md", "Clean history.\n")
+        with tempfile.TemporaryDirectory(dir=self.repo.parent) as temporary:
+            external = Path(temporary) / ".gitleaks.toml"
+            (self.repo / ".gitleaks.toml").replace(external)
+            self.create_symlink(".gitleaks.toml", str(external))
+            result = self.run_script()
+        self.assert_exit(result, 1)
+        self.assertIn(".gitleaks.toml policy must be a regular file", result.stdout)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "This platform does not provide os.mkfifo.")
+    def test_script_refuses_policy_fifo_without_blocking(self) -> None:
+        """A FIFO at the policy path is refused within the subprocess timeout."""
+        self.commit("README.md", "Clean history.\n")
+        policy = self.repo / ".gitleaks.toml"
+        policy.unlink()
+        os.mkfifo(policy)
+        result = self.run_script(timeout=10)
+        self.assert_exit(result, 1)
+        self.assertIn(".gitleaks.toml policy must be a regular file", result.stdout)
+
+    def test_script_accepts_policy_at_byte_limit_and_refuses_one_byte_more(self) -> None:
+        """A comment-padded policy at the cap is scanned and a one-byte excess makes it fail."""
+        self.commit("README.md", "Clean history.\n")
+        cap = scan_history.MAX_POLICY_BYTES
+        policy = self.repo / ".gitleaks.toml"
+        contents = policy.read_bytes()
+        lines, extra = divmod(cap - len(contents), 2)
+        at_cap = contents + b"#\n" * lines + b"#" * extra
+        self.assertEqual(len(at_cap), cap)
+        policy.write_bytes(at_cap)
+        self.assert_exit(self.run_script(), 0)
+        policy.write_bytes(at_cap + b"#")
+        result = self.run_script()
+        self.assert_exit(result, 1)
+        self.assertIn(f".gitleaks.toml policy exceeds {cap} bytes", result.stdout)
 
     def test_script_checks_report_against_fake_gitleaks_exit(self) -> None:
         """Only pinned empty success and a non-empty finding list agree with the corresponding exits."""
