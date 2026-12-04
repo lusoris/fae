@@ -244,6 +244,25 @@ class ScanHistoryTests(unittest.TestCase):
                     config = Path(args[args.index("--config") + 1])
                     self.assertFalse(config.parent.exists(), config.parent)
 
+    def test_policy_io_faults_omit_exception_messages(self) -> None:
+        """The scanner reports whether the policy read or copy failed without the OS exception text."""
+        sentinel = "PRIVATE_POLICY_IO_ERROR"
+        with tempfile.TemporaryDirectory() as temporary:
+            cwd = Path(temporary)
+            (cwd / ".gitleaks.toml").write_bytes(b"[extend]\nuseDefault = true\n")
+            cases = (
+                (scan_history, "read_policy", r"^\.gitleaks\.toml policy could not be read$"),
+                (Path, "write_bytes", r"^\.gitleaks\.toml policy copy could not be written$"),
+            )
+            # The loop checks the two policy I/O operations.
+            for owner, method, diagnostic in cases:
+                with (
+                    self.subTest(method=method),
+                    mock.patch.object(owner, method, side_effect=OSError(sentinel)),
+                    self.assertRaisesRegex(ValueError, diagnostic),
+                ):
+                    scan_history.run_gitleaks(cwd, secret_scope.isolated_git_env())
+
     def test_main_isolates_git_and_gitleaks_children(self) -> None:
         """All children use the C locale without LANGUAGE and isolated Git settings.
 
@@ -256,7 +275,7 @@ class ScanHistoryTests(unittest.TestCase):
         graft_path = os.fsencode(Path(temporary.name) / "grafts") + b"\n"
         refs, types, snapshot = b"refs/heads/main\n", b"commit\ncommit\n", tip + b"\n"
         outputs = (os.fsencode(Path.cwd()) + b"\n", b"", b"false\n", graft_path, refs, types, snapshot,
-                   b"7\n", b"* text\n", b"", b"", b"", graft_path, refs, types, snapshot)
+                   b"7\n", b"* text\n", b"", b"", b"", b"false\n", graft_path, refs, types, snapshot)
         pending = iter(outputs)
         attribute_child = mock.Mock(stdout=io.BytesIO(attribute_record), wait=mock.Mock(return_value=0),
                                     poll=mock.Mock(return_value=0))
@@ -277,7 +296,7 @@ class ScanHistoryTests(unittest.TestCase):
             self.assertEqual(scan_history.main(), 0)
         self.assertEqual(run.call_count, len(outputs))
         self.assertEqual(started.call_count, 2)
-        # The loop checks sixteen completed children, including both sets of history checks, and two streamed walks.
+        # The loop checks len(outputs) completed children and two streamed walks.
         for call in [*run.call_args_list, *started.call_args_list]:
             env = call.kwargs["env"]
             # The comprehension examines at most len(env) entries.
@@ -755,6 +774,62 @@ class ScanHistoryReplayTests(unittest.TestCase):
         self.assertNotIn(sentinel, result.stdout)
         self.assertNotIn(sentinel, result.stderr)
 
+    def test_policy_diagnostics_omit_rejected_tokens(self) -> None:
+        """Refused keys, values and table names stay out of both streams, with a policy location reported."""
+        self.commit("README.md", "Clean history.\n")
+        marker = self.install_fake_gitleaks(report=b"[]\n")
+        extend = "[extend]\nuseDefault = true\n"
+        item = (
+            "[[allowlists]]\n"
+            'description = "Fixture digest | category: A | entered: 2000-01-01 | expires: 2099-01-01"\n'
+            'condition = "AND"\n'
+            'targetRules = ["generic-api-key"]\n'
+            "paths = ['^notes$']\n"
+            f"regexes = ['^{secret_scope.PLANTED_DIGEST}$']\n"
+        )
+        cases = (
+            ("top_scalar", "TOP_SCALAR", "TOP_SCALAR = 1\n" + extend, "top level: unexpected key at position 1"),
+            ("top_list", "TOP_LIST", "TOP_LIST = [1]\n" + extend, "top level: unexpected key at position 1"),
+            ("extend_key", "EXTEND_KEY", extend + "EXTEND_KEY = 1\n", "[extend]: unexpected key at position 2"),
+            ("item_scalar", "ITEM_SCALAR", extend + item + "ITEM_SCALAR = 1\n",
+             "allowlists[0]: unexpected key at position 6"),
+            ("item_list", "ITEM_LIST", extend + item + "ITEM_LIST = [1]\n",
+             "allowlists[0]: unexpected key at position 6"),
+            ("description", "BAD_DESCRIPTION", extend + item.replace("Fixture digest |", "BAD_DESCRIPTION"),
+             "allowlists[0].description:"),
+            ("condition", "BAD_CONDITION", extend + item.replace('"AND"', '"BAD_CONDITION"'),
+             "allowlists[0].condition:"),
+            ("rule", "BAD_RULE", extend + item.replace('"generic-api-key"', '" BAD_RULE "'),
+             "allowlists[0].targetRules[0]:"),
+            ("path", "BAD_PATH", extend + item.replace("^notes$", "BAD_PATH"), "allowlists[0].paths[0]:"),
+            ("regex", "BAD_REGEX", extend + item.replace(secret_scope.PLANTED_DIGEST, "BAD_REGEX"),
+             "allowlists[0].regexes[0]:"),
+            ("title", "BAD_TITLE", 'title = ["BAD_TITLE"]\n' + extend, "title[0]: must be a string"),
+            ("dotted_key", "DOTTED_KEY", "DOTTED_KEY.child = 1\n" + extend, "top level: unexpected key at position 1"),
+            ("quoted_key", "QUOTED KEY !", '"QUOTED KEY !" = 1\n' + extend, "top level: unexpected key at position 1"),
+            ("inline_table", "INLINE_VALUE", extend + item.replace('"AND"', '{ inside = "INLINE_VALUE" }'),
+             "allowlists[0].condition:"),
+            ("nested_table", "NESTED_TABLE", extend + item + "[allowlists.NESTED_TABLE]\nchild = 1\n",
+             "allowlists[0]: unexpected key at position 6"),
+            ("duplicate_table", "DUPLICATE_TABLE", extend + "[DUPLICATE_TABLE]\n[DUPLICATE_TABLE]\n",
+             ".gitleaks.toml policy refused: policy is not valid TOML"),
+            ("duplicate_key", "DUPLICATE_KEY", extend + "DUPLICATE_KEY = 1\nDUPLICATE_KEY = 2\n",
+             ".gitleaks.toml policy refused: policy is not valid TOML"),
+            ("calendar", "CALENDAR_REASON", extend + item.replace("Fixture digest", "CALENDAR_REASON").replace(
+                "2000-01-01", "2000-02-30"), "allowlists[0].description: invalid calendar date\n"),
+        )
+        # The loop replays each of the 18 complete policies above.
+        for name, sentinel, policy, expected in cases:
+            with self.subTest(case=name):
+                self.write(".gitleaks.toml", policy)
+                result = self.run_script()
+                self.assert_exit(result, 1)
+                self.assertFalse(marker.exists())
+                self.assertNotIn(sentinel, result.stdout)
+                self.assertNotIn(sentinel, result.stderr)
+                self.assertTrue(result.stdout.startswith("::error::.gitleaks.toml policy refused:"))
+                self.assertIn(expected, result.stdout)
+
     def test_script_refuses_policy_symlink(self) -> None:
         """A symlink to a valid policy outside the checkout is refused as a non-regular file."""
         self.commit("README.md", "Clean history.\n")
@@ -1201,6 +1276,23 @@ class ScanHistoryReplayTests(unittest.TestCase):
             self.scan_during_gitleaks(lambda: self.write(".git/info/grafts", graft)),
             (1, "::error::Secret history scan failed: Git grafts path info/grafts exists\n"),
         )
+
+    def test_scan_refuses_history_made_shallow_during_gitleaks(self) -> None:
+        """A non-tip shallow boundary left during either Gitleaks exit is refused after the scan."""
+        self.commit("root.txt", "Root.\n")
+        self.commit("middle.txt", "Middle.\n")
+        boundary = self.head() + "\n"
+        self.commit("tip.txt", "Tip.\n")
+        shallow = self.repo / ".git" / "shallow"
+        diagnostic = "::error::Secret history scan requires a full clone. This is a shallow clone.\n"
+        # The loop checks both clean and finding results with and without the late shallow boundary.
+        for status in (0, 1):
+            with self.subTest(status=status):
+                self.assertEqual(self.scan_during_gitleaks(status=status), (status, ""))
+                result = self.scan_during_gitleaks(lambda: self.write(".git/shallow", boundary), status=status)
+                self.assertEqual(self.git("rev-parse", "--is-shallow-repository").strip(), "true")
+                shallow.unlink()
+                self.assertEqual(result, (1, diagnostic))
 
     def test_script_refuses_shallow_clone_and_scans_full_clone(self) -> None:
         """A shallow clone drops the planted commit and is refused, while a full clone reports it."""

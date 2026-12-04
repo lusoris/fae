@@ -216,26 +216,22 @@ class SecretScopeTests(unittest.TestCase):
                 self.assertIn("allowlists[0].regexes", faults[0])
 
     def test_extra_item_keys_are_refused(self) -> None:
-        """Extra [[allowlists]] keys such as commits and regexTarget are refused by name."""
+        """Report an extra allow-list key at position six regardless of its name or value type."""
+        expected = (
+            "allowlists[0]: unexpected key at position 6; "
+            "allowed keys are description, condition, targetRules, paths, regexes"
+        )
+        # The loop checks each of the three extra keys below.
         for extra_key, extra_val in (("commits", ["abc"]), ("regexTarget", "line"), ("stopwords", ["key"])):
             with self.subTest(key=extra_key):
                 faults = allowlist_faults(valid_config([valid_item(**{extra_key: extra_val})]), TODAY_SAMPLE)
-                self.assertEqual(len(faults), 1, faults)
-                if extra_key == "commits":
-                    self.assertEqual(
-                        faults[0],
-                        "allowlists[0].commits[0]: unexpected key; "
-                        "allowed keys are description, condition, targetRules, paths, regexes",
-                    )
-                else:
-                    self.assertIn(f"allowlists[0].{extra_key}", faults[0])
+                self.assertEqual(faults, [expected])
 
     def test_refused_policy_lists_name_fields_and_indices_without_values(self) -> None:
-        """Invalid entries, forbidden list fields and lists in scalar fields omit the rejected strings."""
+        """Report invalid lists in known fields by field and index, omitting their values."""
         sentinel = "value-must-stay-out-of-faults"
-        # The loop checks each of the nine item field mutations below.
-        for field in ("regexes", "paths", "stopwords", "commits", "targetRules", "condition", "description",
-                      "futureField", "regexTarget"):
+        # The loop checks all five known item fields.
+        for field in ("regexes", "paths", "targetRules", "condition", "description"):
             with self.subTest(field=field):
                 faults = allowlist_faults(valid_config([valid_item(**{field: [f" {sentinel} "]})]), TODAY_SAMPLE)
                 self.assertEqual(len(faults), 1, faults)
@@ -245,9 +241,9 @@ class SecretScopeTests(unittest.TestCase):
         faults = allowlist_faults(config, TODAY_SAMPLE)
         self.assertEqual(len(faults), 3, faults)
         self.assertNotIn(sentinel, "\n".join(faults))
-        # The comprehension extracts the field path from each of the three faults.
+        # The comprehension extracts the field path or table name from each of the three faults.
         self.assertEqual([fault.split(":", 1)[0] for fault in faults],
-                         ["title[0]", "extend.useDefault[0]", "extend.path[0]"])
+                         ["title[0]", "extend.useDefault[0]", "[extend]"])
 
     def test_legacy_allowlist_and_non_default_extend_are_refused(self) -> None:
         """A legacy singular [allowlist] table and [extend] useDefault = false are both refused."""
@@ -264,7 +260,7 @@ class SecretScopeTests(unittest.TestCase):
         disabled = valid_config(extend={"useDefault": True, "disabledRules": ["generic-api-key"]})
         disabled_faults = allowlist_faults(disabled, TODAY_SAMPLE)
         self.assertEqual(len(disabled_faults), 1, disabled_faults)
-        self.assertIn("extend.disabledRules", disabled_faults[0])
+        self.assertIn("[extend]: unexpected key at position 2", disabled_faults[0])
 
     def test_description_missing_fields_and_wrong_intervals_are_refused(self) -> None:
         """Descriptions missing category or expires, or with wrong MEL interval math, are refused."""

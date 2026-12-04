@@ -3,9 +3,9 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Scan Git history from the checkout top level with Python 3.11 or newer.
 
-The scanner refuses invocation outside the top level and shallow history. It refuses any entry at Git's
-resolved info/grafts path before the history walks and after Gitleaks returns, including dangling symlinks.
-A graft path created and removed between checks can escape detection.
+The scanner refuses invocation outside the top level. Before the history walks and after Gitleaks returns,
+it refuses shallow history and any entry at Git's resolved info/grafts path, including dangling symlinks.
+A shallow boundary or graft path created and removed between checks can escape detection.
 The history walks and Gitleaks ignore replace objects and commit-graph files regardless of local Git configuration.
 The history walks use --no-color, --diff-merges=separate and --no-show-signature regardless of local Git configuration.
 The preflight lists paths with --format=, --name-only and -z over the same revisions and diff filters as
@@ -25,7 +25,8 @@ An ignore file created and removed while Gitleaks runs can escape detection.
 It refuses a .gitleaks.toml policy that is not a regular file, changes device or inode at open,
 exceeds 64 KiB, is invalid, or has expired exceptions.
 Where supported, it opens the policy without following symlinks or waiting on a substituted FIFO.
-Policy value faults identify the field and the offending list index when present without echoing its value.
+Policy diagnostics report the table, field, index, key position and violated constraint as applicable,
+using fixed names and omitting policy text apart from dates and categories matching the description format.
 Invalid TOML diagnostics give only a line and column when present at the end of the parser error,
 or report an unknown position. They omit the parser's fault text and policy content.
 The scanner refuses Gitleaks errors and missing or invalid JSON reports. Exit 0 requires the pinned empty
@@ -73,6 +74,7 @@ import sys
 import tempfile
 import time
 import tomllib
+from collections.abc import Collection
 from concurrent.futures import Future
 from pathlib import Path
 from threading import Thread
@@ -194,8 +196,8 @@ def description_faults(value: object, index: int, today: datetime.date) -> list[
     try:
         entered = datetime.date.fromisoformat(match["entered"])
         expires = datetime.date.fromisoformat(match["expires"])
-    except ValueError as error:
-        return [f"{where}: invalid calendar date ({error})"]
+    except ValueError:
+        return [f"{where}: invalid calendar date"]
     faults: list[str] = []
     category = match["category"]
     if category in INTERVALS:
@@ -214,6 +216,15 @@ def description_faults(value: object, index: int, today: datetime.date) -> list[
     return faults
 
 
+def unexpected_key_faults(table: dict, where: str, known_keys: Collection[str], constraint: str) -> list[str]:
+    """Report unknown keys by one-based position in a size-checked table's parsed order."""
+    # Callers cap each table at MAX_POLICY_KEYS entries before checking key positions.
+    return [
+        f"{where}: unexpected key at position {position}; {constraint}"
+        for position, key in enumerate(table, start=1) if key not in known_keys
+    ]
+
+
 def item_faults(item: object, index: int, today: datetime.date) -> list[str]:
     """Return all allow-list faults of allowlists[index]."""
     if not isinstance(item, dict):
@@ -221,11 +232,7 @@ def item_faults(item: object, index: int, today: datetime.date) -> list[str]:
     if len(item) > MAX_POLICY_KEYS:
         return [f"allowlists[{index}]: {len(item)} keys exceed bound of {MAX_POLICY_KEYS}"]
     allowed_keys = ", ".join(ALLOWED_ITEM_KEYS)
-    # The comprehension examines at most MAX_POLICY_KEYS item keys.
-    faults = [
-        f"{policy_field(f'allowlists[{index}].{key}', item[key])}: unexpected key; allowed keys are {allowed_keys}"
-        for key in sorted(set(item) - set(ALLOWED_ITEM_KEYS))
-    ]
+    faults = unexpected_key_faults(item, f"allowlists[{index}]", ALLOWED_ITEM_KEYS, f"allowed keys are {allowed_keys}")
     faults.extend(description_faults(item.get("description"), index, today))
     if item.get("condition") != "AND":
         where = policy_field(f"allowlists[{index}].condition", item.get("condition"))
@@ -244,10 +251,8 @@ def top_level_faults(config: dict) -> list[str]:
     if "allowlist" in config:
         where = policy_field("allowlist", config["allowlist"])
         faults.append(f"{where}: legacy singular [allowlist] table is forbidden; use [[allowlists]]")
-    # The loop examines at most MAX_POLICY_KEYS top-level keys.
-    for key in sorted(set(config) - ALLOWED_TOP_KEYS - {"allowlist"}):
-        where = policy_field(key, config[key])
-        faults.append(f"{where}: unexpected top-level key; allowed keys are title, extend, allowlists")
+    faults.extend(unexpected_key_faults(config, "top level", ALLOWED_TOP_KEYS | {"allowlist"},
+                                       "allowed keys are title, extend, allowlists"))
     if "title" in config and not isinstance(config["title"], str):
         faults.append(f"{policy_field('title', config['title'])}: must be a string")
     extend = config.get("extend")
@@ -260,10 +265,7 @@ def top_level_faults(config: dict) -> list[str]:
         if extend.get("useDefault") is not True:
             where = policy_field("extend.useDefault", extend.get("useDefault"))
             faults.append(f"{where}: must be true")
-        # The loop examines at most MAX_POLICY_KEYS extension keys.
-        for key in sorted(set(extend) - {"useDefault"}):
-            where = policy_field(f"extend.{key}", extend[key])
-            faults.append(f"{where}: unexpected key in [extend]; only useDefault is permitted")
+        faults.extend(unexpected_key_faults(extend, "[extend]", {"useDefault"}, "only useDefault is permitted"))
     return faults
 
 
@@ -518,6 +520,14 @@ def shallow_repository(cwd: Path, env: dict[str, str]) -> bool:
     return state == b"true"
 
 
+def refuse_shallow_repository(cwd: Path, env: dict[str, str]) -> bool:
+    """Report and refuse a checkout Git identifies as shallow, propagating errors from the check."""
+    if not shallow_repository(cwd, env):
+        return False
+    print("::error::Secret history scan requires a full clone. This is a shallow clone.")
+    return True
+
+
 def require_no_grafts(cwd: Path, env: dict[str, str]) -> None:
     """Refuse Git path lookup errors, malformed output, or any entry at the resolved graft path.
 
@@ -660,14 +670,14 @@ def read_policy(path: Path) -> bytes:
 def copied_policy_faults(policy: bytes) -> list[str]:
     """Return current allow-list faults or a fixed diagnostic for an exception.
 
-    Only TOML parse errors can carry a source position. Other decoding or validation errors
-    report an unknown position.
+    A TOML parse error ending in a line and column contributes only those numbers.
+    Other decoding or validation errors report an unknown position.
     """
     try:
         return allowlist_faults(tomllib.loads(policy.decode("utf-8")), datetime.date.today())
     except tomllib.TOMLDecodeError as error:
-        match = re.search(r"\(at (line [0-9]+, column [0-9]+)\)\Z", str(error))
-        position = match[1] if match else "position unknown"
+        match = re.search(r"\(at line ([0-9]+), column ([0-9]+)\)\Z", str(error))
+        position = f"line {match[1]}, column {match[2]}" if match else "position unknown"
         return [f"policy is not valid TOML ({position})"]
     except (ValueError, OverflowError, RecursionError):
         return ["policy could not be decoded or validated (position unknown)"]
@@ -708,7 +718,10 @@ def gitleaks_report_exit(result: subprocess.CompletedProcess[bytes], path: Path)
 
 
 def run_gitleaks(cwd: Path, env: dict[str, str]) -> int:
-    """Validate an exact external policy copy, run Gitleaks, and check its diagnostics and JSON report."""
+    """Validate an exact external policy copy, run Gitleaks, and check its diagnostics and JSON report.
+
+    Policy reads and copy writes report a fixed fault on OS errors.
+    """
     checkout = cwd.resolve()
     temp_parent = Path(tempfile.gettempdir()).resolve()
     if temp_parent.is_relative_to(checkout):
@@ -720,8 +733,14 @@ def run_gitleaks(cwd: Path, env: dict[str, str]) -> int:
     with tempfile.TemporaryDirectory(dir=temp_parent) as temporary:
         config_copy = Path(temporary) / ".gitleaks.toml"
         report = Path(temporary) / "report.json"
-        policy = read_policy(cwd / ".gitleaks.toml")
-        config_copy.write_bytes(policy)
+        try:
+            policy = read_policy(cwd / ".gitleaks.toml")
+        except OSError:
+            raise ValueError(".gitleaks.toml policy could not be read") from None
+        try:
+            config_copy.write_bytes(policy)
+        except OSError:
+            raise ValueError(".gitleaks.toml policy copy could not be written") from None
         faults = copied_policy_faults(policy)
         if faults:
             message = re.sub(r"[\r\n]", " ", " | ".join(faults))
@@ -735,11 +754,11 @@ def run_gitleaks(cwd: Path, env: dict[str, str]) -> int:
 
 
 def final_history_status(cwd: Path, env: dict[str, str], before: tuple[bytes, ...], status: int) -> int:
-    """Recheck ignore paths, grafts and commit refs, and compare the distinct tip sets before accepting the scan.
+    """Recheck ignore paths, shallow history, grafts and commit refs, then compare the distinct tip sets.
 
     A change reversed before its final check can escape detection.
     """
-    if refuse_gitleaksignore(cwd, env):
+    if refuse_gitleaksignore(cwd, env) or refuse_shallow_repository(cwd, env):
         return 1
     require_no_grafts(cwd, env)
     require_commit_refs(cwd, env)
@@ -760,10 +779,7 @@ def main() -> int:
     try:
         cwd = Path.cwd()
         require_checkout_root(cwd, env)
-        if refuse_gitleaksignore(cwd, env):
-            return 1
-        if shallow_repository(cwd, env):
-            print("::error::Secret history scan requires a full clone. This is a shallow clone.")
+        if refuse_gitleaksignore(cwd, env) or refuse_shallow_repository(cwd, env):
             return 1
         require_no_grafts(cwd, env)
         require_commit_refs(cwd, env)
