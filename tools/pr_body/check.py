@@ -32,26 +32,20 @@ checklist entry for unescaped markup or alnum-joined code spans or autolinks
 and for stale commit tokens while requiring every ticked entry to
 name a 7-to-40 hex prefix (case-folded to lowercase, alphanumeric-bounded) of
 the 40-hex head commit (R4). R5 reports each listed AI-typical word or phrase
-in body order in Description and Pre-Merge Verification Checklist, up to the
-next top-level `## ` heading. It skips fenced and indented code blocks, HTML
-comments, inline code spans, inline link and image destinations, absolute-URI
-autolinks and matched checklist stems. It checks link labels and image alt
-text as inline prose and titles as plain text. Link references and bare URLs
-have no special handling. When no inline link forms, as with a parenthesized
-title containing an unescaped parenthesis, the bracketed and parenthesized
-text is checked as prose. R5 matches Markdown source. Emphasis or strikethrough
-delimiters split words, and character references such as `&#111;` and `&amp;`
-stay encoded. A listed word split by any of these forms goes unreported. R5
-reads raw inline HTML tags as source text, including attribute values, so it
-can report a listed word that appears only in an attribute and is absent from
-the rendered text. A backtick in a raw tag can pair with a later backtick
-as a code span and hide the text between them. For an inline comment, R5 looks
-for the next `-->` after `<!--`, so `<!-->` and `<!--->` hide text up to a later
-`-->`. In Description prose, if the closing `-->` is missing, the body check
-reports `unterminated HTML comment`. Matches case-fold and use ASCII word boundaries.
-Spaces, tabs or one line break within a paragraph can separate phrase words. The listed
-contraction accepts straight and curly apostrophes, and listed `!` marks are
-required.
+at its starting body line, in source order. It reads Description and
+Pre-Merge Verification Checklist up to each section's next top-level `## `
+heading. It skips fenced and indented code blocks, HTML comment blocks
+through the first `-->` on the closing line, and matched checklist stems.
+It reads the rest as Markdown source, including text after that `-->`, code
+spans, link and image destinations, titles, autolinks, raw inline HTML tags
+and inline comments. Escapes stay literal. This can report words a renderer
+hides. A Markdown syntax refusal stops the check before R5.
+Emphasis and strikethrough delimiters and encoded character references
+split words, so a listed word written with any of these interruptions goes
+unreported. Matches use Unicode case folding and ASCII word boundaries.
+Spaces, tabs or one line break within a paragraph can separate phrase words.
+The listed contraction accepts straight and curly apostrophes, and listed
+`!` marks are required.
 """
 
 from __future__ import annotations
@@ -175,14 +169,6 @@ AI_TYPICAL_PATTERNS = tuple(
                    .replace(r"\ ", PHRASE_SEPARATOR).replace(re.escape("'"), "['’]")),
     )
     for entry in AI_TYPICAL_WORDS + AI_TYPICAL_PHRASES
-)
-LINK_SPACE_RE = re.compile(r"[ \t]*(?:\n[ \t]*)?")
-PUNCTUATION_ESCAPE_RE = re.compile(r"\\[" + re.escape(string.punctuation) + "]")
-BACKTICK_RUN_RE = re.compile(r"`+")
-ANGLE_DESTINATION_RE = re.compile(r"<(?:\\[<>\\]|[^<>\n\\]|\\(?![<>\\]))*>")
-LINK_TITLE_RE = re.compile(
-    r"""(?:"(?:\\["\\]|[^"\\]|\\(?!["\\]))*"|'(?:\\['\\]|[^'\\]|\\(?!['\\]))*'|"""
-    r"""\((?:\\[()\\]|[^()\\]|\\(?![()\\]))*\))"""
 )
 # Matched only in the text after the checklist stem: n/a: counts only when
 # nothing but whitespace stands between it and either the start of that text or
@@ -1544,151 +1530,11 @@ def _first_section_task_html(
     return next((idx for idx in task_html_lines if start <= idx < end), None)
 
 
-def _bare_destination_ends(text: str) -> list[int | None]:
-    """Index the first separator or outer close reachable through balanced parentheses."""
-    # At most len(text) characters, with each escape consuming two.
-    escaped = {match.start() + 1 for match in PUNCTUATION_ESCAPE_RE.finditer(text)}
-    ends: list[int | None] = [None] * (len(text) + 1)
-    closes: list[int] = []
-    # One reverse pass over len(text) characters. Each close is pushed and removed once.
-    for pos in range(len(text) - 1, -1, -1):
-        char = text[pos]
-        if char <= " " or char == "\x7f":
-            closes.clear()
-            ends[pos] = pos
-        elif char == ")" and pos not in escaped:
-            closes.append(pos)
-            ends[pos] = pos
-        elif char == "(" and pos not in escaped:
-            if closes:
-                ends[pos] = ends[closes.pop() + 1]
-        else:
-            ends[pos] = ends[pos + 1]
-    return ends
-
-
-def _link_tail_end(text: str, end: int) -> int | None:
-    """Return the offset after a closing parenthesis, allowing a whitespace-separated title."""
-    after_space = LINK_SPACE_RE.match(text, end).end()
-    if after_space > end:
-        title = LINK_TITLE_RE.match(text, after_space)
-        if title:
-            after_space = LINK_SPACE_RE.match(text, title.end()).end()
-    return after_space + 1 if text.startswith(")", after_space) else None
-
-
-def _inline_destination(
-    text: str, opening: int, bare_ends: list[int | None]
-) -> tuple[int, int, int] | None:
-    """Return destination bounds and the offset after the full link, including any title."""
-    start = LINK_SPACE_RE.match(text, opening + 1).end()
-    if text.startswith("<", start):
-        angle = ANGLE_DESTINATION_RE.match(text, start)
-        end = angle.end() if angle else None
-    else:
-        end = bare_ends[start]
-    if end is not None:
-        resume = _link_tail_end(text, end)
-        if resume is not None:
-            return start, end, resume
-    return None
-
-
-class _ProseLinks:
-    """Resolve inline link and image openers within one raw paragraph."""
-
-    def __init__(self) -> None:
-        """Start with no pending openers and defer indexing until the first candidate."""
-        self.openers: list[tuple[int, bool]] = []
-        self.last_link = -1
-        self.bare_ends: list[int | None] | None = None
-
-    def close(self, text: str, pos: int) -> tuple[int, int, int] | None:
-        """Pop the latest opener and return the suffix offsets if it forms an inline link or image."""
-        if not self.openers:
-            return None
-        opener, image = self.openers.pop()
-        if (not image and opener < self.last_link) or not text.startswith("(", pos + 1):
-            return None
-        if self.bare_ends is None:
-            self.bare_ends = _bare_destination_ends(text)
-        destination = _inline_destination(text, pos + 1, self.bare_ends)
-        if destination is not None and not image:
-            # CommonMark 0.31.2 deactivates preceding link openers. Image openers stay active.
-            self.last_link = pos
-        return destination
-
-
-def _backtick_positions(text: str) -> dict[int, list[int]]:
-    """Index raw backtick runs by width so an opener can find its first equal-width closer."""
-    positions: dict[int, list[int]] = {}
-    # Each run consumes at least one of the len(text) characters.
-    for match in BACKTICK_RUN_RE.finditer(text):
-        width = match.end() - match.start()
-        positions.setdefault(width, []).append(match.start())
-    return positions
-
-
-def _prose_angle(
-    text: str, pos: int, hidden: list[tuple[int, int]], comments: list[tuple[int, int]]
-) -> int:
-    """Consume an HTML comment or absolute-URI autolink, else advance past a literal angle."""
-    if text.startswith("<!--", pos):
-        end = text.find("-->", pos + 4)
-        resume = len(text) if end < 0 else end + 3
-        comments.append((pos, resume))
-        return resume
-    autolink = URI_AUTOLINK_RE.match(text, pos)
-    if autolink is not None:
-        hidden.append((pos, autolink.end()))
-        return autolink.end()
-    return pos + 1
-
-
-def _prose_exclusions(text: str) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
-    """Find source ranges to mask as inline syntax or remove as HTML comments."""
-    # R4 uses the shared scanner's code spans for head tokens and markup refusals.
-    # R5 reads original source so ]( can consume the destination and title before
-    # their backticks, angles or square brackets are read as inline syntax.
-    hidden: list[tuple[int, int]] = []
-    comments: list[tuple[int, int]] = []
-    links = _ProseLinks()
-    ticks = _backtick_positions(text)
-    resume = 0
-    # At most len(text) characters, ignoring any already consumed by an inline construct.
-    for pos, char in enumerate(text):
-        if pos < resume:
-            continue
-        if char == "\\" and text[pos + 1 : pos + 2] in ASCII_PUNCTUATION:
-            resume = pos + 2
-        elif char == "`":
-            width = _backtick_run_len(text, pos)
-            closers = ticks.get(width, ())
-            index = bisect_right(closers, pos)
-            resume = pos + width
-            if index < len(closers):
-                resume = closers[index] + width
-                hidden.append((pos, resume))
-        elif char == "<":
-            resume = _prose_angle(text, pos, hidden, comments)
-        elif char == "!" and text.startswith("[", pos + 1):
-            links.openers.append((pos, True))
-            resume = pos + 2
-        elif char == "[":
-            links.openers.append((pos, False))
-        elif char == "]":
-            destination = links.close(text, pos)
-            if destination is not None:
-                start, end, resume = destination
-                hidden.append((start, end))
-    return hidden, comments
-
-
 def _mask_prose(text: str, hidden: list[tuple[int, int]]) -> str:
-    """Mask inline exclusions without joining either side or shifting source offsets."""
+    """Mask matched template stems while preserving source offsets."""
     parts: list[str] = []
     cursor = 0
-    # At most len(hidden) code spans, URI autolinks, destinations and stem ranges.
+    # At most len(hidden) stem ranges.
     for start, end in sorted(hidden):
         if end <= cursor:
             continue
@@ -1696,24 +1542,6 @@ def _mask_prose(text: str, hidden: list[tuple[int, int]]) -> str:
         parts.extend((text[cursor:start], "\0" * (end - start)))
         cursor = end
     return "".join(parts) + text[cursor:]
-
-
-def _remove_prose_comments(
-    text: str, comments: list[tuple[int, int]]
-) -> tuple[str, list[int] | None]:
-    """Remove comments and map surviving offsets back to the original paragraph."""
-    if not comments:
-        return text, None
-    parts: list[str] = []
-    source: list[int] = []
-    cursor = 0
-    # At most len(comments) disjoint ranges and len(text) surviving characters in total.
-    for start, end in comments:
-        parts.append(text[cursor:start])
-        source.extend(range(cursor, start))
-        cursor = end
-    source.extend(range(cursor, len(text)))
-    return "".join(parts) + text[cursor:], source
 
 
 def _source_column(visible_end: int, removed: list[tuple[int, int]]) -> int:
@@ -1801,16 +1629,16 @@ def _r5_paragraph(
         text, bases = lines[start][closer + 3 :], {start: 0}
     else:
         text, bases = _paragraph_slice(lines, blocks, frozenset(), start, end)
-    hidden, comments = _prose_exclusions(text)
+    hidden: list[tuple[int, int]] = []
     # At most len(bases) lines, each with at most one matched stem prefix.
     for idx, base in bases.items():
         if stem_end := stems.get(idx):
             hidden.append((base, base + stem_end))
-    prose, source = _remove_prose_comments(_mask_prose(text, hidden), comments)
+    prose = _mask_prose(text, hidden)
     line_starts = list(bases.values())
     # At most 42 matches per character of the R0-bounded paragraph.
     return [
-        (start + bisect_right(line_starts, pos if source is None else source[pos]), entry)
+        (start + bisect_right(line_starts, pos), entry)
         for pos, entry in _r5_matches(prose)
     ]
 

@@ -151,25 +151,17 @@ Body findings exit with code `1`:
 - R5 reports each listed AI-typical word or phrase at its starting body line
   in `## Description` and `## Pre-Merge Verification Checklist`. Each section
   ends at the next top-level `## ` heading, so appended sections such as
-  `## Summary by Sourcery` fall outside the check. The scan skips fenced and
-  indented code blocks, HTML comments, inline code spans, inline link and
-  image destinations, and absolute-URI autolinks. In checklist entries that
-  match the template, it skips the matched stem and checks the text after it.
-  Link labels and image alt text are checked as inline prose. Titles are
-  checked as plain text, so backticks and angle brackets in a title stay
-  literal. Link references and bare URLs have no special handling. When no
-  inline link forms, as with a parenthesized title containing an unescaped
-  parenthesis, the bracketed and parenthesized text is checked as prose.
-  R5 matches Markdown source. Emphasis or strikethrough delimiters split
-  words, and character references such as `&#111;` and `&amp;` stay encoded.
-  A listed word split by any of these forms goes unreported. R5 reads raw
-  inline HTML tags as source text, including attribute values, so it can
-  report a listed word that appears only in an attribute and is absent from
-  the rendered text. A backtick in a raw tag can pair with a later backtick
-  as a code span and hide the text between them. For an inline comment, R5
-  looks for the next `-->` after `<!--`, so `<!-->` and `<!--->` hide text up
-  to a later `-->`. In Description prose, if the closing `-->` is missing,
-  the body check reports `unterminated HTML comment`.
+  `## Summary by Sourcery` fall outside the check. R5 skips fenced and
+  indented code blocks, HTML comment blocks through the first `-->` on the
+  closing line, and the matched template stem of each checklist entry.
+  It reads the rest as Markdown source, including text after that `-->`, code
+  spans, link and image destinations, titles, autolinks, raw inline HTML tags
+  and inline comments. Backslash escapes stay literal. A Markdown syntax
+  refusal stops the check before R5. This fail-closed scan can report a word
+  that a renderer hides. Issue #38 tracks reading inline Markdown with a
+  pinned parser. Emphasis or strikethrough delimiters inside a word and
+  character references such as `&#111;` and `&amp;` stay literal, so a listed
+  word split by any of these forms goes unreported.
   Matches use Unicode case folding and ASCII letters, digits and underscores
   as word characters.
   Phrase words can be separated by spaces, tabs or one line break within a
