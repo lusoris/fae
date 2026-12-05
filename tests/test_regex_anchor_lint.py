@@ -77,8 +77,12 @@ not interrupt a read or close in progress.
 The worker calls git ls-files with a temporary file for stdout and waits within the
 remaining budget before reading it. A nonzero exit status or a lost status (ECHILD)
 fails the scan before Git paths or worker results are accepted, whatever disposition
-or reaper caused the loss. Both launchers refuse to start a child if SIGCHLD is ignored
-and skip signal cleanup when the status wait detects ECHILD. Starting at offset zero,
+or reaper caused the loss. Both launchers refuse to start a child if Python reports
+SIGCHLD as ignored and skip signal cleanup when the status wait detects ECHILD.
+Accepted limit: the launch guard does not see a discard of a child's exit status that
+is not made through Python, such as a SIGCHLD handler or flag set by native code or a
+reaper outside Python, and such a discard between a status poll and Popen.kill can let
+the signal reach a recycled PID. Starting at offset zero,
 the worker makes at most MAX_TRACKED_OUTPUT_READS positional reads and reads at most
 MAX_TRACKED_OUTPUT_BYTES plus one byte. It rejects a read shorter than the bounded size
 observed before reading. Git can write more than the read byte bound before it exits.
@@ -1405,11 +1409,8 @@ def finish_fixture_child(
     before the signal, SIGKILL can reach an unrelated process. Only the forced foreign-reap
     tests introduce such a reaper. If the poll sees a traced child stop, Popen caches the
     negative stop signal as its return code and cleanup neither signals nor reaps the child.
-    If code in this test process sets SA_NOCLDWAIT for SIGCHLD, signal.getsignal does not
-    report the flag, so the launch guard accepts any handler except SIG_IGN, while Linux
-    discards the exit status whatever the handler, opening the same PID reuse window
-    through kernel auto-reap. Linux clears signal flags
-    at execve, so a runner cannot pass this flag to the test process, and no test sets it.
+    A status discard not made through Python falls under the accepted limit in the module
+    docstring; no test makes one.
     A failed post-signal wait adds a note to the original failure and ends cleanup without
     retrying, including when a child is still pending at the cleanup deadline. On Linux,
     PEP 475 retries waitpid on EINTR when the signal handler returns normally. With these
