@@ -19,7 +19,7 @@ ALLOWED_MODES = frozenset({"100644", "100755"})
 Entry = tuple[str, int, str]
 AttributeValues = dict[tuple[str, str], str]
 SHELL_OPERATORS = "();<>|&"
-WORKFLOW_KEY = re.compile(r"^( *)(- )?([A-Za-z0-9_-]+):(.*)$")
+WORKFLOW_KEY = re.compile(r"( *)(- )?([A-Za-z0-9_-]+):(.*)")
 WORKFLOW_BLOCK = re.compile(r"[|>](?:[1-9][+-]?|[+-][1-9]?)?(?:[ \t]+#.*)?")
 WORKFLOW_DIRECTORY = re.compile(
     r"""(?:"([^"\\]*)"|'([^']*)'|([^'"\s\[\]{}&*!|>@`#?][^\r\n]*?))(?:[ \t]+#.*)?"""

@@ -27,6 +27,8 @@ RULE_ID = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*")
 MAX_MISSING_DIAGNOSTICS = 20
 PYTHON_INTERPRETER = re.compile(r"python(?:3(?:\.[0-9]+)?)?")
 PYTHON_FLAGS = re.compile(r"-[IBEsSuOqbdvP]+")
+# A script word holding a dollar sign is a shell expansion, not a tracked path.
+SHELL_EXPANSION = chr(0x24)
 # LICENSE files contain licence text, and SHA256SUMS files list checksums.
 # The dotfiles configure Clang-Tidy, editors, Git or agent rules. Makefile contains Make rules.
 # The forced Python pass scans every unlisted suffixless path. A failure in that pass fails the job.
@@ -251,7 +253,7 @@ def check_python_consumers(cwd: Path, tracked: set[str], suffixless: list[str]) 
             if not python_word(word):
                 continue
             script = python_script(words[index + 1:], location)
-            if script is not None and "$" not in script and script in tracked:
+            if script is not None and SHELL_EXPANSION not in script and script in tracked:
                 if not script.endswith(".py") and script not in forced:
                     raise ValueError(f"{location}: give Python script {script!r} a .py suffix")
 

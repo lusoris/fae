@@ -741,7 +741,7 @@ class SemgrepScopeTests(unittest.TestCase):
             (root / path).parent.mkdir(parents=True)
             (root / path).write_text(
                 "name: Fixture\n'on': issues\njobs:\n  issue:\n    runs-on: ubuntu-26.04\n    steps:\n"
-                "      - run: echo '" + "$" + "{{ github.event.issue.title }}'\n", encoding="utf-8",
+                "      - run: echo '" + chr(0x24) + "{{ github.event.issue.title }}'\n", encoding="utf-8",
             )
             command = [*scan.base_argv(semgrep, rules_dir), "--json", "--", path]
             self.assertEqual(findings_by_path(self.run_semgrep(command, root)), {path: {"run-shell-injection"}})

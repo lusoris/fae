@@ -589,7 +589,7 @@ class TrivyLiveTests(unittest.TestCase):
         self.stage({"target.py": b"print('hello')\n"})
         (self.root / "link.py").symlink_to("target.py")
         self.fixture_git("add", "--", "link.py")
-        self.assertRegex(self.fixture_git("ls-files", "--stage", "--", "link.py"), rb"^120000 [0-9a-f]+ 0\tlink\.py\n$")
+        self.assertRegex(self.fixture_git("ls-files", "--stage", "--", "link.py"), rb"^120000 [0-9a-f]+ 0\tlink\.py\n\Z")
         with mock.patch.object(scan, "run_trivy", wraps=scan.run_trivy) as run_trivy:
             status, lines = self.module_run()
         self.assertEqual(status, 1, lines)
