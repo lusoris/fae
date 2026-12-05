@@ -342,6 +342,11 @@ def clone_fresh(root: Path, checkout: Path, pin: dict, run: Runner) -> None:
     """Clone, check out and verify the pin in a partial directory before publishing it.
 
     An interruption before the rename leaves the final path available for a retry.
+    A repair journal left for an earlier commit is retired just before the
+    rename: the verified replacement checkout owns no pending repair, and a
+    stale journal would make the next fetch refuse it. Retiring and renaming
+    happen together under the cache lock, so no other fetch or launcher reads
+    the journal between the two steps; the clone and its checks run unlocked.
     """
     try:
         checkout.parent.mkdir(parents=True, exist_ok=True)
@@ -352,10 +357,12 @@ def clone_fresh(root: Path, checkout: Path, pin: dict, run: Runner) -> None:
         _call(run, ["git", "clone", "--no-checkout", pin["repo"], str(partial)], root, GIT_TIMEOUT)
         checkout_pin(partial, pin, run)
         verify(partial, pin, run)
-        try:
-            os.rename(partial, checkout)
-        except OSError as exc:
-            raise FetchError(f"cannot publish the finished clone: {pinlib.error_kind(exc)}") from exc
+        with _venv_sync_lock(root):
+            try:
+                (checkout.parent / REPAIR_JOURNAL).unlink(missing_ok=True)
+                os.rename(partial, checkout)
+            except OSError as exc:
+                raise FetchError(f"cannot publish the finished clone: {pinlib.error_kind(exc)}") from exc
     except BaseException as exc:
         try:
             shutil.rmtree(partial)
@@ -509,7 +516,12 @@ def _write_repair_journal(path: Path, converted: dict[str, str]) -> None:
 
 
 def cmd_fetch(root: Path, run: Runner) -> None:
-    """Fetch and verify the pinned worktree, then sync the venv to the hashed lock."""
+    """Fetch and verify the pinned worktree, then sync the venv to the hashed lock.
+
+    An existing checkout updates under the cache lock and keeps its repair
+    journal until the repair completes. A fresh clone is built outside the
+    lock and takes it only to retire a stale journal and publish.
+    """
     refuse_linked_venv(root)
     pin = read_pin(root)
     checkout = checkout_dir(root)
@@ -595,9 +607,14 @@ def _checkout_uses_crlf(eol: str, eolattr: str, autocrlf: str, default_eol: str)
     return autocrlf == "true" or (eolattr != "" and autocrlf != "input" and default_eol == "crlf")
 
 
-def _crlf_paths(checkout: Path, run: Runner) -> frozenset[str]:
-    """Find LF index files with CRLF on disk that the current checkout policy could produce."""
-    candidates = _crlf_candidates(checkout, run)
+def _crlf_paths(checkout: Path, run: Runner, candidates: dict[str, str] | None = None) -> frozenset[str]:
+    """Find LF index files with CRLF on disk that the current checkout policy could produce.
+
+    ``candidates`` are the LF index paths seen with CRLF (from ``_crlf_candidates``);
+    pass them to avoid listing the checkout a second time.
+    """
+    if candidates is None:
+        candidates = _crlf_candidates(checkout, run)
     if not candidates:
         return frozenset()
     autocrlf = _call(run, ["git", "config", "--type=bool-or-str", "--default=false", "--get", "core.autocrlf"],
@@ -631,13 +648,22 @@ def _crlf_candidates(checkout: Path, run: Runner) -> dict[str, str]:
 
 
 def _conversion_fingerprints(checkout: Path, pin: dict, run: Runner) -> tuple[dict, dict[str, str]]:
-    """Find candidate CRLF fingerprints whose original Git blobs match the committed pin."""
+    """Find candidate CRLF fingerprints whose original Git blobs match the committed pin.
+
+    One rule covers EOL-only saves before and after the detach: a path is a
+    candidate only when ``_crlf_paths`` finds that the checkout policy in force
+    can write those bytes. Under the byte policy fetch installs, no policy can,
+    so a CRLF-only save after the detach is a local edit, never rewritten.
+    """
     candidates = _crlf_candidates(checkout, run)
     if not candidates:
         return {}, {}
+    producible = _crlf_paths(checkout, run, candidates)
+    if not producible:
+        return {}, {}
     blobs = committed_blobs(checkout, pin["commit"], run)
     files, paths = {}, {}
-    for rel in sorted(candidates.keys() & blobs.keys() & pin["files"].keys()):
+    for rel in sorted(producible & blobs.keys() & pin["files"].keys()):
         want = pin["files"][rel]
         if not isinstance(want, dict):
             continue

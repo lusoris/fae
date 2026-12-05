@@ -84,6 +84,11 @@ def bridge(code, timeout=DEFAULT_TIMEOUT):
 # The upstream tools' scene lookup shape: a refused or empty reply comes back
 # as the no-scene sentence followed by the bridge result text.
 NO_SCENE = "Could not get the scene filename from the editor.\n"
+
+
+def history_reply(scene: str, generation: str = "1", opened: str = "1", seq: str = "10") -> str:
+    """Return the fixed history query's reply: poller identity, open event, sequence and scene."""
+    return f"function:{generation}\ntable:1:{opened}\n{seq}\n{scene}"
 READ_SCENE = '''
     r = bridge("return getSceneFilename()", timeout=6.0)
     if not r["ok"] or not (r["result"] or "").strip():
@@ -625,9 +630,9 @@ class Positive(Fixture):
             """Record calls and model the version, marker, injection and verified selection."""
             with self.assertRaises(launch.LockBusy), launch.exclusive_lock(lock, 0):
                 self.fail("helper request ran outside the transaction")
-            if code == SCENE:
+            if code == launch.HISTORY_CODE:
                 calls.append("scene")
-                return {"ok": True, "result": scene}
+                return {"ok": True, "result": history_reply(scene)}
             if code.startswith("return (") and "__geMcpS.version" in code:
                 return {"ok": True, "result": str(state["version"])}
             if code.startswith("return ("):
@@ -649,7 +654,8 @@ class Positive(Fixture):
         bridge = launch.scene_bridge(mailbox, self.prefix, self.home, self.root)
         launch.patch_helpers(data, bridge)
         selection = sys.modules["ge_mcp.tools.nodes"].get_selection
-        call = launch.scene_data(selection, mailbox, bridge)
+        history = launch.SceneHistory(mailbox, self.appdata, self.prefix, self.home, self.root)
+        call = launch.scene_data(selection, mailbox, bridge, history.observe)
         for marker in (None, digest, "different"):
             with self.subTest(marker=marker):
                 state.update(marker=marker, version=13)
@@ -1057,8 +1063,7 @@ class Positive(Fixture):
         fake_fastmcp_mod, fake_types_mod = types.ModuleType("mcp.server.fastmcp"), types.ModuleType("mcp.types")
         runs: list[str] = []
         created: list[FakeServer] = []
-        check_live_bridge = self._check_live_bridge
-        check_dependency_lock = self._check_dependency_lock
+        check_live_bridge, check_dependency_lock = self._check_live_bridge, self._check_dependency_lock
         scene = str(self.root / "scenes" / "map.i3d")
         foreign = str(self.base / "foreign.i3d")
 
@@ -1076,9 +1081,11 @@ class Positive(Fixture):
                 tools_by_name = {name: fn for name, _, fn in self.calls}
                 bridge = sys.modules["ge_mcp.bridge"]
                 bridge.SCENE = scene
+                bridge.HISTORY = history_reply(scene)
                 self.test_out = asyncio.run(tools_by_name["get_selection"]())
                 self.shot = asyncio.run(tools_by_name["viewport_screenshot"]())
                 bridge.SCENE = foreign
+                bridge.HISTORY = history_reply(foreign)
                 self.foreign = asyncio.run(tools_by_name["get_selection"]())
                 check_live_bridge()
                 runs.append(transport)
@@ -1095,8 +1102,7 @@ class Positive(Fixture):
                 mock.patch.object(launch.Path, "home", return_value=self.home):
             self.assertEqual(launch.main(), 0)
         self.assertTrue(self.dependency_sync().is_file())
-        self.assertEqual(runs, ["stdio"])
-        self.assertEqual(len(created), 1)
+        self.assertEqual((runs, len(created)), (["stdio"], 1))
         self.assertIsNot(type(created[0]), StubMCP)
         self.assertTrue(issubclass(type(created[0]), StubMCP))
         self.assertEqual(created[0].test_out, "[OK]\npong")
@@ -1159,6 +1165,50 @@ class Positive(Fixture):
         state["scene"] = self.z_form(self.base / "foreign.i3d")
         self.assertEqual(built["get_events"](), launch.HISTORY_UNAVAILABLE)
         self.assertEqual(built["read_log"](), launch.HISTORY_UNAVAILABLE)
+
+    def _busy_history(self) -> tuple[dict, "launch.SceneHistory", Path]:
+        """History over a scriptable bridge whose reply is the state or a busy mailbox error."""
+        state = {"scene": self.z_form(self.root / "scenes" / "map.i3d"), "generation": "1", "seq": 10,
+                 "opened": 1, "busy": False}
+
+        def bridge(code, *, timeout):
+            """Answer the history query, or the launcher's busy mailbox error."""
+            if state["busy"]:
+                return {"ok": False, "result": launch.MAILBOX_BUSY}
+            payload = f"function:{state['generation']}\ntable:1:{state['opened']}\n{state['seq']}\n{state['scene']}"
+            return {"ok": True, "result": payload}
+
+        log = self.appdata / launch.HISTORY_LOG
+        log.write_bytes(b"old warning\n")
+        history = launch.SceneHistory(bridge, self.appdata, self.prefix, self.home, self.root)
+        self.assertIn("last 0 of 0", history.read_log(mode="tail"))
+        with log.open("ab") as handle:
+            handle.write(b"between warning\n")
+        return state, history, log
+
+    def test_busy_mailbox_keeps_the_verified_log_checkpoint(self) -> None:
+        """A busy scene query withholds one reply; the next free call still serves lines since the checkpoint."""
+        state, history, _ = self._busy_history()
+        state["busy"] = True
+        self.assertEqual(history.read_log(mode="tail"), launch.HISTORY_UNAVAILABLE)
+        state["busy"] = False
+        self.assertIn("between warning", history.read_log(mode="tail"))
+
+    def test_busy_mailbox_then_confirmed_scene_change_resets_the_checkpoint(self) -> None:
+        """A scene change seen after a busy reply starts a new checkpoint that hides the earlier lines."""
+        state, history, _ = self._busy_history()
+        state["busy"] = True
+        self.assertEqual(history.read_log(mode="tail"), launch.HISTORY_UNAVAILABLE)
+        state["busy"], state["scene"] = False, self.z_form(self.root / "scenes" / "other.i3d")
+        self.assertNotIn("between warning", history.read_log(mode="tail"))
+
+    def test_busy_mailbox_then_poller_change_resets_the_checkpoint(self) -> None:
+        """A poller restart seen after a busy reply starts a new checkpoint that hides the earlier lines."""
+        state, history, _ = self._busy_history()
+        state["busy"] = True
+        self.assertEqual(history.read_log(mode="tail"), launch.HISTORY_UNAVAILABLE)
+        state["busy"], state["generation"] = False, "2"
+        self.assertNotIn("between warning", history.read_log(mode="tail"))
 
     def test_scene_history_read_log_contends_with_events(self) -> None:
         """A stalled event read holds the scene history lock against the log path."""
@@ -2334,14 +2384,53 @@ class Negative(Fixture):
         scene = str(self.root / "scenes" / "map.i3d")
         for before, after in ((" ", " "), ("", ""), (scene, " "), (scene, ""), (scene, scene)):
             with self.subTest(before=before, after=after):
-                replies = [{"ok": True, "result": result} for result in (before, after)]
+                replies = [{"ok": True, "result": history_reply(result)} for result in (before, after)]
                 editor = mock.Mock(side_effect=replies)
                 mailbox = launch.mailbox_bridge(editor, self.appdata / launch.MAILBOX_LOCK, 0)
                 bridge = launch.scene_bridge(mailbox, self.prefix, self.home, self.root)
                 tool = mock.Mock(return_value="selection")
-                served = launch.scene_data(tool, mailbox, bridge)
+                history = launch.SceneHistory(mailbox, self.appdata, self.prefix, self.home, self.root)
+                served = launch.scene_data(tool, mailbox, bridge, history.observe)
                 self.assertEqual(served(), "selection" if before == after == scene else launch.SCENE_UNVERIFIED)
                 self.assertEqual(tool.call_count, int(before == scene))
+
+    def _serve_scene_data(self, observed: list[str]) -> tuple[str, mock.Mock]:
+        """Run one live read against scripted history replies; return the result and the tool spy."""
+        editor = mock.Mock(side_effect=[{"ok": True, "result": reply} for reply in observed])
+        mailbox = launch.mailbox_bridge(editor, self.appdata / launch.MAILBOX_LOCK, 0)
+        bridge = launch.scene_bridge(mailbox, self.prefix, self.home, self.root)
+        tool = mock.Mock(return_value="selection")
+        history = launch.SceneHistory(mailbox, self.appdata, self.prefix, self.home, self.root)
+        return launch.scene_data(tool, mailbox, bridge, history.observe)(), tool
+
+    def test_scene_reopened_during_a_live_read_is_refused(self) -> None:
+        """A scene switched away and back (A, B, A) shares one path but not one session."""
+        scene = str(self.root / "scenes" / "map.i3d")
+        cases = {
+            "same session": (history_reply(scene, "1", "1", "10"), history_reply(scene, "1", "1", "11"), True),
+            "reopened": (history_reply(scene, "1", "1", "10"), history_reply(scene, "1", "2", "12"), False),
+            "aged-out open, same poller": (history_reply(scene, "1", "1", "10"),
+                                           history_reply(scene, "1", "0", "30"), True),
+            "poller recreated": (history_reply(scene, "1", "1", "10"), history_reply(scene, "2", "1", "10"), False),
+            "sequence went backwards": (history_reply(scene, "1", "1", "10"),
+                                        history_reply(scene, "1", "1", "9"), False),
+        }
+        for label, (before, after, allowed) in cases.items():
+            with self.subTest(case=label):
+                result, tool = self._serve_scene_data([before, after])
+                self.assertEqual(result, "selection" if allowed else launch.SCENE_UNVERIFIED)
+                self.assertEqual(tool.call_count, 1)
+
+    def test_live_read_observation_leaves_history_checkpoints_alone(self) -> None:
+        """The live-read observation never moves the event or log checkpoint."""
+        scene = str(self.root / "scenes" / "map.i3d")
+        result, _ = self._serve_scene_data([history_reply(scene), history_reply(scene)])
+        self.assertEqual(result, "selection")
+        editor = mock.Mock(return_value={"ok": True, "result": history_reply(scene)})
+        history = launch.SceneHistory(editor, self.appdata, self.prefix, self.home, self.root)
+        before = dict(vars(history))
+        self.assertIsNotNone(history.observe(editor))
+        self.assertEqual(vars(history), before)
 
     def test_windows_drive_path_refuses_a_trailing_newline(self) -> None:
         """A drive path ending in a newline cannot be resolved as the earlier prefix."""
@@ -2360,15 +2449,17 @@ class Negative(Fixture):
                 self.fail("editor request ran outside the transaction")
             calls.append(code)
             self.assertGreater(timeout, 0)
-            if code == SCENE:
-                return {"ok": True, "result": str(next(observed))}
+            if code == launch.HISTORY_CODE:
+                return {"ok": True, "result": history_reply(str(next(observed)))}
             return result
 
         mailbox = launch.mailbox_bridge(editor, lock, 0)
         bridge = launch.scene_bridge(mailbox, self.prefix, self.home, self.root)
-        checked = launch.scene_data(lambda: bridge("read", timeout=1), mailbox, bridge)
+        history = launch.SceneHistory(mailbox, self.appdata, self.prefix, self.home, self.root)
+        checked = launch.scene_data(lambda: bridge("read", timeout=1), mailbox, bridge, history.observe)
         self.assertEqual(checked(), result if allowed else launch.SCENE_UNVERIFIED)
-        want = [SCENE, "read", SCENE] if first.is_relative_to(self.root) else [SCENE]
+        want = ([launch.HISTORY_CODE, "read", launch.HISTORY_CODE] if first.is_relative_to(self.root)
+                else [launch.HISTORY_CODE])
         self.assertEqual(calls, want)
         with launch.exclusive_lock(lock, 0):
             self.assertTrue(lock.is_file())
@@ -3367,8 +3458,17 @@ class Boundary(Fixture):
         scene = self.root / "scenes" / "map.i3d"
         alias = scene.with_name("alias.i3d")
         scene.write_bytes(b"<normal/>")
-        alias.symlink_to(scene.with_name("map.i3d "))
-        for raw in (" " + self.z_form(scene), self.z_form(scene) + " ", self.z_form(alias)):
+        padded = scene.with_name("map.i3d ")
+        padded.write_bytes(b"<normal/>")
+        alias.symlink_to(padded)
+        plain = scene.with_name("plain.i3d")
+        plain.symlink_to(scene.with_name("map.txt"))
+        scene.with_name("map.txt").write_bytes(b"<normal/>")
+        # Both link targets exist, so strict resolution succeeds and the refusal comes from the
+        # resolved name: "map.i3d " ends in whitespace, and "map.txt" has no .i3d suffix.
+        self.assertEqual(alias.resolve(strict=True), padded)
+        self.assertEqual(plain.resolve(strict=True).suffix, ".txt")
+        for raw in (" " + self.z_form(scene), self.z_form(scene) + " ", self.z_form(alias), self.z_form(plain)):
             with self.subTest(raw=raw):
                 self.stub().SCENE = raw
                 self.assertEqual(tools["i3d_query"](".//Shape"), NO_SCENE + launch.OUTSIDE)
@@ -3444,9 +3544,11 @@ class Boundary(Fixture):
         sleeps = []
         wrapped = launch.mailbox_bridge(self.stub().bridge, lock, 0, consume_s=consume_s,
                                         sleep=sleeps.append, clock=lambda: 0.0)
-        with mock.patch.object(os.path, "lexists", wraps=os.path.lexists) as exists:
+        with mock.patch.object(launch, "_mailbox_entry", wraps=launch._mailbox_entry) as entry:
             self.assertFalse(wrapped("return 1")["ok"])
-        self.assertLessEqual(exists.call_count, math.ceil(consume_s / launch.LOCK_POLL_S) + 1)
+        checks = entry.call_args_list.count(mock.call(request))
+        self.assertGreater(checks, 0)
+        self.assertLessEqual(checks, math.ceil(consume_s / launch.LOCK_POLL_S) + 1)
         self.assertLessEqual(len(sleeps), math.ceil(consume_s / launch.LOCK_POLL_S) + 1)
         self.assertEqual(self.stub().CALLS, [])
 
@@ -3456,6 +3558,55 @@ class Boundary(Fixture):
         self.assertEqual(launch.host_path("~\\repo\\mods", self.prefix, self.home), self.root / "mods")
         self.assertIsNone(launch.host_path("   ", self.prefix, self.home))
         self.assertEqual(launch.host_path("C:/users", self.prefix, self.home), self.prefix / "drive_c" / "users")
+
+    def _native_windows_unc(self, mapping: dict[str, pathlib.Path]):
+        """Simulate native Windows: os.name is nt and each UNC text maps to a real local file."""
+        real_path = pathlib.Path
+        seen = []
+
+        def path(text, *parts):
+            """Return the mapped file for a UNC text and a plain Path for anything else."""
+            if text in mapping:
+                seen.append(text)
+                return mapping[text]
+            return real_path(text, *parts)
+
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(launch.os, "name", "nt"))
+        stack.enter_context(mock.patch.object(launch, "Path", path))
+        return stack, seen
+
+    def test_scene_path_accepts_a_native_windows_unc_path_inside_the_checkout(self) -> None:
+        """An absolute UNC scene path on native Windows passes through resolution, type and identity checks."""
+        unc = "\\\\server\\share\\fae\\maps\\map.i3d"
+        scene = self.root / "scenes" / "map.i3d"
+        scene.write_bytes(b"<normal/>")
+        stack, seen = self._native_windows_unc({unc: scene})
+        with stack:
+            self.assertEqual(launch._scene_path(unc, None, self.home, self.root), str(scene.resolve()))
+        self.assertEqual(seen, [unc])
+        self.assertIsNone(launch._scene_path(unc, None, self.home, self.root))
+
+    def test_scene_path_refuses_a_native_windows_unc_path_outside_the_checkout(self) -> None:
+        """A UNC path that resolves outside the checkout is refused by the identity check, not by its form."""
+        unc = "\\\\server\\share\\elsewhere\\map.i3d"
+        outside = self.base / "outside.i3d"
+        outside.write_bytes(b"<normal/>")
+        stack, seen = self._native_windows_unc({unc: outside})
+        with stack:
+            self.assertIsNone(launch._scene_path(unc, None, self.home, self.root))
+        self.assertEqual(seen, [unc])
+
+    def test_host_path_refuses_malformed_unc_paths(self) -> None:
+        """A UNC path without server or share, or in the device namespace, is never a host path."""
+        stack, seen = self._native_windows_unc({})
+        with stack:
+            for text in ("\\\\server", "\\\\server\\", "\\\\\\share\\x.i3d", "\\\\?\\C:\\x.i3d",
+                         "\\\\.\\pipe\\x", "\\\\server\\sh*are\\x.i3d", "\\\\\\\\server\\share\\x.i3d"):
+                with self.subTest(text=text):
+                    self.assertIsNone(launch.host_path(text, None, self.home))
+            self.assertEqual(launch.host_path("\\\\server\\share", None, self.home), pathlib.Path("\\\\server\\share"))
+        self.assertEqual(seen, [])
 
     def test_screenshot_lock_refuses_a_folder(self) -> None:
         """A folder in place of the screenshot lock file is an error text, never a screenshot."""

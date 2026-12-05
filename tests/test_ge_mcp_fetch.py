@@ -170,6 +170,8 @@ DIAGNOSTIC_VALUES = {
     "editor.py": {
         "_home_refusal": ("error",),  # Fixed home rule and an optional numeric wait.
         "_open_regular": ("name", "pinlib.error_kind(exc)"),  # LOG_NAME or VDF_NAME.
+        "_prepare_unit": ("UNIT",),
+        "_start_command": ("args.wait",),
         "_wait_seconds": ("WAIT_TYPE_ERROR",),
         "appdata_from_env": ("exc.diagnostic",),  # Checked launcher AppData refusal.
         "armed_lines": ("MAX_CHUNKS * CHUNK",),
@@ -181,6 +183,7 @@ DIAGNOSTIC_VALUES = {
         "main": ("_command_failure(exc, args.command)", "exc.diagnostic()"),  # Checked failure or SIGTERM outcome.
         "proton_path": ("PROTON_NOT_FOUND", "ignored"),
         "query_budget": ("preparation_wait",),
+        "require_systemd": ("rc", "MIN_SYSTEMD"),  # Numeric exit status and the fixed minimum version.
         "stop_unit": ("rc", "UNIT"),
         "systemctl": ("fetch.command_label(argv)",),  # Fixed program/subcommand labels.
         "unit_argv": ("key",),  # Literal host-path field name.
@@ -540,6 +543,72 @@ class Positive(Fixture):
         self.assertEqual(run.calls[2 + len(FILES)][0][-1], COMMIT)
         attributes = self.checkout / ".git" / "info" / "attributes"
         self.assertEqual(attributes.read_bytes(), fetch.BYTE_POLICY_BLOCK)
+
+    def test_fresh_fetch_retires_a_stale_repair_journal_under_the_cache_lock(self) -> None:
+        """A journal left for an earlier commit is gone once the verified replacement checkout is published."""
+        clone_into = self.root / "seed"
+        self.checkout.rename(clone_into)
+        journal = self.checkout.parent / fetch.REPAIR_JOURNAL
+        journal.write_bytes(b'{"LICENSE": "' + b"a" * 40 + b'"}\n')
+        held = []
+
+        def clone(argv):
+            """Stand in for git clone; the journal must still wait."""
+            held.append(journal.is_file())
+            target = pathlib.Path(argv[-1])
+            target.rmdir()
+            clone_into.rename(target)
+            return (0, "", "")
+
+        real_rename = os.rename
+
+        def rename(source, target):
+            """Record whether the cache lock is held and the journal is already gone at publication."""
+            if pathlib.Path(target) == self.checkout:
+                try:
+                    with probe.launch.exclusive_lock(self.checkout.parent / probe.launch.SYNC_LOCK, 0):
+                        held.append(False)
+                except probe.launch.LockBusy:
+                    held.append(True)
+                held.append(journal.is_file())
+            real_rename(source, target)
+
+        with mock.patch.object(fetch.os, "rename", rename):
+            fetch.cmd_fetch(self.root, self.runner(extra={("git", "clone"): clone}))
+        self.assertEqual(held, [True, True, False])
+        self.assertFalse(journal.exists())
+        self.assertTrue(self.checkout.is_dir())
+
+    def test_failed_fresh_clone_keeps_the_journal_and_publishes_nothing(self) -> None:
+        """A clone that fails verification retires nothing: the journal stays for the next attempt."""
+        clone_into = self.root / "seed"
+        self.checkout.rename(clone_into)
+        journal = self.checkout.parent / fetch.REPAIR_JOURNAL
+        journal.write_bytes(b'{"LICENSE": "' + b"a" * 40 + b'"}\n')
+
+        def clone(argv):
+            """Fill the clone target, then let verification see another HEAD."""
+            target = pathlib.Path(argv[-1])
+            target.rmdir()
+            clone_into.rename(target)
+            return (0, "", "")
+
+        run = self.runner(head="f" * 40, extra={("git", "clone"): clone})
+        with self.assertRaisesRegex(fetch.FetchError, "checkout HEAD differs from the pinned commit"):
+            fetch.cmd_fetch(self.root, run)
+        self.assertTrue(journal.is_file())
+        self.assertFalse(self.checkout.exists())
+
+    def test_resuming_an_existing_checkout_keeps_its_journal_until_repaired(self) -> None:
+        """An existing checkout never loses its journal to the fresh-clone path; a mismatching journal is refused in place."""
+        journal = self.checkout.parent / fetch.REPAIR_JOURNAL
+        journal.write_bytes(b'{"LICENSE": "' + b"a" * 40 + b'"}\n')
+        fetch.venv_dir(self.root).mkdir(parents=True)
+        run = self.runner()
+        with self.assertRaisesRegex(fetch.FetchError, "checkout repair journal does not match the current committed blobs"):
+            fetch.cmd_fetch(self.root, run)
+        self.assertTrue(journal.is_file())
+        self.assertNotIn("git clone --no-checkout", run.heads())
 
     def test_cmd_fetch_existing_checkout_and_venv(self) -> None:
         """An existing checkout that is its own repository is fetched, not cloned, and a complete venv is synced."""
@@ -1114,7 +1183,7 @@ class Negative(Fixture):
     def test_pin_read_error_omits_filename_and_strerror(self) -> None:
         """A pin read error names the rule, class and errno without exception arguments."""
         failure = PermissionError(errno.EACCES, "planted error text", str(self.pin_file))
-        with mock.patch.object(pinlib.os, "open", side_effect=failure), self.assertRaises(pinlib.PinError) as caught:
+        with mock.patch.object(pinlib, "open_regular", side_effect=failure), self.assertRaises(pinlib.PinError) as caught:
             pinlib.load_pin(self.pin_file)
         self.assertEqual(str(caught.exception), "cannot read pin.json as a regular file: PermissionError (EACCES)")
 
@@ -2322,8 +2391,24 @@ class LineEndings(unittest.TestCase):
         self.assertEqual(unrelated.read_bytes(), edited)
         self.assertEqual(path.read_bytes(), pinned)
 
-    def test_post_checkout_conversion_repairs_only_named_path(self) -> None:
-        """Restore a verified EOL-only save even when the pinned hash uses uppercase hex."""
+    def test_post_checkout_eol_only_save_is_refused_under_the_byte_policy(self) -> None:
+        """A CRLF-only save after the detach follows the pre-detach rule: no policy can write it, so it is refused untouched."""
+        fetch.cmd_fetch(self.root, self.runner)
+        checkout = fetch.checkout_dir(self.root)
+        path = checkout / "LICENSE"
+        pinned = path.read_bytes()
+        edited = pinned.replace(b"\n", b"\r\n")
+        run = self._post_checkout_write(path, edited)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(fetch.main(["fetch"], root=self.root, run=run), 2)
+        self.assertEqual(err.getvalue(),
+                         f"ge-mcp fetch: checkout differs from the pin: LICENSE: size {len(edited)} != pinned {len(pinned)}\n")
+        self.assertEqual(path.read_bytes(), edited)
+        self.assertFalse(any(call.args[0][1] == "checkout-index" for call in run.call_args_list))
+        self.assertFalse((checkout.parent / fetch.REPAIR_JOURNAL).exists())
+
+    def test_post_checkout_conversion_is_named_only_when_the_policy_can_produce_it(self) -> None:
+        """The same EOL-only bytes are a conversion when the checkout policy writes CRLF and an edit when it cannot, even with uppercase pin hex."""
         pin_path = self.root / "tools/ge_mcp/pin.json"
         pin = fetch.read_pin(self.root)
         digest = pin["files"]["LICENSE"]["sha256"]
@@ -2333,13 +2418,19 @@ class LineEndings(unittest.TestCase):
         checkout = fetch.checkout_dir(self.root)
         path = checkout / "LICENSE"
         pinned = path.read_bytes()
-        run = self._post_checkout_write(path, pinned.replace(b"\n", b"\r\n"))
-        with contextlib.redirect_stderr(io.StringIO()) as err:
-            fetch.cmd_fetch(self.root, run)
-        repairs = [call.args[0][2:] for call in run.call_args_list if call.args[0][1] == "checkout-index"]
-        self.assertEqual(repairs, [["--force", "--ignore-skip-worktree-bits", "--", "LICENSE"]])
-        notices = [line for line in err.getvalue().splitlines() if "restored pinned line endings" in line]
-        self.assertEqual(notices, ["ge-mcp fetch: restored pinned line endings (files: 1)"])
+        blob = self.git(["rev-parse", "HEAD:LICENSE"], checkout).strip()
+        attributes = checkout / ".git" / "info" / "attributes"
+        managed = attributes.read_bytes()
+        path.write_bytes(pinned.replace(b"\n", b"\r\n"))
+        with self.assertRaises(fetch.FetchError) as refused:
+            fetch.verify(checkout, pin, self.runner, find_conversions=True)
+        self.assertIs(type(refused.exception), fetch.FetchError)
+        attributes.write_bytes(b"LICENSE text eol=crlf\n")
+        with self.assertRaises(fetch.CheckoutConversions) as named:
+            fetch.verify(checkout, pin, self.runner, find_conversions=True)
+        self.assertEqual(named.exception.paths, {"LICENSE": blob})
+        attributes.write_bytes(managed)
+        fetch.rematerialize(checkout, "HEAD", self.runner, {"LICENSE": blob})
         self.assertEqual(path.read_bytes(), pinned)
         fetch.cmd_check(self.root, self.runner)
 

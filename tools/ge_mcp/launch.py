@@ -98,6 +98,9 @@ STEAM_ID = re.compile(STEAM_ID64.pattern + r"|(?<![A-Za-z0-9])STEAM_[0-5]:[01]:\
 # it is identifiable, so mask replaces the digits and keeps userdata + separator.
 STEAM_USERDATA = re.compile(r"(?<![A-Za-z0-9_])(userdata[\\/]+)\d{1,10}(?![0-9])", re.IGNORECASE)
 DRIVE = re.compile(r"([A-Za-z]):[\\/]([^\r\n]*)")
+# An absolute UNC path: \\server\share[\rest]. The server may not start with "." or "?",
+# which keeps the \\?\ and \\.\ device namespaces out; neither it nor the share is empty.
+UNC = re.compile(r'\\\\[^\\/:*?"<>|\r\n.][^\\/:*?"<>|\r\n]*\\[^\\/:*?"<>|\r\n]+(?:\\[^\r\n]*)?')
 HOME_START = re.compile(r"(?=((?:(?<![A-Za-z0-9_])[A-Za-z]:)?(?:\\\\|[\\/])))")
 HOME_POSIX_SEPARATOR = re.compile(r"/+")
 HOME_WINDOWS_SEPARATOR = re.compile(r"[\\/]+")
@@ -1003,7 +1006,13 @@ def _drive_path(letter: str, rest: str, prefix: Path | None, text: str, resolve:
 
 
 def host_path(raw: str, prefix: Path | None, home: Path, *, resolve_drive: bool = True) -> Path | None:
-    """Convert an editor- or client-given path to a host path; None when it cannot be placed."""
+    """Convert an editor- or client-given path to a host path; None when it cannot be placed.
+
+    On native Windows an absolute UNC path (``\\\\server\\share\\...``) is a host path as
+    given; callers still apply strict resolution, the file type and the checkout
+    identity check to it. Elsewhere a UNC path, and on Windows a malformed one
+    (no share, device namespace), is None.
+    """
     text = raw.strip(" \t")
     if not text:
         return None
@@ -1014,6 +1023,8 @@ def host_path(raw: str, prefix: Path | None, home: Path, *, resolve_drive: bool 
     drive = DRIVE.fullmatch(text)
     if drive:
         return _drive_path(drive.group(1), drive.group(2), prefix, text, resolve_drive)
+    if os.name == "nt" and UNC.fullmatch(text):
+        return Path(text)
     if text.startswith("/"):
         return Path(text)
     return None
@@ -1084,21 +1095,31 @@ def scene_bridge(original: Callable, prefix: Path | None, home: Path, root: Path
     return bridge
 
 
-def scene_data(tool: Callable, mailbox: Mailbox, bridge: Callable) -> Callable:
-    """Serve live scene data only between matching ownership queries under one mailbox lock."""
+def scene_data(tool: Callable, mailbox: Mailbox, bridge: Callable, observe: Callable) -> Callable:
+    """Serve live scene data only inside one verified scene session under one mailbox lock.
+
+    ``observe(bridge)`` is the history observation (``SceneHistory.observe``): the
+    verified scene path together with the poller identity, its open-event
+    sequence and the event sequence. Both sides of the tool call must show the
+    same session (``_same_history``), so a scene that is switched to another
+    scene and back during the call is refused even though both path checks
+    read the same file. An open event that has aged out of the event window
+    cannot hide a change: the poller identity is recreated on each arm and the
+    event sequence never goes backwards inside one session, so a new poller, a
+    new open event or a smaller sequence still fails the comparison.
+    """
 
     @functools.wraps(tool)
     def checked(*args, **kwargs):
-        """Check the verified scene on both sides of the tool call."""
+        """Check the verified scene session on both sides of the tool call."""
         with mailbox.hold() as error:
             if error is not None:
                 return _local_reply(emit.Message.SCENE_UNVERIFIED)
-            before = bridge(SCENE_CODE, timeout=HISTORY_TIMEOUT)
-            if not before["ok"] or not before["result"].strip():
+            before = observe(bridge)
+            if before is None:
                 return _local_reply(emit.Message.SCENE_UNVERIFIED)
             data = tool(*args, **kwargs)
-            after = bridge(SCENE_CODE, timeout=HISTORY_TIMEOUT)
-            if after != before:
+            if not _same_history(before, observe(bridge)):
                 return _local_reply(emit.Message.SCENE_UNVERIFIED)
             return data
 
@@ -1341,6 +1362,10 @@ class SceneHistory:
             return None
         return (update + "\n" + hooks, scene, int(sequence))
 
+    def observe(self, bridge: Callable) -> tuple[str, str, int] | None:
+        """Read the verified session observation without touching any checkpoint."""
+        return self._observe(bridge)
+
     def _checkpoint_log(self, handle: BinaryIO, info: os.stat_result) -> None:
         """Record the end of the current file, with a suffix to detect truncation or replacement."""
         self.log_start = info.st_size
@@ -1350,17 +1375,23 @@ class SceneHistory:
         self.cursor = None
 
     def _observe_session(self, bridge: Callable) -> tuple[str, str, int] | None:
-        """Keep the original checkpoint until the editor changes scene, poller or event sequence."""
+        """Keep the original checkpoint until a confirmed scene, poller or event sequence change.
+
+        An unreadable observation (busy mailbox, unarmed poller) is withheld
+        without discarding the last verified checkpoint; a later observation
+        either shows continuity or a confirmed change, which resets it.
+        """
         observed = self._observe(bridge)
+        if observed is None:
+            return None
         if not _same_history(self.session, observed):
             self.session = observed
             self.log_key = None
-            if observed is not None:
-                try:
-                    with _open_regular(self.path) as handle:
-                        self._checkpoint_log(handle, os.fstat(handle.fileno()))
-                except OSError:
-                    pass  # The log stays withheld until a regular file can be checkpointed.
+            try:
+                with _open_regular(self.path) as handle:
+                    self._checkpoint_log(handle, os.fstat(handle.fileno()))
+            except OSError:
+                pass  # The log stays withheld until a regular file can be checkpointed.
         return observed
 
     def events(self, read: Callable, limit: int, since: int) -> str:
@@ -1785,10 +1816,10 @@ def _server_tools(
     hooked = scene_bridge(shot_bridge(serialized, appdata, prefix), prefix, home, ROOT)
     patch_bridges(original, lambda _original: hooked)
     patch_helpers(helpers, hooked)
-    for name in LIVE_SCENE_TOOLS:
-        tools[name] = scene_data(tools[name], serialized, hooked)
     history = SceneHistory(serialized, appdata, prefix, home, ROOT,
                            log_bridge=functools.partial(serialized, busy_s=LOG_BUSY_S))
+    for name in LIVE_SCENE_TOOLS:
+        tools[name] = scene_data(tools[name], serialized, hooked, history.observe)
     built = build(tools, prefix, home, ROOT, shot_lock=appdata / SHOT_LOCK, home_re=home_re,
                   history=history, shutdown=shutdown)
     return built, mailbox | {"read_log"}

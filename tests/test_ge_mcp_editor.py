@@ -111,11 +111,11 @@ def _release_fifo_threads(path: pathlib.Path, threads: list[threading.Thread], t
 
 
 def write_files(base: pathlib.Path, files: dict) -> None:
-    """Write each relative path in ``files`` under ``base`` with its text."""
+    """Write each relative path in ``files`` under ``base`` as UTF-8 bytes, so no host rewrites line endings."""
     for rel, body in files.items():
         path = base / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(body, encoding="utf-8")
+        path.write_bytes(body.encode("utf-8"))
 
 
 def make_pin(checkout: pathlib.Path, files: dict) -> dict:
@@ -142,8 +142,9 @@ def vdf(paths) -> str:
 
 
 def failed_start_calls() -> list[tuple[list[str], float]]:
-    """Return the unit calls of a start that never arms: check, start, one poll, check, stop, check."""
+    """Return the unit calls of a start that never arms: version, check, start, one poll, check, stop, check."""
     return [
+        (["systemctl", "--version"], 2.0),
         (["systemctl", "--user", "is-active"], 2.0),
         (["systemd-run", "--user", "--quiet"], 2.0),
         (["systemctl", "--user", "is-active"], 1.0),
@@ -167,11 +168,14 @@ class Units:
         self.active, self.stop_works, self.run_rc = active, stop_works, run_rc
         self.no_bus, self.stop_rc = no_bus, stop_rc
         self.run_rc_kills = False
+        self.systemd = 262
         self.calls: list[tuple[list[str], float]] = []
 
     def __call__(self, argv, cwd, timeout):
-        """Record the call and answer is-active, stop or systemd-run; anything else is rc 99."""
+        """Record the call and answer --version, is-active, stop or systemd-run; anything else is rc 99."""
         self.calls.append((list(argv), timeout))
+        if argv == ["systemctl", "--version"]:
+            return (0, f"systemd {self.systemd} ({self.systemd}.1-1-arch)\n+PAM +AUDIT\n", "")
         if self.no_bus and argv[0] == "systemctl":
             return (1, "", NO_BUS)
         if argv[:3] == ["systemctl", "--user", "is-active"]:
@@ -493,6 +497,28 @@ class Install(Fixture):
         self.install()
         self.assertFalse((scripts / "ge_mcp_poller.lua").is_symlink())
 
+    def test_linked_scripts_folder_is_refused_before_any_write(self) -> None:
+        """A scripts link to another folder is refused; nothing lands at the link target."""
+        other = self.base / "other-editor-scripts"
+        other.mkdir()
+        self.symlink(self.appdata / "scripts", other)
+        rc, report = self.main(["install"])
+        self.assertEqual((rc, report["ok"]), (1, False))
+        self.assertIn("link or not a folder", report["error"])
+        self.assertEqual(list(other.iterdir()), [])
+
+    def test_scripts_file_is_refused_and_a_plain_folder_installs(self) -> None:
+        """A non-directory at scripts is refused; a missing or plain scripts folder installs both scripts."""
+        scripts = self.appdata / "scripts"
+        scripts.write_bytes(b"not a folder")
+        rc, report = self.main(["install"])
+        self.assertEqual((rc, report["ok"]), (1, False))
+        self.assertEqual(scripts.read_bytes(), b"not a folder")
+        scripts.unlink()
+        self.assertEqual(self.main(["install"])[0], 0)
+        self.assertEqual(self.main(["install"])[0], 0)
+        self.assertEqual(editor.installed_state(self.appdata, self.pin), editor.INSTALLED)
+
     def test_copy_ignores_symlink_at_fixed_temp_name(self) -> None:
         """A symlink at <target>.fae-tmp leaves its outside target untouched while _copy writes target."""
         outside = self.base / "outside.lua"
@@ -750,7 +776,7 @@ class Start(Fixture):
         self.assertFalse([word for word in argv if "PLANTED" in word or "FAE_GE_APPDATA" in word or "--setenv" in word])
         self.assertEqual(
             [timeout for _, timeout in run.calls],
-            [10.0, 10.0, 8, 6, 6],
+            [10.0, 10.0, 10.0, 8, 6, 6],
         )
 
     def test_unit_argv_keeps_dollar_signs_literal(self) -> None:
@@ -854,9 +880,10 @@ class Start(Fixture):
         run = Units(active=True)
         rc, _ = self.start(run, Sleeper(self.log, NEW_ARMED), "--restart")
         self.assertEqual(rc, 0)
-        self.assertEqual(run.heads(), ["systemctl --user is-active", "systemctl --user stop",
-                                       "systemctl --user is-active", "systemd-run --user --quiet",
-                                       "systemctl --user is-active", "systemctl --user is-active"])
+        self.assertEqual(run.heads(), ["systemctl --version", "systemctl --user is-active",
+                                       "systemctl --user stop", "systemctl --user is-active",
+                                       "systemd-run --user --quiet", "systemctl --user is-active",
+                                       "systemctl --user is-active"])
 
     def test_late_initial_state_leaves_running_editor_and_log_untouched(self) -> None:
         """A late active reply cannot spend an expired restart budget on stopping or rotating."""
@@ -869,7 +896,7 @@ class Start(Fixture):
         def late_reply(argv, cwd, timeout):
             """Return the initial state one second past the deadline."""
             result = run(argv, cwd, timeout)
-            if len(run.calls) == 1:
+            if len(run.calls) == 2:
                 sleeper.now = 3.0
             return result
 
@@ -878,8 +905,8 @@ class Start(Fixture):
                                run=late_reply, sleep=sleeper)
         self.assertEqual(result, (1, {"ok": False, "error":
                                      "editor start preparation timed out after 2 s; pass a longer --wait"}))
-        self.assertEqual(run.heads(), ["systemctl --user is-active"])
-        self.assertEqual([timeout for _, timeout in run.calls], [2.0])
+        self.assertEqual(run.heads(), ["systemctl --version", "systemctl --user is-active"])
+        self.assertEqual([timeout for _, timeout in run.calls], [2.0, 2.0])
         self.assertTrue(run.active)
         rotate.assert_not_called()
         self.assertEqual(self.log.read_bytes(), original_log)
@@ -894,17 +921,18 @@ class Start(Fixture):
         def slow_reply(argv, cwd, timeout):
             """Spend most of the start budget on the initial active reply."""
             result = run(argv, cwd, timeout)
-            if len(run.calls) == 1:
+            if len(run.calls) == 2:
                 sleeper.now = 1.75
             return result
 
         rc, report = self.main(["start", "--restart", "--scene", str(self.scene), "--wait", "2"],
                                run=slow_reply, sleep=sleeper)
         self.assertEqual((rc, report["armed"]), (0, NEW_ARMED))
-        self.assertEqual(run.heads(), ["systemctl --user is-active", "systemctl --user stop",
-                                       "systemctl --user is-active", "systemd-run --user --quiet",
-                                       "systemctl --user is-active", "systemctl --user is-active"])
-        self.assertEqual([timeout for _, timeout in run.calls], [2.0, 0.25, 0.25, 0.25, 0.125, 0.125])
+        self.assertEqual(run.heads(), ["systemctl --version", "systemctl --user is-active",
+                                       "systemctl --user stop", "systemctl --user is-active",
+                                       "systemd-run --user --quiet", "systemctl --user is-active",
+                                       "systemctl --user is-active"])
+        self.assertEqual([timeout for _, timeout in run.calls], [2.0, 2.0, 0.25, 0.25, 0.25, 0.125, 0.125])
 
     def test_late_restart_confirmation_leaves_log_untouched(self) -> None:
         """Do not rotate the log when the restart stop confirmation consumed the budget."""
@@ -917,7 +945,7 @@ class Start(Fixture):
         def late_confirmation(argv, cwd, timeout):
             """Return the stop verification at the deadline."""
             result = run(argv, cwd, timeout)
-            if len(run.calls) == 3:
+            if len(run.calls) == 4:
                 sleeper.now = 2.0
             return result
 
@@ -926,8 +954,8 @@ class Start(Fixture):
                                run=late_confirmation, sleep=sleeper)
         self.assertEqual(result, (1, {"ok": False, "error":
                                      "editor start preparation timed out after 2 s; pass a longer --wait"}))
-        self.assertEqual(run.heads(), ["systemctl --user is-active", "systemctl --user stop",
-                                       "systemctl --user is-active"])
+        self.assertEqual(run.heads(), ["systemctl --version", "systemctl --user is-active",
+                                       "systemctl --user stop", "systemctl --user is-active"])
         rotate.assert_not_called()
         self.assertEqual(self.log.read_bytes(), original_log)
 
@@ -1060,21 +1088,43 @@ class Wait(Fixture):
         sleeper = Sleeper()
         with self.assertRaisesRegex(editor.EditorError, "within 10 s"):
             self.wait(10, sleeper)
-        self.assertEqual((sleeper.calls, sum(sleeper.slept)), (10 // editor.POLL_S, 10))
+        self.assertEqual((sleeper.calls, sum(sleeper.slept)), (10 // editor.POLL_S, 10 - editor.POLL_S / 2))
 
     def test_deadline_not_a_multiple_of_the_poll(self) -> None:
-        """A wait that is no multiple of POLL_S sleeps the remainder last and never past the deadline."""
+        """A wait that is no multiple of POLL_S sleeps half the remainder last and never past the deadline."""
         editor.rotate_log(self.appdata)
         sleeper = Sleeper()
         with self.assertRaisesRegex(editor.EditorError, "within 5 s"):
             self.wait(5, sleeper)
-        self.assertEqual(sleeper.slept, [editor.POLL_S, editor.POLL_S, 5 - 2 * editor.POLL_S])
+        self.assertEqual(sleeper.slept, [editor.POLL_S, editor.POLL_S, (5 - 2 * editor.POLL_S) / 2])
 
-    def test_line_at_the_deadline_is_too_late(self) -> None:
-        """An armed line that lands at the deadline cannot start another scan."""
+    def test_line_armed_in_the_last_sleep_is_found_by_the_final_scan(self) -> None:
+        """--wait 4 with an arm at 2.5 s: the last sleep stops half-way, so a final scan finds the record."""
         editor.rotate_log(self.appdata)
-        with self.assertRaisesRegex(editor.EditorError, r"within 4 s\Z"):
-            self.wait(4, Sleeper(self.log, NEW_ARMED, at=4 // editor.POLL_S))
+        sleeper = Sleeper(self.log, NEW_ARMED, at=2)
+        self.assertEqual(self.wait(4, sleeper), NEW_ARMED)
+        self.assertEqual(sleeper.slept, [editor.POLL_S, editor.POLL_S / 2])
+        self.assertLess(sleeper.clock(), 4)
+
+    def test_line_after_the_final_scan_is_too_late(self) -> None:
+        """A record that lands after the final scan, at the deadline, cannot be verified and is refused."""
+        editor.rotate_log(self.appdata)
+        sleeper = Sleeper()
+        real_read = editor.armed_lines
+        scans: list[float] = []
+
+        def read_then_publish(log: pathlib.Path) -> list[str]:
+            """Scan, then publish the record once the final scan is done."""
+            found = real_read(log)
+            scans.append(sleeper.clock())
+            if sleeper.clock() >= 3:
+                self.log.write_text(NEW_ARMED + "\n", encoding="utf-8")
+            return found
+
+        with mock.patch.object(editor, "armed_lines", side_effect=read_then_publish):
+            with self.assertRaisesRegex(editor.EditorError, r"within 4 s\Z"):
+                self.wait(4, sleeper)
+        self.assertEqual(scans, [0.0, 2.0, 3.0])
 
     def test_stalled_readiness_scan_times_out_and_stops_unit(self) -> None:
         """The two-second readiness deadline stops the unit while its scan is stalled."""
@@ -1503,7 +1553,7 @@ class Wait(Fixture):
 
     def test_wait_armed_skips_query_at_deadline_without_armed_line(self) -> None:
         """Without an armed line, wait_armed raises naming within N s and never calls query at or past the deadline."""
-        for wait_s, want_times in ((2, [1.0]), (4, [2.0]), (5, [2.0, 4.0])):
+        for wait_s, want_times in ((2, [1.0]), (4, [2.0, 3.0]), (5, [2.0, 4.0, 4.5])):
             with self.subTest(wait_s=wait_s):
                 editor.rotate_log(self.appdata)
                 sleeper = Sleeper()
@@ -1783,6 +1833,70 @@ class FailedStart(Fixture):
         self.assert_terminated_report(rc, report)
         self.assertEqual(run.heads()[-2:], ["systemctl --user stop", "systemctl --user is-active"])
         self.assertFalse(run.active)
+
+    def test_sigterm_before_launch_reports_and_stops_nothing(self) -> None:
+        """SIGTERM during the pin wait, path resolution or pre-start script check gives JSON and no stop call."""
+        if os.name == "nt" or not hasattr(signal, "SIGTERM"):
+            self.skipTest("POSIX SIGTERM self-delivery needs a POSIX host")
+        self.install()
+        real = {"load_pin": editor.pinlib.load_pin, "start_plan": editor.start_plan,
+                "installed_state": editor.installed_state}
+        for owner, name in ((editor.pinlib, "load_pin"), (editor, "start_plan"), (editor, "installed_state")):
+            with self.subTest(phase=name):
+                def terminate(*args, _real=real[name], **kwargs):
+                    """Deliver SIGTERM to this process, then run the real step."""
+                    os.kill(os.getpid(), signal.SIGTERM)
+                    return _real(*args, **kwargs)
+
+                before = self._install_test_sigterm()
+                run = Units(active=True)
+                with mock.patch.object(owner, name, side_effect=terminate):
+                    rc, report = self.start(run, Sleeper())
+                self.assertEqual((rc, report), (143, {"ok": False, "error": "editor start terminated by SIGTERM"}))
+                self.assertEqual(signal.getsignal(signal.SIGTERM), before)
+                self.assertNotIn("systemctl --user stop", run.heads())
+                self.assertNotIn("systemd-run --user --quiet", run.heads())
+                self.assertTrue(run.active)
+
+    def test_systemd_minimum_is_checked_before_any_stop(self) -> None:
+        """A manager older than 254, or one without a parsable version, is refused before stop and log rotation."""
+        self.install()
+        original_log = self.log.read_bytes()
+        for version, text in ((252, None), (253, None), (None, "no version here\n"), (None, "")):
+            with self.subTest(version=version, text=text):
+                run = Units(active=True)
+                if version is not None:
+                    run.systemd = version
+                else:
+                    plain = run.__call__
+
+                    def unparsable(argv, cwd, timeout, _plain=plain, _text=text):
+                        """Answer --version with text that carries no systemd version."""
+                        return (0, _text, "") if argv == ["systemctl", "--version"] else _plain(argv, cwd, timeout)
+
+                    run = unparsable
+                with mock.patch.object(editor, "rotate_log", wraps=editor.rotate_log) as rotate:
+                    rc, report = self.start(run, Sleeper(), "--restart")
+                self.assertEqual((rc, report["ok"]), (1, False))
+                self.assertIn("systemd 254", report["error"])
+                rotate.assert_not_called()
+                self.assertEqual(self.log.read_bytes(), original_log)
+        run = Units(active=True)
+        run.systemd = 252
+        self.start(run, Sleeper(), "--restart")
+        self.assertEqual(run.heads(), ["systemctl --version"])
+
+    def test_systemd_minimum_and_newer_start(self) -> None:
+        """systemd 254 and 262 pass the prerequisite and start the unit."""
+        self.install()
+        for version in (editor.MIN_SYSTEMD, 262):
+            with self.subTest(version=version):
+                run = Units()
+                run.systemd = version
+                rc, report = self.start(run, Sleeper(self.log, NEW_ARMED))
+                self.assertEqual((rc, report["armed"]), (0, NEW_ARMED))
+                self.assertEqual(run.heads()[0], "systemctl --version")
+                self.assertIn("systemd-run --user --quiet", run.heads())
 
     def test_sigterm_handler_restored_after_success(self) -> None:
         """A normal successful start leaves the SIGTERM handler unchanged, and a worker thread needs none."""
@@ -2415,7 +2529,10 @@ class Proton(Fixture):
         vdf_path.mkdir()
         with self.assertRaises(editor.EditorError) as caught:
             editor.steam_libraries(vdf_path)
-        self.assertEqual(str(caught.exception), "libraryfolders.vdf is not a regular file")
+        required = "libraryfolders.vdf is not a regular file"
+        self.assertTrue(str(caught.exception).startswith(required), str(caught.exception))
+        if os.name != "nt":  # Windows adds ": <error kind>" for a directory it refuses to open.
+            self.assertEqual(str(caught.exception), required)
         self.assertEqual(editor.proton_path({"FAE_GE_PROTONPATH": str(self.proton)}, self.home), self.proton)
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "POSIX mkfifo is required to test a named pipe at libraryfolders.vdf")

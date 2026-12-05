@@ -68,14 +68,28 @@ every MCP client, because the server enforces it.
    before detach is preserved and fetch refuses to update
    (`test_crlf_only_edit_with_conversion_disabled_is_preserved`). The
    post-detach verification fallback, when no earlier repair ran or was
-   pending, has one overwrite case. If the rest of the checkout verifies
-   and the index has no staged changes, a pinned text file whose saved
-   bytes equal the pinned bytes with every LF replaced by CRLF is restored
-   and included in the repair count on stderr. No other local edit qualifies
-   for a rewrite (`test_post_checkout_conversion_repairs_only_named_path`,
+   pending, has one overwrite case. If the rest of the checkout verifies,
+   the index has no staged changes and the checkout policy in force can
+   write CRLF for the path, a pinned text file whose saved bytes equal the
+   pinned bytes with every LF replaced by CRLF is restored and included in
+   the repair count on stderr. No other local edit qualifies for a rewrite
+   (`test_post_checkout_conversion_is_named_only_when_the_policy_can_produce_it`,
    `test_post_checkout_crlf_and_content_edit_is_preserved`,
    `test_post_checkout_verification_refuses_unpinned_entry_without_repair`,
-   `test_repair_preserves_unrelated_save_after_attribute_checks`).
+   `test_repair_preserves_unrelated_save_after_attribute_checks`). Fetch
+   writes `* -text -eol` last in `.git/info/attributes` and turns off
+   `core.autocrlf` before it detaches, so no policy in the checkout can
+   produce CRLF afterwards: under that policy a post-detach save that differs
+   from the pin only by line endings is a local edit, is never rewritten and
+   blocks the update
+   (`test_post_checkout_eol_only_save_is_refused_under_the_byte_policy`).
+   A fresh clone retires a repair journal left by an earlier, removed
+   checkout under the cache lock, in the same step that publishes the new
+   checkout; a failed clone keeps the journal and publishes nothing, and
+   resuming an existing checkout keeps its journal until repaired
+   (`test_fresh_fetch_retires_a_stale_repair_journal_under_the_cache_lock`,
+   `test_failed_fresh_clone_keeps_the_journal_and_publishes_nothing`,
+   `test_resuming_an_existing_checkout_keeps_its_journal_until_repaired`).
    Keep other writers out of the cache during fetch. A save to a selected
    path between its final check and rewrite can still be overwritten.
    A changed executable bit also blocks repair. If Git has
@@ -140,7 +154,10 @@ every MCP client, because the server enforces it.
      [editor/fae_ge_mcp_autoload.lua](editor/fae_ge_mcp_autoload.lua) into
      the `scripts` folder under the editor's AppData folder. Each file is
      flushed and synced before replacement. On POSIX the installed scripts
-     become mode 0600. The editor runs as the same user.
+     become mode 0600. The editor runs as the same user. A link, junction or
+     file at `scripts` is refused before any write, so a copy never lands in
+     another folder (`test_linked_scripts_folder_is_refused_before_any_write`,
+     `test_scripts_file_is_refused_and_a_plain_folder_installs`).
    - `start` runs the editor of the version in the AppData folder name
      through `umu-run` and Proton as the systemd user unit
      `fae-giants-editor`, with the scene on its command line. The unit
@@ -152,7 +169,12 @@ every MCP client, because the server enforces it.
      and checkout bounds are checked, with no literal `\` on POSIX;
      `test_fae_scene_resolves_before_suffix_and_accepts_valid_alias`,
      `test_windows_path_refuses_literal_backslash_in_basename`). `--restart`
-     stops a running unit first. `--wait` sets one deadline for startup reads,
+     stops a running unit first. On Linux `start` needs systemd 254 or later
+     (`systemd-run --expand-environment=no`): it reads `systemctl --version`
+     before any stop or log rotation and refuses an older manager, or one
+     without a parsable version, with an upgrade hint
+     (`test_systemd_minimum_is_checked_before_any_stop`,
+     `test_systemd_minimum_and_newer_start`). `--wait` sets one deadline for startup reads,
      systemd calls and readiness in whole
      seconds (`POLL_S` = 2 s to `MAX_WAIT` = 3600 s, default `DEFAULT_WAIT` =
      240 s; values outside `2..3600` exit 2 before touching the unit,
@@ -201,7 +223,15 @@ every MCP client, because the server enforces it.
      reports the outcome
      (`test_timeout_stops_the_unit`,
      `test_script_change_during_start_stops_the_unit`). An interrupted or
-     terminated start stops the unit too, exiting 143 on `SIGTERM`.
+     terminated start stops the unit too, exiting 143 on `SIGTERM`. The
+     handlers are installed before the pin wait, so a `SIGTERM` before the
+     replacement launch also exits 143 with the JSON report and stops no
+     unit (`test_sigterm_before_launch_reports_and_stops_nothing`). The
+     readiness scan runs once more in the last sleep before the deadline,
+     so a line armed during that sleep is found, while one written after
+     the final scan is still too late
+     (`test_line_armed_in_the_last_sleep_is_found_by_the_final_scan`,
+     `test_line_after_the_final_scan_is_too_late`).
      Cleanup defers `SIGINT` and `SIGTERM` until the stop attempt returns
      (`test_interrupt_during_wait_stops_the_unit`,
      `test_interrupt_after_arm_before_pin_check_stops_the_unit`,
@@ -490,7 +520,12 @@ scene through the mailbox and records the current event sequence and log
 offset. Later calls serve entries produced after that checkpoint. Reopening
 a scene establishes a new checkpoint. The launcher withholds history when it
 cannot verify the scene or the log boundary
-(`test_histories_start_at_a_verified_scene_checkpoint`).
+(`test_histories_start_at_a_verified_scene_checkpoint`). A busy mailbox or
+an unarmed poller withholds the answer but keeps the verified checkpoint;
+only a confirmed scene, poller or sequence change resets it
+(`test_busy_mailbox_keeps_the_verified_log_checkpoint`,
+`test_busy_mailbox_then_confirmed_scene_change_resets_the_checkpoint`,
+`test_busy_mailbox_then_poller_change_resets_the_checkpoint`).
 `read_log` has its own worker permit. Its scene queries allow up to 250 ms
 to take the mailbox lock and wait for an earlier request to be consumed
 (`test_mailbox_admission_preserves_worker_for_log_tail`). After a fresh
@@ -507,7 +542,11 @@ ignoring case) inside this checkout and the upstream readers can use
 the path byte for byte. Otherwise the tool gets a refusal
 (`test_scene_inside_root_reaches_tool_as_host_path`,
 `test_scene_hook_refuses_foreign_scenes`,
-`test_scene_path_requires_the_i3d_suffix`). The upstream helper module holds
+`test_scene_path_requires_the_i3d_suffix`). On native Windows a UNC path
+inside the checkout is accepted and a malformed or foreign one is refused
+(`test_scene_path_accepts_a_native_windows_unc_path_inside_the_checkout`,
+`test_scene_path_refuses_a_native_windows_unc_path_outside_the_checkout`,
+`test_host_path_refuses_malformed_unc_paths`). The upstream helper module holds
 its own reference to `bridge`, so the launcher replaces every module
 attribute that is the upstream function, not a fixed list of names
 (`test_patch_bridges_patches_every_bridge_name`,
@@ -516,6 +555,13 @@ the launcher checks the editor helper table's fae SHA-256 marker and
 injects the startup-verified bytes when the marker is missing or differs
 (`test_main_composes_bridges_and_keeps_verified_helper`,
 `test_pinned_helper_marker_controls_injection_under_the_scene_lock`).
+The live scene tools serve data only when the history observation before
+and after the call shows one session: same verified scene, same poller, no
+new open event and a sequence that did not go back. A scene switched away
+and back during the call has the same path on both sides and is still
+refused; the observation moves no history checkpoint
+(`test_scene_reopened_during_a_live_read_is_refused`,
+`test_live_read_observation_leaves_history_checkpoints_alone`).
 Action routing is refused before the
 upstream function runs (`test_guard_refusals_never_reach_tool`).
 

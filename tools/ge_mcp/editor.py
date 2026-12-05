@@ -84,6 +84,9 @@ DEFAULT_WAIT = 240
 MAX_WAIT = 3600
 POLL_S = 2
 SYSTEMCTL_TIMEOUT = 60
+# systemd-run --expand-environment=no is "Added in version 254" (systemd-run(1)).
+MIN_SYSTEMD = 254
+SYSTEMD_VERSION = re.compile(r"systemd ([0-9]{1,6})(?: |$)")
 SIGTERM_EXIT = 143
 MAX_LIBRARIES = 32
 MAX_READ = 8 * 1024 * 1024
@@ -273,6 +276,25 @@ def _copy(data: bytes, target: Path) -> None:
         raise
 
 
+def _scripts_dir(appdata: Path) -> Path:
+    """Return the scripts folder inside the resolved AppData folder, creating it when missing.
+
+    A link, junction or non-directory at ``scripts`` is refused before any
+    write, so a copy never lands in another folder. A link at a final script
+    name stays allowed: _copy replaces it without following it.
+    """
+    scripts = appdata / "scripts"
+    try:
+        info = os.lstat(scripts)
+    except FileNotFoundError:
+        scripts.mkdir()
+        info = os.lstat(scripts)
+    junction = getattr(os.path, "isjunction", lambda _path: False)
+    if not stat.S_ISDIR(info.st_mode) or junction(scripts):
+        raise EditorError("AppData/scripts is a link or not a folder; remove it so install writes inside AppData")
+    return scripts
+
+
 def cmd_install(appdata: Path, checkout: Path, pin: dict) -> dict:
     """Verify and capture the pinned poller, then install it and the fae wrapper.
 
@@ -284,10 +306,10 @@ def cmd_install(appdata: Path, checkout: Path, pin: dict) -> dict:
         poller = launch._pinned_bytes(checkout, pin, POLLER_REL, "poller")
     except launch.LaunchError as exc:
         raise EditorError(f"checkout differs from pin.json: {exc.diagnostic}") from exc
-    scripts = appdata / "scripts"
     copied = 0
     try:
-        scripts.mkdir(exist_ok=True)
+        appdata = appdata.resolve(strict=True)
+        scripts = _scripts_dir(appdata)
         poller_name = Path(POLLER_REL).name
         _copy(poller, scripts / poller_name)
         copied += 1
@@ -338,6 +360,22 @@ def query_budget(
             raise EditorError(f"editor start preparation timed out after {preparation_wait} s; pass a longer --wait")
         raise EditorError("the --wait budget ran out before the unit state query; pass a longer --wait")
     return min(float(SYSTEMCTL_TIMEOUT), remaining)
+
+
+def require_systemd(run: Runner, root: Path, timeout: float) -> None:
+    """Refuse a systemd older than MIN_SYSTEMD, or one that reports no version, before any stop.
+
+    The unit is launched with systemd-run --expand-environment=no; an older
+    manager rejects it only after a restart has stopped the running editor
+    and rotated its log.
+    """
+    rc, out, _ = systemctl(run, ["systemctl", "--version"], root, timeout)
+    found = SYSTEMD_VERSION.match((out.splitlines() or [""])[0]) if rc == 0 else None
+    if found is None:
+        raise EditorError(f"systemctl --version gave no systemd version (rc {rc}); start needs systemd {MIN_SYSTEMD}")
+    if int(found[1]) < MIN_SYSTEMD:
+        raise EditorError(f"start needs systemd {MIN_SYSTEMD} or later for systemd-run --expand-environment=no; "
+                          "upgrade systemd or start the editor by hand")
 
 
 def stop_unit(
@@ -522,12 +560,15 @@ def wait_armed(
 ) -> str:
     """Wait until wait_s passes for an armed line with the loop playing; stop early when the unit exits.
 
-    Read immediately and poll every POLL_S seconds. If the first sleep
-    would consume the budget, halve it to leave a poll before the deadline.
+    Read immediately and poll every POLL_S seconds. Whenever a normal sleep
+    would consume the rest of the budget, sleep half of it instead, so one
+    final scan and readiness check runs before the deadline; a record that
+    cannot be verified before the deadline is still refused.
     """
     sleep, clock = ctx["sleep"], ctx["clock"]
     if deadline is None:
         deadline = clock() + wait_s
+    last = False
     for poll in range(math.ceil(wait_s / POLL_S) + 2):
         if clock() >= deadline:
             break
@@ -546,9 +587,10 @@ def wait_armed(
         if poll and query() not in ACTIVE_STATES:
             raise EditorError(f"{UNIT} exited before the poller armed; read {LOG_NAME} and journalctl --user -u {UNIT}")
         remaining = deadline - clock()
-        if remaining <= 0:
+        if last or remaining <= 0:
             break
-        sleep(min(POLL_S, remaining / 2 if not poll and remaining <= POLL_S else remaining))
+        last = remaining <= POLL_S
+        sleep(remaining / 2 if last else POLL_S)
     raise EditorError(f"no fresh '{ARMED}' line within {wait_s} s")
 
 
@@ -618,7 +660,7 @@ def _start_signals() -> Iterator[_StartSignals]:
 
 
 def _cleanup(run: Runner, root: Path, guard: _StartSignals, exc: BaseException) -> str:
-    """Stop the unit before propagating a deferred SIGINT or SIGTERM."""
+    """Stop the unit before propagating a deferred SIGINT or SIGTERM; only a start past its launch try block calls this."""
     guard.defer = True
     try:
         outcome = stop_after_failure(run, root)
@@ -633,6 +675,30 @@ def _cleanup(run: Runner, root: Path, guard: _StartSignals, exc: BaseException) 
         term.outcome = outcome
         raise term from exc
     return outcome
+
+
+def _prepare_unit(restart: bool, run: Runner, root: Path, budget: Callable[[], float]) -> None:
+    """Check the systemd minimum first, then stop a running unit only when --restart asks."""
+    require_systemd(run, root, budget())
+    if unit_state(run, root, budget()) in ACTIVE_STATES:
+        if not restart:
+            raise EditorError(f"{UNIT} is already running; pass --restart to stop it first")
+        stop_unit(run, root, timeout=budget(), verify_budget=budget)
+
+
+def _start_command(args: argparse.Namespace, ctx: Mapping[str, object], deadline: float) -> dict:
+    """Run start with the signal handlers installed before the pin wait and all other preparation.
+
+    A SIGTERM before the replacement launch exits with the JSON report and
+    stops no unit, because cleanup runs only inside cmd_start's launch try block.
+    """
+    clock = ctx["clock"]
+    with _start_signals() as guard:
+        pin_path = ctx["root"] / "tools" / "ge_mcp" / "pin.json"
+        pin = _read_before(functools.partial(pinlib.load_pin, pin_path), deadline, clock, "ge-mcp-editor-pin")
+        if pin is None:
+            raise EditorError(f"reading the editor pin timed out after {args.wait} s; pass a longer --wait")
+        return cmd_start(args, {**ctx, "pin": pin, "guard": guard}, deadline)
 
 
 def cmd_start(args: argparse.Namespace, ctx: Mapping[str, object], deadline: float) -> dict:
@@ -652,10 +718,7 @@ def cmd_start(args: argparse.Namespace, ctx: Mapping[str, object], deadline: flo
         query_budget, deadline, clock,
         preparation_wait=args.wait,
     )
-    if unit_state(run, root, preparation_budget()) in ACTIVE_STATES:
-        if not args.restart:
-            raise EditorError(f"{UNIT} is already running; pass --restart to stop it first")
-        stop_unit(run, root, timeout=preparation_budget(), verify_budget=preparation_budget)
+    _prepare_unit(args.restart, run, root, preparation_budget)
     preparation_budget()
     log = rotate_log(plan["appdata"])
 
@@ -664,33 +727,32 @@ def cmd_start(args: argparse.Namespace, ctx: Mapping[str, object], deadline: flo
         return unit_state(run, root, query_budget(deadline, clock))
 
     argv = unit_argv(plan, environ)
-    with _start_signals() as guard:
-        timeout = preparation_budget()
-        try:
-            rc, _, _ = systemctl(run, argv, root, timeout)
-            if rc != 0:
-                raise EditorError(f"systemd-run failed (rc {rc})")
-            armed = wait_armed(log, args.wait, ctx, query, deadline=deadline)
-            after = _read_before(functools.partial(installed_state, plan["appdata"], ctx["pin"]),
-                                 deadline, clock, "ge-mcp-editor-scripts")
-            if after is None:
-                raise EditorError(f"post-start installed script check exceeded the {args.wait} s --wait budget; "
-                                  "pass a longer --wait")
-            if after != INSTALLED:
-                raise EditorError("editor scripts changed during the start")
-            word = query()
-            if clock() >= deadline:
-                raise EditorError("the --wait budget ran out during the unit state query; pass a longer --wait")
-            if word not in READY_STATES:
-                raise EditorError(
-                    f"{UNIT} is not ready during the start; read {LOG_NAME} and journalctl --user -u {UNIT}"
-                )
-        except (EditorError, fetch.FetchError, OSError) as exc:
-            outcome = _cleanup(run, root, guard, exc)
-            raise EditorError(f"{_failure_detail(exc)}; {outcome}") from exc
-        except BaseException as exc:
-            _cleanup(run, root, guard, exc)
-            raise
+    guard, timeout = ctx["guard"], preparation_budget()
+    try:
+        rc, _, _ = systemctl(run, argv, root, timeout)
+        if rc != 0:
+            raise EditorError(f"systemd-run failed (rc {rc})")
+        armed = wait_armed(log, args.wait, ctx, query, deadline=deadline)
+        after = _read_before(functools.partial(installed_state, plan["appdata"], ctx["pin"]),
+                             deadline, clock, "ge-mcp-editor-scripts")
+        if after is None:
+            raise EditorError(f"post-start installed script check exceeded the {args.wait} s --wait budget; "
+                              "pass a longer --wait")
+        if after != INSTALLED:
+            raise EditorError("editor scripts changed during the start")
+        word = query()
+        if clock() >= deadline:
+            raise EditorError("the --wait budget ran out during the unit state query; pass a longer --wait")
+        if word not in READY_STATES:
+            raise EditorError(
+                f"{UNIT} is not ready during the start; read {LOG_NAME} and journalctl --user -u {UNIT}"
+            )
+    except (EditorError, fetch.FetchError, OSError) as exc:
+        outcome = _cleanup(run, root, guard, exc)
+        raise EditorError(f"{_failure_detail(exc)}; {outcome}") from exc
+    except BaseException as exc:
+        _cleanup(run, root, guard, exc)
+        raise
     return {"unit": UNIT, "scene": str(plan["scene"]), "armed": armed}
 
 
@@ -760,14 +822,9 @@ def dispatch(args: argparse.Namespace, ctx: Mapping[str, object], deadline: floa
             hold_lifecycle(stack, ctx.get("runtime") or user_runtime())
         if args.command == "stop":
             return {"unit": UNIT, "stopped": True, "was_active": stop_if_active(run, root)}
-        pin_path = root / "tools" / "ge_mcp" / "pin.json"
         if args.command == "start":
-            clock = ctx["clock"]
-            pin = _read_before(functools.partial(pinlib.load_pin, pin_path), deadline, clock, "ge-mcp-editor-pin")
-            if pin is None:
-                raise EditorError(f"reading the editor pin timed out after {args.wait} s; pass a longer --wait")
-            return cmd_start(args, {**ctx, "pin": pin}, deadline)
-        pin = pinlib.load_pin(pin_path)
+            return _start_command(args, ctx, deadline)
+        pin = pinlib.load_pin(root / "tools" / "ge_mcp" / "pin.json")
         if args.command == "install":
             return cmd_install(appdata_from_env(ctx["environ"]), fetch.checkout_dir(root), pin)
         return cmd_status(ctx["environ"], root, run, pin)
