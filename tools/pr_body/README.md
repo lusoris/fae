@@ -53,9 +53,11 @@ Body findings exit with code `1`:
   to its enclosing list item or block quote. Close it in the same container
   with at least as many of the opening character followed only by spaces or
   tabs. The closing fence can have a smaller indentation than the opening
-  fence. Fenced code and HTML comments are hidden from the checks. Outside
-  checklist entries, a line that starts an HTML block other than a comment
-  (CommonMark types 1 and 3-7) refuses the body.
+  fence. The heading, Description, checklist and head-commit rules skip
+  fenced code and HTML comments. See R5 below for the wording rule's handling
+  of comment blocks and inline comments. Outside checklist entries, a line
+  that starts an HTML block other than a comment (CommonMark types 1 and 3-7)
+  refuses the body.
   - Outside code spans, a backslash before an ASCII punctuation character makes
     that character literal: `` \` `` never opens or joins a backtick string,
     `\\` followed by `` ` `` opens a code span normally, and `\<` prevents
@@ -148,6 +150,75 @@ Body findings exit with code `1`:
     adjacent letters and digits with a space. A `]` stays allowed because every
     link, image, and footnote opens with an unescaped `[`, which the entry
     refuses.
+- R5 reports each listed AI-typical word or phrase at its starting body line
+  in the first `## Description` and the first
+  `## Pre-Merge Verification Checklist`. Each section ends at the next
+  top-level `## ` heading recognised by R0 or the end of the body, so
+  appended sections such as `## Summary by Sourcery` fall outside the check.
+  R5 skips fenced and indented code blocks, HTML comment blocks through the
+  first `-->` on the closing line, and the matched template stem of each
+  checklist entry. For a wrapped stem it masks all source on each stem line
+  before the last and stops at the stem's end on the final line.
+  The raw pass reads the remaining Markdown source, including the text after
+  that `-->` on the same line, code spans, link and image destinations,
+  titles, autolinks, raw inline HTML tags and inline comments. Three whole
+  deletion views of the same stem-masked source remove every `*`, `_` and `~`,
+  every character of Unicode category `Cf` (format) and a backslash directly
+  before a line feed, which CommonMark renders as a hard line break.
+  One keeps all inline comments, one removes the R0 comment ranges and line
+  breaks inside them, and one scans left to right for `<!-->`, `<!--->` or
+  `<!--` through the first later `-->`, regardless of surrounding markup.
+  A fourth reading takes each opener inside a local comment range and joins
+  text since the previous opener to the local view after the range ends,
+  deleting the same characters in both parts. In each part it counts a run of
+  Unicode whitespace as one character. It takes at most 24 characters on each
+  side of the join. A match that starts at the first character or ends at the
+  last character of such a window reads that neighbour from the source, because
+  the cut leaves no neighbour in the window.
+  Each view match must pass word boundaries on either the
+  view or the source. Every pass checks every occurrence of an entry,
+  overlapping occurrences included. R5 reports the same entry at the same
+  source start once across all passes. Matches stay within a paragraph,
+  heading or comment-block tail because R0 ends a paragraph at a blank source
+  line and R5 reads each block separately. Other backslashes stay literal.
+  This scan can report wording a renderer hides or splits with literal
+  delimiters. For example,
+  `deep\n**\ndive` produces `deep dive` even though CommonMark renders the
+  `**`. R5 also reports `deep\n~~<!-- a -->~~\ndive` as `deep dive`, whether
+  the tildes render in CommonMark or form an empty strikethrough on GitHub.
+  In `A <!-- a piv<!-- b -->otal`, the fourth reading reports `pivotal` even
+  though the comment hides `piv`.
+  A Markdown syntax refusal stops the check before R5.
+  Issue #38 tracks reading inline Markdown with a pinned parser. Until then,
+  R5 cannot join a listed word or phrase across other inline syntax, including
+  code-span backticks, link or image brackets and destinations, autolinks,
+  raw HTML tags and character references such as `&#111;` or `&amp;`.
+  Matches use Unicode case folding, which does not normalise compatibility
+  forms such as fullwidth letters, and R5 does not match letters from other
+  scripts that look like ASCII letters. ASCII letters and digits are word
+  characters. A touching run of underscores permits a boundary at a text
+  edge or when the character beyond the run is neither an ASCII letter nor
+  a digit. A run of Unicode whitespace can separate phrase words. Unicode
+  whitespace is `str.isspace()` of the Python that runs the check: every
+  CommonMark 0.31.2 Unicode whitespace character plus U+000B, U+001C to
+  U+001F, U+0085, U+2028 and U+2029. The `Cf` set comes from the Unicode
+  database of that Python. R5 reports the following inputs although a
+  renderer shows the characters: a phrase split by one of those extra
+  whitespace characters, a visible format character such as U+0600 ARABIC
+  NUMBER SIGN between two parts of a listed word, and a backslash before a
+  line feed inside a code span.
+  The listed contraction accepts straight or curly apostrophes, and phrases
+  listed with `!` require it. Entries ending in `!` have only a left boundary
+  check, so `Certainly!_id` is reported. The fixed list contains 35 word forms
+  and seven phrases drawn from Wikipedia's *Signs of AI writing*, revision
+  1389425302, sections *High density of AI vocabulary words* and
+  *Collaborative communication*. Findings are in body order by line, then
+  position on the line. For `vibrant, crucial` on line 9, the first diagnostic
+  is
+
+  ```text
+  pr-body: AI-typical wording 'vibrant' at line 9 (Wikipedia: Signs of AI writing, revision 1389425302); rephrase in plain words
+  ```
 
 ## Workflow
 
