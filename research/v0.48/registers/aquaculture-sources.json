@@ -1,0 +1,203 @@
+{
+  "version": "0.19",
+  "scope": "Documentary and abstract screening; references may be complementary, not independent studies; no full-text or runtime appraisal",
+  "sources": [
+    {
+      "id": "S723",
+      "title": "GIANTS Highlands Fishing detailed preview",
+      "url": "https://www.farming-simulator.com/newsArticle.php?country=ca&lang=en&news_id=643",
+      "evidence": "Official description: feed manufacturing, juvenile boxes, cargo vessels and crane or forklift/ramp loading, offshore farms and land ponds. Preview, not runtime probe."
+    },
+    {
+      "id": "S724",
+      "title": "Fish Farming ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=311892",
+      "evidence": "Author describes placeable production recipe, fish crates and cold storage, no validated biological model or API."
+    },
+    {
+      "id": "S725",
+      "title": "Rheinl\u00e4nder ModHub map",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=336628&title=fs2025",
+      "evidence": "Author describes AI ship traffic, industrial port, ferry and train; actual controllability and transfer semantics unverified."
+    },
+    {
+      "id": "S726",
+      "title": "FAO/Eurofish recirculation guide (2022)",
+      "url": "https://aquaculture.ec.europa.eu/knowledge-base/guidelines/guide-recirculation-aquaculture-introduction-new-environmentally-friendly",
+      "evidence": "Official catalogue of technical guide: water treatment and recirculation management. Full guide not appraised."
+    },
+    {
+      "id": "S727",
+      "title": "FAO aquaponic food production (2014)",
+      "url": "https://www.fao.org/family-farming/detail/en/c/1743021/",
+      "evidence": "Technical manual catalogue: fish, plants, bacteria, nitrogen cycle and system types; full manual not reviewed."
+    },
+    {
+      "id": "S728",
+      "title": "FAO aquaponic management",
+      "url": "https://www.fao.org/family-farming/detail/en/c/1617686/",
+      "evidence": "Ecosystem management across the production cycle; no generic species setpoints."
+    },
+    {
+      "id": "S729",
+      "title": "FAO sustainable aquaculture guidelines (2025)",
+      "url": "https://www.fao.org/guidelines-sustainable-aquaculture/",
+      "evidence": "International policy guidance; not statutory permissions or certification."
+    },
+    {
+      "id": "S730",
+      "title": "FAO GSA publication catalogue",
+      "url": "https://www.fao.org/guidelines-sustainable-aquaculture/resources/",
+      "evidence": "New research leads including coastal marine spatial planning and solar-powered cold chains; individual documents not reviewed."
+    },
+    {
+      "id": "S731",
+      "title": "Martin et al. process-based oxygen forecasts (2026)",
+      "url": "https://doi.org/10.3390/w18131618",
+      "evidence": "Mass balance with recent observed coefficients; authors explicitly use idealized measured future inputs; variable aeration reduces performance."
+    },
+    {
+      "id": "S732",
+      "title": "Nakadomari et al. renewable-integrated RAS (2026)",
+      "url": "https://doi.org/10.1016/j.seta.2026.105029",
+      "evidence": "Coupled aerator scheduling and electrical constraints with measured calibration; reported benefits specific to study design."
+    },
+    {
+      "id": "S733",
+      "title": "Zhou et al. oxygen dynamics and adaptive PID (2022)",
+      "url": "https://doi.org/10.1016/j.compag.2021.106583",
+      "evidence": "Mechanistic oxygen dynamics calibrated in breeding system; adaptive controller compared in simulation."
+    },
+    {
+      "id": "S734",
+      "title": "Chai et al. circadian oxygen model and gain scheduling (2024)",
+      "url": "https://doi.org/10.1016/j.compag.2024.109515",
+      "evidence": "Biological demand periodicity and gain-scheduling MPC; compare simpler baselines and species/site transfer."
+    },
+    {
+      "id": "S735",
+      "title": "Yang et al. multiobjective aquaponic nonlinear MPC (2026)",
+      "url": "https://www.sciencedirect.com/science/article/pii/S0144860926001111",
+      "evidence": "Study compares tracking, energy and feedback bias correction in aquaponic DO; no independent reproduction."
+    },
+    {
+      "id": "S736",
+      "title": "Nutrient retention in IMTA review (2021)",
+      "url": "https://doi.org/10.1111/raq.12645",
+      "evidence": "Open- and closed-water retention variability and conceptual species compartments; avoid assuming universal removal efficiency."
+    },
+    {
+      "id": "S737",
+      "title": "Closing marine nutrient cycles review (2022)",
+      "url": "https://doi.org/10.1111/raq.12781",
+      "evidence": "IMTA, biofloc and marine aquaponics; commercial limitations, not zero discharge proof."
+    },
+    {
+      "id": "S738",
+      "title": "Shrimp-centered IMTA evidence review (2026)",
+      "url": "https://doi.org/10.1155/are/7035354",
+      "evidence": "65-study synthesis; conditional nutrient reduction, possible increases from excretion/biodeposition."
+    },
+    {
+      "id": "S739",
+      "title": "Fossen marine craft model",
+      "url": "https://fossen.biz/html/marineCraftModel.html",
+      "evidence": "Marine dynamics equations incl. relative velocity/current, damping and external disturbance; distinct from road vehicle dynamics."
+    },
+    {
+      "id": "S740",
+      "title": "Fossen Python Vehicle Simulator",
+      "url": "https://www.fossen.biz/pythonVehicleSim/",
+      "evidence": "Candidate external simulator for ships, USVs and AUVs; source/license/build/benchmark not audited."
+    },
+    {
+      "id": "S741",
+      "title": "Aquaculture service fleet design (2022)",
+      "url": "https://link.springer.com/article/10.1007/s10499-022-00974-9",
+      "evidence": "Heterogeneous vessels and location-dependent metocean availability; simulation case study, not game results."
+    },
+    {
+      "id": "S742",
+      "title": "Lianes et al. aquaculture service vessel routing (2021)",
+      "url": "https://doi.org/10.1016/j.cor.2021.105316",
+      "evidence": "Time-dependent prize-collecting routing, synchronized operations and time windows; model and ALNS comparison."
+    },
+    {
+      "id": "S743",
+      "title": "IHO S-100 standards in force",
+      "url": "https://iho.int/en/s-100-standards-in-force-0",
+      "evidence": "Version and effective-date catalogue; S-101 charts and S-102 depth; no full standards conformance audit."
+    },
+    {
+      "id": "S744",
+      "title": "IHO S-100 geospatial register",
+      "url": "https://registry.iho.int/document/list.do",
+      "evidence": "S-104 water level, S-111 current, S-124 warnings, S-129 clearance and S-131 harbor information; check individual versions and use."
+    },
+    {
+      "id": "S745",
+      "title": "IMO COLREG convention",
+      "url": "https://www.imo.org/en/about/conventions/pages/colreg.aspx",
+      "evidence": "Collision regulation scope; not reducible to shortest-path priority or game traffic rules."
+    },
+    {
+      "id": "S746",
+      "title": "IMO CSS Code",
+      "url": "https://www.imo.org/en/ourwork/safety/pages/css-code.aspx",
+      "evidence": "Cargo securing principles and ship motions; no real stowage approval."
+    },
+    {
+      "id": "S747",
+      "title": "IMO/ILO/UNECE CTU Code",
+      "url": "https://www.imo.org/en/ourwork/safety/pages/ctu-code.aspx",
+      "evidence": "2014 nonmandatory intermodal packing and securing guidance; check revisions."
+    },
+    {
+      "id": "S748",
+      "title": "IMO MASS FAQ",
+      "url": "https://www.imo.org/en/mediacentre/hottopics/pages/autonomous-shipping.aspx?trk=public_post_comment-text",
+      "evidence": "May 2026 nonmandatory code, effective 1 July 2026, generally SOLAS cargo ships; small craft and local rules separate."
+    },
+    {
+      "id": "S749",
+      "title": "IMO Cape Town Agreement entry into force announcement",
+      "url": "https://www.imo.org/en/mediacentre/pressbriefings/pages/cape-town-agreement-global-treaty-fishing-vessel-safety-enter-into-force-2027.aspx",
+      "evidence": "Fishing vessel treaty entry into force in 2027; applies to qualifying vessels, not every aquaculture boat."
+    },
+    {
+      "id": "S750",
+      "title": "WOAH aquatic standards update (2025)",
+      "url": "https://www.woah.org/en/woah-standards/",
+      "evidence": "Official aquatic health code and diagnostic manual update notice; latest edition and chapters require separate applicability review."
+    },
+    {
+      "id": "S751",
+      "title": "ASC Farm certification programme",
+      "url": "https://programme-centre.asc-aqua.org/farm-v1/",
+      "evidence": "Voluntary standard edition/effective-date catalogue; v1.1 effective February 2027, not already effective November 2026."
+    },
+    {
+      "id": "S752",
+      "title": "Zhai et al. fish lateral line sensing review (2021)",
+      "url": "https://doi.org/10.1007/s42235-021-0034-y",
+      "evidence": "Flow and pressure sensing arrays and feedback; compare independent sensors and adverse conditions."
+    },
+    {
+      "id": "S753",
+      "title": "Distributed flow estimation with artificial lateral line (2015)",
+      "url": "https://doi.org/10.1088/1748-3190/10/2/025002",
+      "evidence": "Prototype flow estimation and station-holding study; not generic underwater navigation or vehicle safety."
+    },
+    {
+      "id": "S754",
+      "title": "Yan et al. fish-like robots review (2026)",
+      "url": "https://doi.org/10.3390/biomimetics11090630",
+      "evidence": "Task-dependent morphology, compliance, sensing and propulsion comparisons; heterogeneous evidence does not prove superiority."
+    }
+  ],
+  "reused_sources": [
+    "S84",
+    "S166",
+    "S349"
+  ]
+}

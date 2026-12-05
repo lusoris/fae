@@ -1,0 +1,144 @@
+{
+  "version": "0.18",
+  "scope": "Targeted documentary screen; no full systematic appraisal or runtime validation",
+  "sources": [
+    {
+      "id": "S700",
+      "title": "ISO 18458:2015 biomimetics methodology",
+      "url": "https://www.iso.org/standard/62500.html",
+      "evidence": "Terminology, method and limitations of transfer; catalogue abstract only, no conformity claim."
+    },
+    {
+      "id": "S701",
+      "title": "ISO 18457:2016 biomimetic materials",
+      "url": "https://www.iso.org/standard/62499.html",
+      "evidence": "Biological structures, surfaces, materials and characterization; catalogue abstract only."
+    },
+    {
+      "id": "S702",
+      "title": "ISO 18459:2015 structural optimization",
+      "url": "https://www.iso.org/standard/62501.html",
+      "evidence": "Linear static and fatigue structural problems; not generic nonlinear machine safety verification."
+    },
+    {
+      "id": "S703",
+      "title": "ISO TC 266 catalogue",
+      "url": "https://www.iso.org/committee/652577/x/catalogue/p/0/u/1/w/0/d/0",
+      "evidence": "Additional ontology/TRIZ and development projects; distinguish drafts/reports and published standards."
+    },
+    {
+      "id": "S704",
+      "title": "Bio-inspired robots and structures in agriculture review (2022)",
+      "url": "https://pubmed.ncbi.nlm.nih.gov/35735585/",
+      "evidence": "Review of agricultural soft robots, swarms and applications; no common quantified deployment benefit."
+    },
+    {
+      "id": "S705",
+      "title": "Xu et al. soil-engaging components review (2024)",
+      "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC11201693/",
+      "evidence": "Mole/dung beetle geometry, movement, surfaces, adhesion, draft and wear; heterogeneous test regimes; example disc result 28.7% draft decrease at 1 km/h in indoor soil bin."
+    },
+    {
+      "id": "S706",
+      "title": "Isava and Winter RoboClam experiment (2016)",
+      "url": "https://doi.org/10.1115/1.4034218",
+      "evidence": "Submerged granular medium contraction timescale and mechanical tests; no direct transfer to dry field tillage."
+    },
+    {
+      "id": "S707",
+      "title": "Isava and Winter razor-clam-inspired dry soil (2016)",
+      "url": "https://doi.org/10.1016/j.ijnonlinmec.2015.12.005",
+      "evidence": "Dry granular mechanics and transient stress state; separately validate moisture, scale and tool effects."
+    },
+    {
+      "id": "S708",
+      "title": "Soft robotics for farm to fork (2024)",
+      "url": "https://doi.org/10.1088/1748-3190/ad2084",
+      "evidence": "Topical review on agricultural soft robotics; bibliographic/abstract screen, not full-text appraisal."
+    },
+    {
+      "id": "S709",
+      "title": "Damage-less fruit grasping systematic review (2025)",
+      "url": "https://doi.org/10.1002/rob.70021",
+      "evidence": "Visual/tactile feedback, end effectors, handling injury across pre/post-harvest; open challenges."
+    },
+    {
+      "id": "S710",
+      "title": "Soft grippers in agricultural harvesting review (2025)",
+      "url": "https://doi.org/10.3390/machines13010055",
+      "evidence": "Actuation and structure alternatives; stiffness and payload limits."
+    },
+    {
+      "id": "S711",
+      "title": "Fruit harvesting end-effectors review (2026)",
+      "url": "https://doi.org/10.3390/s26113382",
+      "evidence": "Crop-dependent rigid, soft, suction and combined modes; stage-specific separation and field deployability."
+    },
+    {
+      "id": "S712",
+      "title": "Dorigo and Gambardella ant colony system (1997)",
+      "url": "https://doi.org/10.1109/4235.585892",
+      "evidence": "Distributed search heuristic for TSP; does not establish safe multi-robot traffic or superiority to modern routing baselines."
+    },
+    {
+      "id": "S713",
+      "title": "Bonabeau et al. fixed response thresholds (1998)",
+      "url": "https://doi.org/10.1006/bulm.1998.0041",
+      "evidence": "Task-associated stimulus and heterogeneous thresholds; biological model, not a fleet benchmark."
+    },
+    {
+      "id": "S714",
+      "title": "Theraulaz et al. threshold reinforcement (1998)",
+      "url": "https://doi.org/10.1098/rspb.1998.0299",
+      "evidence": "Variable threshold specialization and perturbation; adaptive mechanisms with hysteresis risk."
+    },
+    {
+      "id": "S715",
+      "title": "Tero et al. adaptive network design (2010)",
+      "url": "https://doi.org/10.1126/science.1177894",
+      "evidence": "Physarum cost-efficiency-fault-tolerance tradeoff; mathematical model, not general network design optimality."
+    },
+    {
+      "id": "S716",
+      "title": "Werfel et al. termite-inspired collective construction (2014)",
+      "url": "https://doi.org/10.1126/science.1245842",
+      "evidence": "Local sensing and generated rules under restricted construction assumptions, three prototype robots; not generic civil engineering."
+    },
+    {
+      "id": "S717",
+      "title": "King et al. termite mound ventilation (2015)",
+      "url": "https://doi.org/10.1073/pnas.1423242112",
+      "evidence": "Measured diurnal flow reversal with geometry/thermal mass/porosity; species/site conditions, not universal passive HVAC sizing."
+    },
+    {
+      "id": "S718",
+      "title": "Egelhaaf and Lindemann insect path integration review (2025)",
+      "url": "https://doi.org/10.1007/s00359-025-01734-9",
+      "evidence": "Direction and distance integration, optic flow evidence; biological cues not guaranteed observable on field or FS."
+    },
+    {
+      "id": "S719",
+      "title": "Agricultural multirobot systems review (2022)",
+      "url": "https://www.sciencedirect.com/science/article/pii/S0168169922006457",
+      "evidence": "Platforms, control and agricultural subtasks; field deployment challenges, not a proof of swarm superiority."
+    },
+    {
+      "id": "S720",
+      "title": "Swarm robotics area coverage survey (2024)",
+      "url": "https://doi.org/10.3390/a17010003",
+      "evidence": "Algorithm and hardware literature, 2015–22; compare non-swarm coverage methods."
+    },
+    {
+      "id": "S721",
+      "title": "Arboreal ant trail repair (2018)",
+      "url": "https://www.nature.com/articles/s41598-018-27160-3",
+      "evidence": "Field-parameterized distributed trail maintenance and repair graph; limited biological graph scope, not game navigation permission."
+    },
+    {
+      "id": "S722",
+      "title": "Terrestrial bioinspired robots review (2026)",
+      "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC13766479/",
+      "evidence": "Six locomotion modes and dimensionless comparison; heterogeneous lab/field readiness."
+    }
+  ]
+}

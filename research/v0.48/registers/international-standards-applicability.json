@@ -1,0 +1,329 @@
+{
+  "version": "0.33",
+  "date": "2026-11-29",
+  "scope": "Discovery and proposed FAE traceability; no jurisdiction or machine declared compliant. All dispositions open.",
+  "jurisdictions": [
+    {
+      "region": "EU",
+      "scope": "product supply; machinery / vehicle scope / AI role",
+      "sources": [
+        "S27",
+        "S343",
+        "S964",
+        "S965",
+        "S989"
+      ],
+      "required_next_review": "Resolve placement or putting-into-service event, modification, exclusions and exact OJ citations",
+      "status": "partial_not_legal_determination"
+    },
+    {
+      "region": "DE",
+      "scope": "national adoption and public-road use",
+      "sources": [
+        "S333",
+        "S344",
+        "S973"
+      ],
+      "required_next_review": "German adoption and actual operational authorization; treaty ratification not certification",
+      "status": "partial_not_legal_determination"
+    },
+    {
+      "region": "GB / NI",
+      "scope": "product supply and workplace use",
+      "sources": [
+        "S976",
+        "S977",
+        "S978"
+      ],
+      "required_next_review": "Separate GB/NI routes; successor instrument pending retrieval",
+      "status": "partial_not_legal_determination"
+    },
+    {
+      "region": "US / California",
+      "scope": "federal workplace and state operation",
+      "sources": [
+        "S65",
+        "S339",
+        "S990"
+      ],
+      "required_next_review": "Employment, state-plan, variance and effective-date review",
+      "status": "partial_not_legal_determination"
+    },
+    {
+      "region": "CA-ON",
+      "scope": "workplace farm operation",
+      "sources": [
+        "S974",
+        "S975"
+      ],
+      "required_next_review": "Self-employed/no workers exception; no extension to other provinces",
+      "status": "partial_not_legal_determination"
+    },
+    {
+      "region": "MX",
+      "scope": "farm workplace lifecycle",
+      "sources": [
+        "S987",
+        "S988"
+      ],
+      "required_next_review": "Resolve conflicting catalogue and repeal information using authentic transitions",
+      "status": "partial_not_legal_determination"
+    },
+    {
+      "region": "BR",
+      "scope": "agriculture, forestry, aquaculture workplace",
+      "sources": [
+        "S340"
+      ],
+      "required_next_review": "Acquire current full NR-31 and NR-12/sectoral interplay",
+      "status": "partial_not_legal_determination"
+    },
+    {
+      "region": "AU",
+      "scope": "plant lifecycle, local WHS",
+      "sources": [
+        "S62",
+        "S979",
+        "S980"
+      ],
+      "required_next_review": "Model code not automatically binding; state/territory adoption",
+      "status": "partial_not_legal_determination"
+    },
+    {
+      "region": "NZ",
+      "scope": "farm tractor guidance and road boundary",
+      "sources": [
+        "S981"
+      ],
+      "required_next_review": "Validate legislation and manufacturer limits separately",
+      "status": "partial_not_legal_determination"
+    },
+    {
+      "region": "JP",
+      "scope": "supervised agricultural robots / road",
+      "sources": [
+        "S32",
+        "S986"
+      ],
+      "required_next_review": "Role, machine class, supervision and actual permissions",
+      "status": "partial_not_legal_determination"
+    },
+    {
+      "region": "CN",
+      "scope": "BDS guidance and steering test lineage",
+      "sources": [
+        "S335",
+        "S336",
+        "S337",
+        "S338",
+        "S983"
+      ],
+      "required_next_review": "Original language and definitions; translation project not final text",
+      "status": "partial_not_legal_determination"
+    },
+    {
+      "region": "IN",
+      "scope": "electric tractors and performance tests",
+      "sources": [
+        "S341",
+        "S984",
+        "S985"
+      ],
+      "required_next_review": "Exact methods, accuracy, duty cycles and basis",
+      "status": "partial_not_legal_determination"
+    },
+    {
+      "region": "ZA",
+      "scope": "workplace driven machinery",
+      "sources": [
+        "S982"
+      ],
+      "required_next_review": "Obtain current full text, agriculture exclusions and local advice",
+      "status": "partial_not_legal_determination"
+    },
+    {
+      "region": "International",
+      "scope": "ILO C184 and national implementation",
+      "sources": [
+        "S972",
+        "S973"
+      ],
+      "required_next_review": "Ratification, dates and national implementation; not universal applicability",
+      "status": "partial_not_legal_determination"
+    }
+  ],
+  "families": [
+    {
+      "id": "STD01",
+      "family": "legal_context",
+      "owner": "M08/M09/M18",
+      "sources": [
+        "S27",
+        "S965",
+        "S974",
+        "S978"
+      ],
+      "disposition": "Separate jurisdiction hierarchy, event time, role, asset, use and employment; unknown distinct.",
+      "status": "candidate_not_normative_verified"
+    },
+    {
+      "id": "STD02",
+      "family": "adoption_lineage",
+      "owner": "M18",
+      "sources": [
+        "S333",
+        "S964",
+        "S983"
+      ],
+      "disposition": "Retain national source and deviation review; one common test only after equivalence proven.",
+      "status": "candidate_not_normative_verified"
+    },
+    {
+      "id": "STD03",
+      "family": "agricultural_autonomy",
+      "owner": "M08/M09/M14/M18",
+      "sources": [
+        "S22",
+        "S23",
+        "S24",
+        "S25",
+        "S26",
+        "S32",
+        "S335"
+      ],
+      "disposition": "Field assistance versus autonomous machinery, road and forestry explicit exclusions.",
+      "status": "candidate_not_normative_verified"
+    },
+    {
+      "id": "STD04",
+      "family": "earthmoving",
+      "owner": "M09/M15/M18",
+      "sources": [
+        "S442",
+        "S966",
+        "S967",
+        "S968",
+        "S969"
+      ],
+      "disposition": "Five-part 2026 set; preserve historic editions and distinct test claims, no MPL assigned.",
+      "status": "candidate_not_normative_verified"
+    },
+    {
+      "id": "STD05",
+      "family": "stability",
+      "owner": "M03/M09/M15",
+      "sources": [
+        "S970",
+        "S370",
+        "S981"
+      ],
+      "disposition": "Mass, configuration, dynamic conditions, terrain and applicability; no universal slope rule.",
+      "status": "candidate_not_normative_verified"
+    },
+    {
+      "id": "STD06",
+      "family": "forestry",
+      "owner": "M09/M14/M15",
+      "sources": [
+        "S64",
+        "S340"
+      ],
+      "disposition": "Forestry-specific hazards and scope limitations; remote control and road review separate.",
+      "status": "candidate_not_normative_verified"
+    },
+    {
+      "id": "STD07",
+      "family": "electrical_and_hydraulic",
+      "owner": "M09/M15/M18",
+      "sources": [
+        "S971",
+        "S966"
+      ],
+      "disposition": "Distinguish supplies, energy sources and safety functions; no schematic certification.",
+      "status": "candidate_not_normative_verified"
+    },
+    {
+      "id": "STD08",
+      "family": "workplace_and_maintenance",
+      "owner": "M06/M09/M18",
+      "sources": [
+        "S65",
+        "S972",
+        "S974",
+        "S976",
+        "S979",
+        "S981",
+        "S982",
+        "S987"
+      ],
+      "disposition": "Operation vs service, isolation, training and actors; requirements route to existing operation contracts.",
+      "status": "candidate_not_normative_verified"
+    },
+    {
+      "id": "STD09",
+      "family": "performance_measurements",
+      "owner": "M01/M15/M18",
+      "sources": [
+        "S334",
+        "S370",
+        "S341",
+        "S984",
+        "S985"
+      ],
+      "disposition": "Method, quantity, conditions, uncertainty and test artifact; no score normalization without equivalence.",
+      "status": "candidate_not_normative_verified"
+    },
+    {
+      "id": "STD10",
+      "family": "ecology_and_lifecycle",
+      "owner": "M06/M08/M15/M18",
+      "sources": [
+        "S340",
+        "S972",
+        "S980",
+        "S987"
+      ],
+      "disposition": "Workplace, pollution, chemicals, confined spaces and disposal distinct; acquire environmental permitting texts.",
+      "status": "candidate_not_normative_verified"
+    },
+    {
+      "id": "STD11",
+      "family": "AI_and_cybersecurity",
+      "owner": "M09/M10/M18",
+      "sources": [
+        "S989",
+        "S968"
+      ],
+      "disposition": "AI/product-specific role assessment and separate cybersecurity scope; G34 evidence retained.",
+      "status": "candidate_not_normative_verified"
+    },
+    {
+      "id": "STD12",
+      "family": "compliance_claim_boundary",
+      "owner": "M09/M16/M18",
+      "sources": [
+        "S964",
+        "S972",
+        "S973"
+      ],
+      "disposition": "No compliance claim from catalogue, simulation, approval engine or synthetic oracle; review-only physical proposals.",
+      "status": "candidate_not_normative_verified"
+    }
+  ],
+  "uncovered_regions": [
+    "Other Canadian provinces/territories",
+    "remaining EU/EEA national implementation and road regimes",
+    "Latin America outside Brazil and Mexico",
+    "African jurisdictions outside South Africa discovery",
+    "South Korea, ASEAN, Middle East, Central Asia and other Asian jurisdictions",
+    "remaining Oceanian jurisdictions"
+  ],
+  "sector_gaps": [
+    "Building codes and locally adopted electrical codes",
+    "structural and foundation load standards, geotechnical design",
+    "water abstraction, wastewater, chemical and food safety, environmental permits",
+    "aviation and marine operating law, radio spectrum and data protection",
+    "full harmonisation/adoption review and machine-specific test texts"
+  ],
+  "physical_execution_enabled": false
+}

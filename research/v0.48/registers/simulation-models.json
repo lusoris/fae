@@ -1,0 +1,175 @@
+{
+  "version": "0.23",
+  "scope": "Additive candidate model families, not dependencies",
+  "families": [
+    {
+      "id": "SIM-M01",
+      "family": "native_clock_observation",
+      "owner": "M01/M14",
+      "sources": [
+        "S835",
+        "S836",
+        "S837",
+        "S839"
+      ],
+      "gate": "Exact installed clock/provider mapping",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "SIM-M02",
+      "family": "time_scale_and_sleep_authority",
+      "owner": "M09/M10/M14",
+      "sources": [
+        "S837",
+        "S838",
+        "S840"
+      ],
+      "gate": "Admin/farm limits, conflicts and pause",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "SIM-M03",
+      "family": "event_driven_execution",
+      "owner": "M15",
+      "sources": [
+        "S841"
+      ],
+      "gate": "Independent tick and threshold equivalence",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "SIM-M04",
+      "family": "continuous_model_coupling",
+      "owner": "M15/M12",
+      "sources": [
+        "S842",
+        "S843",
+        "S844"
+      ],
+      "gate": "Conservation, convergence and capability negotiation",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "SIM-M05",
+      "family": "scenario_and_snapshot_identity",
+      "owner": "M01/M15/M18",
+      "sources": [
+        "S845",
+        "S848"
+      ],
+      "gate": "Branch isolation, digest and provider state",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "SIM-M06",
+      "family": "farm_model_reference",
+      "owner": "M12/M15",
+      "sources": [
+        "S81",
+        "S843",
+        "S178"
+      ],
+      "gate": "Calibrated held-out farm comparisons",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "SIM-M07",
+      "family": "physics_reference",
+      "owner": "M03/M15",
+      "sources": [
+        "S18",
+        "S844"
+      ],
+      "gate": "Physical trace and bounded model discrepancies",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "SIM-M08",
+      "family": "checkpoint_restart",
+      "owner": "M10/M15",
+      "sources": [
+        "S841",
+        "S845"
+      ],
+      "gate": "Native unknown-effect recovery separate",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "SIM-M09",
+      "family": "random_stream_design",
+      "owner": "M15/M18",
+      "sources": [
+        "S851",
+        "S852"
+      ],
+      "gate": "Paired seed and independence checks",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "SIM-M10",
+      "family": "benchmark_evidence",
+      "owner": "M18",
+      "sources": [
+        "S846",
+        "S847",
+        "S848",
+        "S849",
+        "S850"
+      ],
+      "gate": "Independent reproduction and licensing",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "SIM-M11",
+      "family": "parallel_scenario_execution",
+      "owner": "M15/M18",
+      "sources": [
+        "S841",
+        "S851"
+      ],
+      "gate": "Deterministic results and measured scaling",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "SIM-M12",
+      "family": "cross_project_evidence_owner",
+      "owner": "M18",
+      "sources": [
+        "S848",
+        "S849"
+      ],
+      "gate": "G38 qualify Archeion, Cistula, orchestration",
+      "status": "candidate_not_runtime_validated"
+    }
+  ],
+  "effect_conflicts": [
+    {
+      "effect": "game_calendar",
+      "rule": "Native or explicitly enabled clock provider; no duplicate scale writes"
+    },
+    {
+      "effect": "operating_hours_fuel",
+      "rule": "Observe enabled provider; do not scale twice"
+    },
+    {
+      "effect": "sleep_and_pause",
+      "rule": "Respect authorized player/farm limits and reconcile"
+    },
+    {
+      "effect": "scenario_inventory",
+      "rule": "Independent branch only; no live effect"
+    },
+    {
+      "effect": "restart",
+      "rule": "Unknown native outcome reconciled, never replay blindly"
+    },
+    {
+      "effect": "coupled_flow",
+      "rule": "One authoritative simulated effect per flow; compare independent references read-only"
+    },
+    {
+      "effect": "benchmark_receipt",
+      "rule": "M18 with existing evidence service; no duplicate claim registry"
+    }
+  ]
+}

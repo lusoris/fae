@@ -1,0 +1,35 @@
+{
+  "families": 18,
+  "model_rows": 296,
+  "model_registers": 24,
+  "by_family": {
+    "A01": 16,
+    "A02": 12,
+    "A03": 4,
+    "A04": 29,
+    "A05": 27,
+    "A06": 5,
+    "A07": 19,
+    "A08": 27,
+    "A09": 17,
+    "A10": 5,
+    "A11": 12,
+    "A12": 8,
+    "A13": 23,
+    "A14": 26,
+    "A15": 17,
+    "A16": 15,
+    "A17": 28,
+    "A18": 6
+  },
+  "by_kind": {
+    "domain": 68,
+    "kernel": 97,
+    "research": 6,
+    "support": 125
+  },
+  "invalid_mutations_rejected": 11,
+  "status": "structural_screen_only",
+  "approved_solvers": 0,
+  "approved_dependencies": 0
+}

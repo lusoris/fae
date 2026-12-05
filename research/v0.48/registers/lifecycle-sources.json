@@ -1,0 +1,105 @@
+{
+  "version": "0.25",
+  "scope": "Public method/specification screening; GitHub receipts recorded separately in fleet-qualification.json",
+  "sources": [
+    {
+      "id": "S869",
+      "title": "Cargo dependency resolution",
+      "url": "https://doc.rust-lang.org/cargo/reference/resolver.html",
+      "evidence": "Lockfile and resolver, feature and version unification; does not prove selected feature closure.",
+      "previously_registered": false
+    },
+    {
+      "id": "S870",
+      "title": "Cargo features",
+      "url": "https://doc.rust-lang.org/cargo/reference/features.html",
+      "evidence": "Default features and additive feature unification; inspect effective features.",
+      "previously_registered": false
+    },
+    {
+      "id": "S871",
+      "title": "Cargo tree",
+      "url": "https://doc.rust-lang.org/cargo/commands/cargo-tree.html",
+      "evidence": "Duplicate versions, edge/feature filters, locked/offline; not equivalent to source-clone detection.",
+      "previously_registered": false
+    },
+    {
+      "id": "S872",
+      "title": "Cargo metadata",
+      "url": "https://doc.rust-lang.org/cargo/commands/cargo-metadata.html",
+      "evidence": "Structured dependency metadata with locked resolution; use actual selected target/build context.",
+      "previously_registered": false
+    },
+    {
+      "id": "S873",
+      "title": "Cargo vendor",
+      "url": "https://doc.rust-lang.org/cargo/commands/cargo-vendor.html",
+      "evidence": "Vendor registry and Git dependencies for reviewed offline builds; preserve notices.",
+      "previously_registered": false
+    },
+    {
+      "id": "S874",
+      "title": "Go modules reference",
+      "url": "https://go.dev/ref/mod",
+      "evidence": "Module identity, MVS, replacement/exclusion and go mod graph; declared version not necessarily selected build version.",
+      "previously_registered": false
+    },
+    {
+      "id": "S875",
+      "title": "Go.mod reference",
+      "url": "https://go.dev/doc/modules/gomod-ref",
+      "evidence": "Module path, minimum toolchain, requirements, replacement and pruning.",
+      "previously_registered": false
+    },
+    {
+      "id": "S876",
+      "title": "SLSA v1.2 Build provenance",
+      "url": "https://slsa.dev/spec/v1.2/build-provenance",
+      "evidence": "Build inputs, builder trust, resolved dependencies and output subject; verify provenance independently.",
+      "previously_registered": false
+    },
+    {
+      "id": "S877",
+      "title": "Reproducible Builds definition",
+      "url": "https://reproducible-builds.org/docs/definition/",
+      "evidence": "Same defined source/environment/instructions reproduce specified output bytes; not mere signed release.",
+      "previously_registered": false
+    },
+    {
+      "id": "S878",
+      "title": "OSV-Scanner supported artifacts and manifests",
+      "url": "https://google.github.io/osv-scanner/supported-languages-and-lockfiles/",
+      "evidence": "Prefer resolved lockfiles; source or manifest scans can differ from installed artifact graph.",
+      "previously_registered": false
+    },
+    {
+      "id": "S325",
+      "title": "REUSE specification 3.3",
+      "url": "https://reuse.software/spec/",
+      "evidence": "File-level license metadata, SPDX headers/REUSE.toml; lint alone does not establish license compatibility.",
+      "previously_registered": true
+    },
+    {
+      "id": "S879",
+      "title": "SPDX 3.0.1 Licensing profile",
+      "url": "https://spdx.github.io/spdx-spec/v3.0.1/model/Licensing/Licensing/",
+      "evidence": "Declared and concluded licenses are distinct; reason for mismatch; no automated legal conclusion.",
+      "previously_registered": false
+    },
+    {
+      "id": "S880",
+      "title": "EUPL 1.2 text",
+      "url": "https://eupl.eu/1.2/en/",
+      "evidence": "Article 5 compatible license appendix and conditions; direction and distribution-specific legal review required.",
+      "previously_registered": false
+    },
+    {
+      "id": "S881",
+      "title": "SourcererCC, ICSE 2016 preprint",
+      "url": "https://arxiv.org/abs/1512.06448",
+      "evidence": "Token-level near-miss detection with inverted-index filtering; similarity is not semantic equivalence; no fleet scan executed.",
+      "previously_registered": false
+    }
+  ],
+  "new_source_entries": 13
+}

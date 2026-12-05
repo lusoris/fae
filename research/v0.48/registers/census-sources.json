@@ -1,0 +1,66 @@
+{
+  "version": "0.30",
+  "scope": "Public documentation and community example only; no installed corpus or runtime probe",
+  "sources": [
+    {
+      "id": "S939",
+      "title": "GIANTS StoreManager script v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=75&class=609&version=script",
+      "evidence": "Registered store items, categories, packs and item lookups; not runtime activation or ownership."
+    },
+    {
+      "id": "S940",
+      "title": "GIANTS StoreManager engine view v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=75&class=609&version=engine",
+      "evidence": "Store item XML loading and asynchronous tasks, content ID, mod/DLC context; exact current build and runtime phase untested."
+    },
+    {
+      "id": "S941",
+      "title": "GIANTS TypeManager v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=77&class=615&version=script",
+      "evidence": "Type validation and finalization, specialization prerequisites and registry; dynamic behavior and installed types unknown."
+    },
+    {
+      "id": "S942",
+      "title": "GIANTS ConfigurationManager v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=15&class=171&version=script",
+      "evidence": "Configuration registry names and indices, XML paths and selectors; does not enumerate every valid instance combination."
+    },
+    {
+      "id": "S943",
+      "title": "GIANTS StoreItemUtil v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=90&class=878&version=script",
+      "evidence": "Species predicates, selectable configuration options and configuration sets; store metadata not actual machine behavior."
+    },
+    {
+      "id": "S944",
+      "title": "GIANTS FillTypeManager v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=36&class=409&version=script",
+      "evidence": "Load order and index assignment, mod-added fill types, finalization; indices not permanent semantic identities."
+    },
+    {
+      "id": "S945",
+      "title": "GIANTS PlaceableSystem v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=66&class=594&version=script",
+      "evidence": "Preplaced/deleted unique IDs and save lifecycle; not a complete catalogue or permission proof."
+    },
+    {
+      "id": "S946",
+      "title": "Official FS25 update listing, checked 2026-11-29",
+      "url": "https://www.farming-simulator.com/updates.php/changelogs/changelogs/fs25.php?country=us&lang=en",
+      "evidence": "Published 1.25.1 installer reference and separate DLC updates, including Pumps n Hoses 1.2.1 Nov 3; not installed versions or entitlements."
+    },
+    {
+      "id": "S947",
+      "title": "Community extended modDesc example (bitfogav)",
+      "url": "https://github.com/bitfogav/FS25_Extended_modDesc/blob/main/modDesc.xml",
+      "evidence": "Representative descriptor declarations for store items, maps, dependencies, type/specialization and source files; not official schema or proof of runtime behavior."
+    }
+  ],
+  "reused": [
+    "S70",
+    "S99",
+    "S193",
+    "S210"
+  ]
+}

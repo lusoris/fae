@@ -36,6 +36,9 @@ state them then.
   cumulative research archive v0.48, verified and reconciled against the
   handoff evidence. It supersedes the v0.48 gap in the handoff's recovery
   notes.
+- [research/v0.48/README.md](research/v0.48/README.md): the v0.48 research
+  text itself, byte for byte (Markdown and JSON; the Python experiments
+  follow later, see the import record).
 - [docs/adr/0001-giants-editor-mcp.md](docs/adr/0001-giants-editor-mcp.md):
   a proposal, not yet adopted, for which GIANTS Editor MCP server fae would
   use as development tooling, and why only its read-only tools. Nothing in

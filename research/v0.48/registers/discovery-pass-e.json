@@ -1,0 +1,532 @@
+{
+  "version": "0.43",
+  "date": "2026-11-29",
+  "baseline": "0.42",
+  "status": "material_discoveries_found_not_saturated",
+  "scope": "Targeted cold-chain, traceability, occupational exposure and service-network discovery; not broad saturation.",
+  "query_batches": [
+    {
+      "area": "Cold chain",
+      "queries": [
+        "FS25 cold storage refrigerated dairy transport ModHub",
+        "cold chain optimisation temperature history shelf life",
+        "UNECE ATP 2026"
+      ],
+      "disposition": "S406/S524/S730 retained; new provider descriptions, literature and edition metadata."
+    },
+    {
+      "area": "Food traceability",
+      "queries": [
+        "Codex food hygiene codes",
+        "FDA food traceability critical tracking events compliance date",
+        "EU General Food Law articles 18 19"
+      ],
+      "disposition": "Existing S371/S600 EPCIS reused; scoped law and event requirements, no food-safety approval."
+    },
+    {
+      "area": "Ergonomics",
+      "queries": [
+        "farm worker ergonomics NIOSH",
+        "tractor vibration HSE ISO 2631 2026",
+        "EU vibration directive"
+      ],
+      "disposition": "Existing human factors retained; actual exposure and measurement distinct from virtual operator."
+    },
+    {
+      "area": "Service networks",
+      "queries": [
+        "FS25 mobile workshop repair service trailer",
+        "technician routing spare parts skills service windows 2026 review"
+      ],
+      "disposition": "S394/S539/S542 retained; finite shared depot counterexample and bounded reference."
+    }
+  ],
+  "new_source_ids": [
+    "S1075",
+    "S1076",
+    "S1077",
+    "S1078",
+    "S1079",
+    "S1080",
+    "S1081",
+    "S1082",
+    "S1083",
+    "S1084",
+    "S1085",
+    "S1086",
+    "S1087",
+    "S1088",
+    "S1089",
+    "S1090",
+    "S1091",
+    "S1092",
+    "S1093",
+    "S1094"
+  ],
+  "reused_sources": [
+    "S77",
+    "S371",
+    "S372",
+    "S394",
+    "S406",
+    "S524",
+    "S530",
+    "S539",
+    "S542",
+    "S600",
+    "S730",
+    "S923",
+    "S1019"
+  ],
+  "findings": [
+    {
+      "id": "DE01",
+      "title": "Cold-chain history, thermal uncertainty and quality eligibility",
+      "priority": "P1",
+      "material": true,
+      "tracks": [
+        "G01",
+        "G06",
+        "G10",
+        "G16",
+        "G19",
+        "G20",
+        "G22",
+        "G29",
+        "G30",
+        "G37"
+      ],
+      "packages": [
+        "P01",
+        "P04",
+        "P07",
+        "P10",
+        "P11",
+        "P12",
+        "P13",
+        "P17"
+      ],
+      "owners": [
+        "M01",
+        "M02",
+        "M06",
+        "M08",
+        "M09",
+        "M11",
+        "M12",
+        "M14",
+        "M16"
+      ],
+      "facets": [
+        "K01",
+        "K02",
+        "K05",
+        "K06",
+        "K07",
+        "K09",
+        "K10",
+        "K11",
+        "K13",
+        "K14",
+        "K16",
+        "K17",
+        "K18"
+      ],
+      "existing_operations": [
+        "warehouse",
+        "container_transport",
+        "refrigerated_fish_delivery",
+        "review_quality_lot",
+        "energy_management"
+      ],
+      "sources": [
+        "S406",
+        "S524",
+        "S730",
+        "S1075",
+        "S1076",
+        "S1077",
+        "S1078",
+        "S1080",
+        "S1081",
+        "S1082",
+        "S1083"
+      ],
+      "novelty": "Refrigerated cargo type, storage and quality metadata exist; product-level cumulative thermal history, uncertainty and cold-source continuity not explicitly reconciled across custody."
+    },
+    {
+      "id": "DE02",
+      "title": "Scoped food lot trace, hold and withdrawal proposal propagation",
+      "priority": "P1",
+      "material": true,
+      "tracks": [
+        "G06",
+        "G17",
+        "G19",
+        "G20",
+        "G28",
+        "G30",
+        "G34",
+        "G37"
+      ],
+      "packages": [
+        "P04",
+        "P07",
+        "P10",
+        "P11",
+        "P12",
+        "P13",
+        "P17"
+      ],
+      "owners": [
+        "M01",
+        "M02",
+        "M06",
+        "M07",
+        "M08",
+        "M09",
+        "M10",
+        "M12",
+        "M14",
+        "M16"
+      ],
+      "facets": [
+        "K01",
+        "K02",
+        "K06",
+        "K07",
+        "K08",
+        "K09",
+        "K10",
+        "K11",
+        "K12",
+        "K14",
+        "K16",
+        "K18",
+        "K20"
+      ],
+      "existing_operations": [
+        "trace_material_transformation",
+        "review_quality_lot",
+        "market_delivery",
+        "warehouse",
+        "inter_farm_transaction"
+      ],
+      "sources": [
+        "S371",
+        "S600",
+        "S1019",
+        "S1084",
+        "S1085",
+        "S1086"
+      ],
+      "novelty": "Existing lineage and scoped quality evidence need forward affected-lot propagation, uncertain branches, actual remaining custody and reviewed hold/recall workflows. Missing graph evidence is not safety clearance."
+    },
+    {
+      "id": "DE03",
+      "title": "Occupational exposure history separate from player controls",
+      "priority": "P1",
+      "material": true,
+      "tracks": [
+        "G05",
+        "G09",
+        "G25",
+        "G30",
+        "G37"
+      ],
+      "packages": [
+        "P04",
+        "P05",
+        "P06",
+        "P09",
+        "P10",
+        "P13",
+        "P17"
+      ],
+      "owners": [
+        "M01",
+        "M02",
+        "M03",
+        "M06",
+        "M08",
+        "M09",
+        "M11",
+        "M12",
+        "M16",
+        "M17"
+      ],
+      "facets": [
+        "K01",
+        "K02",
+        "K03",
+        "K05",
+        "K06",
+        "K10",
+        "K11",
+        "K13",
+        "K14",
+        "K18",
+        "K19"
+      ],
+      "existing_operations": [
+        "manual_guidance",
+        "cooperative_control",
+        "road_drive",
+        "manual_tool_material_transfer"
+      ],
+      "sources": [
+        "S77",
+        "S372",
+        "S923",
+        "S1087",
+        "S1088",
+        "S1089",
+        "S1090",
+        "S1091"
+      ],
+      "novelty": "Human factors and machine load spectra exist; missing explicit worker-scoped task/exposure histories, measurement coverage and ergonomics objectives. No player medical inference."
+    },
+    {
+      "id": "DE04",
+      "title": "Mobile service network with finite shared parts, reusable tools and skill constraints",
+      "priority": "P1",
+      "material": true,
+      "tracks": [
+        "G06",
+        "G09",
+        "G12",
+        "G13",
+        "G18",
+        "G20",
+        "G21",
+        "G29",
+        "G37"
+      ],
+      "packages": [
+        "P04",
+        "P07",
+        "P08",
+        "P10",
+        "P11",
+        "P12",
+        "P13",
+        "P17"
+      ],
+      "owners": [
+        "M01",
+        "M02",
+        "M06",
+        "M07",
+        "M08",
+        "M09",
+        "M12",
+        "M14",
+        "M16"
+      ],
+      "facets": [
+        "K01",
+        "K02",
+        "K06",
+        "K07",
+        "K08",
+        "K09",
+        "K10",
+        "K11",
+        "K14",
+        "K16",
+        "K17",
+        "K18"
+      ],
+      "existing_operations": [
+        "repair",
+        "workshop",
+        "rescue_service",
+        "tow_recover",
+        "spare_part_delivery",
+        "reserve_service_bay",
+        "return_to_service_check"
+      ],
+      "sources": [
+        "S394",
+        "S530",
+        "S539",
+        "S542",
+        "S1079",
+        "S1092",
+        "S1093",
+        "S1094"
+      ],
+      "novelty": "Maintenance and generic material planning exist; coupled technician skills, renewable tools, consumable parts, finite shared replenishment and service completion require explicit joint constraints."
+    }
+  ],
+  "candidate_operation_refinements": [
+    {
+      "id": "DE-OP01",
+      "finding": "DE01",
+      "name": "observe_product_thermal_history",
+      "intent": "observation",
+      "related_legacy_operation": "refrigerated_fish_delivery",
+      "constraint": "Record product vs ambient, identity, units, sensor location, time and coverage; gaps stay unknown.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DE-OP02",
+      "finding": "DE01",
+      "name": "plan_cold_chain_continuity",
+      "intent": "planning",
+      "related_legacy_operation": "warehouse",
+      "constraint": "Reserve refrigeration capacity and power across dwell, transport and transfer; physical model separate from visual effects.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DE-OP03",
+      "finding": "DE01",
+      "name": "review_temperature_history_quality",
+      "intent": "verification",
+      "related_legacy_operation": "review_quality_lot",
+      "constraint": "Qualified product/model/measurement scope required; present reading cannot certify prior history.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DE-OP04",
+      "finding": "DE02",
+      "name": "trace_possible_affected_lot_descendants",
+      "intent": "planning",
+      "related_legacy_operation": "trace_material_transformation",
+      "constraint": "Propagate known and possible exposure along temporal lineage edges; incomplete graph not evidence of unaffected product.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DE-OP05",
+      "finding": "DE02",
+      "name": "propose_lot_hold_and_disposition_review",
+      "intent": "verification",
+      "related_legacy_operation": "review_quality_lot",
+      "constraint": "Report scope, provenance, current custody and uncertainty; no automated legal recall or food safety clearance.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DE-OP06",
+      "finding": "DE02",
+      "name": "reconcile_lot_withdrawal_receipts",
+      "intent": "reconciliation",
+      "related_legacy_operation": "market_delivery",
+      "constraint": "Distinguish targeted review, confirmed hold, collection and disposal receipts; no simulated actual effect.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DE-OP07",
+      "finding": "DE03",
+      "name": "observe_scoped_task_exposure",
+      "intent": "observation",
+      "related_legacy_operation": "manual_guidance",
+      "constraint": "Explicit consenting worker/task, instrument, axes and time; separate game user/input telemetry.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DE-OP08",
+      "finding": "DE03",
+      "name": "compare_ergonomic_task_design",
+      "intent": "planning",
+      "related_legacy_operation": "cooperative_control",
+      "constraint": "Compare exposure and throughput under independent occupational review; no universal worker limit or personalized health inference.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DE-OP09",
+      "finding": "DE03",
+      "name": "review_exposure_coverage",
+      "intent": "verification",
+      "related_legacy_operation": "road_drive",
+      "constraint": "Retain duration and weighting metadata and missing intervals; synthetic moments not compliance evidence.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DE-OP10",
+      "finding": "DE04",
+      "name": "plan_mobile_service_routes",
+      "intent": "planning",
+      "related_legacy_operation": "repair",
+      "constraint": "Joint skills, compatible tools, spare parts, service windows and finite replenishment; alternative recovery routes distinct.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DE-OP11",
+      "finding": "DE04",
+      "name": "reserve_service_kit_and_parts",
+      "intent": "reservation",
+      "related_legacy_operation": "spare_part_delivery",
+      "constraint": "Renewable tools reserve/release; consumable compatible parts consumed once, finite depot stock.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DE-OP12",
+      "finding": "DE04",
+      "name": "reconcile_field_service_outcome",
+      "intent": "reconciliation",
+      "related_legacy_operation": "return_to_service_check",
+      "constraint": "Physical service, verified release, cost and replaced-part genealogy remain separate.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    }
+  ],
+  "gate_routes": {
+    "DE-G01": "DE01",
+    "DE-G02": "DE01",
+    "DE-G03": "DE01",
+    "DE-G04": "DE02",
+    "DE-G05": "DE02",
+    "DE-G06": "DE02",
+    "DE-G07": "DE03",
+    "DE-G08": "DE03",
+    "DE-G09": "DE03",
+    "DE-G10": "DE04",
+    "DE-G11": "DE04",
+    "DE-G12": "DE04",
+    "DE-G13": "DE04",
+    "DE-G14": null
+  },
+  "closure": {
+    "successive_zero_material_passes": 0,
+    "saturated": false,
+    "prior_five_partial_tracks": [
+      "G01",
+      "G02",
+      "G03",
+      "G30",
+      "G38"
+    ],
+    "controller_submissions": 0,
+    "production_gates_closed": 0
+  },
+  "evidence_overlay": {
+    "path": "experiments/discovery-e-service-results.json",
+    "sha256": "8f681e63e7bcc101c2978ca932137a8451650f7caac9a10fedeab79793697213",
+    "script": "experiments/discovery_e_service_oracle.py",
+    "script_sha256": "c28b22bf8875d3bf39740eb7faefe33f6158099f7ce36470d8d19c63f01a4285",
+    "kind": "numerical_reference",
+    "status": "executed_twice_identical_bytes",
+    "candidate_packages": [
+      "P04",
+      "P07",
+      "P08",
+      "P10",
+      "P11",
+      "P12",
+      "P13",
+      "P17"
+    ]
+  },
+  "pass": "E"
+}

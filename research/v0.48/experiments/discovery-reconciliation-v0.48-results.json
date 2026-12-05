@@ -1,0 +1,29 @@
+{
+  "closure": {
+    "open_tracks": [
+      "G01",
+      "G02",
+      "G03",
+      "G30",
+      "G38"
+    ],
+    "production_gates_closed": 0,
+    "saturated": false,
+    "submitted_count": 0,
+    "successive_zero_material_passes": 0
+  },
+  "counts": {
+    "current_evidence": 50,
+    "current_gate_rows": 851,
+    "findings": 38,
+    "historical_evidence": 40,
+    "historical_gate_rows": 718,
+    "legacy_operations": 394,
+    "packages": 18,
+    "staged_refinements": 114,
+    "supplemental_evidence": 10,
+    "supplemental_gate_rows": 133
+  },
+  "pass_receipts_verified": 10,
+  "status": "structural_review_only"
+}

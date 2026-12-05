@@ -1,0 +1,366 @@
+{
+  "version": "0.40",
+  "pass": "B",
+  "date": "2026-11-29",
+  "baseline": "0.39",
+  "status": "material_discoveries_found_not_saturated",
+  "scope": "Independently framed targeted screen of hygiene, historical contact and changeover eligibility, and soil-water-solute physics. Not an exhaustive multilingual or full-text literature review; source and operation counts are discovery evidence only. No live FS25 or real control.",
+  "query_batches": [
+    {
+      "area": "Hygiene and cross-farm transfers",
+      "queries": [
+        "FS25 disease livestock biosecurity disinfection ModHub",
+        "FS25 wash disinfect vehicle animal ModHub",
+        "FS25 Washable cleanVehicle dirt amount GIANTS",
+        "FS25 automatic washing system vehicle ModHub",
+        "agricultural equipment biosecurity shared machinery soil invasive species government",
+        "sprayer cleanout residual cross contamination extension"
+      ],
+      "disposition": "S1025–S1031; native cosmetic state verified in documentation only. General washing station listings are not hygiene providers. No native disease-spread implementation established."
+    },
+    {
+      "area": "Production changeovers and internal residues",
+      "queries": [
+        "feed carryover sequencing cross contamination feed mill FDA",
+        "EU 183/2005 feed hygiene cross-contamination",
+        "CFIA validating equipment cleanout procedures",
+        "sequence dependent setup times scheduling cleaning production review"
+      ],
+      "disposition": "S1032–S1037. FDA/CFIA/EU scopes differ; no real residue limits adopted. Existing scheduling family refined; 2026 review screened by abstract."
+    },
+    {
+      "area": "Water and soil solute balance",
+      "queries": [
+        "FAO irrigation water quality salinity root zone salt balance",
+        "FAO salt affected soils salinity sodicity",
+        "SWAT salinity salt transport agricultural watershed",
+        "FS25 water salinity irrigation ModHub"
+      ],
+      "disposition": "S1038–S1041; existing S175 notes missing salinity stress and S527 water reuse. No verified FS25 salt stress provider from this screen; no absence claim."
+    },
+    {
+      "area": "Negative discovery checks",
+      "queries": [
+        "FS25 hail damage weather crop ModHub",
+        "FS25 bees pollination hives ModHub"
+      ],
+      "disposition": "Already covered in gameplay-discovery.json (hail/twister and hive effects), S472/S618/S646 and existing economic research S683; no new operation claimed. Localized mirrors not counted."
+    }
+  ],
+  "new_source_ids": [
+    "S1025",
+    "S1026",
+    "S1027",
+    "S1028",
+    "S1029",
+    "S1030",
+    "S1031",
+    "S1032",
+    "S1033",
+    "S1034",
+    "S1035",
+    "S1036",
+    "S1037",
+    "S1038",
+    "S1039",
+    "S1040",
+    "S1041"
+  ],
+  "reused_sources": [
+    "S175",
+    "S472",
+    "S527",
+    "S618",
+    "S646",
+    "S683"
+  ],
+  "findings": [
+    {
+      "id": "DB01",
+      "title": "External equipment hygiene and farm-zone access",
+      "priority": "P1",
+      "material": true,
+      "tracks": [
+        "G03",
+        "G05",
+        "G06",
+        "G09",
+        "G13",
+        "G15",
+        "G17",
+        "G22",
+        "G30"
+      ],
+      "packages": [
+        "P01",
+        "P04",
+        "P07",
+        "P08",
+        "P10",
+        "P12",
+        "P13",
+        "P17"
+      ],
+      "owners": [
+        "M01",
+        "M06",
+        "M07",
+        "M09",
+        "M12",
+        "M14"
+      ],
+      "existing_operations": [
+        "wash",
+        "pressure_wash_handtool",
+        "inspect_asset",
+        "reserve_service_bay",
+        "contract_field_access_observe"
+      ],
+      "sources": [
+        "S1025",
+        "S1026",
+        "S1027",
+        "S1028",
+        "S1029"
+      ],
+      "gap": "Native visible cleanliness and a completed wash cycle do not establish equipment hygiene or transfer eligibility. Preserve contact history, provider-specific effects and scope of verified evidence.",
+      "proposal": "Optional game provider or shadow state, explicit owner policy and resource reservation. Real biosecurity remains external expert review; do not infer disease status."
+    },
+    {
+      "id": "DB02",
+      "title": "History-dependent internal carryover and production changeovers",
+      "priority": "P1",
+      "material": true,
+      "tracks": [
+        "G05",
+        "G09",
+        "G13",
+        "G15",
+        "G17",
+        "G20",
+        "G28",
+        "G30"
+      ],
+      "packages": [
+        "P04",
+        "P08",
+        "P10",
+        "P11",
+        "P12",
+        "P13",
+        "P17"
+      ],
+      "owners": [
+        "M01",
+        "M06",
+        "M07",
+        "M08",
+        "M09",
+        "M12"
+      ],
+      "existing_operations": [
+        "recipe_schedule",
+        "feed_mix",
+        "feed_deliver",
+        "spray",
+        "review_quality_lot",
+        "trace_material_transformation",
+        "reserve_service_bay"
+      ],
+      "sources": [
+        "S1030",
+        "S1031",
+        "S1032",
+        "S1033",
+        "S1034",
+        "S1035",
+        "S1036",
+        "S1037"
+      ],
+      "gap": "Product-independent availability is insufficient: previous material contact, component path and changeover evidence constrain the next operation. Separate cleanout, measured verification and waste custody.",
+      "proposal": "Extend existing scheduling/quality contracts with typed directed setup transitions; no separate planner. Do not infer real cleaning efficacy, allowable carryover or chemical/medication procedures."
+    },
+    {
+      "id": "DB03",
+      "title": "Cumulative solute and root-zone state beyond water quantity",
+      "priority": "P1",
+      "material": true,
+      "tracks": [
+        "G10",
+        "G14",
+        "G16",
+        "G19",
+        "G22",
+        "G28",
+        "G29",
+        "G37"
+      ],
+      "packages": [
+        "P04",
+        "P11",
+        "P13",
+        "P14",
+        "P17"
+      ],
+      "owners": [
+        "M01",
+        "M02",
+        "M06",
+        "M08",
+        "M09",
+        "M11",
+        "M12"
+      ],
+      "existing_operations": [
+        "field_water_budget",
+        "water_quality_route",
+        "irrigate",
+        "rice_drain",
+        "soil_sample",
+        "drainage_design_preview",
+        "monitor_aquatic_water_quality"
+      ],
+      "sources": [
+        "S1038",
+        "S1039",
+        "S1040",
+        "S1041"
+      ],
+      "gap": "The existing water quality and nutrient contracts are not a coupled soil-water-solute model; same moisture and water volume can have different retained ion mass, salinity and infiltration properties.",
+      "proposal": "Add species-specific material basis, dissolved/solid pools, root-zone compartments and downstream load accounting to shadow research; qualify independent transport models and evidence. No native salt-stress capability established."
+    }
+  ],
+  "candidate_operation_refinements": [
+    {
+      "id": "DB-OP01",
+      "name": "observe_native_cleanliness",
+      "intent": "observation",
+      "finding": "DB01",
+      "related_legacy_operation": "wash",
+      "constraint": "Read native dirt and wetness only; not decontamination evidence.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DB-OP02",
+      "name": "record_scoped_equipment_contact",
+      "intent": "observation",
+      "finding": "DB01",
+      "related_legacy_operation": "inspect_asset",
+      "constraint": "Qualified identity, contact region, time, provider and uncertainty; no inferred pathogen presence.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DB-OP03",
+      "name": "review_zone_entry_eligibility",
+      "intent": "verification",
+      "finding": "DB01",
+      "related_legacy_operation": "contract_field_access_observe",
+      "constraint": "Separate game permissions from optional provider-specific hygiene policy; real world proposal only.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DB-OP04",
+      "name": "reserve_qualified_wash_service",
+      "intent": "reservation",
+      "finding": "DB01",
+      "related_legacy_operation": "reserve_service_bay",
+      "constraint": "Reserve physical space and service capability; no completion implied.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DB-OP05",
+      "name": "plan_sequence_dependent_changeover",
+      "intent": "planning",
+      "finding": "DB02",
+      "related_legacy_operation": "recipe_schedule",
+      "constraint": "Directed setup costs, precedence, resource availability, deadlines; unavailable transitions remain infeasible.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DB-OP06",
+      "name": "review_component_cleanout_evidence",
+      "intent": "verification",
+      "finding": "DB02",
+      "related_legacy_operation": "review_quality_lot",
+      "constraint": "Bind to configuration, last contact revision, method, measured scope and freshness; no visual-only clearance.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DB-OP07",
+      "name": "reconcile_changeover_residual_and_waste",
+      "intent": "reconciliation",
+      "finding": "DB02",
+      "related_legacy_operation": "trace_material_transformation",
+      "constraint": "No deletion or fictitious material sink; explicit unknown basis if provider cannot measure.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DB-OP08",
+      "name": "observe_water_solute_basis",
+      "intent": "observation",
+      "finding": "DB03",
+      "related_legacy_operation": "water_quality_route",
+      "constraint": "Source, method, sample scope, units, temperature basis, uncertainty; no silent EC-to-mass conversion.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DB-OP09",
+      "name": "forecast_root_zone_solute_balance",
+      "intent": "planning",
+      "finding": "DB03",
+      "related_legacy_operation": "field_water_budget",
+      "constraint": "Separate water/solute state and evaporation, drainage, plant uptake, phase transfers; calibrated shadow only.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DB-OP10",
+      "name": "review_downstream_solute_load",
+      "intent": "verification",
+      "finding": "DB03",
+      "related_legacy_operation": "drainage_design_preview",
+      "constraint": "Bound mass across discharge/storage and downstream boundary; no actual release permission.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    }
+  ],
+  "closure": {
+    "successive_zero_material_passes": 0,
+    "saturated": false,
+    "prior_five_partial_tracks": [
+      "G01",
+      "G02",
+      "G03",
+      "G30",
+      "G38"
+    ],
+    "controller_submissions": 0,
+    "production_gates_closed": 0
+  },
+  "evidence_overlay": {
+    "path": "experiments/discovery-b-history-results.json",
+    "sha256": "39a89cf20476a826d6597ee992f2cca5e0a0b333a9407888b6e49330d5a70de8",
+    "script": "experiments/discovery_b_history_oracle.py",
+    "script_sha256": "4ef24ad95146d8b14e6828a035cb1e78e4edd806be1e45c204298c53c560c779",
+    "kind": "numerical_reference",
+    "status": "executed_twice_identical_bytes",
+    "candidate_packages": [
+      "P04",
+      "P08",
+      "P10",
+      "P11",
+      "P13",
+      "P17"
+    ],
+    "historical_index": "registers/experiment-evidence-inventory.json v0.38 snapshot; retain overlays A and B until reconciliation"
+  },
+  "next_review": "Reconcile A and B overlays against v0.36/0.37/0.38 snapshots and then execute new broad discovery passes. Zero consecutive clean passes; no final closure."
+}

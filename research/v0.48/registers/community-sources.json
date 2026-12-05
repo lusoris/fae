@@ -1,0 +1,103 @@
+{
+  "version": "0.26",
+  "scope": "Public documentation and research screens; no official submission or tests",
+  "sources": [
+    {
+      "id": "S882",
+      "title": "GIANTS Mods & Testing (2025-04-02)",
+      "url": "https://www.farming-simulator.com/newsArticle.php?country=ca&lang=en&news_id=608",
+      "evidence": "Official self-test/QA, combinatorial conflicts and ordinary console script restrictions; not a guarantee of compatibility or FAE approval.",
+      "previously_registered": false
+    },
+    {
+      "id": "S883",
+      "title": "GDN FS25 mapping and vehicle tutorials",
+      "url": "https://gdn.giants-software.com/videoTutorials2.php?LANGUAGE=en",
+      "evidence": "Existing authoring pipeline, functional nodes, XML, physics, fields, streets and splines; use official tools, no runtime validation.",
+      "previously_registered": false
+    },
+    {
+      "id": "S884",
+      "title": "GIANTS SpecializationUtil v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=77&class=614&version=engine",
+      "evidence": "Registration, events, listeners, overwritten functions; not enforceable security isolation.",
+      "previously_registered": false
+    },
+    {
+      "id": "S885",
+      "title": "Semantic Versioning 2.0.0",
+      "url": "https://semver.org/",
+      "evidence": "Public API and immutable versioned releases; 0.x instability, not evidence of binary or semantic compatibility.",
+      "previously_registered": false
+    },
+    {
+      "id": "S886",
+      "title": "JSON Schema object reference",
+      "url": "https://json-schema.org/understanding-json-schema/reference/object?highlight=unevaluated",
+      "evidence": "Closed objects and composed schemas; explicit versioned compatibility, not parser security.",
+      "previously_registered": false
+    },
+    {
+      "id": "S887",
+      "title": "NIST ACTS project",
+      "url": "https://csrc.nist.gov/Projects/Automated-Combinatorial-Testing-for-Software",
+      "evidence": "Established constrained interaction testing and coverage algorithms; tool not executed.",
+      "previously_registered": false
+    },
+    {
+      "id": "S888",
+      "title": "NIST measuring combinatorial coverage (2015)",
+      "url": "https://www.nist.gov/publications/measuring-and-specifying-combinatorial-coverage-test-input-configurations",
+      "evidence": "Coverage measurement methodology; static input interaction coverage not runtime correctness.",
+      "previously_registered": false
+    },
+    {
+      "id": "S889",
+      "title": "NIST software failure interactions",
+      "url": "https://csrc.nist.gov/projects/automated-combinatorial-testing-for-software/combinatorial-methods-in-testing/interactions-involved-in-software-failures",
+      "evidence": "t-way coverage and empirical evidence; no guarantee of finding all defects.",
+      "previously_registered": false
+    },
+    {
+      "id": "S890",
+      "title": "TUF security properties",
+      "url": "https://theupdateframework.io/docs/security/",
+      "evidence": "Rollback, freeze, compromised metadata and other update threats; no implementation selected.",
+      "previously_registered": false
+    },
+    {
+      "id": "S891",
+      "title": "TUF overview",
+      "url": "https://theupdateframework.io/docs/overview/",
+      "evidence": "Download and metadata verification scope, distinct from safe install and migration.",
+      "previously_registered": false
+    },
+    {
+      "id": "S892",
+      "title": "Open Source Guides: welcoming communities",
+      "url": "https://opensource.guide/building-community/",
+      "evidence": "Contributor onboarding/funnel; community structure not tested.",
+      "previously_registered": false
+    },
+    {
+      "id": "S893",
+      "title": "GitHub issue forms syntax",
+      "url": "https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/syntax-for-issue-forms",
+      "evidence": "Structured report intake (preview); not automatic evidence validation.",
+      "previously_registered": false
+    },
+    {
+      "id": "S894",
+      "title": "GitHub private vulnerability reporting",
+      "url": "https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/report-privately",
+      "evidence": "Private security intake only when enabled; no repository configured or modified.",
+      "previously_registered": false
+    }
+  ],
+  "reused_source_ids": [
+    "S92",
+    "S96",
+    "S470"
+  ],
+  "new_source_entries": 13
+}

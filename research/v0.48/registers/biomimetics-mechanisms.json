@@ -1,0 +1,348 @@
+{
+  "version": "0.28",
+  "scope": "Expanded screening and explicit test routes, not validated engineering transfer. Preserve mechanism IDs; no new canonical module.",
+  "mechanisms": [
+    {
+      "id": "B01",
+      "mechanism": "Insect response threshold and specialization",
+      "sources": [
+        "S713",
+        "S714"
+      ],
+      "owner": "M07/M08",
+      "application": "Local workload/capability and switching cost",
+      "null_model": "Queue/auction/min-cost assignment with explicit switching cost",
+      "metrics": "Backlog, lateness, idle and travel, starvation, resilience, communication",
+      "status": "Synthetic first pass; adaptive thresholds still untested",
+      "research_gate": "Source biological mechanism and boundary; abstraction; same-information same-budget comparison and adverse cases; actual backend and physical evidence before claims.",
+      "phase_xxviii_followup": "Retain negative Phase XVIII result; adaptive thresholds, auction and rolling horizon with equal messages and switching costs still open.",
+      "phase_xxviii_gate": "BIO-G01"
+    },
+    {
+      "id": "B02",
+      "mechanism": "Ant stigmergy and trail repair",
+      "sources": [
+        "S712",
+        "S721"
+      ],
+      "owner": "M04/M07/M08",
+      "application": "Expiring advisory cost/demand hints, never authority or obstacle clearance",
+      "null_model": "Dijkstra/A*, incremental search, reservations, modern VRP/LNS",
+      "metrics": "Feasibility, stale hint decay, optimality gap, p99 CPU, blocked-edge recovery",
+      "status": "Research only",
+      "research_gate": "Source biological mechanism and boundary; abstraction; same-information same-budget comparison and adverse cases; actual backend and physical evidence before claims.",
+      "phase_xxviii_followup": "Expiring route hints; compare incremental search under disruptions, independent feasibility.",
+      "phase_xxviii_gate": "BIO-G02"
+    },
+    {
+      "id": "B03",
+      "mechanism": "Physarum / fungal adaptive networks",
+      "sources": [
+        "S715",
+        "S920",
+        "S922"
+      ],
+      "owner": "M03/M08/M12",
+      "application": "Flow-dependent topology proposal, deficit/capability routing under link failure",
+      "null_model": "MST, Steiner, capacitated flow, reliability design, EPANET",
+      "metrics": "Life-cycle cost, flow/head loss, lost demand, redundancy and material quantities",
+      "status": "Coordinate 20 Watts and Rhizomorph; do not conflate organism mechanisms",
+      "research_gate": "Source biological mechanism and boundary; abstraction; same-information same-budget comparison and adverse cases; actual backend and physical evidence before claims.",
+      "phase_xxviii_followup": "Shared 20 Watts Candidates 001/013; Phase XXVIII static resilience oracle is a domain fixture, not replication of adaptive topology or real hydraulics.",
+      "phase_xxviii_gate": "BIO-G03–04"
+    },
+    {
+      "id": "B04",
+      "mechanism": "Termite stigmergic construction",
+      "sources": [
+        "S716"
+      ],
+      "owner": "M06/M07/M08",
+      "application": "Local work dependencies and environmental observation",
+      "null_model": "Central DAG/TAMP and allocation; same geometric validation",
+      "metrics": "Correct final geometry, deadlock, material balance, safety/permission",
+      "status": "Restricted demonstration only; no real construction safety transfer",
+      "research_gate": "Source biological mechanism and boundary; abstraction; same-information same-budget comparison and adverse cases; actual backend and physical evidence before claims.",
+      "phase_xxviii_followup": "Local construction with independent geometry/material balance; verify contact and completion before graph transitions.",
+      "phase_xxviii_gate": "BIO-G05"
+    },
+    {
+      "id": "B05",
+      "mechanism": "Termite mound thermal oscillation",
+      "sources": [
+        "S717"
+      ],
+      "owner": "M12/M15",
+      "application": "Thermal mass, geometry, buoyancy driven ventilation",
+      "null_model": "Heat/mass balance, mechanical ventilation, hybrid HVAC",
+      "metrics": "CO2, NH3, humidity, temperature, energy and animal welfare; seasons",
+      "status": "Coordinate Rhizomorph; physical simulation and measurements first",
+      "research_gate": "Source biological mechanism and boundary; abstraction; same-information same-budget comparison and adverse cases; actual backend and physical evidence before claims.",
+      "phase_xxviii_followup": "Oscillatory buoyancy and heat storage versus conventional hybrid HVAC; contaminant and animal-welfare constraints first.",
+      "phase_xxviii_gate": "BIO-G06"
+    },
+    {
+      "id": "B06",
+      "mechanism": "Digging morphology/movement and anti-adhesion surfaces",
+      "sources": [
+        "S705"
+      ],
+      "owner": "M03/M11/M15",
+      "application": "Mole claw, beetle texture, variable soil-tool interface",
+      "null_model": "Conventional optimized disc/tine/shovel at matched quality, depth and speed",
+      "metrics": "Draft, net energy incl active actuation, wear, soil disturbance, cost",
+      "status": "No universal reduction; candidate engineering trials",
+      "research_gate": "Source biological mechanism and boundary; abstraction; same-information same-budget comparison and adverse cases; actual backend and physical evidence before claims.",
+      "phase_xxviii_followup": "Matched depth, speed, soil water and work quality; add actuator energy, wear, cleanability and life cycle.",
+      "phase_xxviii_gate": "BIO-G07"
+    },
+    {
+      "id": "B07",
+      "mechanism": "Razor clam fluidization",
+      "sources": [
+        "S706",
+        "S707"
+      ],
+      "owner": "M03/M15",
+      "application": "Scale-dependent contraction and stress reduction",
+      "null_model": "Static insertion and conventional vibratory/rotary tools",
+      "metrics": "Net specific energy, depth, moisture, compaction, durability",
+      "status": "Wet and dry distinct; no automatic effect in FS",
+      "research_gate": "Source biological mechanism and boundary; abstraction; same-information same-budget comparison and adverse cases; actual backend and physical evidence before claims.",
+      "phase_xxviii_followup": "Distinguish dry stress reduction and saturated-soil fluidization; scaling and disturbance, compare vibratory/rotary tools.",
+      "phase_xxviii_gate": "BIO-G07"
+    },
+    {
+      "id": "B08",
+      "mechanism": "Soft/compliant manipulation",
+      "sources": [
+        "S708",
+        "S709",
+        "S710",
+        "S711",
+        "S832",
+        "S833",
+        "S834"
+      ],
+      "owner": "M03/M04/M06/M11",
+      "application": "Passive adaptation, underactuation and tactile feedback",
+      "null_model": "Rigid adaptive jaw, suction, active force control",
+      "metrics": "Bruising, grip/drop, cycle time, payload, hygiene, cleaning, wear",
+      "status": "Candidate agricultural and log/grapple manipulation, not one universal gripper",
+      "research_gate": "Source biological mechanism and boundary; abstraction; same-information same-budget comparison and adverse cases; actual backend and physical evidence before claims.",
+      "phase_xxii_followup": "Fin Ray/slip and hybrid gripper evidence; paired quality/throughput tradeoff; do not pool different trials or infer zero risk. See 81.",
+      "phase_xxviii_followup": "Existing Fin Ray and slip experiments; compare damage, cycle time, payload, cleaning and wear, no pooling different trials.",
+      "phase_xxviii_gate": "BIO-G08"
+    },
+    {
+      "id": "B09",
+      "mechanism": "Insect visual homing and optic flow",
+      "sources": [
+        "S718",
+        "S905"
+      ],
+      "owner": "M04/M11",
+      "application": "Path integration and compact cues as estimator alternatives",
+      "null_model": "GNSS/IMU/odometry, visual odometry, fused localization",
+      "metrics": "Drift, latency, energy, failure under repetitive rows, mud/dust/darkness",
+      "status": "No substitute for conservative independent collision checks",
+      "research_gate": "Source biological mechanism and boundary; abstraction; same-information same-budget comparison and adverse cases; actual backend and physical evidence before claims.",
+      "phase_xxviii_followup": "AntBot prototype strengthens lead; calibrate drift and blind conditions; independent conservative clearance.",
+      "phase_xxviii_gate": "BIO-G09"
+    },
+    {
+      "id": "B10",
+      "mechanism": "Biological locomotion and compliance",
+      "sources": [
+        "S722"
+      ],
+      "owner": "M03/M04/M15",
+      "application": "Legs/crawling, elastic storage, variable stiffness, low-impact motion",
+      "null_model": "Wheels, tracks, compliant suspension and conventional actuation",
+      "metrics": "Ground pressure, energy per work, payload, stability, maintenance",
+      "status": "Scale and load regimes; research candidate only",
+      "research_gate": "Source biological mechanism and boundary; abstraction; same-information same-budget comparison and adverse cases; actual backend and physical evidence before claims.",
+      "phase_xxviii_followup": "Elastic storage and peak power tradeoffs; not a claim that legs outperform wheels.",
+      "phase_xxviii_gate": "BIO-G10"
+    },
+    {
+      "id": "B11",
+      "mechanism": "Bone/plant load adaptation and hierarchical structures",
+      "sources": [
+        "S700",
+        "S701",
+        "S702",
+        "S913"
+      ],
+      "owner": "M03/M15",
+      "application": "Topology and material distribution under load",
+      "null_model": "Conventional topology/shape optimization, FEA and fatigue tests",
+      "metrics": "Mass, life, deflection, fatigue, manufacturing and repairability",
+      "status": "Catalogue scope only; identify primary biological/engineering studies",
+      "research_gate": "Source biological mechanism and boundary; abstraction; same-information same-budget comparison and adverse cases; actual backend and physical evidence before claims.",
+      "phase_xxviii_followup": "Transverse struts and fatigue: load spectra, fatigue scatter, corrosion, inspectability, scale and conventional optimization comparator.",
+      "phase_xxviii_gate": "BIO-G11"
+    },
+    {
+      "id": "B12",
+      "mechanism": "Homeostasis and local resource regulation",
+      "sources": [
+        "S914",
+        "S915",
+        "S916",
+        "S921"
+      ],
+      "owner": "M07/M08/M12",
+      "application": "Feedback and resource buffers; bounded local control with global constraints",
+      "null_model": "PID/MPC, scheduling and distributed consensus",
+      "metrics": "Stability, overshoot, disturbance response, energy and missed service",
+      "status": "Concept lead; primary evidence and transfer mechanisms pending",
+      "research_gate": "Source biological mechanism and boundary; abstraction; same-information same-budget comparison and adverse cases; actual backend and physical evidence before claims.",
+      "phase_xxviii_followup": "Antithetic integral feedback and root signaling: use Candidate 013 rather than duplicate; distinguish signal from feasible joint resources; PID/MPC/backpressure baseline.",
+      "phase_xxviii_gate": "BIO-G12–13",
+      "submechanisms": [
+        "feedback regulation",
+        "deficit/context and joint-capability gating"
+      ]
+    },
+    {
+      "id": "B13",
+      "mechanism": "Sparse event-driven adaptation and memory",
+      "sources": [],
+      "owner": "M11/M13/M18",
+      "application": "Separate execution, adaptation, consolidation with bounded resources",
+      "null_model": "Deterministic baseline, statistical model, static policies, ablation",
+      "metrics": "Held-out accuracy, calibration, joules, latency, replay, rollback",
+      "status": "Reuse 20 Watts evidence; no generic AI on actuation path",
+      "research_gate": "Source biological mechanism and boundary; abstraction; same-information same-budget comparison and adverse cases; actual backend and physical evidence before claims.",
+      "phase_xxviii_followup": "20 Watts owns generic sparse/event adaptation; FAE held-out workload fixture only; no generic AI on actuation.",
+      "phase_xxviii_gate": "BIO-G14"
+    },
+    {
+      "id": "B14",
+      "mechanism": "Redundancy, isolation and biological repair",
+      "sources": [
+        "S917",
+        "S918"
+      ],
+      "owner": "M09/M10/M18",
+      "application": "Local degradation and recovery, fault containment",
+      "null_model": "Conventional watchdog, redundant channels, FDIR and recovery",
+      "metrics": "Recovery time, data integrity, common-cause failures, false isolation",
+      "status": "Analogy only until source-specific mechanism; avoid immune-system metaphor as security proof",
+      "research_gate": "Source biological mechanism and boundary; abstraction; same-information same-budget comparison and adverse cases; actual backend and physical evidence before claims.",
+      "phase_xxviii_followup": "Separate physical repair from fault containment. Crack closure does not prove structural recovery; 20 Watts 005 containment stress.",
+      "phase_xxviii_gate": "BIO-G15",
+      "submechanisms": [
+        "logical fault containment",
+        "physical repair/biomineralization"
+      ]
+    },
+    {
+      "id": "B15",
+      "mechanism": "Swarm and multi-robot area coverage",
+      "sources": [
+        "S719",
+        "S720"
+      ],
+      "owner": "M05/M07/M08",
+      "application": "Heterogeneous robots, local work sharing and disconnected operation",
+      "null_model": "Centralized/decentralized coverage, auctions and reservations",
+      "metrics": "Coverage quality, duplicates, energy, deadlocks, handover and scaling",
+      "status": "Swarm algorithm != physical swarm; compare equal sensing/comms budgets",
+      "research_gate": "Source biological mechanism and boundary; abstraction; same-information same-budget comparison and adverse cases; actual backend and physical evidence before claims.",
+      "phase_xxviii_followup": "Multi-robot work comparison under equal information and communication; reserve physical space independently.",
+      "phase_xxviii_gate": "BIO-G16"
+    },
+    {
+      "id": "B16",
+      "mechanism": "Additional bio-inspired surfaces, flow and sensing",
+      "sources": [
+        "S906",
+        "S907",
+        "S908",
+        "S909",
+        "S910",
+        "S911",
+        "S912"
+      ],
+      "owner": "M03/M11/M15",
+      "application": "Lotus wetting/self-cleaning, shark-skin drag, whisker tactile sensing, roots and vascular flow",
+      "null_model": "Commercial coatings, conventional hydraulics, tactile sensors and network design",
+      "metrics": "Contamination, wear, pumping energy, manufacture and sensor reliability",
+      "status": "Discovery leads; no primary evidence yet; keep distinct mechanisms",
+      "research_gate": "Source biological mechanism and boundary; abstraction; same-information same-budget comparison and adverse cases; actual backend and physical evidence before claims.",
+      "phase_xxviii_followup": "Split into subhypotheses within existing ID: water ascent; riblets; wetting/cleaning; whisker contact/airflow. No generic coating/flow superiority.",
+      "phase_xxviii_gate": "BIO-G17–20",
+      "submechanisms": [
+        "evaporation-driven water ascent",
+        "riblet drag/fouling",
+        "lotus particulate cleaning",
+        "vibrissal contact and airflow sensing"
+      ]
+    },
+    {
+      "id": "B17",
+      "mechanism": "Fish lateral-line flow/pressure sensing",
+      "sources": [
+        "S752",
+        "S753"
+      ],
+      "owner": "M04/M11/M15/M18",
+      "application": "Underwater inspection navigation, distributed current estimation",
+      "null_model": "Conventional current/velocity/pressure sensors and inertial/acoustic fusion",
+      "metrics": "Flow error, latency, power, fouling, station-keeping, drift and failure recovery",
+      "status": "Candidate research; prototype evidence not production validation",
+      "research_gate": "Same-information same-budget comparison, adverse cases and independent runtime/physical evidence; link G38 before extracting any library.",
+      "phase_xxviii_followup": "Lateral line distinct from vibrissae; station-keeping, fouling and fluid regime; acoustic/inertial comparator.",
+      "phase_xxviii_gate": "BIO-G21"
+    },
+    {
+      "id": "B18",
+      "mechanism": "Fin propulsion and variable compliance",
+      "sources": [
+        "S754",
+        "S919"
+      ],
+      "owner": "M04/M11/M15/M18",
+      "application": "Low-power inspection robots and agile maneuvers",
+      "null_model": "Conventional thrusters at matched payload/mission",
+      "metrics": "Energy per mission, maneuverability, reliability, serviceability",
+      "status": "Task-dependent review; no superiority claim",
+      "research_gate": "Same-information same-budget comparison, adverse cases and independent runtime/physical evidence; link G38 before extracting any library.",
+      "phase_xxviii_followup": "Fin propulsion/compliance plus tubercles; distinguish hydrodynamic efficiency, stall and control; matched duty cycle.",
+      "phase_xxviii_gate": "BIO-G22"
+    },
+    {
+      "id": "B19",
+      "mechanism": "Circadian metabolic response",
+      "sources": [
+        "S734"
+      ],
+      "owner": "M04/M11/M15/M18",
+      "application": "Aquatic demand prediction and bounded service planning",
+      "null_model": "Persistence, fixed daily profile, measured process model",
+      "metrics": "Held-out demand error, constraint violations, power and compute",
+      "status": "Biological process modeling, not itself a biomimetic controller",
+      "research_gate": "Same-information same-budget comparison, adverse cases and independent runtime/physical evidence; link G38 before extracting any library.",
+      "phase_xxviii_followup": "Circadian process model rather than controller; held-out phase and environmental disturbances.",
+      "phase_xxviii_gate": "BIO-G23"
+    },
+    {
+      "id": "B20",
+      "mechanism": "Bioinspired ice/snow adhesion mitigation surfaces",
+      "sources": [
+        "S788",
+        "S789"
+      ],
+      "owner": "M11/M15/M18",
+      "application": "Candidate implement/vehicle surface durability, snow/ice detachment and adhesion reduction",
+      "null_model": "Bare and conventional industrial coating, matched substrate and conventional mitigation",
+      "metrics": "Adhesion/shedding, accretion delay, abrasion and freeze-thaw degradation, contaminant exposure and lifecycle cost",
+      "status": "candidate_not_physically_or_runtime_validated",
+      "research_gate": "Matched material and operating conditions, adverse cases, independent durability/physical evidence; no inference from contact angle alone; G38 before library extraction.",
+      "phase_xxviii_followup": "Ice shedding vs static contact angle; abrasion/freeze-thaw and conventional coating baseline.",
+      "phase_xxviii_gate": "BIO-G24"
+    }
+  ]
+}
