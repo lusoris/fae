@@ -3,7 +3,7 @@
 """Run the digest-pinned actionlint release binary from PATH.
 
 For nonempty input, select the platform and take one absolute deadline of 30
-seconds. One daemon worker thread per call then locates actionlint with
+seconds. One worker thread per call then locates actionlint with
 shutil.which, resolves the entry with os.path.realpath and reads at most 64 MiB
 plus one byte through a single descriptor after checking that it refers to a
 regular file. The table contains SHA-256 digests of the executable members of
@@ -19,6 +19,15 @@ runs, and no other user can rename entries in the parent of that directory.
 Windows skips the root check because its per-user temporary folder is
 protected by access control lists that os.stat does not report.
 
+The caller starts the worker with _thread.start_new_thread, which returns
+without waiting for Python thread bootstrap, so a stalled bootstrap cannot
+block the caller past the deadline. The worker names itself actionlint-gate
+(which registers it with the threading module as a dummy thread) and only then
+enters its first step, so a call that reports any step has a registered,
+findable worker; one that reports the worker start stage has none yet and its
+worker stops at its first step once it runs. A dummy thread cannot be joined;
+callers that need the worker gone poll threading.enumerate for the name.
+
 The caller waits for the worker until the deadline. Each worker step (PATH
 lookup, binary read, temporary directory check, binary copy, execution,
 cleanup) is named, and the caller reports the current step if the deadline
@@ -27,12 +36,13 @@ raises ActionlintUnavailable. The worker stops before its next step, kills a
 child it starts after abandonment, and removes its private directory on every
 path. A worker blocked inside a system call stays blocked until that call
 returns, so the deadline bounds the caller and not that thread or the
-directory it created. A daemon thread does not delay interpreter exit. The gate
-uses no network.
+directory it created. A _thread worker does not delay interpreter exit. The
+gate uses no network.
 """
 
 from __future__ import annotations
 
+import _thread
 import hashlib
 import json
 import os
@@ -67,6 +77,7 @@ ACTIONLINT_TIMEOUT_S = 30.0
 CLEANUP_TIMEOUT_S = 5.0
 MAX_PATH_DEPTH = 256
 THREAD_NAME = "actionlint-gate"
+STAGE_START = "worker start"
 STAGE_LOOKUP = "PATH lookup"
 STAGE_READ = "binary read"
 STAGE_CHECK = "temporary directory check"
@@ -224,7 +235,7 @@ class _Call:
         self.lock = threading.Lock()
         self.done = threading.Event()
         self.deadline = deadline
-        self.stage = STAGE_LOOKUP
+        self.stage = STAGE_START
         self.abandoned = False
         self.child: subprocess.Popen[str] | None = None
         self.result: subprocess.CompletedProcess[str] | None = None
@@ -328,8 +339,9 @@ def _run_stages(
 def _work(
     call: _Call, steps: tuple[str, str, str], folder: pathlib.Path, files: list[pathlib.Path], config: pathlib.Path
 ) -> None:
-    """Worker body: store the result or exception, ignore abandonment, then signal completion."""
+    """Worker body: name the thread, store the result or exception, ignore abandonment, then signal completion."""
     try:
+        threading.current_thread().name = THREAD_NAME
         call.result = _run_stages(call, steps, folder, files, config)
     except _Abandoned:
         pass
@@ -372,12 +384,27 @@ def _await(call: _Call) -> subprocess.CompletedProcess[str]:
     return call.result
 
 
+def _start_worker(call: _Call, steps: tuple[str, str, str], folder: pathlib.Path, files: list[pathlib.Path],
+                  config: pathlib.Path) -> None:
+    """Start the worker without waiting for its bootstrap.
+
+    A RuntimeError from the thread start becomes ActionlintUnavailable with no
+    stage; no worker exists and no state outlives the call. Other errors
+    propagate unchanged.
+    """
+    try:
+        _thread.start_new_thread(_work, (call, steps, folder, files, config))
+    except RuntimeError as error:
+        raise ActionlintUnavailable(f"actionlint {VERSION} could not start its worker thread: {error}") from error
+
+
 def lint_workflows(folder: pathlib.Path, files: list[pathlib.Path], config: pathlib.Path) -> dict[str, list[str]]:
     """Lint the paths relative to folder and return formatted findings grouped by path.
 
-    One daemon worker thread per call, named actionlint-gate, is the
-    concurrency bound. The caller waits for it until one absolute deadline of
-    ACTIONLINT_TIMEOUT_S taken after the platform check, then raises
+    One worker thread per call, started with _thread.start_new_thread and
+    named actionlint-gate once it runs, is the concurrency bound. The caller
+    waits for it until one absolute deadline of ACTIONLINT_TIMEOUT_S taken
+    after the platform check, then raises
     ActionlintUnavailable naming the stage reached. A tool failure, a
     nonzero status other than 1 and malformed findings also raise
     ActionlintUnavailable; an unexpected worker exception is re-raised
@@ -388,7 +415,7 @@ def lint_workflows(folder: pathlib.Path, files: list[pathlib.Path], config: path
     steps = _binary_details()
     call = _Call(time.monotonic() + ACTIONLINT_TIMEOUT_S)
     relative = [path.relative_to(folder).as_posix() for path in files]
-    threading.Thread(target=_work, args=(call, steps, folder, files, config), name=THREAD_NAME, daemon=True).start()
+    _start_worker(call, steps, folder, files, config)
     result = _await(call)
     if result.returncode == 0:
         return {}

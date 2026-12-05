@@ -54,12 +54,24 @@ def _unknown_key(position: str, key: str, section: str, fields: str) -> str:
     return f'{position}: unexpected key "{key}" for "{section}" section. expected one of {fields} [syntax-check]'
 
 
+def _named_workers() -> list[threading.Thread]:
+    """Return the registered threads named like the gate worker."""
+    return [thread for thread in threading.enumerate() if thread.name == gate.THREAD_NAME]
+
+
 def _gate_threads() -> list[threading.Thread]:
-    """Join the gate's worker threads for at most five seconds each and return any still alive."""
-    workers = [thread for thread in threading.enumerate() if thread.name == gate.THREAD_NAME]
-    for thread in workers:
-        thread.join(timeout=5.0)
-    return [thread for thread in workers if thread.is_alive()]
+    """Poll for at most five seconds until no gate worker is registered; return any still registered.
+
+    The worker is a dummy thread, which cannot be joined, so this polls with a
+    bounded timed wait. A worker is registered before it enters any stage, so a
+    caller that saw a stage or a result cannot miss a live worker here.
+    """
+    pause = threading.Event()
+    for _ in range(500):
+        if not _named_workers():
+            break
+        pause.wait(timeout=0.01)
+    return _named_workers()
 
 
 _POPEN = subprocess.Popen
@@ -244,13 +256,13 @@ class ActionlintBinaryTest(_GateFixture):
         popen.assert_called_once()
 
     def test_gate_imports_no_network_archive_or_worker_modules(self) -> None:
-        """Refuse imports of transport, archive and queue modules; threading serves the deadline worker."""
+        """Refuse imports of transport, archive and queue modules; _thread and threading serve the deadline worker."""
         limit = 64 * 1024
         with pathlib.Path(gate.__file__).open("rb") as stream:
             source = stream.read(limit + 1)
         self.assertLessEqual(len(source), limit)
         nodes = ast.walk(ast.parse(source))
-        prohibited = {"urllib", "http", "tarfile", "zipfile", "_thread", "queue"}
+        prohibited = {"urllib", "http", "tarfile", "zipfile", "queue"}
         for _ in range(limit):
             node = next(nodes, None)
             if node is None:
@@ -347,6 +359,8 @@ class ActionlintDeadlineTest(_StubbedGate):
         super().setUp()
         self.enterContext(mock.patch.object(gate, "ACTIONLINT_TIMEOUT_S", 0.2))
         self.release = threading.Event()
+        self.entered = threading.Event()
+        self.entered_at = 0.0
         self.addCleanup(self._join_worker)
         self.addCleanup(self.release.set)
 
@@ -355,19 +369,54 @@ class ActionlintDeadlineTest(_StubbedGate):
         self.assertEqual(_gate_threads(), [])
 
     def _blocker(self, value):
-        """Return a stub that waits for the release event, at most ten seconds, then returns value."""
+        """Return a stub that records its entry, waits for the release event (at most ten seconds), then returns value."""
         def block(*_args, **_kwargs):
-            """Block until the test releases the worker."""
+            """Signal entry, then block until the test releases the worker."""
+            self.entered_at = time.monotonic()
+            self.entered.set()
             self.release.wait(timeout=10.0)
             return value
         return block
 
-    def _assert_deadline(self, stage: str) -> None:
-        """Require the exact deadline text for the stage within the deadline plus two seconds."""
+    def _window_opens_at_entry(self) -> None:
+        """Start the 0.2 s window only after the stalled stub has been entered, waiting at most five seconds for it.
+
+        The real steps before the stub (root walk, mkdtemp, copy) then cannot
+        spend the window, so the stage text and the bound do not depend on load.
+        """
+        entered = self.entered
+
+        class _EntryGatedDone(threading.Event):
+            """Done event whose deadline wait first waits, bounded, for the stub to be entered."""
+
+            def wait(self, timeout=None) -> bool:
+                """Wait for entry, then for the fresh window; ignore the absolute timeout."""
+                entered.wait(timeout=5.0)
+                return super().wait(timeout=gate.ACTIONLINT_TIMEOUT_S)
+
+        class _EntryGatedCall(gate._Call):
+            """Call state with the entry-gated done event."""
+
+            def __init__(self, deadline: float) -> None:
+                """Build the plain call state and swap in the gated done event."""
+                super().__init__(deadline)
+                self.done = _EntryGatedDone()
+
+        self.enterContext(mock.patch.object(gate, "_Call", _EntryGatedCall))
+
+    def _assert_deadline(self, stage: str, *, absolute: bool = False) -> None:
+        """Require the exact deadline text for the stage within the window plus two seconds.
+
+        The window opens at stub entry; absolute=True keeps the unpatched absolute deadline
+        measured from the call, which only holds for a stub reached with no real step before it.
+        """
+        if not absolute:
+            self._window_opens_at_entry()
         start = time.monotonic()
         self._assert_unavailable(f"actionlint 1.7.12 did not finish {stage} within 0.2 s")
-        self.assertLess(time.monotonic() - start, 2.2)
-        self.assertEqual(len([t for t in threading.enumerate() if t.name == gate.THREAD_NAME]), 1)
+        self.assertTrue(self.entered.is_set())
+        self.assertLess(time.monotonic() - (start if absolute else self.entered_at), 2.2)
+        self.assertEqual(len(_named_workers()), 1)
 
     def _finish_worker(self) -> None:
         """Release the blocked stub and wait for the worker to exit."""
@@ -377,7 +426,7 @@ class ActionlintDeadlineTest(_StubbedGate):
     def test_stalled_lookup_names_its_stage(self) -> None:
         """Return at the deadline while PATH lookup blocks, then stop the worker before the read."""
         self.which.side_effect = self._blocker(str(self.entry))
-        self._assert_deadline("PATH lookup")
+        self._assert_deadline("PATH lookup", absolute=True)
         self._finish_worker()
         self.read.assert_not_called()
         self.write.assert_not_called()
@@ -441,6 +490,119 @@ class ActionlintDeadlineTest(_StubbedGate):
         with self.assertRaises(MemoryError) as raised:
             self._lint()
         self.assertIs(raised.exception, failure)
+        self.assertEqual(_gate_threads(), [])
+
+    def test_stalled_root_check_names_the_temporary_directory_check(self) -> None:
+        """Return at the deadline while the temp-root check blocks, then stop before mkdtemp and the copy."""
+        real = gate._trusted_temp_root
+        block = self._blocker(None)
+
+        def stall() -> str:
+            """Block, then return the real checked root."""
+            block()
+            return real()
+
+        with mock.patch.object(gate, "_trusted_temp_root", side_effect=stall):
+            self._assert_deadline("temporary directory check")
+            self._finish_worker()
+        self.write.assert_not_called()
+        self.popen.assert_not_called()
+
+    def test_stalled_mkdtemp_names_the_temporary_directory_check_and_removes_the_directory(self) -> None:
+        """Return at the deadline while mkdtemp blocks, then remove the directory it creates late."""
+        real = tempfile.mkdtemp
+        made = []
+        block = self._blocker(None)
+
+        def stall(*args, **kwargs) -> str:
+            """Block, then create and remember the real directory."""
+            block()
+            made.append(real(*args, **kwargs))
+            return made[-1]
+
+        with mock.patch.object(gate.tempfile, "mkdtemp", side_effect=stall):
+            self._assert_deadline("temporary directory check")
+            self._finish_worker()
+        self.assertEqual(len(made), 1)
+        self.assertFalse(os.path.exists(made[0]))
+        self.write.assert_not_called()
+        self.popen.assert_not_called()
+
+    def test_stalled_removal_names_cleanup_and_still_removes_the_directory_after_release(self) -> None:
+        """Report the cleanup stage while rmtree blocks after a clean run, then finish the removal."""
+        real = shutil.rmtree
+        removed = []
+        block = self._blocker(None)
+
+        def stall(directory, *args, **kwargs) -> None:
+            """Remember the directory, block, then remove it for real."""
+            removed.append(directory)
+            self.assertTrue(os.path.isdir(directory))
+            block()
+            real(directory, *args, **kwargs)
+
+        with mock.patch.object(gate.shutil, "rmtree", side_effect=stall):
+            self._assert_deadline("cleanup")
+            self._finish_worker()
+        self.assertEqual(len(removed), 1)
+        self.assertFalse(os.path.exists(removed[0]))
+        self.popen.assert_called_once()
+
+    def test_stalled_bootstrap_returns_at_the_deadline_without_a_worker(self) -> None:
+        """Return at the deadline naming the worker start stage while thread bootstrap has not run."""
+        real = gate._thread.start_new_thread
+        finished = threading.Event()
+
+        def slow_start(function, args):
+            """Start a real thread whose body waits for the release before running the worker."""
+            def bootstrap() -> None:
+                """Delay the worker, run it, then report that it returned."""
+                self.release.wait(timeout=10.0)
+                function(*args)
+                finished.set()
+            return real(bootstrap, ())
+
+        self.addCleanup(lambda: self.assertTrue(finished.wait(timeout=5.0)))
+        self.addCleanup(self.release.set)
+        start = time.monotonic()
+        with mock.patch.object(gate._thread, "start_new_thread", side_effect=slow_start):
+            self._assert_unavailable("actionlint 1.7.12 did not finish worker start within 0.2 s")
+        self.assertLess(time.monotonic() - start, 2.2)
+        self.assertEqual(_named_workers(), [])
+        self.release.set()
+        self.assertTrue(finished.wait(timeout=5.0))
+        self.assertEqual(_gate_threads(), [])
+        for stub in (self.which, self.read, self.write, self.popen):
+            stub.assert_not_called()
+
+    def test_thread_start_failure_is_unavailable_without_a_stage(self) -> None:
+        """Turn a RuntimeError from the thread start into a stage-free refusal and run nothing."""
+        with mock.patch.object(gate._thread, "start_new_thread", side_effect=RuntimeError("can't start new thread")):
+            self._assert_unavailable("actionlint 1.7.12 could not start its worker thread: can't start new thread")
+        self.assertEqual(_named_workers(), [])
+        for stub in (self.which, self.read, self.write, self.popen):
+            stub.assert_not_called()
+
+    def test_other_thread_start_errors_propagate_unchanged(self) -> None:
+        """Re-raise a non-RuntimeError start failure as the same object."""
+        failure = MemoryError("planted start failure")
+        with (mock.patch.object(gate._thread, "start_new_thread", side_effect=failure),
+              self.assertRaises(MemoryError) as raised):
+            self._lint()
+        self.assertIs(raised.exception, failure)
+
+    def test_worker_registers_under_its_name_before_any_stage(self) -> None:
+        """Find the worker by name from inside the first stage's stub."""
+        seen = []
+
+        def look(*_args, **_kwargs) -> str:
+            """Record the registered worker names, then return the fixture entry."""
+            seen.append([thread.name for thread in _named_workers()])
+            return str(self.entry)
+
+        self.which.side_effect = look
+        self.assertEqual(self._lint(), {})
+        self.assertEqual(seen, [[gate.THREAD_NAME]])
         self.assertEqual(_gate_threads(), [])
 
     def test_removal_failure_is_named_without_hiding_the_result(self) -> None:
