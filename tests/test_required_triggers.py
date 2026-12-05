@@ -2069,13 +2069,13 @@ class RenderedNameLimitTest(unittest.TestCase):
 
     def test_check_context_with_trailing_newline_is_not_held(self) -> None:
         """A required check context ending in a newline is not held, while the exact job name is."""
-        workflow = ("jobs:\n  build:\n    name: CI\n  matrix:\n    name: CI (${{ matrix.os }})\n"
+        workflow = ("concurrency:\n  group: '" + K + "'\n"
+                    "jobs:\n  build:\n    name: CI\n  matrix:\n    name: CI (${{ matrix.os }})\n"
                     "    strategy:\n      matrix:\n        os: [linux]\n")
-        patterns, faults = _job_patterns_and_faults(load_unique_yaml(workflow), "ci.yml")
-        self.assertEqual(faults, [])
-        for context, held in (("CI\n", False), ("CI", True), ("CI (linux)\n", False), ("CI (linux)", True)):
-            with self.subTest(context=context):
-                self.assertEqual(any(pattern.fullmatch(context) for pattern in patterns), held)
+        contexts = ["CI\n", "CI", "CI (linux)\n", "CI (linux)"]
+        _, parse_faults, _, found, workflow_faults, job_faults, _ = _inspect_workflow(workflow, "ci.yml", contexts)
+        self.assertEqual((parse_faults, workflow_faults, job_faults), ([], [], []))
+        self.assertEqual(found, {"CI", "CI (linux)"})
 
 
 if __name__ == "__main__":
