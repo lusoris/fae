@@ -85,12 +85,14 @@ every MCP client, because the server enforces it.
    (`test_post_checkout_eol_only_save_is_refused_under_the_byte_policy`).
    A fresh clone retires a repair journal left by an earlier, removed
    checkout under the cache lock, in the same step that publishes the new
-   checkout; a clone that fails before the publish step keeps the journal and
-   publishes nothing, and if the publishing rename itself fails the journal of
-   the removed checkout is already retired and nothing is published; resuming
+   checkout; a clone that fails before the journal is retired, a failed journal
+   removal included, keeps the journal and publishes nothing, and if the
+   publishing rename fails after the journal is retired the journal of the
+   removed checkout is gone and nothing is published; resuming
    an existing checkout keeps its journal until repaired
    (`test_fresh_fetch_retires_a_stale_repair_journal_under_the_cache_lock`,
    `test_failed_fresh_clone_keeps_the_journal_and_publishes_nothing`,
+   `test_failed_journal_removal_keeps_the_journal_and_publishes_nothing`,
    `test_failed_publish_rename_retires_the_journal_and_publishes_nothing`,
    `test_resuming_an_existing_checkout_keeps_its_journal_until_repaired`).
    Keep other writers out of the cache during fetch. A save to a selected
