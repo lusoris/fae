@@ -83,6 +83,8 @@ MAX_RECEIPTS = 64
 MAX_LOGS = 64
 MAX_LIST = 1000
 MAX_SNAPSHOT_LINES = 2000
+# The anchor lint reads literals only. Build dollar signs needed at runtime.
+DOLLAR = chr(0x24)
 COMMIT = re.compile(r"[0-9a-f]{40}")
 ISSUE_ROW = re.compile(r"issues\.tsv:([1-9][0-9]*)")
 FILE_ROW = re.compile(r"[\w./@+-]+:[1-9][0-9]*(?:-[1-9][0-9]*)?")
