@@ -21,6 +21,10 @@ under the scan root is executed or imported. A bad FAE_SECRET_SCAN_ROOT or an un
 so the scope step fails closed. A platform without os.O_NOFOLLOW or os.O_NONBLOCK skips this module with that reason
 (HISS-21), because read_scan_file cannot open a data file there without following a link or blocking.
 
+The scan itself reads the trusted .gitleaks.toml at the workspace root (--config .gitleaks.toml), never the scanned
+commit's copy: a pull request cannot add an allowlist entry that suppresses its own finding. This module validates the
+scanned commit's copy (shape, scope, expiry), so the config that lands still meets policy.
+
 The scanned commit cannot suppress a finding either: check_scan_inputs refuses a scan root that holds a
 .gitleaksignore in any form, and the workflow scan passes --ignore-gitleaks-allow so inline allow comments of the
 scanned commit are ignored. Two checks keep the data files from being read from the trusted root. trusted_root_reads
@@ -270,7 +274,7 @@ HEX64_VALUE = re.compile(r"\b[0-9a-f]{64}\b")
 SCOPE_STEP_CMD = "python3 -I -B -m unittest discover -s tests -p 'test_secret_scope.py'"
 SCAN_ALLOW_FLAG = "--ignore-gitleaks-allow"
 SCAN_STEP_CMD = (
-    "gitleaks git --config scan-target/.gitleaks.toml --redact --exit-code 1 --no-banner \\\n"
+    "gitleaks git --config .gitleaks.toml --redact --exit-code 1 --no-banner \\\n"
     f"            {SCAN_ALLOW_FLAG} scan-target"
 )
 SCOPE_ENV_LINE = "          FAE_SECRET_SCAN_ROOT: ${{ github.workspace }}/scan-target"
@@ -287,6 +291,8 @@ CANCEL_LINE = (
     "  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_target' }}"
 )
 EVENT_NAME_KEY = "github.event_name"
+DRAFT_KEY = "github.event.pull_request.draft"
+HEAD_CONFIG = re.compile(r"--config[ =]+(?:\./)?scan-target/")
 SECRETS_SPAN = re.compile(r"\$\{\{.*?\}\}", re.DOTALL)
 RUN_KEY = re.compile(r"(?P<indent> *)run:(?P<rest>.*)")
 RUN_EXPRESSION_TAIL = "] run block holds a ${{ }} expression; pass values through env"
@@ -902,7 +908,12 @@ def secrets_step_faults(steps: list[str]) -> list[str]:
             "secrets.yml: scope step must run test_secret_scope.py with FAE_REQUIRE_GITLEAKS: '1' "
             "and FAE_SECRET_SCAN_ROOT in scan-target"
         )
-    if scan is None:
+    if scan is None and any(HEAD_CONFIG.search(step) for step in steps):  # bound: the job steps
+        faults.append(
+            "secrets.yml: scan step must read the trusted .gitleaks.toml, "
+            "not the scanned commit's scan-target/.gitleaks.toml"
+        )
+    elif scan is None:
         faults.append("secrets.yml: missing full-history gitleaks git step")
     order = (trusted, data, install, scope, scan)
     if None not in order and list(order) != sorted(order):
@@ -1003,13 +1014,14 @@ def workflow_extra_faults(text: str, lines: list[str]) -> list[str]:
 def secrets_workflow_faults(text: str, branches: list[str]) -> list[str]:
     """Return faults when secrets.yml misses triggers, pins, draft guards, checksums, data checkout or scope checks.
 
-    It also refuses an expression in a run block, secrets or the token in an expression, allow-unsafe-pr-checkout,
+    The scan step must read the trusted .gitleaks.toml, not the scanned commit's copy. It also refuses an
+    expression in a run block, secrets or the token in an expression, allow-unsafe-pr-checkout,
     job permissions other than contents: read and a cancel-in-progress line that omits pull_request_target."""
     lines = text.splitlines()
     if len(lines) > MAX_LINES:
         return [f"secrets.yml: {len(lines)} lines exceed bound of {MAX_LINES}"]
     faults = trigger_faults(text, branches, "secrets.yml")
-    faults += group_faults(text, "secrets.yml", GROUP_KEYS + (EVENT_NAME_KEY,))
+    faults += group_faults(text, "secrets.yml", GROUP_KEYS + (EVENT_NAME_KEY, DRAFT_KEY))
     pins, pin_count = pin_faults(text, ".github/workflows/secrets.yml")
     faults.extend(pins)
     if pin_count < 1:
@@ -1676,6 +1688,37 @@ class SecretsWorkflowTests(unittest.TestCase):
              [order_fault]),
         ]
         self._assert_exact_faults(base, cases)
+
+    def test_secrets_scan_reads_the_trusted_config(self) -> None:
+        """The scan reads the trusted .gitleaks.toml: the live workflow is clean; head-config spellings get faults."""
+        base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
+        self.assertEqual(secrets_workflow_faults(base, ["main", "lts-*"]), [])
+        self.assertIn("--config .gitleaks.toml ", SCAN_STEP_CMD)
+        head_fault = (
+            "secrets.yml: scan step must read the trusted .gitleaks.toml, "
+            "not the scanned commit's scan-target/.gitleaks.toml"
+        )
+        generic = "secrets.yml: missing full-history gitleaks git step"
+        old = "--config .gitleaks.toml "
+        cases = [
+            ("head_config", base.replace(old, "--config scan-target/.gitleaks.toml "), [head_fault]),
+            ("head_config_dot_slash", base.replace(old, "--config ./scan-target/.gitleaks.toml "), [head_fault]),
+            ("boundary_dot_slash_trusted", base.replace(old, "--config ./.gitleaks.toml "), [generic]),
+            ("boundary_equals_spelling", base.replace(old, "--config=.gitleaks.toml "), [generic]),
+            ("boundary_other_name", base.replace(old, "--config scan-target-x.toml "), [generic]),
+        ]
+        self._assert_exact_faults(base, cases)
+
+    def test_secrets_group_names_the_draft_state(self) -> None:
+        """A draft run and a ready run of one head use separate groups; dropping the draft piece is a fault."""
+        base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
+        self.assertEqual(secrets_workflow_faults(base, ["main", "lts-*"]), [])
+        piece = "    github.event.pull_request.draft }}-${{\n"
+        self.assertEqual(base.count(piece), 1)
+        self._assert_exact_faults(
+            base, [("group_without_draft", base.replace(piece, ""),
+                    [f"secrets.yml: concurrency group misses {DRAFT_KEY}"])]
+        )
 
     def test_secrets_workflow_refuses_unsafe_expression_and_scope_plants(self) -> None:
         """Plants in the group, cancel line, run blocks, expressions, unsafe checkout and permissions fail exactly."""
