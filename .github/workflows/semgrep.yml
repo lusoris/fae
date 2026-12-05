@@ -1,0 +1,133 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+---
+name: Semgrep scan
+
+'on':
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+  push:
+    branches: ['main']
+  merge_group:
+
+permissions: {}
+
+concurrency:
+  # Draft and ready runs for the same pull request head use separate groups.
+  # Different pull requests and different heads also keep their own runs.
+  group: >-
+    ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{
+    github.event.pull_request.draft }}-${{
+    github.event.pull_request.head.sha || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  semgrep:
+    name: Semgrep scan
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Stop on a draft pull request
+        if: github.event.pull_request.draft == true
+        shell: bash
+        env:
+          TITLE: Gate not run on a draft
+          MESSAGE: >-
+            The gate did not run because the pull request is a draft.
+            It runs when the pull request is marked ready for review.
+        run: |
+          echo "::error title=$TITLE::$MESSAGE"
+          echo "$MESSAGE" >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+
+      - name: Check out the source
+        if: github.event.pull_request.draft != true
+        # yamllint disable-line rule:line-length
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Semgrep from the hash-locked requirements
+        if: github.event.pull_request.draft != true
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I -m venv "$RUNNER_TEMP/fae-semgrep"
+          venv_python="$RUNNER_TEMP/fae-semgrep/bin/python"
+          # The override in .config/semgrep/overrides.txt selects mcp 1.30.0 to fix CVE-2026-115563.
+          # The install uses --no-deps because pip's resolver would reject the override of Semgrep's mcp pin.
+          # Requiring wheels prevents pip from installing unhashed build dependencies for source archives.
+          "$venv_python" -I -m pip install --require-hashes --no-deps --only-binary=:all: \
+            -r .config/semgrep/requirements.txt
+          # A missing dependency adds a pip check line, so an incomplete lock fails this check.
+          # Exit 0 with the single clean line means Semgrep accepts the fixed mcp version.
+          # Remove the override and this check, and install without --no-deps when that happens.
+          python3 -I - "$venv_python" <<'PY'
+          import os
+          import subprocess
+          import sys
+
+          # The comprehension visits at most len(os.environ) inherited variables.
+          child_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+          result = subprocess.run(
+              [sys.argv[1], "-I", "-m", "pip", "check"], env=child_env,
+              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30, check=False,
+          )
+          mcp_conflict = b"semgrep 1.187.0 has requirement mcp==1.29.0, but you have mcp 1.30.0."
+          lines = result.stdout.splitlines()
+          outcome = (result.returncode, lines)
+          if outcome == (1, [mcp_conflict]):
+              raise SystemExit(0)
+          if outcome == (0, [b"No broken requirements found."]):
+              raise SystemExit(
+                  "The mcp override is no longer needed. Remove .config/semgrep/overrides.txt and this check, "
+                  "and install without --no-deps."
+              )
+          raise SystemExit(f"Unexpected pip check result (exit {result.returncode}): {lines!r}")
+          PY
+          printf '%s\n' "$RUNNER_TEMP/fae-semgrep/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch and verify the Semgrep rules
+        if: github.event.pull_request.draft != true
+        shell: bash
+        env:
+          RULES_COMMIT: a5ad1714f00c9f7fde980cab0ea1d6dc6d414fd2
+          RULES_SHA256: 866f26fd0feea509249687ed8f6054215ab0c450b70ac9ff656f5cdff93e7e50
+        run: |
+          set -euo pipefail
+          # Fetch semgrep-rules at runtime to keep Semgrep Rules License v1.0 material out of this checkout.
+          rules="$(mktemp -d "${RUNNER_TEMP}/semgrep-rules.XXXXXX")"
+          cd "$rules"
+          git init -q
+          timeout 120s git fetch --depth 1 https://github.com/semgrep/semgrep-rules.git "$RULES_COMMIT"
+          git checkout --detach "$RULES_COMMIT"
+          # Only regular files and directories belong in the trees passed to Semgrep.
+          unexpected="$(find python yaml/github-actions ! -type f ! -type d -print)"
+          if [[ -n "$unexpected" ]]; then
+            echo "::error::Semgrep rule trees contain an entry other than a regular file or directory"
+            exit 1
+          fi
+          actual="$(find python yaml/github-actions -type f -print0 \
+            | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum)"
+          if [[ "${actual%% *}" != "$RULES_SHA256" ]]; then
+            echo "::error::Semgrep rule set digest mismatch"
+            exit 1
+          fi
+          printf 'FAE_SEMGREP_RULES=%s\n' "$rules" >> "$GITHUB_ENV"
+
+      - name: Check Semgrep planted findings, exception scope and expiry
+        if: github.event.pull_request.draft != true
+        shell: bash
+        env:
+          FAE_REQUIRE_SEMGREP: '1'
+        run: |
+          python3 -I -B -m unittest discover -s tests -p test_semgrep_scope.py
+          python3 -I -B -m unittest discover -s tests -p test_checkout_scope.py
+
+      - name: Scan the checkout with Semgrep
+        if: github.event.pull_request.draft != true
+        shell: bash
+        run: |
+          python3 -I -B tools/semgrep_scan/scan.py

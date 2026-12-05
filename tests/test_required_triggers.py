@@ -17,10 +17,9 @@ synchronize, reopened, ready_for_review and edited is a fault. A pull request
 marked ready for review must start the check that its draft run stopped, and a
 base change must check the new base, so the list names those two types beside
 the three default types. The top-level concurrency group of such a workflow
-names the pull request number and its head commit as expression references
-(`${{ github.event.pull_request.number }}`, not literal text), so two pull
-requests from one head commit (to main and to an lts-* branch) never cancel
-each other's required runs. Planted texts show each refusal.
+references the pull request number, draft state and head commit in expressions.
+Those fields keep runs for different pull requests, draft states or heads in
+separate groups. Planted texts show each refusal.
 """
 
 from __future__ import annotations
@@ -42,7 +41,7 @@ JOB_NAME = re.compile(r"    name:\s*(?P<name>.+?)\s*")
 FLOW_LIST = re.compile(r"\s*\[(?P<items>[^\]\[]*)\]\s*(?:#.*)?")
 FLOW_ITEM = re.compile(r"""(?P<quote>['"]?)(?P<value>!?[A-Za-z0-9_.*/-]+)(?P=quote)""")
 GROUP = re.compile(r"  group:(?P<rest>.*)")
-GROUP_KEYS = ("github.event.pull_request.number", "github.event.pull_request.head.sha")
+GROUP_KEYS = ("github.event.pull_request.number", "github.event.pull_request.draft", "github.event.pull_request.head.sha")
 LITERAL = re.compile(r"'(?:[^']|'')*'")
 DOUBLE_QUOTED = re.compile(r'"[^"]*"')
 REQUIRED_TYPES = ("opened", "synchronize", "reopened", "ready_for_review", "edited")
@@ -220,18 +219,21 @@ def concurrency_group(lines: list[str]) -> str | None:
 
 
 def group_faults(text: str, name: str) -> list[str]:
-    """Return why the concurrency group of a workflow may let one pull request's run cancel another's.
+    """Report a missing group or missing expression references to the pull request number, draft state or head.
 
     Each key counts only as a whole name inside a `${{ }}` expression, outside its string literals: literal text
     outside an expression is the same for every pull request. GitHub expressions quote strings with single quotes
     and throw an error on a double-quoted one (Actions expressions reference, Literals), so that is a fault too."""
     group = concurrency_group(text.splitlines())
     if group is None:
-        return [f"{name}: no top-level concurrency group; name the pull request number and head commit"]
+        return [f"{name}: no top-level concurrency group; name the pull request number, draft state and head commit"]
+    # Each expression span occupies at least one of the len(group) characters.
     spans = [LITERAL.sub("''", span) for span in EXPRESSION.findall(group)]
     double = f"{name}: concurrency group expression holds a double-quoted string, which GitHub refuses"
+    # Both generators visit at most len(spans) expression spans.
     faults = [double] if any('"' in span for span in spans) else []
     refs = " ".join(DOUBLE_QUOTED.sub('""', span) for span in spans)
+    # GROUP_KEYS holds the three required pull request fields.
     return faults + [f"{name}: concurrency group misses {key}" for key in GROUP_KEYS
                      if not re.search(rf"(?<![\w.-]){re.escape(key)}(?![\w.-])", refs)]
 
@@ -313,35 +315,43 @@ class RequiredTriggerTest(unittest.TestCase):
         self.assertEqual(trigger_faults(plain, ["main", "lts-*"], "ok.yml"), [])
 
     def test_concurrency_groups_name_pull_request_and_head(self) -> None:
-        """Each workflow holding a required check groups its runs by pull request number and head commit."""
+        """Each required-check workflow's group references pull request number, draft state and head commit."""
         _, contexts = ruleset_targets(json.loads(RULESET.read_text(encoding="utf-8")))
         faults: list[str] = []
-        for path in workflow_files():
+        workflows = workflow_files()
+        # Discovery supplies len(workflows) workflow paths, each checked against len(contexts) required contexts.
+        for path in workflows:
             text = path.read_text(encoding="utf-8")
             if any(holds_check(text, context) for context in contexts):
                 faults.extend(group_faults(text, path.name))
         self.assertEqual(faults, [])
 
     def test_concurrency_group_shapes(self) -> None:
-        """A folded or one-line group naming both keys passes; a head-only group or no group is a fault."""
-        both = ("concurrency:\n  # one group per pull request and head\n  group: >-\n"
-                "    ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{\n"
-                "    github.event.pull_request.head.sha || github.run_id }}\n  cancel-in-progress: true\n")
-        self.assertEqual(group_faults(GOOD + both, "ok.yml"), [])
+        """Folded and inline groups pass with all three keys, and missing keys or groups are faults."""
+        folded = ("concurrency:\n  group: >-\n"
+                  "    ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{\n"
+                  "    github.event.pull_request.draft }}-${{ github.event.pull_request.head.sha || github.run_id }}\n"
+                  "  cancel-in-progress: true\n")
+        self.assertEqual(group_faults(GOOD + folded, "ok.yml"), [])
+        draft = "${{ github.event.pull_request.draft }}-"
         inline = ("concurrency:\n  group: ${{ github.event.pull_request.number }}-"
-                  "${{ github.event.pull_request.head.sha }}\n")
+                  + draft + "${{ github.event.pull_request.head.sha }}\n")
         self.assertEqual(group_faults(GOOD + inline, "ok.yml"), [])
         head = ("concurrency:\n  group: >-\n    ${{ github.workflow }}-${{ github.event.pull_request.head.sha ||\n"
                 "    github.run_id }}\n")
         self.assertEqual(group_faults(GOOD + head, "bad.yml"),
-                         ["bad.yml: concurrency group misses github.event.pull_request.number"])
+                         ["bad.yml: concurrency group misses github.event.pull_request.number",
+                          "bad.yml: concurrency group misses github.event.pull_request.draft"])
         self.assertEqual(len(group_faults(GOOD, "bad.yml")), 1)
+        self.assertEqual(group_faults(GOOD + inline.replace(draft, ""), "bad.yml"),
+                         ["bad.yml: concurrency group misses github.event.pull_request.draft"])
 
     def test_group_keys_must_sit_in_expressions(self) -> None:
         """A key named as literal text, in a string literal or as part of a longer name is a fault; an expression
         reference passes."""
         number = "bad.yml: concurrency group misses github.event.pull_request.number"
         sha = "bad.yml: concurrency group misses github.event.pull_request.head.sha"
+        prefix = GOOD + "concurrency:\n  group: ${{ github.event.pull_request.draft }}-"
         cases = (("github.event.pull_request.number-github.event.pull_request.head.sha", [number, sha]),
                  ("${{ 'github.event.pull_request.number' }}-${{ 'github.event.pull_request.head.sha' }}",
                   [number, sha]),
@@ -351,15 +361,17 @@ class RequiredTriggerTest(unittest.TestCase):
                  ("${{ github.event.pull_request.numbers }}-${{ github.event.pull_request.head.sha }}", [number]),
                  ("${{ github.workflow }}-${{ format('{0}-{1}', github.event.pull_request.number, "
                   "github.event.pull_request.head.sha) }}", []))
+        # The fixture contains len(cases) group expressions.
         for group, want in cases:
             with self.subTest(group=group):
-                self.assertEqual(group_faults(f"{GOOD}concurrency:\n  group: {group}\n", "bad.yml"), want)
+                self.assertEqual(group_faults(prefix + group + "\n", "bad.yml"), want)
 
     def test_double_quoted_strings_in_group_expressions_are_refused(self) -> None:
         """GitHub throws an error on a double-quoted string inside an expression, so the group check faults it and
         counts no key inside it; a double quote inside a single-quoted literal or outside the expression passes."""
         quoted = "bad.yml: concurrency group expression holds a double-quoted string, which GitHub refuses"
         number = "bad.yml: concurrency group misses github.event.pull_request.number"
+        draft = "${{ github.event.pull_request.draft }}-"
         cases = (('${{ "github.event.pull_request.number" }}-${{ github.event.pull_request.head.sha }}',
                   [quoted, number]),
                  ('${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}-${{ "x" }}',
@@ -367,9 +379,11 @@ class RequiredTriggerTest(unittest.TestCase):
                  ("${{ format('\"{0}\"-{1}', github.event.pull_request.number, "
                   "github.event.pull_request.head.sha) }}", []),
                  ('"${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}"', []))
+        # The fixture contains len(cases) placements of double quotes.
         for group, want in cases:
             with self.subTest(group=group):
-                self.assertEqual(group_faults(f"{GOOD}concurrency:\n  group: {group}\n", "bad.yml"), want)
+                value = '"' + draft + group[1:] if group.startswith('"') else draft + group
+                self.assertEqual(group_faults(f"{GOOD}concurrency:\n  group: {value}\n", "bad.yml"), want)
 
     def test_filters_at_other_depths_are_refused(self) -> None:
         """A pull_request filter indented by other than four spaces is a fault, not a line the reader skips."""
