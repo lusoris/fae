@@ -1040,7 +1040,12 @@ def inside(path: Path, root: Path) -> bool:
 
 
 def _scene_path(raw: str, prefix: Path | None, home: Path, root: Path) -> str | None:
-    """Verify an existing regular scene file and preserve its exact whitespace."""
+    """Verify an existing regular ``.i3d`` scene file inside ``root`` and preserve its exact whitespace.
+
+    Returns the resolved path text, or None for surrounding whitespace, an
+    unresolvable or missing path, a suffix other than ``.i3d`` (any case) on
+    the resolved path, a non-regular file, or a file outside ``root``.
+    """
     if raw != raw.strip():
         return None
     try:
@@ -1048,6 +1053,8 @@ def _scene_path(raw: str, prefix: Path | None, home: Path, root: Path) -> str | 
         if path is None:
             return None
         resolved = path.resolve(strict=True)
+        if resolved.suffix.lower() != ".i3d":
+            return None
         text = str(resolved)
         info = os.stat(resolved)
         if text == text.strip() and stat.S_ISREG(info.st_mode) and _owned_path(resolved, info, root):

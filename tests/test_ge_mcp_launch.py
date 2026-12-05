@@ -2388,6 +2388,16 @@ class Negative(Fixture):
             self.assertEqual(launch._scene_path(str(scene), self.prefix, self.home, self.root), str(scene))
         resolve.assert_any_call(scene, strict=True)
 
+    def test_scene_path_requires_the_i3d_suffix(self) -> None:
+        """Only an .i3d name, in any case, is served; other regular files and a longer suffix chain are not."""
+        names = {"fixture.xml": False, "a.i3d": True, "A.I3D": True, "a.i3d.xml": False}
+        for name, served in names.items():
+            path = self.root / name
+            path.touch()
+            with self.subTest(name=name):
+                want = str(path.resolve()) if served else None
+                self.assertEqual(launch._scene_path(str(path), None, self.home, self.root), want)
+
     def test_scene_and_path_guards_refuse_casefolded_checkout_sibling(self) -> None:
         """Reject a real sibling even when lexical containment aliases its directory name."""
         root, sibling = self.base / "fae", self.base / "FAE"

@@ -129,7 +129,11 @@ def _hint(tool) -> bool | None:
 
 
 async def _session(client: tuple, call: str | None, arguments: dict, report: dict) -> None:
-    """List the launcher's tools into ``report`` and, when the listing is clean, call one."""
+    """List the launcher's tools into ``report`` and, when the listing is clean, call one.
+
+    A ``call`` that is not a name in the listing adds the problem
+    "requested tool is not in the tool listing" and is never sent.
+    """
     session_cls, params_cls, stdio_client = client
     params = params_cls(command=str(fetch.venv_python(ROOT)), args=["-I", str(HERE / "launch.py")],
                         env=dict(os.environ), cwd=str(ROOT))
@@ -142,6 +146,9 @@ async def _session(client: tuple, call: str | None, arguments: dict, report: dic
         if listing.nextCursor is not None:
             report["problems"].append("tool listing is paginated")
         if report["problems"] or call is None:
+            return
+        if call not in report["tools"]:
+            report["problems"].append("requested tool is not in the tool listing")
             return
         result = await session.call_tool(call, arguments)
         texts = [part.text for part in result.content if getattr(part, "type", "") == "text"]

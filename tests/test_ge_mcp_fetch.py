@@ -35,6 +35,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from unittest import mock
@@ -232,6 +233,7 @@ DIAGNOSTIC_VALUES = {
         "_call": ("command_label(argv)",),
         "_output": ("command_label(argv)", "rc"),
         "_publish": ("pinlib.error_kind(exc)", "pinlib.error_kind(cleanup_exc)"),
+        "subprocess_run": ("command_label(argv)",),
         "_read_metadata": ("MAX_METADATA_BYTES",),
         "_read_repair_journal": ("pinlib.error_kind(exc)",),
         "_venv_sync_lock": ("exc.diagnostic", "pinlib.error_kind(exc)"),  # Checked lock wait.
@@ -637,16 +639,55 @@ def tool(name, hint=True):
     return types.SimpleNamespace(name=name, annotations=annotations)
 
 
+def run_bounded(case: unittest.TestCase, fifo: pathlib.Path, func, *args):
+    """Run ``func`` in a daemon thread and return its exception, or fail the test when it blocks.
+
+    The join is bounded at 5 s. A blocked call is released by opening the
+    FIFO for writing without waiting (at most 50 tries), then the test fails.
+    """
+    outcome: list = []
+
+    def target() -> None:
+        """Store the exception the call raises, or None."""
+        try:
+            func(*args)
+            outcome.append(None)
+        except BaseException as exc:  # the test inspects every outcome
+            outcome.append(exc)
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    thread.join(5)
+    if thread.is_alive():
+        for _ in range(50):
+            try:
+                os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+                break
+            except OSError:
+                thread.join(0.1)
+        case.fail("the call blocked on a FIFO")
+    return outcome[0]
+
+
 class ProbeSession(unittest.TestCase):
     def test_clean_listing_calls_tool(self) -> None:
         """A clean listing leads to one call; the report joins its text parts and has a fixed key set."""
         text = types.SimpleNamespace(type="text", text="scene ok")
         result = types.SimpleNamespace(content=[text, types.SimpleNamespace(type="image")], isError=False)
         client, calls = fake_client([tool(name) for name in ALLOW], result)
-        report = probe.run_probe(client, "audit_ops", {"action": "scene"}, 5)
-        self.assertEqual(calls, [("audit_ops", {"action": "scene"})])
+        report = probe.run_probe(client, "mod_ops", {"action": "desc"}, 5)
+        self.assertEqual(calls, [("mod_ops", {"action": "desc"})])
         self.assertEqual((report["ok"], report["result_text"], report["tools"]), (True, "scene ok", ALLOW))
         self.assertEqual(sorted(report), ["arguments", "call", "is_error", "ok", "problems", "result_failed", "result_text", "tools"])
+
+    def test_call_outside_the_listing_is_refused(self) -> None:
+        """A clean listing and a tool name it does not hold gives no call and one fixed problem."""
+        client, calls = fake_client([tool(name) for name in ALLOW])
+        report = probe.run_probe(client, "audit_ops", {"action": "scene"}, 5)
+        self.assertEqual(calls, [])
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["problems"], ["requested tool is not in the tool listing"])
+        self.assertEqual(report["call"], "audit_ops")
 
     def test_planted_listing_blocks_call(self) -> None:
         """An unexpected listing entry blocks the call."""
@@ -675,10 +716,10 @@ class ProbeSession(unittest.TestCase):
         self.assertEqual((report["ok"], report["is_error"], report["result_failed"]), (False, True, False))
 
     def call_text(self, text: str) -> dict:
-        """Probe one audit_ops call whose result is ``text`` and return the report."""
+        """Probe one mod_ops call whose result is ``text`` and return the report."""
         result = types.SimpleNamespace(content=[types.SimpleNamespace(type="text", text=text)], isError=False)
         client, _ = fake_client([tool(name) for name in ALLOW], result)
-        return probe.run_probe(client, "audit_ops", {"action": "scene"}, 5)
+        return probe.run_probe(client, "mod_ops", {"action": "desc"}, 5)
 
     def test_error_tag_in_text_is_not_ok(self) -> None:
         """Text that starts with an upstream error tag fails the call."""
@@ -1682,7 +1723,7 @@ class Boundary(Fixture):
             with self.subTest(caller_has_config=bool(caller)):
                 fetch.git_local_env_vars.cache_clear()
                 replies = [subprocess.CompletedProcess(command, 0, "GIT_DIR\n", ""),
-                           subprocess.CompletedProcess(ordinary, 0, f"{COMMIT}\n", "")]
+                           subprocess.CompletedProcess(ordinary, 0, f"{COMMIT}\n".encode(), b"")]
                 with mock.patch.object(fetch.os, "environ", caller), \
                         mock.patch.object(fetch.subprocess, "run", side_effect=replies) as run:
                     self.assertEqual(fetch.subprocess_run(ordinary, self.root, 30), (0, f"{COMMIT}\n", ""))
@@ -1837,16 +1878,94 @@ class Boundary(Fixture):
         header = b"blob %d\0" % len(data)
         self.assertEqual(fetch.file_digests(path, 40), (hashlib.sha256(data).hexdigest(), blob_sha1(data), len(data)))
         self.assertEqual(fetch.file_digests(path, 64)[1], hashlib.sha256(header + data).hexdigest())
-        real_stat = pathlib.Path.stat
+        real_fstat = os.fstat
 
-        def short_stat(self_path, *args, **kwargs):
+        def short_fstat(fd):
             """Report one byte more than the file holds."""
-            result = real_stat(self_path, *args, **kwargs)
+            result = real_fstat(fd)
             return types.SimpleNamespace(st_size=result.st_size + 1, st_mode=result.st_mode)
 
-        with mock.patch.object(pathlib.Path, "stat", short_stat), \
+        with mock.patch.object(fetch.os, "fstat", short_fstat), \
                 self.assertRaisesRegex(fetch.FetchError, "changed size while it was hashed"):
             fetch.file_digests(path, 40)
+
+    def test_file_digests_empty_file(self) -> None:
+        """An empty regular file gives the digests of no bytes and size 0."""
+        path = self.root / "empty.bin"
+        path.write_bytes(b"")
+        self.assertEqual(fetch.file_digests(path, 40), (hashlib.sha256(b"").hexdigest(), blob_sha1(b""), 0))
+
+    def test_file_digests_refuses_a_final_symlink(self) -> None:
+        """A symlink to a regular file is refused with OSError, not followed."""
+        target = self.checkout / "LICENSE"
+        link = self.root / "link.bin"
+        try:
+            link.symlink_to(target)
+        except (OSError, NotImplementedError):
+            self.skipTest("fixture needs symlink support")
+        if not getattr(os, "O_NOFOLLOW", 0):
+            self.skipTest("no O_NOFOLLOW on this platform")
+        with self.assertRaises(OSError):
+            fetch.file_digests(link, 40)
+
+    def test_file_digests_refuses_a_fifo_without_blocking(self) -> None:
+        """A FIFO at the path raises OSError at once; the call never waits for a writer."""
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("os.mkfifo is absent on this platform")
+        fifo = self.root / "pipe.bin"
+        os.mkfifo(fifo)
+        failure = run_bounded(self, fifo, fetch.file_digests, fifo, 40)
+        self.assertIsInstance(failure, OSError)
+
+    def test_crlf_comparison_refuses_a_fifo_without_blocking(self) -> None:
+        """The CRLF comparison's open never waits on a FIFO and reports the fixed read failure."""
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("os.mkfifo is absent on this platform")
+        fifo = self.root / "pipe.bin"
+        os.mkfifo(fifo)
+        entry = ("0" * 40, "100644")
+        run = lambda argv, cwd, timeout: (0, b"a\n", "")  # noqa: E731 - stub runner
+        with mock.patch.object(fetch, "file_digests", return_value=("", "1" * 40, 0)), \
+                mock.patch.object(pathlib.Path, "is_file", return_value=True):
+            failure = run_bounded(self, fifo, fetch._blob_conversion, self.root, "pipe.bin", entry, run, True, False)
+        self.assertIsInstance(failure, fetch.FetchError)
+        self.assertEqual(str(failure), "cannot read a tracked file: OSError (EINVAL)")
+
+    def test_subprocess_run_refuses_non_utf8_stdout(self) -> None:
+        """Non-Git stdout that is not UTF-8 raises the fixed refusal through guarded."""
+        argv = ["systemctl", "--user", "is-active", "x.service"]
+        done = subprocess.CompletedProcess(argv, 0, b"\xff", b"")
+        with mock.patch.object(fetch.subprocess, "run", return_value=done) as run, \
+                self.assertRaises(fetch.FetchError) as caught:
+            fetch.guarded(fetch.subprocess_run, argv, self.root, 5)
+        self.assertEqual(str(caught.exception), "systemctl --user is-active: output is not valid UTF-8")
+        self.assertFalse({"text", "universal_newlines", "encoding", "errors"} & set(run.call_args.kwargs))
+
+    def test_subprocess_run_decodes_stderr_with_surrogateescape(self) -> None:
+        """Undecodable stderr never raises and keeps its bytes as surrogate escapes."""
+        argv = ["systemctl", "--user", "is-active", "x.service"]
+        done = subprocess.CompletedProcess(argv, 3, b"inactive\n", b"\xff")
+        with mock.patch.object(fetch.subprocess, "run", return_value=done):
+            self.assertEqual(fetch.subprocess_run(argv, self.root, 5), (3, "inactive\n", os.fsdecode(b"\xff")))
+
+    def test_subprocess_run_returns_text_for_utf8_and_empty_stdout(self) -> None:
+        """Valid UTF-8 stdout comes back as str, empty stdout as the empty string."""
+        argv = ["systemctl", "--version"]
+        for raw, text in (("\u00e4k\n".encode(), "\u00e4k\n"), (b"", "")):
+            with self.subTest(raw=raw), mock.patch.object(
+                    fetch.subprocess, "run", return_value=subprocess.CompletedProcess(argv, 0, raw, b"")):
+                self.assertEqual(fetch.subprocess_run(argv, self.root, 5), (0, text, ""))
+
+    def test_subprocess_run_git_outputs_keep_their_forms(self) -> None:
+        """Git -z stdout is fsdecoded text; cat-file blob stdout stays bytes."""
+        fetch.git_local_env_vars.cache_clear()
+        self.addCleanup(fetch.git_local_env_vars.cache_clear)
+        with mock.patch.object(fetch, "git_local_env_vars", return_value=frozenset()):
+            for argv, raw, want in ((["git", "ls-files", "-z"], b"a\0b\xff\0", "a\0b" + os.fsdecode(b"\xff") + "\0"),
+                                    (["git", "cat-file", "blob", "x"], b"\xff\r\n", b"\xff\r\n")):
+                with self.subTest(argv=argv), mock.patch.object(
+                        fetch.subprocess, "run", return_value=subprocess.CompletedProcess(argv, 0, raw, b"")):
+                    self.assertEqual(fetch.subprocess_run(argv, self.root, 5), (0, want, ""))
 
     def test_mask_json_masks_keys_items_and_values(self) -> None:
         """mask_json masks strings and SteamID64 ints at every level, keeps other values and leaves input unchanged."""

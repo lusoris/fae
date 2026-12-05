@@ -153,18 +153,26 @@ def subprocess_run(argv: list[str], cwd: Path, timeout: float) -> tuple[int, str
     from literals plus pinned or checked values, the list goes to the
     program as is (no shell), and the allow-list keeps any other program out
     even if a caller changes.
+
+    Output is captured as bytes. stderr is always decoded with ``os.fsdecode``
+    (undecodable bytes survive as surrogate escapes, never an error). Git
+    ``-z`` stdout is decoded the same way and ``git cat-file blob`` stdout is
+    returned as bytes. Any other stdout is decoded as strict UTF-8; invalid
+    bytes raise FetchError("<command label>: output is not valid UTF-8").
     """
     if not argv or argv[0] not in PROGRAMS:
         raise FetchError("refusing to run a program outside the ge-mcp runner allow-list")
     env = git_environment(git_local_env_vars()) if argv[0] == "git" else None
+    raw = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, timeout=timeout, check=False)
+    err = os.fsdecode(raw.stderr)
     if argv[0] == "git" and ("-z" in argv or argv[1:3] == ["cat-file", "blob"]):
-        raw = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, timeout=timeout, check=False)
         # Git path bytes use the filesystem encoding. fsdecode preserves CR
         # and round-trips undecodable POSIX filename bytes via surrogateescape.
-        out = os.fsdecode(raw.stdout) if "-z" in argv else raw.stdout
-        return raw.returncode, out, os.fsdecode(raw.stderr)
-    done = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout, check=False)
-    return done.returncode, done.stdout, done.stderr
+        return raw.returncode, os.fsdecode(raw.stdout) if "-z" in argv else raw.stdout, err
+    try:
+        return raw.returncode, raw.stdout.decode("utf-8"), err
+    except UnicodeDecodeError as exc:
+        raise FetchError(f"{command_label(argv)}: output is not valid UTF-8") from exc
 
 
 def command_label(argv: list[str]) -> str:
@@ -673,7 +681,15 @@ def _verification_conversions(checkout: Path, pin: dict, run: Runner) -> dict[st
 def _blob_conversion(
     checkout: Path, rel: str, entry: tuple[str, str], run: Runner, allow_crlf: bool, filemode: bool
 ) -> bool | None:
-    """Return whether a verified blob is converted, or None for changed bytes or mode."""
+    """Return whether a verified blob is converted, or None for changed bytes or mode.
+
+    True means the working file equals the blob with every LF turned into CRLF,
+    False means it equals the blob, None means changed bytes, a changed
+    executable bit (when ``filemode``), or a path that is not a regular file
+    at its own name. The CRLF comparison reads at most twice the blob's length
+    plus one byte through ``pinlib.open_regular`` (no final symlink, no wait on
+    a FIFO). Any ``OSError`` becomes FetchError("cannot read a tracked file: ...").
+    """
     path = checkout / rel
     blob, mode = entry
     try:
@@ -690,7 +706,7 @@ def _blob_conversion(
             raise FetchError("git cat-file did not return raw Git blob bytes")
         # A CRLF conversion can at most double the byte count; read one byte
         # past that limit to detect larger files without reading them in full.
-        with path.open("rb") as handle:
+        with pinlib.open_regular(path) as handle:
             actual = handle.read(2 * len(expected) + 1)
         return True if actual == expected.replace(b"\n", b"\r\n") else None
     except OSError as exc:
@@ -738,15 +754,18 @@ def refuse_local_edits(
 def file_digests(path: Path, width: int) -> tuple[str, str, int]:
     """Return (sha256, git blob id, size) of the file at ``path`` from one chunked read.
 
-    The blob id is git's ``sha1("blob <size>\\0" + bytes)`` for 40-digit ids
-    and the sha256 form for 64-digit ones. A file that changes size while
-    it is read is a refusal.
+    The file opens through ``pinlib.open_regular``: a final symlink, a FIFO or
+    any other non-regular file raises OSError and never blocks. The size comes
+    from ``fstat`` on the open descriptor, and the read is bounded by that size
+    in ``pinlib.CHUNK`` blocks. The blob id is git's ``sha1("blob <size>\\0" + bytes)``
+    for 40-digit ids and the sha256 form for 64-digit ones. A file that holds
+    another number of bytes than its size at open is a refusal.
     """
-    size = path.stat().st_size
     plain, blob = hashlib.sha256(), hashlib.new("sha1" if width == 40 else "sha256")
-    blob.update(b"blob %d\0" % size)
     seen = 0
-    with path.open("rb") as handle:
+    with pinlib.open_regular(path) as handle:
+        size = os.fstat(handle.fileno()).st_size
+        blob.update(b"blob %d\0" % size)
         for _ in range(size // pinlib.CHUNK + 2):
             block = handle.read(pinlib.CHUNK)
             if not block:

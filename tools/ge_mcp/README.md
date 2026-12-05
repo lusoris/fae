@@ -318,6 +318,9 @@ python3 -I tools/ge_mcp/editor.py stop
 [probe.py](probe.py) lists the tools by default. `--call` without `--args`
 sends `{}`. Explicit `--args` requires `--call` and otherwise exits 2
 before loading the client (`test_probe_main_refuses_args_without_call`).
+The probe also refuses a `--call` name that is not in the served tool
+listing, with the problem `requested tool is not in the tool listing` and no
+call (`test_call_outside_the_listing_is_refused`).
 The probe refuses a tool off the allow-list or non-finite numbers
 (`NaN`, `Infinity`, `-Infinity` or float overflow) in `--args` before any
 process starts (`test_parse_call_refuses_non_finite_numbers`). It also refuses
@@ -499,10 +502,12 @@ scene-open marker and withholds that suffix
 filename before reading the saved scene file. The launcher wraps that query in every group module that holds
 the upstream `bridge` function (`patch_bridges`). It converts the editor's
 Windows path to the host path through the Wine prefix and answers only when
-the resolved path is an existing regular file inside this checkout and the upstream readers can use
+the resolved path is an existing regular `.i3d` file (suffix compared
+ignoring case) inside this checkout and the upstream readers can use
 the path byte for byte. Otherwise the tool gets a refusal
 (`test_scene_inside_root_reaches_tool_as_host_path`,
-`test_scene_hook_refuses_foreign_scenes`). The upstream helper module holds
+`test_scene_hook_refuses_foreign_scenes`,
+`test_scene_path_requires_the_i3d_suffix`). The upstream helper module holds
 its own reference to `bridge`, so the launcher replaces every module
 attribute that is the upstream function, not a fixed list of names
 (`test_patch_bridges_patches_every_bridge_name`,
@@ -677,6 +682,40 @@ order:
   launcher alive past the watchdog target if the watchdog thread cannot
   run or the stdin reader never observes the end of input. The editor can
   still execute a request published before exit.
+
+### Known limits: local diagnostic output
+
+Review c13 found six places where local diagnostic text can carry what the
+masking boundary is meant to withhold, such as an absolute path outside the
+home folder or an operating-system error message. The text stays on the
+local terminal or in the probe's local JSON report; none of it goes to an
+MCP client. Issue #73 tracks the fixes.
+
+- **L1**: `probe.py` `_session` copies the tool's reply text into
+  `result_text` before the reply is classified. `launch.mask_json` replaces
+  only the home folder and Steam ids, so a failed reply whose text names a
+  path outside the home folder prints that path in the JSON report.
+- **L2**: `probe.py` starts the launcher through the SDK's `stdio_client`
+  with its default `errlog`, the probe's own standard error (mcp 1.30.0).
+  The launcher's standard error therefore reaches the terminal without the
+  probe's masking, for example a startup failure that names a fixture path.
+- **L3**: `emit.MaskLog` replaces a record's message, arguments, exception
+  and stack fields, but not `pathname`, `filename`, `module` or `funcName`.
+  A handler whose format uses `%(pathname)s` prints the source path of a
+  warning, home folder included.
+- **L4**: the sink census in `tests/test_ge_mcp_emit.py` scans only the
+  `*.py` files directly in `tools/ge_mcp`, misses sinks imported by name
+  (`from logging import warning`), and exempts any `.write(...)` call in
+  `_copy` without checking which handle it writes to.
+- **L5**: the checked-raise guard in `tests/test_ge_mcp_fetch.py` reads
+  only the positional arguments of a direct `raise`. A checked exception
+  built with a keyword argument, or built before the `raise`, passes it.
+- **L6**: `emit.report` accepts any string as standard-error progress. A
+  change that passes `str(exc)` as progress passes the census and the
+  checked-raise guard and prints operating-system error text.
+
+L1 to L3 are output paths. L4 to L6 are gaps in the test guards: they let a
+future change add an unmasked output without a failing test.
 
 ## 10. Windows note
 
