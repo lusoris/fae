@@ -3908,14 +3908,37 @@ class RepoTests(unittest.TestCase):
     """Git-tracked Python files satisfy the '$' anchor rule with declared exceptions."""
 
     def test_tracked_python_files_have_no_unanchored_dollar_literals(self) -> None:
-        """All tracked files ending in '.py' fit within MAX_FILE_BYTES and have no unexempted findings."""
-        skip_if_sigchld_ignored()
+        """All tracked files ending in '.py' fit within MAX_FILE_BYTES and have no unexempted findings.
+
+        An inherited SIGCHLD=SIG_IGN fails this test: the scan supervisor refuses to start its worker.
+        """
         self.maxDiff = None
         with mock.patch.dict(globals(), {
             "scan_paths": mock.Mock(side_effect=AssertionError("parent attempted to scan paths")),
             "tracked_python_paths": mock.Mock(side_effect=AssertionError("parent attempted Git enumeration")),
         }):
             assert_scan_clean(self, ROOT, None, exceptions=TRACKED_SCAN_EXCEPTIONS)
+
+    @unittest.skipUnless(hasattr(signal, "SIGCHLD"), "child exit disposition tests require SIGCHLD")
+    def test_tracked_scan_fails_with_ignored_sigchld(self) -> None:
+        """Run the tracked-file test under SIGCHLD=SIG_IGN in a fixture child or in the SIG_IGN wrapper."""
+        require_fixture_pread()
+        if signal.getsignal(signal.SIGCHLD) is signal.SIG_IGN:
+            self.assert_tracked_scan_fails_with_ignored_sigchld()
+            return
+        result = run_child_exit_fixture(
+            "signal.SIG_IGN", "scanner.RepoTests().assert_tracked_scan_fails_with_ignored_sigchld()",
+        )
+        self.assertEqual(result, "")
+
+    def assert_tracked_scan_fails_with_ignored_sigchld(self) -> None:
+        """Require one failure with the launch refusal, no skip and no worker launch."""
+        outcome = unittest.TestResult()
+        with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected scan launch")) as start:
+            RepoTests("test_tracked_python_files_have_no_unanchored_dollar_literals").run(outcome)
+        self.assertEqual((len(outcome.failures), outcome.errors, outcome.skipped), (1, [], []))
+        self.assertIn("cannot start child process with SIGCHLD set to SIG_IGN", outcome.failures[0][1])
+        start.assert_not_called()
 
 
 if __name__ == "__main__":
