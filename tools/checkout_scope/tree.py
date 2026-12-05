@@ -80,7 +80,11 @@ def tracked_entries(cwd: Path, *, env: dict[str, str] | None = None) -> list[Ent
 
 
 def read_attributes(cwd: Path, data: bytes, env: dict[str, str], *, cached: bool) -> AttributeValues:
-    """Read explicit filter and encoding attributes from one Git view."""
+    """Read explicit filter and encoding attributes from one Git view.
+
+    Values are the text `git check-attr` prints, so an unset attribute and the value `unset`
+    are the same string.
+    """
     view = ["--cached"] if cached else []
     completed = subprocess.run(
         ["git", "check-attr", "--all", "-z", "--stdin", *view],
@@ -107,7 +111,14 @@ def unset_filter_configured(cwd: Path, env: dict[str, str]) -> bool:
 
 
 def attribute_faults(cwd: Path, paths: list[str], *, env: dict[str, str] | None = None) -> dict[str, str]:
-    """Refuse checkout transformations and attribute disagreements between Git views."""
+    """Refuse checkout transformations and attribute disagreements between Git views.
+
+    Git reports `-filter` and `filter=unset` with the same value `unset`, so this function
+    cannot tell them apart: a path with one form in the index and the other in the working
+    tree is not a disagreement. The value `unset` passes only while no Git config key
+    `filter.unset.*` exists; when one does, it is refused as
+    `unsupported Git attribute filter: 'unset'`.
+    """
     env = git_environment() if env is None else env
     data = os.fsencode("\0".join(paths) + "\0") if paths else b""
     indexed = read_attributes(cwd, data, env, cached=True)

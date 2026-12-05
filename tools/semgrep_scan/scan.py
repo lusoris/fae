@@ -369,43 +369,61 @@ def suffixless_targets(cwd: Path, tracked: set[str]) -> list[str]:
     ]
 
 
-def failed_suffixless_targets(report_path: Path, targets: list[str]) -> set[str]:
-    """Return targets with reported errors or without evidence that they were scanned."""
+def failed_suffixless_targets(report_path: Path, targets: list[str]) -> tuple[set[str], set[str]] | None:
+    """Read a failed scan report; return None when it is unreadable, malformed or lacks `paths.scanned`.
+
+    Otherwise return `(errored, unscanned)`: the targets named by an `errors` entry with a string
+    `path`, and the targets absent from `paths.scanned` that no such entry names.
+    """
     try:
         report = json.loads(report_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return set(targets)
+        return None
     if not isinstance(report, dict):
-        return set(targets)
+        return None
     paths = report.get("paths")
     scanned = paths.get("scanned") if isinstance(paths, dict) else None
     if not isinstance(scanned, list):
-        return set(targets)
-    # The report supplies at most len(scanned) path values.
-    missing = set(targets) - {path for path in scanned if isinstance(path, str)}
+        return None
     errors = report.get("errors")
+    errored: set[str] = set()
     if isinstance(errors, list):
         # The report supplies at most len(errors) error entries.
         errored = {error["path"] for error in errors if isinstance(error, dict) and isinstance(error.get("path"), str)}
-        missing.update(errored.intersection(targets))
-    return missing
+    errored.intersection_update(targets)
+    # The report supplies at most len(scanned) path values.
+    unscanned = set(targets) - {path for path in scanned if isinstance(path, str)} - errored
+    return errored, unscanned
 
 
 def scan_suffixless_python(
     cwd: Path, targets: list[str], rules_dir: Path, report_path: Path, git_env: dict[str, str],
 ) -> bool:
-    """Force Python rules on suffixless targets and require a complete, clean report."""
+    """Force Python rules on suffixless targets and require a complete, clean report.
+
+    A status other than 0 or 1 prints the status line first. Then it prints either one line for an
+    unreadable or malformed report, or the rename advice per target named by an error and the
+    did-not-scan line per other unscanned target, and returns False.
+    """
     if not targets:
         return True
     _, *arguments = base_argv("semgrep", rules_dir, ("python",))
     arguments.extend(("--scan-unknown-extensions", "--disable-nosem", "--", *targets))
     status = run_semgrep(arguments, report_path, cwd, git_env, capture=True)
     if status not in (0, 1):
-        # The failed report can name at most len(targets) distinct targets.
-        for path in sorted(failed_suffixless_targets(report_path, targets)):
+        print(f"::error::Semgrep suffixless Python scan exited {status}")
+        outcome = failed_suffixless_targets(report_path, targets)
+        if outcome is None:
+            print("::error::Semgrep suffixless Python scan report is missing or unreadable")
+            return False
+        errored, unscanned = outcome
+        # The report can name at most len(targets) distinct errored targets.
+        for path in sorted(errored):
             print(f"::error::Suffixless path {path!r} failed the forced Python scan. "
                   "Use a file suffix or add a reviewed entry in REVIEWED_SUFFIXLESS_TEXT.")
-        print(f"::error::Semgrep suffixless Python scan exited {status}")
+        # At most len(targets) targets are unscanned.
+        for path in sorted(unscanned):
+            print(f"::error::Semgrep Python rules did not scan suffixless path {path!r}")
         return False
     report = read_scan_report(report_path, status)
     missing = set(targets) - set(report["paths"]["scanned"])

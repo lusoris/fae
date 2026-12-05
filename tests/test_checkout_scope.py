@@ -115,6 +115,35 @@ class CheckoutScopeTests(unittest.TestCase):
                 "p.py": "Git attribute filter differs: index 'unset', working tree absent",
             })
 
+    def test_minus_filter_and_filter_unset_are_the_same_value(self) -> None:
+        """Git prints `unset` for both forms, so mixing them passes only while no filter.unset key exists."""
+        pairs = (("p.py -filter", "p.py filter=unset"), ("p.py filter=unset", "p.py -filter"))
+        refused = {"p.py": "unsupported Git attribute filter: 'unset'"}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            git(root, "init", "-q", "--template=")
+            attrs = root / ".gitattributes"
+            (root / "p.py").write_text("pass\n", encoding="utf-8")
+            # The fixture matrix contains two index and working-tree pairs.
+            for indexed, working in pairs:
+                with self.subTest(indexed=indexed, working=working):
+                    attrs.write_text(f"{indexed}\n", encoding="utf-8")
+                    git(root, "add", "--", ".gitattributes", "p.py")
+                    attrs.write_text(f"{working}\n", encoding="utf-8")
+                    self.assertEqual(self.live_faults(root), {})
+            git(root, "config", "filter.unset.clean", "cat")
+            # The same two pairs now meet a configured filter named unset.
+            for indexed, working in pairs:
+                with self.subTest(configured=True, indexed=indexed, working=working):
+                    attrs.write_text(f"{indexed}\n", encoding="utf-8")
+                    git(root, "add", "--", ".gitattributes")
+                    attrs.write_text(f"{working}\n", encoding="utf-8")
+                    self.assertEqual(self.live_faults(root), refused)
+            attrs.write_text("", encoding="utf-8")
+            self.assertEqual(self.live_faults(root), {
+                "p.py": "Git attribute filter differs: index 'unset', working tree absent",
+            })
+
     def test_multiple_faults_for_one_path_are_reported_once(self) -> None:
         """Conflicting entries produce one diagnostic for the path."""
         entries = [("120000", 1, "p"), ("100644", 2, "p"), ("100755", 3, "p")]

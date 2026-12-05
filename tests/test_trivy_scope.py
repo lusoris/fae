@@ -32,6 +32,56 @@ TOKEN_PATHS = (
 )
 BINARY = bytes(range(32))
 
+VERSION_LINE = 'env -i PATH=/usr/bin:/bin HOME="$HOME" "${bin_dir}/trivy" --version'
+INSTALL_STEP = "Install Trivy v0.76.2"
+
+
+def indent_of(line: str) -> int:
+    """Count the leading spaces of a line."""
+    return len(line) - len(line.lstrip(" "))
+
+
+def run_lines(workflow: str, step_name: str) -> list[str]:
+    """Return the stripped, non-empty, non-comment lines of one step's `run: |` block scalar.
+
+    The step is the one `- name: <step_name>` line; its `run: |` key must appear before the next
+    non-empty line at or above the step's indent. The block is the lines indented at least as deep as
+    its first non-empty line, which must be deeper than the key. A missing step or key raises
+    AssertionError.
+    """
+    lines = workflow.split("\n")
+    # The workflow supplies len(lines) physical lines.
+    starts = [number for number, line in enumerate(lines) if line.strip() == f"- name: {step_name}"]
+    if len(starts) != 1:
+        raise AssertionError("expected exactly one workflow step with the requested name")
+    start = starts[0]
+    step_indent = indent_of(lines[start])
+    key = None
+    # The step search ends at the last of the len(lines) lines.
+    for number in range(start + 1, len(lines)):
+        line = lines[number]
+        if line.strip() and indent_of(line) <= step_indent:
+            break
+        if line.strip() == "run: |":
+            key = number
+            break
+    if key is None:
+        raise AssertionError("expected a run block scalar in the requested workflow step")
+    key_indent = indent_of(lines[key])
+    block_indent = None
+    collected = []
+    # The block ends at the last of the len(lines) lines.
+    for line in lines[key + 1:]:
+        if not line.strip():
+            continue
+        if block_indent is None:
+            block_indent = indent_of(line)
+        if block_indent <= key_indent or indent_of(line) < block_indent:
+            break
+        if not line.strip().startswith("#"):
+            collected.append(line.strip())
+    return collected
+
 
 class TrivyScopeTests(unittest.TestCase):
     """Check coverage decisions and refusal of conflicting scanner options."""
@@ -213,16 +263,81 @@ class TrivyScopeTests(unittest.TestCase):
                     self.assertIn(f"::error::{consumer}:{line}:", output.getvalue())
                     self.assertIn(diagnostic, output.getvalue())
 
+    def check_install_version(self, workflow: str) -> None:
+        """Require the exact version command as its own install line, before the line that extends the path."""
+        install = run_lines(workflow, INSTALL_STEP)
+        self.assertIn(VERSION_LINE, install)
+        append = '>> "${GITHUB_PATH}"'
+        publish = [number for number, line in enumerate(install) if "${bin_dir}" in line and line.endswith(append)]
+        self.assertEqual(len(publish), 1)
+        self.assertLess(install.index(VERSION_LINE), publish[0])
+
     def test_workflow_uses_allow_list_and_fixture_isolation(self) -> None:
         """The install check and same-process fixture scan use their respective isolated environments."""
         workflow = (ROOT / ".github/workflows/trivy.yml").read_text(encoding="utf-8")
-        install = workflow.split("- name: Install Trivy v0.76.2", 1)[1].split("- name:", 1)[0]
-        self.assertIn('env -i PATH=/usr/bin:/bin HOME="$HOME" "${bin_dir}/trivy" --version', install)
+        self.check_install_version(workflow)
         planted = workflow.split("- name: Check that Trivy rejects planted findings", 1)[1].split("- name:", 1)[0]
         self.assertEqual(planted.count("python3 -I -B"), 1)
         self.assertIn('env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")', planted)
         self.assertIn('subprocess.run([*git, *args], env=env,', planted)
         self.assertIn('raise SystemExit(scan["main"](git_env=env))', planted)
+
+    def test_run_lines_counts_only_command_lines_of_one_block(self) -> None:
+        """Comments, trailing comments, a missing key and a shallower line do not pass as the version line."""
+        workflow = (ROOT / ".github/workflows/trivy.yml").read_text(encoding="utf-8")
+        self.assertEqual(run_lines(workflow, INSTALL_STEP).count(VERSION_LINE), 1)
+        indent = " " * 10
+        commented = workflow.replace(f"{indent}{VERSION_LINE}\n", f"{indent}# {VERSION_LINE}\n")
+        self.assertNotEqual(commented, workflow)
+        self.assertNotIn(VERSION_LINE, run_lines(commented, INSTALL_STEP))
+        trailing = workflow.replace(f"{indent}{VERSION_LINE}\n", f"{indent}true  # {VERSION_LINE}\n")
+        self.assertNotEqual(trailing, workflow)
+        self.assertNotIn(VERSION_LINE, run_lines(trailing, INSTALL_STEP))
+        self.assertIn(f"true  # {VERSION_LINE}", run_lines(trailing, INSTALL_STEP))
+        self.check_install_version(workflow)
+        # The two altered workflows each lack the exact version line.
+        for altered in (commented, trailing):
+            with self.assertRaises(AssertionError):
+                self.check_install_version(altered)
+        publish_line = f"{indent}printf '%s\\n' \"${{bin_dir}}\" >> \"${{GITHUB_PATH}}\"\n"
+        reordered = workflow.replace(f"{indent}{VERSION_LINE}\n{publish_line}", f"{publish_line}{indent}{VERSION_LINE}\n")
+        self.assertNotEqual(reordered, workflow)
+        with self.assertRaises(AssertionError):
+            self.check_install_version(reordered)
+        keyless = workflow.replace("        run: |\n          set -euo pipefail\n          archive=", "        run: true\n          archive=", 1)
+        self.assertNotEqual(keyless, workflow)
+        with self.assertRaises(AssertionError) as raised:
+            run_lines(keyless, INSTALL_STEP)
+        self.assertEqual(str(raised.exception), "expected a run block scalar in the requested workflow step")
+        with self.assertRaises(AssertionError) as raised:
+            run_lines(workflow, "No such step")
+        self.assertEqual(str(raised.exception), "expected exactly one workflow step with the requested name")
+
+    def test_run_lines_block_ends_at_a_shallower_line(self) -> None:
+        """A line indented one space less than the block content ends the block."""
+        workflow = (
+            "steps:\n"
+            "  - name: S\n"
+            "    run: |\n"
+            "      first\n"
+            "\n"
+            "      # note\n"
+            "      second\n"
+            "     shallow\n"
+            "      after\n"
+            "  - name: T\n"
+            "    run: |\n"
+            "      other\n"
+        )
+        self.assertEqual(run_lines(workflow, "S"), ["first", "second"])
+        self.assertEqual(run_lines(workflow, "T"), ["other"])
+
+    def test_run_lines_step_ends_at_a_parent_key(self) -> None:
+        """A key at or above the step's indent ends the step, so a later `run: |` is not taken."""
+        workflow = "steps:\n  - name: S\n    uses: x\nnext:\n    run: |\n      other\n"
+        with self.assertRaises(AssertionError) as raised:
+            run_lines(workflow, "S")
+        self.assertEqual(str(raised.exception), "expected a run block scalar in the requested workflow step")
 
     def test_disabled_allow_rules_match_pinned_trivy(self) -> None:
         """Pin the exact order of the thirteen Trivy 0.76.2 path allow-rule IDs."""

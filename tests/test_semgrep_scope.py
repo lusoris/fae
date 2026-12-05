@@ -521,27 +521,52 @@ class SemgrepScopeTests(unittest.TestCase):
                     self.assertFalse(scan.scan_suffixless_python(root, ["check"], root, root / "extra.json", FIXTURE_ENV))
         self.assertEqual(output.getvalue(), "::error::Semgrep Python rules did not scan suffixless path 'check'\n")
 
-    def test_suffixless_pass_names_failed_targets_once(self) -> None:
-        """Diagnose reported errors and omitted targets without naming a clean target."""
-        report = {
-            "paths": {"scanned": ["clean", "parse-error"]},
-            "errors": [{"path": "parse-error"}, {"path": "parse-error"}, {"path": "unrelated"}],
-        }
+    def failed_pass_output(self, report: object, targets: list[str]) -> str:
+        """Run the suffixless pass with status 123 and return stdout; None writes no report file."""
         output = io.StringIO()
         with tempfile.TemporaryDirectory() as temp:
             root = pathlib.Path(temp)
             report_path = root / "extra.json"
-            report_path.write_text(json.dumps(report), encoding="utf-8")
-            targets = ["clean", "omitted", "parse-error"]
+            if isinstance(report, str):
+                report_path.write_text(report, encoding="utf-8")
+            elif report is not None:
+                report_path.write_text(json.dumps(report), encoding="utf-8")
             with mock.patch.object(scan, "run_semgrep", return_value=123), contextlib.redirect_stdout(output):
                 self.assertFalse(scan.scan_suffixless_python(root, targets, root, report_path, FIXTURE_ENV))
-        lines = [line for line in output.getvalue().splitlines() if "failed the forced Python scan" in line]
-        self.assertEqual(lines, [
-            "::error::Suffixless path 'omitted' failed the forced Python scan. "
-            "Use a file suffix or add a reviewed entry in REVIEWED_SUFFIXLESS_TEXT.",
+        return output.getvalue()
+
+    def test_suffixless_pass_names_failed_targets_once(self) -> None:
+        """Report scanner status, then errored targets with advice, then omitted targets without it."""
+        report = {
+            "paths": {"scanned": ["clean", "parse-error"]},
+            "errors": [{"path": "parse-error"}, {"path": "parse-error"}, {"path": "unrelated"}],
+        }
+        self.assertEqual(self.failed_pass_output(report, ["clean", "omitted", "parse-error"]), (
+            "::error::Semgrep suffixless Python scan exited 123\n"
             "::error::Suffixless path 'parse-error' failed the forced Python scan. "
-            "Use a file suffix or add a reviewed entry in REVIEWED_SUFFIXLESS_TEXT.",
-        ])
+            "Use a file suffix or add a reviewed entry in REVIEWED_SUFFIXLESS_TEXT.\n"
+            "::error::Semgrep Python rules did not scan suffixless path 'omitted'\n"
+        ))
+
+    def test_suffixless_pass_reports_unusable_report_once(self) -> None:
+        """A missing, invalid or incomplete report yields the status and one report line, no rename advice."""
+        expected = (
+            "::error::Semgrep suffixless Python scan exited 123\n"
+            "::error::Semgrep suffixless Python scan report is missing or unreadable\n"
+        )
+        reports = (None, "{not json", [], {"paths": {}}, {"paths": {"scanned": "a"}}, {"errors": []})
+        # The fixture matrix contains six unusable report shapes.
+        for report in reports:
+            with self.subTest(report=report):
+                self.assertEqual(self.failed_pass_output(report, ["a", "b"]), expected)
+
+    def test_suffixless_pass_with_complete_report_names_only_the_status(self) -> None:
+        """A status failure with every target scanned and no errors prints only the status line."""
+        report = {"paths": {"scanned": ["a", "b"]}, "errors": []}
+        self.assertEqual(
+            self.failed_pass_output(report, ["a", "b"]),
+            "::error::Semgrep suffixless Python scan exited 123\n",
+        )
 
     def test_checkout_refuses_a_worktree_symlink_at_a_reviewed_suffixless_path(self) -> None:
         """A symlink replacing a regular index entry cannot inherit its exemption."""
