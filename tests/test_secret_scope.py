@@ -1221,10 +1221,11 @@ def job_permission_lines(lines: list[str]) -> list[str] | None:
 def job_tail_faults(lines: list[str]) -> list[str]:
     """Return the tail fault when a line after the first `    steps:` is neither a step line nor a comment.
 
-    Every non-blank, non-comment line after the steps key must be indented by six spaces or more, so no job key
-    (`if`, `continue-on-error`, `defaults`, `env`) follows the steps list. Indentation is spaces only: a tab or other
-    whitespace before the text is a fault. Lines at column 0 and column 2 are left to the top-level and one-job
-    checks; a second job's deeper keys are still a tail fault."""
+    Every line after the steps key that is not empty, spaces only or a comment must be indented by six spaces or
+    more, so no job key (`if`, `continue-on-error`, `defaults`, `env`) follows the steps list. Indentation is spaces
+    only: a line whose first character after its spaces is a tab or other whitespace is a fault, even when YAML reads
+    it as blank or as a comment, so the check fails closed. Lines at column 0 and column 2 are left to the top-level
+    and one-job checks; a second job's deeper keys are still a tail fault."""
     if "    steps:" not in lines:
         return []
     tail = lines[lines.index("    steps:") + 1:MAX_LINES]
@@ -1239,12 +1240,12 @@ def job_tail_faults(lines: list[str]) -> list[str]:
 def workflow_shape_faults(lines: list[str]) -> list[str]:
     """Return faults when the top-level keys, the job header or the job list differ from the exact allow-list.
 
-    Top-level lines (not starting with a space, and not blank, a comment or `---`) must equal TOP_LEVEL_LINES, so a
-    line led by a tab or other whitespace counts as one. The lines from `jobs:` to
-    the first `    steps:` must equal JOB_HEADER_LINES, so an `if`, `continue-on-error`, `defaults`, `env`, `strategy`,
-    a comment or a missing line is a fault. After `jobs:` the only two-space key may be `  secrets:`, and no job key
-    may follow the steps list (job_tail_faults). Together with the exact step blocks (step_block_faults and
-    scan_block_faults) every step and the whole job shape are exact."""
+    Top-level lines (not starting with a space, and not empty, a comment or `---`) must equal TOP_LEVEL_LINES, so a
+    line led by a tab or other whitespace counts as one and is a fault, even when YAML reads it as blank or as a
+    comment (fails closed). The lines from `jobs:` to the first `    steps:` must equal JOB_HEADER_LINES, so an `if`,
+    `continue-on-error`, `defaults`, `env`, `strategy`, a comment or a missing line is a fault. After `jobs:` the
+    only two-space key may be `  secrets:`, and no job key may follow the steps list (job_tail_faults). Together with
+    the exact step blocks (step_block_faults and scan_block_faults) every step and the whole job shape are exact."""
     faults: list[str] = []
     top = [
         line for line in lines[:MAX_LINES]  # bound: MAX_LINES lines
@@ -2331,7 +2332,9 @@ class SecretsWorkflowTests(unittest.TestCase):
         """YAML allows job keys after `steps:`, so an `if`, continue-on-error or defaults at the end must fail.
 
         A comment line before the key does not hide it. Each plant gives only the tail fault; a tab-led key also
-        gives the top-level fault, since both checks count only spaces as indentation."""
+        gives the top-level fault, since both checks count only spaces as indentation. A line holding only a tab, or
+        a tab before a comment, fails both checks too although YAML reads it as blank (fails closed); a line of
+        spaces only is blank."""
         base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
         tails = {
             "if_key": "    if: false\n",
@@ -2341,9 +2344,13 @@ class SecretsWorkflowTests(unittest.TestCase):
         }
         cases = [(label, base.rstrip("\n") + "\n" + tail, [JOB_TAIL_FAULT]) for label, tail in tails.items()]
         cases.append(("tab_led_if", base.rstrip("\n") + "\n\tif: false\n", [TOP_LEVEL_FAULT, JOB_TAIL_FAULT]))
+        cases.append(("tab_only_line", base.rstrip("\n") + "\n\t\n", [TOP_LEVEL_FAULT, JOB_TAIL_FAULT]))
         self._assert_exact_faults(base, cases)
         self.assertEqual(job_tail_faults(["    steps:", "      - run: x", "", "      # c", "# top"]), [])
         self.assertEqual(job_tail_faults(["    steps:", "  \tif: false"]), [JOB_TAIL_FAULT])
+        self.assertEqual(job_tail_faults(["    steps:", "\t"]), [JOB_TAIL_FAULT])
+        self.assertEqual(job_tail_faults(["    steps:", "\t# c"]), [JOB_TAIL_FAULT])
+        self.assertEqual(job_tail_faults(["    steps:", "   "]), [])
         self.assertEqual(job_tail_faults(["jobs:"]), [])
 
     def test_secrets_workflow_refuses_keys_added_to_steps_before_the_scans(self) -> None:
