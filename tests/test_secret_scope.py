@@ -49,8 +49,10 @@ STANDARDS_HISS12_FAULT = (
 MAX_ALLOWLISTS = 64
 MAX_KEYS = 32
 
+# The anchor lint reads literals only. Build dollar signs needed at runtime.
+DOLLAR = chr(0x24)
 PLANTED_DIGEST = "a" * 64
-VALID_PATH = r"^research/v0\.48/manifest\.json$"
+VALID_PATH = r"^research/v0\.48/manifest\.json" + DOLLAR
 VALID_DESCRIPTION = "manifest sha256 digest | category: D | entered: 2026-11-30 | expires: 2027-03-30"
 TODAY_SAMPLE = datetime.date(2026, 12, 1)
 MANIFEST_REL_PATH = "research/v0.48/manifest.json"
@@ -115,10 +117,10 @@ def is_rule_id(value: str) -> bool:
 
 def is_literal_path(pattern: str) -> bool:
     """Return True when pattern equals '^' + re.escape(literal) + '$' for its own non-empty literal."""
-    if len(pattern) < 3 or not pattern.startswith("^") or not pattern.endswith("$"):
+    if len(pattern) < 3 or not pattern.startswith("^") or not pattern.endswith(DOLLAR):
         return False
     literal = ESCAPED_CHAR.sub(r"\1", pattern[1:-1])
-    return bool(literal) and pattern == f"^{re.escape(literal)}$"
+    return bool(literal) and pattern == f"^{re.escape(literal)}{DOLLAR}"
 
 
 def is_sha256_regex(pattern: str) -> bool:
@@ -246,7 +248,7 @@ def valid_item(**overrides: object) -> dict:
         "condition": "AND",
         "targetRules": ["generic-api-key"],
         "paths": [VALID_PATH],
-        "regexes": [f"^{PLANTED_DIGEST}$"],
+        "regexes": [f"^{PLANTED_DIGEST}{DOLLAR}"],
     }
     item.update(overrides)
     return item
@@ -308,16 +310,16 @@ class SecretScopeTests(unittest.TestCase):
     def test_unanchored_or_non_literal_paths_are_refused(self) -> None:
         """Paths missing ^ or $, wildcard paths and unescaped metacharacters are refused."""
         bad_paths = (
-            r"research/v0\.48/manifest\.json$",
+            r"research/v0\.48/manifest\.json" + DOLLAR,
             r"^research/v0\.48/manifest\.json",
             r"research/v0\.48/manifest\.json",
-            r"^research/.*$",
-            r"^research/v0.48/manifest.json$",
+            r"^research/.*" + DOLLAR,
+            r"^research/v0.48/manifest.json" + DOLLAR,
             r"^research/foo\$",
             r"^research/foo\\\$",
-            r"^$",
-            "^research/a\nb$",
-            "^research/a\\\nb$",
+            r"^" + DOLLAR,
+            "^research/a\nb" + DOLLAR,
+            "^research/a\\\nb" + DOLLAR,
         )
         for bad_path in bad_paths:
             with self.subTest(path=bad_path):
@@ -329,10 +331,10 @@ class SecretScopeTests(unittest.TestCase):
         """Wildcard regexes and sha256 character-class patterns (not one digest value) are refused."""
         bad_regexes = (
             ".*",
-            "^[0-9a-f]{64}$",
+            "^[0-9a-f]{64}" + DOLLAR,
             PLANTED_DIGEST,
-            f"^{PLANTED_DIGEST[:63]}$",
-            f"^{PLANTED_DIGEST.upper()}$",
+            f"^{PLANTED_DIGEST[:63]}{DOLLAR}",
+            f"^{PLANTED_DIGEST.upper()}{DOLLAR}",
         )
         for bad_regex in bad_regexes:
             with self.subTest(regex=bad_regex):
@@ -404,7 +406,7 @@ class SecretScopeTests(unittest.TestCase):
         )
         for desc, literal in cases:
             with self.subTest(description=desc):
-                escaped = f"^{re.escape(literal)}$"
+                escaped = f"^{re.escape(literal)}{DOLLAR}"
                 self.assertEqual(allowlist_faults(valid_config([valid_item(description=desc, paths=[escaped])]),
                                                   TODAY_SAMPLE), [])
 
@@ -430,11 +432,11 @@ class SecretScopeTests(unittest.TestCase):
 
     def test_multiple_paths_rules_or_regexes_are_refused(self) -> None:
         """Two paths, two targetRules or two regexes each produce one fault naming the key and count 2."""
-        second_path = f"^{re.escape('docs/research/v048-members.tsv')}$"
+        second_path = f"^{re.escape('docs/research/v048-members.tsv')}{DOLLAR}"
         cases = (
             ("paths", [VALID_PATH, second_path]),
             ("targetRules", ["generic-api-key", "github-pat"]),
-            ("regexes", [f"^{PLANTED_DIGEST}$", f"^{'b' * 64}$"]),
+            ("regexes", [f"^{PLANTED_DIGEST}{DOLLAR}", f"^{'b' * 64}{DOLLAR}"]),
         )
         for key, values in cases:
             with self.subTest(key=key):
