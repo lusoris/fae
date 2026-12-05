@@ -986,6 +986,73 @@ class BoundedReadTest(unittest.TestCase):
             self.assertEqual(read(path, deadline_s=0), "ok")
         self.assertEqual(module["_PENDING_READERS"], set())
 
+    def _clock_after_grant(self, module: dict, after_grant: mock.Mock) -> list:
+        """Proxy the slot semaphore; clock reads give 0.0 until a grant, then call after_grant."""
+        real = module["_READER_SLOTS"]
+        granted: list = []
+
+        def acquire(*args, **kwargs) -> bool:
+            """Acquire on the real semaphore and record whether it granted a slot."""
+            result = real.acquire(*args, **kwargs)
+            granted.append(result)
+            return result
+
+        def clock() -> float:
+            """Read 0.0 before any grant, then defer to after_grant."""
+            return after_grant() if any(granted) else 0.0
+
+        proxy = mock.Mock(wraps=real)
+        proxy.acquire.side_effect = acquire
+        module["_READER_SLOTS"] = proxy
+        module["monotonic"] = mock.Mock(side_effect=clock)
+        return granted
+
+    def _assert_all_slots_free(self, slots) -> None:
+        """Take every slot without waiting, then find none left."""
+        for _ in range(bounded_read.MAX_OUTSTANDING_READERS):
+            self.assertTrue(slots.acquire(timeout=0))
+        self.assertFalse(slots.acquire(timeout=0))
+
+    def test_interrupt_right_after_acquire_returns_the_slot(self) -> None:
+        """An interrupt in the deadline check after a grant leaves every slot free and starts no child."""
+        module = self._isolated_reader_state()
+        real = module["_READER_SLOTS"]
+        interrupt = KeyboardInterrupt("after acquire")
+        granted = self._clock_after_grant(module, mock.Mock(side_effect=interrupt))
+        with mock.patch.object(subprocess, "Popen") as popen, self.assertRaises(KeyboardInterrupt) as raised:
+            module["read_text_within"](pathlib.Path("workflow.yml"), deadline_s=1)
+        self.assertIs(raised.exception, interrupt)
+        self.assertEqual(granted, [True])
+        popen.assert_not_called()
+        self._assert_all_slots_free(real)
+
+    def test_grant_after_the_deadline_returns_the_slot_and_times_out(self) -> None:
+        """A slot granted after the admission deadline is released before the timeout is raised."""
+        module = self._isolated_reader_state()
+        real = module["_READER_SLOTS"]
+        granted = self._clock_after_grant(module, mock.Mock(return_value=1.5))
+        with mock.patch.object(subprocess, "Popen") as popen, self.assertRaises(TimeoutError) as raised:
+            module["read_text_within"](pathlib.Path("workflow.yml"), deadline_s=1)
+        self.assertEqual(str(raised.exception), "workflow.yml: timed out waiting for a reader slot (limit 8)")
+        self.assertEqual(granted, [True])
+        popen.assert_not_called()
+        self._assert_all_slots_free(real)
+
+    def test_admission_timeout_releases_no_slot(self) -> None:
+        """A refused admission keeps the held slots held and releases nothing."""
+        module = self._isolated_reader_state()
+        slots = module["_READER_SLOTS"]
+        for _ in range(module["MAX_OUTSTANDING_READERS"]):
+            self.assertTrue(slots.acquire(timeout=0))
+        with mock.patch.object(subprocess, "Popen") as popen, self.assertRaises(TimeoutError):
+            module["read_text_within"](pathlib.Path("workflow.yml"), deadline_s=0)
+        popen.assert_not_called()
+        self.assertFalse(slots.acquire(timeout=0))
+        for _ in range(module["MAX_OUTSTANDING_READERS"]):
+            slots.release()
+        with self.assertRaises(ValueError):
+            slots.release()
+
     def test_cleanup_retries_wait_after_a_timeout(self) -> None:
         """Kill before waiting, retry once, drain output, then report the original read timeout."""
         reader = self._stalled_reader()
