@@ -2398,13 +2398,7 @@ class LineEndings(unittest.TestCase):
         path = checkout / "LICENSE"
         pinned = path.read_bytes()
         edited = pinned.replace(b"\n", b"\r\n")
-        run = self._post_checkout_write(path, edited)
-        with contextlib.redirect_stderr(io.StringIO()) as err:
-            self.assertEqual(fetch.main(["fetch"], root=self.root, run=run), 2)
-        self.assertEqual(err.getvalue(),
-                         f"ge-mcp fetch: checkout differs from the pin: LICENSE: size {len(edited)} != pinned {len(pinned)}\n")
-        self.assertEqual(path.read_bytes(), edited)
-        self.assertFalse(any(call.args[0][1] == "checkout-index" for call in run.call_args_list))
+        self._assert_post_checkout_save_refused(path, pinned, edited)
         self.assertFalse((checkout.parent / fetch.REPAIR_JOURNAL).exists())
 
     def test_post_checkout_conversion_is_named_only_when_the_policy_can_produce_it(self) -> None:
@@ -2440,13 +2434,7 @@ class LineEndings(unittest.TestCase):
         path = fetch.checkout_dir(self.root) / "LICENSE"
         pinned = path.read_bytes()
         edited = b"!" + pinned[1:].replace(b"\n", b"\r\n")
-        run = self._post_checkout_write(path, edited)
-        with contextlib.redirect_stderr(io.StringIO()) as err:
-            self.assertEqual(fetch.main(["fetch"], root=self.root, run=run), 2)
-        self.assertEqual(err.getvalue(),
-                         f"ge-mcp fetch: checkout differs from the pin: LICENSE: size {len(edited)} != pinned {len(pinned)}\n")
-        self.assertEqual(path.read_bytes(), edited)
-        self.assertFalse(any(call.args[0][1] == "checkout-index" for call in run.call_args_list))
+        self._assert_post_checkout_save_refused(path, pinned, edited)
 
     def test_post_checkout_without_lf_has_no_conversion_candidate(self) -> None:
         """An EOL-only save of an empty pinned file cannot create a repair candidate or notice."""
@@ -2482,6 +2470,16 @@ class LineEndings(unittest.TestCase):
                 self.assertEqual(str(caught.exception), str(ordinary.exception))
                 self.assertEqual(path.read_bytes(), contents)
                 self.assertFalse(any(call.args[0][1] == "checkout-index" for call in run.call_args_list))
+
+    def _assert_post_checkout_save_refused(self, path: pathlib.Path, pinned: bytes, edited: bytes) -> None:
+        """Save edited bytes just after detach; fetch must refuse them, keep them and run no checkout-index."""
+        run = self._post_checkout_write(path, edited)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(fetch.main(["fetch"], root=self.root, run=run), 2)
+        self.assertEqual(err.getvalue(),
+                         f"ge-mcp fetch: checkout differs from the pin: LICENSE: size {len(edited)} != pinned {len(pinned)}\n")
+        self.assertEqual(path.read_bytes(), edited)
+        self.assertFalse(any(call.args[0][1] == "checkout-index" for call in run.call_args_list))
 
     def _post_checkout_write(self, path: pathlib.Path, contents: bytes) -> mock.Mock:
         """Record Git commands and change the selected file just after detach."""

@@ -2384,14 +2384,8 @@ class Negative(Fixture):
         scene = str(self.root / "scenes" / "map.i3d")
         for before, after in ((" ", " "), ("", ""), (scene, " "), (scene, ""), (scene, scene)):
             with self.subTest(before=before, after=after):
-                replies = [{"ok": True, "result": history_reply(result)} for result in (before, after)]
-                editor = mock.Mock(side_effect=replies)
-                mailbox = launch.mailbox_bridge(editor, self.appdata / launch.MAILBOX_LOCK, 0)
-                bridge = launch.scene_bridge(mailbox, self.prefix, self.home, self.root)
-                tool = mock.Mock(return_value="selection")
-                history = launch.SceneHistory(mailbox, self.appdata, self.prefix, self.home, self.root)
-                served = launch.scene_data(tool, mailbox, bridge, history.observe)
-                self.assertEqual(served(), "selection" if before == after == scene else launch.SCENE_UNVERIFIED)
+                served, tool = self._serve_scene_data([history_reply(before), history_reply(after)])
+                self.assertEqual(served, "selection" if before == after == scene else launch.SCENE_UNVERIFIED)
                 self.assertEqual(tool.call_count, int(before == scene))
 
     def _serve_scene_data(self, observed: list[str]) -> tuple[str, mock.Mock]:
@@ -3720,11 +3714,7 @@ class PinnedFastMCP(Fixture):
         from mcp.server.fastmcp import FastMCP
         from mcp.types import ListToolsRequest, ToolAnnotations
 
-        if not (launch.CHECKOUT / "ge_mcp").is_dir():
-            self.skipTest("requires the pinned ge-mcp checkout")
-        pin = pinlib.load_pin(launch.HERE / "pin.json")
-        with _editor_environment(GE_APPDATA=str(self.appdata)), launch.snapshot_imports(launch.CHECKOUT, pin):
-            tools, _ = launch.load_tools(launch.ALLOW, self.home_re)
+        tools, _ = self._pinned_tools()
         plain = FastMCP("upstream")
         plain.tool()(tools["mod_ops"])
         upstream_output = asyncio.run(plain.list_tools())[0].outputSchema
@@ -3818,14 +3808,18 @@ class PinnedFastMCP(Fixture):
             self.assertEqual(str(caught.exception), expected)
             self.assertNotIn(FAKE_STEAM_ID, str(caught.exception))
 
-    def test_pinned_mailbox_tool_classification(self) -> None:
-        """At the pinned revision each registered tool except read_log can reference the bridge."""
+    def _pinned_tools(self) -> tuple[dict, object]:
+        """Load the allow-listed tools and the upstream bridge from the pinned checkout; skip without it."""
         if not (launch.CHECKOUT / "ge_mcp").is_dir():
             self.skipTest("requires the pinned ge-mcp checkout")
         pin = pinlib.load_pin(launch.HERE / "pin.json")
         with _editor_environment(GE_APPDATA=str(self.appdata)), launch.snapshot_imports(launch.CHECKOUT, pin):
             tools, _ = launch.load_tools(launch.ALLOW, self.home_re)
-            original = launch.upstream_bridge(self.home_re)
+            return tools, launch.upstream_bridge(self.home_re)
+
+    def test_pinned_mailbox_tool_classification(self) -> None:
+        """At the pinned revision each registered tool except read_log can reference the bridge."""
+        tools, original = self._pinned_tools()
         self.assertEqual(launch.mailbox_tools(tools, original), EXPECTED - {"read_log"})
 
     def _assert_masked_validation(self, plain, server, bad_since: str, want: str) -> None:
