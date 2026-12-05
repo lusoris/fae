@@ -732,6 +732,25 @@ class SemgrepScopeTests(unittest.TestCase):
                     self.assertEqual(scan.scan_checkout(rules_dir, [], [], cwd=root), 0)
             self.assertIn("Semgrep scanned 18 files.", output.getvalue())
 
+    def test_python_version_and_help_options_end_the_scan_of_one_invocation(self) -> None:
+        """Version and help options print and exit, so they name no script; `--` and clusters keep their meaning."""
+        terminal = ("--version", "-V", "-VV", "--help", "-h", "-?", "--help-env", "--help-xoptions", "--help-all")
+        # The fixture contains len(terminal) CPython version and help spellings.
+        for option in terminal:
+            with self.subTest(option=option):
+                self.assertIsNone(scan.python_script([option], "w:1"))
+                self.assertIsNone(scan.python_script(["-I", option, "tools/x.py"], "w:1"))
+        self.assertEqual(scan.PYTHON_TERMINAL_OPTIONS, frozenset(terminal))
+        self.assertEqual(scan.python_script(["--", "-V"], "w:1"), "-V")
+        self.assertEqual(scan.python_script(["-I", "--", "--version"], "w:1"), "--version")
+        self.assertEqual(scan.python_script(["tools/x.py", "-V"], "w:1"), "tools/x.py")
+        # Each unlisted spelling is refused with the existing text.
+        for option in ("-IV", "--versions", "-Vx", "-VVV", "--help-all=x"):
+            with self.subTest(option=option):
+                with self.assertRaises(ValueError) as caught:
+                    scan.python_script([option], "w:1")
+                self.assertEqual(str(caught.exception), f"w:1: unsupported Python option {option!r}")
+
     def test_live_rules_reject_workflow_expression_interpolation(self) -> None:
         """The pinned GitHub Actions rules still find a planted shell interpolation."""
         semgrep, rules_dir = self.live_semgrep()

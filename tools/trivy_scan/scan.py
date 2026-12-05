@@ -40,6 +40,8 @@ PIP_GLOBAL_FLAGS = frozenset({
     "--debug", "--isolated", "--require-virtualenv", "--verbose", "--quiet", "--no-input",
     "--no-proxy-env", "--no-cache-dir", "--disable-pip-version-check", "--no-color",
 })
+# pip prints and exits before any subcommand runs: parse_command exits on -V/--version, and -h/--help is an optparse help action.
+PIP_TERMINAL_OPTIONS = frozenset({"-V", "--version", "-h", "--help"})
 TRIVY_ERROR_LOG = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?"
     r"(?:[Zz]|[+-][0-9]{2}:[0-9]{2})\t(?:ERROR|FATAL)\t.+"
@@ -115,7 +117,11 @@ def pip_lock_arguments(arguments: list[str]) -> Iterator[str]:
 
 
 def pip_install_arguments(arguments: list[str]) -> list[str]:
-    """Skip allow-listed pip global options, refuse unknown options and return arguments only for install."""
+    """Skip allow-listed pip global options, refuse unknown options and return arguments only for install.
+
+    Before the subcommand, a version or help option (`PIP_TERMINAL_OPTIONS`) makes pip print and
+    exit, so no install runs and the result is empty. Any other unlisted option raises.
+    """
     takes_value = False
     # Each iteration consumes one of the invocation's len(arguments) words.
     for index, word in enumerate(arguments):
@@ -127,6 +133,8 @@ def pip_install_arguments(arguments: list[str]) -> list[str]:
             return arguments[index + 1:] if word == "install" else []
         else:
             option, equals, _ = word.partition("=")
+            if word in PIP_TERMINAL_OPTIONS:
+                return []
             if option in PIP_GLOBAL_VALUES:
                 takes_value = not equals
             elif word not in PIP_GLOBAL_FLAGS and not re.fullmatch(r"-[vq]+", word):
@@ -161,7 +169,14 @@ def check_consumer_locks(
 
 
 def consumer_locks_ok(root: Path, tracked: set[str], pip_targets: set[str]) -> bool:
-    """Require tracked pip targets relative to the workflow step's effective directory or the root for Makefile, lefthook.yml and shell scripts, ignoring cd commands."""
+    """Require tracked pip targets relative to the workflow step's effective directory or the root for Makefile, lefthook.yml and shell scripts, ignoring cd commands.
+
+    A workflow line that names pip outside every step's `run` value (for example an `env` or
+    `with` value) is data, not an install, and is skipped; a line inside a `run` value keeps
+    its working-directory resolution and lock coverage checks. A command held in an env value
+    and expanded in `run` (for example `run: $CMD`) is not traced, like every other shell
+    expansion. A workflow whose structure cannot be read still fails closed.
+    """
     ok = True
     covered = tracked & pip_targets
     # The reader yields at most one logical line per physical line across the tracked consumers.
@@ -174,6 +189,8 @@ def consumer_locks_ok(root: Path, tracked: set[str], pip_targets: set[str]) -> b
             if word.rsplit("/", 1)[-1] not in ("pip", "pip3"):
                 continue
             try:
+                if tree.is_workflow(PurePosixPath(consumer)) and not tree.workflow_line_in_run(root, consumer, number):
+                    continue
                 paths = list(pip_lock_arguments(pip_install_arguments(words[index + 1:])))
                 if not check_consumer_locks(root, consumer, number, paths, covered):
                     ok = False

@@ -27,6 +27,10 @@ RULE_ID = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*")
 MAX_MISSING_DIAGNOSTICS = 20
 PYTHON_INTERPRETER = re.compile(r"python(?:3(?:\.[0-9]+)?)?")
 PYTHON_FLAGS = re.compile(r"-[IBEsSuOqbdvP]+")
+# CPython prints and exits on these before it reads any script (installed `python3 --help` lists them).
+PYTHON_TERMINAL_OPTIONS = frozenset({
+    "-V", "-VV", "--version", "-h", "-?", "--help", "--help-env", "--help-xoptions", "--help-all",
+})
 # A script word holding a dollar sign is a shell expansion, not a tracked path.
 SHELL_EXPANSION = chr(0x24)
 # LICENSE files contain licence text, and SHA256SUMS files list checksums.
@@ -217,7 +221,13 @@ def python_word(word: str) -> bool:
 
 
 def python_script(arguments: list[str], location: str) -> str | None:
-    """Read a script after supported interpreter options or an explicit options terminator."""
+    """Read a script after supported interpreter options or an explicit options terminator.
+
+    Before the first script word, a version or help option (`PYTHON_TERMINAL_OPTIONS`) makes
+    CPython print and exit, so the result is None. After `--` every word is a script word,
+    including `-V`. A combined short cluster such as `-IV` is not a listed option and raises
+    (fail closed).
+    """
     skip_argument = False
     options_ended = False
     # The invocation supplies at most len(arguments) words.
@@ -230,7 +240,7 @@ def python_script(arguments: list[str], location: str) -> str | None:
             return word.removeprefix("${GITHUB_WORKSPACE}/").removeprefix("$GITHUB_WORKSPACE/").removeprefix("./")
         elif word == "--":
             options_ended = True
-        elif word in ("-m", "-c", "-"):
+        elif word in PYTHON_TERMINAL_OPTIONS or word in ("-m", "-c", "-"):
             break
         elif word in ("-W", "-X"):
             skip_argument = True

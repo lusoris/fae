@@ -8,7 +8,9 @@ import os
 import subprocess
 import tempfile
 import unittest
+from collections.abc import Callable
 from pathlib import Path
+from typing import TypeVar
 from unittest import mock
 
 import tool_loader
@@ -17,6 +19,8 @@ tree = tool_loader.load_tool("tools/checkout_scope/tree.py")
 # The comprehension visits at most len(os.environ) inherited variables.
 FIXTURE_ENV = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
 FIXTURE_ENV.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+# A workflow check returns the working directory or the run-value verdict.
+T = TypeVar("T")
 
 
 def git(cwd: Path, *arguments: str) -> str:
@@ -217,6 +221,123 @@ class CheckoutScopeTests(unittest.TestCase):
                 if attribute == "filter":
                     expected[".gitattributes"] = expected["p.py"]
                 self.assertEqual(self.live_faults(root), expected)
+
+    def workflow_line(self, workflow: str, needle: str, check: Callable[[Path, str, int], T]) -> T:
+        """Call a tree workflow check on the first line holding the needle in a temporary workflow."""
+        consumer = ".github/workflows/w.yml"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / consumer).parent.mkdir(parents=True)
+            (root / consumer).write_text(workflow, encoding="utf-8")
+            line = workflow[:workflow.index(needle)].count("\n") + 1
+            return check(root, consumer, line)
+
+    def directory(self, workflow: str, needle: str = "pip install") -> str:
+        """Resolve the working directory of the first line holding the needle in a temporary workflow."""
+        return self.workflow_line(workflow, needle, tree.workflow_working_directory)
+
+    def in_run(self, workflow: str, needle: str) -> bool:
+        """Report whether the first line holding the needle in a temporary workflow is a run value line."""
+        return self.workflow_line(workflow, needle, tree.workflow_line_in_run)
+
+    def test_quoted_workflow_keys_resolve_like_bare_keys(self) -> None:
+        """Single and double quotes around a key at every level read as the bare key."""
+        template = (
+            "jobs:\n  build:\n    steps:\n      - run: pip install -r requirements.txt\n"
+            "        working-directory: tools/example\n"
+        )
+        quoted = (
+            ("jobs", "'jobs'"), ("jobs", '"jobs"'), ("build", "'build'"), ("steps", '"steps"'),
+            ("- run", "- 'run'"), ("- run", '- "run"'), ("working-directory", '"working-directory"'),
+            ("working-directory", "'working-directory'"),
+        )
+        self.assertEqual(self.directory(template), "tools/example")
+        # The fixture contains len(quoted) quoted key positions.
+        for bare, key in quoted:
+            with self.subTest(key=key):
+                self.assertEqual(self.directory(template.replace(bare + ":", key + ":")), "tools/example")
+        self.assertEqual(self.directory(template.replace("jobs:", "'jobs':").replace("run:", "'run':")), "tools/example")
+
+    def test_quoted_top_level_trigger_key_is_a_key(self) -> None:
+        """The quoted trigger key keeps reading as `on`, and a bare and a quoted `on` are duplicates."""
+        lines = ["name: x", "'on': push", '"on-x": y', "jobs:", "  a: b"]
+        entries = tree.workflow_entries(lines, 0, len(lines))
+        self.assertEqual([entry.key for entry in entries], ["name", "on", "on-x", "jobs"])
+        self.assertEqual(entries[1].value, "push")
+        with self.assertRaisesRegex(ValueError, tree.WORKFLOW_PLACEMENT_ERROR):
+            tree.workflow_keys(tree.workflow_entries(["on: a", "'on': b"], 0, 2))
+
+    def test_quoted_and_bare_duplicate_keys_are_refused(self) -> None:
+        """A quoted key and its bare spelling in one mapping are one key written twice."""
+        base = "{jobs}:\n  build:\n    steps:\n      - run: pip install\n{extra}"
+        cases = (
+            ("jobs", "'jobs':\n  other: x\n"), ("'jobs'", "jobs:\n  other: x\n"),
+            ('"jobs"', "'jobs':\n  other: x\n"),
+        )
+        # The fixture contains len(cases) duplicate spellings.
+        for first, extra in cases:
+            with self.subTest(first=first, extra=extra):
+                with self.assertRaises(ValueError) as caught:
+                    self.directory(base.format(jobs=first, extra=extra))
+                self.assertEqual(str(caught.exception), tree.WORKFLOW_PLACEMENT_ERROR)
+
+    def test_malformed_quoted_workflow_keys_are_refused(self) -> None:
+        """Mismatched or empty quotes, spaces, escapes and other characters keep the placement error."""
+        keys = ("'jobs\":", "'':", "'jo bs':", "'jo\\'bs':", '"jo\\"bs":', "'jo.bs':", "'jobs'x:", "'jobs'':", "''jobs'':")
+        # The fixture contains len(keys) malformed top-level keys.
+        for key in keys:
+            with self.subTest(key=key):
+                workflow = f"{key}\n  x: y\njobs:\n  build:\n    steps:\n      - run: pip install\n"
+                with self.assertRaises(ValueError) as caught:
+                    self.directory(workflow)
+                self.assertEqual(str(caught.exception), tree.WORKFLOW_PLACEMENT_ERROR)
+
+    def test_run_value_lines_are_separated_from_other_keys(self) -> None:
+        """Only lines in a step's run value count as run lines; other spans are outside."""
+        head = "name: x\n"
+        job = "jobs:\n  build:\n"
+        cases = (
+            ("inline run", head + job + "    steps:\n      - run: pip install\n", True),
+            ("first step key", head + job + "    steps:\n      - run: pip install\n        name: n\n", True),
+            ("block run", head + job + "    steps:\n      - name: n\n        run: |\n          pip install\n", True),
+            ("quoted run", head + job + "    steps:\n      - 'run': pip install\n", True),
+            ("step env", head + job + "    steps:\n      - env:\n          H: pip install\n        run: echo\n", False),
+            ("step with", head + job + "    steps:\n      - with:\n          h: pip install\n        run: echo\n", False),
+            ("step name", head + job + "    steps:\n      - name: pip install\n        run: echo\n", False),
+            ("step without run", head + job + "    steps:\n      - uses: a/b@v1\n        with: pip install\n", False),
+            ("job env", head + job + "    env:\n      H: pip install\n    steps:\n      - run: echo\n", False),
+            ("job without steps", head + job + "    uses: ./a.yml\n    with:\n      h: pip install\n", False),
+            ("top env before jobs", "env:\n  H: pip install\n" + job + "    steps:\n      - run: echo\n", False),
+            ("top env after jobs", head + job + "    steps:\n      - run: echo\nenv:\n  H: pip install\n", False),
+        )
+        # The fixture contains len(cases) line placements.
+        for label, workflow, expected in cases:
+            with self.subTest(placement=label):
+                self.assertEqual(self.in_run(workflow, "pip install"), expected)
+                if not expected:
+                    with self.assertRaisesRegex(ValueError, tree.WORKFLOW_PLACEMENT_ERROR):
+                        self.directory(workflow)
+
+    def test_run_value_check_refuses_unreadable_structure_and_run_forms(self) -> None:
+        """Unreadable structure and unsupported run forms still raise, so the scan stays fail-closed."""
+        job = "jobs:\n  build:\n    steps:\n"
+        cases = (
+            ("stray top line", "env:\n  H: pip install\nbad line\n" + job + "      - run: echo\n"),
+            ("stray jobs indent", "jobs:\n  build:\n    steps:\n      - run: echo\n x: y\n    env:\n"
+                                  "      H: pip install\n"),
+            ("missing jobs", "env:\n  H: pip install\n"),
+            ("flow run", job + "      - run: &s pip install\n"),
+            ("flow mapping step", job + "      - {run: pip install}\n"),
+            ("plain multi-line run", job + "      - run: echo\n          pip install\n"),
+            ("inline steps", "jobs:\n  build:\n    steps: [pip install]\n"),
+            ("duplicate step key", job + "      - run: pip install\n        run: echo\n"),
+        )
+        # The fixture contains len(cases) unreadable shapes.
+        for label, workflow in cases:
+            with self.subTest(shape=label):
+                with self.assertRaises(ValueError) as caught:
+                    self.in_run(workflow, "pip install")
+                self.assertEqual(str(caught.exception), tree.WORKFLOW_PLACEMENT_ERROR)
 
     def live_faults(self, cwd: Path) -> dict[str, str]:
         """Read the fixture index and its effective attributes."""

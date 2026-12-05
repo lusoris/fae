@@ -263,6 +263,96 @@ class TrivyScopeTests(unittest.TestCase):
                     self.assertIn(f"::error::{consumer}:{line}:", output.getvalue())
                     self.assertIn(diagnostic, output.getvalue())
 
+    def locks_result(self, workflow: str, tracked: set[str], covered: set[str]) -> tuple[bool, str]:
+        """Run the consumer lock check on a temporary workflow and return the verdict and its output."""
+        consumer = ".github/workflows/install.yml"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / consumer).parent.mkdir(parents=True)
+            (root / consumer).write_text(workflow, encoding="utf-8")
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                verdict = scan.consumer_locks_ok(root, tracked | {consumer}, covered)
+        return verdict, output.getvalue()
+
+    def test_pip_version_and_help_checks_install_nothing(self) -> None:
+        """Version and help options before the subcommand give no lock paths and no error."""
+        steps = "jobs:\n  build:\n    steps:\n      - run: "
+        # The fixture contains four pip version and help spellings.
+        for option in ("--version", "-V", "--help", "-h"):
+            with self.subTest(option=option):
+                self.assertEqual(scan.pip_install_arguments([option]), [])
+                self.assertEqual(scan.pip_install_arguments([option, "install", "-r", "x.txt"]), [])
+                self.assertEqual(self.locks_result(f"{steps}pip {option}\n", set(), set()), (True, ""))
+                self.assertEqual(self.locks_result(f"{steps}pip {option} install -r missing.txt\n", set(), set()), (True, ""))
+        self.assertEqual(scan.pip_install_arguments(["--isolated", "--version", "install"]), [])
+        self.assertEqual(scan.PIP_TERMINAL_OPTIONS, frozenset({"-V", "--version", "-h", "--help"}))
+
+    def test_pip_global_flags_still_reach_the_install_lock_check(self) -> None:
+        """A listed global flag does not hide the lock, and an unlisted lookalike is refused."""
+        workflow = "jobs:\n  build:\n    steps:\n      - run: pip --isolated install -r requirements.txt\n"
+        self.assertEqual(
+            scan.pip_install_arguments(["--isolated", "install", "-r", "requirements.txt"]), ["-r", "requirements.txt"],
+        )
+        self.assertEqual(self.locks_result(workflow, {"requirements.txt"}, {"requirements.txt"}), (True, ""))
+        verdict, output = self.locks_result(workflow, set(), set())
+        self.assertFalse(verdict)
+        self.assertEqual(
+            output,
+            "::error::.github/workflows/install.yml:4: pip lock 'requirements.txt' must be tracked and reported "
+            "as a pip target\n",
+        )
+        verdict, output = self.locks_result(workflow.replace("--isolated", "--verbose-x"), set(), set())
+        self.assertFalse(verdict)
+        self.assertEqual(
+            output,
+            "::error::.github/workflows/install.yml:4: unsupported pip option '--verbose-x' before the subcommand\n",
+        )
+        for word in ("--versions", "-Vx", "--helps"):
+            with self.subTest(word=word), self.assertRaises(ValueError):
+                scan.pip_install_arguments([word])
+
+    def test_pip_text_outside_run_values_is_not_an_install(self) -> None:
+        """Pip words in env, with or name values are skipped; the same text in run still fails."""
+        job = "jobs:\n  build:\n"
+        cases = {
+            "step env": job + "    steps:\n      - name: x\n        env:\n          HELP: pip install -r requirements.txt\n"
+                              "        run: echo \"$HELP\"\n",
+            "job env": job + "    env:\n      HELP: pip install -r requirements.txt\n    steps:\n      - run: echo\n",
+            "top env before jobs": "env:\n  HELP: pip install -r requirements.txt\n" + job + "    steps:\n      - run: echo\n",
+            "top env after jobs": job + "    steps:\n      - run: echo\nenv:\n  HELP: pip install -r requirements.txt\n",
+            "step with": job + "    steps:\n      - uses: a/b@v1\n        with:\n          help: pip install -r requirements.txt\n",
+            "step name": job + "    steps:\n      - name: pip install -r requirements.txt\n        run: echo\n",
+        }
+        # The fixture contains len(cases) placements outside a run value.
+        for label, workflow in cases.items():
+            with self.subTest(placement=label):
+                self.assertEqual(self.locks_result(workflow, set(), set()), (True, ""))
+        run = job + "    steps:\n      - run: pip install -r missing.txt\n"
+        verdict, output = self.locks_result(run, set(), set())
+        self.assertFalse(verdict)
+        self.assertEqual(
+            output,
+            "::error::.github/workflows/install.yml:4: pip lock 'missing.txt' must be tracked and reported as a "
+            "pip target\n",
+        )
+        block = job + "    steps:\n      - run: |\n          echo\n          pip install -r missing.txt\n"
+        self.assertEqual(self.locks_result(block, set(), set())[0], False)
+
+    def test_pip_text_with_unreadable_workflow_structure_still_fails(self) -> None:
+        """A pip line in a workflow whose structure cannot be read raises the placement error."""
+        cases = (
+            "env:\n  HELP: pip install -r requirements.txt\nbad line\njobs:\n  build:\n    steps:\n      - run: echo\n",
+            "jobs:\n  build:\n    env:\n      HELP: pip install -r requirements.txt\n x: y\n    steps:\n      - run: echo\n",
+            "env:\n  HELP: pip install -r requirements.txt\n",
+        )
+        # The fixture contains len(cases) unreadable structures.
+        for workflow in cases:
+            with self.subTest(workflow=workflow):
+                verdict, output = self.locks_result(workflow, set(), set())
+                self.assertFalse(verdict)
+                self.assertRegex(output, r"::error::.github/workflows/install.yml:[0-9]+: cannot place command in a block-style workflow run step\n")
+
     def check_install_version(self, workflow: str) -> None:
         """Require the exact version command as its own install line, before the line that extends the path."""
         install = run_lines(workflow, INSTALL_STEP)
