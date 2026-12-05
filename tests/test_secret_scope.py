@@ -29,8 +29,9 @@ __file__ loads outside ROOT_SCOPES, .parent and .parents on names assigned from 
 spellings. The defence for the class is test_no_data_file_is_opened_from_the_trusted_root: an audit hook in a child
 process observes every in-process `open` audit event (io.open and os.open) during a full run of this module,
 cwd-relative or absolute, except a relative name opened by shutil's _rmtree helpers (a dir_fd open the event cannot
-place under a directory), and fails when either data file is opened from the trusted root. Reads by child
-processes are not observed; gitleaks gets the temporary copy
+place under a directory), and fails when either data file is opened from the trusted root by its name, or through
+another name that is the same file by device and inode (os.stat follows a symbolic link; a hard link shares the
+inode). Reads by child processes are not observed; gitleaks gets the temporary copy
 (test_scan_fixture_gives_gitleaks_a_temporary_copy_of_the_validated_text).
 """
 
@@ -202,21 +203,43 @@ GITLEAKS_TIMEOUT_S = 120
 AUDIT_CHILD_TIMEOUT_S = 120
 RECURSION_ENV = "FAE_SECRET_SCOPE_AUDIT_CHILD"
 AUDIT_SKIP_REASON = "audit child process: the full run is not started again from inside itself"
-# One child program serves both modes: run (discover and run this module) and plant (two cwd-relative opens, by open()
-# with a str and by pathlib). The hook skips only a relative name opened from shutil's _rmtree functions: they open
-# bare entry names with dir_fd, which the open event does not report, so such a name is no path under the cwd.
+# One child program serves three modes: run (discover and run this module), plant (two cwd-relative opens, by open()
+# with a str and by pathlib) and alias (in a temporary directory, one symbolic link to each trusted data path, read by
+# open() with a str and by pathlib; the rmtree of the directory afterwards must stay unreported). The hook records an
+# open when the base name is a data file name or when os.stat of the path (following links) has the device and inode of
+# a trusted data path, then it records the trusted path; both branches skip only a relative name opened from shutil's
+# _rmtree functions: they open bare entry names with dir_fd, which the open event does not report, so such a name is no
+# path under the cwd. argv: tests_dir, the two data file names, mode, the two trusted data paths.
 # CPython 3.14 hands both io.open and os.open the path as str (os.open(pathlib.Path(p)) gives an audit argument of type
 # str), so the path-like branch of the hook is defensive only and mutant m5 (str only) survives by construction.
 AUDIT_CHILD_CODE = (
-    "import json, os, pathlib, sys, unittest\n"
+    "import json, os, pathlib, shutil, sys, tempfile, unittest\n"
     "tests_dir, names, mode = sys.argv[1], (sys.argv[2], sys.argv[3]), sys.argv[4]\n"
+    "trusted = sys.argv[5:7]\n"
+    "identity = {}\n"
+    "for data_path in trusted:  # bound: two trusted data paths\n"
+    "    try:\n"
+    "        info = os.stat(data_path)\n"
+    "    except OSError:\n"
+    "        continue\n"
+    "    identity[(info.st_dev, info.st_ino)] = data_path\n"
     "seen = set()\n"
     "def hook(event, args):\n"
-    "    if event == 'open' and args and isinstance(args[0], (str, bytes, os.PathLike)):\n"
-    "        path = os.path.abspath(os.fsdecode(args[0]))\n"
-    "        cleanup = sys._getframe(1).f_code.co_name.startswith('_rmtree')\n"
-    "        if os.path.basename(path) in names and not (cleanup and not os.path.isabs(os.fsdecode(args[0]))):\n"
-    "            seen.add(path)\n"
+    "    if event != 'open' or not args or not isinstance(args[0], (str, bytes, os.PathLike)):\n"
+    "        return\n"
+    "    given = os.fsdecode(args[0])\n"
+    "    if sys._getframe(1).f_code.co_name.startswith('_rmtree') and not os.path.isabs(given):\n"
+    "        return\n"
+    "    path = os.path.abspath(given)\n"
+    "    if os.path.basename(path) in names:\n"
+    "        seen.add(path)\n"
+    "        return\n"
+    "    try:\n"
+    "        info = os.stat(path)\n"
+    "    except (OSError, ValueError):\n"
+    "        return\n"
+    "    if (info.st_dev, info.st_ino) in identity:\n"
+    "        seen.add(identity[(info.st_dev, info.st_ino)])\n"
     "sys.addaudithook(hook)\n"
     "counts = [0, 0, 0]\n"
     "if mode == 'run':\n"
@@ -225,9 +248,17 @@ AUDIT_CHILD_CODE = (
     "    result = unittest.TestResult()\n"
     "    suite.run(result)\n"
     "    counts = [len(result.errors), len(result.failures), result.testsRun]\n"
-    "else:\n"
+    "elif mode == 'plant':\n"
     "    open(names[0]).close()\n"
     "    pathlib.Path(names[1]).read_bytes()\n"
+    "else:\n"
+    "    link_dir = tempfile.mkdtemp()\n"
+    "    links = [os.path.join(link_dir, 'link0'), os.path.join(link_dir, 'link1')]\n"
+    "    os.symlink(trusted[0], links[0])\n"
+    "    os.symlink(trusted[1], links[1])\n"
+    "    open(links[0]).close()\n"
+    "    pathlib.Path(links[1]).read_bytes()\n"
+    "    shutil.rmtree(link_dir)\n"
     "print(json.dumps([sorted(seen)] + counts))\n"
 )
 TOML_ASCII_FAULT = "toml_value renders ASCII strings only"
@@ -1424,17 +1455,19 @@ class ScanInputSourceTests(unittest.TestCase):
                 self.assertGreaterEqual(skipped, 1)
 
     def run_audit_child(self, mode: str) -> tuple[list[str], int, int, int, pathlib.Path]:
-        """Run AUDIT_CHILD_CODE in mode (run or plant) with cwd ROOT; return opened paths, errors, failures,
+        """Run AUDIT_CHILD_CODE in mode (run, plant or alias) with cwd ROOT; return opened paths, errors, failures,
         tests run and the scan root.
 
-        In run mode the child sees FAE_SECRET_SCAN_ROOT naming a temporary directory with byte copies of both data
-        files and the recursion guard variable, so it never starts a child of its own."""
+        argv of the child: tests directory, both data file names, mode, both trusted data paths (the child maps their
+        device and inode, so a read through another name is recorded as the trusted path). In run mode the child sees
+        FAE_SECRET_SCAN_ROOT naming a temporary directory with byte copies of both data files and the recursion guard
+        variable, so it never starts a child of its own."""
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp).resolve()
             (base / GITLEAKS_NAME).write_bytes(GITLEAKS_TEXT.encode("utf-8"))
             (base / STANDARDS_NAME).write_bytes(STANDARDS_TEXT.encode("utf-8"))
             env = {**os.environ, SCAN_ROOT_ENV: str(base), RECURSION_ENV: "1"}
-            args = [str(TESTS_DIR), GITLEAKS_NAME, STANDARDS_NAME, mode]
+            args = [str(TESTS_DIR), GITLEAKS_NAME, STANDARDS_NAME, mode, *trusted_data_paths()]
             done = subprocess.run(
                 [sys.executable, "-I", "-c", AUDIT_CHILD_CODE, *args],
                 cwd=ROOT, env=env, capture_output=True, text=True, timeout=AUDIT_CHILD_TIMEOUT_S, check=False,
@@ -1460,6 +1493,14 @@ class ScanInputSourceTests(unittest.TestCase):
         if os.environ.get(RECURSION_ENV) == "1":
             self.skipTest(AUDIT_SKIP_REASON)
         opened, errors, failures, ran, _base = self.run_audit_child("plant")
+        self.assertEqual((errors, failures, ran), (0, 0, 0))
+        self.assertEqual(opened, sorted(trusted_data_paths()))
+
+    def test_audit_hook_sees_a_trusted_root_data_file_read_through_a_link(self) -> None:
+        """Planted: reads of both trusted data files through symbolic links of other names are reported as the files."""
+        if os.environ.get(RECURSION_ENV) == "1":
+            self.skipTest(AUDIT_SKIP_REASON)
+        opened, errors, failures, ran, _base = self.run_audit_child("alias")
         self.assertEqual((errors, failures, ran), (0, 0, 0))
         self.assertEqual(opened, sorted(trusted_data_paths()))
 
