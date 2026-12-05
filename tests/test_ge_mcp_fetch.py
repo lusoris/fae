@@ -644,6 +644,38 @@ class Positive(Fixture):
         self.assertTrue(journal.is_file())
         self.assertFalse(self.checkout.exists())
 
+    def test_failed_publish_rename_retires_the_journal_and_publishes_nothing(self) -> None:
+        """When the publishing rename fails the journal is already retired, nothing is published, no partial remains."""
+        clone_into = self.root / "seed"
+        self.checkout.rename(clone_into)
+        journal = self.checkout.parent / fetch.REPAIR_JOURNAL
+        journal.write_bytes(b'{"LICENSE": "' + b"a" * 40 + b'"}\n')
+
+        def clone(argv):
+            """Fill the clone target with the verified seed checkout."""
+            target = pathlib.Path(argv[-1])
+            target.rmdir()
+            clone_into.rename(target)
+            return (0, "", "")
+
+        real_rename = os.rename
+        failure = OSError(errno.EXDEV, "cross-device link")
+
+        def rename(source, target):
+            """Fail the publish call only; pass every other rename through."""
+            if pathlib.Path(target) == self.checkout:
+                raise failure
+            real_rename(source, target)
+
+        with mock.patch.object(fetch.os, "rename", rename):
+            with self.assertRaises(fetch.FetchError) as raised:
+                fetch.cmd_fetch(self.root, self.runner(extra={("git", "clone"): clone}))
+        self.assertEqual(raised.exception.diagnostic,
+                         f"cannot publish the finished clone: {fetch.pinlib.error_kind(failure)}")
+        self.assertFalse(os.path.lexists(self.checkout))
+        self.assertFalse(journal.exists())
+        self.assertEqual([p.name for p in self.checkout.parent.iterdir() if p.name.startswith(fetch.PARTIAL_PREFIX)], [])
+
     def test_resuming_an_existing_checkout_keeps_its_journal_until_repaired(self) -> None:
         """An existing checkout never loses its journal to the fresh-clone path; a mismatching journal is refused in place."""
         journal = self.checkout.parent / fetch.REPAIR_JOURNAL

@@ -1210,6 +1210,65 @@ class Positive(Fixture):
         state["busy"], state["generation"] = False, "2"
         self.assertNotIn("between warning", history.read_log(mode="tail"))
 
+    def _foreign_scene(self) -> str:
+        """The scene text of an .i3d outside the checkout root, which `_scene_path` refuses."""
+        return self.z_form(self.base / "foreign.i3d")
+
+    def test_unverified_scene_then_reopen_starts_a_new_event_checkpoint(self) -> None:
+        """A scene that fails verification clears the session, so a reopen of the first scene is a new checkpoint."""
+        state, history, _ = self._busy_history()
+        seen, read = self._event_reads()
+        home = state["scene"]
+        self.assertEqual(history.events(read, 50, 0), "events")
+        state["scene"] = self._foreign_scene()
+        self.assertEqual(history.events(read, 50, 0), launch.HISTORY_UNAVAILABLE)
+        state.update(scene=home, opened=0, seq=400)
+        self.assertEqual(history.events(read, 50, 0), "events")
+        self.assertEqual(seen, [10, 400])
+
+    def test_unverified_second_event_observation_clears_the_session(self) -> None:
+        """A scene that fails verification on the second observation withholds the reply and clears the session."""
+        state, history, _ = self._busy_history()
+        seen, read = self._event_reads()
+        self.assertEqual(history.events(read, 50, 0), "events")
+        self.assertIsNotNone(history.session)
+        foreign = self._foreign_scene()
+        self._second_call(history, lambda: state.update(scene=foreign))
+        self.assertEqual(history.events(read, 50, 0), launch.HISTORY_UNAVAILABLE)
+        self.assertIsNone(history.session)
+
+    def test_scene_holding_a_line_break_clears_the_session(self) -> None:
+        """A scene text with CR or LF is not verified, even if the path check accepted it, and clears the session."""
+        state, history, _ = self._busy_history()
+        seen, read = self._event_reads()
+        self.assertEqual(history.events(read, 50, 0), "events")
+        for broken in ("/scene\nbreak.i3d", "/scene\rbreak.i3d"):
+            with self.subTest(scene=repr(broken)):
+                history.session = ("function:1\ntable:1:1", state["scene"], 10)
+                with mock.patch.object(launch, "_scene_path", return_value=broken):
+                    self.assertEqual(history.events(read, 50, 0), launch.HISTORY_UNAVAILABLE)
+                self.assertIsNone(history.session)
+
+    def test_unverified_scene_resets_the_log_checkpoint(self) -> None:
+        """A scene that fails verification clears the session; the next verified read hides the earlier lines."""
+        state, history, _ = self._busy_history()
+        home = state["scene"]
+        state["scene"] = self._foreign_scene()
+        self.assertEqual(history.read_log(mode="tail"), launch.HISTORY_UNAVAILABLE)
+        self.assertIsNone(history.session)
+        state.update(scene=home, opened=0, seq=400)
+        self.assertIn("last 0 of 0", history.read_log(mode="tail"))
+
+    def test_unreadable_reply_is_not_an_unverified_scene(self) -> None:
+        """A busy mailbox keeps the session, unlike a scene that fails verification."""
+        state, history, _ = self._busy_history()
+        seen, read = self._event_reads()
+        self.assertEqual(history.events(read, 50, 0), "events")
+        kept = history.session
+        state["busy"] = True
+        self.assertEqual(history.events(read, 50, 0), launch.HISTORY_UNAVAILABLE)
+        self.assertEqual(history.session, kept)
+
     def _second_call(self, history: "launch.SceneHistory", change: Callable, restore: Callable = lambda: None) -> None:
         """Run ``change`` before the second bridge call of the next read and ``restore`` before the third."""
         original, calls = history.bridge, []

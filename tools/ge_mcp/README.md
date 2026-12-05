@@ -85,10 +85,13 @@ every MCP client, because the server enforces it.
    (`test_post_checkout_eol_only_save_is_refused_under_the_byte_policy`).
    A fresh clone retires a repair journal left by an earlier, removed
    checkout under the cache lock, in the same step that publishes the new
-   checkout; a failed clone keeps the journal and publishes nothing, and
-   resuming an existing checkout keeps its journal until repaired
+   checkout; a clone that fails before the publish step keeps the journal and
+   publishes nothing, and if the publishing rename itself fails the journal of
+   the removed checkout is already retired and nothing is published; resuming
+   an existing checkout keeps its journal until repaired
    (`test_fresh_fetch_retires_a_stale_repair_journal_under_the_cache_lock`,
    `test_failed_fresh_clone_keeps_the_journal_and_publishes_nothing`,
+   `test_failed_publish_rename_retires_the_journal_and_publishes_nothing`,
    `test_resuming_an_existing_checkout_keeps_its_journal_until_repaired`).
    Keep other writers out of the cache during fetch. A save to a selected
    path between its final check and rewrite can still be overwritten.
@@ -522,10 +525,15 @@ a scene establishes a new checkpoint. The launcher withholds history when it
 cannot verify the scene or the log boundary
 (`test_histories_start_at_a_verified_scene_checkpoint`). A busy mailbox or
 an unarmed poller withholds the answer but keeps the verified checkpoint;
-only a confirmed scene, poller or sequence change resets it
+only a confirmed scene, poller or sequence change resets it, and another
+scene or no verified scene counts as a confirmed scene change
 (`test_busy_mailbox_keeps_the_verified_log_checkpoint`,
 `test_busy_mailbox_then_confirmed_scene_change_resets_the_checkpoint`,
-`test_busy_mailbox_then_poller_change_resets_the_checkpoint`).
+`test_busy_mailbox_then_poller_change_resets_the_checkpoint`,
+`test_unverified_scene_then_reopen_starts_a_new_event_checkpoint`,
+`test_unverified_second_event_observation_clears_the_session`,
+`test_scene_holding_a_line_break_clears_the_session`,
+`test_unverified_scene_resets_the_log_checkpoint`).
 `read_log` has its own worker permit. Its scene queries allow up to 250 ms
 to take the mailbox lock and wait for an earlier request to be consumed
 (`test_mailbox_admission_preserves_worker_for_log_tail`). After a fresh

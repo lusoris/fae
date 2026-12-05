@@ -1329,7 +1329,11 @@ def _bad_limit(limit: object) -> bool:
 
 
 class SceneHistory:
-    """Checkpoint event sequences and log offsets within a verified open scene."""
+    """Checkpoint event sequences and log offsets within a verified open scene.
+
+    A busy mailbox or unarmed poller keeps the checkpoint; another scene or no
+    verified scene counts as a confirmed scene change and clears it.
+    """
 
     def __init__(
         self, bridge: Callable, appdata: Path, prefix: Path | None, home: Path, root: Path,
@@ -1346,25 +1350,34 @@ class SceneHistory:
         self.log_anchor = b""
         self.cursor: int | None = None
 
-    def _observe(self, bridge: Callable) -> tuple[str, str, int] | None:
-        """Read poller identity, sequence and scene together and verify the host scene path."""
+    def _classify(self, bridge: Callable) -> tuple[str, tuple[str, str, int] | None]:
+        """Read poller identity, sequence and scene together and classify the outcome.
+
+        Returns ("unreadable", None) for a reply that does not parse (busy
+        mailbox, unarmed poller, bad sequence), ("unverified", None) for a
+        parsed reply whose scene fails the host path check or holds CR or LF,
+        and ("verified", observation) otherwise.
+        """
         reply = bridge(HISTORY_CODE, timeout=HISTORY_TIMEOUT)
         if not reply["ok"]:
-            return None
+            return "unreadable", None
         fields = reply["result"].split("\n", 3)
         if len(fields) != 4:
-            return None
+            return "unreadable", None
         update, hooks, sequence, raw = fields
         if not update or not hooks or re.fullmatch(r"[0-9]{1,16}", sequence) is None:
-            return None
+            return "unreadable", None
         scene = _scene_path(raw, self.prefix, self.home, self.root)
         if scene is None or any(ch in scene for ch in "\r\n"):
-            return None
-        return (update + "\n" + hooks, scene, int(sequence))
+            return "unverified", None
+        return "verified", (update + "\n" + hooks, scene, int(sequence))
 
     def observe(self, bridge: Callable) -> tuple[str, str, int] | None:
-        """Read the verified session observation without touching any checkpoint."""
-        return self._observe(bridge)
+        """Read the verified session observation without touching any checkpoint.
+
+        None covers both an unreadable reply and a scene that does not verify.
+        """
+        return self._classify(bridge)[1]
 
     def _checkpoint_log(self, handle: BinaryIO, info: os.stat_result) -> None:
         """Record the end of the current file, with a suffix to detect truncation or replacement."""
@@ -1379,9 +1392,13 @@ class SceneHistory:
 
         An unreadable observation (busy mailbox, unarmed poller) is withheld
         without discarding the last verified checkpoint; a later observation
-        either shows continuity or a confirmed change, which resets it.
+        either shows continuity or a confirmed change, which resets it. A
+        scene that does not verify (another scene or none) is a confirmed
+        scene change: the session is cleared and the reply withheld.
         """
-        observed = self._observe(bridge)
+        kind, observed = self._classify(bridge)
+        if kind == "unverified":
+            self.session = None
         if observed is None:
             return None
         if not _same_history(self.session, observed):
@@ -1399,10 +1416,13 @@ class SceneHistory:
 
         The same session serves. An unreadable observation (busy mailbox,
         unarmed poller) withholds this reply and keeps the checkpoint. A
-        confirmed scene, poller or sequence change withholds it and clears
-        the session so the next good observation starts a new checkpoint.
+        confirmed scene, poller or sequence change, or a scene that does not
+        verify, withholds it and clears the session so the next good
+        observation starts a new checkpoint.
         """
-        second = self._observe(bridge)
+        kind, second = self._classify(bridge)
+        if kind == "unverified":
+            self.session = None
         if second is None:
             return False
         if _same_history(observed, second):
