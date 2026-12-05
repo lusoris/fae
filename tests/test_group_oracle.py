@@ -20,6 +20,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections.abc import Callable
+from threading import BoundedSemaphore
 from typing import NamedTuple
 from unittest import mock
 
@@ -1025,6 +1027,71 @@ class BoundedReadTest(unittest.TestCase):
         self.assertEqual(granted, [True])
         popen.assert_not_called()
         self._assert_all_slots_free(real)
+
+    def _interrupt_after_slot_taken(self, module: dict, target: str, call: Callable[[], object]) -> None:
+        """Raise KeyboardInterrupt at the first line event of `target` after a slot was taken."""
+        interrupt = KeyboardInterrupt("after slot taken")
+        taken = []
+        fired = []
+
+        class CountingSlots(BoundedSemaphore):
+            """Record each successful acquire."""
+
+            def acquire(self, blocking: bool = True, timeout: float | None = None) -> bool:
+                """Acquire, then count a success."""
+                result = super().acquire(blocking, timeout)
+                if result:
+                    taken.append(True)
+                return result
+
+        slots = CountingSlots(bounded_read.MAX_OUTSTANDING_READERS)
+        module["_READER_SLOTS"] = slots
+        code = module[target].__code__
+
+        def local(frame, event, arg):
+            """Interrupt once, at the first line event after a grant."""
+            if event == "line" and taken and not fired:
+                fired.append(True)
+                sys.settrace(None)
+                frame.f_trace = None
+                raise interrupt
+            return local
+
+        def tracer(frame, event, arg):
+            """Trace only the target function's frame."""
+            return local if frame.f_code is code else None
+
+        previous = sys.gettrace()
+        sys.settrace(tracer)
+        try:
+            with mock.patch.object(subprocess, "Popen") as popen, self.assertRaises(KeyboardInterrupt) as raised:
+                call()
+        finally:
+            sys.settrace(previous)
+        self.assertTrue(fired)
+        self.assertIs(raised.exception, interrupt)
+        self.assertEqual(taken, [True])
+        popen.assert_not_called()
+        self._assert_all_slots_free(slots)
+
+    def test_interrupt_after_grant_in_read_text_within_returns_the_slot(self) -> None:
+        """An interrupt on the first line after the helper returns a grant leaves every slot free."""
+        module = self._isolated_reader_state()
+        read = module["read_text_within"]
+        path = pathlib.Path("workflow.yml")
+        self._interrupt_after_slot_taken(module, "read_text_within", lambda: read(path, deadline_s=0))
+
+    def test_interrupt_after_grant_in_the_polling_helper_returns_the_slot(self) -> None:
+        """An interrupt on the first helper line after a polled grant leaves every slot free."""
+        module = self._isolated_reader_state()
+        acquire = module["_acquire_reader_slot"]
+        self._interrupt_after_slot_taken(module, "_acquire_reader_slot", lambda: acquire(1))
+
+    def test_interrupt_after_grant_in_the_zero_deadline_helper_returns_the_slot(self) -> None:
+        """An interrupt on the first helper line after a zero-deadline grant leaves every slot free."""
+        module = self._isolated_reader_state()
+        acquire = module["_acquire_reader_slot"]
+        self._interrupt_after_slot_taken(module, "_acquire_reader_slot", lambda: acquire(0))
 
     def test_grant_after_the_deadline_returns_the_slot_and_times_out(self) -> None:
         """A slot granted after the admission deadline is released before the timeout is raised."""

@@ -36,9 +36,9 @@ that this module does not close:
 pending lock is released and before _start_pending_reaper reaches its
 rollback, can leave the reaper reservation set with no daemon. Later
 hand-offs then skip daemon startup, and pending children wait for an
-admission poll. An interrupt raised inside BoundedSemaphore.acquire itself,
-after the semaphore has taken the slot and before acquire returns, also
-loses that slot; no code in this module runs at that point.
+admission poll. An interrupt raised inside threading's BoundedSemaphore.acquire
+or release, which are Python code, can lose the slot that call takes or
+returns; no code in this module runs at that point.
 
 (b) A reader that joins the pending set while another caller's daemon start is
 reserved returns at once. If that start then fails with an error other than
@@ -245,12 +245,19 @@ def _acquire_reader_slot(deadline_s: float) -> bool:
     """Poll immediately and between bounded acquire steps until admission or timeout.
 
     Return True only with a slot held. On False, and on an exception raised
-    after the semaphore grants a slot (an interrupt during the deadline check
-    included), no slot is held: the granted slot is released first.
+    once the call to acquire has returned a grant (an interrupt during the
+    deadline check included), the granted slot is released first.
     """
     deadline = monotonic() + max(0.0, deadline_s)
     if deadline_s <= 0:
-        return _poll_pending_readers(deadline) and _READER_SLOTS.acquire(timeout=0)
+        granted = False
+        try:
+            granted = _poll_pending_readers(deadline) and _READER_SLOTS.acquire(timeout=0)
+            return granted
+        except BaseException:
+            if granted:
+                _READER_SLOTS.release()
+            raise
     attempts = math.ceil(deadline_s) * ADMISSION_POLLS_PER_SECOND
     for _ in range(attempts):
         if not _poll_pending_readers(deadline):
@@ -258,13 +265,16 @@ def _acquire_reader_slot(deadline_s: float) -> bool:
         remaining = deadline - monotonic()
         if remaining <= 0:
             break
-        if _READER_SLOTS.acquire(timeout=min(remaining, ADMISSION_POLL_S)):
-            try:
-                if monotonic() <= deadline:
-                    return True
-            except BaseException:
+        granted = False
+        try:
+            granted = _READER_SLOTS.acquire(timeout=min(remaining, ADMISSION_POLL_S))
+            if granted and monotonic() <= deadline:
+                return True
+        except BaseException:
+            if granted:
                 _READER_SLOTS.release()
-                raise
+            raise
+        if granted:
             _READER_SLOTS.release()
             break
     return False
@@ -378,10 +388,12 @@ def read_text_within(
         raise ValueError(f"{path.name!r}: embedded null byte")
     if not math.isfinite(deadline_s):
         raise ValueError(f"deadline_s must be finite, got {deadline_s}")
+    held = False
     reader = None
-    if not _acquire_reader_slot(deadline_s):
-        raise TimeoutError(f"{path.name}: timed out waiting for a reader slot (limit {MAX_OUTSTANDING_READERS})")
-    try:  # Entered directly after admission: no call runs between the grant and this block.
+    try:
+        held = _acquire_reader_slot(deadline_s)
+        if not held:
+            raise TimeoutError(f"{path.name}: timed out waiting for a reader slot (limit {MAX_OUTSTANDING_READERS})")
         reader = subprocess.Popen(
             [sys.executable, "-I", "-c", _READER, str(path), str(max_bytes + 1)],
             stdout=subprocess.PIPE,
@@ -390,7 +402,8 @@ def read_text_within(
         )
         data, stderr = _communicate_reader(reader, path, deadline_s)
     finally:
-        _finish_reader(reader, sys.exception())
+        if held:
+            _finish_reader(reader, sys.exception())
     if reader.returncode != 0:
         _raise_reader_error(reader.returncode, stderr, path)
     if len(data) > max_bytes:
