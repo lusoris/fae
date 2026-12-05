@@ -171,6 +171,24 @@ class TrivyScopeTests(unittest.TestCase):
                         if expected:
                             self.assertIn(f"::error::{consumer}:2: pip lock {lock!r}", output.getvalue())
 
+    def shell_locks_ok(self, text: str) -> bool:
+        """Run the consumer lock check on one tracked shell script whose example.txt is no pip target."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "install.sh").write_text(text, encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                return scan.consumer_locks_ok(root, {"install.sh", "example.txt"}, set())
+
+    def test_print_only_commands_name_no_pip_install(self) -> None:
+        """Pip words after echo or printf only print; the same words as a command need coverage."""
+        self.assertTrue(self.shell_locks_ok("printf '%s' pip install -r example.txt\n"))
+        self.assertTrue(self.shell_locks_ok("echo pip install -r example.txt\n"))
+        self.assertFalse(self.shell_locks_ok("pip install -r example.txt\n"))
+        self.assertFalse(self.shell_locks_ok("python3 -m pip install -r example.txt\n"))
+        self.assertFalse(self.shell_locks_ok("echo x; pip install -r example.txt\n"))
+        self.assertFalse(self.shell_locks_ok("xargs pip install -r example.txt\n"))
+        self.assertFalse(self.shell_locks_ok("echo pip install -r example.txt | sh\n"))
+
     def test_unknown_pip_global_option_is_refused(self) -> None:
         """Name an unsupported global option before checking the subcommand."""
         with tempfile.TemporaryDirectory() as temp:

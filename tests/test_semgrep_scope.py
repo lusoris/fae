@@ -30,6 +30,9 @@ EXCEPTIONS = ROOT / ".config" / "semgrep" / "exceptions.json"
 INLINE_EXCEPTIONS = ROOT / ".config" / "semgrep" / "inline-exceptions.json"
 MAX_FINDINGS = 65_536
 TODAY = dt.date(2026, 12, 3)
+# A workflow whose block run value starts on line 6 after a commented line.
+RUN_INDENT = " " * 10
+WORKFLOW_RUN_HEAD = "# python3 tools/check.txt\njobs:\n  j:\n    steps:\n      - run: |\n" + RUN_INDENT
 PLANTED_PATH = "tools/fs25_census/census.py"
 PLANTED_RULE = "use-defused-xml"
 EXPECTED_SUFFIXLESS_TEXT = (
@@ -631,7 +634,8 @@ class SemgrepScopeTests(unittest.TestCase):
             for command, diagnostic in cases:
                 with self.subTest(command=command):
                     (root / workflow).write_text(
-                        f"# python3 tools/check.txt\nrun: {command}\n", encoding="utf-8",
+                        WORKFLOW_RUN_HEAD + command.replace("\n", "\n" + RUN_INDENT) + "\n",
+                        encoding="utf-8",
                     )
                     with mock.patch.object(scan.tree, "git_environment", return_value=FIXTURE_ENV), mock.patch.object(
                         scan, "REVIEWED_SUFFIXLESS_TEXT", ("Makefile",),
@@ -641,8 +645,41 @@ class SemgrepScopeTests(unittest.TestCase):
                         else:
                             with self.assertRaises(ValueError) as fault:
                                 scan.checkout_paths(root)
-                            self.assertIn(f"{workflow}:2:", str(fault.exception))
+                            self.assertIn(f"{workflow}:6:", str(fault.exception))
                             self.assertIn(diagnostic, str(fault.exception))
+
+    def consumer_verdict(self, consumer: str, text: str) -> str | None:
+        """Run the Python consumer check on one tracked consumer next to tracked tools/example.txt."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            (root / consumer).parent.mkdir(parents=True, exist_ok=True)
+            (root / consumer).write_text(text, encoding="utf-8")
+            (root / "tools").mkdir(exist_ok=True)
+            (root / "tools/example.txt").write_text("pass\n", encoding="utf-8")
+            try:
+                scan.check_python_consumers(root, {consumer, "tools/example.txt"}, [])
+            except ValueError as fault:
+                return str(fault)
+        return None
+
+    def test_python_consumer_check_ignores_workflow_names_and_print_only_commands(self) -> None:
+        """A step name and echo or printf arguments run nothing; the same words as a command still fail."""
+        head = "jobs:\n  j:\n    steps:\n"
+        suffix = "give Python script 'tools/example.txt' a .py suffix"
+        self.assertIsNone(self.consumer_verdict(
+            ".github/workflows/w.yml", head + "      - name: Show python3 tools/example.txt\n        run: echo\n"))
+        self.assertIn(suffix, self.consumer_verdict(
+            ".github/workflows/w.yml", head + "      - run: python3 tools/example.txt\n"))
+        self.assertIsNone(self.consumer_verdict("run.sh", "echo python3 tools/example.txt\n"))
+        self.assertIsNone(self.consumer_verdict("run.sh", "printf '%s' python3 tools/example.txt\n"))
+        self.assertIn(suffix, self.consumer_verdict("run.sh", "python3 tools/example.txt\n"))
+        self.assertIn(suffix, self.consumer_verdict("run.sh", "echo x; python3 tools/example.txt\n"))
+        self.assertIn(suffix, self.consumer_verdict("run.sh", "xargs python3 tools/example.txt\n"))
+        self.assertIn(suffix, self.consumer_verdict("run.sh", "echo python3 tools/example.txt | sh\n"))
+        self.assertIsNone(self.consumer_verdict(
+            ".github/workflows/w.yml", head + "      - run: echo python3 tools/example.txt\n"))
+        self.assertIn(suffix, self.consumer_verdict(
+            ".github/workflows/w.yml", head + "      - run: echo python3 tools/example.txt | sh\n"))
 
     def test_checkout_refuses_executable_python_with_ordinary_suffix(self) -> None:
         """An executable Python shebang requires coverage even without a tracked caller."""

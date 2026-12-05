@@ -339,6 +339,81 @@ class CheckoutScopeTests(unittest.TestCase):
                     self.in_run(workflow, "pip install")
                 self.assertEqual(str(caught.exception), tree.WORKFLOW_PLACEMENT_ERROR)
 
+    def command_pairs(self, consumer: str, text: str, needle: str) -> list[tuple[int, str]]:
+        """Read the pip words `command_words` returns for the first line holding the needle."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / consumer).parent.mkdir(parents=True, exist_ok=True)
+            (root / consumer).write_text(text, encoding="utf-8")
+            line = text[:text.index(needle)].count("\n") + 1
+            words = tree.shell_words(text.split("\n")[line - 1])
+            return tree.command_words(root, consumer, line, words, lambda word: word.rsplit("/", 1)[-1] == "pip")
+
+    def test_command_words_drop_print_only_arguments(self) -> None:
+        """Print-only arguments are dropped at a listed terminator; every other command or ending is read."""
+        cases = (
+            ("plain pip", "pip install -r a.txt", [(0, "pip")]),
+            ("printf argument", "printf '%s' pip install -r a.txt", []),
+            ("echo argument", "echo pip install -r a.txt", []),
+            ("pip after semicolon", "echo x; pip install -r a.txt", [(3, "pip")]),
+            ("pip around a pipe", "echo pip | pip install -r a.txt", [(1, "pip"), (3, "pip")]),
+            ("pipe to shell", "echo pip install -r a.txt | sh", [(1, "pip")]),
+            ("redirect to file", "printf pip > out.sh", [(1, "pip")]),
+            ("append to file", "printf pip >> out.sh", [(1, "pip")]),
+            ("and list", "echo pip install -r a.txt && true", []),
+            ("or list", "echo pip install -r a.txt || true", []),
+            ("background", "echo pip &", []),
+            ("semicolon end", "echo pip; true", []),
+            ("dash-prefixed command is not skipped", "- echo pip install -r a.txt", [(2, "pip")]),
+            ("run prefix on a shell script", "run: echo pip install", [(2, "pip")]),
+            ("assignment then printf", "A=1 printf pip", []),
+            ("assignment then pip", "A=1 pip install", [(1, "pip")]),
+            ("final path component", "/usr/bin/printf pip", []),
+            ("path prefix is not the command", "/usr/bin/xprintf pip", [(1, "pip")]),
+            ("xargs stays read", "xargs pip install -r a.txt", [(1, "pip")]),
+            ("sudo stays read", "sudo pip install -r a.txt", [(1, "pip")]),
+            ("env stays read", "env pip install -r a.txt", [(1, "pip")]),
+            ("pip path", "/usr/bin/pip install", [(0, "/usr/bin/pip")]),
+        )
+        # The fixture contains len(cases) shell lines.
+        for label, line, expected in cases:
+            with self.subTest(line=label):
+                self.assertEqual(self.command_pairs("x.sh", line + "\n", "pip"), expected)
+        self.assertEqual(tree.PRINT_ONLY_COMMANDS, ("echo", "printf"))
+        self.assertEqual(tree.PRINT_ONLY_TERMINATORS, (";", "&&", "||", "&"))
+
+    def test_command_words_skip_the_workflow_run_prefix(self) -> None:
+        """Inline `run:` and `- run:` prefixes are skipped on workflows only, so echo drops there."""
+        consumer = ".github/workflows/w.yml"
+        head = "jobs:\n  build:\n    steps:\n"
+        cases = (
+            ("step echo", "      - run: echo pip install -r a.txt\n", []),
+            ("step printf", "      - run: printf pip\n", []),
+            ("key echo", "      - name: n\n        run: echo pip install -r a.txt\n", []),
+            ("step pip", "      - run: pip install -r a.txt\n", [(2, "pip")]),
+            ("step echo then pip", "      - run: echo x; pip install -r a.txt\n", [(5, "pip")]),
+            ("step echo into shell", "      - run: echo pip install -r a.txt | sh\n", [(3, "pip")]),
+            ("step other prefix", "      - run: xargs pip install -r a.txt\n", [(3, "pip")]),
+        )
+        # The fixture contains len(cases) workflow step shapes.
+        for label, step, expected in cases:
+            with self.subTest(step=label):
+                self.assertEqual(self.command_pairs(consumer, head + step, "pip"), expected)
+
+    def test_command_words_skip_workflow_lines_outside_run(self) -> None:
+        """A workflow `name` line yields no pairs, a `run` line yields them, unreadable structure raises."""
+        consumer = ".github/workflows/w.yml"
+        head = "jobs:\n  build:\n    steps:\n"
+        name = head + "      - name: pip install\n        run: echo\n"
+        run = head + "      - name: n\n        run: pip install\n"
+        self.assertEqual(self.command_pairs(consumer, name, "pip"), [])
+        self.assertEqual(self.command_pairs(consumer, run, "pip"), [(1, "pip")])
+        with self.assertRaisesRegex(ValueError, tree.WORKFLOW_PLACEMENT_ERROR):
+            self.command_pairs(consumer, "run: pip install\n", "pip")
+        block = head + "      - run: |\n          echo pip install\n          pip install\n"
+        self.assertEqual(self.command_pairs(consumer, block, "pip"), [])
+        self.assertEqual(self.command_pairs(consumer, block, "          pip"), [(0, "pip")])
+
     def live_faults(self, cwd: Path) -> dict[str, str]:
         """Read the fixture index and its effective attributes."""
         with mock.patch.object(tree, "git_environment", return_value=FIXTURE_ENV):

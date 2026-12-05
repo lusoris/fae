@@ -168,14 +168,21 @@ def check_consumer_locks(
     return ok
 
 
+def is_pip_word(word: str) -> bool:
+    """Recognize pip or pip3 by the final path component."""
+    return word.rsplit("/", 1)[-1] in ("pip", "pip3")
+
+
 def consumer_locks_ok(root: Path, tracked: set[str], pip_targets: set[str]) -> bool:
     """Require tracked pip targets relative to the workflow step's effective directory or the root for Makefile, lefthook.yml and shell scripts, ignoring cd commands.
 
-    A workflow line that names pip outside every step's `run` value (for example an `env` or
-    `with` value) is data, not an install, and is skipped; a line inside a `run` value keeps
-    its working-directory resolution and lock coverage checks. A command held in an env value
-    and expanded in `run` (for example `run: $CMD`) is not traced, like every other shell
-    expansion. A workflow whose structure cannot be read still fails closed.
+    `tree.command_words` chooses the pip words to read: a workflow line that names pip outside
+    every step's `run` value (for example an `env`, `with` or `name` value) is data, not an
+    install, and is skipped, and so are the arguments of a print-only command (`echo`,
+    `printf`) that ends at the line end or at `;`, `&&`, `||` or `&` (not at `|` or a redirection). A line inside a `run` value keeps its working-directory resolution and lock
+    coverage checks. A command held in an env value and expanded in `run` (for example
+    `run: $CMD`) is not traced, like every other shell expansion. A workflow whose structure
+    cannot be read still fails closed and reports `consumer:number`.
     """
     ok = True
     covered = tracked & pip_targets
@@ -184,19 +191,16 @@ def consumer_locks_ok(root: Path, tracked: set[str], pip_targets: set[str]) -> b
         if consumer == "Makefile" and line.startswith("\t"):
             line = line.lstrip().lstrip("@+-")
         words = tree.shell_words(line)
-        # The logical line supplies len(words) words that could name pip.
-        for index, word in enumerate(words):
-            if word.rsplit("/", 1)[-1] not in ("pip", "pip3"):
-                continue
-            try:
-                if tree.is_workflow(PurePosixPath(consumer)) and not tree.workflow_line_in_run(root, consumer, number):
-                    continue
+        try:
+            pairs = tree.command_words(root, consumer, number, words, is_pip_word)
+            # The logical line supplies len(words) words that could name pip.
+            for index, _ in pairs:
                 paths = list(pip_lock_arguments(pip_install_arguments(words[index + 1:])))
                 if not check_consumer_locks(root, consumer, number, paths, covered):
                     ok = False
-            except ValueError as exc:
-                error(f"{consumer}:{number}: {exc}")
-                ok = False
+        except ValueError as exc:
+            error(f"{consumer}:{number}: {exc}")
+            ok = False
     return ok
 
 

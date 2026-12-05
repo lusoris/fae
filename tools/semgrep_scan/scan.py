@@ -250,7 +250,13 @@ def python_script(arguments: list[str], location: str) -> str | None:
 
 
 def check_python_consumers(cwd: Path, tracked: set[str], suffixless: list[str]) -> None:
-    """Require coverage for tracked Python scripts and skip script words with a remaining dollar sign."""
+    """Require a .py suffix for tracked Python scripts that a consumer line runs.
+
+    `tree.command_words` chooses the interpreter words to read: a workflow line outside every
+    step's `run` value (for example a `name` value) is data and is skipped, and so are the
+    arguments of a print-only command (`echo`, `printf`) that ends at the line end or at `;`, `&&`, `||` or `&` (not at `|` or a redirection). Script words with a remaining dollar
+    sign are skipped. An unreadable workflow raises the placement error to the caller.
+    """
     forced = set(suffixless)
     # The reader yields at most one logical line per physical line across the tracked consumers.
     for consumer, number, line in tree.consumer_lines(cwd, tracked):
@@ -259,9 +265,7 @@ def check_python_consumers(cwd: Path, tracked: set[str], suffixless: list[str]) 
         words = tree.shell_words(line)
         location = f"{consumer}:{number}"
         # The lexer supplies at most len(line) shell words.
-        for index, word in enumerate(words):
-            if not python_word(word):
-                continue
+        for index, _ in tree.command_words(cwd, consumer, number, words, python_word):
             script = python_script(words[index + 1:], location)
             if script is not None and SHELL_EXPANSION not in script and script in tracked:
                 if not script.endswith(".py") and script not in forced:

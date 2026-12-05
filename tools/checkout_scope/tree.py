@@ -10,7 +10,7 @@ import re
 import shlex
 import stat
 import subprocess
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
@@ -19,6 +19,9 @@ ALLOWED_MODES = frozenset({"100644", "100755"})
 Entry = tuple[str, int, str]
 AttributeValues = dict[tuple[str, str], str]
 SHELL_OPERATORS = "();<>|&"
+PRINT_ONLY_COMMANDS = ("echo", "printf")
+PRINT_ONLY_TERMINATORS = (";", "&&", "||", "&")
+SHELL_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
 WORKFLOW_KEY = re.compile(
     r"""(?P<indent> *)(?P<item>- )?"""
     r"""(?:(?P<bare>[A-Za-z0-9_-]+)|'(?P<single>[A-Za-z0-9_-]+)'|"(?P<double>[A-Za-z0-9_-]+)")"""
@@ -399,3 +402,79 @@ def workflow_working_directory(cwd: Path, consumer: str, number: int) -> str:
         or workflow_default_directory(lines, top.get("defaults"))
     )
     return "." if directory is None else workflow_directory_value(lines, directory)
+
+
+def print_only_indexes(words: list[str], *, workflow: bool = False) -> set[int]:
+    """Return the indexes of words that are arguments of a print-only command.
+
+    The words split into simple commands at operator words (`word and not
+    word.strip(SHELL_OPERATORS)`). A command word is the first word after leading `NAME=value`
+    assignment words; when its final path component is in `PRINT_ONLY_COMMANDS`, the rest of
+    that simple command is returned, but only when the command ends at the end of the words or
+    at an operator word in `PRINT_ONLY_TERMINATORS`. Any other ending operator (`|`, `>`, `<`,
+    `(` and so on) keeps the words, because the output may feed a shell or a file.
+
+    With `workflow` true, the exact YAML prefixes `- run:` and `run:` are skipped before the
+    first command word; no other prefix is, and other consumers never skip.
+    """
+    dropped: set[int] = set()
+    pending: set[int] = set()
+    at_start = True
+    printing = False
+    skip = workflow_prefix_length(words, workflow)
+    # The loop visits each of the len(words) words once.
+    for index, word in enumerate(words):
+        if index < skip:
+            continue
+        if word and not word.strip(SHELL_OPERATORS):
+            if word in PRINT_ONLY_TERMINATORS:
+                dropped |= pending
+            pending = set()
+            at_start = True
+            printing = False
+        elif at_start:
+            if SHELL_ASSIGNMENT.fullmatch(word) is None:
+                at_start = False
+                printing = word.rsplit("/", 1)[-1] in PRINT_ONLY_COMMANDS
+        elif printing:
+            pending.add(index)
+    return dropped | pending
+
+
+def workflow_prefix_length(words: list[str], workflow: bool) -> int:
+    """Count the leading YAML words (`- run:` or `run:`) of a workflow line, else zero."""
+    if not workflow:
+        return 0
+    if words[:2] == ["-", "run:"]:
+        return 2
+    return 1 if words[:1] == ["run:"] else 0
+
+
+def command_words(
+    cwd: Path, consumer: str, number: int, words: list[str], wanted: Callable[[str], bool],
+) -> list[tuple[int, str]]:
+    """Return the (index, word) pairs a scanner may read as a command on one consumer line.
+
+    Only words for which `wanted` is true are returned. Two rules remove words:
+
+    - On a workflow consumer, a line outside every step's `run` value (`name`, `env`, `with`
+      and so on) yields no pairs; the placement check runs only when a wanted word is present,
+      and an unreadable workflow raises the placement error (fail closed).
+    - Every argument of a print-only command (`PRINT_ONLY_COMMANDS`: `echo`, `printf`, matched
+      on the final path component of the command word after leading assignments) is dropped when
+      the simple command ends at the end of the line or at an operator in
+      `PRINT_ONLY_TERMINATORS` (`;`, `&&`, `||`, `&`), so `printf '%s' pip install -r x.txt`
+      names no command. Ended by any other operator (`| sh`, `> out.sh`) the words stay read.
+      On a workflow consumer the leading `- run:` or `run:` words are skipped first, so an inline
+      `run: echo pip install` drops too; other consumers never skip a prefix.
+
+    Every other command word keeps all its words, so unknown commands (`xargs`, `sudo`, `env`,
+    `python3 -m pip`) stay fail closed. Shell expansion such as `$CMD` and quoted
+    multi-command strings such as `sh -c "pip install -r x"` are not traced.
+    """
+    dropped = print_only_indexes(words, workflow=is_workflow(PurePosixPath(consumer)))
+    # The line supplies len(words) candidate words.
+    pairs = [(index, word) for index, word in enumerate(words) if index not in dropped and wanted(word)]
+    if pairs and is_workflow(PurePosixPath(consumer)) and not workflow_line_in_run(cwd, consumer, number):
+        return []
+    return pairs
