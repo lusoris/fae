@@ -23,8 +23,15 @@ so the scope step fails closed. A platform without os.O_NOFOLLOW or os.O_NONBLOC
 
 The scanned commit cannot suppress a finding either: check_scan_inputs refuses a scan root that holds a
 .gitleaksignore in any form, and the workflow scan passes --ignore-gitleaks-allow so inline allow comments of the
-scanned commit are ignored. trusted_root_reads is an allow-list guard over this file's own source, so no code reads
-the data files from the trusted root.
+scanned commit are ignored. Two checks keep the data files from being read from the trusted root. trusted_root_reads
+is a fast source tripwire for the spellings it names only (data file name literals outside their constants, ROOT or
+__file__ loads outside ROOT_SCOPES, .parent and .parents on names assigned from them); it proves nothing about other
+spellings. The defence for the class is test_no_data_file_is_opened_from_the_trusted_root: an audit hook in a child
+process observes every in-process `open` audit event (io.open and os.open) during a full run of this module,
+cwd-relative or absolute, except a relative name opened by shutil's _rmtree helpers (a dir_fd open the event cannot
+place under a directory), and fails when either data file is opened from the trusted root. Reads by child
+processes are not observed; gitleaks gets the temporary copy
+(test_scan_fixture_gives_gitleaks_a_temporary_copy_of_the_validated_text).
 """
 
 import ast
@@ -163,6 +170,8 @@ ROOT_SCOPES = frozenset(
         "SECRETS_WORKFLOW_PATH",
         "TESTS_DIR",
         "scan_root",
+        "trusted_data_paths",
+        "run_audit_child",
         "test_absent_value_gives_repository_root",
         "test_real_directory_is_the_scan_root",
         "test_scan_inputs_never_come_from_the_trusted_root",
@@ -190,6 +199,38 @@ OTHER_DIGEST_PARTS = (
 )
 PLANTED_VALUE_CHUNKS = ("zx9Qm7Lp", "4vBn8kRt", "2wYc6hJf", "3gDs5pWz")
 GITLEAKS_TIMEOUT_S = 120
+AUDIT_CHILD_TIMEOUT_S = 120
+RECURSION_ENV = "FAE_SECRET_SCOPE_AUDIT_CHILD"
+AUDIT_SKIP_REASON = "audit child process: the full run is not started again from inside itself"
+# One child program serves both modes: run (discover and run this module) and plant (two cwd-relative opens, by open()
+# with a str and by pathlib). The hook skips only a relative name opened from shutil's _rmtree functions: they open
+# bare entry names with dir_fd, which the open event does not report, so such a name is no path under the cwd.
+# CPython 3.14 hands both io.open and os.open the path as str (os.open(pathlib.Path(p)) gives an audit argument of type
+# str), so the path-like branch of the hook is defensive only and mutant m5 (str only) survives by construction.
+AUDIT_CHILD_CODE = (
+    "import json, os, pathlib, sys, unittest\n"
+    "tests_dir, names, mode = sys.argv[1], (sys.argv[2], sys.argv[3]), sys.argv[4]\n"
+    "seen = set()\n"
+    "def hook(event, args):\n"
+    "    if event == 'open' and args and isinstance(args[0], (str, bytes, os.PathLike)):\n"
+    "        path = os.path.abspath(os.fsdecode(args[0]))\n"
+    "        cleanup = sys._getframe(1).f_code.co_name.startswith('_rmtree')\n"
+    "        if os.path.basename(path) in names and not (cleanup and not os.path.isabs(os.fsdecode(args[0]))):\n"
+    "            seen.add(path)\n"
+    "sys.addaudithook(hook)\n"
+    "counts = [0, 0, 0]\n"
+    "if mode == 'run':\n"
+    "    sys.path.insert(0, tests_dir)\n"
+    "    suite = unittest.defaultTestLoader.discover(tests_dir, pattern='test_secret_scope.py')\n"
+    "    result = unittest.TestResult()\n"
+    "    suite.run(result)\n"
+    "    counts = [len(result.errors), len(result.failures), result.testsRun]\n"
+    "else:\n"
+    "    open(names[0]).close()\n"
+    "    pathlib.Path(names[1]).read_bytes()\n"
+    "print(json.dumps([sorted(seen)] + counts))\n"
+)
+TOML_ASCII_FAULT = "toml_value renders ASCII strings only"
 GITLEAKS_INSTALL_HINT = (
     "gitleaks not on PATH; install with mise use --global gitleaks@8.30.1 "
     "or the gitleaks v8.30.1 release archive binary"
@@ -409,9 +450,18 @@ def valid_config(items: list[dict] | None = None, **top_overrides: object) -> di
 
 
 def toml_value(value: object) -> str:
-    """Return TOML text for a bool, a string or a list of strings; json.dumps gives a valid basic string."""
+    """Return TOML text for a bool, an ASCII string or a list of ASCII strings; anything non-ASCII raises ValueError.
+
+    json.dumps (CPython Lib/json/encoder.py ESCAPE_ASCII, ESCAPE_DCT) escapes quote and backslash with a backslash,
+    \\b \\t \\n \\f \\r with their short escapes and every other character outside space..tilde as \\uXXXX; a TOML
+    basic string accepts all of these. Non-ASCII characters are refused with TOML_ASCII_FAULT: json writes an astral
+    one as a surrogate pair, which TOML rejects, and ensure_ascii=False would leave U+007F raw, which a TOML basic
+    string forbids."""
     if isinstance(value, bool):
         return "true" if value else "false"
+    texts = value if isinstance(value, list) else [value]
+    if any(isinstance(text, str) and not text.isascii() for text in texts):
+        raise ValueError(TOML_ASCII_FAULT)
     return json.dumps(value)
 
 
@@ -496,10 +546,16 @@ def is_stray_name_literal(node: ast.AST, scope: str) -> bool:
     return node.value in NAME_SCOPES and scope != NAME_SCOPES[node.value]
 
 
-def trusted_root_reads(source: str) -> list[int]:
-    """Return the sorted line numbers where source could read a data file from the trusted root, by allow-list.
+def trusted_data_paths() -> list[str]:
+    """Return the paths of both data files under the trusted root, as the audit hook spells them."""
+    return [str(ROOT / GITLEAKS_NAME), str(ROOT / STANDARDS_NAME)]
 
-    Offences: a data file name as a string constant anywhere but its own constant (GITLEAKS_NAME, STANDARDS_NAME); a
+
+def trusted_root_reads(source: str) -> list[int]:
+    """Return the sorted line numbers where source uses one of the spellings this tripwire names, by allow-list.
+
+    A fast source check for those spellings only; the audit-hook test is the defence for the class. Offences: a data
+    file name as a string constant anywhere but its own constant (GITLEAKS_NAME, STANDARDS_NAME); a
     ROOT or __file__ load outside ROOT_SCOPES; a .parent or .parents attribute applied to ROOT, __file__ or a name
     assigned from either, outside ROOT_SCOPES. Raises SyntaxError for source that does not parse."""
     tree = ast.parse(source)
@@ -1159,6 +1215,20 @@ class ScanRootTests(unittest.TestCase):
                         scan_root({SCAN_ROOT_ENV: value})
                     self.assertEqual(str(caught.exception), SCAN_ROOT_FAULT)
 
+    def test_toml_value_refuses_non_ascii_text_with_one_fixed_sentence(self) -> None:
+        """An astral string, a BMP non-ASCII string and a list holding one non-ASCII element raise TOML_ASCII_FAULT."""
+        for value in ("\U0001F600", "\u00e9", ["ok", "\u00e9"]):
+            with self.subTest(value=ascii(value)):
+                with self.assertRaises(ValueError) as caught:
+                    toml_value(value)
+                self.assertEqual(str(caught.exception), TOML_ASCII_FAULT)
+
+    def test_toml_title_with_every_ascii_escape_class_reads_back_equal(self) -> None:
+        """Boundary: a title with quote, backslash, tab, U+001F and U+007F survives render and tomllib.loads."""
+        title = 'a"b\\c\td\x1fe\x7ff'
+        text = render_gitleaks_toml(valid_config(title=title))
+        self.assertEqual(tomllib.loads(text)["title"], title)
+
     def test_override_end_to_end_reads_the_scan_root_copies(self) -> None:
         """Synthetic inputs in a temp scan root pass the checks on TODAY_SAMPLE, and planted faults are seen."""
         expired = "manifest sha256 digest | category: D | entered: 2025-09-03 | expires: 2026-01-01"
@@ -1353,8 +1423,48 @@ class ScanInputSourceTests(unittest.TestCase):
                 self.assertEqual(errors, 0)
                 self.assertGreaterEqual(skipped, 1)
 
+    def run_audit_child(self, mode: str) -> tuple[list[str], int, int, int, pathlib.Path]:
+        """Run AUDIT_CHILD_CODE in mode (run or plant) with cwd ROOT; return opened paths, errors, failures,
+        tests run and the scan root.
+
+        In run mode the child sees FAE_SECRET_SCAN_ROOT naming a temporary directory with byte copies of both data
+        files and the recursion guard variable, so it never starts a child of its own."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp).resolve()
+            (base / GITLEAKS_NAME).write_bytes(GITLEAKS_TEXT.encode("utf-8"))
+            (base / STANDARDS_NAME).write_bytes(STANDARDS_TEXT.encode("utf-8"))
+            env = {**os.environ, SCAN_ROOT_ENV: str(base), RECURSION_ENV: "1"}
+            args = [str(TESTS_DIR), GITLEAKS_NAME, STANDARDS_NAME, mode]
+            done = subprocess.run(
+                [sys.executable, "-I", "-c", AUDIT_CHILD_CODE, *args],
+                cwd=ROOT, env=env, capture_output=True, text=True, timeout=AUDIT_CHILD_TIMEOUT_S, check=False,
+            )
+            self.assertEqual(done.returncode, 0, done.stderr)
+            opened, errors, failures, ran = json.loads(done.stdout.strip().splitlines()[-1])
+            return opened, errors, failures, ran, base
+
+    def test_no_data_file_is_opened_from_the_trusted_root(self) -> None:
+        """An audit hook sees no in-process open of either data file under ROOT during a full run of this module."""
+        if os.environ.get(RECURSION_ENV) == "1":
+            self.skipTest(AUDIT_SKIP_REASON)
+        opened, errors, failures, ran, base = self.run_audit_child("run")
+        self.assertEqual((errors, failures), (0, 0))
+        self.assertGreater(ran, 0)
+        for path in trusted_data_paths():
+            self.assertNotIn(path, opened)
+        for name in (GITLEAKS_NAME, STANDARDS_NAME):
+            self.assertIn(str(base / name), opened)
+
+    def test_audit_hook_sees_a_cwd_relative_open_of_a_trusted_root_data_file(self) -> None:
+        """Planted: cwd-relative opens of both data files in ROOT, by open() with a str and by pathlib, are reported."""
+        if os.environ.get(RECURSION_ENV) == "1":
+            self.skipTest(AUDIT_SKIP_REASON)
+        opened, errors, failures, ran, _base = self.run_audit_child("plant")
+        self.assertEqual((errors, failures, ran), (0, 0, 0))
+        self.assertEqual(opened, sorted(trusted_data_paths()))
+
     def test_scan_inputs_never_come_from_the_trusted_root(self) -> None:
-        """This module never reads the data files from ROOT, by allow-list, so head config is not shadowed."""
+        """Fast tripwire: no spelling that trusted_root_reads names reaches a data file from ROOT in this source."""
         source = pathlib.Path(__file__).read_text(encoding="utf-8")
         self.assertEqual(
             trusted_root_reads(source), [], "use GITLEAKS_TEXT, STANDARDS_TEXT or SCAN_ROOT, never ROOT, for these files"
