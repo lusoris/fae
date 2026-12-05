@@ -21,9 +21,11 @@ under the scan root is executed or imported. A bad FAE_SECRET_SCAN_ROOT or an un
 so the scope step fails closed. A platform without os.O_NOFOLLOW or os.O_NONBLOCK skips this module with that reason
 (HISS-21), because read_scan_file cannot open a data file there without following a link or blocking.
 
-The scan itself reads the trusted .gitleaks.toml at the workspace root (--config .gitleaks.toml), never the scanned
-commit's copy: a pull request cannot add an allowlist entry that suppresses its own finding. This module validates the
-scanned commit's copy (shape, scope, expiry), so the config that lands still meets policy.
+The workflow scans the history twice. The first scan reads the trusted .gitleaks.toml at the workspace root
+(--config .gitleaks.toml): a pull request cannot add an allowlist entry that suppresses its own finding. The second
+scan, after this module validated the scanned commit's copy (shape, scope, expiry), reads that copy
+(--config scan-target/.gitleaks.toml): a pull request that removes an entry whose secret is still in history fails
+before the merge, not on main.
 
 The scanned commit cannot suppress a finding either: check_scan_inputs refuses a scan root that holds a
 .gitleaksignore in any form, and the workflow scan passes --ignore-gitleaks-allow so inline allow comments of the
@@ -273,10 +275,18 @@ GITLEAKS_INSTALL_HINT = (
 HEX64_VALUE = re.compile(r"\b[0-9a-f]{64}\b")
 SCOPE_STEP_CMD = "python3 -I -B -m unittest discover -s tests -p 'test_secret_scope.py'"
 SCAN_ALLOW_FLAG = "--ignore-gitleaks-allow"
-SCAN_STEP_CMD = (
-    "gitleaks git --config .gitleaks.toml --redact --exit-code 1 --no-banner \\\n"
-    f"            {SCAN_ALLOW_FLAG} scan-target"
-)
+
+
+def scan_command(config: str) -> str:
+    """Return the two-line workflow scan command that reads the gitleaks config named config."""
+    return (
+        f"gitleaks git --config {config} --redact --exit-code 1 --no-banner \\\n"
+        f"            {SCAN_ALLOW_FLAG} scan-target"
+    )
+
+
+SCAN_STEP_CMD = scan_command(GITLEAKS_NAME)
+HEAD_SCAN_STEP_CMD = scan_command(f"scan-target/{GITLEAKS_NAME}")
 SCOPE_ENV_LINE = "          FAE_SECRET_SCAN_ROOT: ${{ github.workspace }}/scan-target"
 TRUSTED_WITH = ("          fetch-depth: 1", "          persist-credentials: false")
 DATA_WITH = (
@@ -889,12 +899,37 @@ def checkout_faults(steps: list[str]) -> tuple[list[str], int | None, int | None
     return faults, trusted, data
 
 
+def scan_step_faults(steps: list[str]) -> tuple[list[str], int | None, int | None]:
+    """Return the scan faults and the indexes of the trusted scan step and the scanned commit's scan step.
+
+    Each step is found by its exact command (SCAN_STEP_CMD, HEAD_SCAN_STEP_CMD). With the trusted scan missing, a
+    step other than the head scan that reads `--config scan-target/` gets the named fault, else the generic one."""
+    scan = step_index(steps, SCAN_STEP_CMD)
+    head = step_index(steps, HEAD_SCAN_STEP_CMD)
+    faults: list[str] = []
+    if scan is None and any(HEAD_CONFIG.search(step) for idx, step in enumerate(steps) if idx != head):  # bound: steps
+        faults.append(
+            "secrets.yml: scan step must read the trusted .gitleaks.toml, "
+            "not the scanned commit's scan-target/.gitleaks.toml"
+        )
+    elif scan is None:
+        faults.append("secrets.yml: missing full-history gitleaks git step")
+    if head is None:
+        faults.append(
+            "secrets.yml: missing the gitleaks git step with the scanned commit's .gitleaks.toml "
+            "(catches a removed allowlist entry)"
+        )
+    return faults, scan, head
+
+
 def secrets_step_faults(steps: list[str]) -> list[str]:
-    """Return step-content and step-ordering faults for the secrets.yml job steps."""
+    """Return step-content and step-ordering faults for the secrets.yml job steps.
+
+    Checkouts, install, scope and both scans (trusted config, then the scanned commit's config) must be present and
+    ordered trusted checkout < data checkout < install < scope < trusted scan < head scan."""
     faults, trusted, data = checkout_faults(steps)
     install = step_index(steps, "gitleaks_8.30.1_linux_x64.tar.gz")
     scope = step_index(steps, SCOPE_STEP_CMD)
-    scan = step_index(steps, SCAN_STEP_CMD)
     if install is None or not has_all_markers(steps[install], INSTALL_STEP_MARKERS):
         faults.append("secrets.yml: install step must fetch v8.30.1 archive and checksums, verify sha256sum -c and set PATH")
     elif HEX64_VALUE.search(steps[install]) is None:
@@ -908,18 +943,13 @@ def secrets_step_faults(steps: list[str]) -> list[str]:
             "secrets.yml: scope step must run test_secret_scope.py with FAE_REQUIRE_GITLEAKS: '1' "
             "and FAE_SECRET_SCAN_ROOT in scan-target"
         )
-    if scan is None and any(HEAD_CONFIG.search(step) for step in steps):  # bound: the job steps
-        faults.append(
-            "secrets.yml: scan step must read the trusted .gitleaks.toml, "
-            "not the scanned commit's scan-target/.gitleaks.toml"
-        )
-    elif scan is None:
-        faults.append("secrets.yml: missing full-history gitleaks git step")
-    order = (trusted, data, install, scope, scan)
+    scan_faults, scan, head = scan_step_faults(steps)
+    faults.extend(scan_faults)
+    order = (trusted, data, install, scope, scan, head)
     if None not in order and list(order) != sorted(order):
         faults.append(
-            "secrets.yml: step order must be trusted checkout < data checkout < install < scope < scan, "
-            f"got {order}"
+            "secrets.yml: step order must be trusted checkout < data checkout < install < scope < scan "
+            f"< head scan, got {order}"
         )
     return faults
 
@@ -1014,7 +1044,8 @@ def workflow_extra_faults(text: str, lines: list[str]) -> list[str]:
 def secrets_workflow_faults(text: str, branches: list[str]) -> list[str]:
     """Return faults when secrets.yml misses triggers, pins, draft guards, checksums, data checkout or scope checks.
 
-    The scan step must read the trusted .gitleaks.toml, not the scanned commit's copy. It also refuses an
+    The first scan step must read the trusted .gitleaks.toml and a second scan step, after the scope step, the scanned
+    commit's copy (scan-target/.gitleaks.toml). It also refuses an
     expression in a run block, secrets or the token in an expression, allow-unsafe-pr-checkout,
     job permissions other than contents: read and a cancel-in-progress line that omits pull_request_target."""
     lines = text.splitlines()
@@ -1624,17 +1655,17 @@ class SecretsWorkflowTests(unittest.TestCase):
              (trusted_fault, data_fault)),
             ("missing_sha256sum", base.replace("sha256sum -c", "true"), (install_fault,)),
             ("scan_before_scope", swapped,
-             ("step order must be trusted checkout < data checkout < install < scope < scan, got (1, 2, 3, 5, 4)",)),
+             ("step order must be trusted checkout < data checkout < install < scope < scan < head scan, got (1, 2, 3, 5, 4, 6)",)),
         )
         self._assert_planted_faults(base, branches, mutations)
         steps = workflow_steps(base.splitlines())
-        self.assertEqual(len(steps), 6)
+        self.assertEqual(len(steps), 7)
         self.assertEqual(
-            secrets_step_faults([steps[0], steps[1], steps[2], steps[4], steps[3], steps[5]]),
+            secrets_step_faults([steps[0], steps[1], steps[2], steps[4], steps[3], steps[5], steps[6]]),
             [
                 (
-                    "secrets.yml: step order must be trusted checkout < data checkout < install < scope < scan, "
-                    "got (1, 2, 4, 3, 5)"
+                    "secrets.yml: step order must be trusted checkout < data checkout < install < scope < scan "
+                    "< head scan, got (1, 2, 4, 3, 5, 6)"
                 )
             ],
         )
@@ -1660,8 +1691,8 @@ class SecretsWorkflowTests(unittest.TestCase):
             "and FAE_SECRET_SCAN_ROOT in scan-target"
         )
         order_fault = (
-            "secrets.yml: step order must be trusted checkout < data checkout < install < scope < scan, "
-            "got (1, 3, 2, 4, 5)"
+            "secrets.yml: step order must be trusted checkout < data checkout < install < scope < scan "
+            "< head scan, got (1, 3, 2, 4, 5, 6)"
         )
         ref_line = "          ref: ${{ github.event.pull_request.head.sha || github.sha }}\n"
         data_tail = "          path: scan-target\n          fetch-depth: 0\n          persist-credentials: false\n"
@@ -1699,13 +1730,48 @@ class SecretsWorkflowTests(unittest.TestCase):
             "not the scanned commit's scan-target/.gitleaks.toml"
         )
         generic = "secrets.yml: missing full-history gitleaks git step"
+        head_missing = (
+            "secrets.yml: missing the gitleaks git step with the scanned commit's .gitleaks.toml "
+            "(catches a removed allowlist entry)"
+        )
         old = "--config .gitleaks.toml "
         cases = [
-            ("head_config", base.replace(old, "--config scan-target/.gitleaks.toml "), [head_fault]),
+            ("head_config", base.replace(old, "--config scan-target/.gitleaks.toml "), [head_fault, head_missing]),
             ("head_config_dot_slash", base.replace(old, "--config ./scan-target/.gitleaks.toml "), [head_fault]),
             ("boundary_dot_slash_trusted", base.replace(old, "--config ./.gitleaks.toml "), [generic]),
             ("boundary_equals_spelling", base.replace(old, "--config=.gitleaks.toml "), [generic]),
             ("boundary_other_name", base.replace(old, "--config scan-target-x.toml "), [generic]),
+        ]
+        self._assert_exact_faults(base, cases)
+
+    def test_secrets_scan_also_reads_the_scanned_commits_config(self) -> None:
+        """A second scan reads the scanned commit's config, so a removed allowlist entry fails before the merge."""
+        base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
+        self.assertEqual(secrets_workflow_faults(base, ["main", "lts-*"]), [])
+        self.assertIn("--config scan-target/.gitleaks.toml ", HEAD_SCAN_STEP_CMD)
+        head_block = (
+            "\n      - name: Scan git history with the scanned commit gitleaks config\n"
+            "        if: github.event.pull_request.draft != true\n"
+            "        shell: bash\n"
+            "        run: |\n"
+            f"          {HEAD_SCAN_STEP_CMD}\n"
+        )
+        self.assertEqual(base.count(head_block), 1)
+        scope_head = "      - name: Check secret exception scope and expiry\n"
+        missing = (
+            "secrets.yml: missing the gitleaks git step with the scanned commit's .gitleaks.toml "
+            "(catches a removed allowlist entry)"
+        )
+        order_fault = (
+            "secrets.yml: step order must be trusted checkout < data checkout < install < scope < scan "
+            "< head scan, got (1, 2, 3, 5, 6, 4)"
+        )
+        cases = [
+            ("head_scan_removed", base.replace(head_block, ""), [missing]),
+            ("head_scan_before_scope", base.replace(head_block, "").replace(
+                scope_head, head_block.lstrip("\n") + "\n" + scope_head), [order_fault]),
+            ("head_scan_reads_trusted_config", base.replace(HEAD_SCAN_STEP_CMD, SCAN_STEP_CMD),
+             ["secrets.yml: missing full-history gitleaks git step", missing]),
         ]
         self._assert_exact_faults(base, cases)
 
@@ -1803,7 +1869,7 @@ class SecretsWorkflowTests(unittest.TestCase):
         branches = ["main", "lts-*"]
         base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
         steps = workflow_steps(base.splitlines())
-        self.assertEqual(len(steps), 6)
+        self.assertEqual(len(steps), 7)
         stop_block = steps[0] + "\n"
         checkout_block = steps[1] + "\n"
         moved_after_checkout = base.replace(stop_block + checkout_block, checkout_block + stop_block, 1)
@@ -1813,6 +1879,7 @@ class SecretsWorkflowTests(unittest.TestCase):
             (3, "Install gitleaks v8.30.1"),
             (4, "Check secret exception scope and expiry"),
             (5, "Scan git history with gitleaks"),
+            (6, "Scan git history with the scanned commit gitleaks config"),
         )
         cases: list[tuple[str, str, tuple[str, ...]]] = [
             ("missing_stop_step", base.replace(stop_block, "", 1), ("steps[0]",)),
