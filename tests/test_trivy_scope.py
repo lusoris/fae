@@ -189,6 +189,19 @@ class TrivyScopeTests(unittest.TestCase):
         self.assertFalse(self.shell_locks_ok("xargs pip install -r example.txt\n"))
         self.assertFalse(self.shell_locks_ok("echo pip install -r example.txt | sh\n"))
 
+    def test_replaced_or_substituted_print_commands_name_pip_install(self) -> None:
+        """A redefined echo, a checkout executable and a backtick substitution run pip, so they fail like pip."""
+        plain = "pip install -r example.txt\n"
+        self.assertFalse(self.shell_locks_ok(plain))
+        for label, text in (
+            ("function", 'echo() { "$@"; }\necho pip install -r example.txt\n'),
+            ("backtick", "echo ` pip install -r example.txt `\n"),
+            ("checkout executable", "tools/echo pip install -r example.txt\n"),
+            ("split definition", 'ec\\\nho() { "$@"; }\necho pip install -r example.txt\n'),
+        ):
+            with self.subTest(form=label):
+                self.assertFalse(self.shell_locks_ok(text))
+
     def test_unknown_pip_global_option_is_refused(self) -> None:
         """Name an unsupported global option before checking the subcommand."""
         with tempfile.TemporaryDirectory() as temp:

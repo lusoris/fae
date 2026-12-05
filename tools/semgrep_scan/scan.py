@@ -254,7 +254,7 @@ def check_python_consumers(cwd: Path, tracked: set[str], suffixless: list[str]) 
 
     `tree.command_words` chooses the interpreter words to read: a workflow line outside every
     step's `run` value (for example a `name` value) is data and is skipped, and so are the
-    arguments of a print-only command (`echo`, `printf`) that ends at the line end or at `;`, `&&`, `||` or `&` (not at `|` or a redirection). Script words with a remaining dollar
+    plain-text arguments of a print-only command (the bare names `echo` and `printf`, in a consumer with no sign of redefining them and whose lines all tokenize; see `tree.command_words`) that ends at the line end or at `;`, `&&`, `||` or `&` (not at `|` or a redirection). Script words with a remaining dollar
     sign are skipped. An unreadable workflow raises the placement error to the caller.
     """
     forced = set(suffixless)

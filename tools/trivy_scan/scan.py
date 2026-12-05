@@ -178,8 +178,9 @@ def consumer_locks_ok(root: Path, tracked: set[str], pip_targets: set[str]) -> b
 
     `tree.command_words` chooses the pip words to read: a workflow line that names pip outside
     every step's `run` value (for example an `env`, `with` or `name` value) is data, not an
-    install, and is skipped, and so are the arguments of a print-only command (`echo`,
-    `printf`) that ends at the line end or at `;`, `&&`, `||` or `&` (not at `|` or a redirection). A line inside a `run` value keeps its working-directory resolution and lock
+    install, and is skipped, and so are the plain-text arguments of a print-only command (the
+    bare names `echo` and `printf`, in a consumer with no sign of redefining them and whose lines all tokenize; see
+    `tree.command_words`) that ends at the line end or at `;`, `&&`, `||` or `&` (not at `|` or a redirection). A line inside a `run` value keeps its working-directory resolution and lock
     coverage checks. A command held in an env value and expanded in `run` (for example
     `run: $CMD`) is not traced, like every other shell expansion. A workflow whose structure
     cannot be read still fails closed and reports `consumer:number`.

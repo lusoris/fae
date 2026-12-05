@@ -21,6 +21,9 @@ AttributeValues = dict[tuple[str, str], str]
 SHELL_OPERATORS = "();<>|&"
 PRINT_ONLY_COMMANDS = ("echo", "printf")
 PRINT_ONLY_TERMINATORS = (";", "&&", "||", "&")
+PRINT_ONLY_ARGUMENT = re.compile(r"[A-Za-z0-9 _.,:/=+%@-]*")
+SOURCING_COMMANDS = (".", "source", "eval")
+STARTUP_ENVIRONMENT = "BASH_ENV"
 SHELL_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
 WORKFLOW_KEY = re.compile(
     r"""(?P<indent> *)(?P<item>- )?"""
@@ -222,8 +225,12 @@ def shell_without_comment(line: str) -> str:
     return line
 
 
-def shell_words(line: str) -> list[str]:
-    """Read shell-like words and operators, stopping at word-start comments without evaluating expansions."""
+def shell_tokens(line: str) -> tuple[list[str], bool]:
+    """Read shell-like words and operators, stopping at word-start comments without evaluating expansions.
+
+    The second value is False when the lexer raised `ValueError` (a trailing backslash that
+    continues onto the next line, or a quote left open) and the words are only those read so far.
+    """
     lexer = shlex.shlex(shell_without_comment(line), posix=True, punctuation_chars=SHELL_OPERATORS)
     lexer.whitespace_split = True
     lexer.commenters = ""
@@ -233,11 +240,16 @@ def shell_words(line: str) -> list[str]:
         try:
             word = lexer.get_token()
         except ValueError:
-            break
+            return words, False
         if word is None:
             break
         words.append(word)
-    return words
+    return words, True
+
+
+def shell_words(line: str) -> list[str]:
+    """Read the words of `shell_tokens`, ignoring whether the line was read to its end."""
+    return shell_tokens(line)[0]
 
 
 def workflow_entries(lines: list[str], start: int, stop: int, *, steps: bool = False) -> list[WorkflowEntry]:
@@ -404,21 +416,34 @@ def workflow_working_directory(cwd: Path, consumer: str, number: int) -> str:
     return "." if directory is None else workflow_directory_value(lines, directory)
 
 
-def print_only_indexes(words: list[str], *, workflow: bool = False) -> set[int]:
-    """Return the indexes of words that are arguments of a print-only command.
+class CommandScan(NamedTuple):
+    """Record the dropped print-only argument indexes and the index of every command word."""
+
+    dropped: set[int]
+    commands: list[int]
+
+
+def scan_commands(words: list[str], *, workflow: bool = False) -> CommandScan:
+    """Split words into simple commands and find the print-only arguments and every command word.
 
     The words split into simple commands at operator words (`word and not
     word.strip(SHELL_OPERATORS)`). A command word is the first word after leading `NAME=value`
-    assignment words; when its final path component is in `PRINT_ONLY_COMMANDS`, the rest of
-    that simple command is returned, but only when the command ends at the end of the words or
-    at an operator word in `PRINT_ONLY_TERMINATORS`. Any other ending operator (`|`, `>`, `<`,
-    `(` and so on) keeps the words, because the output may feed a shell or a file.
+    assignment words. A command is print-only when its command word equals a name in
+    `PRINT_ONLY_COMMANDS` exactly: a path such as `tools/echo` or `/usr/bin/printf` names an
+    executable that may not be the shell's print builtin, so it keeps its words. The rest of a
+    print-only command is returned as dropped, but only while every argument word fully matches
+    `PRINT_ONLY_ARGUMENT` (the first word that does not, such as one holding a backtick, `$`,
+    a backslash, a quote, a glob or a brace, ends the exemption and the command's pending words
+    stay read), and only when the command ends at the end of the words or at an operator word
+    in `PRINT_ONLY_TERMINATORS`. Any other ending operator (`|`, `>`, `<`, `(` and so on) keeps
+    the words, because the output may feed a shell or a file.
 
     With `workflow` true, the exact YAML prefixes `- run:` and `run:` are skipped before the
     first command word; no other prefix is, and other consumers never skip.
     """
     dropped: set[int] = set()
     pending: set[int] = set()
+    commands: list[int] = []
     at_start = True
     printing = False
     skip = workflow_prefix_length(words, workflow)
@@ -435,10 +460,53 @@ def print_only_indexes(words: list[str], *, workflow: bool = False) -> set[int]:
         elif at_start:
             if SHELL_ASSIGNMENT.fullmatch(word) is None:
                 at_start = False
-                printing = word.rsplit("/", 1)[-1] in PRINT_ONLY_COMMANDS
+                commands.append(index)
+                printing = word in PRINT_ONLY_COMMANDS
         elif printing:
-            pending.add(index)
-    return dropped | pending
+            if PRINT_ONLY_ARGUMENT.fullmatch(word) is None:
+                pending = set()
+                printing = False
+            else:
+                pending.add(index)
+    return CommandScan(dropped | pending, commands)
+
+
+def line_redefines_print(words: list[str], scan: CommandScan) -> bool:
+    """Report whether one line's words show a sign that `echo` or `printf` may be redefined.
+
+    A sign is a word holding a print name or `BASH_ENV` that is not a recognised print command
+    word, a print command word followed directly by an operator word that starts with `(`
+    (`echo()` reads as `echo` then `()`; a function definition), or a command word in
+    `SOURCING_COMMANDS`. False positives only cost the exemption.
+    """
+    commands = set(scan.commands)
+    # The loop visits each of the len(words) words once.
+    for index, word in enumerate(words):
+        if index in commands and word in PRINT_ONLY_COMMANDS:
+            if any(following.startswith("(") for following in words[index + 1:index + 2]):
+                return True
+        elif STARTUP_ENVIRONMENT in word or any(name in word for name in PRINT_ONLY_COMMANDS):
+            return True
+        elif index in commands and word in SOURCING_COMMANDS:
+            return True
+    return False
+
+
+def consumer_redefines_print(cwd: Path, consumer: str) -> bool:
+    """Report whether any line of the consumer shows a sign that a print command may be redefined.
+
+    Every physical line is read by `shell_tokens`. A line that does not read to its end (a
+    trailing backslash or an open quote, so a name or definition may be split over lines) counts
+    as a sign, because the proof needs every line read completely.
+    """
+    lines = (cwd / consumer).read_text(encoding="utf-8", errors="surrogateescape").split("\n")
+    workflow = is_workflow(PurePosixPath(consumer))
+    # The consumer supplies len(lines) physical lines.
+    for line in lines:
+        words, complete = shell_tokens(line)
+        if not complete or line_redefines_print(words, scan_commands(words, workflow=workflow)):
+            return True
+    return False
 
 
 def workflow_prefix_length(words: list[str], workflow: bool) -> int:
@@ -460,19 +528,35 @@ def command_words(
     - On a workflow consumer, a line outside every step's `run` value (`name`, `env`, `with`
       and so on) yields no pairs; the placement check runs only when a wanted word is present,
       and an unreadable workflow raises the placement error (fail closed).
-    - Every argument of a print-only command (`PRINT_ONLY_COMMANDS`: `echo`, `printf`, matched
-      on the final path component of the command word after leading assignments) is dropped when
-      the simple command ends at the end of the line or at an operator in
-      `PRINT_ONLY_TERMINATORS` (`;`, `&&`, `||`, `&`), so `printf '%s' pip install -r x.txt`
-      names no command. Ended by any other operator (`| sh`, `> out.sh`) the words stay read.
-      On a workflow consumer the leading `- run:` or `run:` words are skipped first, so an inline
-      `run: echo pip install` drops too; other consumers never skip a prefix.
+    - Every argument of a print-only command (a command word equal to `echo` or `printf`, after
+      leading assignments, with no path component) is dropped when every argument word fully
+      matches `PRINT_ONLY_ARGUMENT` and the simple command ends at the end of the line or at an
+      operator in `PRINT_ONLY_TERMINATORS` (`;`, `&&`, `||`, `&`), so `printf '%s' pip install
+      -r x.txt` names no command. A word that does not match (a backtick, `$`, backslash, quote,
+      glob or brace) keeps the whole command read, and so does any other ending (`| sh`,
+      `> out.sh`). On a workflow consumer the leading `- run:` or `run:` words are skipped
+      first, so an inline `run: echo pip install` drops too; other consumers never skip.
+
+    The drop needs three proofs, each failing closed: the command word is the bare name (above),
+    the arguments are plain text (above), and nothing in the whole consumer file (every line,
+    workflow files included) suggests a print name is redefined: a word that holds `echo` or
+    `printf` and is not a print command word (`function echo`, `alias echo=...`, `builtin echo`,
+    a quoted mention), a print command word followed by an operator word starting with `(`, a
+    command word `.`, `source` or `eval`, or a word holding `BASH_ENV`; also any physical
+    line that does not tokenize to its end (a trailing backslash or an open quote, so a
+    definition may be split over lines). The file is read only when a dropped word is wanted.
+    Not traced, like other shell expansion: a definition from outside the consumer (an exported
+    function, a startup file set elsewhere), text the consumer's own format decodes before a
+    shell sees it (YAML escape sequences such as `\\x65`), and text built at run time.
 
     Every other command word keeps all its words, so unknown commands (`xargs`, `sudo`, `env`,
     `python3 -m pip`) stay fail closed. Shell expansion such as `$CMD` and quoted
     multi-command strings such as `sh -c "pip install -r x"` are not traced.
     """
-    dropped = print_only_indexes(words, workflow=is_workflow(PurePosixPath(consumer)))
+    dropped = scan_commands(words, workflow=is_workflow(PurePosixPath(consumer))).dropped
+    if any(index in dropped and wanted(word) for index, word in enumerate(words)):
+        if consumer_redefines_print(cwd, consumer):
+            dropped = set()
     # The line supplies len(words) candidate words.
     pairs = [(index, word) for index, word in enumerate(words) if index not in dropped and wanted(word)]
     if pairs and is_workflow(PurePosixPath(consumer)) and not workflow_line_in_run(cwd, consumer, number):

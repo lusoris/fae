@@ -368,7 +368,13 @@ class CheckoutScopeTests(unittest.TestCase):
             ("run prefix on a shell script", "run: echo pip install", [(2, "pip")]),
             ("assignment then printf", "A=1 printf pip", []),
             ("assignment then pip", "A=1 pip install", [(1, "pip")]),
-            ("final path component", "/usr/bin/printf pip", []),
+            ("path names an executable, not the builtin", "/usr/bin/printf pip", [(1, "pip")]),
+            ("checkout executable echo", "tools/echo pip install -r a.txt", [(1, "pip")]),
+            ("relative executable echo", "./echo pip install -r a.txt", [(1, "pip")]),
+            ("backtick substitution with spaces", "echo ` pip install -r a.txt `", [(2, "pip")]),
+            ("variable argument", "echo $X pip install -r a.txt", [(2, "pip")]),
+            ("backslash kept in single quotes", "echo 'a\\b' pip install -r a.txt", [(2, "pip")]),
+            ("dollar-paren substitution", "echo $(pip install -r a.txt)", [(3, "pip")]),
             ("path prefix is not the command", "/usr/bin/xprintf pip", [(1, "pip")]),
             ("xargs stays read", "xargs pip install -r a.txt", [(1, "pip")]),
             ("sudo stays read", "sudo pip install -r a.txt", [(1, "pip")]),
@@ -381,6 +387,72 @@ class CheckoutScopeTests(unittest.TestCase):
                 self.assertEqual(self.command_pairs("x.sh", line + "\n", "pip"), expected)
         self.assertEqual(tree.PRINT_ONLY_COMMANDS, ("echo", "printf"))
         self.assertEqual(tree.PRINT_ONLY_TERMINATORS, (";", "&&", "||", "&"))
+        self.assertEqual(tree.PRINT_ONLY_ARGUMENT.pattern, r"[A-Za-z0-9 _.,:/=+%@-]*")
+        self.assertEqual(tree.SOURCING_COMMANDS, (".", "source", "eval"))
+        self.assertEqual(tree.STARTUP_ENVIRONMENT, "BASH_ENV")
+
+    def test_scan_commands_exempt_only_the_bare_print_names(self) -> None:
+        """The scan alone, before any consumer check, drops arguments of a bare name and not of a path."""
+        self.assertEqual(tree.scan_commands(["echo", "pip", "x"]).dropped, {1, 2})
+        self.assertEqual(tree.scan_commands(["printf", "pip"]).commands, [0])
+        for command in ("tools/echo", "./echo", "/usr/bin/printf", "xecho"):
+            with self.subTest(command=command):
+                self.assertEqual(tree.scan_commands([command, "pip"]).dropped, set())
+        self.assertEqual(tree.scan_commands(["echo", "a", "`", "pip"]).dropped, set())
+
+    def test_print_arguments_must_match_the_allow_list(self) -> None:
+        """Plain words pass the allow-list; a backtick, dollar, backslash, quote, glob or brace fails it."""
+        for word in ("pip", "-r", "a.txt", "x=1", "50%", ""):
+            with self.subTest(word=word):
+                self.assertIsNotNone(tree.PRINT_ONLY_ARGUMENT.fullmatch(word))
+        for word in ("`", "$X", "a\\b", "'a'", "*.txt", "{a,b}", "a;b", "a\n"):
+            with self.subTest(word=word):
+                self.assertIsNone(tree.PRINT_ONLY_ARGUMENT.fullmatch(word))
+
+    def test_command_words_read_everything_when_the_consumer_redefines_print(self) -> None:
+        """A function, alias, sourcing, eval or BASH_ENV sign in the consumer keeps the echo line's pip read."""
+        line = "echo pip install -r a.txt\n"
+        cases = (
+            ("function definition", 'echo() { "$@"; }\n'),
+            ("function keyword", 'function echo { "$@"; }\n'),
+            ("alias", "alias echo=command\n"),
+            ("dot", ". ./lib.sh\n"),
+            ("source", "source lib.sh\n"),
+            ("eval", "eval x\n"),
+            ("startup file", "export BASH_ENV=x\n"),
+            ("printf function", 'printf() { "$@"; }\n'),
+            ("builtin", "builtin echo hi\n"),
+        )
+        # The fixture contains len(cases) redefinition signs.
+        for label, sign in cases:
+            with self.subTest(sign=label):
+                self.assertEqual(self.command_pairs("x.sh", sign + line, "pip"), [(1, "pip")])
+        env = ".github/workflows/w.yml"
+        text = "env:\n  BASH_ENV: x\njobs:\n  build:\n    steps:\n      - run: echo pip install -r a.txt\n"
+        self.assertEqual(self.command_pairs(env, text, "pip"), [(3, "pip")])
+
+    def test_command_words_read_everything_when_a_line_does_not_tokenize(self) -> None:
+        """A definition split by a continuation or a multi-line quote is missed per line, so the file loses the exemption."""
+        line = "echo pip install -r x.txt\n"
+        cases = (
+            ("continuation", 'ec\\\nho() { "$@"; }\n'),
+            ("multi-line quote", "x='a\n'; echo() { \"$@\"; }\n"),
+        )
+        # The fixture contains len(cases) split definitions.
+        for label, head in cases:
+            with self.subTest(split=label):
+                self.assertEqual(self.command_pairs("x.sh", head + line, "pip"), [(1, "pip")])
+        self.assertEqual(self.command_pairs("x.sh", "x=1\n" + line, "pip"), [])
+        self.assertEqual(tree.shell_tokens("a 'b"), (["a"], False))
+        self.assertFalse(tree.shell_tokens("a\\")[1])
+        self.assertEqual(tree.shell_tokens("a 'b'"), (["a", "b"], True))
+
+    def test_command_words_keep_dropping_in_a_consumer_of_print_lines(self) -> None:
+        """Print-only lines alone prove nothing redefined; echo lines drop and a pip line is read."""
+        text = "echo pip a\necho pip b\nprintf '%s' pip c\npip install -r a.txt\n"
+        self.assertEqual(self.command_pairs("x.sh", text, "pip a"), [])
+        self.assertEqual(self.command_pairs("x.sh", text, "pip c"), [])
+        self.assertEqual(self.command_pairs("x.sh", text, "pip install"), [(0, "pip")])
 
     def test_command_words_skip_the_workflow_run_prefix(self) -> None:
         """Inline `run:` and `- run:` prefixes are skipped on workflows only, so echo drops there."""

@@ -681,6 +681,17 @@ class SemgrepScopeTests(unittest.TestCase):
         self.assertIn(suffix, self.consumer_verdict(
             ".github/workflows/w.yml", head + "      - run: echo python3 tools/example.txt | sh\n"))
 
+    def test_python_consumer_check_reads_substituted_and_replaced_print_commands(self) -> None:
+        """A backtick substitution or a redefined echo runs the script, so it faults like the bare command."""
+        bare = self.consumer_verdict("run.sh", "python3 tools/example.txt\n")
+        self.assertIsNotNone(bare)
+        self.assertEqual(self.consumer_verdict("run.sh", "echo ` python3 tools/example.txt `\n"), bare)
+        second = self.consumer_verdict("run.sh", 'echo() { "$@"; }\necho python3 tools/example.txt\n')
+        self.assertEqual(second, bare.replace("run.sh:1:", "run.sh:2:"))
+        split = self.consumer_verdict("run.sh", 'ec\\\nho() { "$@"; }\necho python3 tools/example.txt\n')
+        self.assertIn("a .py suffix", split)
+        self.assertIsNone(self.consumer_verdict("run.sh", "echo python3 tools/example.txt\n"))
+
     def test_checkout_refuses_executable_python_with_ordinary_suffix(self) -> None:
         """An executable Python shebang requires coverage even without a tracked caller."""
         with tempfile.TemporaryDirectory() as temp:
