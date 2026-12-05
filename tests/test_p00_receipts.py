@@ -4,10 +4,13 @@
 
 Checks every JSON file under docs/p00/receipts against the receipt template,
 the module registry and the published issue snapshots under docs/p00/issues,
-and checks that the tables in docs/p00/reuse-audit.md match the receipts, the
-audited screening breakdown and the comparison classes of REUSE-FIRST.md.
+and checks that docs/p00/reuse-audit.md equals docs/p00/reuse-audit.md.tmpl
+rendered byte for byte. The renderer is string.Template. It fills one named
+slot per compared value from the receipts, the snapshots, the audited screening
+breakdown and the comparison class statuses; every other byte is template text.
 Planted defects show that each check fails when it should. Planted private
 values are assembled at run time, so no line of this file holds one whole.
+The module imports only the standard library.
 """
 
 from __future__ import annotations
@@ -15,59 +18,22 @@ from __future__ import annotations
 import collections
 import copy
 import hashlib
+import io
 import json
 import pathlib
 import re
+import string
+import sys
+import tempfile
 import unittest
-from collections.abc import Iterator
-from typing import TYPE_CHECKING
 from unittest import mock
-
-try:
-    import markdown_it
-except ImportError:  # pragma: no cover
-    markdown_it = None
-
-if TYPE_CHECKING:
-    from markdown_it.rules_core.state_core import StateCore
-    from markdown_it.token import Token
-
-MISSING_MARKDOWN_IT = (
-    "markdown-it-py is required to run the reuse audit page tests. Install it in an active virtual environment with "
-    "`python3 -m pip install --require-hashes -r requirements-test.txt` or from a distribution package"
-)
-MAX_PAGE_CHARS = 100_000
-MAX_PAGE_TOKENS = 20_000
-PAGE_SIZE_FINDING = f"reuse audit page exceeds {MAX_PAGE_CHARS} characters"
-PAGE_TOKEN_LIMIT_FINDING = f"reuse audit page exceeds {MAX_PAGE_TOKENS} emitted tokens"
-BLOCK_LIST_FINDING = "reuse audit page top-level blocks differ from the committed sequence"
-SPDX_BLOCK = "<!--\nSPDX-FileCopyrightText: 2026 Lusoris\nSPDX-License-Identifier: EUPL-1.2\n-->\n"
-SPDX_FINDING = "line {line}: expected exactly one initial html_block with the SPDX comment"
-HTML_INLINE_FINDING = "line {line}: html_inline is not allowed"
-ENTITY_FINDING = "line {line}: entity introducer '&' is not allowed"
-ESCAPE_FINDING = "line {line}: backslash escape introducer is not allowed"
-NESTED_LIST_FINDING = "line {line}: nested list in the first Unresolved list is not allowed"
-CODE_FINDING = "line {line}: code_inline is not allowed in {field}"
-BLOCK_TYPE_FINDING = "line {line}: block token {kind!r} is not allowed"
-INLINE_TYPE_FINDING = "line {line}: inline token {kind!r} is not allowed"
-CHARACTER_FINDING = "line {line}: character U+{point:04X} is not allowed"
-TABLE_DELIMITER_FINDING = "{name} table: invalid or missing delimiter after the heading at line {line}"
-PAGE_CHARACTERS = frozenset(
-    "\n !\"#'(),-./0123456789:;<>ABCDEFGHIJKLMNOPRSTUVWX[]_`abcdefghijklmnopqrstuvwxyz|"
-)
-BLOCK_TYPES = frozenset({
-    "html_block", "inline", "fence", "heading_open", "heading_close", "paragraph_open", "paragraph_close",
-    "bullet_list_open", "bullet_list_close", "list_item_open", "list_item_close", "table_open", "table_close",
-    "thead_open", "thead_close", "tbody_open", "tbody_close", "tr_open", "tr_close", "th_open", "th_close",
-    "td_open", "td_close",
-})
-INLINE_TYPES = frozenset({"text", "softbreak", "link_open", "link_close", "code_inline"})
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 RECEIPTS = ROOT / "docs" / "p00" / "receipts"
 SNAPSHOTS = ROOT / "docs" / "p00" / "issues"
 RUNS = ROOT / "docs" / "p00" / "runs"
 DOC = ROOT / "docs" / "p00" / "reuse-audit.md"
+DOC_TEMPLATE = ROOT / "docs" / "p00" / "reuse-audit.md.tmpl"
 TEMPLATE = ROOT / "handoff" / "registries" / "reuse-receipt-template.json"
 MODULES = ROOT / "handoff" / "registries" / "modules.json"
 REUSE_FIRST = ROOT / "handoff" / "controller" / "REUSE-FIRST.md"
@@ -83,17 +49,18 @@ MAX_RECEIPTS = 64
 MAX_LOGS = 64
 MAX_LIST = 1000
 MAX_SNAPSHOT_LINES = 2000
+MAX_PAGE_BYTES = 100_000
 # The anchor lint reads literals only. Build dollar signs needed at runtime.
 DOLLAR = chr(0x24)
 COMMIT = re.compile(r"[0-9a-f]{40}")
-ISSUE_ROW = re.compile(r"issues\.tsv:([1-9][0-9]*)")
-FILE_ROW = re.compile(r"[\w./@+-]+:[1-9][0-9]*(?:-[1-9][0-9]*)?")
-SNAPSHOT_HEADER = "number\tstate\tcomments\tcreated"
-SNAPSHOT_ROW = re.compile(r"([1-9][0-9]*)\t(open|closed)\t([0-9]+)\t([0-9]{4}-[0-9]{2}-[0-9]{2})")
-SNAPSHOT_BLANKS = {"incumbent-autodrive": (68,), "incumbent-courseplay": ()}
 COUNT_DIGITS = 10
 DIGITS = rf"[0-9]{{1,{COUNT_DIGITS}}}"
-SNAPSHOT_TOTALS = re.compile(rf".*?\bThe snapshots hold all ({DIGITS}) and ({DIGITS}) issues fetched on .+")
+POSITIVE = rf"[1-9][0-9]{{0,{COUNT_DIGITS - 1}}}"
+ISSUE_ROW = re.compile(rf"issues\.tsv:({POSITIVE})")
+FILE_ROW = re.compile(r"[\w./@+-]+:[1-9][0-9]*(?:-[1-9][0-9]*)?")
+SNAPSHOT_HEADER = "number\tstate\tcomments\tcreated"
+SNAPSHOT_ROW = re.compile(rf"({POSITIVE})\t(open|closed)\t({DIGITS})\t([0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}})")
+SNAPSHOT_BLANKS = {"incumbent-autodrive": (68,), "incumbent-courseplay": ()}
 LICENCE = re.compile(r"([A-Za-z0-9.+-]+)(?s:.*)")
 RAN_AND_PASSED = re.compile(
     r"(.+?) \(([\w./@+-]+:[1-9][0-9]*)\): passed \(([1-9][0-9]*) tests?\), "
@@ -106,67 +73,32 @@ NEVER_PUBLISH = re.compile(
     r"|(?<![\w~/.-])~/|\$\{?HOME\b|(?<![\w.:/-])/root(?:/|\b)"
     r"|[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z0-9.-]+" r")(?s:.*)"
 )
-REPO_ID = re.compile(r"[\w.-]+/[\w.-]+")
-CODE_REPO = re.compile(r"`[\w.-]+/[\w.-]+`")
-CODE_COMMIT = re.compile(r"`[0-9a-f]{40}`")
-CODE_CLUSTER = re.compile(r"`\w+`")
-CODE_DECISION = re.compile(r"`[^`]+`")
-MODULE_LABEL = re.compile(r"M[0-9]{2} \S.*")
-VERDICT_LABEL = re.compile(r".+ \([^()]*\)")
-CLASS_STATUS = re.compile(r"compared|partial|not compared")
-COUNT_CELL = re.compile(DIGITS)
-ISSUE_NUMBERS = re.compile(rf"{DIGITS}(?:\s*,\s*{DIGITS})*")
 # The audited breakdown behind the page's count tables, recounted on 2026-11-30: organisation
 # counts from `gh repo list` per visibility, verdicts from the withheld screening file, held-back
 # counts from the withheld receipts. A recount that changes them updates these and the page.
 SCREENED_ORGS = {"lusoris": (21, 26), "plurano": (11, 7), "tekmora": (9, 11), "vidiko": (10, 2)}
 SCREENING_VERDICTS = {"deep": (10, 4), "reject": (39, 31), "unknown": (2, 11)}
 HELD_BACK = {"public": (2, 0, 1), "private": (3, 1, 0)}
-ORG_HEADING = "| Organisation | Public | Private |"
-VERDICT_HEADING = "| Screening verdict | Public | Private |"
-HELD_HEADING = "| Visibility | reject | external_reference | unknown |"
-COUNT_HEADING = "| Decision | Receipts |"
-CLASS_HEADING = "| Class | Status | Source or next step |"
-DECISION_HEADING = "| Repository | Commit | Modules | Decision | Licence | Why |"
-CLUSTER_HEADING = "| Incumbent | Cluster | Issues | Open | Issue numbers | Pain point |"
-COVERAGE_HEADING = "| Module | Reference in a published receipt |"
-CANDIDATES_SECTION = "## How candidates were found"
-DECISIONS_SECTION = "## Decisions"
-COVERAGE_SECTION = "## Module coverage"
-CLASSES_SECTION = "## Comparison classes"
-INCUMBENTS_SECTION = "## Incumbent acceptance targets"
-UNRESOLVED_SECTION = "## Unresolved"
-ROW_FIELDS = {
-    DECISION_HEADING: (CODE_REPO, CODE_COMMIT, None, re.compile(r"\w+"), None, None),
-    CLUSTER_HEADING: (re.compile(r"\w+"), CODE_CLUSTER, COUNT_CELL, COUNT_CELL, ISSUE_NUMBERS, None),
-    COVERAGE_HEADING: (MODULE_LABEL, None),
-    ORG_HEADING: (None, COUNT_CELL, COUNT_CELL),
-    VERDICT_HEADING: (VERDICT_LABEL, COUNT_CELL, COUNT_CELL),
-    HELD_HEADING: (None, COUNT_CELL, COUNT_CELL, COUNT_CELL),
-    COUNT_HEADING: (CODE_DECISION, COUNT_CELL),
-    CLASS_HEADING: (None, CLASS_STATUS, None),
+HELD_COLUMNS = ("reject", "external_reference", "unknown")
+# The status of each comparison class on the page, from the audit's reading of REUSE-FIRST.md.
+# A change here must come with the evidence behind the new status.
+CLASS_STATUS = {
+    "existing user implementation": "partial",
+    "native documented functionality": "not compared",
+    "AutoDrive and Courseplay": "partial",
+    "forks of AutoDrive and Courseplay": "not compared",
+    "installed mods": "not compared",
+    "established external references": "not compared",
+    "clean new implementation": "not compared",
 }
-AUDITED_TABLES = {
-    CANDIDATES_SECTION: (ORG_HEADING, VERDICT_HEADING),
-    DECISIONS_SECTION: (DECISION_HEADING, COUNT_HEADING, HELD_HEADING),
-    COVERAGE_SECTION: (COVERAGE_HEADING,),
-    CLASSES_SECTION: (CLASS_HEADING,),
-    INCUMBENTS_SECTION: (CLUSTER_HEADING,),
-}
-PAGE_BLOCKS = (
-    "html_block", ("heading", "h1", "P00: reuse audit"),
-    "paragraph", "paragraph", "paragraph", "bullet_list",
-    ("heading", "h2", "Reproduce"),
-    "fence", "paragraph", "bullet_list", "paragraph", "paragraph", "fence", "paragraph", "paragraph",
-    ("heading", "h2", "How candidates were found"), "paragraph", "table", "table", "paragraph",
-    ("heading", "h2", "Decisions"), "table", "paragraph", "table", "paragraph", "table", "paragraph",
-    ("heading", "h2", "Licence decisions"), "bullet_list",
-    ("heading", "h2", "Module coverage"), "table", "paragraph", "paragraph",
-    ("heading", "h2", "Comparison classes"), "paragraph", "table",
-    ("heading", "h2", "Leads not yet receipted"), "table",
-    ("heading", "h2", "Incumbent acceptance targets"), "paragraph", "paragraph", "table", "paragraph",
-    ("heading", "h2", "Unresolved"), "bullet_list",
-)
+STATUSES = frozenset({"compared", "partial", "not compared"})
+SPDX_BLOCK = "<!--\nSPDX-FileCopyrightText: 2026 Lusoris\nSPDX-License-Identifier: EUPL-1.2\n-->\n"
+PAGE_SIZE_FINDING = f"reuse audit page exceeds {MAX_PAGE_BYTES} bytes"
+TEMPLATE_SIZE_FINDING = f"reuse audit template exceeds {MAX_PAGE_BYTES} bytes"
+PAGE_UTF8_FINDING = "reuse audit page is not valid UTF-8"
+TEMPLATE_UTF8_FINDING = "reuse audit template is not valid UTF-8"
+INVALID_FINDING = "reuse audit template has an invalid placeholder"
+DIFFER_FINDING = "reuse audit page differs from its template at line {line}"
 # Each "Compare alternatives" item of REUSE-FIRST.md and the page classes it stands for.
 REUSE_FIRST_CLASSES = {
     "existing user implementation": ("existing user implementation",),
@@ -177,37 +109,10 @@ REUSE_FIRST_CLASSES = {
     "clean new implementation only for justified gaps": ("clean new implementation",),
 }
 COMPARE_LINE = re.compile(r"- Compare alternatives: ([^.]+)\..*")
-WORDS = ("no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve")
+WORDS = ("no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
+         "thirteen", "fourteen")
 STATUS_PARTIAL = "Status: partial, not yet the reuse gate."
-SHORT_ANSWER = "Short answer:"
-SUMMARY_PREFIX = "Fourteen candidates received a receipt:"
-UNCOVERED_PREFIX = "No fleet candidate in a published receipt:"
-SNAPSHOT_PREFIX = "Each receipt's rows point into its issue snapshot:"
 INCUMBENTS = {"AutoDrive": "incumbent-autodrive", "Courseplay": "incumbent-courseplay"}
-CODE_FIELDS = frozenset({CODE_REPO, CODE_COMMIT, CODE_CLUSTER, CODE_DECISION})
-# Descriptive slots outside the checked statements and coverage references.
-# Each entry gives the visible suffix before the span and the prefix after it.
-# An empty suffix means the span must start the paragraph.
-PROSE_CODE_CONTEXTS = {
-    SHORT_ANSWER: (
-        ("design references only (", "). Two are"),
-        ("Two are\n", ": "), (": ", " waits for its test suite"),
-        ("waits for its test suite to run, and\n", " has no framework code yet."),
-    ),
-    SNAPSHOT_PREFIX: (
-        ("Each receipt's ", " rows point into its issue snapshot:"),
-        ("rows point into its issue snapshot:\n", " is line N of "),
-    ),
-    UNRESOLVED_SECTION: (
-        ("each test command as\n", "; "), ("; ", " moves to "),
-        (" moves to ", " only after its suite passes"),
-        ("", " is alpha (0.1.0)."),
-        ("because the tools run today as ", " on the standard library alone."),
-        ("", " is "), (" is ", ": it has no framework code yet"),
-        ("One held-back public receipt is ", "."), ("the ", " field says so."),
-    ),
-    COVERAGE_HEADING: ((" (", " until its tests run)"),),
-}
 
 
 def joined(*parts: str) -> str:
@@ -219,10 +124,6 @@ def word(n: int) -> str:
     """Spell a small count as the page does; larger counts stay digits."""
     return WORDS[n] if 0 <= n < len(WORDS) else str(n)
 
-
-def flat(text: str) -> str:
-    """Return page text with every run of whitespace, line breaks included, as one space."""
-    return " ".join(text.split())
 
 
 def unique_object(pairs: list) -> dict:
@@ -421,7 +322,7 @@ def snapshot_problems(rec: dict, lines: list) -> list:
 def snapshot_shape_problems(lines: list, total: int | None, blanks: tuple | None) -> list:
     """Check all snapshot rows for shape, unique issues, ordering and documented blank lines.
 
-    Compare the issue count when the Incumbent acceptance targets section supplies a total.
+    Compare the issue count when the caller supplies the expected total.
     """
     if not lines or lines[0] != SNAPSHOT_HEADER:
         return ["snapshot line 1 is not the header number, state, comments, created"]
@@ -440,7 +341,7 @@ def snapshot_shape_problems(lines: list, total: int | None, blanks: tuple | None
     if keys != sorted(keys):
         out.append("the snapshot is not sorted by comment count, then issue number")
     if total is not None and len(keys) != total:
-        out.append(f"the snapshot holds {len(keys)} issues, Incumbent acceptance targets states {total}")
+        out.append(f"the snapshot holds {len(keys)} issues, expected {total}")
     return out
 
 
@@ -470,641 +371,277 @@ def receipt_problems(rec: dict, stem: str, template: dict, modules: set, logs: d
     return out + identity_problems(rec, stem) + cluster_problems(rec)
 
 
-def page_size(text: str) -> None:
-    """Refuse source beyond the character limit before splitting or parsing it."""
-    if len(text) > MAX_PAGE_CHARS:
-        raise AssertionError(PAGE_SIZE_FINDING)
-
-
-class PageTokenBudget:
-    """Share one emission limit across block and inline token lists."""
-
-    def __init__(self) -> None:
-        """Start with the full page token budget."""
-        self.remaining = MAX_PAGE_TOKENS
-
-
-class PageTokens(list["Token"]):
-    """Charge each parser append, including tokens that later rules merge."""
-
-    def __init__(self, budget: PageTokenBudget) -> None:
-        """Start an empty stream sharing the page budget."""
-        super().__init__()
-        self.budget = budget
-
-    def append(self, token: Token) -> None:
-        """Refuse the next token once the page's emission budget is exhausted."""
-        if self.budget.remaining == 0:
-            raise AssertionError(PAGE_TOKEN_LIMIT_FINDING)
-        self.budget.remaining -= 1
-        super().append(token)
-
-
-def bound_block_tokens(state: StateCore) -> None:
-    """Install the shared budget before the block rule can emit any tokens."""
-    state.tokens = PageTokens(PageTokenBudget())
-
-
-def bound_inline_tokens(state: StateCore) -> None:
-    """Install budgeted child lists before the inline rule fills them."""
-    # Block emission has already capped this walk at MAX_PAGE_TOKENS.
-    for token in state.tokens:
-        if token.type == "inline":
-            token.children = PageTokens(state.tokens.budget)
-
-
-def parse_page(text: str) -> list[Token]:
-    """Parse once with source and emitted-token limits."""
-    if markdown_it is None:
-        raise AssertionError(MISSING_MARKDOWN_IT)
-    page_size(text)
-    parser = markdown_it.MarkdownIt("commonmark").enable("table")
-    # markdown-it-py 4.2.0 passes these lists through rules_core/block.py:13
-    # and rules_core/inline.py:6-10. Both parser states emit via list.append.
-    parser.core.ruler.before("block", "bound_block_tokens", bound_block_tokens)
-    parser.core.ruler.before("inline", "bound_inline_tokens", bound_inline_tokens)
-    return parser.parse(text)
-
-
-def page_lines(text: str) -> list[str]:
-    """Split only CRLF, LF and lone CR, treating CRLF and lone CR as LF."""
-    return text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-
-
-def source_shape_problems(source: list[str]) -> list[str]:
-    """Allow the published page's exact character inventory plus LF after CR normalization."""
-    out = []
-    # markdown-it-py 4.2.0 rules_core/text_join.py:22-49 merges entity and escape tokens into text.
-    # The character cap bounds both the lines and their combined lengths.
-    for line, value in enumerate(source, 1):
-        for char in dict.fromkeys(value):
-            if char == "&":
-                out.append(ENTITY_FINDING.format(line=line))
-            elif char == "\\":
-                out.append(ESCAPE_FINDING.format(line=line))
-            elif char not in PAGE_CHARACTERS:
-                out.append(CHARACTER_FINDING.format(line=line, point=ord(char)))
-    return out
-
-
-def token_lines(tokens: list[Token]) -> Iterator[tuple[Token, int]]:
-    """Yield source lines from token maps, inheriting the opener's line when a map is absent."""
-    open_lines = [1]
-    # Block emission bounds both the walk and the opener stack by MAX_PAGE_TOKENS.
-    for token in tokens:
-        line = token.map[0] + 1 if token.map is not None else open_lines[-1]
-        if token.nesting > 0:
-            open_lines.append(line)
-        if token.nesting < 0:
-            open_lines.pop()
-        yield token, line
-
-
-def token_shape_problems(tokens: list[Token]) -> list[str]:
-    """Reject alternate HTML and unlisted token types using one finding per type and line."""
-    out = []
-    if not tokens or tokens[0].type != "html_block":
-        out.append(SPDX_FINDING.format(line=1))
-    # Combined block and child emission is bounded by MAX_PAGE_TOKENS.
-    for index, (token, line) in enumerate(token_lines(tokens)):
-        if token.type == "html_block" and (index != 0 or token.level != 0 or token.content != SPDX_BLOCK):
-            out.append(SPDX_FINDING.format(line=line))
-        if token.type not in BLOCK_TYPES:
-            out.append(BLOCK_TYPE_FINDING.format(line=line, kind=token.type))
-        for child in token.children or ():
-            if child.type == "html_inline":
-                out.append(HTML_INLINE_FINDING.format(line=line))
-            elif child.type not in INLINE_TYPES:
-                out.append(INLINE_TYPE_FINDING.format(line=line, kind=child.type))
-    return list(dict.fromkeys(out))
-
-
-def inline_text(token: Token, *, heading: bool = False) -> str:
-    """Keep heading text exact, or fold prose whitespace and discard inline code."""
-    text_types = {"text", "code_inline"} if heading else {"text"}
-    # Inline children are bounded by MAX_PAGE_TOKENS.
-    text = "".join(
-        "\n" if child.type == "softbreak" else child.content
-        for child in token.children or () if child.type in text_types or child.type == "softbreak"
-    )
-    return text if heading else flat(text)
-
-
-def page_blocks(tokens: list[Token]) -> tuple:
-    """Record top-level blocks to keep the page within shapes where markdown-it-py and cmark agree."""
-    blocks = []
-    # The parse guard bounds the token stream by MAX_PAGE_TOKENS.
-    for index, token in enumerate(tokens):
-        if token.level != 0 or token.nesting < 0:
-            continue
-        if token.type == "heading_open":
-            blocks.append(("heading", token.tag, inline_text(tokens[index + 1], heading=True)))
-        else:
-            blocks.append(token.type.removesuffix("_open"))
-    return tuple(blocks)
-
-
-def section_boundaries(tokens: list[Token]) -> list[int]:
-    """Return top-level H1 and H2 opening indices and the end sentinel."""
-    # The parse guard bounds the token stream by MAX_PAGE_TOKENS.
-    return [i for i, t in enumerate(tokens)
-            if t.level == 0 and t.type == "heading_open" and t.tag in {"h1", "h2"}] + [len(tokens)]
-
-
-def section(tokens: list[Token], boundaries: list[int], heading: str) -> tuple:
-    """Return the tokens under one H2 with the requested text, or a heading-count finding."""
-    title = heading.removeprefix("## ")
-    # There is at most one boundary per block token, plus the end sentinel.
-    spans = [(start + 3, end) for start, end in zip(boundaries, boundaries[1:])
-             if tokens[start].tag == "h2" and inline_text(tokens[start + 1], heading=True) == title]
-    if len(spans) != 1:
-        return None, [f"expected one section heading {heading!r}, found {len(spans)}"]
-    start, end = spans[0]
-    return tokens[start:end], []
-
-
-def token_blocks(tokens: list[Token], kind: str, level: int = 0) -> Iterator[tuple[Token, list[Token]]]:
-    """Yield matching sibling block openers and the tokens inside each block."""
-    # Both scans stay within MAX_PAGE_TOKENS. Matched sibling spans never overlap.
-    for start, token in enumerate(tokens):
-        if token.type == f"{kind}_open" and token.level == level:
-            end = next(i for i in range(start + 1, len(tokens))
-                       if tokens[i].type == f"{kind}_close" and tokens[i].level == level)
-            yield token, tokens[start + 1:end]
-
-
-def paragraph_tokens(tokens: list[Token], level: int = 0) -> list[Token]:
-    """Return the inline tokens of paragraphs at one block level."""
-    # At most MAX_PAGE_TOKENS paragraph openers.
-    return [body[0] for _, body in token_blocks(tokens, "paragraph", level)]
-
-
-def paragraphs(tokens: list[Token], level: int = 0) -> list[str]:
-    """Read paragraphs at one block level, folding soft breaks and excluding inline code."""
-    # At most MAX_PAGE_TOKENS paragraph tokens.
-    return [inline_text(token) for token in paragraph_tokens(tokens, level)]
-
-
-def named_paragraph(texts: list[str], prefix: str) -> str:
-    """Return one paragraph with the exact prefix, or empty text if absent or repeated."""
-    # The paragraph list is bounded by MAX_PAGE_TOKENS.
-    matches = [text for text in texts if text.startswith(prefix)]
-    return matches[0] if len(matches) == 1 else ""
-
-
-def contains_count_statement(text: str, statement: str) -> bool:
-    """Match the whole count statement with boundaries around its words."""
-    pattern = r".*?(?<![\w.+/-])(?<!/ )" + re.escape(statement) + r"(?![\w-]).*"
-    return re.fullmatch(pattern, text) is not None
-
-
-def first_unresolved_list(body: list[Token]) -> list[Token]:
-    """Return the tokens inside Unresolved's first top-level bullet list."""
-    return next(token_blocks(body, "bullet_list"), (None, []))[1]
-
-
-def unresolved_paragraphs(body: list[Token]) -> Iterator[Token]:
-    """Yield each direct paragraph of each direct item in the first Unresolved list."""
-    # At most MAX_PAGE_TOKENS list items and direct child paragraphs.
-    for _, item in token_blocks(first_unresolved_list(body), "list_item", level=1):
-        yield from paragraph_tokens(item, level=2)
-
-
-def table_cells(row: list[Token]) -> list[Token]:
-    """Return a parsed row's inline cell tokens in column order."""
-    # At most MAX_PAGE_TOKENS cell tokens.
-    return [token for token in row if token.type == "inline"]
-
-
-def table_header(table: list[Token]) -> tuple[str, ...]:
-    """Return a parsed table's raw column headings in source order."""
-    _, row = next(token_blocks(table, "tr", level=2))
-    # At most MAX_PAGE_TOKENS heading cells.
-    return tuple(cell.content for cell in table_cells(row))
-
-
-def heading_cells(heading: str) -> tuple[str, ...]:
-    """Split a committed heading into its column names."""
-    return tuple(heading[2:-2].split(" | "))
-
-
-def table_lookup(body: list[Token], source: list[str], name: str, heading: str) -> tuple:
-    """Find one parsed table, distinguishing an unparsed heading with a faulty delimiter."""
-    header = heading_cells(heading)
-    # The parse guard bounds both the table and paragraph walks by MAX_PAGE_TOKENS.
-    matches = [table for _, table in token_blocks(body, "table") if table_header(table) == header]
-    if len(matches) == 1:
-        return matches[0], []
-    if not matches:
-        for opener, _ in token_blocks(body, "paragraph"):
-            start = opener.map[0]
-            if source[start].strip() == heading:
-                return [], [TABLE_DELIMITER_FINDING.format(name=name, line=start + 1)]
-    return [], [f"{name} table: expected one heading {heading!r}, found {len(matches)}"]
-
-
-def table_source_width(line: str) -> int:
-    """Count source cells, ignoring optional outer pipes."""
-    columns = line.strip().split("|")
-    return len(columns) - (columns[0] == "") - (columns[-1] == "")
-
-
-def row_label(heading: str, cells: tuple[str, ...]) -> tuple:
-    """Return a row's presence key and its diagnostic label, even for malformed rows."""
-    first = cells[0]
-    if heading in (DECISION_HEADING, CLUSTER_HEADING, COUNT_HEADING):
-        first = first.strip("`")
-    if heading == CLUSTER_HEADING:
-        pair = first, cells[1].strip("`")
-        return pair, pair
-    if heading == COVERAGE_HEADING:
-        first = first.partition(" ")[0]
-    if heading == VERDICT_HEADING:
-        return first.partition(" (")[0], first
-    return first, first
-
-
-def table_rows(body: list[Token], source: list[str], name: str, heading: str, labels: set) -> tuple:
-    """Check all matching table rows, retaining repeats and labels on malformed rows."""
-    table, problems = table_lookup(body, source, name, heading)
-    if problems:
-        return [], problems
-    width = len(heading_cells(heading))
-    rows, out, seen = [], [], set()
-    # The parse guard bounds all row and cell walks by MAX_PAGE_TOKENS.
-    for opener, row in token_blocks(table, "tr", level=2):
-        if row[0].tag != "td":
-            continue
-        cell_tokens = table_cells(row)
-        cells = tuple(cell.content for cell in cell_tokens)
-        label, display = row_label(heading, cells)
-        # GFM pads short rows with empty cells and drops excess cells. Only the latter need source.
-        extra = table_source_width(source[opener.map[0]]) > width
-        if extra or not all(cells) or not valid_cells(heading, cells):
-            out.append(f"{name} table: malformed row for {display!r}")
-        elif label in labels:
-            rows.append((label, cell_tokens[2:] if heading == CLUSTER_HEADING else cell_tokens[1:]))
-        else:
-            out.append(f"{name} table: unexpected label {label!r}")
-        if label:
-            if label in seen:
-                out.append(f"{name} table: repeated label {label!r}")
-            seen.add(label)
-    # Expected labels come from the bounded receipts or the fixed audit tables.
-    out += [f"{name} table: missing label {label!r}" for label in sorted(labels - seen)]
-    return rows, out
-
-
-def descriptive_context(children: list[Token], index: int, contexts: list[tuple]) -> tuple | None:
-    """Identify a descriptive slot by the neighboring text, independent of the span's contents."""
-    before = children[index - 1].content if index else ""
-    if index >= 2 and children[index - 1].type == "softbreak":
-        before = children[index - 2].content + "\n"
-    after = children[index + 1].content if index + 1 < len(children) else ""
-    # At most nine committed contexts.
-    return next((entry for entry in contexts
-                 if (before.endswith(entry[0]) if entry[0] else index == 0) and after.startswith(entry[1])), None)
-
-
-def checked_code_spans(token: Token, scope: str) -> Iterator[Token]:
-    """Yield code spans in the checked field, leaving the descriptive slots outside it."""
-    children = token.children or []
-    contexts = list(PROSE_CODE_CONTEXTS.get(scope, ()))
-    # The child stream is bounded by MAX_PAGE_TOKENS.
-    for index, child in enumerate(children):
-        if child.type != "code_inline":
-            continue
-        context = descriptive_context(children, index, contexts)
-        if context is None:
-            yield child
-        else:
-            contexts.remove(context)
-
-
-def prose_code_problems(token: Token, line: int, field: str, scope: str) -> list[str]:
-    """Refuse code in checked prose except repository references in the coverage field."""
-    # The child stream is bounded by MAX_PAGE_TOKENS.
-    for child in checked_code_spans(token, scope):
-        if scope != COVERAGE_HEADING or not REPO_ID.fullmatch(child.content):
-            return [CODE_FINDING.format(line=line, field=field)]
-    return []
-
-
-def checked_prose_code(tokens: list[Token], prefixes: tuple[str, ...]) -> list[str]:
-    """Check all top-level paragraphs bound by a checked prose prefix."""
-    out = []
-    # Both scans stay within MAX_PAGE_TOKENS and each paragraph has at most two prefixes.
-    for token in paragraph_tokens(tokens):
-        prose = inline_text(token)
-        with_code = flat(inline_text(token, heading=True))
-        for prefix in prefixes:
-            if prose.startswith(prefix) or with_code.startswith(prefix):
-                out += prose_code_problems(token, token.map[0] + 1, prefix.rstrip(":"), prefix)
-    return out
-
-
-def unresolved_shape_problems(body: list[Token]) -> list[str]:
-    """Refuse nested lists and unexpected code inside direct Unresolved paragraphs."""
-    # The first list and its direct paragraphs are bounded by MAX_PAGE_TOKENS.
-    out = [NESTED_LIST_FINDING.format(line=token.map[0] + 1)
-           for token in first_unresolved_list(body) if token.type in {"bullet_list_open", "ordered_list_open"}]
-    for token in unresolved_paragraphs(body):
-        out += prose_code_problems(token, token.map[0] + 1, "an Unresolved item paragraph", UNRESOLVED_SECTION)
-    return out
-
-
-def row_code_problems(heading: str, cells: list[Token], line: int) -> list[str]:
-    """Check code only in fields used by the row comparisons."""
-    out = []
-    # Audited headers have at most six columns.
-    for index, (cell, pattern) in enumerate(zip(cells, ROW_FIELDS[heading])):
-        if index == 5 and heading in {DECISION_HEADING, CLUSTER_HEADING}:
-            continue
-        if index == 2 and heading == CLASS_HEADING and cells[0].content != "existing user implementation":
-            continue
-        field = f"table field {heading_cells(heading)[index]!r}"
-        if heading == COVERAGE_HEADING and index == 1:
-            out += prose_code_problems(cell, line, field, COVERAGE_HEADING)
-        else:
-            # Cell children are bounded by MAX_PAGE_TOKENS.
-            count = sum(child.type == "code_inline" for child in cell.children or ())
-            if count and (pattern not in CODE_FIELDS or len(cell.children) != 1):
-                out.append(CODE_FINDING.format(line=line, field=field))
-    return out
-
-
-def table_code_problems(body: list[Token], headings: tuple[str, ...]) -> list[str]:
-    """Check parsed header cells and the body cells of bound tables."""
-    # Each audited section selects at most three table headings.
-    choices = {heading_cells(heading): heading for heading in headings}
-    out = []
-    # The parse guard bounds all table, row and cell walks by MAX_PAGE_TOKENS.
-    for _, table in token_blocks(body, "table"):
-        heading = choices.get(table_header(table))
-        for opener, row in token_blocks(table, "tr", level=2):
-            line = opener.map[0] + 1
-            cells = table_cells(row)
-            if row[0].type == "th_open":
-                for cell in cells:
-                    out += prose_code_problems(cell, line, "a table heading cell", "")
-            elif heading is not None:
-                out += row_code_problems(heading, cells, line)
-    return out
-
-
-def scoped_shape_problems(tokens: list[Token], lead: list[Token], bodies: dict) -> list[str]:
-    """Check code and nesting in the page elements selected by the content checks."""
-    out = []
-    # The heading walk is bounded by MAX_PAGE_TOKENS.
-    for opener, inner in token_blocks(tokens, "heading"):
-        out += prose_code_problems(inner[0], opener.map[0] + 1, "a heading", "")
-    out += checked_prose_code(lead, ("Status:", SHORT_ANSWER))
-    out += checked_prose_code(bodies[CANDIDATES_SECTION] or [], (SUMMARY_PREFIX,))
-    out += checked_prose_code(bodies[COVERAGE_SECTION] or [], (UNCOVERED_PREFIX,))
-    out += checked_prose_code(bodies[INCUMBENTS_SECTION] or [], (SNAPSHOT_PREFIX,))
-    out += unresolved_shape_problems(bodies[UNRESOLVED_SECTION] or [])
-    # Five sections have audited tables.
-    for section_name, headings in AUDITED_TABLES.items():
-        out += table_code_problems(bodies[section_name] or [], headings)
-    return list(dict.fromkeys(out))
-
-
-def valid_cells(heading: str, cells: tuple[str, ...]) -> bool:
-    """Check each constrained field against its whole-cell pattern."""
-    # Each table has at most six fields.
-    return all(pattern is None or pattern.fullmatch(cell)
-               for pattern, cell in zip(ROW_FIELDS[heading], cells))
-
-
-def decision_problems(body: list[Token], source: list[str], recs: dict) -> list:
-    """Check the Decisions repository rows against the receipts, with full commits and licences."""
+def slot_name(*parts: str) -> str:
+    """Map a data key to its template slot name, the same way every time.
+
+    Each part is lower-cased, every character outside a-z and 0-9 becomes an underscore, and the parts
+    are joined by one underscore. The first part names the kind of value and starts with a letter, so
+    the result matches [a-z][a-z0-9_]*. Two keys can map to one name; collect_slots refuses that.
+    """
+    return "_".join(re.sub(r"[^a-z0-9]", "_", part.lower()) for part in parts)
+
+
+def decision_slots(recs: dict) -> list:
+    """Slots for the Decisions table: commit, modules, decision and licence of each published receipt."""
+    pairs = []
     # The receipt loader bounds recs by MAX_RECEIPTS.
-    want = {
-        r["repo"]: (r["commit"], ", ".join(r["module_ids"]) or "none", r["decision"], licence(r))
-        for r in recs.values()
-    }
-    rows, out = table_rows(body, source, "decision", DECISION_HEADING, set(want))
-    # The parse guard bounds rows by MAX_PAGE_TOKENS.
-    for repo, cells in rows:
-        commit, modules, decision, licence_id, _ = (cell.content for cell in cells)
-        values = (commit.strip("`"), modules, decision, licence_id)
-        if values != want[repo]:
-            out.append(f"decision row differs: {repo} {values} != {want[repo]}")
-    return out
+    for rec in list(recs.values())[:MAX_RECEIPTS]:
+        ids = rec.get("module_ids")
+        modules = ", ".join(map(str, ids[:MAX_LIST])) if isinstance(ids, list) else ""
+        cells = (("commit", rec.get("commit")), ("modules", modules or "none"),
+                 ("decision", rec.get("decision")), ("licence", licence(rec)))
+        # Four cells per receipt.
+        pairs += [(("decision", str(rec.get("repo")), field), str(value)) for field, value in cells]
+    return pairs
 
 
-def expected_clusters(recs: dict) -> list:
-    """Return each cluster label pair and its expected counts and issue numbers from the receipts."""
-    # Two incumbents, each bounded by MAX_LIST clusters.
-    return [((label, c["cluster"]), (c.get("count"), c.get("open_count"), tuple(numbers_of(c))))
-            for label, stem in INCUMBENTS.items() for c in clusters_of(recs.get(stem, {}))]
+def count_slots(recs: dict) -> list:
+    """Slots for the count of published receipts under each decision."""
+    counts = collections.Counter(rec.get("decision") for rec in recs.values())
+    # DECISIONS has five members.
+    return [(("count", decision), str(counts[decision])) for decision in sorted(DECISIONS)]
 
 
-def cluster_row_problems(body: list[Token], source: list[str], recs: dict) -> list:
-    """Check the Incumbent acceptance targets rows and flag duplicate receipt clusters."""
-    expected = expected_clusters(recs)
-    want = dict(expected)
-    rows, out = table_rows(body, source, "incumbent cluster", CLUSTER_HEADING, set(want))
-    # Rows are bounded by MAX_PAGE_TOKENS and each number field by MAX_PAGE_CHARS.
-    for (incumbent, cluster), cells in rows:
-        count, opened, numbers, _ = (cell.content for cell in cells)
-        nums = tuple(int(field.strip()) for field in numbers.split(","))
-        if (int(count), int(opened), nums) != want[incumbent, cluster]:
-            out.append(f"incumbent cluster row differs from receipt: {incumbent} {cluster}")
-    if len(expected) != len(want):
-        out.append("the receipts name an incumbent cluster twice")
-    return out
-
-
-def coverage_problems(body: list[Token], source: list[str], recs: dict, modules: set) -> list:
-    """Check Module coverage's table and uncovered paragraph against the fleet receipts."""
-    want = collections.defaultdict(set)
+def coverage_slots(recs: dict, modules: set) -> list:
+    """Slots for Module coverage: the backticked fleet repository of each (module, repository) pair
+    and the modules no fleet receipt names."""
+    pairs, covered = [], set()
     # At most MAX_RECEIPTS receipts and MAX_LIST module ids per receipt.
     for stem, rec in recs.items():
-        if not stem.startswith("incumbent-"):
-            for module in (rec.get("module_ids") or [])[:MAX_LIST]:
-                want[module].add(rec.get("repo"))
-    rows, out = table_rows(body, source, "module coverage", COVERAGE_HEADING, set(want))
-    # At most MAX_PAGE_TOKENS rows and MAX_PAGE_CHARS characters per cell.
-    for module, (cell,) in rows:
-        refs = {child.content for child in checked_code_spans(cell, COVERAGE_HEADING)}
-        if want[module] != refs:
-            out.append(f"module coverage row differs: {module}")
-    gaps = ", ".join(sorted(modules - set(want)))
-    if named_paragraph(paragraphs(body), UNCOVERED_PREFIX) != f"{UNCOVERED_PREFIX} {gaps}.":
-        out.append(f"uncovered module list is not: {gaps}")
+        if stem.startswith("incumbent-") or not isinstance(rec.get("module_ids"), list):
+            continue
+        for module in map(str, rec["module_ids"][:MAX_LIST]):
+            pairs.append((("coverage", module, str(rec.get("repo"))), f"`{rec.get('repo')}`"))
+            covered.add(module)
+    return pairs + [(("uncovered", "modules"), ", ".join(sorted(modules - covered)))]
+
+
+def cluster_slots(recs: dict) -> list:
+    """Slots for each incumbent cluster row: its count, open count and issue numbers."""
+    pairs = []
+    # Two incumbents, each bounded by MAX_LIST clusters.
+    for stem in INCUMBENTS.values():
+        for c in clusters_of(recs.get(stem, {})):
+            key = ("cluster", stem, str(c["cluster"]))
+            numbers = ", ".join(map(str, numbers_of(c)[:MAX_LIST]))
+            pairs += [(key + ("count",), str(c.get("count"))), (key + ("open",), str(c.get("open_count"))),
+                      (key + ("issues",), numbers)]
+    return pairs
+
+
+def screening_slots() -> list:
+    """Slots for the organisation, verdict and held-back tables, from the audited constants."""
+    pairs = []
+    # The audited tables have fixed labels and count tuples.
+    for org, counts in SCREENED_ORGS.items():
+        pairs += [(("org", org, side), str(n)) for side, n in zip(("public", "private"), counts)]
+    for side, index in (("public", 0), ("private", 1)):
+        pairs.append((("org", "total", side), str(sum(v[index] for v in SCREENED_ORGS.values()))))
+    for verdict, counts in SCREENING_VERDICTS.items():
+        pairs += [(("verdict", verdict, side), str(n)) for side, n in zip(("public", "private"), counts)]
+    for visibility, counts in HELD_BACK.items():
+        pairs += [(("held", visibility, column), str(n)) for column, n in zip(HELD_COLUMNS, counts)]
+    return pairs
+
+
+def sentence_slots(recs: dict) -> list:
+    """Slots for the counting sentences of How candidates were found, spelled with word()."""
+    held = TOTAL_RECEIPTS - len(recs)
+    public, private = sum(HELD_BACK["public"]), sum(HELD_BACK["private"])
+    return [
+        (("sentence", "candidates"), word(TOTAL_RECEIPTS).capitalize()),
+        (("sentence", "fleet"), word(TOTAL_RECEIPTS - len(INCUMBENTS))),
+        (("sentence", "published"), word(len(recs)).capitalize()),
+        (("sentence", "held", "back"), word(held)),
+        (("sentence", "held", "public"), word(public)),
+        (("sentence", "held", "private"), word(private)),
+    ]
+
+
+def class_slots() -> list:
+    """Slots for each comparison class status, the class counts in Short answer and in Unresolved, and
+    the unknown-repository counts in the Comparison classes paragraph and its first table row."""
+    count = collections.Counter(CLASS_STATUS.values())
+    done, part, none = count["compared"], count["partial"], count["not compared"]
+    partial = f"{word(part)} {'is' if part == 1 else 'are'} partial"
+    public, private = SCREENING_VERDICTS.get("unknown", (0, 0))
+    pairs = [(("status", name), status) for name, status in CLASS_STATUS.items()]
+    return pairs + [
+        (("short", "compared"), "None" if done == 0 else word(done).capitalize()),
+        (("short", "total"), word(len(CLASS_STATUS))),
+        (("short", "verb"), "is" if done < 2 else "are"),
+        (("short", "partial"), partial),
+        (("unresolved", "none"), word(none).capitalize()),
+        (("unresolved", "noun"), "class is" if none == 1 else "classes are"),
+        (("unresolved", "partial"), partial),
+        (("unknown", "paragraph", "public"), str(public)), (("unknown", "paragraph", "private"), str(private)),
+        (("unknown", "row", "public"), str(public)), (("unknown", "row", "private"), str(private)),
+    ]
+
+
+def snapshot_slots(snaps: dict) -> list:
+    """Slots for the issue total of each snapshot: the rows that have the four-field shape."""
+    # Two snapshots, each bounded by MAX_SNAPSHOT_LINES.
+    return [(("snapshot", "issues", stem),
+             str(sum(1 for line in snaps.get(stem, [])[1:MAX_SNAPSHOT_LINES] if SNAPSHOT_ROW.fullmatch(line))))
+            for stem in INCUMBENTS.values()]
+
+
+def slot_pairs(recs: dict, modules: set, snaps: dict) -> list:
+    """Return [(data key, text)] for every compared value on the page. Keys are tuples of strings;
+    two keys can share a slot name."""
+    return (decision_slots(recs) + count_slots(recs) + coverage_slots(recs, modules) + cluster_slots(recs)
+            + screening_slots() + sentence_slots(recs) + class_slots() + snapshot_slots(snaps))
+
+
+def collect_slots(pairs: list) -> tuple:
+    """Return ({slot name: text}, findings). Two data keys with one slot name give a finding, and the
+    first key keeps the name; nothing is overwritten."""
+    slots, owners, out = {}, {}, []
+    # The pair list is bounded by the receipts, snapshots and fixed tables.
+    for key, text in pairs:
+        name = slot_name(*key)
+        if name in slots:
+            out.append(f"slot name collision: {name} from {owners[name]!r} and {key!r}")
+        else:
+            slots[name], owners[name] = text, key
+    return slots, out
+
+
+def expected_slots(recs: dict, modules: set, snaps: dict) -> dict:
+    """Return {slot name: text} for every compared value, or raise ValueError naming each slot name
+    collision."""
+    slots, problems = collect_slots(slot_pairs(recs, modules, snaps))
+    if problems:
+        raise ValueError("; ".join(problems))
+    return slots
+
+
+def slot_uses(template_text: str) -> list:
+    """Return the name of every named or braced placeholder in order, repeats included."""
+    found = (hit.group("named") or hit.group("braced") for hit in string.Template.pattern.finditer(template_text))
+    return [name for name in found if name is not None]
+
+
+def template_problems(template_text: str, slots: dict) -> list:
+    """Problems with the template itself: an invalid placeholder, or slot names that differ from the
+    data, or a slot written more than once. An invalid placeholder is the only finding when present."""
+    template = string.Template(template_text)
+    if not template.is_valid():
+        return [INVALID_FINDING]
+    names = set(template.get_identifiers())
+    out = [f"template slot without data: {name}" for name in sorted(names - set(slots))]
+    out += [f"data without a template slot: {name}" for name in sorted(set(slots) - names)]
+    uses = collections.Counter(slot_uses(template_text))
+    return out + [f"template slot used more than once: {name}" for name in sorted(uses) if uses[name] > 1]
+
+
+def render_template(template_text: str, slots: dict) -> str:
+    """Fill the template. A name without data raises KeyError and an invalid placeholder ValueError."""
+    return string.Template(template_text).substitute(slots)
+
+
+def decode_text(raw: bytes, finding: str) -> tuple:
+    """Return (text, []) for strict UTF-8 bytes, or ("", [finding]) when they are not valid UTF-8."""
+    try:
+        return raw.decode("utf-8"), []
+    except UnicodeDecodeError:
+        return "", [finding]
+
+
+def read_bounded(path: pathlib.Path) -> bytes:
+    """Read at most MAX_PAGE_BYTES + 1 bytes, so a longer file shows as exactly one byte over the bound."""
+    with path.open("rb") as handle:
+        return handle.read(MAX_PAGE_BYTES + 1)
+
+
+def first_difference(page: bytes, rendered: bytes) -> int:
+    """Return the 1-based number of the first line, ended by LF only, where two byte strings differ.
+    When one is a prefix of the other, return the first line past the shorter one."""
+    page_lines, rendered_lines = io.BytesIO(page).readlines(), io.BytesIO(rendered).readlines()
+    # Both inputs are bounded by MAX_PAGE_BYTES or the rendered template.
+    for number, (a, b) in enumerate(zip(page_lines, rendered_lines), start=1):
+        if a != b:
+            return number
+    return min(len(page_lines), len(rendered_lines)) + 1
+
+
+def page_problems(page: bytes, template_text: str, slots: dict) -> list:
+    """Check the page bytes against the template rendered from the slots, byte for byte.
+
+    Stops at the first failing stage: a page over MAX_PAGE_BYTES, then a page that is not strict UTF-8,
+    then template and slot problems, then the first differing line (the render runs only when the
+    template and the slots agree). The never-publish scan runs on the decoded page text after every
+    stage that reaches it. Callers hold the template to the same size and encoding bounds through
+    file_problems, which reads bytes.
+    """
+    if len(page) > MAX_PAGE_BYTES:
+        return [PAGE_SIZE_FINDING]
+    text, out = decode_text(page, PAGE_UTF8_FINDING)
+    if out:
+        return out
+    out = template_problems(template_text, slots)
+    if not out:
+        rendered = render_template(template_text, slots).encode("utf-8")
+        if rendered != page:
+            out.append(DIFFER_FINDING.format(line=first_difference(page, rendered)))
+    hit = NEVER_PUBLISH.fullmatch(text)
+    if hit:
+        out.append(f"never-publish value of length {len(hit.group(1))} in the page")
     return out
 
 
-def count_table(body: list[Token] | None, source: list[str], name: str, heading: str, want: dict) -> tuple:
-    """Check each count row against its label before returning counts and findings."""
-    if body is None:
-        return {}, []
-    rows, out = table_rows(body, source, name, heading, set(want))
-    # The parse guard bounds rows by MAX_PAGE_TOKENS.
-    counts_by_row = [(label, tuple(int(cell.content) for cell in cells)) for label, cells in rows]
-    out += [f"{name} table: {label!r} counts {counts} differ from {want[label]}"
-            for label, counts in counts_by_row if counts != want[label]]
-    return dict(counts_by_row), out
+def file_problems(page: bytes, template: bytes, slots: dict) -> list:
+    """Check the page and template file bytes, each as read by read_bounded: the template size and
+    UTF-8 findings come first and end the check, then page_problems."""
+    if len(template) > MAX_PAGE_BYTES:
+        return [TEMPLATE_SIZE_FINDING]
+    text, out = decode_text(template, TEMPLATE_UTF8_FINDING)
+    return out or page_problems(page, text, slots)
 
 
-def count_problems(candidates: list[Token] | None, decisions: list[Token] | None,
-                   source: list[str], recs: dict) -> tuple:
-    """Check count tables in their sections and held-back prose in the receipt-summary paragraph."""
-    # The screening tables have fixed labels and count pairs.
+def class_status_problems(template_text: str) -> list:
+    """CLASS_STATUS holds exactly the classes of REUSE_FIRST_CLASSES with known statuses, a status other
+    than compared needs STATUS_PARTIAL in the template, and the existing user implementation is not
+    compared while the screening left repositories unknown."""
+    out = []
+    classes = {c for cs in REUSE_FIRST_CLASSES.values() for c in cs}
+    if set(CLASS_STATUS) != classes:
+        out.append(f"CLASS_STATUS classes differ from REUSE_FIRST_CLASSES: missing "
+                   f"{sorted(classes - set(CLASS_STATUS))}, extra {sorted(set(CLASS_STATUS) - classes)}")
+    # CLASS_STATUS is a fixed table of seven classes.
+    out += [f"class {name!r} has the unknown status {status!r}"
+            for name, status in CLASS_STATUS.items() if status not in STATUSES]
+    if any(status != "compared" for status in CLASS_STATUS.values()) and STATUS_PARTIAL not in template_text:
+        out.append(f"the template does not state: {STATUS_PARTIAL}")
+    if sum(SCREENING_VERDICTS.get("unknown", (0, 0))) and CLASS_STATUS.get("existing user implementation") == "compared":
+        out.append("existing user implementation is compared while the screening left repositories unknown")
+    return out
+
+
+def constant_problems(recs: dict, template_text: str) -> list:
+    """Consistency of the audited constants: verdict sums equal the organisation totals, held-back counts
+    add up to TOTAL_RECEIPTS minus the published receipts, then the class_status_problems checks."""
+    out = []
     total = tuple(sum(v[i] for v in SCREENED_ORGS.values()) for i in (0, 1))
-    _, out = count_table(candidates, source, "organisation", ORG_HEADING, {**SCREENED_ORGS, "Total": total})
-    verdicts, problems = count_table(candidates, source, "screening verdict", VERDICT_HEADING, SCREENING_VERDICTS)
-    out += problems
-    _, problems = count_table(decisions, source, "held-back", HELD_HEADING, HELD_BACK)
-    out += problems
     if tuple(sum(v[i] for v in SCREENING_VERDICTS.values()) for i in (0, 1)) != total:
         out.append("screening verdicts do not add up to the organisation totals")
     if sum(map(sum, HELD_BACK.values())) != TOTAL_RECEIPTS - len(recs):
         out.append(f"held-back counts do not add up to {TOTAL_RECEIPTS} minus {len(recs)} published")
-    public, private = map(sum, (HELD_BACK["public"], HELD_BACK["private"]))
-    stated = f"{word(public)} cover public repositories and {word(private)} cover private ones"
-    if candidates is not None:
-        summary = named_paragraph(paragraphs(candidates), SUMMARY_PREFIX)
-        if not contains_count_statement(summary, stated):
-            out.append(f"the How candidates were found section does not state: {stated}")
-    # Published receipt and decision counts are bounded by MAX_RECEIPTS and DECISIONS.
-    counts = collections.Counter(r.get("decision") for r in recs.values())
-    _, problems = count_table(decisions, source, "published decision", COUNT_HEADING,
-                              {decision: (counts[decision],) for decision in DECISIONS})
-    return out + problems, verdicts.get("unknown", (0, 0))
+    return out + class_status_problems(template_text)
 
 
 def reuse_first_problems(reuse_first: str) -> list:
     """The Compare alternatives items are exactly the keys of REUSE_FIRST_CLASSES."""
     # The file check bounds this scan and the length of the split item list.
-    if len(reuse_first) > MAX_PAGE_CHARS:
-        return [f"REUSE-FIRST text exceeds {MAX_PAGE_CHARS} characters"]
+    if len(reuse_first) > MAX_PAGE_BYTES:
+        return [f"REUSE-FIRST text exceeds {MAX_PAGE_BYTES} characters"]
     matches = [hit.group(1) for line in reuse_first.splitlines() if (hit := COMPARE_LINE.fullmatch(line))]
     items = matches[0].split("; ") if len(matches) == 1 else []
     if len(items) != len(set(items)) or set(items) != set(REUSE_FIRST_CLASSES):
         return [f"REUSE-FIRST comparison items {items} differ from REUSE_FIRST_CLASSES; update it and the page"]
     return []
 
-
-def class_sentence_problems(lead: list[str], unresolved: list[Token] | None, got: dict) -> list:
-    """Check class counts in the lead's Short answer paragraph and Unresolved's first bullet list."""
-    count = collections.Counter(got.values())
-    done, part, none = count["compared"], count["partial"], count["not compared"]
-    compared = "None" if done == 0 else word(done).capitalize()
-    partial = f"{word(part)} {'is' if part == 1 else 'are'} partial"
-    short_answer = (
-        f"{compared} of the {word(len(got))} comparison classes in REUSE-FIRST {'is' if done < 2 else 'are'} "
-        f"fully compared; {partial}"
-    )
-    pending = (f"{word(none).capitalize()} comparison {'class is' if none == 1 else 'classes are'} not compared "
-               f"and {partial}")
-    out = []
-    if not contains_count_statement(named_paragraph(lead, SHORT_ANSWER), short_answer):
-        out.append(f"the lead does not state: {short_answer}")
-    # The first list's direct paragraphs are bounded by MAX_PAGE_TOKENS.
-    if unresolved is not None and not any(
-        contains_count_statement(inline_text(token), pending) for token in unresolved_paragraphs(unresolved)
-    ):
-        out.append(f"the Unresolved list does not state: {pending}")
-    return out
-
-
-def comparison_problems(body: list[Token] | None, source_lines: list[str], lead: list[str],
-                        unresolved: list[Token] | None, reuse_first: str, unknown: tuple) -> list:
-    """Check the REUSE-FIRST items, Comparison classes rows and lead and Unresolved prose."""
-    out = reuse_first_problems(reuse_first)
-    if body is None:
-        return out
-    # Class labels are fixed, and the parse guard bounds rows by MAX_PAGE_TOKENS.
-    labels = {c for cs in REUSE_FIRST_CLASSES.values() for c in cs}
-    rows, problems = table_rows(body, source_lines, "comparison classes", CLASS_HEADING, labels)
-    out += problems
-    got = {label: status.content for label, (status, _) in rows}
-    if any(status != "compared" for status in got.values()) and lead.count(STATUS_PARTIAL) != 1:
-        out.append(f"the lead does not state in its own paragraph: {STATUS_PARTIAL}")
-    public, private = unknown
-    if public + private:
-        existing_user = "existing user implementation"
-        if got.get(existing_user) == "compared":
-            out.append("existing user implementation is compared while the screening left repositories unknown")
-        stated = f"{public} public and {private} private repositories stay unknown at screening"
-        if any(not contains_count_statement(inline_text(source), stated)
-               for label, (_, source) in rows if label == existing_user):
-            out.append(f"the existing user implementation row does not state: {stated}")
-    if len(got) == len(labels):
-        out += class_sentence_problems(lead, unresolved, got)
-    return out
-
-
-def snapshot_totals(text: str) -> dict:
-    """Return the two whole issue totals from the selected snapshot paragraph."""
-    hit = SNAPSHOT_TOTALS.fullmatch(text)
-    if hit is None or text.count("The snapshots hold all ") != 1:
-        return {}
-    return dict(zip(INCUMBENTS.values(), map(int, hit.groups())))
-
-
-def snapshot_page_problems(body: list[Token] | None, snaps: dict) -> list:
-    """Check snapshot shape and compare counts against the issue snapshot paragraph."""
-    out = []
-    totals = {}
-    if body is not None:
-        totals = snapshot_totals(named_paragraph(paragraphs(body), SNAPSHOT_PREFIX))
-    if body is not None and not totals:
-        out.append("the Incumbent acceptance targets section does not state: one issue total for each incumbent snapshot")
-    # There are two incumbent snapshots.
-    for stem, lines in snaps.items():
-        out += [f"{stem}: {p}" for p in snapshot_shape_problems(lines, totals.get(stem), SNAPSHOT_BLANKS.get(stem))]
-    return out
-
-
-def doc_problems(text: str, recs: dict, modules: set, snaps: dict, reuse_first: str) -> list:
-    """Check the grammar first, returning only allow-list findings if it fails.
-
-    Check source, then token types and HTML, then scoped shapes. Return the
-    findings at the first failing stage. Read the audit evidence only after
-    all three stages pass.
-    """
-    page_size(text)
-    source = page_lines(text)
-    if problems := source_shape_problems(source):
-        return problems
-    tokens = parse_page(text)
-    if problems := token_shape_problems(tokens):
-        return problems
-    boundaries = section_boundaries(tokens)
-    # The page title is H1. The next H1 or H2 closes the lead below that title.
-    first = boundaries[0]
-    lead_tokens = []
-    if first < len(tokens) and tokens[first].tag == "h1":
-        lead_tokens = tokens[first:boundaries[1]]
-    bodies, section_findings = {}, []
-    # Only the six audited sections are needed.
-    for heading in (DECISIONS_SECTION, INCUMBENTS_SECTION, COVERAGE_SECTION,
-                    CANDIDATES_SECTION, CLASSES_SECTION, UNRESOLVED_SECTION):
-        bodies[heading], problems = section(tokens, boundaries, heading)
-        section_findings += problems
-    if problems := scoped_shape_problems(tokens, lead_tokens, bodies):
-        return problems
-    out = [] if page_blocks(tokens) == PAGE_BLOCKS else [BLOCK_LIST_FINDING]
-    out += section_findings
-    lead = paragraphs(lead_tokens)
-    decisions, incumbents, coverage = (bodies[h] for h in (DECISIONS_SECTION, INCUMBENTS_SECTION, COVERAGE_SECTION))
-    if decisions is not None:
-        out += decision_problems(decisions, source, recs)
-    if incumbents is not None:
-        out += cluster_row_problems(incumbents, source, recs)
-    if coverage is not None:
-        out += coverage_problems(coverage, source, recs, modules)
-    counts, unknown = count_problems(bodies[CANDIDATES_SECTION], decisions, source, recs)
-    out += counts
-    out += comparison_problems(bodies[CLASSES_SECTION], source, lead, bodies[UNRESOLVED_SECTION], reuse_first, unknown)
-    out += snapshot_page_problems(incumbents, snaps)
-    hit = NEVER_PUBLISH.fullmatch(text)
-    if hit:
-        out.append(f"never-publish value of length {len(hit.group(1))} in the page")
-    return out
 
 
 def duplicate_first_cluster(rec: dict) -> None:
@@ -1123,19 +660,22 @@ def replaced(text: str, *pairs: tuple) -> str:
         text = text.replace(old, new, 1)
     return text
 
-
 class ReceiptTests(unittest.TestCase):
     """The published receipts, their issue snapshots and the summary page."""
 
     @classmethod
     def setUpClass(cls) -> None:
-        """Load the template, module ids, receipts, snapshots, test logs, page and REUSE-FIRST once."""
+        """Load the receipt template, module ids, receipts, snapshots, test logs, page, page template, slots
+        and REUSE-FIRST once."""
         cls.template = load_json(TEMPLATE)
         cls.modules = {m["id"] for m in load_json(MODULES)}
         cls.recs = receipts()
         cls.snaps = {stem: read_snapshot(stem) for stem in INCUMBENTS.values()}
         cls.logs = run_logs()
-        cls.text = DOC.read_text(encoding="utf-8")
+        cls.page_raw = read_bounded(DOC)
+        cls.template_raw = read_bounded(DOC_TEMPLATE)
+        cls.template_text = cls.template_raw.decode("utf-8")
+        cls.slots = expected_slots(cls.recs, cls.modules, cls.snaps)
         cls.reuse_first = REUSE_FIRST.read_text(encoding="utf-8")
 
     def problems(self, rec: dict, stem: str = "plurano__cistula", logs: dict | None = None) -> list:
@@ -1143,32 +683,6 @@ class ReceiptTests(unittest.TestCase):
         out = receipt_problems(rec, stem, self.template, self.modules, self.logs if logs is None else logs)
         return out + (snapshot_problems(rec, self.snaps[stem]) if stem in self.snaps else [])
 
-    def page(self, text: str, recs: dict | None = None, snaps: dict | None = None,
-             reuse_first: str | None = None) -> list:
-        """Check page text against the receipts, snapshots and REUSE-FIRST (the published ones by default)."""
-        return doc_problems(text, self.recs if recs is None else recs, self.modules,
-                            self.snaps if snaps is None else snaps,
-                            self.reuse_first if reuse_first is None else reuse_first)
-
-    def page_line(self, prefix: str) -> str:
-        """Return the published page line starting with a plant's prefix."""
-        lines = page_lines(self.text)
-        # The published page is bounded by MAX_PAGE_CHARS.
-        return next(lines[i] for i in range(len(lines)) if lines[i].startswith(prefix))
-
-    def moved_to_page_end(self, fragment: str) -> str:
-        """Remove a fragment from its published location and append it as a new paragraph."""
-        return replaced(self.text, (fragment, "")) + "\n" + fragment.rstrip() + "\n"
-
-    def table_text(self, heading: str) -> str:
-        """Return the published Markdown for a table plant."""
-        return heading + self.text.partition(heading)[2].partition("\n\n")[0]
-
-    def moved_table(self, heading: str) -> str:
-        """Move a complete published table into Licence decisions."""
-        table = self.table_text(heading) + "\n\n"
-        licence_start = "## Licence decisions\n\n"
-        return replaced(self.text, (table, ""), (licence_start, licence_start + table))
 
     def test_every_receipt_passes(self) -> None:
         """Every published receipt has no problems."""
@@ -1187,518 +701,6 @@ class ReceiptTests(unittest.TestCase):
             "published receipts differ from the expected set: missing [], extra ['plurano__other']",
         ])
 
-    def test_page_matches_receipts(self) -> None:
-        """The published page passes the receipt, snapshot, screening count and REUSE-FIRST checks."""
-        self.assertEqual(self.page(self.text), [])
-
-    def test_spdx_closer_cannot_carry_html(self) -> None:
-        """Variant v1 appends HTML to the closing line of the SPDX block."""
-        text = replaced(self.text, ("-->\n", "--><h2>Decisions</h2>\n"))
-        self.assertEqual(self.page(text), ["line 1: expected exactly one initial html_block with the SPDX comment"])
-
-    def test_spdx_block_is_unique_initial_and_exact(self) -> None:
-        """The exact SPDX block passes once, and a missing, repeated or relocated block fails."""
-        self.assertEqual(self.page(self.text), [])
-        self.assertEqual(self.page(self.text.removeprefix(SPDX_BLOCK)),
-                         ["line 1: expected exactly one initial html_block with the SPDX comment"])
-        self.assertEqual(self.page(self.text + "\n" + SPDX_BLOCK),
-                         ["line 273: expected exactly one initial html_block with the SPDX comment"])
-        relocated = "A paragraph.\n\n" + self.text
-        self.assertEqual(self.page(relocated), [
-            "line 1: expected exactly one initial html_block with the SPDX comment",
-            "line 3: expected exactly one initial html_block with the SPDX comment",
-        ])
-
-    def test_held_back_count_cannot_cross_inline_code(self) -> None:
-        """Variant v2 splits three with a code span in the held-back summary."""
-        text = replaced(self.text, ("three cover public", "th`X`ree cover public"))
-        self.assertEqual(self.page(text), ["line 112: code_inline is not allowed in Fourteen candidates received a receipt"])
-
-    def test_held_back_count_cannot_use_inline_html(self) -> None:
-        """Variant v2b wraps the held-back count statement in inline HTML."""
-        stated = "three cover public repositories and four cover\nprivate ones"
-        text = replaced(self.text, (stated, f"<code>{stated}</code>"))
-        self.assertEqual(self.page(text), ["line 112: html_inline is not allowed"])
-
-    def test_unresolved_first_list_cannot_contain_nested_list(self) -> None:
-        """Variant v3 splits a count statement around a nested bullet and a paragraph break."""
-        text = replaced(self.text, ("not compared and two", "not compared\n\n  - Extra detail.\n\n  and two"))
-        self.assertEqual(self.page(text), ["line 259: nested list in the first Unresolved list is not allowed"])
-
-    def test_unresolved_statement_must_fit_one_direct_paragraph(self) -> None:
-        """Separate paragraphs cannot supply halves, but either paragraph can state the whole count."""
-        before = "Five comparison classes are not compared"
-        after = "and two are partial"
-        split = replaced(self.text, (f"{before} {after}", f"{before}\n\n  {after}"))
-        self.assertEqual(self.page(split), [f"the Unresolved list does not state: {before} {after}"])
-        whole = replaced(self.text, (before, f"Current status.\n\n  {before}"))
-        self.assertEqual(self.page(whole), [])
-
-    def test_organisation_header_cannot_use_an_entity(self) -> None:
-        """Variant v4 replaces the last letter in the Public column with a numeric entity."""
-        text = replaced(self.text, (ORG_HEADING, ORG_HEADING.replace("Public", "Publi&#99;")))
-        self.assertEqual(self.page(text), ["line 98: entity introducer '&' is not allowed"])
-
-    def test_checked_code_fields_and_unchecked_descriptions(self) -> None:
-        """Code is refused in checked plain fields and allowed in unchecked descriptions."""
-        cases = (
-            (("| M18 | unknown |", "| `M18` | unknown |"), "line 122: code_inline is not allowed in table field 'Modules'"),
-            (("| M18 lab |", "| M18 lab | `X`"), "line 174: code_inline is not allowed in table field 'Reference in a published receipt'"),
-            ((ORG_HEADING, ORG_HEADING.replace("Public", "`Public`")), "line 98: code_inline is not allowed in a table heading cell"),
-            ((STATUS_PARTIAL, STATUS_PARTIAL.replace("partial", "`partial`")), "line 15: code_inline is not allowed in Status"),
-            ((STATUS_PARTIAL, f"`{STATUS_PARTIAL}`"), "line 15: code_inline is not allowed in Status"),
-        )
-        # Five field violations.
-        for pair, finding in cases:
-            with self.subTest(field=pair):
-                self.assertEqual(self.page(replaced(self.text, pair)), [finding])
-        text = replaced(self.text, ("Standard-library Python helpers", "Standard-library `Python` helpers"))
-        self.assertEqual(self.page(text), [])
-        text = replaced(self.text, ("`vidiko/alveus` has no framework code yet.", "`another/project` has no framework code yet."),
-                        ("(`unknown` until its tests run)", "(`a/b` until its tests run)"))
-        self.assertEqual(self.page(text), [])
-
-    def test_page_character_allow_list_keeps_cr_and_lf_line_coordinates(self) -> None:
-        """CRLF and lone CR normalize to LF while U+0085 and U+2028 fail on the original line."""
-        row = self.page_line("| `plurano/cistula` |")
-        # Three newline conventions and two forbidden Unicode line separators.
-        for eol in ("\n", "\r\n", "\r"):
-            self.assertEqual(self.page(self.text.replace("\n", eol)), [])
-            for char, point in (("\u0085", "0085"), ("\u2028", "2028")):
-                text = replaced(self.text, (row, row + char)).replace("\n", eol)
-                self.assertEqual(self.page(text), [f"line 122: character U+{point} is not allowed"])
-
-    def test_page_source_character_limit_is_checked_before_parsing(self) -> None:
-        """Exactly 100,000 characters reach the parser, while one more refuses before construction."""
-        at_limit = "a" * 100_000
-        self.assertEqual(len(parse_page(at_limit)), 3)
-        with mock.patch.object(markdown_it, "MarkdownIt", side_effect=AssertionError("parser constructed")):
-            with self.assertRaises(AssertionError) as caught:
-                self.page(at_limit + "a")
-        self.assertEqual(str(caught.exception), "reuse audit page exceeds 100000 characters")
-
-    def test_page_token_limit_counts_block_and_inline_emission(self) -> None:
-        """Five thousand four-token headings fit, and one added fence token exceeds the budget."""
-        at_limit = "# One\n" * 5000
-        tokens = parse_page(at_limit)
-        # The block and inline emission is bounded by MAX_PAGE_TOKENS.
-        self.assertEqual(len(tokens) + sum(len(token.children or ()) for token in tokens), 20_000)
-        with self.assertRaises(AssertionError) as caught:
-            parse_page(at_limit + "\n```\n```\n")
-        self.assertEqual(str(caught.exception), "reuse audit page exceeds 20000 emitted tokens")
-
-    def test_page_token_limit_aborts_during_block_emission(self) -> None:
-        """Too many headings or padded table cells exhaust the budget before the inline pass."""
-        heading_lines = "# One\n" * 7000
-        table_lines = "| x " * 200 + "|\n" + "| - " * 200 + "|\n" + "| x |\n" * 200
-        # The two plants overflow using ordinary blocks and table padding respectively.
-        for text in (heading_lines, table_lines):
-            with self.subTest(characters=len(text)):
-                with mock.patch.object(markdown_it.parser_inline.ParserInline, "parse",
-                                       side_effect=AssertionError("inline pass started")):
-                    with self.assertRaises(AssertionError) as caught:
-                        parse_page(text)
-                self.assertEqual(str(caught.exception), "reuse audit page exceeds 20000 emitted tokens")
-
-    def test_page_lists_every_incumbent_cluster(self) -> None:
-        """The Incumbent acceptance targets table has one row per receipt cluster."""
-        expected = expected_clusters(self.recs)
-        tokens = parse_page(self.text)
-        body, problems = section(tokens, section_boundaries(tokens), INCUMBENTS_SECTION)
-        self.assertEqual(problems, [])
-        rows, problems = table_rows(body, page_lines(self.text), "incumbent cluster", CLUSTER_HEADING, set(dict(expected)))
-        self.assertEqual(problems, [])
-        self.assertEqual(len(rows), len(expected))
-        self.assertGreater(len(expected), 0)
-
-    def test_cluster_row_source_map_ignores_non_crlf_line_separators(self) -> None:
-        """A U+2028 above the table does not shift the width check to the preceding row."""
-        row = self.page_line("| AutoDrive | `steering")
-        text = replaced(self.text, ("The summaries are paraphrased.", "The summaries are\u2028paraphrased."),
-                        (row, row + " extra |"))
-        self.assertEqual(self.page(text), ["line 211: character U+2028 is not allowed"])
-        tokens = parse_page(text)
-        body, problems = section(tokens, section_boundaries(tokens), INCUMBENTS_SECTION)
-        self.assertEqual(problems, [])
-        self.assertEqual(cluster_row_problems(body, page_lines(text), self.recs),
-                         ["incumbent cluster table: malformed row for ('AutoDrive', 'steering_oscillation_and_road_departure')"])
-
-    def test_partial_status_is_unique_and_can_follow_short_answer(self) -> None:
-        """Swapping the lead paragraphs passes, while a second identical Status fails."""
-        status = STATUS_PARTIAL + "\n\n"
-        short_answer = self.text.partition(status)[2].partition("\n\n")[0] + "\n\n"
-        self.assertEqual(self.page(replaced(self.text, (status + short_answer, short_answer + status))), [])
-        self.assertEqual(self.page(replaced(self.text, (status, status * 2))), [
-            BLOCK_LIST_FINDING, "the lead does not state in its own paragraph: Status: partial, not yet the reuse gate.",
-        ])
-
-    def test_count_digits_are_bounded_before_conversion(self) -> None:
-        """Count and issue fields accept exactly ten digits but refuse eleven or 4,301."""
-        cluster = "| AutoDrive | `steering_oscillation_and_road_departure` |"
-        label = "('AutoDrive', 'steering_oscillation_and_road_departure')"
-        cases = (
-            ("| lusoris | 21 |", "21", "organisation table: malformed row for 'lusoris'"),
-            (cluster + " 7 |", "7", f"incumbent cluster table: malformed row for {label}"),
-            (cluster + " 7 | 1 |", "1", f"incumbent cluster table: malformed row for {label}"),
-            (cluster + " 7 | 1 | 526,", "526", f"incumbent cluster table: malformed row for {label}"),
-        )
-        # Four fields, each exercised at the limit and with two overlong inputs.
-        for anchor, value, finding in cases:
-            before, _, after = anchor.rpartition(value)
-            self.assertEqual(self.page(replaced(self.text, (anchor, before + value.zfill(10) + after))), [])
-            for invalid in (value.zfill(11), "9" * 4301):
-                self.assertEqual(self.page(replaced(self.text, (anchor, before + invalid + after))), [finding])
-
-    def test_snapshot_total_digits_are_bounded_before_conversion(self) -> None:
-        """Both snapshot totals accept ten digits but refuse eleven or 4,301."""
-        anchor = "all 143 and 167 issues"
-        # Two totals, each exercised at the limit and with two overlong inputs.
-        for value in ("143", "167"):
-            self.assertEqual(self.page(replaced(self.text, (anchor, anchor.replace(value, value.zfill(10))))), [])
-            for invalid in (value.zfill(11), "9" * 4301):
-                self.assertEqual(self.page(replaced(self.text, (anchor, anchor.replace(value, invalid)))), [
-                    "the Incumbent acceptance targets section does not state: one issue total for each incumbent snapshot",
-                ])
-
-    def test_decision_row_moved_to_page_end(self) -> None:
-        """A repository row at the page end is missing from Decisions."""
-        row = self.page_line("| `plurano/cistula` |")
-        self.assertEqual(self.page(self.moved_to_page_end(row + "\n")),
-                         [BLOCK_LIST_FINDING, "decision table: missing label 'plurano/cistula'"])
-
-    def test_pipeless_decision_row_in_table(self) -> None:
-        """A row with an unformatted repository and invalid commit remains malformed without its leading pipe."""
-        row = self.page_line("| `lusoris/rhizomorph` |")
-        text = replaced(self.text, (row, row + "\nother | x | M01 | reuse | MIT | why |"))
-        self.assertEqual(self.page(text), ["decision table: malformed row for 'other'"])
-
-    def test_cluster_row_moved_to_page_end(self) -> None:
-        """A cluster row at the page end is missing from Incumbent acceptance targets."""
-        row = self.page_line("| Courseplay | `service_handoff_and_autostart` |")
-        self.assertEqual(self.page(self.moved_to_page_end(row + "\n")),
-                         [BLOCK_LIST_FINDING,
-                          "incumbent cluster table: missing label ('Courseplay', 'service_handoff_and_autostart')"])
-
-    def test_pipeless_cluster_row_in_table(self) -> None:
-        """A row with a bare cluster name remains malformed without its leading pipe."""
-        row = self.page_line("| Courseplay | `service_handoff_and_autostart` |")
-        text = replaced(self.text, (row, row + "\nother | x | 1 | 0 | 1 | y |"))
-        self.assertEqual(self.page(text), ["incumbent cluster table: malformed row for ('other', 'x')"])
-
-    def test_pipeless_coverage_row_in_table(self) -> None:
-        """A line without its leading pipe after M18 is still inside the Module coverage table."""
-        row = self.page_line("| M18 lab |")
-        text = replaced(self.text, (row, row + "\nM01 other | `a/b` |"))
-        self.assertEqual(self.page(text), ["module coverage table: unexpected label 'M01'"])
-
-    def test_partial_status_moved_to_page_end(self) -> None:
-        """A partial status line at the page end does not supply the lead's status."""
-        self.assertEqual(self.page(self.moved_to_page_end(STATUS_PARTIAL + "\n\n")),
-                         [BLOCK_LIST_FINDING,
-                          "the lead does not state in its own paragraph: Status: partial, not yet the reuse gate."])
-
-    def test_held_back_prose_moved_to_page_end(self) -> None:
-        """The held-back counts belong in the How candidates were found section."""
-        stated = "three cover public repositories and four cover\nprivate ones"
-        self.assertEqual(self.page(self.moved_to_page_end(stated)), [
-            BLOCK_LIST_FINDING,
-            "the How candidates were found section does not state: three cover public repositories and four cover "
-            "private ones",
-        ])
-
-    def test_short_answer_class_counts_moved_to_page_end(self) -> None:
-        """The short-answer class counts belong in the lead."""
-        stated = "None of the\nseven comparison classes in REUSE-FIRST is fully compared; two are partial"
-        self.assertEqual(self.page(self.moved_to_page_end(stated)), [
-            BLOCK_LIST_FINDING,
-            "the lead does not state: None of the seven comparison classes in REUSE-FIRST is fully compared; "
-            "two are partial",
-        ])
-
-    def test_unresolved_class_counts_moved_to_page_end(self) -> None:
-        """A separate paragraph at the end of Unresolved does not supply the list's class counts."""
-        stated = "Five comparison classes are not compared and two are partial"
-        text = self.moved_to_page_end(stated)
-        expected = [
-            BLOCK_LIST_FINDING, "the Unresolved list does not state: Five comparison classes are not compared and two are partial",
-        ]
-        self.assertEqual(self.page(text), expected)
-        before, _, after = text.rpartition("\n\n")
-        self.assertEqual(self.page(before + "\n \n" + after), expected)
-
-    def test_snapshot_totals_moved_to_page_end(self) -> None:
-        """The snapshot totals belong in Incumbent acceptance targets."""
-        stated = "The\nsnapshots hold all 143 and 167 issues fetched on 2026-11-30"
-        self.assertEqual(self.page(self.moved_to_page_end(stated)), [
-            BLOCK_LIST_FINDING,
-            "the Incumbent acceptance targets section does not state: one issue total for each incumbent snapshot",
-        ])
-
-    def test_duplicate_module_coverage_section(self) -> None:
-        """Two Module coverage sections yield one heading-count finding."""
-        text = self.text + "\n## Module coverage\n\n| M01 other | `a/b` |\n"
-        self.assertEqual(self.page(text), [BLOCK_LIST_FINDING, "expected one section heading '## Module coverage', found 2"])
-
-    def test_duplicate_comparison_classes_section(self) -> None:
-        """Two Comparison classes sections yield one heading-count finding."""
-        text = self.text + "\n## Comparison classes\n\n| other | compared | x |\n"
-        self.assertEqual(self.page(text), [BLOCK_LIST_FINDING, "expected one section heading '## Comparison classes', found 2"])
-
-    def test_receipt_tables_read_through_the_last_nonblank_line(self) -> None:
-        """Each receipt table reads a line without its leading pipe immediately before the blank."""
-        plants = (
-            ("| `Courseplay/Courseplay_FS25` |", "other | x | M01 | reuse | MIT | why |",
-             "decision table: malformed row for 'other'"),
-            ("| Courseplay | `service_handoff_and_autostart` |", "other | x | 1 | 0 | 1 | y |",
-             "incumbent cluster table: malformed row for ('other', 'x')"),
-            ("| M18 lab |", "M01 other | `a/b` |", "module coverage table: unexpected label 'M01'"),
-        )
-        for prefix, extra, expected in plants:
-            with self.subTest(row=extra):
-                last = self.page_line(prefix)
-                text = replaced(self.text, (last + "\n\n", f"{last}\n{extra}\n\n"))
-                self.assertEqual(self.page(text), [expected])
-
-    def test_decision_table_moved_into_licence_decisions(self) -> None:
-        """The repository decision table is missing when it only appears under Licence decisions."""
-        text = self.moved_table(DECISION_HEADING)
-        self.assertEqual(self.page(text), [
-            BLOCK_LIST_FINDING, f"decision table: expected one heading {DECISION_HEADING!r}, found 0",
-        ])
-
-    def test_partial_status_joined_to_lead_paragraph(self) -> None:
-        """Short answer's descriptive spans are outside their scope in a merged Status paragraph."""
-        text = replaced(self.text, (STATUS_PARTIAL + "\n\n", STATUS_PARTIAL + " "))
-        self.assertEqual(self.page(text), ["line 15: code_inline is not allowed in Status"])
-
-    def test_missing_audited_section(self) -> None:
-        """Removing an audited heading gives one heading-count finding for that section."""
-        text = replaced(self.text, (UNRESOLVED_SECTION, "## Follow-up"))
-        self.assertEqual(self.page(text), [BLOCK_LIST_FINDING, "expected one section heading '## Unresolved', found 0"])
-
-    def test_receipt_tables_require_complete_rows(self) -> None:
-        """Malformed rows retain their repository, cluster pair or module id for diagnostics."""
-        plants = (
-            ("| `plurano/cistula` |", "decision table: malformed row for 'plurano/cistula'"),
-            ("| Courseplay | `service_handoff_and_autostart` |",
-             "incumbent cluster table: malformed row for ('Courseplay', 'service_handoff_and_autostart')"),
-            ("| M18 lab |", "module coverage table: malformed row for 'M18'"),
-        )
-        # Three tables, each with a short row and an overwide row.
-        for prefix, expected in plants:
-            row = self.page_line(prefix)
-            before_last_cell = row.removesuffix(" |").rsplit(" | ", 1)[0]
-            for malformed in (before_last_cell + " |", row + " extra |"):
-                with self.subTest(row=malformed):
-                    self.assertEqual(self.page(replaced(self.text, (row, malformed))), [expected])
-        row = self.page_line("| M18 lab |")
-        self.assertEqual(self.page(replaced(self.text, (row, row.replace("M18 lab", "M18\tlab")))),
-                         ["line 174: character U+0009 is not allowed"])
-
-    def test_receipt_table_heading_and_delimiter_are_required(self) -> None:
-        """A missing table heading or wrong-width delimiter is reported in each receipt table."""
-        tables = (("decision", DECISION_HEADING, 120), ("incumbent cluster", CLUSTER_HEADING, 223),
-                  ("module coverage", COVERAGE_HEADING, 168))
-        # Three tables, each planted with two invalid openers.
-        for name, heading, line in tables:
-            with self.subTest(table=name):
-                expected = [BLOCK_LIST_FINDING, f"{name} table: expected one heading {heading!r}, found 0"]
-                self.assertEqual(self.page(replaced(self.text, (heading + "\n", ""))), expected)
-                lines = page_lines(self.text)
-                delimiter = lines[lines.index(heading) + 1]
-                text = replaced(self.text, (f"{heading}\n{delimiter}", f"{heading}\n| :--- |"))
-                self.assertEqual(self.page(text), [
-                    BLOCK_LIST_FINDING, f"{name} table: invalid or missing delimiter after the heading at line {line}",
-                ])
-
-    def test_coverage_row_removed(self) -> None:
-        """Removing M18 from the Module coverage table leaves the expected module label missing."""
-        row = self.page_line("| M18 lab |")
-        self.assertEqual(self.page(replaced(self.text, (row + "\n", ""))),
-                         ["module coverage table: missing label 'M18'"])
-
-    def test_receipt_tables_check_duplicate_and_unreceipted_labels(self) -> None:
-        """Repeated receipt labels and well-shaped rows without receipts are reported in each table."""
-        plants = (
-            ("| `plurano/cistula` |", ("`plurano/cistula`", "`a/b`"),
-             "decision table: repeated label 'plurano/cistula'", "decision table: unexpected label 'a/b'"),
-            ("| Courseplay | `service_handoff_and_autostart` |", ("`service_handoff_and_autostart`", "`other`"),
-             "incumbent cluster table: repeated label ('Courseplay', 'service_handoff_and_autostart')",
-             "incumbent cluster table: unexpected label ('Courseplay', 'other')"),
-            ("| M18 lab |", ("M18", "M01"),
-             "module coverage table: repeated label 'M18'", "module coverage table: unexpected label 'M01'"),
-        )
-        for prefix, change, repeated, unexpected in plants:
-            row = self.page_line(prefix)
-            for added, expected in ((row, repeated), (replaced(row, change), unexpected)):
-                with self.subTest(row=added):
-                    self.assertEqual(self.page(replaced(self.text, (row, f"{row}\n{added}"))), [expected])
-
-    def test_count_tables_belong_to_their_sections(self) -> None:
-        """Moving any complete count table to Licence decisions leaves its own section without it."""
-        plants = (
-            ("organisation", ORG_HEADING), ("screening verdict", VERDICT_HEADING),
-            ("held-back", HELD_HEADING), ("published decision", COUNT_HEADING),
-        )
-        # Four count tables.
-        for name, heading in plants:
-            with self.subTest(table=name):
-                self.assertEqual(self.page(self.moved_table(heading)), [
-                    BLOCK_LIST_FINDING, f"{name} table: expected one heading {heading!r}, found 0",
-                ])
-
-    def test_heading_inside_reproduce_fence_is_not_a_section(self) -> None:
-        """A fenced Decisions heading leaves the recognised Decisions section unique."""
-        text = replaced(self.text, ("```sh\n", "```sh\n## Decisions\n"))
-        self.assertEqual(self.page(text), [])
-
-    def test_fenced_decision_table_is_not_a_table(self) -> None:
-        """Fencing the repository table removes its tokens even with a blank before the closing fence."""
-        table = self.table_text(DECISION_HEADING)
-        text = replaced(self.text, (table, f"```md\n{table}\n\n```"))
-        self.assertEqual(self.page(text), [
-            BLOCK_LIST_FINDING, f"decision table: expected one heading {DECISION_HEADING!r}, found 0",
-        ])
-
-    def test_level_one_heading_ends_module_coverage(self) -> None:
-        """An H1 ends coverage before the table and uncovered paragraph."""
-        text = replaced(self.text, (COVERAGE_SECTION, f"{COVERAGE_SECTION}\n\n# Appendix"))
-        gaps = "M01, M02, M03, M04, M05, M06, M11, M12, M13, M14, M15, M16, M17"
-        self.assertEqual(self.page(text), [
-            BLOCK_LIST_FINDING,
-            f"module coverage table: expected one heading {COVERAGE_HEADING!r}, found 0",
-            f"uncovered module list is not: {gaps}",
-        ])
-
-    def test_level_three_heading_stays_inside_module_coverage(self) -> None:
-        """An H3 changes the block sequence while preserving the enclosing coverage content."""
-        text = replaced(self.text, (COVERAGE_SECTION, f"{COVERAGE_SECTION}\n\n### Breakdown"))
-        self.assertEqual(self.page(text), [BLOCK_LIST_FINDING])
-
-    def test_section_heading_uses_exact_inline_text(self) -> None:
-        """The page refuses emphasis and the section lookup requires exact internal whitespace."""
-        self.assertEqual(self.page(replaced(self.text, (COVERAGE_SECTION, "## **Module coverage**"))),
-                         ["line 166: character U+002A is not allowed"])
-        self.assertEqual(self.page(replaced(self.text, (COVERAGE_SECTION, "## Module  coverage"))), [
-            BLOCK_LIST_FINDING, "expected one section heading '## Module coverage', found 0",
-        ])
-
-    def test_snapshot_totals_in_pain_point_cell_do_not_count(self) -> None:
-        """The cluster table cannot supply the issue totals omitted from the snapshot paragraph."""
-        stated = "The\nsnapshots hold all 143 and 167 issues fetched on 2026-11-30"
-        text = replaced(self.text, (stated, ""), ("Steered axles", f"{flat(stated)}. Steered axles"))
-        self.assertEqual(self.page(text), [
-            "the Incumbent acceptance targets section does not state: one issue total for each incumbent snapshot",
-        ])
-
-    def test_short_answer_counts_in_test_list_item_do_not_count(self) -> None:
-        """The lead's Test item cannot supply the omitted Short answer class counts."""
-        stated = "None of the\nseven comparison classes in REUSE-FIRST is fully compared; two are partial"
-        text = replaced(self.text, (stated, ""), (" checks\n  every receipt", f" {flat(stated)}. It checks\n  every receipt"))
-        self.assertEqual(self.page(text), [f"the lead does not state: {flat(stated)}"])
-
-    def test_only_first_unresolved_list_supplies_class_counts(self) -> None:
-        """A second bullet list separated by a paragraph cannot supply the first list's counts."""
-        stated = "Five comparison classes are not compared and two are partial"
-        text = replaced(self.text, (stated, "More work is pending")) + f"\nMore context.\n\n- {stated}.\n"
-        self.assertEqual(self.page(text), [BLOCK_LIST_FINDING, f"the Unresolved list does not state: {stated}"])
-
-    def test_paragraph_and_list_item_fold_soft_breaks_and_refuse_hard_breaks(self) -> None:
-        """A soft break folds to a space while a hard break violates the inline allow-list."""
-        soft = replaced(self.text, ("seven comparison classes", "seven\ncomparison classes"),
-                        ("Five comparison classes", "Five\n  comparison\n  classes"))
-        self.assertEqual(self.page(soft), [])
-        hard = replaced(self.text, ("seven comparison classes", "seven  \ncomparison classes"),
-                        ("Five comparison classes", "Five  \n  comparison\n  classes"))
-        self.assertEqual(self.page(hard), [
-            "line 17: inline token 'hardbreak' is not allowed",
-            "line 258: inline token 'hardbreak' is not allowed",
-        ])
-
-    def test_inline_code_does_not_supply_short_answer_class_counts(self) -> None:
-        """Code spans inside the right paragraph cannot supply a prose count."""
-        stated = "None of the\nseven comparison classes in REUSE-FIRST is fully compared; two are partial"
-        text = replaced(self.text, (stated, f"`{stated}`"))
-        self.assertEqual(self.page(text), ["line 17: code_inline is not allowed in Short answer"])
-
-    def test_held_back_counts_in_opening_paragraph_do_not_count(self) -> None:
-        """The held-back counts belong in the receipt-summary paragraph."""
-        stated = "three cover public repositories and four cover\nprivate ones"
-        opening = "All repositories of the four fleet organisations"
-        text = replaced(self.text, (stated, "these counts are withheld"),
-                        (opening, f"Of the held-back receipts, {flat(stated)}. {opening}"))
-        self.assertEqual(self.page(text), [
-            f"the How candidates were found section does not state: {flat(stated)}",
-        ])
-
-    def test_unknown_counts_require_whole_numbers(self) -> None:
-        """Both unknown counts must match whole numeric tokens in the existing user source."""
-        stated = "2 public and 11 private repositories stay unknown at screening"
-        self.assertEqual(self.page(self.text), [])
-        # Two longer integers and two fraction spellings contain the required digits.
-        for wrong in ("1" + stated, "1/" + stated, "1 / " + stated, stated.replace("11 private", "111 private")):
-            with self.subTest(wrong=wrong):
-                self.assertEqual(self.page(replaced(self.text, (stated, wrong))),
-                                 [f"the existing user implementation row does not state: {stated}"])
-
-    def test_spelled_counts_require_whole_words(self) -> None:
-        """A longer hyphenated count cannot supply the receipt-summary or Unresolved count."""
-        more_held = replaced(self.text, ("three cover public", "twenty-three cover public"))
-        self.assertEqual(self.page(more_held), [
-            "the How candidates were found section does not state: three cover public repositories and four cover private ones",
-        ])
-        more_unresolved = replaced(self.text, ("Five comparison classes are not compared",
-                                               "Twenty-Five comparison classes are not compared"))
-        self.assertEqual(self.page(more_unresolved), [
-            "the Unresolved list does not state: Five comparison classes are not compared and two are partial",
-        ])
-
-    def test_decision_cells_allow_outer_spaces_and_refuse_escapes(self) -> None:
-        """Outer spaces preserve a six-cell row, while tabs, nonbreaking spaces and escaped pipes fail."""
-        row = self.page_line("| `plurano/cistula` |")
-        self.assertEqual(self.page(replaced(self.text, (row, row + " "))), [])
-        self.assertEqual(self.page(replaced(self.text, (row, row + " \t"))),
-                         ["line 122: character U+0009 is not allowed"])
-        self.assertEqual(self.page(replaced(self.text, (row, row + "\N{NO-BREAK SPACE}"))),
-                         ["line 122: character U+00A0 is not allowed"])
-        text = replaced(self.text, ("Standard-library Python helpers", r"Standard-library \| Python helpers"))
-        self.assertEqual(self.page(text), ["line 122: backslash escape introducer is not allowed"])
-
-    def test_issue_number_fields_allow_only_surrounding_whitespace(self) -> None:
-        """Issue fields allow padded integers and refuse split digits and missing fields."""
-        first, second = "526, 486", " 526 , 486"
-        self.assertEqual(self.page(replaced(self.text, (first, second))), [])
-        self.assertEqual(self.page(replaced(self.text, (first, " 526 \t,\N{NO-BREAK SPACE}486"))), [
-            "line 225: character U+0009 is not allowed", "line 225: character U+00A0 is not allowed",
-        ])
-        label = "('AutoDrive', 'steering_oscillation_and_road_departure')"
-        # Split digits, an empty field and their combination each fail independently.
-        for invalid in ("52 6, 486", "526,, 486", "52 6,, 486"):
-            with self.subTest(invalid=invalid):
-                self.assertEqual(self.page(replaced(self.text, (first, invalid))),
-                                 [f"incumbent cluster table: malformed row for {label}"])
-
-    def test_changed_page_block_sequence_fails(self) -> None:
-        """Adding a fenced block, removing a paragraph and reordering headings change the sequence."""
-        heading = "## Leads not yet receipted"
-        paragraph = "The incumbent receipts name modules too, but only as benchmarks.\n\n"
-        reordered = replaced(self.text, (heading, "## Temp"), ("## Licence decisions", heading),
-                             ("## Temp", "## Licence decisions"))
-        plants = (self.text + "\n```md\nextra block\n```\n", replaced(self.text, (paragraph, "")), reordered)
-        # Each plant adds, removes or changes the order of distinguishable blocks.
-        for text in plants:
-            self.assertEqual(self.page(text), ["reuse audit page top-level blocks differ from the committed sequence"])
-
-    def test_missing_markdown_it_fails_with_hash_checked_install_command(self) -> None:
-        """A missing parser fails the page check with the dependency file and install command."""
-        expected = (
-            "markdown-it-py is required to run the reuse audit page tests. Install it in an active virtual environment "
-            "with `python3 -m pip install --require-hashes -r requirements-test.txt` or from a distribution package"
-        )
-        self.assertEqual(MISSING_MARKDOWN_IT, expected)
-        with mock.patch(f"{__name__}.markdown_it", None), self.assertRaises(AssertionError) as caught:
-            self.page(self.text)
-        self.assertEqual(str(caught.exception), expected)
 
     def test_planted_receipt_defects_fail(self) -> None:
         """Check exact findings for malformed receipt fields and incomplete reuse claims."""
@@ -1749,7 +751,7 @@ class ReceiptTests(unittest.TestCase):
         values = (
             (joined("7656119", "0" * 10), 17), (joined("someone", "@", "example.org"), 19),
             (joined("/ho", "me/someone/x"), 13), (joined("~", "/private/file"), 2),
-            (joined("$", "HOME/private/file"), 5), (joined("${", "HOME}/x"), 6),
+            (joined(DOLLAR, "HOME/private/file"), 5), (joined("${", "HOME}/x"), 6),
             (joined("/ro", "ot/.ssh"), 6), (joined("c:", "\\users\\someone"), 11),
             (joined("C:", "\\Users\\someone"), 11), (joined("%USER", "PROFILE%\\x"), 13),
             (joined("C:", "/Users/someone/private"), 9), (joined("c:", "/users/someone"), 9),
@@ -1856,11 +858,12 @@ class ReceiptTests(unittest.TestCase):
             f"cluster {name}: open_count {opened} != {count} open in the snapshot"
             for name, opened, count in counts
         ])
-
     def test_planted_snapshot_shape_defects_fail(self) -> None:
-        """Check the exact findings for uncited row defects, extra blanks and a changed page total."""
+        """Check the exact findings for uncited row defects, extra blanks and a changed expected total."""
         stem = "incumbent-autodrive"
         lines = self.snaps[stem]
+        blanks, total = SNAPSHOT_BLANKS[stem], int(self.slots["snapshot_issues_incumbent_autodrive"])
+        self.assertEqual(snapshot_shape_problems(lines, total, blanks), [])
         cited = {int(row.split(":")[1]) for row in self.recs[stem]["files_and_lines"]}
         self.assertNotIn(len(lines), cited, "the last row is uncited, so removing it moves no cited row")
         first = next(n for n in range(len(lines) - 1, 1, -1)
@@ -1869,25 +872,50 @@ class ReceiptTests(unittest.TestCase):
         swapped = list(lines)
         swapped[first - 1], swapped[first] = lines[first], lines[first - 1]
         plants = {
-            "row removed": (lines[:-1], ["the snapshot holds 142 issues, Incumbent acceptance targets states 143"]),
+            "row removed": (lines[:-1], [f"the snapshot holds {total - 1} issues, expected {total}"]),
             "row added": (lines + ["9999\topen\t0\t2026-11-30"],
-                          ["the snapshot holds 144 issues, Incumbent acceptance targets states 143"]),
+                          [f"the snapshot holds {total + 1} issues, expected {total}"]),
             "malformed row": (
                 lines[:first - 1] + [f"{number}\topen\tmany\t2026-10-13"] + lines[first:],
                 [f"snapshot line {first} is not number, state, comments, created",
-                 "the snapshot holds 142 issues, Incumbent acceptance targets states 143"],
+                 f"the snapshot holds {total - 1} issues, expected {total}"],
             ),
             "repeated issue": (lines[:first] + [f"{number}\topen\t0\t2026-10-16"] + lines[first + 1:],
                                ["the snapshot names an issue twice"]),
             "rows out of order": (swapped, ["the snapshot is not sorted by comment count, then issue number"]),
-            "blank line added": (lines + [""], ["blank snapshot lines (68, 146) are not the documented (68,)"]),
+            "blank line added": (lines + [""],
+                                 [f"blank snapshot lines (68, {len(lines) + 1}) are not the documented (68,)"]),
         }
         for name, (planted, expected) in plants.items():
             with self.subTest(plant=name):
-                self.assertEqual(self.page(self.text, snaps={**self.snaps, stem: planted}),
-                                 [f"{stem}: {problem}" for problem in expected])
-        self.assertEqual(self.page(replaced(self.text, ("all 143 and 167", "all 144 and 167"))),
-                         ["incumbent-autodrive: the snapshot holds 143 issues, Incumbent acceptance targets states 144"])
+                self.assertEqual(snapshot_shape_problems(planted, total, blanks), expected)
+        self.assertEqual(snapshot_shape_problems(lines, total + 1, blanks),
+                         [f"the snapshot holds {total} issues, expected {total + 1}"])
+        self.assertEqual(snapshot_shape_problems(lines, None, blanks), [], "no expected total, no count check")
+
+    def test_snapshot_numeric_fields_are_bounded(self) -> None:
+        """A numeric snapshot field of COUNT_DIGITS digits passes; one digit more, or 4301 digits, is a
+        line-specific finding and never a ValueError from int()."""
+        bad = "snapshot line 2 is not number, state, comments, created"
+        ten, eleven, huge = "9" * COUNT_DIGITS, "9" * (COUNT_DIGITS + 1), "9" * 4301
+        rows = {
+            "comment count at the bound": (f"5\topen\t{ten}\t2026-01-01", []),
+            "comment count past the bound": (f"5\topen\t{eleven}\t2026-01-01", [bad]),
+            "comment count of 4301 digits": (f"5\topen\t{huge}\t2026-01-01", [bad]),
+            "issue number at the bound": (f"{ten}\topen\t0\t2026-01-01", []),
+            "issue number past the bound": (f"{eleven}\topen\t0\t2026-01-01", [bad]),
+            "issue number of 4301 digits": (f"{huge}\topen\t0\t2026-01-01", [bad]),
+        }
+        for name, (row, expected) in rows.items():
+            with self.subTest(row=name):
+                self.assertEqual(snapshot_shape_problems([SNAPSHOT_HEADER, row], None, ()), expected)
+        stem = "incumbent-autodrive"
+        rec, lines = self.recs[stem], list(self.snaps[stem])
+        n = int(rec["files_and_lines"][0].split(":")[1])
+        lines[n - 1] = f"5\topen\t{huge}\t2026-01-01"
+        states, problems = snapshot_states(rec, lines)
+        self.assertEqual(problems, [f"row 'issues.tsv:{n}' is not an issue line of the snapshot"])
+        self.assertNotIn(5, states)
 
     def test_boundaries_pass(self) -> None:
         """Check allowed edge cases for modules, commit length, private values and reuse logs."""
@@ -1908,276 +936,6 @@ class ReceiptTests(unittest.TestCase):
             f"python -m pytest (Makefile:227): passed (12 tests), log {log} sha256:{sha}"]
         self.assertEqual(self.problems(cistula, logs={log: sha}), [], "reuse with a logged passing run passes")
 
-    def test_planted_decision_rows_fail(self) -> None:
-        """Check exact findings for changed, truncated and substituted repository row fields."""
-        commit = self.recs["plurano__cistula"]["commit"]
-        want = (commit, "M18", "unknown", "EUPL-1.2")
-        row = f"| `plurano/cistula` | `{commit}` | M18 | unknown | EUPL-1.2 |"
-        late = commit[:39] + ("1" if commit[39] == "0" else "0")
-        prefix = "decision row differs: plurano/cistula"
-        changed = (
-            ("| unknown |", "| adapt |", (commit, "M18", "adapt", "EUPL-1.2")),
-            (commit, late, (late, "M18", "unknown", "EUPL-1.2")),
-            ("| EUPL-1.2 |", "| MIT |", (commit, "M18", "unknown", "MIT")),
-        )
-        # Three field differences with otherwise well-formed rows.
-        for old, new, values in changed:
-            with self.subTest(field=old):
-                self.assertEqual(self.page(replaced(self.text, (row, row.replace(old, new)))),
-                                 [f"{prefix} {values} != {want}"])
-        self.assertEqual(self.page(replaced(self.text, (row, row.replace(commit, commit[:12])))),
-                         ["decision table: malformed row for 'plurano/cistula'"])
-        self.assertEqual(self.page(replaced(self.text, (row, "| removed |"))),
-                         ["line 122: code_inline is not allowed in table field 'Commit'"])
-        recs = copy.deepcopy(self.recs)
-        recs["plurano__cistula"]["commit"] = late
-        self.assertEqual(self.page(self.text, recs), [f"{prefix} {want} != {(late, *want[1:])}"])
-
-    def test_planted_cluster_rows_fail(self) -> None:
-        """Changing a count or substituting another cluster yields the exact row findings."""
-        cluster = "| AutoDrive | `parking_and_service` | 7 | 5 |"
-        other = self.page_line("| AutoDrive | `steering")
-        self.assertEqual(self.page(replaced(self.text, (cluster, cluster.replace("| 7 | 5 |", "| 7 | 4 |")))),
-                         ["incumbent cluster row differs from receipt: AutoDrive parking_and_service"])
-        self.assertEqual(self.page(replaced(self.text, (other, self.page_line(cluster)))), [
-            "incumbent cluster table: repeated label ('AutoDrive', 'parking_and_service')",
-            "incumbent cluster table: missing label ('AutoDrive', 'steering_oscillation_and_road_departure')",
-        ])
-
-    def test_planted_private_page_values_fail(self) -> None:
-        """An account id fails the privacy check and a tilde path fails the source allow-list."""
-        account = self.text + "\nowner " + joined("7656119", "0" * 10) + "\n"
-        home = self.text + "\nsee " + joined("~", "/notes") + "\n"
-        self.assertEqual(self.page(account), [BLOCK_LIST_FINDING, "never-publish value of length 17 in the page"])
-        self.assertEqual(self.page(home), ["line 273: character U+007E is not allowed"])
-
-    def test_duplicate_cluster_in_receipt_and_page_fails(self) -> None:
-        """A repeated cluster in both sources yields separate page-row and receipt findings."""
-        recs = copy.deepcopy(self.recs)
-        first, second = recs["incumbent-autodrive"]["benchmark_receipts"][:2]
-        first_row = self.page_line(f"| AutoDrive | `{first['cluster']}` |")
-        second_row = self.page_line(f"| AutoDrive | `{second['cluster']}` |")
-        duplicate_first_cluster(recs["incumbent-autodrive"])
-        text = replaced(self.text, (second_row, first_row))
-        self.assertEqual(self.page(text, recs), [
-            "incumbent cluster table: repeated label ('AutoDrive', 'steering_oscillation_and_road_departure')",
-            "the receipts name an incumbent cluster twice",
-        ])
-        self.assertEqual(self.problems(recs["incumbent-autodrive"], "incumbent-autodrive"), [
-            "a cluster name appears twice", "snapshot rows name 8 uncited issues and miss 1 cited ones",
-        ])
-
-    def test_duplicate_cluster_checks_wrong_count_before_correct_row(self) -> None:
-        """A correct second occurrence cannot hide the first occurrence's changed count."""
-        row = self.page_line("| AutoDrive | `steering_oscillation_and_road_departure` |")
-        wrong = replaced(row, ("| 7 | 1 |", "| 8 | 1 |"))
-        self.assertEqual(self.page(replaced(self.text, (row, f"{wrong}\n{row}"))), [
-            "incumbent cluster table: repeated label ('AutoDrive', 'steering_oscillation_and_road_departure')",
-            "incumbent cluster row differs from receipt: AutoDrive steering_oscillation_and_road_departure",
-        ])
-
-    def test_audited_tables_check_every_row(self) -> None:
-        """The three audited tables reject extra labels, short rows and missing headings."""
-        tables = (
-            ("organisation", ORG_HEADING, "other", "| other | 1 | 0 |", "| other | 1 |",
-             ("| Total | 51 | 46 |", "{extra}\n| Total | 51 | 46 |"), "| Total | 51 | 46 |"),
-            ("held-back", HELD_HEADING, "internal", "| internal | 0 | 0 | 0 |", "| internal | 0 | 0 |",
-             ("| public | 2 | 0 | 1 |", "| public | 2 | 0 | 1 |\n{extra}"), "| private | 3 | 1 | 0 |"),
-            ("screening verdict", VERDICT_HEADING, "maybe", "| maybe (planted) | 0 | 0 |", "| maybe (planted) | 0 |",
-             ("| 10 | 4 |", "| 10 | 4 |\n{extra}"),
-             "| unknown (overlap not decidable from the screening inputs) | 2 | 11 |"),
-        )
-        for name, heading, label, extra, short, (anchor, insert), last in tables:
-            with self.subTest(table=name, plant="extra label"):
-                self.assertEqual(self.page(replaced(self.text, (anchor, insert.format(extra=extra)))),
-                                 [f"{name} table: unexpected label {label!r}"])
-            with self.subTest(table=name, plant="extra label at end"):
-                text = replaced(self.text, (f"{last}\n\n", f"{last}\n{extra}\n\n"))
-                self.assertEqual(self.page(text), [f"{name} table: unexpected label {label!r}"])
-            with self.subTest(table=name, plant="short row"):
-                self.assertEqual(self.page(replaced(self.text, (anchor, insert.format(extra=short)))),
-                                 [f"{name} table: malformed row for {short.split('|', 2)[1].strip()!r}"])
-            with self.subTest(table=name, plant="missing heading"):
-                self.assertEqual(self.page(replaced(self.text, (f"{heading}\n", ""))),
-                                 [BLOCK_LIST_FINDING, f"{name} table: expected one heading {heading!r}, found 0"])
-
-    def test_published_decision_and_class_tables_check_every_row(self) -> None:
-        """Check extra decision and class rows, including a bare decision and an invalid class status."""
-        decision_end = "| `reject` | 0 |\n\n"
-        class_start = "| installed mods |"
-        plants = (
-            (decision_end, "| `reject` | 0 |\n| other | 0 |\n\n", ["published decision table: malformed row for 'other'"]),
-            (decision_end, "| `reject` | 0 |\n| `other` | 0 |\n\n", ["published decision table: unexpected label 'other'"]),
-            (class_start, f"| other | partial | source |\n{class_start}", ["comparison classes table: unexpected label 'other'"]),
-            (class_start, f"| installed mods | pending | source |\n{class_start}", [
-                "comparison classes table: malformed row for 'installed mods'",
-                "comparison classes table: repeated label 'installed mods'",
-            ]),
-            (f"{COUNT_HEADING}\n", "", [BLOCK_LIST_FINDING, f"published decision table: expected one heading {COUNT_HEADING!r}, found 0"]),
-            (f"{CLASS_HEADING}\n", "", [BLOCK_LIST_FINDING, f"comparison classes table: expected one heading {CLASS_HEADING!r}, found 0"]),
-        )
-        for old, new, expected in plants:
-            with self.subTest(plant=new, anchor=old):
-                self.assertEqual(self.page(replaced(self.text, (old, new))), expected)
-
-    def test_table_heading_must_be_unique_in_its_scope(self) -> None:
-        """Repeated table headings count only in their bound sections."""
-        org_end = "| Total | 51 | 46 |\n\n"
-        leads = "## Leads not yet receipted\n\n"
-        duplicate = f"{ORG_HEADING}\n| :--- | ---: | ---: |\n| lusoris | 99 | 26 |\n\n"
-        self.assertEqual(self.page(replaced(self.text, (org_end, org_end + duplicate))), [
-            BLOCK_LIST_FINDING, f"organisation table: expected one heading {ORG_HEADING!r}, found 2",
-        ])
-        self.assertEqual(self.page(replaced(self.text, (leads, leads + duplicate))), [BLOCK_LIST_FINDING])
-        class_table = f"{CLASS_HEADING}\n| :--- | :--- | :--- |\n| installed mods | compared | source |\n\n"
-        self.assertEqual(self.page(replaced(self.text, (leads, leads + class_table))), [BLOCK_LIST_FINDING])
-        self.assertEqual(self.page(replaced(self.text, (leads, class_table + leads))), [
-            BLOCK_LIST_FINDING, f"comparison classes table: expected one heading {CLASS_HEADING!r}, found 2",
-        ])
-
-    def test_table_block_ends_at_first_blank_line_or_new_block(self) -> None:
-        """Check body rows before a blank or another block and detect the added top-level blocks."""
-        org_end = "| Total | 51 | 46 |\n"
-        middle = "| lusoris | 21 | 26 |\n"
-        plants = (
-            (org_end, "other | 1 | 0 |", ["organisation table: unexpected label 'other'"]),
-            (middle, "other | 1 | 0 |", ["organisation table: unexpected label 'other'"]),
-            (org_end, "other", ["organisation table: malformed row for 'other'"]),
-            (org_end, "> other", [
-                "line 105: block token 'blockquote_open' is not allowed",
-                "line 105: block token 'blockquote_close' is not allowed",
-            ]),
-        )
-        # Two complete rows, one padded row and one block quote.
-        for anchor, line, expected in plants:
-            with self.subTest(anchor=anchor, row=line):
-                text = replaced(self.text, (anchor, f"{anchor}{line}\n"))
-                self.assertEqual(self.page(text), expected)
-        text = replaced(self.text, (org_end, org_end + "\nA separate paragraph.\n"))
-        self.assertEqual(self.page(text), [BLOCK_LIST_FINDING])
-
-    def test_table_delimiter_is_required_after_heading(self) -> None:
-        """Require a three-cell organisation delimiter immediately after the heading and only there."""
-        delimiter = "| :--- | ---: | ---: |\n"
-        first_row = "| lusoris | 21 | 26 |\n"
-        start = f"{ORG_HEADING}\n{delimiter}{first_row}"
-        missing_table = [BLOCK_LIST_FINDING, "organisation table: invalid or missing delimiter after the heading at line 98"]
-        plants = (
-            ("missing", first_row, missing_table),
-            ("short", f"| --- |\n{first_row}", missing_table),
-            ("long", f"| --- | --- | --- | --- |\n{first_row}", missing_table),
-            ("displaced", first_row + delimiter, missing_table),
-            ("repeated", delimiter * 2 + first_row, ["organisation table: malformed row for ':---'"]),
-        )
-        # Four malformed openers and a repeated delimiter parsed as a body row.
-        for name, body_start, expected in plants:
-            with self.subTest(plant=name):
-                text = replaced(self.text, (start, f"{ORG_HEADING}\n{body_start}"))
-                self.assertEqual(self.page(text), expected)
-        optional_pipes = f"{ORG_HEADING}\n:- | -: | -:\n{first_row}"
-        self.assertEqual(self.page(replaced(self.text, (start, optional_pipes))), [])
-
-    def test_count_table_checks_each_repeated_row(self) -> None:
-        """Compare counts on both occurrences of a repeated verdict, even when both differ."""
-        reject = "| reject (no module overlap, fork or archived) | 39 | 31 |"
-        wrong = f"{reject.replace('39', '38')}\n{reject.replace('31', '30')}"
-        repeated = "screening verdict table: repeated label 'reject'"
-        self.assertEqual(self.page(replaced(self.text, (reject, wrong))), [
-            repeated,
-            "screening verdict table: 'reject' counts (38, 31) differ from (39, 31)",
-            "screening verdict table: 'reject' counts (39, 30) differ from (39, 31)",
-        ])
-        self.assertEqual(self.page(replaced(self.text, (reject, f"{reject}\n{reject}"))), [repeated])
-
-    def test_table_reads_labels_from_malformed_rows(self) -> None:
-        """Optional outer pipes pass, and short rows preserve their labels in diagnostics."""
-        plants = (
-            ("| lusoris | 21 | 26 |", "organisation table: malformed row for 'lusoris'"),
-            ("| deep (read in full or noted as a lead) | 10 | 4 |",
-             "screening verdict table: malformed row for 'deep (read in full or noted as a lead)'"),
-        )
-        for row, expected in plants:
-            with self.subTest(row=row):
-                self.assertEqual(self.page(replaced(self.text, (row, row.removesuffix(" |")))), [])
-                short = row.removesuffix(" |").rsplit(" | ", 1)[0] + " |"
-                self.assertEqual(self.page(replaced(self.text, (row, short))), [expected])
-
-    def test_unknown_counts_belong_to_existing_user_source(self) -> None:
-        """Require unknown counts in the existing user implementation source, regardless of other occurrences."""
-        stated = "2 public and 11 private repositories stay unknown at screening"
-        mods = "| installed mods | not compared | "
-        leads = "## Leads not yet receipted"
-        without = replaced(self.text, (f"; {stated} |", " |"))
-        destinations = ((mods, f"{mods}{stated}; ", []),
-                        (leads, f"{stated}.\n\n{leads}", [BLOCK_LIST_FINDING]))
-        # Another row changes no blocks, and adding a paragraph does.
-        for anchor, new, expected in destinations:
-            with self.subTest(destination=anchor):
-                self.assertEqual(self.page(replaced(without, (anchor, new))),
-                                 [*expected, f"the existing user implementation row does not state: {stated}"])
-                self.assertEqual(self.page(replaced(self.text, (anchor, new))), expected)
-
-    def test_planted_count_and_coverage_defects_fail(self) -> None:
-        """Check exact page findings for each edit and the findings from removing a published receipt."""
-        lusoris_count = ("| lusoris | 21 | 26 |", "| lusoris | 22 | 26 |")
-        lusoris_finding = "organisation table: 'lusoris' counts (22, 26) differ from (21, 26)"
-        plants = (
-            ("held-back count", ["held-back table: 'public' counts (2, 0, 2) differ from (2, 0, 1)"],
-             ("| public | 2 | 0 | 1 |", "| public | 2 | 0 | 2 |")),
-            ("held-back counts redistributed", ["held-back table: 'public' counts (1, 1, 1) differ from (2, 0, 1)"],
-             ("| public | 2 | 0 | 1 |", "| public | 1 | 1 | 1 |")),
-            ("held-back heading changed", [f"held-back table: expected one heading {HELD_HEADING!r}, found 0"],
-             (HELD_HEADING, "| Visibility | external_reference | reject | unknown |")),
-            ("held-back prose", ["the How candidates were found section does not state: three cover public "
-                                 "repositories and four cover private ones"],
-             ("three cover public", "two cover public")),
-            ("organisation count", [lusoris_finding], lusoris_count),
-            ("organisation counts redistributed",
-             [lusoris_finding, "organisation table: 'plurano' counts (10, 7) differ from (11, 7)"],
-             lusoris_count, ("| plurano | 11 | 7 |", "| plurano | 10 | 7 |")),
-            ("verdict count", ["screening verdict table: 'reject' counts (38, 31) differ from (39, 31)"],
-             ("| 39 | 31 |", "| 38 | 31 |")),
-            ("verdict label repeated", ["screening verdict table: repeated label 'reject'",
-                                        "screening verdict table: missing label 'deep'",
-                                        "screening verdict table: 'reject' counts (10, 4) differ from (39, 31)"],
-             ("| deep (read", "| reject (read")),
-            ("decision count", ["published decision table: 'unknown' counts (3,) differ from (2,)"],
-             ("| `unknown` | 2 |", "| `unknown` | 3 |")),
-            ("coverage row", ["module coverage row differs: M18"],
-             ("| M18 lab | `plurano/cistula`", "| M18 lab | `plurano/amussis`")),
-            ("uncovered list", ["uncovered module list is not: M01, M02, M03, M04, M05, M06, M11, M12, M13, M14, M15, M16, M17"],
-             (": M01, M02,", ": M02,")),
-            ("comparison class removed", ["comparison classes table: unexpected label 'installed modules'",
-                                          "comparison classes table: missing label 'installed mods'"],
-             ("| installed mods |", "| installed modules |")),
-            ("partial status removed", ["the lead does not state in its own paragraph: Status: partial, not yet the reuse gate."],
-             (STATUS_PARTIAL, "Status: complete.")),
-            ("class counts in the short answer", [
-                "the lead does not state: None of the seven comparison classes in REUSE-FIRST is fully compared; two are partial",
-            ], ("two are partial", "one is partial")),
-            ("class counts in Unresolved",
-             ["the Unresolved list does not state: Five comparison classes are not compared and two are partial"],
-             ("not compared and two", "not compared and one")),
-            ("unknown repositories in the class row", [
-                "the existing user implementation row does not state: 2 public and 11 private repositories stay unknown at screening",
-            ], ("2 public and 11 private repositories stay", "2 public and 10 private repositories stay")),
-            ("fleet screening compared", [
-                "existing user implementation is compared while the screening left repositories unknown",
-                "the lead does not state: One of the seven comparison classes in REUSE-FIRST is fully compared; one is partial",
-                "the Unresolved list does not state: Five comparison classes are not compared and one is partial",
-            ], ("| existing user implementation | partial |", "| existing user implementation | compared |")),
-        )
-        for name, expected, *pairs in plants:
-            with self.subTest(plant=name):
-                self.assertEqual(self.page(replaced(self.text, *pairs)), expected)
-        fewer = {k: v for k, v in self.recs.items() if k != "vidiko__alveus"}
-        text = "\n".join(line for line in self.text.splitlines() if "`vidiko/alveus`" not in line)
-        self.assertEqual(self.page(text, fewer) + set_problems(fewer), [
-            "held-back counts do not add up to 14 minus 6 published",
-            "published decision table: 'unknown' counts (2,) differ from (1,)",
-            "published receipts differ from the expected set: missing ['vidiko__alveus'], extra []",
-        ])
-
     def test_planted_reuse_first_changes_fail(self) -> None:
         """A comparison item added to, renamed in or dropped from REUSE-FIRST.md is reported."""
         self.assertEqual(reuse_first_problems(self.reuse_first), [])
@@ -2192,9 +950,249 @@ class ReceiptTests(unittest.TestCase):
         # Three fixed modifications to the comparison list.
         for pair, items in plants:
             with self.subTest(plant=pair):
-                self.assertEqual(self.page(self.text, reuse_first=replaced(self.reuse_first, pair)), [
+                self.assertEqual(reuse_first_problems(replaced(self.reuse_first, pair)), [
                     f"REUSE-FIRST comparison items {items} differ from REUSE_FIRST_CLASSES; update it and the page",
                 ])
+
+    def check(self, page: bytes | None = None, template: bytes | None = None, slots: dict | None = None) -> list:
+        """Run file_problems on the published bytes and slots, with any one of them replaced by a plant."""
+        return file_problems(self.page_raw if page is None else page,
+                             self.template_raw if template is None else template,
+                             self.slots if slots is None else slots)
+
+    def slots_for(self, recs: dict | None = None, snaps: dict | None = None) -> dict:
+        """Return the slots for the published data, with receipts or snapshots replaced by a plant."""
+        return expected_slots(self.recs if recs is None else recs, self.modules,
+                              self.snaps if snaps is None else snaps)
+
+    def test_published_page_equals_its_template(self) -> None:
+        """The published page, template, receipts, snapshots and constants have no problems."""
+        self.assertEqual(self.check(), [])
+        self.assertEqual(constant_problems(self.recs, self.template_text), [])
+        for stem, lines in self.snaps.items():
+            with self.subTest(snapshot=stem):
+                total = int(self.slots[f"snapshot_issues_{stem.replace('-', '_')}"])
+                self.assertEqual(snapshot_shape_problems(lines, total, SNAPSHOT_BLANKS[stem]), [])
+        self.assertEqual(self.page_raw, render_template(self.template_text, self.slots).encode("utf-8"))
+        self.assertTrue(self.page_raw.startswith(SPDX_BLOCK.encode("utf-8")))
+        self.assertTrue(self.template_raw.startswith(SPDX_BLOCK.encode("utf-8")))
+        self.assertLessEqual(len(self.page_raw), MAX_PAGE_BYTES)
+
+    def test_slot_names_are_valid_and_deterministic(self) -> None:
+        """Every slot name matches [a-z][a-z0-9_]*, the mapping is fixed, and each slot is used once."""
+        for name in self.slots:
+            with self.subTest(slot=name):
+                self.assertRegex(name, re.compile(r"[a-z][a-z0-9_]*\Z"))
+        self.assertEqual(slot_name("decision", "Stephan-S/FS25_AutoDrive", "commit"),
+                         "decision_stephan_s_fs25_autodrive_commit")
+        self.assertEqual(slot_name("cluster", "x", "a.b c", "open"), "cluster_x_a_b_c_open")
+        self.assertEqual(slot_uses(self.template_text).count("count_reuse"), 1)
+        self.assertEqual(sorted(slot_uses(self.template_text)), sorted(self.slots))
+
+    def test_planted_page_defects_fail(self) -> None:
+        """Each page defect gives one finding at the line where it was planted, computed from the plant."""
+        page = self.page_raw
+
+        def line_at(raw: bytes, index: int) -> int:
+            """Return the 1-based line of a byte index."""
+            return raw.count(b"\n", 0, index) + 1
+
+        def edited(marker: bytes, new: bytes) -> tuple:
+            """Return (planted page, line of the marker) after replacing the marker once."""
+            index = page.index(marker)
+            return page[:index] + new + page[index + len(marker):], line_at(page, index)
+
+        cell, cell_line = edited(b"EUPL-1.2 | Standard-library", b"EUPL-1.3 | Standard-library")
+        prose, prose_line = edited(b"Before fae writes", b"before fae writes")
+        spdx, spdx_line = edited(b"Lusoris", b"Lusoriz")
+        blank_at = page.index(b"# P00")
+        half = page[:len(page) // 2]
+        crlf = page.replace(b"\n", b"\r\n")
+        plants = {
+            "table cell": (cell, cell_line), "prose": (prose, prose_line), "SPDX block": (spdx, spdx_line),
+            "CRLF": (crlf, line_at(crlf, crlf.index(b"\r"))),
+            "extra trailing newline": (page + b"\n", page.count(b"\n") + 1),
+            "last newline removed": (page[:-1], page.count(b"\n")),
+            "blank line after the SPDX block": (page[:blank_at] + b"\n" + page[blank_at:], line_at(page, blank_at)),
+            "appended line": (page + b"appended\n", page.count(b"\n") + 1),
+            "cut at half length": (half, half.count(b"\n") + 1),
+        }
+        for name, (planted, line) in plants.items():
+            with self.subTest(plant=name):
+                self.assertNotEqual(planted, page)
+                self.assertEqual(self.check(page=planted), [DIFFER_FINDING.format(line=line)])
+        self.assertEqual(spdx_line, 2)
+        self.assertGreater(prose_line, 5)
+
+    def test_planted_data_defects_fail(self) -> None:
+        """A changed receipt, cluster, snapshot, screening constant or class status makes the page differ
+        at the first affected line, and the consistency checks that apply fail too."""
+        page = self.page_raw
+
+        def line_of(marker: bytes) -> int:
+            """Return the 1-based line holding the first copy of a marker in the published page."""
+            return page.count(b"\n", 0, page.index(marker)) + 1
+
+        def planted(key: str, change) -> dict:
+            """Return slots after applying a change to a copy of one receipt."""
+            recs = copy.deepcopy(self.recs)
+            change(recs[key])
+            return self.slots_for(recs)
+
+        row = line_of(b"| `plurano/cistula` |")
+        first_cluster = line_of(b"| `steering_oscillation_and_road_departure` |")
+        cistula, clusters, autodrive = "plurano__cistula", "benchmark_receipts", "incumbent-autodrive"
+        longer = self.snaps[autodrive] + ["9999\topen\t0\t2026-11-30"]
+        plants = {
+            "receipt commit": (planted(cistula, lambda r: r.update(commit="0" * 40)), row),
+            "receipt decision": (planted(cistula, lambda r: r.update(decision="reject")), row),
+            "receipt licence": (planted(cistula, lambda r: r.update(
+                license_and_provenance=r["license_and_provenance"].replace("EUPL-1.2", "MIT", 1))), row),
+            "receipt module order": (planted("tekmora__epitrop", lambda r: r.update(module_ids=["M10", "M08"])),
+                                     line_of(b"| `tekmora/epitrop` |")),
+            "cluster count": (planted(autodrive, lambda r: r[clusters][0].update(count=99)), first_cluster),
+            "cluster open count": (planted(autodrive, lambda r: r[clusters][0].update(open_count=9)), first_cluster),
+            "cluster issue number": (planted(autodrive, lambda r: r[clusters][0]["issue_numbers"].__setitem__(0, 1)),
+                                     first_cluster),
+            "snapshot row added": (self.slots_for(snaps={**self.snaps, autodrive: longer}),
+                                   line_of(b"snapshots hold all")),
+        }
+        for name, (slots, line) in plants.items():
+            with self.subTest(plant=name):
+                self.assertNotEqual(slots, self.slots)
+                self.assertEqual(self.check(slots=slots), [DIFFER_FINDING.format(line=line)])
+        swapped = planted(cistula, lambda r: r.update(module_ids=["M17"]))
+        self.assertEqual(self.check(slots=swapped), [
+            "template slot without data: coverage_m18_plurano_cistula",
+            "data without a template slot: coverage_m17_plurano_cistula"], "another module changes the slot set")
+        sums = "screening verdicts do not add up to the organisation totals"
+        constants = (
+            (SCREENED_ORGS, {"lusoris": (22, 26)}, b"| lusoris | 21", sums),
+            (SCREENING_VERDICTS, {"deep": (11, 4)}, b"| deep (", sums),
+            (HELD_BACK, {"private": (3, 1, 1)}, b"counted below, without names",
+             f"held-back counts do not add up to {TOTAL_RECEIPTS} minus {len(self.recs)} published"),
+        )
+        for table, change, marker, message in constants:
+            with self.subTest(constant=marker):
+                with mock.patch.dict(table, change):
+                    self.assertEqual(self.check(slots=self.slots_for()), [DIFFER_FINDING.format(line=line_of(marker))])
+                    self.assertEqual(constant_problems(self.recs, self.template_text), [message])
+        with mock.patch.dict(CLASS_STATUS, {"existing user implementation": "compared"}):
+            self.assertEqual(self.check(slots=self.slots_for()), [DIFFER_FINDING.format(line=line_of(b"None of the"))])
+            self.assertEqual(constant_problems(self.recs, self.template_text), [
+                "existing user implementation is compared while the screening left repositories unknown"])
+
+    def test_constant_consistency_defects_fail(self) -> None:
+        """Each broken constant relation has one exact finding, and the boundary cases pass."""
+        with mock.patch.dict(CLASS_STATUS, {"clean new implementation": "mostly"}):
+            self.assertEqual(constant_problems(self.recs, self.template_text),
+                             ["class 'clean new implementation' has the unknown status 'mostly'"])
+        with mock.patch.dict(CLASS_STATUS, {"vendor samples": "partial"}):
+            self.assertEqual(constant_problems(self.recs, self.template_text), [
+                "CLASS_STATUS classes differ from REUSE_FIRST_CLASSES: missing [], extra ['vendor samples']"])
+        trimmed = {k: v for k, v in CLASS_STATUS.items() if k != "installed mods"}
+        with mock.patch.object(sys.modules[__name__], "CLASS_STATUS", trimmed):
+            self.assertEqual(constant_problems(self.recs, self.template_text), [
+                "CLASS_STATUS classes differ from REUSE_FIRST_CLASSES: missing ['installed mods'], extra []"])
+        self.assertEqual(constant_problems(self.recs, self.template_text.replace(STATUS_PARTIAL, "Status: done.")),
+                         [f"the template does not state: {STATUS_PARTIAL}"])
+        everything = dict.fromkeys(CLASS_STATUS, "compared")
+        with mock.patch.object(sys.modules[__name__], "CLASS_STATUS", everything), \
+                mock.patch.dict(SCREENING_VERDICTS, {"unknown": (0, 0), "reject": (41, 42)}):
+            self.assertEqual(constant_problems(self.recs, "no status sentence"), [],
+                             "every class compared and nothing unknown needs no status sentence")
+        self.assertEqual(constant_problems({}, self.template_text),
+                         [f"held-back counts do not add up to {TOTAL_RECEIPTS} minus 0 published"])
+
+    def test_planted_slot_set_defects_fail(self) -> None:
+        """A receipt added or removed, a slot written twice, an invalid placeholder or a name collision
+        each give the exact finding."""
+        extra = copy.deepcopy(self.recs)
+        extra["plurano__other"] = {**copy.deepcopy(self.recs["plurano__cistula"]), "repo": "plurano/other"}
+        self.assertEqual(self.check(slots=self.slots_for(extra)), [
+            "data without a template slot: coverage_m18_plurano_other",
+            "data without a template slot: decision_plurano_other_commit",
+            "data without a template slot: decision_plurano_other_decision",
+            "data without a template slot: decision_plurano_other_licence",
+            "data without a template slot: decision_plurano_other_modules",
+        ])
+        fewer = {k: v for k, v in self.recs.items() if k != "vidiko__alveus"}
+        self.assertEqual(self.check(slots=self.slots_for(fewer)), [
+            "template slot without data: decision_vidiko_alveus_commit",
+            "template slot without data: decision_vidiko_alveus_decision",
+            "template slot without data: decision_vidiko_alveus_licence",
+            "template slot without data: decision_vidiko_alveus_modules",
+        ])
+        twice = self.template_raw + b"${count_reuse}\n"
+        self.assertEqual(self.check(template=twice), ["template slot used more than once: count_reuse"])
+        twice_bare = self.template_raw + b"$count_reuse\n"
+        self.assertEqual(self.check(template=twice_bare), ["template slot used more than once: count_reuse"])
+        dollar = DOLLAR.encode()
+        heading = b"# P00: reuse audit"
+        for name, bad in (("lone dollar", b"# P00 " + dollar + b" reuse audit"),
+                          ("name with a space", b"# P00 ${bad name} reuse audit"),
+                          ("dollar at the end", heading + dollar)):
+            with self.subTest(placeholder=name):
+                self.assertEqual(self.check(template=self.template_raw.replace(heading, bad, 1)), [INVALID_FINDING])
+        escaped = self.template_raw.replace(heading, b"# P00: costs " + dollar * 2 + b"5", 1)
+        literal = self.page_raw.replace(heading, b"# P00: costs " + dollar + b"5", 1)
+        self.assertEqual(self.check(template=escaped, page=literal), [], "a doubled dollar renders as one dollar")
+        pairs = [(("a", "b-c"), "1"), (("a", "b_c"), "2"), (("a", "b c"), "3")]
+        self.assertEqual(collect_slots(pairs), ({"a_b_c": "1"}, [
+            "slot name collision: a_b_c from ('a', 'b-c') and ('a', 'b_c')",
+            "slot name collision: a_b_c from ('a', 'b-c') and ('a', 'b c')"]))
+        clash = copy.deepcopy(self.recs)
+        clash["plurano__cistula"]["repo"] = "plurano/a-b"
+        clash["plurano__amussis"]["repo"] = "plurano/a_b"
+        with self.assertRaises(ValueError) as caught:
+            self.slots_for(clash)
+        self.assertEqual(str(caught.exception).count("slot name collision: "), 4)
+        self.assertTrue(str(caught.exception).startswith(
+            "slot name collision: decision_plurano_a_b_commit from ('decision', 'plurano/a_b', 'commit') "
+            "and ('decision', 'plurano/a-b', 'commit')"))
+
+    def test_render_refuses_missing_data_and_invalid_placeholders(self) -> None:
+        """render_template raises KeyError for a slot without data and ValueError for an invalid placeholder,
+        and never leaves a placeholder in the output (substitute, not safe_substitute)."""
+        self.assertEqual(render_template("a ${x} b", {"x": "1"}), "a 1 b")
+        self.assertEqual(render_template("a $$ b", {}), "a " + DOLLAR + " b")
+        with self.assertRaises(KeyError) as missing:
+            render_template("a ${x} b", {})
+        self.assertEqual(missing.exception.args, ("x",))
+        with self.assertRaises(ValueError):
+            render_template("a " + DOLLAR + " b", {})
+
+    def test_page_and_template_bounds(self) -> None:
+        """Page and template at MAX_PAGE_BYTES pass; one byte more gives the size finding; bytes that are
+        not UTF-8 give the UTF-8 finding; a read stops one byte past the bound."""
+        at_bound = b"y" * MAX_PAGE_BYTES
+        self.assertEqual(file_problems(at_bound, at_bound, {}), [])
+        self.assertEqual(file_problems(at_bound + b"y", at_bound, {}), [PAGE_SIZE_FINDING])
+        self.assertEqual(file_problems(at_bound, at_bound + b"y", {}), [TEMPLATE_SIZE_FINDING])
+        self.assertEqual(file_problems(at_bound + b"y", at_bound + b"y", {}), [TEMPLATE_SIZE_FINDING])
+        self.assertEqual(PAGE_SIZE_FINDING, "reuse audit page exceeds 100000 bytes")
+        self.assertEqual(TEMPLATE_SIZE_FINDING, "reuse audit template exceeds 100000 bytes")
+        self.assertEqual(file_problems(b"\xff", b"y", {}), [PAGE_UTF8_FINDING])
+        self.assertEqual(file_problems(b"y", b"\xff", {}), [TEMPLATE_UTF8_FINDING])
+        accented = "café"
+        self.assertEqual(file_problems(accented.encode("latin-1"), accented.encode("utf-8"), {}), [PAGE_UTF8_FINDING])
+        self.assertEqual(file_problems(accented.encode("utf-8"), accented.encode("utf-8"), {}), [])
+        with tempfile.TemporaryDirectory() as folder:
+            path = pathlib.Path(folder) / "long.bin"
+            path.write_bytes(b"z" * (MAX_PAGE_BYTES + 50))
+            self.assertEqual(len(read_bounded(path)), MAX_PAGE_BYTES + 1)
+            path.write_bytes(b"z" * MAX_PAGE_BYTES)
+            self.assertEqual(len(read_bounded(path)), MAX_PAGE_BYTES)
+
+    def test_page_scan_finds_private_values(self) -> None:
+        """A private value on a page that equals its template is the only finding; a differing page
+        reports the difference first and the value second; a plain page has none."""
+        value = joined("/ho", "me/someone")
+        self.assertEqual(page_problems(f"see {value} and x".encode(), f"see {value} and " + "${slot}", {"slot": "x"}),
+                         ["never-publish value of length 13 in the page"])
+        self.assertEqual(page_problems(b"see there and x", "see there and ${slot}", {"slot": "x"}), [])
+        self.assertEqual(page_problems(f"see {value}".encode(), "see something", {}), [
+            DIFFER_FINDING.format(line=1), "never-publish value of length 13 in the page"])
 
     def test_duplicate_json_key_is_refused(self) -> None:
         """A JSON object with a repeated key is refused."""
