@@ -5,7 +5,9 @@ r"""Lint Python string literals for trailing dollar anchors.
 Use fullmatch without '$', or anchor with '\Z', when a match must reach the end of the string.
 The lint checks every str and bytes literal, including docstrings, regardless of use.
 Adjacent literals are checked as the one value the parser joins them into.
-For an f-string it checks only the last literal part when the f-string ends in one.
+For an f-string it checks the trailing literal parts joined with the interpolations of a plain
+string constant (no conversion other than '!s', no format specification), back to the last
+interpolation it cannot resolve. An f-string ending in such an interpolation stays unchecked.
 Literals used in an interpolation are checked on their own.
 A format specification is checked like an f-string of its own.
 It reports the first line of the literal or f-string. Bytes are decoded as Latin-1,
@@ -31,7 +33,7 @@ Reported although safe
   so '$' and '\Z' give the same search truth value at the end of the input.
 
 Patterns built at runtime are unchecked. Examples include concatenation with a non-literal,
-chr, str.join, '%' or format, an f-string ending in an interpolation, and values read
+chr, str.join, '%' or format, an f-string ending in an interpolation it cannot resolve, and values read
 from files or returned by other calls. Any literal operands are still checked.
 The runtime oracle tests pin Python's regex behavior on representative inputs.
 
@@ -44,7 +46,10 @@ to enumeration. The worker keeps names ending in '.py' subject to the output byt
 Python file count bounds. It sends regular file bytes
 within the size bound to the Python parser, which handles line endings, source encoding
 declarations and UTF-8 BOMs.
-File read, decode and parse errors are findings. When progress is readable, deadline
+File read, decode and parse errors are findings. The worker tracks the exact bytes of its progress
+records and result line. When they would exceed MAX_WORKER_OUTPUT_BYTES it starts no further path,
+flushes its output and exits with OUTPUT_BUDGET_STATUS, which the supervisor reports as an output-cap
+failure. The supervisor still checks the output size after exit. When progress is readable, deadline
 and worker output-cap failures name the last complete path available to the supervisor,
 or the tracked path enumeration stage if there is none.
 
@@ -102,6 +107,7 @@ from __future__ import annotations
 
 import ast
 import collections
+import contextlib
 import dataclasses
 import datetime
 import errno
@@ -138,6 +144,8 @@ CHILD_STATUS_POLL_SECONDS = 0.01
 # Outside the POSIX exit and signal range. A non-None returncode keeps Popen from calling waitpid.
 LOST_CHILD_STATUS = sys.maxsize
 MAX_WORKER_OUTPUT_BYTES = 64 * 1024 * 1024
+# Worker exit status for a stopped scan that would exceed MAX_WORKER_OUTPUT_BYTES. No fixture uses it.
+OUTPUT_BUDGET_STATUS = 75
 # Git output reserves a NUL per path. ASCII JSON uses at most six bytes per input byte.
 MAX_PROGRESS_TAIL_BYTES = 6 * (MAX_TRACKED_OUTPUT_BYTES - 1) + len(b'START ""\n')
 MAX_PROGRESS_TAIL_READS = 64
@@ -429,6 +437,46 @@ def is_unanchored_dollar_pattern(pattern: str, flag_bits: int | None) -> bool:
     )
 
 
+def fstring_part_text(part: ast.expr) -> str | None:
+    """Return the run-time text of one f-string part when it is statically known, else None.
+
+    Known parts are a str constant and an interpolation of a str constant with conversion -1 or
+    's' and no format specification. Any other conversion or a format specification is unresolved.
+    """
+    if isinstance(part, ast.Constant):
+        return part.value if isinstance(part.value, str) else None
+    if not isinstance(part, ast.FormattedValue) or part.format_spec is not None:
+        return None
+    if part.conversion not in (-1, ord("s")):
+        return None
+    inner = part.value
+    if isinstance(inner, ast.Constant) and isinstance(inner.value, str):
+        return inner.value
+    return None
+
+
+def fstring_known_suffix(node: ast.JoinedStr) -> str | None:
+    """Join the statically known trailing parts of an f-string in source order.
+
+    Walks node.values from the end and stops at the first part whose text is unknown. The loop is
+    bounded by len(node.values). It also stops once the joined text is longer than MAX_PATTERN_CHARS,
+    so the scanner then takes its oversized suffix path. Returns None when the last part is unknown.
+    """
+    pieces: list[str] = []
+    length = 0
+    for part in reversed(node.values):  # HISS-02: bounded by len(node.values).
+        text = fstring_part_text(part)
+        if text is None:
+            break
+        pieces.append(text)
+        length += len(text)
+        if length > MAX_PATTERN_CHARS:
+            break
+    if not pieces:
+        return None
+    return "".join(reversed(pieces))
+
+
 def findings(source: str | bytes, path: str) -> list[str]:
     """Parse text or original source bytes and report matches in order or reject an oversized AST."""
     todo: list[tuple[ast.AST, bool]] = [(ast.parse(source, filename=path), False)]
@@ -437,15 +485,14 @@ def findings(source: str | bytes, path: str) -> list[str]:
         if not todo:
             break
         node, is_fstring_part = todo.pop()
+        value: object = None
         if isinstance(node, ast.JoinedStr):
             todo.extend((part, True) for part in node.values)
-            candidate = node.values[-1] if node.values else None
+            value = fstring_known_suffix(node)
         else:
             todo.extend((child, False) for child in ast.iter_child_nodes(node))
-            candidate = node if not is_fstring_part else None
-        if not isinstance(candidate, ast.Constant):
-            continue
-        value = candidate.value
+            if isinstance(node, ast.Constant) and not is_fstring_part:
+                value = node.value
         if isinstance(value, bytes):
             value = value.decode("latin-1")
         if isinstance(value, str) and is_unanchored_dollar_pattern(value, None):
@@ -568,29 +615,82 @@ def read_regular_file(path: pathlib.Path, max_bytes: int) -> bytes:
         os.close(fd)
 
 
+class WorkerOutputBudgetExceeded(Exception):
+    """Raised by scan_paths when the tracked worker output would exceed its byte budget."""
+
+
+# json.dumps of two empty lists is "[[], []]". The worker adds one newline after the result.
+RESULT_FRAME_BYTES = len(json.dumps([[], []])) + 1
+
+
+class OutputTally:
+    """Count the exact bytes a worker writes: progress records and the final result line.
+
+    With no limit it counts nothing and never raises. A charge that takes the total above the
+    limit raises WorkerOutputBudgetExceeded. Equality with the limit is allowed.
+    """
+
+    def __init__(self, limit: int | None) -> None:
+        """Start from the bytes of an empty result line and keep the optional limit."""
+        self.limit = limit
+        self.total = RESULT_FRAME_BYTES
+
+    def charge(self, size: int) -> None:
+        """Add size bytes and raise if the total is then above the limit."""
+        self.total += size
+        if self.limit is not None and self.total > self.limit:
+            raise WorkerOutputBudgetExceeded(f"worker output would exceed {self.limit} bytes")
+
+    def progress(self, path: str) -> None:
+        """Charge the 'START <json path>' record that report_path_started prints."""
+        if self.limit is not None:
+            self.charge(len(f"START {json.dumps(path)}\n".encode("ascii")))
+
+    def entry(self, text: str, first: bool) -> None:
+        """Charge one result string and, unless it is first in its list, the ', ' separator."""
+        if self.limit is not None:
+            self.charge(len(json.dumps(text)) + (0 if first else len(", ")))
+
+
 def scan_paths(
     root: pathlib.Path,
     rel_paths: list[str],
     max_bytes: int = MAX_FILE_BYTES,
     *,
     report_started: Callable[[str], None] | None = None,
+    output_budget: int | None = None,
 ) -> tuple[list[str], list[str]]:
-    """Scan supplied paths, reporting each start and recording refusals and errors."""
+    """Scan supplied paths, reporting each start and recording refusals and errors.
+
+    With output_budget set, track the bytes the worker writes: each progress record that
+    report_started would print and the final json.dumps result with its newline. Raise
+    WorkerOutputBudgetExceeded before starting a path whose record would cross the budget, or
+    as soon as an added diagnostic or skipped entry crosses it, and start no later path.
+    Without a budget the result is unchanged.
+    """
     all_findings: list[str] = []
     skipped: list[str] = []
+    tally = OutputTally(output_budget)
     for rel_path in rel_paths:  # Bounded by len(rel_paths).
+        tally.progress(rel_path)
         if report_started is not None:
             report_started(rel_path)
         try:
             raw = read_regular_file(root / rel_path, max_bytes)
             if len(raw) > max_bytes:
-                skipped.append(f"{rel_path}: skipped (exceeds {max_bytes} bytes)")
+                message = f"{rel_path}: skipped (exceeds {max_bytes} bytes)"
+                tally.entry(message, not skipped)
+                skipped.append(message)
                 continue
             file_findings = findings(raw, rel_path)
         except (LookupError, OSError, RecursionError, SyntaxError, ValueError) as exc:
-            all_findings.append(f"{rel_path}: {type(exc).__name__}: {exc}")
+            message = f"{rel_path}: {type(exc).__name__}: {exc}"
+            tally.entry(message, not all_findings)
+            all_findings.append(message)
             continue
-        all_findings.extend(file_findings)
+        for item in file_findings:  # Bounded by len(file_findings).
+            tally.entry(item, not all_findings)
+            all_findings.append(item)
     return all_findings, skipped
 
 
@@ -600,9 +700,20 @@ def report_path_started(path: str) -> None:
 
 
 def scan_worker_main(root: pathlib.Path, deadline: float) -> None:
-    """Enumerate and scan the repository inside the deadline-supervised process."""
+    """Enumerate and scan the repository inside the deadline-supervised process.
+
+    Scans with output_budget=MAX_WORKER_OUTPUT_BYTES. If scan_paths raises
+    WorkerOutputBudgetExceeded, flush stdout, print no result line and exit with
+    OUTPUT_BUDGET_STATUS. Other errors propagate.
+    """
     paths = tracked_python_paths(root, deadline)
-    result = scan_paths(root, paths, report_started=report_path_started)
+    try:
+        result = scan_paths(
+            root, paths, report_started=report_path_started, output_budget=MAX_WORKER_OUTPUT_BYTES
+        )
+    except WorkerOutputBudgetExceeded:
+        sys.stdout.flush()
+        raise SystemExit(OUTPUT_BUDGET_STATUS) from None
     print(json.dumps(result), flush=True)
 
 
@@ -761,7 +872,16 @@ def worker_wait_failure(
 def read_worker_result(
     fd: int, status: int, deadline: float, clock: Callable[[], float], timeout: float
 ) -> tuple[tuple[list[str], list[str]], str]:
-    """Read the result with deadline checks, reject size changes, and return it with the last progress path."""
+    """Read the result with deadline checks, reject size changes, and return it with the last progress path.
+
+    A worker status of OUTPUT_BUDGET_STATUS fails with the output-cap text, naming the last progress
+    path. Any other non-zero status fails with its number. An output file above
+    MAX_WORKER_OUTPUT_BYTES fails with the same output-cap text.
+    """
+    if status == OUTPUT_BUDGET_STATUS:
+        raise AssertionError(
+            f"scan worker output exceeds {MAX_WORKER_OUTPUT_BYTES} bytes at {last_progress_path(fd)}"
+        )
     if status:
         raise AssertionError(f"scan worker exited with status {status} at {last_progress_path(fd)}")
     with worker_io("scan worker could not stat result output before reading"):
@@ -913,13 +1033,14 @@ class LiteralTests(unittest.TestCase):
         self.assertEqual(findings(f'p = b"x" b"{DOLLAR}"', "m.py"), hit)
 
     def test_fstring_final_literal_part_is_checked_at_the_fstring_line(self) -> None:
-        """Report the start of the outer f-string and any literal in an interpolation."""
+        """Report the outer f-string start; an interpolated literal reports alone and as the known suffix."""
         source = (
             f'text = f"""first\n{{value}}x{DOLLAR}"""\n'
             f'clean = f"skip{DOLLAR}{{value}}tail"\n'
             f'text = f"{{\'inside{DOLLAR}\'}}"\n'
         )
-        self.assertEqual(findings(source, "m.py"), [f"m.py:{line}: {FINDING_MESSAGE}" for line in (1, 4)])
+        # Line 4 reports twice: the interpolated literal alone, and the f-string whose known suffix it is.
+        self.assertEqual(findings(source, "m.py"), [f"m.py:{line}: {FINDING_MESSAGE}" for line in (1, 4, 4)])
 
     def test_fstring_format_specifications_are_checked(self) -> None:
         """A dollar ending a plain or interpolated format specification reports a finding."""
@@ -1079,6 +1200,19 @@ class FlaggedScannerTests(unittest.TestCase):
         )
         self.assertEqual(findings(source, "p.py"), [f"p.py:{line}: {FINDING_MESSAGE}" for line in (3, 4, 5, 6)])
 
+    def test_fstring_known_interpolations_extend_the_checked_suffix(self) -> None:
+        """Interpolated str constants without conversion or specification join the checked suffix."""
+        cases = {
+            "review example": 'p = f"(?x)# {\'\'}[\\n^x' + DOLLAR + '"',
+            "known final interpolation": 'p = f"(?x)# {\'[\\n' + DOLLAR + '\'}"',
+            "known prefix interpolation": 'p = f"{\'(?x)#\'}[\\nx' + DOLLAR + '"',
+            "explicit str conversion": 'p = f"(?x)# {\'[\\n' + DOLLAR + '\'!s}"',
+            "str conversion before literal": 'p = f"{\'a\'!s}' + DOLLAR + '"',
+        }
+        for name, source in cases.items():  # Bounded by the five cases.
+            with self.subTest(case=name):
+                self.assertEqual(findings(source, "m.py"), [f"m.py:1: {FINDING_MESSAGE}"])
+
 
 class CleanScannerTests(unittest.TestCase):
     """Exercise literal spellings the regex scanner accepts."""
@@ -1168,6 +1302,19 @@ class CleanScannerTests(unittest.TestCase):
         )
         self.assertEqual(findings(source, "clean.py"), [])
 
+    def test_fstring_unresolved_interpolation_cuts_the_checked_suffix(self) -> None:
+        """A name, repr conversion or format specification leaves the earlier text out of the join."""
+        cases = {
+            "unknown name cuts the join": 'p = f"(?x)# {x}[\\n' + DOLLAR + '"',
+            "class suffix after unknown name": 'p = f"{x}[' + DOLLAR + ']"',
+            "repr conversion is unresolved": 'p = f"(?x)# {\'[\\n' + DOLLAR + '\'!r}"',
+            "format specification is unresolved": 'p = f"(?x)# {\'[\\n' + DOLLAR + '\':>3}"',
+            "ends in unknown name": 'p = f"a{x}"',
+        }
+        for name, source in cases.items():  # Bounded by the five cases.
+            with self.subTest(case=name):
+                self.assertEqual(findings(source, "m.py"), [])
+
 
 class BoundaryTests(unittest.TestCase):
     """Exercise minimal literals and the repository scan bounds."""
@@ -1176,6 +1323,20 @@ class BoundaryTests(unittest.TestCase):
         """re.match(r'$', s) is flagged on its line while re.match(r'', s) is clean."""
         source = 'import re\nre.match(r"$", s)\nre.match(r"", s)\n'
         self.assertEqual(findings(source, "edge.py"), [f"edge.py:2: {FINDING_MESSAGE}"])
+
+    def test_fstring_known_suffix_cap_boundary(self) -> None:
+        """A known suffix of MAX_PATTERN_CHARS is scanned in full, and a longer one takes the suffix check."""
+        hit = [f"m.py:1: {FINDING_MESSAGE}"]
+        cases = (
+            ("at cap, final dollar", 'p = f"{\'aaa\'}aa' + DOLLAR + '"', hit),
+            ("over cap, final dollar", 'p = f"{\'aaa\'}aaa' + DOLLAR + '"', hit),
+            ("at cap, open class stays clean", 'p = f"{\'[aa\'}aa' + DOLLAR + '"', []),
+            ("over cap, suffix check flags", 'p = f"{\'[aa\'}aaa' + DOLLAR + '"', hit),
+        )
+        with mock.patch.dict(globals(), {"MAX_PATTERN_CHARS": 6}):
+            for name, source, expected in cases:  # Bounded by the four cases.
+                with self.subTest(case=name):
+                    self.assertEqual(findings(source, "m.py"), expected)
 
     def test_nested_scope_compile_and_size_cap_boundary(self) -> None:
         """Function-scope compile is flagged; scan_paths reads at max_bytes and skips max_bytes + 1."""
@@ -3480,6 +3641,123 @@ with (
         self.assert_group_member_survived()
         kill_group.assert_not_called()
         self.assertEqual(str(ctx.exception), "scan worker exited with status 1 at 'a.py'")
+
+    @staticmethod
+    def budget_fixture(base: pathlib.Path) -> list[str]:
+        """Write one file with two findings and one clean file, returning their paths."""
+        (base / "a.py").write_text(
+            f'import re\nre.match(r"^x{DOLLAR}", s)\nre.match(r"^y{DOLLAR}", s)\n', encoding="utf-8"
+        )
+        (base / "b.py").write_text('import re\nre.fullmatch(r"x", s)\n', encoding="utf-8")
+        return ["a.py", "b.py"]
+
+    @staticmethod
+    def worker_output_size(paths: list[str], result: tuple[list[str], list[str]]) -> int:
+        """Count the progress records and result line a worker prints for the paths."""
+        records = sum(len(f"START {json.dumps(path)}\n") for path in paths)
+        return records + len(json.dumps(result)) + 1
+
+    def test_output_budget_at_the_exact_size_matches_the_unbudgeted_result(self) -> None:
+        """A budget equal to the bytes the worker writes changes nothing."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            paths = self.budget_fixture(base)
+            expected = scan_paths(base, paths)
+            self.assertEqual(expected, ([f"a.py:{line}: {FINDING_MESSAGE}" for line in (2, 3)], []))
+            budget = self.worker_output_size(paths, expected)
+            self.assertEqual(scan_paths(base, paths, output_budget=budget), expected)
+
+    def test_output_budget_one_byte_short_starts_no_later_path(self) -> None:
+        """A budget one byte short raises at the crossing, before any later path starts."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            paths = self.budget_fixture(base)
+            total = self.worker_output_size(paths, scan_paths(base, paths))
+            record_b = len(f"START {json.dumps('b.py')}\n")
+            cases = (("progress record crosses", total - 1), ("diagnostic crosses", total - record_b - 1))
+            for name, budget in cases:  # Bounded by the two cases.
+                with self.subTest(case=name):
+                    started: list[str] = []
+                    with self.assertRaises(WorkerOutputBudgetExceeded) as ctx:
+                        scan_paths(base, paths, report_started=started.append, output_budget=budget)
+                    self.assertEqual(started, ["a.py"])
+                    self.assertEqual(str(ctx.exception), f"worker output would exceed {budget} bytes")
+
+    def test_output_budget_below_the_first_progress_record_starts_nothing(self) -> None:
+        """A budget smaller than the first progress record raises before any path starts."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            paths = self.budget_fixture(base)
+            record_a = len(f"START {json.dumps('a.py')}\n")
+            for budget in (record_a - 1, RESULT_FRAME_BYTES + record_a - 1):  # Bounded by the two budgets.
+                with self.subTest(budget=budget):
+                    started: list[str] = []
+                    with self.assertRaises(WorkerOutputBudgetExceeded):
+                        scan_paths(base, paths, report_started=started.append, output_budget=budget)
+                    self.assertEqual(started, [])
+
+    def test_no_output_budget_keeps_every_finding(self) -> None:
+        """Without a budget a file with many findings returns all of them in order."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            lines = "".join(f'import re\nre.match(r"^{i}{DOLLAR}", s)\n' for i in range(50))
+            (base / "many.py").write_text(lines, encoding="utf-8")
+            expected = [f"many.py:{line}: {FINDING_MESSAGE}" for line in range(2, 101, 2)]
+            self.assertEqual(scan_paths(base, ["many.py"]), (expected, []))
+            self.assertEqual(scan_paths(base, ["many.py"], output_budget=None), (expected, []))
+
+    def test_worker_main_output_size_equals_the_tracked_total(self) -> None:
+        """The bytes scan_worker_main prints are the bytes the budget tracks, no more and no less."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            paths = self.budget_fixture(base)
+            printed = io.StringIO()
+            with (
+                mock.patch.dict(globals(), {"tracked_python_paths": lambda _root, _deadline: paths}),
+                contextlib.redirect_stdout(printed),
+            ):
+                scan_worker_main(base, 0.0)
+            size = len(printed.getvalue().encode("ascii"))
+            result = scan_paths(base, paths)
+            self.assertEqual(size, self.worker_output_size(paths, result))
+            self.assertEqual(scan_paths(base, paths, output_budget=size), result)
+            with self.assertRaises(WorkerOutputBudgetExceeded):
+                scan_paths(base, paths, output_budget=size - 1)
+
+    def test_worker_main_exits_with_budget_status_after_flushing_progress(self) -> None:
+        """Over the cap, scan_worker_main prints the progress so far, no result, and exits 75."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            paths = self.budget_fixture(base)
+            record_a = f"START {json.dumps('a.py')}\n"
+            printed = io.StringIO()
+            cap = RESULT_FRAME_BYTES + len(record_a)
+            with (
+                mock.patch.dict(globals(), {
+                    "tracked_python_paths": lambda _root, _deadline: paths,
+                    "MAX_WORKER_OUTPUT_BYTES": cap,
+                }),
+                contextlib.redirect_stdout(printed),
+                self.assertRaises(SystemExit) as ctx,
+            ):
+                scan_worker_main(base, 0.0)
+            self.assertEqual(ctx.exception.code, OUTPUT_BUDGET_STATUS)
+            self.assertEqual(OUTPUT_BUDGET_STATUS, 75)
+            self.assertEqual(printed.getvalue(), record_a)
+
+    def test_supervisor_maps_only_the_budget_status_to_the_output_cap_text(self) -> None:
+        """OUTPUT_BUDGET_STATUS reports the output cap, and any other non-zero status keeps its number."""
+        skip_if_sigchld_ignored()
+        code = "import sys; print('START \"a.py\"'); sys.exit({status})"
+        with self.assertRaises(AssertionError) as ctx:
+            run_scan_worker(self.stub(code.format(status=OUTPUT_BUDGET_STATUS)))
+        self.assertEqual(
+            str(ctx.exception), f"scan worker output exceeds {MAX_WORKER_OUTPUT_BYTES} bytes at 'a.py'"
+        )
+        for status in (3, OUTPUT_BUDGET_STATUS + 1):  # Bounded by the two other statuses.
+            with self.subTest(status=status), self.assertRaises(AssertionError) as other:
+                run_scan_worker(self.stub(code.format(status=status)))
+            self.assertEqual(str(other.exception), f"scan worker exited with status {status} at 'a.py'")
 
     def test_exited_worker_returns_with_group_member_holding_stdout(self) -> None:
         """A successful leader's output is readable while its group member holds stdout open."""
