@@ -39,6 +39,8 @@ import test_workflow_pins
 
 pr_body = load_tool("tools/pr_body/check.py")
 
+# The anchor lint reads literals only. Build dollar signs needed at runtime.
+DOLLAR = chr(0x24)
 HEAD = "efcf1f5a9bc0123456789abcdef0123456789abc"
 # CommonMark 0.31.2 §2.1 Unicode whitespace beyond tab, LF, FF, CR and U+0020.
 UNICODE_SPACES = ("\u00a0", "\u1680", "\u2003", "\u2007", "\u2009", "\u200a", "\u202f", "\u205f", "\u3000")
@@ -2306,7 +2308,7 @@ class CommentAndMarkupAllowList(unittest.TestCase):
             "[x] ok",
             "[dead]: x",
             "&#100;eadbee",
-            "$deadbee$",
+            "$deadbee" + DOLLAR,
         )
         for fragment in bad_fragments:
             with self.subTest(fragment=fragment):

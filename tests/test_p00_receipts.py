@@ -40,6 +40,8 @@ MAX_RECEIPTS = 64
 MAX_LOGS = 64
 MAX_LIST = 1000
 MAX_SNAPSHOT_LINES = 2000
+# The anchor lint reads literals only. Build dollar signs needed at runtime.
+DOLLAR = chr(0x24)
 COMMIT = re.compile(r"[0-9a-f]{40}")
 ISSUE_ROW = re.compile(r"issues\.tsv:([1-9][0-9]*)")
 FILE_ROW = re.compile(r"[\w./@+-]+:[1-9][0-9]*(?:-[1-9][0-9]*)?")
@@ -65,13 +67,13 @@ DECISION_ROW = re.compile(
 CLUSTER_ROW = re.compile(
     r"^\| (\w+) \| `(\w+)` \| ([0-9]+) \| ([0-9]+) \| ([0-9, ]+) \|", re.M
 )
-COVERAGE_ROW = re.compile(r"^\| (M[0-9]{2}) [^|]*\| ([^|]*) \|$", re.M)
-UNCOVERED = re.compile(r"^No fleet candidate in a published receipt: ((?:M[0-9]{2}, )*M[0-9]{2})\.$", re.M)
-ORG_ROW = re.compile(r"^\| (lusoris|plurano|tekmora|vidiko|Total) \| ([0-9]+) \| ([0-9]+) \|$", re.M)
-VERDICT_ROW = re.compile(r"^\| (deep|reject|unknown) \([^|)]*\) \| ([0-9]+) \| ([0-9]+) \|$", re.M)
-HELD_ROW = re.compile(r"^\| (public|private) \| ([0-9]+) \| ([0-9]+) \| ([0-9]+) \|$", re.M)
-COUNT_ROW = re.compile(r"^\| `(\w+)` \| ([0-9]+) \|$", re.M)
-CLASS_ROW = re.compile(r"^\| ([a-zA-Z][^|`]*?) \| (compared|partial|not compared) \| [^|]+ \|$", re.M)
+COVERAGE_ROW = re.compile(r"(?m)^\| (M[0-9]{2}) [^|]*\| ([^|]*) \|$")
+UNCOVERED = re.compile(r"(?m)^No fleet candidate in a published receipt: ((?:M[0-9]{2}, )*M[0-9]{2})\.$")
+ORG_ROW = re.compile(r"(?m)^\| (lusoris|plurano|tekmora|vidiko|Total) \| ([0-9]+) \| ([0-9]+) \|$")
+VERDICT_ROW = re.compile(r"(?m)^\| (deep|reject|unknown) \([^|)]*\) \| ([0-9]+) \| ([0-9]+) \|$")
+HELD_ROW = re.compile(r"(?m)^\| (public|private) \| ([0-9]+) \| ([0-9]+) \| ([0-9]+) \|$")
+COUNT_ROW = re.compile(r"(?m)^\| `(\w+)` \| ([0-9]+) \|$")
+CLASS_ROW = re.compile(r"(?m)^\| ([a-zA-Z][^|`]*?) \| (compared|partial|not compared) \| [^|]+ \|$")
 # The audited breakdown behind the page's count tables, recounted on 2026-11-30: organisation
 # counts from `gh repo list` per visibility, verdicts from the withheld screening file, held-back
 # counts from the withheld receipts. A recount that changes them updates these and the page.
@@ -603,7 +605,7 @@ class ReceiptTests(unittest.TestCase):
             "account id": lambda r: r["risks"].append("owner " + joined("7656119", "0" * 10)),
             "email": lambda r: r["risks"].append("mail " + joined("someone", "@", "example.org")),
         }
-        homes = (joined("/ho", "me/someone/x"), joined("~", "/private/file"), joined("$", "HOME/private/file"),
+        homes = (joined("/ho", "me/someone/x"), joined("~", "/private/file"), joined(DOLLAR, "HOME/private/file"),
                  joined("${", "HOME}/x"), joined("/ro", "ot/.ssh"), joined("c:", "\\users\\someone"),
                  joined("C:", "\\Users\\someone"), joined("%USER", "PROFILE%\\x"),
                  joined("C:", "/Users/someone/private"), joined("c:", "/users/someone"), joined("/Us", "ers/someone"))

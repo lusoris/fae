@@ -2053,6 +2053,25 @@ class RenderedNameLimitTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             name_pattern("${{ matrix.v }}", rows)
 
+    def test_ruleset_include_with_trailing_newline_is_refused(self) -> None:
+        """A ruleset include ending in a newline raises ValueError with the exact refusal message."""
+        rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "c"}]}}]
+        bad = {"conditions": {"ref_name": {"include": ["refs/heads/main\n"]}}, "rules": rules}
+        with self.assertRaises(ValueError) as caught:
+            ruleset_targets(bad)
+        self.assertEqual(
+            str(caught.exception),
+            "ruleset include 'refs/heads/main\\n' is not a refs/heads/<branch> pattern",
+        )
+
+    def test_check_context_with_trailing_newline_is_not_held(self) -> None:
+        """A required check context ending in a newline is not held, while the exact job name is."""
+        workflow = "jobs:\n  build:\n    name: CI\n  matrix:\n    name: CI (${{ matrix.os }})\n"
+        self.assertFalse(holds_check(workflow, "CI\n"))
+        self.assertTrue(holds_check(workflow, "CI"))
+        self.assertFalse(holds_check(workflow, "CI (linux)\n"))
+        self.assertTrue(holds_check(workflow, "CI (linux)"))
+
 
 if __name__ == "__main__":
     unittest.main()
