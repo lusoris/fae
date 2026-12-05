@@ -31,16 +31,16 @@ import unittest
 from test_workflow_pins import COMMENT, MAX_LINES, ROOT, workflow_files
 
 RULESET = ROOT / ".github" / "rulesets" / "main.json"
-INCLUDE = re.compile(r"^refs/heads/(?P<branch>[A-Za-z0-9_.*/-]+)$")
+INCLUDE = re.compile(r"refs/heads/(?P<branch>[A-Za-z0-9_.*/-]+)")
 EXPRESSION = re.compile(r"\$[{]{2}.*?[}]{2}")
-TOP_KEY = re.compile(r"""^(?P<key>'[^']*'|"[^"]*"|[A-Za-z_][A-Za-z0-9_-]*):(?P<rest>.*)$""")
-TRIGGER = re.compile(r"^  (?P<key>[a-z_]+):(?P<rest>.*)$")
-FILTER = re.compile(r"^    (?P<key>[A-Za-z_-]+):(?P<rest>.*)$")
-JOB_ID = re.compile(r"^  (?P<id>[A-Za-z0-9_-]+):\s*(?:#.*)?$")
-JOB_NAME = re.compile(r"^    name:\s*(?P<name>.+?)\s*$")
-FLOW_LIST = re.compile(r"^\s*\[(?P<items>[^\]\[]*)\]\s*(?:#.*)?$")
-FLOW_ITEM = re.compile(r"""^(?P<quote>['"]?)(?P<value>!?[A-Za-z0-9_.*/-]+)(?P=quote)$""")
-GROUP = re.compile(r"^  group:(?P<rest>.*)$")
+TOP_KEY = re.compile(r"""(?P<key>'[^']*'|"[^"]*"|[A-Za-z_][A-Za-z0-9_-]*):(?P<rest>.*)""")
+TRIGGER = re.compile(r"  (?P<key>[a-z_]+):(?P<rest>.*)")
+FILTER = re.compile(r"    (?P<key>[A-Za-z_-]+):(?P<rest>.*)")
+JOB_ID = re.compile(r"  (?P<id>[A-Za-z0-9_-]+):\s*(?:#.*)?")
+JOB_NAME = re.compile(r"    name:\s*(?P<name>.+?)\s*")
+FLOW_LIST = re.compile(r"\s*\[(?P<items>[^\]\[]*)\]\s*(?:#.*)?")
+FLOW_ITEM = re.compile(r"""(?P<quote>['"]?)(?P<value>!?[A-Za-z0-9_.*/-]+)(?P=quote)""")
+GROUP = re.compile(r"  group:(?P<rest>.*)")
 GROUP_KEYS = ("github.event.pull_request.number", "github.event.pull_request.draft", "github.event.pull_request.head.sha")
 LITERAL = re.compile(r"'(?:[^']|'')*'")
 DOUBLE_QUOTED = re.compile(r'"[^"]*"')
@@ -57,7 +57,7 @@ def ruleset_targets(data: dict) -> tuple[list[str], list[str]]:
         raise ValueError(f"ruleset holds more than {MAX_RULES} includes or rules")
     branches = []
     for ref in includes:
-        match = INCLUDE.match(ref)
+        match = INCLUDE.fullmatch(ref)
         if match is None:
             raise ValueError(f"ruleset include {ref!r} is not a refs/heads/<branch> pattern")
         branches.append(match["branch"])
@@ -74,7 +74,7 @@ def ruleset_targets(data: dict) -> tuple[list[str], list[str]]:
 def name_pattern(name: str) -> re.Pattern[str]:
     """Return a regex for a job name in which each ${{ ... }} expression stands for any text."""
     parts = EXPRESSION.split(name.strip().strip("'\""))
-    return re.compile("^" + ".+".join(re.escape(part) for part in parts) + "$")
+    return re.compile(".+".join(re.escape(part) for part in parts))
 
 
 def job_names(lines: list[str]) -> list[str]:
@@ -82,12 +82,12 @@ def job_names(lines: list[str]) -> list[str]:
     names = []
     inside = False
     for line in lines:
-        top = TOP_KEY.match(line)
+        top = TOP_KEY.fullmatch(line)
         if top is not None:
             inside = top["key"] == "jobs"
             continue
-        job = JOB_ID.match(line) if inside else None
-        named = JOB_NAME.match(line) if inside else None
+        job = JOB_ID.fullmatch(line) if inside else None
+        named = JOB_NAME.fullmatch(line) if inside else None
         if job is not None:
             names.append(job["id"])
         elif named is not None:
@@ -97,7 +97,7 @@ def job_names(lines: list[str]) -> list[str]:
 
 def holds_check(text: str, context: str) -> bool:
     """Return whether a workflow text holds a job whose id or name gives the required check name."""
-    return any(name_pattern(name).match(context) for name in job_names(text.splitlines()))
+    return any(name_pattern(name).fullmatch(context) for name in job_names(text.splitlines()))
 
 
 def on_lines(lines: list[str], name: str) -> tuple[list[tuple[int, str]], list[str]]:
@@ -108,7 +108,7 @@ def on_lines(lines: list[str], name: str) -> tuple[list[tuple[int, str]], list[s
     for number, line in enumerate(lines, start=1):
         if not line.strip() or COMMENT.match(line):
             continue
-        top = TOP_KEY.match(line)
+        top = TOP_KEY.fullmatch(line)
         if top is not None:
             inside = top["key"].strip("'\"") == "on"
             if inside and top["rest"].strip() and not COMMENT.match(top["rest"]):
@@ -125,10 +125,10 @@ def flow_items(rest: str) -> list[str] | None:
     An item is letters, digits and `_.*/-` with an optional leading `!`, bare or in a matching pair of quotes. A
     quoted comma, an unmatched quote, an escape, an empty item or any other character makes the list unreadable.
     """
-    listed = FLOW_LIST.match(rest)
+    listed = FLOW_LIST.fullmatch(rest)
     if listed is None:
         return None
-    matches = [FLOW_ITEM.match(item.strip()) for item in listed["items"].split(",")]
+    matches = [FLOW_ITEM.fullmatch(item.strip()) for item in listed["items"].split(",")]
     values = [match["value"] for match in matches if match is not None]
     return values if len(values) == len(matches) else None
 
@@ -151,7 +151,7 @@ def filter_fault(key: str, rest: str, branches: list[str], where: str) -> str | 
 
 def trigger_fault(line: str, where: str) -> tuple[str | None, str | None]:
     """Return the event a two-space `on:` line names and the fault of that line, if any."""
-    match = TRIGGER.match(line)
+    match = TRIGGER.fullmatch(line)
     if match is None:
         return None, f"{where}: unsupported on: layout; write each event as `  <event>:`"
     event = match["key"]
@@ -179,7 +179,7 @@ def trigger_faults(text: str, branches: list[str], name: str) -> list[str]:
             event, fault = trigger_fault(line, where)
             seen = seen or event == "pull_request"
         elif event == "pull_request":
-            match = FILTER.match(line) if indent == 4 else None
+            match = FILTER.fullmatch(line) if indent == 4 else None
             typed = typed or (match is not None and match["key"] == "types")
             fault = (f"{where}: unsupported pull_request layout; indent each filter by four spaces" if match is None
                      else filter_fault(match["key"], match["rest"], branches, where))
@@ -199,7 +199,7 @@ def concurrency_group(lines: list[str]) -> str | None:
     parts: list[str] = []
     inside = folded = False
     for line in lines:
-        top = TOP_KEY.match(line)
+        top = TOP_KEY.fullmatch(line)
         if top is not None:
             if parts:
                 break
@@ -207,7 +207,7 @@ def concurrency_group(lines: list[str]) -> str | None:
             continue
         if not inside or COMMENT.match(line):
             continue
-        group = GROUP.match(line)
+        group = GROUP.fullmatch(line)
         if group is not None:
             folded = group["rest"].strip() in (">", ">-")
             parts.append("" if folded else group["rest"].strip())
@@ -430,6 +430,25 @@ class RequiredTriggerTest(unittest.TestCase):
         faults = trigger_faults(at_bound + "\n", ["main", "lts-*"], "edge.yml")
         self.assertEqual(len(faults), 1)
         self.assertIn("more than the bound", faults[0])
+
+    def test_ruleset_include_with_trailing_newline_is_refused(self) -> None:
+        """A ruleset include ending in a newline raises ValueError with the exact refusal message."""
+        rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "c"}]}}]
+        bad = {"conditions": {"ref_name": {"include": ["refs/heads/main\n"]}}, "rules": rules}
+        with self.assertRaises(ValueError) as caught:
+            ruleset_targets(bad)
+        self.assertEqual(
+            str(caught.exception),
+            "ruleset include 'refs/heads/main\\n' is not a refs/heads/<branch> pattern",
+        )
+
+    def test_check_context_with_trailing_newline_is_not_held(self) -> None:
+        """A required check context ending in a newline is not held, while the exact job name is."""
+        workflow = "jobs:\n  build:\n    name: CI\n  matrix:\n    name: CI (${{ matrix.os }})\n"
+        self.assertFalse(holds_check(workflow, "CI\n"))
+        self.assertTrue(holds_check(workflow, "CI"))
+        self.assertFalse(holds_check(workflow, "CI (linux)\n"))
+        self.assertTrue(holds_check(workflow, "CI (linux)"))
 
 
 if __name__ == "__main__":
