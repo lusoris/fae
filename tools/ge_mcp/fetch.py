@@ -347,6 +347,9 @@ def clone_fresh(root: Path, checkout: Path, pin: dict, run: Runner) -> None:
     stale journal would make the next fetch refuse it. Retiring and renaming
     happen together under the cache lock, so no other fetch or launcher reads
     the journal between the two steps; the clone and its checks run unlocked.
+    Under the lock the final path is rechecked first: another fetch may have
+    published it meanwhile, and then this fetch refuses, keeping the journal
+    that fetch's later repair may have left, and removes its own partial.
     """
     try:
         checkout.parent.mkdir(parents=True, exist_ok=True)
@@ -358,6 +361,8 @@ def clone_fresh(root: Path, checkout: Path, pin: dict, run: Runner) -> None:
         checkout_pin(partial, pin, run)
         verify(partial, pin, run)
         with _venv_sync_lock(root):
+            if os.path.lexists(checkout):
+                raise FetchError("another fetch published the checkout first; run fetch again")
             try:
                 (checkout.parent / REPAIR_JOURNAL).unlink(missing_ok=True)
                 os.rename(partial, checkout)

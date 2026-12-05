@@ -1394,6 +1394,22 @@ class SceneHistory:
                 pass  # The log stays withheld until a regular file can be checkpointed.
         return observed
 
+    def _confirm_session(self, observed: tuple[str, str, int], bridge: Callable) -> bool:
+        """Observe once more after a read and say whether the reply may be served.
+
+        The same session serves. An unreadable observation (busy mailbox,
+        unarmed poller) withholds this reply and keeps the checkpoint. A
+        confirmed scene, poller or sequence change withholds it and clears
+        the session so the next good observation starts a new checkpoint.
+        """
+        second = self._observe(bridge)
+        if second is None:
+            return False
+        if _same_history(observed, second):
+            return True
+        self.session = None
+        return False
+
     def events(self, read: Callable, limit: int, since: int) -> str:
         """Serve only events after the checkpoint, discarding replies across a scene change."""
         if not self.lock.acquire(timeout=HISTORY_TIMEOUT):
@@ -1403,9 +1419,8 @@ class SceneHistory:
             if observed is None or self.session is None:
                 return _local_reply(emit.Message.HISTORY_UNAVAILABLE)
             result = read(limit=limit, since=max(since, self.session[2]), clear=False)
-            if _same_history(observed, self._observe(self.bridge)):
+            if self._confirm_session(observed, self.bridge):
                 return result
-            self.session = None
             return _local_reply(emit.Message.HISTORY_UNAVAILABLE)
         finally:
             self.lock.release()
@@ -1442,8 +1457,7 @@ class SceneHistory:
         suffix = handle.read(suffix_size)
         if len(suffix) != suffix_size:
             return None
-        if not _same_history(observed, self._observe(self.log_bridge)):
-            self.session = None
+        if not self._confirm_session(observed, self.log_bridge):
             return None
         if SCENE_OPEN_RECORD in suffix:
             self._checkpoint_log(handle, info)

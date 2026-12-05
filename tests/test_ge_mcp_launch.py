@@ -1210,6 +1210,78 @@ class Positive(Fixture):
         state["busy"], state["generation"] = False, "2"
         self.assertNotIn("between warning", history.read_log(mode="tail"))
 
+    def _second_call(self, history: "launch.SceneHistory", change: Callable, restore: Callable = lambda: None) -> None:
+        """Run ``change`` before the second bridge call of the next read and ``restore`` before the third."""
+        original, calls = history.bridge, []
+
+        def bridge(code, *, timeout):
+            """Count calls; the second one sees the changed state."""
+            calls.append(code)
+            if len(calls) == 2:
+                change()
+            elif len(calls) == 3:
+                restore()
+            return original(code, timeout=timeout)
+
+        history.bridge = history.log_bridge = bridge
+
+    def test_busy_second_observation_keeps_the_log_checkpoint(self) -> None:
+        """A busy mailbox on the second observation withholds one log reply and keeps the checkpoint."""
+        state, history, _ = self._busy_history()
+        self._second_call(history, lambda: state.update(busy=True))
+        self.assertEqual(history.read_log(mode="tail"), launch.HISTORY_UNAVAILABLE)
+        state["busy"] = False
+        self.assertIn("between warning", history.read_log(mode="tail"))
+
+    def test_confirmed_change_on_the_second_log_observation_resets_the_checkpoint(self) -> None:
+        """A scene change seen on the second observation, gone by the next read, still hides the earlier lines."""
+        state, history, _ = self._busy_history()
+        other_scene = self.root / "scenes" / "other.i3d"
+        other_scene.write_bytes(b"")
+        other = self.z_form(other_scene)
+        home = state["scene"]
+        self._second_call(history, lambda: state.update(scene=other), lambda: state.update(scene=home))
+        self.assertEqual(history.read_log(mode="tail"), launch.HISTORY_UNAVAILABLE)
+        self.assertIn("last 0 of 0", history.read_log(mode="tail"))
+
+    def _event_reads(self) -> tuple[list, Callable]:
+        """The since values an events read receives, and a reader that records them."""
+        seen = []
+
+        def read(limit, since, clear):
+            """Record the checkpoint passed to the pinned reader."""
+            seen.append(since)
+            return "events"
+
+        return seen, read
+
+    def test_busy_second_observation_keeps_the_event_checkpoint(self) -> None:
+        """A busy mailbox on the second observation withholds one event reply; the next serves from the old checkpoint."""
+        state, history, _ = self._busy_history()
+        seen, read = self._event_reads()
+        self.assertEqual(history.events(read, 50, 0), "events")
+        state["seq"] = 11
+        self._second_call(history, lambda: state.update(busy=True))
+        self.assertEqual(history.events(read, 50, 0), launch.HISTORY_UNAVAILABLE)
+        state["busy"] = False
+        self.assertEqual(history.events(read, 50, 0), "events")
+        self.assertEqual(seen, [10, 10, 10])
+
+    def test_confirmed_change_on_the_second_event_observation_resets_the_checkpoint(self) -> None:
+        """A scene change seen on the second observation, gone by the next read, still starts a new checkpoint."""
+        state, history, _ = self._busy_history()
+        seen, read = self._event_reads()
+        self.assertEqual(history.events(read, 50, 0), "events")
+        other_scene = self.root / "scenes" / "other.i3d"
+        other_scene.write_bytes(b"")
+        other = self.z_form(other_scene)
+        state["seq"] = 12
+        home = state["scene"]
+        self._second_call(history, lambda: state.update(scene=other), lambda: state.update(scene=home))
+        self.assertEqual(history.events(read, 50, 0), launch.HISTORY_UNAVAILABLE)
+        self.assertEqual(history.events(read, 50, 0), "events")
+        self.assertEqual(seen, [10, 10, 12])
+
     def test_scene_history_read_log_contends_with_events(self) -> None:
         """A stalled event read holds the scene history lock against the log path."""
         scene = self.z_form(self.root / "scenes" / "map.i3d")

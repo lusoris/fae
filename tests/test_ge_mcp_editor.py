@@ -1099,7 +1099,7 @@ class Wait(Fixture):
         self.assertEqual(sleeper.slept, [editor.POLL_S, editor.POLL_S, (5 - 2 * editor.POLL_S) / 2])
 
     def test_line_armed_in_the_last_sleep_is_found_by_the_final_scan(self) -> None:
-        """--wait 4 with an arm at 2.5 s: the last sleep stops half-way, so a final scan finds the record."""
+        """--wait 4: the record lands at the end of the last, halved sleep (3 s on the fake clock) and the final scan finds it."""
         editor.rotate_log(self.appdata)
         sleeper = Sleeper(self.log, NEW_ARMED, at=2)
         self.assertEqual(self.wait(4, sleeper), NEW_ARMED)

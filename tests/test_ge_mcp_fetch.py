@@ -579,6 +579,51 @@ class Positive(Fixture):
         self.assertFalse(journal.exists())
         self.assertTrue(self.checkout.is_dir())
 
+    def _raced_fetch(self, publish: Callable) -> bytes:
+        """Fetch while another fetch publishes the checkout and leaves a journal; return the journal bytes."""
+        clone_into = self.root / "seed"
+        self.checkout.rename(clone_into)
+        journal = self.checkout.parent / fetch.REPAIR_JOURNAL
+        content = b'{"LICENSE": "' + b"b" * 40 + b'"}\n'
+
+        def clone(argv):
+            """Stand in for git clone; meanwhile another fetch publishes and leaves a journal."""
+            target = pathlib.Path(argv[-1])
+            target.rmdir()
+            clone_into.rename(target)
+            publish()
+            journal.write_bytes(content)
+            return (0, "", "")
+
+        with self.assertRaises(fetch.FetchError) as raised:
+            fetch.cmd_fetch(self.root, self.runner(extra={("git", "clone"): clone}))
+        self.assertEqual(raised.exception.diagnostic, "another fetch published the checkout first; run fetch again")
+        self.assertEqual(journal.read_bytes(), content)
+        self.assertEqual([p.name for p in self.checkout.parent.iterdir() if p.name.startswith(fetch.PARTIAL_PREFIX)], [])
+        return content
+
+    def test_fresh_fetch_refuses_a_checkout_another_fetch_published(self) -> None:
+        """The other fetch's checkout and its journal survive; this fetch publishes nothing."""
+        def publish():
+            """Place the other fetch's folder with a marker file."""
+            self.checkout.mkdir()
+            (self.checkout / "other").write_bytes(b"theirs")
+
+        self._raced_fetch(publish)
+        self.assertEqual([p.name for p in self.checkout.iterdir()], ["other"])
+        self.assertEqual((self.checkout / "other").read_bytes(), b"theirs")
+
+    def test_fresh_fetch_refuses_an_empty_folder_at_the_checkout(self) -> None:
+        """An empty folder would accept the rename on POSIX; the recheck refuses it first."""
+        self._raced_fetch(self.checkout.mkdir)
+        self.assertEqual(list(self.checkout.iterdir()), [])
+
+    @unittest.skipUnless(hasattr(os, "symlink"), "requires symlinks")
+    def test_fresh_fetch_refuses_a_dangling_symlink_at_the_checkout(self) -> None:
+        """A dangling link is not found by exists(); lexists() refuses it."""
+        self._raced_fetch(lambda: self.checkout.symlink_to(self.root / "nowhere"))
+        self.assertTrue(self.checkout.is_symlink())
+
     def test_failed_fresh_clone_keeps_the_journal_and_publishes_nothing(self) -> None:
         """A clone that fails verification retires nothing: the journal stays for the next attempt."""
         clone_into = self.root / "seed"
