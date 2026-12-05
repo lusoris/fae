@@ -9,26 +9,108 @@ Sourcery review 6111260304). Every secret exception therefore lives in .gitleaks
 sha256 value regexes, plus a MEL category, non-future entry date and non-expired expiry date in description;
 .standards.yaml carries no HISS-12 text. Temporary replay fixtures verify gitleaks dir behavior, and workflow checks
 verify .github/workflows/secrets.yml runs these checks before scanning git history.
+
+The workflow also runs on pull_request_target, where the checkout without a ref is the trusted default branch and the
+scanned commit sits in scan-target/ as data. The files read as data come from the scan root: FAE_SECRET_SCAN_ROOT when
+set (an absolute directory that is not a symbolic link), else the repository root. Those are .gitleaks.toml (parsed,
+and written to a temporary file that replay tests pass to gitleaks as its configuration) and .standards.yaml. Both are
+read once at import through read_scan_file (a regular file, no symbolic link, at most MAX_SCAN_FILE_BYTES, strict
+UTF-8) into GITLEAKS_TEXT and STANDARDS_TEXT, before any test or gitleaks call, so gitleaks never opens a link of the
+scanned commit. The test code, .github/workflows/secrets.yml and the rulesets come from the trusted checkout. Nothing
+under the scan root is executed or imported. A bad FAE_SECRET_SCAN_ROOT or an unreadable data file raises at import, so the
+scope step fails closed.
 """
 
 import datetime
+import errno
 import json
 import os
 import pathlib
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import tomllib
 import unittest
+from collections.abc import Mapping
 from unittest import mock
 
-from test_required_triggers import RULESET, group_faults, ruleset_targets, trigger_faults
+from test_required_triggers import (
+    GROUP_KEYS,
+    RULESET,
+    group_faults,
+    ruleset_targets,
+    trigger_faults,
+)
 from test_workflow_pins import MAX_LINES, pin_faults
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-GITLEAKS_PATH = ROOT / ".gitleaks.toml"
-STANDARDS_PATH = ROOT / ".standards.yaml"
+SCAN_ROOT_ENV = "FAE_SECRET_SCAN_ROOT"
+SCAN_ROOT_FAULT = "FAE_SECRET_SCAN_ROOT must name an absolute directory that is not a symbolic link"
+MAX_SCAN_FILE_BYTES = 1_000_000
+
+
+def scan_root(environ: Mapping[str, str]) -> pathlib.Path:
+    """Return the directory that holds the files read as data: FAE_SECRET_SCAN_ROOT, else the repository root.
+
+    A set value must be a non-empty absolute path whose own entry is a directory and not a symbolic link (a trailing
+    slash is dropped first, so it cannot make a link look like a directory); anything else raises ValueError."""
+    value = environ.get(SCAN_ROOT_ENV)
+    if value is None:
+        return ROOT
+    path = pathlib.Path(value)
+    try:
+        mode = os.lstat(path).st_mode if value and path.is_absolute() else 0
+    except (OSError, ValueError) as error:
+        raise ValueError(SCAN_ROOT_FAULT) from error
+    if not stat.S_ISDIR(mode):
+        raise ValueError(SCAN_ROOT_FAULT)
+    return path
+
+
+def read_scan_file(path: pathlib.Path, limit: int) -> str:
+    """Return the strict UTF-8 text of the regular file at path, read as data and never followed through a link.
+
+    The file opens without following a symbolic link and without blocking, so a link, a FIFO, a directory or a missing
+    file raises ValueError (regular file). At most limit + 1 bytes are read; more than limit raises ValueError (size),
+    and bytes that are not UTF-8 raise ValueError (UTF-8). Messages name only the file name and the limit."""
+    name = path.name
+    regular = f"{name} in the scan root must be a regular file"
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as error:
+        raise ValueError(regular) from error
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise ValueError(regular)
+        handle = os.fdopen(descriptor, "rb")
+    except BaseException:
+        os.close(descriptor)
+        raise
+    with handle:
+        data = handle.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"{name} in the scan root exceeds {limit} bytes")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise ValueError(f"{name} in the scan root is not valid UTF-8") from error
+
+
+def check_scan_inputs(scan_dir: pathlib.Path) -> tuple[str, str]:
+    """Return the texts of .gitleaks.toml and .standards.yaml in scan_dir, read once through read_scan_file.
+
+    Raises ValueError for a data file that is a link, a FIFO, a directory, missing, over MAX_SCAN_FILE_BYTES or not
+    UTF-8, before any gitleaks process starts."""
+    gitleaks_text = read_scan_file(scan_dir / ".gitleaks.toml", MAX_SCAN_FILE_BYTES)
+    return gitleaks_text, read_scan_file(scan_dir / ".standards.yaml", MAX_SCAN_FILE_BYTES)
+
+
+SCAN_ROOT = scan_root(os.environ)
+GITLEAKS_PATH = SCAN_ROOT / ".gitleaks.toml"
+STANDARDS_PATH = SCAN_ROOT / ".standards.yaml"
+GITLEAKS_TEXT, STANDARDS_TEXT = check_scan_inputs(SCAN_ROOT)
 SECRETS_WORKFLOW_PATH = ROOT / ".github" / "workflows" / "secrets.yml"
 
 INTERVALS = {"B": 3, "C": 10, "D": 120}
@@ -74,7 +156,24 @@ GITLEAKS_INSTALL_HINT = (
 )
 HEX64_VALUE = re.compile(r"\b[0-9a-f]{64}\b")
 SCOPE_STEP_CMD = "python3 -I -B -m unittest discover -s tests -p 'test_secret_scope.py'"
-SCAN_STEP_CMD = "gitleaks git --config .gitleaks.toml --redact --exit-code 1 --no-banner ."
+SCAN_STEP_CMD = "gitleaks git --config scan-target/.gitleaks.toml --redact --exit-code 1 --no-banner scan-target"
+SCOPE_ENV_LINE = "          FAE_SECRET_SCAN_ROOT: ${{ github.workspace }}/scan-target"
+TRUSTED_WITH = ("          fetch-depth: 1", "          persist-credentials: false")
+DATA_WITH = (
+    "          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}",
+    "          ref: ${{ github.event.pull_request.head.sha || github.sha }}",
+    "          path: scan-target",
+    "          fetch-depth: 0",
+    "          persist-credentials: false",
+)
+CHECKOUT_USES = "uses: actions/checkout@"
+CANCEL_LINE = (
+    "  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_target' }}"
+)
+EVENT_NAME_KEY = "github.event_name"
+SECRETS_SPAN = re.compile(r"\$\{\{.*?\}\}", re.DOTALL)
+RUN_KEY = re.compile(r"(?P<indent> *)run:(?P<rest>.*)")
+RUN_EXPRESSION_TAIL = "] run block holds a ${{ }} expression; pass values through env"
 DRAFT_STOP_HEADER = (
     "      - name: Stop on a draft pull request\n"
     "        if: github.event.pull_request.draft == true\n"
@@ -270,13 +369,13 @@ class SecretScopeTests(unittest.TestCase):
 
     def test_repository_gitleaks_toml_passes_today(self) -> None:
         """The repository .gitleaks.toml parses with tomllib, holds allowlists and has zero faults today."""
-        config = tomllib.loads(GITLEAKS_PATH.read_text(encoding="utf-8"))
+        config = tomllib.loads(GITLEAKS_TEXT)
         self.assertTrue(config.get("allowlists"), ".gitleaks.toml holds no [[allowlists]] entries")
         self.assertEqual(allowlist_faults(config, datetime.date.today()), [])
 
     def test_repository_standards_yaml_has_no_hiss12(self) -> None:
         """The repository .standards.yaml carries no HISS-12 entry."""
-        text = STANDARDS_PATH.read_text(encoding="utf-8")
+        text = STANDARDS_TEXT
         self.assertEqual(standards_faults(text), [])
 
     def test_deleted_hiss12_entry_gives_one_fault(self) -> None:
@@ -391,7 +490,7 @@ class SecretScopeTests(unittest.TestCase):
         self.assertEqual(len(expired_faults), 1, expired_faults)
         self.assertIn("allowlists[0].description", expired_faults[0])
 
-        real_config = tomllib.loads(GITLEAKS_PATH.read_text(encoding="utf-8"))
+        real_config = tomllib.loads(GITLEAKS_TEXT)
         self.assertEqual(allowlist_faults(real_config, datetime.date(2027, 3, 30)), [])
         real_expired = allowlist_faults(real_config, datetime.date(2027, 3, 31))
         self.assertEqual(len(real_expired), 1, real_expired)
@@ -504,26 +603,110 @@ def has_all_markers(text: str, markers: tuple[str, ...]) -> bool:
     return all(marker in text for marker in markers)
 
 
+def with_lines(step: str) -> list[str]:
+    """Return the lines of the `with:` mapping of a step: those indented by ten spaces right after `        with:`."""
+    lines = step.splitlines()
+    if len(lines) > MAX_LINES:
+        raise ValueError(f"workflow step line count {len(lines)} exceeds {MAX_LINES}")
+    found: list[str] = []
+    inside = False
+    for line in lines:
+        if line == "        with:":
+            inside = True
+        elif inside and line.startswith("          "):
+            found.append(line)
+        elif inside:
+            break
+    return found
+
+
+def only_index(indexes: list[int]) -> int | None:
+    """Return the one index of indexes, or None when it holds none or several."""
+    return indexes[0] if len(indexes) == 1 else None
+
+
+def checkout_faults(steps: list[str]) -> tuple[list[str], int | None, int | None]:
+    """Return the checkout faults and the indexes of the trusted checkout (no `path:`) and the data checkout.
+
+    Exactly two steps must hold `uses: actions/checkout@`, else one fault and no indexes. The trusted checkout's
+    `with:` lines must equal TRUSTED_WITH and the data checkout's must equal DATA_WITH, which holds
+    `path: scan-target`."""
+    checkouts = [idx for idx, step in enumerate(steps) if CHECKOUT_USES in step]
+    if len(checkouts) != 2:
+        return ["secrets.yml: the job must hold exactly two checkout steps"], None, None
+    trusted = only_index([idx for idx in checkouts if "path:" not in steps[idx]])
+    data = only_index([idx for idx in checkouts if "path: scan-target" in steps[idx]])
+    faults: list[str] = []
+    if trusted is None or with_lines(steps[trusted]) != list(TRUSTED_WITH):
+        faults.append("secrets.yml: trusted checkout must set only fetch-depth: 1 and persist-credentials: false")
+    if data is None or with_lines(steps[data]) != list(DATA_WITH):
+        faults.append(
+            "secrets.yml: data checkout must check out the pull request head into scan-target "
+            "with fetch-depth: 0 and persist-credentials: false"
+        )
+    return faults, trusted, data
+
+
 def secrets_step_faults(steps: list[str]) -> list[str]:
     """Return step-content and step-ordering faults for the secrets.yml job steps."""
-    checkout = step_index(steps, "uses: actions/checkout@")
+    faults, trusted, data = checkout_faults(steps)
     install = step_index(steps, "gitleaks_8.30.1_linux_x64.tar.gz")
     scope = step_index(steps, SCOPE_STEP_CMD)
     scan = step_index(steps, SCAN_STEP_CMD)
-    faults: list[str] = []
-    if checkout is None or not has_all_markers(steps[checkout], ("fetch-depth: 0", "persist-credentials: false")):
-        faults.append("secrets.yml: checkout step must set fetch-depth: 0 and persist-credentials: false")
     if install is None or not has_all_markers(steps[install], INSTALL_STEP_MARKERS):
         faults.append("secrets.yml: install step must fetch v8.30.1 archive and checksums, verify sha256sum -c and set PATH")
     elif HEX64_VALUE.search(steps[install]) is None:
         faults.append("secrets.yml: install step must carry the expected 64-hex archive sha256")
-    if scope is None or "FAE_REQUIRE_GITLEAKS: '1'" not in steps[scope]:
-        faults.append("secrets.yml: scope step must run test_secret_scope.py with FAE_REQUIRE_GITLEAKS: '1'")
+    if (
+        scope is None
+        or "FAE_REQUIRE_GITLEAKS: '1'" not in steps[scope]
+        or SCOPE_ENV_LINE not in steps[scope].splitlines()
+    ):
+        faults.append(
+            "secrets.yml: scope step must run test_secret_scope.py with FAE_REQUIRE_GITLEAKS: '1' "
+            "and FAE_SECRET_SCAN_ROOT in scan-target"
+        )
     if scan is None:
         faults.append("secrets.yml: missing full-history gitleaks git step")
-    order = (checkout, install, scope, scan)
+    order = (trusted, data, install, scope, scan)
     if None not in order and list(order) != sorted(order):
-        faults.append(f"secrets.yml: step order must be checkout < install < scope < scan, got {order}")
+        faults.append(
+            "secrets.yml: step order must be trusted checkout < data checkout < install < scope < scan, "
+            f"got {order}"
+        )
+    return faults
+
+
+def run_text(lines: list[str]) -> str:
+    """Return the rest of the first `run:` line and the lines under it indented deeper, or "" without a run key."""
+    for number, line in enumerate(lines):
+        key = RUN_KEY.fullmatch(line)
+        if key is None:
+            continue
+        indent = len(key["indent"])
+        parts = [key["rest"]]
+        for follow in lines[number + 1:]:
+            if follow.strip() and len(follow) - len(follow.lstrip(" ")) <= indent:
+                break
+            parts.append(follow)
+        return "\n".join(parts)
+    return ""
+
+
+def run_block_faults(steps: list[str]) -> list[str]:
+    """Return a fault for each step whose `run:` line or the block under it holds a ${{ }} expression.
+
+    The block is the lines after the `run:` key that are indented deeper than it (or blank); values reach a script
+    through env, never through an expression pasted into the script text."""
+    if len(steps) > MAX_KEYS:
+        raise ValueError(f"workflow step count {len(steps)} exceeds {MAX_KEYS}")
+    faults: list[str] = []
+    for index, step in enumerate(steps):
+        lines = step.splitlines()
+        if len(lines) > MAX_LINES:
+            raise ValueError(f"workflow step line count {len(lines)} exceeds {MAX_LINES}")
+        if "${{" in run_text(lines):
+            faults.append("secrets.yml: steps[" + str(index) + RUN_EXPRESSION_TAIL)
     return faults
 
 
@@ -554,12 +737,43 @@ def draft_step_faults(steps: list[str]) -> list[str]:
     return faults
 
 
+def job_permission_lines(lines: list[str]) -> list[str] | None:
+    """Return the lines indented by six spaces under the first `    permissions:` line, or None without that key."""
+    if "    permissions:" not in lines:
+        return None
+    block: list[str] = []
+    for line in lines[lines.index("    permissions:") + 1:]:
+        if not line.startswith("      "):
+            break
+        block.append(line)
+    return block
+
+
+def workflow_extra_faults(text: str, lines: list[str]) -> list[str]:
+    """Return faults for secrets or the token in an expression, allow-unsafe-pr-checkout, permissions, cancel line."""
+    faults: list[str] = []
+    spans = SECRETS_SPAN.findall(text)
+    if any("secrets." in span or "secrets[" in span or "github.token" in span for span in spans):
+        faults.append("secrets.yml: an expression reads secrets or the token")
+    if "allow-unsafe-pr-checkout" in text:
+        faults.append("secrets.yml: allow-unsafe-pr-checkout is refused")
+    if job_permission_lines(lines) != ["      contents: read"]:
+        faults.append("secrets.yml: job permissions must be exactly contents: read")
+    if CANCEL_LINE not in lines:
+        faults.append("secrets.yml: cancel-in-progress must name pull_request and pull_request_target")
+    return faults
+
+
 def secrets_workflow_faults(text: str, branches: list[str]) -> list[str]:
-    """Return faults when secrets.yml misses triggers, pins, draft guards, checksums or pre-scan expiry checks."""
+    """Return faults when secrets.yml misses triggers, pins, draft guards, checksums, data checkout or scope checks.
+
+    It also refuses an expression in a run block, secrets or the token in an expression, allow-unsafe-pr-checkout,
+    job permissions other than contents: read and a cancel-in-progress line that omits pull_request_target."""
     lines = text.splitlines()
     if len(lines) > MAX_LINES:
         return [f"secrets.yml: {len(lines)} lines exceed bound of {MAX_LINES}"]
-    faults = trigger_faults(text, branches, "secrets.yml") + group_faults(text, "secrets.yml")
+    faults = trigger_faults(text, branches, "secrets.yml")
+    faults += group_faults(text, "secrets.yml", GROUP_KEYS + (EVENT_NAME_KEY,))
     pins, pin_count = pin_faults(text, ".github/workflows/secrets.yml")
     faults.extend(pins)
     if pin_count < 1:
@@ -570,16 +784,20 @@ def secrets_workflow_faults(text: str, branches: list[str]) -> list[str]:
     steps = workflow_steps(lines)
     faults.extend(draft_step_faults(steps))
     faults.extend(secrets_step_faults(steps))
+    faults.extend(run_block_faults(steps))
+    faults.extend(workflow_extra_faults(text, lines))
     return faults
 
 
-def gitleaks_dir_args(binary: str, report_path: pathlib.Path) -> list[str]:
-    """Return the redacted gitleaks dir argument list used by scan_fixture."""
+def gitleaks_dir_args(binary: str, report_path: pathlib.Path, config_path: pathlib.Path) -> list[str]:
+    """Return the redacted gitleaks dir argument list used by scan_fixture.
+
+    config_path is the temporary copy of GITLEAKS_TEXT, never the scan-root file."""
     return [
         binary,
         "dir",
         "--config",
-        str(GITLEAKS_PATH),
+        str(config_path),
         "--no-banner",
         "--redact",
         "--report-format",
@@ -618,8 +836,10 @@ class GitleaksReplayTests(unittest.TestCase):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(content, encoding="utf-8")
             report_path = tmp_root / "r.json"
+            config_path = tmp_root / "gitleaks.toml"
+            config_path.write_text(GITLEAKS_TEXT, encoding="utf-8")
             proc = subprocess.run(
-                gitleaks_dir_args(binary, report_path),
+                gitleaks_dir_args(binary, report_path, config_path),
                 cwd=fixture_dir,
                 capture_output=True,
                 text=True,
@@ -631,11 +851,33 @@ class GitleaksReplayTests(unittest.TestCase):
 
     def test_scan_fixture_args_pass_bare_redact_once(self) -> None:
         """The scan_fixture argument list holds bare --redact once without a percent value."""
-        args = gitleaks_dir_args("gitleaks", pathlib.Path("r.json"))
+        args = gitleaks_dir_args("gitleaks", pathlib.Path("r.json"), pathlib.Path("c.toml"))
+        self.assertEqual(args[args.index("--config") + 1], "c.toml")
         self.assertLessEqual(len(args), MAX_KEYS)
         redact_args = [arg for arg in args[:MAX_KEYS] if arg.startswith("-") and "redact" in arg.lower()]
         self.assertEqual(args.count("--redact"), 1, args)
         self.assertEqual(redact_args, ["--redact"], args)
+
+    def test_scan_fixture_gives_gitleaks_a_temporary_copy_of_the_validated_text(self) -> None:
+        """scan_fixture passes gitleaks a config outside the scan root whose bytes equal GITLEAKS_TEXT."""
+        seen: list[tuple[str, str]] = []
+
+        def fake_run(args: list[str], **_kwargs: object) -> subprocess.CompletedProcess:
+            """Record the config path and its text, write an empty report, and report success."""
+            config = pathlib.Path(args[args.index("--config") + 1])
+            seen.append((str(config), config.read_text(encoding="utf-8")))
+            pathlib.Path(args[args.index("--report-path") + 1]).write_text("[]", encoding="utf-8")
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        with (
+            mock.patch.object(self, "resolve_gitleaks", return_value="gitleaks"),
+            mock.patch.object(subprocess, "run", side_effect=fake_run),
+        ):
+            self.scan_fixture({"a.txt": "x\n"})
+        self.assertEqual(len(seen), 1)
+        self.assertNotEqual(seen[0][0], str(GITLEAKS_PATH))
+        self.assertFalse(pathlib.Path(seen[0][0]).is_relative_to(SCAN_ROOT))
+        self.assertEqual(seen[0][1], GITLEAKS_TEXT)
 
     def test_known_digest_at_allowlisted_path_is_allowed(self) -> None:
         """The known v0.48 manifest sha256 at research/v0.48/manifest.json exits 0 with an empty report."""
@@ -710,6 +952,165 @@ class GitleaksReplayTests(unittest.TestCase):
                     self.fail("expected failure when gitleaks is absent and FAE_REQUIRE_GITLEAKS=1")
 
 
+class ScanRootTests(unittest.TestCase):
+    """scan_root names the directory read as data: the repository root, or a checked FAE_SECRET_SCAN_ROOT."""
+
+    def test_absent_value_gives_repository_root(self) -> None:
+        """Without FAE_SECRET_SCAN_ROOT the scan root is the repository root, whatever else the mapping holds."""
+        self.assertEqual(scan_root({}), ROOT)
+        self.assertEqual(scan_root({"PATH": "/usr/bin"}), ROOT)
+
+    def test_real_directory_is_the_scan_root(self) -> None:
+        """An absolute path of a real directory is returned as a path, with or without a trailing slash."""
+        with tempfile.TemporaryDirectory() as tmp:
+            real = str(pathlib.Path(tmp).resolve())
+            self.assertEqual(scan_root({SCAN_ROOT_ENV: real}), pathlib.Path(real))
+            self.assertEqual(scan_root({SCAN_ROOT_ENV: real + os.sep}), pathlib.Path(real))
+            self.assertNotEqual(scan_root({SCAN_ROOT_ENV: real}), ROOT)
+
+    def test_refused_values_raise_the_scan_root_error(self) -> None:
+        """A relative path, an empty value, a missing path, a file, a NUL byte and links to directories are refused."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp).resolve()
+            (base / "dir").mkdir()
+            (base / "file.txt").write_text("x", encoding="utf-8")
+            (base / "link").symlink_to(base / "dir", target_is_directory=True)
+            refused = (
+                "relative/dir",
+                "",
+                str(base / "missing"),
+                str(base / "file.txt"),
+                str(base / "dir") + chr(0),
+                str(base / "link"),
+                str(base / "link") + os.sep,
+            )
+            for value in refused:
+                with self.subTest(value=value.replace(str(base), "<tmp>")):
+                    with self.assertRaises(ValueError) as caught:
+                        scan_root({SCAN_ROOT_ENV: value})
+                    self.assertEqual(str(caught.exception), SCAN_ROOT_FAULT)
+
+    def test_override_end_to_end_reads_the_scan_root_copies(self) -> None:
+        """Copies of the live files in a temp scan root pass the checks, and a planted fault in a copy is seen."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp).resolve()
+            for name in (".gitleaks.toml", ".standards.yaml"):
+                shutil.copyfile(ROOT / name, base / name)
+            root = scan_root({SCAN_ROOT_ENV: str(base)})
+            config = tomllib.loads(read_scan_file(root / ".gitleaks.toml", MAX_SCAN_FILE_BYTES))
+            standards = read_scan_file(root / ".standards.yaml", MAX_SCAN_FILE_BYTES)
+            self.assertEqual(allowlist_faults(config, datetime.date.today()), [])
+            self.assertEqual(standards_faults(standards), [])
+            (base / ".standards.yaml").write_text(standards + "# HISS-12\n", encoding="utf-8")
+            planted = read_scan_file(root / ".standards.yaml", MAX_SCAN_FILE_BYTES)
+            self.assertEqual(standards_faults(planted), [STANDARDS_HISS12_FAULT])
+
+
+class ReadScanFileTests(unittest.TestCase):
+    """read_scan_file reads a bounded strict UTF-8 regular file and refuses every other shape."""
+
+    NAME = ".gitleaks.toml"
+
+    def refused(self, path: pathlib.Path, limit: int, message: str) -> ValueError:
+        """Assert reading path raises ValueError with exactly message and return the error."""
+        with self.assertRaises(ValueError) as caught:
+            read_scan_file(path, limit)
+        self.assertEqual(str(caught.exception), message)
+        return caught.exception
+
+    def test_regular_file_is_read(self) -> None:
+        """A regular file reads back as text, multibyte text included, and the limit constant is one million."""
+        self.assertEqual(MAX_SCAN_FILE_BYTES, 1_000_000)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / self.NAME
+            path.write_text("title = 'caf\u00e9'\n", encoding="utf-8")
+            self.assertEqual(read_scan_file(path, MAX_SCAN_FILE_BYTES), "title = 'caf\u00e9'\n")
+
+    def test_size_boundary(self) -> None:
+        """Exactly limit bytes pass, limit + 1 bytes are refused, and an empty file passes with limit 0."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / self.NAME
+            path.write_bytes(b"a" * 8)
+            self.assertEqual(read_scan_file(path, 8), "a" * 8)
+            self.refused(path, 7, f"{self.NAME} in the scan root exceeds 7 bytes")
+            path.write_bytes(b"")
+            self.assertEqual(read_scan_file(path, 0), "")
+            path.write_bytes(b"a")
+            self.refused(path, 0, f"{self.NAME} in the scan root exceeds 0 bytes")
+
+    def test_invalid_utf8_is_refused(self) -> None:
+        """Bytes that are not UTF-8 raise the UTF-8 error."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / self.NAME
+            path.write_bytes(b"ok\xff\xfe")
+            self.refused(path, 100, f"{self.NAME} in the scan root is not valid UTF-8")
+
+    def test_symlink_to_regular_file_is_refused(self) -> None:
+        """A symbolic link to a regular file is refused, and the open error is its cause."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            (base / "real.txt").write_text("a", encoding="utf-8")
+            (base / self.NAME).symlink_to(base / "real.txt")
+            error = self.refused(base / self.NAME, 100, f"{self.NAME} in the scan root must be a regular file")
+            self.assertIsInstance(error.__cause__, OSError)
+            self.assertEqual(error.__cause__.errno, errno.ELOOP)
+
+    def test_directory_and_missing_path_are_refused(self) -> None:
+        """A directory and a missing path both give the regular-file error."""
+        regular = f"{self.NAME} in the scan root must be a regular file"
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            (base / self.NAME).mkdir()
+            self.refused(base / self.NAME, 100, regular)
+            error = self.refused(base / "missing" / self.NAME, 100, regular)
+            self.assertIsInstance(error.__cause__, FileNotFoundError)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "os.mkfifo is absent on this platform")
+    def test_fifo_without_writer_is_refused_without_blocking(self) -> None:
+        """A FIFO with no writer gives the regular-file error at once instead of blocking the open."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / self.NAME
+            os.mkfifo(path)
+            self.refused(path, 100, f"{self.NAME} in the scan root must be a regular file")
+
+
+class ImportCheckTests(unittest.TestCase):
+    """check_scan_inputs refuses hostile scan roots before gitleaks or a test reads them."""
+
+    def make_root(self, base: pathlib.Path) -> pathlib.Path:
+        """Create a scan root under base holding regular copies of the two data files and return it."""
+        root = base / "root"
+        root.mkdir()
+        (root / ".gitleaks.toml").write_text(GITLEAKS_TEXT, encoding="utf-8")
+        (root / ".standards.yaml").write_text(STANDARDS_TEXT, encoding="utf-8")
+        return root
+
+    def test_check_scan_inputs_reads_both_files(self) -> None:
+        """A clean root returns both texts, and the live import-time texts are not empty."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.make_root(pathlib.Path(tmp))
+            self.assertEqual(check_scan_inputs(root), (GITLEAKS_TEXT, STANDARDS_TEXT))
+        self.assertTrue(GITLEAKS_TEXT and STANDARDS_TEXT)
+
+    def test_linked_config_is_refused_before_any_subprocess(self) -> None:
+        """A .gitleaks.toml symlink raises the regular-file error and starts no process."""
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(subprocess, "run") as run:
+            base = pathlib.Path(tmp)
+            root = self.make_root(base)
+            (root / ".gitleaks.toml").unlink()
+            (root / ".gitleaks.toml").symlink_to(root / ".standards.yaml")
+            with self.assertRaises(ValueError) as caught:
+                check_scan_inputs(root)
+            self.assertEqual(str(caught.exception), ".gitleaks.toml in the scan root must be a regular file")
+            run.assert_not_called()
+
+    def test_replay_config_is_a_temporary_copy(self) -> None:
+        """The gitleaks arguments take the config path they are given and never the scan-root file."""
+        args = gitleaks_dir_args("gitleaks", pathlib.Path("r.json"), pathlib.Path("tmp.toml"))
+        self.assertIn("tmp.toml", args)
+        self.assertNotIn(str(GITLEAKS_PATH), args)
+
+
 class SecretsWorkflowTests(unittest.TestCase):
     """Checks that .github/workflows/secrets.yml enforces draft guards, runner, expiry and scope before gitleaks."""
 
@@ -741,6 +1142,7 @@ class SecretsWorkflowTests(unittest.TestCase):
             "        shell: bash\n"
             "        env:\n"
             "          FAE_REQUIRE_GITLEAKS: '1'\n"
+            f"{SCOPE_ENV_LINE}\n"
             "        run: |\n"
             f"          {SCOPE_STEP_CMD}\n"
         )
@@ -753,34 +1155,151 @@ class SecretsWorkflowTests(unittest.TestCase):
         )
         swapped = base.replace(scope_block + "\n" + scan_block, scan_block + "\n" + scope_block)
         self.assertNotEqual(swapped, base)
-        scope_fault = "scope step must run test_secret_scope.py with FAE_REQUIRE_GITLEAKS: '1'"
-        checkout_fault = "checkout step must set fetch-depth: 0 and persist-credentials: false"
+        scope_fault = (
+            "scope step must run test_secret_scope.py with FAE_REQUIRE_GITLEAKS: '1' "
+            "and FAE_SECRET_SCAN_ROOT in scan-target"
+        )
+        trusted_fault = "trusted checkout must set only fetch-depth: 1 and persist-credentials: false"
+        data_fault = "data checkout must check out the pull request head into scan-target"
         install_fault = "install step must fetch v8.30.1 archive and checksums, verify sha256sum -c and set PATH"
         mutations = (
             ("missing_scope_step", base.replace(scope_block, ""), (scope_fault,)),
             ("disabled_require_env", base.replace("FAE_REQUIRE_GITLEAKS: '1'", "FAE_REQUIRE_GITLEAKS: '0'"),
              (scope_fault,)),
-            ("shallow_checkout", base.replace("fetch-depth: 0", "fetch-depth: 1"), (checkout_fault,)),
+            ("shallow_data_checkout", base.replace("fetch-depth: 0", "fetch-depth: 1"), (data_fault,)),
+            ("deep_trusted_checkout", base.replace("fetch-depth: 1", "fetch-depth: 0"), (trusted_fault,)),
             ("persisted_credentials", base.replace("persist-credentials: false", "persist-credentials: true"),
-             (checkout_fault,)),
+             (trusted_fault, data_fault)),
             ("missing_sha256sum", base.replace("sha256sum -c", "true"), (install_fault,)),
-            ("scan_before_scope", swapped, ("step order must be checkout < install < scope < scan, got (1, 2, 4, 3)",)),
+            ("scan_before_scope", swapped,
+             ("step order must be trusted checkout < data checkout < install < scope < scan, got (1, 2, 3, 5, 4)",)),
         )
         self._assert_planted_faults(base, branches, mutations)
         steps = workflow_steps(base.splitlines())
-        self.assertEqual(len(steps), 5)
+        self.assertEqual(len(steps), 6)
         self.assertEqual(
-            secrets_step_faults([steps[0], steps[1], steps[3], steps[2], steps[4]]),
-            ["secrets.yml: step order must be checkout < install < scope < scan, got (1, 3, 2, 4)"],
+            secrets_step_faults([steps[0], steps[1], steps[2], steps[4], steps[3], steps[5]]),
+            [
+                (
+                    "secrets.yml: step order must be trusted checkout < data checkout < install < scope < scan, "
+                    "got (1, 2, 4, 3, 5)"
+                )
+            ],
         )
+
+    def _assert_exact_faults(self, base: str, cases: list[tuple[str, str, list[str]]]) -> None:
+        """Assert each planted copy differs from base and gives exactly the listed faults, in order."""
+        for label, mutated, want in cases:
+            with self.subTest(case=label):
+                self.assertNotEqual(mutated, base)
+                self.assertEqual(secrets_workflow_faults(mutated, ["main", "lts-*"]), want)
+
+    def test_secrets_workflow_refuses_unsafe_data_checkout_plants(self) -> None:
+        """Plants in the checkout steps, the scope env, the scan target and the step order give exact fault lists."""
+        base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
+        steps = workflow_steps(base.splitlines())
+        trusted_fault = "secrets.yml: trusted checkout must set only fetch-depth: 1 and persist-credentials: false"
+        data_fault = (
+            "secrets.yml: data checkout must check out the pull request head into scan-target "
+            "with fetch-depth: 0 and persist-credentials: false"
+        )
+        scope_fault = (
+            "secrets.yml: scope step must run test_secret_scope.py with FAE_REQUIRE_GITLEAKS: '1' "
+            "and FAE_SECRET_SCAN_ROOT in scan-target"
+        )
+        order_fault = (
+            "secrets.yml: step order must be trusted checkout < data checkout < install < scope < scan, "
+            "got (1, 3, 2, 4, 5)"
+        )
+        ref_line = "          ref: ${{ github.event.pull_request.head.sha || github.sha }}\n"
+        data_tail = "          path: scan-target\n          fetch-depth: 0\n          persist-credentials: false\n"
+        data_block, install_block = steps[2] + "\n", steps[3] + "\n"
+        cases = [
+            ("data_persists_credentials", base.replace(data_tail, data_tail.replace("false", "true")), [data_fault]),
+            ("data_without_ref", base.replace(ref_line, ""), [data_fault]),
+            ("data_without_path", base.replace("          path: scan-target\n", ""), [trusted_fault, data_fault]),
+            ("third_checkout", base.replace(data_block, data_block + steps[1].replace("trusted workflow source",
+                                                                                      "again") + "\n"),
+             ["secrets.yml: the job must hold exactly two checkout steps"]),
+            ("trusted_with_ref",
+             base.replace("          fetch-depth: 1\n", "          fetch-depth: 1\n          ref: main\n"),
+             [trusted_fault]),
+            ("scan_aimed_at_dot", base.replace(SCAN_STEP_CMD, "gitleaks git --config .gitleaks.toml --redact "
+                                                              "--exit-code 1 --no-banner ."),
+             ["secrets.yml: missing full-history gitleaks git step"]),
+            ("scope_env_without_root", base.replace(SCOPE_ENV_LINE + "\n", ""), [scope_fault]),
+            ("scope_root_not_scan_target", base.replace(SCOPE_ENV_LINE, SCOPE_ENV_LINE + "-x"), [scope_fault]),
+            ("data_after_install", base.replace(data_block + install_block, install_block + data_block, 1),
+             [order_fault]),
+        ]
+        self._assert_exact_faults(base, cases)
+
+    def test_secrets_workflow_refuses_unsafe_expression_and_scope_plants(self) -> None:
+        """Plants in the group, cancel line, run blocks, expressions, unsafe checkout and permissions fail exactly."""
+        base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
+        old_cancel = "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}"
+        group_plain = "-${{ github.event_name }}-${{\n    github.event.pull_request.number }}"
+        env_line = "          FAE_REQUIRE_GITLEAKS: '1'\n"
+        data_tail = "          path: scan-target\n"
+        cases = [
+            ("group_without_event_name", base.replace(group_plain, "-${{\n    github.event.pull_request.number }}"),
+             ["secrets.yml: concurrency group misses github.event_name"]),
+            ("old_cancel_line", base.replace(CANCEL_LINE, old_cancel),
+             ["secrets.yml: cancel-in-progress must name pull_request and pull_request_target"]),
+            ("title_in_scan_run",
+             base.replace(SCAN_STEP_CMD, SCAN_STEP_CMD + " ${{ github.event.pull_request.title }}"),
+             [("secrets.yml: steps[5] run block holds a ${{ }} expression; pass values through env")]),
+            ("secrets_in_env_value", base.replace(env_line, env_line + "          TOKEN: ${{ secrets.X }}\n"),
+             ["secrets.yml: an expression reads secrets or the token"]),
+            ("token_in_env_value", base.replace(env_line, env_line + "          TOKEN: ${{ github.token }}\n"),
+             ["secrets.yml: an expression reads secrets or the token"]),
+            ("allow_unsafe_checkout", base.replace(data_tail, data_tail + "          allow-unsafe-pr-checkout: true\n"),
+             [("secrets.yml: data checkout must check out the pull request head into scan-target "
+               "with fetch-depth: 0 and persist-credentials: false"),
+              "secrets.yml: allow-unsafe-pr-checkout is refused"]),
+            ("second_job_permission",
+             base.replace("      contents: read\n", "      contents: read\n      pull-requests: write\n"),
+             ["secrets.yml: job permissions must be exactly contents: read"]),
+        ]
+        self._assert_exact_faults(base, cases)
+
+    def test_run_block_faults_read_only_the_run_text(self) -> None:
+        """An expression in a run block or on the run line is a fault; env, names and later keys are not."""
+        tail = "] run block holds a ${{ }} expression; pass values through env"
+        clean = "      - name: a\n        env:\n          V: ${{ github.sha }}\n        run: |\n          echo \"$V\"\n"
+        block = clean.replace('echo "$V"', "echo ${{ github.sha }}")
+        inline = "      - name: a\n        run: echo ${{ github.sha }}\n"
+        after = block.replace("        run: |", "        shell: bash\n        run: |") + "        if: true\n"
+        later = "      - name: a\n        run: |\n          echo ok\n        if: ${{ github.sha }}\n"
+        self.assertEqual(run_block_faults([clean, later]), [])
+        self.assertEqual(run_block_faults([clean, block]), ["secrets.yml: steps[1" + tail])
+        self.assertEqual(run_block_faults([inline]), ["secrets.yml: steps[0" + tail])
+        self.assertEqual(run_block_faults([after]), ["secrets.yml: steps[0" + tail])
+        self.assertEqual(run_block_faults([]), [])
+        with self.assertRaises(ValueError):
+            run_block_faults([clean] * (MAX_KEYS + 1))
+        with self.assertRaises(ValueError):
+            run_block_faults(["x\n" * (MAX_LINES + 1)])
+
+    def test_secrets_workflow_trusted_checkout_and_job_shape(self) -> None:
+        """The live workflow keeps two checkouts, the exact with blocks, read-only permissions and no run expression."""
+        base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
+        steps = workflow_steps(base.splitlines())
+        self.assertEqual(checkout_faults(steps), ([], 1, 2))
+        self.assertEqual(with_lines(steps[1]), list(TRUSTED_WITH))
+        self.assertEqual(with_lines(steps[2]), list(DATA_WITH))
+        self.assertEqual(run_block_faults(steps), [])
+        self.assertEqual(job_permission_lines(base.splitlines()), ["      contents: read"])
+        self.assertIsNone(job_permission_lines(["jobs:"]))
+        self.assertEqual(workflow_extra_faults(base, base.splitlines()), [])
 
     def test_secrets_workflow_refuses_missing_or_malformed_archive_sha256(self) -> None:
         """Install step copies with the archive sha256 removed, 63-hex or 65-hex each give one 64-hex sha256 fault."""
         branches = ["main", "lts-*"]
         base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
         steps = workflow_steps(base.splitlines())
-        self.assertEqual(step_index(steps, "gitleaks_8.30.1_linux_x64.tar.gz"), 2)
-        digest = HEX64_VALUE.search(steps[2]).group(0)
+        self.assertEqual(step_index(steps, "gitleaks_8.30.1_linux_x64.tar.gz"), 3)
+        digest = HEX64_VALUE.search(steps[3]).group(0)
         self.assertEqual(base.count(digest), 1)
         expected = ["secrets.yml: install step must carry the expected 64-hex archive sha256"]
         for label, replacement in (
@@ -798,15 +1317,16 @@ class SecretsWorkflowTests(unittest.TestCase):
         branches = ["main", "lts-*"]
         base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
         steps = workflow_steps(base.splitlines())
-        self.assertEqual(len(steps), 5)
+        self.assertEqual(len(steps), 6)
         stop_block = steps[0] + "\n"
         checkout_block = steps[1] + "\n"
         moved_after_checkout = base.replace(stop_block + checkout_block, checkout_block + stop_block, 1)
         later_names = (
-            (1, "Check out the source"),
-            (2, "Install gitleaks v8.30.1"),
-            (3, "Check secret exception scope and expiry"),
-            (4, "Scan git history with gitleaks"),
+            (1, "Check out the trusted workflow source"),
+            (2, "Check out the scanned commit as data"),
+            (3, "Install gitleaks v8.30.1"),
+            (4, "Check secret exception scope and expiry"),
+            (5, "Scan git history with gitleaks"),
         )
         cases: list[tuple[str, str, tuple[str, ...]]] = [
             ("missing_stop_step", base.replace(stop_block, "", 1), ("steps[0]",)),
@@ -849,7 +1369,7 @@ class SecretsWorkflowTests(unittest.TestCase):
         stop_token = "steps[0] must be 'Stop on a draft pull request'"
         cases = (
             ("dup_stop_if", dup_stop_if, (stop_token,)),
-            ("dup_later_if", dup_later_if, ("steps[4] must carry",)),
+            ("dup_later_if", dup_later_if, ("steps[5] must carry",)),
             ("commented_exit", commented_exit, (stop_token,)),
         )
         self._assert_planted_faults(base, branches, cases)
