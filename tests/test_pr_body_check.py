@@ -5,7 +5,7 @@
 Every body, event payload and custom template is built in memory or inside a
 temporary directory; no fixture files are stored on disk. Negative cases replay
 the missing-section and stale-verification-count pull request body shapes as
-well as each individual rule R0-R4 and code-fence refusal. The PR13_WARNED and
+well as each individual rule R0-R5 and code-fence refusal. The PR13_WARNED and
 PR19_WARNED fixtures are reduced from the bodies CodeRabbit warned on in pull
 requests 13 and 19 (issue 34).
 """
@@ -13,16 +13,19 @@ requests 13 and 19 (issue 34).
 from __future__ import annotations
 
 import ast
+import hashlib
 import io
 import itertools
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
 import time
 import tokenize
+import unicodedata
 import unittest
 from collections.abc import Sequence
 from contextlib import redirect_stderr, redirect_stdout
@@ -37,6 +40,8 @@ import test_workflow_pins
 pr_body = load_tool("tools/pr_body/check.py")
 
 HEAD = "efcf1f5a9bc0123456789abcdef0123456789abc"
+# CommonMark 0.31.2 §2.1 Unicode whitespace beyond tab, LF, FF, CR and U+0020.
+UNICODE_SPACES = ("\u00a0", "\u1680", "\u2003", "\u2007", "\u2009", "\u200a", "\u202f", "\u205f", "\u3000")
 STALE = "1a2b3c4"
 
 
@@ -2932,6 +2937,810 @@ class VerticalTabHexEscapeAndScanner(unittest.TestCase):
         paths = _tracked_tools_python_paths()
         self.assertIn("tools/pr_body/check.py", paths)
         self.assertEqual(_scan_python_escape_files(pr_body.ROOT, paths), [])
+
+
+AI_TYPICAL_ENTRIES_SHA256 = "31f6ed765115e2e5950968761d9adb04c855b243c055db7441a55277fd5b4a5a"
+
+
+class AITypicalWording(unittest.TestCase):
+    """Exercise R5 findings through the CLI with a valid body and head."""
+
+    @staticmethod
+    def finding(entry: str, line: int = 6) -> str:
+        """Return the exact R5 diagnostic for the supplied entry and 1-based line."""
+        return (
+            f"AI-typical wording '{entry}' at line {line} "
+            "(Wikipedia: Signs of AI writing, revision 1389425302); rephrase in plain words"
+        )
+
+    @staticmethod
+    def wording_findings(findings: list[str]) -> list[str]:
+        """Keep R5 diagnostics when short comment forms also trigger R0 findings."""
+        # At most len(findings) diagnostics from the CLI.
+        return [item for item in findings if item.startswith("AI-typical wording ")]
+
+    def test_each_description_entry_is_refused(self) -> None:
+        """Each entry renders in full as paragraph text (CommonMark 0.31.2 §4.8).
+
+        Join the entries with LF, encode as UTF-8, and take the SHA-256 hex digest.
+        Update the pinned digest in the same commit as a deliberate list change.
+        """
+        self.assertEqual(body_findings(make_body(description="pivotal")), [self.finding("pivotal")])
+        entries = getattr(pr_body, "AI_TYPICAL_WORDS", ()) + getattr(pr_body, "AI_TYPICAL_PHRASES", ())
+        self.assertEqual(len(entries), 42)
+        digest = hashlib.sha256("\n".join(entries).encode("utf-8")).hexdigest()
+        self.assertEqual(digest, AI_TYPICAL_ENTRIES_SHA256)
+        # Bound by the 42 fixed word forms and phrases.
+        for entry in entries:
+            with self.subTest(entry=entry):
+                self.assertEqual(body_findings(make_body(description=entry)), [self.finding(entry)])
+
+    def test_checklist_free_text_is_refused(self) -> None:
+        """A ticked entry still gets checked after its template stem."""
+        items = default_items()
+        items[-1] += ": pivotal"
+        self.assertEqual(body_findings(make_body(items=items)), [self.finding("pivotal", 14)])
+
+    def test_link_text_is_refused(self) -> None:
+        """Report listed words in the label and destination in source order."""
+        description = "Read [pivotal](https://example.com/crucial)."
+        self.assertEqual(body_findings(make_body(description=description)), [
+            self.finding("pivotal"), self.finding("crucial"),
+        ])
+
+    def test_escaped_backtick_leaves_word_visible(self) -> None:
+        """CommonMark 0.31.2 §§2.4 and 6.1 render both ticks and pivotal literally.
+
+        The first tick is escaped and the second has no closer.
+        """
+        body = make_body(description=r"See \`pivotal` here.")
+        self.assertEqual(body_findings(body), [self.finding("pivotal")])
+
+    def test_escaped_bracket_leaves_word_visible(self) -> None:
+        """CommonMark 0.31.2 §2.4 makes the escaped bracket literal.
+
+        The bracket opens no link, so `(pivotal)` stays visible as prose.
+        """
+        body = make_body(description=r"See \[ref](pivotal) here.")
+        self.assertEqual(body_findings(body), [self.finding("pivotal")])
+
+    def test_escaped_parenthesis_leaves_destination_visible(self) -> None:
+        """Read the listed word in a destination with an escaped parenthesis."""
+        body = make_body(description=r"See [ref](a\)pivotal) here, crucial.")
+        self.assertEqual(body_findings(body), [self.finding("pivotal"), self.finding("crucial")])
+
+    def test_space_prevents_nested_parentheses_in_bare_destination(self) -> None:
+        """CommonMark 0.31.2 §6.3 forbids a space inside a bare destination.
+
+        The link fails to form, so the brackets, parentheses and pivotal all
+        render as literal text.
+        """
+        body = make_body(description="See [ref](a(b pivotal)) here.")
+        self.assertEqual(body_findings(body), [self.finding("pivotal")])
+
+    def test_unmatched_backtick_runs_leave_word_visible(self) -> None:
+        """CommonMark 0.31.2 §6.1 requires whole runs of equal width for a span.
+
+        The two-tick run and the one-tick run stay literal, with pivotal
+        visible as prose between them.
+        """
+        body = make_body(description="See ``pivotal` here.")
+        self.assertEqual(body_findings(body), [self.finding("pivotal")])
+
+    def test_inline_source_is_checked(self) -> None:
+        """Report one listed word per inline form, including after a block comment's closer."""
+        items = default_items()
+        items[-1] += "\n  See [r](a`b) <!-- pivotal"
+        cases = (
+            ("code span", make_body(description="`pivotal`"), 6, []),
+            ("multiline code span", make_body(description="`code\npivotal\nend`"), 7, []),
+            ("link destination", make_body(description="[ref](pivotal)"), 6, []),
+            ("image destination", make_body(description="![alt](pivotal)"), 6, []),
+            ("angle destination", make_body(description="[ref](<a, pivotal>)"), 6, []),
+            ("link title", make_body(description='[ref](url "`pivotal`")'), 6, []),
+            ("autolink", make_body(description="<https://example.com/pivotal>"), 6, []),
+            ("raw tag attribute", make_body(description='See <span title="pivotal">text</span>.'), 6, []),
+            ("inline comment", make_body(description="x <!-- pivotal --> y"), 6, []),
+            ("single-line comment block tail", make_body(description="Text.\n\n<!-- note --> [ref](pivotal)"), 8, []),
+            ("multiline comment block tail", make_body(description="Text.\n\n<!-- note\n--> [ref](pivotal)"), 9, []),
+            ("unclosed inline comment", make_body(items=items), 15, ["unterminated HTML comment at line 15"]),
+        )
+        # Bound by the twelve source fixtures.
+        for form, body, line, earlier in cases:
+            with self.subTest(form=form):
+                self.assertEqual(body_findings(body), [*earlier, self.finding("pivotal", line)])
+
+    def test_excluded_source_is_skipped(self) -> None:
+        """Report the listed prose word beside each excluded occurrence."""
+        with tempfile.TemporaryDirectory() as tmp:
+            template = pathlib.Path(tmp) / "template.md"
+            template.write_text(
+                "## Description\n\n## Pre-Merge Verification Checklist\n\n"
+                "- [ ] Local verification passed: `make verify-all`\n- [ ] Pivotal checks\n",
+                encoding="utf-8",
+            )
+            items = [default_items()[0], "- [x] Pivotal checks: crucial"]
+            cases = (
+                ("fenced block", make_body(description="Crucial.\n\n```\npivotal\n```"), None, 6),
+                ("indented block", make_body(description="Crucial.\n\n    pivotal"), None, 6),
+                ("single-line comment block", make_body(description="Crucial.\n\n<!-- pivotal -->"), None, 6),
+                ("multiline comment block", make_body(description="Crucial.\n\n<!-- note\npivotal\n-->"), None, 6),
+                ("matched stem", make_body(items=items), template, 11),
+                (
+                    "later section",
+                    make_body(description="Crucial.", after="## Summary by Sourcery\n\npivotal"), None, 6,
+                ),
+            )
+            # Bound by the six excluded-source fixtures.
+            for form, body, selected_template, line in cases:
+                with self.subTest(form=form):
+                    self.assertEqual(
+                        run_body(body, template=selected_template),
+                        (1, "", f"pr-body: {self.finding('crucial', line)}\n"),
+                    )
+
+    def test_other_section_is_skipped(self) -> None:
+        """Check Description but skip text after the bot heading ends the checklist."""
+        body = make_body(description="Crucial words.", after="## Summary by Sourcery\n\npivotal")
+        self.assertEqual(body_findings(body), [self.finding("crucial")])
+
+    def test_filled_template_passes(self) -> None:
+        """A filled template passes until a listed word appears in its Description."""
+        body = pr_body.DEFAULT_TEMPLATE.read_text(encoding="utf-8")
+        body = body.replace("## Description\n", "## Description\n\nCheck pull request prose.\n", 1)
+        body = body.replace("- [ ] ", "- [x] ").replace(
+            "`make verify-all`", f"`make verify-all` (rc 0 at {HEAD[:7]})"
+        )
+        self.assertEqual(body_findings(body), [])
+        body = body.replace("Check pull request prose.", "Check pivotal pull request prose.")
+        self.assertEqual(body_findings(body), [self.finding("pivotal", 5)])
+
+    def test_checklist_ignores_only_matched_stem(self) -> None:
+        """Hide the required stem, including wrapped or comment-joined source, and check its tail."""
+        template_text = (
+            "## Description\n\n## Pre-Merge Verification Checklist\n\n"
+            "- [ ] Local verification passed: `make verify-all`\n- [ ] Crucial checks\n"
+        )
+        cases = (
+            ("Crucial checks", 11),
+            ("Crucial\n  checks", 12),
+            ("Cru<!-- note -->cial checks", 11),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            template = pathlib.Path(tmp) / "template.md"
+            template.write_text(template_text, encoding="utf-8")
+            # Bound by the three spellings of the required stem.
+            for stem, line in cases:
+                with self.subTest(stem=stem):
+                    base = [default_items()[0], f"- [x] {stem}"]
+                    self.assertEqual(run_body(make_body(items=base), template=template)[0], 0)
+                    items = [base[0], base[1] + ": crucial"]
+                    code, out, err = run_body(make_body(items=items), template=template)
+                    self.assertEqual(
+                        (code, out, err), (1, "", f"pr-body: {self.finding('crucial', line)}\n")
+                    )
+
+    def test_checklist_masks_nonfinal_stem_lines(self) -> None:
+        """Mask a comment that opens where the visible part of a wrapped stem ends."""
+        stem = "Commit messages adhere to Conventional Commits format"
+        wrapped = "Com<!-- pivotal\n  -->mit messages adhere to Conventional Commits format"
+        cases = (
+            (wrapped + ": vibrant", [self.finding("vibrant", 12)]),
+            (stem + ": vibrant", [self.finding("vibrant", 11)]),
+            (wrapped + ": pivotal", [self.finding("pivotal", 12)]),
+            (wrapped, []),
+            (stem + "<!-- pivotal -->: vibrant", [self.finding("pivotal", 11), self.finding("vibrant", 11)]),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            template = pathlib.Path(tmp) / "template.md"
+            template.write_text(
+                "## Description\n\n## Pre-Merge Verification Checklist\n\n"
+                f"- [ ] Local verification passed: `make verify-all`\n- [ ] {stem}\n",
+                encoding="utf-8",
+            )
+            # Bound by the five stem and tail fixtures.
+            for entry, findings in cases:
+                with self.subTest(entry=entry):
+                    body = make_body(items=[default_items()[0], f"- [x] {entry}"])
+                    expected = (
+                        (1, "", "".join(f"pr-body: {finding}\n" for finding in findings))
+                        if findings else (0, f"pr-body: ok (head {HEAD[:12]})\n", "")
+                    )
+                    self.assertEqual(run_body(body, template=template), expected)
+
+    def test_indented_code_after_blank_line_is_hidden(self) -> None:
+        """Hide indented blocks in Description and checklist while checking visible text."""
+        body = make_body(description="Words.\n\n    pivotal")
+        self.assertEqual(body_findings(body), [])
+        items = default_items()
+        items[-1] += "\n\n      pivotal"
+        body = make_body(description="Crucial words.\n\n    pivotal", items=items)
+        self.assertEqual(body_findings(body), [self.finding("crucial")])
+
+    def test_indented_paragraph_continuation_is_checked(self) -> None:
+        """Four spaces on a continuation line cannot start an indented code block."""
+        body = make_body(description="Words.\n    pivotal")
+        self.assertEqual(body_findings(body), [self.finding("pivotal", 7)])
+
+    def test_word_boundaries_and_casefold(self) -> None:
+        """ASCII punctuation and non-ASCII neighbours bound case-folded words."""
+        cases = (
+            ("Delve", "delve"), ("PIVOTAL", "pivotal"), ("(pivotal),", "pivotal"),
+            ("éſhowcaseé", "showcase"), ("ﬃ pivotal", "pivotal"), ("foﬆer", "foster"),
+        )
+        # Bound by the six word-boundary fixtures.
+        for prose, entry in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), [self.finding(entry)])
+
+    def test_word_substrings_and_missing_punctuation_are_skipped(self) -> None:
+        """Report the standalone word while skipping substrings and incomplete phrases."""
+        prose = "testamentary fostered_by pivotal2 Of course Certainly."
+        self.assertEqual(
+            body_findings(make_body(description=f"{prose} Crucial.")), [self.finding("crucial")]
+        )
+
+    def test_underscore_runs_bound_words_and_phrases(self) -> None:
+        """Accept underscore emphasis and keep ASCII identifier fragments out of findings."""
+        cases = (
+            ("A _pivotal_ change.", [self.finding("pivotal")]),
+            ("A __pivotal__ change.", [self.finding("pivotal")]),
+            ("A (_pivotal_) change.", [self.finding("pivotal")]),
+            ("_pivotal_ change.", [self.finding("pivotal")]),
+            ("A change\nis _pivotal_\nfor users.", [self.finding("pivotal", 7)]),
+            ("_pivotal_", [self.finding("pivotal")]),
+            ("is_pivotal_flag", []),
+            ("_pivotal_flag", []),
+            ("snake_pivotal_", []),
+            ("pivotal_2", []),
+            ("_deep dive_", [self.finding("deep dive")]),
+            ("_deep dive_more", []),
+        )
+        # Bound by the twelve emphasis and identifier fixtures.
+        for prose, expected in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), expected)
+
+    def test_phrase_spacing_and_apostrophe(self) -> None:
+        """Accept tabs, spaces and a single paragraph line break as phrase separators."""
+        cases = (
+            ("deep\ndive", "deep dive"), ("deep\t  dive", "deep dive"),
+            ("You’re absolutely right", "You're absolutely right"),
+        )
+        # Bound by the three phrase spelling and spacing fixtures.
+        for prose, entry in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), [self.finding(entry)])
+
+    def test_phrase_crosses_lines_emptied_by_comment_deletion(self) -> None:
+        """Report one phrase at its first word even across many emptied lines."""
+        cases = (
+            ("deep\n*<!-- a -->*\ndive", "deep dive", 6),
+            ("deep\n_<!-- a -->_\ndive", "deep dive", 6),
+            ("deep\n*<!-- a -->*\n*<!-- b -->*\ndive", "deep dive", 6),
+            ("deep \t\n\t *<!-- a -->* \t\n\tdive", "deep dive", 6),
+            ("let\n*<!-- a -->*\nme know", "let me know", 6),
+            ("deep\n    <!-- a -->\ndive", "deep dive", 6),
+            ("`<!--` deep<!-- x -->\n*<!-- a -->*\ndive", "deep dive", 6),
+            ("`<!--` deep<!-- x -->\n" + "*<!-- a -->*\n" * 40 + "dive", "deep dive", 6),
+            ('<a title="<!--"> deep<!-- x -->\n' + "*<!-- a -->*\n" * 40 + "dive", "deep dive", 6),
+            ("deep\n" + "_<!-- a -->_\n" * 40 + "dive", "deep dive", 6),
+            ("Details:\nlet\n*<!-- a -->*\nme know", "let me know", 7),
+        )
+        # Bound: eleven phrase fixtures with emptied lines.
+        for prose, entry, line in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), [self.finding(entry, line)])
+
+    def test_phrase_crosses_lines_emptied_by_short_comments(self) -> None:
+        """Check the R5 findings independently of the unclosed-comment diagnostics from R0."""
+        cases = ("deep\n*<!-->*\ndive", "deep\n*<!--->*\ndive")
+        # Bound: two short-comment fixtures.
+        for prose in cases:
+            with self.subTest(prose=prose):
+                findings = body_findings(make_body(description=prose))
+                self.assertEqual(self.wording_findings(findings), [self.finding("deep dive")])
+
+    def test_emptied_lines_keep_word_and_paragraph_boundaries(self) -> None:
+        """Keep whitespace between word fragments and stop at text, blank lines and headings."""
+        cases = (
+            "piv\n*<!-- a -->*\notal",
+            "deep\n*x*\ndive",
+            "deep\n\ndive",
+            "deep\n\n*<!-- a -->*\n\ndive",
+            "deep\n \t\ndive",
+            "# deep\ndive",
+        )
+        # Bound: six word and paragraph boundary fixtures.
+        for prose in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), [])
+
+    def test_phrase_crosses_literal_delimiter_lines(self) -> None:
+        """Accept the fail-closed direction when a renderer keeps the delimiters visible."""
+        cases = ("deep\n**\ndive", "deep\n~~<!-- a -->~~\ndive")
+        # Bound: two literal-delimiter fixtures.
+        for prose in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), [self.finding("deep dive")])
+
+    def test_phrase_crosses_inline_comments_but_keeps_block_boundaries(self) -> None:
+        """Join a phrase across an inline comment within a single paragraph."""
+        cases = (
+            ("deep\n\ndive", []), ("- deep\n- dive", []), ("deep `code` dive", []),
+            ("deep <!-- note -->dive", [self.finding("deep dive", 8)]),
+        )
+        # Bound by the four interrupted-phrase fixtures.
+        for prose, expected in cases:
+            with self.subTest(prose=prose):
+                body = make_body(description=f"Crucial words.\n\n{prose}")
+                self.assertEqual(body_findings(body), [self.finding("crucial"), *expected])
+
+    def test_inline_comment_joined_matches_use_source_order_and_lines(self) -> None:
+        """Report joined words and phrases alongside source matches without duplicates."""
+        cases = (
+            ("A piv<!-- note -->otal change.", [self.finding("pivotal")]),
+            ("A deep <!-- note -->dive here.", [self.finding("deep dive")]),
+            ("A piv<!-- note\ncontinued -->otal change.", [self.finding("pivotal")]),
+            ("A pivotal <!-- note --> change.", [self.finding("pivotal")]),
+            ("A <!-- note\n-->piv<!-- note -->otal change.", [self.finding("pivotal", 7)]),
+            (
+                "piv<!-- crucial -->otal, pivotal.",
+                [self.finding("pivotal"), self.finding("crucial"), self.finding("pivotal")],
+            ),
+            ("Text.\n\n```\npiv<!-- note -->otal\n```", []),
+            ("Text.\n\n<!-- piv<!-- note -->otal", []),
+        )
+        # Bound by the eight inline and block fixtures.
+        for prose, expected in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), expected)
+
+    def test_comment_block_tail_uses_deletion_views(self) -> None:
+        """Check only the closing line's tail, including wording split there by inline syntax."""
+        cases = (
+            ("<!-- lead -->A piv<!-- note -->otal change.", [self.finding("pivotal", 8)]),
+            ("<!-- lead -->_deep_ dive", [self.finding("deep dive", 8)]),
+            ("<!-- pivotal -->", []),
+            ("<!-- lead -->A pivotal change.", [self.finding("pivotal", 8)]),
+            ("<!-- lead\n-->piv<!-- note -->otal", [self.finding("pivotal", 9)]),
+            ("<!-- lead -->piv*\n*otal", []),
+        )
+        # Bound: six block-comment fixtures.
+        for prose, expected in cases:
+            with self.subTest(prose=prose):
+                body = make_body(description=f"Plain prose.\n\n{prose}")
+                self.assertEqual(body_findings(body), expected)
+
+    def test_inline_comment_readings_cover_each_others_gaps(self) -> None:
+        """Join where a destination backtick or a comment opener in code skews one reading."""
+        cases = (
+            ("[r](a`b) piv<!--n-->otal `x`", [self.finding("pivotal")]),
+            ("piv<!-->otal", [self.finding("pivotal")]),
+            ("piv<!--->otal", [self.finding("pivotal")]),
+            ("piv<!-- <!-- x -->otal", [self.finding("pivotal")]),
+            ("`<!--` piv<!-- x -->otal", [self.finding("pivotal")]),
+            ("piv<!-- x", []),
+        )
+        # Bound: six comment-reading fixtures.
+        for prose, expected in cases:
+            with self.subTest(prose=prose):
+                findings = body_findings(make_body(description=prose))
+                self.assertEqual(self.wording_findings(findings), expected)
+
+    def test_covered_short_comment_openers(self) -> None:
+        """Join across covered short comments while ignoring the separate R0 findings."""
+        expected = [self.finding("pivotal")]
+        known = body_findings(make_body(description="piv<!-->otal"))
+        self.assertEqual(self.wording_findings(known), expected)
+        cases = (
+            ("`<!--` piv<!-->otal", expected),
+            ("`<!--` piv<!--->otal", expected),
+            ("`<!--` p<!-->iv<!-- <!-- x -->otal", expected),
+            ("`<!--` pivo<!-->ted", []),
+        )
+        # At most four short-comment fixtures.
+        for prose, wording in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(self.wording_findings(body_findings(make_body(description=prose))), wording)
+
+    def test_covered_openers(self) -> None:
+        """Recover text after decoy openers and keep one diagnostic per source start."""
+        cases = (
+            ("[r](a`b) `<!--` piv<!--n-->otal", "pivotal", 6),
+            ('<a title="<!--"> piv<!-- x -->otal', "pivotal", 6),
+            ('<a title="<!--"> piv<!-- <!-- x -->otal', "pivotal", 6),
+            ("`<!--` `<!--` piv<!-- x -->otal", "pivotal", 6),
+            ("`<!--` _deep_ <!-- x -->dive", "deep dive", 6),
+            ("`<!--` piv<!-- x -->otal", "pivotal", 6),
+            ('A\n<a title="<!--"> piv<!-- x\n-->otal', "pivotal", 7),
+            ("A <!-- a piv<!-- b -->otal", "pivotal", 6),
+        )
+        # At most eight covered-opener fixtures.
+        for prose, entry, line in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), [self.finding(entry, line)])
+
+    def test_covered_openers_need_both_word_parts(self) -> None:
+        """Skip unrelated, missing or separate word parts; preserve unclosed-comment errors."""
+        cases = (
+            ('<a title="<!--"> pivo<!-- x -->ted', []),
+            ("`<!--` <!-- x -->otal", []),
+            ("`<!--` piv<!-- x -->\n\notal", []),
+            ("`<!--` piv<!-- x", ["unterminated HTML comment at line 6", *_missing_template_findings()[1:]]),
+        )
+        # At most four negative covered-opener fixtures.
+        for prose, expected in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), expected)
+
+    def test_covered_openers_collapse_whitespace(self) -> None:
+        """Count a long horizontal whitespace run once, including at a soft line break."""
+        cases = (
+            ("`<!--` deep<!-- x -->" + " " * 40 + "dive", "deep dive"),
+            ('<a title="<!--"> deep<!-- x -->' + " " * 40 + "dive", "deep dive"),
+            ('<a title="<!--"> deep \t<!-- x -->' + " \t" * 20 + "\n    dive", "deep dive"),
+            ('<a title="<!--"> You’re absolutely<!-- x -->' + " " * 40 + "right", "You're absolutely right"),
+        )
+        # At most four whitespace-run fixtures.
+        for prose, entry in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), [self.finding(entry)])
+
+    def test_covered_opener_suffix_stops_at_24_characters(self) -> None:
+        """The covered view ends before dive; the raw and prior views also find no phrase."""
+        prose = "`<!--` deep<!-- x --> " + "." * 24 + " dive"
+        self.assertEqual(body_findings(make_body(description=prose)), [])
+
+    def test_covered_opener_keeps_right_boundary_after_longest_phrase(self) -> None:
+        """Read the character after the 23-character phrase before accepting a boundary."""
+        prose = "`<!--` <!-- x -->You're absolutely rightx"
+        self.assertEqual(body_findings(make_body(description=prose)), [])
+
+    def test_covered_opener_tail_fits_long_phrase(self) -> None:
+        """Read the full phrase when the suffix after the comment needs more than eight characters."""
+        prose = "A <!-- a You're<!-- b --> absolutely right"
+        self.assertEqual(body_findings(make_body(description=prose)), [self.finding("You're absolutely right")])
+
+    def test_covered_opener_accepts_source_boundary(self) -> None:
+        """Use the boundary at a source comment when deletion joins a letter to the word."""
+        prose = "A <!-- a piv<!-- b -->otal<!-- n -->z"
+        self.assertEqual(body_findings(make_body(description=prose)), [self.finding("pivotal")])
+
+    def test_covered_opener_deletes_delimiters_within_word(self) -> None:
+        """Recover a word split by a delimiter inside the covered opener's prefix."""
+        prose = "A <!-- a p*iv<!-- b -->otal"
+        self.assertEqual(body_findings(make_body(description=prose)), [self.finding("pivotal")])
+
+    def test_many_openers_in_one_local_range(self) -> None:
+        """Find the single word before the final covered opener in a large range."""
+        prose = "`<!--` " + "<!-- " * 1999 + "piv<!-- x -->otal"
+        self.assertEqual(body_findings(make_body(description=prose)), [self.finding("pivotal")])
+
+    def test_delimiter_deletion_keeps_word_and_block_boundaries(self) -> None:
+        """Join split entries within a paragraph and report each source start once."""
+        cases = (
+            ("_deep_ dive", [self.finding("deep dive")]),
+            ("deep _dive_", [self.finding("deep dive")]),
+            ("*deep* dive", [self.finding("deep dive")]),
+            ("**deep** dive", [self.finding("deep dive")]),
+            ("~~deep~~ dive", [self.finding("deep dive")]),
+            ("_deep_\ndive", [self.finding("deep dive")]),
+            ("piv**otal**", [self.finding("pivotal")]),
+            ("piv*ot*al", [self.finding("pivotal")]),
+            ("piv_otal", [self.finding("pivotal")]),
+            ("**pivotal**", [self.finding("pivotal")]),
+            ("_pivotal_", [self.finding("pivotal")]),
+            ("piv<!-- n -->_otal**change", [self.finding("pivotal")]),
+            ("ﬃ piv<!-- n -->_otal_, crucial.", [self.finding("pivotal"), self.finding("crucial")]),
+            ("piv<!-- n\n-->**otal**", [self.finding("pivotal")]),
+            ("deep**dive**", []),
+            ("piv*\n\n*otal", []),
+            ("is_pivotal_flag", []),
+            ("_pivotal_flag", []),
+            ("snake_pivotal_", []),
+            ("pivotal_2", []),
+        )
+        # Bound: twenty delimiter and boundary fixtures.
+        for prose, expected in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), expected)
+
+    def test_exclamation_entries_skip_only_the_right_boundary(self) -> None:
+        """Require the exclamation mark and a left boundary even before an identifier suffix."""
+        cases = (
+            ("Certainly!_id", [self.finding("Certainly!")]),
+            ("NotCertainly!_id", []),
+            ("Certainly_id", []),
+        )
+        # Bound: three exclamation-entry fixtures.
+        for prose, expected in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), expected)
+
+    def test_repeated_description_scans_only_first_section(self) -> None:
+        """Retain the R1 heading diagnostic and limit R5 to the first Description."""
+        cases = (
+            ("Pivotal change.", [self.finding("pivotal")]),
+            ("Ordinary change.", []),
+        )
+        # Bound: two first-section fixtures.
+        for prose, expected in cases:
+            with self.subTest(prose=prose):
+                body = make_body(description=prose, between="## Description\n\nCrucial change.")
+                self.assertEqual(body_findings(body), ["heading ## Description is repeated", *expected])
+
+    def test_source_word_splits_are_preserved(self) -> None:
+        """Join delimiter splits while preserving backslashes and character references."""
+        cases = (
+            ("pi*vot*al", [self.finding("pivotal")]),
+            ("pi~~vot~~al", [self.finding("pivotal")]),
+            (r"pi\*vot\*al", []),
+            ("piv&#111;tal", []),
+            ("piv&amp;otal", []),
+        )
+        # Bound: five interrupted-word fixtures.
+        for prose, expected in cases:
+            with self.subTest(prose=prose):
+                body = make_body(description=f"{prose} Crucial.")
+                self.assertEqual(body_findings(body), [*expected, self.finding("crucial")])
+
+    def test_malformed_link_destination_is_visible(self) -> None:
+        """Check text after a bracket when no valid inline link closes."""
+        prose = "[target](pivotal extra) and (pivotal next to a bracket]."
+        self.assertEqual(body_findings(make_body(description=prose)), [self.finding("pivotal")] * 2)
+
+    def test_findings_follow_body_order(self) -> None:
+        """Report two matches in body order even when their list order is reversed."""
+        prose = "pivotal.\ncrucial."
+        self.assertEqual(body_findings(make_body(description=prose)), [
+            self.finding("pivotal"), self.finding("crucial", 7),
+        ])
+
+    def test_findings_follow_columns_and_wrapped_phrase_start(self) -> None:
+        """Report by position within a line and report wrapped phrases at their opening line."""
+        prose = "vibrant, crucial.\nlet me\nknow, and delve."
+        expected = [
+            self.finding("vibrant"), self.finding("crucial"),
+            self.finding("let me know", 7), self.finding("delve", 8),
+        ]
+        self.assertEqual(body_findings(make_body(description=prose)), expected)
+
+    def test_unicode_whitespace_separates_phrase_words(self) -> None:
+        """Count any CommonMark Unicode whitespace run as one phrase separator (spec §2.1).
+
+        A line holding only a no-break space is not blank, so the paragraph continues.
+        """
+        cases = [(f"deep{space}dive", "deep dive") for space in UNICODE_SPACES] + [
+            ("deep\u00a0 \tdive", "deep dive"),
+            ("deep\u00a0\ndive", "deep dive"),
+            ("deep\n\u00a0\ndive", "deep dive"),
+            ("is\u00a0there\u00a0anything\u00a0else", "is there anything else"),
+            ("deep\n*<!-- a -->*\u00a0\ndive", "deep dive"),
+            ("`<!--` deep<!-- x -->\u00a0dive", "deep dive"),
+            ("`<!--` deep\u00a0<!-- x --> dive", "deep dive"),
+        ]
+        # Bound by the nine single-character fixtures plus seven mixed fixtures.
+        for prose, entry in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), [self.finding(entry)])
+
+    def test_separator_matches_every_unicode_whitespace_character(self) -> None:
+        """The phrase separator and `str.isspace()` agree on every code point.
+
+        Each `Zs` character, tab, line feed, form feed and carriage return is a separator.
+        The only further separators are the eight controls the README names (fail-closed).
+        """
+        separator = re.compile(pr_body.PHRASE_SEPARATOR)
+        missing: list[int] = []
+        disagree: list[int] = []
+        extra: list[int] = []
+        # Bound: every code point up to sys.maxunicode (0x10FFFF), once each.
+        for code in range(sys.maxunicode + 1):
+            char = chr(code)
+            matched = separator.fullmatch(char) is not None
+            commonmark = unicodedata.category(char) == "Zs" or char in "\t\n\f\r"
+            if commonmark and not matched:
+                missing.append(code)
+            if matched != char.isspace() or pr_body._r5_is_space(char) != char.isspace():
+                disagree.append(code)
+            if matched and not commonmark:
+                extra.append(code)
+        documented = [0x0B, 0x1C, 0x1D, 0x1E, 0x1F, 0x85, 0x2028, 0x2029]
+        self.assertEqual((missing, disagree, extra), ([], [], documented))
+
+    def test_unicode_whitespace_run_counts_once_in_covered_window(self) -> None:
+        """A run of 40 Unicode spaces fits the 24-character covered window as one character."""
+        run = "\u00a0\u2003" * 20
+        cases = (
+            '<a title="<!--"> deep<!-- x -->' + run + "dive",
+            '<a title="<!--"> deep' + run + "<!-- x -->dive",
+        )
+        # Bound: two window sides.
+        for prose in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), [self.finding("deep dive")])
+
+    def test_format_characters_leave_listed_words_whole(self) -> None:
+        """A `Cf` format character renders with no width, so each word reads whole.
+
+        The soft hyphen, zero width space, non-joiner, joiner, word joiner and byte order
+        mark each split a word; the phrase rows put one beside the separator.
+        """
+        cases = (
+            ("del\u00adve", "delve"), ("piv\u200botal", "pivotal"),
+            ("inter\u200cplay", "interplay"), ("cru\u200dcial", "crucial"),
+            ("vib\u2060rant", "vibrant"), ("tap\ufeffestry", "tapestry"),
+            ("deep\u2060 dive", "deep dive"), ("deep \u200bdive", "deep dive"),
+            ("let me\u00ad know", "let me know"),
+            ("`<!--` piv<!-- x -->\u200botal", "pivotal"),
+            ("`<!--` piv\u200b<!-- x -->otal", "pivotal"),
+        )
+        # Bound: eleven word and phrase fixtures.
+        for prose, entry in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), [self.finding(entry)])
+
+    def test_every_format_character_is_deleted(self) -> None:
+        """Each `Cf` code point of the running Python's Unicode database leaves `delve` whole."""
+        # Bound: every code point up to sys.maxunicode (0x10FFFF), once each.
+        format_chars = [chr(code) for code in range(sys.maxunicode + 1)
+                        if unicodedata.category(chr(code)) == "Cf"]
+        self.assertGreater(len(format_chars), 100)
+        # At most the `Cf` characters collected above.
+        for char in format_chars:
+            with self.subTest(code=f"U+{ord(char):04X}"):
+                body = make_body(description=f"del{char}ve")
+                self.assertEqual(body_findings(body), [self.finding("delve")])
+
+    def test_backslash_before_line_feed_is_a_hard_break(self) -> None:
+        """CommonMark 0.31.2 §6.7 renders `deep<br />` then `dive`; the phrase reads across it."""
+        cases = (("deep\\\ndive", "deep dive"), ("let me\\\nknow", "let me know"))
+        # Bound: two hard-break phrase fixtures.
+        for prose, entry in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), [self.finding(entry)])
+
+    def test_underscore_after_delimiter_is_not_a_word_character(self) -> None:
+        """Look past underscores touching a word: cmark renders `x*_delve` with `delve` visible."""
+        cases = ("x*_delve", "x~_delve", "x_*delve")
+        # Bound: three delimiter and underscore orders.
+        for prose in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), [self.finding("delve")])
+
+    def test_invisible_and_escaped_text_keeps_words_apart(self) -> None:
+        """Skip inputs where the renderer keeps the characters between the parts visible."""
+        cases = (
+            "piv otal",
+            "piv\u00a0otal",
+            "deep\u2060dive",
+            "piv\\\notal",
+            "x_delve",
+            "deep\n\ndive",
+            "deep\n\n\u00a0dive",
+            "deep\\\\\ndive",
+        )
+        # Bound: eight negative fixtures.
+        for prose in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), [])
+
+    def test_comment_hides_line_feeds_inside_it(self) -> None:
+        """Remove the line feed before each continuation line of a multi-line inline comment.
+
+        cmark 0.31.2 renders `deep<!-- a\\nb -->dive` as `deepdive`, so only the line feed
+        after the closer separates the words in the last row.
+        """
+        cases = (
+            ("deep<!-- a\nb -->dive", []),
+            ("deep<!--\nb -->dive", []),
+            ("`<!--` deep<!-- a\nb -->dive", []),
+            ("deep<!-- a\n-->\ndive", [self.finding("deep dive")]),
+        )
+        # Bound: three negative and one positive comment fixtures.
+        for prose, expected in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), expected)
+
+    def test_case_folding_does_not_normalise_lookalike_forms(self) -> None:
+        """Match the listed spelling after Unicode case folding only.
+
+        Fullwidth letters and a Cyrillic `\u0435` that looks like ASCII `e` stay unmatched.
+        """
+        cases = (
+            ("DELVE", [self.finding("delve")]),
+            ("\uff44\uff45\uff4c\uff56\uff45", []),
+            ("d\u0435lve", []),
+        )
+        # Bound: one folded and two lookalike fixtures.
+        for prose, expected in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), expected)
+
+    def test_fail_closed_whitespace_and_hard_break_inputs_report(self) -> None:
+        """Accept the fail-closed direction: R5 deletes more than a renderer hides.
+
+        U+0600 is a visible `Cf` character and a backslash before a line feed inside a code
+        span stays literal in cmark (`<code>deep\\ dive</code>`); a vertical tab is not
+        CommonMark whitespace. Each still reports its entry.
+        """
+        cases = (
+            ("del\u0600ve", "delve"),
+            ("`deep\\\ndive`", "deep dive"),
+            ("deep\x0bdive", "deep dive"),
+        )
+        # Bound: three fail-closed fixtures.
+        for prose, entry in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(body_findings(make_body(description=prose)), [self.finding(entry)])
+
+    def wording_for(self, prose: str) -> list[str]:
+        """Return the R5 diagnostics for one Description paragraph."""
+        return self.wording_findings(body_findings(make_body(description=prose)))
+
+    def test_overlapping_occurrence_is_reported(self) -> None:
+        """Positive: cmark 0.31.2 pairs `**e**` and leaves `testament` visible after a literal `*`.
+
+        The deletion view reads `xtestamentestament`. The match at view offset 1 fails its
+        left boundary and the overlapping match at offset 9 is the visible word.
+        """
+        self.assertEqual(self.wording_for("A xtestamen*t**e**stament b"), [self.finding("testament")])
+
+    def test_overlapping_occurrence_fail_closed_boundaries(self) -> None:
+        """Boundary, accepted fail-closed direction: a `*` as the source left neighbour reports.
+
+        cmark renders `*` and `**` literally in the first input and `<em>t</em>` in the second,
+        so no listed word is visible in either. The overlapping view match has a `*` as its
+        source left neighbour and passes the source boundary, so each reports one `testament`.
+        """
+        cases = ("xtestamen*t**estament", "A xtestamen*t*estament b")
+        # Bound: two fixtures.
+        for prose in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(self.wording_for(prose), [self.finding("testament")])
+
+    def test_overlapping_occurrences_with_letter_neighbours_stay_clean(self) -> None:
+        """Negative: every overlapping match has a letter neighbour in the view and the source."""
+        cases = ("A xtestamentestament b", "A testamentestament b")
+        # Bound: two fixtures.
+        for prose in cases:
+            with self.subTest(prose=prose):
+                self.assertEqual(self.wording_for(prose), [])
+
+    def test_covered_window_edge_reads_source_neighbour(self) -> None:
+        """Negative: a window edge cut at 24 characters has a letter in the source.
+
+        cmark 0.31.2 renders `pivotalx` and `xpivotal` visible, so no listed word shows.
+        The 17-dot inputs put the match at the cut edge; 16 and 18 dots do not.
+        """
+        # Bound: three dot counts around the cut, three inputs each.
+        for dots in (16, 17, 18):
+            pad = "." * dots
+            inputs = (
+                "Z <!-- c <!-- d -->" + pad + "pivotalx",
+                "`<!--` a<!-- d -->" + pad + "pivotalx",
+                "`<!--` xpivotal" + pad + "<!-- d --> b",
+            )
+            # Bound: three inputs per dot count.
+            for prose in inputs:
+                with self.subTest(dots=dots, prose=prose):
+                    self.assertEqual(self.wording_for(prose), [])
+
+    def test_covered_window_edge_keeps_visible_words(self) -> None:
+        """Positive: the same inputs with a space or the paragraph end beside `pivotal` report once."""
+        # Bound: three dot counts around the cut, three inputs each.
+        for dots in (16, 17, 18):
+            pad = "." * dots
+            inputs = (
+                "Z <!-- c <!-- d -->" + pad + "pivotal",
+                "Z <!-- c <!-- d -->" + pad + "pivotal x",
+                "`<!--` x pivotal" + pad + "<!-- d --> b",
+            )
+            # Bound: three inputs per dot count.
+            for prose in inputs:
+                with self.subTest(dots=dots, prose=prose):
+                    self.assertEqual(self.wording_for(prose), [self.finding("pivotal")])
 
 
 if __name__ == "__main__":

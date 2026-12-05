@@ -1,0 +1,50 @@
+---
+# This file lists the required strings for each lane brief stage.
+# `agy-run.sh --check-brief` refuses a brief missing a required string
+# (praetor tools/lanes/brief_stage.py).
+# Every outcome-stage lane brief must name the class doc-omits-behaviour.
+# A lane writing or judging a comment, docstring or document checks it
+# against the code for omitted behaviour.
+# For this rule, the launcher checks only whether the class name appears
+# in the brief. The writing lane and its reviewer judge whether the text
+# accurately and fully describes the code's behaviour.
+# fae runs Python in isolated mode (-I), where the module form
+# `python3 -I -m unittest tests.<name>` cannot import the repository's
+# test module. Python reports "No module named 'tests'", or
+# "No module named 'tests.<name>'" when another `tests` package is
+# installed, and runs that package's module instead when it holds one of
+# the same name.
+# In impl and fix briefs, the allowed single-line command is
+# `python3 -I [-B] -m unittest discover -s tests [-p NAME] [-v]`, with single
+# spaces between arguments and optional spaces or tabs at either end.
+# The `-p` value holds only word characters, dots and hyphens, so an allowed
+# line carries no glob, quote, dollar, brace or tilde.
+# Briefs use LF line endings.
+# Every other line containing `unittest` is refused, including prose,
+# identifiers and valid shell spellings such as `discover;`.
+# The reader uses the first `task:` header within the first 20 lines and
+# refuses briefs without one in that window. It refuses briefs over 65,536
+# characters for stages with forbidden patterns, which are `impl` and `fix`
+# in this policy.
+# The launcher searches the whole brief as text and parses no shell syntax.
+# The rule checks briefs the dispatcher writes for its own lanes. Spellings
+# that hide `unittest` from the text, such as split quoting, variables or
+# command substitution, fall outside its scope.
+required_by_stage:
+  impl:
+    - "-m unittest discover -s tests"
+    - "doc-omits-behaviour"
+  fix:
+    - "-m unittest discover -s tests"
+    - "doc-omits-behaviour"
+  review:
+    - "doc-omits-behaviour"
+  audit:
+    - "doc-omits-behaviour"
+  research:
+    - "doc-omits-behaviour"
+forbidden_by_stage:
+  impl:
+    - '(?m)^(?![ \t]*python3 -I(?: -B)? -m unittest discover -s tests(?: -p [\w.-]+)?(?: -v)?[ \t]*$).*unittest'
+  fix:
+    - '(?m)^(?![ \t]*python3 -I(?: -B)? -m unittest discover -s tests(?: -p [\w.-]+)?(?: -v)?[ \t]*$).*unittest'
