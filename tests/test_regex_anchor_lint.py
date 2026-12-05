@@ -8,7 +8,8 @@ Adjacent literals are checked as the one value the parser joins them into.
 For an f-string it checks the trailing literal parts joined with the interpolations of a plain
 string constant (no conversion other than '!s', no format specification), back to the last
 interpolation it cannot resolve. An f-string ending in such an interpolation stays unchecked.
-Literals used in an interpolation are checked on their own.
+Literals used in an interpolation are checked on their own, except a plain string constant joined
+into the known suffix, which is checked as part of that suffix only.
 A format specification is checked like an f-string of its own.
 It reports the first line of the literal or f-string. Bytes are decoded as Latin-1,
 one code point per byte, which preserves ASCII regex syntax.
@@ -455,12 +456,13 @@ def fstring_part_text(part: ast.expr) -> str | None:
     return None
 
 
-def fstring_known_suffix(node: ast.JoinedStr) -> str | None:
+def fstring_known_suffix(node: ast.JoinedStr) -> tuple[str, int] | None:
     """Join the statically known trailing parts of an f-string in source order.
 
     Walks node.values from the end and stops at the first part whose text is unknown. The loop is
     bounded by len(node.values). It also stops once the joined text is longer than MAX_PATTERN_CHARS,
-    so the scanner then takes its oversized suffix path. Returns None when the last part is unknown.
+    so the scanner then takes its oversized suffix path. Returns the joined text with the number of
+    trailing parts it joined, or None when the last part is unknown.
     """
     pieces: list[str] = []
     length = 0
@@ -474,7 +476,26 @@ def fstring_known_suffix(node: ast.JoinedStr) -> str | None:
             break
     if not pieces:
         return None
-    return "".join(reversed(pieces))
+    return "".join(reversed(pieces)), len(pieces)
+
+
+def fstring_children(node: ast.JoinedStr) -> tuple[list[tuple[ast.AST, bool]], str | None]:
+    """Return the parts of an f-string to walk, in source order, and its known suffix text.
+
+    Each entry is marked as an f-string part. A FormattedValue part joined into the known suffix
+    yields its constant instead of itself, so that constant is checked only inside the suffix. Every
+    other part is walked as it is, so literals in calls and format specifications are still checked.
+    The known suffix text is None when the last part is unknown.
+    """
+    suffix = fstring_known_suffix(node)
+    cut = len(node.values) - (suffix[1] if suffix else 0)
+    children: list[tuple[ast.AST, bool]] = []
+    for index, part in enumerate(node.values):  # HISS-02: bounded by len(node.values).
+        if index >= cut and isinstance(part, ast.FormattedValue):
+            children.append((part.value, True))
+        else:
+            children.append((part, True))
+    return children, suffix[0] if suffix else None
 
 
 def findings(source: str | bytes, path: str) -> list[str]:
@@ -487,8 +508,8 @@ def findings(source: str | bytes, path: str) -> list[str]:
         node, is_fstring_part = todo.pop()
         value: object = None
         if isinstance(node, ast.JoinedStr):
-            todo.extend((part, True) for part in node.values)
-            value = fstring_known_suffix(node)
+            children, value = fstring_children(node)
+            todo.extend(children)
         else:
             todo.extend((child, False) for child in ast.iter_child_nodes(node))
             if isinstance(node, ast.Constant) and not is_fstring_part:
@@ -1033,14 +1054,34 @@ class LiteralTests(unittest.TestCase):
         self.assertEqual(findings(f'p = b"x" b"{DOLLAR}"', "m.py"), hit)
 
     def test_fstring_final_literal_part_is_checked_at_the_fstring_line(self) -> None:
-        """Report the outer f-string start; an interpolated literal reports alone and as the known suffix."""
+        """Report the outer f-string start; an interpolated literal joined into the known suffix reports once."""
         source = (
             f'text = f"""first\n{{value}}x{DOLLAR}"""\n'
             f'clean = f"skip{DOLLAR}{{value}}tail"\n'
             f'text = f"{{\'inside{DOLLAR}\'}}"\n'
         )
-        # Line 4 reports twice: the interpolated literal alone, and the f-string whose known suffix it is.
-        self.assertEqual(findings(source, "m.py"), [f"m.py:{line}: {FINDING_MESSAGE}" for line in (1, 4, 4)])
+        self.assertEqual(findings(source, "m.py"), [f"m.py:{line}: {FINDING_MESSAGE}" for line in (1, 4)])
+
+    def test_joined_interpolated_constant_is_checked_once(self) -> None:
+        """A constant joined into the known suffix is one finding, with and without a trailing literal."""
+        hit = [f"m.py:1: {FINDING_MESSAGE}"]
+        self.assertEqual(findings(f'p = f"{{\'inside{DOLLAR}\'}}"', "m.py"), hit)
+        self.assertEqual(findings(f'f"a{{\'{DOLLAR}\'}}"', "m.py"), hit)
+        self.assertEqual(findings(f'f"(?x)# {{\'\'}}[\\n^x{DOLLAR}"', "m.py"), hit)
+
+    def test_constants_outside_the_known_suffix_are_checked_alone(self) -> None:
+        """A constant before an unresolved part, in a call, with '!r' (also at the cut) or a format spec reports."""
+        hit = [f"m.py:1: {FINDING_MESSAGE}"]
+        cases = (
+            f'p = f"{{\'a{DOLLAR}\'}}{{x}}b"',
+            f'f"{{re.sub(\'a{DOLLAR}\', \'\', s)}}"',
+            f'f"a{{\'{DOLLAR}\'!r}}"',
+            f'f"a{{\'{DOLLAR}\':>3}}"',
+            f'f"{{\'a{DOLLAR}\'!r}}b"',
+        )
+        for source in cases:  # Bounded by the five cases.
+            with self.subTest(source=source):
+                self.assertEqual(findings(source, "m.py"), hit)
 
     def test_fstring_format_specifications_are_checked(self) -> None:
         """A dollar ending a plain or interpolated format specification reports a finding."""
@@ -4099,6 +4140,14 @@ class ScanExceptionTests(unittest.TestCase):
         duplicate = [self.listed_hits[0]]
         self.assertEqual(hits, duplicate + self.listed_hits)
         self.assertEqual(apply_scan_exceptions(hits, (self.entry,), self.today), duplicate)
+
+    def test_interpolated_constant_line_is_exempted_by_one_site(self) -> None:
+        """An f-string with a joined constant is one finding, so one listed site exempts it."""
+        source = f'import re\np = f"{{\'inside{DOLLAR}\'}}"\nre.match("y{DOLLAR}", s)\n'
+        hits = findings(source, self.entry.path)
+        self.assertEqual(hits, [f"{self.entry.path}:{line}: {FINDING_MESSAGE}" for line in (2, 3)])
+        entry = dataclasses.replace(self.entry, sites=(2,))
+        self.assertEqual(apply_scan_exceptions(hits, (entry,), self.today), hits[1:])
 
     def test_all_listed_sites_are_exempted_on_expiry_date(self) -> None:
         """The last day of the exception still consumes the listed findings."""
