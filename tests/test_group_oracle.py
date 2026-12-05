@@ -14,6 +14,7 @@ import math
 import os
 import pathlib
 import runpy
+import signal
 import socket
 import subprocess
 import sys
@@ -914,9 +915,9 @@ class BoundedReadTest(unittest.TestCase):
             self._assert_cleanup_timeout(read, path)
             deadline = module["REAP_DEADLINE_S"]
             self.assertEqual(stalled.wait.call_args_list, [mock.call(timeout=deadline)] * 2)
-            stalled.kill.assert_called_once_with()
-            stalled.stdout.close.assert_called_once_with()
-            stalled.stderr.close.assert_called_once_with()
+            self.assertEqual(stalled.kill.call_args_list, [mock.call()] * 2)  # cleanup kill, then hand-off kill
+            self.assertEqual(stalled.stdout.close.call_args_list, [mock.call()] * 2)
+            self.assertEqual(stalled.stderr.close.call_args_list, [mock.call()] * 2)
             self.assertFalse(slots.acquire(timeout=0))
             self.assertEqual(module["_PENDING_READERS"], {stalled})
             stalled.returncode = 1
@@ -1021,6 +1022,93 @@ class BoundedReadTest(unittest.TestCase):
         self.assertIs(raised.exception, interrupt)
         self.assertEqual(str(raised.exception), "cleanup wait")
         self.assertEqual(reader.wait.call_args_list, [mock.call(timeout=bounded_read.REAP_DEADLINE_S)] * 2)
+        self.assertEqual(module["_PENDING_READERS"], {reader})
+
+    FLOODING_CHILD = (
+        "import sys, time\n"
+        "sys.stdout.buffer.write(b'x' * (1 << 20))\n"
+        "sys.stdout.buffer.flush()\n"
+        "time.sleep(60)\n"
+    )
+
+    def _spawn_recording(self, made: list) -> mock.Mock:
+        """Patch Popen so each real child it starts is recorded in made."""
+        real = subprocess.Popen
+
+        def spawn(*args, **kwargs):
+            """Start the real child and remember it."""
+            child = real(*args, **kwargs)
+            made.append(child)
+            self.addCleanup(child.wait)
+            self.addCleanup(child.kill)
+            return child
+
+        return mock.patch.object(subprocess, "Popen", side_effect=spawn)
+
+    def test_interrupt_before_communicate_kills_the_child_and_returns_its_slot(self) -> None:
+        """A child blocked on a full pipe is killed at hand-off, its pipes closed, its slot reaped."""
+        module = self._isolated_reader_state()
+        module["_thread"] = _thread
+        module["_READER"] = self.FLOODING_CHILD
+        interrupt = KeyboardInterrupt("before communicate")
+        module["_communicate_reader"] = mock.Mock(side_effect=interrupt)
+        made: list = []
+        with self._spawn_recording(made), self.assertRaises(KeyboardInterrupt) as raised:
+            module["read_text_within"](pathlib.Path("unused"))
+        self.assertIs(raised.exception, interrupt)
+        (child,) = made
+        self.assertTrue(child.stdout.closed)
+        self.assertTrue(child.stderr.closed)
+        slots = module["_READER_SLOTS"]
+        window = module["PENDING_REAP_WINDOW_S"]
+        for _ in range(module["MAX_OUTSTANDING_READERS"]):
+            self.assertTrue(slots.acquire(timeout=window))
+        self.assertEqual(module["_PENDING_READERS"], set())
+        if os.name == "nt":
+            self.assertNotEqual(child.returncode, 0)
+        else:
+            self.assertEqual(child.returncode, -signal.SIGKILL)
+
+    def test_interrupt_during_the_handoff_kill_kills_again_and_keeps_the_child_pending(self) -> None:
+        """Kill twice, close both pipes, re-raise the interrupt and still queue the child."""
+        module = self._isolated_reader_state()
+        reader = self._stalled_reader()
+        interrupt = KeyboardInterrupt("during kill")
+        reader.kill.side_effect = [interrupt, None]
+        self.assertTrue(module["_READER_SLOTS"].acquire(timeout=0))
+        with self.assertRaises(KeyboardInterrupt) as raised:
+            module["_finish_reader"](reader)
+        self.assertIs(raised.exception, interrupt)
+        self.assertEqual(reader.kill.call_args_list, [mock.call(), mock.call()])
+        reader.stdout.close.assert_called_once_with()
+        reader.stderr.close.assert_called_once_with()
+        self.assertEqual(module["_PENDING_READERS"], {reader})
+
+    def test_exited_child_releases_its_slot_without_a_kill(self) -> None:
+        """A child with an exit status goes straight to slot release: no kill, no pending entry."""
+        module = self._isolated_reader_state()
+        child = subprocess.Popen([sys.executable, "-I", "-c", "pass"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(child.kill)
+        child.communicate(timeout=30)
+        self.assertEqual(child.returncode, 0)
+        slots = module["_READER_SLOTS"]
+        self.assertTrue(slots.acquire(timeout=0))
+        with mock.patch.object(child, "kill") as kill:
+            module["_finish_reader"](child)
+        kill.assert_not_called()
+        self.assertEqual(module["_PENDING_READERS"], set())
+        for _ in range(module["MAX_OUTSTANDING_READERS"]):
+            self.assertTrue(slots.acquire(timeout=0))
+
+    def test_unsettled_child_is_killed_before_it_joins_the_pending_set(self) -> None:
+        """Kill once and close both pipes for a child without an exit status."""
+        module = self._isolated_reader_state()
+        reader = self._stalled_reader()
+        self.assertTrue(module["_READER_SLOTS"].acquire(timeout=0))
+        module["_finish_reader"](reader)
+        self.assertEqual(reader.method_calls[:3], [
+            mock.call.kill(), mock.call.stdout.close(), mock.call.stderr.close(),
+        ])
         self.assertEqual(module["_PENDING_READERS"], {reader})
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "FIFO regression requires os.mkfifo")

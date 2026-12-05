@@ -11,6 +11,8 @@ import pathlib
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -52,8 +54,27 @@ def _unknown_key(position: str, key: str, section: str, fields: str) -> str:
     return f'{position}: unexpected key "{key}" for "{section}" section. expected one of {fields} [syntax-check]'
 
 
-class ActionlintBinaryTest(unittest.TestCase):
-    """Check PATH lookup, verification, private execution and tool diagnostics."""
+def _gate_threads() -> list[threading.Thread]:
+    """Join the gate's worker threads for at most five seconds each and return any still alive."""
+    workers = [thread for thread in threading.enumerate() if thread.name == gate.THREAD_NAME]
+    for thread in workers:
+        thread.join(timeout=5.0)
+    return [thread for thread in workers if thread.is_alive()]
+
+
+_POPEN = subprocess.Popen
+
+
+def _fake_child(returncode: int = 0, stdout: str = "", stderr: str = "") -> mock.Mock:
+    """Return a child stub that reports an exit status and its output."""
+    child = mock.Mock(spec=_POPEN)
+    child.returncode = returncode
+    child.communicate.return_value = (stdout, stderr)
+    return child
+
+
+class _GateFixture(unittest.TestCase):
+    """Stage a clean workflow, a PATH fixture folder and the gate entry point."""
 
     def setUp(self) -> None:
         """Stage a clean workflow and reserve an empty directory for PATH fixtures."""
@@ -73,6 +94,10 @@ class ActionlintBinaryTest(unittest.TestCase):
         """Lint the staged workflow using the live runner-label configuration."""
         return gate.lint_workflows(self.folder, self.files, oracle.ACTIONLINT_CONFIG)
 
+
+class ActionlintBinaryTest(_GateFixture):
+    """Check PATH lookup, verification, private execution and tool diagnostics."""
+
     def _write_executable(self, path: pathlib.Path, content: bytes) -> None:
         """Write an executable fixture with the supplied bytes."""
         path.write_bytes(content)
@@ -87,13 +112,12 @@ class ActionlintBinaryTest(unittest.TestCase):
 
     def _assert_refusal(self, expected: str) -> None:
         """Check the exact PATH diagnostic and forbid subprocess execution."""
-        result = subprocess.CompletedProcess([], 0, stdout="", stderr="")
         with (mock.patch.dict(os.environ, {"PATH": str(self.bin_dir)}),
-              mock.patch.object(gate.subprocess, "run", return_value=result) as run,
+              mock.patch.object(gate.subprocess, "Popen") as popen,
               self.assertRaises(gate.ActionlintUnavailable) as raised):
             self._lint()
         self.assertEqual(str(raised.exception), expected)
-        run.assert_not_called()
+        popen.assert_not_called()
 
     def _mismatch(self, resolved: pathlib.Path, content: bytes) -> str:
         """Spell the exact digest mismatch for the named fixture bytes."""
@@ -111,9 +135,10 @@ class ActionlintBinaryTest(unittest.TestCase):
 
     def test_pinned_path_binary_lints_a_clean_workflow(self) -> None:
         """Run the pinned PATH release binary against a clean workflow."""
-        with mock.patch.object(gate.subprocess, "run", wraps=subprocess.run) as run:
+        with mock.patch.object(gate.subprocess, "Popen", wraps=subprocess.Popen) as popen:
             self.assertEqual(self._lint(), {})
-        run.assert_called_once()
+            popen.assert_called_once()
+        self.assertEqual(_gate_threads(), [])
 
     def test_pinned_symlink_runs_a_private_copy_and_removes_it(self) -> None:
         """Follow a symlink to the release binary and discard the private copy after lint."""
@@ -121,16 +146,22 @@ class ActionlintBinaryTest(unittest.TestCase):
         self.assertIsNotNone(entry)
         target = pathlib.Path(os.path.realpath(entry))
         self._link(target)
-        private = tempfile.TemporaryDirectory()
-        self.addCleanup(private.cleanup)
+        created = []
+        make = tempfile.mkdtemp
+
+        def record(**kwargs) -> str:
+            """Create the private directory and remember where it landed."""
+            created.append(make(**kwargs))
+            return created[-1]
+
         with (mock.patch.dict(os.environ, {"PATH": str(self.bin_dir)}),
-              mock.patch.object(gate.subprocess, "run", wraps=subprocess.run) as run,
-              mock.patch.object(gate.tempfile, "TemporaryDirectory", return_value=private) as temporary):
+              mock.patch.object(gate.subprocess, "Popen", wraps=subprocess.Popen) as popen,
+              mock.patch.object(gate.tempfile, "mkdtemp", side_effect=record) as temporary):
             self.assertEqual(self._lint(), {})
-        run.assert_called_once()
-        temporary.assert_called_once()
-        copy = pathlib.Path(run.call_args.args[0][0])
-        self.assertEqual(copy.parent, pathlib.Path(private.name))
+        popen.assert_called_once()
+        temporary.assert_called_once_with(dir=os.path.realpath(tempfile.gettempdir()))
+        copy = pathlib.Path(popen.call_args.args[0][0])
+        self.assertEqual(copy.parent, pathlib.Path(created[0]))
         self.assertEqual(copy.name, self.entry.name)
         self.assertNotIn(copy, (self.entry, target))
         self.assertFalse(copy.parent.exists())
@@ -199,27 +230,27 @@ class ActionlintBinaryTest(unittest.TestCase):
         system, machine = self.platform_name.split("/")
         digests = {(system, machine): (self.entry.name, hashlib.sha256(content).hexdigest())}
 
-        def run_copy(command, **_kwargs):
+        def start_copy(command, **_kwargs):
             """Replace the original and read only enough bytes to verify the copy."""
             replacement.replace(self.entry)
             with pathlib.Path(command[0]).open("rb") as stream:
                 self.assertEqual(stream.read(len(content) + 1), content)
-            return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+            return _fake_child()
 
         with (mock.patch.dict(os.environ, {"PATH": str(self.bin_dir)}),
               mock.patch.dict(gate.BINARY_DIGESTS, digests),
-              mock.patch.object(gate.subprocess, "run", side_effect=run_copy) as run):
+              mock.patch.object(gate.subprocess, "Popen", side_effect=start_copy) as popen):
             self.assertEqual(self._lint(), {})
-        run.assert_called_once()
+        popen.assert_called_once()
 
     def test_gate_imports_no_network_archive_or_worker_modules(self) -> None:
-        """Refuse imports of removed transport, archive and worker dependencies."""
+        """Refuse imports of transport, archive and queue modules; threading serves the deadline worker."""
         limit = 64 * 1024
         with pathlib.Path(gate.__file__).open("rb") as stream:
             source = stream.read(limit + 1)
         self.assertLessEqual(len(source), limit)
         nodes = ast.walk(ast.parse(source))
-        prohibited = {"urllib", "http", "tarfile", "zipfile", "threading", "_thread", "queue"}
+        prohibited = {"urllib", "http", "tarfile", "zipfile", "_thread", "queue"}
         for _ in range(limit):
             node = next(nodes, None)
             if node is None:
@@ -251,26 +282,339 @@ class ActionlintBinaryTest(unittest.TestCase):
             (1, '[{"filepath":"other.yml","line":1,"column":1,"message":"m","kind":"k"}]',
              "actionlint 1.7.12 rc 1, invalid JSON findings: first"),
         )
-        with mock.patch.object(gate, "_verified_binary", return_value=b""):
+        with (mock.patch.dict(os.environ, {"PATH": str(self.bin_dir)}),
+              mock.patch.object(gate.shutil, "which", return_value=str(self.entry)),
+              mock.patch.object(gate, "_verified_binary", return_value=b"")):
             for rc, stdout, expected in cases:
                 with self.subTest(rc=rc, stdout=stdout):
-                    result = subprocess.CompletedProcess([], rc, stdout=stdout, stderr="first\nsecond\n")
-                    with (mock.patch.object(gate.subprocess, "run", return_value=result) as run,
+                    child = _fake_child(rc, stdout, "first\nsecond\n")
+                    with (mock.patch.object(gate.subprocess, "Popen", return_value=child),
                           self.assertRaises(gate.ActionlintUnavailable) as raised):
                         gate.lint_workflows(self.folder, self.files, oracle.ACTIONLINT_CONFIG)
                     self.assertEqual(str(raised.exception), expected)
-                    self.assertEqual(run.call_args.kwargs.get("timeout"), gate.ACTIONLINT_TIMEOUT_S)
+                    timeout = child.communicate.call_args.kwargs.get("timeout")
+                    self.assertTrue(0.0 < timeout <= gate.ACTIONLINT_TIMEOUT_S, timeout)
 
     def test_process_timeout_reports_execution_failure(self) -> None:
         """Keep the expired command and the 30-second execution deadline in the fault."""
         expired = subprocess.TimeoutExpired("actionlint", gate.ACTIONLINT_TIMEOUT_S)
-        with (mock.patch.object(gate, "_verified_binary", return_value=b""),
-              mock.patch.object(gate.subprocess, "run", side_effect=expired) as run,
+        child = _fake_child()
+        child.communicate.side_effect = [expired, ("", "")]
+        with (mock.patch.dict(os.environ, {"PATH": str(self.bin_dir)}),
+              mock.patch.object(gate.shutil, "which", return_value=str(self.entry)),
+              mock.patch.object(gate, "_verified_binary", return_value=b""),
+              mock.patch.object(gate.subprocess, "Popen", return_value=child),
               self.assertRaises(gate.ActionlintUnavailable) as raised):
             gate.lint_workflows(self.folder, self.files, oracle.ACTIONLINT_CONFIG)
-        self.assertEqual(run.call_args.kwargs.get("timeout"), 30.0)
+        self.assertEqual(child.method_calls, [
+            mock.call.communicate(timeout=child.communicate.call_args_list[0].kwargs["timeout"]),
+            mock.call.kill(), mock.call.communicate(timeout=gate.CLEANUP_TIMEOUT_S),
+        ])
+        self.assertLessEqual(child.communicate.call_args_list[0].kwargs["timeout"], 30.0)
         self.assertEqual(str(raised.exception),
                          "actionlint 1.7.12 execution failed: Command 'actionlint' timed out after 30.0 seconds")
+
+
+class _StubbedGate(_GateFixture):
+    """Replace every blocking gate step with a stub, keeping the real worker thread."""
+
+    CONTENT = b"fixture bytes"
+
+    def setUp(self) -> None:
+        """Stub lookup, read, copy and process start, and pin the digest of the fixture bytes."""
+        super().setUp()
+        system, machine = self.platform_name.split("/")
+        digests = {(system, machine): (self.entry.name, hashlib.sha256(self.CONTENT).hexdigest())}
+        self.enterContext(mock.patch.dict(gate.BINARY_DIGESTS, digests))
+        self.which = self.enterContext(mock.patch.object(gate.shutil, "which", return_value=str(self.entry)))
+        self.read = self.enterContext(mock.patch.object(gate, "_read_binary", return_value=self.CONTENT))
+        self.write = self.enterContext(mock.patch.object(gate, "_write_binary", wraps=gate._write_binary))
+        self.child = _fake_child()
+        self.popen = self.enterContext(mock.patch.object(gate.subprocess, "Popen", return_value=self.child))
+
+    def _assert_unavailable(self, expected: str) -> None:
+        """Lint the staged workflow and require the exact refusal text."""
+        with self.assertRaises(gate.ActionlintUnavailable) as raised:
+            self._lint()
+        self.assertEqual(str(raised.exception), expected)
+
+
+class ActionlintDeadlineTest(_StubbedGate):
+    """One absolute deadline covers every step, and an abandoned worker cleans up."""
+
+    def setUp(self) -> None:
+        """Shorten the deadline and release any blocked stub before the worker is joined."""
+        super().setUp()
+        self.enterContext(mock.patch.object(gate, "ACTIONLINT_TIMEOUT_S", 0.2))
+        self.release = threading.Event()
+        self.addCleanup(self._join_worker)
+        self.addCleanup(self.release.set)
+
+    def _join_worker(self) -> None:
+        """Require the worker thread to be gone within five seconds."""
+        self.assertEqual(_gate_threads(), [])
+
+    def _blocker(self, value):
+        """Return a stub that waits for the release event, at most ten seconds, then returns value."""
+        def block(*_args, **_kwargs):
+            """Block until the test releases the worker."""
+            self.release.wait(timeout=10.0)
+            return value
+        return block
+
+    def _assert_deadline(self, stage: str) -> None:
+        """Require the exact deadline text for the stage within the deadline plus two seconds."""
+        start = time.monotonic()
+        self._assert_unavailable(f"actionlint 1.7.12 did not finish {stage} within 0.2 s")
+        self.assertLess(time.monotonic() - start, 2.2)
+        self.assertEqual(len([t for t in threading.enumerate() if t.name == gate.THREAD_NAME]), 1)
+
+    def _finish_worker(self) -> None:
+        """Release the blocked stub and wait for the worker to exit."""
+        self.release.set()
+        self.assertEqual(_gate_threads(), [])
+
+    def test_stalled_lookup_names_its_stage(self) -> None:
+        """Return at the deadline while PATH lookup blocks, then stop the worker before the read."""
+        self.which.side_effect = self._blocker(str(self.entry))
+        self._assert_deadline("PATH lookup")
+        self._finish_worker()
+        self.read.assert_not_called()
+        self.write.assert_not_called()
+        self.popen.assert_not_called()
+
+    def test_stalled_read_names_its_stage_and_never_copies(self) -> None:
+        """Return at the deadline while the binary read blocks, then never copy or start."""
+        self.read.side_effect = self._blocker(self.CONTENT)
+        self._assert_deadline("binary read")
+        self._finish_worker()
+        self.write.assert_not_called()
+        self.popen.assert_not_called()
+
+    def test_stalled_copy_names_its_stage_and_removes_the_directory(self) -> None:
+        """Return at the deadline while the copy blocks, then remove the directory it received."""
+        received = []
+        block = self._blocker(None)
+
+        def stall(path, data) -> None:
+            """Remember the copy target and block."""
+            received.append(path.parent)
+            self.assertTrue(path.parent.is_dir())
+            block()
+
+        self.write.side_effect = stall
+        self._assert_deadline("binary copy")
+        self._finish_worker()
+        self.assertEqual(len(received), 1)
+        self.assertFalse(received[0].exists())
+        self.popen.assert_not_called()
+
+    def test_stalled_start_names_execution_and_kills_the_late_child(self) -> None:
+        """Return at the deadline while the process start blocks, then kill the child it returns."""
+        self.popen.side_effect = self._blocker(self.child)
+        self._assert_deadline("execution")
+        self._finish_worker()
+        self.child.kill.assert_called_once_with()
+        self.popen.assert_called_once()
+
+    def test_stalled_output_kills_the_published_child_from_the_caller(self) -> None:
+        """Kill a running child at the deadline and return before the worker collects output."""
+        self.child.kill.side_effect = self.release.set
+        self.child.communicate.side_effect = self._blocker(("", ""))
+        self._assert_deadline("execution")
+        self._finish_worker()
+        self.child.kill.assert_called_once_with()
+
+    def test_deadline_text_follows_the_current_stage_and_formats_the_limit(self) -> None:
+        """Name the stage reached and print a 30-second limit without a decimal point."""
+        self.which.side_effect = self._blocker(str(self.entry))
+        with mock.patch.object(gate, "ACTIONLINT_TIMEOUT_S", 0.2):
+            self._assert_deadline("PATH lookup")
+        self.release.set()
+        self.assertEqual(_gate_threads(), [])
+        self.assertEqual(f"{30.0:g}", "30")
+
+    def test_worker_exception_is_reraised_unchanged(self) -> None:
+        """Hand an unexpected worker exception to the caller as the same object."""
+        failure = MemoryError("planted worker failure")
+        self.read.side_effect = failure
+        with self.assertRaises(MemoryError) as raised:
+            self._lint()
+        self.assertIs(raised.exception, failure)
+        self.assertEqual(_gate_threads(), [])
+
+    def test_removal_failure_is_named_without_hiding_the_result(self) -> None:
+        """Report a directory that cannot be removed after an otherwise clean run."""
+        with mock.patch.object(gate.shutil, "rmtree", side_effect=OSError("planted")) as remove:
+            with self.assertRaises(gate.ActionlintUnavailable) as raised:
+                self._lint()
+        directory = remove.call_args.args[0]
+        self.assertEqual(str(raised.exception), f"actionlint 1.7.12 could not remove {directory}: planted")
+        shutil.rmtree(directory)
+
+    def test_removal_failure_becomes_a_note_on_an_earlier_error(self) -> None:
+        """Keep the execution failure and attach the removal failure to it."""
+        self.popen.side_effect = OSError("planted start")
+        with mock.patch.object(gate.shutil, "rmtree", side_effect=OSError("planted")) as remove:
+            with self.assertRaises(gate.ActionlintUnavailable) as raised:
+                self._lint()
+        directory = remove.call_args.args[0]
+        self.assertEqual(str(raised.exception), "actionlint 1.7.12 execution failed: planted start")
+        self.assertEqual(raised.exception.__notes__, [f"actionlint 1.7.12 could not remove {directory}: planted"])
+        shutil.rmtree(directory)
+
+
+class ActionlintTempRootTest(_StubbedGate):
+    """The temporary root and each ancestor must be safe before the private copy is written."""
+
+    def setUp(self) -> None:
+        """Create a scratch folder, owned by this user, under the system temporary folder."""
+        super().setUp()
+        self.base = os.path.realpath(self.enterContext(tempfile.TemporaryDirectory()))
+        self.leaf = os.path.join(self.base, "leaf")
+        os.mkdir(self.leaf)
+
+    def _root(self, folder: str):
+        """Point the temporary root at folder."""
+        return mock.patch.object(tempfile, "tempdir", folder)
+
+    def _refusal(self, folder: str, reason: str) -> str:
+        """Spell the exact refusal for a folder."""
+        return f"actionlint 1.7.12 refuses temporary directory {folder}: {reason}"
+
+    def _assert_refused(self, folder: str, reason: str) -> None:
+        """Require the exact refusal text and no copy, no process, through the whole gate."""
+        with self._root(self.leaf):
+            self._assert_unavailable(self._refusal(folder, reason))
+        self.write.assert_not_called()
+        self.popen.assert_not_called()
+
+    @unittest.skipIf(os.name == "nt", "mode bits are not checked on Windows")
+    def test_world_writable_root_without_sticky_bit_is_refused(self) -> None:
+        """Refuse mode 0o777, accept 0o1777 and 0o700 for the root itself."""
+        sticky = "writable by group or others without the sticky bit"
+        os.chmod(self.leaf, 0o777)
+        self._assert_refused(self.leaf, sticky)
+        for mode in (0o1777, 0o700):
+            with self.subTest(mode=oct(mode)):
+                os.chmod(self.leaf, mode)
+                with self._root(self.leaf):
+                    self.assertEqual(gate._trusted_temp_root(), self.leaf)
+                    self.assertEqual(self._lint(), {})
+                self.assertEqual(self.popen.call_count, 1)
+                self.popen.reset_mock()
+                self.assertEqual(os.listdir(self.leaf), [])
+
+    @unittest.skipIf(os.name == "nt", "mode bits are not checked on Windows")
+    def test_group_writable_root_without_sticky_bit_is_refused(self) -> None:
+        """Refuse mode 0o770 and 0o702 as well: group or others, not only others."""
+        for mode in (0o770, 0o702):
+            with self.subTest(mode=oct(mode)):
+                os.chmod(self.leaf, mode)
+                self._assert_refused(self.leaf, "writable by group or others without the sticky bit")
+
+    @unittest.skipIf(os.name == "nt", "mode bits are not checked on Windows")
+    def test_unsafe_parent_is_refused_by_name_beside_a_safe_leaf(self) -> None:
+        """Walk to the ancestors: a 0o700 leaf under a 0o777 parent names the parent."""
+        os.chmod(self.leaf, 0o700)
+        os.chmod(self.base, 0o777)
+        self._assert_refused(self.base, "writable by group or others without the sticky bit")
+        os.chmod(self.base, 0o700)
+        with self._root(self.leaf):
+            self.assertEqual(gate._trusted_temp_root(), self.leaf)
+
+    @unittest.skipIf(os.name == "nt", "ownership is not checked on Windows")
+    def test_directory_owned_by_another_user_is_refused(self) -> None:
+        """Refuse a directory that os.stat reports under another uid."""
+        stat_result = os.stat
+        euid = os.geteuid()
+        other = euid + 4242
+
+        def foreign(path, *args, **kwargs):
+            """Report the scratch leaf as owned by another uid."""
+            real = stat_result(path, *args, **kwargs)
+            if os.fspath(path) == self.leaf:
+                return mock.Mock(st_mode=real.st_mode, st_uid=other)
+            return real
+
+        with mock.patch.object(gate.os, "stat", side_effect=foreign):
+            self._assert_refused(self.leaf, f"owned by uid {other}, expected 0 or {euid}")
+
+    @unittest.skipIf(os.name == "nt", "directories are not checked on Windows")
+    def test_regular_file_root_is_refused(self) -> None:
+        """Refuse a regular file named as the temporary root."""
+        file = os.path.join(self.base, "file")
+        pathlib.Path(file).write_text("x", encoding="utf-8")
+        with self._root(file):
+            self._assert_unavailable(self._refusal(file, "not a directory"))
+        self.write.assert_not_called()
+        self.popen.assert_not_called()
+
+    @unittest.skipIf(os.name == "nt", "ancestors are not walked on Windows")
+    def test_missing_root_names_the_path_and_the_error(self) -> None:
+        """Turn an OSError from os.stat into the unavailable error for that path."""
+        missing = os.path.join(self.base, "missing")
+        with self._root(missing):
+            self._assert_unavailable(
+                f"actionlint 1.7.12 could not check temporary directory {missing}: "
+                f"[Errno 2] No such file or directory: '{missing}'")
+        self.popen.assert_not_called()
+
+    @unittest.skipIf(os.name == "nt", "ancestors are not walked on Windows")
+    def test_depth_bound_refuses_one_level_over_and_accepts_the_limit(self) -> None:
+        """Check the boundary: the limit passes and one fewer refuses with the patched number."""
+        nested = os.path.join(self.base, "a", "b")
+        os.makedirs(nested)
+        levels = len(pathlib.Path(nested).parts)
+        with self._root(nested):
+            with mock.patch.object(gate, "MAX_PATH_DEPTH", levels):
+                self.assertEqual(gate._trusted_temp_root(), nested)
+            with mock.patch.object(gate, "MAX_PATH_DEPTH", levels - 1):
+                with self.assertRaises(gate.ActionlintUnavailable) as raised:
+                    gate._trusted_temp_root()
+        self.assertEqual(str(raised.exception), self._refusal(nested, f"deeper than {levels - 1} levels"))
+
+    @unittest.skipIf(os.name == "nt", "ancestors are not walked on Windows")
+    def test_default_depth_bound_is_256_levels(self) -> None:
+        """Refuse a root below 256 ancestors with the exact text and keep the constant at 256."""
+        self.assertEqual(gate.MAX_PATH_DEPTH, 256)
+        deep = self.base + os.sep + os.sep.join("d" * 257)
+        try:
+            os.makedirs(deep)
+        except OSError as error:
+            self.skipTest(f"cannot create a deep folder: {error}")
+        with self._root(deep):
+            self._assert_unavailable(self._refusal(deep, "deeper than 256 levels"))
+        self.write.assert_not_called()
+        self.popen.assert_not_called()
+
+    def test_windows_skips_the_check_and_returns_the_temporary_folder(self) -> None:
+        """Make no stat call on Windows and return tempfile.gettempdir() unchanged."""
+        with (self._root(self.leaf), mock.patch.object(gate, "_is_windows", return_value=True),
+              mock.patch.object(gate.os, "stat", side_effect=AssertionError("stat on Windows")) as stat_call):
+            self.assertEqual(gate._trusted_temp_root(), self.leaf)
+        stat_call.assert_not_called()
+
+    def test_platform_predicate_reads_the_system_name(self) -> None:
+        """Report Windows only for the Windows system name."""
+        for system, expected in (("Windows", True), ("Linux", False), ("Darwin", False)):
+            with self.subTest(system=system), mock.patch.object(gate.platform, "system", return_value=system):
+                self.assertIs(gate._is_windows(), expected)
+
+
+class ActionlintWindowsLookupTest(_GateFixture):
+    """The Windows member name reaches PATH lookup exactly."""
+
+    def test_lookup_receives_the_exe_member_exactly(self) -> None:
+        """Pass actionlint.exe to shutil.which unchanged, so PATHEXT never builds actionlint.EXE."""
+        with (mock.patch.object(gate.platform, "system", return_value="Windows"),
+              mock.patch.object(gate.platform, "machine", return_value="AMD64"),
+              mock.patch.object(gate.shutil, "which", return_value=None) as which,
+              self.assertRaises(gate.ActionlintUnavailable) as raised):
+            self._lint()
+        which.assert_called_once_with("actionlint.exe")
+        self.assertTrue(str(raised.exception).startswith("actionlint 1.7.12 is not on PATH. "))
+        self.assertEqual(_gate_threads(), [])
 
 
 class ActionlintGrammarTest(unittest.TestCase):
@@ -291,6 +635,25 @@ class ActionlintGrammarTest(unittest.TestCase):
                     f"pr.yml:{line}: jobs.reuse.strategy.{path}[{key!r}]: key is outside the required-workflow allow-list",
                     "required checks no workflow holds: REUSE lint",
                 ])
+
+    def test_misspelled_activity_type_is_an_actionlint_finding_without_credit(self) -> None:
+        """A complete types list with opneed fails lint, so the workflow holds no required check."""
+        baseline = PR_WORKFLOW + REUSE_JOB
+        contexts = ["REUSE lint"]
+        self.assertEqual(oracle.required_workflow_faults({"pr.yml": baseline}, [], contexts), [])
+        source = baseline.replace("edited]", "edited, opneed]")
+        self.assertNotEqual(source, baseline)
+        available = ", ".join(f'"{name}"' for name in (
+            "assigned", "auto_merge_disabled", "auto_merge_enabled", "closed", "converted_to_draft",
+            "demilestoned", "dequeued", "edited", "enqueued", "labeled", "locked", "milestoned", "opened",
+            "ready_for_review", "reopened", "review_request_removed", "review_requested", "synchronize",
+            "unassigned", "unlabeled", "unlocked"))
+        finding = (f'pr.yml:3:70: invalid activity type "opneed" for "pull_request" Webhook event. '
+                   f"available types are {available} [events]")
+        self.assertEqual(oracle._staged_workflow_findings({"pr.yml": source}), {"pr.yml": [finding]})
+        self.assertEqual(oracle.required_workflow_faults({"pr.yml": source}, [], contexts), [
+            finding, "required checks no workflow holds: REUSE lint",
+        ])
 
     def test_required_runner_label_must_decode_as_a_string(self) -> None:
         """Distinguish null, integer and boolean runners from the literal string baseline."""

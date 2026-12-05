@@ -40,6 +40,7 @@ scalars with finite numbers. Each matrix supports at most 256 axis
 combinations, include entries and resolved rows, with dynamic values and
 exclusions outside the rendering policy.
 Name expressions must be `${{ matrix.<key> }}` for a key present in every row.
+Each rendered name is at most 4096 characters, measured before it is built.
 An unrenderable job earns no credit. Supported siblings remain eligible
 when the workflow passes the allow-list below.
 
@@ -142,6 +143,7 @@ ACTION_OWNER = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*")
 ACTION_COMPONENT = re.compile(r"[A-Za-z0-9_.-]+")
 OUTSIDE_ALLOW_LIST = "outside the required-workflow allow-list"
 MAX_MATRIX_JOBS = 256
+MAX_RENDERED_NAME_CHARS = 4096
 REQUIRED_TYPES = ("opened", "synchronize", "reopened", "ready_for_review", "edited")
 UNTYPED = "pull_request lists no types; the default types miss ready_for_review, edited"
 MAX_RULES = 64
@@ -278,7 +280,11 @@ def _matrix_display(value: str | float) -> str:
 
 
 def name_pattern(name: str, rows: list[dict]) -> re.Pattern[str]:
-    """Compile literal job names or names rendered from supported matrix rows."""
+    """Compile literal job names or names rendered from supported matrix rows.
+
+    A rendered row longer than MAX_RENDERED_NAME_CHARS raises ValueError before
+    its candidate is built; literal names without expressions are not rendered.
+    """
     spans = expression_spans(name)
     if not spans:
         return re.compile(r"\A" + re.escape(name) + r"\Z")
@@ -295,9 +301,12 @@ def name_pattern(name: str, rows: list[dict]) -> re.Pattern[str]:
     for key in keys:
         if not rows or any(key not in row for row in rows):
             raise MissingMatrixKeyError(f"the job name names a matrix key the job matrix does not declare: {key}")
+    fixed = sum(map(len, literals)) + len(name) - offset
     candidates = set()
     for row in rows:
-        values = (_matrix_display(row[key][1]) for key in keys)
+        values = [_matrix_display(row[key][1]) for key in keys]
+        if fixed + sum(map(len, values)) > MAX_RENDERED_NAME_CHARS:
+            raise ValueError(f"rendered job name exceeds {MAX_RENDERED_NAME_CHARS} characters")
         candidates.add("".join(literal + value for literal, value in zip(literals, values, strict=True)) + name[offset:])
     return re.compile(r"\A(?:" + "|".join(re.escape(candidate) for candidate in sorted(candidates)) + r")\Z")
 
@@ -1991,6 +2000,58 @@ class RequiredTriggerTest(unittest.TestCase):
                         f"deep.yml: invalid YAML: YAML collection depth exceeds {MAX_DEPTH}"
                     ]
                     self.assertEqual(group_faults(f"{good}{sequence}\n", "deep.yml"), expected)
+
+
+class RenderedNameLimitTest(unittest.TestCase):
+    """Bound the length of every rendered job name before its candidate is built."""
+
+    def _rows(self, value: str, count: int = 1) -> list[dict]:
+        """Return count matrix rows whose v key holds value."""
+        return [{"v": (str, value + str(index))} for index in range(count)]
+
+    def test_rendered_name_under_the_limit_matches(self) -> None:
+        """Render a short name and match it exactly."""
+        pattern = name_pattern("build ${{ matrix.v }}", self._rows("x"))
+        self.assertIsNotNone(pattern.fullmatch("build x0"))
+
+    def test_rendered_name_of_exactly_the_limit_matches(self) -> None:
+        """Accept a rendered name of exactly MAX_RENDERED_NAME_CHARS characters."""
+        value = "y" * (MAX_RENDERED_NAME_CHARS - len("build ") - 1)
+        pattern = name_pattern("build ${{ matrix.v }}", self._rows(value))
+        rendered = "build " + value + "0"
+        self.assertEqual(len(rendered), MAX_RENDERED_NAME_CHARS)
+        self.assertIsNotNone(pattern.fullmatch(rendered))
+
+    def test_rendered_name_one_over_the_limit_is_refused(self) -> None:
+        """Refuse a rendered name of MAX_RENDERED_NAME_CHARS + 1 characters with the exact text."""
+        value = "y" * (MAX_RENDERED_NAME_CHARS - len("build "))
+        with self.assertRaises(ValueError) as raised:
+            name_pattern("build ${{ matrix.v }}", self._rows(value))
+        self.assertEqual(str(raised.exception), "rendered job name exceeds 4096 characters")
+
+    def test_job_fault_names_the_job_and_the_limit(self) -> None:
+        """Report the per-job fault text through the job checker."""
+        job = {"name": "build ${{ matrix.v }}", "strategy": {"matrix": {"v": ["y" * MAX_RENDERED_NAME_CHARS]}}}
+        self.assertEqual(
+            _job_pattern_or_fault("t.yml", "build", job),
+            "t.yml: jobs.build: rendered job name exceeds 4096 characters",
+        )
+
+    def test_many_references_to_a_huge_value_fault_before_any_candidate_is_built(self) -> None:
+        """A 128 KiB value referenced 4,096 times faults without escaping or compiling it."""
+        name = "${{ matrix.v }}" * 4096
+        rows = self._rows("z" * (128 * 1024))
+        with mock.patch("re.escape", side_effect=AssertionError("candidate built")), \
+                mock.patch("re.compile", side_effect=AssertionError("candidate compiled")):
+            with self.assertRaises(ValueError) as raised:
+                name_pattern(name, rows)
+        self.assertEqual(str(raised.exception), "rendered job name exceeds 4096 characters")
+
+    def test_the_length_check_counts_every_row(self) -> None:
+        """Refuse when only the last row is too long."""
+        rows = self._rows("a") + self._rows("b" * MAX_RENDERED_NAME_CHARS)
+        with self.assertRaises(ValueError):
+            name_pattern("${{ matrix.v }}", rows)
 
 
 if __name__ == "__main__":

@@ -26,6 +26,25 @@ keeps its slot, including if the daemon stops early with an unexpected error.
 That child alone does not start a fresh window. If no other
 child starts another window, the child stays unreaped after it exits (a zombie
 on POSIX) until a later admission poll reaps it or the parent process exits.
+Before a child without an exit status joins the pending set, it is killed and
+its pipes are closed, so a child blocked on a full pipe exits and can be reaped.
+
+Accepted limits, both about asynchronous exceptions and races between callers
+that this module does not close:
+
+(a) An asynchronous exception such as KeyboardInterrupt, delivered between a
+reservation and the code that releases it, can leak a reader slot or leave the
+reaper reservation set with no daemon. There are two places. One is after
+_READER_SLOTS.acquire returns and before the try block that releases the slot.
+The other is after the pending lock is released and before
+_start_pending_reaper reaches its rollback. Later hand-offs then skip daemon
+startup, and pending children wait for an admission poll.
+
+(b) A reader that joins the pending set while another caller's daemon start is
+reserved returns at once. If that start then fails with an error other than
+RuntimeError, the rollback clears the reservation and re-raises without a
+reaping window. Both children stay unreaped until a later admission poll or
+hand-off.
 """
 
 from __future__ import annotations
@@ -242,12 +261,46 @@ def _acquire_reader_slot(deadline_s: float) -> bool:
     return False
 
 
+def _kill_unsettled_reader(reader: subprocess.Popen[bytes]) -> None:
+    """Kill a child that has no exit status and close its pipes.
+
+    A KeyboardInterrupt during the kill kills again and propagates. Popen.kill
+    polls first, so it does not signal a child whose status was already
+    collected. The pipes are closed on every path, and both closes run even if
+    the first fails.
+    """
+    try:
+        try:
+            reader.kill()
+        except KeyboardInterrupt:
+            reader.kill()
+            raise
+    finally:
+        try:
+            reader.stdout.close()
+        finally:
+            reader.stderr.close()
+
+
 def _finish_reader(reader: subprocess.Popen[bytes] | None, cleanup_error: BaseException | None = None) -> None:
-    """Return the slot or hand off a pending child, falling back on a start RuntimeError."""
-    global _PENDING_REAPER
+    """Return the slot or hand off a pending child, falling back on a start RuntimeError.
+
+    A child that has no exit status is killed and its pipes are closed first,
+    so a child blocked on a full pipe cannot keep its slot forever. It then
+    joins the pending set even if the kill was interrupted.
+    """
     if reader is None or reader.returncode is not None:
         _READER_SLOTS.release()
         return
+    try:
+        _kill_unsettled_reader(reader)
+    finally:
+        _hand_off_reader(reader, cleanup_error)
+
+
+def _hand_off_reader(reader: subprocess.Popen[bytes], cleanup_error: BaseException | None) -> None:
+    """Add a killed child to the pending set and start its reaper, or wait one window on RuntimeError."""
+    global _PENDING_REAPER
     with _PENDING_LOCK:
         # Each pending child already owns a slot, so the set cannot exceed the semaphore bound.
         _PENDING_READERS.add(reader)
