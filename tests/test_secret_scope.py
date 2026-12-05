@@ -17,10 +17,12 @@ and written to a temporary file that replay tests pass to gitleaks as its config
 read once at import through read_scan_file (a regular file, no symbolic link, at most MAX_SCAN_FILE_BYTES, strict
 UTF-8) into GITLEAKS_TEXT and STANDARDS_TEXT, before any test or gitleaks call, so gitleaks never opens a link of the
 scanned commit. The test code, .github/workflows/secrets.yml and the rulesets come from the trusted checkout. Nothing
-under the scan root is executed or imported. A bad FAE_SECRET_SCAN_ROOT or an unreadable data file raises at import, so the
-scope step fails closed.
+under the scan root is executed or imported. A bad FAE_SECRET_SCAN_ROOT or an unreadable data file raises at import,
+so the scope step fails closed. A platform without os.O_NOFOLLOW or os.O_NONBLOCK skips this module with that reason
+(HISS-21), because read_scan_file cannot open a data file there without following a link or blocking.
 """
 
+import ast
 import datetime
 import errno
 import json
@@ -30,6 +32,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import tomllib
 import unittest
@@ -107,6 +110,8 @@ def check_scan_inputs(scan_dir: pathlib.Path) -> tuple[str, str]:
     return gitleaks_text, read_scan_file(scan_dir / ".standards.yaml", MAX_SCAN_FILE_BYTES)
 
 
+if not (hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_NONBLOCK")):
+    raise unittest.SkipTest("read_scan_file needs os.O_NOFOLLOW and os.O_NONBLOCK, which this platform lacks")
 SCAN_ROOT = scan_root(os.environ)
 GITLEAKS_PATH = SCAN_ROOT / ".gitleaks.toml"
 STANDARDS_PATH = SCAN_ROOT / ".standards.yaml"
@@ -481,8 +486,8 @@ class SecretScopeTests(unittest.TestCase):
                 self.assertEqual(len(faults), 1, faults)
                 self.assertIn("allowlists[0].description", faults[0])
 
-    def test_expired_entry_and_real_file_at_expiry_are_refused(self) -> None:
-        """An entry expired on 2026-01-01 fails on 2026-12-01, and real .gitleaks.toml fails on 2027-03-31."""
+    def test_expired_entry_and_entry_at_expiry_are_refused(self) -> None:
+        """An entry expired on 2026-01-01 fails on 2026-12-01, and a synthetic entry fails the day after its expiry."""
         expired_desc = "manifest sha256 digest | category: D | entered: 2025-09-03 | expires: 2026-01-01"
         expired_item = valid_item(description=expired_desc)
         self.assertEqual(allowlist_faults(valid_config([expired_item]), datetime.date(2026, 1, 1)), [])
@@ -490,11 +495,11 @@ class SecretScopeTests(unittest.TestCase):
         self.assertEqual(len(expired_faults), 1, expired_faults)
         self.assertIn("allowlists[0].description", expired_faults[0])
 
-        real_config = tomllib.loads(GITLEAKS_TEXT)
-        self.assertEqual(allowlist_faults(real_config, datetime.date(2027, 3, 30)), [])
-        real_expired = allowlist_faults(real_config, datetime.date(2027, 3, 31))
-        self.assertEqual(len(real_expired), 1, real_expired)
-        self.assertIn("allowlists[0].description", real_expired[0])
+        config = valid_config([valid_item(description=VALID_DESCRIPTION)])
+        self.assertEqual(allowlist_faults(config, datetime.date(2027, 3, 30)), [])
+        at_expiry = allowlist_faults(config, datetime.date(2027, 3, 31))
+        self.assertEqual(len(at_expiry), 1, at_expiry)
+        self.assertIn("allowlists[0].description", at_expiry[0])
 
     def test_mel_categories_a_b_c_and_escaped_paths_pass(self) -> None:
         """MEL categories A, B (+3d) and C (+10d) and re.escape literals with metacharacters pass."""
@@ -991,11 +996,11 @@ class ScanRootTests(unittest.TestCase):
                     self.assertEqual(str(caught.exception), SCAN_ROOT_FAULT)
 
     def test_override_end_to_end_reads_the_scan_root_copies(self) -> None:
-        """Copies of the live files in a temp scan root pass the checks, and a planted fault in a copy is seen."""
+        """Copies of the selected scan inputs in a temp scan root pass the checks, and a planted fault is seen."""
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp).resolve()
-            for name in (".gitleaks.toml", ".standards.yaml"):
-                shutil.copyfile(ROOT / name, base / name)
+            (base / ".gitleaks.toml").write_text(GITLEAKS_TEXT, encoding="utf-8")
+            (base / ".standards.yaml").write_text(STANDARDS_TEXT, encoding="utf-8")
             root = scan_root({SCAN_ROOT_ENV: str(base)})
             config = tomllib.loads(read_scan_file(root / ".gitleaks.toml", MAX_SCAN_FILE_BYTES))
             standards = read_scan_file(root / ".standards.yaml", MAX_SCAN_FILE_BYTES)
@@ -1109,6 +1114,48 @@ class ImportCheckTests(unittest.TestCase):
         args = gitleaks_dir_args("gitleaks", pathlib.Path("r.json"), pathlib.Path("tmp.toml"))
         self.assertIn("tmp.toml", args)
         self.assertNotIn(str(GITLEAKS_PATH), args)
+
+
+class ScanInputSourceTests(unittest.TestCase):
+    """Platform and source guards for the import-time reads of the scan inputs."""
+
+    def test_missing_open_flag_skips_the_module_instead_of_erroring(self) -> None:
+        """Without os.O_NOFOLLOW or os.O_NONBLOCK, discovery reports the module skipped and raises no error."""
+        code = (
+            "import json, os, sys, unittest\n"
+            "delattr(os, sys.argv[2])\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "suite = unittest.defaultTestLoader.discover(sys.argv[1], pattern='test_secret_scope.py')\n"
+            "result = unittest.TestResult()\n"
+            "suite.run(result)\n"
+            "print(json.dumps([len(result.errors), len(result.skipped), result.testsRun]))\n"
+        )
+        for flag in ("O_NOFOLLOW", "O_NONBLOCK"):
+            with self.subTest(flag=flag):
+                done = subprocess.run(
+                    [sys.executable, "-I", "-c", code, str(pathlib.Path(__file__).parent), flag],
+                    capture_output=True, text=True, timeout=60, check=False,
+                )
+                self.assertEqual(done.returncode, 0, done.stderr)
+                errors, skipped, _ran = json.loads(done.stdout)
+                self.assertEqual(errors, 0)
+                self.assertGreaterEqual(skipped, 1)
+
+    def test_scan_inputs_never_come_from_the_trusted_root(self) -> None:
+        """This module never builds ROOT / .gitleaks.toml or ROOT / .standards.yaml, so head config is not shadowed."""
+        names = {".gitleaks.toml", ".standards.yaml"}
+        tree = ast.parse(pathlib.Path(__file__).read_text(encoding="utf-8"))
+        found = [
+            node.lineno
+            for node in ast.walk(tree)
+            if isinstance(node, ast.BinOp)
+            and isinstance(node.op, ast.Div)
+            and isinstance(node.left, ast.Name)
+            and node.left.id == "ROOT"
+            and isinstance(node.right, ast.Constant)
+            and node.right.value in names
+        ]
+        self.assertEqual(found, [], "use GITLEAKS_TEXT, STANDARDS_TEXT or SCAN_ROOT, never ROOT, for these files")
 
 
 class SecretsWorkflowTests(unittest.TestCase):
