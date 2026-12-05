@@ -20,6 +20,11 @@ scanned commit. The test code, .github/workflows/secrets.yml and the rulesets co
 under the scan root is executed or imported. A bad FAE_SECRET_SCAN_ROOT or an unreadable data file raises at import,
 so the scope step fails closed. A platform without os.O_NOFOLLOW or os.O_NONBLOCK skips this module with that reason
 (HISS-21), because read_scan_file cannot open a data file there without following a link or blocking.
+
+The scanned commit cannot suppress a finding either: check_scan_inputs refuses a scan root that holds a
+.gitleaksignore in any form, and the workflow scan passes --ignore-gitleaks-allow so inline allow comments of the
+scanned commit are ignored. trusted_root_reads is an allow-list guard over this file's own source, so no code reads
+the data files from the trusted root.
 """
 
 import ast
@@ -49,6 +54,9 @@ from test_required_triggers import (
 from test_workflow_pins import MAX_LINES, pin_faults
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+GITLEAKS_NAME = ".gitleaks.toml"
+STANDARDS_NAME = ".standards.yaml"
+GITLEAKSIGNORE_NAME = ".gitleaksignore"
 SCAN_ROOT_ENV = "FAE_SECRET_SCAN_ROOT"
 SCAN_ROOT_FAULT = "FAE_SECRET_SCAN_ROOT must name an absolute directory that is not a symbolic link"
 MAX_SCAN_FILE_BYTES = 1_000_000
@@ -104,19 +112,25 @@ def read_scan_file(path: pathlib.Path, limit: int) -> str:
 def check_scan_inputs(scan_dir: pathlib.Path) -> tuple[str, str]:
     """Return the texts of .gitleaks.toml and .standards.yaml in scan_dir, read once through read_scan_file.
 
+    A scan_dir that holds .gitleaksignore in any form (regular file, link, dangling link, directory, FIFO) raises
+    ValueError(GITLEAKSIGNORE_FAULT) before any read, so the scanned commit cannot add a .gitleaksignore that gitleaks
+    would read from the scan root; inline allow comments are ignored by the --ignore-gitleaks-allow flag of the scan.
     Raises ValueError for a data file that is a link, a FIFO, a directory, missing, over MAX_SCAN_FILE_BYTES or not
     UTF-8, before any gitleaks process starts."""
-    gitleaks_text = read_scan_file(scan_dir / ".gitleaks.toml", MAX_SCAN_FILE_BYTES)
-    return gitleaks_text, read_scan_file(scan_dir / ".standards.yaml", MAX_SCAN_FILE_BYTES)
+    if os.path.lexists(scan_dir / GITLEAKSIGNORE_NAME):
+        raise ValueError(GITLEAKSIGNORE_FAULT)
+    gitleaks_text = read_scan_file(scan_dir / GITLEAKS_NAME, MAX_SCAN_FILE_BYTES)
+    return gitleaks_text, read_scan_file(scan_dir / STANDARDS_NAME, MAX_SCAN_FILE_BYTES)
 
 
 if not (hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_NONBLOCK")):
     raise unittest.SkipTest("read_scan_file needs os.O_NOFOLLOW and os.O_NONBLOCK, which this platform lacks")
 SCAN_ROOT = scan_root(os.environ)
-GITLEAKS_PATH = SCAN_ROOT / ".gitleaks.toml"
-STANDARDS_PATH = SCAN_ROOT / ".standards.yaml"
+GITLEAKS_PATH = SCAN_ROOT / GITLEAKS_NAME
+STANDARDS_PATH = SCAN_ROOT / STANDARDS_NAME
 GITLEAKS_TEXT, STANDARDS_TEXT = check_scan_inputs(SCAN_ROOT)
 SECRETS_WORKFLOW_PATH = ROOT / ".github" / "workflows" / "secrets.yml"
+TESTS_DIR = pathlib.Path(__file__).resolve().parent
 
 INTERVALS = {"B": 3, "C": 10, "D": 120}
 ALLOWED_TOP_KEYS = frozenset({"title", "extend", "allowlists"})
@@ -133,7 +147,28 @@ STANDARDS_HISS12_FAULT = (
     "(tests/test_secret_scope.py); a HISS-12 entry excuses every finding of its rule in its path, and a "
     "fingerprint entry binds one commit"
 )
+GITLEAKSIGNORE_FAULT = (
+    "the scan root must not hold .gitleaksignore; secret exceptions live in .gitleaks.toml [[allowlists]] "
+    "with category and expiry"
+)
 MAX_ALLOWLISTS = 64
+MAX_AST_NODES = 500_000
+ROOT_NAMES = frozenset({"ROOT", "__file__"})
+PARENT_ATTRS = frozenset({"parent", "parents"})
+NAME_SCOPES = {GITLEAKS_NAME: "GITLEAKS_NAME", STANDARDS_NAME: "STANDARDS_NAME"}
+# The only scopes that may read ROOT or __file__: module-level assignments of these names and these functions.
+ROOT_SCOPES = frozenset(
+    {
+        "ROOT",
+        "SECRETS_WORKFLOW_PATH",
+        "TESTS_DIR",
+        "scan_root",
+        "test_absent_value_gives_repository_root",
+        "test_real_directory_is_the_scan_root",
+        "test_scan_inputs_never_come_from_the_trusted_root",
+    }
+)
+SYNTHETIC_STANDARDS = "register: internal\n"
 MAX_KEYS = 32
 
 # The anchor lint reads literals only. Build dollar signs needed at runtime.
@@ -161,7 +196,11 @@ GITLEAKS_INSTALL_HINT = (
 )
 HEX64_VALUE = re.compile(r"\b[0-9a-f]{64}\b")
 SCOPE_STEP_CMD = "python3 -I -B -m unittest discover -s tests -p 'test_secret_scope.py'"
-SCAN_STEP_CMD = "gitleaks git --config scan-target/.gitleaks.toml --redact --exit-code 1 --no-banner scan-target"
+SCAN_ALLOW_FLAG = "--ignore-gitleaks-allow"
+SCAN_STEP_CMD = (
+    "gitleaks git --config scan-target/.gitleaks.toml --redact --exit-code 1 --no-banner \\\n"
+    f"            {SCAN_ALLOW_FLAG} scan-target"
+)
 SCOPE_ENV_LINE = "          FAE_SECRET_SCAN_ROOT: ${{ github.workspace }}/scan-target"
 TRUSTED_WITH = ("          fetch-depth: 1", "          persist-credentials: false")
 DATA_WITH = (
@@ -367,6 +406,111 @@ def valid_config(items: list[dict] | None = None, **top_overrides: object) -> di
     }
     config.update(top_overrides)
     return config
+
+
+def toml_value(value: object) -> str:
+    """Return TOML text for a bool, a string or a list of strings; json.dumps gives a valid basic string."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return json.dumps(value)
+
+
+def render_gitleaks_toml(config: dict) -> str:
+    """Return TOML text for the dict shape of valid_config: title, an [extend] table and [[allowlists]] tables."""
+    allowlists = config["allowlists"]
+    if len(allowlists) > MAX_ALLOWLISTS:
+        raise ValueError(f"allowlists count {len(allowlists)} exceeds {MAX_ALLOWLISTS}")
+    lines = [f"title = {toml_value(config['title'])}", "", "[extend]"]
+    lines.extend(f"{key} = {toml_value(value)}" for key, value in config["extend"].items())
+    for item in allowlists:  # bound: MAX_ALLOWLISTS tables
+        lines.extend(["", "[[allowlists]]"])
+        lines.extend(f"{key} = {toml_value(value)}" for key, value in item.items())
+    return "\n".join(lines) + "\n"
+
+
+def statement_scope(statement: ast.stmt) -> str:
+    """Return the scope name of a module-level statement: a function name, a single assigned name, else ''."""
+    if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return statement.name
+    if isinstance(statement, ast.Assign):
+        targets = statement.targets
+    elif isinstance(statement, ast.AnnAssign):
+        targets = [statement.target]
+    else:
+        return ""
+    names = [target.id for target in targets if isinstance(target, ast.Name)]
+    return names[0] if len(names) == 1 else ""
+
+
+def node_scopes(tree: ast.Module) -> dict[int, str]:
+    """Return id(node) -> scope name for every node: the innermost function name, else the module-level assignment."""
+    scopes: dict[int, str] = {}
+    stack = [(statement, statement_scope(statement)) for statement in tree.body]
+    for _step in range(MAX_AST_NODES):  # bound: MAX_AST_NODES nodes, one popped per step
+        if not stack:
+            return scopes
+        node, scope = stack.pop()
+        scopes[id(node)] = scope
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            scope = node.name
+        stack.extend((child, scope) for child in ast.iter_child_nodes(node))
+    raise ValueError(f"source holds more than {MAX_AST_NODES} syntax nodes")
+
+
+def names_in(node: ast.AST) -> set[str]:
+    """Return the identifiers of every Name node at or under node."""
+    return {child.id for child in ast.walk(node) if isinstance(child, ast.Name)}
+
+
+def root_aliases(tree: ast.Module) -> set[str]:
+    """Return ROOT_NAMES plus every name assigned from an expression that uses one of them, to a fixed point."""
+    names = set(ROOT_NAMES)
+    for _round in range(MAX_KEYS):  # bound: MAX_KEYS rounds, each adds at least one name or stops
+        grown = set(names)
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                if names_in(node.value) & names:
+                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    grown.update(target.id for target in targets if isinstance(target, ast.Name))
+        if grown == names:
+            return names
+        names = grown
+    raise ValueError(f"root aliases did not settle in {MAX_KEYS} rounds")
+
+
+def is_trusted_root_read(node: ast.AST, scope: str, tainted: set[str]) -> bool:
+    """Return True for an offence outside ROOT_SCOPES: a ROOT or __file__ load, or .parent on a tainted name."""
+    if scope in ROOT_SCOPES:
+        return False
+    if isinstance(node, ast.Name):
+        return isinstance(node.ctx, ast.Load) and node.id in ROOT_NAMES
+    if isinstance(node, ast.Attribute) and node.attr in PARENT_ATTRS:
+        return bool(names_in(node.value) & tainted)
+    return False
+
+
+def is_stray_name_literal(node: ast.AST, scope: str) -> bool:
+    """Return True for a string constant equal to a data file name outside the constant that names it."""
+    if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+        return False
+    return node.value in NAME_SCOPES and scope != NAME_SCOPES[node.value]
+
+
+def trusted_root_reads(source: str) -> list[int]:
+    """Return the sorted line numbers where source could read a data file from the trusted root, by allow-list.
+
+    Offences: a data file name as a string constant anywhere but its own constant (GITLEAKS_NAME, STANDARDS_NAME); a
+    ROOT or __file__ load outside ROOT_SCOPES; a .parent or .parents attribute applied to ROOT, __file__ or a name
+    assigned from either, outside ROOT_SCOPES. Raises SyntaxError for source that does not parse."""
+    tree = ast.parse(source)
+    scopes = node_scopes(tree)
+    tainted = root_aliases(tree)
+    found: set[int] = set()
+    for node in ast.walk(tree):
+        scope = scopes.get(id(node), "")
+        if is_trusted_root_read(node, scope, tainted) or is_stray_name_literal(node, scope):
+            found.add(node.lineno)
+    return sorted(found)
 
 
 class SecretScopeTests(unittest.TestCase):
@@ -794,8 +938,10 @@ def secrets_workflow_faults(text: str, branches: list[str]) -> list[str]:
     return faults
 
 
-def gitleaks_dir_args(binary: str, report_path: pathlib.Path, config_path: pathlib.Path) -> list[str]:
-    """Return the redacted gitleaks dir argument list used by scan_fixture.
+def gitleaks_dir_args(
+    binary: str, report_path: pathlib.Path, config_path: pathlib.Path, extra: tuple[str, ...] = ()
+) -> list[str]:
+    """Return the redacted gitleaks dir argument list used by scan_fixture, with extra flags before the source.
 
     config_path is the temporary copy of GITLEAKS_TEXT, never the scan-root file."""
     return [
@@ -811,6 +957,7 @@ def gitleaks_dir_args(binary: str, report_path: pathlib.Path, config_path: pathl
         str(report_path),
         "--exit-code",
         "1",
+        *extra,
         ".",
     ]
 
@@ -827,8 +974,18 @@ class GitleaksReplayTests(unittest.TestCase):
             self.fail(f"{GITLEAKS_INSTALL_HINT} (FAE_REQUIRE_GITLEAKS=1)")
         self.skipTest(GITLEAKS_INSTALL_HINT)
 
-    def scan_fixture(self, files: dict[str, str]) -> tuple[int, list[dict]]:
-        """Write files into a TemporaryDirectory and run gitleaks dir with cwd set to the fixture root."""
+    def assert_planted_settings_finding(self, rc: int, findings: list[dict], value: str) -> None:
+        """Assert rc 1 and one generic-api-key finding in settings.toml whose JSON does not hold value."""
+        self.assertEqual(rc, 1)
+        self.assertEqual(len(findings), 1, findings)
+        self.assertEqual(findings[0]["RuleID"], "generic-api-key")
+        self.assertEqual(findings[0]["File"], "settings.toml")
+        self.assertNotIn(value, json.dumps(findings))
+
+    def scan_fixture(self, files: dict[str, str], extra: tuple[str, ...] = ()) -> tuple[int, list[dict]]:
+        """Write files into a TemporaryDirectory and run gitleaks dir with cwd set to the fixture root.
+
+        extra holds additional gitleaks flags such as SCAN_ALLOW_FLAG."""
         binary = self.resolve_gitleaks()
         if len(files) > MAX_KEYS:
             raise ValueError(f"fixture file count {len(files)} exceeds {MAX_KEYS}")
@@ -844,7 +1001,7 @@ class GitleaksReplayTests(unittest.TestCase):
             config_path = tmp_root / "gitleaks.toml"
             config_path.write_text(GITLEAKS_TEXT, encoding="utf-8")
             proc = subprocess.run(
-                gitleaks_dir_args(binary, report_path, config_path),
+                gitleaks_dir_args(binary, report_path, config_path, extra),
                 cwd=fixture_dir,
                 capture_output=True,
                 text=True,
@@ -914,12 +1071,19 @@ class GitleaksReplayTests(unittest.TestCase):
         lhs = "_".join(("api", "key"))
         value = "".join(PLANTED_VALUE_CHUNKS)
         rc, findings = self.scan_fixture({"settings.toml": f'{lhs} = "{value}"\n'})
-        self.assertEqual(rc, 1)
-        self.assertEqual(len(findings), 1, findings)
-        self.assertEqual(findings[0]["RuleID"], "generic-api-key")
-        self.assertEqual(findings[0]["File"], "settings.toml")
-        self.assertNotIn(value, json.dumps(findings))
+        self.assert_planted_settings_finding(rc, findings, value)
         self.assertEqual(findings[0]["Secret"], "REDACTED")
+
+    def test_inline_allow_comment_is_honoured_only_without_the_flag(self) -> None:
+        """A planted assignment with a trailing allow comment is silent by default and reported with SCAN_ALLOW_FLAG."""
+        marker = ":".join(("gitleaks", "allow"))
+        lhs = "_".join(("api", "key"))
+        value = "".join(PLANTED_VALUE_CHUNKS)
+        files = {"settings.toml": f'{lhs} = "{value}"  # {marker}\n'}
+        rc_default, findings_default = self.scan_fixture(files)
+        self.assertEqual((rc_default, findings_default), (0, []))
+        rc, findings = self.scan_fixture(files, (SCAN_ALLOW_FLAG,))
+        self.assert_planted_settings_finding(rc, findings, value)
 
     def test_secrets_workflow_file_has_no_gitleaks_findings(self) -> None:
         """The repository .github/workflows/secrets.yml produces zero gitleaks findings."""
@@ -996,25 +1160,33 @@ class ScanRootTests(unittest.TestCase):
                     self.assertEqual(str(caught.exception), SCAN_ROOT_FAULT)
 
     def test_override_end_to_end_reads_the_scan_root_copies(self) -> None:
-        """Copies of the selected scan inputs in a temp scan root pass the checks, and a planted fault is seen."""
+        """Synthetic inputs in a temp scan root pass the checks on TODAY_SAMPLE, and planted faults are seen."""
+        expired = "manifest sha256 digest | category: D | entered: 2025-09-03 | expires: 2026-01-01"
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp).resolve()
-            (base / ".gitleaks.toml").write_text(GITLEAKS_TEXT, encoding="utf-8")
-            (base / ".standards.yaml").write_text(STANDARDS_TEXT, encoding="utf-8")
+            (base / GITLEAKS_NAME).write_text(render_gitleaks_toml(valid_config()), encoding="utf-8")
+            (base / STANDARDS_NAME).write_text(SYNTHETIC_STANDARDS, encoding="utf-8")
             root = scan_root({SCAN_ROOT_ENV: str(base)})
-            config = tomllib.loads(read_scan_file(root / ".gitleaks.toml", MAX_SCAN_FILE_BYTES))
-            standards = read_scan_file(root / ".standards.yaml", MAX_SCAN_FILE_BYTES)
-            self.assertEqual(allowlist_faults(config, datetime.date.today()), [])
+            config = tomllib.loads(read_scan_file(root / GITLEAKS_NAME, MAX_SCAN_FILE_BYTES))
+            standards = read_scan_file(root / STANDARDS_NAME, MAX_SCAN_FILE_BYTES)
+            self.assertEqual(config, valid_config())
+            self.assertEqual(allowlist_faults(config, TODAY_SAMPLE), [])
             self.assertEqual(standards_faults(standards), [])
-            (base / ".standards.yaml").write_text(standards + "# HISS-12\n", encoding="utf-8")
-            planted = read_scan_file(root / ".standards.yaml", MAX_SCAN_FILE_BYTES)
+            (base / STANDARDS_NAME).write_text(standards + "# HISS-12\n", encoding="utf-8")
+            planted = read_scan_file(root / STANDARDS_NAME, MAX_SCAN_FILE_BYTES)
             self.assertEqual(standards_faults(planted), [STANDARDS_HISS12_FAULT])
+            stale = render_gitleaks_toml(valid_config([valid_item(description=expired)]))
+            (base / GITLEAKS_NAME).write_text(stale, encoding="utf-8")
+            stale_config = tomllib.loads(read_scan_file(root / GITLEAKS_NAME, MAX_SCAN_FILE_BYTES))
+            stale_faults = allowlist_faults(stale_config, TODAY_SAMPLE)
+            self.assertEqual(len(stale_faults), 1, stale_faults)
+            self.assertIn("allowlists[0].description", stale_faults[0])
 
 
 class ReadScanFileTests(unittest.TestCase):
     """read_scan_file reads a bounded strict UTF-8 regular file and refuses every other shape."""
 
-    NAME = ".gitleaks.toml"
+    NAME = GITLEAKS_NAME
 
     def refused(self, path: pathlib.Path, limit: int, message: str) -> ValueError:
         """Assert reading path raises ValueError with exactly message and return the error."""
@@ -1086,8 +1258,8 @@ class ImportCheckTests(unittest.TestCase):
         """Create a scan root under base holding regular copies of the two data files and return it."""
         root = base / "root"
         root.mkdir()
-        (root / ".gitleaks.toml").write_text(GITLEAKS_TEXT, encoding="utf-8")
-        (root / ".standards.yaml").write_text(STANDARDS_TEXT, encoding="utf-8")
+        (root / GITLEAKS_NAME).write_text(GITLEAKS_TEXT, encoding="utf-8")
+        (root / STANDARDS_NAME).write_text(STANDARDS_TEXT, encoding="utf-8")
         return root
 
     def test_check_scan_inputs_reads_both_files(self) -> None:
@@ -1102,12 +1274,52 @@ class ImportCheckTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(subprocess, "run") as run:
             base = pathlib.Path(tmp)
             root = self.make_root(base)
-            (root / ".gitleaks.toml").unlink()
-            (root / ".gitleaks.toml").symlink_to(root / ".standards.yaml")
+            (root / GITLEAKS_NAME).unlink()
+            (root / GITLEAKS_NAME).symlink_to(root / STANDARDS_NAME)
             with self.assertRaises(ValueError) as caught:
                 check_scan_inputs(root)
             self.assertEqual(str(caught.exception), ".gitleaks.toml in the scan root must be a regular file")
             run.assert_not_called()
+
+    def test_gitleaksignore_in_any_form_is_refused_before_any_read(self) -> None:
+        """A regular file, link, dangling link or directory named .gitleaksignore raises exactly GITLEAKSIGNORE_FAULT."""
+        makers = {
+            "regular_file": lambda path, base: path.write_text("0" * 8, encoding="utf-8"),
+            "symlink_to_file": lambda path, base: path.symlink_to(base / "target.txt"),
+            "dangling_symlink": lambda path, base: path.symlink_to(base / "missing.txt"),
+            "directory": lambda path, base: path.mkdir(),
+        }
+        for label, make in makers.items():
+            with self.subTest(form=label), tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+                subprocess, "run"
+            ) as run:
+                base = pathlib.Path(tmp)
+                (base / "target.txt").write_text("a", encoding="utf-8")
+                root = self.make_root(base)
+                make(root / GITLEAKSIGNORE_NAME, base)
+                with self.assertRaises(ValueError) as caught:
+                    check_scan_inputs(root)
+                self.assertEqual(str(caught.exception), GITLEAKSIGNORE_FAULT)
+                run.assert_not_called()
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "os.mkfifo is absent on this platform")
+    def test_gitleaksignore_fifo_is_refused_without_blocking(self) -> None:
+        """A FIFO named .gitleaksignore raises exactly GITLEAKSIGNORE_FAULT, even where both data files are absent."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            os.mkfifo(root / GITLEAKSIGNORE_NAME)
+            with self.assertRaises(ValueError) as caught:
+                check_scan_inputs(root)
+            self.assertEqual(str(caught.exception), GITLEAKSIGNORE_FAULT)
+
+    def test_scan_root_without_gitleaksignore_passes(self) -> None:
+        """Boundary: the same root without .gitleaksignore passes, and the fault holds no path."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.make_root(pathlib.Path(tmp))
+            self.assertFalse(os.path.lexists(root / GITLEAKSIGNORE_NAME))
+            self.assertEqual(check_scan_inputs(root), (GITLEAKS_TEXT, STANDARDS_TEXT))
+            self.assertNotIn(os.sep, GITLEAKSIGNORE_FAULT)
+            self.assertNotIn(tmp, GITLEAKSIGNORE_FAULT)
 
     def test_replay_config_is_a_temporary_copy(self) -> None:
         """The gitleaks arguments take the config path they are given and never the scan-root file."""
@@ -1133,7 +1345,7 @@ class ScanInputSourceTests(unittest.TestCase):
         for flag in ("O_NOFOLLOW", "O_NONBLOCK"):
             with self.subTest(flag=flag):
                 done = subprocess.run(
-                    [sys.executable, "-I", "-c", code, str(pathlib.Path(__file__).parent), flag],
+                    [sys.executable, "-I", "-c", code, str(TESTS_DIR), flag],
                     capture_output=True, text=True, timeout=60, check=False,
                 )
                 self.assertEqual(done.returncode, 0, done.stderr)
@@ -1142,20 +1354,50 @@ class ScanInputSourceTests(unittest.TestCase):
                 self.assertGreaterEqual(skipped, 1)
 
     def test_scan_inputs_never_come_from_the_trusted_root(self) -> None:
-        """This module never builds ROOT / .gitleaks.toml or ROOT / .standards.yaml, so head config is not shadowed."""
-        names = {".gitleaks.toml", ".standards.yaml"}
-        tree = ast.parse(pathlib.Path(__file__).read_text(encoding="utf-8"))
-        found = [
-            node.lineno
-            for node in ast.walk(tree)
-            if isinstance(node, ast.BinOp)
-            and isinstance(node.op, ast.Div)
-            and isinstance(node.left, ast.Name)
-            and node.left.id == "ROOT"
-            and isinstance(node.right, ast.Constant)
-            and node.right.value in names
-        ]
-        self.assertEqual(found, [], "use GITLEAKS_TEXT, STANDARDS_TEXT or SCAN_ROOT, never ROOT, for these files")
+        """This module never reads the data files from ROOT, by allow-list, so head config is not shadowed."""
+        source = pathlib.Path(__file__).read_text(encoding="utf-8")
+        self.assertEqual(
+            trusted_root_reads(source), [], "use GITLEAKS_TEXT, STANDARDS_TEXT or SCAN_ROOT, never ROOT, for these files"
+        )
+
+    def test_trusted_root_reads_allows_the_constants_and_the_allow_listed_scopes(self) -> None:
+        """The two name constants, the ROOT assignments and scan_root give no offence; a swapped constant does."""
+        allowed = (
+            f'{"GITLEAKS_NAME"} = "{GITLEAKS_NAME}"\n{"STANDARDS_NAME"} = "{STANDARDS_NAME}"\n',
+            "import pathlib\nROOT = pathlib.Path(__file__).resolve().parent.parent\n"
+            'SECRETS_WORKFLOW_PATH = ROOT / "a"\n\ndef scan_root():\n    return ROOT\n',
+            "def other():\n    return 1\n",
+        )
+        for source in allowed:
+            with self.subTest(source=source):
+                self.assertEqual(trusted_root_reads(source), [])
+        swapped = f'GITLEAKS_NAME = "{STANDARDS_NAME}"\n'
+        self.assertEqual(trusted_root_reads(swapped), [1])
+
+    def test_trusted_root_reads_flags_every_escape_spelling(self) -> None:
+        """Each way to reach a data file from ROOT or this file's directory is planted and gives offences."""
+        gitleaks, standards = f'"{GITLEAKS_NAME}"', f'"{STANDARDS_NAME}"'
+        plants = {
+            "joinpath": f"x = ROOT.joinpath({gitleaks})\n",
+            "path_call": f"import pathlib\nx = pathlib.Path(ROOT, {standards})\n",
+            "path_operand": f"import pathlib\nx = ROOT / pathlib.Path({gitleaks})\n",
+            "workflow_parent": f"x = SECRETS_WORKFLOW_PATH.parent.parent / {gitleaks}\n",
+            "alias": f"base = ROOT\nx = base / {gitleaks}\n",
+            "file_parent": f"import pathlib\nx = pathlib.Path(__file__).parent.parent / {gitleaks}\n",
+            "copyfile": f"import shutil\nshutil.copyfile(ROOT / {gitleaks}, dst)\n",
+            "literal_only": f"import shutil\nshutil.copyfile(other / {gitleaks}, dst)\n",
+            "name_constant": "x = ROOT / GITLEAKS_NAME\n",
+            "parent_only": (
+                "import pathlib\nROOT = pathlib.Path(__file__).resolve()\n"
+                'SECRETS_WORKFLOW_PATH = ROOT / "a"\n\ndef f():\n    return SECRETS_WORKFLOW_PATH.parent.parent\n'
+            ),
+        }
+        for label, source in plants.items():
+            with self.subTest(plant=label):
+                self.assertNotEqual(trusted_root_reads(source), [])
+        self.assertEqual(trusted_root_reads(plants["copyfile"]), [2])
+        self.assertEqual(trusted_root_reads(plants["parent_only"]), [6])
+        self.assertEqual(trusted_root_reads(plants["literal_only"]), [2])
 
 
 class SecretsWorkflowTests(unittest.TestCase):
@@ -1273,6 +1515,9 @@ class SecretsWorkflowTests(unittest.TestCase):
              [trusted_fault]),
             ("scan_aimed_at_dot", base.replace(SCAN_STEP_CMD, "gitleaks git --config .gitleaks.toml --redact "
                                                               "--exit-code 1 --no-banner ."),
+             ["secrets.yml: missing full-history gitleaks git step"]),
+            ("scan_without_ignore_allow",
+             base.replace(SCAN_STEP_CMD, SCAN_STEP_CMD.replace(f" \\\n            {SCAN_ALLOW_FLAG}", "")),
              ["secrets.yml: missing full-history gitleaks git step"]),
             ("scope_env_without_root", base.replace(SCOPE_ENV_LINE + "\n", ""), [scope_fault]),
             ("scope_root_not_scan_target", base.replace(SCOPE_ENV_LINE, SCOPE_ENV_LINE + "-x"), [scope_fault]),
