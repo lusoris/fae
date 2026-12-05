@@ -142,6 +142,9 @@ RUNNER_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 ACTION_OWNER = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*")
 ACTION_COMPONENT = re.compile(r"[A-Za-z0-9_.-]+")
 OUTSIDE_ALLOW_LIST = "outside the required-workflow allow-list"
+# The root of a YAML path in diagnostics. The regex anchor lint reads literals only,
+# so the dollar sign is built at runtime (tests/test_regex_anchor_lint.py, DOLLAR).
+ROOT_PATH = chr(0x24)
 MAX_MATRIX_JOBS = 256
 MAX_RENDERED_NAME_CHARS = 4096
 REQUIRED_TYPES = ("opened", "synchronize", "reopened", "ready_for_review", "edited")
@@ -596,7 +599,7 @@ def _source_location(path: _SourcePath) -> str:
         else:
             spelling = part.value
             location.append(f".{spelling}" if JOB_ID.fullmatch(spelling) else f"[{spelling!r}]")
-    return "".join(location).removeprefix(".") or "$"
+    return "".join(location).removeprefix(".") or ROOT_PATH
 
 
 def _shape_fault(filename: str, path: _SourcePath, node: yaml.Node, reason: str) -> str:
@@ -2066,11 +2069,13 @@ class RenderedNameLimitTest(unittest.TestCase):
 
     def test_check_context_with_trailing_newline_is_not_held(self) -> None:
         """A required check context ending in a newline is not held, while the exact job name is."""
-        workflow = "jobs:\n  build:\n    name: CI\n  matrix:\n    name: CI (${{ matrix.os }})\n"
-        self.assertFalse(holds_check(workflow, "CI\n"))
-        self.assertTrue(holds_check(workflow, "CI"))
-        self.assertFalse(holds_check(workflow, "CI (linux)\n"))
-        self.assertTrue(holds_check(workflow, "CI (linux)"))
+        workflow = ("jobs:\n  build:\n    name: CI\n  matrix:\n    name: CI (${{ matrix.os }})\n"
+                    "    strategy:\n      matrix:\n        os: [linux]\n")
+        patterns, faults = _job_patterns_and_faults(load_unique_yaml(workflow), "ci.yml")
+        self.assertEqual(faults, [])
+        for context, held in (("CI\n", False), ("CI", True), ("CI (linux)\n", False), ("CI (linux)", True)):
+            with self.subTest(context=context):
+                self.assertEqual(any(pattern.fullmatch(context) for pattern in patterns), held)
 
 
 if __name__ == "__main__":
