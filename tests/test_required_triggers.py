@@ -8,7 +8,7 @@ check but filters its pull_request trigger to fewer branches, by changed paths
 or to fewer event types never starts for some of those pull requests, and they
 wait for the check forever. The reader is an allow-list over the top-level
 `on:` mapping: an inline `on:` or `pull_request:` value, a
-`pull_request_target` trigger, any filter other than a one-line `branches` or
+`pull_request_target` trigger (except in the one workflow below), any filter other than a one-line `branches` or
 `types` list, a list item other than a plain or quoted name (a quoted comma,
 an unmatched quote or an escape would read differently in YAML), a filter not
 indented by four spaces, a negated pattern, a branch list that misses a ruleset
@@ -20,6 +20,11 @@ the three default types. The top-level concurrency group of such a workflow
 references the pull request number, draft state and head commit in expressions.
 Those fields keep runs for different pull requests, draft states or heads in
 separate groups. Planted texts show each refusal.
+
+One workflow may also start on `pull_request_target`: secrets.yml (TARGET_WORKFLOWS). The scanner behind its required
+check must not be supplied by the head it judges, and GitHub runs the workflow file of the default branch for that
+event. In that workflow `pull_request_target` is read like `pull_request`: it takes the same filter rules, its own
+type list is required, and either event counts as the pull request trigger. Every other workflow keeps the fault.
 """
 
 from __future__ import annotations
@@ -48,6 +53,8 @@ LITERAL = re.compile(r"'(?:[^']|'')*'")
 DOUBLE_QUOTED = re.compile(r'"[^"]*"')
 REQUIRED_TYPES = ("opened", "synchronize", "reopened", "ready_for_review", "edited")
 UNTYPED = "pull_request lists no types; the default types miss ready_for_review, edited"
+UNTYPED_TARGET = "pull_request_target lists no types; the default types miss ready_for_review, edited"
+TARGET_WORKFLOWS = frozenset({"secrets.yml"})
 MAX_RULES = 64
 
 
@@ -135,33 +142,35 @@ def flow_items(rest: str) -> list[str] | None:
     return values if len(values) == len(matches) else None
 
 
-def filter_fault(key: str, rest: str, branches: list[str], where: str) -> str | None:
-    """Return why one filter of the pull_request trigger may skip a pull request to a ruleset branch."""
+def filter_fault(key: str, rest: str, branches: list[str], where: str, event: str = "pull_request") -> str | None:
+    """Return why one filter of the pull_request or pull_request_target trigger (event) may skip a pull request."""
     if key not in ("branches", "types"):
-        return f"{where}: pull_request filter {key} may skip pull requests to ruleset branches"
+        return f"{where}: {event} filter {key} may skip pull requests to ruleset branches"
     items = flow_items(rest)
     if items is None:
-        return f"{where}: write the pull_request {key} list on one line as [...] of plain or quoted names"
+        return f"{where}: write the {event} {key} list on one line as [...] of plain or quoted names"
     if any(item.startswith("!") for item in items):
-        return f"{where}: a negated pattern in pull_request {key} may skip pull requests"
+        return f"{where}: a negated pattern in {event} {key} may skip pull requests"
     need = branches if key == "branches" else list(REQUIRED_TYPES)
     missing = [item for item in need if item not in items]
     if missing:
-        return f"{where}: pull_request {key} miss {', '.join(missing)}"
+        return f"{where}: {event} {key} miss {', '.join(missing)}"
     return None
 
 
-def trigger_fault(line: str, where: str) -> tuple[str | None, str | None]:
-    """Return the event a two-space `on:` line names and the fault of that line, if any."""
+def trigger_fault(line: str, where: str, watched: tuple[str, ...] = ("pull_request",)) -> tuple[str | None, str | None]:
+    """Return the event a two-space `on:` line names and the fault of that line, if any.
+
+    The events in watched are read as pull request triggers; pull_request_target outside watched is a fault."""
     match = TRIGGER.fullmatch(line)
     if match is None:
         return None, f"{where}: unsupported on: layout; write each event as `  <event>:`"
     event = match["key"]
-    if event == "pull_request_target":
+    if event == "pull_request_target" and event not in watched:
         return event, f"{where}: pull_request_target is not pull_request; required checks need pull_request"
     rest = match["rest"]
-    if event == "pull_request" and rest.strip() and not COMMENT.match(rest):
-        return event, f"{where}: inline pull_request value; write its filters as a mapping"
+    if event in watched and rest.strip() and not COMMENT.match(rest):
+        return event, f"{where}: inline {event} value; write its filters as a mapping"
     return event, None
 
 
@@ -171,28 +180,33 @@ def trigger_faults(text: str, branches: list[str], name: str) -> list[str]:
     if len(lines) > MAX_LINES:
         return [f"{name}: {len(lines)} lines, more than the bound of {MAX_LINES}"]
     block, faults = on_lines(lines, name)
+    watched = ("pull_request", "pull_request_target") if name in TARGET_WORKFLOWS else ("pull_request",)
     event = None
-    seen = typed = False
+    seen: set[str] = set()
+    typed: set[str] = set()
     for number, line in block:
         where = f"{name}:{number}"
         indent = len(line) - len(line.lstrip(" "))
         fault = None
         if indent == 2:
-            event, fault = trigger_fault(line, where)
-            seen = seen or event == "pull_request"
-        elif event == "pull_request":
+            event, fault = trigger_fault(line, where, watched)
+            if event in watched:
+                seen.add(event)
+        elif event in watched:
             match = FILTER.fullmatch(line) if indent == 4 else None
-            typed = typed or (match is not None and match["key"] == "types")
-            fault = (f"{where}: unsupported pull_request layout; indent each filter by four spaces" if match is None
-                     else filter_fault(match["key"], match["rest"], branches, where))
+            if match is not None and match["key"] == "types":
+                typed.add(event)
+            fault = (f"{where}: unsupported {event} layout; indent each filter by four spaces" if match is None
+                     else filter_fault(match["key"], match["rest"], branches, where, event))
         elif indent < 2 or indent == 3:
             fault = f"{where}: unsupported on: layout; indent events by two spaces"
         if fault is not None:
             faults.append(fault)
     if not seen:
         faults.append(f"{name}: no pull_request trigger")
-    elif not typed:
-        faults.append(f"{name}: {UNTYPED}")
+    for watched_event, untyped in (("pull_request", UNTYPED), ("pull_request_target", UNTYPED_TARGET)):
+        if watched_event in seen and watched_event not in typed:
+            faults.append(f"{name}: {untyped}")
     return faults
 
 
@@ -220,8 +234,10 @@ def concurrency_group(lines: list[str]) -> str | None:
     return " ".join(part for part in parts if part) if parts else None
 
 
-def group_faults(text: str, name: str) -> list[str]:
-    """Report a missing group or missing expression references to the pull request number, draft state or head.
+def group_faults(text: str, name: str, keys: tuple[str, ...] = GROUP_KEYS) -> list[str]:
+    """Return why the concurrency group of a workflow may let one pull request's run cancel another's.
+
+    The group must name every key in keys (default GROUP_KEYS).
 
     Each key counts only as a whole name inside a `${{ }}` expression, outside its string literals: literal text
     outside an expression is the same for every pull request. GitHub expressions quote strings with single quotes
@@ -235,8 +251,8 @@ def group_faults(text: str, name: str) -> list[str]:
     # Both generators visit at most len(spans) expression spans.
     faults = [double] if any('"' in span for span in spans) else []
     refs = " ".join(DOUBLE_QUOTED.sub('""', span) for span in spans)
-    # GROUP_KEYS holds the three required pull request fields.
-    return faults + [f"{name}: concurrency group misses {key}" for key in GROUP_KEYS
+    # keys defaults to GROUP_KEYS: the pull request number, draft state and head commit.
+    return faults + [f"{name}: concurrency group misses {key}" for key in keys
                      if not re.search(rf"(?<![\w.-]){re.escape(key)}(?![\w.-])", refs)]
 
 
@@ -404,6 +420,73 @@ class RequiredTriggerTest(unittest.TestCase):
                      "jobs:\n  a:\n"):
             with self.subTest(text=text):
                 self.assertTrue(trigger_faults(text, ["main"], "bad.yml"))
+
+    def test_target_workflow_reads_pull_request_target_like_pull_request(self) -> None:
+        """In secrets.yml both triggers, or pull_request_target alone with its type list, pass."""
+        both = f"'on':\n  pull_request:\n{TYPES}\n  pull_request_target:\n{TYPES}\n  push:\n"
+        only = f"'on':\n  pull_request_target:\n{TYPES}\n  push:\n"
+        self.assertEqual(trigger_faults(both, ["main", "lts-*"], "secrets.yml"), [])
+        self.assertEqual(trigger_faults(only, ["main", "lts-*"], "secrets.yml"), [])
+        branched = only.replace(TYPES, f"    branches: ['main', 'lts-*']\n{TYPES}")
+        self.assertEqual(trigger_faults(branched, ["main", "lts-*"], "secrets.yml"), [])
+
+    def test_target_workflow_needs_a_type_list_per_event(self) -> None:
+        """A pull_request_target without types, or either event of a pair without its own list, is a fault."""
+        bare = "'on':\n  pull_request_target:\n"
+        self.assertEqual(trigger_faults(bare, ["main"], "secrets.yml"), [f"secrets.yml: {UNTYPED_TARGET}"])
+        typed_request = f"'on':\n  pull_request:\n{TYPES}\n  pull_request_target:\n"
+        self.assertEqual(trigger_faults(typed_request, ["main"], "secrets.yml"), [f"secrets.yml: {UNTYPED_TARGET}"])
+        typed_target = f"'on':\n  pull_request:\n  pull_request_target:\n{TYPES}\n"
+        self.assertEqual(trigger_faults(typed_target, ["main"], "secrets.yml"), [f"secrets.yml: {UNTYPED}"])
+        neither = "'on':\n  pull_request:\n  pull_request_target:\n"
+        self.assertEqual(trigger_faults(neither, ["main"], "secrets.yml"),
+                         [f"secrets.yml: {UNTYPED}", f"secrets.yml: {UNTYPED_TARGET}"])
+
+    def test_target_workflow_filters_name_pull_request_target(self) -> None:
+        """Path, negated, one-line and short-type filters under pull_request_target give faults naming it."""
+        base = f"'on':\n  pull_request_target:\n{TYPES}\n"
+        cases = (
+            (TYPES, "    paths: ['tools/**']",
+             "secrets.yml:3: pull_request_target filter paths may skip pull requests to ruleset branches"),
+            (TYPES, "    branches: ['main', '!lts-old']",
+             "secrets.yml:3: a negated pattern in pull_request_target branches may skip pull requests"),
+            (TYPES, "    types:",
+             "secrets.yml:3: write the pull_request_target types list on one line as [...] of plain or quoted names"),
+            (TYPES, "    types: [opened]",
+             "secrets.yml:3: pull_request_target types miss synchronize, reopened, ready_for_review, edited"),
+            (TYPES, f"  {TYPES}",
+             "secrets.yml:3: unsupported pull_request_target layout; indent each filter by four spaces"),
+        )
+        for old, line, want in cases:
+            with self.subTest(line=line):
+                faults = trigger_faults(base.replace(old, line), ["main", "lts-*"], "secrets.yml")
+                self.assertEqual(faults[0], want)
+        inline = "'on':\n  pull_request_target: {branches: [main]}\n"
+        self.assertEqual(trigger_faults(inline, ["main"], "secrets.yml")[0],
+                         "secrets.yml:2: inline pull_request_target value; write its filters as a mapping")
+
+    def test_other_workflows_refuse_pull_request_target(self) -> None:
+        """Outside TARGET_WORKFLOWS pull_request_target keeps the existing fault, with or without pull_request."""
+        self.assertEqual(TARGET_WORKFLOWS, frozenset({"secrets.yml"}))
+        refused = "other.yml:4: pull_request_target is not pull_request; required checks need pull_request"
+        only = f"'on':\n  pull_request_target:\n{TYPES}\n"
+        self.assertEqual(trigger_faults(only, ["main"], "other.yml"),
+                         ["other.yml:2: pull_request_target is not pull_request; required checks need pull_request",
+                          "other.yml: no pull_request trigger"])
+        both = f"'on':\n  pull_request:\n{TYPES}\n  pull_request_target:\n"
+        self.assertEqual(trigger_faults(both, ["main"], "other.yml"), [refused])
+        self.assertEqual(trigger_faults(both, ["main"], "secrets.yml"), [f"secrets.yml: {UNTYPED_TARGET}"])
+
+    def test_group_keys_parameter_adds_required_names(self) -> None:
+        """group_faults checks the extra keys it is given and keeps GROUP_KEYS as the default."""
+        group = ("concurrency:\n  group: ${{ github.event.pull_request.number }}-"
+                 "${{ github.event.pull_request.draft }}-${{ github.event.pull_request.head.sha }}\n")
+        extra = GROUP_KEYS + ("github.event_name",)
+        self.assertEqual(group_faults(GOOD + group, "ok.yml"), [])
+        self.assertEqual(group_faults(GOOD + group, "bad.yml", extra),
+                         ["bad.yml: concurrency group misses github.event_name"])
+        named = group.replace("group: ", "group: ${{ github.event_name }}-")
+        self.assertEqual(group_faults(GOOD + named, "ok.yml", extra), [])
 
     def test_job_names_with_expressions_match_their_checks(self) -> None:
         """An expression in a job name stands for any non-empty text; a plain name and a job id match exactly."""
