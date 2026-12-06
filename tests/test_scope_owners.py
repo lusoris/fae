@@ -2,19 +2,23 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Check that owned policy files change only under commits carrying an owner scope.
 
-Validates the working-tree `.config/scope-owners.txt` against `git ls-files -z` and
-`.gitattributes` LF rules, parses Conventional Commit subjects `type(scope[,scope...])[!]: text`
-with `fullmatch`, resolves `origin/main` and `HEAD` once to commit OIDs, collects first-parent
-non-merge UTF-8 subjects (`git log --first-parent --no-merges --format=%s`) and `os.fsdecode`
-`--no-renames` diff paths from their `git merge-base` to the pinned `HEAD` commit (ending every
-revision list with `--`), checks changed paths against `.config/scope-owners.txt` blobs at both
-`merge base` (empty when absent) and `head` validated against `git ls-tree -r -z`, reports
-owner-map and scope faults together, streams Git pipes under byte and time bounds, and replays
-PR 41 fixtures and isolated temporary Git repositories.
+Validates the working-tree `.config/scope-owners.txt` against `git ls-files -z`, `.gitattributes`
+LF rules and the required `.config/scope-owners.txt` self row with `scopes` among its scopes,
+parses Conventional Commit subjects `type(scope[,scope...])[!]: text` with `fullmatch`, resolves
+`origin/main` and `HEAD` once to commit OIDs, collects first-parent non-merge UTF-8 subjects
+(`git log --first-parent --no-merges --format=%s`) and `os.fsdecode` `--no-renames` diff paths
+from their `git merge-base` to the pinned `HEAD` commit (ending every revision list with `--`),
+checks changed paths against `.config/scope-owners.txt` blobs at both `merge base` (empty when
+absent) and `head` validated against `git ls-tree -r -z` and the self-row rule, reports owner-map
+and scope faults together, streams Git pipes under byte and time bounds, runs every direct
+filesystem call through `call_within` or `read_config` under `READ_DEADLINE_S` (checked on this
+module's AST), and replays PR 41 fixtures and isolated temporary Git repositories.
 """
 
 from __future__ import annotations
 
+import ast
+import errno
 import os
 import pathlib
 import queue
@@ -30,11 +34,13 @@ from collections.abc import Mapping, Sequence, Set as AbstractSet
 from typing import BinaryIO
 from unittest import mock
 
-from test_renovate_preset import read_config
+from test_renovate_preset import READ_DEADLINE_S, call_within, read_config
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+MODULE_PATH = ROOT / "tests" / "test_scope_owners.py"
 OWNERS_REL_PATH = pathlib.PurePosixPath(".config/scope-owners.txt")
 OWNERS_PATH = ROOT / OWNERS_REL_PATH
+SELF_OWNER_SCOPE = "scopes"
 FIXTURES_DIR = ROOT / "tests" / "fixtures" / "scope_owners"
 DEFAULT_BASE_REF = "origin/main"
 
@@ -48,6 +54,25 @@ MAX_FIXTURE_LINES = 4_096
 MAX_TRACKED_PATHS = 65_536
 MAX_SUBJECTS = 16_384
 MAX_DIFF_PATHS = 65_536
+MAX_AST_NODES = 262_144
+
+FILESYSTEM_CALL_NAMES = frozenset({
+    "read_text",
+    "write_text",
+    "read_bytes",
+    "write_bytes",
+    "open",
+    "copyfile",
+    "copy",
+    "copy2",
+    "mkdir",
+    "makedirs",
+    "mkfifo",
+    "chmod",
+    "unlink",
+    "rmtree",
+    "TemporaryDirectory",
+})
 
 SCOPE_TOKEN = r"[a-z0-9][a-z0-9-]*"
 SCOPE_LIST = rf"{SCOPE_TOKEN}(?:,{SCOPE_TOKEN})*"
@@ -226,6 +251,130 @@ def run_git(
     return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
 
 
+def make_dirs(path: pathlib.Path) -> None:
+    """Create `path` and any missing parents within `READ_DEADLINE_S` seconds."""
+    call_within(f"mkdir {path.name}", path.mkdir, parents=True, exist_ok=True)
+
+
+def write_lf_text(
+    path: pathlib.Path, content: str, deadline_s: float = READ_DEADLINE_S,
+) -> None:
+    """Write UTF-8 `content` with LF newlines to `path` within `deadline_s` seconds."""
+    call_within(
+        f"write {path.name}",
+        path.write_text,
+        content,
+        deadline_s=deadline_s,
+        encoding="utf-8",
+        newline="\n",
+    )
+
+
+def copy_file(src: pathlib.Path, dst: pathlib.Path) -> None:
+    """Copy `src` to `dst` via `shutil.copyfile` within `READ_DEADLINE_S` seconds."""
+    call_within(f"copy {src.name}", shutil.copyfile, src, dst)
+
+
+def make_temp_dir(case: unittest.TestCase) -> pathlib.Path:
+    """Create a `TemporaryDirectory` under `call_within` and register bounded cleanup on `case`."""
+    temp_dir = call_within("mkdtemp", tempfile.TemporaryDirectory)
+    case.addCleanup(call_within, "rmtree temp_dir", temp_dir.cleanup)
+    return pathlib.Path(temp_dir.name)
+
+
+def _extract_keyword_fn(keywords: Sequence[ast.keyword]) -> ast.AST | None:
+    """Return the `fn=` value when `keywords` sets `fn` once without `**kwargs` unpacking."""
+    found: ast.AST | None = None
+    # bound: keywords of one Call node, bounded by MAX_AST_NODES.
+    for kw in keywords:
+        if kw.arg is None:
+            return None
+        if kw.arg == "fn":
+            found = kw.value
+    return found
+
+
+def _allowed_call_within_fn(call: ast.Call) -> ast.AST | None:
+    """Return the `fn` reference node when `call` matches `call_within(label, fn, ...)`."""
+    if not (isinstance(call.func, ast.Name) and call.func.id == "call_within"):
+        return None
+    if not call.args or isinstance(call.args[0], ast.Starred):
+        return None
+    candidate: ast.AST | None = None
+    if len(call.args) >= 2 and not isinstance(call.args[1], ast.Starred):
+        # bound: keywords of one Call node, bounded by MAX_AST_NODES.
+        has_kw_fn = any(kw.arg == "fn" for kw in call.keywords)
+        candidate = None if has_kw_fn else call.args[1]
+    elif len(call.args) == 1:
+        candidate = _extract_keyword_fn(call.keywords)
+    return candidate if isinstance(candidate, (ast.Name, ast.Attribute)) else None
+
+
+def _is_disallowed_import_alias(node: ast.Import | ast.ImportFrom, alias: ast.alias) -> bool:
+    """Return True when `alias` imports a `FILESYSTEM_CALL_NAMES` member or shadows `call_within`."""
+    if alias.asname == "call_within":
+        return True
+    if not isinstance(node, ast.ImportFrom):
+        return alias.name == "call_within"
+    if alias.name in FILESYSTEM_CALL_NAMES:
+        return True
+    return alias.name == "call_within" and node.module != "test_renovate_preset"
+
+
+def _filesystem_node_faults(
+    node: ast.AST, scope: str, allowed_fn_ids: AbstractSet[int],
+) -> list[str]:
+    """Return `<scope>:<line>: <name>` faults when `node` uses `FILESYSTEM_CALL_NAMES` outside `allowed_fn_ids`."""
+    if isinstance(node, ast.Name) and node.id == "call_within" and not isinstance(node.ctx, ast.Load):
+        return [f"{scope}:{node.lineno}: rebinding call_within"]
+    target_name = node.id if isinstance(node, ast.Name) else (
+        node.attr if isinstance(node, ast.Attribute) else None
+    )
+    if target_name in FILESYSTEM_CALL_NAMES and id(node) not in allowed_fn_ids:
+        return [f"{scope}:{node.lineno}: {target_name}"]
+    if isinstance(node, (ast.Import, ast.ImportFrom)):
+        # bound: at most MAX_AST_NODES imported aliases in statement.
+        return [
+            f"{scope}:{node.lineno}: {alias.asname or alias.name}"
+            for alias in node.names
+            if _is_disallowed_import_alias(node, alias)
+        ]
+    return []
+
+
+def filesystem_call_faults(source: str) -> list[str]:
+    """Parse `source` and list `<qualname>:<line>: <name>` uses of `FILESYSTEM_CALL_NAMES` outside `call_within`."""
+    tree = ast.parse(source)
+    allowed_fn_ids: set[int] = set()
+    faults: list[str] = []
+    stack: list[tuple[str, ast.AST]] = [("<module>", tree)]
+    visited = 0
+    # bound: at most MAX_AST_NODES + 1 AST nodes before raising ValueError.
+    for _ in range(MAX_AST_NODES + 1):
+        if not stack:
+            return faults
+        visited += 1
+        if visited > MAX_AST_NODES:
+            raise ValueError(f"AST exceeds {MAX_AST_NODES} nodes")
+        scope, node = stack.pop()
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node.name == "call_within":
+                faults.append(f"{scope}:{node.lineno}: redefining call_within")
+            child_scope = node.name if scope == "<module>" else f"{scope}.{node.name}"
+        else:
+            child_scope = scope
+        if isinstance(node, ast.Call):
+            fn_node = _allowed_call_within_fn(node)
+            if fn_node is not None:
+                allowed_fn_ids.add(id(fn_node))
+        faults.extend(_filesystem_node_faults(node, scope, allowed_fn_ids))
+        children = tuple(ast.iter_child_nodes(node))
+        # bound: children of one AST node, bounded overall by MAX_AST_NODES.
+        for child in reversed(children):
+            stack.append((child_scope, child))
+    raise ValueError(f"AST exceeds {MAX_AST_NODES} nodes")
+
+
 def split_lf_lines(text: str, limit: int, label: str) -> list[str]:
     """Split LF-delimited `text` into at most `limit` lines without splitting on CR or other controls."""
     if not text:
@@ -306,18 +455,36 @@ def parse_owners(
     return owners, faults
 
 
+def parse_owner_map(
+    text: str, tracked: AbstractSet[str], label: str = "",
+) -> tuple[dict[str, frozenset[str]], list[str]]:
+    """Parse `text` against `tracked` and require `.config/scope-owners.txt` to include `scopes`.
+
+    Appends `missing self row .config/scope-owners.txt scopes` when the parsed map lacks
+    `.config/scope-owners.txt` or its scope set omits `scopes`, and prefixes every fault with
+    `<label> ` when `label` is non-empty.
+    """
+    owners, raw_faults = parse_owners(text, tracked)
+    owners_rel = OWNERS_REL_PATH.as_posix()
+    if SELF_OWNER_SCOPE not in owners.get(owners_rel, frozenset()):
+        raw_faults.append(f"missing self row {owners_rel} {SELF_OWNER_SCOPE}")
+    prefix = f"{label} " if label else ""
+    # bound: at most MAX_OWNER_LINES + 1 owner-map faults.
+    return owners, [f"{prefix}{fault}" for fault in raw_faults]
+
+
 def read_owners(root: pathlib.Path) -> tuple[dict[str, frozenset[str]], list[str]]:
-    """Read `.config/scope-owners.txt` under `root` and validate its entries against `git ls-files`."""
-    return parse_owners(read_config(root / OWNERS_REL_PATH), tracked_paths(root))
+    """Read `.config/scope-owners.txt` under `root` via `read_config` and validate entries and self row."""
+    return parse_owner_map(read_config(root / OWNERS_REL_PATH), tracked_paths(root))
 
 
 def read_commit_owners(
     cwd: pathlib.Path, commit: str, label: str,
 ) -> tuple[dict[str, frozenset[str]], list[str]]:
-    """Read `.config/scope-owners.txt` at `commit` against its tree.
+    """Read `.config/scope-owners.txt` at `commit` against its tree and require the self row.
 
     Returns `({}, [])` when `.config/scope-owners.txt` is absent in `commit`. Prefixes any
-    owner-map fault from `parse_owners` with `<label> `.
+    owner-map or self-row fault from `parse_owner_map` with `<label> `.
     """
     oid = _require_oid(commit, "commit")
     tracked = commit_tracked_paths(cwd, oid)
@@ -325,9 +492,7 @@ def read_commit_owners(
     if owners_rel not in tracked:
         return {}, []
     text = run_git(cwd, "show", f"{oid}:{owners_rel}", "--").stdout.decode("utf-8")
-    owners, faults = parse_owners(text, tracked)
-    # bound: at most MAX_OWNER_LINES owner-map faults.
-    return owners, [f"{label} {fault}" for fault in faults]
+    return parse_owner_map(text, tracked, label=label)
 
 
 def subject_scopes(subject: str) -> frozenset[str]:
@@ -416,8 +581,9 @@ def live_scope_faults(
 ) -> list[str]:
     """Return owner-map faults and deduplicated sorted scope faults across `merge base` and `head` maps.
 
-    Reads both commit maps from their pinned commit OIDs (treating an absent map as empty) and skips
-    `case` when `base_ref` or `head_ref` is missing.
+    Reads and validates both commit maps (including the self row when present) from their pinned
+    commit OIDs (treating an absent map as empty) and skips `case` when `base_ref` or `head_ref`
+    is missing.
     """
     try:
         base, head, subjects, paths = collect_branch(cwd, base_ref=base_ref, head_ref=head_ref)
@@ -458,12 +624,12 @@ def read_fixture(path: pathlib.Path) -> tuple[list[str], list[str]]:
 
 
 class LiveRepositoryTests(unittest.TestCase):
-    """Verify `.gitattributes` LF rules, worktree `.config/scope-owners.txt`, and live branch maps against `origin/main`."""
+    """Verify `.gitattributes` LF rules, worktree owner map, and live branch maps against `origin/main`."""
 
     root: pathlib.Path = ROOT
 
     def test_repository_owner_map_has_no_faults(self) -> None:
-        """All entries in the worktree `.config/scope-owners.txt` parse cleanly and name tracked files."""
+        """Worktree `.config/scope-owners.txt` entries parse cleanly, name tracked files, and keep the self row."""
         owners, faults = read_owners(self.root)
         self.assertEqual(faults, [])
         self.assertGreaterEqual(len(owners), 1)
@@ -508,18 +674,17 @@ class FixtureReplayTests(unittest.TestCase):
 
     def test_malformed_or_incomplete_fixture_raises_value_error(self) -> None:
         """A fixture with an unknown prefix or without both `subject:` and `path:` raises `ValueError`."""
-        with tempfile.TemporaryDirectory() as folder:
-            sample = pathlib.Path(folder) / "bad.txt"
-            # bound: three invalid fixture bodies.
-            for body in ("other: x\n", "subject: feat(lanes): x\n", "path: renovate.json\n"):
-                with self.subTest(body=body):
-                    sample.write_text(body, encoding="utf-8", newline="\n")
-                    with self.assertRaises(ValueError):
-                        read_fixture(sample)
+        sample = make_temp_dir(self) / "bad.txt"
+        # bound: three invalid fixture bodies.
+        for body in ("other: x\n", "subject: feat(lanes): x\n", "path: renovate.json\n"):
+            with self.subTest(body=body):
+                write_lf_text(sample, body)
+                with self.assertRaises(ValueError):
+                    read_fixture(sample)
 
 
 class OwnerMapReaderTests(unittest.TestCase):
-    """Positive, negative and boundary tests for `parse_owners`."""
+    """Positive, negative and boundary tests for `parse_owners` and `parse_owner_map`."""
 
     TRACKED = frozenset({
         ".config/lane-brief.yaml",
@@ -596,9 +761,24 @@ class OwnerMapReaderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_owners("# c\n" * (MAX_OWNER_LINES + 1), self.TRACKED)
 
+    def test_parse_owner_map_requires_self_row_with_scopes(self) -> None:
+        """`parse_owner_map` faults when the self row is absent or lacks `scopes`, and passes with `scopes,review`."""
+        missing_self = ".config/lane-brief.yaml lanes\nrenovate.json renovate,deps\n"
+        _, faults = parse_owner_map(missing_self, self.TRACKED)
+        self.assertEqual(faults, ["missing self row .config/scope-owners.txt scopes"])
+
+        wrong_scope = ".config/scope-owners.txt review\nrenovate.json renovate,deps\n"
+        _, faults = parse_owner_map(wrong_scope, self.TRACKED)
+        self.assertEqual(faults, ["missing self row .config/scope-owners.txt scopes"])
+
+        multi_scope = ".config/scope-owners.txt scopes,review\nrenovate.json renovate,deps\n"
+        owners, faults = parse_owner_map(multi_scope, self.TRACKED)
+        self.assertEqual(faults, [])
+        self.assertEqual(owners[".config/scope-owners.txt"], frozenset({"scopes", "review"}))
+
 
 class SubjectAndPureCheckTests(unittest.TestCase):
-    """Boundary and negative tests for `subject_scopes`, `scope_faults` and bounded helpers."""
+    """Positive, negative and boundary tests for `subject_scopes`, `scope_faults`, `call_within` and AST/Git bounds."""
 
     def test_breaking_subjects_parse_and_malformed_subjects_return_empty_set(self) -> None:
         """`feat!: x` and `feat(a)!: x` match `SUBJECT_RE`; invalid or merge subjects return empty."""
@@ -654,18 +834,17 @@ class SubjectAndPureCheckTests(unittest.TestCase):
 
     def test_run_git_enforces_stderr_cap_and_kills_before_exit(self) -> None:
         """`run_git` enforces `MAX_STDERR_BYTES` and kills/reaps processes on cap overflow or deadline."""
-        with tempfile.TemporaryDirectory() as folder:
-            folder_path = pathlib.Path(folder)
-            patch_path = folder_path / "bad.patch"
-            hunks: list[str] = []
-            # bound: 2,500 invalid patch hunks (~127 KiB of git apply stderr).
-            for index in range(2_500):
-                name = f"missing_{index:04d}.txt"
-                hunks.append(f"diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -1 +1 @@\n-a\n+b\n")
-            patch_path.write_text("".join(hunks), encoding="utf-8", newline="\n")
-            with self.assertRaises(ValueError) as stderr_ctx:
-                run_git(folder_path, "apply", "--check", str(patch_path))
-            self.assertIn(f"stderr exceeds {MAX_STDERR_BYTES} bytes", str(stderr_ctx.exception))
+        folder_path = make_temp_dir(self)
+        patch_path = folder_path / "bad.patch"
+        hunks: list[str] = []
+        # bound: 2,500 invalid patch hunks (~127 KiB of git apply stderr).
+        for index in range(2_500):
+            name = f"missing_{index:04d}.txt"
+            hunks.append(f"diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -1 +1 @@\n-a\n+b\n")
+        write_lf_text(patch_path, "".join(hunks))
+        with self.assertRaises(ValueError) as stderr_ctx:
+            run_git(folder_path, "apply", "--check", str(patch_path))
+        self.assertIn(f"stderr exceeds {MAX_STDERR_BYTES} bytes", str(stderr_ctx.exception))
 
         real_popen = subprocess.Popen
         spawned: list[subprocess.Popen[bytes]] = []
@@ -691,25 +870,88 @@ class SubjectAndPureCheckTests(unittest.TestCase):
         for child in spawned:
             self.assertIsNotNone(child.returncode)
 
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "a write that never finishes needs a POSIX named pipe")
+    def test_call_within_fifo_write_past_deadline_raises_timeout_error(self) -> None:
+        """`call_within` over a readerless FIFO write raises `TimeoutError` naming the label within `deadline_s`."""
+        folder = make_temp_dir(self)
+        pipe = folder / "blocked.fifo"
+        call_within("mkfifo", os.mkfifo, pipe)
+        with self.assertRaises(TimeoutError) as ctx:
+            call_within("fifo write", pipe.write_text, "x\n", deadline_s=0.2, encoding="utf-8")
+        self.assertIn("fifo write", str(ctx.exception))
+        try:
+            fd = call_within("unblock fifo", os.open, pipe, os.O_RDONLY | os.O_NONBLOCK)
+        except OSError:
+            return
+        call_within("close fifo", os.close, fd)
+
+    def test_call_within_returns_result_and_reraises_oserror_unchanged(self) -> None:
+        """`call_within` returns `fn`'s value and re-raises `fn`'s `OSError` instance unchanged."""
+        self.assertEqual(
+            call_within("format pair", lambda left, right, sep=":": f"{left}{sep}{right}", "k", "v", sep="="),
+            "k=v",
+        )
+        boom = OSError(errno.EACCES, "blocked fixture path")
+
+        def fail_os() -> None:
+            """Raise the prebuilt `OSError` instance `boom`."""
+            raise boom
+
+        with self.assertRaises(OSError) as ctx:
+            call_within("fail os", fail_os)
+        self.assertIs(ctx.exception, boom)
+
+    def test_filesystem_calls_use_call_within(self) -> None:
+        """Every `FILESYSTEM_CALL_NAMES` reference in this module is the `fn` argument of `call_within`."""
+        self.assertEqual(filesystem_call_faults(read_config(MODULE_PATH)), [])
+
+    def test_filesystem_call_faults_allows_fn_reference_and_rejects_other_shapes(self) -> None:
+        """`filesystem_call_faults` accepts `call_within(label, fn, ...)` and rejects non-allow-listed forms."""
+        allowed = (
+            "from test_renovate_preset import call_within\n"
+            "def ok(p, s, d):\n"
+            "    call_within('w', p.write_text, 'x')\n"
+            "    call_within('c', fn=s.copyfile, src=p, dst=d)\n"
+        )
+        self.assertEqual(filesystem_call_faults(allowed), [])
+        rejected = (
+            "from os import mkfifo\n"
+            "class Box:\n"
+            "    def bad(self, p):\n"
+            "        p.write_text('x')\n"
+            "        call_within('r', int, p.read_text())\n"
+            "        call_within('t', p.TemporaryDirectory())\n"
+            "        call_within('l', lambda: open('x'))\n"
+            "        alias = p.mkdir\n"
+            "        return alias\n"
+        )
+        self.assertEqual(
+            filesystem_call_faults(rejected),
+            [
+                "<module>:1: mkfifo",
+                "Box.bad:4: write_text",
+                "Box.bad:5: read_text",
+                "Box.bad:6: TemporaryDirectory",
+                "Box.bad:7: open",
+                "Box.bad:8: mkdir",
+            ],
+        )
+
 
 class TempRepositoryTests(unittest.TestCase):
     """Hermetic temporary Git repository tests for `collect_branch` and `live_scope_faults`."""
 
     def setUp(self) -> None:
-        """Seed an isolated Git repository with `.config/scope-owners.txt` and all owned files."""
-        temp_dir = tempfile.TemporaryDirectory()
-        self.addCleanup(temp_dir.cleanup)
-        self.repo = pathlib.Path(temp_dir.name)
+        """Seed an isolated Git repository with `.config/scope-owners.txt` and owned files under `READ_DEADLINE_S`."""
+        self.repo = make_temp_dir(self)
         self.git("init", "-q", "--template=")
         owners_dest = self.repo / OWNERS_REL_PATH
-        owners_dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(OWNERS_PATH, owners_dest)
+        make_dirs(owners_dest.parent)
+        copy_file(OWNERS_PATH, owners_dest)
         seeded_paths = [OWNERS_REL_PATH.as_posix()]
         # bound: four additional seeded owned files in OWNED_SEED_FILES.
         for rel_path, content in OWNED_SEED_FILES:
-            target = self.repo / rel_path
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8", newline="\n")
+            self.write_repo_file(rel_path, content)
             seeded_paths.append(rel_path)
         self.git("add", "--", *seeded_paths)
         self.git("commit", "-qm", "chore(scopes): seed owned files")
@@ -722,10 +964,10 @@ class TempRepositoryTests(unittest.TestCase):
         return run_git(self.repo, *GIT_IDENTITY_ARGS, *args).stdout
 
     def write_repo_file(self, rel_path: str, content: str) -> None:
-        """Write LF UTF-8 `content` to `rel_path` inside `self.repo`."""
+        """Make parent directories and write LF UTF-8 `content` to `rel_path` in `self.repo` under `READ_DEADLINE_S`."""
         target = self.repo / rel_path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8", newline="\n")
+        make_dirs(target.parent)
+        write_lf_text(target, content)
 
     def commit_repo_file(self, rel_path: str, content: str, subject: str) -> None:
         """Write `content` to `rel_path`, stage it, and commit with `subject`."""
@@ -734,11 +976,11 @@ class TempRepositoryTests(unittest.TestCase):
         self.git("commit", "-qm", subject)
 
     def rewrite_owner_entry(self, old_line: str, new_line: str) -> None:
-        """Replace `old_line` with `new_line` in `self.repo`'s `.config/scope-owners.txt`."""
+        """Replace `old_line` with `new_line` in `self.repo`'s `.config/scope-owners.txt` under `READ_DEADLINE_S`."""
         owners_file = self.repo / OWNERS_REL_PATH
-        current = owners_file.read_text(encoding="utf-8")
+        current = read_config(owners_file)
         self.assertIn(old_line, current)
-        owners_file.write_text(current.replace(old_line, new_line, 1), encoding="utf-8", newline="\n")
+        write_lf_text(owners_file, current.replace(old_line, new_line, 1))
 
     def test_head_equal_to_base_and_missing_origin_main_boundary(self) -> None:
         """`HEAD` at `origin/main` yields zero faults; removing `origin/main` skips naming the ref."""
@@ -821,7 +1063,7 @@ class TempRepositoryTests(unittest.TestCase):
 
     def test_reverted_owned_change_produces_no_fault_in_net_diff(self) -> None:
         """A later commit restoring the owned file leaves zero net diff on it and zero faults."""
-        original = (self.repo / ".config" / "lane-brief.yaml").read_text(encoding="utf-8")
+        original = read_config(self.repo / ".config" / "lane-brief.yaml")
         self.write_repo_file(".config/lane-brief.yaml", "required_by_stage: {}\n")
         self.write_repo_file("notes.txt", "kept change\n")
         self.git("add", "--", ".config/lane-brief.yaml", "notes.txt")
@@ -862,7 +1104,7 @@ class TempRepositoryTests(unittest.TestCase):
         self.git("rm", "-q", "--", OWNERS_REL_PATH.as_posix())
         self.git("commit", "-qm", "chore: baseline before scope owners")
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
-        shutil.copyfile(OWNERS_PATH, self.repo / OWNERS_REL_PATH)
+        copy_file(OWNERS_PATH, self.repo / OWNERS_REL_PATH)
         self.git("add", "--", OWNERS_REL_PATH.as_posix())
         self.git("commit", "-qm", "test(scopes): add scope owners")
         self.assertEqual(live_scope_faults(self, self.repo), [])
@@ -910,7 +1152,7 @@ class TempRepositoryTests(unittest.TestCase):
             decoded_name = os.fsdecode(raw_name)
             if os.fsencode(decoded_name) != raw_name:
                 self.skipTest("filesystem encoding does not round-trip raw byte 0xff")
-            (self.repo / decoded_name).write_bytes(b"payload\n")
+            call_within("write non-utf8 path", (self.repo / decoded_name).write_bytes, b"payload\n")
         except (OSError, UnicodeError, ValueError) as error:
             self.skipTest(f"filesystem refuses non-UTF-8 filename: {error}")
         self.git("add", "--", decoded_name)
@@ -936,6 +1178,26 @@ class TempRepositoryTests(unittest.TestCase):
         self.assertEqual(
             live_scope_faults(self, self.repo),
             [".config/lane-brief.yaml: owner scopes lanes; scopes seen lint"],
+        )
+
+    def test_dropping_non_scopes_owner_row_under_other_scope_faults_on_map(self) -> None:
+        """Dropping `renovate.json renovate,deps` under `chore(lanes)` faults on `.config/scope-owners.txt`."""
+        self.rewrite_owner_entry("renovate.json renovate,deps\n", "")
+        self.git("add", "--", OWNERS_REL_PATH.as_posix())
+        self.git("commit", "-qm", "chore(lanes): drop renovate owner")
+        self.assertEqual(
+            live_scope_faults(self, self.repo),
+            [".config/scope-owners.txt: owner scopes scopes; scopes seen lanes"],
+        )
+
+    def test_dropping_self_row_under_scopes_commit_faults_on_head_self_row(self) -> None:
+        """Dropping `.config/scope-owners.txt scopes` under `chore(scopes)` reports the head self-row fault."""
+        self.rewrite_owner_entry(".config/scope-owners.txt scopes\n", "")
+        self.git("add", "--", OWNERS_REL_PATH.as_posix())
+        self.git("commit", "-qm", "chore(scopes): drop self row")
+        self.assertEqual(
+            live_scope_faults(self, self.repo),
+            ["head missing self row .config/scope-owners.txt scopes"],
         )
 
 

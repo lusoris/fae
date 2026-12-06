@@ -10,6 +10,8 @@ that follows the git ref-name rules. The local> form is refused: Renovate looks 
 local preset up on the platform it runs against, which is GitHub only when the
 repository is renovated on GitHub.
 """
+from __future__ import annotations
+
 import json
 import os
 import pathlib
@@ -17,13 +19,17 @@ import re
 import tempfile
 import threading
 import unittest
+from collections.abc import Callable
+from typing import TypeVar
+
+T = TypeVar("T")
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CONFIG = ROOT / "renovate.json"
 REFERENCE = re.compile(r"github>plurano/horistes(?::default)?(?:#(?P<ref>[A-Za-z0-9_+./-]+))?")
 REF_COMPONENT = re.compile(r"[A-Za-z0-9_+-][A-Za-z0-9_+.-]*")
 MAX_CONFIG_BYTES = 1024 * 1024  # upper bound on renovate.json, which bounds the extends list read from it
-READ_DEADLINE_S = 10.0  # deadline on the renovate.json read
+READ_DEADLINE_S = 10.0  # default deadline in seconds for call_within and read_config
 
 
 def is_ref_name(ref: str) -> bool:
@@ -52,27 +58,52 @@ def extends_fleet_preset(config: dict) -> bool:
     return any(is_fleet_reference(ref) for ref in extends)
 
 
-def read_config(path: pathlib.Path, deadline_s: float = READ_DEADLINE_S) -> str:
-    """Return the UTF-8 text of path, read within deadline_s seconds and at most MAX_CONFIG_BYTES."""
-    result: dict = {}
+def call_within(
+    label: str,
+    fn: Callable[..., T],
+    *args: object,
+    deadline_s: float = READ_DEADLINE_S,
+    **kwargs: object,
+) -> T:
+    """Run fn(*args, **kwargs) in a daemon thread within deadline_s seconds.
 
-    def read() -> None:
+    Raises TimeoutError naming label and deadline_s when the thread is still alive
+    after join(deadline_s), re-raises any BaseException raised by fn, and otherwise
+    returns fn's result.
+    """
+    error: BaseException | None = None
+    value: list[T] = []
+
+    def run() -> None:
+        """Invoke fn(*args, **kwargs) and store its return value or raised BaseException."""
+        nonlocal error
         try:
-            with path.open("rb") as handle:
-                result["data"] = handle.read(MAX_CONFIG_BYTES + 1)
-        except OSError as error:
-            result["error"] = error
+            value.append(fn(*args, **kwargs))
+        except BaseException as exc:
+            error = exc
 
-    reader = threading.Thread(target=read, name=f"read {path.name}", daemon=True)
-    reader.start()
-    reader.join(deadline_s)
-    if reader.is_alive():
-        raise TimeoutError(f"{path.name}: read did not finish within {deadline_s} s")
-    if "error" in result:
-        raise result["error"]
-    if len(result["data"]) > MAX_CONFIG_BYTES:
+    worker = threading.Thread(target=run, name=label, daemon=True)
+    worker.start()
+    worker.join(deadline_s)
+    if worker.is_alive():
+        raise TimeoutError(f"{label}: did not finish within {deadline_s} s")
+    if error is not None:
+        raise error
+    return value[0]
+
+
+def _read_bounded_bytes(path: pathlib.Path) -> bytes:
+    """Read at most MAX_CONFIG_BYTES + 1 raw bytes from path."""
+    with path.open("rb") as handle:
+        return handle.read(MAX_CONFIG_BYTES + 1)
+
+
+def read_config(path: pathlib.Path, deadline_s: float = READ_DEADLINE_S) -> str:
+    """Return the UTF-8 text of path via call_within within deadline_s seconds and at most MAX_CONFIG_BYTES."""
+    data = call_within(f"read {path.name}", _read_bounded_bytes, path, deadline_s=deadline_s)
+    if len(data) > MAX_CONFIG_BYTES:
         raise ValueError(f"{path.name}: more than {MAX_CONFIG_BYTES} bytes")
-    return result["data"].decode("utf-8")
+    return data.decode("utf-8")
 
 
 class Positive(unittest.TestCase):
@@ -80,6 +111,10 @@ class Positive(unittest.TestCase):
         """renovate.json of this repository names github>plurano/horistes."""
         config = json.loads(read_config(CONFIG))
         self.assertTrue(extends_fleet_preset(config), f"{CONFIG.name} does not extend github>plurano/horistes")
+
+    def test_call_within_forwards_arguments(self) -> None:
+        """call_within passes positional and keyword arguments to fn and returns its value."""
+        self.assertEqual(call_within("sum", lambda a, b, scale=1: (a + b) * scale, 2, 3, scale=4), 20)
 
 
 class Negative(unittest.TestCase):
@@ -116,6 +151,12 @@ class Negative(unittest.TestCase):
         for ref in ("github>plurano/horistes\n", "github>plurano/horistes#v1\n"):
             with self.subTest(ref=ref):
                 self.assertFalse(extends_fleet_preset({"extends": [ref]}))
+
+    def test_missing_config_raises_file_not_found(self) -> None:
+        """Reading a missing path re-raises the worker thread's FileNotFoundError."""
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaises(FileNotFoundError):
+                read_config(pathlib.Path(folder) / "missing.json")
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "a read that never finishes needs a POSIX named pipe")
     def test_read_past_the_deadline_is_an_error(self) -> None:

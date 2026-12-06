@@ -68,11 +68,15 @@ We enforce Conventional Commits:
 Some policy files have owner scopes, listed in `.config/scope-owners.txt`. A
 branch may change such a file only when at least one first-parent non-merge
 commit on the branch names one of those scopes, for example `chore(lanes): ...`
-for `.config/lane-brief.yaml`. `tests/test_scope_owners.py` validates the
-working-tree map against `git ls-files`, resolves `origin/main` and `HEAD` once
-to commit IDs, checks the net change from their merge base to the pinned `HEAD`
-commit against the `.config/scope-owners.txt` blobs at both the merge base and
-`HEAD` (treating an absent map as empty), reports owner-map and scope faults
-together, counts a rename as a change to the old path (requiring a `scopes`
-commit to update the map on the same branch), and skips the branch check when
-`origin/main` or `HEAD` is missing.
+for `.config/lane-brief.yaml`. `tests/test_scope_owners.py` runs its filesystem
+calls under a deadline, validates the working-tree map against `git ls-files`,
+requires every present map to keep the `.config/scope-owners.txt` self row with
+`scopes` among its scopes, resolves `origin/main` and `HEAD` once to commit IDs,
+checks the net change from their merge base to the pinned `HEAD` commit against
+the `.config/scope-owners.txt` blobs at both the merge base and `HEAD` (treating
+an absent map as empty), reports owner-map and scope faults together, counts a
+rename as a change to the old path (requiring a `scopes` commit to update the
+map on the same branch), and skips the branch check when `origin/main` or `HEAD`
+is missing. The check runs in `make verify-all` (the `test` target), not in the
+pull-request workflows, so run `make verify-all` before pushing a change to an
+owned file; issue 96 tracks running it from a `pull_request_target` job.
