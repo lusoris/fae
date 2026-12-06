@@ -8,7 +8,9 @@ below refuses it. The accepted reference form is an allow-list: github>, the
 repository plurano/horistes, an optional :default preset name and an optional #ref
 that follows the git ref-name rules. The local> form is refused: Renovate looks a
 local preset up on the platform it runs against, which is GitHub only when the
-repository is renovated on GitHub.
+repository is renovated on GitHub. Also provides call_within, read_config and
+make_temp_dir for bounded filesystem calls under READ_DEADLINE_S and at most
+MAX_LIVE_WORKERS concurrent daemon workers.
 """
 from __future__ import annotations
 
@@ -21,15 +23,20 @@ import threading
 import unittest
 from collections.abc import Callable
 from typing import TypeVar
+from unittest import mock
 
 T = TypeVar("T")
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+if not pathlib.Path(__file__).is_absolute():
+    raise ImportError(f"expected absolute __file__, got {__file__!r}")
+ROOT = pathlib.Path(__file__).absolute().parent.parent
 CONFIG = ROOT / "renovate.json"
 REFERENCE = re.compile(r"github>plurano/horistes(?::default)?(?:#(?P<ref>[A-Za-z0-9_+./-]+))?")
 REF_COMPONENT = re.compile(r"[A-Za-z0-9_+-][A-Za-z0-9_+.-]*")
 MAX_CONFIG_BYTES = 1024 * 1024  # upper bound on renovate.json, which bounds the extends list read from it
 READ_DEADLINE_S = 10.0  # default deadline in seconds for call_within and read_config
+MAX_LIVE_WORKERS = 8  # upper bound on concurrent call_within daemon workers
+_LIVE_WORKERS = threading.BoundedSemaphore(MAX_LIVE_WORKERS)
 
 
 def is_ref_name(ref: str) -> bool:
@@ -67,29 +74,48 @@ def call_within(
 ) -> T:
     """Run fn(*args, **kwargs) in a daemon thread within deadline_s seconds.
 
-    Raises TimeoutError naming label and deadline_s when the thread is still alive
-    after join(deadline_s), re-raises any BaseException raised by fn, and otherwise
-    returns fn's result.
+    A timed-out worker keeps running until fn returns; at most MAX_LIVE_WORKERS run
+    at once, and a call at the cap fails at once with TimeoutError without starting
+    a thread. Releases the worker slot in finally when fn returns or raises (or if
+    creating or starting the thread fails), raises TimeoutError naming label and
+    deadline_s when the worker is still alive after join(deadline_s), re-raises any
+    BaseException raised by fn, and otherwise returns fn's result.
     """
+    sem = _LIVE_WORKERS
+    if not sem.acquire(blocking=False):
+        raise TimeoutError(f"{label}: {MAX_LIVE_WORKERS} workers still running past their deadline")
     error: BaseException | None = None
     value: list[T] = []
 
     def run() -> None:
-        """Invoke fn(*args, **kwargs) and store its return value or raised BaseException."""
+        """Invoke fn(*args, **kwargs), store its outcome, and release the worker slot."""
         nonlocal error
         try:
             value.append(fn(*args, **kwargs))
         except BaseException as exc:
             error = exc
+        finally:
+            sem.release()
 
-    worker = threading.Thread(target=run, name=label, daemon=True)
-    worker.start()
+    try:
+        worker = threading.Thread(target=run, name=label, daemon=True)
+        worker.start()
+    except BaseException:
+        sem.release()
+        raise
     worker.join(deadline_s)
     if worker.is_alive():
         raise TimeoutError(f"{label}: did not finish within {deadline_s} s")
     if error is not None:
         raise error
     return value[0]
+
+
+def make_temp_dir(case: unittest.TestCase) -> pathlib.Path:
+    """Create a TemporaryDirectory under call_within and register bounded cleanup on case."""
+    temp_dir = call_within("mkdtemp", tempfile.TemporaryDirectory)
+    case.addCleanup(call_within, "rmtree temp_dir", temp_dir.cleanup)
+    return pathlib.Path(temp_dir.name)
 
 
 def _read_bounded_bytes(path: pathlib.Path) -> bytes:
@@ -154,22 +180,26 @@ class Negative(unittest.TestCase):
 
     def test_missing_config_raises_file_not_found(self) -> None:
         """Reading a missing path re-raises the worker thread's FileNotFoundError."""
-        with tempfile.TemporaryDirectory() as folder:
-            with self.assertRaises(FileNotFoundError):
-                read_config(pathlib.Path(folder) / "missing.json")
+        folder = make_temp_dir(self)
+        with self.assertRaises(FileNotFoundError):
+            read_config(folder / "missing.json")
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "a read that never finishes needs a POSIX named pipe")
     def test_read_past_the_deadline_is_an_error(self) -> None:
         """A configuration read that does not finish within its deadline raises instead of hanging."""
-        with tempfile.TemporaryDirectory() as folder:
-            pipe = pathlib.Path(folder) / "renovate.json"
-            os.mkfifo(pipe)
-            with self.assertRaises(TimeoutError):
-                read_config(pipe, deadline_s=0.2)
-            try:
-                os.close(os.open(pipe, os.O_WRONLY | os.O_NONBLOCK))
-            except OSError:
-                pass  # the reader has not opened the pipe yet; it is a daemon thread and ends with the process
+        folder = make_temp_dir(self)
+        pipe = folder / "renovate.json"
+        call_within("mkfifo", os.mkfifo, pipe)
+        with self.assertRaises(TimeoutError):
+            read_config(pipe, deadline_s=0.2)
+        try:
+            fd = call_within("unblock fifo", os.open, pipe, os.O_WRONLY | os.O_NONBLOCK)
+        except OSError:
+            return  # the reader has not opened the pipe yet; it is a daemon thread and ends with the process
+        call_within("close fifo", os.close, fd)
+        for thread in threading.enumerate():  # bound: active threads <= MAX_LIVE_WORKERS + main
+            if thread.name == "read renovate.json":
+                thread.join(timeout=READ_DEADLINE_S)
 
 
 class Boundary(unittest.TestCase):
@@ -193,13 +223,42 @@ class Boundary(unittest.TestCase):
 
     def test_config_at_the_byte_bound_is_read_and_above_it_is_an_error(self) -> None:
         """A file of MAX_CONFIG_BYTES bytes is read; one byte more raises."""
-        with tempfile.TemporaryDirectory() as folder:
-            path = pathlib.Path(folder) / "renovate.json"
-            path.write_bytes(b" " * MAX_CONFIG_BYTES)
-            self.assertEqual(len(read_config(path)), MAX_CONFIG_BYTES)
-            path.write_bytes(b" " * (MAX_CONFIG_BYTES + 1))
-            with self.assertRaises(ValueError):
-                read_config(path)
+        folder = make_temp_dir(self)
+        path = folder / "renovate.json"
+        call_within("write at cap", path.write_bytes, b" " * MAX_CONFIG_BYTES)
+        self.assertEqual(len(read_config(path)), MAX_CONFIG_BYTES)
+        call_within("write above cap", path.write_bytes, b" " * (MAX_CONFIG_BYTES + 1))
+        with self.assertRaises(ValueError):
+            read_config(path)
+
+    def test_call_within_enforces_live_worker_cap_and_releases_on_finish(self) -> None:
+        """At MAX_LIVE_WORKERS=1 a blocked worker blocks new threads until fn returns and releases."""
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        real_thread = threading.Thread
+        spawned: list[threading.Thread] = []
+
+        def record_thread(*args: object, **kwargs: object) -> threading.Thread:
+            """Create a Thread and record it in spawned."""
+            worker = real_thread(*args, **kwargs)  # type: ignore[arg-type]
+            spawned.append(worker)
+            return worker
+
+        with (
+            mock.patch.multiple(__name__, MAX_LIVE_WORKERS=1, _LIVE_WORKERS=threading.BoundedSemaphore(1)),
+            mock.patch.object(threading, "Thread", side_effect=record_thread),
+        ):
+            with self.assertRaises(TimeoutError):
+                call_within("held worker", gate.wait, 5.0, deadline_s=0.05)
+            self.assertEqual(len(spawned), 1)
+            with self.assertRaises(TimeoutError) as cap_ctx:
+                call_within("at cap", lambda: 1)
+            self.assertEqual(str(cap_ctx.exception), "at cap: 1 workers still running past their deadline")
+            self.assertEqual(len(spawned), 1)
+            gate.set()
+            spawned[0].join(timeout=READ_DEADLINE_S)
+            self.assertFalse(spawned[0].is_alive())
+            self.assertEqual(call_within("after release", lambda: 7), 7)
 
 
 if __name__ == "__main__":
