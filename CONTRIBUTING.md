@@ -66,8 +66,13 @@ We enforce Conventional Commits:
 - `feat!:` / `fix!:` Breaking API changes (must include `Migration:` footer)
 
 Some policy files have owner scopes, listed in `.config/scope-owners.txt`. A
-branch may change such a file only when one of its own commits names one of
-those scopes, for example `chore(lanes): ...` for `.config/lane-brief.yaml`.
-`tests/test_scope_owners.py` checks the net change from the merge base with
-`origin/main` to `HEAD`. It ignores merge commits, counts a rename as a change
-to the old path, and skips when `origin/main` is missing.
+branch may change such a file only when at least one first-parent non-merge
+commit on the branch names one of those scopes, for example `chore(lanes): ...`
+for `.config/lane-brief.yaml`. `tests/test_scope_owners.py` validates the
+working-tree map against `git ls-files`, resolves `origin/main` and `HEAD` once
+to commit IDs, checks the net change from their merge base to the pinned `HEAD`
+commit against the `.config/scope-owners.txt` blobs at both the merge base and
+`HEAD` (treating an absent map as empty), reports owner-map and scope faults
+together, counts a rename as a change to the old path (requiring a `scopes`
+commit to update the map on the same branch), and skips the branch check when
+`origin/main` or `HEAD` is missing.

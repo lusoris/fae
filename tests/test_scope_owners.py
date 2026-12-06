@@ -2,23 +2,33 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Check that owned policy files change only under commits carrying an owner scope.
 
-Reads `.config/scope-owners.txt` against `git ls-files`, parses Conventional Commit
-subjects `type(scope[,scope...])[!]: text` with `fullmatch`, checks net branch changes
-from `git merge-base origin/main HEAD` to `HEAD` (`git log --no-merges --format=%s`
-and `git diff --no-renames --name-only -z`), and replays PR 41 fixtures and isolated
-temporary Git repositories.
+Validates the working-tree `.config/scope-owners.txt` against `git ls-files -z` and
+`.gitattributes` LF rules, parses Conventional Commit subjects `type(scope[,scope...])[!]: text`
+with `fullmatch`, resolves `origin/main` and `HEAD` once to commit OIDs, collects first-parent
+non-merge UTF-8 subjects (`git log --first-parent --no-merges --format=%s`) and `os.fsdecode`
+`--no-renames` diff paths from their `git merge-base` to the pinned `HEAD` commit (ending every
+revision list with `--`), checks changed paths against `.config/scope-owners.txt` blobs at both
+`merge base` (empty when absent) and `head` validated against `git ls-tree -r -z`, reports
+owner-map and scope faults together, streams Git pipes under byte and time bounds, and replays
+PR 41 fixtures and isolated temporary Git repositories.
 """
 
 from __future__ import annotations
 
 import os
 import pathlib
+import queue
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
+import threading
+import time
 import unittest
 from collections.abc import Mapping, Sequence, Set as AbstractSet
+from typing import BinaryIO
+from unittest import mock
 
 from test_renovate_preset import read_config
 
@@ -29,6 +39,8 @@ FIXTURES_DIR = ROOT / "tests" / "fixtures" / "scope_owners"
 DEFAULT_BASE_REF = "origin/main"
 
 GIT_TIMEOUT_S = 30.0
+REAP_TIMEOUT_S = 5.0
+PIPE_READ_SIZE = 32_768
 MAX_GIT_BYTES = 1_048_576
 MAX_STDERR_BYTES = 65_536
 MAX_OWNER_LINES = 4_096
@@ -69,7 +81,100 @@ OWNED_SEED_FILES: tuple[tuple[str, str], ...] = (
 
 
 class MissingRefError(Exception):
-    """Raised when the comparison base ref does not exist in the Git repository."""
+    """Raised when a comparison ref (`base_ref` or `head_ref`) does not resolve to a commit."""
+
+
+def _drain_pipe(
+    stream: BinaryIO,
+    tag: str,
+    limit: int,
+    events: queue.SimpleQueue[tuple[str, bytes | BaseException | None]],
+    stop: threading.Event,
+) -> None:
+    """Read up to `limit + 1` bytes from `stream` into `events`, stopping at EOF, `stop`, or overflow."""
+    seen = 0
+    # bound: each non-EOF read yields >= 1 byte up to limit + 1 bytes, plus 1 EOF read.
+    for _ in range(limit + 2):
+        if stop.is_set():
+            return
+        try:
+            chunk = stream.read1(min(PIPE_READ_SIZE, limit + 1 - seen))
+        except BaseException as error:
+            events.put((tag, error))
+            return
+        if not chunk:
+            events.put((tag, None))
+            return
+        seen += len(chunk)
+        events.put((tag, chunk))
+        if seen > limit:
+            return
+
+
+def _terminate_and_wait(
+    proc: subprocess.Popen[bytes],
+    threads: Sequence[threading.Thread],
+    streams: Sequence[BinaryIO],
+) -> None:
+    """Kill `proc` if still running, wait for it, join reader `threads`, and close idle `streams`."""
+    try:
+        if proc.returncode is None:
+            proc.kill()
+            proc.wait(timeout=REAP_TIMEOUT_S)
+    finally:
+        # bound: two reader threads (stdout and stderr).
+        for thread in threads:
+            thread.join(timeout=REAP_TIMEOUT_S)
+        # bound: two pipe streams (stdout and stderr).
+        for thread, stream in zip(threads, streams, strict=True):
+            if not thread.is_alive():
+                stream.close()
+
+
+def _collect_pipes(
+    proc: subprocess.Popen[bytes],
+    events: queue.SimpleQueue[tuple[str, bytes | BaseException | None]],
+    cmd: Sequence[str],
+    subcommand: str,
+    max_bytes: int,
+    timeout_s: float,
+    deadline: float,
+) -> tuple[bytes, bytes]:
+    """Collect `stdout` and `stderr` from `events` under `max_bytes`, `MAX_STDERR_BYTES` and `deadline`."""
+    buffers: dict[str, bytearray] = {"output": bytearray(), "stderr": bytearray()}
+    caps = {"output": max_bytes, "stderr": MAX_STDERR_BYTES}
+    open_pipes = 2
+    max_events = max_bytes + MAX_STDERR_BYTES + 4
+    # bound: at most max_bytes + 1 stdout chunks, MAX_STDERR_BYTES + 1 stderr chunks, and 2 EOFs.
+    for _ in range(max_events):
+        if open_pipes == 0:
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(
+                cmd, timeout_s, bytes(buffers["output"]), bytes(buffers["stderr"]),
+            )
+        try:
+            tag, payload = events.get(timeout=remaining)
+        except queue.Empty:
+            raise subprocess.TimeoutExpired(
+                cmd, timeout_s, bytes(buffers["output"]), bytes(buffers["stderr"]),
+            ) from None
+        if payload is None:
+            open_pipes -= 1
+            continue
+        if isinstance(payload, BaseException):
+            raise payload
+        buffers[tag].extend(payload)
+        if len(buffers[tag]) > caps[tag]:
+            raise ValueError(f"git {subcommand} {tag} exceeds {caps[tag]} bytes")
+    stdout = bytes(buffers["output"])
+    stderr = bytes(buffers["stderr"])
+    try:
+        proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        raise subprocess.TimeoutExpired(cmd, timeout_s, stdout, stderr) from None
+    return stdout, stderr
 
 
 def run_git(
@@ -79,20 +184,43 @@ def run_git(
     timeout_s: float = GIT_TIMEOUT_S,
     check: bool = True,
 ) -> subprocess.CompletedProcess[bytes]:
-    """Run Git in `cwd` with isolated config, `timeout_s` deadline and `max_bytes` stdout cap."""
+    """Run Git in `cwd` through pipes, killing and reaping it on `max_bytes`, `MAX_STDERR_BYTES` or `timeout_s`."""
+    if max_bytes < 0:
+        raise ValueError(f"max_bytes must be non-negative, got {max_bytes}")
     cmd = ["git", *args]
-    with tempfile.TemporaryFile() as out_file, tempfile.TemporaryFile() as err_file:
-        proc = subprocess.run(
-            cmd, cwd=cwd, env=GIT_ENV, stdin=subprocess.DEVNULL,
-            stdout=out_file, stderr=err_file, timeout=timeout_s, check=False,
+    subcommand = args[0] if args else "git"
+    deadline = time.monotonic() + timeout_s
+    events: queue.SimpleQueue[tuple[str, bytes | BaseException | None]] = queue.SimpleQueue()
+    stop = threading.Event()
+    proc = subprocess.Popen(
+        cmd, cwd=cwd, env=GIT_ENV, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    if proc.stdout is None or proc.stderr is None:
+        proc.kill()
+        proc.wait(timeout=REAP_TIMEOUT_S)
+        raise RuntimeError("subprocess.Popen did not open stdout and stderr pipes")
+    streams = (proc.stdout, proc.stderr)
+    specs = (("output", proc.stdout, max_bytes), ("stderr", proc.stderr, MAX_STDERR_BYTES))
+    # bound: two standard streams (stdout and stderr).
+    threads = tuple(
+        threading.Thread(
+            target=_drain_pipe, args=(stream, tag, cap, events, stop), daemon=True,
         )
-        out_file.seek(0)
-        stdout = out_file.read(max_bytes + 1)
-        err_file.seek(0)
-        stderr = err_file.read(MAX_STDERR_BYTES + 1)
-    if len(stdout) > max_bytes:
-        subcommand = args[0] if args else "git"
-        raise ValueError(f"git {subcommand} output exceeds {max_bytes} bytes")
+        for tag, stream, cap in specs
+    )
+    try:
+        # bound: two reader threads started.
+        for thread in threads:
+            thread.start()
+        stdout, stderr = _collect_pipes(
+            proc, events, cmd, subcommand, max_bytes, timeout_s, deadline,
+        )
+    except BaseException:
+        stop.set()
+        _terminate_and_wait(proc, threads, streams)
+        raise
+    _terminate_and_wait(proc, threads, streams)
     if check and proc.returncode != 0:
         raise subprocess.CalledProcessError(proc.returncode, cmd, stdout, stderr)
     return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
@@ -124,10 +252,24 @@ def split_nul_records(raw: str, limit: int, label: str) -> list[str]:
     return records
 
 
+def _require_oid(value: str, label: str) -> str:
+    """Return `value` when it is a lowercase hex Git object ID, or raise `ValueError`."""
+    if HEX_OID_RE.fullmatch(value) is None:
+        raise ValueError(f"unexpected {label} output {value!r}")
+    return value
+
+
 def tracked_paths(cwd: pathlib.Path) -> frozenset[str]:
-    """Return the set of paths listed by `git ls-files -z` in `cwd`."""
-    raw = run_git(cwd, "ls-files", "-z").stdout.decode("utf-8")
+    """Return `os.fsdecode` paths listed by `git ls-files -z` in `cwd`."""
+    raw = os.fsdecode(run_git(cwd, "ls-files", "-z").stdout)
     return frozenset(split_nul_records(raw, MAX_TRACKED_PATHS, "git ls-files"))
+
+
+def commit_tracked_paths(cwd: pathlib.Path, commit: str) -> frozenset[str]:
+    """Return `os.fsdecode` paths listed by `git ls-tree -r -z --name-only` at `commit`."""
+    oid = _require_oid(commit, "commit")
+    raw = os.fsdecode(run_git(cwd, "ls-tree", "-r", "-z", "--name-only", oid, "--").stdout)
+    return frozenset(split_nul_records(raw, MAX_TRACKED_PATHS, "git ls-tree"))
 
 
 def parse_owners(
@@ -169,6 +311,25 @@ def read_owners(root: pathlib.Path) -> tuple[dict[str, frozenset[str]], list[str
     return parse_owners(read_config(root / OWNERS_REL_PATH), tracked_paths(root))
 
 
+def read_commit_owners(
+    cwd: pathlib.Path, commit: str, label: str,
+) -> tuple[dict[str, frozenset[str]], list[str]]:
+    """Read `.config/scope-owners.txt` at `commit` against its tree.
+
+    Returns `({}, [])` when `.config/scope-owners.txt` is absent in `commit`. Prefixes any
+    owner-map fault from `parse_owners` with `<label> `.
+    """
+    oid = _require_oid(commit, "commit")
+    tracked = commit_tracked_paths(cwd, oid)
+    owners_rel = OWNERS_REL_PATH.as_posix()
+    if owners_rel not in tracked:
+        return {}, []
+    text = run_git(cwd, "show", f"{oid}:{owners_rel}", "--").stdout.decode("utf-8")
+    owners, faults = parse_owners(text, tracked)
+    # bound: at most MAX_OWNER_LINES owner-map faults.
+    return owners, [f"{label} {fault}" for fault in faults]
+
+
 def subject_scopes(subject: str) -> frozenset[str]:
     """Return scopes from a `type(scope[,scope...])[!]: text` subject, or empty set otherwise."""
     match = SUBJECT_RE.fullmatch(subject)
@@ -206,47 +367,69 @@ def scope_faults(
     return faults
 
 
-def collect_branch(
-    cwd: pathlib.Path, base_ref: str = DEFAULT_BASE_REF,
-) -> tuple[list[str], list[str]]:
-    """Collect non-merge commit subjects and `--no-renames` diff paths from `merge-base` to `HEAD`.
-
-    Raises `MissingRefError` when `base_ref` is absent, `CalledProcessError` on Git failures,
-    and `ValueError` on malformed or oversized Git output.
-    """
+def resolve_commit(cwd: pathlib.Path, ref: str) -> str:
+    """Resolve `ref` to a commit OID with `rev-parse`, raising `MissingRefError` when absent."""
     probe = run_git(
-        cwd, "rev-parse", "--verify", "--quiet", f"{base_ref}^{{commit}}", "--", check=False,
+        cwd, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", "--", check=False,
     )
     if probe.returncode == 1 and not probe.stderr:
-        raise MissingRefError(f"missing Git ref {base_ref}")
+        raise MissingRefError(f"missing Git ref {ref}")
     if probe.returncode != 0:
-        raise subprocess.CalledProcessError(probe.returncode, probe.args, probe.stdout, probe.stderr)
-    base = run_git(cwd, "merge-base", base_ref, "HEAD").stdout.decode("utf-8").strip()
-    if HEX_OID_RE.fullmatch(base) is None:
-        raise ValueError(f"unexpected merge-base output {base!r}")
+        raise subprocess.CalledProcessError(
+            probe.returncode, probe.args, probe.stdout, probe.stderr,
+        )
+    return _require_oid(probe.stdout.decode("utf-8").strip(), "rev-parse")
+
+
+def collect_branch(
+    cwd: pathlib.Path,
+    base_ref: str = DEFAULT_BASE_REF,
+    head_ref: str = "HEAD",
+) -> tuple[str, str, list[str], list[str]]:
+    """Resolve `base_ref` and `head_ref` once and return `(base, head, subjects, paths)`.
+
+    Pins both commit OIDs, computes `base` with `git merge-base`, reads `--first-parent --no-merges`
+    UTF-8 subjects over `base..head` and `os.fsdecode` `--no-renames` diff paths from `base` to `head`,
+    ending every revision list with `--`. Raises `MissingRefError` when `base_ref` or `head_ref` is
+    absent, `CalledProcessError` on Git failures, and `ValueError` on malformed or oversized output.
+    """
+    base_oid = resolve_commit(cwd, base_ref)
+    head = resolve_commit(cwd, head_ref)
+    base_raw = run_git(cwd, "merge-base", base_oid, head, "--").stdout.decode("utf-8").strip()
+    base = _require_oid(base_raw, "merge-base")
     log_text = run_git(
-        cwd, "log", "--no-merges", "--format=%s", f"{base}..HEAD",
+        cwd, "log", "--first-parent", "--no-merges", "--format=%s", f"{base}..{head}", "--",
     ).stdout.decode("utf-8")
     subjects = split_lf_lines(log_text, MAX_SUBJECTS, "git log")
-    diff_text = run_git(
-        cwd, "diff", "--no-renames", "--name-only", "-z", base, "HEAD",
-    ).stdout.decode("utf-8")
+    diff_text = os.fsdecode(
+        run_git(cwd, "diff", "--no-renames", "--name-only", "-z", base, head, "--").stdout,
+    )
     paths = split_nul_records(diff_text, MAX_DIFF_PATHS, "git diff")
-    return subjects, paths
+    return base, head, subjects, paths
 
 
 def live_scope_faults(
     case: unittest.TestCase,
     cwd: pathlib.Path,
-    owners: Mapping[str, AbstractSet[str]],
     base_ref: str = DEFAULT_BASE_REF,
+    head_ref: str = "HEAD",
 ) -> list[str]:
-    """Run `collect_branch` and `scope_faults`, skipping `case` when `base_ref` is missing."""
+    """Return owner-map faults and deduplicated sorted scope faults across `merge base` and `head` maps.
+
+    Reads both commit maps from their pinned commit OIDs (treating an absent map as empty) and skips
+    `case` when `base_ref` or `head_ref` is missing.
+    """
     try:
-        subjects, paths = collect_branch(cwd, base_ref=base_ref)
+        base, head, subjects, paths = collect_branch(cwd, base_ref=base_ref, head_ref=head_ref)
     except MissingRefError as error:
         case.skipTest(str(error))
-    return scope_faults(owners, subjects, paths)
+    base_owners, base_faults = read_commit_owners(cwd, base, "merge base")
+    head_owners, head_faults = read_commit_owners(cwd, head, "head")
+    violated = sorted(
+        set(scope_faults(base_owners, subjects, paths))
+        | set(scope_faults(head_owners, subjects, paths))
+    )
+    return [*base_faults, *head_faults, *violated]
 
 
 def read_fixture(path: pathlib.Path) -> tuple[list[str], list[str]]:
@@ -275,19 +458,32 @@ def read_fixture(path: pathlib.Path) -> tuple[list[str], list[str]]:
 
 
 class LiveRepositoryTests(unittest.TestCase):
-    """Verify `.config/scope-owners.txt` and the current branch against `origin/main`."""
+    """Verify `.gitattributes` LF rules, worktree `.config/scope-owners.txt`, and live branch maps against `origin/main`."""
+
+    root: pathlib.Path = ROOT
 
     def test_repository_owner_map_has_no_faults(self) -> None:
-        """All entries in `.config/scope-owners.txt` parse cleanly and name tracked files."""
-        owners, faults = read_owners(ROOT)
+        """All entries in the worktree `.config/scope-owners.txt` parse cleanly and name tracked files."""
+        owners, faults = read_owners(self.root)
         self.assertEqual(faults, [])
         self.assertGreaterEqual(len(owners), 1)
 
     def test_live_worktree_branch_has_no_scope_faults(self) -> None:
-        """The live collector reports no out-of-scope owned file changes on this worktree."""
-        owners, faults = read_owners(ROOT)
-        self.assertEqual(faults, [])
-        self.assertEqual(live_scope_faults(self, ROOT, owners), [])
+        """The live collector reports no owner-map or scope faults across merge-base and HEAD maps."""
+        self.assertEqual(live_scope_faults(self, self.root), [])
+
+    def test_owner_map_and_fixtures_force_lf_checkout(self) -> None:
+        """`.gitattributes` pins `eol: lf` on `.config/scope-owners.txt` and both replay fixtures."""
+        rel_paths = (
+            OWNERS_REL_PATH.as_posix(),
+            "tests/fixtures/scope_owners/pr41-red-head.txt",
+            "tests/fixtures/scope_owners/pr41-final-head.txt",
+        )
+        # bound: three LF-pinned text paths.
+        for rel_path in rel_paths:
+            with self.subTest(path=rel_path):
+                out = run_git(ROOT, "check-attr", "eol", "--", rel_path).stdout.decode("utf-8")
+                self.assertEqual(out, f"{rel_path}: eol: lf\n")
 
 
 class FixtureReplayTests(unittest.TestCase):
@@ -317,7 +513,7 @@ class FixtureReplayTests(unittest.TestCase):
             # bound: three invalid fixture bodies.
             for body in ("other: x\n", "subject: feat(lanes): x\n", "path: renovate.json\n"):
                 with self.subTest(body=body):
-                    sample.write_text(body, encoding="utf-8")
+                    sample.write_text(body, encoding="utf-8", newline="\n")
                     with self.assertRaises(ValueError):
                         read_fixture(sample)
 
@@ -445,12 +641,55 @@ class SubjectAndPureCheckTests(unittest.TestCase):
         )
 
     def test_run_git_enforces_output_byte_cap(self) -> None:
-        """`run_git` accepts output at `max_bytes` and raises `ValueError` one byte tighter."""
-        full = run_git(ROOT, "rev-parse", "HEAD").stdout
-        exact = run_git(ROOT, "rev-parse", "HEAD", max_bytes=len(full)).stdout
+        """`run_git` accepts output at `max_bytes` and raises `ValueError` at `max_bytes=16` or one byte tighter."""
+        full = run_git(ROOT, "rev-parse", "HEAD", "--").stdout
+        exact = run_git(ROOT, "rev-parse", "HEAD", "--", max_bytes=len(full)).stdout
         self.assertEqual(exact, full)
-        with self.assertRaises(ValueError):
-            run_git(ROOT, "rev-parse", "HEAD", max_bytes=len(full) - 1)
+        with self.assertRaises(ValueError) as tight_ctx:
+            run_git(ROOT, "rev-parse", "HEAD", "--", max_bytes=len(full) - 1)
+        self.assertIn(f"exceeds {len(full) - 1} bytes", str(tight_ctx.exception))
+        with self.assertRaises(ValueError) as small_ctx:
+            run_git(ROOT, "rev-parse", "HEAD", "--", max_bytes=16)
+        self.assertIn("exceeds 16 bytes", str(small_ctx.exception))
+
+    def test_run_git_enforces_stderr_cap_and_kills_before_exit(self) -> None:
+        """`run_git` enforces `MAX_STDERR_BYTES` and kills/reaps processes on cap overflow or deadline."""
+        with tempfile.TemporaryDirectory() as folder:
+            folder_path = pathlib.Path(folder)
+            patch_path = folder_path / "bad.patch"
+            hunks: list[str] = []
+            # bound: 2,500 invalid patch hunks (~127 KiB of git apply stderr).
+            for index in range(2_500):
+                name = f"missing_{index:04d}.txt"
+                hunks.append(f"diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -1 +1 @@\n-a\n+b\n")
+            patch_path.write_text("".join(hunks), encoding="utf-8", newline="\n")
+            with self.assertRaises(ValueError) as stderr_ctx:
+                run_git(folder_path, "apply", "--check", str(patch_path))
+            self.assertIn(f"stderr exceeds {MAX_STDERR_BYTES} bytes", str(stderr_ctx.exception))
+
+        real_popen = subprocess.Popen
+        spawned: list[subprocess.Popen[bytes]] = []
+        scripts = [
+            "import sys, time; sys.stdout.buffer.write(b'x' * 32); sys.stdout.flush(); time.sleep(5)",
+            "import time; time.sleep(5)",
+        ]
+
+        def launch_script(_cmd: Sequence[str], **kwargs: object) -> subprocess.Popen[bytes]:
+            """Spawn the next scripted Python child in place of `git` and record its handle."""
+            child = real_popen([sys.executable, "-I", "-c", scripts[len(spawned)]], **kwargs)
+            spawned.append(child)
+            return child
+
+        with mock.patch.object(subprocess, "Popen", side_effect=launch_script):
+            with self.assertRaises(ValueError) as kill_ctx:
+                run_git(ROOT, "log", max_bytes=16, timeout_s=0.5)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                run_git(ROOT, "log", timeout_s=0.1)
+        self.assertIn("exceeds 16 bytes", str(kill_ctx.exception))
+        self.assertEqual(len(spawned), 2)
+        # bound: two spawned child processes.
+        for child in spawned:
+            self.assertIsNotNone(child.returncode)
 
 
 class TempRepositoryTests(unittest.TestCase):
@@ -465,12 +704,12 @@ class TempRepositoryTests(unittest.TestCase):
         owners_dest = self.repo / OWNERS_REL_PATH
         owners_dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(OWNERS_PATH, owners_dest)
-        seeded_paths = [str(OWNERS_REL_PATH)]
+        seeded_paths = [OWNERS_REL_PATH.as_posix()]
         # bound: four additional seeded owned files in OWNED_SEED_FILES.
         for rel_path, content in OWNED_SEED_FILES:
             target = self.repo / rel_path
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8")
+            target.write_text(content, encoding="utf-8", newline="\n")
             seeded_paths.append(rel_path)
         self.git("add", "--", *seeded_paths)
         self.git("commit", "-qm", "chore(scopes): seed owned files")
@@ -483,17 +722,30 @@ class TempRepositoryTests(unittest.TestCase):
         return run_git(self.repo, *GIT_IDENTITY_ARGS, *args).stdout
 
     def write_repo_file(self, rel_path: str, content: str) -> None:
-        """Write UTF-8 `content` to `rel_path` inside `self.repo`."""
+        """Write LF UTF-8 `content` to `rel_path` inside `self.repo`."""
         target = self.repo / rel_path
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8")
+        target.write_text(content, encoding="utf-8", newline="\n")
+
+    def commit_repo_file(self, rel_path: str, content: str, subject: str) -> None:
+        """Write `content` to `rel_path`, stage it, and commit with `subject`."""
+        self.write_repo_file(rel_path, content)
+        self.git("add", "--", rel_path)
+        self.git("commit", "-qm", subject)
+
+    def rewrite_owner_entry(self, old_line: str, new_line: str) -> None:
+        """Replace `old_line` with `new_line` in `self.repo`'s `.config/scope-owners.txt`."""
+        owners_file = self.repo / OWNERS_REL_PATH
+        current = owners_file.read_text(encoding="utf-8")
+        self.assertIn(old_line, current)
+        owners_file.write_text(current.replace(old_line, new_line, 1), encoding="utf-8", newline="\n")
 
     def test_head_equal_to_base_and_missing_origin_main_boundary(self) -> None:
         """`HEAD` at `origin/main` yields zero faults; removing `origin/main` skips naming the ref."""
-        self.assertEqual(live_scope_faults(self, self.repo, self.owners), [])
+        self.assertEqual(live_scope_faults(self, self.repo), [])
         self.git("update-ref", "-d", "refs/remotes/origin/main")
         with self.assertRaises(unittest.SkipTest) as ctx:
-            live_scope_faults(self, self.repo, self.owners)
+            live_scope_faults(self, self.repo)
         self.assertIn("origin/main", str(ctx.exception))
 
     def test_wrong_scope_commit_on_lane_brief_faults(self) -> None:
@@ -502,7 +754,7 @@ class TempRepositoryTests(unittest.TestCase):
         self.git("add", "--", ".config/lane-brief.yaml")
         self.git("commit", "-qm", "test(lint): x")
         self.assertEqual(
-            live_scope_faults(self, self.repo, self.owners),
+            live_scope_faults(self, self.repo),
             [".config/lane-brief.yaml: owner scopes lanes; scopes seen lint"],
         )
 
@@ -515,7 +767,7 @@ class TempRepositoryTests(unittest.TestCase):
                 self.write_repo_file(".config/lane-brief.yaml", f"# {subject}\n")
                 self.git("add", "--", ".config/lane-brief.yaml")
                 self.git("commit", "-qm", subject)
-                self.assertEqual(live_scope_faults(self, self.repo, self.owners), [])
+                self.assertEqual(live_scope_faults(self, self.repo), [])
 
     def test_unscoped_commit_on_owned_file_faults(self) -> None:
         """An unscoped `chore: x` commit grants nothing and faults with `scopes seen none`."""
@@ -523,17 +775,20 @@ class TempRepositoryTests(unittest.TestCase):
         self.git("add", "--", ".config/lane-brief.yaml")
         self.git("commit", "-qm", "chore: x")
         self.assertEqual(
-            live_scope_faults(self, self.repo, self.owners),
+            live_scope_faults(self, self.repo),
             [".config/lane-brief.yaml: owner scopes lanes; scopes seen none"],
         )
 
     def test_renamed_owned_file_faults_naming_old_path(self) -> None:
-        """Renaming `.config/lane-brief.yaml` away under `test(lint)` faults on the old path."""
+        """Renaming `.config/lane-brief.yaml` under `test(lint)` without updating the map reports both faults."""
         self.git("mv", ".config/lane-brief.yaml", ".config/moved-lane-brief.yaml")
         self.git("commit", "-qm", "test(lint): move lane brief")
         self.assertEqual(
-            live_scope_faults(self, self.repo, self.owners),
-            [".config/lane-brief.yaml: owner scopes lanes; scopes seen lint"],
+            live_scope_faults(self, self.repo),
+            [
+                "head line 5: untracked path .config/lane-brief.yaml",
+                ".config/lane-brief.yaml: owner scopes lanes; scopes seen lint",
+            ],
         )
 
     def test_merge_commit_subject_grants_no_scope(self) -> None:
@@ -548,7 +803,19 @@ class TempRepositoryTests(unittest.TestCase):
         self.git("commit", "-qm", "test(lint): edit brief")
         self.git("merge", "--no-ff", "-qm", "chore(lanes): sync", "side")
         self.assertEqual(
-            live_scope_faults(self, self.repo, self.owners),
+            live_scope_faults(self, self.repo),
+            [".config/lane-brief.yaml: owner scopes lanes; scopes seen lint"],
+        )
+
+    def test_merged_side_branch_commit_grants_no_scope(self) -> None:
+        """A `chore(lanes)` commit on a merged side branch does not authorize a first-parent `fix(lint)` edit."""
+        self.git("checkout", "-qb", "side", "origin/main")
+        self.commit_repo_file("side-only.txt", "side change\n", "chore(lanes): side touch")
+        self.git("checkout", "-qb", "work", "origin/main")
+        self.git("merge", "--no-ff", "-qm", "chore: merge side", "side")
+        self.commit_repo_file(".config/lane-brief.yaml", "required_by_stage: {}\n", "fix(lint): edit brief")
+        self.assertEqual(
+            live_scope_faults(self, self.repo),
             [".config/lane-brief.yaml: owner scopes lanes; scopes seen lint"],
         )
 
@@ -562,7 +829,114 @@ class TempRepositoryTests(unittest.TestCase):
         self.write_repo_file(".config/lane-brief.yaml", original)
         self.git("add", "--", ".config/lane-brief.yaml")
         self.git("commit", "-qm", "chore(lint): leave the lane brief guard to its own PR")
-        self.assertEqual(live_scope_faults(self, self.repo, self.owners), [])
+        self.assertEqual(live_scope_faults(self, self.repo), [])
+
+    def test_dropping_or_weakening_merge_base_owner_entry_still_faults(self) -> None:
+        """Removing or weakening `.config/lane-brief.yaml` in `HEAD`'s map still faults against `merge base`."""
+        with self.subTest(case="drop_entry_after_rename"):
+            self.git("checkout", "-q", "--detach", "origin/main")
+            self.git("mv", ".config/lane-brief.yaml", ".config/moved-lane-brief.yaml")
+            self.rewrite_owner_entry(".config/lane-brief.yaml lanes\n", "")
+            self.git("add", "--", ".config/scope-owners.txt")
+            self.git("commit", "-qm", "chore(scopes): drop lane-brief owner")
+            self.assertEqual(
+                live_scope_faults(self, self.repo),
+                [".config/lane-brief.yaml: owner scopes lanes; scopes seen scopes"],
+            )
+
+        with self.subTest(case="weaken_entry_to_lint"):
+            self.git("checkout", "-q", "--detach", "origin/main")
+            self.rewrite_owner_entry(".config/lane-brief.yaml lanes\n", ".config/lane-brief.yaml lint\n")
+            self.git("add", "--", ".config/scope-owners.txt")
+            self.git("commit", "-qm", "chore(scopes): weaken lane-brief owner")
+            self.write_repo_file(".config/lane-brief.yaml", "required_by_stage: {}\n")
+            self.git("add", "--", ".config/lane-brief.yaml")
+            self.git("commit", "-qm", "fix(lint): edit brief")
+            self.assertEqual(
+                live_scope_faults(self, self.repo),
+                [".config/lane-brief.yaml: owner scopes lanes; scopes seen lint,scopes"],
+            )
+
+    def test_owner_map_absent_at_merge_base_passes_when_added_under_scopes(self) -> None:
+        """Adding `.config/scope-owners.txt` under `test(scopes)` when absent at `merge base` reports no fault."""
+        self.git("rm", "-q", "--", OWNERS_REL_PATH.as_posix())
+        self.git("commit", "-qm", "chore: baseline before scope owners")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        shutil.copyfile(OWNERS_PATH, self.repo / OWNERS_REL_PATH)
+        self.git("add", "--", OWNERS_REL_PATH.as_posix())
+        self.git("commit", "-qm", "test(scopes): add scope owners")
+        self.assertEqual(live_scope_faults(self, self.repo), [])
+
+    def test_renamed_owned_file_with_stale_head_map_faults_until_map_updates(self) -> None:
+        """Renaming under `chore(lanes)` faults on the stale head map until a `chore(scopes)` commit updates it."""
+        self.git("mv", ".config/lane-brief.yaml", ".config/moved-lane-brief.yaml")
+        self.git("commit", "-qm", "chore(lanes): rename lane brief")
+        expected_fault = ["head line 5: untracked path .config/lane-brief.yaml"]
+        self.assertEqual(live_scope_faults(self, self.repo), expected_fault)
+
+        live_case = LiveRepositoryTests("test_live_worktree_branch_has_no_scope_faults")
+        live_case.root = self.repo
+        with self.assertRaises(AssertionError) as ctx:
+            live_case.test_live_worktree_branch_has_no_scope_faults()
+        self.assertIn(expected_fault[0], str(ctx.exception))
+
+        self.rewrite_owner_entry(
+            ".config/lane-brief.yaml lanes\n",
+            ".config/moved-lane-brief.yaml lanes\n",
+        )
+        self.git("add", "--", OWNERS_REL_PATH.as_posix())
+        self.git("commit", "-qm", "chore(scopes): follow lane brief rename")
+        self.assertEqual(live_scope_faults(self, self.repo), [])
+        live_case.test_live_worktree_branch_has_no_scope_faults()
+
+    def test_committed_head_and_revision_oid_filenames_succeed(self) -> None:
+        """Committed files named `HEAD` and `<base_oid>` do not collide with Git revision arguments."""
+        self.commit_repo_file("HEAD", "not a revision\n", "docs: add file named HEAD")
+        base, head, subjects, paths = collect_branch(self.repo)
+        self.assertEqual(subjects, ["docs: add file named HEAD"])
+        self.assertEqual(paths, ["HEAD"])
+        self.assertNotEqual(base, head)
+        self.assertEqual(live_scope_faults(self, self.repo), [])
+
+        self.commit_repo_file(base, "oid-named file\n", "docs: add file named after merge-base oid")
+        _, _, _, both_paths = collect_branch(self.repo)
+        self.assertEqual(sorted(both_paths), sorted(["HEAD", base]))
+        self.assertEqual(live_scope_faults(self, self.repo), [])
+
+    def test_non_utf8_filename_round_trips_through_fsdecode(self) -> None:
+        """A committed filename containing raw byte `0xff` decodes via `os.fsdecode` without raising."""
+        raw_name = b"non-utf8-\xff.txt"
+        try:
+            decoded_name = os.fsdecode(raw_name)
+            if os.fsencode(decoded_name) != raw_name:
+                self.skipTest("filesystem encoding does not round-trip raw byte 0xff")
+            (self.repo / decoded_name).write_bytes(b"payload\n")
+        except (OSError, UnicodeError, ValueError) as error:
+            self.skipTest(f"filesystem refuses non-UTF-8 filename: {error}")
+        self.git("add", "--", decoded_name)
+        self.git("commit", "-qm", "docs: add non-utf8 path")
+        _, _, subjects, paths = collect_branch(self.repo)
+        self.assertEqual(subjects, ["docs: add non-utf8 path"])
+        self.assertEqual(paths, [decoded_name])
+        self.assertIn(decoded_name, tracked_paths(self.repo))
+        self.assertEqual(live_scope_faults(self, self.repo), [])
+
+    def test_collect_branch_respects_explicit_pinned_head_ref(self) -> None:
+        """Passing `head_ref` set to the branch's first commit ignores `HEAD`'s later commits and edits."""
+        self.commit_repo_file("first.txt", "first\n", "docs: first branch commit")
+        first_oid = resolve_commit(self.repo, "HEAD")
+        self.commit_repo_file(".config/lane-brief.yaml", "required_by_stage: {}\n", "fix(lint): second commit on HEAD")
+
+        base, head, subjects, paths = collect_branch(self.repo, head_ref=first_oid)
+        self.assertEqual(base, resolve_commit(self.repo, "origin/main"))
+        self.assertEqual(head, first_oid)
+        self.assertEqual(subjects, ["docs: first branch commit"])
+        self.assertEqual(paths, ["first.txt"])
+        self.assertEqual(live_scope_faults(self, self.repo, head_ref=first_oid), [])
+        self.assertEqual(
+            live_scope_faults(self, self.repo),
+            [".config/lane-brief.yaml: owner scopes lanes; scopes seen lint"],
+        )
 
 
 if __name__ == "__main__":
