@@ -56,14 +56,17 @@ jobs:
           set -euo pipefail
           python3 -I -m venv "$RUNNER_TEMP/fae-semgrep"
           venv_python="$RUNNER_TEMP/fae-semgrep/bin/python"
-          # The override in .config/semgrep/overrides.txt selects mcp 1.30.0 to fix CVE-2026-115563.
-          # The install uses --no-deps because pip's resolver would reject the override of Semgrep's mcp pin.
+          # .config/semgrep/overrides.txt selects mcp 1.30.0 (CVE-2026-115563) and wcmatch 13.0 (CVE-2026-132276)
+          # over Semgrep 1.188.0's mcp==1.29.0 and wcmatch~=8.3 requirements.
+          # The install uses --no-deps because pip's resolver rejects overriding Semgrep 1.188.0's requirements.
           # Requiring wheels prevents pip from installing unhashed build dependencies for source archives.
           "$venv_python" -I -m pip install --require-hashes --no-deps --only-binary=:all: \
             -r .config/semgrep/requirements.txt
-          # A missing dependency adds a pip check line, so an incomplete lock fails this check.
-          # Exit 0 with the single clean line means Semgrep accepts the fixed mcp version.
-          # Remove the override and this check, and install without --no-deps when that happens.
+          # Accept only exit 1 with the mcp and wcmatch conflict lines in pip check's output order.
+          # Exit 1 with one of those lines names the other override to remove from overrides.txt and this check.
+          # Exit 0 with the single clean line means Semgrep accepts both fixed versions; remove
+          # .config/semgrep/overrides.txt and this check, and install without --no-deps when that happens.
+          # A missing dependency adds a pip check line, and any other status or output fails as unexpected.
           python3 -I - "$venv_python" <<'PY'
           import os
           import subprocess
@@ -75,15 +78,28 @@ jobs:
               [sys.argv[1], "-I", "-m", "pip", "check"], env=child_env,
               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30, check=False,
           )
-          mcp_conflict = b"semgrep 1.187.0 has requirement mcp==1.29.0, but you have mcp 1.30.0."
+          mcp_conflict = b"semgrep 1.188.0 has requirement mcp==1.29.0, but you have mcp 1.30.0."
+          wcmatch_conflict = b"semgrep 1.188.0 has requirement wcmatch~=8.3, but you have wcmatch 13.0."
+          expected = (("mcp", mcp_conflict), ("wcmatch", wcmatch_conflict))
+          # Collect the two expected conflict lines in pip check output order.
+          expected_lines = [conflict for _, conflict in expected]
           lines = result.stdout.splitlines()
           outcome = (result.returncode, lines)
-          if outcome == (1, [mcp_conflict]):
+          if outcome == (1, expected_lines):
               raise SystemExit(0)
           if outcome == (0, [b"No broken requirements found."]):
               raise SystemExit(
-                  "The mcp override is no longer needed. Remove .config/semgrep/overrides.txt and this check, "
-                  "and install without --no-deps."
+                  "The mcp and wcmatch overrides are no longer needed. Remove .config/semgrep/overrides.txt "
+                  "and this check, and install without --no-deps."
+              )
+          # Filter the two expected entries to the conflict lines present in lines.
+          kept = [conflict for _, conflict in expected if conflict in lines]
+          if result.returncode == 1 and 0 < len(lines) < len(expected) and lines == kept:
+              # Join each of the at most two expected override names absent from lines.
+              obsolete = ", ".join(name for name, conflict in expected if conflict not in lines)
+              raise SystemExit(
+                  f"The {obsolete} override is no longer needed. Remove it from .config/semgrep/overrides.txt "
+                  "and this check."
               )
           raise SystemExit(f"Unexpected pip check result (exit {result.returncode}): {lines!r}")
           PY

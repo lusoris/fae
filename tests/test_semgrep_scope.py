@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from typing import Callable, NoReturn
 from unittest import mock
@@ -35,6 +36,8 @@ RUN_INDENT = " " * 10
 WORKFLOW_RUN_HEAD = "# python3 tools/check.txt\njobs:\n  j:\n    steps:\n      - run: |\n" + RUN_INDENT
 PLANTED_PATH = "tools/fs25_census/census.py"
 PLANTED_RULE = "use-defused-xml"
+MCP_CONFLICT = "semgrep 1.188.0 has requirement mcp==1.29.0, but you have mcp 1.30.0."
+WCMATCH_CONFLICT = "semgrep 1.188.0 has requirement wcmatch~=8.3, but you have wcmatch 13.0."
 EXPECTED_SUFFIXLESS_TEXT = (
     ".agents/skills/adhd-format/LICENSE",
     ".agents/skills/caveman/LICENSE",
@@ -105,6 +108,52 @@ def valid_entry() -> dict:
         "entered": "2026-12-03",
         "expires": "2027-04-02",
     }
+
+
+def install_step() -> str:
+    """Return the Semgrep install step block from the workflow file."""
+    workflow = (ROOT / ".github/workflows/semgrep.yml").read_text(encoding="utf-8")
+    install = workflow.split("- name: Install Semgrep from the hash-locked requirements", 1)[1]
+    return install.split("- name:", 1)[0]
+
+
+def install_pip_check_script() -> str:
+    """Extract the dedented inline Python script from the Semgrep install step."""
+    after_open = install_step().split('python3 -I - "$venv_python" <<\'PY\'\n', 1)[1]
+    raw_body = after_open.split(f"\n{RUN_INDENT}PY\n", 1)[0]
+    return textwrap.dedent(raw_body) + "\n"
+
+
+def run_install_pip_check(returncode: int, lines: list[str]) -> subprocess.CompletedProcess[str]:
+    """Run the install step's inline Python with a stub that checks argv and GIT_ stripping and emits lines."""
+    script = install_pip_check_script()
+    with tempfile.TemporaryDirectory() as temp:
+        directory = pathlib.Path(temp)
+        (directory / "outcome.json").write_text(
+            json.dumps({"returncode": returncode, "lines": lines}), encoding="utf-8",
+        )
+        venv_python = directory / "venv-python"
+        venv_python.write_text(
+            f"#!{sys.executable} -I\n"
+            "import json, os, pathlib, sys\n"
+            "if sys.argv[1:] != ['-I', '-m', 'pip', 'check']:\n"
+            "    raise SystemExit(f'unexpected argv: {sys.argv[1:]!r}')\n"
+            "# The comprehension visits at most len(os.environ) inherited variables.\n"
+            "if [key for key in os.environ if key.startswith('GIT_')]:\n"
+            "    raise SystemExit('inherited GIT_ variable reached pip check')\n"
+            "payload = json.loads((pathlib.Path(__file__).parent / 'outcome.json').read_text(encoding='utf-8'))\n"
+            "# The fixture supplies len(payload['lines']) output lines.\n"
+            "for line in payload['lines']:\n"
+            "    sys.stdout.write(line + '\\n')\n"
+            "sys.stdout.flush()\n"
+            "raise SystemExit(payload['returncode'])\n",
+            encoding="utf-8",
+        )
+        venv_python.chmod(0o755)
+        return subprocess.run(
+            [sys.executable, "-I", "-", str(venv_python)], input=script, env=FIXTURE_ENV,
+            capture_output=True, text=True, timeout=30, check=False,
+        )
 
 
 class SemgrepScopeTests(unittest.TestCase):
@@ -458,12 +507,59 @@ class SemgrepScopeTests(unittest.TestCase):
 
     def test_install_step_uses_isolated_python(self) -> None:
         """The venv, pip install and child pip check all use Python isolated mode."""
-        workflow = (ROOT / ".github/workflows/semgrep.yml").read_text(encoding="utf-8")
-        install = workflow.split("- name: Install Semgrep from the hash-locked requirements", 1)[1]
-        step = install.split("- name:", 1)[0]
+        step = install_step()
         self.assertIn('python3 -I -m venv "$RUNNER_TEMP/fae-semgrep"', step)
         self.assertIn('"$venv_python" -I -m pip install', step)
         self.assertIn('[sys.argv[1], "-I", "-m", "pip", "check"]', step)
+
+    def test_install_pip_check_accepts_measured_override_conflicts(self) -> None:
+        """Exit 0 with empty stdout and stderr when pip check exits 1 with both override conflicts in order."""
+        completed = run_install_pip_check(1, [MCP_CONFLICT, WCMATCH_CONFLICT])
+        self.assertEqual((completed.returncode, completed.stdout, completed.stderr), (0, "", ""))
+
+    def test_install_pip_check_rejects_clean_environment_naming_both_overrides(self) -> None:
+        """Exit 1 naming both overrides on stderr when pip check exits 0 with no broken requirements."""
+        completed = run_install_pip_check(0, ["No broken requirements found."])
+        expected = (
+            "The mcp and wcmatch overrides are no longer needed. Remove .config/semgrep/overrides.txt "
+            "and this check, and install without --no-deps.\n"
+        )
+        self.assertEqual((completed.returncode, completed.stdout, completed.stderr), (1, "", expected))
+
+    def test_install_pip_check_rejects_single_conflict_naming_other_override(self) -> None:
+        """Each single conflict line exits 1 naming the other override for removal on stderr."""
+        cases = (
+            ([MCP_CONFLICT], "wcmatch"),
+            ([WCMATCH_CONFLICT], "mcp"),
+        )
+        # There are two single-override boundary cases.
+        for lines, obsolete in cases:
+            with self.subTest(obsolete=obsolete):
+                completed = run_install_pip_check(1, lines)
+                expected = (
+                    f"The {obsolete} override is no longer needed. Remove it from .config/semgrep/overrides.txt "
+                    "and this check.\n"
+                )
+                self.assertEqual((completed.returncode, completed.stdout, completed.stderr), (1, "", expected))
+
+    def test_install_pip_check_rejects_unexpected_lines_and_order(self) -> None:
+        """Exit 1 as unexpected on an extra or unknown line, swapped conflict order, empty exit 1 or conflict exit 0."""
+        unknown = "semgrep 1.188.0 requires click~=8.4.2, which is not installed."
+        cases = (
+            (1, [MCP_CONFLICT, WCMATCH_CONFLICT, unknown]),
+            (1, [unknown]),
+            (1, [WCMATCH_CONFLICT, MCP_CONFLICT]),
+            (1, []),
+            (0, [MCP_CONFLICT, WCMATCH_CONFLICT]),
+        )
+        # The fixture matrix contains five unexpected pip check outcomes.
+        for status, lines in cases:
+            with self.subTest(status=status, lines=lines):
+                completed = run_install_pip_check(status, lines)
+                # Each case contains at most three output lines.
+                raw_lines = [line.encode("utf-8") for line in lines]
+                expected = f"Unexpected pip check result (exit {status}): {raw_lines!r}\n"
+                self.assertEqual((completed.returncode, completed.stdout, completed.stderr), (1, "", expected))
 
     def test_checkout_refuses_unlisted_inline_findings(self) -> None:
         """A clean primary run fails when the second scan finds an unlisted suppression."""
