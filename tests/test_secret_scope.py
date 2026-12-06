@@ -395,29 +395,16 @@ INSTALL_STEP_LINES = (
     "            551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb",
     "        run: |",
     "          set -euo pipefail",
-    "          archive=\"gitleaks_8.30.1_linux_x64.tar.gz\"",
-    "          checksums=\"gitleaks_8.30.1_checksums.txt\"",
-    "          base=\"https://github.com/gitleaks/gitleaks/releases/download/v8.30.1\"",
-    "          work_dir=\"$(mktemp -d \"${RUNNER_TEMP}/gitleaks.XXXXXX\")\"",
-    "          bin_dir=\"${work_dir}/bin\"",
-    "          mkdir -p \"${bin_dir}\"",
-    "          curl --proto '=https' --tlsv1.2 -fsSL \\",
-    "            --connect-timeout 15 --max-time 120 \\",
-    "            -o \"${work_dir}/${archive}\" \"${base}/${archive}\"",
-    "          curl --proto '=https' --tlsv1.2 -fsSL \\",
-    "            --connect-timeout 15 --max-time 120 \\",
-    "            -o \"${work_dir}/${checksums}\" \"${base}/${checksums}\"",
-    "          grep -Fx -- \"${ARCHIVE_SHA256}  ${archive}\" \\",
-    "            \"${work_dir}/${checksums}\" >/dev/null",
-    "          (",
-    "            cd \"${work_dir}\"",
-    "            printf '%s  %s\\n' \"${ARCHIVE_SHA256}\" \"${archive}\" | sha256sum -c -",
-    "          )",
-    "          tar --no-same-owner -xzf \"${work_dir}/${archive}\" \\",
-    "            -C \"${bin_dir}\" gitleaks",
-    "          chmod 0755 \"${bin_dir}/gitleaks\"",
+    "          # On pull_request_target the workspace root is the trusted checkout,",
+    "          # so tools/release_install/install.sh is the trusted copy.",
+    "          bash tools/release_install/install.sh \\",
+    "            gitleaks \\",
+    "            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1 \\",
+    "            gitleaks_8.30.1_linux_x64.tar.gz \\",
+    "            gitleaks_8.30.1_checksums.txt \\",
+    "            \"${ARCHIVE_SHA256}\"",
+    "          bin_dir=\"$(tail -n 1 \"${GITHUB_PATH}\")\"",
     "          \"${bin_dir}/gitleaks\" version",
-    "          printf '%s\\n' \"${bin_dir}\" >> \"${GITHUB_PATH}\"",
 )
 STEP_GUARD_LINE = "        if: github.event.pull_request.draft != true"
 CHECKOUT_PIN_LINES = (
@@ -555,10 +542,13 @@ STEP_IF_KEY = re.compile(
     re.MULTILINE,
 )
 INSTALL_STEP_MARKERS = (
+    "tools/release_install/install.sh",
+    "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1",
     "gitleaks_8.30.1_linux_x64.tar.gz",
     "gitleaks_8.30.1_checksums.txt",
-    "sha256sum -c",
-    "GITHUB_PATH",
+    "${ARCHIVE_SHA256}",
+    "${GITHUB_PATH}",
+    '"${bin_dir}/gitleaks" version',
 )
 DELETED_HISS12_ENTRY = (
     "  - rule: HISS-12\n"
@@ -1171,7 +1161,8 @@ def secrets_step_faults(steps: list[str]) -> list[str]:
     scope = step_index(steps, SCOPE_STEP_CMD)
     if install is None or not has_all_markers(steps[install], INSTALL_STEP_MARKERS):
         faults.append(
-            "secrets.yml: install step must fetch v8.30.1 archive and checksums, verify sha256sum -c and set PATH"
+            "secrets.yml: install step must invoke tools/release_install/install.sh for gitleaks v8.30.1 "
+            "and check its version"
         )
     elif HEX64_VALUE.search(steps[install]) is None:
         faults.append("secrets.yml: install step must carry the expected 64-hex archive sha256")
@@ -1394,8 +1385,10 @@ def header_block_faults(lines: list[str]) -> list[str]:
 
 
 def secrets_workflow_faults(text: str, branches: list[str]) -> list[str]:
-    """Return faults when secrets.yml misses triggers, pins, draft guards, checksums, data checkout or scope checks.
+    """Return faults when secrets.yml misses triggers, pins, draft guards, release install, data checkout or scope checks.
 
+    Archive checksum verification and single-binary extraction moved to tools/release_install/install.sh and are tested
+    in tests/test_release_install.py.
     The first scan step must read the trusted .gitleaks.toml and a second scan step, after the scope step, the scanned
     commit's copy (scan-target/.gitleaks.toml). It also refuses an
     expression in a run block, secrets or the token in an expression, allow-unsafe-pr-checkout outside its single true
@@ -2211,7 +2204,9 @@ class SecretsWorkflowTests(unittest.TestCase):
                     self.assertTrue(any(token in fault for fault in faults), faults)
 
     def test_repository_secrets_workflow_enforces_expiry_before_scan(self) -> None:
-        """The repository secrets.yml passes trigger, pin, runner, draft-stop, checksum and step-ordering checks."""
+        """The repository secrets.yml passes trigger, pin, runner, draft-stop, install-step and step-ordering checks.
+
+        Archive checksum and extraction checks moved to tests/test_release_install.py."""
         branches, _ = ruleset_targets(json.loads(RULESET.read_text(encoding="utf-8")))
         text = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
         self.assertEqual(secrets_workflow_faults(text, branches), [])
@@ -2219,22 +2214,14 @@ class SecretsWorkflowTests(unittest.TestCase):
         self.assertNotIn("          # yamllint", text)
 
     def test_secrets_workflow_refuses_missing_or_misordered_steps(self) -> None:
-        """Removing the scope check, FAE_REQUIRE_GITLEAKS, fetch-depth or sha256sum, or swapping steps, fails.
+        """Removing the scope check, FAE_REQUIRE_GITLEAKS, fetch-depth or install helper/archive, or swapping steps, fails.
 
-        Each plant in steps 0-4 also differs from its exact block, so it gives the step-block fault as well (step block
-        exact); a removed step gives the step-count fault."""
+        Archive sha256sum and extraction checks moved to tests/test_release_install.py. Each plant in steps 0-4 also
+        differs from its exact block, so it gives the step-block fault as well (step block exact); a removed step gives
+        the step-count fault."""
         branches = ["main", "lts-*"]
         base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
-        scope_block = (
-            "      - name: Check secret exception scope and expiry\n"
-            "        if: github.event.pull_request.draft != true\n"
-            "        shell: bash\n"
-            "        env:\n"
-            "          FAE_REQUIRE_GITLEAKS: '1'\n"
-            f"{SCOPE_ENV_LINE}\n"
-            "        run: |\n"
-            f"          {SCOPE_STEP_CMD}\n"
-        )
+        scope_block = "\n".join(SCOPE_STEP_LINES) + "\n"
         scan_block = scan_step_block(SCAN_STEP_NAME, SCAN_STEP_CMD)
         swapped = base.replace(scope_block + "\n" + scan_block, scan_block + "\n" + scope_block)
         self.assertNotEqual(swapped, base)
@@ -2244,7 +2231,9 @@ class SecretsWorkflowTests(unittest.TestCase):
         )
         trusted_fault = "trusted checkout must set only fetch-depth: 1 and persist-credentials: false"
         data_fault = "data checkout must check out the pull request head into scan-target"
-        install_fault = "install step must fetch v8.30.1 archive and checksums, verify sha256sum -c and set PATH"
+        install_fault = (
+            "install step must invoke tools/release_install/install.sh for gitleaks v8.30.1 and check its version"
+        )
         mutations = (
             ("missing_scope_step", base.replace(scope_block, ""), (scope_fault, STEP_COUNT_FAULT)),
             ("disabled_require_env", base.replace("FAE_REQUIRE_GITLEAKS: '1'", "FAE_REQUIRE_GITLEAKS: '0'"),
@@ -2255,7 +2244,11 @@ class SecretsWorkflowTests(unittest.TestCase):
              (trusted_fault, step_block_fault(1))),
             ("persisted_credentials", base.replace("persist-credentials: false", "persist-credentials: true"),
              (trusted_fault, data_fault, step_block_fault(1), step_block_fault(2))),
-            ("missing_sha256sum", base.replace("sha256sum -c", "true"), (install_fault, step_block_fault(3))),
+            ("missing_install_helper", base.replace("tools/release_install/install.sh", "true"),
+             (install_fault, step_block_fault(3))),
+            ("wrong_install_archive",
+             base.replace("gitleaks_8.30.1_linux_x64.tar.gz", "trivy_0.76.2_Linux-64bit.tar.gz"),
+             (install_fault, step_block_fault(3))),
             ("scan_before_scope", swapped,
              ("step order must be trusted checkout < data checkout < install < scope < scan < head scan, "
               "got (1, 2, 3, 5, 4, 6)", step_block_fault(4))),
