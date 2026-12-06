@@ -6,16 +6,21 @@
 from __future__ import annotations
 
 import datetime as dt
-import importlib.util
 import json
 import os
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
-from types import ModuleType
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+try:
+    from checkout_scope import tree
+finally:
+    sys.path.pop(0)
 
 RULE_DIRS = ("python", "yaml/github-actions")
 MAX_EXCEPTIONS = 64
@@ -56,20 +61,6 @@ REVIEWED_SUFFIXLESS_TEXT = (
     "handoff/evidence/recent/FAE-v0.46-delta/SHA256SUMS",
     "handoff/evidence/recent/FAE-v0.47-delta/SHA256SUMS",
 )
-
-
-def load_tree() -> ModuleType:
-    """Load the shared reader from its fixed path while Python runs in isolated mode."""
-    path = Path(__file__).resolve().parents[1] / "checkout_scope" / "tree.py"
-    spec = importlib.util.spec_from_file_location("checkout_scope_tree", path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"Cannot load the checkout reader: {path}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-tree = load_tree()
 
 
 def base_argv(semgrep: str, rules_dir: Path, rule_dirs: tuple[str, ...] = RULE_DIRS) -> list[str]:
