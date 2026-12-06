@@ -233,6 +233,37 @@ class TrivyScopeTests(unittest.TestCase):
                     self.assertEqual(scan.consumer_locks_ok(root, {"install.sh", "x.txt"}, {"x.txt"}), expected)
                 self.assertEqual("'=x.txt'" in output.getvalue(), not expected)
 
+    def test_pip_option_values_never_hide_a_lock(self) -> None:
+        """Skip the value of every value-taking pip option, so a value such as -Ur cannot hide the lock pip reads."""
+        cases = (
+            (["--target", "-Ur", "--requirement=a.txt"], ["a.txt"]),
+            (["--tar", "-Ur", "--requirement=a.txt"], ["a.txt"]),
+            (["-t", "-Ur", "-r", "a.txt"], ["a.txt"]),
+            (["-C", "-r", "--constraint", "a.txt"], ["a.txt"]),
+            (["--index-url", "-r", "a.txt"], []),
+            (["--root", "-c", "a.txt"], []),
+            (["--target=-Ur", "-r", "a.txt"], ["a.txt"]),
+            (["--root-user-action", "ignore", "-r", "a.txt"], ["a.txt"]),
+        )
+        # The fixture contains len(cases) argument lists.
+        for words, expected in cases:
+            with self.subTest(words=words):
+                self.assertEqual(list(scan.pip_lock_arguments(words)), expected)
+        # The fixture contains one unlisted, one ambiguous and one overlong long option; pip refuses all three.
+        for word in ("--no-such-option", "--no", "--target-dir"):
+            with self.subTest(word=word), self.assertRaises(ValueError):
+                list(scan.pip_lock_arguments([word, "a.txt"]))
+        decoy = "--requirement=/tmp/requirements.txt"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            # The fixture holds a long and a short value option whose value is a lock cluster.
+            for command in (f"pip install --target -Ur {decoy}\n", f"pip install -t -Ur {decoy}\n"):
+                (root / "install.sh").write_text(command, encoding="utf-8")
+                output = io.StringIO()
+                with self.subTest(command=command), contextlib.redirect_stdout(output):
+                    self.assertFalse(scan.consumer_locks_ok(root, {"install.sh", decoy}, {decoy}))
+                    self.assertIn("pip lock '/tmp/requirements.txt'", output.getvalue())
+
     def test_replaced_or_substituted_print_commands_name_pip_install(self) -> None:
         """A redefined echo, a checkout executable and a backtick substitution run pip, so they fail like pip."""
         plain = "pip install -r example.txt\n"

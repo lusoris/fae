@@ -47,6 +47,22 @@ PIP_GLOBAL_FLAGS = frozenset({
 # pip prints and exits before any subcommand runs: parse_command exits on -V/--version,
 # and -h/--help is an optparse help action.
 PIP_TERMINAL_OPTIONS = frozenset({"-V", "--version", "-h", "--help"})
+# pip install's long options other than the lock options, from pip 26.3's install parser (`commands/install.py`,
+# `cli/cmdoptions.py`), aliases and the general options pip also accepts after the subcommand included.
+PIP_INSTALL_LONG_VALUES = PIP_GLOBAL_VALUES | {
+    "--build-constraint", "--editable", "--target", "--platform", "--python-version", "--implementation", "--abi",
+    "--root", "--prefix", "--src", "--source", "--source-dir", "--source-directory", "--upgrade-strategy",
+    "--config-settings", "--progress-bar", "--root-user-action", "--report", "--group", "--all-releases",
+    "--only-final", "--no-binary", "--only-binary", "--index-url", "--pypi-url", "--extra-index-url",
+    "--refresh-package", "--find-links", "--uploaded-prior-to", "--log-file", "--local-log", "--default-timeout",
+}
+PIP_INSTALL_LONG_FLAGS = PIP_GLOBAL_FLAGS | {
+    "--no-deps", "--no-dependencies", "--only-deps", "--only-dependencies", "--dry-run", "--user", "--no-user",
+    "--upgrade", "--force-reinstall", "--ignore-installed", "--ignore-requires-python", "--no-build-isolation",
+    "--use-pep517", "--check-build-dependencies", "--break-system-packages", "--compile", "--no-compile",
+    "--no-warn-script-location", "--no-warn-conflicts", "--require-hashes", "--no-require-hashes", "--no-clean",
+    "--pre", "--prefer-binary", "--no-index", "--help", "--require-venv", "--no-python-version-warning",
+}
 TRIVY_ERROR_LOG = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?"
     r"(?:[Zz]|[+-][0-9]{2}:[0-9]{2})\t(?:ERROR|FATAL)\t.+"
@@ -101,6 +117,23 @@ def lock_faults(tracked: set[str], pip_targets: set[str]) -> list[str]:
     return faults
 
 
+def long_value_option(word: str) -> bool:
+    """Resolve one long option other than a lock option as optparse does; True when the next word is its value.
+
+    An exact name wins, else the one listed name it is a prefix of. An unlisted or ambiguous name raises,
+    as pip refuses it; an option with an `=` value takes no further word.
+    """
+    name, equals, _ = word.partition("=")
+    if name == "--":
+        return False
+    options = PIP_INSTALL_LONG_VALUES | PIP_INSTALL_LONG_FLAGS
+    # The table holds len(options) option names.
+    matches = [name] if name in options else [option for option in options if option.startswith(name)]
+    if len(matches) != 1:
+        raise ValueError(f"unsupported pip install option {word!r}")
+    return matches[0] in PIP_INSTALL_LONG_VALUES and not equals
+
+
 def long_lock_option(word: str) -> tuple[str | None, bool]:
     """Read one pip install long option as optparse does: (its `=` lock path or None, next word is a lock path).
 
@@ -122,8 +155,9 @@ def short_cluster_lock(word: str) -> tuple[str | None, bool]:
     """Read one pip install short option cluster as optparse does: (attached lock path or None, next word is one).
 
     Letters in `PIP_INSTALL_SHORT_FLAGS` take no value. The first letter in `PIP_INSTALL_SHORT_VALUES` takes the
-    rest of the word, or the next word when nothing follows; only `r` and `c` name a lock. An attached path
-    keeps a leading `=`, as optparse keeps it (`-c=x` reads the file `=x`). Any other letter raises.
+    rest of the word, or the next word when nothing follows; only `r` and `c` name a lock, and
+    `short_cluster_value` reports the next word taken by any other letter. An attached path keeps a leading `=`,
+    as optparse keeps it (`-c=x` reads the file `=x`). Any other letter raises.
     """
     # The cluster holds len(word) - 1 option letters.
     for index, letter in enumerate(word[1:], start=2):
@@ -138,28 +172,38 @@ def short_cluster_lock(word: str) -> tuple[str | None, bool]:
     return None, False
 
 
+def short_cluster_value(word: str) -> bool:
+    """True when a short option cluster ends in a value letter other than `r` or `c`, which takes the next word."""
+    letters = word[1:].lstrip("".join(PIP_INSTALL_SHORT_FLAGS))
+    return letters[:1] in PIP_INSTALL_SHORT_VALUES - {"r", "c"} and len(letters) == 1
+
+
 def pip_lock_arguments(arguments: list[str]) -> Iterator[str]:
     """Yield the lock paths pip install reads from its argument words, parsed as optparse parses them.
 
     `long_lock_option` reads `--requirement`, `--constraint` and their prefixes, which take the next word or
     an `=` value; `short_cluster_lock` reads short clusters such as `-Ur` or `-qrlock.txt` and raises on a
-    letter outside pip's install options. The separate value of any other option is read as an ordinary
-    word, which can add a lock path but never hide one. A lock option with no word after it yields "".
+    letter outside pip's install options. The separate value of every other value option is skipped, as
+    optparse skips it (`long_value_option`, `short_cluster_value`), so a value such as `-Ur` is never read as
+    an option; an unlisted or ambiguous long option raises. A lock option with no word after it yields "".
     """
-    takes_path = False
+    takes_path = takes_value = False
     # Each invocation supplies at most len(arguments) argument words.
     for word in arguments:
-        if takes_path:
-            yield word
-            takes_path = False
+        if takes_path or takes_value:
+            if takes_path:
+                yield word
+            takes_path = takes_value = False
             continue
         if word and not word.strip(tree.SHELL_OPERATORS):
             break
         attached = None
         if word.startswith("--"):
             attached, takes_path = long_lock_option(word)
+            takes_value = attached is None and not takes_path and long_value_option(word)
         elif word.startswith("-") and len(word) > 1:
             attached, takes_path = short_cluster_lock(word)
+            takes_value = short_cluster_value(word)
         if attached is not None:
             yield attached
     if takes_path:
