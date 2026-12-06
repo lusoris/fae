@@ -18,9 +18,11 @@ import unittest
 from typing import Callable, NoReturn
 from unittest import mock
 
+import scope_helpers
 import tool_loader
 
 scan = tool_loader.load_tool("tools/semgrep_scan/scan.py")
+IMPORT_SETTINGS = tuple(sorted(scan.tree.PYTHON_IMPORT_SETTINGS))
 # The comprehension visits at most len(os.environ) inherited variables.
 FIXTURE_ENV = {
     key: value for key, value in os.environ.items()
@@ -194,13 +196,22 @@ class SemgrepScopeTests(unittest.TestCase):
     """Check live exceptions and exercise malformed, stale and boundary cases."""
 
     def setUp(self) -> None:
-        """Remove inherited Python import settings for this test and restore the environment afterward."""
-        environment = mock.patch.dict(os.environ)
-        environment.start()
-        self.addCleanup(environment.stop)
-        # The shared set contains three Python import settings.
-        for name in scan.tree.PYTHON_IMPORT_SETTINGS:
-            os.environ.pop(name, None)
+        """Remove inherited Python import settings via scope_helpers.clear_import_settings."""
+        scope_helpers.clear_import_settings(self, IMPORT_SETTINGS)
+
+    def test_setup_clears_every_import_setting_and_cleanup_restores_them(self) -> None:
+        """Every setting in IMPORT_SETTINGS is removed for the case, restored on cleanup, and bounded."""
+        planted = {name: f"planted-{name}" for name in IMPORT_SETTINGS}
+        with mock.patch.dict(os.environ, {**planted, "FAE_KEEP_VAR": "kept"}):
+            probe = unittest.FunctionTestCase(lambda: None)
+            scope_helpers.clear_import_settings(probe, IMPORT_SETTINGS)
+            self.assertEqual(set(IMPORT_SETTINGS) & set(os.environ), set())
+            self.assertEqual(os.environ["FAE_KEEP_VAR"], "kept")
+            probe.doCleanups()
+            self.assertEqual({name: os.environ[name] for name in IMPORT_SETTINGS}, planted)
+        over_limit = tuple(f"V_{idx}" for idx in range(scope_helpers.MAX_SETTINGS + 1))
+        with self.assertRaises(ValueError):
+            scope_helpers.clear_import_settings(unittest.FunctionTestCase(lambda: None), over_limit)
 
     def test_repository_exceptions_have_valid_scope(self) -> None:
         """Every configured exception names one tracked file and is currently valid."""
@@ -974,6 +985,16 @@ class SemgrepScopeTests(unittest.TestCase):
             with mock.patch.object(scan, "REVIEWED_SUFFIXLESS_TEXT", ("Makefile",)):
                 self.assertEqual(scan.suffixless_targets(root, {"Makefile", "check"}), ["check"])
 
+    def run_failing_checkout_scan(self, rules_dir: pathlib.Path, root: pathlib.Path) -> str:
+        """Run scan_checkout in root with isolated Git env and no suffixless exemptions, asserting exit 1."""
+        output = io.StringIO()
+        with mock.patch.object(scan.tree, "git_environment", return_value=FIXTURE_ENV), mock.patch.object(
+            scan, "REVIEWED_SUFFIXLESS_TEXT", (),
+        ):
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(scan.scan_checkout(rules_dir, [], [], cwd=root), 1)
+        return output.getvalue()
+
     def test_live_checkout_scans_suffixless_python(self) -> None:
         """Find the pinned Python rule with or without an executable Python shebang."""
         _, rules_dir = self.live_semgrep()
@@ -989,15 +1010,10 @@ class SemgrepScopeTests(unittest.TestCase):
                     if shebang:
                         source.chmod(0o755)
                 stage_fixture(root, list(paths))
-                output = io.StringIO()
-                with mock.patch.object(scan.tree, "git_environment", return_value=FIXTURE_ENV), mock.patch.object(
-                    scan, "REVIEWED_SUFFIXLESS_TEXT", (),
-                ):
-                    with contextlib.redirect_stdout(output):
-                        self.assertEqual(scan.scan_checkout(rules_dir, [], [], cwd=root), 1)
+                captured = self.run_failing_checkout_scan(rules_dir, root)
                 # Each case contains at most two fixture files.
                 for path in paths:
-                    self.assertIn(f"::error::{path!r}: suffixless Python finding eval-detected", output.getvalue())
+                    self.assertIn(f"::error::{path!r}: suffixless Python finding eval-detected", captured)
 
     def test_live_checkout_rejects_unreviewed_suffixless_text(self) -> None:
         """The forced Python pass names an unreviewed suffixless file with invalid syntax."""
@@ -1007,16 +1023,11 @@ class SemgrepScopeTests(unittest.TestCase):
             path = "NOTES"
             (root / path).write_text("This is an unreviewed text file.\n", encoding="utf-8")
             stage_fixture(root, [path])
-            output = io.StringIO()
-            with mock.patch.object(scan.tree, "git_environment", return_value=FIXTURE_ENV), mock.patch.object(
-                scan, "REVIEWED_SUFFIXLESS_TEXT", (),
-            ):
-                with contextlib.redirect_stdout(output):
-                    self.assertEqual(scan.scan_checkout(rules_dir, [], [], cwd=root), 1)
+            captured = self.run_failing_checkout_scan(rules_dir, root)
             self.assertIn(
                 "::error::Suffixless path 'NOTES' failed the forced Python scan. "
                 "Use a file suffix or add a reviewed entry in REVIEWED_SUFFIXLESS_TEXT.",
-                output.getvalue().splitlines(),
+                captured.splitlines(),
             )
 
     def test_live_checkout_accepts_edited_reviewed_suffixless_text(self) -> None:
@@ -1097,13 +1108,8 @@ class SemgrepScopeTests(unittest.TestCase):
             stage_fixture(root, ["vendor/v.py"])
             command = [*scan.base_argv(semgrep, rules_dir), "--json"]
             self.assertEqual(self.run_semgrep(command, root), [])
-            output = io.StringIO()
-            with mock.patch.object(scan.tree, "git_environment", return_value=FIXTURE_ENV), mock.patch.object(
-                scan, "REVIEWED_SUFFIXLESS_TEXT", (),
-            ):
-                with contextlib.redirect_stdout(output):
-                    self.assertEqual(scan.scan_checkout(rules_dir, [], [], cwd=root), 1)
-            self.assertIn("::error::Semgrep did not scan tracked path 'vendor/v.py'", output.getvalue())
+            captured = self.run_failing_checkout_scan(rules_dir, root)
+            self.assertIn("::error::Semgrep did not scan tracked path 'vendor/v.py'", captured)
 
     def test_rules_still_flag_each_excluded_file(self) -> None:
         """Run the pinned configs on the exceptions and require exactly their documented rule IDs."""
