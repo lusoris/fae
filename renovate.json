@@ -44,5 +44,14 @@
       ],
       "packageNameTemplate": "https://github.com/cordanaLLM/praetor"
     }
-  ]
+  ],
+  "pip-compile": {
+    "managerFilePatterns": [
+      "/^\\.config/semgrep/requirements\\.txt$/",
+      "/^requirements-test\\.txt$/"
+    ]
+  },
+  "pip_requirements": {
+    "enabled": false
+  }
 }
