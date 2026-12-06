@@ -1406,7 +1406,8 @@ def secrets_workflow_faults(text: str, branches: list[str]) -> list[str]:
     if len(lines) > MAX_LINES:
         return [f"secrets.yml: {len(lines)} lines exceed bound of {MAX_LINES}"]
     faults = trigger_faults(text, branches, "secrets.yml")
-    faults += group_faults(text, "secrets.yml", GROUP_KEYS + (EVENT_NAME_KEY, DRAFT_KEY))
+    # GROUP_KEYS already names the draft state (DRAFT_KEY); only the event name is extra here.
+    faults += group_faults(text, "secrets.yml", GROUP_KEYS + (EVENT_NAME_KEY,))
     pins, pin_count = pin_faults(text, ".github/workflows/secrets.yml")
     faults.extend(pins)
     if pin_count < 1:

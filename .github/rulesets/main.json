@@ -61,6 +61,12 @@
           },
           {
             "context": "Secret scan"
+          },
+          {
+            "context": "Semgrep scan"
+          },
+          {
+            "context": "Trivy scan"
           }
         ],
         "strict_required_status_checks_policy": true
