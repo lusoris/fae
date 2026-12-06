@@ -33,6 +33,7 @@ overrides:
     # Declared 2026-11-30: one maintainer account, no review bot with approval rights.
     # Restore independent review when a second reviewer exists.
     review_mode: single_maintainer
+    status_checks_app: github-actions
 exceptions:
   - rule: HISS-11
     path: .github/workflows/release.yml
