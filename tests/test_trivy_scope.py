@@ -14,9 +14,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import scope_helpers
 import tool_loader
 
 scan = tool_loader.load_tool("tools/trivy_scan/scan.py")
+IMPORT_SETTINGS = tuple(sorted(scan.tree.PYTHON_IMPORT_SETTINGS))
 ROOT = Path(__file__).resolve().parent.parent
 # The comprehension visits len(os.environ) inherited variables.
 FIXTURE_ENV = {
@@ -33,7 +35,26 @@ TOKEN_PATHS = (
 BINARY = bytes(range(32))
 
 VERSION_LINE = 'env -i PATH=/usr/bin:/bin HOME="$HOME" "${bin_dir}/trivy" --version'
+BIN_DIR_LINE = 'bin_dir="$(tail -n 1 "${GITHUB_PATH}")"'
 INSTALL_STEP = "Install Trivy v0.76.2"
+INSTALL_STEP_TEXT = (
+    "      - name: Install Trivy v0.76.2\n"
+    "        if: github.event.pull_request.draft != true\n"
+    "        shell: bash\n"
+    "        env:\n"
+    "          ARCHIVE_SHA256: >-\n"
+    "            bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf\n"
+    "        run: |\n"
+    "          set -euo pipefail\n"
+    "          bash tools/release_install/install.sh \\\n"
+    "            trivy \\\n"
+    "            https://github.com/aquasecurity/trivy/releases/download/v0.76.2 \\\n"
+    "            trivy_0.76.2_Linux-64bit.tar.gz \\\n"
+    "            trivy_0.76.2_checksums.txt \\\n"
+    '            "${ARCHIVE_SHA256}"\n'
+    f"          {BIN_DIR_LINE}\n"
+    f"          {VERSION_LINE}\n"
+)
 
 
 def indent_of(line: str) -> int:
@@ -41,14 +62,8 @@ def indent_of(line: str) -> int:
     return len(line) - len(line.lstrip(" "))
 
 
-def run_lines(workflow: str, step_name: str) -> list[str]:
-    """Return the stripped, non-empty, non-comment lines of one step's `run: |` block scalar.
-
-    The step is the one `- name: <step_name>` line; its `run: |` key must appear before the next
-    non-empty line at or above the step's indent. The block is the lines indented at least as deep as
-    its first non-empty line, which must be deeper than the key. A missing step or key raises
-    AssertionError.
-    """
+def step_block(workflow: str, step_name: str) -> str:
+    """Return the physical lines of one named workflow step, trailing blank lines stripped."""
     lines = workflow.split("\n")
     # The workflow supplies len(lines) physical lines.
     starts = [number for number, line in enumerate(lines) if line.strip() == f"- name: {step_name}"]
@@ -56,15 +71,24 @@ def run_lines(workflow: str, step_name: str) -> list[str]:
         raise AssertionError("expected exactly one workflow step with the requested name")
     start = starts[0]
     step_indent = indent_of(lines[start])
-    key = None
-    # The step search ends at the last of the len(lines) lines.
-    for number in range(start + 1, len(lines)):
-        line = lines[number]
-        if line.strip() and indent_of(line) <= step_indent:
+    stop = len(lines)
+    # The step ends at the next non-empty line at or above step_indent.
+    for number in range(start + 1, len(lines)):  # bound: len(lines) workflow lines
+        if lines[number].strip() and indent_of(lines[number]) <= step_indent:
+            stop = number
             break
-        if line.strip() == "run: |":
-            key = number
-            break
+    return "\n".join(lines[start:stop]).rstrip("\n") + "\n"
+
+
+def run_lines(workflow: str, step_name: str) -> list[str]:
+    """Return the stripped, non-empty, non-comment lines of one step's `run: |` block scalar.
+
+    The step is resolved by step_block; its `run: |` key must appear inside that step, and the block is
+    the lines indented at least as deep as its first non-empty line, which must be deeper than the key.
+    A missing step or key raises AssertionError.
+    """
+    lines = step_block(workflow, step_name).rstrip("\n").split("\n")
+    key = next((idx for idx, line in enumerate(lines[1:], start=1) if line.strip() == "run: |"), None)
     if key is None:
         raise AssertionError("expected a run block scalar in the requested workflow step")
     key_indent = indent_of(lines[key])
@@ -87,13 +111,18 @@ class TrivyScopeTests(unittest.TestCase):
     """Check coverage decisions and refusal of conflicting scanner options."""
 
     def setUp(self) -> None:
-        """Remove inherited Python import settings for this test and restore the environment afterward."""
-        environment = mock.patch.dict(os.environ)
-        environment.start()
-        self.addCleanup(environment.stop)
-        # The shared set contains three Python import settings.
-        for name in scan.tree.PYTHON_IMPORT_SETTINGS:
-            os.environ.pop(name, None)
+        """Remove inherited Python import settings via scope_helpers.clear_import_settings."""
+        scope_helpers.clear_import_settings(self, IMPORT_SETTINGS)
+
+    def test_setup_removes_inherited_import_settings(self) -> None:
+        """TrivyScopeTests.setUp clears every inherited Python import variable."""
+        with mock.patch.dict(os.environ, dict.fromkeys(IMPORT_SETTINGS, "inherited")):
+            case = TrivyScopeTests("test_pip_lock_coverage")
+            case.setUp()
+            try:
+                self.assertTrue(set(IMPORT_SETTINGS).isdisjoint(os.environ))
+            finally:
+                case.doCleanups()
 
     def test_secret_coverage_requires_ten_bytes(self):
         covered = "scanned.txt"
@@ -473,13 +502,16 @@ class TrivyScopeTests(unittest.TestCase):
                 )
 
     def check_install_version(self, workflow: str) -> None:
-        """Require the exact version command as its own install line, before the line that extends the path."""
+        """Pin the exact Trivy install step block and require bin_dir lookup before the isolated version check.
+
+        Archive download, sha256sum verification, extraction and GITHUB_PATH publication moved to
+        tools/release_install/install.sh and are tested in tests/test_release_install.py.
+        """
         install = run_lines(workflow, INSTALL_STEP)
         self.assertIn(VERSION_LINE, install)
-        append = '>> "${GITHUB_PATH}"'
-        publish = [number for number, line in enumerate(install) if "${bin_dir}" in line and line.endswith(append)]
-        self.assertEqual(len(publish), 1)
-        self.assertLess(install.index(VERSION_LINE), publish[0])
+        self.assertIn(BIN_DIR_LINE, install)
+        self.assertLess(install.index(BIN_DIR_LINE), install.index(VERSION_LINE))
+        self.assertEqual(step_block(workflow, INSTALL_STEP), INSTALL_STEP_TEXT)
 
     def test_workflow_uses_allow_list_and_fixture_isolation(self) -> None:
         """The install check and same-process fixture scan use their respective isolated environments."""
@@ -492,7 +524,7 @@ class TrivyScopeTests(unittest.TestCase):
         self.assertIn('raise SystemExit(scan["main"](git_env=env))', planted)
 
     def test_run_lines_counts_only_command_lines_of_one_block(self) -> None:
-        """Comments, trailing comments, a missing key and a shallower line do not pass as the version line."""
+        """Comments, trailing comments, a missing key, reordered lines and step edits fail check_install_version."""
         workflow = (ROOT / ".github/workflows/trivy.yml").read_text(encoding="utf-8")
         self.assertEqual(run_lines(workflow, INSTALL_STEP).count(VERSION_LINE), 1)
         indent = " " * 10
@@ -504,20 +536,19 @@ class TrivyScopeTests(unittest.TestCase):
         self.assertNotIn(VERSION_LINE, run_lines(trailing, INSTALL_STEP))
         self.assertIn(f"true  # {VERSION_LINE}", run_lines(trailing, INSTALL_STEP))
         self.check_install_version(workflow)
-        # The two altered workflows each lack the exact version line.
-        for altered in (commented, trailing):
+        bin_line = f"{indent}{BIN_DIR_LINE}\n"
+        reordered = workflow.replace(
+            f"{bin_line}{indent}{VERSION_LINE}\n", f"{indent}{VERSION_LINE}\n{bin_line}",
+        )
+        wrong_archive = workflow.replace("trivy_0.76.2_Linux-64bit.tar.gz", "other_archive.tar.gz", 1)
+        # Each altered workflow violates the pinned step or isolated version command.
+        for altered in (commented, trailing, reordered, wrong_archive):  # bound: four altered workflows
+            self.assertNotEqual(altered, workflow)
             with self.assertRaises(AssertionError):
                 self.check_install_version(altered)
-        publish_line = f"{indent}printf '%s\\n' \"${{bin_dir}}\" >> \"${{GITHUB_PATH}}\"\n"
-        reordered = workflow.replace(
-            f"{indent}{VERSION_LINE}\n{publish_line}", f"{publish_line}{indent}{VERSION_LINE}\n",
-        )
-        self.assertNotEqual(reordered, workflow)
-        with self.assertRaises(AssertionError):
-            self.check_install_version(reordered)
         keyless = workflow.replace(
-            "        run: |\n          set -euo pipefail\n          archive=",
-            "        run: true\n          archive=",
+            "        run: |\n          set -euo pipefail\n",
+            "        run: true\n",
             1,
         )
         self.assertNotEqual(keyless, workflow)
@@ -725,13 +756,8 @@ class TrivyLiveTests(unittest.TestCase):
     """Compare the protected secret scan with Trivy's defaults on planted inputs."""
 
     def setUp(self) -> None:
-        """Remove inherited Python import settings and create the live fixture checkout and cache."""
-        environment = mock.patch.dict(os.environ)
-        environment.start()
-        self.addCleanup(environment.stop)
-        # The shared set contains three Python import settings.
-        for name in scan.tree.PYTHON_IMPORT_SETTINGS:
-            os.environ.pop(name, None)
+        """Clear inherited Python import settings via scope_helpers and create the live fixture checkout and cache."""
+        scope_helpers.clear_import_settings(self, IMPORT_SETTINGS)
         if shutil.which("trivy") is None:
             message = "Trivy v0.76.2 is required on PATH for the live scope cases"
             if os.environ.get("FAE_REQUIRE_TRIVY") == "1":

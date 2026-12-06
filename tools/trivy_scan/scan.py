@@ -13,17 +13,22 @@ parsing and the scope of other package analyzers are outside these checks.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 import posixpath
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 from collections.abc import Iterator, Mapping
 from pathlib import Path, PurePosixPath
-from types import ModuleType
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+try:
+    from checkout_scope import tree
+finally:
+    sys.path.pop(0)
 
 DISABLED_ALLOW_RULES = (
     "dist-info", "tests", "examples", "vendor", "usr-dirs", "locale-dir", "markdown",
@@ -76,20 +81,6 @@ MIN_SECRET_BYTES = 10
 MAX_FAULT_LINES = 50
 TRIVY_TIMEOUT = 120
 Finding = tuple[str, str, str, str]
-
-
-def load_tree() -> ModuleType:
-    """Load the shared reader from its fixed path while Python runs in isolated mode."""
-    path = Path(__file__).resolve().parents[1] / "checkout_scope" / "tree.py"
-    spec = importlib.util.spec_from_file_location("checkout_scope_tree", path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"Cannot load the checkout reader: {path}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-tree = load_tree()
 
 
 def coverage_faults(
