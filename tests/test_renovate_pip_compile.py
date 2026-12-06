@@ -5,48 +5,67 @@ r"""Allow-list checks for Renovate's pip-compile manager configuration and pip l
 Mirrors the Renovate 45.16.1 pip-compile extractor (`common.ts`, `extract.ts`) and
 the repository's lock conventions:
 - `renovate.json` sets `pip_requirements` to a mapping with `enabled` strictly `False`
-  and sets `pip-compile.managerFilePatterns` to `/<regex>/` strings matching
-  `.config/semgrep/requirements.txt` and `requirements-test.txt` and no other tracked
-  path. Tracked paths containing CR or LF are ignored during pattern matching so Python
-  `$` matches end-of-string like JavaScript `RegExp` without `m`.
-- Each matched expected lock starts with leading `#` comment lines and a four-space
-  `#    uv pip compile ...` header matched by Renovate's header regex, uses only this
-  repository's uv option allow-list (`--generate-hashes`, `--universal`,
+  and sets `pip-compile.managerFilePatterns` (at most `MAX_PATTERNS` entries) to
+  `/<regex>/` strings matching `.config/semgrep/requirements.txt` and
+  `requirements-test.txt` and no other tracked path (at most `MAX_TRACKED_FILES`
+  paths). Tracked paths containing CR or LF are ignored during pattern matching so
+  Python `$` matches end-of-string like JavaScript `RegExp` without `m`.
+- Each matched expected lock has regular-file Git index mode (`100644` or `100755`),
+  starts with leading `#` comment lines and a four-space `#    uv pip compile ...`
+  header matched by Renovate's header regex (at most `MAX_HEADER_ARGS` words), uses
+  only this repository's uv option allow-list (`--generate-hashes`, `--universal`,
   `--python-version=`, `--exclude-newer=`, `--override=`, `--output-file=`) with `=`
   on every value-taking option and no duplicates, sets `--output-file=` to the lock's
-  own path and `--exclude-newer=P3D`, names an existing tracked regular file when
-  `--override=` is given, carries no `-` stdin token, and names at least one existing
-  tracked regular `.in` file as a positional argument (header words split on ASCII
-  whitespace).
-- Every `.in` file contains at least one exact `name==version` pin and no unpinned
-  directives; every lock contains only comment, blank, four-space `--hash=sha256:...`
-  and unindented `name==version` lines; and every `.in` pin (under PEP 503 name
-  normalization) matches every version recorded for that package in its lock.
-- All file reads go through `test_renovate_preset.read_config` (10 s deadline, 1 MiB
-  cap); the only subprocess call is `git ls-files -z` with an explicit timeout.
+  own path and `--exclude-newer=P3D`, names a readable regular-mode (`100644` or
+  `100755`) tracked path when `--override=` is given, carries no `-` stdin token, and
+  names at least one readable regular-mode tracked `.in` file as a positional argument
+  (header words split on ASCII whitespace).
+- Every `.in` file (at most `MAX_LOCK_LINES` lines) contains at least one exact
+  `name==version` pin and no unpinned directives; every lock (at most `MAX_LOCK_LINES`
+  lines) contains only comment, blank, four-space comment or `--hash=sha256:...`, and
+  unindented `name==version` lines; and when lock lines have no format faults, every
+  `.in` pin (under PEP 503 name normalization) matches every version recorded for that
+  package in its lock.
+- Validation reads `renovate.json`, each matched lock, any `--override=` file, and each
+  `.in` source through one `read_text(rel_path)` seam, defaulting to `read_live`, which
+  calls `test_renovate_preset.read_config(ROOT / rel_path)` (10 s deadline, 1 MiB cap) for
+  the live tree and turning reader `OSError`, `UnicodeDecodeError`, `ValueError`, or
+  `TimeoutError` into `<path>: <error>` faults. Live index enumeration runs
+  `git ls-files -s -z` with an explicit timeout, `MAX_LS_FILES_BYTES` byte cap, and
+  `MAX_TRACKED_FILES` entry cap to map stage-0 paths to index modes without filesystem
+  stat calls; synthetic test fixtures hold file text and index modes in memory with no
+  disk reads or writes.
 """
 
 from __future__ import annotations
 
-import contextlib
 import dataclasses
+import errno
 import json
 import pathlib
 import re
 import subprocess
-import tempfile
 import unittest
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Mapping, Sequence
 
 try:
     from test_renovate_preset import read_config
 except ModuleNotFoundError:  # pragma: no cover
     from tests.test_renovate_preset import read_config  # type: ignore[no-redef]
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+# Path.absolute avoids the unbounded filesystem symlink walk of resolve (HISS-02);
+# for an already-absolute __file__ it returns self without touching the filesystem.
+ROOT = pathlib.Path(__file__).absolute().parent.parent
 EXPECTED_LOCKS: tuple[str, str] = (
     ".config/semgrep/requirements.txt",
     "requirements-test.txt",
+)
+REGULAR_FILE_MODES: frozenset[str] = frozenset({"100644", "100755"})
+READ_ERRORS: tuple[type[Exception], ...] = (
+    OSError,
+    UnicodeDecodeError,
+    ValueError,
+    TimeoutError,
 )
 UV_FLAGS: frozenset[str] = frozenset({"--generate-hashes", "--universal"})
 UV_VALUE_OPTIONS: frozenset[str] = frozenset(
@@ -62,6 +81,7 @@ PIN_RE = re.compile(PKG_SPEC)
 LOCK_PIN_RE = re.compile(rf"{PKG_SPEC}(?:\s*;[^\\#]*)?(?:\s*\\)?")
 INDENTED_LOCK_RE = re.compile(r" {4}(?:#.*|--hash=sha256:[0-9a-f]{64}(?: \\)?)")
 NORM_SEP_RE = re.compile(r"[-_.]+")
+STAGE_PREFIX_RE = re.compile(r"(?P<mode>[0-7]{6}) [0-9a-f]{40}(?:[0-9a-f]{24})? (?P<stage>[0-3])")
 
 GIT_TIMEOUT_S = 10.0
 MAX_LS_FILES_BYTES = 4 * 1024 * 1024
@@ -122,32 +142,57 @@ def is_repo_rel_path(path: str) -> bool:
     return pure.as_posix() == path and ".." not in pure.parts
 
 
-def is_tracked_regular_file(root: pathlib.Path, rel_path: str, tracked: frozenset[str]) -> bool:
-    """Return True when rel_path is normalized, in tracked, and a non-symlink regular file."""
-    if not is_repo_rel_path(rel_path) or rel_path not in tracked:
-        return False
-    candidate = root / rel_path
-    return not candidate.is_symlink() and candidate.is_file()
+def is_tracked_regular_file(rel_path: str, tracked: Mapping[str, str]) -> bool:
+    """Return True when rel_path is normalized and has mode 100644 or 100755 in tracked."""
+    return is_repo_rel_path(rel_path) and tracked.get(rel_path) in REGULAR_FILE_MODES
 
 
-def tracked_files(root: pathlib.Path = ROOT, timeout_s: float = GIT_TIMEOUT_S) -> list[str]:
-    """Return sorted tracked repository-relative paths from git ls-files -z within timeout_s."""
+def parse_ls_files_stage(raw: bytes) -> dict[str, str]:
+    """Parse NUL-terminated `git ls-files -s -z` output bytes into a {path: mode} map.
+
+    Raises ValueError when raw exceeds MAX_LS_FILES_BYTES, lacks a trailing NUL when
+    non-empty, exceeds MAX_TRACKED_FILES entries, fails UTF-8 decoding, misses the TAB
+    separator or `<mode> <oid> <stage>` header fields, uses a non-zero index stage, or
+    repeats a path.
+    """
+    if len(raw) > MAX_LS_FILES_BYTES:
+        raise ValueError(f"git ls-files output exceeds {MAX_LS_FILES_BYTES} bytes")
+    if not raw:
+        return {}
+    if not raw.endswith(b"\0"):
+        raise ValueError("git ls-files output missing terminating NUL")
+    entries = raw[:-1].split(b"\0", MAX_TRACKED_FILES)
+    if len(entries) > MAX_TRACKED_FILES:
+        raise ValueError(f"tracked file count exceeds {MAX_TRACKED_FILES}")
+    modes: dict[str, str] = {}
+    for raw_entry in entries[:MAX_TRACKED_FILES]:  # bound: MAX_TRACKED_FILES NUL-terminated entries
+        entry = raw_entry.decode("utf-8")
+        prefix, sep, path = entry.partition("\t")
+        header = STAGE_PREFIX_RE.fullmatch(prefix) if sep and path else None
+        if header is None:
+            raise ValueError(f"malformed git ls-files stage record: {raw_entry!r}")
+        if header.group("stage") != "0":
+            raise ValueError(f"unmerged git index entry for {path!r}")
+        if path in modes:
+            raise ValueError(f"duplicate git index path {path!r}")
+        modes[path] = header.group("mode")
+    return modes
+
+
+def tracked_files(root: pathlib.Path = ROOT, timeout_s: float = GIT_TIMEOUT_S) -> dict[str, str]:
+    """Return {path: mode} from `git ls-files -s -z` in root within timeout_s.
+
+    Raises subprocess.SubprocessError or OSError when git fails or times out, and ValueError
+    when parse_ls_files_stage rejects the output.
+    """
     completed = subprocess.run(
-        ["git", "ls-files", "-z"],
+        ["git", "ls-files", "-s", "-z"],
         cwd=root,
         capture_output=True,
         timeout=timeout_s,
         check=True,
     )
-    if len(completed.stdout) > MAX_LS_FILES_BYTES:
-        raise ValueError(f"git ls-files output exceeds {MAX_LS_FILES_BYTES} bytes")
-    parts = completed.stdout.split(b"\0", MAX_TRACKED_FILES + 1)
-    if len(parts) > MAX_TRACKED_FILES + 1 or parts[-1] != b"":
-        raise ValueError(f"tracked file count exceeds {MAX_TRACKED_FILES}")
-    return sorted(
-        raw.decode("utf-8")
-        for raw in parts[:-1]  # bound: MAX_TRACKED_FILES NUL-terminated entries
-    )
+    return parse_ls_files_stage(completed.stdout)
 
 
 def compile_manager_patterns(raw_patterns: object) -> tuple[list[re.Pattern[str]], list[str]]:
@@ -321,9 +366,16 @@ def parse_lock_pins(lock_path: str, text: str) -> tuple[dict[str, set[str]], lis
 
 
 def _check_header_values(
-    root: pathlib.Path, lock_path: str, parsed: HeaderParse, tracked: frozenset[str]
+    lock_path: str,
+    parsed: HeaderParse,
+    tracked: Mapping[str, str],
+    read_text: Callable[[str], str],
 ) -> tuple[list[str], list[str]]:
-    """Validate required header options and source paths; return (valid_sources, faults)."""
+    """Validate header options, readable --override= path, and up to MAX_HEADER_ARGS .in sources.
+
+    Returns (valid_sources, faults), turning read_text READ_ERRORS on --override= into a
+    `<path>: <error>` fault.
+    """
     faults = list(parsed.faults)
     output_file = parsed.options.get("--output-file")
     if output_file != lock_path:
@@ -332,13 +384,19 @@ def _check_header_values(
     if exclude_newer != "P3D":
         faults.append(f"{lock_path}: expected --exclude-newer=P3D, got {exclude_newer!r}")
     override = parsed.options.get("--override")
-    if override is not None and not is_tracked_regular_file(root, override, tracked):
-        faults.append(f"{lock_path}: --override={override!r} is not an existing tracked file")
+    if override is not None:
+        if not is_tracked_regular_file(override, tracked):
+            faults.append(f"{lock_path}: --override={override!r} is not an existing tracked file")
+        else:
+            try:
+                read_text(override)
+            except READ_ERRORS as error:
+                faults.append(f"{override}: {error}")
     if not parsed.sources and not parsed.saw_stdin:
         faults.append(f"{lock_path}: header names no .in source file")
     valid_sources: list[str] = []
     for source in parsed.sources[:MAX_HEADER_ARGS]:  # bound: MAX_HEADER_ARGS positional sources
-        if not source.endswith(".in") or not is_tracked_regular_file(root, source, tracked):
+        if not source.endswith(".in") or not is_tracked_regular_file(source, tracked):
             faults.append(f"{lock_path}: source {source!r} is not an existing tracked .in file")
         else:
             valid_sources.append(source)
@@ -346,14 +404,21 @@ def _check_header_values(
 
 
 def _check_source_pins_in_lock(
-    root: pathlib.Path, lock_path: str, sources: list[str], lock_versions: dict[str, set[str]]
+    lock_path: str,
+    sources: list[str],
+    lock_versions: dict[str, set[str]],
+    read_text: Callable[[str], str],
 ) -> list[str]:
-    """Verify every top-level pin in each source .in file matches its version in lock_versions."""
+    """Read up to MAX_HEADER_ARGS .in sources via read_text and match their pins to lock_versions.
+
+    Records `<source>: <error>` on read_text READ_ERRORS, includes parse_in_pins faults, and
+    checks up to MAX_LOCK_LINES pins per readable source.
+    """
     faults: list[str] = []
     for source in sources[:MAX_HEADER_ARGS]:  # bound: MAX_HEADER_ARGS validated .in sources
         try:
-            source_text = read_config(root / source)
-        except (OSError, UnicodeDecodeError, ValueError, TimeoutError) as error:
+            source_text = read_text(source)
+        except READ_ERRORS as error:
             faults.append(f"{source}: {error}")
             continue
         pins, pin_faults = parse_in_pins(source, source_text)
@@ -370,94 +435,130 @@ def _check_source_pins_in_lock(
     return faults
 
 
-def check_lock(root: pathlib.Path, lock_path: str, tracked: frozenset[str]) -> list[str]:
-    """Validate one lock file's header, options, tracked .in sources and pinned versions."""
-    if not is_tracked_regular_file(root, lock_path, tracked):
+def read_live(rel_path: str) -> str:
+    """Return the text of rel_path under ROOT via read_config (10 s deadline, 1 MiB cap)."""
+    return read_config(ROOT / rel_path)
+
+
+def check_lock(
+    lock_path: str,
+    tracked: Mapping[str, str],
+    read_text: Callable[[str], str] = read_live,
+) -> list[str]:
+    """Validate one lock's index mode, header, options, lock lines and .in pins via read_text.
+
+    Returns one fault early when lock_path lacks regular-file mode in tracked, when
+    read_text raises one of READ_ERRORS for lock_path, or when parse_lock_header fails;
+    skips source-pin matching when lock lines fault.
+    """
+    if not is_tracked_regular_file(lock_path, tracked):
         return [f"{lock_path}: lock is not an existing tracked regular file"]
     try:
-        text = read_config(root / lock_path)
-    except (OSError, UnicodeDecodeError, ValueError, TimeoutError) as error:
+        text = read_text(lock_path)
+    except READ_ERRORS as error:
         return [f"{lock_path}: {error}"]
     parsed = parse_lock_header(lock_path, text)
     if isinstance(parsed, str):
         return [parsed]
-    valid_sources, faults = _check_header_values(root, lock_path, parsed, tracked)
+    valid_sources, faults = _check_header_values(lock_path, parsed, tracked, read_text)
     lock_versions, lock_faults = parse_lock_pins(lock_path, text)
     faults.extend(lock_faults)
     if not lock_faults:
-        faults.extend(_check_source_pins_in_lock(root, lock_path, valid_sources, lock_versions))
+        faults.extend(_check_source_pins_in_lock(lock_path, valid_sources, lock_versions, read_text))
     return faults
 
 
-def validate_repository(root: pathlib.Path = ROOT, tracked: Sequence[str] | None = None) -> list[str]:
-    """Validate renovate.json and every matched expected pip-compile lock under root."""
-    paths = tracked_files(root) if tracked is None else list(tracked[: MAX_TRACKED_FILES + 1])
-    if len(paths) > MAX_TRACKED_FILES:
+def validate_repository(
+    tracked: Mapping[str, str] | None = None,
+    read_text: Callable[[str], str] = read_live,
+) -> list[str]:
+    """Validate renovate.json and matched expected pip-compile locks using tracked and read_text.
+
+    Calls tracked_files(ROOT) when tracked is None (propagating git or parse errors), faults
+    when tracked exceeds MAX_TRACKED_FILES or read_text('renovate.json')/JSON parsing raises
+    READ_ERRORS, and checks each matched expected lock.
+    """
+    modes = tracked_files(ROOT) if tracked is None else tracked
+    if len(modes) > MAX_TRACKED_FILES:
         return [f"renovate.json: tracked file count exceeds {MAX_TRACKED_FILES}"]
     try:
-        config = json.loads(read_config(root / "renovate.json"))
-    except (OSError, UnicodeDecodeError, ValueError, TimeoutError) as error:
+        config = json.loads(read_text("renovate.json"))
+    except READ_ERRORS as error:
         return [f"renovate.json: {error}"]
-    matched_expected, faults = check_renovate_config(config, paths)
-    tracked_set = frozenset(paths)
+    matched_expected, faults = check_renovate_config(config, tuple(modes))
     for lock_path in sorted(matched_expected)[: len(EXPECTED_LOCKS)]:  # bound: two expected locks
-        faults.extend(check_lock(root, lock_path, tracked_set))
+        faults.extend(check_lock(lock_path, modes, read_text))
     return faults
 
 
-@contextlib.contextmanager
-def fixture_tree() -> Iterator[tuple[pathlib.Path, dict[str, object]]]:
-    """Yield (base, renovate_config) for a valid synthetic repository in a temp directory."""
-    with tempfile.TemporaryDirectory() as folder:
-        base = pathlib.Path(folder)
-        (base / ".config" / "semgrep").mkdir(parents=True)
-        (base / ".config" / "reuse").mkdir(parents=True)
-        config: dict[str, object] = {
-            "pip-compile": {
-                "managerFilePatterns": [
-                    r"/^\.config/semgrep/requirements\.txt$/",
-                    r"/^requirements-test\.txt$/",
-                ]
-            },
-            "pip_requirements": {"enabled": False},
-        }
-        (base / "renovate.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
-        (base / ".config" / "semgrep" / "overrides.txt").write_text("mcp==1.30.0\n", encoding="utf-8")
-        (base / ".config" / "semgrep" / "requirements.in").write_text("semgrep==1.188.0\n", encoding="utf-8")
-        (base / SEMGREP_LOCK).write_text(
+def fixture_tree() -> tuple[dict[str, str], dict[str, str], dict[str, object]]:
+    """Return in-memory (files, tracked_modes, renovate_config) for a valid synthetic repository."""
+    config: dict[str, object] = {
+        "pip-compile": {
+            "managerFilePatterns": [
+                r"/^\.config/semgrep/requirements\.txt$/",
+                r"/^requirements-test\.txt$/",
+            ]
+        },
+        "pip_requirements": {"enabled": False},
+    }
+    files: dict[str, str] = {
+        ".config/reuse/requirements.txt": "# praetor-managed\n\nreuse==6.2.0\n",
+        ".config/semgrep/overrides.txt": "mcp==1.30.0\n",
+        ".config/semgrep/requirements.in": "semgrep==1.188.0\n",
+        SEMGREP_LOCK: (
             f"{SEMGREP_HEADER}semgrep==1.188.0 \\\n    --hash=sha256:{SAMPLE_HASH}\n"
-            "    # via -r .config/semgrep/requirements.in\n",
-            encoding="utf-8",
-        )
-        (base / "requirements-test.in").write_text("pyyaml==6.0.4\n", encoding="utf-8")
-        (base / TEST_LOCK).write_text(
+            "    # via -r .config/semgrep/requirements.in\n"
+        ),
+        "CONTRIBUTING.md": "# Contributing\n",
+        "README.md": "# README\n",
+        "renovate.json": json.dumps(config, indent=2) + "\n",
+        "requirements-test.in": "pyyaml==6.0.4\n",
+        TEST_LOCK: (
             f"{TEST_HEADER}pyyaml==6.0.4 \\\n    --hash=sha256:{SAMPLE_HASH}\n"
-            "    # via -r requirements-test.in\n",
-            encoding="utf-8",
-        )
-        (base / ".config" / "reuse" / "requirements.txt").write_text(
-            "# praetor-managed\n\nreuse==6.2.0\n", encoding="utf-8"
-        )
-        yield base, config
+            "    # via -r requirements-test.in\n"
+        ),
+    }
+    tracked = {
+        path: "100644"
+        for path in FIXTURE_TRACKED[:MAX_TRACKED_FILES]  # bound: nine fixture tracked paths
+    }
+    return files, tracked, config
+
+
+def fixture_reader(files: Mapping[str, str]) -> Callable[[str], str]:
+    """Return a read_text callable backed by files that raises FileNotFoundError on absent keys."""
+
+    def _read(rel_path: str) -> str:
+        """Return files[rel_path] or raise FileNotFoundError when rel_path is absent."""
+        if rel_path not in files:
+            raise FileNotFoundError(errno.ENOENT, "No such file or directory", rel_path)
+        return files[rel_path]
+
+    return _read
 
 
 def plant_lock_edit(rel_lock: str, old: str, new: str) -> list[str]:
-    """Replace old with new once in rel_lock of a fresh fixture and return its faults."""
-    with fixture_tree() as (base, _config):
-        target = base / rel_lock
-        updated = read_config(target).replace(old, new, 1)
-        target.write_text(updated, encoding="utf-8")
-        return validate_repository(base, FIXTURE_TRACKED)
+    """Replace old with new once in rel_lock of an in-memory fixture and return its faults.
+
+    Raises KeyError when rel_lock is absent and ValueError when old does not occur in rel_lock.
+    """
+    files, tracked, _config = fixture_tree()
+    original = files[rel_lock]
+    if old not in original:
+        raise ValueError(f"{old!r} not in {rel_lock}")
+    files[rel_lock] = original.replace(old, new, 1)
+    return validate_repository(tracked, fixture_reader(files))
 
 
 def plant_config_edit(mutator: dict[str, object], drop_key: str | None = None) -> list[str]:
-    """Apply mutator or drop_key to renovate.json of a fresh fixture and return its faults."""
-    with fixture_tree() as (base, config):
-        if drop_key is not None:
-            config.pop(drop_key, None)
-        config.update(mutator)
-        (base / "renovate.json").write_text(json.dumps(config, indent=2), encoding="utf-8")
-        return validate_repository(base, FIXTURE_TRACKED)
+    """Apply drop_key and mutator to renovate.json of an in-memory fixture and return its faults."""
+    files, tracked, config = fixture_tree()
+    if drop_key is not None:
+        config.pop(drop_key, None)
+    config.update(mutator)
+    files["renovate.json"] = json.dumps(config, indent=2) + "\n"
+    return validate_repository(tracked, fixture_reader(files))
 
 
 def assert_single_fault(
@@ -470,27 +571,27 @@ def assert_single_fault(
 
 
 class Positive(unittest.TestCase):
-    """Live repository and synthetic fixture pass the allow-list reader."""
+    """Live repository and in-memory synthetic fixture pass the allow-list checks."""
 
     def test_live_repository_passes(self) -> None:
         """renovate.json and both matched pip locks in the live worktree pass without network."""
-        self.assertEqual(validate_repository(ROOT), [])
+        self.assertEqual(validate_repository(), [])
 
     def test_live_expected_locks_pass_directly(self) -> None:
-        """Both expected locks pass header, option, tracked .in source and pin checks directly."""
-        tracked = frozenset(tracked_files(ROOT))
+        """Both expected locks pass index-mode, header, option, .in source and pin checks directly."""
+        tracked = tracked_files(ROOT)
         for lock_path in EXPECTED_LOCKS:  # bound: two expected lock paths
             with self.subTest(lock_path=lock_path):
-                self.assertEqual(check_lock(ROOT, lock_path, tracked), [])
+                self.assertEqual(check_lock(lock_path, tracked), [])
 
     def test_fixture_tree_and_tracked_list_pass(self) -> None:
-        """Synthetic fixture tree passes against FIXTURE_TRACKED."""
-        with fixture_tree() as (base, _config):
-            self.assertEqual(validate_repository(base, FIXTURE_TRACKED), [])
+        """In-memory synthetic fixture passes against its tracked mode map."""
+        files, tracked, _config = fixture_tree()
+        self.assertEqual(validate_repository(tracked, fixture_reader(files)), [])
 
 
 class Negative(unittest.TestCase):
-    """Each planted defect produces one exact fault naming file and reason."""
+    """Each planted defect produces one exact fault naming file and reason, or raises ValueError."""
 
     def test_stdin_dash_source_faults(self) -> None:
         """A '-' stdin source in a lock header produces one fault naming the lock and stdin."""
@@ -510,13 +611,42 @@ class Negative(unittest.TestCase):
                 assert_single_fault(self, faults, TEST_LOCK, f"unsupported option {bad_opt}")
 
     def test_missing_source_file_faults(self) -> None:
-        """A missing or untracked .in source file produces one fault naming lock and source."""
-        with fixture_tree() as (base, _config):
-            (base / "requirements-test.in").unlink()
-            faults = validate_repository(base, FIXTURE_TRACKED)
+        """An untracked .in source or one absent from read_text each produce one fault."""
+        files, tracked, _config = fixture_tree()
+        tracked.pop("requirements-test.in")
+        untracked_faults = validate_repository(tracked, fixture_reader(files))
+        assert_single_fault(
+            self,
+            untracked_faults,
+            TEST_LOCK,
+            "source 'requirements-test.in' is not an existing tracked .in file",
+        )
+        files_missing, tracked_present, _cfg = fixture_tree()
+        files_missing.pop("requirements-test.in")
+        missing_faults = validate_repository(tracked_present, fixture_reader(files_missing))
+        assert_single_fault(self, missing_faults, "requirements-test.in", "No such file or directory")
+
+    def test_symlink_source_mode_faults(self) -> None:
+        """A source .in tracked with symlink mode 120000 produces one fault naming lock and source."""
+        files, tracked, _config = fixture_tree()
+        tracked["requirements-test.in"] = "120000"
+        faults = validate_repository(tracked, fixture_reader(files))
         assert_single_fault(
             self, faults, TEST_LOCK, "source 'requirements-test.in' is not an existing tracked .in file"
         )
+
+    def test_override_missing_from_reader_faults(self) -> None:
+        """A tracked --override= file absent from the reader's files produces one fault."""
+        files, tracked, _config = fixture_tree()
+        del files[".config/semgrep/overrides.txt"]
+        faults = validate_repository(tracked, fixture_reader(files))
+        assert_single_fault(self, faults, ".config/semgrep/overrides.txt", "No such file or directory")
+
+    def test_malformed_ls_files_stage_record_raises(self) -> None:
+        """parse_ls_files_stage raises ValueError on a stage record missing its TAB separator."""
+        no_tab = b"100644 " + b"a" * 40 + b" 0 requirements-test.txt\0"
+        with self.assertRaises(ValueError):
+            parse_ls_files_stage(no_tab)
 
     def test_output_file_mismatch_faults(self) -> None:
         """An --output-file= path different from the lock path produces one fault."""
@@ -566,14 +696,15 @@ class Negative(unittest.TestCase):
             ("PyYAML==6.0.5\n", "pin PyYAML==6.0.5 from requirements-test.in mismatches lock (6.0.4)"),
         )
         for in_text, reason in cases:  # bound: two .in-vs-lock mismatch cases
-            with self.subTest(reason=reason), fixture_tree() as (base, _config):
-                (base / "requirements-test.in").write_text(in_text, encoding="utf-8")
-                faults = validate_repository(base, FIXTURE_TRACKED)
+            with self.subTest(reason=reason):
+                files, tracked, _config = fixture_tree()
+                files["requirements-test.in"] = in_text
+                faults = validate_repository(tracked, fixture_reader(files))
                 assert_single_fault(self, faults, TEST_LOCK, reason)
 
 
 class Boundary(unittest.TestCase):
-    """Leading comment lines, header indentation and scalar bounds follow the allow-list."""
+    """Leading comment lines, header indentation, index modes and scalar bounds follow the allow-list."""
 
     def test_multiple_leading_comment_lines_pass(self) -> None:
         """Multiple '#' comment lines before the four-space command header pass."""
@@ -604,6 +735,33 @@ class Boundary(unittest.TestCase):
         too_many = [r"/^a$/"] * (MAX_PATTERNS + 1)
         _, pattern_faults = compile_manager_patterns(too_many)
         assert_single_fault(self, pattern_faults, "renovate.json", f"more than {MAX_PATTERNS}")
+
+    def test_index_modes_and_stage_parser_boundaries(self) -> None:
+        """Modes 100644/100755 pass; 120000/160000 and '..' fail; stage parser handles empty and bad bytes."""
+        modes = {
+            "normal.txt": "100644",
+            "exec.py": "100755",
+            "link.txt": "120000",
+            "submod": "160000",
+            "../escape.txt": "100644",
+        }
+        self.assertTrue(is_tracked_regular_file("normal.txt", modes))
+        self.assertTrue(is_tracked_regular_file("exec.py", modes))
+        self.assertFalse(is_tracked_regular_file("link.txt", modes))
+        self.assertFalse(is_tracked_regular_file("submod", modes))
+        self.assertFalse(is_tracked_regular_file("../escape.txt", modes))
+        self.assertEqual(parse_ls_files_stage(b""), {})
+        oid = b"b" * 40
+        valid = b"100644 " + oid + b" 0\ta.txt\0" + b"100755 " + oid + b" 0\tb.sh\0"
+        self.assertEqual(parse_ls_files_stage(valid), {"a.txt": "100644", "b.sh": "100755"})
+        bad_records = (
+            b"100644 " + oid + b" 0\ta.txt",
+            b"100644 " + oid + b" 1\ta.txt\0",
+            b"100644 " + oid + b" 0\ta.txt\0" + b"100644 " + oid + b" 0\ta.txt\0",
+        )
+        for bad in bad_records:  # bound: three malformed stage byte streams
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse_ls_files_stage(bad)
 
 
 if __name__ == "__main__":
