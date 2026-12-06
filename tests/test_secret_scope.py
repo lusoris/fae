@@ -11,7 +11,10 @@ sha256 value regexes, plus a MEL category, non-future entry date and non-expired
 verify .github/workflows/secrets.yml runs these checks before scanning git history.
 
 The workflow also runs on pull_request_target, where the checkout without a ref is the trusted default branch and the
-scanned commit sits in scan-target/ as data. The files read as data come from the scan root: FAE_SECRET_SCAN_ROOT when
+scanned commit sits in scan-target/ as data. The scan-target/ checkout sets allow-unsafe-pr-checkout: true so
+actions/checkout checks out fork pull request heads under pull_request_target; workflow_extra_faults refuses
+allow-unsafe-pr-checkout anywhere else (a second occurrence, a value other than true, another step, a run block or a
+comment). The files read as data come from the scan root: FAE_SECRET_SCAN_ROOT when
 set (an absolute directory that is not a symbolic link), else the repository root. Those are .gitleaks.toml (parsed,
 and written to a temporary file that replay tests pass to gitleaks as its configuration) and .standards.yaml. Both are
 read once at import through read_scan_file (a regular file, no symbolic link, at most MAX_SCAN_FILE_BYTES, strict
@@ -71,9 +74,13 @@ from unittest import mock
 from test_required_triggers import (
     GROUP_KEYS,
     RULESET,
+    UNSAFE_CHECKOUT_KEY,
+    UNSAFE_CHECKOUT_LINE,
     group_faults,
     ruleset_targets,
     trigger_faults,
+    with_lines,
+    workflow_steps,
 )
 from test_workflow_pins import MAX_LINES, pin_faults
 
@@ -350,6 +357,16 @@ DATA_WITH = (
     "          path: scan-target",
     "          fetch-depth: 0",
     "          persist-credentials: false",
+    UNSAFE_CHECKOUT_LINE,
+)
+TRUSTED_CHECKOUT_FAULT = "secrets.yml: trusted checkout must set only fetch-depth: 1 and persist-credentials: false"
+DATA_CHECKOUT_FAULT = (
+    "secrets.yml: data checkout must check out the pull request head into scan-target "
+    "with fetch-depth: 0, persist-credentials: false and allow-unsafe-pr-checkout: true"
+)
+UNSAFE_CHECKOUT_FAULT = (
+    "secrets.yml: allow-unsafe-pr-checkout is refused outside one allow-unsafe-pr-checkout: true line "
+    "in the data checkout with: block"
 )
 CHECKOUT_USES = "uses: actions/checkout@"
 CANCEL_LINE = (
@@ -395,6 +412,12 @@ CHECKOUT_PIN_LINES = (
     "        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1",
     "        with:",
 )
+DATA_CHECKOUT_COMMENTS = (
+    "        # Fork heads are checked out into scan-target as data only; no later",
+    "        # step runs a file from scan-target. The job token is contents: read,",
+    "        # persist-credentials is false, and the job reads no secrets. The",
+    "        # trusted checkout keeps the default ref, so the guard leaves it alone.",
+)
 TRUSTED_CHECKOUT_LINES = (
     "      - name: Check out the trusted workflow source",
     STEP_GUARD_LINE,
@@ -404,6 +427,7 @@ TRUSTED_CHECKOUT_LINES = (
 DATA_CHECKOUT_LINES = (
     "      - name: Check out the scanned commit as data",
     STEP_GUARD_LINE,
+    *DATA_CHECKOUT_COMMENTS,
     *CHECKOUT_PIN_LINES,
     *DATA_WITH,
 )
@@ -1024,28 +1048,6 @@ def manifest_fixture_text(digest: str) -> str:
     return '{\n    "' + member + '": "' + digest + '"\n}\n'
 
 
-def workflow_steps(lines: list[str]) -> list[str]:
-    """Return the step blocks under `    steps:` of a single-job workflow.
-
-    A line whose first non-space character is # is a comment at any indentation: it does not end the step list and
-    joins the current step block, so a step key after a comment indented less than six spaces is still in its block
-    (a column-0-only comment rule lost that key and let the exact block check pass)."""
-    if len(lines) > MAX_LINES:
-        raise ValueError(f"workflow line count {len(lines)} exceeds {MAX_LINES}")
-    steps: list[list[str]] = []
-    in_steps = False
-    for line in lines:
-        if line == "    steps:":
-            in_steps = True
-        elif in_steps and line and not line.startswith("      ") and not line.lstrip(" ").startswith("#"):
-            break
-        elif in_steps and line.startswith("      - "):
-            steps.append([line])
-        elif in_steps and steps:
-            steps[-1].append(line)
-    return ["\n".join(step) for step in steps]
-
-
 def step_index(steps: list[str], needle: str) -> int | None:
     """Return the single step index containing needle, or None when absent or duplicated."""
     if len(steps) > MAX_KEYS:
@@ -1059,23 +1061,6 @@ def has_all_markers(text: str, markers: tuple[str, ...]) -> bool:
     return all(marker in text for marker in markers)
 
 
-def with_lines(step: str) -> list[str]:
-    """Return the lines of the `with:` mapping of a step: those indented by ten spaces right after `        with:`."""
-    lines = step.splitlines()
-    if len(lines) > MAX_LINES:
-        raise ValueError(f"workflow step line count {len(lines)} exceeds {MAX_LINES}")
-    found: list[str] = []
-    inside = False
-    for line in lines:
-        if line == "        with:":
-            inside = True
-        elif inside and line.startswith("          "):
-            found.append(line)
-        elif inside:
-            break
-    return found
-
-
 def only_index(indexes: list[int]) -> int | None:
     """Return the one index of indexes, or None when it holds none or several."""
     return indexes[0] if len(indexes) == 1 else None
@@ -1086,7 +1071,7 @@ def checkout_faults(steps: list[str]) -> tuple[list[str], int | None, int | None
 
     Exactly two steps must hold `uses: actions/checkout@`, else one fault and no indexes. The trusted checkout's
     `with:` lines must equal TRUSTED_WITH and the data checkout's must equal DATA_WITH, which holds
-    `path: scan-target`."""
+    `path: scan-target` and `allow-unsafe-pr-checkout: true`."""
     checkouts = [idx for idx, step in enumerate(steps) if CHECKOUT_USES in step]
     if len(checkouts) != 2:
         return ["secrets.yml: the job must hold exactly two checkout steps"], None, None
@@ -1094,12 +1079,9 @@ def checkout_faults(steps: list[str]) -> tuple[list[str], int | None, int | None
     data = only_index([idx for idx in checkouts if "path: scan-target" in steps[idx]])
     faults: list[str] = []
     if trusted is None or with_lines(steps[trusted]) != list(TRUSTED_WITH):
-        faults.append("secrets.yml: trusted checkout must set only fetch-depth: 1 and persist-credentials: false")
+        faults.append(TRUSTED_CHECKOUT_FAULT)
     if data is None or with_lines(steps[data]) != list(DATA_WITH):
-        faults.append(
-            "secrets.yml: data checkout must check out the pull request head into scan-target "
-            "with fetch-depth: 0 and persist-credentials: false"
-        )
+        faults.append(DATA_CHECKOUT_FAULT)
     return faults, trusted, data
 
 
@@ -1329,14 +1311,36 @@ def workflow_shape_faults(lines: list[str]) -> list[str]:
     return faults + job_tail_faults(lines)
 
 
+def unsafe_checkout_allowed(text: str, lines: list[str]) -> bool:
+    """Return True when `allow-unsafe-pr-checkout` is absent or appears once as `true` in the data checkout `with:`.
+
+    Any second occurrence (in another step, a comment or a `run:` block), any value other than `true`, or an
+    occurrence when no unique `path: scan-target` checkout holds `allow-unsafe-pr-checkout: true` returns False."""
+    count = text.count(UNSAFE_CHECKOUT_KEY)
+    if count == 0:
+        return True
+    if count != 1:
+        return False
+    steps = workflow_steps(lines)
+    data = only_index(
+        [  # bound: MAX_LINES steps
+            idx for idx, step in enumerate(steps) if CHECKOUT_USES in step and "path: scan-target" in step
+        ]
+    )
+    return data is not None and with_lines(steps[data]).count(UNSAFE_CHECKOUT_LINE) == 1
+
+
 def workflow_extra_faults(text: str, lines: list[str]) -> list[str]:
-    """Return faults for secrets or the token in an expression, allow-unsafe-pr-checkout, permissions, cancel line."""
+    """Return faults for secrets or token expressions, misplaced allow-unsafe-pr-checkout, permissions or cancel line.
+
+    `allow-unsafe-pr-checkout` is refused whenever it appears more than once or anywhere other than
+    `allow-unsafe-pr-checkout: true` inside the `path: scan-target` data checkout's `with:` block."""
     faults: list[str] = []
     spans = SECRETS_SPAN.findall(text)
     if any("secrets." in span or "secrets[" in span or "github.token" in span for span in spans):
         faults.append("secrets.yml: an expression reads secrets or the token")
-    if "allow-unsafe-pr-checkout" in text:
-        faults.append("secrets.yml: allow-unsafe-pr-checkout is refused")
+    if not unsafe_checkout_allowed(text, lines):
+        faults.append(UNSAFE_CHECKOUT_FAULT)
     if job_permission_lines(lines) != ["      contents: read"]:
         faults.append("secrets.yml: job permissions must be exactly contents: read")
     if CANCEL_LINE not in lines:
@@ -1388,8 +1392,9 @@ def secrets_workflow_faults(text: str, branches: list[str]) -> list[str]:
     in tests/test_release_install.py.
     The first scan step must read the trusted .gitleaks.toml and a second scan step, after the scope step, the scanned
     commit's copy (scan-target/.gitleaks.toml). It also refuses an
-    expression in a run block, secrets or the token in an expression, allow-unsafe-pr-checkout,
-    job permissions other than contents: read and a cancel-in-progress line that omits pull_request_target. Keys
+    expression in a run block, secrets or the token in an expression, allow-unsafe-pr-checkout outside its single true
+    line in the data checkout with: block, job permissions other than contents: read and a cancel-in-progress line that
+    omits pull_request_target. Keys
     outside the exact top-level and job-header allow-lists and a second job are faults (workflow_shape_faults); the
     required-line presence checks stay, so a changed runner or permission also gives the header fault. Every step is
     exact: eight steps, steps 0-4 and 7 equal EXPECTED_STEPS and the scan steps scan_step_block, and no job key may
@@ -2273,14 +2278,12 @@ class SecretsWorkflowTests(unittest.TestCase):
         """Plants in the checkout steps, the scope env, the scan target and the step order give exact fault lists.
 
         A plant in steps 0-4 also differs from its exact block (step block exact), so its step-block fault
-        comes first."""
+        comes first; dropping `path: scan-target` also leaves `allow-unsafe-pr-checkout` outside a `scan-target`
+        checkout."""
         base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
         steps = workflow_steps(base.splitlines())
-        trusted_fault = "secrets.yml: trusted checkout must set only fetch-depth: 1 and persist-credentials: false"
-        data_fault = (
-            "secrets.yml: data checkout must check out the pull request head into scan-target "
-            "with fetch-depth: 0 and persist-credentials: false"
-        )
+        trusted_fault = TRUSTED_CHECKOUT_FAULT
+        data_fault = DATA_CHECKOUT_FAULT
         scope_fault = (
             "secrets.yml: scope step must run test_secret_scope.py with FAE_REQUIRE_GITLEAKS: '1' "
             "and FAE_SECRET_SCAN_ROOT in scan-target"
@@ -2297,7 +2300,7 @@ class SecretsWorkflowTests(unittest.TestCase):
              [step_block_fault(2), data_fault]),
             ("data_without_ref", base.replace(ref_line, ""), [step_block_fault(2), data_fault]),
             ("data_without_path", base.replace("          path: scan-target\n", ""),
-             [step_block_fault(2), trusted_fault, data_fault]),
+             [step_block_fault(2), trusted_fault, data_fault, UNSAFE_CHECKOUT_FAULT]),
             ("third_checkout", base.replace(data_block, data_block + steps[1].replace("trusted workflow source",
                                                                                       "again") + "\n"),
              [STEP_COUNT_FAULT, "secrets.yml: the job must hold exactly two checkout steps"]),
@@ -2510,14 +2513,46 @@ class SecretsWorkflowTests(unittest.TestCase):
             ("token_in_env_value", base.replace(env_line, env_line + "          TOKEN: ${{ github.token }}\n"),
              [step_block_fault(4), "secrets.yml: an expression reads secrets or the token"]),
             ("allow_unsafe_checkout", base.replace(data_tail, data_tail + "          allow-unsafe-pr-checkout: true\n"),
-             [step_block_fault(2), ("secrets.yml: data checkout must check out the pull request head into scan-target "
-               "with fetch-depth: 0 and persist-credentials: false"),
-              "secrets.yml: allow-unsafe-pr-checkout is refused"]),
+             [step_block_fault(2), DATA_CHECKOUT_FAULT, UNSAFE_CHECKOUT_FAULT]),
             ("second_job_permission",
              base.replace("      contents: read\n", "      contents: read\n      pull-requests: write\n"),
              [JOB_HEADER_FAULT, "secrets.yml: job permissions must be exactly contents: read"]),
         ]
         self._assert_exact_faults(base, cases)
+
+    def test_secrets_workflow_allows_unsafe_checkout_only_once_on_data_step(self) -> None:
+        """The real workflow passes; moving, duplicating, commenting, falsifying or removing the flag faults."""
+        base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
+        self.assertEqual(secrets_workflow_faults(base, ["main", "lts-*"]), [])
+        self.assertEqual(workflow_extra_faults(base, base.splitlines()), [])
+        flag_line = UNSAFE_CHECKOUT_LINE + "\n"
+        trusted_anchor = "          fetch-depth: 1\n          persist-credentials: false\n"
+        install_guard = "      - name: Install gitleaks v8.30.1\n" + STEP_GUARD_LINE + "\n"
+        install_run = "          set -euo pipefail\n"
+        without_flag = base.replace(flag_line, "", 1)
+        moved_to_trusted = without_flag.replace(trusted_anchor, trusted_anchor + flag_line, 1)
+        comment_only = f"# {UNSAFE_CHECKOUT_KEY}: true\n" + without_flag
+        cases = [
+            ("on_trusted_checkout", moved_to_trusted,
+             [step_block_fault(1), step_block_fault(2), TRUSTED_CHECKOUT_FAULT, DATA_CHECKOUT_FAULT,
+              UNSAFE_CHECKOUT_FAULT]),
+            ("twice_across_checkouts", base.replace(trusted_anchor, trusted_anchor + flag_line, 1),
+             [step_block_fault(1), TRUSTED_CHECKOUT_FAULT, UNSAFE_CHECKOUT_FAULT]),
+            ("twice_with_top_comment", f"# {UNSAFE_CHECKOUT_KEY}: true\n" + base, [UNSAFE_CHECKOUT_FAULT]),
+            ("twice_with_install_comment",
+             base.replace(install_guard, install_guard + f"        # {UNSAFE_CHECKOUT_KEY}: true\n", 1),
+             [step_block_fault(3), UNSAFE_CHECKOUT_FAULT]),
+            ("twice_with_run_block",
+             base.replace(install_run, install_run + f"          : '{UNSAFE_CHECKOUT_KEY}'\n", 1),
+             [step_block_fault(3), UNSAFE_CHECKOUT_FAULT]),
+            ("only_in_comment_elsewhere", comment_only,
+             [step_block_fault(2), DATA_CHECKOUT_FAULT, UNSAFE_CHECKOUT_FAULT]),
+            ("data_flag_false", base.replace(flag_line, f"          {UNSAFE_CHECKOUT_KEY}: false\n", 1),
+             [step_block_fault(2), DATA_CHECKOUT_FAULT, UNSAFE_CHECKOUT_FAULT]),
+            ("data_flag_missing", without_flag, [step_block_fault(2), DATA_CHECKOUT_FAULT]),
+        ]
+        self._assert_exact_faults(base, cases)
+        self.assertEqual(workflow_extra_faults(comment_only, comment_only.splitlines()), [UNSAFE_CHECKOUT_FAULT])
 
     def test_run_block_faults_read_only_the_run_text(self) -> None:
         """An expression in a run block or on the run line is a fault; env, names and later keys are not."""
