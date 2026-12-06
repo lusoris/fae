@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Check each Semgrep file exclusion against its exact path, lifetime and findings."""
 
+import ast
 import contextlib
 import datetime as dt
 import io
@@ -34,6 +35,11 @@ EXCEPTIONS = ROOT / ".config" / "semgrep" / "exceptions.json"
 INLINE_EXCEPTIONS = ROOT / ".config" / "semgrep" / "inline-exceptions.json"
 OVERRIDES = ROOT / ".config" / "semgrep" / "overrides.txt"
 MAX_FINDINGS = 65_536
+MAX_AST_NODES = 32_768
+SHEBANG_STUB_SKIP_REASON = (
+    "the stub executable is a shebang script that only POSIX launches, "
+    "and the step it stands in for runs on the Linux runner"
+)
 TODAY = dt.date(2026, 12, 3)
 # A workflow whose block run value starts on line 6 after a commented line.
 RUN_INDENT = " " * 10
@@ -144,13 +150,21 @@ def step_expected_conflicts() -> list[tuple[str, str]]:
     return [(name, constants[symbol]) for name, symbol in matches]
 
 
+def posix_stub(test: Callable[..., None]) -> Callable[..., None]:
+    """Skip a shebang-stub test outside POSIX using SHEBANG_STUB_SKIP_REASON."""
+    return unittest.skipUnless(os.name == "posix", SHEBANG_STUB_SKIP_REASON)(test)
+
+
 def run_install_pip_check(
     returncode: int,
     lines: list[str],
     packages: list[dict[str, str]] | None = None,
     overrides_text: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Run the install step's inline Python against a stub venv python and fixture overrides.txt."""
+    """Run the install step's inline Python against a POSIX #! venv-python stub and fixture overrides.txt.
+
+    Requires POSIX (os.name == 'posix') because the inline script launches venv-python directly as an executable.
+    """
     script = install_pip_check_script()
     installed = list(DEFAULT_INSTALLED_PACKAGES) if packages is None else packages
     overrides = OVERRIDES.read_text(encoding="utf-8") if overrides_text is None else overrides_text
@@ -190,6 +204,98 @@ def run_install_pip_check(
             [sys.executable, "-I", "-", str(venv_python)], input=script, cwd=directory, env=FIXTURE_ENV,
             capture_output=True, text=True, timeout=30, check=False,
         )
+
+
+def call_name(node: ast.AST) -> str:
+    """Return the called identifier or attribute name for an AST Call node, else ''."""
+    if not isinstance(node, ast.Call):
+        return ""
+    if isinstance(node.func, ast.Name):
+        return node.func.id
+    if isinstance(node.func, ast.Attribute):
+        return node.func.attr
+    return ""
+
+
+def bounded_ast_nodes(root: ast.AST, limit: int = MAX_AST_NODES) -> list[ast.AST]:
+    """Return all syntax nodes at or under root in pre-order within a fixed node cap."""
+    stack: list[ast.AST] = [root]
+    nodes: list[ast.AST] = []
+    # Pop at most limit syntax nodes before rejecting an oversized AST.
+    for _ in range(limit):
+        if not stack:
+            return nodes
+        node = stack.pop()
+        nodes.append(node)
+        stack.extend(reversed(list(ast.iter_child_nodes(node))))
+    if stack:
+        raise ValueError(f"AST exceeds {limit} nodes")
+    return nodes
+
+
+def is_shebang_constant(node: ast.AST) -> bool:
+    """Return whether node is a str or bytes literal starting with #!."""
+    if not isinstance(node, ast.Constant):
+        return False
+    return (
+        (isinstance(node.value, str) and node.value.startswith("#!"))
+        or (isinstance(node.value, bytes) and node.value.startswith(b"#!"))
+    )
+
+
+def is_stub_launcher_ref(node: ast.AST) -> bool:
+    """Return whether node names PATH (as a string literal or keyword) or subprocess."""
+    if isinstance(node, ast.Constant) and node.value == "PATH":
+        return True
+    if isinstance(node, ast.keyword) and node.arg == "PATH":
+        return True
+    return isinstance(node, ast.Name) and node.id == "subprocess"
+
+
+def launches_shebang_stub(func: ast.FunctionDef | ast.AsyncFunctionDef, limit: int = MAX_AST_NODES) -> bool:
+    """Return whether func calls run_install_pip_check or pairs a chmod #! literal with PATH or subprocess."""
+    has_shebang = False
+    has_chmod = False
+    has_launcher = False
+    # Scan at most limit syntax nodes in func for stub creation and execution.
+    for node in bounded_ast_nodes(func, limit=limit):
+        name = call_name(node)
+        if name == "run_install_pip_check":
+            return True
+        has_shebang = has_shebang or is_shebang_constant(node)
+        has_chmod = has_chmod or name == "chmod"
+        has_launcher = has_launcher or is_stub_launcher_ref(node)
+    return has_shebang and has_chmod and has_launcher
+
+
+def has_posix_stub_decorator(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> bool:
+    """Return whether node carries @posix_stub in its decorator list."""
+    # Check at most len(node.decorator_list) decorators on node.
+    return any(isinstance(dec, ast.Name) and dec.id == "posix_stub" for dec in node.decorator_list)
+
+
+def audit_shebang_stub_decorators(source: str, limit: int = MAX_AST_NODES) -> tuple[list[str], list[str]]:
+    """Return (marked_tests, faults) checking @posix_stub placement across classes and functions within limit."""
+    nodes = bounded_ast_nodes(ast.parse(source), limit=limit)
+    marked: list[str] = []
+    faults: list[str] = []
+    # Visit at most limit syntax nodes in pre-order to inspect every class and function.
+    for node in nodes:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        decorated = has_posix_stub_decorator(node)
+        needs_decorator = (
+            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name.startswith("test_")
+            and launches_shebang_stub(node, limit=limit)
+        )
+        if needs_decorator and not decorated:
+            faults.append(f"{node.name}: missing @posix_stub")
+        elif decorated and not needs_decorator:
+            faults.append(f"{node.name}: unexpected @posix_stub")
+        elif decorated:
+            marked.append(node.name)
+    return marked, faults
 
 
 class SemgrepScopeTests(unittest.TestCase):
@@ -525,6 +631,7 @@ class SemgrepScopeTests(unittest.TestCase):
                 runner.assert_not_called()
             self.assertEqual(output.getvalue(), f"::error::Inherited Semgrep setting is forbidden: {name!r}\n")
 
+    @posix_stub
     def test_checkout_passes_only_allow_listed_environment_to_semgrep(self) -> None:
         """Both checkout scans keep runtime settings and Git fixture isolation only."""
         with tempfile.TemporaryDirectory() as temp:
@@ -561,16 +668,19 @@ class SemgrepScopeTests(unittest.TestCase):
         )
         self.assertIn('[sys.argv[1], "-I", "-m", "pip", "check"]', step)
 
+    @posix_stub
     def test_install_pip_check_accepts_measured_override_conflicts(self) -> None:
         """Exit 0 with empty stdout and stderr when pip check exits 1 with both override conflicts in order."""
         completed = run_install_pip_check(1, [MCP_CONFLICT, WCMATCH_CONFLICT])
         self.assertEqual((completed.returncode, completed.stdout, completed.stderr), (0, "", ""))
 
+    @posix_stub
     def test_install_pip_check_accepts_swapped_conflict_order(self) -> None:
         """Exit 0 with empty stdout and stderr when pip check prints the two expected conflicts in reverse order."""
         completed = run_install_pip_check(1, [WCMATCH_CONFLICT, MCP_CONFLICT])
         self.assertEqual((completed.returncode, completed.stdout, completed.stderr), (0, "", ""))
 
+    @posix_stub
     def test_install_pip_check_rejects_clean_environment_naming_both_overrides(self) -> None:
         """With both pins installed, exit 1 naming both overrides when pip check reports no broken requirements."""
         completed = run_install_pip_check(0, ["No broken requirements found."])
@@ -580,6 +690,7 @@ class SemgrepScopeTests(unittest.TestCase):
         )
         self.assertEqual((completed.returncode, completed.stdout, completed.stderr), (1, "", expected))
 
+    @posix_stub
     def test_install_pip_check_rejects_single_conflict_naming_other_override(self) -> None:
         """With both pins installed, each single conflict line exits 1 naming the other override for removal."""
         cases = (
@@ -596,6 +707,7 @@ class SemgrepScopeTests(unittest.TestCase):
                 )
                 self.assertEqual((completed.returncode, completed.stdout, completed.stderr), (1, "", expected))
 
+    @posix_stub
     def test_install_pip_check_rejects_lock_regression_and_absent_override(self) -> None:
         """Fail as a lock regression before pip check when an override package regressed or is absent."""
         cases = (
@@ -631,6 +743,7 @@ class SemgrepScopeTests(unittest.TestCase):
                 self.assertNotIn("no longer needed", completed.stderr)
                 self.assertEqual((completed.returncode, completed.stdout, completed.stderr), (1, "", expected))
 
+    @posix_stub
     def test_install_pip_check_rejects_unexpected_lines_and_duplicates(self) -> None:
         """Exit 1 as unexpected on extra, unknown or duplicate lines, empty exit 1 or conflict exit 0."""
         unknown = "semgrep 1.188.0 requires click~=8.4.2, which is not installed."
@@ -651,6 +764,7 @@ class SemgrepScopeTests(unittest.TestCase):
                 expected = f"Unexpected pip check result (exit {status}): {raw_lines!r}\n"
                 self.assertEqual((completed.returncode, completed.stdout, completed.stderr), (1, "", expected))
 
+    @posix_stub
     def test_install_pip_check_rejects_override_drift_and_malformed_lines(self) -> None:
         """Reject missing or extra override names, malformed override lines and duplicate pins."""
         cases = (
@@ -693,6 +807,44 @@ class SemgrepScopeTests(unittest.TestCase):
         # Pair each expected conflict string with its trailing installed-version clause.
         declared = [(name, conflict.rsplit(", but ", 1)[1]) for name, conflict in expected_pairs]
         self.assertEqual(observed, declared)
+
+    def test_shebang_stub_tests_use_posix_stub(self) -> None:
+        """Match @posix_stub to bounded test_* ASTs: run_install_pip_check, or chmod with #! and PATH or subprocess."""
+        source = pathlib.Path(__file__).read_text(encoding="utf-8")
+        marked, faults = audit_shebang_stub_decorators(source)
+        self.assertEqual(faults, [], "\n".join(faults))
+        self.assertGreaterEqual(len(marked), 8)
+        planted = (
+            "def test_mode_only():\n    s.write_text('#!/usr/bin/env python3\\n'); s.chmod(0o755)\n"
+            "@posix_stub\ndef test_marked_helper():\n    run_install_pip_check(0, [])\n"
+            "@posix_stub\ndef test_marked_path():\n    s.write_text(f'#!{exe}\\n'); s.chmod(0o755); {'PATH': d}\n"
+            "def test_missing_helper():\n    run_install_pip_check(0, [])\n"
+            "def test_missing_path():\n    s.write_text('#!/bin/sh\\n'); s.chmod(0o755); dict(PATH=d)\n"
+            "def test_missing_subproc():\n    s.write_bytes(b'#!/bin/sh\\n'); os.chmod(s, 0o755); subprocess.run([s])\n"
+            "@posix_stub\ndef test_extra():\n    return None\n"
+            "@posix_stub\ndef helper():\n    run_install_pip_check(0, [])\n"
+            "@posix_stub\nclass ExtraSuite:\n    pass\n"
+        )
+        self.assertEqual(
+            audit_shebang_stub_decorators(planted),
+            (
+                ["test_marked_helper", "test_marked_path"],
+                [
+                    "test_missing_helper: missing @posix_stub",
+                    "test_missing_path: missing @posix_stub",
+                    "test_missing_subproc: missing @posix_stub",
+                    "test_extra: unexpected @posix_stub",
+                    "helper: unexpected @posix_stub",
+                    "ExtraSuite: unexpected @posix_stub",
+                ],
+            ),
+        )
+        tiny = "def test_ok():\n    return None\n"
+        exact = len(bounded_ast_nodes(ast.parse(tiny)))
+        self.assertEqual(audit_shebang_stub_decorators(tiny, limit=exact), ([], []))
+        with self.assertRaises(ValueError) as error:
+            audit_shebang_stub_decorators(tiny, limit=exact - 1)
+        self.assertEqual(str(error.exception), f"AST exceeds {exact - 1} nodes")
 
     def test_checkout_refuses_unlisted_inline_findings(self) -> None:
         """A clean primary run fails when the second scan finds an unlisted suppression."""
