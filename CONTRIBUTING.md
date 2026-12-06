@@ -64,3 +64,10 @@ We enforce Conventional Commits:
 - `fix:` Bug fixes
 - `chore:` Maintenance and governance
 - `feat!:` / `fix!:` Breaking API changes (must include `Migration:` footer)
+
+Some policy files have owner scopes, listed in `.config/scope-owners.txt`. A
+branch may change such a file only when one of its own commits names one of
+those scopes, for example `chore(lanes): ...` for `.config/lane-brief.yaml`.
+`tests/test_scope_owners.py` checks the net change from the merge base with
+`origin/main` to `HEAD`. It ignores merge commits, counts a rename as a change
+to the old path, and skips when `origin/main` is missing.
