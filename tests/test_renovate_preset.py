@@ -8,20 +8,24 @@ below refuses it. The accepted reference form is an allow-list: github>, the
 repository plurano/horistes, an optional :default preset name and an optional #ref
 that follows the git ref-name rules. The local> form is refused: Renovate looks a
 local preset up on the platform it runs against, which is GitHub only when the
-repository is renovated on GitHub. Also provides call_within, read_config and
-make_temp_dir for bounded filesystem calls under READ_DEADLINE_S and at most
-MAX_LIVE_WORKERS concurrent daemon workers.
+repository is renovated on GitHub. Also provides call_within (forwarding callback
+keywords via fn_kwargs), read_config (refusing symlinks and files above
+MAX_CONFIG_BYTES) and make_temp_dir for bounded filesystem calls under
+READ_DEADLINE_S and at most MAX_LIVE_WORKERS concurrent daemon workers.
 """
 from __future__ import annotations
 
+import errno
 import json
 import os
 import pathlib
 import re
 import tempfile
 import threading
+import time
 import unittest
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from stat import S_ISLNK
 from typing import TypeVar
 from unittest import mock
 
@@ -70,17 +74,20 @@ def call_within(
     fn: Callable[..., T],
     *args: object,
     deadline_s: float = READ_DEADLINE_S,
-    **kwargs: object,
+    fn_kwargs: Mapping[str, object] | None = None,
 ) -> T:
-    """Run fn(*args, **kwargs) in a daemon thread within deadline_s seconds.
+    """Run fn(*args, **(fn_kwargs or {})) in a daemon thread within deadline_s seconds.
 
-    A timed-out worker keeps running until fn returns; at most MAX_LIVE_WORKERS run
-    at once, and a call at the cap fails at once with TimeoutError without starting
-    a thread. Releases the worker slot in finally when fn returns or raises (or if
-    creating or starting the thread fails), raises TimeoutError naming label and
-    deadline_s when the worker is still alive after join(deadline_s), re-raises any
-    BaseException raised by fn, and otherwise returns fn's result.
+    Passes callback keywords via fn_kwargs so a callback keyword named deadline_s is
+    never consumed by call_within. A timed-out worker keeps running until fn returns;
+    at most MAX_LIVE_WORKERS run at once, and a call at the cap fails at once with
+    TimeoutError without starting a thread. Releases the worker slot in finally when
+    fn returns or raises (or if creating or starting the thread fails), raises
+    TimeoutError naming label and deadline_s when the worker is still alive after
+    join(deadline_s), re-raises any BaseException raised by fn, and otherwise returns
+    fn's result.
     """
+    call_kwargs = {} if fn_kwargs is None else dict(fn_kwargs)
     sem = _LIVE_WORKERS
     if not sem.acquire(blocking=False):
         raise TimeoutError(f"{label}: {MAX_LIVE_WORKERS} workers still running past their deadline")
@@ -88,10 +95,10 @@ def call_within(
     value: list[T] = []
 
     def run() -> None:
-        """Invoke fn(*args, **kwargs), store its outcome, and release the worker slot."""
+        """Invoke fn(*args, **call_kwargs), store its outcome, and release the worker slot."""
         nonlocal error
         try:
-            value.append(fn(*args, **kwargs))
+            value.append(fn(*args, **call_kwargs))
         except BaseException as exc:
             error = exc
         finally:
@@ -119,13 +126,38 @@ def make_temp_dir(case: unittest.TestCase) -> pathlib.Path:
 
 
 def _read_bounded_bytes(path: pathlib.Path) -> bytes:
-    """Read at most MAX_CONFIG_BYTES + 1 raw bytes from path."""
-    with path.open("rb") as handle:
+    """Read at most MAX_CONFIG_BYTES + 1 raw bytes from path without following a final symlink.
+
+    Opens path with O_NOFOLLOW where the platform defines it (mapping ELOOP to ValueError)
+    and runs an os.lstat symlink check first where O_NOFOLLOW is absent (with O_BINARY
+    where defined). Raises ValueError naming path.name when path is a symlink.
+    """
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    if nofollow == 0 and S_ISLNK(os.lstat(path).st_mode):
+        raise ValueError(f"{path.name}: symlinked config is refused")
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | nofollow
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ValueError(f"{path.name}: symlinked config is refused") from exc
+        raise
+    try:
+        handle = os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+    with handle:
         return handle.read(MAX_CONFIG_BYTES + 1)
 
 
 def read_config(path: pathlib.Path, deadline_s: float = READ_DEADLINE_S) -> str:
-    """Return the UTF-8 text of path via call_within within deadline_s seconds and at most MAX_CONFIG_BYTES."""
+    """Return UTF-8 text of non-symlink path via call_within within deadline_s and MAX_CONFIG_BYTES.
+
+    Raises TimeoutError past deadline_s or at MAX_LIVE_WORKERS, ValueError when path is a
+    symlink or exceeds MAX_CONFIG_BYTES bytes, OSError on open/read failure, and
+    UnicodeDecodeError on invalid UTF-8.
+    """
     data = call_within(f"read {path.name}", _read_bounded_bytes, path, deadline_s=deadline_s)
     if len(data) > MAX_CONFIG_BYTES:
         raise ValueError(f"{path.name}: more than {MAX_CONFIG_BYTES} bytes")
@@ -139,8 +171,15 @@ class Positive(unittest.TestCase):
         self.assertTrue(extends_fleet_preset(config), f"{CONFIG.name} does not extend github>plurano/horistes")
 
     def test_call_within_forwards_arguments(self) -> None:
-        """call_within passes positional and keyword arguments to fn and returns its value."""
-        self.assertEqual(call_within("sum", lambda a, b, scale=1: (a + b) * scale, 2, 3, scale=4), 20)
+        """call_within forwards positional args and fn_kwargs (including deadline_s) without overriding its deadline."""
+        self.assertEqual(
+            call_within("sum", lambda a, b, scale=1: (a + b) * scale, 2, 3, fn_kwargs={"scale": 4}),
+            20,
+        )
+        self.assertEqual(
+            call_within("kw", lambda **kw: kw, deadline_s=0.5, fn_kwargs={"deadline_s": 3}),
+            {"deadline_s": 3},
+        )
 
 
 class Negative(unittest.TestCase):
@@ -184,14 +223,35 @@ class Negative(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             read_config(folder / "missing.json")
 
+    def test_symlinked_config_is_refused_without_leaking_target(self) -> None:
+        """read_config refuses a symlink with ValueError naming path.name and omits the target's text."""
+        folder = make_temp_dir(self)
+        target = folder / "secret-target.txt"
+        call_within("write target", target.write_bytes, b"sentinel-target-line\n")
+        link = folder / "renovate.json"
+        try:
+            call_within("symlink config", link.symlink_to, target)
+        except (NotImplementedError, OSError) as exc:
+            self.skipTest(f"symlinks unavailable in test environment: {exc}")
+        with self.assertRaises(ValueError) as ctx:
+            read_config(link)
+        message = str(ctx.exception)
+        self.assertEqual(message, "renovate.json: symlinked config is refused")
+        self.assertNotIn("sentinel-target-line", message)
+        with mock.patch.object(os, "O_NOFOLLOW", 0, create=True), self.assertRaises(ValueError) as lstat_ctx:
+            read_config(link)
+        self.assertEqual(str(lstat_ctx.exception), message)
+
     @unittest.skipUnless(hasattr(os, "mkfifo"), "a read that never finishes needs a POSIX named pipe")
     def test_read_past_the_deadline_is_an_error(self) -> None:
-        """A configuration read that does not finish within its deadline raises instead of hanging."""
+        """A configuration read past its 0.2 s deadline raises TimeoutError in under 2 s instead of waiting READ_DEADLINE_S."""
         folder = make_temp_dir(self)
         pipe = folder / "renovate.json"
         call_within("mkfifo", os.mkfifo, pipe)
+        started = time.monotonic()
         with self.assertRaises(TimeoutError):
             read_config(pipe, deadline_s=0.2)
+        self.assertLess(time.monotonic() - started, 2.0)
         try:
             fd = call_within("unblock fifo", os.open, pipe, os.O_WRONLY | os.O_NONBLOCK)
         except OSError:

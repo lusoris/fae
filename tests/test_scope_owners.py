@@ -5,19 +5,21 @@
 Validates the working-tree `.config/scope-owners.txt` against `git ls-files -z`, `.gitattributes`
 LF rules and the required `.config/scope-owners.txt` self row with `scopes` among its scopes,
 parses Conventional Commit subjects `type(scope[,scope...])[!]: text` with `fullmatch`, resolves
-`origin/main` and `HEAD` once to commit OIDs (skipping when a ref is absent and raising
-`CalledProcessError` when a present ref fails to peel to a commit), collects first-parent
-non-merge UTF-8 subjects (`git log --first-parent --no-merges --encoding=UTF-8 --format=%s`),
-`os.fsdecode` `--no-renames` diff paths and `git diff -M --name-status -z` rename pairs from their
+`refs/remotes/origin/main` and `HEAD` once and peels those OIDs to commits (skipping when a ref is
+absent and raising `CalledProcessError` when a present or dangling symbolic ref, including an
+unborn `HEAD`, fails to peel to a commit), collects first-parent non-merge UTF-8 subjects
+(`git log --first-parent --no-merges --no-notes --encoding=UTF-8 --format=%s`), `os.fsdecode`
+`--no-renames` diff paths and `git diff -M --name-status -z` rename pairs from their
 `git merge-base` to the pinned `HEAD` commit (ending every revision list with `--`), checks changed
 paths against `.config/scope-owners.txt` blobs at both `merge base` (empty when absent) and `head`
-validated against `git ls-tree -r -z` and the self-row rule, requires a `head` owner row for
-rename destinations of `merge base` owned paths and a `scopes` commit when a `merge base` row is
-dropped or changes scopes at `head`, reports owner-map and scope faults together, streams Git pipes
-under byte and time bounds, runs every direct filesystem call in this module and
-`tests/test_renovate_preset.py` through `call_within` or `read_config` under `READ_DEADLINE_S` and
-`MAX_LIVE_WORKERS` (checked on both ASTs), and replays PR 41 fixtures against
-`tests/fixtures/scope_owners/owners-snapshot.txt` and isolated temporary Git repositories.
+validated against `git ls-tree -r -z` and the self-row rule (faulting when a `merge base` map is
+removed at `head` while allowing an absent `merge base` map to be added), requires a `head` owner
+row for rename destinations of `merge base` owned paths and a `scopes` commit when a `merge base`
+row is dropped or changes scopes at `head`, reports owner-map and scope faults together, streams
+Git pipes under byte and time bounds, runs every direct filesystem call (including `close`) in this
+module and `tests/test_renovate_preset.py` through `call_within` or symlink-refusing `read_config`
+under `READ_DEADLINE_S` and `MAX_LIVE_WORKERS` (checked on both ASTs), and replays PR 41 fixtures
+against `tests/fixtures/scope_owners/owners-snapshot.txt` and isolated temporary Git repositories.
 """
 
 from __future__ import annotations
@@ -51,7 +53,7 @@ OWNERS_PATH = ROOT / OWNERS_REL_PATH
 SELF_OWNER_SCOPE = "scopes"
 FIXTURES_DIR = ROOT / "tests" / "fixtures" / "scope_owners"
 OWNERS_SNAPSHOT_PATH = FIXTURES_DIR / "owners-snapshot.txt"
-DEFAULT_BASE_REF = "origin/main"
+DEFAULT_BASE_REF = "refs/remotes/origin/main"
 
 GIT_TIMEOUT_S = 30.0
 REAP_TIMEOUT_S = 5.0
@@ -71,6 +73,7 @@ FILESYSTEM_CALL_NAMES = frozenset({
     "read_bytes",
     "write_bytes",
     "open",
+    "close",
     "copyfile",
     "copy",
     "copy2",
@@ -193,25 +196,57 @@ def _drain_pipe(
             return
 
 
+def _close_idle_streams(
+    threads: Sequence[threading.Thread],
+    streams: Sequence[BinaryIO],
+) -> BaseException | None:
+    """Close `streams` whose reader `threads` are unstarted or finished via `call_within`, returning the first error."""
+    first_error: BaseException | None = None
+    # bound: two pipe streams (stdout and stderr).
+    for thread, stream in zip(threads, streams, strict=True):
+        if thread.ident is None or not thread.is_alive():
+            try:
+                call_within("close git pipe", stream.close)
+            except BaseException as error:
+                if first_error is None:
+                    first_error = error
+    return first_error
+
+
 def _terminate_and_wait(
     proc: subprocess.Popen[bytes],
     threads: Sequence[threading.Thread],
     streams: Sequence[BinaryIO],
 ) -> None:
-    """Kill `proc` if still running, wait for it, join started `threads`, and close idle or unstarted `streams`."""
+    """Kill `proc` if running, wait for it, join started `threads`, and close idle `streams` via `call_within`.
+
+    Attempts every idle stream close; suppresses close failures when an error is already
+    propagating (from `kill`/`wait`, `thread.join`, or an active caller `except` block) and
+    otherwise raises the first close failure.
+    """
+    prior_error: BaseException | None = sys.exc_info()[1]
     try:
         if proc.returncode is None:
             proc.kill()
             proc.wait(timeout=REAP_TIMEOUT_S)
+    except BaseException as error:
+        prior_error = error
+        raise
     finally:
+        join_error: BaseException | None = None
         # bound: two reader threads (stdout and stderr).
         for thread in threads:
             if thread.ident is not None:
-                thread.join(timeout=REAP_TIMEOUT_S)
-        # bound: two pipe streams (stdout and stderr).
-        for thread, stream in zip(threads, streams, strict=True):
-            if thread.ident is None or not thread.is_alive():
-                stream.close()
+                try:
+                    thread.join(timeout=REAP_TIMEOUT_S)
+                except BaseException as error:
+                    if join_error is None:
+                        join_error = error
+        close_error = _close_idle_streams(threads, streams)
+        if prior_error is None and join_error is not None:
+            raise join_error
+        if prior_error is None and close_error is not None:
+            raise close_error
 
 
 def _collect_pipes(
@@ -311,7 +346,9 @@ def run_git(
 
 def make_dirs(path: pathlib.Path) -> None:
     """Create `path` and any missing parents within `READ_DEADLINE_S` seconds."""
-    call_within(f"mkdir {path.name}", path.mkdir, parents=True, exist_ok=True)
+    call_within(
+        f"mkdir {path.name}", path.mkdir, fn_kwargs={"parents": True, "exist_ok": True},
+    )
 
 
 def write_lf_text(
@@ -323,8 +360,7 @@ def write_lf_text(
         path.write_text,
         content,
         deadline_s=deadline_s,
-        encoding="utf-8",
-        newline="\n",
+        fn_kwargs={"encoding": "utf-8", "newline": "\n"},
     )
 
 
@@ -333,20 +369,25 @@ def copy_file(src: pathlib.Path, dst: pathlib.Path) -> None:
     call_within(f"copy {src.name}", shutil.copyfile, src, dst)
 
 
+CALL_WITHIN_KEYWORDS = frozenset({"deadline_s", "fn_kwargs"})
+
+
 def _extract_keyword_fn(keywords: Sequence[ast.keyword]) -> ast.AST | None:
-    """Return the `fn=` value when `keywords` sets `fn` once without `**kwargs` unpacking."""
+    """Return `fn=` when `keywords` sets `fn` once and uses only `fn`, `deadline_s` and `fn_kwargs`."""
     found: ast.AST | None = None
     # bound: keywords of one Call node, bounded by MAX_AST_NODES.
     for kw in keywords:
-        if kw.arg is None:
-            return None
         if kw.arg == "fn":
+            if found is not None:
+                return None
             found = kw.value
+        elif kw.arg not in CALL_WITHIN_KEYWORDS:
+            return None
     return found
 
 
 def _allowed_call_within_fn(call: ast.Call) -> ast.AST | None:
-    """Return the `fn` reference node when `call` matches `call_within(label, fn, ...)`."""
+    """Return the `fn` reference node when `call` matches `call_within(label, fn, ...)` or `fn=`."""
     if not (isinstance(call.func, ast.Name) and call.func.id == "call_within"):
         return None
     if not call.args or isinstance(call.args[0], ast.Starred):
@@ -354,8 +395,8 @@ def _allowed_call_within_fn(call: ast.Call) -> ast.AST | None:
     candidate: ast.AST | None = None
     if len(call.args) >= 2 and not isinstance(call.args[1], ast.Starred):
         # bound: keywords of one Call node, bounded by MAX_AST_NODES.
-        has_kw_fn = any(kw.arg == "fn" for kw in call.keywords)
-        candidate = None if has_kw_fn else call.args[1]
+        valid_kws = all(kw.arg in CALL_WITHIN_KEYWORDS for kw in call.keywords)
+        candidate = call.args[1] if valid_kws else None
     elif len(call.args) == 1:
         candidate = _extract_keyword_fn(call.keywords)
     return candidate if isinstance(candidate, (ast.Name, ast.Attribute)) else None
@@ -373,12 +414,12 @@ def _is_disallowed_import_alias(node: ast.Import | ast.ImportFrom, alias: ast.al
 
 
 def _is_provider_bounded_open(node: ast.AST, scope: str, defines_call_within: bool) -> bool:
-    """Return True for `path.open` inside `test_renovate_preset._read_bounded_bytes`."""
+    """Return True for `os.open`, `os.lstat` or `os.close` inside `test_renovate_preset._read_bounded_bytes`."""
     return (
         defines_call_within
         and scope == "_read_bounded_bytes"
         and isinstance(node, ast.Attribute)
-        and node.attr == "open"
+        and node.attr in {"open", "lstat", "close"}
     )
 
 
@@ -442,8 +483,8 @@ def filesystem_call_faults(source: str, *, defines_call_within: bool = False) ->
     """Parse `source` and list `<qualname>:<line>: <name>` uses of `FILESYSTEM_CALL_NAMES` outside `call_within`.
 
     When `defines_call_within` is True (for `test_renovate_preset`), allows one top-level
-    `def call_within` and `path.open` inside `_read_bounded_bytes` while requiring every
-    `_read_bounded_bytes` load to pass as `call_within`'s `fn` argument.
+    `def call_within` and `os.open`, `os.lstat` and `os.close` inside `_read_bounded_bytes`
+    while requiring every `_read_bounded_bytes` load to pass as `call_within`'s `fn` argument.
     """
     tree = ast.parse(source)
     allowed_fn_ids: set[int] = set()
@@ -578,14 +619,14 @@ def parse_owner_map(
 
 
 def read_owners(root: pathlib.Path) -> tuple[dict[str, frozenset[str]], list[str]]:
-    """Read `.config/scope-owners.txt` under `root` via `read_config` and validate entries and self row."""
+    """Read non-symlink `.config/scope-owners.txt` under `root` via `read_config` and validate entries and self row."""
     return parse_owner_map(read_config(root / OWNERS_REL_PATH), tracked_paths(root))
 
 
 def read_snapshot_owners(
     path: pathlib.Path = OWNERS_SNAPSHOT_PATH,
 ) -> tuple[dict[str, frozenset[str]], list[str]]:
-    """Read `path` via `read_config` and validate its rows and self row against its own row paths."""
+    """Read non-symlink `path` via `read_config` and validate its rows and self row against its own row paths."""
     text = read_config(path)
     lines = split_lf_lines(text, MAX_OWNER_LINES, "scope-owners")
     # bound: at most MAX_OWNER_LINES lines in snapshot owner map.
@@ -600,19 +641,28 @@ def read_snapshot_owners(
 
 def read_commit_owners(
     cwd: pathlib.Path, commit: str, label: str,
-) -> tuple[dict[str, frozenset[str]], list[str]]:
-    """Read `.config/scope-owners.txt` at `commit` against its tree and require the self row.
+) -> tuple[dict[str, frozenset[str]], list[str], bool]:
+    """Read `.config/scope-owners.txt` at `commit` against its tree, returning `(owners, faults, present)`.
 
-    Returns `({}, [])` when `.config/scope-owners.txt` is absent in `commit`. Prefixes any
-    owner-map or self-row fault from `parse_owner_map` with `<label> `.
+    Returns `({}, [], False)` when `.config/scope-owners.txt` is absent in `commit` and
+    `(owners, faults, True)` when tracked, prefixing any `parse_owner_map` fault with
+    `<label> `.
     """
     oid = _require_oid(commit, "commit")
     tracked = commit_tracked_paths(cwd, oid)
     owners_rel = OWNERS_REL_PATH.as_posix()
     if owners_rel not in tracked:
-        return {}, []
+        return {}, [], False
     text = run_git(cwd, "show", f"{oid}:{owners_rel}", "--").stdout.decode("utf-8")
-    return parse_owner_map(text, tracked, label=label)
+    owners, faults = parse_owner_map(text, tracked, label=label)
+    return owners, faults, True
+
+
+def owner_map_removal_faults(base_present: bool, head_present: bool) -> list[str]:
+    """Fault `.config/scope-owners.txt: owner map removed at head` when tracked at `merge base` and absent at `head`."""
+    if base_present and not head_present:
+        return [f"{OWNERS_REL_PATH.as_posix()}: owner map removed at head"]
+    return []
 
 
 def subject_scopes(subject: str) -> frozenset[str]:
@@ -653,16 +703,27 @@ def scope_faults(
 
 
 def resolve_commit(cwd: pathlib.Path, ref: str) -> str:
-    """Resolve `ref` to a commit OID, raising `MissingRefError` when absent or `CalledProcessError` when broken."""
+    """Resolve `ref` once and peel its first lookup's OID to a commit, raising `MissingRefError` or `CalledProcessError`.
+
+    Probes `ref` with `git rev-parse --verify --quiet <ref> --`; on rc 1 with empty stderr,
+    runs `git symbolic-ref --quiet <ref> --` so an absent ref (rc 1, empty stderr) raises
+    `MissingRefError` while a dangling symbolic ref or unborn `HEAD` (rc 0) or other failure
+    raises `CalledProcessError`. Peels `<first_oid>^{commit}` so `ref` is not resolved twice.
+    """
     probe = run_git(cwd, "rev-parse", "--verify", "--quiet", ref, "--", check=False)
     if probe.returncode == 1 and not probe.stderr:
-        raise MissingRefError(f"missing Git ref {ref}")
+        symref = run_git(cwd, "symbolic-ref", "--quiet", ref, "--", check=False)
+        if symref.returncode == 1 and not symref.stderr:
+            raise MissingRefError(f"missing Git ref {ref}")
+        raise subprocess.CalledProcessError(
+            probe.returncode, probe.args, probe.stdout, symref.stdout or symref.stderr,
+        )
     if probe.returncode != 0:
         raise subprocess.CalledProcessError(
             probe.returncode, probe.args, probe.stdout, probe.stderr,
         )
-    _require_oid(probe.stdout.decode("utf-8").strip(), "rev-parse")
-    peeled = run_git(cwd, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", "--")
+    oid = _require_oid(probe.stdout.decode("utf-8").strip(), "rev-parse")
+    peeled = run_git(cwd, "rev-parse", "--verify", "--quiet", f"{oid}^{{commit}}", "--")
     return _require_oid(peeled.stdout.decode("utf-8").strip(), "rev-parse")
 
 
@@ -770,13 +831,14 @@ def collect_branch(
     base_ref: str = DEFAULT_BASE_REF,
     head_ref: str = "HEAD",
 ) -> tuple[str, str, list[str], list[str]]:
-    """Resolve `base_ref` and `head_ref` once and return `(base, head, subjects, paths)`.
+    """Resolve `base_ref` (`refs/remotes/origin/main` by default) and `head_ref` once into `(base, head, subjects, paths)`.
 
     Pins both commit OIDs, computes `base` with `git merge-base`, reads `--first-parent --no-merges`
-    `--encoding=UTF-8` subjects over `base..head` and `os.fsdecode` `--no-renames` diff paths from
-    `base` to `head`, ending every revision list with `--`. Raises `MissingRefError` when `base_ref`
-    or `head_ref` is absent, `CalledProcessError` when a present ref fails to peel to a commit or
-    another Git command fails, and `ValueError` on malformed or oversized output.
+    `--no-notes --encoding=UTF-8` subjects over `base..head` and `os.fsdecode` `--no-renames` diff
+    paths from `base` to `head`, ending every revision list with `--`. Raises `MissingRefError` when
+    `base_ref` or `head_ref` is absent, `CalledProcessError` when a present or dangling symbolic ref
+    (including an unborn `HEAD`) fails to peel to a commit or another Git command fails, and
+    `ValueError` on malformed or oversized output.
     """
     base_oid = resolve_commit(cwd, base_ref)
     head = resolve_commit(cwd, head_ref)
@@ -787,6 +849,7 @@ def collect_branch(
         "log",
         "--first-parent",
         "--no-merges",
+        "--no-notes",
         "--encoding=UTF-8",
         "--format=%s",
         f"{base}..{head}",
@@ -806,23 +869,27 @@ def live_scope_faults(
     base_ref: str = DEFAULT_BASE_REF,
     head_ref: str = "HEAD",
 ) -> list[str]:
-    """Return owner-map faults and sorted scope, rename-destination and row-change faults across `merge base` and `head`.
+    """Return owner-map faults and sorted removal, scope, rename-destination and row-change faults across `merge base` and `head`.
 
-    Reads and validates both commit maps (including the self row when present) from their pinned
-    commit OIDs (treating an absent map as empty), checks `--no-renames` paths against both maps,
-    requires a `head` owner row when `git diff -M` renames a `merge base` owned path, requires a
-    `scopes` commit when a `merge base` row is dropped or changes scopes at `head`, skips `case`
-    when `base_ref` or `head_ref` is absent, and propagates `CalledProcessError` on broken refs.
+    Defaults `base_ref` to `refs/remotes/origin/main`, reads and validates both commit maps
+    (including the self row when present) from their pinned commit OIDs (treating an absent map
+    as empty), faults `.config/scope-owners.txt: owner map removed at head` when tracked at
+    `merge base` and absent at `head` (allowing a map absent at `merge base` to be added), checks
+    `--no-renames` paths against both maps, requires a `head` owner row when `git diff -M` renames
+    a `merge base` owned path, requires a `scopes` commit when a `merge base` row is dropped or
+    changes scopes at `head`, skips `case` when `base_ref` or `head_ref` is absent, and propagates
+    `CalledProcessError` on broken or dangling refs (including an unborn `HEAD`).
     """
     try:
         base, head, subjects, paths = collect_branch(cwd, base_ref=base_ref, head_ref=head_ref)
     except MissingRefError as error:
         case.skipTest(str(error))
     renames = collect_renames(cwd, base, head)
-    base_owners, base_faults = read_commit_owners(cwd, base, "merge base")
-    head_owners, head_faults = read_commit_owners(cwd, head, "head")
+    base_owners, base_faults, base_present = read_commit_owners(cwd, base, "merge base")
+    head_owners, head_faults, head_present = read_commit_owners(cwd, head, "head")
     violated = sorted(
-        set(scope_faults(base_owners, subjects, paths))
+        set(owner_map_removal_faults(base_present, head_present))
+        | set(scope_faults(base_owners, subjects, paths))
         | set(scope_faults(head_owners, subjects, paths))
         | set(rename_destination_faults(base_owners, head_owners, renames))
         | set(owner_row_change_faults(base_owners, head_owners, subjects))
@@ -831,10 +898,10 @@ def live_scope_faults(
 
 
 def read_fixture(path: pathlib.Path) -> tuple[list[str], list[str]]:
-    """Read a `subject:` / `path:` plain-text replay fixture into `(subjects, paths)`.
+    """Read a non-symlink `subject:` / `path:` plain-text replay fixture via `read_config` into `(subjects, paths)`.
 
-    Raises `ValueError` on malformed lines, missing `subject:` or `path:` entries, or
-    above `MAX_FIXTURE_LINES` lines.
+    Raises `ValueError` on symlinks, malformed lines, missing `subject:` or `path:` entries,
+    or above `MAX_FIXTURE_LINES` lines.
     """
     lines = split_lf_lines(read_config(path), MAX_FIXTURE_LINES, path.name)
     subjects: list[str] = []
@@ -856,7 +923,7 @@ def read_fixture(path: pathlib.Path) -> tuple[list[str], list[str]]:
 
 
 class LiveRepositoryTests(unittest.TestCase):
-    """Verify `.gitattributes` LF rules, worktree owner map, and live branch maps against `origin/main`."""
+    """Verify `.gitattributes` LF rules, worktree owner map, and live branch maps against `refs/remotes/origin/main`."""
 
     root: pathlib.Path = ROOT
 
@@ -1042,9 +1109,9 @@ def _open_fifo_pair(case: unittest.TestCase, pipe: pathlib.Path) -> tuple[int, i
     call_within("close fifo init", os.close, init_rfd)
 
     def close_quietly(fd: int) -> None:
-        """Close `fd` ignoring `EBADF` when already closed by the test."""
+        """Close `fd` via `call_within`, ignoring `EBADF` when already closed by the test."""
         try:
-            os.close(fd)
+            call_within("close fifo", os.close, fd)
         except OSError as error:
             if error.errno != errno.EBADF:
                 raise
@@ -1110,24 +1177,14 @@ class SubjectAndPureCheckTests(unittest.TestCase):
         self.assertIn("exceeds 16 bytes", str(small_ctx.exception))
 
     def test_run_git_enforces_stderr_cap_and_kills_before_exit(self) -> None:
-        """`run_git` enforces `MAX_STDERR_BYTES` and kills/reaps processes by signal under 4 s."""
-        folder_path = make_temp_dir(self)
-        patch_path = folder_path / "bad.patch"
-        hunks: list[str] = []
-        # bound: 2,500 invalid patch hunks (~127 KiB of git apply stderr).
-        for index in range(2_500):
-            name = f"missing_{index:04d}.txt"
-            hunks.append(f"diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -1 +1 @@\n-a\n+b\n")
-        write_lf_text(patch_path, "".join(hunks))
-        t0 = time.monotonic()
-        with self.assertRaises(ValueError) as stderr_ctx:
-            run_git(folder_path, "apply", "--check", str(patch_path))
-        self.assertLess(time.monotonic() - t0, 4.0)
-        self.assertIn(f"stderr exceeds {MAX_STDERR_BYTES} bytes", str(stderr_ctx.exception))
-
+        """`run_git` kills and reaps children by signal under 4 s on `MAX_STDERR_BYTES`, `max_bytes` or `timeout_s`."""
         real_popen = subprocess.Popen
         spawned: list[subprocess.Popen[bytes]] = []
         scripts = [
+            (
+                f"import sys, time; sys.stderr.buffer.write(b'x' * {MAX_STDERR_BYTES + 1024}); "
+                "sys.stderr.flush(); time.sleep(5)"
+            ),
             "import sys, time; sys.stdout.buffer.write(b'x' * 32); sys.stdout.flush(); time.sleep(5)",
             "import time; time.sleep(5)",
         ]
@@ -1139,21 +1196,76 @@ class SubjectAndPureCheckTests(unittest.TestCase):
             return child
 
         with mock.patch.object(subprocess, "Popen", side_effect=launch_script):
+            t0 = time.monotonic()
+            with self.assertRaises(ValueError) as stderr_ctx:
+                run_git(ROOT, "apply", timeout_s=6.0)
+            self.assertLess(time.monotonic() - t0, 4.0)
             t1 = time.monotonic()
             with self.assertRaises(ValueError) as kill_ctx:
-                run_git(ROOT, "log", max_bytes=16, timeout_s=0.5)
+                run_git(ROOT, "log", max_bytes=16, timeout_s=6.0)
             self.assertLess(time.monotonic() - t1, 4.0)
             t2 = time.monotonic()
             with self.assertRaises(subprocess.TimeoutExpired):
                 run_git(ROOT, "log", timeout_s=0.1)
             self.assertLess(time.monotonic() - t2, 4.0)
+        self.assertIn(f"stderr exceeds {MAX_STDERR_BYTES} bytes", str(stderr_ctx.exception))
         self.assertIn("exceeds 16 bytes", str(kill_ctx.exception))
-        self.assertEqual(len(spawned), 2)
-        # bound: two spawned child processes.
+        self.assertEqual(len(spawned), 3)
+        # bound: three spawned child processes.
         for child in spawned:
             self.assertIsNotNone(child.returncode)
             if os.name == "posix":
                 self.assertLess(child.returncode, 0)
+
+    def test_terminate_and_wait_preserves_propagating_error_and_raises_first_close_error(self) -> None:
+        """Close failures in `_terminate_and_wait` never mask a propagating error and otherwise raise the first failure."""
+        closed_tags: list[str] = []
+        first_close = OSError("stdout close failed")
+        second_close = TimeoutError("stderr close timed out")
+
+        class FailingStream:
+            """Idle pipe double recording `tag` and raising `exc` on `close()`."""
+
+            def __init__(self, tag: str, exc: BaseException) -> None:
+                """Store `tag` and `exc` for `close()`."""
+                self._tag = tag
+                self._exc = exc
+
+            def close(self) -> None:
+                """Append `self._tag` to `closed_tags` and raise `self._exc`."""
+                closed_tags.append(self._tag)
+                raise self._exc
+
+        def pair(first: tuple[str, BaseException], second: tuple[str, BaseException]) -> tuple[BinaryIO, BinaryIO]:
+            """Return two `FailingStream` instances typed as a `BinaryIO` pair."""
+            return FailingStream(*first), FailingStream(*second)  # type: ignore[return-value]
+
+        unstarted = (threading.Thread(), threading.Thread())
+        kill_boom = PermissionError("kill denied")
+        running_proc = mock.MagicMock(returncode=None)
+        running_proc.kill.side_effect = kill_boom
+        with self.assertRaises(PermissionError) as kill_ctx:
+            _terminate_and_wait(running_proc, unstarted, pair(("s1", first_close), ("s2", second_close)))
+        self.assertIs(kill_ctx.exception, kill_boom)
+        self.assertEqual(closed_tags, ["s1", "s2"])
+
+        closed_tags.clear()
+        caller_boom = RuntimeError("collect failed")
+        exited_proc = mock.MagicMock(returncode=0)
+        with self.assertRaises(RuntimeError) as caller_ctx:
+            try:
+                raise caller_boom
+            except RuntimeError:
+                _terminate_and_wait(exited_proc, unstarted, pair(("c1", second_close), ("c2", first_close)))
+                raise
+        self.assertIs(caller_ctx.exception, caller_boom)
+        self.assertEqual(closed_tags, ["c1", "c2"])
+
+        closed_tags.clear()
+        with self.assertRaises(OSError) as close_ctx:
+            _terminate_and_wait(exited_proc, unstarted, pair(("f1", first_close), ("f2", second_close)))
+        self.assertIs(close_ctx.exception, first_close)
+        self.assertEqual(closed_tags, ["f1", "f2"])
 
     def test_run_git_propagates_second_reader_start_error_and_closes_pipes(self) -> None:
         """If the second reader's `start()` raises `RuntimeError`, `run_git` reaps the child, closes both pipes, and re-raises it."""
@@ -1198,7 +1310,9 @@ class SubjectAndPureCheckTests(unittest.TestCase):
         pipe = folder / "blocked.fifo"
         call_within("mkfifo", os.mkfifo, pipe)
         with self.assertRaises(TimeoutError) as ctx:
-            call_within("fifo write", pipe.write_text, "x\n", deadline_s=0.2, encoding="utf-8")
+            call_within(
+                "fifo write", pipe.write_text, "x\n", deadline_s=0.2, fn_kwargs={"encoding": "utf-8"},
+            )
         self.assertIn("fifo write", str(ctx.exception))
         try:
             fd = call_within("unblock fifo", os.open, pipe, os.O_RDONLY | os.O_NONBLOCK)
@@ -1248,7 +1362,13 @@ class SubjectAndPureCheckTests(unittest.TestCase):
     def test_call_within_returns_result_and_reraises_oserror_unchanged(self) -> None:
         """`call_within` returns `fn`'s value and re-raises `fn`'s `OSError` instance unchanged."""
         self.assertEqual(
-            call_within("format pair", lambda left, right, sep=":": f"{left}{sep}{right}", "k", "v", sep="="),
+            call_within(
+                "format pair",
+                lambda left, right, sep=":": f"{left}{sep}{right}",
+                "k",
+                "v",
+                fn_kwargs={"sep": "="},
+            ),
             "k=v",
         )
         boom = OSError(errno.EACCES, "blocked fixture path")
@@ -1260,6 +1380,31 @@ class SubjectAndPureCheckTests(unittest.TestCase):
         with self.assertRaises(OSError) as ctx:
             call_within("fail os", fail_os)
         self.assertIs(ctx.exception, boom)
+
+    def test_call_within_forwards_deadline_s_in_fn_kwargs_and_keeps_own_deadline(self) -> None:
+        """`call_within` passes `fn_kwargs={'deadline_s': 3}` to `fn` while enforcing its own `deadline_s`."""
+        self.assertEqual(
+            call_within("echo kw", lambda **kw: kw, deadline_s=0.5, fn_kwargs={"deadline_s": 3}),
+            {"deadline_s": 3},
+        )
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+
+        def block_with_deadline_kw(deadline_s: int = 0) -> int:
+            """Block on `gate` until released and return `deadline_s`."""
+            gate.wait(5.0)
+            return deadline_s
+
+        started = time.monotonic()
+        with self.assertRaises(TimeoutError) as ctx:
+            call_within("own deadline", block_with_deadline_kw, deadline_s=0.1, fn_kwargs={"deadline_s": 3})
+        self.assertLess(time.monotonic() - started, 1.5)
+        self.assertIn("0.1 s", str(ctx.exception))
+        gate.set()
+        # bound: active threads <= MAX_LIVE_WORKERS + main.
+        for thread in threading.enumerate():
+            if thread.name == "own deadline":
+                thread.join(timeout=READ_DEADLINE_S)
 
     def test_filesystem_calls_use_call_within(self) -> None:
         """Every `FILESYSTEM_CALL_NAMES` reference in this module and `test_renovate_preset` uses `call_within`."""
@@ -1279,7 +1424,7 @@ class SubjectAndPureCheckTests(unittest.TestCase):
             "from test_renovate_preset import call_within\n"
             "def ok(p, s, d):\n"
             "    call_within('w', p.write_text, 'x')\n"
-            "    call_within('c', fn=s.copyfile, src=p, dst=d)\n"
+            "    call_within('c', fn=s.copyfile, fn_kwargs={'src': p, 'dst': d})\n"
         )
         self.assertEqual(filesystem_call_faults(allowed), [])
         rejected = (
@@ -1291,6 +1436,7 @@ class SubjectAndPureCheckTests(unittest.TestCase):
             "        call_within('t', p.TemporaryDirectory())\n"
             "        call_within('l', lambda: open('x'))\n"
             "        alias = p.mkdir\n"
+            "        call_within('k', p.write_text, encoding='utf-8')\n"
             "        return alias\n"
         )
         self.assertEqual(
@@ -1302,8 +1448,31 @@ class SubjectAndPureCheckTests(unittest.TestCase):
                 "Box.bad:6: TemporaryDirectory",
                 "Box.bad:7: open",
                 "Box.bad:8: mkdir",
+                "Box.bad:9: write_text",
             ],
         )
+
+    def test_filesystem_call_faults_flags_bare_close_and_allows_call_within_close(self) -> None:
+        """`filesystem_call_faults` flags bare `stream.close()` and `os.close(fd)` and accepts `call_within` closes."""
+        bare = (
+            "stream.close()\n"
+            "os.close(fd)\n"
+            "def cleanup(s, f):\n"
+            "    s.close()\n"
+            "    os.close(f)\n"
+        )
+        self.assertEqual(
+            filesystem_call_faults(bare),
+            ["<module>:1: close", "<module>:2: close", "cleanup:4: close", "cleanup:5: close"],
+        )
+        wrapped = (
+            "from test_renovate_preset import call_within\n"
+            "call_within('cs', stream.close)\n"
+            "def cleanup(s, f):\n"
+            "    call_within('cs2', s.close)\n"
+            "    call_within('cf', os.close, f)\n"
+        )
+        self.assertEqual(filesystem_call_faults(wrapped), [])
 
     def test_parse_rename_pairs_and_pure_rename_or_row_change_bounds(self) -> None:
         """`parse_rename_pairs`, `rename_destination_faults` and `owner_row_change_faults` validate inputs and caps."""
@@ -1667,7 +1836,7 @@ class TempRepositoryTests(unittest.TestCase):
         self.commit_repo_file(".config/lane-brief.yaml", "required_by_stage: {}\n", "fix(lint): second commit on HEAD")
 
         base, head, subjects, paths = collect_branch(self.repo, head_ref=first_oid)
-        self.assertEqual(base, resolve_commit(self.repo, "origin/main"))
+        self.assertEqual(base, resolve_commit(self.repo, DEFAULT_BASE_REF))
         self.assertEqual(head, first_oid)
         self.assertEqual(subjects, ["docs: first branch commit"])
         self.assertEqual(paths, ["first.txt"])
@@ -1698,6 +1867,131 @@ class TempRepositoryTests(unittest.TestCase):
         self.assertEqual(
             live_scope_faults(self, self.repo),
             ["head missing self row .config/scope-owners.txt scopes"],
+        )
+
+    def test_tag_named_origin_main_does_not_shadow_remote_tracking_base(self) -> None:
+        """A local tag `origin/main` at `HEAD` does not shadow `refs/remotes/origin/main`."""
+        self.commit_repo_file(".config/lane-brief.yaml", "required_by_stage: {}\n", "test(lint): x")
+        self.git("tag", "origin/main", "HEAD")
+        base, _, _, _ = collect_branch(self.repo)
+        self.assertEqual(base, resolve_commit(self.repo, "refs/remotes/origin/main"))
+        self.assertEqual(
+            live_scope_faults(self, self.repo),
+            [".config/lane-brief.yaml: owner scopes lanes; scopes seen lint"],
+        )
+
+    def test_resolve_commit_peels_first_oid_handles_annotated_tag_and_rejects_tree(self) -> None:
+        """`resolve_commit` peels the first lookup's OID, peels annotated tags, and raises on tree OIDs."""
+        first_commit = resolve_commit(self.repo, DEFAULT_BASE_REF)
+        self.commit_repo_file("notes.txt", "next\n", "docs: advance head")
+        second_commit = resolve_commit(self.repo, "HEAD")
+        self.assertNotEqual(first_commit, second_commit)
+
+        real_run_git = run_git
+        moved = False
+
+        def move_after_first_probe(
+            cwd: pathlib.Path, *args: str, **kwargs: object,
+        ) -> subprocess.CompletedProcess[bytes]:
+            """Move `refs/remotes/origin/main` right after `resolve_commit`'s first `rev-parse` returns."""
+            nonlocal moved
+            result = real_run_git(cwd, *args, **kwargs)  # type: ignore[arg-type]
+            if not moved and args[:3] == ("rev-parse", "--verify", "--quiet"):
+                moved = True
+                real_run_git(cwd, "update-ref", DEFAULT_BASE_REF, second_commit)
+            return result
+
+        with mock.patch(f"{__name__}.run_git", side_effect=move_after_first_probe):
+            resolved = resolve_commit(self.repo, DEFAULT_BASE_REF)
+        self.assertTrue(moved)
+        self.assertEqual(resolved, first_commit)
+
+        self.git("tag", "-a", "-m", "annotated v1", "v1.0.0", "HEAD")
+        tag_oid = self.git("rev-parse", "--verify", "refs/tags/v1.0.0").decode("utf-8").strip()
+        self.assertNotEqual(tag_oid, second_commit)
+        self.assertEqual(resolve_commit(self.repo, "refs/tags/v1.0.0"), second_commit)
+
+        tree_oid = self.git("rev-parse", "--verify", "HEAD^{tree}").decode("utf-8").strip()
+        write_lf_text(self.repo / ".git" / "refs" / "remotes" / "origin" / "main", f"{tree_oid}\n")
+        try:
+            with self.assertRaises(subprocess.CalledProcessError):
+                live_scope_faults(self, self.repo)
+        except unittest.SkipTest as error:
+            self.fail(f"tree-pointing ref skipped instead of raising CalledProcessError: {error}")
+
+    def test_removing_merge_base_owner_map_always_faults_while_absent_base_allows_commits(self) -> None:
+        """Deleting a `merge base` map faults under `scopes` or `review`; commits with map absent at both pass."""
+        self.git("rm", "-q", "--", OWNERS_REL_PATH.as_posix())
+        self.git("commit", "-qm", "chore(scopes): remove owner map")
+        self.assertEqual(
+            live_scope_faults(self, self.repo),
+            [".config/scope-owners.txt: owner map removed at head"],
+        )
+
+        self.git("checkout", "-q", "--detach", "origin/main")
+        self.git("rm", "-q", "--", OWNERS_REL_PATH.as_posix())
+        self.git("commit", "-qm", "chore(review): remove owner map")
+        self.assertEqual(
+            live_scope_faults(self, self.repo),
+            [
+                ".coderabbit.yaml: owner row dropped or changed; scopes seen review",
+                ".config/lane-brief.yaml: owner row dropped or changed; scopes seen review",
+                ".config/scope-owners.txt: owner map removed at head",
+                ".config/scope-owners.txt: owner row dropped or changed; scopes seen review",
+                ".config/scope-owners.txt: owner scopes scopes; scopes seen review",
+                ".github/pull_request_template.md: owner row dropped or changed; scopes seen review",
+                "renovate.json: owner row dropped or changed; scopes seen review",
+            ],
+        )
+
+        self.git("update-ref", DEFAULT_BASE_REF, "HEAD")
+        self.commit_repo_file("README.md", "docs without map\n", "docs: add readme")
+        self.assertEqual(live_scope_faults(self, self.repo), [])
+
+    def test_symlinked_worktree_owner_map_raises_value_error_without_echoing_target(self) -> None:
+        """Replacing `.config/scope-owners.txt` with a symlink raises `ValueError` without echoing target text."""
+        bad_target = self.repo / "malformed-owners.txt"
+        write_lf_text(bad_target, "bad  malformed  owner  line\n")
+        owners_file = self.repo / OWNERS_REL_PATH
+        call_within("unlink map", owners_file.unlink)
+        try:
+            call_within("symlink map", owners_file.symlink_to, bad_target)
+        except (NotImplementedError, OSError) as exc:
+            self.skipTest(f"symlinks unavailable in test environment: {exc}")
+        with self.assertRaises(ValueError) as ctx:
+            read_owners(self.repo)
+        message = str(ctx.exception)
+        self.assertEqual(message, "scope-owners.txt: symlinked config is refused")
+        self.assertNotIn("bad  malformed  owner  line", message)
+
+    def test_dangling_symbolic_refs_raise_called_process_error_without_skipping(self) -> None:
+        """Dangling `refs/remotes/origin/main` and dangling `HEAD` symbolic refs raise `CalledProcessError`."""
+        self.git("symbolic-ref", "refs/remotes/origin/main", "refs/remotes/origin/gone")
+        try:
+            with self.assertRaises(subprocess.CalledProcessError):
+                live_scope_faults(self, self.repo)
+        except unittest.SkipTest as error:
+            self.fail(f"dangling symbolic origin/main skipped: {error}")
+
+        self.git("symbolic-ref", "--delete", "refs/remotes/origin/main")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("symbolic-ref", "HEAD", "refs/heads/gone")
+        try:
+            with self.assertRaises(subprocess.CalledProcessError):
+                live_scope_faults(self, self.repo)
+        except unittest.SkipTest as error:
+            self.fail(f"dangling symbolic HEAD skipped: {error}")
+
+    def test_git_notes_with_display_ref_are_not_read_as_commit_subjects(self) -> None:
+        """`collect_branch` returns only commit subjects when `notes.displayRef` matches a `chore(scopes)` note."""
+        self.commit_repo_file(".config/lane-brief.yaml", "required_by_stage: {}\n", "test(lint): edit brief")
+        self.git("notes", "add", "-m", "chore(scopes): x", "HEAD")
+        self.git("config", "notes.displayRef", "refs/notes/*")
+        _, _, subjects, _ = collect_branch(self.repo)
+        self.assertEqual(subjects, ["test(lint): edit brief"])
+        self.assertEqual(
+            live_scope_faults(self, self.repo),
+            [".config/lane-brief.yaml: owner scopes lanes; scopes seen lint"],
         )
 
 
