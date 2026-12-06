@@ -8,6 +8,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -29,6 +30,7 @@ FIXTURE_ENV.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 EXCEPTIONS = ROOT / ".config" / "semgrep" / "exceptions.json"
 INLINE_EXCEPTIONS = ROOT / ".config" / "semgrep" / "inline-exceptions.json"
+OVERRIDES = ROOT / ".config" / "semgrep" / "overrides.txt"
 MAX_FINDINGS = 65_536
 TODAY = dt.date(2026, 12, 3)
 # A workflow whose block run value starts on line 6 after a commented line.
@@ -38,6 +40,11 @@ PLANTED_PATH = "tools/fs25_census/census.py"
 PLANTED_RULE = "use-defused-xml"
 MCP_CONFLICT = "semgrep 1.188.0 has requirement mcp==1.29.0, but you have mcp 1.30.0."
 WCMATCH_CONFLICT = "semgrep 1.188.0 has requirement wcmatch~=8.3, but you have wcmatch 13.0."
+DEFAULT_INSTALLED_PACKAGES = (
+    {"name": "semgrep", "version": "1.188.0"},
+    {"name": "mcp", "version": "1.30.0"},
+    {"name": "wcmatch", "version": "13.0"},
+)
 EXPECTED_SUFFIXLESS_TEXT = (
     ".agents/skills/adhd-format/LICENSE",
     ".agents/skills/caveman/LICENSE",
@@ -124,24 +131,51 @@ def install_pip_check_script() -> str:
     return textwrap.dedent(raw_body) + "\n"
 
 
-def run_install_pip_check(returncode: int, lines: list[str]) -> subprocess.CompletedProcess[str]:
-    """Run the install step's inline Python with a stub that checks argv and GIT_ stripping and emits lines."""
+def step_expected_conflicts() -> list[tuple[str, str]]:
+    """Extract the expected (package, conflict line) pairs from the install step script."""
     script = install_pip_check_script()
+    constants = dict(re.findall(r'(\w+_conflict) = b"([^"\n]+)"', script))
+    matches = re.findall(r'\("([a-z0-9]+)", (\w+_conflict)\)', script)
+    if not matches or len(matches) > 16:
+        raise AssertionError(f"unexpected expected-pair matches: {matches!r}")
+    # The step declares at most 16 expected override conflict pairs.
+    return [(name, constants[symbol]) for name, symbol in matches]
+
+
+def run_install_pip_check(
+    returncode: int,
+    lines: list[str],
+    packages: list[dict[str, str]] | None = None,
+    overrides_text: str | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run the install step's inline Python against a stub venv python and fixture overrides.txt."""
+    script = install_pip_check_script()
+    installed = list(DEFAULT_INSTALLED_PACKAGES) if packages is None else packages
+    overrides = OVERRIDES.read_text(encoding="utf-8") if overrides_text is None else overrides_text
     with tempfile.TemporaryDirectory() as temp:
         directory = pathlib.Path(temp)
+        overrides_file = directory / ".config" / "semgrep" / "overrides.txt"
+        overrides_file.parent.mkdir(parents=True)
+        overrides_file.write_text(overrides, encoding="utf-8")
         (directory / "outcome.json").write_text(
-            json.dumps({"returncode": returncode, "lines": lines}), encoding="utf-8",
+            json.dumps({"returncode": returncode, "lines": lines, "packages": installed}),
+            encoding="utf-8",
         )
         venv_python = directory / "venv-python"
         venv_python.write_text(
             f"#!{sys.executable} -I\n"
             "import json, os, pathlib, sys\n"
-            "if sys.argv[1:] != ['-I', '-m', 'pip', 'check']:\n"
-            "    raise SystemExit(f'unexpected argv: {sys.argv[1:]!r}')\n"
             "# The comprehension visits at most len(os.environ) inherited variables.\n"
             "if [key for key in os.environ if key.startswith('GIT_')]:\n"
-            "    raise SystemExit('inherited GIT_ variable reached pip check')\n"
+            "    raise SystemExit('inherited GIT_ variable reached venv python')\n"
             "payload = json.loads((pathlib.Path(__file__).parent / 'outcome.json').read_text(encoding='utf-8'))\n"
+            "pip_list_argv = ['-I', '-m', 'pip', 'list', '--format=json', '--disable-pip-version-check']\n"
+            "if sys.argv[1:] == pip_list_argv:\n"
+            "    sys.stdout.write(json.dumps(payload['packages']) + '\\n')\n"
+            "    sys.stdout.flush()\n"
+            "    raise SystemExit(0)\n"
+            "if sys.argv[1:] != ['-I', '-m', 'pip', 'check']:\n"
+            "    raise SystemExit(f'unexpected argv: {sys.argv[1:]!r}')\n"
             "# The fixture supplies len(payload['lines']) output lines.\n"
             "for line in payload['lines']:\n"
             "    sys.stdout.write(line + '\\n')\n"
@@ -151,7 +185,7 @@ def run_install_pip_check(returncode: int, lines: list[str]) -> subprocess.Compl
         )
         venv_python.chmod(0o755)
         return subprocess.run(
-            [sys.executable, "-I", "-", str(venv_python)], input=script, env=FIXTURE_ENV,
+            [sys.executable, "-I", "-", str(venv_python)], input=script, cwd=directory, env=FIXTURE_ENV,
             capture_output=True, text=True, timeout=30, check=False,
         )
 
@@ -506,10 +540,14 @@ class SemgrepScopeTests(unittest.TestCase):
             self.assertEqual((root / "environment.jsonl").read_text().splitlines(), [json.dumps(expected)] * 2)
 
     def test_install_step_uses_isolated_python(self) -> None:
-        """The venv, pip install and child pip check all use Python isolated mode."""
+        """The venv, pip install, pip list and child pip check all use Python isolated mode."""
         step = install_step()
         self.assertIn('python3 -I -m venv "$RUNNER_TEMP/fae-semgrep"', step)
         self.assertIn('"$venv_python" -I -m pip install', step)
+        self.assertIn(
+            '[sys.argv[1], "-I", "-m", "pip", "list", "--format=json", "--disable-pip-version-check"]',
+            step,
+        )
         self.assertIn('[sys.argv[1], "-I", "-m", "pip", "check"]', step)
 
     def test_install_pip_check_accepts_measured_override_conflicts(self) -> None:
@@ -517,8 +555,13 @@ class SemgrepScopeTests(unittest.TestCase):
         completed = run_install_pip_check(1, [MCP_CONFLICT, WCMATCH_CONFLICT])
         self.assertEqual((completed.returncode, completed.stdout, completed.stderr), (0, "", ""))
 
+    def test_install_pip_check_accepts_swapped_conflict_order(self) -> None:
+        """Exit 0 with empty stdout and stderr when pip check prints the two expected conflicts in reverse order."""
+        completed = run_install_pip_check(1, [WCMATCH_CONFLICT, MCP_CONFLICT])
+        self.assertEqual((completed.returncode, completed.stdout, completed.stderr), (0, "", ""))
+
     def test_install_pip_check_rejects_clean_environment_naming_both_overrides(self) -> None:
-        """Exit 1 naming both overrides on stderr when pip check exits 0 with no broken requirements."""
+        """With both pins installed, exit 1 naming both overrides when pip check reports no broken requirements."""
         completed = run_install_pip_check(0, ["No broken requirements found."])
         expected = (
             "The mcp and wcmatch overrides are no longer needed. Remove .config/semgrep/overrides.txt "
@@ -527,7 +570,7 @@ class SemgrepScopeTests(unittest.TestCase):
         self.assertEqual((completed.returncode, completed.stdout, completed.stderr), (1, "", expected))
 
     def test_install_pip_check_rejects_single_conflict_naming_other_override(self) -> None:
-        """Each single conflict line exits 1 naming the other override for removal on stderr."""
+        """With both pins installed, each single conflict line exits 1 naming the other override for removal."""
         cases = (
             ([MCP_CONFLICT], "wcmatch"),
             ([WCMATCH_CONFLICT], "mcp"),
@@ -542,17 +585,53 @@ class SemgrepScopeTests(unittest.TestCase):
                 )
                 self.assertEqual((completed.returncode, completed.stdout, completed.stderr), (1, "", expected))
 
-    def test_install_pip_check_rejects_unexpected_lines_and_order(self) -> None:
-        """Exit 1 as unexpected on an extra or unknown line, swapped conflict order, empty exit 1 or conflict exit 0."""
+    def test_install_pip_check_rejects_lock_regression_and_absent_override(self) -> None:
+        """Fail as a lock regression before pip check when an override package regressed or is absent."""
+        cases = (
+            (
+                [{"name": "semgrep", "version": "1.188.0"}, {"name": "mcp", "version": "1.30.0"},
+                 {"name": "wcmatch", "version": "8.5.2"}],
+                1,
+                [MCP_CONFLICT],
+                "wcmatch 13.0, found 8.5.2",
+            ),
+            (
+                [{"name": "semgrep", "version": "1.188.0"}, {"name": "mcp", "version": "1.29.0"},
+                 {"name": "wcmatch", "version": "13.0"}],
+                1,
+                [WCMATCH_CONFLICT],
+                "mcp 1.30.0, found 1.29.0",
+            ),
+            (
+                [{"name": "semgrep", "version": "1.188.0"}, {"name": "mcp", "version": "1.30.0"}],
+                1,
+                [MCP_CONFLICT],
+                "wcmatch 13.0, found not installed",
+            ),
+        )
+        # The fixture matrix covers wcmatch regression, mcp regression and an absent override package.
+        for packages, status, lines, detail in cases:
+            with self.subTest(detail=detail):
+                completed = run_install_pip_check(status, lines, packages=packages)
+                expected = (
+                    f"Semgrep lock regressed: .config/semgrep/overrides.txt pins {detail}. "
+                    "Regenerate .config/semgrep/requirements.txt with --override .config/semgrep/overrides.txt.\n"
+                )
+                self.assertNotIn("no longer needed", completed.stderr)
+                self.assertEqual((completed.returncode, completed.stdout, completed.stderr), (1, "", expected))
+
+    def test_install_pip_check_rejects_unexpected_lines_and_duplicates(self) -> None:
+        """Exit 1 as unexpected on extra, unknown or duplicate lines, empty exit 1 or conflict exit 0."""
         unknown = "semgrep 1.188.0 requires click~=8.4.2, which is not installed."
         cases = (
             (1, [MCP_CONFLICT, WCMATCH_CONFLICT, unknown]),
             (1, [unknown]),
-            (1, [WCMATCH_CONFLICT, MCP_CONFLICT]),
+            (1, [MCP_CONFLICT, MCP_CONFLICT, WCMATCH_CONFLICT]),
+            (1, [MCP_CONFLICT, MCP_CONFLICT]),
             (1, []),
             (0, [MCP_CONFLICT, WCMATCH_CONFLICT]),
         )
-        # The fixture matrix contains five unexpected pip check outcomes.
+        # The fixture matrix contains six unexpected pip check outcomes.
         for status, lines in cases:
             with self.subTest(status=status, lines=lines):
                 completed = run_install_pip_check(status, lines)
@@ -560,6 +639,49 @@ class SemgrepScopeTests(unittest.TestCase):
                 raw_lines = [line.encode("utf-8") for line in lines]
                 expected = f"Unexpected pip check result (exit {status}): {raw_lines!r}\n"
                 self.assertEqual((completed.returncode, completed.stdout, completed.stderr), (1, "", expected))
+
+    def test_install_pip_check_rejects_override_drift_and_malformed_lines(self) -> None:
+        """Reject missing or extra override names, malformed override lines and duplicate pins."""
+        cases = (
+            (
+                "mcp==1.30.0\n",
+                ".config/semgrep/overrides.txt overrides do not match expected packages (missing wcmatch).\n",
+            ),
+            (
+                "mcp==1.30.0\nwcmatch==13.0\nclick==8.4.2\n",
+                ".config/semgrep/overrides.txt overrides do not match expected packages (unexpected click).\n",
+            ),
+            (
+                "mcp==1.30.0\nwcmatch==13.0\nwcmatch~=8.3\n",
+                "Malformed override in .config/semgrep/overrides.txt (expected name==version): 'wcmatch~=8.3'\n",
+            ),
+            (
+                "mcp==1.30.0\nmcp==1.29.0\nwcmatch==13.0\n",
+                "Duplicate override for mcp in .config/semgrep/overrides.txt: 'mcp==1.29.0'\n",
+            ),
+        )
+        # The fixture matrix covers missing, extra, malformed and duplicate override lines.
+        for overrides_text, expected in cases:
+            with self.subTest(expected=expected):
+                completed = run_install_pip_check(
+                    1, [MCP_CONFLICT, WCMATCH_CONFLICT], overrides_text=overrides_text,
+                )
+                self.assertEqual((completed.returncode, completed.stdout, completed.stderr), (1, "", expected))
+
+    def test_repository_overrides_match_install_step_expectations(self) -> None:
+        """The real overrides.txt parses to the step's expected names and conflict-string pins."""
+        raw_lines = OVERRIDES.read_text(encoding="utf-8").splitlines()
+        self.assertLessEqual(len(raw_lines), 64)
+        # Filter the at most 64 lines in overrides.txt to non-blank non-comment pins.
+        pin_lines = [s for line in raw_lines if (s := line.strip()) and not s.startswith("#")]
+        # Split each active pin line in overrides.txt on its exact == operator.
+        pins = [tuple(line.split("==")) for line in pin_lines]
+        expected_pairs = step_expected_conflicts()
+        # Pair each parsed override with its conflict suffix.
+        observed = [(name, f"you have {name} {version}.") for name, version in pins]
+        # Pair each expected conflict string with its trailing installed-version clause.
+        declared = [(name, conflict.rsplit(", but ", 1)[1]) for name, conflict in expected_pairs]
+        self.assertEqual(observed, declared)
 
     def test_checkout_refuses_unlisted_inline_findings(self) -> None:
         """A clean primary run fails when the second scan finds an unlisted suppression."""
