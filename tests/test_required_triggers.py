@@ -25,6 +25,22 @@ One workflow may also start on `pull_request_target`: secrets.yml (TARGET_WORKFL
 check must not be supplied by the head it judges, and GitHub runs the workflow file of the default branch for that
 event. In that workflow `pull_request_target` is read like `pull_request`: it takes the same filter rules, its own
 type list is required, and either event counts as the pull request trigger. Every other workflow keeps the fault.
+
+On `pull_request_target`, `actions/checkout` at `3d3c42e5aac5ba805825da76410c181273ba90b1` (v7.0.1,
+`input-helper.ts` and `unsafe-pr-checkout-helper.ts`) runs `assertSafePrCheckout` whenever a step is not the default
+self-checkout (the workflow repository with no `ref` input) and throws on a fork pull request whose `repository`, `ref`
+or resolved `commit` matches the pull request head unless `allow-unsafe-pr-checkout: true` is set. Every workflow whose
+top-level `on:` mapping declares `pull_request_target` is checked by `target_checkout_faults` (files above `MAX_LINES`
+return the line-bound fault): non-comment lines naming `actions/checkout` outside a `workflow_steps(all_jobs=True)`
+step's `uses:` line fault once per line, while obfuscated `uses` keys and quoted or unpinned references are refused by
+`test_workflow_pins.pin_faults`. After ignoring trailing `""` separator lines, each `actions/checkout` step is read by
+an allow-list that accepts only an opening `      - <key>: ...` line (plain `[a-z][a-z0-9_-]*` key other than `with`),
+distinct plain eight-space step keys (which close `with:`) including a step-level `uses`, at most one `        with:`
+line followed only by spaces or ` #...`, distinct plain ten-space `with` entries (other than `uses`) while inside
+`with:`, empty or single-line `VALUE` scalars (with optional ` #...`) after `:`, and `COMMENT` lines at any indentation
+without closing `with:`; any other line faults the step once at its first unreadable line number, and a readable step
+whose `with:` sets `repository` or `ref` must hold exact `          allow-unsafe-pr-checkout: true`, while a default
+self-checkout with neither key needs no flag.
 """
 
 from __future__ import annotations
@@ -33,9 +49,10 @@ import json
 import re
 import unittest
 
-from test_workflow_pins import COMMENT, MAX_LINES, ROOT, workflow_files
+from test_workflow_pins import COMMENT, MAX_LINES, PIN, ROOT, USES, VALUE, workflow_files
 
 RULESET = ROOT / ".github" / "rulesets" / "main.json"
+SECRETS_WORKFLOW = ROOT / ".github" / "workflows" / "secrets.yml"
 INCLUDE = re.compile(r"refs/heads/(?P<branch>[A-Za-z0-9_.*/-]+)")
 EXPRESSION = re.compile(r"\$[{]{2}.*?[}]{2}")
 TOP_KEY = re.compile(r"""(?P<key>'[^']*'|"[^"]*"|[A-Za-z_][A-Za-z0-9_-]*):(?P<rest>.*)""")
@@ -56,6 +73,17 @@ UNTYPED = "pull_request lists no types; the default types miss ready_for_review,
 UNTYPED_TARGET = "pull_request_target lists no types; the default types miss ready_for_review, edited"
 TARGET_WORKFLOWS = frozenset({"secrets.yml"})
 MAX_RULES = 64
+STEP_NAME = re.compile(r"      (?:- |  )name:\s*(?P<name>.+?)\s*")
+CHECKOUT_ACTION = "actions/checkout"
+UNSAFE_CHECKOUT_KEY = "allow-unsafe-pr-checkout"
+UNSAFE_CHECKOUT_LINE = f"          {UNSAFE_CHECKOUT_KEY}: true"
+CUSTOM_CHECKOUT_KEYS = frozenset({"repository", "ref"})
+KEY_PATTERN = r"[a-z][a-z0-9_-]*"
+REST_PATTERN = rf"(?: +{VALUE})?(?: +#.*)? *"
+STEP_OPEN = re.compile(rf"      - (?P<key>(?!with:){KEY_PATTERN}):{REST_PATTERN}\Z")
+STEP_KEY = re.compile(rf"        (?P<key>(?!with:){KEY_PATTERN}):{REST_PATTERN}\Z")
+WITH_HEADER = re.compile(r"        with:(?: +#.*| *)\Z")
+WITH_ENTRY = re.compile(rf"          (?P<key>(?!uses:){KEY_PATTERN}):{REST_PATTERN}\Z")
 
 
 def ruleset_targets(data: dict) -> tuple[list[str], list[str]]:
@@ -254,6 +282,200 @@ def group_faults(text: str, name: str, keys: tuple[str, ...] = GROUP_KEYS) -> li
     # keys defaults to GROUP_KEYS: the pull request number, draft state and head commit.
     return faults + [f"{name}: concurrency group misses {key}" for key in keys
                      if not re.search(rf"(?<![\w.-]){re.escape(key)}(?![\w.-])", refs)]
+
+
+def numbered_steps(lines: list[str], *, all_jobs: bool = False) -> list[list[tuple[int, str]]]:
+    """Return `(line_number, line)` step blocks under the first `    steps:`, or every job's `    steps:` with all_jobs.
+
+    A line whose first non-space character is `#` is a comment at any indentation: it does not end a step list and
+    joins the current step block, so a step key after a comment indented less than six spaces stays in its block."""
+    if len(lines) > MAX_LINES:
+        raise ValueError(f"workflow line count {len(lines)} exceeds {MAX_LINES}")
+    steps: list[list[tuple[int, str]]] = []
+    in_steps = False
+    for number, line in enumerate(lines, start=1):  # bound: MAX_LINES lines
+        if line == "    steps:":
+            in_steps = True
+        elif in_steps and line and not line.startswith("      ") and not line.lstrip(" ").startswith("#"):
+            if not all_jobs:
+                break
+            in_steps = False
+        elif in_steps and line.startswith("      - "):
+            steps.append([(number, line)])
+        elif in_steps and steps:
+            steps[-1].append((number, line))
+    return steps
+
+
+def workflow_steps(lines: list[str], *, all_jobs: bool = False) -> list[str]:
+    """Return the step blocks under the first `    steps:` mapping, or under every job's `    steps:` with all_jobs.
+
+    A line whose first non-space character is # is a comment at any indentation: it does not end a step list and
+    joins the current step block, so a step key after a comment indented less than six spaces is still in its block
+    (a column-0-only comment rule lost that key and let the exact block check pass)."""
+    return [
+        "\n".join(line for _number, line in step)  # bound: MAX_LINES lines
+        for step in numbered_steps(lines, all_jobs=all_jobs)  # bound: MAX_LINES steps
+    ]
+
+
+def with_lines(step: str) -> list[str]:
+    """Return the ten-space plain-key `WITH_ENTRY` lines of a step's `with:` block(s); comments keep `with:` open.
+
+    A block opens on `WITH_HEADER` (`        with:` with only spaces or ` #...` after `:`), skips `COMMENT` lines at
+    any indentation without closing, collects `WITH_ENTRY` lines, and closes at any other line."""
+    lines = step.splitlines()
+    if len(lines) > MAX_LINES:
+        raise ValueError(f"workflow step line count {len(lines)} exceeds {MAX_LINES}")
+    found: list[str] = []
+    inside = False
+    for line in lines:  # bound: MAX_LINES lines
+        if COMMENT.match(line):
+            continue
+        if WITH_HEADER.fullmatch(line) is not None:
+            inside = True
+        elif inside and WITH_ENTRY.fullmatch(line) is not None:
+            found.append(line)
+        elif inside:
+            inside = False
+    return found
+
+
+def is_checkout_uses_line(line: str) -> bool:
+    """Return whether `line` is a non-comment `USES` line whose action name before `@` is `actions/checkout`."""
+    match = None if COMMENT.match(line) else USES.fullmatch(line)
+    return match is not None and match["ref"].split("@", 1)[0] == CHECKOUT_ACTION
+
+
+def is_checkout_step(step: str) -> bool:
+    """Return whether step invokes `actions/checkout` on a non-comment `uses:` line."""
+    return any(is_checkout_uses_line(line) for line in step.splitlines())  # bound: MAX_LINES lines
+
+
+def step_label(step: str, index: int) -> str:
+    """Return `steps[index] (<name>)` when the step has a `name:` line, else `steps[index]`."""
+    for line in step.splitlines():  # bound: MAX_LINES lines
+        match = None if COMMENT.match(line) else STEP_NAME.fullmatch(line)
+        if match is not None:
+            return f"steps[{index}] ({match['name']})"
+    return f"steps[{index}]"
+
+
+def is_default_checkout(entries: list[str]) -> bool:
+    """Return True when no ten-space `with:` entry has key `repository` or `ref` before `:` (default self-checkout)."""
+    return not any(
+        line.startswith("          ") and line[10:].partition(":")[0] in CUSTOM_CHECKOUT_KEYS
+        for line in entries  # bound: MAX_LINES lines
+    )
+
+
+def record_unique(seen: set[str], match: re.Match[str] | None) -> bool:
+    """Return True and record `match['key']` in `seen` when `match` is present and its key has not been seen."""
+    if match is None or match["key"] in seen:
+        return False
+    seen.add(match["key"])
+    return True
+
+
+def trim_trailing_empty(step: list[tuple[int, str]]) -> list[tuple[int, str]]:
+    """Return `step` without trailing `""` separator lines (lines with spaces or tabs stay so they are checked)."""
+    end = len(step)
+    for index in range(len(step) - 1, -1, -1):  # bound: MAX_LINES lines
+        if step[index][1] != "":
+            break
+        end = index
+    return step[:end]
+
+
+def unreadable_checkout_line(step: list[tuple[int, str]]) -> int | None:
+    """Return the first 1-based line number in a checkout step outside the allow-list, or None when readable.
+
+    Trailing empty (`""`) separator lines after the step are ignored; an empty or whitespace line inside the step is
+    refused. Accepted lines: the opening `      - <key>: ...` line (plain key other than `with`), distinct plain
+    eight-space step keys (which close `with:`), at most one `        with:` line with only spaces or ` #...` after
+    `:`, distinct plain ten-space `with` entries (other than `uses`) while inside `with:`, empty or single-line `VALUE`
+    scalars (with optional ` #...`) after `:`, and `COMMENT` lines at any indentation without closing `with:`."""
+    step_keys: set[str] = set()
+    with_keys: set[str] = set()
+    in_with = False
+    for index, (number, line) in enumerate(trim_trailing_empty(step)):  # bound: MAX_LINES lines
+        if COMMENT.match(line):
+            continue
+        if index == 0:
+            if not record_unique(step_keys, STEP_OPEN.fullmatch(line)):
+                return number
+        elif WITH_HEADER.fullmatch(line) is not None:
+            if "with" in step_keys:
+                return number
+            step_keys.add("with")
+            in_with = True
+        elif record_unique(step_keys, STEP_KEY.fullmatch(line)):
+            in_with = False
+        elif not (in_with and record_unique(with_keys, WITH_ENTRY.fullmatch(line))):
+            return number
+    return None
+
+
+def stray_checkout_faults(lines: list[str], steps: list[list[tuple[int, str]]], name: str) -> list[str]:
+    """Return one fault per non-comment line naming `actions/checkout` outside a returned step's `uses:` line."""
+    step_uses = {
+        number
+        for step in steps  # bound: MAX_LINES steps
+        for number, line in step  # bound: MAX_LINES lines
+        if is_checkout_uses_line(line)
+    }
+    return [
+        f"{name}:{number}: {CHECKOUT_ACTION} outside a step uses: line; "
+        "place checkout steps under `    steps:` with `      - ` items"
+        for number, line in enumerate(lines, start=1)  # bound: MAX_LINES lines
+        if not COMMENT.match(line) and CHECKOUT_ACTION in line and number not in step_uses
+    ]
+
+
+def starts_on_pull_request_target(lines: list[str], name: str) -> bool:
+    """Return whether the top-level `on:` mapping of lines declares a `pull_request_target` trigger."""
+    block, _ = on_lines(lines, name)
+    for _number, line in block:  # bound: MAX_LINES lines
+        match = TRIGGER.fullmatch(line)
+        if match is not None and match["key"] == "pull_request_target":
+            return True
+    return False
+
+
+def target_checkout_faults(text: str, name: str) -> list[str]:
+    """Return allow-list, stray-reference and missing-opt-in checkout faults for a `pull_request_target` workflow.
+
+    Texts above `MAX_LINES` return the line-bound fault, and workflows without `pull_request_target` under top-level
+    `on:` return `[]`. Each `actions/checkout` step from `numbered_steps(..., all_jobs=True)` must satisfy
+    `unreadable_checkout_line` (else one fault names the workflow, first unreadable line number and `step_label`), each
+    readable step setting `repository` or `ref` in `with_lines` must hold exact `UNSAFE_CHECKOUT_LINE`, and
+    `stray_checkout_faults` faults non-comment `actions/checkout` lines outside returned step `uses:` lines."""
+    lines = text.splitlines()
+    if len(lines) > MAX_LINES:
+        return [f"{name}: {len(lines)} lines, more than the bound of {MAX_LINES}"]
+    if not starts_on_pull_request_target(lines, name):
+        return []
+    numbered = numbered_steps(lines, all_jobs=True)
+    faults: list[str] = []
+    for index, pair_step in enumerate(numbered):  # bound: MAX_LINES steps
+        step = "\n".join(line for _number, line in pair_step)  # bound: MAX_LINES lines
+        if not is_checkout_step(step):
+            continue
+        bad_line = unreadable_checkout_line(pair_step)
+        if bad_line is not None:
+            faults.append(
+                f"{name}:{bad_line}: {step_label(step, index)}: reader cannot read checkout inputs; "
+                "write with: as a block of plain keys"
+            )
+            continue
+        entries = with_lines(step)
+        if not is_default_checkout(entries) and UNSAFE_CHECKOUT_LINE not in entries:
+            faults.append(
+                f"{name}: {step_label(step, index)} sets repository or ref without {UNSAFE_CHECKOUT_KEY}: true; "
+                "actions/checkout refuses a fork pull request head under pull_request_target without that flag"
+            )
+    faults.extend(stray_checkout_faults(lines, numbered, name))
+    return faults
 
 
 TYPES = "    types: [opened, synchronize, reopened, ready_for_review, edited]"
@@ -534,6 +756,196 @@ class RequiredTriggerTest(unittest.TestCase):
         self.assertTrue(holds_check(workflow, "CI"))
         self.assertFalse(holds_check(workflow, "CI (linux)\n"))
         self.assertTrue(holds_check(workflow, "CI (linux)"))
+
+    def test_pull_request_target_workflows_opt_in_non_default_checkouts(self) -> None:
+        """Every repository workflow passes target_checkout_faults, and secrets.yml exercises pull_request_target."""
+        target_names: list[str] = []
+        faults: list[str] = []
+        for path in workflow_files():  # bound: MAX_FILES workflows
+            text = path.read_text(encoding="utf-8")
+            if starts_on_pull_request_target(text.splitlines(), path.name):
+                target_names.append(path.name)
+            faults.extend(target_checkout_faults(text, path.name))
+        self.assertEqual(target_names, ["secrets.yml"])
+        self.assertEqual(faults, [])
+
+    def test_secrets_workflow_requires_unsafe_flag_on_data_checkout(self) -> None:
+        """Real secrets.yml gives no fault; removing the flag line or setting it false gives the exact step fault."""
+        base = SECRETS_WORKFLOW.read_text(encoding="utf-8")
+        self.assertEqual(target_checkout_faults(base, "secrets.yml"), [])
+        expected = [
+            "secrets.yml: steps[2] (Check out the scanned commit as data) sets repository or ref without "
+            "allow-unsafe-pr-checkout: true; actions/checkout refuses a fork pull request head under "
+            "pull_request_target without that flag"
+        ]
+        without_flag = base.replace(UNSAFE_CHECKOUT_LINE + "\n", "", 1)
+        self.assertNotEqual(without_flag, base)
+        self.assertEqual(target_checkout_faults(without_flag, "secrets.yml"), expected)
+        false_flag = base.replace(UNSAFE_CHECKOUT_LINE, f"          {UNSAFE_CHECKOUT_KEY}: false", 1)
+        self.assertNotEqual(false_flag, base)
+        self.assertEqual(target_checkout_faults(false_flag, "secrets.yml"), expected)
+
+    def test_target_checkout_faults_cover_ref_repository_default_and_events(self) -> None:
+        """Planted workflows check ref-only, repository-only, default self-checkouts and non-target triggers."""
+        uses_line = f"        uses: actions/checkout@{PIN}  # v7.0.1\n"
+        prt_head = f"'on':\n  pull_request_target:\n{TYPES}\njobs:\n  scan:\n    steps:\n"
+        tail = (
+            " sets repository or ref without allow-unsafe-pr-checkout: true; "
+            "actions/checkout refuses a fork pull request head under pull_request_target without that flag"
+        )
+        ref_only = (
+            prt_head + "      - name: Head ref\n" + uses_line + "        with:\n          ref: refs/pull/1/head\n"
+        )
+        repo_only = (
+            prt_head
+            + f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
+            + "        with:\n          repository: o/r\n"
+        )
+        opted_in = ref_only + UNSAFE_CHECKOUT_LINE + "\n"
+        default_with = prt_head + "      - name: Self\n" + uses_line + "        with:\n          fetch-depth: 1\n"
+        default_bare = prt_head + f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
+        non_target = (
+            GOOD + "  scan:\n    steps:\n      - name: Head ref\n" + uses_line + "        with:\n          ref: main\n"
+        )
+        self.assertEqual(target_checkout_faults(ref_only, "prt.yml"), ["prt.yml: steps[0] (Head ref)" + tail])
+        self.assertEqual(target_checkout_faults(repo_only, "prt.yml"), ["prt.yml: steps[0]" + tail])
+        self.assertEqual(target_checkout_faults(opted_in, "prt.yml"), [])
+        self.assertEqual(target_checkout_faults(default_with, "prt.yml"), [])
+        self.assertEqual(target_checkout_faults(default_bare, "prt.yml"), [])
+        self.assertEqual(target_checkout_faults(non_target, "pr.yml"), [])
+        over_bound = "\n" * (MAX_LINES + 1)
+        self.assertEqual(
+            target_checkout_faults(over_bound, "big.yml"),
+            [f"big.yml: {MAX_LINES + 1} lines, more than the bound of {MAX_LINES}"],
+        )
+
+    def _prt_checkout(self, step_body: str, preamble: str = "") -> str:
+        """Build a six-line `pull_request_target` workflow header (plus optional preamble) and `step_body`."""
+        return f"'on':\n  pull_request_target:\n{TYPES}\n{preamble}jobs:\n  scan:\n    steps:\n{step_body}"
+
+    @staticmethod
+    def _unreadable(line: int, label: str = "steps[0] (Head)") -> str:
+        """Build the exact unreadable-step fault string for `prt.yml` at `line` and `label`."""
+        return f"prt.yml:{line}: {label}: reader cannot read checkout inputs; write with: as a block of plain keys"
+
+    def test_target_checkout_refuses_non_plain_keys_indentation_inline_and_merges(self) -> None:
+        """Quoted, tagged, more-indented, inline, anchored and `<<` merge checkout shapes give exact line faults."""
+        uses = f"        uses: actions/checkout@{PIN}  # v7.0.1\n"
+        cases = (
+            ("quoted_ref", f'      - name: Head\n{uses}        with:\n          "ref": x\n', "", 10),
+            ("quoted_repository", f"      - name: Head\n{uses}        with:\n          'repository': o/r\n", "", 10),
+            ("twelve_space_ref", f"      - name: Head\n{uses}        with:\n            ref: x\n", "", 10),
+            ("inline_with", f"      - name: Head\n{uses}        with: {{ref: x}}\n", "", 9),
+            ("with_anchor", f"      - name: Head\n{uses}        with: &w\n          ref: x\n", "", 9),
+            ("with_merge", f"      - name: Head\n{uses}        with:\n          <<: *w\n", "x-w: &w\n  ref: x\n", 12),
+            (
+                "with_merge_override",
+                f"      - name: Head\n{uses}        with:\n          <<: *w\n{UNSAFE_CHECKOUT_LINE}\n",
+                "x-w: &w\n  ref: x\n",
+                12,
+            ),
+            (
+                "step_merge",
+                f"      - name: Head\n        <<: *s\n{uses}",
+                "x-s: &s\n  with:\n    ref: x\n",
+                11,
+            ),
+            ("tagged_ref", f"      - name: Head\n{uses}        with:\n          !!str ref: x\n", "", 10),
+        )
+        for label, step_body, preamble, line in cases:  # bound: nine planted unreadable checkout cases
+            with self.subTest(case=label):
+                workflow = self._prt_checkout(step_body, preamble)
+                self.assertEqual(target_checkout_faults(workflow, "prt.yml"), [self._unreadable(line)])
+
+    def test_target_checkout_comments_keep_with_open_and_empty_with_passes(self) -> None:
+        """Comments inside `with:` keep later `ref:` entries visible; comment-only `with:`, plain opt-in and
+        `fetch-depth: 1` pass."""
+        uses = f"        uses: actions/checkout@{PIN}  # v7.0.1\n"
+        missing_flag = [
+            "prt.yml: steps[0] (Head) sets repository or ref without allow-unsafe-pr-checkout: true; "
+            "actions/checkout refuses a fork pull request head under pull_request_target without that flag"
+        ]
+        comments = ("        # eight-space comment", "          # ten-space comment", "# column-zero comment")
+        for comment in comments:  # bound: three comment depths
+            with self.subTest(comment=comment):
+                planted = self._prt_checkout(
+                    f"      - name: Head\n{uses}        with:  # header note\n{comment}\n          ref: main\n"
+                )
+                self.assertEqual(target_checkout_faults(planted, "prt.yml"), missing_flag)
+        plain_opted_in = self._prt_checkout(
+            f"      - name: Head\n        if: true\n{uses}        with:  # inputs\n"
+            "          repository: o/r\n          # keep with open\n          ref: refs/pull/1/head\n"
+            f"          fetch-depth: 0\n{UNSAFE_CHECKOUT_LINE}\n\n"
+        )
+        comments_only_with = self._prt_checkout(
+            f"      - name: Self\n{uses}        with:\n          # no entries\n        # still comment\n"
+        )
+        default_depth = self._prt_checkout(f"      - name: Self\n{uses}        with:\n          fetch-depth: 1\n")
+        self.assertEqual(target_checkout_faults(SECRETS_WORKFLOW.read_text(encoding="utf-8"), "secrets.yml"), [])
+        self.assertEqual(target_checkout_faults(plain_opted_in, "prt.yml"), [])
+        self.assertEqual(target_checkout_faults(comments_only_with, "prt.yml"), [])
+        self.assertEqual(with_lines(f"      - name: Self\n{uses}        with:\n          # c\n"), [])
+        self.assertEqual(target_checkout_faults(default_depth, "prt.yml"), [])
+
+    def test_target_checkout_refuses_nested_non_with_duplicates_and_unclosed_values(self) -> None:
+        """Nested lines outside `with:`, blank lines inside a step, duplicate keys and multi-line values fault once at
+        the first bad line."""
+        uses = f"        uses: actions/checkout@{PIN}  # v7.0.1\n"
+        cases = (
+            ("nested_under_env", f"      - name: Head\n{uses}        env:\n          A: 1\n          B: 2\n", 10),
+            (
+                "ten_space_after_step_key_closes_with",
+                f"      - name: Head\n{uses}        with:\n          fetch-depth: 1\n"
+                "        if: true\n          ref: x\n",
+                12,
+            ),
+            ("opening_with_key", f"      - with:\n          ref: x\n{uses}", 7),
+            ("duplicate_with_header", f"      - name: Head\n{uses}        with:\n        with:\n", 10),
+            (
+                "duplicate_unsafe_flag",
+                f"      - name: Head\n{uses}        with:\n          ref: x\n"
+                f"{UNSAFE_CHECKOUT_LINE}\n          {UNSAFE_CHECKOUT_KEY}: false\n",
+                12,
+            ),
+            (
+                "unclosed_quote_in_with",
+                f'      - name: Head\n{uses}        with:\n          ref: x\n          path: "scan\n'
+                f'{UNSAFE_CHECKOUT_LINE}\n          end: x"\n',
+                11,
+            ),
+            ("blank_inside_with", f"      - name: Head\n{uses}        with:\n\n          ref: x\n", 10),
+            (
+                "key_anchor_and_alias",
+                f"      - name: Head\n{uses}        with:\n          &k ref: x\n          *k: y\n",
+                10,
+            ),
+            ("uses_nested_in_with", f"      - name: Head\n        with:\n  {uses}", 9),
+        )
+        for label, step_body, line in cases:  # bound: nine step-shape edge cases
+            with self.subTest(case=label):
+                expected_label = "steps[0]" if label == "opening_with_key" else "steps[0] (Head)"
+                self.assertEqual(
+                    target_checkout_faults(self._prt_checkout(step_body), "prt.yml"),
+                    [self._unreadable(line, expected_label)],
+                )
+
+    def test_target_checkout_refuses_checkout_references_outside_returned_step_uses(self) -> None:
+        """Non-comment `actions/checkout` lines outside `workflow_steps(all_jobs=True)` `uses:` lines fault once per
+        line; comments pass."""
+        stray_tail = (
+            "actions/checkout outside a step uses: line; place checkout steps under `    steps:` with `      - ` items"
+        )
+        four_space = self._prt_checkout(f"    - uses: actions/checkout@{PIN}  # v7.0.1\n      with:\n        ref: x\n")
+        commented_steps = (
+            f"'on':\n  pull_request_target:\n{TYPES}\njobs:\n  scan:\n    steps:  # hidden\n"
+            f"      - uses: actions/checkout@{PIN}  # v7.0.1\n        with:\n          ref: x\n"
+        )
+        flow_step = self._prt_checkout(f"      - {{uses: actions/checkout@{PIN}, with: {{ref: x}}}}\n")
+        comment_only = self._prt_checkout(f"      # uses: actions/checkout@{PIN}  # v7.0.1\n      - run: echo ok\n")
+        self.assertEqual(target_checkout_faults(four_space, "prt.yml"), [f"prt.yml:7: {stray_tail}"])
+        self.assertEqual(target_checkout_faults(commented_steps, "prt.yml"), [f"prt.yml:7: {stray_tail}"])
+        self.assertEqual(target_checkout_faults(flow_step, "prt.yml"), [f"prt.yml:7: {stray_tail}"])
+        self.assertEqual(target_checkout_faults(comment_only, "prt.yml"), [])
 
 
 if __name__ == "__main__":
