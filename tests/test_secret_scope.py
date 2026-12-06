@@ -22,15 +22,20 @@ so the scope step fails closed. A platform without os.O_NOFOLLOW or os.O_NONBLOC
 (HISS-21), because read_scan_file cannot open a data file there without following a link or blocking.
 
 The workflow scans the history twice. The first scan reads the .gitleaks.toml at the workspace root
-(--config .gitleaks.toml): on pull_request_target that is the default branch tip and on push the new main tip, so a
-pull request cannot add an allowlist entry that suppresses its own finding. On pull_request and merge_group the
-workflow file, the workspace root and both configs come from a commit that holds the pull request's changes (the merge
-commit or the merge group commit), so those runs are head-controlled; a later pull request removes the pull_request
-trigger. Scan scope: pull request events scan the scanned head's history (SCAN_REFS is HEAD),
-push and merge_group scan every ref (SCAN_REFS is --all). The second
-scan, after this module validated the scanned commit's copy (shape, scope, expiry), reads that copy
+(--config .gitleaks.toml): on pull_request_target that is the default branch tip, whatever base branch the pull
+request targets (GitHub changelog 2025-11-07), and on push the new main tip, so a pull request cannot add an allowlist
+entry that suppresses its own finding. On pull_request and merge_group the workflow file, the workspace root and both
+configs come from a commit that holds the pull request's changes (the merge commit or the merge group commit), so
+those runs are head-controlled; a later pull request removes the pull_request trigger. Scan scope: pull request events
+scan the scanned head's history (SCAN_REFS is HEAD), push and merge_group scan every ref (SCAN_REFS is --all). The
+second scan, after this module validated the scanned commit's copy (shape, scope, expiry), reads that copy
 (--config scan-target/.gitleaks.toml): a pull request that removes an entry whose secret is still in history fails
-before the merge, not on main.
+before the merge, not on main. The log options end with -- so a file named HEAD in the scanned tree is not read as a
+revision, and since gitleaks 8.30.1 logs a git error and still exits 0 after reading no history (gitleaks issue 2129),
+both scans copy their output to a log and the last step (ERROR_CHECK_CMD) fails when a log holds an ERR line or is
+missing; ScanRunReplayTests runs the scan steps and that check with bash against scratch repositories and logs.
+The 'on' and concurrency blocks are exact (header_block_faults), so neither pull request trigger can be
+dropped and the group cannot collapse both pull request events into one.
 
 The scanned commit cannot suppress a finding either: check_scan_inputs refuses a scan root that holds a
 .gitleaksignore in any form, and the workflow scan passes --ignore-gitleaks-allow so inline allow comments of the
@@ -282,20 +287,29 @@ SCOPE_STEP_CMD = "python3 -I -B -m unittest discover -s tests -p 'test_secret_sc
 SCAN_ALLOW_FLAG = "--ignore-gitleaks-allow"
 
 
-def scan_command(config: str) -> str:
-    """Return the three-line workflow scan command that reads the gitleaks config named config.
+TRUSTED_SCAN_LOG = '"${RUNNER_TEMP}/gitleaks-trusted.log"'
+HEAD_SCAN_LOG = '"${RUNNER_TEMP}/gitleaks-scanned.log"'
+
+
+def scan_command(config: str, log: str) -> str:
+    """Return the workflow scan run text that reads the gitleaks config named config and copies its output to log.
 
     --log-opts restates the gitleaks defaults (--full-history, --diff-filter=tuxdb) because gitleaks drops them once
-    --log-opts is set; SCAN_REFS is HEAD on pull request events and --all otherwise."""
+    --log-opts is set; SCAN_REFS is HEAD on pull request events and --all otherwise, and the closing -- keeps a file
+    named HEAD in the scanned tree from being read as a revision. gitleaks 8.30.1 logs a git error and still exits 0
+    after reading no history (gitleaks issue 2129), so the text copies stdout and stderr to log for the error check
+    step (ERROR_CHECK_CMD); --no-color keeps the level plain text for its grep. Lines after the first carry their
+    workflow indentation, so the text is both the run block of secrets.yml and a bash script (ScanRunReplayTests)."""
     return (
-        f"gitleaks git --config {config} --redact --exit-code 1 --no-banner \\\n"
+        f"gitleaks git --config {config} --redact --exit-code 1 --no-banner --no-color \\\n"
         f"            {SCAN_ALLOW_FLAG} \\\n"
-        f'            --log-opts="--full-history --diff-filter=tuxdb ${{SCAN_REFS}}" scan-target'
+        f'            --log-opts="--full-history --diff-filter=tuxdb ${{SCAN_REFS}} --" scan-target \\\n'
+        f"            2>&1 | tee {log}"
     )
 
 
-SCAN_STEP_CMD = scan_command(GITLEAKS_NAME)
-HEAD_SCAN_STEP_CMD = scan_command(f"scan-target/{GITLEAKS_NAME}")
+SCAN_STEP_CMD = scan_command(GITLEAKS_NAME, TRUSTED_SCAN_LOG)
+HEAD_SCAN_STEP_CMD = scan_command(f"scan-target/{GITLEAKS_NAME}", HEAD_SCAN_LOG)
 SCAN_STEP_NAME = "Scan git history with gitleaks"
 HEAD_SCAN_STEP_NAME = "Scan git history with the scanned commit gitleaks config"
 SCAN_ENV_LINES = (
@@ -416,18 +430,67 @@ SCOPE_STEP_LINES = (
     "        run: |",
     f"          {SCOPE_STEP_CMD}",
 )
-EXPECTED_STEP_COUNT = 7
+# The last step fails the job when either scan log holds an ERR line (grep status 0) or cannot be read (status 2).
+# Its `if:` names no status function, so it implies success(): it runs only after both scans exited 0, which is the
+# result gitleaks 8.30.1 gives after a git error.
+ERROR_CHECK_STEP_NAME = "Fail when gitleaks logged an error"
+ERROR_CHECK_CMD = (
+    "status=0\n"
+    f"          grep -q ' ERR ' {TRUSTED_SCAN_LOG} {HEAD_SCAN_LOG} || status=$?\n"
+    '          if [ "${status}" -ne 1 ]; then\n'
+    '            echo "::error title=gitleaks logged an error::A scan log holds an ERR line or is missing."\n'
+    "            exit 1\n"
+    "          fi"
+)
+ERROR_CHECK_STEP_LINES = (
+    f"      - name: {ERROR_CHECK_STEP_NAME}",
+    STEP_GUARD_LINE,
+    "        shell: bash",
+    "        run: |",
+    f"          {ERROR_CHECK_CMD}",
+)
+EXPECTED_STEP_COUNT = 8
+ERROR_CHECK_INDEX = EXPECTED_STEP_COUNT - 1
 EXPECTED_STEPS = tuple(
-    (lines[0].removeprefix("      - name: "), "\n".join(lines) + "\n")
-    for lines in (
-        DRAFT_STOP_STEP_LINES, TRUSTED_CHECKOUT_LINES, DATA_CHECKOUT_LINES, INSTALL_STEP_LINES, SCOPE_STEP_LINES
+    (index, lines[0].removeprefix("      - name: "), "\n".join(lines) + "\n")
+    for index, lines in (
+        (0, DRAFT_STOP_STEP_LINES), (1, TRUSTED_CHECKOUT_LINES), (2, DATA_CHECKOUT_LINES), (3, INSTALL_STEP_LINES),
+        (4, SCOPE_STEP_LINES), (ERROR_CHECK_INDEX, ERROR_CHECK_STEP_LINES),
     )
 )
+EXPECTED_STEP_NAMES = {index: name for index, name, _text in EXPECTED_STEPS}
 STEP_COUNT_FAULT = f"secrets.yml: the job must hold exactly {EXPECTED_STEP_COUNT} steps"
 JOB_TAIL_FAULT = (
     "secrets.yml: no job key may follow the steps list (no if, continue-on-error, defaults or env after steps)"
 )
 TOP_LEVEL_LINES = ("name: Secret scan", "'on':", "permissions: {}", "concurrency:", "jobs:")
+PULL_REQUEST_TYPES = "    types: [opened, synchronize, reopened, ready_for_review, edited]"
+ON_LINES = (
+    "'on':",
+    "  pull_request:",
+    PULL_REQUEST_TYPES,
+    "  pull_request_target:",
+    PULL_REQUEST_TYPES,
+    "  push:",
+    "    branches: ['main']",
+    "  merge_group:",
+)
+CONCURRENCY_LINES = (
+    "  group: >-",
+    "    ${{ github.workflow }}-${{ github.event_name }}-${{",
+    "    github.event.pull_request.number }}-${{",
+    "    github.event.pull_request.draft }}-${{",
+    "    github.event.pull_request.head.sha || github.run_id }}",
+    CANCEL_LINE,
+)
+ON_FAULT = (
+    "secrets.yml: the 'on' block must be exactly pull_request and pull_request_target with the five types, "
+    "push to main and merge_group"
+)
+CONCURRENCY_FAULT = (
+    "secrets.yml: the concurrency block must be exactly its comment lines, the group of workflow, event name, "
+    "pull request number, draft state and head commit, and the cancel line"
+)
 JOB_HEADER_LINES = (
     "jobs:",
     "  secrets:",
@@ -1047,8 +1110,8 @@ def checkout_faults(steps: list[str]) -> tuple[list[str], int | None, int | None
 
 
 def step_block_fault(index: int) -> str:
-    """Return the fault text for step index (0-4) whose whole block differs from EXPECTED_STEPS."""
-    return f"secrets.yml: steps[{index}] must equal its exact block ({EXPECTED_STEPS[index][0]})"
+    """Return the fault text for step index (0-4 or 7) whose whole block differs from EXPECTED_STEPS."""
+    return f"secrets.yml: steps[{index}] must equal its exact block ({EXPECTED_STEP_NAMES[index]})"
 
 
 def step_differs(step: str, expected: str) -> bool:
@@ -1057,17 +1120,17 @@ def step_differs(step: str, expected: str) -> bool:
 
 
 def step_block_faults(steps: list[str]) -> list[str]:
-    """Return the step-count fault, or one fault per step 0-4 whose whole block differs from EXPECTED_STEPS.
+    """Return the step-count fault, or one fault per step 0-4 or 7 whose whole block differs from EXPECTED_STEPS.
 
     Exactly EXPECTED_STEP_COUNT steps must exist; with another count the single count fault is given and no block is
-    compared (positions shifted). Steps 5 and 6 are the scan steps, compared by scan_block_faults. Each block is an
-    allow-list: an added key (continue-on-error, timeout-minutes, working-directory), a changed run line or a
-    plain-scalar continuation under `if:` differs."""
+    compared (positions shifted). Steps 5 and 6 are the scan steps, compared by scan_block_faults, and step 7 is the
+    error check, so it runs after both scans. Each block is an allow-list: an added key (continue-on-error,
+    timeout-minutes, working-directory), a changed run line or a plain-scalar continuation under `if:` differs."""
     if len(steps) != EXPECTED_STEP_COUNT:
         return [STEP_COUNT_FAULT]
     return [
         step_block_fault(index)
-        for index, (_name, text) in enumerate(EXPECTED_STEPS)  # bound: EXPECTED_STEPS
+        for index, _name, text in EXPECTED_STEPS  # bound: EXPECTED_STEPS
         if step_differs(steps[index], text)
     ]
 
@@ -1123,7 +1186,9 @@ def secrets_step_faults(steps: list[str]) -> list[str]:
     install = step_index(steps, "gitleaks_8.30.1_linux_x64.tar.gz")
     scope = step_index(steps, SCOPE_STEP_CMD)
     if install is None or not has_all_markers(steps[install], INSTALL_STEP_MARKERS):
-        faults.append("secrets.yml: install step must fetch v8.30.1 archive and checksums, verify sha256sum -c and set PATH")
+        faults.append(
+            "secrets.yml: install step must fetch v8.30.1 archive and checksums, verify sha256sum -c and set PATH"
+        )
     elif HEX64_VALUE.search(steps[install]) is None:
         faults.append("secrets.yml: install step must carry the expected 64-hex archive sha256")
     if (
@@ -1284,6 +1349,43 @@ def workflow_extra_faults(text: str, lines: list[str]) -> list[str]:
     return faults
 
 
+def top_level_block(lines: list[str], key: str) -> list[str] | None:
+    """Return the lines after the top-level line key up to the next top-level line, trailing empty lines dropped.
+
+    A top-level line is non-empty and starts with neither a space nor `#`, as in workflow_shape_faults, so a tab-led
+    line ends the block (fails closed). Returns None when key is absent or appears more than once."""
+    if lines.count(key) != 1:
+        return None
+    block: list[str] = []
+    for line in lines[lines.index(key) + 1:MAX_LINES]:  # bound: MAX_LINES lines
+        if line and not line.startswith((" ", "#")):
+            break
+        block.append(line)
+    last = max((idx for idx, line in enumerate(block) if line), default=-1)
+    return block[:last + 1]
+
+
+def header_block_faults(lines: list[str]) -> list[str]:
+    """Return faults when the 'on' or the concurrency block differs from its exact lines.
+
+    trigger_faults passes secrets.yml with either pull request trigger alone, and group_faults only asks that each key
+    is a name inside an expression, so a value such as ${{ github.event_name == 'push' }} that collapses both pull
+    request events into one group passes it. Both blocks are therefore exact: the 'on' block equals ON_LINES, and the
+    concurrency block holds only comment lines (`  #` or `  # ...`) before CONCURRENCY_LINES. A comment inside the
+    folded group value is part of the value, so it is a fault. Only empty lines may follow either block."""
+    faults: list[str] = []
+    on_block = top_level_block(lines, "'on':")
+    if on_block is None or ["'on':", *on_block] != list(ON_LINES):
+        faults.append(ON_FAULT)
+    group = top_level_block(lines, "concurrency:") or []
+    first = next(
+        (idx for idx, line in enumerate(group) if line != "  #" and not line.startswith("  # ")), len(group)
+    )
+    if group[first:] != list(CONCURRENCY_LINES):
+        faults.append(CONCURRENCY_FAULT)
+    return faults
+
+
 def secrets_workflow_faults(text: str, branches: list[str]) -> list[str]:
     """Return faults when secrets.yml misses triggers, pins, draft guards, checksums, data checkout or scope checks.
 
@@ -1293,8 +1395,9 @@ def secrets_workflow_faults(text: str, branches: list[str]) -> list[str]:
     job permissions other than contents: read and a cancel-in-progress line that omits pull_request_target. Keys
     outside the exact top-level and job-header allow-lists and a second job are faults (workflow_shape_faults); the
     required-line presence checks stay, so a changed runner or permission also gives the header fault. Every step is
-    exact: seven steps, steps 0-4 equal to EXPECTED_STEPS and the scan steps to scan_step_block, and no job key may
-    follow the steps list, so every step and the whole job shape are exact."""
+    exact: eight steps, steps 0-4 and 7 equal EXPECTED_STEPS and the scan steps scan_step_block, and no job key may
+    follow the steps list, so every step and the whole job shape are exact. The 'on' and concurrency blocks are exact
+    too (header_block_faults)."""
     lines = text.splitlines()
     if len(lines) > MAX_LINES:
         return [f"secrets.yml: {len(lines)} lines exceed bound of {MAX_LINES}"]
@@ -1314,6 +1417,7 @@ def secrets_workflow_faults(text: str, branches: list[str]) -> list[str]:
     faults.extend(run_block_faults(steps))
     faults.extend(workflow_shape_faults(lines))
     faults.extend(workflow_extra_faults(text, lines))
+    faults.extend(header_block_faults(lines))
     return faults
 
 
@@ -1341,17 +1445,22 @@ def gitleaks_dir_args(
     ]
 
 
+def require_tool(case: unittest.TestCase, name: str, hint: str) -> str:
+    """Return the path of name on PATH; fail case when FAE_REQUIRE_GITLEAKS=1, else skip it with hint."""
+    binary = shutil.which(name, path=os.environ.get("PATH", ""))
+    if binary is not None:
+        return binary
+    if os.environ.get("FAE_REQUIRE_GITLEAKS") == "1":
+        case.fail(f"{hint} (FAE_REQUIRE_GITLEAKS=1)")
+    raise unittest.SkipTest(hint)
+
+
 class GitleaksReplayTests(unittest.TestCase):
     """Replay tests that run gitleaks dir against temporary fixtures with the repository .gitleaks.toml."""
 
     def resolve_gitleaks(self) -> str:
         """Return the gitleaks binary on PATH, skipping unless FAE_REQUIRE_GITLEAKS=1 demands failure."""
-        binary = shutil.which("gitleaks", path=os.environ.get("PATH", ""))
-        if binary is not None:
-            return binary
-        if os.environ.get("FAE_REQUIRE_GITLEAKS") == "1":
-            self.fail(f"{GITLEAKS_INSTALL_HINT} (FAE_REQUIRE_GITLEAKS=1)")
-        self.skipTest(GITLEAKS_INSTALL_HINT)
+        return require_tool(self, "gitleaks", GITLEAKS_INSTALL_HINT)
 
     def assert_planted_settings_finding(self, rc: int, findings: list[dict], value: str) -> None:
         """Assert rc 1 and one generic-api-key finding in settings.toml whose JSON does not hold value."""
@@ -1498,6 +1607,165 @@ class GitleaksReplayTests(unittest.TestCase):
                     self.assertIn("gitleaks not on PATH;", str(error))
                 else:
                     self.fail("expected failure when gitleaks is absent and FAE_REQUIRE_GITLEAKS=1")
+
+
+GIT_TIMEOUT_S = 30
+RUN_INDENT = "          "
+SCAN_ERROR_TITLE = "::error title=gitleaks logged an error::"
+
+
+JOB_TAIL_CMDS = (SCAN_STEP_CMD, HEAD_SCAN_STEP_CMD, ERROR_CHECK_CMD)
+
+
+def scan_run_script(command: str) -> str:
+    """Return the script GitHub runs for a step: the run text with its ten-space block indentation removed."""
+    lines = (RUN_INDENT + command).splitlines()
+    return "".join(line.removeprefix(RUN_INDENT) + "\n" for line in lines[:MAX_LINES])  # bound: MAX_LINES lines
+
+
+class ScanRunReplayTests(unittest.TestCase):
+    """Replay tests that run the scan steps' and the error check's run text with bash -eo pipefail (what shell: bash
+    runs).
+
+    Each gitleaks case builds scan-target/ as a scratch git repository in a temporary workspace whose .gitleaks.toml
+    files are copies of the validated GITLEAKS_TEXT, so the run text reads no file of the scan root. The error check
+    case writes its two logs itself and needs no gitleaks."""
+
+    def scan_env(self, root: pathlib.Path) -> dict[str, str]:
+        """Return a minimal environment: PATH, HOME, a temporary RUNNER_TEMP, and no global or system git config.
+
+        HOME stays, because a version-manager shim for gitleaks on PATH reads its configuration from there; git reads
+        neither the user's nor the system's configuration."""
+        (root / "runner").mkdir()
+        return {
+            "PATH": os.environ.get("PATH", ""),
+            "HOME": os.environ.get("HOME", str(root)),
+            "RUNNER_TEMP": str(root / "runner"),
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "LC_ALL": "C",
+        }
+
+    def run_git(self, root: pathlib.Path, env: dict[str, str], commands: list[list[str]]) -> None:
+        """Run each git command in scan-target/ with a throwaway identity and commit signing off."""
+        git = require_tool(self, "git", "git not on PATH")
+        base = [git, "-C", str(root / "scan-target"), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                "-c", "commit.gpgsign=false"]
+        for args in commands[:MAX_KEYS]:  # bound: MAX_KEYS commands
+            subprocess.run([*base, *args], env=env, check=True, capture_output=True, timeout=GIT_TIMEOUT_S)
+
+    def build_repo(self, root: pathlib.Path, env: dict[str, str], plant: bool, head_branch: bool) -> None:
+        """Create scan-target/ under root: two commits, the tip holding a file named HEAD.
+
+        With plant the first commit holds a planted assignment in settings.toml that the tip removes, so only a scan
+        of the history finds it. With head_branch a branch named HEAD points at the tip, so git warns that the revision
+        HEAD is ambiguous on stderr, which gitleaks 8.30.1 logs as an ERR line before it exits 0."""
+        repo = root / "scan-target"
+        repo.mkdir()
+        (root / GITLEAKS_NAME).write_text(GITLEAKS_TEXT, encoding="utf-8")
+        (repo / GITLEAKS_NAME).write_text(GITLEAKS_TEXT, encoding="utf-8")
+        if plant:
+            lhs = "_".join(("api", "key"))
+            (repo / "settings.toml").write_text(f'{lhs} = "{"".join(PLANTED_VALUE_CHUNKS)}"\n', encoding="utf-8")
+        self.run_git(root, env, [["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "one"]])
+        if plant:
+            (repo / "settings.toml").unlink()
+        (repo / "HEAD").write_text("not a revision\n", encoding="utf-8")
+        tail = [["add", "-A"], ["commit", "-q", "-m", "two"]]
+        self.run_git(root, env, tail + ([["update-ref", "refs/heads/HEAD", "main"]] if head_branch else []))
+
+    def run_steps(
+        self, commands: tuple[str, ...], refs: str, plant: bool = False, head_branch: bool = False
+    ) -> tuple[int, str]:
+        """Build the scratch workspace and run each command as a step script with SCAN_REFS=refs, as the job does.
+
+        Each step runs in its own bash -eo pipefail process, and the first non-zero exit ends the run, because a later
+        step's `if:` names no status function and so implies success(). Return that exit status (0 when every step
+        passed) and the joined output."""
+        bash = require_tool(self, "bash", "bash not on PATH")
+        require_tool(self, "gitleaks", GITLEAKS_INSTALL_HINT)
+        output = ""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            env = self.scan_env(root)
+            self.build_repo(root, env, plant, head_branch)
+            script = root / "runner" / "step.sh"
+            for command in commands[:MAX_KEYS]:  # bound: MAX_KEYS steps
+                script.write_text(scan_run_script(command), encoding="utf-8")
+                result = subprocess.run(
+                    [bash, "--noprofile", "--norc", "-eo", "pipefail", str(script)], cwd=root,
+                    env={**env, "SCAN_REFS": refs}, capture_output=True, text=True, timeout=GITLEAKS_TIMEOUT_S,
+                    check=False,
+                )
+                output += result.stdout + result.stderr
+                if result.returncode != 0:
+                    return result.returncode, output
+        return 0, output
+
+    def test_scan_runs_read_the_history_past_a_file_named_head(self) -> None:
+        """Both scans read both commits of a clean history whose tip holds a file named HEAD, on HEAD and --all.
+
+        The job tail (both scans, then the error check) passes. Without the closing -- in --log-opts git reads HEAD as
+        both a revision and a path, gitleaks logs an ERR line and exits 0 after reading no commit, and the error check
+        turns the clean run red."""
+        for refs in ("HEAD", "--all"):  # bound: two scan scopes
+            with self.subTest(refs=refs):
+                rc, output = self.run_steps(JOB_TAIL_CMDS, refs)
+                self.assertEqual(rc, 0, output)
+                self.assertEqual(output.count("2 commits scanned"), 2, output)
+                self.assertNotIn(SCAN_ERROR_TITLE, output)
+
+    def test_scan_runs_fail_when_gitleaks_logs_an_error(self) -> None:
+        """A branch named HEAD makes git warn and gitleaks log ERR and exit 0 in both scans; the error check exits 1.
+
+        Dropping --no-color (the level is then wrapped in colour codes), 2>&1 (the log then misses stderr) or the error
+        check lets this run pass."""
+        rc, output = self.run_steps(JOB_TAIL_CMDS, "HEAD", head_branch=True)
+        self.assertEqual(rc, 1, output)
+        self.assertIn(" ERR ", output)
+        self.assertEqual(output.count(SCAN_ERROR_TITLE), 1, output)
+
+    def test_scan_runs_find_a_value_only_older_history_holds(self) -> None:
+        """A planted assignment removed by the tip fails each scan alone on HEAD and --all, with the value redacted."""
+        value = "".join(PLANTED_VALUE_CHUNKS)
+        for refs in ("HEAD", "--all"):  # bound: two scan scopes
+            for command in (SCAN_STEP_CMD, HEAD_SCAN_STEP_CMD):  # bound: two scan steps
+                with self.subTest(refs=refs, head_config="scan-target/" in command):
+                    rc, output = self.run_steps((command,), refs, plant=True)
+                    self.assertEqual(rc, 1, output)
+                    self.assertIn("leaks found: 1", output)
+                    self.assertNotIn(value, output)
+
+    def test_error_check_reads_both_logs_and_fails_closed(self) -> None:
+        """The error check exits 1 when either log holds an ERR line or is missing, and 0 when both are clean.
+
+        Each case writes the logs under RUNNER_TEMP (or leaves one out) and runs only the error check's run text. A
+        check that reads one log, or passes on grep status 2, fails a case."""
+        bash = require_tool(self, "bash", "bash not on PATH")
+        clean, error = "1:07AM INF 2 commits scanned.\n", "1:07AM ERR [git] fatal: bad revision 'HEAD'\n"
+        cases = (
+            ("both_clean", clean, clean, 0),
+            ("trusted_error", error, clean, 1),
+            ("scanned_error", clean, error, 1),
+            ("trusted_missing", None, clean, 1),
+            ("scanned_missing", clean, None, 1),
+        )
+        for label, trusted, scanned, want in cases:  # bound: five cases
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                logs = {"gitleaks-trusted.log": trusted, "gitleaks-scanned.log": scanned}
+                for name, text in logs.items():  # bound: two logs
+                    if text is not None:
+                        (root / name).write_text(text, encoding="utf-8")
+                script = root / "check.sh"
+                script.write_text(scan_run_script(ERROR_CHECK_CMD), encoding="utf-8")
+                result = subprocess.run(
+                    [bash, "--noprofile", "--norc", "-eo", "pipefail", str(script)], cwd=root,
+                    env={"PATH": os.environ.get("PATH", ""), "RUNNER_TEMP": str(root), "LC_ALL": "C"},
+                    capture_output=True, text=True, timeout=GIT_TIMEOUT_S, check=False,
+                )
+                self.assertEqual(result.returncode, want, result.stdout + result.stderr)
+                self.assertEqual(SCAN_ERROR_TITLE in result.stdout, want == 1, result.stdout)
 
 
 class ScanRootTests(unittest.TestCase):
@@ -1913,9 +2181,9 @@ class SecretsWorkflowTests(unittest.TestCase):
         )
         self._assert_planted_faults(base, branches, mutations)
         steps = workflow_steps(base.splitlines())
-        self.assertEqual(len(steps), 7)
+        self.assertEqual(len(steps), EXPECTED_STEP_COUNT)
         self.assertEqual(
-            secrets_step_faults([steps[0], steps[1], steps[2], steps[4], steps[3], steps[5], steps[6]]),
+            secrets_step_faults([steps[0], steps[1], steps[2], steps[4], steps[3], steps[5], steps[6], steps[7]]),
             [
                 (
                     "secrets.yml: step order must be trusted checkout < data checkout < install < scope < scan "
@@ -1981,7 +2249,10 @@ class SecretsWorkflowTests(unittest.TestCase):
         self._assert_exact_faults(base, cases)
 
     def test_secrets_scan_reads_the_trusted_config(self) -> None:
-        """The scan reads the trusted .gitleaks.toml: the live workflow is clean; head-config spellings get faults."""
+        """The scan reads the trusted .gitleaks.toml: the live workflow is clean; head-config spellings get faults.
+
+        The trusted step's text copied whole from the head scan (config and log) matches HEAD_SCAN_STEP_CMD twice, so
+        neither scan is found and the head scan's missing fault joins the trusted-config fault."""
         base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
         self.assertEqual(secrets_workflow_faults(base, ["main", "lts-*"]), [])
         self.assertIn("--config .gitleaks.toml ", SCAN_STEP_CMD)
@@ -1996,7 +2267,8 @@ class SecretsWorkflowTests(unittest.TestCase):
         )
         old = "--config .gitleaks.toml "
         cases = [
-            ("head_config", base.replace(old, "--config scan-target/.gitleaks.toml "), [head_fault, head_missing]),
+            ("head_config", base.replace(old, "--config scan-target/.gitleaks.toml "), [head_fault]),
+            ("head_config_and_log", base.replace(SCAN_STEP_CMD, HEAD_SCAN_STEP_CMD, 1), [head_fault, head_missing]),
             ("head_config_dot_slash", base.replace(old, "--config ./scan-target/.gitleaks.toml "), [head_fault]),
             ("boundary_dot_slash_trusted", base.replace(old, "--config ./.gitleaks.toml "), [generic]),
             ("boundary_equals_spelling", base.replace(old, "--config=.gitleaks.toml "), [generic]),
@@ -2041,7 +2313,7 @@ class SecretsWorkflowTests(unittest.TestCase):
         env_text = "\n".join(SCAN_ENV_LINES) + "\n"
         trusted_block = scan_step_block(SCAN_STEP_NAME, SCAN_STEP_CMD)
         head_block = scan_step_block(HEAD_SCAN_STEP_NAME, HEAD_SCAN_STEP_CMD)
-        log_opts = ' \\\n            --log-opts="--full-history --diff-filter=tuxdb ${SCAN_REFS}"'
+        log_opts = ' \\\n            --log-opts="--full-history --diff-filter=tuxdb ${SCAN_REFS} --"'
         missing_trusted = "secrets.yml: missing full-history gitleaks git step"
         missing_head = (
             "secrets.yml: missing the gitleaks git step with the scanned commit's .gitleaks.toml "
@@ -2108,8 +2380,44 @@ class SecretsWorkflowTests(unittest.TestCase):
         self.assertEqual(base.count(piece), 1)
         self._assert_exact_faults(
             base, [("group_without_draft", base.replace(piece, ""),
-                    [f"secrets.yml: concurrency group misses {DRAFT_KEY}"])]
+                    [f"secrets.yml: concurrency group misses {DRAFT_KEY}", CONCURRENCY_FAULT])]
         )
+
+    def test_secrets_triggers_and_concurrency_blocks_are_exact(self) -> None:
+        """Dropping either pull request trigger, an extra event, a collapsed group value or a key after the cancel line
+        each give the block fault alone, because trigger_faults and group_faults pass them.
+
+        Comment lines before the group are optional (boundary: none passes), but a comment inside the folded value is
+        part of the value and fails; so does a tab-led line inside the 'on' block, which ends the block early."""
+        base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
+        self.assertEqual(secrets_workflow_faults(base, ["main", "lts-*"]), [])
+        self.assertEqual(header_block_faults(base.splitlines()), [])
+        prt = "  pull_request_target:\n" + PULL_REQUEST_TYPES + "\n"
+        plain = "  pull_request:\n" + PULL_REQUEST_TYPES + "\n"
+        group_head = "  group: >-\n"
+        lines = base.splitlines(keepends=True)
+        start = lines.index("concurrency:\n") + 1
+        comments = [line for line in lines[start:start + MAX_KEYS] if line.startswith("  #")]  # bound: MAX_KEYS
+        self.assertGreater(len(comments), 0)
+        uncommented = base.replace("concurrency:\n" + "".join(comments), "concurrency:\n", 1)
+        self.assertNotEqual(uncommented, base)
+        self.assertEqual(secrets_workflow_faults(uncommented, ["main", "lts-*"]), [])
+        cases = [
+            ("without_pull_request", base.replace(plain, "", 1), [ON_FAULT]),
+            ("without_pull_request_target", base.replace(prt, "", 1), [ON_FAULT]),
+            ("extra_event", base.replace("  merge_group:\n", "  merge_group:\n  workflow_dispatch:\n", 1),
+             [ON_FAULT]),
+            ("tab_in_on_block", base.replace("  push:\n", "\t\n  push:\n", 1),
+             [TOP_LEVEL_FAULT, ON_FAULT]),
+            ("collapsed_event_value",
+             base.replace("${{ github.event_name }}", "${{ github.event_name == 'push' }}", 1), [CONCURRENCY_FAULT]),
+            ("comment_in_group_value", base.replace(group_head, group_head + "    # note\n", 1),
+             [CONCURRENCY_FAULT]),
+            ("key_after_cancel", base.replace(CANCEL_LINE + "\n", CANCEL_LINE + "\n  queue: max\n", 1),
+             [CONCURRENCY_FAULT]),
+        ]
+        self._assert_exact_faults(base, cases)
+        self.assertEqual(header_block_faults([]), [ON_FAULT, CONCURRENCY_FAULT])
 
     def test_secrets_workflow_refuses_unsafe_expression_and_scope_plants(self) -> None:
         """Plants in the group, cancel line, run blocks, expressions, unsafe checkout and permissions fail exactly."""
@@ -2120,9 +2428,9 @@ class SecretsWorkflowTests(unittest.TestCase):
         data_tail = "          path: scan-target\n"
         cases = [
             ("group_without_event_name", base.replace(group_plain, "-${{\n    github.event.pull_request.number }}"),
-             ["secrets.yml: concurrency group misses github.event_name"]),
+             ["secrets.yml: concurrency group misses github.event_name", CONCURRENCY_FAULT]),
             ("old_cancel_line", base.replace(CANCEL_LINE, old_cancel),
-             ["secrets.yml: cancel-in-progress must name pull_request and pull_request_target"]),
+             ["secrets.yml: cancel-in-progress must name pull_request and pull_request_target", CONCURRENCY_FAULT]),
             ("title_in_scan_run",
              base.replace(SCAN_STEP_CMD, SCAN_STEP_CMD + " ${{ github.event.pull_request.title }}"),
              [TRUSTED_BLOCK_FAULT,
@@ -2195,11 +2503,12 @@ class SecretsWorkflowTests(unittest.TestCase):
         """Planted copies missing the stop step, exit 1, non-draft guards or ubuntu-26.04, or misordered, fail.
 
         A scan step without its guard also differs from its exact block, so steps 5 and 6 give a second fault, and a
-        plant in steps 0-4 gives the step-block fault (step block exact); a removed step gives the step-count fault."""
+        plant in steps 0-4 or 7 gives the step-block fault (step block exact); a removed step gives the step-count
+        fault."""
         branches = ["main", "lts-*"]
         base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
         steps = workflow_steps(base.splitlines())
-        self.assertEqual(len(steps), 7)
+        self.assertEqual(len(steps), EXPECTED_STEP_COUNT)
         stop_block = steps[0] + "\n"
         checkout_block = steps[1] + "\n"
         moved_after_checkout = base.replace(stop_block + checkout_block, checkout_block + stop_block, 1)
@@ -2210,6 +2519,7 @@ class SecretsWorkflowTests(unittest.TestCase):
             (4, "Check secret exception scope and expiry"),
             (5, "Scan git history with gitleaks"),
             (6, "Scan git history with the scanned commit gitleaks config"),
+            (ERROR_CHECK_INDEX, ERROR_CHECK_STEP_NAME),
         )
         cases: list[tuple[str, str, tuple[str, ...]]] = [
             ("missing_stop_step", base.replace(stop_block, "", 1), ("steps[0]", STEP_COUNT_FAULT)),
@@ -2222,7 +2532,7 @@ class SecretsWorkflowTests(unittest.TestCase):
         for index, name in later_names:
             guarded = f"      - name: {name}\n        if: github.event.pull_request.draft != true\n"
             tokens = (f"steps[{index}]",) + (
-                ("scan step must hold only",) if index >= 5 else (step_block_fault(index),)
+                ("scan step must hold only",) if index in (5, 6) else (step_block_fault(index),)
             )
             cases.append((f"missing_guard_step_{index}", base.replace(guarded, f"      - name: {name}\n", 1), tokens))
         self._assert_planted_faults(base, branches, cases)
@@ -2353,8 +2663,9 @@ class SecretsWorkflowTests(unittest.TestCase):
         self.assertEqual(job_tail_faults(["    steps:", "   "]), [])
         self.assertEqual(job_tail_faults(["jobs:"]), [])
 
-    def test_secrets_workflow_refuses_keys_added_to_steps_before_the_scans(self) -> None:
-        """A last key in a checkout, install or scope step (continue-on-error, working-directory, timeout) fails.
+    def test_secrets_workflow_refuses_keys_added_to_exact_steps(self) -> None:
+        """A last key in a checkout, install, scope or error check step (continue-on-error, working-directory,
+        timeout) fails.
 
         The needles of the named checks still match, so only the exact step block catches it (step block exact)."""
         base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
@@ -2362,7 +2673,7 @@ class SecretsWorkflowTests(unittest.TestCase):
         cases = [
             (f"step_{index}_{key.split(':')[0]}", base.replace(block, block + f"        {key}\n", 1),
              [step_block_fault(index)])
-            for index, (_name, block) in enumerate(EXPECTED_STEPS)
+            for index, _name, block in EXPECTED_STEPS
             if index >= 1
             for key in keys
         ]
