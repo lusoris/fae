@@ -105,9 +105,10 @@ def long_lock_option(word: str) -> tuple[str | None, bool]:
     """Read one pip install long option as optparse does: (its `=` lock path or None, next word is a lock path).
 
     optparse accepts any unambiguous prefix of a long option, so a name of at least three characters that
-    starts `--requirement` or `--constraint` counts as that option; pip itself refuses an ambiguous prefix
-    such as `--re`, so reading one as a lock option can only add a path. A name longer than `--requirement`
-    that starts `--requirements-from-script` raises, because pip would then install a script's dependencies.
+    is a prefix of `--requirement` or `--constraint` counts as that option; pip itself refuses an ambiguous
+    prefix such as `--re`, so reading one as a lock option can only add a path. A name longer than
+    `--requirement` that is a prefix of `--requirements-from-script` raises, because pip would then install
+    a script's dependencies. Any other name, such as `--requirementx`, is not a lock option.
     """
     name, equals, value = word.partition("=")
     if len(name) > len(PIP_LOCK_OPTIONS[0]) and PIP_SCRIPT_OPTION.startswith(name):
