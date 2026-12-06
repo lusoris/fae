@@ -65,7 +65,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from unittest import mock
 
 from test_required_triggers import (
@@ -1035,7 +1035,11 @@ def manifest_fixture_text(digest: str) -> str:
 
 
 def workflow_steps(lines: list[str]) -> list[str]:
-    """Return the step blocks under `    steps:` of a single-job workflow."""
+    """Return the step blocks under `    steps:` of a single-job workflow.
+
+    A line whose first non-space character is # is a comment at any indentation: it does not end the step list and
+    joins the current step block, so a step key after a comment indented less than six spaces is still in its block
+    (a column-0-only comment rule lost that key and let the exact block check pass)."""
     if len(lines) > MAX_LINES:
         raise ValueError(f"workflow line count {len(lines)} exceeds {MAX_LINES}")
     steps: list[list[str]] = []
@@ -1043,7 +1047,7 @@ def workflow_steps(lines: list[str]) -> list[str]:
     for line in lines:
         if line == "    steps:":
             in_steps = True
-        elif in_steps and line and not line.startswith("      ") and not line.startswith("#"):
+        elif in_steps and line and not line.startswith("      ") and not line.lstrip(" ").startswith("#"):
             break
         elif in_steps and line.startswith("      - "):
             steps.append([line])
@@ -1426,7 +1430,7 @@ def gitleaks_dir_args(
 ) -> list[str]:
     """Return the redacted gitleaks dir argument list used by scan_fixture, with extra flags before the source.
 
-    config_path is the temporary copy of GITLEAKS_TEXT, never the scan-root file."""
+    config_path is a temporary file holding the config text of the replay, never the scan-root file."""
     return [
         binary,
         "dir",
@@ -1455,8 +1459,30 @@ def require_tool(case: unittest.TestCase, name: str, hint: str) -> str:
     raise unittest.SkipTest(hint)
 
 
+def replay_gitleaks_text(today: datetime.date) -> str:
+    """Return the test-owned gitleaks config of the digest replays: the defaults plus one v0.48 allow-list entry.
+
+    The entry has the enforced shape (condition AND, one targetRules entry generic-api-key, the anchored literal path
+    MANIFEST_REL_PATH, the anchored regex of the digest in KNOWN_DIGEST_PARTS) and a category D description entered
+    today and expiring today + INTERVALS["D"] days, so it never expires. It does not read the scan root."""
+    expires = today + datetime.timedelta(days=INTERVALS["D"])
+    item = valid_item(
+        description=f"replay of the v0.48 manifest digest | category: D | entered: {today} | expires: {expires}",
+        paths=["^" + re.escape(MANIFEST_REL_PATH) + DOLLAR],
+        regexes=[f"^{''.join(KNOWN_DIGEST_PARTS)}{DOLLAR}"],
+    )
+    return render_gitleaks_toml(valid_config([item]))
+
+
+REPLAY_GITLEAKS_TEXT = replay_gitleaks_text(datetime.date.today())
+
+
 class GitleaksReplayTests(unittest.TestCase):
-    """Replay tests that run gitleaks dir against temporary fixtures with the repository .gitleaks.toml."""
+    """Replay tests that run gitleaks dir against temporary fixtures.
+
+    The planted-assignment, inline-allow and workflow replays use GITLEAKS_TEXT, the validated live copy. The digest
+    replays (scan_digest) use REPLAY_GITLEAKS_TEXT, so they prove how gitleaks applies an entry of the enforced shape
+    and do not depend on the entry the scanned commit carries."""
 
     def resolve_gitleaks(self) -> str:
         """Return the gitleaks binary on PATH, skipping unless FAE_REQUIRE_GITLEAKS=1 demands failure."""
@@ -1470,10 +1496,14 @@ class GitleaksReplayTests(unittest.TestCase):
         self.assertEqual(findings[0]["File"], "settings.toml")
         self.assertNotIn(value, json.dumps(findings))
 
-    def scan_fixture(self, files: dict[str, str], extra: tuple[str, ...] = ()) -> tuple[int, list[dict]]:
+    def scan_fixture(
+        self, files: dict[str, str], extra: tuple[str, ...] = (), config_text: str = GITLEAKS_TEXT
+    ) -> tuple[int, list[dict]]:
         """Write files into a TemporaryDirectory and run gitleaks dir with cwd set to the fixture root.
 
-        extra holds additional gitleaks flags such as SCAN_ALLOW_FLAG."""
+        extra holds additional gitleaks flags such as SCAN_ALLOW_FLAG. config_text is written to a temporary file
+        outside the fixture and the scan root and passed as the configuration; it defaults to the validated live
+        copy."""
         binary = self.resolve_gitleaks()
         if len(files) > MAX_KEYS:
             raise ValueError(f"fixture file count {len(files)} exceeds {MAX_KEYS}")
@@ -1487,7 +1517,7 @@ class GitleaksReplayTests(unittest.TestCase):
                 target.write_text(content, encoding="utf-8")
             report_path = tmp_root / "r.json"
             config_path = tmp_root / "gitleaks.toml"
-            config_path.write_text(GITLEAKS_TEXT, encoding="utf-8")
+            config_path.write_text(config_text, encoding="utf-8")
             proc = subprocess.run(
                 gitleaks_dir_args(binary, report_path, config_path, extra),
                 cwd=fixture_dir,
@@ -1508,8 +1538,10 @@ class GitleaksReplayTests(unittest.TestCase):
         self.assertEqual(args.count("--redact"), 1, args)
         self.assertEqual(redact_args, ["--redact"], args)
 
-    def test_scan_fixture_gives_gitleaks_a_temporary_copy_of_the_validated_text(self) -> None:
-        """scan_fixture passes gitleaks a config outside the scan root whose bytes equal GITLEAKS_TEXT."""
+    def scan_recorded(self, run: Callable[[], object]) -> list[tuple[str, str]]:
+        """Call run (a callable taking no argument) with gitleaks stubbed; return each config path and its text.
+
+        The stub reads the configuration file named in the arguments, writes an empty report and reports success."""
         seen: list[tuple[str, str]] = []
 
         def fake_run(args: list[str], **_kwargs: object) -> subprocess.CompletedProcess:
@@ -1523,23 +1555,57 @@ class GitleaksReplayTests(unittest.TestCase):
             mock.patch.object(self, "resolve_gitleaks", return_value="gitleaks"),
             mock.patch.object(subprocess, "run", side_effect=fake_run),
         ):
-            self.scan_fixture({"a.txt": "x\n"})
+            run()
+        return seen
+
+    def test_scan_fixture_gives_gitleaks_a_temporary_copy_of_the_validated_text(self) -> None:
+        """scan_fixture passes gitleaks a config outside the scan root whose bytes equal GITLEAKS_TEXT."""
+        seen = self.scan_recorded(lambda: self.scan_fixture({"a.txt": "x\n"}))
         self.assertEqual(len(seen), 1)
         self.assertNotEqual(seen[0][0], str(GITLEAKS_PATH))
         self.assertFalse(pathlib.Path(seen[0][0]).is_relative_to(SCAN_ROOT))
         self.assertEqual(seen[0][1], GITLEAKS_TEXT)
 
+    def test_digest_replay_gives_gitleaks_the_replay_config_and_no_scan_root_file(self) -> None:
+        """A digest replay hands gitleaks the bytes of REPLAY_GITLEAKS_TEXT in a file outside the scan root.
+
+        The scan-root copy of .gitleaks.toml is not the configuration, so a scanned commit that replaces the v0.48
+        entry cannot change the replay; the live shape, scope and expiry checks judge that entry instead."""
+        digest = "".join(KNOWN_DIGEST_PARTS)
+        seen = self.scan_recorded(lambda: self.scan_digest(MANIFEST_REL_PATH, digest))
+        self.assertEqual(len(seen), 1)
+        self.assertNotEqual(seen[0][0], str(GITLEAKS_PATH))
+        self.assertFalse(pathlib.Path(seen[0][0]).is_relative_to(SCAN_ROOT))
+        self.assertEqual(seen[0][1], REPLAY_GITLEAKS_TEXT)
+
+    def test_replay_config_passes_the_live_validator_with_the_entered_and_expiry_dates(self) -> None:
+        """REPLAY_GITLEAKS_TEXT has zero faults in the validator test_repository_gitleaks_toml_passes_today uses.
+
+        It also holds one entry that is valid today and 119 days on (category D expires after 120 days), and a replay
+        config built for a date 121 days ago is expired today, so the dates follow the day the module is imported."""
+        today = datetime.date.today()
+        config = tomllib.loads(REPLAY_GITLEAKS_TEXT)
+        self.assertEqual(len(config["allowlists"]), 1)
+        self.assertEqual(allowlist_faults(config, today), [])
+        self.assertEqual(allowlist_faults(config, today + datetime.timedelta(days=INTERVALS["D"] - 1)), [])
+        stale = tomllib.loads(replay_gitleaks_text(today - datetime.timedelta(days=INTERVALS["D"] + 1)))
+        self.assertEqual(len(allowlist_faults(stale, today)), 1)
+
+    def scan_digest(self, rel_path: str, digest: str) -> tuple[int, list[dict]]:
+        """Run scan_fixture on the manifest-shaped file for digest at rel_path with the test-owned replay config."""
+        return self.scan_fixture({rel_path: manifest_fixture_text(digest)}, config_text=REPLAY_GITLEAKS_TEXT)
+
     def test_known_digest_at_allowlisted_path_is_allowed(self) -> None:
         """The known v0.48 manifest sha256 at research/v0.48/manifest.json exits 0 with an empty report."""
         digest = "".join(KNOWN_DIGEST_PARTS)
-        rc, findings = self.scan_fixture({MANIFEST_REL_PATH: manifest_fixture_text(digest)})
+        rc, findings = self.scan_digest(MANIFEST_REL_PATH, digest)
         self.assertEqual(rc, 0, findings)
         self.assertEqual(findings, [])
 
     def test_different_digest_at_allowlisted_path_is_reported(self) -> None:
         """A different 64-hex value at research/v0.48/manifest.json with the same key shape is reported."""
         digest = "".join(OTHER_DIGEST_PARTS)
-        rc, findings = self.scan_fixture({MANIFEST_REL_PATH: manifest_fixture_text(digest)})
+        rc, findings = self.scan_digest(MANIFEST_REL_PATH, digest)
         self.assertEqual(rc, 1)
         self.assertEqual(len(findings), 1, findings)
         self.assertEqual(findings[0]["RuleID"], "generic-api-key")
@@ -1548,7 +1614,7 @@ class GitleaksReplayTests(unittest.TestCase):
     def test_known_digest_at_other_path_is_reported(self) -> None:
         """The known sha256 value at research/v0.48/other.json is reported as generic-api-key."""
         digest = "".join(KNOWN_DIGEST_PARTS)
-        rc, findings = self.scan_fixture({OTHER_REL_PATH: manifest_fixture_text(digest)})
+        rc, findings = self.scan_digest(OTHER_REL_PATH, digest)
         self.assertEqual(rc, 1)
         self.assertEqual(len(findings), 1, findings)
         self.assertEqual(findings[0]["RuleID"], "generic-api-key")
@@ -1586,7 +1652,7 @@ class GitleaksReplayTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as empty_dir, mock.patch.dict(os.environ, {"PATH": empty_dir}):
             os.environ.pop("FAE_REQUIRE_GITLEAKS", None)
             try:
-                self.scan_fixture({MANIFEST_REL_PATH: manifest_fixture_text(digest)})
+                self.scan_digest(MANIFEST_REL_PATH, digest)
             except unittest.SkipTest as skipped:
                 self.assertIn("gitleaks not on PATH;", str(skipped))
             else:
@@ -1600,7 +1666,7 @@ class GitleaksReplayTests(unittest.TestCase):
             env_patch["PATH"] = empty_dir
             with mock.patch.dict(os.environ, env_patch):
                 try:
-                    self.scan_fixture({MANIFEST_REL_PATH: manifest_fixture_text(digest)})
+                    self.scan_digest(MANIFEST_REL_PATH, digest)
                 except unittest.SkipTest as skipped:
                     self.fail(f"FAE_REQUIRE_GITLEAKS=1 skipped instead of failing: {skipped}")
                 except AssertionError as error:
@@ -1655,7 +1721,11 @@ class ScanRunReplayTests(unittest.TestCase):
             subprocess.run([*base, *args], env=env, check=True, capture_output=True, timeout=GIT_TIMEOUT_S)
 
     def build_repo(self, root: pathlib.Path, env: dict[str, str], plant: bool, head_branch: bool) -> None:
-        """Create scan-target/ under root: two commits, the tip holding a file named HEAD.
+        """Create scan-target/ under root: two commits on main, the tip holding a file named HEAD, and a side commit.
+
+        The side commit sits on refs/heads/side only, made from the first commit and holding a clean file, so HEAD
+        reads the two commits of main and --all reads three. With plant it also removes the planted file, so the
+        side commit adds no second finding.
 
         With plant the first commit holds a planted assignment in settings.toml that the tip removes, so only a scan
         of the history finds it. With head_branch a branch named HEAD points at the tip, so git warns that the revision
@@ -1673,6 +1743,11 @@ class ScanRunReplayTests(unittest.TestCase):
         (repo / "HEAD").write_text("not a revision\n", encoding="utf-8")
         tail = [["add", "-A"], ["commit", "-q", "-m", "two"]]
         self.run_git(root, env, tail + ([["update-ref", "refs/heads/HEAD", "main"]] if head_branch else []))
+        self.run_git(root, env, [["switch", "-q", "-c", "side", "main~1"]])
+        if plant:
+            (repo / "settings.toml").unlink()
+        (repo / "side.txt").write_text("clean\n", encoding="utf-8")
+        self.run_git(root, env, [["add", "-A"], ["commit", "-q", "-m", "side"], ["switch", "-q", "main"]])
 
     def run_steps(
         self, commands: tuple[str, ...], refs: str, plant: bool = False, head_branch: bool = False
@@ -1703,16 +1778,17 @@ class ScanRunReplayTests(unittest.TestCase):
         return 0, output
 
     def test_scan_runs_read_the_history_past_a_file_named_head(self) -> None:
-        """Both scans read both commits of a clean history whose tip holds a file named HEAD, on HEAD and --all.
+        """Both scans read the history of a clean repository whose tip holds a file named HEAD, on HEAD and --all.
 
-        The job tail (both scans, then the error check) passes. Without the closing -- in --log-opts git reads HEAD as
-        both a revision and a path, gitleaks logs an ERR line and exits 0 after reading no commit, and the error check
-        turns the clean run red."""
-        for refs in ("HEAD", "--all"):  # bound: two scan scopes
+        HEAD reads the two commits of main and --all reads three (a side ref holds the third), so a scan that treated
+        --all as HEAD, or the reverse, changes the count. The job tail (both scans, then the error check) passes.
+        Without the closing -- in --log-opts git reads HEAD as both a revision and a path, gitleaks logs an ERR line
+        and exits 0 after reading no commit, and the error check turns the clean run red."""
+        for refs, commits in (("HEAD", 2), ("--all", 3)):  # bound: two scan scopes
             with self.subTest(refs=refs):
                 rc, output = self.run_steps(JOB_TAIL_CMDS, refs)
                 self.assertEqual(rc, 0, output)
-                self.assertEqual(output.count("2 commits scanned"), 2, output)
+                self.assertEqual(output.count(f"{commits} commits scanned"), 2, output)
                 self.assertNotIn(SCAN_ERROR_TITLE, output)
 
     def test_scan_runs_fail_when_gitleaks_logs_an_error(self) -> None:
@@ -2653,6 +2729,8 @@ class SecretsWorkflowTests(unittest.TestCase):
             "comment_then_if": "    # x\n    if: false\n",
         }
         cases = [(label, base.rstrip("\n") + "\n" + tail, [JOB_TAIL_FAULT]) for label, tail in tails.items()]
+        # The comment joins the final step block (workflow_steps), so that step's block differs as well.
+        cases[-1] = ("comment_then_if", cases[-1][1], [step_block_fault(ERROR_CHECK_INDEX), JOB_TAIL_FAULT])
         cases.append(("tab_led_if", base.rstrip("\n") + "\n\tif: false\n", [TOP_LEVEL_FAULT, JOB_TAIL_FAULT]))
         cases.append(("tab_only_line", base.rstrip("\n") + "\n\t\n", [TOP_LEVEL_FAULT, JOB_TAIL_FAULT]))
         self._assert_exact_faults(base, cases)
@@ -2662,6 +2740,23 @@ class SecretsWorkflowTests(unittest.TestCase):
         self.assertEqual(job_tail_faults(["    steps:", "\t# c"]), [JOB_TAIL_FAULT])
         self.assertEqual(job_tail_faults(["    steps:", "   "]), [])
         self.assertEqual(job_tail_faults(["jobs:"]), [])
+
+    def test_comment_before_a_step_key_does_not_end_the_step_list(self) -> None:
+        """A comment at column 4, 2 or 0 after the last step, then continue-on-error, gives the error check block fault.
+
+        A line whose first non-space character is # is a comment at any indentation, so the key after it belongs to
+        the final step. A step list that ended at a comment indented less than six spaces (only column 0 allowed)
+        lost the key, the exact block check passed, and the job tail check accepts the line at indent 8."""
+        base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
+        key = "        continue-on-error: true\n"
+        cases = [
+            (f"comment_at_column_{column}", base.rstrip("\n") + "\n" + " " * column + "# x\n" + key,
+             [step_block_fault(ERROR_CHECK_INDEX)])
+            for column in (4, 2, 0)  # bound: three comment columns
+        ]
+        self._assert_exact_faults(base, cases)
+        self.assertEqual(workflow_steps(["    steps:", "      - run: x", "    # c", "        shell: bash"]),
+                         ["      - run: x\n    # c\n        shell: bash"])
 
     def test_secrets_workflow_refuses_keys_added_to_exact_steps(self) -> None:
         """A last key in a checkout, install, scope or error check step (continue-on-error, working-directory,
