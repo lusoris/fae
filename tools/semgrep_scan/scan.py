@@ -132,7 +132,10 @@ def entry_faults(entry: object, label: str, today: dt.date, tracked: set[str], c
     if not isinstance(entry, dict) or set(entry) != set(FIELDS):
         return [f"{label}: expected exactly path, rules, reason, category, entered and expires"]
     # FIELDS has six members. Rules has its own list validation.
-    faults = [f"{label}.{key}: expected a non-blank string" for key in FIELDS if key != "rules" and not nonblank(entry[key])]
+    faults = [
+        f"{label}.{key}: expected a non-blank string"
+        for key in FIELDS if key != "rules" and not nonblank(entry[key])
+    ]
     if not valid_rules(entry["rules"]):
         faults.append(f"{label}.rules: expected 1 to {MAX_RULES} distinct literal rule IDs")
     if faults:
@@ -254,8 +257,11 @@ def check_python_consumers(cwd: Path, tracked: set[str], suffixless: list[str]) 
 
     `tree.command_words` chooses the interpreter words to read: a workflow line outside every
     step's `run` value (for example a `name` value) is data and is skipped, and so are the
-    plain-text arguments of a print-only command (the bare names `echo` and `printf`, in a consumer with no sign of redefining them and whose lines all tokenize; see `tree.command_words`) that ends at the line end or at `;`, `&&`, `||` or `&` (not at `|` or a redirection). Script words with a remaining dollar
-    sign are skipped. An unreadable workflow raises the placement error to the caller.
+    plain-text arguments of a print-only command: the bare name `echo` or `printf`, in a
+    consumer with no sign of redefining it and whose lines all tokenize, up to the line end
+    or `;`, `&&`, `||` or `&` (not `|` or a redirection; see `tree.command_words`). Script
+    words with a remaining dollar sign are skipped. An unreadable workflow raises the
+    placement error to the caller.
     """
     forced = set(suffixless)
     # The reader yields at most one logical line per physical line across the tracked consumers.

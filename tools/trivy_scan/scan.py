@@ -31,7 +31,11 @@ DISABLED_ALLOW_RULES = (
 )
 SECRET_CONFIG_NAME = "fae-trivy-secret.yaml"
 PIP_LOCK_NAMES = ("requirements-test.txt",)
-PIP_LOCK_OPTIONS = ("--requirement", "--constraint", "-r", "-c")
+PIP_LOCK_OPTIONS = ("--requirement", "--constraint")
+PIP_SCRIPT_OPTION = "--requirements-from-script"
+# pip install's short options from its parser: flags, then options that take a value.
+PIP_INSTALL_SHORT_FLAGS = frozenset("hvVqUI")
+PIP_INSTALL_SHORT_VALUES = frozenset("ifcreCt")
 PIP_GLOBAL_VALUES = frozenset({
     "--python", "--log", "--keyring-provider", "--proxy", "--retries", "--timeout", "--exists-action",
     "--trusted-host", "--cert", "--client-cert", "--cache-dir", "--use-feature", "--use-deprecated", "--resume-retries",
@@ -40,7 +44,8 @@ PIP_GLOBAL_FLAGS = frozenset({
     "--debug", "--isolated", "--require-virtualenv", "--verbose", "--quiet", "--no-input",
     "--no-proxy-env", "--no-cache-dir", "--disable-pip-version-check", "--no-color",
 })
-# pip prints and exits before any subcommand runs: parse_command exits on -V/--version, and -h/--help is an optparse help action.
+# pip prints and exits before any subcommand runs: parse_command exits on -V/--version,
+# and -h/--help is an optparse help action.
 PIP_TERMINAL_OPTIONS = frozenset({"-V", "--version", "-h", "--help"})
 TRIVY_ERROR_LOG = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?"
@@ -96,22 +101,66 @@ def lock_faults(tracked: set[str], pip_targets: set[str]) -> list[str]:
     return faults
 
 
+def long_lock_option(word: str) -> tuple[str | None, bool]:
+    """Read one pip install long option as optparse does: (its `=` lock path or None, next word is a lock path).
+
+    optparse accepts any unambiguous prefix of a long option, so a name of at least three characters that
+    starts `--requirement` or `--constraint` counts as that option; pip itself refuses an ambiguous prefix
+    such as `--re`, so reading one as a lock option can only add a path. A name longer than `--requirement`
+    that starts `--requirements-from-script` raises, because pip would then install a script's dependencies.
+    """
+    name, equals, value = word.partition("=")
+    if len(name) > len(PIP_LOCK_OPTIONS[0]) and PIP_SCRIPT_OPTION.startswith(name):
+        raise ValueError(f"unsupported pip install option {word!r}")
+    if len(name) < 3 or not any(option.startswith(name) for option in PIP_LOCK_OPTIONS):
+        return None, False
+    return (value if equals else None), not equals
+
+
+def short_cluster_lock(word: str) -> tuple[str | None, bool]:
+    """Read one pip install short option cluster as optparse does: (attached lock path or None, next word is one).
+
+    Letters in `PIP_INSTALL_SHORT_FLAGS` take no value. The first letter in `PIP_INSTALL_SHORT_VALUES` takes the
+    rest of the word, or the next word when nothing follows; only `r` and `c` name a lock. An attached path
+    keeps a leading `=`, as optparse keeps it (`-c=x` reads the file `=x`). Any other letter raises.
+    """
+    # The cluster holds len(word) - 1 option letters.
+    for index, letter in enumerate(word[1:], start=2):
+        if letter in PIP_INSTALL_SHORT_FLAGS:
+            continue
+        if letter not in PIP_INSTALL_SHORT_VALUES:
+            raise ValueError(f"unsupported pip install option {word!r}")
+        rest = word[index:]
+        if letter not in ("r", "c"):
+            return None, False
+        return (rest or None), not rest
+    return None, False
+
+
 def pip_lock_arguments(arguments: list[str]) -> Iterator[str]:
-    """Yield separate, equals-delimited and attached pip lock arguments."""
+    """Yield the lock paths pip install reads from its argument words, parsed as optparse parses them.
+
+    `long_lock_option` reads `--requirement`, `--constraint` and their prefixes, which take the next word or
+    an `=` value; `short_cluster_lock` reads short clusters such as `-Ur` or `-qrlock.txt` and raises on a
+    letter outside pip's install options. The separate value of any other option is read as an ordinary
+    word, which can add a lock path but never hide one. A lock option with no word after it yields "".
+    """
     takes_path = False
     # Each invocation supplies at most len(arguments) argument words.
     for word in arguments:
         if takes_path:
             yield word
             takes_path = False
-        elif word and not word.strip(tree.SHELL_OPERATORS):
+            continue
+        if word and not word.strip(tree.SHELL_OPERATORS):
             break
-        elif word in PIP_LOCK_OPTIONS:
-            takes_path = True
-        elif word.startswith(("--requirement=", "--constraint=")):
-            yield word.partition("=")[2]
-        elif word.startswith(("-r", "-c")):
-            yield word[2:].removeprefix("=")
+        attached = None
+        if word.startswith("--"):
+            attached, takes_path = long_lock_option(word)
+        elif word.startswith("-") and len(word) > 1:
+            attached, takes_path = short_cluster_lock(word)
+        if attached is not None:
+            yield attached
     if takes_path:
         yield ""
 
@@ -174,16 +223,19 @@ def is_pip_word(word: str) -> bool:
 
 
 def consumer_locks_ok(root: Path, tracked: set[str], pip_targets: set[str]) -> bool:
-    """Require tracked pip targets relative to the workflow step's effective directory or the root for Makefile, lefthook.yml and shell scripts, ignoring cd commands.
+    """Require a tracked pip target for every lock a consumer line installs, ignoring cd commands.
 
-    `tree.command_words` chooses the pip words to read: a workflow line that names pip outside
-    every step's `run` value (for example an `env`, `with` or `name` value) is data, not an
-    install, and is skipped, and so are the plain-text arguments of a print-only command (the
-    bare names `echo` and `printf`, in a consumer with no sign of redefining them and whose lines all tokenize; see
-    `tree.command_words`) that ends at the line end or at `;`, `&&`, `||` or `&` (not at `|` or a redirection). A line inside a `run` value keeps its working-directory resolution and lock
-    coverage checks. A command held in an env value and expanded in `run` (for example
-    `run: $CMD`) is not traced, like every other shell expansion. A workflow whose structure
-    cannot be read still fails closed and reports `consumer:number`.
+    A lock path resolves from the workflow step's effective directory, or from the root for
+    the Makefile, lefthook.yml and shell scripts. `tree.command_words` chooses the pip words
+    to read: a workflow line that names pip outside every step's `run` value (for example an
+    `env`, `with` or `name` value) is data, not an install, and is skipped, and so are the
+    plain-text arguments of a print-only command: the bare name `echo` or `printf`, in a
+    consumer with no sign of redefining it and whose lines all tokenize, up to the line end
+    or `;`, `&&`, `||` or `&` (not `|` or a redirection; see `tree.command_words`). A line
+    inside a `run` value keeps its working-directory resolution and lock coverage checks. A
+    command held in an env value and expanded in `run` (for example `run: $CMD`) is not
+    traced, like every other shell expansion. A workflow whose structure cannot be read still
+    fails closed and reports `consumer:number`.
     """
     ok = True
     covered = tracked & pip_targets
@@ -241,7 +293,7 @@ def tracked_paths(root: Path, git_env: dict[str, str] | None = None) -> set[str]
 
 
 def tracked_sizes(root: Path, tracked: set[str], git_env: dict[str, str] | None = None) -> dict[str, int]:
-    """Read each stage-0 index blob size with replace refs ignored, require a regular working file, and keep the larger size.
+    """Read each stage-0 index blob size with replace refs ignored and keep the larger of blob and working file.
 
     Raise ValueError naming the path for a missing object, a non-blob, an unparsable or unterminated record,
     a size with more than 20 digits, a record count mismatch, or a non-regular working file.
@@ -310,7 +362,12 @@ def run_trivy(
 
 
 def trivy_failure(message: str, stderr: bytes | None) -> ValueError:
-    """Append the last five RFC 3339 ERROR or FATAL log lines with printable ASCII, URL redaction, a 300-character cap and an omission count when needed."""
+    """Append the last five RFC 3339 ERROR or FATAL log lines from stderr to the message.
+
+    In each line, URL user information becomes `***`, a character outside printable ASCII
+    becomes `?`, and the line is cut at 300 characters. A count of the omitted earlier lines
+    follows when there were more than five.
+    """
     lines = (stderr or b"").decode("utf-8", errors="replace").split("\n")
     # The captured stderr contains len(lines) newline-delimited lines.
     severe = [line for line in lines if TRIVY_ERROR_LOG.fullmatch(line)]
@@ -319,7 +376,9 @@ def trivy_failure(message: str, stderr: bytes | None) -> ValueError:
     for line in severe[-TRIVY_LOG_LINES:]:
         redacted = URL_USERINFO.sub(r"\1***@", line)
         # The slice contains at most TRIVY_LOG_WIDTH characters.
-        excerpt.append("".join(character if " " <= character <= "~" else "?" for character in redacted[:TRIVY_LOG_WIDTH]))
+        excerpt.append(
+            "".join(character if " " <= character <= "~" else "?" for character in redacted[:TRIVY_LOG_WIDTH]),
+        )
     omitted = len(severe) - len(excerpt)
     if omitted:
         excerpt.append(f"({omitted} earlier lines omitted)")

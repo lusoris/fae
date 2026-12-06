@@ -41,7 +41,9 @@ JOB_NAME = re.compile(r"    name:\s*(?P<name>.+?)\s*")
 FLOW_LIST = re.compile(r"\s*\[(?P<items>[^\]\[]*)\]\s*(?:#.*)?")
 FLOW_ITEM = re.compile(r"""(?P<quote>['"]?)(?P<value>!?[A-Za-z0-9_.*/-]+)(?P=quote)""")
 GROUP = re.compile(r"  group:(?P<rest>.*)")
-GROUP_KEYS = ("github.event.pull_request.number", "github.event.pull_request.draft", "github.event.pull_request.head.sha")
+GROUP_KEYS = (
+    "github.event.pull_request.number", "github.event.pull_request.draft", "github.event.pull_request.head.sha",
+)
 LITERAL = re.compile(r"'(?:[^']|'')*'")
 DOUBLE_QUOTED = re.compile(r'"[^"]*"')
 REQUIRED_TYPES = ("opened", "synchronize", "reopened", "ready_for_review", "edited")

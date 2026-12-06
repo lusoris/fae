@@ -120,7 +120,9 @@ class TrivyScopeTests(unittest.TestCase):
     def test_consumed_repository_locks_pass(self) -> None:
         """Check the two repository pip locks and skip the Trivy step with no pip install."""
         locks = {".config/semgrep/requirements.txt", ".config/reuse/requirements.txt"}
-        tracked = locks | {".github/workflows/semgrep.yml", ".github/workflows/reuse.yml", ".github/workflows/trivy.yml"}
+        tracked = locks | {
+            ".github/workflows/semgrep.yml", ".github/workflows/reuse.yml", ".github/workflows/trivy.yml",
+        }
         self.assertTrue(scan.consumer_locks_ok(ROOT, tracked, locks))
         # Neither of the two workflow locks may be absent from the pip report.
         for path in sorted(locks):
@@ -137,10 +139,14 @@ class TrivyScopeTests(unittest.TestCase):
             "python3 -m pip install -c locks/deps.txt",
             "pip install " + "\\" + "\n  --constraint=locks/deps.txt",
             "pip install -rlocks/deps.txt",
-            "pip install -c=locks/deps.txt",
+            "pip install --constr=locks/deps.txt",
+            "pip install --requirem locks/deps.txt",
             "pip --isolated install -r locks/deps.txt",
             "python3 -m pip --cache-dir build/cache -q install -r locks/deps.txt",
             "pip3 --cache-dir=build/cache -vv -qq install -r locks/deps.txt",
+            "pip install -Ur locks/deps.txt",
+            "pip install -qUrlocks/deps.txt",
+            "python3 -m pip install -IUc locks/deps.txt",
         )
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -188,6 +194,44 @@ class TrivyScopeTests(unittest.TestCase):
         self.assertFalse(self.shell_locks_ok("echo x; pip install -r example.txt\n"))
         self.assertFalse(self.shell_locks_ok("xargs pip install -r example.txt\n"))
         self.assertFalse(self.shell_locks_ok("echo pip install -r example.txt | sh\n"))
+
+    def test_pip_short_option_clusters_follow_optparse(self) -> None:
+        """Short option clusters name locks as pip's optparse reads them; an unlisted letter raises."""
+        cases = (
+            (["-Ur", "a.txt"], ["a.txt"]),
+            (["-qUra.txt"], ["a.txt"]),
+            (["-Ic", "b.txt", "-r", "a.txt"], ["b.txt", "a.txt"]),
+            (["-ir", "a.txt"], []),
+            (["-e", "."], []),
+            (["-U", "-qq", "-v"], []),
+            (["-Ur"], [""]),
+            (["-c=a.txt"], ["=a.txt"]),
+            (["--cons=a.txt", "--requ", "b.txt"], ["a.txt", "b.txt"]),
+            (["--requirement", "a.txt", "--re", "b.txt"], ["a.txt", "b.txt"]),
+            (["--require-hashes", "--report", "r.json", "--compile", "--co", "c.txt"], ["c.txt"]),
+            (["--r"], [""]),
+            (["--", "x"], []),
+        )
+        # The fixture contains len(cases) argument lists.
+        for words, expected in cases:
+            with self.subTest(words=words):
+                self.assertEqual(list(scan.pip_lock_arguments(words)), expected)
+        # The fixture contains three clusters with an unlisted letter and two script-requirement spellings.
+        for word in ("-Zr", "-1", "-Uxr", "--requirements-from-script", "--requirements=a.py"):
+            with self.subTest(word=word), self.assertRaises(ValueError):
+                list(scan.pip_lock_arguments([word, "a.txt"]))
+        self.assertFalse(self.shell_locks_ok("pip install -Zr example.txt\n"))
+        self.assertFalse(self.shell_locks_ok("pip install -Ur example.txt\n"))
+        self.assertTrue(self.shell_locks_ok("pip install -Ue .\n"))
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            # The fixture holds an attached form pip reads as written and one carrying optparse's literal "=".
+            for command, expected in (("pip install -cx.txt\n", True), ("pip install -c=x.txt\n", False)):
+                (root / "install.sh").write_text(command, encoding="utf-8")
+                output = io.StringIO()
+                with self.subTest(command=command), contextlib.redirect_stdout(output):
+                    self.assertEqual(scan.consumer_locks_ok(root, {"install.sh", "x.txt"}, {"x.txt"}), expected)
+                self.assertEqual("'=x.txt'" in output.getvalue(), not expected)
 
     def test_replaced_or_substituted_print_commands_name_pip_install(self) -> None:
         """A redefined echo, a checkout executable and a backtick substitution run pip, so they fail like pip."""
@@ -315,7 +359,9 @@ class TrivyScopeTests(unittest.TestCase):
                 self.assertEqual(scan.pip_install_arguments([option]), [])
                 self.assertEqual(scan.pip_install_arguments([option, "install", "-r", "x.txt"]), [])
                 self.assertEqual(self.locks_result(f"{steps}pip {option}\n", set(), set()), (True, ""))
-                self.assertEqual(self.locks_result(f"{steps}pip {option} install -r missing.txt\n", set(), set()), (True, ""))
+                self.assertEqual(
+                    self.locks_result(f"{steps}pip {option} install -r missing.txt\n", set(), set()), (True, ""),
+                )
         self.assertEqual(scan.pip_install_arguments(["--isolated", "--version", "install"]), [])
         self.assertEqual(scan.PIP_TERMINAL_OPTIONS, frozenset({"-V", "--version", "-h", "--help"}))
 
@@ -347,12 +393,18 @@ class TrivyScopeTests(unittest.TestCase):
         """Pip words in env, with or name values are skipped; the same text in run still fails."""
         job = "jobs:\n  build:\n"
         cases = {
-            "step env": job + "    steps:\n      - name: x\n        env:\n          HELP: pip install -r requirements.txt\n"
+            "step env": job + "    steps:\n      - name: x\n        env:\n"
+                              "          HELP: pip install -r requirements.txt\n"
                               "        run: echo \"$HELP\"\n",
             "job env": job + "    env:\n      HELP: pip install -r requirements.txt\n    steps:\n      - run: echo\n",
-            "top env before jobs": "env:\n  HELP: pip install -r requirements.txt\n" + job + "    steps:\n      - run: echo\n",
-            "top env after jobs": job + "    steps:\n      - run: echo\nenv:\n  HELP: pip install -r requirements.txt\n",
-            "step with": job + "    steps:\n      - uses: a/b@v1\n        with:\n          help: pip install -r requirements.txt\n",
+            "top env before jobs": (
+                "env:\n  HELP: pip install -r requirements.txt\n" + job + "    steps:\n      - run: echo\n"
+            ),
+            "top env after jobs": (
+                job + "    steps:\n      - run: echo\nenv:\n  HELP: pip install -r requirements.txt\n"
+            ),
+            "step with": job + "    steps:\n      - uses: a/b@v1\n        with:\n"
+                               "          help: pip install -r requirements.txt\n",
             "step name": job + "    steps:\n      - name: pip install -r requirements.txt\n        run: echo\n",
         }
         # The fixture contains len(cases) placements outside a run value.
@@ -374,7 +426,8 @@ class TrivyScopeTests(unittest.TestCase):
         """A pip line in a workflow whose structure cannot be read raises the placement error."""
         cases = (
             "env:\n  HELP: pip install -r requirements.txt\nbad line\njobs:\n  build:\n    steps:\n      - run: echo\n",
-            "jobs:\n  build:\n    env:\n      HELP: pip install -r requirements.txt\n x: y\n    steps:\n      - run: echo\n",
+            "jobs:\n  build:\n    env:\n      HELP: pip install -r requirements.txt\n x: y\n"
+            "    steps:\n      - run: echo\n",
             "env:\n  HELP: pip install -r requirements.txt\n",
         )
         # The fixture contains len(cases) unreadable structures.
@@ -382,7 +435,11 @@ class TrivyScopeTests(unittest.TestCase):
             with self.subTest(workflow=workflow):
                 verdict, output = self.locks_result(workflow, set(), set())
                 self.assertFalse(verdict)
-                self.assertRegex(output, r"::error::.github/workflows/install.yml:[0-9]+: cannot place command in a block-style workflow run step\n")
+                self.assertRegex(
+                    output,
+                    r"::error::.github/workflows/install.yml:[0-9]+: "
+                    r"cannot place command in a block-style workflow run step\n",
+                )
 
     def check_install_version(self, workflow: str) -> None:
         """Require the exact version command as its own install line, before the line that extends the path."""
@@ -421,11 +478,17 @@ class TrivyScopeTests(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 self.check_install_version(altered)
         publish_line = f"{indent}printf '%s\\n' \"${{bin_dir}}\" >> \"${{GITHUB_PATH}}\"\n"
-        reordered = workflow.replace(f"{indent}{VERSION_LINE}\n{publish_line}", f"{publish_line}{indent}{VERSION_LINE}\n")
+        reordered = workflow.replace(
+            f"{indent}{VERSION_LINE}\n{publish_line}", f"{publish_line}{indent}{VERSION_LINE}\n",
+        )
         self.assertNotEqual(reordered, workflow)
         with self.assertRaises(AssertionError):
             self.check_install_version(reordered)
-        keyless = workflow.replace("        run: |\n          set -euo pipefail\n          archive=", "        run: true\n          archive=", 1)
+        keyless = workflow.replace(
+            "        run: |\n          set -euo pipefail\n          archive=",
+            "        run: true\n          archive=",
+            1,
+        )
         self.assertNotEqual(keyless, workflow)
         with self.assertRaises(AssertionError) as raised:
             run_lines(keyless, INSTALL_STEP)
@@ -496,7 +559,10 @@ class TrivyScopeTests(unittest.TestCase):
         stamp = "2026-12-03T22:39:29+01:00"
         # The stub writes seven severe log lines, including a URL and an overlong line.
         severe = [f"{stamp}\tERROR\terror {index}" for index in range(6)]
-        severe.append(f"{stamp}\tFATAL\tFatal error\trun error: https://user:planted@proxy.example café " + "x" * 300 + "outside-cap")
+        severe.append(
+            f"{stamp}\tFATAL\tFatal error\trun error: https://user:planted@proxy.example café "
+            + "x" * 300 + "outside-cap",
+        )
         stderr = "\n".join(["unstructured planted-token", f"{stamp}\tINFO\tinfo-token", *severe])
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -576,7 +642,10 @@ class TrivyScopeTests(unittest.TestCase):
         report = {
             "SchemaVersion": 2, "ArtifactName": ".", "ArtifactType": "filesystem",
             "Results": [
-                {"Target": "vuln.txt", "Vulnerabilities": [{"VulnerabilityID": "fae-coverage", "Severity": "CRITICAL"}]},
+                {
+                    "Target": "vuln.txt",
+                    "Vulnerabilities": [{"VulnerabilityID": "fae-coverage", "Severity": "CRITICAL"}],
+                },
                 {"Target": "high.txt", "Secrets": [{"RuleID": "fae-coverage", "Severity": "HIGH"}]},
                 {"Target": "critical.txt", "Secrets": [{"RuleID": "fae-coverage", "Severity": "CRITICAL"}]},
             ],
@@ -614,7 +683,9 @@ class TrivyScopeTests(unittest.TestCase):
                 # The module runs one coverage scan and one findings scan.
                 for coverage in (True, False):
                     with self.subTest(coverage=coverage):
-                        run = scan.run_trivy(root, root, root / "config", "secret", coverage=coverage, git_env=FIXTURE_ENV)
+                        run = scan.run_trivy(
+                            root, root, root / "config", "secret", coverage=coverage, git_env=FIXTURE_ENV,
+                        )
                         self.assertEqual(run.returncode, 0, run.stderr)
                         self.assertEqual(json.loads(run.stdout), expected)
 
@@ -710,7 +781,9 @@ class TrivyLiveTests(unittest.TestCase):
         self.stage({"target.py": b"print('hello')\n"})
         (self.root / "link.py").symlink_to("target.py")
         self.fixture_git("add", "--", "link.py")
-        self.assertRegex(self.fixture_git("ls-files", "--stage", "--", "link.py"), rb"^120000 [0-9a-f]+ 0\tlink\.py\n\Z")
+        self.assertRegex(
+            self.fixture_git("ls-files", "--stage", "--", "link.py"), rb"^120000 [0-9a-f]+ 0\tlink\.py\n\Z",
+        )
         with mock.patch.object(scan, "run_trivy", wraps=scan.run_trivy) as run_trivy:
             status, lines = self.module_run()
         self.assertEqual(status, 1, lines)

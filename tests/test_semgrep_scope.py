@@ -154,7 +154,10 @@ class SemgrepScopeTests(unittest.TestCase):
                 self.assertEqual(scan.scope_faults([entry], TODAY, tracked, ROOT), [schema_fault])
                 entry = valid_entry()
                 entry[field] = [] if field == "rules" else " "
-                suffix = "expected 1 to 32 distinct literal rule IDs" if field == "rules" else "expected a non-blank string"
+                suffix = (
+                    "expected 1 to 32 distinct literal rule IDs" if field == "rules"
+                    else "expected a non-blank string"
+                )
                 self.assertEqual(scan.scope_faults([entry], TODAY, tracked, ROOT), [f"exceptions[0].{field}: {suffix}"])
 
     def test_globs_directories_and_untracked_paths_are_refused(self) -> None:
@@ -168,16 +171,25 @@ class SemgrepScopeTests(unittest.TestCase):
         # There are four invalid path cases.
         for path, tracked, fault in cases:
             with self.subTest(path=path):
-                self.assertEqual(scan.scope_faults([dict(valid_entry(), path=path)], TODAY, tracked, ROOT), [f"exceptions[0].path: {fault}"])
+                self.assertEqual(
+                    scan.scope_faults([dict(valid_entry(), path=path)], TODAY, tracked, ROOT),
+                    [f"exceptions[0].path: {fault}"],
+                )
 
     def test_duplicate_paths_and_rule_ids_are_refused(self) -> None:
         """Repeated files and repeated rule identifiers produce separate diagnostics."""
         entry = valid_entry()
         tracked = {PLANTED_PATH}
         self.assertEqual(scan.scope_faults([entry], TODAY, tracked, ROOT), [])
-        self.assertEqual(scan.scope_faults([entry, entry], TODAY, tracked, ROOT), [f"exceptions[1].path: repeated file: {PLANTED_PATH}"])
+        self.assertEqual(
+            scan.scope_faults([entry, entry], TODAY, tracked, ROOT),
+            [f"exceptions[1].path: repeated file: {PLANTED_PATH}"],
+        )
         duplicate = dict(entry, rules=[PLANTED_RULE, PLANTED_RULE])
-        self.assertEqual(scan.scope_faults([duplicate], TODAY, tracked, ROOT), ["exceptions[0].rules: expected 1 to 32 distinct literal rule IDs"])
+        self.assertEqual(
+            scan.scope_faults([duplicate], TODAY, tracked, ROOT),
+            ["exceptions[0].rules: expected 1 to 32 distinct literal rule IDs"],
+        )
 
     def test_exception_path_count_boundary(self) -> None:
         """Accept 64 distinct tracked exception paths and refuse 65."""
@@ -217,28 +229,48 @@ class SemgrepScopeTests(unittest.TestCase):
                 self.assertEqual(scan.scope_faults([entry], TODAY, tracked, ROOT), [])
                 self.assertEqual(scan.scope_faults([entry], expiry, tracked, ROOT), [])
                 tomorrow = expiry + dt.timedelta(days=1)
-                self.assertEqual(scan.scope_faults([entry], tomorrow, tracked, ROOT), [f"exceptions[0].expires: expired on {expiry} (today is {tomorrow})"])
+                self.assertEqual(
+                    scan.scope_faults([entry], tomorrow, tracked, ROOT),
+                    [f"exceptions[0].expires: expired on {expiry} (today is {tomorrow})"],
+                )
                 short = dict(entry, expires=(expiry - dt.timedelta(days=1)).isoformat())
-                reason = f"category {category} requires {days} days" if category != "A" else "category A requires a later date than entered"
+                reason = (
+                    f"category {category} requires {days} days" if category != "A"
+                    else "category A requires a later date than entered"
+                )
                 self.assertEqual(scan.scope_faults([short], TODAY, tracked, ROOT), [f"exceptions[0].expires: {reason}"])
 
     def test_unknown_category_and_future_date_are_refused(self) -> None:
         """An unknown interval, future start and impossible date each fail."""
         tracked = {PLANTED_PATH}
         unknown = dict(valid_entry(), category="E")
-        self.assertEqual(scan.scope_faults([unknown], TODAY, tracked, ROOT), ["exceptions[0].category: expected A, B, C or D"])
+        self.assertEqual(
+            scan.scope_faults([unknown], TODAY, tracked, ROOT), ["exceptions[0].category: expected A, B, C or D"],
+        )
         future = dict(valid_entry(), entered="2026-12-04", expires="2027-04-03")
-        self.assertEqual(scan.scope_faults([future], TODAY, tracked, ROOT), ["exceptions[0].entered: 2026-12-04 is after today 2026-12-03"])
+        self.assertEqual(
+            scan.scope_faults([future], TODAY, tracked, ROOT),
+            ["exceptions[0].entered: 2026-12-04 is after today 2026-12-03"],
+        )
         impossible = dict(valid_entry(), entered="2026-12-32")
-        self.assertEqual(scan.scope_faults([impossible], TODAY, tracked, ROOT), ["exceptions[0]: entered and expires must be YYYY-MM-DD calendar dates"])
+        self.assertEqual(
+            scan.scope_faults([impossible], TODAY, tracked, ROOT),
+            ["exceptions[0]: entered and expires must be YYYY-MM-DD calendar dates"],
+        )
 
     def test_stale_and_unlisted_rule_findings_are_refused(self) -> None:
         """A clean file or a different rule set cannot keep the exception active."""
         self.assertEqual(rules_fault(PLANTED_PATH, {PLANTED_RULE}, {PLANTED_RULE}), [])
-        self.assertEqual(rules_fault(PLANTED_PATH, {PLANTED_RULE}, set()), [f"{PLANTED_PATH}: remove this exception because the pinned rules report no findings"])
+        self.assertEqual(
+            rules_fault(PLANTED_PATH, {PLANTED_RULE}, set()),
+            [f"{PLANTED_PATH}: remove this exception because the pinned rules report no findings"],
+        )
         self.assertEqual(
             rules_fault(PLANTED_PATH, {PLANTED_RULE}, {PLANTED_RULE, "another-rule"}),
-            [f"{PLANTED_PATH}: listed rules ['use-defused-xml'] differ from findings ['another-rule', 'use-defused-xml']"],
+            [
+                f"{PLANTED_PATH}: listed rules ['use-defused-xml'] differ from findings "
+                "['another-rule', 'use-defused-xml']",
+            ],
         )
 
     def test_findings_group_exactly_at_the_row_limit(self) -> None:
@@ -246,7 +278,10 @@ class SemgrepScopeTests(unittest.TestCase):
         first = {"path": PLANTED_PATH, "check_id": PLANTED_RULE}
         second = {"path": "another.py", "check_id": "another-rule"}
         with mock.patch(f"{__name__}.MAX_FINDINGS", 3):
-            self.assertEqual(findings_by_path([first, second, first]), {PLANTED_PATH: {PLANTED_RULE}, "another.py": {"another-rule"}})
+            self.assertEqual(
+                findings_by_path([first, second, first]),
+                {PLANTED_PATH: {PLANTED_RULE}, "another.py": {"another-rule"}},
+            )
             with self.assertRaises(ValueError) as error:
                 findings_by_path([first] * 4)
         self.assertEqual(str(error.exception), "Semgrep report exceeds 3 findings")
@@ -445,7 +480,10 @@ class SemgrepScopeTests(unittest.TestCase):
         first = {"path": "p.py", "check_id": "first"}
         entry = dict(valid_entry(), path="p.py", rules=["first", "second"])
         cases = (
-            ([], ["::error::p.py: unused inline suppression for first", "::error::p.py: unused inline suppression for second"]),
+            ([], [
+                "::error::p.py: unused inline suppression for first",
+                "::error::p.py: unused inline suppression for second",
+            ]),
             ([first], ["::error::p.py: unused inline suppression for second"]),
             ([first, dict(first, check_id="second")], []),
         )
@@ -521,7 +559,9 @@ class SemgrepScopeTests(unittest.TestCase):
             root = pathlib.Path(temp)
             with mock.patch.object(scan, "run_semgrep", side_effect=self.checkout_run([])):
                 with contextlib.redirect_stdout(output):
-                    self.assertFalse(scan.scan_suffixless_python(root, ["check"], root, root / "extra.json", FIXTURE_ENV))
+                    self.assertFalse(
+                        scan.scan_suffixless_python(root, ["check"], root, root / "extra.json", FIXTURE_ENV),
+                    )
         self.assertEqual(output.getvalue(), "::error::Semgrep Python rules did not scan suffixless path 'check'\n")
 
     def failed_pass_output(self, report: object, targets: list[str]) -> str:

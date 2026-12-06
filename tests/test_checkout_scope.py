@@ -181,7 +181,9 @@ class CheckoutScopeTests(unittest.TestCase):
                     entries = tree.tracked_entries(root, env=FIXTURE_ENV)
                     values = tree.attribute_faults(root, [".gitattributes", "source.py"], env=FIXTURE_ENV)
             self.assertEqual(entries, [("100644", 0, ".gitattributes"), ("100644", 0, "source.py")])
-            self.assertEqual(tree.tree_faults(entries, values), {"source.py": "unsupported Git attribute filter: 'lfs'"})
+            self.assertEqual(
+                tree.tree_faults(entries, values), {"source.py": "unsupported Git attribute filter: 'lfs'"},
+            )
             self.assertEqual(run.call_count, 3)
             # Git runs once for the entries and once per attribute view.
             for call in run.call_args_list:
@@ -256,7 +258,9 @@ class CheckoutScopeTests(unittest.TestCase):
         for bare, key in quoted:
             with self.subTest(key=key):
                 self.assertEqual(self.directory(template.replace(bare + ":", key + ":")), "tools/example")
-        self.assertEqual(self.directory(template.replace("jobs:", "'jobs':").replace("run:", "'run':")), "tools/example")
+        self.assertEqual(
+            self.directory(template.replace("jobs:", "'jobs':").replace("run:", "'run':")), "tools/example",
+        )
 
     def test_quoted_top_level_trigger_key_is_a_key(self) -> None:
         """The quoted trigger key keeps reading as `on`, and a bare and a quoted `on` are duplicates."""
@@ -283,7 +287,10 @@ class CheckoutScopeTests(unittest.TestCase):
 
     def test_malformed_quoted_workflow_keys_are_refused(self) -> None:
         """Mismatched or empty quotes, spaces, escapes and other characters keep the placement error."""
-        keys = ("'jobs\":", "'':", "'jo bs':", "'jo\\'bs':", '"jo\\"bs":', "'jo.bs':", "'jobs'x:", "'jobs'':", "''jobs'':")
+        keys = (
+            "'jobs\":", "'':", "'jo bs':", "'jo\\'bs':", '"jo\\"bs":',
+            "'jo.bs':", "'jobs'x:", "'jobs'':", "''jobs'':",
+        )
         # The fixture contains len(keys) malformed top-level keys.
         for key in keys:
             with self.subTest(key=key):
@@ -302,7 +309,8 @@ class CheckoutScopeTests(unittest.TestCase):
             ("block run", head + job + "    steps:\n      - name: n\n        run: |\n          pip install\n", True),
             ("quoted run", head + job + "    steps:\n      - 'run': pip install\n", True),
             ("step env", head + job + "    steps:\n      - env:\n          H: pip install\n        run: echo\n", False),
-            ("step with", head + job + "    steps:\n      - with:\n          h: pip install\n        run: echo\n", False),
+            ("step with", head + job + "    steps:\n      - with:\n          h: pip install\n"
+             "        run: echo\n", False),
             ("step name", head + job + "    steps:\n      - name: pip install\n        run: echo\n", False),
             ("step without run", head + job + "    steps:\n      - uses: a/b@v1\n        with: pip install\n", False),
             ("job env", head + job + "    env:\n      H: pip install\n    steps:\n      - run: echo\n", False),
@@ -432,7 +440,10 @@ class CheckoutScopeTests(unittest.TestCase):
         self.assertEqual(self.command_pairs(env, text, "pip"), [(3, "pip")])
 
     def test_command_words_read_everything_when_a_line_does_not_tokenize(self) -> None:
-        """A definition split by a continuation or a multi-line quote is missed per line, so the file loses the exemption."""
+        """A definition split by a continuation or a multi-line quote is missed per line.
+
+        The file then loses the exemption.
+        """
         line = "echo pip install -r x.txt\n"
         cases = (
             ("continuation", 'ec\\\nho() { "$@"; }\n'),
