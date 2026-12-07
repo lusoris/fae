@@ -1100,13 +1100,15 @@ def scene_data(tool: Callable, mailbox: Mailbox, bridge: Callable, observe: Call
 
     ``observe(bridge)`` is the history observation (``SceneHistory.observe``): the
     verified scene path together with the poller identity, its open-event
-    sequence and the event sequence. Both sides of the tool call must show the
-    same session (``_same_history``), so a scene that is switched to another
-    scene and back during the call is refused even though both path checks
-    read the same file. An open event that has aged out of the event window
-    cannot hide a change: the poller identity is recreated on each arm and the
-    event sequence never goes backwards inside one session, so a new poller, a
-    new open event or a smaller sequence still fails the comparison.
+    sequence and the event sequence. Both sides of the tool call must show one
+    continuous session (``_continuous``): the same scene path and poller, an
+    event sequence that did not go backwards, and either the open event seen
+    before the call or no open inside the poller's event window while the
+    sequence grew by at most HISTORY_EVENT_WINDOW events. A scene switched to
+    another scene and back during the call is refused even though both path
+    checks read the same file, and so is a call across which more than
+    HISTORY_EVENT_WINDOW events passed with no open in the window, since an
+    open may have aged out of the window unseen.
     """
 
     @functools.wraps(tool)
@@ -1119,7 +1121,7 @@ def scene_data(tool: Callable, mailbox: Mailbox, bridge: Callable, observe: Call
             if before is None:
                 return _local_reply(emit.Message.SCENE_UNVERIFIED)
             data = tool(*args, **kwargs)
-            if not _same_history(before, observe(bridge)):
+            if not _continuous(before, observe(bridge)):
                 return _local_reply(emit.Message.SCENE_UNVERIFIED)
             return data
 
@@ -1345,10 +1347,12 @@ class SceneHistory:
         self.path = appdata / HISTORY_LOG
         self.lock = threading.Lock()
         self.session: tuple[str, str, int] | None = None
+        self.latest: tuple[str, str, int] | None = None
         self.log_key: tuple[int, int] | None = None
         self.log_start = 0
         self.log_anchor = b""
         self.cursor: int | None = None
+        self.cursor_anchor = b""
 
     def _classify(self, bridge: Callable) -> tuple[str, tuple[str, str, int] | None]:
         """Read poller identity, sequence and scene together and classify the outcome.
@@ -1385,7 +1389,7 @@ class SceneHistory:
         handle.seek(max(0, self.log_start - 128))
         self.log_anchor = handle.read(min(self.log_start, 128))
         self.log_key = (info.st_dev, info.st_ino)
-        self.cursor = None
+        self.cursor, self.cursor_anchor = None, b""
 
     def _observe_session(self, bridge: Callable) -> tuple[str, str, int] | None:
         """Keep the original checkpoint until a confirmed scene, poller or event sequence change.
@@ -1394,14 +1398,17 @@ class SceneHistory:
         without discarding the last verified checkpoint; a later observation
         either shows continuity or a confirmed change, which resets it. A
         scene that does not verify (another scene or none) is a confirmed
-        scene change: the session is cleared and the reply withheld.
+        scene change: the session is cleared and the reply withheld. The
+        checkpoint (``session``) only moves on a reset; ``latest`` tracks the
+        newest verified observation, so a sequence that goes backwards from
+        it is a reset even when it stays above the checkpoint.
         """
         kind, observed = self._classify(bridge)
         if kind == "unverified":
-            self.session = None
+            self.session = self.latest = None
         if observed is None:
             return None
-        if not _same_history(self.session, observed):
+        if self.session is None or not _continuous(self.latest, observed):
             self.session = observed
             self.log_key = None
             try:
@@ -1409,6 +1416,7 @@ class SceneHistory:
                     self._checkpoint_log(handle, os.fstat(handle.fileno()))
             except OSError:
                 pass  # The log stays withheld until a regular file can be checkpointed.
+        self.latest = observed
         return observed
 
     def _confirm_session(self, observed: tuple[str, str, int], bridge: Callable) -> bool:
@@ -1422,12 +1430,13 @@ class SceneHistory:
         """
         kind, second = self._classify(bridge)
         if kind == "unverified":
-            self.session = None
+            self.session = self.latest = None
         if second is None:
             return False
-        if _same_history(observed, second):
+        if _continuous(observed, second):
+            self.latest = second
             return True
-        self.session = None
+        self.session = self.latest = None
         return False
 
     def events(self, read: Callable, limit: int, since: int) -> str:
@@ -1454,7 +1463,7 @@ class SceneHistory:
             if observed is None:
                 return _local_reply(emit.Message.HISTORY_UNAVAILABLE)
             with _open_regular(self.path) as handle:
-                data = self._log_data(handle, observed)
+                data = self._log_data(handle, observed, mode)
             if data is None:
                 return _local_reply(emit.Message.HISTORY_UNAVAILABLE)
             return self._format_log(data, max(0, lines), mode)
@@ -1464,8 +1473,12 @@ class SceneHistory:
         finally:
             self.lock.release()
 
-    def _log_data(self, handle: BinaryIO, observed: tuple[str, str, int]) -> bytes | None:
-        """Read a bounded suffix of the checkpointed log, refusing an unverified boundary."""
+    def _log_data(self, handle: BinaryIO, observed: tuple[str, str, int], mode: str = "tail") -> bytes | None:
+        """Read a bounded suffix of the checkpointed log, refusing an unverified boundary.
+
+        A ``mode="new"`` cursor must still lie inside the current suffix, with
+        the bytes before it unchanged; otherwise the log is re-checkpointed.
+        """
         info = os.fstat(handle.fileno())
         key = (info.st_dev, info.st_ino)
         suffix_size = info.st_size - self.log_start
@@ -1484,15 +1497,25 @@ class SceneHistory:
             return None
         if self.log_anchor and not self.log_anchor.endswith(b"\n"):
             suffix = suffix.partition(b"\n")[2]
-        end = suffix.rfind(b"\n") + 1
-        return suffix[:end]
+        data = suffix[:suffix.rfind(b"\n") + 1]
+        if mode not in ("tail", "errors") and not self._cursor_fits(data):
+            self._checkpoint_log(handle, info)
+            return None
+        return data
+
+    def _cursor_fits(self, data: bytes) -> bool:
+        """True when no cursor is set or the bytes it already served are still the suffix prefix."""
+        if self.cursor is None:
+            return True
+        tail = self.cursor_anchor
+        return self.cursor <= len(data) and data[self.cursor - len(tail):self.cursor] == tail
 
     def _format_log(self, data: bytes, lines: int, mode: str) -> str:
         """Apply the upstream tail, errors and incremental modes within the scoped suffix."""
         offset = None
         if mode not in ("tail", "errors"):
             offset = self.cursor
-            self.cursor = len(data)
+            self.cursor, self.cursor_anchor = len(data), data[-128:]
             if offset is not None:
                 data = data[offset:]
         rows = data.decode("utf-8", errors="replace").splitlines()
@@ -1511,13 +1534,24 @@ class SceneHistory:
         return head + (":\n" + "\n".join(rows[-lines:]) if rows and lines else ".")
 
 
-def _same_history(previous: tuple[str, str, int] | None, current: tuple[str, str, int] | None) -> bool:
-    """Compare scene, poller and open sequence, allowing the open event to age out."""
+def _continuous(previous: tuple[str, str, int] | None, current: tuple[str, str, int] | None) -> bool:
+    """True when no scene open can lie between two verified observations.
+
+    The poller keeps the last HISTORY_EVENT_WINDOW events. A reported open of
+    0 means none is inside that window, which covers every event after
+    ``previous`` only when the sequence grew by no more than the window;
+    otherwise an open (a scene switch and back) may have aged out unseen.
+    Any other open must be the one already seen.
+    """
     if previous is None or current is None or previous[1] != current[1] or previous[2] > current[2]:
         return False
     old_poller, _, old_open = previous[0].rpartition(":")
     new_poller, _, new_open = current[0].rpartition(":")
-    return old_poller == new_poller and new_open in ("0", old_open)
+    if old_poller != new_poller:
+        return False
+    if new_open == "0":
+        return current[2] - previous[2] <= HISTORY_EVENT_WINDOW
+    return new_open == old_open
 
 
 def _serialised_log(log_fn: Callable) -> Callable:
@@ -1739,13 +1773,52 @@ class _ToolAdmission:
         self.outstanding -= 1
 
 
+def _return_permit(acquire: asyncio.Future, workers: asyncio.Semaphore) -> None:
+    """Cancel a permit request nobody awaits and give back a permit it already took."""
+    def give_back(done: asyncio.Future) -> None:
+        """Release the permit if the request completed before the cancel landed."""
+        if done.cancelled():
+            return
+        try:
+            done.result()
+        except Exception:  # noqa: BLE001 - a failed acquire holds no permit, so there is nothing to release.
+            return
+        workers.release()
+
+    if acquire.done():
+        give_back(acquire)
+        return
+    acquire.add_done_callback(give_back)
+    acquire.cancel()
+
+
+async def _acquire_permit(workers: asyncio.Semaphore) -> None:
+    """Wait up to TOOL_WAIT_S for a permit; caller cancellation always propagates.
+
+    ``asyncio.wait_for`` on CPython 3.10 returns a completed acquire instead
+    of raising when the cancel arrives in the same loop turn, which would
+    submit a call its client already cancelled. An acquire that ended with an
+    error raises that error here and holds no permit.
+    """
+    acquire = asyncio.ensure_future(workers.acquire())
+    try:
+        done, _ = await asyncio.wait({acquire}, timeout=TOOL_WAIT_S)
+    except BaseException:
+        _return_permit(acquire, workers)
+        raise
+    if not done:
+        _return_permit(acquire, workers)
+        raise asyncio.TimeoutError
+    acquire.result()
+
+
 async def _tool_call(call: Callable, executor, admission: _ToolAdmission, workers: asyncio.Semaphore | None):
     """Keep both reservations until the actual worker finishes, including after request cancellation."""
     loop = asyncio.get_running_loop()
     admission.reserve()
     try:
         if workers is not None:
-            await asyncio.wait_for(workers.acquire(), TOOL_WAIT_S)
+            await _acquire_permit(workers)
     except BaseException:
         admission.release()
         raise

@@ -27,7 +27,8 @@ every MCP client, because the server enforces it.
 
 ## 2. Setup
 
-1. **Fetch.** Run `python3 -I tools/ge_mcp/fetch.py` from the repository
+1. **Fetch.** Needs uv 0.8.18 or newer (`uv venv --no-clear`, added in
+   0.8.18). Run `python3 -I tools/ge_mcp/fetch.py` from the repository
    root. [fetch.py](fetch.py) clones the commit pinned in
    [pin.json](pin.json) into the git-ignored `.cache/ge-mcp/src` and checks
    every file's size and sha256 against the pin. It then syncs
@@ -35,8 +36,14 @@ every MCP client, because the server enforces it.
    (`uv pip sync --require-hashes --only-binary :all:`, removing packages the
    lock does not list). Fetch invalidates the previous sync receipt before
    changing the venv and publishes the digest of the lock only after a
-   successful sync. The launcher requires its interpreter prefix and the
-   cache venv to refer to the same directory. It takes the dependency lock
+   successful sync. A complete venv is reused only when the previous receipt
+   names the current lock. Otherwise fetch deletes it and rebuilds it, so every
+   installed wheel was checked against the current lock's hashes; a sync
+   of the same version could otherwise keep a wheel installed under older
+   hashes (`test_changed_lock_hashes_rebuild_the_venv`,
+   `test_unknown_lock_origin_rebuilds_the_venv`,
+   `test_failed_rebuild_leaves_no_receipt`). The launcher requires its
+   interpreter prefix and the cache venv to refer to the same directory. It takes the dependency lock
    and checks the receipt beside the physical venv before importing MCP
    (`test_failed_dependency_sync_blocks_launcher_start`,
    `test_symlinked_venv_uses_its_physical_lock_and_receipt`). Launchers hold a
@@ -104,8 +111,10 @@ every MCP client, because the server enforces it.
    is not the top of its own git checkout is refused with a hint to remove
    it (`test_existing_checkout_must_be_its_own_repository`). Fetch uses
    `uv venv --no-clear` to create the venv in an absent or empty folder.
-   If a nonempty folder holds an incomplete venv, move it aside and rerun
-   fetch. Fetch resolves the cache and venv paths before taking a lock or
+   If a nonempty folder holds an incomplete venv, fetch leaves it in place
+   and stops; move it aside and rerun fetch. A complete venv whose receipt
+   is absent or names another lock is deleted and rebuilt, as described
+   above. Fetch resolves the cache and venv paths before taking a lock or
    changing the checkout. It refuses a symlink or junction that redirects
    the venv (`test_non_venv_directory_is_preserved`,
    `test_pyvenv_cfg_alone_does_not_authorize_rebuilding`,
@@ -175,10 +184,13 @@ every MCP client, because the server enforces it.
      `test_fae_scene_resolves_before_suffix_and_accepts_valid_alias`,
      `test_windows_path_refuses_literal_backslash_in_basename`). `--restart`
      stops a running unit first. On Linux `start` needs systemd 254 or later
-     (`systemd-run --expand-environment=no`): it reads `systemctl --version`
-     before any stop or log rotation and refuses an older manager, or one
+     (`systemd-run --expand-environment=no`): it runs `systemd-run
+     --version`, the same launcher name the unit launch uses, not
+     `systemctl --version`, before any stop or log rotation and refuses an
+     older `systemd-run`, or one
      without a parsable version, with an upgrade hint
      (`test_systemd_minimum_is_checked_before_any_stop`,
+     `test_systemd_minimum_reads_the_launcher_not_systemctl`,
      `test_systemd_minimum_and_newer_start`). `--wait` sets one deadline for startup reads,
      systemd calls and readiness in whole
      seconds (`POLL_S` = 2 s to `MAX_WAIT` = 3600 s, default `DEFAULT_WAIT` =
@@ -504,6 +516,12 @@ Dispatch admits up to 16 running or waiting calls across tools other
 than `read_log`, with a separate limit of four for `read_log`.
 A full queue returns a busy tool error immediately
 (`test_dispatch_refuses_overload_without_waiting_and_keeps_read_log_admitted`).
+A call cancelled while it waits for a worker permit never reaches the
+worker: the permit wait propagates cancellation even on CPython 3.10, where
+`asyncio.wait_for` can return a just-granted permit, and returns that
+permit and the admission slot
+(`test_cancel_racing_a_completed_permit_acquire_submits_nothing`,
+`test_permit_wait_timeout_returns_the_admission_slot_and_cancels_the_request`).
 A daemon reads stdin independently of the SDK writer and arms a
 best-effort shutdown watchdog when input ends, including on errors or
 limits. The input queue holds up to 32 pending frames of at most 1 MiB each.
@@ -536,6 +554,21 @@ scene or no verified scene counts as a confirmed scene change
 `test_unverified_second_event_observation_clears_the_session`,
 `test_scene_holding_a_line_break_clears_the_session`,
 `test_unverified_scene_resets_the_log_checkpoint`).
+The launcher compares each observation with the latest verified one, not
+with the checkpoint: a sequence that drops below it resets the checkpoint
+(`test_latest_sequence_is_tracked_apart_from_the_checkpoint`). The poller
+keeps 300 events and reports the sequence of the newest scene open among
+them, or 0 when none is there. An open value of 0 proves no scene switch
+only while the sequence grew by at most 300; after a larger gap the launcher
+starts a new checkpoint at the current event sequence and log end, so no
+event or log line from before it is served
+(`test_aged_out_scene_open_withholds_and_resets_the_checkpoint`,
+`test_open_absent_from_the_window_keeps_the_checkpoint_within_the_window`).
+A `mode="new"` cursor that no longer fits the current suffix, or whose
+preceding bytes changed, gives the history-unavailable reply and a new log
+checkpoint
+(`test_log_cursor_outside_the_current_suffix_rechecks_the_log`,
+`test_log_append_serves_only_new_complete_lines`).
 `read_log` has its own worker permit. Its scene queries allow up to 250 ms
 to take the mailbox lock and wait for an earlier request to be consumed
 (`test_mailbox_admission_preserves_worker_for_log_tail`). After a fresh
@@ -566,10 +599,13 @@ injects the startup-verified bytes when the marker is missing or differs
 (`test_main_composes_bridges_and_keeps_verified_helper`,
 `test_pinned_helper_marker_controls_injection_under_the_scene_lock`).
 The live scene tools serve data only when the history observation before
-and after the call shows one session: same verified scene, same poller, no
-new open event and a sequence that did not go back. A scene switched away
-and back during the call has the same path on both sides and is still
-refused; the observation moves no history checkpoint
+and after the call shows one session: same verified scene, same poller, a
+sequence that did not go back, and either the open event seen before the
+call or no open in the poller's 300-event window while the sequence grew
+by at most 300. A scene switched away and back during the call has the
+same path on both sides and is still refused, and so is a call across
+which more than 300 events passed with no open left in the window; the
+observation moves no history checkpoint
 (`test_scene_reopened_during_a_live_read_is_refused`,
 `test_live_read_observation_leaves_history_checkpoints_alone`).
 Action routing is refused before the

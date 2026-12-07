@@ -183,7 +183,7 @@ DIAGNOSTIC_VALUES = {
         "main": ("_command_failure(exc, args.command)", "exc.diagnostic()"),  # Checked failure or SIGTERM outcome.
         "proton_path": ("PROTON_NOT_FOUND", "ignored"),
         "query_budget": ("preparation_wait",),
-        "require_systemd": ("rc", "MIN_SYSTEMD"),  # Numeric exit status and the fixed minimum version.
+        "require_systemd": ("LAUNCHER", "rc", "MIN_SYSTEMD"),  # Fixed launcher name, exit status, minimum version.
         "stop_unit": ("rc", "UNIT"),
         "systemctl": ("fetch.command_label(argv)",),  # Fixed program/subcommand labels.
         "unit_argv": ("key",),  # Literal host-path field name.
@@ -250,6 +250,7 @@ DIAGNOSTIC_VALUES = {
         "main": ("command", "_failure_detail(exc)"),  # Literal subcommand choices and checked failure.
         "read_pin": ("exc.diagnostic",),  # Checked pin read or metadata refusal.
         "refuse_linked_venv": ("pinlib.error_kind(exc)",),
+        "_discard_venv": ("pinlib.error_kind(exc)",),  # Checked venv removal failure.
         "refuse_local_edits": ("len(changed)",),
         "rematerialize": ("len(paths)",),
         "update_existing": ("_failure_detail(exc)", "pinlib.error_kind(cleanup)"),
@@ -715,6 +716,7 @@ class Positive(Fixture):
     def test_cmd_fetch_existing_checkout_and_venv(self) -> None:
         """An existing checkout that is its own repository is fetched, not cloned, and a complete venv is synced."""
         self.make_venv()
+        self.write_receipt()
         run = self.runner()
         fetch.cmd_fetch(self.root, run)
         self.assertEqual(run.heads(), ["git rev-parse --show-toplevel", "git diff --cached", "git ls-tree -r",
@@ -723,6 +725,73 @@ class Positive(Fixture):
                          + ["git checkout --detach", "git rev-parse HEAD", "git ls-files -z", "uv pip sync"])
         self.assertNotIn("uv pip install", run.heads())
         self.assertEqual(run.calls[5][0][-1], COMMIT)
+
+    def write_receipt(self, lock: bytes | None = None) -> pathlib.Path:
+        """Publish the receipt of ``lock`` (default: the current lock) beside the venv."""
+        data = (self.root / "tools" / "ge_mcp" / "requirements.txt").read_bytes() if lock is None else lock
+        receipt = fetch.venv_dir(self.root).parent / probe.launch.SYNC_RECEIPT
+        receipt.write_bytes(probe.launch.requirements_receipt(data))
+        return receipt
+
+    def uv_runner(self, sync_rc: int = 0) -> FakeRunner:
+        """Model uv: venv creates an empty venv, sync records whether the venv held a marker."""
+        seen: list[bool] = []
+
+        def create(argv):
+            """Create the empty venv uv would build."""
+            self.make_venv()
+            return (0, "", "")
+
+        def sync(argv):
+            """Record whether the old environment survived, then succeed or fail."""
+            seen.append((fetch.venv_dir(self.root) / "old-install").exists())
+            return (sync_rc, "", "" if sync_rc == 0 else "boom")
+
+        run = self.runner(extra={("uv", "venv"): create, ("uv", "pip", "sync"): sync})
+        run.sync_saw_old_install = seen
+        return run
+
+    def test_changed_lock_hashes_rebuild_the_venv(self) -> None:
+        """A lock that differs from the one the venv was built from never reuses installed packages."""
+        self.make_venv()
+        (fetch.venv_dir(self.root) / "old-install").write_text("x", encoding="utf-8")
+        old = self.write_receipt(b"# old lock hashes\n")
+        run = self.uv_runner()
+        fetch.cmd_fetch(self.root, run)
+        self.assertIn("uv venv --no-clear", run.heads())
+        self.assertEqual(run.sync_saw_old_install, [False])
+        self.assertEqual(old.read_bytes(),
+                         probe.launch.requirements_receipt((self.root / "tools" / "ge_mcp" / "requirements.txt").read_bytes()))
+
+    def test_unknown_lock_origin_rebuilds_the_venv(self) -> None:
+        """A venv with no receipt (failed or foreign sync) is rebuilt, not reused."""
+        self.make_venv()
+        (fetch.venv_dir(self.root) / "old-install").write_text("x", encoding="utf-8")
+        run = self.uv_runner()
+        fetch.cmd_fetch(self.root, run)
+        self.assertEqual(run.sync_saw_old_install, [False])
+
+    def test_unchanged_lock_reuses_the_venv(self) -> None:
+        """A receipt for the current lock keeps the venv and runs only the sync."""
+        self.make_venv()
+        (fetch.venv_dir(self.root) / "old-install").write_text("x", encoding="utf-8")
+        self.write_receipt()
+        run = self.uv_runner()
+        fetch.cmd_fetch(self.root, run)
+        self.assertNotIn("uv venv --no-clear", run.heads())
+        self.assertEqual(run.sync_saw_old_install, [True])
+
+    def test_failed_rebuild_leaves_no_receipt(self) -> None:
+        """A rebuild whose sync fails publishes nothing, and the next fetch rebuilds again."""
+        self.make_venv()
+        receipt = self.write_receipt(b"# old lock hashes\n")
+        with self.assertRaises(fetch.FetchError):
+            fetch.cmd_fetch(self.root, self.uv_runner(sync_rc=2))
+        self.assertFalse(receipt.exists())
+        run = self.uv_runner()
+        fetch.cmd_fetch(self.root, run)
+        self.assertIn("uv venv --no-clear", run.heads())
+        self.assertTrue(receipt.is_file())
 
     def test_main_check_and_pin(self) -> None:
         """main runs check and pin; pin rewrites the committed bytes."""

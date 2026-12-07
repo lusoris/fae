@@ -1341,6 +1341,89 @@ class Positive(Fixture):
         self.assertEqual(history.events(read, 50, 0), "events")
         self.assertEqual(seen, [10, 10, 12])
 
+    def test_replacement_scene_serves_only_its_own_checkpoint(self) -> None:
+        """A verified replacement scene gets its own empty checkpoint, then serves only its new lines."""
+        state, history, log = self._busy_history()
+        other_scene = self.root / "scenes" / "other.i3d"
+        other_scene.write_bytes(b"")
+        state["scene"] = self.z_form(other_scene)
+        self.assertEqual(history.read_log(mode="tail"), "last 0 of 0 log lines.")
+        with log.open("ab") as handle:
+            handle.write(b"other warning\n")
+        result = history.read_log(mode="tail")
+        self.assertIn("other warning", result)
+        self.assertNotIn("between warning", result)
+
+    def test_latest_sequence_is_tracked_apart_from_the_checkpoint(self) -> None:
+        """Growth moves the latest observation only; a later drop below it resets the checkpoint."""
+        state, history, _ = self._busy_history()
+        seen, read = self._event_reads()
+        state["seq"] = 20
+        self._second_call(history, lambda: state.update(seq=21))
+        self.assertEqual(history.events(read, 50, 0), "events")
+        self.assertEqual((history.session[2], history.latest[2]), (10, 21))
+        state["busy"] = True
+        self.assertEqual(history.events(read, 50, 0), launch.HISTORY_UNAVAILABLE)
+        self.assertEqual((history.session[2], history.latest[2]), (10, 21))
+        state.update(busy=False, seq=15)
+        self.assertEqual(history.events(read, 50, 0), "events")
+        self.assertEqual(seen, [10, 15])
+        self.assertEqual((history.session[2], history.latest[2]), (15, 15))
+
+    def test_log_cursor_outside_the_current_suffix_rechecks_the_log(self) -> None:
+        """A suffix truncated in place and refilled hides the replacement and starts a new checkpoint."""
+        for replacement in (b"short\n", b"a replacement line\n"):
+            with self.subTest(replacement=replacement):
+                state, history, log = self._busy_history()
+                self.assertIn("between warning", history.read_log())
+                with log.open("r+b") as handle:
+                    handle.truncate(len(b"old warning\n"))
+                    handle.seek(0, os.SEEK_END)
+                    handle.write(replacement)
+                self.assertEqual(history.read_log(), launch.HISTORY_UNAVAILABLE)
+                with log.open("ab") as handle:
+                    handle.write(b"after warning\n")
+                result = history.read_log()
+                self.assertIn("after warning", result)
+                self.assertNotIn(replacement.decode().strip(), result)
+
+    def test_log_append_serves_only_new_complete_lines(self) -> None:
+        """An ordinary append returns the new complete lines and leaves a partial line for later."""
+        state, history, log = self._busy_history()
+        self.assertIn("between warning", history.read_log())
+        with log.open("ab") as handle:
+            handle.write(b"next warning\npartial")
+        result = history.read_log()
+        self.assertEqual(result, "1 new log line(s) since last read:\nnext warning")
+        with log.open("ab") as handle:
+            handle.write(b" done\n")
+        self.assertEqual(history.read_log(), "1 new log line(s) since last read:\npartial done")
+
+    def test_aged_out_scene_open_withholds_and_resets_the_checkpoint(self) -> None:
+        """A scene open that left the event window cannot be ruled out, so the lines since it are never served."""
+        state, history, log = self._busy_history()
+        seen, read = self._event_reads()
+        self.assertEqual(history.events(read, 50, 0), "events")
+        with log.open("ab") as handle:
+            handle.write(b"scene B warning\n")
+        state.update(opened=0, seq=10 + launch.HISTORY_EVENT_WINDOW + 400)
+        result = history.read_log(mode="tail")
+        self.assertNotIn("scene B warning", result)
+        self.assertNotIn("between warning", result)
+        self.assertEqual(history.events(read, 50, 0), "events")
+        self.assertEqual(seen, [10, state["seq"]])
+        with log.open("ab") as handle:
+            handle.write(b"scene A warning\n")
+        self.assertIn("scene A warning", history.read_log(mode="tail"))
+
+    def test_open_absent_from_the_window_keeps_the_checkpoint_within_the_window(self) -> None:
+        """An open that left the window is ruled out while every later event is still inside it."""
+        for growth, kept in ((launch.HISTORY_EVENT_WINDOW, True), (launch.HISTORY_EVENT_WINDOW + 1, False)):
+            with self.subTest(growth=growth):
+                state, history, _ = self._busy_history()
+                state.update(opened=0, seq=10 + growth)
+                self.assertEqual("between warning" in history.read_log(mode="tail"), kept)
+
     def test_scene_history_read_log_contends_with_events(self) -> None:
         """A stalled event read holds the scene history lock against the log path."""
         scene = self.z_form(self.root / "scenes" / "map.i3d")
@@ -2529,13 +2612,23 @@ class Negative(Fixture):
         return launch.scene_data(tool, mailbox, bridge, history.observe)(), tool
 
     def test_scene_reopened_during_a_live_read_is_refused(self) -> None:
-        """A scene switched away and back (A, B, A) shares one path but not one session."""
+        """A scene switched away and back (A, B, A) shares one path but not one session.
+
+        With no open left in the poller's event window, the read is served only while the
+        sequence grew by at most HISTORY_EVENT_WINDOW events across it.
+        """
         scene = str(self.root / "scenes" / "map.i3d")
         cases = {
             "same session": (history_reply(scene, "1", "1", "10"), history_reply(scene, "1", "1", "11"), True),
             "reopened": (history_reply(scene, "1", "1", "10"), history_reply(scene, "1", "2", "12"), False),
             "aged-out open, same poller": (history_reply(scene, "1", "1", "10"),
                                            history_reply(scene, "1", "0", "30"), True),
+            "no open in the window, growth at the window": (
+                history_reply(scene, "1", "1", "10"),
+                history_reply(scene, "1", "0", str(10 + launch.HISTORY_EVENT_WINDOW)), True),
+            "no open in the window, growth past the window": (
+                history_reply(scene, "1", "1", "10"),
+                history_reply(scene, "1", "0", str(11 + launch.HISTORY_EVENT_WINDOW)), False),
             "poller recreated": (history_reply(scene, "1", "1", "10"), history_reply(scene, "2", "1", "10"), False),
             "sequence went backwards": (history_reply(scene, "1", "1", "10"),
                                         history_reply(scene, "1", "1", "9"), False),
@@ -3269,6 +3362,78 @@ class Negative(Fixture):
         self.assertEqual(self.stub().TOOL_CALLS, [])
 
 
+    def test_cancel_racing_a_completed_permit_acquire_submits_nothing(self) -> None:
+        """Cancelling in the turn the permit is granted raises, submits nothing and returns every slot."""
+
+        async def legacy_wait_for(aw, timeout):
+            """Model CPython 3.10 wait_for, which returns a completed result instead of cancelling."""
+            fut = asyncio.ensure_future(aw)
+            try:
+                await asyncio.wait({fut}, timeout=timeout)
+            except asyncio.CancelledError:
+                if fut.done():
+                    return fut.result()
+                fut.cancel()
+                raise
+            if fut.done():
+                return fut.result()
+            fut.cancel()
+            raise asyncio.TimeoutError
+
+        async def run() -> tuple[bool, "launch._ToolAdmission", mock.Mock]:
+            """Grant the permit and cancel the caller in the same loop turn."""
+            gate = asyncio.Event()
+
+            class Gated(asyncio.Semaphore):
+                """A semaphore that grants its permit only after the gate opens."""
+
+                async def acquire(self):
+                    """Wait for the gate, then take the permit."""
+                    await gate.wait()
+                    return await super().acquire()
+
+            workers, admission, executor = Gated(1), launch._ToolAdmission(1), mock.Mock()
+            task = asyncio.ensure_future(launch._tool_call(lambda: "ran", executor, admission, workers))
+            for _ in range(3):
+                await asyncio.sleep(0)
+            gate.set()
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            await asyncio.sleep(0)
+            return workers.locked(), admission, executor
+
+        with mock.patch.object(asyncio, "wait_for", legacy_wait_for):
+            locked, admission, executor = asyncio.run(run())
+        executor.submit.assert_not_called()
+        self.assertFalse(locked)
+        self.assertEqual(admission.outstanding, 0)
+
+    def test_failed_permit_acquire_raises_and_takes_no_permit(self) -> None:
+        """An acquire that raises propagates its error, submits nothing and releases no permit it never took."""
+
+        class Failing(asyncio.Semaphore):
+            """A semaphore whose acquire fails before it takes a permit."""
+
+            async def acquire(self):
+                """Fail without taking the permit."""
+                raise RuntimeError("planted acquire failure")
+
+        async def run() -> tuple["launch._ToolAdmission", mock.Mock]:
+            """Run one tool call against the failing semaphore."""
+            admission, executor = launch._ToolAdmission(1), mock.Mock()
+            with self.assertRaisesRegex(RuntimeError, "planted acquire failure"):
+                await launch._tool_call(lambda: "ran", executor, admission, workers)
+            return admission, executor
+
+        workers = Failing(1)
+        with mock.patch.object(workers, "release", wraps=workers.release) as release:
+            admission, executor = asyncio.run(run())
+        executor.submit.assert_not_called()
+        release.assert_not_called()
+        self.assertEqual(admission.outstanding, 0)
+
+
 class WindowsLockOpen(unittest.TestCase):
     """Win32 and fallback _open_lock_fd checks needing only a temporary AppData folder (no Wine symlinks)."""
 
@@ -3823,6 +3988,24 @@ class Boundary(Fixture):
         cycle = RuntimeError("planted context")
         cycle.__context__ = cycle
         self.assertEqual(Negative._call_masked_server(self.home_re, cycle), expected)
+
+    def test_permit_wait_timeout_returns_the_admission_slot_and_cancels_the_request(self) -> None:
+        """A permit that never frees raises TimeoutError and leaves no waiter or slot behind."""
+
+        async def run() -> tuple["launch._ToolAdmission", asyncio.Semaphore, mock.Mock]:
+            """Wait on a held permit past a short deadline."""
+            workers, admission, executor = asyncio.Semaphore(1), launch._ToolAdmission(1), mock.Mock()
+            await workers.acquire()
+            with mock.patch.object(launch, "TOOL_WAIT_S", 0.01), self.assertRaises(asyncio.TimeoutError):
+                await launch._tool_call(lambda: "ran", executor, admission, workers)
+            workers.release()
+            await asyncio.sleep(0)
+            return admission, workers, executor
+
+        admission, workers, executor = asyncio.run(run())
+        executor.submit.assert_not_called()
+        self.assertEqual(admission.outstanding, 0)
+        self.assertFalse(workers.locked())
 
 
 def _pinned_mcp_installed() -> bool:

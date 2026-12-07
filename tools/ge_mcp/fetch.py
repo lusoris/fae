@@ -18,7 +18,9 @@ A fresh clone lands in a ``src.partial-*`` sibling folder and moves to
 ``src`` after the pinned worktree verifies, so an interrupted clone never leaves a
 ``src`` the next fetch would reuse. Fetch creates a venv in an absent or
 empty folder using ``uv venv --no-clear`` and preserves nonempty folders
-when the venv is incomplete or missing.
+when the venv is incomplete or missing. A complete venv is reused only when
+its sync receipt names the current lock; any other complete venv is deleted
+and rebuilt from the hashed lock.
 """
 
 from __future__ import annotations
@@ -561,13 +563,44 @@ def _venv_sync_lock(root: Path) -> Iterator[ModuleType]:
         raise FetchError(f"cannot sync the ge-mcp venv: {pinlib.error_kind(exc)}") from exc
 
 
+def _receipt_matches(receipt: Path, expected: bytes) -> bool:
+    """Return whether the receipt names exactly the lock the venv was last synced from."""
+    try:
+        with receipt.open("rb") as handle:
+            return handle.read(len(expected) + 1) == expected
+    except OSError:
+        return False
+
+
+def _discard_venv(root: Path) -> None:
+    """Remove a complete venv whose lock is unknown or changed so uv rebuilds it from hash-checked wheels.
+
+    A venv is reused only when its receipt names the current lock. Any other
+    venv may hold a distribution of a locked version that was installed under
+    other hashes, which a sync of the same version could leave in place, so it
+    is rebuilt and every wheel in it is checked against the current lock. A
+    venv without both its interpreter and ``pyvenv.cfg`` is left in place for
+    ``ensure_venv`` to judge.
+    """
+    venv = venv_dir(root)
+    if not venv_ready(root):
+        return
+    try:
+        shutil.rmtree(venv)
+    except OSError as exc:
+        raise FetchError(f"cannot remove the stale cache venv: {pinlib.error_kind(exc)}; move it aside and run fetch again") from exc
+
+
 def _sync_venv(root: Path, run: Runner, launch: ModuleType) -> None:
     """Invalidate the old receipt before mutation and publish only after the hashed lock is synced."""
     refuse_linked_venv(root)
     cache = venv_dir(root).parent
     receipt = cache / launch.SYNC_RECEIPT
-    receipt.unlink(missing_ok=True)
     requirements = launch.requirements_bytes(root)
+    built_from_lock = _receipt_matches(receipt, launch.requirements_receipt(requirements))
+    receipt.unlink(missing_ok=True)
+    if not built_from_lock:
+        _discard_venv(root)
     ensure_venv(root, run)
     with tempfile.TemporaryDirectory(prefix="sync-", dir=cache) as staged:
         lock = Path(staged) / "requirements.txt"

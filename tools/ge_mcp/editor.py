@@ -86,6 +86,8 @@ POLL_S = 2
 SYSTEMCTL_TIMEOUT = 60
 # systemd-run --expand-environment=no is "Added in version 254" (systemd-run(1)).
 MIN_SYSTEMD = 254
+# One launcher name serves the version preflight and the launch, so both resolve the same executable.
+LAUNCHER = "systemd-run"
 SYSTEMD_VERSION = re.compile(r"systemd ([0-9]{1,6})(?: |\Z)")
 SIGTERM_EXIT = 143
 MAX_LIBRARIES = 32
@@ -363,16 +365,17 @@ def query_budget(
 
 
 def require_systemd(run: Runner, root: Path, timeout: float) -> None:
-    """Refuse a systemd older than MIN_SYSTEMD, or one that reports no version, before any stop.
+    """Refuse a systemd-run older than MIN_SYSTEMD, or one that reports no version, before any stop.
 
     The unit is launched with systemd-run --expand-environment=no; an older
-    manager rejects it only after a restart has stopped the running editor
-    and rotated its log.
+    systemd-run rejects it only after a restart has stopped the running editor
+    and rotated its log. The check runs the launcher itself (LAUNCHER), not
+    systemctl, whose package version can differ on the same PATH.
     """
-    rc, out, _ = systemctl(run, ["systemctl", "--version"], root, timeout)
+    rc, out, _ = systemctl(run, [LAUNCHER, "--version"], root, timeout)
     found = SYSTEMD_VERSION.match((out.splitlines() or [""])[0]) if rc == 0 else None
     if found is None:
-        raise EditorError(f"systemctl --version gave no systemd version (rc {rc}); start needs systemd {MIN_SYSTEMD}")
+        raise EditorError(f"{LAUNCHER} --version gave no systemd version (rc {rc}); start needs systemd {MIN_SYSTEMD}")
     if int(found[1]) < MIN_SYSTEMD:
         raise EditorError(f"start needs systemd {MIN_SYSTEMD} or later for systemd-run --expand-environment=no; "
                           "upgrade systemd or start the editor by hand")
@@ -461,7 +464,7 @@ def unit_argv(plan: Mapping[str, object], environ: Mapping[str, str]) -> list[st
             raise EditorError(f"the unit's {key} path must be absolute")
     passed = [f"{name}={environ[name]}" for name in PASS_ENV if environ.get(name)]
     return [
-        "systemd-run", "--user", "--quiet", "--collect", "--expand-environment=no", f"--unit={UNIT}",
+        LAUNCHER, "--user", "--quiet", "--collect", "--expand-environment=no", f"--unit={UNIT}",
         str(plan["env"]), "-i", f"WINEPREFIX={plan['prefix']}", f"PROTONPATH={plan['proton']}", *passed,
         str(plan["umu"]), str(plan["exe"]), str(plan["scene_win"]),
     ]

@@ -58,6 +58,8 @@ UMU = str(FIXTURE_BIN / "umu-run")
 ENV = str(FIXTURE_BIN / "env")
 WHICH = {"umu-run": UMU, "env": ENV}
 BIG = 9 * 1024 * 1024
+WINE_PATHS = unittest.skipUnless(
+    os.name == "posix", "Wine Z: paths map a POSIX host path; a native Windows path keeps its own drive letter")
 NO_BUS = "Failed to connect to user scope bus via local transport: No such file or directory"
 
 
@@ -144,7 +146,7 @@ def vdf(paths) -> str:
 def failed_start_calls() -> list[tuple[list[str], float]]:
     """Return the unit calls of a start that never arms: version, check, start, one poll, check, stop, check."""
     return [
-        (["systemctl", "--version"], 2.0),
+        (["systemd-run", "--version"], 2.0),
         (["systemctl", "--user", "is-active"], 2.0),
         (["systemd-run", "--user", "--quiet"], 2.0),
         (["systemctl", "--user", "is-active"], 1.0),
@@ -169,13 +171,15 @@ class Units:
         self.no_bus, self.stop_rc = no_bus, stop_rc
         self.run_rc_kills = False
         self.systemd = 262
+        self.systemctl_version = 262
         self.calls: list[tuple[list[str], float]] = []
 
     def __call__(self, argv, cwd, timeout):
         """Record the call and answer --version, is-active, stop or systemd-run; anything else is rc 99."""
         self.calls.append((list(argv), timeout))
-        if argv == ["systemctl", "--version"]:
-            return (0, f"systemd {self.systemd} ({self.systemd}.1-1-arch)\n+PAM +AUDIT\n", "")
+        if argv[1:] == ["--version"] and argv[0] in ("systemd-run", "systemctl"):
+            number = self.systemd if argv[0] == "systemd-run" else self.systemctl_version
+            return (0, f"systemd {number} ({number}.1-1-arch)\n+PAM +AUDIT\n", "")
         if self.no_bus and argv[0] == "systemctl":
             return (1, "", NO_BUS)
         if argv[:3] == ["systemctl", "--user", "is-active"]:
@@ -200,7 +204,7 @@ class TimeoutOnRun(Units):
 
     def __call__(self, argv, cwd, timeout):
         """Mark the unit active and raise TimeoutExpired for systemd-run; else as Units."""
-        if argv[0] == "systemd-run":
+        if argv[0] == "systemd-run" and argv[1:] != ["--version"]:
             self.calls.append((list(argv), timeout))
             self.active = True
             raise subprocess.TimeoutExpired(argv, timeout)
@@ -212,7 +216,7 @@ class NoStateAfterRun(Units):
 
     def __call__(self, argv, cwd, timeout):
         """Answer is-active with the no-bus failure once systemd-run ran; else as Units."""
-        started = any(call[0][0] == "systemd-run" for call in self.calls)
+        started = any(call[0][0] == "systemd-run" and call[0][1:] != ["--version"] for call in self.calls)
         if started and argv[:3] == ["systemctl", "--user", "is-active"]:
             self.calls.append((list(argv), timeout))
             return (1, "", NO_BUS)
@@ -233,7 +237,7 @@ class SigtermOnCleanup(Units):
 
     def __call__(self, argv, cwd, timeout):
         """Answer as Units, and send SIGTERM on the first is-active after systemd-run during cleanup."""
-        started = any(call[0][0] == "systemd-run" for call in self.calls)
+        started = any(call[0][0] == "systemd-run" and call[0][1:] != ["--version"] for call in self.calls)
         answer = super().__call__(argv, cwd, timeout)
         if (started and self.signal_index is None
                 and argv[:3] == ["systemctl", "--user", "is-active"]
@@ -591,8 +595,9 @@ class Start(Fixture):
 
         def stalled(*_args):
             """Keep the worker inside the read until the fixture has checked the lock."""
+            self.assertIsNot(threading.current_thread(), threading.main_thread())
             entered.set()
-            release.wait()
+            self.assertTrue(release.wait(timeout=10))
             return reply
 
         class DeadlineFuture(future_type):
@@ -766,7 +771,7 @@ class Start(Fixture):
         run = Units()
         rc, report = self.start(run, Sleeper(self.log, NEW_ARMED, at=2))
         self.assertEqual((rc, report["armed"], report["unit"]), (0, NEW_ARMED, editor.UNIT))
-        argv = next(argv for argv, _ in run.calls if argv[0] == "systemd-run")
+        argv = next(argv for argv, _ in run.calls if argv[:2] == ["systemd-run", "--user"])
         self.assertEqual(argv[:8], ["systemd-run", "--user", "--quiet", "--collect", "--expand-environment=no",
                                     f"--unit={editor.UNIT}", ENV, "-i"])
         self.assertIn(f"WINEPREFIX={self.prefix}", argv)
@@ -814,7 +819,7 @@ class Start(Fixture):
         run = Units()
         self.env.update({"HOME": str(self.home), "PATH": "/usr/bin:/bin"})
         self.assertEqual(self.start(run, Sleeper(self.log, NEW_ARMED))[0], 0)
-        argv = next(argv for argv, _ in run.calls if argv[0] == "systemd-run")
+        argv = next(argv for argv, _ in run.calls if argv[:2] == ["systemd-run", "--user"])
         command = argv[argv.index(ENV):-3]
         child = [real_env, *command[1:], sys.executable, "-I", "-c", "import os; print(' '.join(sorted(os.environ)))"]
         parent = {"FAE_PLANTED_SECRET": "planted", "FAE_GE_APPDATA": str(self.appdata), "PATH": "/usr/bin:/bin"}
@@ -880,7 +885,7 @@ class Start(Fixture):
         run = Units(active=True)
         rc, _ = self.start(run, Sleeper(self.log, NEW_ARMED), "--restart")
         self.assertEqual(rc, 0)
-        self.assertEqual(run.heads(), ["systemctl --version", "systemctl --user is-active",
+        self.assertEqual(run.heads(), ["systemd-run --version", "systemctl --user is-active",
                                        "systemctl --user stop", "systemctl --user is-active",
                                        "systemd-run --user --quiet", "systemctl --user is-active",
                                        "systemctl --user is-active"])
@@ -905,7 +910,7 @@ class Start(Fixture):
                                run=late_reply, sleep=sleeper)
         self.assertEqual(result, (1, {"ok": False, "error":
                                      "editor start preparation timed out after 2 s; pass a longer --wait"}))
-        self.assertEqual(run.heads(), ["systemctl --version", "systemctl --user is-active"])
+        self.assertEqual(run.heads(), ["systemd-run --version", "systemctl --user is-active"])
         self.assertEqual([timeout for _, timeout in run.calls], [2.0, 2.0])
         self.assertTrue(run.active)
         rotate.assert_not_called()
@@ -928,7 +933,7 @@ class Start(Fixture):
         rc, report = self.main(["start", "--restart", "--scene", str(self.scene), "--wait", "2"],
                                run=slow_reply, sleep=sleeper)
         self.assertEqual((rc, report["armed"]), (0, NEW_ARMED))
-        self.assertEqual(run.heads(), ["systemctl --version", "systemctl --user is-active",
+        self.assertEqual(run.heads(), ["systemd-run --version", "systemctl --user is-active",
                                        "systemctl --user stop", "systemctl --user is-active",
                                        "systemd-run --user --quiet", "systemctl --user is-active",
                                        "systemctl --user is-active"])
@@ -954,7 +959,7 @@ class Start(Fixture):
                                run=late_confirmation, sleep=sleeper)
         self.assertEqual(result, (1, {"ok": False, "error":
                                      "editor start preparation timed out after 2 s; pass a longer --wait"}))
-        self.assertEqual(run.heads(), ["systemctl --version", "systemctl --user is-active",
+        self.assertEqual(run.heads(), ["systemd-run --version", "systemctl --user is-active",
                                        "systemctl --user stop", "systemctl --user is-active"])
         rotate.assert_not_called()
         self.assertEqual(self.log.read_bytes(), original_log)
@@ -1532,24 +1537,31 @@ class Wait(Fixture):
             self.assertEqual(timeout, 1.0)
 
     def test_armed_line_at_exhausted_deadline_refuses_without_readiness_query(self) -> None:
-        """A line landing at an exhausted readiness deadline cannot trigger another query."""
+        """The final scan delivers an armed record at the exhausted deadline; no readiness query follows it."""
         if self.no_symlink is not None:
             self.skipTest(self.no_symlink)
         self.install()
         run = Units()
-        rc, report = self.main(
-            ["start", "--scene", str(self.scene), "--wait", "2"],
-            run=run,
-            sleep=Sleeper(self.log, NEW_ARMED, at=2),
-        )
+        sleeper = Sleeper()
+        delivered: list[float] = []
+
+        def late_record(_log: pathlib.Path) -> list[str]:
+            """Return no record on the first scan; on the final scan deliver NEW_ARMED as the clock hits the deadline."""
+            if sleeper.clock() < 1.0:
+                return []
+            sleeper.now = 2.0
+            delivered.append(sleeper.clock())
+            return [NEW_ARMED]
+
+        with mock.patch.object(editor, "armed_lines", side_effect=late_record):
+            rc, report = self.main(["start", "--scene", str(self.scene), "--wait", "2"], run=run, sleep=sleeper)
+        self.assertEqual(delivered, [2.0])
         self.assertEqual(rc, 1)
         self.assertIn("within 2 s", report["error"])
         self.assertIn(f"{editor.UNIT} stopped", report["error"])
         self.assertFalse(run.active)
-        self.assertEqual(
-            [(argv[:3], timeout) for argv, timeout in run.calls],
-            failed_start_calls(),
-        )
+        expected = [call for call in failed_start_calls() if call != (["systemctl", "--user", "is-active"], 1.0)]
+        self.assertEqual([(argv[:3], timeout) for argv, timeout in run.calls], expected)
 
     def test_wait_armed_skips_query_at_deadline_without_armed_line(self) -> None:
         """Without an armed line, wait_armed raises naming within N s and never calls query at or past the deadline."""
@@ -1872,7 +1884,7 @@ class FailedStart(Fixture):
 
                     def unparsable(argv, cwd, timeout, _plain=plain, _text=text):
                         """Answer --version with text that carries no systemd version."""
-                        return (0, _text, "") if argv == ["systemctl", "--version"] else _plain(argv, cwd, timeout)
+                        return (0, _text, "") if argv == ["systemd-run", "--version"] else _plain(argv, cwd, timeout)
 
                     run = unparsable
                 with mock.patch.object(editor, "rotate_log", wraps=editor.rotate_log) as rotate:
@@ -1884,18 +1896,33 @@ class FailedStart(Fixture):
         run = Units(active=True)
         run.systemd = 252
         self.start(run, Sleeper(), "--restart")
-        self.assertEqual(run.heads(), ["systemctl --version"])
+        self.assertEqual(run.heads(), ["systemd-run --version"])
+
+    def test_systemd_minimum_reads_the_launcher_not_systemctl(self) -> None:
+        """A newer systemctl does not excuse a systemd-run 253: refused before stop and log rotation."""
+        self.install()
+        original_log = self.log.read_bytes()
+        run = Units(active=True)
+        run.systemd, run.systemctl_version = 253, 262
+        with mock.patch.object(editor, "rotate_log", wraps=editor.rotate_log) as rotate:
+            rc, report = self.start(run, Sleeper(), "--restart")
+        self.assertEqual((rc, report["ok"]), (1, False))
+        self.assertIn("systemd 254", report["error"])
+        self.assertEqual(run.heads(), ["systemd-run --version"])
+        self.assertNotIn(["systemctl", "--version"], [argv for argv, _ in run.calls])
+        rotate.assert_not_called()
+        self.assertEqual(self.log.read_bytes(), original_log)
 
     def test_systemd_minimum_and_newer_start(self) -> None:
-        """systemd 254 and 262 pass the prerequisite and start the unit."""
+        """systemd-run 254 (the documented minimum, literal) and 262 pass the prerequisite and start the unit."""
         self.install()
-        for version in (editor.MIN_SYSTEMD, 262):
+        for version in (254, 262):
             with self.subTest(version=version):
                 run = Units()
                 run.systemd = version
                 rc, report = self.start(run, Sleeper(self.log, NEW_ARMED))
                 self.assertEqual((rc, report["armed"]), (0, NEW_ARMED))
-                self.assertEqual(run.heads()[0], "systemctl --version")
+                self.assertEqual(run.heads()[0], "systemd-run --version")
                 self.assertIn("systemd-run --user --quiet", run.heads())
 
     def test_sigterm_handler_restored_after_success(self) -> None:
@@ -1954,6 +1981,8 @@ class FailedStart(Fixture):
         self.install()
         run = Units()
         received_at = []
+        # A runner that inherited SIG_IGN would drop the second SIGINT whether or not cleanup defers it.
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
         prior = (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM))
 
         def interrupt() -> None:
@@ -2057,16 +2086,25 @@ class Lifecycle(Fixture):
                     self.assertEqual(run.calls, [])
 
     def test_lock_is_shared_without_xdg_runtime_dir_and_across_checkouts(self) -> None:
-        """A run without XDG_RUNTIME_DIR and a run from a second checkout both meet the held lock."""
+        """Default runtime selection ignores XDG_RUNTIME_DIR and the checkout: every run meets the per-user lock."""
+        if not hasattr(os, "getuid"):
+            self.skipTest("the per-user runtime folder /run/user/<uid> needs a POSIX user id")
+        base = self.base / "run-user"
+        per_user = base / str(os.getuid())
+        per_user.mkdir(parents=True)
+        decoy = self.base / "decoy-runtime"
+        decoy.mkdir()
         repo2 = self.base / "repo2"
-        with self.held():
-            for environ, root in (({}, self.root), (self.env, repo2)):
-                with self.subTest(root=root.name, xdg=bool(environ)):
+        cases = (("no-xdg", {}, self.root, None), ("env-xdg", {**self.env, "XDG_RUNTIME_DIR": str(decoy)}, self.root, None),
+                 ("second-checkout", self.env, repo2, None), ("process-xdg", None, self.root, str(decoy)))
+        with mock.patch.object(editor, "USER_RUNTIME_BASE", base), \
+                editor.launch.exclusive_lock(editor.lock_path(per_user), 0):
+            for label, environ, root, process_xdg in cases:
+                with self.subTest(case=label), mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": process_xdg or str(decoy)}):
                     run = Units(active=True)
                     out = io.StringIO()
                     with contextlib.redirect_stdout(out):
-                        rc = editor.main(["stop"], environ=environ, root=root, run=run, home=self.home,
-                                         runtime=self.runtime)
+                        rc = editor.main(["stop"], environ=environ, root=root, run=run, home=self.home)
                     self.assertEqual(rc, 1)
                     self.assertIn("another editor.py install, start or stop is running",
                                   json.loads(out.getvalue())["error"])
@@ -2217,6 +2255,7 @@ class Failures(Fixture):
         scripts = self.appdata / "scripts"
         self.assertEqual(sorted(path.name for path in scripts.iterdir()), ["ge_mcp_poller.lua"])
 
+    @WINE_PATHS
     def test_masks_non_ascii_and_wine_home_before_json(self) -> None:
         """An OS failure leaves non-ASCII and Wine paths out of the report."""
         home = self.base / "home" / "renée"
@@ -2272,6 +2311,7 @@ class SymlinkHomeMask(Fixture):
         self.symlink(link, real)
         return real, link
 
+    @WINE_PATHS
     def test_mask_symlink_home_logical_physical_and_wine(self) -> None:
         """home_pattern(Path(link)) masks both logical and physical Linux, Wine and escaped home paths."""
         real, link = self._symlink_home()
@@ -2299,14 +2339,14 @@ class SymlinkHomeMask(Fixture):
         """Sibling paths with longer leaf names (<tmp>/real/u2/x, <tmp>/real/uu/x) stay unmasked."""
         real, link = self._symlink_home()
         home_re = editor.launch.home_pattern(link)
-        samples = (
+        samples = [
             f"{real.parent}/u2/x",
             f"{real.parent}/uu/x",
             f"{link.parent}/u2/x",
             f"{link.parent}/uu/x",
-            "Z:" + str(real.parent / "u2" / "x").replace("/", "\\"),
-            "Z:" + str(real.parent / "uu" / "x").replace("/", "\\"),
-        )
+        ]
+        if os.name == "posix":  # Wine Z: forms of a POSIX host path
+            samples += ["Z:" + str(real.parent / leaf / "x").replace("/", "\\") for leaf in ("u2", "uu")]
         for sample in samples:
             with self.subTest(sample=sample):
                 self.assertEqual(editor.launch.mask(sample, home_re), sample)
@@ -2328,7 +2368,8 @@ class SymlinkHomeMask(Fixture):
         re_same = editor.launch.home_pattern(log_short)
         self.assertEqual(editor.launch.mask(f"{phys_long}/x", re_same), "~/x")
         self.assertEqual(editor.launch.mask(f"{log_short}/x", re_same), "~/x")
-        self.assertEqual(editor.launch.mask("Z:" + str(phys_long).replace("/", "\\") + "\\x", re_same), r"~\x")
+        if os.name == "posix":  # Wine Z: form of a POSIX host path
+            self.assertEqual(editor.launch.mask("Z:" + str(phys_long).replace("/", "\\") + "\\x", re_same), r"~\x")
         phys_short = self.base / "h2" / "u"
         phys_short.mkdir(parents=True)
         log_long = self.base / "h2" / "u-link"
@@ -2344,17 +2385,17 @@ class SymlinkHomeMask(Fixture):
         plain = self.base / "plain" / "u"
         plain.mkdir(parents=True)
         plain_re = editor.launch.home_pattern(plain)
-        pure_re = editor.launch.home_pattern(pathlib.PurePosixPath(str(plain)))
+        pure_re = editor.launch.home_pattern(pathlib.PurePath(plain))
         self.assertEqual(plain_re.alternatives, pure_re.alternatives)
-        existing = (
+        existing = [
             f"{plain}/repo/a.i3d",
-            "Z:" + str(plain).replace("/", "\\") + "\\repo",
-            "z:" + str(plain) + "/repo",
             f"{plain}2/x",
             f"{plain}-old/x",
             f"at {plain}.",
             "owner 76561190123456789 and userdata/12345/config",
-        )
+        ]
+        if os.name == "posix":  # Wine Z: forms of a POSIX host path
+            existing += ["Z:" + str(plain).replace("/", "\\") + "\\repo", "z:" + str(plain) + "/repo"]
         for sample in existing:
             with self.subTest(sample=sample):
                 self.assertEqual(editor.launch.mask(sample, plain_re), editor.launch.mask(sample, pure_re))
@@ -2362,7 +2403,7 @@ class SymlinkHomeMask(Fixture):
     def test_home_pattern_realpath_errors_fall_back_to_logical(self) -> None:
         """When os.path.realpath raises OSError or RuntimeError, home_pattern keeps the logical pattern."""
         real, link = self._symlink_home()
-        pure_re = editor.launch.home_pattern(pathlib.PurePosixPath(str(link)))
+        pure_re = editor.launch.home_pattern(pathlib.PurePath(link))
         for exc in (OSError(40, "Too many levels of symbolic links"), RuntimeError("Symlink loop")):
             with self.subTest(exc=type(exc).__name__):
                 with mock.patch.object(editor.launch.os.path, "realpath", side_effect=exc):
@@ -2371,6 +2412,7 @@ class SymlinkHomeMask(Fixture):
                 self.assertEqual(editor.launch.mask(f"{link}/x.i3d", home_re), "~/x.i3d")
                 self.assertEqual(editor.launch.mask(f"{real}/x.i3d", home_re), f"{real}/x.i3d")
 
+    @WINE_PATHS
     def test_editor_main_masks_symlink_home_physical_path(self) -> None:
         """An OS failure leaves physical home paths out of the report after symlink resolution."""
         real, link = self._symlink_home()
@@ -2411,15 +2453,16 @@ class SymlinkHomeMask(Fixture):
     def test_home_pattern_pure_path_stays_lexical(self) -> None:
         """PurePath inputs match only the logical path, leave the physical path unchanged and never call realpath."""
         real, link = self._symlink_home()
-        pure_posix = editor.launch.home_pattern(pathlib.PurePosixPath(str(link)))
-        self.assertEqual(editor.launch.mask(f"{link}/x.i3d", pure_posix), "~/x.i3d")
-        self.assertEqual(editor.launch.mask(f"{real}/x.i3d", pure_posix), f"{real}/x.i3d")
-        wine_real = "Z:" + str(real).replace("/", "\\") + "\\x.i3d"
-        self.assertEqual(editor.launch.mask(wine_real, pure_posix), wine_real)
+        pure_native = editor.launch.home_pattern(pathlib.PurePath(link))
+        self.assertEqual(editor.launch.mask(f"{link}/x.i3d", pure_native), "~/x.i3d")
+        self.assertEqual(editor.launch.mask(f"{real}/x.i3d", pure_native), f"{real}/x.i3d")
+        if os.name == "posix":  # Wine Z: form of a POSIX host path
+            wine_real = "Z:" + str(real).replace("/", "\\") + "\\x.i3d"
+            self.assertEqual(editor.launch.mask(wine_real, pure_native), wine_real)
         with mock.patch.object(
             editor.launch.os.path, "realpath", side_effect=AssertionError("PurePath touched the file system")
         ):
-            editor.launch.home_pattern(pathlib.PurePosixPath(str(link)))
+            editor.launch.home_pattern(pathlib.PurePath(link))
             pure_win = editor.launch.home_pattern(pathlib.PureWindowsPath(r"C:\Users\u"))
         self.assertEqual(editor.launch.mask(r"C:\Users\u\x.i3d", pure_win), r"~\x.i3d")
 
@@ -2439,6 +2482,8 @@ class Proton(Fixture):
     @unittest.skipUnless(os.name == "posix", "named-user expansion uses the POSIX account lookup")
     def test_start_refuses_unexpandable_proton_home(self) -> None:
         """A missing named Proton home produces the fixed JSON error."""
+        if self.no_symlink is not None:
+            self.skipTest(self.no_symlink)  # without the Z: link, start_plan stops at windows_path first
         env = {**self.env, "FAE_GE_PROTONPATH": "~fae-ge-test-nonexistent-user/Proton"}
         rc, report = self.main(["start", "--scene", str(self.scene)], env=env)
         self.assertEqual((rc, report), (1, {"ok": False, "error": "FAE_GE_PROTONPATH could not expand its home folder"}))
@@ -2543,7 +2588,8 @@ class Proton(Fixture):
         os.mkfifo(vdf_path)
         threads: list[threading.Thread] = []
         self.addCleanup(_release_fifo_threads, vdf_path, threads)
-        self.assertEqual(editor.proton_path({"FAE_GE_PROTONPATH": str(self.proton)}, self.home), self.proton)
+        with mock.patch.object(editor, "steam_libraries", side_effect=AssertionError("override must not read the vdf")):
+            self.assertEqual(editor.proton_path({"FAE_GE_PROTONPATH": str(self.proton)}, self.home), self.proton)
         outcome: list[object] = []
         thread = threading.Thread(
             target=lambda: _capture_call(lambda h: editor.proton_path({}, h), self.home, outcome), daemon=True
@@ -2694,7 +2740,7 @@ sys.exit(api['main'](['status'], environ={'FAE_GE_APPDATA': str(appdata)}, root=
     def test_status_overlong_line_keeps_previous_armed(self) -> None:
         """An invalid overlong line cannot supply a match from any chunk offset."""
         for offset in range(64):
-            self.log.write_text(OLD_ARMED + "\n" + "x" * (300 + offset) + NEW_ARMED, encoding="utf-8")
+            self.log.write_text(OLD_ARMED + "\n" + "x" * (300 + offset) + NEW_ARMED + "\n", encoding="utf-8")
             with mock.patch.object(editor, "CHUNK", 64), mock.patch.object(editor, "MAX_LINE", 96):
                 self.assertEqual(editor.last_armed_line(self.log), OLD_ARMED, offset)
 
