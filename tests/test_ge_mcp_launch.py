@@ -1166,6 +1166,18 @@ class Positive(Fixture):
         self.assertEqual(built["get_events"](), launch.HISTORY_UNAVAILABLE)
         self.assertEqual(built["read_log"](), launch.HISTORY_UNAVAILABLE)
 
+    def _assert_own_checkpoint_after_switch(self, state: dict, history: "launch.SceneHistory", log: Path) -> None:
+        """Switch to a verified scene file; its checkpoint starts empty, then serves only its new lines."""
+        other_scene = self.root / "scenes" / "other.i3d"
+        other_scene.write_bytes(b"")
+        state["busy"], state["scene"] = False, self.z_form(other_scene)
+        self.assertEqual(history.read_log(mode="tail"), "last 0 of 0 log lines.")
+        with log.open("ab") as handle:
+            handle.write(b"other warning\n")
+        result = history.read_log(mode="tail")
+        self.assertIn("other warning", result)
+        self.assertNotIn("between warning", result)
+
     def _busy_history(self) -> tuple[dict, "launch.SceneHistory", Path]:
         """History over a scriptable bridge whose reply is the state or a busy mailbox error."""
         state = {"scene": self.z_form(self.root / "scenes" / "map.i3d"), "generation": "1", "seq": 10,
@@ -1195,12 +1207,11 @@ class Positive(Fixture):
         self.assertIn("between warning", history.read_log(mode="tail"))
 
     def test_busy_mailbox_then_confirmed_scene_change_resets_the_checkpoint(self) -> None:
-        """A scene change seen after a busy reply starts a new checkpoint that hides the earlier lines."""
-        state, history, _ = self._busy_history()
+        """A verified scene change seen after a busy reply starts an empty checkpoint, then serves only new lines."""
+        state, history, log = self._busy_history()
         state["busy"] = True
         self.assertEqual(history.read_log(mode="tail"), launch.HISTORY_UNAVAILABLE)
-        state["busy"], state["scene"] = False, self.z_form(self.root / "scenes" / "other.i3d")
-        self.assertNotIn("between warning", history.read_log(mode="tail"))
+        self._assert_own_checkpoint_after_switch(state, history, log)
 
     def test_busy_mailbox_then_poller_change_resets_the_checkpoint(self) -> None:
         """A poller restart seen after a busy reply starts a new checkpoint that hides the earlier lines."""
@@ -1344,15 +1355,7 @@ class Positive(Fixture):
     def test_replacement_scene_serves_only_its_own_checkpoint(self) -> None:
         """A verified replacement scene gets its own empty checkpoint, then serves only its new lines."""
         state, history, log = self._busy_history()
-        other_scene = self.root / "scenes" / "other.i3d"
-        other_scene.write_bytes(b"")
-        state["scene"] = self.z_form(other_scene)
-        self.assertEqual(history.read_log(mode="tail"), "last 0 of 0 log lines.")
-        with log.open("ab") as handle:
-            handle.write(b"other warning\n")
-        result = history.read_log(mode="tail")
-        self.assertIn("other warning", result)
-        self.assertNotIn("between warning", result)
+        self._assert_own_checkpoint_after_switch(state, history, log)
 
     def test_latest_sequence_is_tracked_apart_from_the_checkpoint(self) -> None:
         """Growth moves the latest observation only; a later drop below it resets the checkpoint."""
@@ -3990,16 +3993,35 @@ class Boundary(Fixture):
         self.assertEqual(Negative._call_masked_server(self.home_re, cycle), expected)
 
     def test_permit_wait_timeout_returns_the_admission_slot_and_cancels_the_request(self) -> None:
-        """A permit that never frees raises TimeoutError and leaves no waiter or slot behind."""
+        """A permit that never frees raises TimeoutError, withdraws its acquire while the permit is still
+        held, and leaves no waiter or slot behind: a new request then takes the released permit."""
+
+        class Watched(asyncio.Semaphore):
+            """Semaphore that records when a pending acquire is cancelled."""
+
+            withdrawn = False
+
+            async def acquire(self) -> bool:
+                """Acquire as usual; note a cancellation before re-raising it."""
+                try:
+                    return await super().acquire()
+                except asyncio.CancelledError:
+                    self.withdrawn = True
+                    raise
 
         async def run() -> tuple["launch._ToolAdmission", asyncio.Semaphore, mock.Mock]:
             """Wait on a held permit past a short deadline."""
-            workers, admission, executor = asyncio.Semaphore(1), launch._ToolAdmission(1), mock.Mock()
+            workers, admission, executor = Watched(1), launch._ToolAdmission(1), mock.Mock()
             await workers.acquire()
             with mock.patch.object(launch, "TOOL_WAIT_S", 0.01), self.assertRaises(asyncio.TimeoutError):
                 await launch._tool_call(lambda: "ran", executor, admission, workers)
-            workers.release()
             await asyncio.sleep(0)
+            # Checked while the permit is still held: releasing first would let a still-waiting acquire
+            # take the permit and hand it straight back, which hides a missing cancel.
+            self.assertTrue(workers.withdrawn)
+            workers.release()
+            await asyncio.wait_for(workers.acquire(), 1)
+            workers.release()
             return admission, workers, executor
 
         admission, workers, executor = asyncio.run(run())

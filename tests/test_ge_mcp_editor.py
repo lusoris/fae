@@ -2095,12 +2095,17 @@ class Lifecycle(Fixture):
         decoy = self.base / "decoy-runtime"
         decoy.mkdir()
         repo2 = self.base / "repo2"
-        cases = (("no-xdg", {}, self.root, None), ("env-xdg", {**self.env, "XDG_RUNTIME_DIR": str(decoy)}, self.root, None),
-                 ("second-checkout", self.env, repo2, None), ("process-xdg", None, self.root, str(decoy)))
+        # (label, environ passed to main, checkout, process XDG_RUNTIME_DIR; None = removed from os.environ)
+        cases = (("no-xdg", {}, self.root, None),
+                 ("env-xdg", {**self.env, "XDG_RUNTIME_DIR": str(decoy)}, self.root, str(decoy)),
+                 ("second-checkout", self.env, repo2, str(decoy)), ("process-xdg", None, self.root, str(decoy)))
         with mock.patch.object(editor, "USER_RUNTIME_BASE", base), \
                 editor.launch.exclusive_lock(editor.lock_path(per_user), 0):
             for label, environ, root, process_xdg in cases:
-                with self.subTest(case=label), mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": process_xdg or str(decoy)}):
+                with self.subTest(case=label), mock.patch.dict(os.environ):
+                    os.environ.pop("XDG_RUNTIME_DIR", None)
+                    if process_xdg is not None:
+                        os.environ["XDG_RUNTIME_DIR"] = process_xdg
                     run = Units(active=True)
                     out = io.StringIO()
                     with contextlib.redirect_stdout(out):

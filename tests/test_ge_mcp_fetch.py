@@ -771,6 +771,48 @@ class Positive(Fixture):
         fetch.cmd_fetch(self.root, run)
         self.assertEqual(run.sync_saw_old_install, [False])
 
+    def test_symlinked_receipt_rebuilds_the_venv(self) -> None:
+        """A receipt that is a symlink is no match, even when its target names the current lock."""
+        self.make_venv()
+        (fetch.venv_dir(self.root) / "old-install").write_text("x", encoding="utf-8")
+        receipt = self.write_receipt()
+        elsewhere = receipt.with_name("elsewhere-receipt")
+        receipt.rename(elsewhere)
+        try:
+            receipt.symlink_to(elsewhere)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f"cannot create a symlink here ({exc.__class__.__name__}: {exc})")
+        run = self.uv_runner()
+        fetch.cmd_fetch(self.root, run)
+        self.assertIn("uv venv --no-clear", run.heads())
+        self.assertEqual(run.sync_saw_old_install, [False])
+
+    def test_fifo_receipt_rebuilds_the_venv_without_blocking(self) -> None:
+        """A receipt that is a FIFO with no writer is no match and never blocks the fetch."""
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("os.mkfifo is POSIX-only; this platform has no FIFO receipt to test")
+        self.make_venv()
+        (fetch.venv_dir(self.root) / "old-install").write_text("x", encoding="utf-8")
+        receipt = fetch.venv_dir(self.root).parent / probe.launch.SYNC_RECEIPT
+        os.mkfifo(receipt)
+        run, errors = self.uv_runner(), []
+        worker = threading.Thread(target=lambda: self._fetch_into(run, errors), daemon=True)
+        worker.start()
+        worker.join(10)
+        if worker.is_alive():
+            os.close(os.open(receipt, os.O_WRONLY | os.O_NONBLOCK))
+            worker.join(10)
+            self.fail("cmd_fetch blocked opening a FIFO receipt")
+        self.assertEqual(errors, [])
+        self.assertEqual(run.sync_saw_old_install, [False])
+
+    def _fetch_into(self, run: FakeRunner, errors: list) -> None:
+        """Run cmd_fetch with run, recording any exception into errors."""
+        try:
+            fetch.cmd_fetch(self.root, run)
+        except Exception as exc:  # noqa: BLE001 - the calling test asserts the list is empty.
+            errors.append(exc)
+
     def test_unchanged_lock_reuses_the_venv(self) -> None:
         """A receipt for the current lock keeps the venv and runs only the sync."""
         self.make_venv()

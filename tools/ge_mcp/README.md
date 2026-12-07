@@ -37,10 +37,13 @@ every MCP client, because the server enforces it.
    lock does not list). Fetch invalidates the previous sync receipt before
    changing the venv and publishes the digest of the lock only after a
    successful sync. A complete venv is reused only when the previous receipt
-   names the current lock. Otherwise fetch deletes it and rebuilds it, so every
-   installed wheel was checked against the current lock's hashes; a sync
-   of the same version could otherwise keep a wheel installed under older
-   hashes (`test_changed_lock_hashes_rebuild_the_venv`,
+   is a regular file (not a symlink or FIFO) that names the current lock
+   (`test_symlinked_receipt_rebuilds_the_venv`,
+   `test_fifo_receipt_rebuilds_the_venv_without_blocking`). Otherwise fetch
+   deletes it and rebuilds it, so every installed wheel was checked against
+   the current lock's hashes; a sync of the same version could otherwise keep
+   a wheel installed under older hashes
+   (`test_changed_lock_hashes_rebuild_the_venv`,
    `test_unknown_lock_origin_rebuilds_the_venv`,
    `test_failed_rebuild_leaves_no_receipt`). The launcher requires its
    interpreter prefix and the cache venv to refer to the same directory. It takes the dependency lock

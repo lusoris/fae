@@ -19,8 +19,8 @@ A fresh clone lands in a ``src.partial-*`` sibling folder and moves to
 ``src`` the next fetch would reuse. Fetch creates a venv in an absent or
 empty folder using ``uv venv --no-clear`` and preserves nonempty folders
 when the venv is incomplete or missing. A complete venv is reused only when
-its sync receipt names the current lock; any other complete venv is deleted
-and rebuilt from the hashed lock.
+its sync receipt is a regular file naming the current lock; any other complete
+venv is deleted and rebuilt from the hashed lock.
 """
 
 from __future__ import annotations
@@ -564,9 +564,13 @@ def _venv_sync_lock(root: Path) -> Iterator[ModuleType]:
 
 
 def _receipt_matches(receipt: Path, expected: bytes) -> bool:
-    """Return whether the receipt names exactly the lock the venv was last synced from."""
+    """Return whether the receipt names exactly the lock the venv was last synced from.
+
+    The receipt is opened like launch.verify_requirements opens it: as a regular file, without
+    following a final symlink or waiting on a FIFO; any other file is no match.
+    """
     try:
-        with receipt.open("rb") as handle:
+        with pinlib.open_regular(receipt) as handle:
             return handle.read(len(expected) + 1) == expected
     except OSError:
         return False
@@ -575,12 +579,12 @@ def _receipt_matches(receipt: Path, expected: bytes) -> bool:
 def _discard_venv(root: Path) -> None:
     """Remove a complete venv whose lock is unknown or changed so uv rebuilds it from hash-checked wheels.
 
-    A venv is reused only when its receipt names the current lock. Any other
-    venv may hold a distribution of a locked version that was installed under
-    other hashes, which a sync of the same version could leave in place, so it
-    is rebuilt and every wheel in it is checked against the current lock. A
-    venv without both its interpreter and ``pyvenv.cfg`` is left in place for
-    ``ensure_venv`` to judge.
+    A venv is reused only when its receipt is a regular file naming the current
+    lock. Any other venv may hold a distribution of a locked version that was
+    installed under other hashes, which a sync of the same version could leave
+    in place, so it is rebuilt and every wheel in it is checked against the
+    current lock. A venv without both its interpreter and ``pyvenv.cfg`` is
+    left in place for ``ensure_venv`` to judge.
     """
     venv = venv_dir(root)
     if not venv_ready(root):
