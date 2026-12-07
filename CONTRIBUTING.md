@@ -64,3 +64,39 @@ We enforce Conventional Commits:
 - `fix:` Bug fixes
 - `chore:` Maintenance and governance
 - `feat!:` / `fix!:` Breaking API changes (must include `Migration:` footer)
+
+Some policy files have owner scopes, listed in `.config/scope-owners.txt`. A
+branch may change such a file only when at least one first-parent non-merge
+commit on the branch names one of those scopes, for example `chore(lanes): ...`
+for `.config/lane-brief.yaml`. `tests/test_scope_owners.py` runs its filesystem
+calls under a deadline and a live-worker cap (refusing symlinked configuration
+files), validates the working-tree map against `git ls-files`, requires every
+present map to keep the `.config/scope-owners.txt` self row with `scopes` among
+its scopes, resolves `refs/remotes/origin/main` and `HEAD` once and peels those
+object IDs to commits (raising a Git error when a present ref, including a
+dangling symbolic ref or unborn `HEAD`, does not peel to a commit), reads UTF-8
+commit subjects with `--no-notes`, checks the net change from their merge base
+to the pinned `HEAD` commit against the `.config/scope-owners.txt` blobs at
+both the merge base and `HEAD` (treating an absent map as empty; removing a
+merge-base map at `HEAD` is a fault, while adding one where the merge base
+lacks it is allowed), requires a `scopes` commit when a merge-base row is
+dropped or changes scopes at `HEAD` (while added rows follow the self row's
+scopes), counts a rename as a change to the old path and requires a `HEAD`
+owner row for any destination Git's rename detection pairs with an owned
+merge-base path, reports owner-map and scope faults together, and skips the
+branch check when `refs/remotes/origin/main` or `HEAD` is absent. The check
+runs in `make verify-all` (the `test` target), not in the pull-request
+workflows, so run `make verify-all` before pushing a change to an owned file;
+issue 96 tracks running it from a `pull_request_target` job. Before running
+`make verify-all` in a shallow clone (`git rev-parse --is-shallow-repository`
+prints `true`), run `git fetch --unshallow` and check that the same command
+then prints `false`: a plain fetch keeps the shallow boundary, so the
+first-parent walk can stop before a scoped commit while the net diff still
+lists its file, and the check can then report a scope fault the branch does
+not have (`git fetch --unshallow` fails in a complete clone). Then, in every
+clone, run `git fetch origin +refs/heads/main:refs/remotes/origin/main`; when
+`origin` is a fork, run
+`git fetch <canonical-remote> +refs/heads/main:refs/remotes/origin/main`. That
+refspec writes `refs/remotes/origin/main` in single-branch clones and replaces
+a stale fork `refs/remotes/origin/main`. Without `refs/remotes/origin/main`,
+the branch check is skipped and the skip is reported.
