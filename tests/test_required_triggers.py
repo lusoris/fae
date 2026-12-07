@@ -523,18 +523,31 @@ def target_checkout_faults(text: str, name: str) -> list[str]:
     return faults
 
 
+def unmatched_line_depth(line: str, depth: int) -> int | None:
+    """Return the `STANDARDS_PATH` depth a line `MAPPING_KEY` does not match closes the open path to, else `None`.
+
+    At depth 1 or 2, a non-blank line with n leading spaces, n below `2 * depth`, sits at an ancestor level and closes
+    the path to `n // 2`; a tab-led line counts n = 0. Blank and whitespace-only lines, lines with n of `2 * depth` or
+    more, and depth 0 or 3 return `None`."""
+    if depth not in (1, 2) or line.strip() == "":
+        return None
+    indent = len(line) - len(line.lstrip(" "))
+    return indent // 2 if indent < 2 * depth else None
+
+
 def outer_standards_depth(number: int, line: str, depth: int, seen: set[int]) -> int | None:
     """Return the updated `STANDARDS_PATH` depth for a document marker or 0-, 2- or 4-space mapping key.
 
-    Returns `None` when `line` is neither a document marker nor such a key. Duplicate `overrides`, `branch_protection`
-    (under `overrides:`) or `status_contexts` (under `branch_protection:`) keys, and any `status_contexts` header under
-    `overrides.branch_protection` other than plain `    status_contexts:` (with optional spaces or ` #...`), raise
-    `ValueError` naming `number`."""
+    Any other line returns `unmatched_line_depth(line, depth)`: at depth 1 or 2 a non-blank line indented less than
+    the open path closes it to its own level; blank, whitespace-only and deeper lines, and depth 0 or 3, return `None`.
+    Duplicate `overrides`, `branch_protection` (under `overrides:`) or `status_contexts` (under `branch_protection:`)
+    keys, and any `status_contexts` header under `overrides.branch_protection` other than plain `    status_contexts:`
+    (with optional spaces or ` #...`), raise `ValueError` naming `number`."""
     if DOC_MARKER.fullmatch(line) is not None:
         return 0
     match = MAPPING_KEY.fullmatch(line)
     if match is None:
-        return None
+        return unmatched_line_depth(line, depth)
     level = len(match["indent"]) // 2
     if level > depth:
         return depth
@@ -556,9 +569,11 @@ def declared_status_contexts(lines: list[str]) -> list[str]:
     Inputs above `MAX_LINES` raise `ValueError`. Accepts top-level `overrides:`, two-space `branch_protection:`,
     four-space `status_contexts:` (only spaces or ` #...` after `:`), comment lines (`[ \\t]*#.*`) at any indentation,
     and six-space `- <name>` plain scalars (no quote, `#`, `[`, `{`, non-space whitespace, surrounding space, YAML
-    indicator start, `: ` mapping separator or trailing `:`). Missing or non-block outer keys return `[]`. Ends the
-    item list at EOF, a document marker (`---` or `...`) or a 0-, 2- or 4-space mapping key (ignoring trailing `""`
-    lines before that end); duplicate path keys, other `status_contexts` headers, blank lines before further
+    indicator start, `: ` mapping separator or trailing `:`). Missing or non-block outer keys return `[]`. Above the
+    list, a non-blank line that is no such key and is indented less than the open `overrides` or `branch_protection`
+    path closes that path (`unmatched_line_depth`), so a later `status_contexts:` under another parent is not read. Ends
+    the item list at EOF, a document marker (`---` or `...`) or a 0-, 2- or 4-space mapping key (ignoring trailing
+    `""` lines before that end); duplicate path keys, other `status_contexts` headers, blank lines before further
     `status_contexts` lines or any other line under `status_contexts:` raise `ValueError` naming the 1-based line."""
     if len(lines) > MAX_LINES:
         raise ValueError(f".standards.yaml line count {len(lines)} exceeds {MAX_LINES}")
@@ -1193,12 +1208,32 @@ class RequiredTriggerTest(unittest.TestCase):
             "overrides:\n  'branch_protection':\n    status_contexts:\n      - Secret scan\n",
             "overrides: {}\n",
             "overrides:\n  branch_protection: {}\n",
+            "overrides:\n  branch_protection:\n    review_mode: single_maintainer\n"
+            "  other.key:\n    status_contexts:\n      - Secret scan\n",
+            "overrides:\n  branch_protection:\n    review_mode: single_maintainer\n"
+            "  other key:\n    status_contexts:\n      - Secret scan\n",
+            "overrides:\n  branch_protection:\n    review_mode: x\n"
+            "other.key:\n  branch_protection:\n    status_contexts:\n      - Secret scan\n",
+            "overrides:\n  branch_protection:\n\tother:\n    status_contexts:\n      - Secret scan\n",
         )
-        for planted in cases:  # bound: nine non-matching parent shapes
+        for planted in cases:  # bound: thirteen non-matching parent shapes
             with self.subTest(planted=planted):
                 declared = declared_status_contexts(planted.splitlines())
                 self.assertEqual(declared, [])
                 self.assertEqual(target_check_faults("secrets.yml", workflow, ["Secret scan"], declared), not_declared)
+
+    def test_unmatched_lines_inside_the_path_keep_it_open(self) -> None:
+        """Unmatched sibling, deeper, blank and whitespace-only lines under `branch_protection:` keep the path open."""
+        head = "overrides:\n  branch_protection:\n"
+        tail = "    status_contexts:\n      - Secret scan\n"
+        cases = (
+            head + "    review.mode: single_maintainer\n" + tail,
+            head + "    review_mode:\n      nested.key: 1\n" + tail,
+            head + "   \n\n" + tail,
+        )
+        for planted in cases:  # bound: three path-keeping shapes
+            with self.subTest(planted=planted):
+                self.assertEqual(declared_status_contexts(planted.splitlines()), ["Secret scan"])
 
     def test_declared_status_contexts_refuses_flow_quoted_and_misindented_items(self) -> None:
         """Flow lists, quoted or indicator items, wrong indentations, blank gaps and duplicates raise ValueError."""
