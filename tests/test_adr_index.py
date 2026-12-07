@@ -68,7 +68,7 @@ STATUS_LINE = re.compile(r"- \*\*Status\*\*: (.*\S)")
 DATE_LINE = re.compile(r"- \*\*Date\*\*: (.*)")
 DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 FENCE_OPEN = re.compile(r" {0,3}(?:(`{3,})[^`]*|(~{3,}).*)")
-FENCE_CLOSE = re.compile(r" {0,3}(`{3,}|~{3,}) *")
+FENCE_CLOSE = re.compile(r" {0,3}(`{3,}|~{3,})[ \t]*")
 
 
 class Row(NamedTuple):
@@ -89,8 +89,9 @@ def next_fence(line: str, fence: str | None) -> tuple[str | None, bool]:
     None. Outside a block, a line opens one when it has at most three leading spaces, then
     three or more backticks with no backtick after them, or three or more tildes. Inside,
     a line closes the block when it has at most three leading spaces, then a run of the
-    opening character at least as long as the opening run, then only spaces. A block that
-    is never closed runs to the end of the text.
+    opening character at least as long as the opening run, then only spaces or tabs
+    (CommonMark 0.31.2, fenced code blocks). A block that is never closed runs to the end
+    of the text.
     """
     if fence is not None:
         close = FENCE_CLOSE.fullmatch(line)
@@ -349,6 +350,12 @@ TEMPLATE_ROW = "| [0000](0000-template.md) | 2026-09-11 | ADR template | Accepte
 GOOD_RECORDS = {"0001-a.md": make_record("0001", "Alpha", "Proposed")}
 
 
+def fenced_status_record(opener: str, closer: str) -> str:
+    """Return record 0001 whose example Status line sits in a fence from opener to closer, then the real lines."""
+    return (f"# ADR-0001: Alpha\n\n{opener}\n- **Status**: Accepted\n{closer}\n\n"
+            "- **Status**: Proposed\n- **Date**: 2026-01-02\n")
+
+
 class Positive(unittest.TestCase):
     """Cases where index and records agree."""
 
@@ -588,9 +595,26 @@ class Boundary(unittest.TestCase):
 
     def test_real_status_line_after_a_fenced_one_is_used(self) -> None:
         """A fenced example Status line before the real one is skipped; the real line is compared."""
-        text = ("# ADR-0001: Alpha\n\n~~~\n- **Status**: Accepted\n~~~\n\n"
-                "- **Status**: Proposed\n- **Date**: 2026-01-02\n")
+        text = fenced_status_record("~~~", "~~~")
         self.assertEqual(check_index(make_index(GOOD_ROW), {"0001-a.md": text}), [])
+
+    def test_closing_fence_accepts_trailing_spaces_and_tabs(self) -> None:
+        """A closing fence followed by a tab, or by spaces and tabs, ends the block; the real lines count."""
+        # Bound by the two closing-line fixtures.
+        for opener, closer in (("```", "```\t"), ("~~~", "~~~ \t ")):
+            with self.subTest(closer=closer):
+                text = fenced_status_record(opener, closer)
+                self.assertEqual(check_index(make_index(GOOD_ROW), {"0001-a.md": text}), [])
+
+    def test_text_after_tab_or_leading_tab_keeps_the_fence_open(self) -> None:
+        """Text after the trailing tab, a leading tab (four columns of indent) or a trailing no-break space
+        (Unicode whitespace that is neither space nor tab) leaves the line no closing fence."""
+        missing = ["0001-a.md: no '- **Status**: ' line", "0001-a.md: no '- **Date**: ' line"]
+        # Bound by the three near-miss closing lines.
+        for closer in ("```\tx", "\t```", "```\u00a0"):
+            with self.subTest(closer=closer):
+                text = fenced_status_record("```", closer)
+                self.assertEqual(check_index(make_index(GOOD_ROW), {"0001-a.md": text}), missing)
 
     def test_leap_day_passes(self) -> None:
         """A leap day that exists in the calendar passes in both the row and the record."""
