@@ -88,10 +88,14 @@ branch check when `refs/remotes/origin/main` or `HEAD` is absent. The check
 runs in `make verify-all` (the `test` target), not in the pull-request
 workflows, so run `make verify-all` before pushing a change to an owned file;
 issue 96 tracks running it from a `pull_request_target` job. Before running
-`make verify-all`, run
-`git fetch origin +refs/heads/main:refs/remotes/origin/main` (a shallow clone
-needs enough history for `git merge-base`, for example
-`git fetch --unshallow`); when `origin` is a fork, run
+`make verify-all` in a shallow clone (`git rev-parse --is-shallow-repository`
+prints `true`), run `git fetch --unshallow` and check that the same command
+then prints `false`: a plain fetch keeps the shallow boundary, so the
+first-parent walk can stop before a scoped commit while the net diff still
+lists its file, and the check can then report a scope fault the branch does
+not have (`git fetch --unshallow` fails in a complete clone). Then, in every
+clone, run `git fetch origin +refs/heads/main:refs/remotes/origin/main`; when
+`origin` is a fork, run
 `git fetch <canonical-remote> +refs/heads/main:refs/remotes/origin/main`. That
 refspec writes `refs/remotes/origin/main` in single-branch clones and replaces
 a stale fork `refs/remotes/origin/main`. Without `refs/remotes/origin/main`,
