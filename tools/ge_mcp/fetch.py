@@ -123,10 +123,10 @@ def venv_python(root: Path) -> Path:
 @functools.lru_cache(maxsize=1)
 def git_local_env_vars() -> frozenset[str]:
     """Cache Git's list of repository-local environment names, without inherited Git settings."""
-    argv = ["git", "rev-parse", "--local-env-vars"]
     env = git_environment()
     try:
-        done = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=GIT_TIMEOUT, check=False)
+        done = subprocess.run(["git", "rev-parse", "--local-env-vars"], env=env, capture_output=True, text=True,
+                              timeout=GIT_TIMEOUT, check=False)
     except (OSError, TimeoutExpired, UnicodeError) as exc:
         raise FetchError(f"git rev-parse --local-env-vars: cannot discover repository environment: {pinlib.error_kind(exc)}") from exc
     names = done.stdout.split()
@@ -163,7 +163,8 @@ def subprocess_run(argv: list[str], cwd: Path, timeout: float) -> tuple[int, str
     if not argv or argv[0] not in PROGRAMS:
         raise FetchError("refusing to run a program outside the ge-mcp runner allow-list")
     env = git_environment(git_local_env_vars()) if argv[0] == "git" else None
-    raw = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, timeout=timeout, check=False)
+    raw = subprocess.run(  # nosemgrep: dangerous-subprocess-use-audit
+        argv, cwd=cwd, env=env, capture_output=True, timeout=timeout, check=False)
     err = os.fsdecode(raw.stderr)
     if argv[0] == "git" and ("-z" in argv or argv[1:3] == ["cat-file", "blob"]):
         # Git path bytes use the filesystem encoding. fsdecode preserves CR

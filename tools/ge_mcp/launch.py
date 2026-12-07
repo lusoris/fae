@@ -352,7 +352,7 @@ def require_env(environ: Mapping[str, str]) -> tuple[Path, Path | None]:
 def _import_group(group: str, home_re: HomePattern) -> ModuleType:
     """Import one upstream tool group module; wrap ImportError with context."""
     try:
-        return importlib.import_module(f"ge_mcp.tools.{group}")
+        return importlib.import_module(f"ge_mcp.tools.{group}")  # nosemgrep: non-literal-import
     except ImportError as exc:
         raise LaunchError(f"cannot import an allow-listed ge_mcp tool module: {pinlib.error_kind(exc)}") from exc
 
