@@ -51,16 +51,28 @@
       "parameters": {
         "required_status_checks": [
           {
-            "context": "CodeQL (actions)"
+            "context": "CodeQL (actions)",
+            "integration_id": 15368
           },
           {
-            "context": "CodeQL (python)"
+            "context": "CodeQL (python)",
+            "integration_id": 15368
           },
           {
-            "context": "REUSE lint"
+            "context": "REUSE lint",
+            "integration_id": 15368
           },
           {
-            "context": "Secret scan"
+            "context": "Secret scan",
+            "integration_id": 15368
+          },
+          {
+            "context": "Semgrep scan",
+            "integration_id": 15368
+          },
+          {
+            "context": "Trivy scan",
+            "integration_id": 15368
           }
         ],
         "strict_required_status_checks_policy": true

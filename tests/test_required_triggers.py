@@ -8,7 +8,7 @@ check but filters its pull_request trigger to fewer branches, by changed paths
 or to fewer event types never starts for some of those pull requests, and they
 wait for the check forever. The reader is an allow-list over the top-level
 `on:` mapping: an inline `on:` or `pull_request:` value, a
-`pull_request_target` trigger, any filter other than a one-line `branches` or
+`pull_request_target` trigger (except in the one workflow below), any filter other than a one-line `branches` or
 `types` list, a list item other than a plain or quoted name (a quoted comma,
 an unmatched quote or an escape would read differently in YAML), a filter not
 indented by four spaces, a negated pattern, a branch list that misses a ruleset
@@ -17,10 +17,30 @@ synchronize, reopened, ready_for_review and edited is a fault. A pull request
 marked ready for review must start the check that its draft run stopped, and a
 base change must check the new base, so the list names those two types beside
 the three default types. The top-level concurrency group of such a workflow
-names the pull request number and its head commit as expression references
-(`${{ github.event.pull_request.number }}`, not literal text), so two pull
-requests from one head commit (to main and to an lts-* branch) never cancel
-each other's required runs. Planted texts show each refusal.
+references the pull request number, draft state and head commit in expressions.
+Those fields keep runs for different pull requests, draft states or heads in
+separate groups. Planted texts show each refusal.
+
+One workflow may also start on `pull_request_target`: secrets.yml (TARGET_WORKFLOWS). The scanner behind its required
+check must not be supplied by the head it judges, and GitHub runs the workflow file of the default branch for that
+event. In that workflow `pull_request_target` is read like `pull_request`: it takes the same filter rules, its own
+type list is required, and either event counts as the pull request trigger. Every other workflow keeps the fault.
+
+On `pull_request_target`, `actions/checkout` at `3d3c42e5aac5ba805825da76410c181273ba90b1` (v7.0.1,
+`input-helper.ts` and `unsafe-pr-checkout-helper.ts`) runs `assertSafePrCheckout` whenever a step is not the default
+self-checkout (the workflow repository with no `ref` input) and throws on a fork pull request whose `repository`, `ref`
+or resolved `commit` matches the pull request head unless `allow-unsafe-pr-checkout: true` is set. Every workflow whose
+top-level `on:` mapping declares `pull_request_target` is checked by `target_checkout_faults` (files above `MAX_LINES`
+return the line-bound fault): non-comment lines naming `actions/checkout` outside a `workflow_steps(all_jobs=True)`
+step's `uses:` line fault once per line, while obfuscated `uses` keys and quoted or unpinned references are refused by
+`test_workflow_pins.pin_faults`. After ignoring trailing `""` separator lines, each `actions/checkout` step is read by
+an allow-list that accepts only an opening `      - <key>: ...` line (plain `[a-z][a-z0-9_-]*` key other than `with`),
+distinct plain eight-space step keys (which close `with:`) including a step-level `uses`, at most one `        with:`
+line followed only by spaces or ` #...`, distinct plain ten-space `with` entries (other than `uses`) while inside
+`with:`, empty or single-line `VALUE` scalars (with optional ` #...`) after `:`, and `COMMENT` lines at any indentation
+without closing `with:`; any other line faults the step once at its first unreadable line number, and a readable step
+whose `with:` sets `repository` or `ref` must hold exact `          allow-unsafe-pr-checkout: true`, while a default
+self-checkout with neither key needs no flag.
 """
 
 from __future__ import annotations
@@ -29,9 +49,10 @@ import json
 import re
 import unittest
 
-from test_workflow_pins import COMMENT, MAX_LINES, ROOT, workflow_files
+from test_workflow_pins import COMMENT, MAX_LINES, PIN, ROOT, USES, VALUE, workflow_files
 
 RULESET = ROOT / ".github" / "rulesets" / "main.json"
+SECRETS_WORKFLOW = ROOT / ".github" / "workflows" / "secrets.yml"
 INCLUDE = re.compile(r"refs/heads/(?P<branch>[A-Za-z0-9_.*/-]+)")
 EXPRESSION = re.compile(r"\$[{]{2}.*?[}]{2}")
 TOP_KEY = re.compile(r"""(?P<key>'[^']*'|"[^"]*"|[A-Za-z_][A-Za-z0-9_-]*):(?P<rest>.*)""")
@@ -42,12 +63,27 @@ JOB_NAME = re.compile(r"    name:\s*(?P<name>.+?)\s*")
 FLOW_LIST = re.compile(r"\s*\[(?P<items>[^\]\[]*)\]\s*(?:#.*)?")
 FLOW_ITEM = re.compile(r"""(?P<quote>['"]?)(?P<value>!?[A-Za-z0-9_.*/-]+)(?P=quote)""")
 GROUP = re.compile(r"  group:(?P<rest>.*)")
-GROUP_KEYS = ("github.event.pull_request.number", "github.event.pull_request.head.sha")
+GROUP_KEYS = (
+    "github.event.pull_request.number", "github.event.pull_request.draft", "github.event.pull_request.head.sha",
+)
 LITERAL = re.compile(r"'(?:[^']|'')*'")
 DOUBLE_QUOTED = re.compile(r'"[^"]*"')
 REQUIRED_TYPES = ("opened", "synchronize", "reopened", "ready_for_review", "edited")
 UNTYPED = "pull_request lists no types; the default types miss ready_for_review, edited"
+UNTYPED_TARGET = "pull_request_target lists no types; the default types miss ready_for_review, edited"
+TARGET_WORKFLOWS = frozenset({"secrets.yml"})
 MAX_RULES = 64
+STEP_NAME = re.compile(r"      (?:- |  )name:\s*(?P<name>.+?)\s*")
+CHECKOUT_ACTION = "actions/checkout"
+UNSAFE_CHECKOUT_KEY = "allow-unsafe-pr-checkout"
+UNSAFE_CHECKOUT_LINE = f"          {UNSAFE_CHECKOUT_KEY}: true"
+CUSTOM_CHECKOUT_KEYS = frozenset({"repository", "ref"})
+KEY_PATTERN = r"[a-z][a-z0-9_-]*"
+REST_PATTERN = rf"(?: +{VALUE})?(?: +#.*)? *"
+STEP_OPEN = re.compile(rf"      - (?P<key>(?!with:){KEY_PATTERN}):{REST_PATTERN}\Z")
+STEP_KEY = re.compile(rf"        (?P<key>(?!with:){KEY_PATTERN}):{REST_PATTERN}\Z")
+WITH_HEADER = re.compile(r"        with:(?: +#.*| *)\Z")
+WITH_ENTRY = re.compile(rf"          (?P<key>(?!uses:){KEY_PATTERN}):{REST_PATTERN}\Z")
 
 
 def ruleset_targets(data: dict) -> tuple[list[str], list[str]]:
@@ -134,33 +170,35 @@ def flow_items(rest: str) -> list[str] | None:
     return values if len(values) == len(matches) else None
 
 
-def filter_fault(key: str, rest: str, branches: list[str], where: str) -> str | None:
-    """Return why one filter of the pull_request trigger may skip a pull request to a ruleset branch."""
+def filter_fault(key: str, rest: str, branches: list[str], where: str, event: str = "pull_request") -> str | None:
+    """Return why one filter of the pull_request or pull_request_target trigger (event) may skip a pull request."""
     if key not in ("branches", "types"):
-        return f"{where}: pull_request filter {key} may skip pull requests to ruleset branches"
+        return f"{where}: {event} filter {key} may skip pull requests to ruleset branches"
     items = flow_items(rest)
     if items is None:
-        return f"{where}: write the pull_request {key} list on one line as [...] of plain or quoted names"
+        return f"{where}: write the {event} {key} list on one line as [...] of plain or quoted names"
     if any(item.startswith("!") for item in items):
-        return f"{where}: a negated pattern in pull_request {key} may skip pull requests"
+        return f"{where}: a negated pattern in {event} {key} may skip pull requests"
     need = branches if key == "branches" else list(REQUIRED_TYPES)
     missing = [item for item in need if item not in items]
     if missing:
-        return f"{where}: pull_request {key} miss {', '.join(missing)}"
+        return f"{where}: {event} {key} miss {', '.join(missing)}"
     return None
 
 
-def trigger_fault(line: str, where: str) -> tuple[str | None, str | None]:
-    """Return the event a two-space `on:` line names and the fault of that line, if any."""
+def trigger_fault(line: str, where: str, watched: tuple[str, ...] = ("pull_request",)) -> tuple[str | None, str | None]:
+    """Return the event a two-space `on:` line names and the fault of that line, if any.
+
+    The events in watched are read as pull request triggers; pull_request_target outside watched is a fault."""
     match = TRIGGER.fullmatch(line)
     if match is None:
         return None, f"{where}: unsupported on: layout; write each event as `  <event>:`"
     event = match["key"]
-    if event == "pull_request_target":
+    if event == "pull_request_target" and event not in watched:
         return event, f"{where}: pull_request_target is not pull_request; required checks need pull_request"
     rest = match["rest"]
-    if event == "pull_request" and rest.strip() and not COMMENT.match(rest):
-        return event, f"{where}: inline pull_request value; write its filters as a mapping"
+    if event in watched and rest.strip() and not COMMENT.match(rest):
+        return event, f"{where}: inline {event} value; write its filters as a mapping"
     return event, None
 
 
@@ -170,28 +208,33 @@ def trigger_faults(text: str, branches: list[str], name: str) -> list[str]:
     if len(lines) > MAX_LINES:
         return [f"{name}: {len(lines)} lines, more than the bound of {MAX_LINES}"]
     block, faults = on_lines(lines, name)
+    watched = ("pull_request", "pull_request_target") if name in TARGET_WORKFLOWS else ("pull_request",)
     event = None
-    seen = typed = False
+    seen: set[str] = set()
+    typed: set[str] = set()
     for number, line in block:
         where = f"{name}:{number}"
         indent = len(line) - len(line.lstrip(" "))
         fault = None
         if indent == 2:
-            event, fault = trigger_fault(line, where)
-            seen = seen or event == "pull_request"
-        elif event == "pull_request":
+            event, fault = trigger_fault(line, where, watched)
+            if event in watched:
+                seen.add(event)
+        elif event in watched:
             match = FILTER.fullmatch(line) if indent == 4 else None
-            typed = typed or (match is not None and match["key"] == "types")
-            fault = (f"{where}: unsupported pull_request layout; indent each filter by four spaces" if match is None
-                     else filter_fault(match["key"], match["rest"], branches, where))
+            if match is not None and match["key"] == "types":
+                typed.add(event)
+            fault = (f"{where}: unsupported {event} layout; indent each filter by four spaces" if match is None
+                     else filter_fault(match["key"], match["rest"], branches, where, event))
         elif indent < 2 or indent == 3:
             fault = f"{where}: unsupported on: layout; indent events by two spaces"
         if fault is not None:
             faults.append(fault)
     if not seen:
         faults.append(f"{name}: no pull_request trigger")
-    elif not typed:
-        faults.append(f"{name}: {UNTYPED}")
+    for watched_event, untyped in (("pull_request", UNTYPED), ("pull_request_target", UNTYPED_TARGET)):
+        if watched_event in seen and watched_event not in typed:
+            faults.append(f"{name}: {untyped}")
     return faults
 
 
@@ -219,21 +262,220 @@ def concurrency_group(lines: list[str]) -> str | None:
     return " ".join(part for part in parts if part) if parts else None
 
 
-def group_faults(text: str, name: str) -> list[str]:
+def group_faults(text: str, name: str, keys: tuple[str, ...] = GROUP_KEYS) -> list[str]:
     """Return why the concurrency group of a workflow may let one pull request's run cancel another's.
+
+    The group must name every key in keys (default GROUP_KEYS).
 
     Each key counts only as a whole name inside a `${{ }}` expression, outside its string literals: literal text
     outside an expression is the same for every pull request. GitHub expressions quote strings with single quotes
     and throw an error on a double-quoted one (Actions expressions reference, Literals), so that is a fault too."""
     group = concurrency_group(text.splitlines())
     if group is None:
-        return [f"{name}: no top-level concurrency group; name the pull request number and head commit"]
+        return [f"{name}: no top-level concurrency group; name the pull request number, draft state and head commit"]
+    # Each expression span occupies at least one of the len(group) characters.
     spans = [LITERAL.sub("''", span) for span in EXPRESSION.findall(group)]
     double = f"{name}: concurrency group expression holds a double-quoted string, which GitHub refuses"
+    # Both generators visit at most len(spans) expression spans.
     faults = [double] if any('"' in span for span in spans) else []
     refs = " ".join(DOUBLE_QUOTED.sub('""', span) for span in spans)
-    return faults + [f"{name}: concurrency group misses {key}" for key in GROUP_KEYS
+    # keys defaults to GROUP_KEYS: the pull request number, draft state and head commit.
+    return faults + [f"{name}: concurrency group misses {key}" for key in keys
                      if not re.search(rf"(?<![\w.-]){re.escape(key)}(?![\w.-])", refs)]
+
+
+def numbered_steps(lines: list[str], *, all_jobs: bool = False) -> list[list[tuple[int, str]]]:
+    """Return `(line_number, line)` step blocks under the first `    steps:`, or every job's `    steps:` with all_jobs.
+
+    A line whose first non-space character is `#` is a comment at any indentation: it does not end a step list and
+    joins the current step block, so a step key after a comment indented less than six spaces stays in its block."""
+    if len(lines) > MAX_LINES:
+        raise ValueError(f"workflow line count {len(lines)} exceeds {MAX_LINES}")
+    steps: list[list[tuple[int, str]]] = []
+    in_steps = False
+    for number, line in enumerate(lines, start=1):  # bound: MAX_LINES lines
+        if line == "    steps:":
+            in_steps = True
+        elif in_steps and line and not line.startswith("      ") and not line.lstrip(" ").startswith("#"):
+            if not all_jobs:
+                break
+            in_steps = False
+        elif in_steps and line.startswith("      - "):
+            steps.append([(number, line)])
+        elif in_steps and steps:
+            steps[-1].append((number, line))
+    return steps
+
+
+def workflow_steps(lines: list[str], *, all_jobs: bool = False) -> list[str]:
+    """Return the step blocks under the first `    steps:` mapping, or under every job's `    steps:` with all_jobs.
+
+    A line whose first non-space character is # is a comment at any indentation: it does not end a step list and
+    joins the current step block, so a step key after a comment indented less than six spaces is still in its block
+    (a column-0-only comment rule lost that key and let the exact block check pass)."""
+    return [
+        "\n".join(line for _number, line in step)  # bound: MAX_LINES lines
+        for step in numbered_steps(lines, all_jobs=all_jobs)  # bound: MAX_LINES steps
+    ]
+
+
+def with_lines(step: str) -> list[str]:
+    """Return the ten-space plain-key `WITH_ENTRY` lines of a step's `with:` block(s); comments keep `with:` open.
+
+    A block opens on `WITH_HEADER` (`        with:` with only spaces or ` #...` after `:`), skips `COMMENT` lines at
+    any indentation without closing, collects `WITH_ENTRY` lines, and closes at any other line."""
+    lines = step.splitlines()
+    if len(lines) > MAX_LINES:
+        raise ValueError(f"workflow step line count {len(lines)} exceeds {MAX_LINES}")
+    found: list[str] = []
+    inside = False
+    for line in lines:  # bound: MAX_LINES lines
+        if COMMENT.match(line):
+            continue
+        if WITH_HEADER.fullmatch(line) is not None:
+            inside = True
+        elif inside and WITH_ENTRY.fullmatch(line) is not None:
+            found.append(line)
+        elif inside:
+            inside = False
+    return found
+
+
+def is_checkout_uses_line(line: str) -> bool:
+    """Return whether `line` is a non-comment `USES` line whose action name before `@` is `actions/checkout`."""
+    match = None if COMMENT.match(line) else USES.fullmatch(line)
+    return match is not None and match["ref"].split("@", 1)[0] == CHECKOUT_ACTION
+
+
+def is_checkout_step(step: str) -> bool:
+    """Return whether step invokes `actions/checkout` on a non-comment `uses:` line."""
+    return any(is_checkout_uses_line(line) for line in step.splitlines())  # bound: MAX_LINES lines
+
+
+def step_label(step: str, index: int) -> str:
+    """Return `steps[index] (<name>)` when the step has a `name:` line, else `steps[index]`."""
+    for line in step.splitlines():  # bound: MAX_LINES lines
+        match = None if COMMENT.match(line) else STEP_NAME.fullmatch(line)
+        if match is not None:
+            return f"steps[{index}] ({match['name']})"
+    return f"steps[{index}]"
+
+
+def is_default_checkout(entries: list[str]) -> bool:
+    """Return True when no ten-space `with:` entry has key `repository` or `ref` before `:` (default self-checkout)."""
+    return not any(
+        line.startswith("          ") and line[10:].partition(":")[0] in CUSTOM_CHECKOUT_KEYS
+        for line in entries  # bound: MAX_LINES lines
+    )
+
+
+def record_unique(seen: set[str], match: re.Match[str] | None) -> bool:
+    """Return True and record `match['key']` in `seen` when `match` is present and its key has not been seen."""
+    if match is None or match["key"] in seen:
+        return False
+    seen.add(match["key"])
+    return True
+
+
+def trim_trailing_empty(step: list[tuple[int, str]]) -> list[tuple[int, str]]:
+    """Return `step` without trailing `""` separator lines (lines with spaces or tabs stay so they are checked)."""
+    end = len(step)
+    for index in range(len(step) - 1, -1, -1):  # bound: MAX_LINES lines
+        if step[index][1] != "":
+            break
+        end = index
+    return step[:end]
+
+
+def unreadable_checkout_line(step: list[tuple[int, str]]) -> int | None:
+    """Return the first 1-based line number in a checkout step outside the allow-list, or None when readable.
+
+    Trailing empty (`""`) separator lines after the step are ignored; an empty or whitespace line inside the step is
+    refused. Accepted lines: the opening `      - <key>: ...` line (plain key other than `with`), distinct plain
+    eight-space step keys (which close `with:`), at most one `        with:` line with only spaces or ` #...` after
+    `:`, distinct plain ten-space `with` entries (other than `uses`) while inside `with:`, empty or single-line `VALUE`
+    scalars (with optional ` #...`) after `:`, and `COMMENT` lines at any indentation without closing `with:`."""
+    step_keys: set[str] = set()
+    with_keys: set[str] = set()
+    in_with = False
+    for index, (number, line) in enumerate(trim_trailing_empty(step)):  # bound: MAX_LINES lines
+        if COMMENT.match(line):
+            continue
+        if index == 0:
+            if not record_unique(step_keys, STEP_OPEN.fullmatch(line)):
+                return number
+        elif WITH_HEADER.fullmatch(line) is not None:
+            if "with" in step_keys:
+                return number
+            step_keys.add("with")
+            in_with = True
+        elif record_unique(step_keys, STEP_KEY.fullmatch(line)):
+            in_with = False
+        elif not (in_with and record_unique(with_keys, WITH_ENTRY.fullmatch(line))):
+            return number
+    return None
+
+
+def stray_checkout_faults(lines: list[str], steps: list[list[tuple[int, str]]], name: str) -> list[str]:
+    """Return one fault per non-comment line naming `actions/checkout` outside a returned step's `uses:` line."""
+    step_uses = {
+        number
+        for step in steps  # bound: MAX_LINES steps
+        for number, line in step  # bound: MAX_LINES lines
+        if is_checkout_uses_line(line)
+    }
+    return [
+        f"{name}:{number}: {CHECKOUT_ACTION} outside a step uses: line; "
+        "place checkout steps under `    steps:` with `      - ` items"
+        for number, line in enumerate(lines, start=1)  # bound: MAX_LINES lines
+        if not COMMENT.match(line) and CHECKOUT_ACTION in line and number not in step_uses
+    ]
+
+
+def starts_on_pull_request_target(lines: list[str], name: str) -> bool:
+    """Return whether the top-level `on:` mapping of lines declares a `pull_request_target` trigger."""
+    block, _ = on_lines(lines, name)
+    for _number, line in block:  # bound: MAX_LINES lines
+        match = TRIGGER.fullmatch(line)
+        if match is not None and match["key"] == "pull_request_target":
+            return True
+    return False
+
+
+def target_checkout_faults(text: str, name: str) -> list[str]:
+    """Return allow-list, stray-reference and missing-opt-in checkout faults for a `pull_request_target` workflow.
+
+    Texts above `MAX_LINES` return the line-bound fault, and workflows without `pull_request_target` under top-level
+    `on:` return `[]`. Each `actions/checkout` step from `numbered_steps(..., all_jobs=True)` must satisfy
+    `unreadable_checkout_line` (else one fault names the workflow, first unreadable line number and `step_label`), each
+    readable step setting `repository` or `ref` in `with_lines` must hold exact `UNSAFE_CHECKOUT_LINE`, and
+    `stray_checkout_faults` faults non-comment `actions/checkout` lines outside returned step `uses:` lines."""
+    lines = text.splitlines()
+    if len(lines) > MAX_LINES:
+        return [f"{name}: {len(lines)} lines, more than the bound of {MAX_LINES}"]
+    if not starts_on_pull_request_target(lines, name):
+        return []
+    numbered = numbered_steps(lines, all_jobs=True)
+    faults: list[str] = []
+    for index, pair_step in enumerate(numbered):  # bound: MAX_LINES steps
+        step = "\n".join(line for _number, line in pair_step)  # bound: MAX_LINES lines
+        if not is_checkout_step(step):
+            continue
+        bad_line = unreadable_checkout_line(pair_step)
+        if bad_line is not None:
+            faults.append(
+                f"{name}:{bad_line}: {step_label(step, index)}: reader cannot read checkout inputs; "
+                "write with: as a block of plain keys"
+            )
+            continue
+        entries = with_lines(step)
+        if not is_default_checkout(entries) and UNSAFE_CHECKOUT_LINE not in entries:
+            faults.append(
+                f"{name}: {step_label(step, index)} sets repository or ref without {UNSAFE_CHECKOUT_KEY}: true; "
+                "actions/checkout refuses a fork pull request head under pull_request_target without that flag"
+            )
+    faults.extend(stray_checkout_faults(lines, numbered, name))
+    return faults
 
 
 TYPES = "    types: [opened, synchronize, reopened, ready_for_review, edited]"
@@ -313,35 +555,43 @@ class RequiredTriggerTest(unittest.TestCase):
         self.assertEqual(trigger_faults(plain, ["main", "lts-*"], "ok.yml"), [])
 
     def test_concurrency_groups_name_pull_request_and_head(self) -> None:
-        """Each workflow holding a required check groups its runs by pull request number and head commit."""
+        """Each required-check workflow's group references pull request number, draft state and head commit."""
         _, contexts = ruleset_targets(json.loads(RULESET.read_text(encoding="utf-8")))
         faults: list[str] = []
-        for path in workflow_files():
+        workflows = workflow_files()
+        # Discovery supplies len(workflows) workflow paths, each checked against len(contexts) required contexts.
+        for path in workflows:
             text = path.read_text(encoding="utf-8")
             if any(holds_check(text, context) for context in contexts):
                 faults.extend(group_faults(text, path.name))
         self.assertEqual(faults, [])
 
     def test_concurrency_group_shapes(self) -> None:
-        """A folded or one-line group naming both keys passes; a head-only group or no group is a fault."""
-        both = ("concurrency:\n  # one group per pull request and head\n  group: >-\n"
-                "    ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{\n"
-                "    github.event.pull_request.head.sha || github.run_id }}\n  cancel-in-progress: true\n")
-        self.assertEqual(group_faults(GOOD + both, "ok.yml"), [])
+        """Folded and inline groups pass with all three keys, and missing keys or groups are faults."""
+        folded = ("concurrency:\n  group: >-\n"
+                  "    ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{\n"
+                  "    github.event.pull_request.draft }}-${{ github.event.pull_request.head.sha || github.run_id }}\n"
+                  "  cancel-in-progress: true\n")
+        self.assertEqual(group_faults(GOOD + folded, "ok.yml"), [])
+        draft = "${{ github.event.pull_request.draft }}-"
         inline = ("concurrency:\n  group: ${{ github.event.pull_request.number }}-"
-                  "${{ github.event.pull_request.head.sha }}\n")
+                  + draft + "${{ github.event.pull_request.head.sha }}\n")
         self.assertEqual(group_faults(GOOD + inline, "ok.yml"), [])
         head = ("concurrency:\n  group: >-\n    ${{ github.workflow }}-${{ github.event.pull_request.head.sha ||\n"
                 "    github.run_id }}\n")
         self.assertEqual(group_faults(GOOD + head, "bad.yml"),
-                         ["bad.yml: concurrency group misses github.event.pull_request.number"])
+                         ["bad.yml: concurrency group misses github.event.pull_request.number",
+                          "bad.yml: concurrency group misses github.event.pull_request.draft"])
         self.assertEqual(len(group_faults(GOOD, "bad.yml")), 1)
+        self.assertEqual(group_faults(GOOD + inline.replace(draft, ""), "bad.yml"),
+                         ["bad.yml: concurrency group misses github.event.pull_request.draft"])
 
     def test_group_keys_must_sit_in_expressions(self) -> None:
         """A key named as literal text, in a string literal or as part of a longer name is a fault; an expression
         reference passes."""
         number = "bad.yml: concurrency group misses github.event.pull_request.number"
         sha = "bad.yml: concurrency group misses github.event.pull_request.head.sha"
+        prefix = GOOD + "concurrency:\n  group: ${{ github.event.pull_request.draft }}-"
         cases = (("github.event.pull_request.number-github.event.pull_request.head.sha", [number, sha]),
                  ("${{ 'github.event.pull_request.number' }}-${{ 'github.event.pull_request.head.sha' }}",
                   [number, sha]),
@@ -351,15 +601,17 @@ class RequiredTriggerTest(unittest.TestCase):
                  ("${{ github.event.pull_request.numbers }}-${{ github.event.pull_request.head.sha }}", [number]),
                  ("${{ github.workflow }}-${{ format('{0}-{1}', github.event.pull_request.number, "
                   "github.event.pull_request.head.sha) }}", []))
+        # The fixture contains len(cases) group expressions.
         for group, want in cases:
             with self.subTest(group=group):
-                self.assertEqual(group_faults(f"{GOOD}concurrency:\n  group: {group}\n", "bad.yml"), want)
+                self.assertEqual(group_faults(prefix + group + "\n", "bad.yml"), want)
 
     def test_double_quoted_strings_in_group_expressions_are_refused(self) -> None:
         """GitHub throws an error on a double-quoted string inside an expression, so the group check faults it and
         counts no key inside it; a double quote inside a single-quoted literal or outside the expression passes."""
         quoted = "bad.yml: concurrency group expression holds a double-quoted string, which GitHub refuses"
         number = "bad.yml: concurrency group misses github.event.pull_request.number"
+        draft = "${{ github.event.pull_request.draft }}-"
         cases = (('${{ "github.event.pull_request.number" }}-${{ github.event.pull_request.head.sha }}',
                   [quoted, number]),
                  ('${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}-${{ "x" }}',
@@ -367,9 +619,11 @@ class RequiredTriggerTest(unittest.TestCase):
                  ("${{ format('\"{0}\"-{1}', github.event.pull_request.number, "
                   "github.event.pull_request.head.sha) }}", []),
                  ('"${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}"', []))
+        # The fixture contains len(cases) placements of double quotes.
         for group, want in cases:
             with self.subTest(group=group):
-                self.assertEqual(group_faults(f"{GOOD}concurrency:\n  group: {group}\n", "bad.yml"), want)
+                value = '"' + draft + group[1:] if group.startswith('"') else draft + group
+                self.assertEqual(group_faults(f"{GOOD}concurrency:\n  group: {value}\n", "bad.yml"), want)
 
     def test_filters_at_other_depths_are_refused(self) -> None:
         """A pull_request filter indented by other than four spaces is a fault, not a line the reader skips."""
@@ -388,6 +642,73 @@ class RequiredTriggerTest(unittest.TestCase):
                      "jobs:\n  a:\n"):
             with self.subTest(text=text):
                 self.assertTrue(trigger_faults(text, ["main"], "bad.yml"))
+
+    def test_target_workflow_reads_pull_request_target_like_pull_request(self) -> None:
+        """In secrets.yml both triggers, or pull_request_target alone with its type list, pass."""
+        both = f"'on':\n  pull_request:\n{TYPES}\n  pull_request_target:\n{TYPES}\n  push:\n"
+        only = f"'on':\n  pull_request_target:\n{TYPES}\n  push:\n"
+        self.assertEqual(trigger_faults(both, ["main", "lts-*"], "secrets.yml"), [])
+        self.assertEqual(trigger_faults(only, ["main", "lts-*"], "secrets.yml"), [])
+        branched = only.replace(TYPES, f"    branches: ['main', 'lts-*']\n{TYPES}")
+        self.assertEqual(trigger_faults(branched, ["main", "lts-*"], "secrets.yml"), [])
+
+    def test_target_workflow_needs_a_type_list_per_event(self) -> None:
+        """A pull_request_target without types, or either event of a pair without its own list, is a fault."""
+        bare = "'on':\n  pull_request_target:\n"
+        self.assertEqual(trigger_faults(bare, ["main"], "secrets.yml"), [f"secrets.yml: {UNTYPED_TARGET}"])
+        typed_request = f"'on':\n  pull_request:\n{TYPES}\n  pull_request_target:\n"
+        self.assertEqual(trigger_faults(typed_request, ["main"], "secrets.yml"), [f"secrets.yml: {UNTYPED_TARGET}"])
+        typed_target = f"'on':\n  pull_request:\n  pull_request_target:\n{TYPES}\n"
+        self.assertEqual(trigger_faults(typed_target, ["main"], "secrets.yml"), [f"secrets.yml: {UNTYPED}"])
+        neither = "'on':\n  pull_request:\n  pull_request_target:\n"
+        self.assertEqual(trigger_faults(neither, ["main"], "secrets.yml"),
+                         [f"secrets.yml: {UNTYPED}", f"secrets.yml: {UNTYPED_TARGET}"])
+
+    def test_target_workflow_filters_name_pull_request_target(self) -> None:
+        """Path, negated, one-line and short-type filters under pull_request_target give faults naming it."""
+        base = f"'on':\n  pull_request_target:\n{TYPES}\n"
+        cases = (
+            (TYPES, "    paths: ['tools/**']",
+             "secrets.yml:3: pull_request_target filter paths may skip pull requests to ruleset branches"),
+            (TYPES, "    branches: ['main', '!lts-old']",
+             "secrets.yml:3: a negated pattern in pull_request_target branches may skip pull requests"),
+            (TYPES, "    types:",
+             "secrets.yml:3: write the pull_request_target types list on one line as [...] of plain or quoted names"),
+            (TYPES, "    types: [opened]",
+             "secrets.yml:3: pull_request_target types miss synchronize, reopened, ready_for_review, edited"),
+            (TYPES, f"  {TYPES}",
+             "secrets.yml:3: unsupported pull_request_target layout; indent each filter by four spaces"),
+        )
+        for old, line, want in cases:
+            with self.subTest(line=line):
+                faults = trigger_faults(base.replace(old, line), ["main", "lts-*"], "secrets.yml")
+                self.assertEqual(faults[0], want)
+        inline = "'on':\n  pull_request_target: {branches: [main]}\n"
+        self.assertEqual(trigger_faults(inline, ["main"], "secrets.yml")[0],
+                         "secrets.yml:2: inline pull_request_target value; write its filters as a mapping")
+
+    def test_other_workflows_refuse_pull_request_target(self) -> None:
+        """Outside TARGET_WORKFLOWS pull_request_target keeps the existing fault, with or without pull_request."""
+        self.assertEqual(TARGET_WORKFLOWS, frozenset({"secrets.yml"}))
+        refused = "other.yml:4: pull_request_target is not pull_request; required checks need pull_request"
+        only = f"'on':\n  pull_request_target:\n{TYPES}\n"
+        self.assertEqual(trigger_faults(only, ["main"], "other.yml"),
+                         ["other.yml:2: pull_request_target is not pull_request; required checks need pull_request",
+                          "other.yml: no pull_request trigger"])
+        both = f"'on':\n  pull_request:\n{TYPES}\n  pull_request_target:\n"
+        self.assertEqual(trigger_faults(both, ["main"], "other.yml"), [refused])
+        self.assertEqual(trigger_faults(both, ["main"], "secrets.yml"), [f"secrets.yml: {UNTYPED_TARGET}"])
+
+    def test_group_keys_parameter_adds_required_names(self) -> None:
+        """group_faults checks the extra keys it is given and keeps GROUP_KEYS as the default."""
+        group = ("concurrency:\n  group: ${{ github.event.pull_request.number }}-"
+                 "${{ github.event.pull_request.draft }}-${{ github.event.pull_request.head.sha }}\n")
+        extra = GROUP_KEYS + ("github.event_name",)
+        self.assertEqual(group_faults(GOOD + group, "ok.yml"), [])
+        self.assertEqual(group_faults(GOOD + group, "bad.yml", extra),
+                         ["bad.yml: concurrency group misses github.event_name"])
+        named = group.replace("group: ", "group: ${{ github.event_name }}-")
+        self.assertEqual(group_faults(GOOD + named, "ok.yml", extra), [])
 
     def test_job_names_with_expressions_match_their_checks(self) -> None:
         """An expression in a job name stands for any non-empty text; a plain name and a job id match exactly."""
@@ -435,6 +756,196 @@ class RequiredTriggerTest(unittest.TestCase):
         self.assertTrue(holds_check(workflow, "CI"))
         self.assertFalse(holds_check(workflow, "CI (linux)\n"))
         self.assertTrue(holds_check(workflow, "CI (linux)"))
+
+    def test_pull_request_target_workflows_opt_in_non_default_checkouts(self) -> None:
+        """Every repository workflow passes target_checkout_faults, and secrets.yml exercises pull_request_target."""
+        target_names: list[str] = []
+        faults: list[str] = []
+        for path in workflow_files():  # bound: MAX_FILES workflows
+            text = path.read_text(encoding="utf-8")
+            if starts_on_pull_request_target(text.splitlines(), path.name):
+                target_names.append(path.name)
+            faults.extend(target_checkout_faults(text, path.name))
+        self.assertEqual(target_names, ["secrets.yml"])
+        self.assertEqual(faults, [])
+
+    def test_secrets_workflow_requires_unsafe_flag_on_data_checkout(self) -> None:
+        """Real secrets.yml gives no fault; removing the flag line or setting it false gives the exact step fault."""
+        base = SECRETS_WORKFLOW.read_text(encoding="utf-8")
+        self.assertEqual(target_checkout_faults(base, "secrets.yml"), [])
+        expected = [
+            "secrets.yml: steps[2] (Check out the scanned commit as data) sets repository or ref without "
+            "allow-unsafe-pr-checkout: true; actions/checkout refuses a fork pull request head under "
+            "pull_request_target without that flag"
+        ]
+        without_flag = base.replace(UNSAFE_CHECKOUT_LINE + "\n", "", 1)
+        self.assertNotEqual(without_flag, base)
+        self.assertEqual(target_checkout_faults(without_flag, "secrets.yml"), expected)
+        false_flag = base.replace(UNSAFE_CHECKOUT_LINE, f"          {UNSAFE_CHECKOUT_KEY}: false", 1)
+        self.assertNotEqual(false_flag, base)
+        self.assertEqual(target_checkout_faults(false_flag, "secrets.yml"), expected)
+
+    def test_target_checkout_faults_cover_ref_repository_default_and_events(self) -> None:
+        """Planted workflows check ref-only, repository-only, default self-checkouts and non-target triggers."""
+        uses_line = f"        uses: actions/checkout@{PIN}  # v7.0.1\n"
+        prt_head = f"'on':\n  pull_request_target:\n{TYPES}\njobs:\n  scan:\n    steps:\n"
+        tail = (
+            " sets repository or ref without allow-unsafe-pr-checkout: true; "
+            "actions/checkout refuses a fork pull request head under pull_request_target without that flag"
+        )
+        ref_only = (
+            prt_head + "      - name: Head ref\n" + uses_line + "        with:\n          ref: refs/pull/1/head\n"
+        )
+        repo_only = (
+            prt_head
+            + f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
+            + "        with:\n          repository: o/r\n"
+        )
+        opted_in = ref_only + UNSAFE_CHECKOUT_LINE + "\n"
+        default_with = prt_head + "      - name: Self\n" + uses_line + "        with:\n          fetch-depth: 1\n"
+        default_bare = prt_head + f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
+        non_target = (
+            GOOD + "  scan:\n    steps:\n      - name: Head ref\n" + uses_line + "        with:\n          ref: main\n"
+        )
+        self.assertEqual(target_checkout_faults(ref_only, "prt.yml"), ["prt.yml: steps[0] (Head ref)" + tail])
+        self.assertEqual(target_checkout_faults(repo_only, "prt.yml"), ["prt.yml: steps[0]" + tail])
+        self.assertEqual(target_checkout_faults(opted_in, "prt.yml"), [])
+        self.assertEqual(target_checkout_faults(default_with, "prt.yml"), [])
+        self.assertEqual(target_checkout_faults(default_bare, "prt.yml"), [])
+        self.assertEqual(target_checkout_faults(non_target, "pr.yml"), [])
+        over_bound = "\n" * (MAX_LINES + 1)
+        self.assertEqual(
+            target_checkout_faults(over_bound, "big.yml"),
+            [f"big.yml: {MAX_LINES + 1} lines, more than the bound of {MAX_LINES}"],
+        )
+
+    def _prt_checkout(self, step_body: str, preamble: str = "") -> str:
+        """Build a six-line `pull_request_target` workflow header (plus optional preamble) and `step_body`."""
+        return f"'on':\n  pull_request_target:\n{TYPES}\n{preamble}jobs:\n  scan:\n    steps:\n{step_body}"
+
+    @staticmethod
+    def _unreadable(line: int, label: str = "steps[0] (Head)") -> str:
+        """Build the exact unreadable-step fault string for `prt.yml` at `line` and `label`."""
+        return f"prt.yml:{line}: {label}: reader cannot read checkout inputs; write with: as a block of plain keys"
+
+    def test_target_checkout_refuses_non_plain_keys_indentation_inline_and_merges(self) -> None:
+        """Quoted, tagged, more-indented, inline, anchored and `<<` merge checkout shapes give exact line faults."""
+        uses = f"        uses: actions/checkout@{PIN}  # v7.0.1\n"
+        cases = (
+            ("quoted_ref", f'      - name: Head\n{uses}        with:\n          "ref": x\n', "", 10),
+            ("quoted_repository", f"      - name: Head\n{uses}        with:\n          'repository': o/r\n", "", 10),
+            ("twelve_space_ref", f"      - name: Head\n{uses}        with:\n            ref: x\n", "", 10),
+            ("inline_with", f"      - name: Head\n{uses}        with: {{ref: x}}\n", "", 9),
+            ("with_anchor", f"      - name: Head\n{uses}        with: &w\n          ref: x\n", "", 9),
+            ("with_merge", f"      - name: Head\n{uses}        with:\n          <<: *w\n", "x-w: &w\n  ref: x\n", 12),
+            (
+                "with_merge_override",
+                f"      - name: Head\n{uses}        with:\n          <<: *w\n{UNSAFE_CHECKOUT_LINE}\n",
+                "x-w: &w\n  ref: x\n",
+                12,
+            ),
+            (
+                "step_merge",
+                f"      - name: Head\n        <<: *s\n{uses}",
+                "x-s: &s\n  with:\n    ref: x\n",
+                11,
+            ),
+            ("tagged_ref", f"      - name: Head\n{uses}        with:\n          !!str ref: x\n", "", 10),
+        )
+        for label, step_body, preamble, line in cases:  # bound: nine planted unreadable checkout cases
+            with self.subTest(case=label):
+                workflow = self._prt_checkout(step_body, preamble)
+                self.assertEqual(target_checkout_faults(workflow, "prt.yml"), [self._unreadable(line)])
+
+    def test_target_checkout_comments_keep_with_open_and_empty_with_passes(self) -> None:
+        """Comments inside `with:` keep later `ref:` entries visible; comment-only `with:`, plain opt-in and
+        `fetch-depth: 1` pass."""
+        uses = f"        uses: actions/checkout@{PIN}  # v7.0.1\n"
+        missing_flag = [
+            "prt.yml: steps[0] (Head) sets repository or ref without allow-unsafe-pr-checkout: true; "
+            "actions/checkout refuses a fork pull request head under pull_request_target without that flag"
+        ]
+        comments = ("        # eight-space comment", "          # ten-space comment", "# column-zero comment")
+        for comment in comments:  # bound: three comment depths
+            with self.subTest(comment=comment):
+                planted = self._prt_checkout(
+                    f"      - name: Head\n{uses}        with:  # header note\n{comment}\n          ref: main\n"
+                )
+                self.assertEqual(target_checkout_faults(planted, "prt.yml"), missing_flag)
+        plain_opted_in = self._prt_checkout(
+            f"      - name: Head\n        if: true\n{uses}        with:  # inputs\n"
+            "          repository: o/r\n          # keep with open\n          ref: refs/pull/1/head\n"
+            f"          fetch-depth: 0\n{UNSAFE_CHECKOUT_LINE}\n\n"
+        )
+        comments_only_with = self._prt_checkout(
+            f"      - name: Self\n{uses}        with:\n          # no entries\n        # still comment\n"
+        )
+        default_depth = self._prt_checkout(f"      - name: Self\n{uses}        with:\n          fetch-depth: 1\n")
+        self.assertEqual(target_checkout_faults(SECRETS_WORKFLOW.read_text(encoding="utf-8"), "secrets.yml"), [])
+        self.assertEqual(target_checkout_faults(plain_opted_in, "prt.yml"), [])
+        self.assertEqual(target_checkout_faults(comments_only_with, "prt.yml"), [])
+        self.assertEqual(with_lines(f"      - name: Self\n{uses}        with:\n          # c\n"), [])
+        self.assertEqual(target_checkout_faults(default_depth, "prt.yml"), [])
+
+    def test_target_checkout_refuses_nested_non_with_duplicates_and_unclosed_values(self) -> None:
+        """Nested lines outside `with:`, blank lines inside a step, duplicate keys and multi-line values fault once at
+        the first bad line."""
+        uses = f"        uses: actions/checkout@{PIN}  # v7.0.1\n"
+        cases = (
+            ("nested_under_env", f"      - name: Head\n{uses}        env:\n          A: 1\n          B: 2\n", 10),
+            (
+                "ten_space_after_step_key_closes_with",
+                f"      - name: Head\n{uses}        with:\n          fetch-depth: 1\n"
+                "        if: true\n          ref: x\n",
+                12,
+            ),
+            ("opening_with_key", f"      - with:\n          ref: x\n{uses}", 7),
+            ("duplicate_with_header", f"      - name: Head\n{uses}        with:\n        with:\n", 10),
+            (
+                "duplicate_unsafe_flag",
+                f"      - name: Head\n{uses}        with:\n          ref: x\n"
+                f"{UNSAFE_CHECKOUT_LINE}\n          {UNSAFE_CHECKOUT_KEY}: false\n",
+                12,
+            ),
+            (
+                "unclosed_quote_in_with",
+                f'      - name: Head\n{uses}        with:\n          ref: x\n          path: "scan\n'
+                f'{UNSAFE_CHECKOUT_LINE}\n          end: x"\n',
+                11,
+            ),
+            ("blank_inside_with", f"      - name: Head\n{uses}        with:\n\n          ref: x\n", 10),
+            (
+                "key_anchor_and_alias",
+                f"      - name: Head\n{uses}        with:\n          &k ref: x\n          *k: y\n",
+                10,
+            ),
+            ("uses_nested_in_with", f"      - name: Head\n        with:\n  {uses}", 9),
+        )
+        for label, step_body, line in cases:  # bound: nine step-shape edge cases
+            with self.subTest(case=label):
+                expected_label = "steps[0]" if label == "opening_with_key" else "steps[0] (Head)"
+                self.assertEqual(
+                    target_checkout_faults(self._prt_checkout(step_body), "prt.yml"),
+                    [self._unreadable(line, expected_label)],
+                )
+
+    def test_target_checkout_refuses_checkout_references_outside_returned_step_uses(self) -> None:
+        """Non-comment `actions/checkout` lines outside `workflow_steps(all_jobs=True)` `uses:` lines fault once per
+        line; comments pass."""
+        stray_tail = (
+            "actions/checkout outside a step uses: line; place checkout steps under `    steps:` with `      - ` items"
+        )
+        four_space = self._prt_checkout(f"    - uses: actions/checkout@{PIN}  # v7.0.1\n      with:\n        ref: x\n")
+        commented_steps = (
+            f"'on':\n  pull_request_target:\n{TYPES}\njobs:\n  scan:\n    steps:  # hidden\n"
+            f"      - uses: actions/checkout@{PIN}  # v7.0.1\n        with:\n          ref: x\n"
+        )
+        flow_step = self._prt_checkout(f"      - {{uses: actions/checkout@{PIN}, with: {{ref: x}}}}\n")
+        comment_only = self._prt_checkout(f"      # uses: actions/checkout@{PIN}  # v7.0.1\n      - run: echo ok\n")
+        self.assertEqual(target_checkout_faults(four_space, "prt.yml"), [f"prt.yml:7: {stray_tail}"])
+        self.assertEqual(target_checkout_faults(commented_steps, "prt.yml"), [f"prt.yml:7: {stray_tail}"])
+        self.assertEqual(target_checkout_faults(flow_step, "prt.yml"), [f"prt.yml:7: {stray_tail}"])
+        self.assertEqual(target_checkout_faults(comment_only, "prt.yml"), [])
 
 
 if __name__ == "__main__":
