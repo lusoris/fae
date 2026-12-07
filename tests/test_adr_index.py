@@ -7,19 +7,22 @@ NNNN-slug.md (four digits, then a lowercase slug). Sub folders such as docs/adr/
 hold attachments and are skipped; README.md is the index. check_index compares the
 index text with a mapping of record file name to record text and returns a list of
 problem strings, empty when they agree. It reports a record without an index row, an
-index row without a record, duplicate row numbers, rows out of ascending order and a
-row status outside Proposed, Accepted, Deprecated and Superseded. For every record
-other than 0000-template.md it also compares the row number (against the four digits
-of the file name), the date (first YYYY-MM-DD on the "- **Date**:" line), the title
-(H1 text after "ADR-NNNN: ") and the status (text after "- **Status**: ") with the
-row, and refuses a record status outside the same four values. For 0000-template.md
-only the row number is compared, because its title, date and status are placeholders.
+index row without a record, a record linked by more than one row, duplicate row
+numbers, rows out of ascending order and a row status outside Proposed, Accepted,
+Deprecated and Superseded. For every record other than 0000-template.md it also
+compares the row number (against the four digits of the file name), the date (first
+YYYY-MM-DD on the "- **Date**:" line), the title (H1 text after "ADR-NNNN: ") and the
+status (text after "- **Status**: ") with the first row that links the record, and
+refuses a record status outside the same four values. For 0000-template.md only the
+row number is compared, because its title, date and status are placeholders.
 The index is read by allow-list: the exact header line, the exact separator line and
 the row form "| [NNNN](NNNN-slug.md) | YYYY-MM-DD | title | Status |"; any other line
 that starts with "|" is refused as an unknown row form. read_adr_dir reads the live
-folder, refusing symlinks, files above MAX_FILE_BYTES, more than MAX_ENTRIES entries
-and more than MAX_RECORDS records. The tests cover the live folder plus in-memory
-positive, negative and boundary cases.
+folder: a record-named symlink (to a file or to a folder) is kept as a record so that
+read_bounded refuses it, and only a real folder with a record name is skipped; it also
+refuses files above MAX_FILE_BYTES, more than MAX_ENTRIES entries and more than
+MAX_RECORDS records. The tests cover the live folder plus in-memory positive, negative
+and boundary cases.
 """
 from __future__ import annotations
 
@@ -160,7 +163,9 @@ def check_index(index_text: str, records: Mapping[str, str]) -> list[str]:
     """Return problem strings where the index text and the records (file name -> text) disagree.
 
     Empty list = they agree. More than MAX_RECORDS records is itself a problem and stops the
-    per-record checks. See the module docstring for the full list of checks.
+    per-record checks. A record linked by more than one row is a problem naming the file,
+    the row count and the row lines; the per-record comparisons then use the first such
+    row. See the module docstring for the full list of checks.
     """
     rows, problems = parse_index(index_text)
     problems.extend(check_rows_alone(rows))
@@ -176,6 +181,9 @@ def check_index(index_text: str, records: Mapping[str, str]) -> list[str]:
         if not matches:
             problems.append(f"{name}: no index row")
             continue
+        if len(matches) > 1:
+            lines = ", ".join(str(m.line) for m in matches)
+            problems.append(f"{name}: linked by {len(matches)} index rows (lines {lines}), expected one")
         row = matches[0]
         if row.number != name[:4]:
             problems.append(f"{name}: index number {row.number!r} differs from file number {name[:4]!r}")
@@ -207,15 +215,20 @@ def read_bounded(path: pathlib.Path) -> str:
 def read_adr_dir(folder: pathlib.Path) -> tuple[str, dict[str, str]]:
     """Return (index text, {record file name: text}) read from folder.
 
-    Only top-level entries whose name fullmatches RECORD_NAME and that are not directories
-    are records; every other entry, including sub folders, is skipped. Raises ValueError
-    for more than MAX_ENTRIES entries, more than MAX_RECORDS records, or a symlink or
-    oversized file (via read_bounded), and OSError when the folder or a file cannot be read.
+    Only top-level entries whose name fullmatches RECORD_NAME and that are not real
+    directories are records. A symlink with a record name is a record whatever it points
+    to (read_bounded then refuses it); every other entry, including real sub folders, is
+    skipped. Raises ValueError for more than MAX_ENTRIES entries, more than MAX_RECORDS
+    records, or a symlink or oversized file (via read_bounded), and OSError when the folder
+    or a file cannot be read.
     """
     entries = list(islice(folder.iterdir(), MAX_ENTRIES + 1))
     if len(entries) > MAX_ENTRIES:
         raise ValueError(f"{folder.name}: more than {MAX_ENTRIES} entries")
-    names = sorted(e.name for e in entries if RECORD_NAME.fullmatch(e.name) is not None and not e.is_dir())
+    names = sorted(
+        e.name for e in entries
+        if RECORD_NAME.fullmatch(e.name) is not None and (e.is_symlink() or not e.is_dir())
+    )
     if len(names) > MAX_RECORDS:
         raise ValueError(f"{folder.name}: more than {MAX_RECORDS} records")
     records = {name: read_bounded(folder / name) for name in names}
@@ -336,6 +349,22 @@ class Negative(unittest.TestCase):
             link.symlink_to(target)
             with self.assertRaises(ValueError):
                 read_bounded(link)
+
+    def test_two_rows_for_one_record(self) -> None:
+        """Two index rows linking one record produce a problem naming the file and the row count."""
+        dup = "| [0002](0001-a.md) | 2026-01-03 | Beta | Accepted |"
+        problems = check_index(make_index(GOOD_ROW, dup), GOOD_RECORDS)
+        self.assertTrue(any("0001-a.md" in p and "2 index rows" in p for p in problems), problems)
+
+    def test_record_named_symlink_to_directory_refused(self) -> None:
+        """read_adr_dir refuses a record-named symlink that points to a directory."""
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = pathlib.Path(tmp)
+            (folder / INDEX_NAME).write_text("x", encoding="utf-8")
+            (folder / "sub").mkdir()
+            (folder / "0002-linked.md").symlink_to(folder / "sub", target_is_directory=True)
+            with self.assertRaises(ValueError):
+                read_adr_dir(folder)
 
 
 class Boundary(unittest.TestCase):
