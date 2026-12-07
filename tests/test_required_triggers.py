@@ -52,8 +52,9 @@ start, `: ` mapping separator or trailing `:`), ends the item list at EOF, a doc
 `status_contexts:` key is absent or outer keys are non-block), and raises `ValueError` naming the line on duplicate
 path keys, other `status_contexts` headers, blank lines before further `status_contexts` lines or any other line under
 `status_contexts:`. `target_check_faults` returns the line-bound fault above `MAX_LINES`, `[]` outside
-`TARGET_WORKFLOWS`, a missing-name fault when `jobs:` declares no four-space `name:`, the unexpandable-expression fault
-when a job `name:` contains `${{`, and exact faults when a plain job `name:` is missing from
+`TARGET_WORKFLOWS`, a missing-name fault when `jobs:` declares no four-space `name:`, otherwise one fault per job
+without its own `name:` (found by `unnamed_jobs`, since that check would carry the job id), the unexpandable-expression
+fault when a job `name:` contains `${{`, and exact faults when a plain job `name:` is missing from
 `.github/rulesets/main.json` or `.standards.yaml` `overrides.branch_protection.status_contexts` (ruleset fault first).
 """
 
@@ -164,6 +165,30 @@ def job_names(lines: list[str], *, include_ids: bool = True) -> list[str]:
         elif named is not None:
             names.append(named["name"])
     return names
+
+
+def unnamed_jobs(lines: list[str]) -> list[str]:
+    """Return, in file order, the ids of jobs under top-level `jobs:` that set no four-space `name:`.
+
+    Raises ValueError when `lines` exceeds `MAX_LINES`."""
+    if len(lines) > MAX_LINES:
+        raise ValueError(f"workflow line count {len(lines)} exceeds {MAX_LINES}")
+    named: dict[str, bool] = {}
+    current = None
+    inside = False
+    for line in lines:  # bound: MAX_LINES lines
+        top = TOP_KEY.fullmatch(line)
+        if top is not None:
+            inside = top["key"] == "jobs"
+            current = None
+            continue
+        job = JOB_ID.fullmatch(line) if inside else None
+        if job is not None:
+            current = job["id"]
+            named.setdefault(current, False)
+        elif current is not None and JOB_NAME.fullmatch(line) is not None:
+            named[current] = True
+    return [job_id for job_id, has_name in named.items() if not has_name]
 
 
 def holds_check(text: str, context: str) -> bool:
@@ -608,10 +633,10 @@ def target_check_faults(
     """Return missing-ruleset, undeclared and expression-name faults for a `TARGET_WORKFLOWS` workflow.
 
     Texts above `MAX_LINES` return the line-bound fault, workflows outside `TARGET_WORKFLOWS` return `[]`, and a
-    target workflow with no four-space job `name:` under `jobs:` returns a missing-name fault. Each job `name:`
-    containing `${{` faults as unexpandable; every other job `name:` must appear in `contexts`
-    (`.github/rulesets/main.json`) and in `declared` (`.standards.yaml`
-    `overrides.branch_protection.status_contexts`), ruleset fault first."""
+    target workflow with no four-space job `name:` under `jobs:` returns a missing-name fault. Otherwise each job
+    without its own `name:` faults first, since its check would carry the job id; each job `name:` containing `${{`
+    faults as unexpandable; every other job `name:` must appear in `contexts` (`.github/rulesets/main.json`) and in
+    `declared` (`.standards.yaml` `overrides.branch_protection.status_contexts`), ruleset fault first."""
     lines = workflow_text.splitlines()
     if len(lines) > MAX_LINES:
         return [f"{name}: {len(lines)} lines, more than the bound of {MAX_LINES}"]
@@ -620,7 +645,10 @@ def target_check_faults(
     checks = job_names(lines, include_ids=False)
     if not checks:
         return [f"{name}: no job name: under jobs:"]
-    faults: list[str] = []
+    faults = [
+        f'{name}: job "{job_id}" has no name:; its required check would be the job id'
+        for job_id in unnamed_jobs(lines)
+    ]
     for check in checks:  # bound: MAX_LINES job names
         if "${{" in check:
             faults.append(f'{name}: job name "{check}" contains ${{{{; expression check names cannot be declared')
@@ -1317,6 +1345,25 @@ class RequiredTriggerTest(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             job_names([""] * (MAX_LINES + 1))
+
+    def test_target_check_faults_unnamed_job_beside_named_job(self) -> None:
+        """A target job without `name:` faults even when another job is named and declared."""
+        named = "  secrets:\n    name: Secret scan\n    runs-on: ubuntu-26.04\n"
+        unnamed = "  extra:  # a second job\n    runs-on: ubuntu-26.04\n"
+        fault = 'secrets.yml: job "extra" has no name:; its required check would be the job id'
+        cases = (
+            ("unnamed job last", "jobs:\n" + named + unnamed, [fault]),
+            ("unnamed job first", "jobs:\n" + unnamed + named, [fault]),
+            ("every job named", "jobs:\n" + named + unnamed.replace("  # a second job\n", "\n    name: Extra\n"), [
+                'secrets.yml: required check "Extra" missing from .github/rulesets/main.json',
+                'secrets.yml: required check "Extra" not declared in '
+                ".standards.yaml overrides.branch_protection.status_contexts",
+            ]),
+        )
+        for label, workflow, want in cases:  # bound: three layouts
+            with self.subTest(label=label):
+                self.assertEqual(target_check_faults("secrets.yml", workflow, ["Secret scan"], ["Secret scan"]), want)
+        self.assertEqual(target_check_faults("ci.yml", "jobs:\n" + named + unnamed, [], []), [])
 
 
 if __name__ == "__main__":
