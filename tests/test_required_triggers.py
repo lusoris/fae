@@ -140,18 +140,16 @@ self-checkout with neither key needs no flag.
 Praetor derives required status checks from `pull_request` workflows only and appends
 `.standards.yaml` `overrides.branch_protection.status_contexts`, so deleting that entry and syncing drops a
 `TARGET_WORKFLOWS` check from `.github/rulesets/main.json` while policy and ruleset still agree.
-`declared_status_contexts` (raising `ValueError` above `MAX_LINES`) reads the allow-list path `overrides:` ->
-`  branch_protection:` -> `    status_contexts:` (only spaces or ` #...` after `:`), skips comment lines, collects
-six-space `- <name>` plain scalars (no quote, `#`, `[`, `{`, non-space whitespace, surrounding space, YAML indicator
-start, `: ` mapping separator or trailing `:`), ends the item list at EOF, a document marker (`---` or `...`) or a 0-,
-2- or 4-space mapping key (ignoring trailing `""` lines before that end, returning `[]` when an outer or
-`status_contexts:` key is absent or outer keys are non-block), and raises `ValueError` naming the line on duplicate
-path keys, other `status_contexts` headers, blank lines before further `status_contexts` lines or any other line under
-`status_contexts:`. `target_check_faults` returns the line-bound fault above `MAX_LINES`, `[]` outside
-`TARGET_WORKFLOWS`, a missing-name fault when `jobs:` declares no four-space `name:`, otherwise one fault per job
-without its own `name:` (found by `unnamed_jobs`, since that check would carry the job id), the unexpandable-expression
-fault when a job `name:` contains `${{`, and exact faults when a plain job `name:` is missing from
-`.github/rulesets/main.json` or `.standards.yaml` `overrides.branch_protection.status_contexts` (ruleset fault first).
+`declared_status_contexts` decodes `.standards.yaml` with `load_unique_yaml` (raising `ValueError` above
+`MAX_LINES` and, naming the line, on a YAML or duplicate-key fault) and returns the
+`overrides.branch_protection.status_contexts` sequence: a missing or non-mapping parent, a missing key or a null value
+return `[]`, and a scalar value or an item that is not a `CHECK_NAME` string (no `${{`, no whitespace but inner
+spaces) raises `ValueError` naming its line. `target_check_faults` returns the line-bound fault above `MAX_LINES`,
+`[]` outside `TARGET_WORKFLOWS`, the shared loader's fault for a text it refuses, a missing-name fault when no job in
+the decoded `jobs` mapping has a string `name`, otherwise one fault per job without one (found by `unnamed_jobs`,
+since that check would carry the job id), the unexpandable-expression fault when a job `name` contains `${{`, and
+exact faults when a plain job `name` is missing from `.github/rulesets/main.json` or `.standards.yaml`
+`overrides.branch_protection.status_contexts` (ruleset fault first).
 """
 
 from __future__ import annotations
@@ -218,9 +216,6 @@ ROOT_PATH = chr(0x24)
 MAX_MATRIX_JOBS = 256
 MAX_RENDERED_NAME_CHARS = 4096
 EXPRESSION = re.compile(r"\$[{]{2}.*?[}]{2}")
-TOP_KEY = re.compile(r"""(?P<key>'[^']*'|"[^"]*"|[A-Za-z_][A-Za-z0-9_-]*):(?P<rest>.*)""")
-JOB_LINE = re.compile(r"  (?P<id>[A-Za-z0-9_-]+):\s*(?:#.*)?")
-JOB_NAME = re.compile(r"    name:\s*(?P<name>.+?)\s*")
 GROUP = re.compile(r"  group:(?P<rest>.*)")
 LITERAL = re.compile(r"'(?:[^']|'')*'")
 DOUBLE_QUOTED = re.compile(r'"[^"]*"')
@@ -257,15 +252,8 @@ STEP_KEY = re.compile(rf"        (?P<key>(?!with:){KEY_PATTERN}):{REST_PATTERN}\
 WITH_HEADER = re.compile(r"        with:(?: +#.*| *)\Z")
 WITH_ENTRY = re.compile(rf"          (?P<key>(?!uses:){KEY_PATTERN}):{REST_PATTERN}\Z")
 STANDARDS_PATH = ("overrides", "branch_protection", "status_contexts")
-HEADER_TAIL = re.compile(r"(?: +#.*| *)\Z")
-DOC_MARKER = re.compile(r"(?:---|\.\.\.)(?: +#.*| *)\Z")
-COMMENT_LINE = re.compile(r"[ \t]*#.*\Z")
-STANDARDS_KEY = r"""'[^'\r\n]*'|"[^"\r\n]*"|[A-Za-z_][A-Za-z0-9_-]*"""
-MAPPING_KEY = re.compile(rf"(?P<indent>(?:  ){{0,2}})(?P<key>{STANDARDS_KEY}):(?P<rest>.*)\Z")
-PLAIN_HEAD = r"""(?:[^\s\-?:,\[\]{}#&*!|>'"%@`~]|[-?:](?=[^\s'"#\[{:]))"""
-PLAIN_MID = r"""(?:(?= |\S)[^'"#\[{:]|:(?=[^\s'"#\[{]))"""
-PLAIN_TAIL = r"""[^\s'"#\[{:]"""
-STATUS_ITEM = re.compile(rf"      - (?P<name>{PLAIN_HEAD}(?:{PLAIN_MID}*{PLAIN_TAIL})?)\Z")
+# A declared check name: no expression, no whitespace but inner spaces.
+CHECK_NAME = re.compile(r"(?!.*\$\{\{)\S(?: *\S)*\Z")
 
 
 def ruleset_targets(data: dict) -> tuple[list[str], list[str]]:
@@ -352,61 +340,54 @@ def _matrix_scalar(value: object) -> tuple[type, str | float]:
             return float, number
     raise ValueError("matrix values must be finite literal scalars")
 
-def line_name_pattern(name: str) -> re.Pattern[str]:
-    """Return a regex for a job name in which each ${{ ... }} expression stands for any text."""
-    parts = EXPRESSION.split(name.strip().strip("'\""))
-    return re.compile(".+".join(re.escape(part) for part in parts))
+def _loaded_jobs(lines: list[str]) -> dict:
+    """Return the decoded top-level `jobs` mapping of workflow lines, `{}` when absent or not a mapping.
+
+    Raises ValueError when `lines` exceeds `MAX_LINES`, or with the shared loader's fault when the text does not parse."""
+    if len(lines) > MAX_LINES:
+        raise ValueError(f"workflow line count {len(lines)} exceeds {MAX_LINES}")
+    document, faults = _parse_workflow("\n".join(lines), "workflow")
+    if faults:
+        raise ValueError(faults[0])
+    jobs = document.get("jobs") if isinstance(document, dict) else None
+    return jobs if isinstance(jobs, dict) else {}
+
+
+def _string_name(job: object) -> str | None:
+    """Return a decoded job mapping's string `name`, else None."""
+    name = job.get("name") if isinstance(job, dict) else None
+    return name if isinstance(name, str) else None
 
 
 def job_names(lines: list[str], *, include_ids: bool = True) -> list[str]:
-    """Return the job ids (when include_ids is True) and job `name:` values under top-level `jobs:`.
+    """Return, in document order, each job id (when include_ids is True) and string job `name` under top-level `jobs`.
 
-    Raises ValueError when `lines` exceeds `MAX_LINES`."""
-    if len(lines) > MAX_LINES:
-        raise ValueError(f"workflow line count {len(lines)} exceeds {MAX_LINES}")
+    Raises ValueError when `lines` exceeds `MAX_LINES` or does not parse."""
     names = []
-    inside = False
-    for line in lines:  # bound: MAX_LINES lines
-        top = TOP_KEY.fullmatch(line)
-        if top is not None:
-            inside = top["key"] == "jobs"
-            continue
-        job = JOB_LINE.fullmatch(line) if inside and include_ids else None
-        named = JOB_NAME.fullmatch(line) if inside else None
-        if job is not None:
-            names.append(job["id"])
-        elif named is not None:
-            names.append(named["name"])
+    for job_id, job in _loaded_jobs(lines).items():  # bound: MAX_NODES decoded jobs
+        if include_ids:
+            names.append(str(job_id))
+        name = _string_name(job)
+        if name is not None:
+            names.append(name)
     return names
 
 
 def unnamed_jobs(lines: list[str]) -> list[str]:
-    """Return, in file order, the ids of jobs under top-level `jobs:` that set no four-space `name:`.
+    """Return, in document order, the ids of jobs under top-level `jobs` without a string `name`.
 
-    Raises ValueError when `lines` exceeds `MAX_LINES`."""
-    if len(lines) > MAX_LINES:
-        raise ValueError(f"workflow line count {len(lines)} exceeds {MAX_LINES}")
-    named: dict[str, bool] = {}
-    current = None
-    inside = False
-    for line in lines:  # bound: MAX_LINES lines
-        top = TOP_KEY.fullmatch(line)
-        if top is not None:
-            inside = top["key"] == "jobs"
-            current = None
-            continue
-        job = JOB_LINE.fullmatch(line) if inside else None
-        if job is not None:
-            current = job["id"]
-            named.setdefault(current, False)
-        elif current is not None and JOB_NAME.fullmatch(line) is not None:
-            named[current] = True
-    return [job_id for job_id, has_name in named.items() if not has_name]
+    Raises ValueError when `lines` exceeds `MAX_LINES` or does not parse."""
+    return [str(job_id) for job_id, job in _loaded_jobs(lines).items() if _string_name(job) is None]
 
 
 def holds_check(text: str, context: str) -> bool:
-    """Return whether a workflow text holds a job whose id or name gives the required check name."""
-    return any(line_name_pattern(name).fullmatch(context) for name in job_names(text.splitlines()))
+    """Return whether a workflow's `job_patterns` give the required check name.
+
+    Raises ValueError with the shared loader's fault when the text does not parse."""
+    document, faults = _parse_workflow(text, "workflow")
+    if faults:
+        raise ValueError(faults[0])
+    return any(pattern.fullmatch(context) for pattern in job_patterns(document))
 
 
 def _literal_matrix_key(key: object) -> str:
@@ -1212,83 +1193,53 @@ def target_checkout_faults(text: str, name: str) -> list[str]:
     return faults
 
 
-def unmatched_line_depth(line: str, depth: int) -> int | None:
-    """Return the `STANDARDS_PATH` depth a line `MAPPING_KEY` does not match closes the open path to, else `None`.
+def _standards_fault(error: Exception) -> ValueError:
+    """Name the 1-based `.standards.yaml` line of a loader error's problem mark."""
+    mark = getattr(error, "problem_mark", None)
+    where = f":{mark.line + 1}" if mark is not None else ""
+    return ValueError(f".standards.yaml{where}: {getattr(error, 'problem', None) or error}")
 
-    At depth 1 or 2, a non-blank line with n leading spaces, n below `2 * depth`, sits at an ancestor level and closes
-    the path to `n // 2`; a tab-led line counts n = 0. Blank and whitespace-only lines, lines with n of `2 * depth` or
-    more, and depth 0 or 3 return `None`."""
-    if depth not in (1, 2) or line.strip() == "":
+
+def _mapping_child(node: object, key: str) -> yaml.Node | None:
+    """Return the value node of a composed mapping node's scalar key that decodes to `key`."""
+    if not isinstance(node, yaml.MappingNode):
         return None
-    indent = len(line) - len(line.lstrip(" "))
-    return indent // 2 if indent < 2 * depth else None
-
-
-def outer_standards_depth(number: int, line: str, depth: int, seen: set[int]) -> int | None:
-    """Return the updated `STANDARDS_PATH` depth for a document marker or 0-, 2- or 4-space mapping key.
-
-    Any other line returns `unmatched_line_depth(line, depth)`: at depth 1 or 2 a non-blank line indented less than
-    the open path closes it to its own level; blank, whitespace-only and deeper lines, and depth 0 or 3, return `None`.
-    Duplicate `overrides`, `branch_protection` (under `overrides:`) or `status_contexts` (under `branch_protection:`)
-    keys, and any `status_contexts` header under `overrides.branch_protection` other than plain `    status_contexts:`
-    (with optional spaces or ` #...`), raise `ValueError` naming `number`."""
-    if DOC_MARKER.fullmatch(line) is not None:
-        return 0
-    match = MAPPING_KEY.fullmatch(line)
-    if match is None:
-        return unmatched_line_depth(line, depth)
-    level = len(match["indent"]) // 2
-    if level > depth:
-        return depth
-    target = STANDARDS_PATH[level]
-    if match["key"].strip("'\"") != target:
-        return level
-    if level in seen:
-        raise ValueError(f".standards.yaml:{number}: duplicate {target} key")
-    seen.add(level)
-    plain = match["key"] == target and HEADER_TAIL.fullmatch(match["rest"]) is not None
-    if level == 2 and not plain:
-        raise ValueError(f".standards.yaml:{number}: unsupported status_contexts header; write `    status_contexts:`")
-    return level + 1 if plain else level
+    for key_node, value_node in node.value:  # bound: MAX_NODES composed pairs
+        if isinstance(key_node, yaml.ScalarNode) and key_node.value == key:
+            return value_node
+    return None
 
 
 def declared_status_contexts(lines: list[str]) -> list[str]:
-    """Return the plain-scalar items of `overrides.branch_protection.status_contexts` from `.standards.yaml` lines.
+    """Return the check names of `overrides.branch_protection.status_contexts` from `.standards.yaml` lines.
 
-    Inputs above `MAX_LINES` raise `ValueError`. Accepts top-level `overrides:`, two-space `branch_protection:`,
-    four-space `status_contexts:` (only spaces or ` #...` after `:`), comment lines (`[ \\t]*#.*`) at any indentation,
-    and six-space `- <name>` plain scalars (no quote, `#`, `[`, `{`, non-space whitespace, surrounding space, YAML
-    indicator start, `: ` mapping separator or trailing `:`). Missing or non-block outer keys return `[]`. Above the
-    list, a non-blank line that is no such key and is indented less than the open `overrides` or `branch_protection`
-    path closes that path (`unmatched_line_depth`), so a later `status_contexts:` under another parent is not read. Ends
-    the item list at EOF, a document marker (`---` or `...`) or a 0-, 2- or 4-space mapping key (ignoring trailing
-    `""` lines before that end); duplicate path keys, other `status_contexts` headers, blank lines before further
-    `status_contexts` lines or any other line under `status_contexts:` raise `ValueError` naming the 1-based line."""
+    The text is decoded by `load_unique_yaml`; above `MAX_LINES`, a YAML or duplicate-key fault raises `ValueError`
+    naming the 1-based line. A missing or non-mapping parent, a missing key or a null value return `[]`. Any other
+    value must be a sequence of `CHECK_NAME` strings (no `${{`, no whitespace but inner spaces); else `ValueError`
+    names the value or item line."""
     if len(lines) > MAX_LINES:
         raise ValueError(f".standards.yaml line count {len(lines)} exceeds {MAX_LINES}")
-    items: list[str] = []
-    seen: set[int] = set()
-    depth = 0
-    blank_line: int | None = None
-    for number, line in enumerate(lines, start=1):  # bound: MAX_LINES lines
-        if COMMENT_LINE.fullmatch(line) is not None:
-            continue
-        next_depth = outer_standards_depth(number, line, depth, seen)
-        if next_depth is not None:
-            blank_line = None
-            depth = next_depth
-        elif depth == 3 and line == "":
-            blank_line = blank_line or number
-        elif depth == 3:
-            item_match = STATUS_ITEM.fullmatch(line)
-            if item_match is None or blank_line is not None:
-                bad = blank_line or number
-                raise ValueError(
-                    f".standards.yaml:{bad}: unsupported status_contexts line; "
-                    "write six-space `- <plain name>` items"
-                )
-            items.append(item_match["name"])
-    return items
+    source = YamlSource()
+    try:
+        value = load_unique_yaml("\n".join(lines), source=source)
+    except (YAMLError, RecursionError, ValueError, LookupError, AttributeError, OverflowError) as error:
+        raise _standards_fault(error) from error
+    node = source.root
+    for key in STANDARDS_PATH:  # bound: three path keys
+        if not isinstance(value, dict) or key not in value:
+            return []
+        node, value = _mapping_child(node, key), value[key]
+    if value is None:
+        return []
+    if not isinstance(value, list) or not isinstance(node, yaml.SequenceNode):
+        raise ValueError(f".standards.yaml:{node.start_mark.line + 1}: write status_contexts as a list of check names")
+    for item, item_node in zip(value, node.value, strict=True):  # bound: MAX_NODES items
+        if not isinstance(item, str) or CHECK_NAME.fullmatch(item) is None:
+            raise ValueError(
+                f".standards.yaml:{item_node.start_mark.line + 1}: unsupported status_contexts item; "
+                "write a check name without ${{, tabs or surrounding spaces"
+            )
+    return value
 
 
 def target_check_faults(
@@ -1296,24 +1247,28 @@ def target_check_faults(
 ) -> list[str]:
     """Return missing-ruleset, undeclared and expression-name faults for a `TARGET_WORKFLOWS` workflow.
 
-    Texts above `MAX_LINES` return the line-bound fault, workflows outside `TARGET_WORKFLOWS` return `[]`, and a
-    target workflow with no four-space job `name:` under `jobs:` returns a missing-name fault. Otherwise each job
-    without its own `name:` faults first, since its check would carry the job id; each job `name:` containing `${{`
-    faults as unexpandable; every other job `name:` must appear in `contexts` (`.github/rulesets/main.json`) and in
-    `declared` (`.standards.yaml` `overrides.branch_protection.status_contexts`), ruleset fault first."""
+    Texts above `MAX_LINES` return the line-bound fault, workflows outside `TARGET_WORKFLOWS` return `[]`, a text the
+    shared loader refuses returns its fault, and a target workflow whose `jobs` hold no string `name` returns a
+    missing-name fault. Otherwise each job without a string `name` faults first, since its check would carry the job
+    id; each job `name` containing `${{` faults as unexpandable; every other job `name` must appear in `contexts`
+    (`.github/rulesets/main.json`) and in `declared` (`.standards.yaml` `overrides.branch_protection.status_contexts`),
+    ruleset fault first."""
     lines = workflow_text.splitlines()
     if len(lines) > MAX_LINES:
         return [f"{name}: {len(lines)} lines, more than the bound of {MAX_LINES}"]
     if name not in TARGET_WORKFLOWS:
         return []
-    checks = job_names(lines, include_ids=False)
+    try:
+        checks = job_names(lines, include_ids=False)
+    except ValueError as error:
+        return [f"{name}: {error}"]
     if not checks:
         return [f"{name}: no job name: under jobs:"]
     faults = [
         f'{name}: job "{job_id}" has no name:; its required check would be the job id'
         for job_id in unnamed_jobs(lines)
     ]
-    for check in checks:  # bound: MAX_LINES job names
+    for check in checks:  # bound: MAX_NODES job names
         if "${{" in check:
             faults.append(f'{name}: job name "{check}" contains ${{{{; expression check names cannot be declared')
             continue
@@ -2842,7 +2797,7 @@ class RenderedNameLimitTest(unittest.TestCase):
         target_names: list[str] = []
         faults: list[str] = []
         for path in workflow_files():  # bound: MAX_FILES workflows
-            text = path.read_text(encoding="utf-8")
+            text = _read_workflow_text(path)
             if starts_on_pull_request_target(text.splitlines(), path.name):
                 target_names.append(path.name)
             faults.extend(target_checkout_faults(text, path.name))
@@ -2851,7 +2806,7 @@ class RenderedNameLimitTest(unittest.TestCase):
 
     def test_secrets_workflow_requires_unsafe_flag_on_data_checkout(self) -> None:
         """Real secrets.yml gives no fault; removing the flag line or setting it false gives the exact step fault."""
-        base = SECRETS_WORKFLOW.read_text(encoding="utf-8")
+        base = _read_workflow_text(SECRETS_WORKFLOW)
         self.assertEqual(target_checkout_faults(base, "secrets.yml"), [])
         expected = [
             "secrets.yml: steps[2] (Check out the scanned commit as data) sets repository or ref without "
@@ -2961,7 +2916,7 @@ class RenderedNameLimitTest(unittest.TestCase):
             f"      - name: Self\n{uses}        with:\n          # no entries\n        # still comment\n"
         )
         default_depth = self._prt_checkout(f"      - name: Self\n{uses}        with:\n          fetch-depth: 1\n")
-        self.assertEqual(target_checkout_faults(SECRETS_WORKFLOW.read_text(encoding="utf-8"), "secrets.yml"), [])
+        self.assertEqual(target_checkout_faults(_read_workflow_text(SECRETS_WORKFLOW), "secrets.yml"), [])
         self.assertEqual(target_checkout_faults(plain_opted_in, "prt.yml"), [])
         self.assertEqual(target_checkout_faults(comments_only_with, "prt.yml"), [])
         self.assertEqual(with_lines(f"      - name: Self\n{uses}        with:\n          # c\n"), [])
@@ -3029,20 +2984,20 @@ class RenderedNameLimitTest(unittest.TestCase):
 
     def test_target_workflow_checks_stay_declared_required(self) -> None:
         """Every TARGET_WORKFLOWS file keeps its job check names in main.json and .standards.yaml."""
-        _, contexts = ruleset_targets(json.loads(RULESET.read_text(encoding="utf-8")))
-        declared = declared_status_contexts(STANDARDS.read_text(encoding="utf-8").splitlines())
+        _, contexts = ruleset_targets(json.loads(_read_workflow_text(RULESET)))
+        declared = declared_status_contexts(_read_workflow_text(STANDARDS).splitlines())
         seen: set[str] = set()
         faults: list[str] = []
         for path in workflow_files():  # bound: MAX_FILES workflows
             if path.name in TARGET_WORKFLOWS:
                 seen.add(path.name)
-                faults.extend(target_check_faults(path.name, path.read_text(encoding="utf-8"), contexts, declared))
+                faults.extend(target_check_faults(path.name, _read_workflow_text(path), contexts, declared))
         self.assertEqual(seen, TARGET_WORKFLOWS)
         self.assertEqual(faults, [])
 
     def test_target_check_faults_missing_declarations_and_ruleset_entries(self) -> None:
         """Planted .standards.yaml texts and ruleset contexts without Secret scan give exact ordered faults."""
-        workflow = SECRETS_WORKFLOW.read_text(encoding="utf-8")
+        workflow = _read_workflow_text(SECRETS_WORKFLOW)
         missing_ruleset = 'secrets.yml: required check "Secret scan" missing from .github/rulesets/main.json'
         not_declared = (
             'secrets.yml: required check "Secret scan" not declared in '
@@ -3073,7 +3028,7 @@ class RenderedNameLimitTest(unittest.TestCase):
 
     def test_status_contexts_under_other_parents_are_not_read(self) -> None:
         """`status_contexts:` outside `overrides.branch_protection` returns `[]` and faults as undeclared."""
-        workflow = SECRETS_WORKFLOW.read_text(encoding="utf-8")
+        workflow = _read_workflow_text(SECRETS_WORKFLOW)
         not_declared = [
             'secrets.yml: required check "Secret scan" not declared in '
             ".standards.yaml overrides.branch_protection.status_contexts"
@@ -3085,8 +3040,8 @@ class RenderedNameLimitTest(unittest.TestCase):
             "overrides:\n  other:\n    status_contexts:\n      - Secret scan\n",
             "overrides:\n  branch_protection:\n    review_mode: single_maintainer\n"
             "  other:\n    status_contexts:\n      - Secret scan\n",
-            "'overrides':\n  branch_protection:\n    status_contexts:\n      - Secret scan\n",
-            "overrides:\n  'branch_protection':\n    status_contexts:\n      - Secret scan\n",
+            # YAML reads `status_contexts:#note` as one key, so the list sits under another key.
+            "overrides:\n  branch_protection:\n    status_contexts:#note\n      - Secret scan\n",
             "overrides: {}\n",
             "overrides:\n  branch_protection: {}\n",
             "overrides:\n  branch_protection:\n    review_mode: single_maintainer\n"
@@ -3095,9 +3050,8 @@ class RenderedNameLimitTest(unittest.TestCase):
             "  other key:\n    status_contexts:\n      - Secret scan\n",
             "overrides:\n  branch_protection:\n    review_mode: x\n"
             "other.key:\n  branch_protection:\n    status_contexts:\n      - Secret scan\n",
-            "overrides:\n  branch_protection:\n\tother:\n    status_contexts:\n      - Secret scan\n",
         )
-        for planted in cases:  # bound: thirteen non-matching parent shapes
+        for planted in cases:  # bound: eleven non-matching parent shapes
             with self.subTest(planted=planted):
                 declared = declared_status_contexts(planted.splitlines())
                 self.assertEqual(declared, [])
@@ -3116,47 +3070,64 @@ class RenderedNameLimitTest(unittest.TestCase):
             with self.subTest(planted=planted):
                 self.assertEqual(declared_status_contexts(planted.splitlines()), ["Secret scan"])
 
-    def test_declared_status_contexts_refuses_flow_quoted_and_misindented_items(self) -> None:
-        """Flow lists, quoted or indicator items, wrong indentations, blank gaps and duplicates raise ValueError."""
+    def test_declared_status_contexts_reads_yaml_layouts(self) -> None:
+        """Quoted keys and items, flow lists, any item indentation, comments and blank gaps read as YAML reads them."""
+        head = "overrides:\n  branch_protection:\n"
+        listed = "    status_contexts:\n      - Secret scan\n"
+        cases = (
+            ("flow_list", head + "    status_contexts: [Secret scan]\n", ["Secret scan"]),
+            ("empty_flow_list", head + "    status_contexts: []\n", []),
+            ("quoted_header", head + "    'status_contexts':\n      - Secret scan\n", ["Secret scan"]),
+            ("quoted_overrides", "'overrides':\n  branch_protection:\n" + listed, ["Secret scan"]),
+            ("quoted_branch_protection", "overrides:\n  'branch_protection':\n" + listed, ["Secret scan"]),
+            ("single_quoted_item", head + "    status_contexts:\n      - 'Secret scan'\n", ["Secret scan"]),
+            ("double_quoted_item", head + '    status_contexts:\n      - "Secret scan"\n', ["Secret scan"]),
+            ("four_space_item", head + "    status_contexts:\n    - Secret scan\n", ["Secret scan"]),
+            ("eight_space_item", head + "    status_contexts:\n        - Secret scan\n", ["Secret scan"]),
+            ("five_space_item", head + "    status_contexts:\n     - Secret scan\n", ["Secret scan"]),
+            ("inline_item_comment", head + "    status_contexts:\n      - Secret scan # note\n", ["Secret scan"]),
+            ("leading_space_item", head + "    status_contexts:\n      -  Secret scan\n", ["Secret scan"]),
+            ("trailing_space_item", head + "    status_contexts:\n      - Secret scan \n", ["Secret scan"]),
+            ("blank_between_items", head + "    status_contexts:\n      - First\n\n      - Secret scan\n",
+             ["First", "Secret scan"]),
+        )
+        for label, text, want in cases:  # bound: fourteen YAML layouts
+            with self.subTest(case=label):
+                self.assertEqual(declared_status_contexts(text.splitlines()), want)
+
+    def test_declared_status_contexts_refuses_non_names_invalid_yaml_and_duplicates(self) -> None:
+        """Scalar values, non-name items, anchors, invalid YAML and duplicate path keys raise ValueError at their line."""
         head = "overrides:\n  branch_protection:\n"
         cases = (
-            ("flow_list", head + "    status_contexts: [Secret scan]\n", 3),
-            ("empty_flow_list", head + "    status_contexts: []\n", 3),
-            ("inline_scalar", head + "    status_contexts: Secret scan\n", 3),
-            ("unspaced_comment", head + "    status_contexts:#note\n      - Secret scan\n", 3),
-            ("quoted_header", head + "    'status_contexts':\n      - Secret scan\n", 3),
-            ("single_quoted_item", head + "    status_contexts:\n      - 'Secret scan'\n", 4),
-            ("double_quoted_item", head + '    status_contexts:\n      - "Secret scan"\n', 4),
-            ("four_space_item", head + "    status_contexts:\n    - Secret scan\n", 4),
-            ("eight_space_item", head + "    status_contexts:\n        - Secret scan\n", 4),
-            ("two_space_item", head + "    status_contexts:\n  - Secret scan\n", 4),
-            ("five_space_item", head + "    status_contexts:\n     - Secret scan\n", 4),
-            ("inline_item_comment", head + "    status_contexts:\n      - Secret scan # note\n", 4),
-            ("flow_item", head + "    status_contexts:\n      - [Secret scan]\n", 4),
-            ("brace_item", head + "    status_contexts:\n      - CI (${{ matrix.os }})\n", 4),
-            ("leading_space_item", head + "    status_contexts:\n      -  Secret scan\n", 4),
-            ("trailing_space_item", head + "    status_contexts:\n      - Secret scan \n", 4),
-            ("tab_in_item", head + "    status_contexts:\n      - Secret\tscan\n", 4),
-            ("mapping_item", head + "    status_contexts:\n      - key: value\n", 4),
-            ("trailing_colon_item", head + "    status_contexts:\n      - Secret scan:\n", 4),
-            ("anchor_item", head + "    status_contexts:\n      - &s Secret scan\n", 4),
-            ("blank_between_items", head + "    status_contexts:\n      - First\n\n      - Secret scan\n", 5),
-            ("duplicate_status_contexts", head + "    status_contexts:\n      - A\n    status_contexts:\n", 5),
-            ("duplicate_branch_protection", head + "    status_contexts:\n      - A\n  branch_protection:\n", 5),
-            ("duplicate_overrides", head + "    status_contexts:\n      - A\noverrides:\n", 5),
+            ("inline_scalar", head + "    status_contexts: Secret scan\n", ".standards.yaml:3:"),
+            ("tab_led_parent", "overrides:\n  branch_protection:\n\tother:\n    status_contexts:\n      - Secret scan\n",
+             ".standards.yaml:3:"),
+            ("two_space_item", head + "    status_contexts:\n  - Secret scan\n", ".standards.yaml:4:"),
+            ("flow_item", head + "    status_contexts:\n      - [Secret scan]\n", ".standards.yaml:4:"),
+            ("brace_item", head + "    status_contexts:\n      - CI (${{ matrix.os }})\n", ".standards.yaml:4:"),
+            ("tab_in_item", head + "    status_contexts:\n      - Secret\tscan\n", ".standards.yaml:4:"),
+            ("mapping_item", head + "    status_contexts:\n      - key: value\n", ".standards.yaml:4:"),
+            ("trailing_colon_item", head + "    status_contexts:\n      - Secret scan:\n", ".standards.yaml:4:"),
+            ("anchor_item", head + "    status_contexts:\n      - &s Secret scan\n",
+             ".standards.yaml: YAML anchors are unsupported at line 4"),
+            ("duplicate_status_contexts", head + "    status_contexts:\n      - A\n    status_contexts:\n",
+             ".standards.yaml:5:"),
+            ("duplicate_branch_protection", head + "    status_contexts:\n      - A\n  branch_protection:\n",
+             ".standards.yaml:5:"),
+            ("duplicate_overrides", head + "    status_contexts:\n      - A\noverrides:\n", ".standards.yaml:5:"),
         )
-        for label, text, line in cases:  # bound: twenty-four invalid status_contexts shapes
+        for label, text, where in cases:  # bound: twelve invalid status_contexts shapes
             with self.subTest(case=label):
                 with self.assertRaises(ValueError) as caught:
                     declared_status_contexts(text.splitlines())
-                self.assertIn(f".standards.yaml:{line}:", str(caught.exception))
+                self.assertIn(where, str(caught.exception))
         with self.assertRaises(ValueError) as over_bound:
             declared_status_contexts([""] * (MAX_LINES + 1))
         self.assertIn(str(MAX_LINES), str(over_bound.exception))
 
     def test_declared_status_contexts_comments_extra_names_and_empty_block(self) -> None:
         """Comments between items and extra declared names pass; empty `status_contexts:` blocks return `[]`."""
-        workflow = SECRETS_WORKFLOW.read_text(encoding="utf-8")
+        workflow = _read_workflow_text(SECRETS_WORKFLOW)
         commented = (
             "---\noverrides:  # root\n  branch_protection:  # child\n    status_contexts:  # list\n"
             "      # before first\n      - Secret scan\n    # four-space comment\n# zero-space comment\n"
