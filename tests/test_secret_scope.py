@@ -525,6 +525,19 @@ DRAFT_KEY = "github.event.pull_request.draft"
 # The exact group secrets.yml must hold, and the shared loader's fault for a tab where YAML wants indentation.
 SECRETS_GROUP_FAULT = f"secrets.yml: {group_template_fault(GROUP_KEYS + (EVENT_NAME_KEY,))}"
 TAB_YAML_FAULT = "secrets.yml: invalid YAML: found character '\\t' that cannot start any token"
+# A text whose jobs.secrets.steps sequence the shared loader cannot compose (a tab, a renamed jobs key) gives no step
+# blocks, so every step check faults, in this order, and the unsafe-flag check finds no data checkout to hold it.
+STEPS_UNREAD_FAULTS = (
+    STEP_COUNT_FAULT,
+    "secrets.yml: missing draft pull request stop step at steps[0]",
+    "secrets.yml: the job must hold exactly two checkout steps",
+    "secrets.yml: install step must invoke tools/release_install/install.sh for gitleaks v8.30.1 and check its version",
+    "secrets.yml: scope step must run test_secret_scope.py with FAE_REQUIRE_GITLEAKS: '1' "
+    "and FAE_SECRET_SCAN_ROOT in scan-target",
+    "secrets.yml: missing full-history gitleaks git step",
+    "secrets.yml: missing the gitleaks git step with the scanned commit's .gitleaks.toml "
+    "(catches a removed allowlist entry)",
+)
 HEAD_CONFIG = re.compile(r"--config[ =]+(?:\./)?scan-target/")
 SECRETS_SPAN = re.compile(r"\$\{\{.*?\}\}", re.DOTALL)
 RUN_KEY = re.compile(r"(?P<indent> *)run:(?P<rest>.*)")
@@ -2490,7 +2503,7 @@ class SecretsWorkflowTests(unittest.TestCase):
             ("extra_event", base.replace("  merge_group:\n", "  merge_group:\n  workflow_dispatch:\n", 1),
              [ON_FAULT]),
             ("tab_in_on_block", base.replace("  push:\n", "\t\n  push:\n", 1),
-             [TAB_YAML_FAULT, TOP_LEVEL_FAULT, ON_FAULT]),
+             [TAB_YAML_FAULT, *STEPS_UNREAD_FAULTS, TOP_LEVEL_FAULT, UNSAFE_CHECKOUT_FAULT, ON_FAULT]),
             ("collapsed_event_value",
              base.replace("${{ github.event_name }}", "${{ github.event_name == 'push' }}", 1),
              [SECRETS_GROUP_FAULT, CONCURRENCY_FAULT]),
@@ -2737,7 +2750,8 @@ class SecretsWorkflowTests(unittest.TestCase):
         anchor = "    timeout-minutes: 10\n"
         cases = [
             ("header_comment", base.replace(anchor, anchor + "    # note\n", 1), [JOB_HEADER_FAULT]),
-            ("jobs_renamed", base.replace("\njobs:\n", "\njobs2:\n", 1), [TOP_LEVEL_FAULT, JOB_HEADER_FAULT]),
+            ("jobs_renamed", base.replace("\njobs:\n", "\njobs2:\n", 1),
+             [*STEPS_UNREAD_FAULTS, TOP_LEVEL_FAULT, JOB_HEADER_FAULT, UNSAFE_CHECKOUT_FAULT]),
         ]
         self._assert_exact_faults(base, cases)
         self.assertEqual(workflow_shape_faults([]), [TOP_LEVEL_FAULT, JOB_HEADER_FAULT])
@@ -2784,8 +2798,9 @@ class SecretsWorkflowTests(unittest.TestCase):
         cases = [(label, base.rstrip("\n") + "\n" + tail, [JOB_TAIL_FAULT]) for label, tail in tails.items()]
         # The comment joins the final step block (workflow_steps), so that step's block differs as well.
         cases[-1] = ("comment_then_if", cases[-1][1], [step_block_fault(ERROR_CHECK_INDEX), JOB_TAIL_FAULT])
-        cases.append(("tab_led_if", base.rstrip("\n") + "\n\tif: false\n", [TAB_YAML_FAULT, TOP_LEVEL_FAULT, JOB_TAIL_FAULT]))
-        cases.append(("tab_only_line", base.rstrip("\n") + "\n\t\n", [TAB_YAML_FAULT, TOP_LEVEL_FAULT, JOB_TAIL_FAULT]))
+        unread = [TAB_YAML_FAULT, *STEPS_UNREAD_FAULTS, TOP_LEVEL_FAULT, JOB_TAIL_FAULT, UNSAFE_CHECKOUT_FAULT]
+        cases.append(("tab_led_if", base.rstrip("\n") + "\n\tif: false\n", unread))
+        cases.append(("tab_only_line", base.rstrip("\n") + "\n\t\n", unread))
         self._assert_exact_faults(base, cases)
         self.assertEqual(job_tail_faults(["    steps:", "      - run: x", "", "      # c", "# top"]), [])
         self.assertEqual(job_tail_faults(["    steps:", "  \tif: false"]), [JOB_TAIL_FAULT])
@@ -2808,8 +2823,11 @@ class SecretsWorkflowTests(unittest.TestCase):
             for column in (4, 2, 0)  # bound: three comment columns
         ]
         self._assert_exact_faults(base, cases)
-        self.assertEqual(workflow_steps(["    steps:", "      - run: x", "    # c", "        shell: bash"]),
-                         ["      - run: x\n    # c\n        shell: bash"])
+        # The YAML reader takes steps from jobs.<id>.steps, so the fragment carries its job header.
+        self.assertEqual(
+            workflow_steps(["jobs:", "  a:", "    steps:", "      - run: x", "    # c", "        shell: bash"]),
+            ["      - run: x\n    # c\n        shell: bash"],
+        )
 
     def test_secrets_workflow_refuses_keys_added_to_exact_steps(self) -> None:
         """A last key in a checkout, install, scope or error check step (continue-on-error, working-directory,

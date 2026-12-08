@@ -124,18 +124,16 @@ same filter and type-list rules as `pull_request`. Every other workflow refuses 
 On `pull_request_target`, `actions/checkout` at `3d3c42e5aac5ba805825da76410c181273ba90b1` (v7.0.1,
 `input-helper.ts` and `unsafe-pr-checkout-helper.ts`) runs `assertSafePrCheckout` whenever a step is not the default
 self-checkout (the workflow repository with no `ref` input) and throws on a fork pull request whose `repository`, `ref`
-or resolved `commit` matches the pull request head unless `allow-unsafe-pr-checkout: true` is set. Every workflow whose
-top-level `on:` mapping declares `pull_request_target` is checked by `target_checkout_faults` (files above `MAX_LINES`
-return the line-bound fault): non-comment lines naming `actions/checkout` outside a `workflow_steps(all_jobs=True)`
-step's `uses:` line fault once per line, while obfuscated `uses` keys and quoted or unpinned references are refused by
-`test_workflow_pins.pin_faults`. After ignoring trailing `""` separator lines, each `actions/checkout` step is read by
-an allow-list that accepts only an opening `      - <key>: ...` line (plain `[a-z][a-z0-9_-]*` key other than `with`),
-distinct plain eight-space step keys (which close `with:`) including a step-level `uses`, at most one `        with:`
-line followed only by spaces or ` #...`, distinct plain ten-space `with` entries (other than `uses`) while inside
-`with:`, empty or single-line `VALUE` scalars (with optional ` #...`) after `:`, and `COMMENT` lines at any indentation
-without closing `with:`; any other line faults the step once at its first unreadable line number, and a readable step
-whose `with:` sets `repository` or `ref` must hold exact `          allow-unsafe-pr-checkout: true`, while a default
-self-checkout with neither key needs no flag.
+or resolved `commit` matches the pull request head unless `allow-unsafe-pr-checkout: true` is set.
+`target_checkout_faults` checks the document the shared loader decodes (files above `MAX_LINES` return the line-bound
+fault, a refused text returns the loader fault, and a top-level `on` mapping without `pull_request_target` returns
+`[]`): each step of every job whose `uses` names `actions/checkout` and whose `with` sets `repository` or `ref`, or is
+not a mapping, must set `allow-unsafe-pr-checkout` to true, while a default self-checkout with neither key needs no
+flag. Any other key or value naming `actions/checkout` faults once per source line, while obfuscated `uses` keys and
+quoted or unpinned references are refused by `test_workflow_pins.pin_faults`. `numbered_steps` and `workflow_steps`
+cut the step blocks other checks compare as text from the composed tree: a block runs from its item's first line to
+the next item, or for the last step to the next token after the sequence, so comment and blank lines after a step's
+keys join that step; `with_lines` returns the source line of each `with` key.
 
 Praetor derives required status checks from `pull_request` workflows only and appends
 `.standards.yaml` `overrides.branch_protection.status_contexts`, so deleting that entry and syncing drops a
@@ -183,11 +181,11 @@ except ModuleNotFoundError:  # pragma: no cover
 
 try:
     from test_workflow_pins import (
-        COMMENT, MAX_FILES, MAX_LINES, PIN, PINNED, ROOT, USES, VALUE, WORKFLOWS, workflow_files,
+        MAX_FILES, MAX_LINES, PIN, PINNED, ROOT, WORKFLOWS, workflow_files,
     )
 except ModuleNotFoundError:  # pragma: no cover
     from tests.test_workflow_pins import (  # type: ignore[no-redef]
-        COMMENT, MAX_FILES, MAX_LINES, PIN, PINNED, ROOT, USES, VALUE, WORKFLOWS, workflow_files,
+        MAX_FILES, MAX_LINES, PIN, PINNED, ROOT, WORKFLOWS, workflow_files,
     )
 
 RULESET = ROOT / ".github" / "rulesets" / "main.json"
@@ -215,10 +213,6 @@ OUTSIDE_ALLOW_LIST = "outside the required-workflow allow-list"
 ROOT_PATH = chr(0x24)
 MAX_MATRIX_JOBS = 256
 MAX_RENDERED_NAME_CHARS = 4096
-EXPRESSION = re.compile(r"\$[{]{2}.*?[}]{2}")
-GROUP = re.compile(r"  group:(?P<rest>.*)")
-LITERAL = re.compile(r"'(?:[^']|'')*'")
-DOUBLE_QUOTED = re.compile(r'"[^"]*"')
 REQUIRED_TYPES = ("opened", "synchronize", "reopened", "ready_for_review", "edited")
 UNTYPED = "pull_request lists no types; the default types miss ready_for_review, edited"
 UNTYPED_TARGET = "pull_request_target lists no types; the default types miss ready_for_review, edited"
@@ -240,17 +234,10 @@ WORKFLOW_LAYOUT = "duplicate YAML mapping key"
 class MissingMatrixKeyError(ValueError):
     """A job name references a matrix key missing from one or more rows or from an empty matrix."""
 
-STEP_NAME = re.compile(r"      (?:- |  )name:\s*(?P<name>.+?)\s*")
 CHECKOUT_ACTION = "actions/checkout"
 UNSAFE_CHECKOUT_KEY = "allow-unsafe-pr-checkout"
 UNSAFE_CHECKOUT_LINE = f"          {UNSAFE_CHECKOUT_KEY}: true"
 CUSTOM_CHECKOUT_KEYS = frozenset({"repository", "ref"})
-KEY_PATTERN = r"[a-z][a-z0-9_-]*"
-REST_PATTERN = rf"(?: +{VALUE})?(?: +#.*)? *"
-STEP_OPEN = re.compile(rf"      - (?P<key>(?!with:){KEY_PATTERN}):{REST_PATTERN}\Z")
-STEP_KEY = re.compile(rf"        (?P<key>(?!with:){KEY_PATTERN}):{REST_PATTERN}\Z")
-WITH_HEADER = re.compile(r"        with:(?: +#.*| *)\Z")
-WITH_ENTRY = re.compile(rf"          (?P<key>(?!uses:){KEY_PATTERN}):{REST_PATTERN}\Z")
 STANDARDS_PATH = ("overrides", "branch_protection", "status_contexts")
 # A declared check name: no expression, no whitespace but inner spaces.
 CHECK_NAME = re.compile(r"(?!.*\$\{\{)\S(?: *\S)*\Z")
@@ -999,151 +986,134 @@ def required_workflow_faults(workflows: dict[str, str], branches: list[str], con
     return faults
 
 
-def numbered_steps(lines: list[str], *, all_jobs: bool = False) -> list[list[tuple[int, str]]]:
-    """Return `(line_number, line)` step blocks under the first `    steps:`, or every job's `    steps:` with all_jobs.
+def _composed_root(text: str) -> yaml.Node | None:
+    """Return the shared loader's composed tree of text, or None when the loader cannot compose it.
 
-    A line whose first non-space character is `#` is a comment at any indentation: it does not end a step list and
-    joins the current step block, so a step key after a comment indented less than six spaces stays in its block."""
-    if len(lines) > MAX_LINES:
-        raise ValueError(f"workflow line count {len(lines)} exceeds {MAX_LINES}")
-    steps: list[list[tuple[int, str]]] = []
-    in_steps = False
-    for number, line in enumerate(lines, start=1):  # bound: MAX_LINES lines
-        if line == "    steps:":
-            in_steps = True
-        elif in_steps and line and not line.startswith("      ") and not line.lstrip(" ").startswith("#"):
+    The tree survives a construction fault such as a duplicate key, so step blocks stay readable for the checks that
+    report that fault themselves; a scanner, parser, anchor or bound fault leaves no tree."""
+    source = YamlSource()
+    try:
+        load_unique_yaml(text, source=source)
+    except (YAMLError, RecursionError, ValueError, LookupError, AttributeError, OverflowError):
+        # The workflow checks report the loader fault; this reader needs only the composed tree.
+        return source.root
+    return source.root
+
+
+def _step_sequences(root: yaml.Node | None, *, all_jobs: bool) -> list[yaml.SequenceNode]:
+    """Return the composed `jobs.<id>.steps` sequences in document order, only the first one unless all_jobs."""
+    jobs = _mapping_child(root, "jobs")
+    found: list[yaml.SequenceNode] = []
+    for _key, job in jobs.value if isinstance(jobs, yaml.MappingNode) else []:  # bound: MAX_NODES jobs
+        steps = _mapping_child(job, "steps")
+        if isinstance(steps, yaml.SequenceNode):
+            found.append(steps)
             if not all_jobs:
                 break
-            in_steps = False
-        elif in_steps and line.startswith("      - "):
-            steps.append([(number, line)])
-        elif in_steps and steps:
-            steps[-1].append((number, line))
-    return steps
+    return found
+
+
+def _end_line(lines: list[str], mark: yaml.Mark) -> int:
+    """Return the 0-based exclusive end line of a node: its end mark's line when only indentation precedes the mark
+    (the mark is the next token's start), else the line after it."""
+    before = lines[mark.line][:mark.column] if mark.line < len(lines) else ""
+    return mark.line if before.strip() == "" else mark.line + 1
+
+
+def numbered_steps(lines: list[str], *, all_jobs: bool = False) -> list[list[tuple[int, str]]]:
+    """Return `(line_number, line)` step blocks of the first job's `steps` sequence, or of every job's with all_jobs.
+
+    The blocks come from the shared loader's composed tree (`_composed_root`: kept through a duplicate key, none when
+    the text does not compose). A step block runs from its item's first line to the line before the next item, and the
+    last block to the line before the next token after the sequence, so comment and blank lines after a step's keys
+    join that step. Raises ValueError when `lines` exceeds `MAX_LINES`."""
+    if len(lines) > MAX_LINES:
+        raise ValueError(f"workflow line count {len(lines)} exceeds {MAX_LINES}")
+    blocks: list[list[tuple[int, str]]] = []
+    for sequence in _step_sequences(_composed_root("\n".join(lines)), all_jobs=all_jobs):  # bound: MAX_NODES lists
+        starts = [item.start_mark.line for item in sequence.value]  # bound: MAX_NODES items
+        ends = [*starts[1:], _end_line(lines, sequence.end_mark)]
+        blocks.extend(
+            [(number + 1, lines[number]) for number in range(start, min(max(end, start + 1), len(lines)))]
+            for start, end in zip(starts, ends, strict=True)  # bound: MAX_NODES items
+        )
+    return blocks
 
 
 def workflow_steps(lines: list[str], *, all_jobs: bool = False) -> list[str]:
-    """Return the step blocks under the first `    steps:` mapping, or under every job's `    steps:` with all_jobs.
-
-    A line whose first non-space character is # is a comment at any indentation: it does not end a step list and
-    joins the current step block, so a step key after a comment indented less than six spaces is still in its block
-    (a column-0-only comment rule lost that key and let the exact block check pass)."""
+    """Return the `numbered_steps` blocks as text, one string per step with its lines joined by newlines."""
     return [
         "\n".join(line for _number, line in step)  # bound: MAX_LINES lines
-        for step in numbered_steps(lines, all_jobs=all_jobs)  # bound: MAX_LINES steps
+        for step in numbered_steps(lines, all_jobs=all_jobs)  # bound: MAX_NODES steps
     ]
 
 
 def with_lines(step: str) -> list[str]:
-    """Return the ten-space plain-key `WITH_ENTRY` lines of a step's `with:` block(s); comments keep `with:` open.
+    """Return the source line of each key of a step block's `with` mapping, in order; comment lines are no keys.
 
-    A block opens on `WITH_HEADER` (`        with:` with only spaces or ` #...` after `:`), skips `COMMENT` lines at
-    any indentation without closing, collects `WITH_ENTRY` lines, and closes at any other line."""
+    The block is composed alone by the shared loader; a block it cannot compose, a block that is not a one-step
+    sequence of a mapping, or a `with` value that is not a mapping returns `[]`. Raises ValueError when the block
+    exceeds `MAX_LINES`."""
     lines = step.splitlines()
     if len(lines) > MAX_LINES:
         raise ValueError(f"workflow step line count {len(lines)} exceeds {MAX_LINES}")
-    found: list[str] = []
-    inside = False
-    for line in lines:  # bound: MAX_LINES lines
-        if COMMENT.match(line):
-            continue
-        if WITH_HEADER.fullmatch(line) is not None:
-            inside = True
-        elif inside and WITH_ENTRY.fullmatch(line) is not None:
-            found.append(line)
-        elif inside:
-            inside = False
-    return found
+    root = _composed_root(step)
+    item = root.value[0] if isinstance(root, yaml.SequenceNode) and len(root.value) == 1 else None
+    inputs = _mapping_child(item, "with")
+    if not isinstance(inputs, yaml.MappingNode):
+        return []
+    return [lines[key.start_mark.line] for key, _value in inputs.value]  # bound: MAX_NODES keys
 
 
-def is_checkout_uses_line(line: str) -> bool:
-    """Return whether `line` is a non-comment `USES` line whose action name before `@` is `actions/checkout`."""
-    match = None if COMMENT.match(line) else USES.fullmatch(line)
-    return match is not None and match["ref"].split("@", 1)[0] == CHECKOUT_ACTION
+def _is_checkout(step: object) -> bool:
+    """Return whether a decoded step's string `uses` names `actions/checkout` before `@`."""
+    uses = step.get("uses") if isinstance(step, dict) else None
+    return isinstance(uses, str) and uses.split("@", 1)[0] == CHECKOUT_ACTION
 
 
-def is_checkout_step(step: str) -> bool:
-    """Return whether step invokes `actions/checkout` on a non-comment `uses:` line."""
-    return any(is_checkout_uses_line(line) for line in step.splitlines())  # bound: MAX_LINES lines
+def step_label(step: object, index: int) -> str:
+    """Return `steps[index] (<name>)` when the decoded step has a string `name`, else `steps[index]`."""
+    name = step.get("name") if isinstance(step, dict) else None
+    return f"steps[{index}] ({name})" if isinstance(name, str) else f"steps[{index}]"
 
 
-def step_label(step: str, index: int) -> str:
-    """Return `steps[index] (<name>)` when the step has a `name:` line, else `steps[index]`."""
-    for line in step.splitlines():  # bound: MAX_LINES lines
-        match = None if COMMENT.match(line) else STEP_NAME.fullmatch(line)
-        if match is not None:
-            return f"steps[{index}] ({match['name']})"
-    return f"steps[{index}]"
+def is_default_checkout(inputs: object) -> bool:
+    """Return True when decoded checkout inputs are absent or a mapping without `repository` and `ref`.
+
+    Any other `with` value is not a default self-checkout, so it needs the opt-in flag (fails closed)."""
+    if inputs is None:
+        return True
+    return isinstance(inputs, dict) and not CUSTOM_CHECKOUT_KEYS & inputs.keys()
 
 
-def is_default_checkout(entries: list[str]) -> bool:
-    """Return True when no ten-space `with:` entry has key `repository` or `ref` before `:` (default self-checkout)."""
-    return not any(
-        line.startswith("          ") and line[10:].partition(":")[0] in CUSTOM_CHECKOUT_KEYS
-        for line in entries  # bound: MAX_LINES lines
-    )
+def _step_pairs(document: object, root: yaml.Node | None) -> list[tuple[object, yaml.Node]]:
+    """Pair each decoded `jobs.<id>.steps` item of every job with its composed node, in document order."""
+    jobs = document.get("jobs") if isinstance(document, dict) else None
+    decoded = [
+        job["steps"]
+        for job in (jobs.values() if isinstance(jobs, dict) else [])  # bound: MAX_NODES jobs
+        if isinstance(job, dict) and isinstance(job.get("steps"), list)
+    ]
+    sequences = _step_sequences(root, all_jobs=True)
+    return [
+        pair
+        for steps, sequence in zip(decoded, sequences, strict=True)  # bound: MAX_NODES jobs
+        for pair in zip(steps, sequence.value, strict=True)  # bound: MAX_NODES steps
+    ]
 
 
-def record_unique(seen: set[str], match: re.Match[str] | None) -> bool:
-    """Return True and record `match['key']` in `seen` when `match` is present and its key has not been seen."""
-    if match is None or match["key"] in seen:
-        return False
-    seen.add(match["key"])
-    return True
-
-
-def trim_trailing_empty(step: list[tuple[int, str]]) -> list[tuple[int, str]]:
-    """Return `step` without trailing `""` separator lines (lines with spaces or tabs stay so they are checked)."""
-    end = len(step)
-    for index in range(len(step) - 1, -1, -1):  # bound: MAX_LINES lines
-        if step[index][1] != "":
-            break
-        end = index
-    return step[:end]
-
-
-def unreadable_checkout_line(step: list[tuple[int, str]]) -> int | None:
-    """Return the first 1-based line number in a checkout step outside the allow-list, or None when readable.
-
-    Trailing empty (`""`) separator lines after the step are ignored; an empty or whitespace line inside the step is
-    refused. Accepted lines: the opening `      - <key>: ...` line (plain key other than `with`), distinct plain
-    eight-space step keys (which close `with:`), at most one `        with:` line with only spaces or ` #...` after
-    `:`, distinct plain ten-space `with` entries (other than `uses`) while inside `with:`, empty or single-line `VALUE`
-    scalars (with optional ` #...`) after `:`, and `COMMENT` lines at any indentation without closing `with:`."""
-    step_keys: set[str] = set()
-    with_keys: set[str] = set()
-    in_with = False
-    for index, (number, line) in enumerate(trim_trailing_empty(step)):  # bound: MAX_LINES lines
-        if COMMENT.match(line):
-            continue
-        if index == 0:
-            if not record_unique(step_keys, STEP_OPEN.fullmatch(line)):
-                return number
-        elif WITH_HEADER.fullmatch(line) is not None:
-            if "with" in step_keys:
-                return number
-            step_keys.add("with")
-            in_with = True
-        elif record_unique(step_keys, STEP_KEY.fullmatch(line)):
-            in_with = False
-        elif not (in_with and record_unique(with_keys, WITH_ENTRY.fullmatch(line))):
-            return number
-    return None
-
-
-def stray_checkout_faults(lines: list[str], steps: list[list[tuple[int, str]]], name: str) -> list[str]:
-    """Return one fault per non-comment line naming `actions/checkout` outside a returned step's `uses:` line."""
-    step_uses = {
-        number
-        for step in steps  # bound: MAX_LINES steps
-        for number, line in step  # bound: MAX_LINES lines
-        if is_checkout_uses_line(line)
-    }
+def stray_checkout_faults(source: YamlSource, uses_nodes: set[yaml.Node], name: str) -> list[str]:
+    """Return one fault per source line holding a key or value naming `actions/checkout` outside `uses_nodes`."""
+    numbers = sorted({
+        scalar.start_mark.line + 1
+        for _path, key, node in _source_nodes(source)  # bound: source.node_count nodes
+        for scalar in (key, node)
+        if isinstance(scalar, yaml.ScalarNode) and CHECKOUT_ACTION in scalar.value and scalar not in uses_nodes
+    })
     return [
         f"{name}:{number}: {CHECKOUT_ACTION} outside a step uses: line; "
         "place checkout steps under `    steps:` with `      - ` items"
-        for number, line in enumerate(lines, start=1)  # bound: MAX_LINES lines
-        if not COMMENT.match(line) and CHECKOUT_ACTION in line and number not in step_uses
+        for number in numbers  # bound: MAX_LINES lines
     ]
 
 
@@ -1158,39 +1128,36 @@ def starts_on_pull_request_target(lines: list[str], name: str) -> bool:
 
 
 def target_checkout_faults(text: str, name: str) -> list[str]:
-    """Return allow-list, stray-reference and missing-opt-in checkout faults for a `pull_request_target` workflow.
+    """Return stray-reference and missing-opt-in checkout faults for a `pull_request_target` workflow.
 
-    Texts above `MAX_LINES` return the line-bound fault, and workflows without `pull_request_target` under top-level
-    `on:` return `[]`. Each `actions/checkout` step from `numbered_steps(..., all_jobs=True)` must satisfy
-    `unreadable_checkout_line` (else one fault names the workflow, first unreadable line number and `step_label`), each
-    readable step setting `repository` or `ref` in `with_lines` must hold exact `UNSAFE_CHECKOUT_LINE`, and
-    `stray_checkout_faults` faults non-comment `actions/checkout` lines outside returned step `uses:` lines."""
+    Texts above `MAX_LINES` return the line-bound fault, a text the shared loader refuses returns its fault, and a
+    decoded document whose top-level `on` mapping has no `pull_request_target` returns `[]`. Each step of every job
+    whose `uses` names `actions/checkout` and whose `with` is not a default self-checkout (`is_default_checkout`) must
+    set `allow-unsafe-pr-checkout` to true, else one fault names the step (`step_label`); `stray_checkout_faults`
+    then faults every other key or value naming `actions/checkout`, once per source line."""
     lines = text.splitlines()
     if len(lines) > MAX_LINES:
         return [f"{name}: {len(lines)} lines, more than the bound of {MAX_LINES}"]
-    if not starts_on_pull_request_target(lines, name):
+    source = YamlSource()
+    document, faults = _parse_workflow(text, name, source)
+    if faults:
+        return faults
+    triggers = document.get("on") if isinstance(document, dict) else None
+    if not (isinstance(triggers, dict) and "pull_request_target" in triggers):
         return []
-    numbered = numbered_steps(lines, all_jobs=True)
-    faults: list[str] = []
-    for index, pair_step in enumerate(numbered):  # bound: MAX_LINES steps
-        step = "\n".join(line for _number, line in pair_step)  # bound: MAX_LINES lines
-        if not is_checkout_step(step):
+    uses_nodes: set[yaml.Node] = set()
+    for index, (step, node) in enumerate(_step_pairs(document, source.root)):  # bound: MAX_NODES steps
+        if not _is_checkout(step):
             continue
-        bad_line = unreadable_checkout_line(pair_step)
-        if bad_line is not None:
-            faults.append(
-                f"{name}:{bad_line}: {step_label(step, index)}: reader cannot read checkout inputs; "
-                "write with: as a block of plain keys"
-            )
-            continue
-        entries = with_lines(step)
-        if not is_default_checkout(entries) and UNSAFE_CHECKOUT_LINE not in entries:
+        uses_nodes.add(_mapping_child(node, "uses"))
+        inputs = step.get("with")
+        opted_in = isinstance(inputs, dict) and inputs.get(UNSAFE_CHECKOUT_KEY) is True
+        if not is_default_checkout(inputs) and not opted_in:
             faults.append(
                 f"{name}: {step_label(step, index)} sets repository or ref without {UNSAFE_CHECKOUT_KEY}: true; "
                 "actions/checkout refuses a fork pull request head under pull_request_target without that flag"
             )
-    faults.extend(stray_checkout_faults(lines, numbered, name))
-    return faults
+    return faults + stray_checkout_faults(source, uses_nodes, name)
 
 
 def _standards_fault(error: Exception) -> ValueError:
@@ -2875,38 +2842,49 @@ class RenderedNameLimitTest(unittest.TestCase):
         return f"'on':\n  pull_request_target:\n{TYPES}\n{preamble}jobs:\n  scan:\n    steps:\n{step_body}"
 
     @staticmethod
-    def _unreadable(line: int, label: str = "steps[0] (Head)") -> str:
-        """Build the exact unreadable-step fault string for `prt.yml` at `line` and `label`."""
-        return f"prt.yml:{line}: {label}: reader cannot read checkout inputs; write with: as a block of plain keys"
+    def _missing_flag(label: str = "steps[0] (Head)") -> list[str]:
+        """Build the exact missing-opt-in fault list for `prt.yml` and `label`."""
+        return [
+            f"prt.yml: {label} sets repository or ref without allow-unsafe-pr-checkout: true; "
+            "actions/checkout refuses a fork pull request head under pull_request_target without that flag"
+        ]
 
     def test_target_checkout_refuses_non_plain_keys_indentation_inline_and_merges(self) -> None:
-        """Quoted, tagged, more-indented, inline, anchored and `<<` merge checkout shapes give exact line faults."""
+        """Quoted, tagged, more-indented and inline checkout inputs miss the flag; anchors and merges are invalid YAML.
+
+        YAML now reads the layouts the line reader refused, so a `ref` in any of them is the missing-flag fault; the
+        shared loader refuses every anchor (a `<<` merge needs one) at its line."""
         uses = f"        uses: actions/checkout@{PIN}  # v7.0.1\n"
         cases = (
-            ("quoted_ref", f'      - name: Head\n{uses}        with:\n          "ref": x\n', "", 10),
-            ("quoted_repository", f"      - name: Head\n{uses}        with:\n          'repository': o/r\n", "", 10),
-            ("twelve_space_ref", f"      - name: Head\n{uses}        with:\n            ref: x\n", "", 10),
-            ("inline_with", f"      - name: Head\n{uses}        with: {{ref: x}}\n", "", 9),
-            ("with_anchor", f"      - name: Head\n{uses}        with: &w\n          ref: x\n", "", 9),
-            ("with_merge", f"      - name: Head\n{uses}        with:\n          <<: *w\n", "x-w: &w\n  ref: x\n", 12),
+            ("quoted_ref", f'      - name: Head\n{uses}        with:\n          "ref": x\n', "", self._missing_flag()),
+            ("quoted_repository", f"      - name: Head\n{uses}        with:\n          'repository': o/r\n", "",
+             self._missing_flag()),
+            ("twelve_space_ref", f"      - name: Head\n{uses}        with:\n            ref: x\n", "",
+             self._missing_flag()),
+            ("inline_with", f"      - name: Head\n{uses}        with: {{ref: x}}\n", "", self._missing_flag()),
+            ("with_anchor", f"      - name: Head\n{uses}        with: &w\n          ref: x\n", "",
+             ["prt.yml: invalid YAML: YAML anchors are unsupported at line 9"]),
+            ("with_merge", f"      - name: Head\n{uses}        with:\n          <<: *w\n", "x-w: &w\n  ref: x\n",
+             ["prt.yml: invalid YAML: YAML anchors are unsupported at line 4"]),
             (
                 "with_merge_override",
                 f"      - name: Head\n{uses}        with:\n          <<: *w\n{UNSAFE_CHECKOUT_LINE}\n",
                 "x-w: &w\n  ref: x\n",
-                12,
+                ["prt.yml: invalid YAML: YAML anchors are unsupported at line 4"],
             ),
             (
                 "step_merge",
                 f"      - name: Head\n        <<: *s\n{uses}",
                 "x-s: &s\n  with:\n    ref: x\n",
-                11,
+                ["prt.yml: invalid YAML: YAML anchors are unsupported at line 4"],
             ),
-            ("tagged_ref", f"      - name: Head\n{uses}        with:\n          !!str ref: x\n", "", 10),
+            ("tagged_ref", f"      - name: Head\n{uses}        with:\n          !!str ref: x\n", "",
+             self._missing_flag()),
         )
-        for label, step_body, preamble, line in cases:  # bound: nine planted unreadable checkout cases
+        for label, step_body, preamble, want in cases:  # bound: nine planted checkout shapes
             with self.subTest(case=label):
                 workflow = self._prt_checkout(step_body, preamble)
-                self.assertEqual(target_checkout_faults(workflow, "prt.yml"), [self._unreadable(line)])
+                self.assertEqual(target_checkout_faults(workflow, "prt.yml"), want)
 
     def test_target_checkout_comments_keep_with_open_and_empty_with_passes(self) -> None:
         """Comments inside `with:` keep later `ref:` entries visible; comment-only `with:`, plain opt-in and
@@ -2939,50 +2917,54 @@ class RenderedNameLimitTest(unittest.TestCase):
         self.assertEqual(target_checkout_faults(default_depth, "prt.yml"), [])
 
     def test_target_checkout_refuses_nested_non_with_duplicates_and_unclosed_values(self) -> None:
-        """Nested lines outside `with:`, blank lines inside a step, duplicate keys and multi-line values fault once at
-        the first bad line."""
+        """Duplicate keys, anchors and invalid YAML give the loader fault; inputs YAML reads elsewhere get YAML verdicts.
+
+        YAML reads the layouts the line reader refused: a default checkout with `env` passes, a `with` before `uses`,
+        a blank line inside `with` and a multi-line quoted `path` (which swallows the flag line) miss the flag, and a
+        checkout reference nested inside `with` is a stray reference."""
         uses = f"        uses: actions/checkout@{PIN}  # v7.0.1\n"
         cases = (
-            ("nested_under_env", f"      - name: Head\n{uses}        env:\n          A: 1\n          B: 2\n", 10),
+            ("nested_under_env", f"      - name: Head\n{uses}        env:\n          A: 1\n          B: 2\n", []),
             (
                 "ten_space_after_step_key_closes_with",
                 f"      - name: Head\n{uses}        with:\n          fetch-depth: 1\n"
                 "        if: true\n          ref: x\n",
-                12,
+                ["prt.yml: invalid YAML: mapping values are not allowed here"],
             ),
-            ("opening_with_key", f"      - with:\n          ref: x\n{uses}", 7),
-            ("duplicate_with_header", f"      - name: Head\n{uses}        with:\n        with:\n", 10),
+            ("opening_with_key", f"      - with:\n          ref: x\n{uses}", self._missing_flag("steps[0]")),
+            ("duplicate_with_header", f"      - name: Head\n{uses}        with:\n        with:\n",
+             [f"prt.yml: {WORKFLOW_LAYOUT}: found duplicate key 'with'"]),
             (
                 "duplicate_unsafe_flag",
                 f"      - name: Head\n{uses}        with:\n          ref: x\n"
                 f"{UNSAFE_CHECKOUT_LINE}\n          {UNSAFE_CHECKOUT_KEY}: false\n",
-                12,
+                [f"prt.yml: {WORKFLOW_LAYOUT}: found duplicate key '{UNSAFE_CHECKOUT_KEY}'"],
             ),
             (
                 "unclosed_quote_in_with",
                 f'      - name: Head\n{uses}        with:\n          ref: x\n          path: "scan\n'
                 f'{UNSAFE_CHECKOUT_LINE}\n          end: x"\n',
-                11,
+                self._missing_flag(),
             ),
-            ("blank_inside_with", f"      - name: Head\n{uses}        with:\n\n          ref: x\n", 10),
+            ("blank_inside_with", f"      - name: Head\n{uses}        with:\n\n          ref: x\n", self._missing_flag()),
             (
                 "key_anchor_and_alias",
                 f"      - name: Head\n{uses}        with:\n          &k ref: x\n          *k: y\n",
-                10,
+                ["prt.yml: invalid YAML: YAML anchors are unsupported at line 10"],
             ),
-            ("uses_nested_in_with", f"      - name: Head\n        with:\n  {uses}", 9),
+            ("uses_nested_in_with", f"      - name: Head\n        with:\n  {uses}",
+             ["prt.yml:9: actions/checkout outside a step uses: line; "
+              "place checkout steps under `    steps:` with `      - ` items"]),
         )
-        for label, step_body, line in cases:  # bound: nine step-shape edge cases
+        for label, step_body, want in cases:  # bound: nine step-shape edge cases
             with self.subTest(case=label):
-                expected_label = "steps[0]" if label == "opening_with_key" else "steps[0] (Head)"
-                self.assertEqual(
-                    target_checkout_faults(self._prt_checkout(step_body), "prt.yml"),
-                    [self._unreadable(line, expected_label)],
-                )
+                self.assertEqual(target_checkout_faults(self._prt_checkout(step_body), "prt.yml"), want)
 
     def test_target_checkout_refuses_checkout_references_outside_returned_step_uses(self) -> None:
-        """Non-comment `actions/checkout` lines outside `workflow_steps(all_jobs=True)` `uses:` lines fault once per
-        line; comments pass."""
+        """A key or value naming `actions/checkout` outside a step's checkout `uses` faults once per line; comments pass.
+
+        YAML reads a four-space step list, a commented `steps:` header and a flow step as steps, so their checkout
+        `uses` is no stray reference and their `ref` misses the flag."""
         stray_tail = (
             "actions/checkout outside a step uses: line; place checkout steps under `    steps:` with `      - ` items"
         )
@@ -2993,10 +2975,12 @@ class RenderedNameLimitTest(unittest.TestCase):
         )
         flow_step = self._prt_checkout(f"      - {{uses: actions/checkout@{PIN}, with: {{ref: x}}}}\n")
         comment_only = self._prt_checkout(f"      # uses: actions/checkout@{PIN}  # v7.0.1\n      - run: echo ok\n")
-        self.assertEqual(target_checkout_faults(four_space, "prt.yml"), [f"prt.yml:7: {stray_tail}"])
-        self.assertEqual(target_checkout_faults(commented_steps, "prt.yml"), [f"prt.yml:7: {stray_tail}"])
-        self.assertEqual(target_checkout_faults(flow_step, "prt.yml"), [f"prt.yml:7: {stray_tail}"])
+        self.assertEqual(target_checkout_faults(four_space, "prt.yml"), self._missing_flag("steps[0]"))
+        self.assertEqual(target_checkout_faults(commented_steps, "prt.yml"), self._missing_flag("steps[0]"))
+        self.assertEqual(target_checkout_faults(flow_step, "prt.yml"), self._missing_flag("steps[0]"))
         self.assertEqual(target_checkout_faults(comment_only, "prt.yml"), [])
+        job_reference = self._prt_checkout(f"      - run: echo ok\n  call:\n    uses: actions/checkout@{PIN}\n")
+        self.assertEqual(target_checkout_faults(job_reference, "prt.yml"), [f"prt.yml:9: {stray_tail}"])
 
     def test_target_workflow_checks_stay_declared_required(self) -> None:
         """Every TARGET_WORKFLOWS file keeps its job check names in main.json and .standards.yaml."""
