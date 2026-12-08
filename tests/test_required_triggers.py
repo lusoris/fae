@@ -608,6 +608,39 @@ def _trigger_faults(document: object, branches: list[str], name: str) -> list[st
     return faults
 
 
+def on_lines(lines: list[str], name: str) -> tuple[list[tuple[int, str]], list[str]]:
+    """Return the numbered lines of the top-level `on:` mapping and the fault of an inline `on:` value."""
+    block = []
+    faults = []
+    inside = False
+    for number, line in enumerate(lines, start=1):
+        if not line.strip() or COMMENT.match(line):
+            continue
+        top = TOP_KEY.fullmatch(line)
+        if top is not None:
+            inside = top["key"].strip("'\"") == "on"
+            if inside and top["rest"].strip() and not COMMENT.match(top["rest"]):
+                faults.append(f"{name}:{number}: inline on: value; write the triggers as a mapping")
+            continue
+        if inside:
+            block.append((number, line))
+    return block, faults
+
+
+def flow_items(rest: str) -> list[str] | None:
+    """Return the items of a one-line `[a, 'b']` list of plain or quoted names, or None for any other shape.
+
+    An item is letters, digits and `_.*/-` with an optional leading `!`, bare or in a matching pair of quotes. A
+    quoted comma, an unmatched quote, an escape, an empty item or any other character makes the list unreadable.
+    """
+    listed = FLOW_LIST.fullmatch(rest)
+    if listed is None:
+        return None
+    matches = [FLOW_ITEM.fullmatch(item.strip()) for item in listed["items"].split(",")]
+    values = [match["value"] for match in matches if match is not None]
+    return values if len(values) == len(matches) else None
+
+
 def filter_fault(key: str, rest: str, branches: list[str], where: str, event: str = "pull_request") -> str | None:
     """Return why one filter of the pull_request or pull_request_target trigger (event) may skip a pull request."""
     if key not in ("branches", "types"):
