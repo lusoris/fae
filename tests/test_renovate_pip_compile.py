@@ -26,16 +26,18 @@ the repository's lock conventions:
   `name==version` pin and no unpinned directives; every lock (at most `MAX_LOCK_LINES`
   lines) contains only comment, blank, four-space comment or `--hash=sha256:...`, and
   unindented `name==version` lines, and every unindented pin is followed by at least
-  one `--hash=sha256:` line before the next unindented line or the end of the file
-  (what `pip install --require-hashes` needs); and when lock lines have no format faults, every
+  one `--hash=sha256:` line joined to it by trailing ` \` continuations, with no hash
+  line that continues nothing (what `pip install --require-hashes` needs); and when lock
+  lines have no format faults, every
   `.in` pin (under PEP 503 name normalization) matches every version recorded for that
   package in its lock.
 - Validation reads `renovate.json`, each matched lock, any `--override=` file, and each
   `.in` source through one `read_text(rel_path)` seam, defaulting to `read_live`, which
-  calls `test_renovate_preset.read_config(ROOT / rel_path)` (10 s deadline, 1 MiB cap,
-  final component opened without following a symlink) for the live tree after refusing
-  any working-tree symlink among the parent directories, and turning reader `OSError`,
-  `UnicodeDecodeError`, `ValueError`, or `TimeoutError` into `<path>: <error>` faults.
+  runs the parent-directory symlink checks and `test_renovate_preset._read_bounded_bytes`
+  (1 MiB cap, final component opened without following a symlink) together in one
+  `call_within` worker under one 10 s deadline, refusing a working-tree symlink at any
+  level, and turning reader `OSError`, `UnicodeDecodeError`, `ValueError`, or
+  `TimeoutError` into `<path>: <error>` faults.
   Live index enumeration runs `git ls-files -s -z` through `capped_command_output`,
   which sends the output to an anonymous temporary file with an explicit timeout and
   checks its size against the `MAX_LS_FILES_BYTES` byte cap before reading it, so memory
@@ -56,13 +58,20 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from collections.abc import Callable, Mapping, Sequence
+from unittest import mock
 
 try:
-    from test_renovate_preset import read_config
+    from test_renovate_preset import MAX_CONFIG_BYTES, READ_DEADLINE_S, _read_bounded_bytes, call_within
 except ModuleNotFoundError:  # pragma: no cover
-    from tests.test_renovate_preset import read_config  # type: ignore[no-redef]
+    from tests.test_renovate_preset import (  # type: ignore[no-redef]
+        MAX_CONFIG_BYTES,
+        READ_DEADLINE_S,
+        _read_bounded_bytes,
+        call_within,
+    )
 
 # Path.absolute avoids the unbounded filesystem symlink walk of resolve (HISS-02);
 # for an already-absolute __file__ it returns self without touching the filesystem.
@@ -387,9 +396,11 @@ def parse_in_pins(source_path: str, text: str) -> tuple[list[tuple[str, str]], l
 def parse_lock_pins(lock_path: str, text: str) -> tuple[dict[str, set[str]], list[str]]:
     """Return (normalized_name -> versions, faults) from entries of a compiled lock.
 
-    Each unindented pin needs at least one four-space `--hash=sha256:` line before the next
-    unindented line or the end of text; a pin without one is a fault, because
-    `pip install --require-hashes` rejects it.
+    pip joins a line to the next only when it ends in a backslash, so a four-space
+    `--hash=sha256:` line belongs to a pin only when the pin line and every hash line
+    between them end in a space and a backslash. Each unindented pin needs at least one such
+    hash line; a pin without one is a fault, because `pip install --require-hashes` rejects
+    it, and a hash line that continues no line is a fault of its own.
     """
     lines = text.splitlines()
     if len(lines) > MAX_LOCK_LINES:
@@ -397,16 +408,22 @@ def parse_lock_pins(lock_path: str, text: str) -> tuple[dict[str, set[str]], lis
     versions: dict[str, set[str]] = {}
     faults: list[str] = []
     unhashed: tuple[int, str] | None = None
+    continued = False
     for number, raw in enumerate(lines[:MAX_LOCK_LINES], start=1):  # bound: MAX_LOCK_LINES lock lines
         if raw.startswith(" "):
-            if not INDENTED_LOCK_RE.fullmatch(raw):
+            is_hash = INDENTED_LOCK_RE.fullmatch(raw) is not None and raw.startswith("    --hash=")
+            if INDENTED_LOCK_RE.fullmatch(raw) is None:
                 faults.append(f"{lock_path}:{number}: unsupported indented lock line")
-            elif raw.startswith("    --hash="):
+            elif is_hash and not continued:
+                faults.append(f"{lock_path}:{number}: --hash line continues no pin")
+            elif is_hash:
                 unhashed = None
+            continued = is_hash and continued and raw.endswith(" \\")
             continue
         if unhashed is not None:
             faults.append(f"{lock_path}:{unhashed[0]}: pin {unhashed[1]} has no --hash line")
             unhashed = None
+        continued = False
         if not raw or raw.startswith("#"):
             continue
         match = LOCK_PIN_RE.fullmatch(raw)
@@ -415,6 +432,7 @@ def parse_lock_pins(lock_path: str, text: str) -> tuple[dict[str, set[str]], lis
             continue
         versions.setdefault(normalize_name(match.group("name")), set()).add(match.group("version"))
         unhashed = (number, match.group("name"))
+        continued = raw.endswith(" \\")
     if unhashed is not None:
         faults.append(f"{lock_path}:{unhashed[0]}: pin {unhashed[1]} has no --hash line")
     return versions, faults
@@ -492,26 +510,40 @@ def _check_source_pins_in_lock(
     return faults
 
 
-def read_live(rel_path: str, root: pathlib.Path = ROOT) -> str:
-    """Return the text of rel_path under root via read_config (10 s deadline, 1 MiB cap).
+def _read_live_bytes(root: pathlib.Path, parts: tuple[str, ...]) -> bytes:
+    """Refuse a symlinked parent directory of parts under root, then read the file bytes.
 
-    read_config opens the final component without following a symlink (O_NOFOLLOW, or an
-    lstat check where the platform lacks it) and raises ValueError for one. O_NOFOLLOW does
-    not cover parent directories, so this raises ValueError when any parent directory of
-    rel_path under root is a working-tree symlink, and when rel_path is not a normalized
-    repository-relative path or has more than MAX_PATH_PARTS components.
+    Raises ValueError naming the first parent directory that is a working-tree symlink, and
+    otherwise returns _read_bounded_bytes(root/parts): at most MAX_CONFIG_BYTES + 1 bytes,
+    final component opened without following a symlink (ValueError for one).
+    """
+    current = root
+    for part in parts[:-1][:MAX_PATH_PARTS]:  # bound: MAX_PATH_PARTS parent directories
+        current = current / part
+        if current.is_symlink():
+            raise ValueError(f"parent directory {current.relative_to(root)} is a symlink")
+    return _read_bounded_bytes(root.joinpath(*parts))
+
+
+def read_live(rel_path: str, root: pathlib.Path = ROOT, deadline_s: float = READ_DEADLINE_S) -> str:
+    """Return the UTF-8 text of rel_path under root, refusing symlinks, within deadline_s.
+
+    The parent-directory symlink checks and the bounded read run together in one call_within
+    worker, so one deadline covers every filesystem call. Raises ValueError when rel_path is
+    not a normalized repository-relative path, has more than MAX_PATH_PARTS components, has
+    a symlinked parent directory or final component, or exceeds MAX_CONFIG_BYTES bytes;
+    TimeoutError past deadline_s; OSError on open or read failure; UnicodeDecodeError on
+    invalid UTF-8.
     """
     if not is_repo_rel_path(rel_path):
         raise ValueError(f"{rel_path!r}: not a normalized repository-relative path")
     parts = pathlib.PurePosixPath(rel_path).parts
     if len(parts) > MAX_PATH_PARTS:
         raise ValueError(f"{rel_path}: more than {MAX_PATH_PARTS} path components")
-    current = root
-    for part in parts[:-1][:MAX_PATH_PARTS]:  # bound: MAX_PATH_PARTS parent directories
-        current = current / part
-        if current.is_symlink():
-            raise ValueError(f"{rel_path}: parent directory {current.relative_to(root)} is a symlink")
-    return read_config(root.joinpath(*parts))
+    data = call_within(f"read {rel_path}", _read_live_bytes, root, parts, deadline_s=deadline_s)
+    if len(data) > MAX_CONFIG_BYTES:
+        raise ValueError(f"{rel_path}: more than {MAX_CONFIG_BYTES} bytes")
+    return data.decode("utf-8")
 
 
 def check_lock(
@@ -815,6 +847,35 @@ class Negative(unittest.TestCase):
                     read_live(rel_path, root)
 
 
+    def test_pin_without_continuation_faults(self) -> None:
+        """A pin that loses only its trailing backslash keeps no hash, and its hash line continues nothing."""
+        faults = plant_lock_edit(TEST_LOCK, "pyyaml==6.0.4 \\\n", "pyyaml==6.0.4\n")
+        self.assertEqual(len(faults), 2, faults)
+        self.assertIn("--hash line continues no pin", faults[0])
+        self.assertIn("pin pyyaml has no --hash line", faults[1])
+        for fault in faults:  # bound: two faults
+            self.assertTrue(fault.startswith(f"{TEST_LOCK}:"), fault)
+
+    def test_parent_check_stall_hits_the_read_deadline(self) -> None:
+        """A parent-directory symlink check that stalls past deadline_s makes read_live raise TimeoutError."""
+        release = threading.Event()
+
+        def stalled_is_symlink(_path: pathlib.Path) -> bool:
+            release.wait(5.0)
+            return False
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "a").mkdir()
+            (root / "a" / "b.txt").write_text("x\n", encoding="utf-8")
+            try:
+                with mock.patch.object(pathlib.Path, "is_symlink", stalled_is_symlink):
+                    with self.assertRaisesRegex(TimeoutError, "read a/b.txt"):
+                        read_live("a/b.txt", root, deadline_s=0.05)
+            finally:
+                release.set()
+
+
 class Boundary(unittest.TestCase):
     """Leading comment lines, header indentation, index modes and scalar bounds follow the allow-list."""
 
@@ -896,6 +957,16 @@ class Boundary(unittest.TestCase):
         self.assertEqual(capped_command_output(args, ROOT, GIT_TIMEOUT_S, 100), b"x" * 100)
         with self.assertRaisesRegex(ValueError, "exceeds 99 bytes"):
             capped_command_output(args, ROOT, GIT_TIMEOUT_S, 99)
+
+
+    def test_hash_continuation_boundaries(self) -> None:
+        """Two continued hash lines pass; a middle hash line without its backslash leaves the next one orphaned."""
+        one = f"    --hash=sha256:{SAMPLE_HASH}\n"
+        second = "    --hash=sha256:" + "1" * 64 + "\n"
+        continued = plant_lock_edit(TEST_LOCK, one, one.replace("\n", " \\\n") + second)
+        self.assertEqual(continued, [])
+        broken = plant_lock_edit(TEST_LOCK, one, one + second)
+        assert_single_fault(self, broken, TEST_LOCK, "--hash line continues no pin")
 
 
 if __name__ == "__main__":
