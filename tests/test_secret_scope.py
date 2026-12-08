@@ -522,6 +522,9 @@ JOB_HEADER_FAULT = (
 )
 ONE_JOB_FAULT = "secrets.yml: jobs must hold only the secrets job"
 DRAFT_KEY = "github.event.pull_request.draft"
+# The exact group secrets.yml must hold, and the shared loader's fault for a tab where YAML wants indentation.
+SECRETS_GROUP_FAULT = f"secrets.yml: {group_template_fault(GROUP_KEYS + (EVENT_NAME_KEY,))}"
+TAB_YAML_FAULT = "secrets.yml: invalid YAML: found character '\\t' that cannot start any token"
 HEAD_CONFIG = re.compile(r"--config[ =]+(?:\./)?scan-target/")
 SECRETS_SPAN = re.compile(r"\$\{\{.*?\}\}", re.DOTALL)
 RUN_KEY = re.compile(r"(?P<indent> *)run:(?P<rest>.*)")
@@ -2452,16 +2455,18 @@ class SecretsWorkflowTests(unittest.TestCase):
         self.assertEqual(base.count(piece), 1)
         self._assert_exact_faults(
             base, [("group_without_draft", base.replace(piece, ""),
-                    [f"secrets.yml: {group_template_fault(GROUP_KEYS + (EVENT_NAME_KEY,))}", CONCURRENCY_FAULT])]
+                    [SECRETS_GROUP_FAULT, CONCURRENCY_FAULT])]
         )
 
     def test_secrets_triggers_and_concurrency_blocks_are_exact(self) -> None:
         """Adding pull_request or dropping pull_request_target gives its trigger_faults fault plus ON_FAULT (and
-        ON_FAULT alone in header_block_faults); an extra event, a collapsed group value or a key after the cancel line
-        give the block fault alone, because trigger_faults and group_faults pass them.
+        ON_FAULT alone in header_block_faults); an extra event or a key after the cancel line give the block fault
+        alone, because trigger_faults and group_faults pass them. A collapsed group value fails the exact group
+        template as well.
 
         Comment lines before the group are optional (boundary: none passes), but a comment inside the folded value is
-        part of the value and fails; so does a tab-led line inside the 'on' block, which ends the block early."""
+        part of the value and fails the block and the template; a tab-led line inside the 'on' block fails the block
+        and is invalid YAML."""
         base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
         self.assertEqual(secrets_workflow_faults(base, ["main", "lts-*"]), [])
         self.assertEqual(header_block_faults(base.splitlines()), [])
@@ -2469,7 +2474,6 @@ class SecretsWorkflowTests(unittest.TestCase):
         plain = "  pull_request:\n" + PULL_REQUEST_TYPES + "\n"
         with_pr = base.replace(prt, plain + prt, 1)
         without_prt = base.replace(prt, "", 1)
-        pr_line = with_pr.splitlines().index("  pull_request:") + 1
         self.assertEqual(header_block_faults(with_pr.splitlines()), [ON_FAULT])
         self.assertEqual(header_block_faults(without_prt.splitlines()), [ON_FAULT])
         group_head = "  group: >-\n"
@@ -2481,16 +2485,17 @@ class SecretsWorkflowTests(unittest.TestCase):
         self.assertNotEqual(uncommented, base)
         self.assertEqual(secrets_workflow_faults(uncommented, ["main", "lts-*"]), [])
         cases = [
-            ("with_pull_request", with_pr, [f"secrets.yml:{pr_line}: {HEAD_CONTROLLED_PR}", ON_FAULT]),
+            ("with_pull_request", with_pr, [f"secrets.yml: {HEAD_CONTROLLED_PR}", ON_FAULT]),
             ("without_pull_request_target", without_prt, ["secrets.yml: no pull_request_target trigger", ON_FAULT]),
             ("extra_event", base.replace("  merge_group:\n", "  merge_group:\n  workflow_dispatch:\n", 1),
              [ON_FAULT]),
             ("tab_in_on_block", base.replace("  push:\n", "\t\n  push:\n", 1),
-             [TOP_LEVEL_FAULT, ON_FAULT]),
+             [TAB_YAML_FAULT, TOP_LEVEL_FAULT, ON_FAULT]),
             ("collapsed_event_value",
-             base.replace("${{ github.event_name }}", "${{ github.event_name == 'push' }}", 1), [CONCURRENCY_FAULT]),
+             base.replace("${{ github.event_name }}", "${{ github.event_name == 'push' }}", 1),
+             [SECRETS_GROUP_FAULT, CONCURRENCY_FAULT]),
             ("comment_in_group_value", base.replace(group_head, group_head + "    # note\n", 1),
-             [CONCURRENCY_FAULT]),
+             [SECRETS_GROUP_FAULT, CONCURRENCY_FAULT]),
             ("key_after_cancel", base.replace(CANCEL_LINE + "\n", CANCEL_LINE + "\n  queue: max\n", 1),
              [CONCURRENCY_FAULT]),
         ]
@@ -2515,7 +2520,7 @@ class SecretsWorkflowTests(unittest.TestCase):
         data_tail = "          path: scan-target\n"
         cases = [
             ("group_without_event_name", base.replace(group_plain, "-${{\n    github.event.pull_request.number }}"),
-             [f"secrets.yml: {group_template_fault(GROUP_KEYS + (EVENT_NAME_KEY,))}", CONCURRENCY_FAULT]),
+             [SECRETS_GROUP_FAULT, CONCURRENCY_FAULT]),
             ("old_cancel_line", base.replace(CANCEL_LINE, old_cancel),
              [CANCEL_FAULT, CONCURRENCY_FAULT]),
             ("two_event_cancel_line", with_two_event_cancel,
@@ -2529,7 +2534,8 @@ class SecretsWorkflowTests(unittest.TestCase):
             ("token_in_env_value", base.replace(env_line, env_line + "          TOKEN: ${{ github.token }}\n"),
              [step_block_fault(4), "secrets.yml: an expression reads secrets or the token"]),
             ("allow_unsafe_checkout", base.replace(data_tail, data_tail + "          allow-unsafe-pr-checkout: true\n"),
-             [step_block_fault(2), DATA_CHECKOUT_FAULT, UNSAFE_CHECKOUT_FAULT]),
+             [f"secrets.yml: {WORKFLOW_LAYOUT}: found duplicate key 'allow-unsafe-pr-checkout'",
+              step_block_fault(2), DATA_CHECKOUT_FAULT, UNSAFE_CHECKOUT_FAULT]),
             ("second_job_permission",
              base.replace("      contents: read\n", "      contents: read\n      pull-requests: write\n"),
              [JOB_HEADER_FAULT, "secrets.yml: job permissions must be exactly contents: read"]),
@@ -2778,8 +2784,8 @@ class SecretsWorkflowTests(unittest.TestCase):
         cases = [(label, base.rstrip("\n") + "\n" + tail, [JOB_TAIL_FAULT]) for label, tail in tails.items()]
         # The comment joins the final step block (workflow_steps), so that step's block differs as well.
         cases[-1] = ("comment_then_if", cases[-1][1], [step_block_fault(ERROR_CHECK_INDEX), JOB_TAIL_FAULT])
-        cases.append(("tab_led_if", base.rstrip("\n") + "\n\tif: false\n", [TOP_LEVEL_FAULT, JOB_TAIL_FAULT]))
-        cases.append(("tab_only_line", base.rstrip("\n") + "\n\t\n", [TOP_LEVEL_FAULT, JOB_TAIL_FAULT]))
+        cases.append(("tab_led_if", base.rstrip("\n") + "\n\tif: false\n", [TAB_YAML_FAULT, TOP_LEVEL_FAULT, JOB_TAIL_FAULT]))
+        cases.append(("tab_only_line", base.rstrip("\n") + "\n\t\n", [TAB_YAML_FAULT, TOP_LEVEL_FAULT, JOB_TAIL_FAULT]))
         self._assert_exact_faults(base, cases)
         self.assertEqual(job_tail_faults(["    steps:", "      - run: x", "", "      # c", "# top"]), [])
         self.assertEqual(job_tail_faults(["    steps:", "  \tif: false"]), [JOB_TAIL_FAULT])
