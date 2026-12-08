@@ -349,15 +349,17 @@ def _string_name(job: object) -> str | None:
 def _job_id_text(job_id: object) -> str:
     """Return a string job id as written and any other decoded id through `render_decoded_key`.
 
-    An integer past the decimal conversion limit comes back in hexadecimal instead of raising `ValueError`."""
+    A decoded integer whose decimal form is past the conversion limit (one written in hexadecimal, for example) comes
+    back in hexadecimal instead of raising `ValueError`."""
     return job_id if isinstance(job_id, str) else render_decoded_key(job_id)
 
 
 def job_names(lines: list[str], *, include_ids: bool = True) -> list[str]:
     """Return, in document order, each job id (when include_ids is True) and string job `name` under top-level `jobs`.
 
-    Ids go through `_job_id_text`, so an integer id past the decimal conversion limit comes back in hexadecimal instead
-    of raising. Raises ValueError when `lines` exceeds `MAX_LINES` or does not parse."""
+    Ids go through `_job_id_text`, so a decoded integer id whose decimal form is past the conversion limit comes back
+    in hexadecimal instead of raising. Raises ValueError when `lines` exceeds `MAX_LINES` or does not parse, as with a
+    decimal integer literal past the conversion limit, which the loader cannot decode."""
     names = []
     for job_id, job in _loaded_jobs(lines).items():  # bound: MAX_NODES decoded jobs
         if include_ids:
@@ -371,8 +373,9 @@ def job_names(lines: list[str], *, include_ids: bool = True) -> list[str]:
 def unnamed_jobs(lines: list[str]) -> list[str]:
     """Return, in document order, the ids of jobs under top-level `jobs` without a string `name`.
 
-    Ids go through `_job_id_text`, so an integer id past the decimal conversion limit comes back in hexadecimal instead
-    of raising. Raises ValueError when `lines` exceeds `MAX_LINES` or does not parse."""
+    Ids go through `_job_id_text`, so a decoded integer id whose decimal form is past the conversion limit comes back
+    in hexadecimal instead of raising. Raises ValueError when `lines` exceeds `MAX_LINES` or does not parse, as with a
+    decimal integer literal past the conversion limit, which the loader cannot decode."""
     return [_job_id_text(job_id)
             for job_id, job in _loaded_jobs(lines).items() if _string_name(job) is None]
 
@@ -3299,7 +3302,7 @@ class RenderedNameLimitTest(unittest.TestCase):
                          ["extra"])
 
     def test_job_names_render_an_oversized_numeric_job_id(self) -> None:
-        """Job names give a job keyed by a huge hexadecimal integer as the hexadecimal id instead of raising."""
+        """Job names give a hexadecimal job id past the decimal conversion limit as written; a decimal one raises."""
         self.addCleanup(sys.set_int_max_str_digits, sys.get_int_max_str_digits())
         sys.set_int_max_str_digits(sys.int_info.default_max_str_digits)
         key = "0x" + "f" * 4_000
@@ -3308,6 +3311,10 @@ class RenderedNameLimitTest(unittest.TestCase):
         self.assertEqual(job_names(workflow.splitlines()), ["secrets", "Secret scan", key])
         self.assertEqual(job_names(workflow.splitlines(), include_ids=False), ["Secret scan"])
         self.assertEqual(job_names("jobs:\n  7:\n    runs-on: ubuntu-26.04\n".splitlines()), ["7"])
+        decimal = f"jobs:\n  ? {'9' * 5_000}\n  : {{runs-on: ubuntu-26.04}}\n".splitlines()
+        for read in (job_names, unnamed_jobs):  # bound: two readers
+            with self.subTest(read=read.__name__), self.assertRaisesRegex(ValueError, "invalid YAML: Exceeds"):
+                read(decimal)
 
 
 if __name__ == "__main__":
