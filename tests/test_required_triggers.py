@@ -60,10 +60,11 @@ registers strictly decoded names and string groups from workflows with
 actionlint findings.
 
 The root allows string `name` and mappings `on`, `permissions`,
-`concurrency` and `jobs`. The `on` mapping allows `pull_request` with
-string sequences `branches` and `types`, `push` with a string sequence
-`branches`, null or mapped `merge_group` with a string sequence `types`,
-and `schedule` as a sequence of mappings with string `cron`.
+`concurrency` and `jobs`. The `on` mapping allows `pull_request` and
+`pull_request_target`, each with string sequences `branches` and `types`,
+`push` with a string sequence `branches`, null or mapped `merge_group`
+with a string sequence `types`, and `schedule` as a sequence of mappings
+with string `cron`.
 Workflow and job permissions allow string `contents` and `security-events`.
 Concurrency allows string `group` and `cancel-in-progress`.
 Jobs use identifier keys. A job allows string `name` and `runs-on`,
@@ -71,11 +72,14 @@ mapped `permissions` and `strategy`, sequenced `steps` and integer
 `timeout-minutes`. Only `runs-on` and `steps` are required by the schema.
 Strategy allows boolean `fail-fast` and mapped `matrix`, which allows
 only the `include` sequence. Its rows allow string `language` and
-`build-mode`. A step allows string `name`, `if`, `shell`, `run` and
-`uses`, and mappings `with` and `env`. Step inputs allow string
-`build-mode`, `category` and `languages`, integer `fetch-depth` and
-boolean `persist-credentials`. Step environment keys allow string
-`ARCHIVE_SHA256`, `FAE_REQUIRE_GITLEAKS`, `MESSAGE` and `TITLE`.
+`build-mode`. A step allows string `name`, `if`, `shell`, `run`,
+`working-directory` and `uses`, and mappings `with` and `env`. Step inputs
+allow string `build-mode`, `category`, `languages`, `path`, `ref` and
+`repository`, integer `fetch-depth` and boolean `allow-unsafe-pr-checkout`
+and `persist-credentials`. Step environment keys allow string
+`ARCHIVE_SHA256`, `FAE_REQUIRE_GITLEAKS`, `FAE_REQUIRE_SEMGREP`,
+`FAE_REQUIRE_TRIVY`, `FAE_SECRET_SCAN_ROOT`, `FAE_TRIVY_CACHE`, `MESSAGE`,
+`RULES_COMMIT`, `RULES_SHA256`, `SCAN_REFS` and `TITLE`.
 
 The schema compares decoded types exactly. Its diagnostics are
 `key is outside the required-workflow allow-list`,
@@ -843,6 +847,7 @@ REQUIRED_WORKFLOW_SCHEMA = _Schema((dict,), keys={
     "name": _STRING,
     "on": _Schema((dict,), keys={
         "pull_request": _Schema((dict,), keys={"branches": _STRINGS, "types": _STRINGS}),
+        "pull_request_target": _Schema((dict,), keys={"branches": _STRINGS, "types": _STRINGS}),
         "push": _Schema((dict,), keys={"branches": _STRINGS}),
         "merge_group": _Schema((type(None), dict), keys={"types": _STRINGS}),
         "schedule": _Schema((list,), item=_Schema((dict,), keys={"cron": _STRING})),
@@ -858,13 +863,18 @@ REQUIRED_WORKFLOW_SCHEMA = _Schema((dict,), keys={
             "if": _STRING,
             "shell": _STRING,
             "run": _STRING,
+            "working-directory": _STRING,
             "uses": _Schema((str,), check=_action_value_fault),
             "with": _Schema((dict,), keys={
-                "build-mode": _STRING, "category": _STRING, "fetch-depth": _Schema((int,)),
-                "languages": _STRING, "persist-credentials": _Schema((bool,)),
+                "allow-unsafe-pr-checkout": _Schema((bool,)), "build-mode": _STRING, "category": _STRING,
+                "fetch-depth": _Schema((int,)), "languages": _STRING, "path": _STRING,
+                "persist-credentials": _Schema((bool,)), "ref": _STRING, "repository": _STRING,
             }),
             "env": _Schema((dict,), keys={
-                "ARCHIVE_SHA256": _STRING, "FAE_REQUIRE_GITLEAKS": _STRING, "MESSAGE": _STRING, "TITLE": _STRING,
+                "ARCHIVE_SHA256": _STRING, "FAE_REQUIRE_GITLEAKS": _STRING, "FAE_REQUIRE_SEMGREP": _STRING,
+                "FAE_REQUIRE_TRIVY": _STRING, "FAE_SECRET_SCAN_ROOT": _STRING, "FAE_TRIVY_CACHE": _STRING,
+                "MESSAGE": _STRING, "RULES_COMMIT": _STRING, "RULES_SHA256": _STRING, "SCAN_REFS": _STRING,
+                "TITLE": _STRING,
             }),
         })),
         "strategy": _Schema((dict,), keys={
@@ -1361,6 +1371,41 @@ SECRETS_FIXTURE = "name: Secret scan\n" + REQUIRED_PR + f"""  secrets:
           persist-credentials: false
 """
 
+# Every key main's pull_request_target, scan and checkout workflows added to the schema, at its place.
+SCHEMA_KEYS_FIXTURE = f"""name: Scan
+'on':
+  pull_request_target:
+    branches: [main]
+    types: [opened]
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@{'a' * 40}
+        with:
+          repository: owner/data
+          ref: {'b' * 40}
+          path: data
+          allow-unsafe-pr-checkout: true
+      - run: echo scan
+        working-directory: data
+        env:
+          FAE_SECRET_SCAN_ROOT: data
+          FAE_TRIVY_CACHE: cache
+          SCAN_REFS: main
+          RULES_COMMIT: c
+          RULES_SHA256: d
+          FAE_REQUIRE_SEMGREP: '1'
+          FAE_REQUIRE_TRIVY: '1'
+"""
+
+
+def _schema_walk_faults(text: str, filename: str = "fixture.yml") -> list[str]:
+    """Return the parse faults of text, else the schema faults of its strictly decoded document."""
+    source = YamlSource()
+    faults = _parse_workflow(text, filename, source)[1]
+    return faults or _walk_schema(construct_strict_yaml(source), source, filename)
+
 
 def _workflow_source(**fields: object) -> str:
     """Encode a workflow fixture with valid triggers and group unless explicitly overridden."""
@@ -1512,6 +1557,49 @@ class RequiredTriggerTest(unittest.TestCase):
                 self.assertEqual(_parse_workflow(text, filename, source)[1], [])
                 self.assertEqual(_walk_schema(construct_strict_yaml(source), source, filename), [])
                 self.assertEqual(required_workflow_faults({filename: text}, ["main"], contexts), [])
+
+    def test_live_semgrep_and_trivy_workflows_pass_the_decoded_schema(self) -> None:
+        """Require the scan workflows main added to pass the schema with their environment and directory keys."""
+        for filename in ("semgrep.yml", "trivy.yml"):
+            with self.subTest(filename=filename):
+                source = YamlSource()
+                self.assertEqual(_parse_workflow(_read_workflow_text(WORKFLOWS / filename), filename, source)[1], [])
+                self.assertEqual(_walk_schema(construct_strict_yaml(source), source, filename), [])
+
+    def test_schema_accepts_target_trigger_checkout_inputs_and_scan_keys(self) -> None:
+        """Accept every key main's scan workflows added, at its place and with its decoded type."""
+        self.assertEqual(_schema_walk_faults(SCHEMA_KEYS_FIXTURE), [])
+
+    def test_schema_refuses_wrong_types_and_near_miss_keys_for_added_keys(self) -> None:
+        """Refuse a wrong decoded type and a near-miss spelling of each added key group."""
+        steps = "jobs.scan.steps"
+        cases = (
+            ("    types: [opened]\n", "    types: opened\n",
+             f"fixture.yml:5: on.pull_request_target.types: string is {OUTSIDE_ALLOW_LIST}; the schema lists sequence"),
+            ("  pull_request_target:\n", "  pull_request_targets:\n",
+             f"fixture.yml:3: on.pull_request_targets: key is {OUTSIDE_ALLOW_LIST}"),
+            ("allow-unsafe-pr-checkout: true", "allow-unsafe-pr-checkout: 'true'",
+             f"fixture.yml:15: {steps}[0].with.allow-unsafe-pr-checkout: string is {OUTSIDE_ALLOW_LIST}; "
+             "the schema lists boolean"),
+            ("allow-unsafe-pr-checkout: true", "allow-unsafe-pr-checkouts: true",
+             f"fixture.yml:15: {steps}[0].with.allow-unsafe-pr-checkouts: key is {OUTSIDE_ALLOW_LIST}"),
+            ("repository: owner/data", "repository: [owner/data]",
+             f"fixture.yml:12: {steps}[0].with.repository: sequence is {OUTSIDE_ALLOW_LIST}; the schema lists string"),
+            ("working-directory: data", "working-directory: 1",
+             f"fixture.yml:17: {steps}[1].working-directory: integer is {OUTSIDE_ALLOW_LIST}; "
+             "the schema lists string"),
+            ("working-directory: data", "working-dir: data",
+             f"fixture.yml:17: {steps}[1].working-dir: key is {OUTSIDE_ALLOW_LIST}"),
+            ("SCAN_REFS: main", "SCAN_REFS: [main]",
+             f"fixture.yml:21: {steps}[1].env.SCAN_REFS: sequence is {OUTSIDE_ALLOW_LIST}; the schema lists string"),
+            ("SCAN_REFS: main", "SCAN_REF: main",
+             f"fixture.yml:21: {steps}[1].env.SCAN_REF: key is {OUTSIDE_ALLOW_LIST}"),
+        )
+        for old, new, fault in cases:
+            with self.subTest(new=new):
+                edited = SCHEMA_KEYS_FIXTURE.replace(old, new, 1)
+                self.assertNotEqual(edited, SCHEMA_KEYS_FIXTURE)
+                self.assertEqual(_schema_walk_faults(edited), [fault])
 
     def test_live_reuse_workflow_keeps_credit_after_a_comment(self) -> None:
         """Keep the live workflow's credit when a comment shifts every following line."""
