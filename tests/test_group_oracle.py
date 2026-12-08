@@ -4,10 +4,8 @@
 
 from __future__ import annotations
 
-import ast
 import copy
 import datetime
-import itertools
 import math
 import runpy
 import unittest
@@ -17,6 +15,7 @@ from unittest import mock
 try:
     import unique_yaml
     from test_pin_oracle import MISSING_YAML, _missing_yaml_outcome
+    from test_scope_owners import filesystem_call_faults
     from test_required_triggers import (
         GOOD, GROUP_KEYS, GROUP_KEYS_BY_WORKFLOW, GROUP_TEMPLATE_FAULT, K, ROOT, _read_workflow_text,
         group_faults, workflow_files,
@@ -25,6 +24,7 @@ try:
 except ModuleNotFoundError:  # pragma: no cover
     from tests import unique_yaml  # type: ignore[no-redef]
     from tests.test_pin_oracle import MISSING_YAML, _missing_yaml_outcome  # type: ignore[no-redef]
+    from tests.test_scope_owners import filesystem_call_faults  # type: ignore[no-redef]
     from tests.test_required_triggers import (  # type: ignore[no-redef]
         GOOD, GROUP_KEYS, GROUP_KEYS_BY_WORKFLOW, GROUP_TEMPLATE_FAULT, K, ROOT, _read_workflow_text,
         group_faults, workflow_files,
@@ -35,13 +35,11 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 TESTS_DIR = ROOT / "tests"
 READER_FILE = "test_renovate_preset.py"
 BOUNDED_READ_FILES = (
-    TESTS_DIR / READER_FILE,
     TESTS_DIR / "test_required_triggers.py",
     TESTS_DIR / "test_group_oracle.py",
     TESTS_DIR / "unique_yaml.py",
 )
-FORBIDDEN_READ_ATTRS = frozenset({"read_text", "read_bytes", "open"})
-MAX_AST_NODES = 20_000
+READ_CALL_NAMES = frozenset({"read_text", "read_bytes", "open"})
 
 LITERAL_NUMBER = "${{ 'github.event.pull_request.number' }}-${{ github.event.pull_request.head.sha }}"
 
@@ -112,32 +110,22 @@ PLANTED = (
 )
 
 
-def _raw_read_calls_in_source(source: str, filename: str) -> list[tuple[int, str]]:
-    """Return `(lineno, call_label)` pairs for raw `read_text`, `read_bytes`, `open(`, or `.open(` calls."""
-    tree = ast.parse(source, filename=filename)
-    nodes = list(itertools.islice(ast.walk(tree), MAX_AST_NODES + 1))
-    if len(nodes) > MAX_AST_NODES:
-        raise ValueError(f"{filename}: AST exceeds {MAX_AST_NODES} nodes")
-    hits: list[tuple[int, str]] = []
-    for node in nodes:
-        if not isinstance(node, ast.Call):
-            continue
-        if isinstance(node.func, ast.Name) and node.func.id in FORBIDDEN_READ_ATTRS:
-            hits.append((node.lineno, f"{node.func.id}("))
-        elif isinstance(node.func, ast.Attribute) and node.func.attr in FORBIDDEN_READ_ATTRS:
-            hits.append((node.lineno, f".{node.func.attr}("))
-    return sorted(hits)
+def raw_read_faults(source: str) -> list[str]:
+    """Return `<scope>:<line>: <name>` raw-read faults from the shared filesystem-call scanner.
+
+    `filesystem_call_faults` in `test_scope_owners` lists every filesystem name outside `call_within`; this audit
+    keeps the read names alone, since the audited modules may list and stat files but read them only through
+    `read_config`."""
+    return [fault for fault in filesystem_call_faults(source) if fault.rsplit(": ", 1)[-1] in READ_CALL_NAMES]
 
 
 def unbounded_read_faults() -> list[str]:
     """Return `file:line` faults for raw file-read calls outside the shared reader in `READER_FILE`."""
     faults: list[str] = []
+    # bound: len(BOUNDED_READ_FILES) modules; test_scope_owners audits the reader module itself.
     for path in BOUNDED_READ_FILES:
-        calls = _raw_read_calls_in_source(_read_workflow_text(path), path.name)
-        if path.name == READER_FILE:
-            continue
-        for lineno, label in calls:
-            faults.append(f"{path.name}:{lineno}: raw {label} call outside {READER_FILE}")
+        faults.extend(f"{path.name}: {fault}: raw read outside {READER_FILE}"
+                      for fault in raw_read_faults(_read_workflow_text(path)))
     return faults
 
 
@@ -213,12 +201,12 @@ class GroupOracleTest(unittest.TestCase):
 
     def test_test_modules_use_bounded_reads_only(self) -> None:
         """Require bounded reads in the audited modules and verify the raw-read detector on planted calls."""
-        self.assertTrue(_raw_read_calls_in_source(_read_workflow_text(TESTS_DIR / READER_FILE), READER_FILE))
+        self.assertTrue(raw_read_faults(_read_workflow_text(TESTS_DIR / READER_FILE)))
         self.assertEqual(unbounded_read_faults(), [])
-        sample = "p.read_text()\np.read_bytes()\nopen('x')\np.open()\n"
+        sample = "p.read_text()\np.read_bytes()\nopen('x')\np.open()\np.exists()\n"
         self.assertEqual(
-            _raw_read_calls_in_source(sample, "planted.py"),
-            [(1, ".read_text("), (2, ".read_bytes("), (3, "open("), (4, ".open(")],
+            raw_read_faults(sample),
+            ["<module>:1: read_text", "<module>:2: read_bytes", "<module>:3: open", "<module>:4: open"],
         )
 
     def test_planted_cases(self) -> None:
