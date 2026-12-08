@@ -109,12 +109,12 @@ from unittest import mock
 
 try:
     from actionlint_gate import lint_workflows
-    from bounded_read import read_text_within
+    from test_renovate_preset import read_config
     from unique_yaml import (MAX_DEPTH, MAX_NODES, DuplicateKeyError, YamlSource, YAMLError,
                              construct_strict_yaml, load_unique_yaml, render_decoded_key, yaml)
 except ModuleNotFoundError:  # pragma: no cover
     from tests.actionlint_gate import lint_workflows  # type: ignore[no-redef]
-    from tests.bounded_read import read_text_within  # type: ignore[no-redef]
+    from tests.test_renovate_preset import read_config  # type: ignore[no-redef]
     from tests.unique_yaml import (  # type: ignore[no-redef]
         MAX_DEPTH, MAX_NODES, DuplicateKeyError, YamlSource, YAMLError, construct_strict_yaml, load_unique_yaml,
         render_decoded_key, yaml,
@@ -151,7 +151,6 @@ REQUIRED_TYPES = ("opened", "synchronize", "reopened", "ready_for_review", "edit
 UNTYPED = "pull_request lists no types; the default types miss ready_for_review, edited"
 MAX_RULES = 64
 READ_DEADLINE_S = 10.0
-MAX_WORKFLOW_BYTES = 1024 * 1024
 _TYPE_NAMES = {dict: "mapping", list: "sequence", str: "string", int: "integer",
                float: "float", bool: "boolean", type(None): "null"}
 
@@ -491,8 +490,8 @@ def group_expression_faults(group: str, name: str) -> list[str]:
 
 
 def _read_workflow_text(path: pathlib.Path) -> str:
-    """Read at most `MAX_WORKFLOW_BYTES` with `READ_DEADLINE_S` for admission and reading."""
-    return read_text_within(path, deadline_s=READ_DEADLINE_S, max_bytes=MAX_WORKFLOW_BYTES)
+    """Read a workflow or ruleset through the shared bounded reader `read_config` within `READ_DEADLINE_S`."""
+    return read_config(path, deadline_s=READ_DEADLINE_S)
 
 
 def _concurrency_faults(concurrency: object, name: str) -> list[str]:

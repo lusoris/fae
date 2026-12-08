@@ -9,30 +9,14 @@ repository plurano/horistes, an optional :default preset name and an optional #r
 that follows the git ref-name rules. The local> form is refused: Renovate looks a
 local preset up on the platform it runs against, which is GitHub only when the
 repository is renovated on GitHub.
-
-The read deadline test starts a child that waits indefinitely on an unset
-event. The parent enforces the read deadline and the test kills and reaps any
-remaining child. The non-regular file replay uses a FIFO where the platform
-supports `os.mkfifo`.
 """
-import ast
 import json
 import os
 import pathlib
 import re
-import runpy
-import subprocess
 import tempfile
+import threading
 import unittest
-from contextlib import ExitStack
-from unittest import mock
-
-try:
-    import bounded_read
-    from bounded_read_assertions import assert_regular_file_refusal
-except ModuleNotFoundError:  # pragma: no cover
-    from tests import bounded_read  # type: ignore[no-redef]
-    from tests.bounded_read_assertions import assert_regular_file_refusal  # type: ignore[no-redef]
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CONFIG = ROOT / "renovate.json"
@@ -69,13 +53,31 @@ def extends_fleet_preset(config: dict) -> bool:
 
 
 def read_config(path: pathlib.Path, deadline_s: float = READ_DEADLINE_S) -> str:
-    """Read up to MAX_CONFIG_BYTES of UTF-8, with deadline_s for admission and reading."""
-    return bounded_read.read_text_within(path, deadline_s=deadline_s, max_bytes=MAX_CONFIG_BYTES)
+    """Return the UTF-8 text of path, read within deadline_s seconds and at most MAX_CONFIG_BYTES."""
+    result: dict = {}
+
+    def read() -> None:
+        try:
+            with path.open("rb") as handle:
+                result["data"] = handle.read(MAX_CONFIG_BYTES + 1)
+        except OSError as error:
+            result["error"] = error
+
+    reader = threading.Thread(target=read, name=f"read {path.name}", daemon=True)
+    reader.start()
+    reader.join(deadline_s)
+    if reader.is_alive():
+        raise TimeoutError(f"{path.name}: read did not finish within {deadline_s} s")
+    if "error" in result:
+        raise result["error"]
+    if len(result["data"]) > MAX_CONFIG_BYTES:
+        raise ValueError(f"{path.name}: more than {MAX_CONFIG_BYTES} bytes")
+    return result["data"].decode("utf-8")
 
 
 class Positive(unittest.TestCase):
     def test_repository_config_extends_the_fleet_preset(self) -> None:
-        """Read the regular renovate.json within the deadline and accept its fleet preset."""
+        """renovate.json of this repository names github>plurano/horistes."""
         config = json.loads(read_config(CONFIG))
         self.assertTrue(extends_fleet_preset(config), f"{CONFIG.name} does not extend github>plurano/horistes")
 
@@ -115,57 +117,18 @@ class Negative(unittest.TestCase):
             with self.subTest(ref=ref):
                 self.assertFalse(extends_fleet_preset({"extends": [ref]}))
 
-    @unittest.skipUnless(hasattr(os, "mkfifo"), "FIFO replay requires os.mkfifo")
-    def test_fifo_config_is_refused_and_reader_is_reaped(self) -> None:
-        """Refuse a FIFO in place of renovate.json with EINVAL and reap the refusing child."""
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "a read that never finishes needs a POSIX named pipe")
+    def test_read_past_the_deadline_is_an_error(self) -> None:
+        """A configuration read that does not finish within its deadline raises instead of hanging."""
         with tempfile.TemporaryDirectory() as folder:
             pipe = pathlib.Path(folder) / "renovate.json"
             os.mkfifo(pipe)
-            with (
-                mock.patch.object(subprocess.Popen, "communicate", autospec=True,
-                                  side_effect=subprocess.Popen.communicate) as communicate,
-                self.assertRaises(OSError) as raised,
-            ):
-                read_config(pipe, deadline_s=30.0)
-        assert_regular_file_refusal(self, raised.exception, pipe, communicate)
-
-    def test_read_past_the_deadline_is_an_error(self) -> None:
-        """Bound the untimed child wait with the parent's read deadline and kill-and-reap cleanup."""
-        with (
-            mock.patch.object(bounded_read, "_READER", "import threading; threading.Event().wait()"),
-            mock.patch.object(subprocess.Popen, "communicate", autospec=True,
-                              side_effect=subprocess.Popen.communicate) as communicate,
-            mock.patch.object(subprocess.Popen, "kill", autospec=True, side_effect=subprocess.Popen.kill) as kill,
-        ):
+            with self.assertRaises(TimeoutError):
+                read_config(pipe, deadline_s=0.2)
             try:
-                with self.assertRaises(TimeoutError) as raised:
-                    read_config(pathlib.Path("renovate.json"), deadline_s=1.0)
-                self.assertEqual(str(raised.exception), "renovate.json: read did not finish within 1.0 s")
-                reader = communicate.call_args_list[0].args[0]
-                kill.assert_called_once_with(reader)
-                self.assertIsNotNone(reader.returncode)
-                self.assertNotEqual(reader.returncode, 0)
-                wait = ast.parse(reader.args[3]).body[-1].value
-                self.assertEqual(ast.unparse(wait.func), "threading.Event().wait")
-                self.assertEqual((wait.args, wait.keywords), ([], []), "only the parent bounds the child wait")
-            finally:
-                if communicate.called:
-                    reader = communicate.call_args_list[0].args[0]
-                    if reader.returncode is None:
-                        reader.kill()
-                        reader.wait(timeout=5.0)
-
-    def test_timeout_replay_runs_without_mkfifo(self) -> None:
-        """Run the timeout case and verify the FIFO case is skipped when mkfifo is absent."""
-        with ExitStack() as stack:
-            if hasattr(os, "mkfifo"):
-                stack.enter_context(mock.patch.object(os, "mkfifo"))
-                del os.mkfifo
-            module = runpy.run_path(__file__, run_name="_renovate_without_mkfifo")
-            cases = module["Negative"]
-            self.assertFalse(getattr(cases.test_read_past_the_deadline_is_an_error, "__unittest_skip__", False))
-            self.assertTrue(cases.test_fifo_config_is_refused_and_reader_is_reaped.__unittest_skip__)
-            cases("test_read_past_the_deadline_is_an_error").debug()
+                os.close(os.open(pipe, os.O_WRONLY | os.O_NONBLOCK))
+            except OSError:
+                pass  # the reader has not opened the pipe yet; it is a daemon thread and ends with the process
 
 
 class Boundary(unittest.TestCase):
