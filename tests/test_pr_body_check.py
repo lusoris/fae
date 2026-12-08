@@ -2869,6 +2869,34 @@ class VerticalTabHexEscapeAndScanner(unittest.TestCase):
         self.assertEqual(hit.group(0), prefix + ">")
         self.assertLess(hit_elapsed, 1.0)
 
+    def test_html_block_7_near_misses_at_body_limit(self) -> None:
+        """Reject attribute, whitespace and unterminated-tag near misses at the body byte limit."""
+        limit = pr_body.MAX_BODY_BYTES
+        first = 0
+        prefix = "<a"
+        attribute = ' b="c"'
+        suffix = "><"
+        repetitions, padding = divmod(limit - len(prefix) - len(suffix), len(attribute))
+        # A tab in every remaining byte maximises the expanded width of a tag opener.
+        cases = (
+            ("repeated attributes", prefix + attribute * repetitions + " " * padding + suffix),
+            ("whitespace", prefix + "\t" * (limit - len(prefix))),
+            ("unterminated tag", prefix + "x" * (limit - len(prefix))),
+        )
+        # There are three near-miss families.
+        for family, raw in cases:
+            with self.subTest(family=family):
+                self.assertEqual(len(raw.encode("ascii")), limit)
+                self.assertEqual(pr_body.check_r0_input(raw), ([raw], []))
+                # The block reader expands tabs to four-column stops before matching.
+                line = raw.expandtabs(4)
+                start = time.thread_time()
+                match = pr_body.HTML_BLOCK_7_RE.match(line, first)
+                elapsed = time.thread_time() - start
+                self.assertEqual(match, None)
+                # Across 21 runs per family at the byte limit, median thread times ranged from 1.10 to 2.66 ms.
+                self.assertLess(elapsed, 0.25)
+
     def test_scanner_planted_ambiguous_escapes_negative(self) -> None:
         """Flag `r\"[\\v]\"`, `r\"[\\a]\"`, `\"[\\\\v]\"` and odd-backslash raw strings as `path:line`."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -3132,6 +3160,36 @@ class AITypicalWording(unittest.TestCase):
             (wrapped, []),
             (stem + "<!-- pivotal -->: vibrant", [self.finding("pivotal", 11), self.finding("vibrant", 11)]),
         )
+        self.assert_stem_entries(stem, cases)
+
+    def test_checklist_stem_end_is_a_source_column(self) -> None:
+        """Mask a one-line stem through its last listed word when an inline comment sits inside the stem.
+
+        R5 masks the stem in the source text before it removes comments, so the stem end is a
+        source column: the visible end plus the full length of each comment that starts before it.
+        Seven comments inside the stem would leave all of "pivotal" visible if each one were
+        counted one character short. A comment right after the stem starts at the visible end and
+        does not extend the mask, so R5 still reads its text (the `<!-- pivotal -->` case in
+        test_checklist_masks_nonfinal_stem_lines).
+        """
+        stem = "Release notes stay pivotal"
+        seven = "<!-- -->".join("Release ") + "notes stay pivotal"
+        cases = (
+            ("Release<!-- note --> notes stay pivotal", []),
+            ("Release<!-- note --> notes stay pivotal: vibrant", [self.finding("vibrant", 11)]),
+            (stem + ": vibrant", [self.finding("vibrant", 11)]),
+            ("Release<!-- a --> notes<!-- b --> stay pivotal", []),
+            (stem + "<!-- note -->: vibrant", [self.finding("vibrant", 11)]),
+            (seven, []),
+        )
+        self.assert_stem_entries(stem, cases)
+
+    def assert_stem_entries(self, stem: str, cases: tuple[tuple[str, list[str]], ...]) -> None:
+        """Check each checklist entry against a template whose second item is stem.
+
+        Each case is (entry, findings): the body's second checklist item is "- [x] <entry>", and
+        the run must report exactly those R5 findings, or pass when the list is empty.
+        """
         with tempfile.TemporaryDirectory() as tmp:
             template = pathlib.Path(tmp) / "template.md"
             template.write_text(
@@ -3139,7 +3197,7 @@ class AITypicalWording(unittest.TestCase):
                 f"- [ ] Local verification passed: `make verify-all`\n- [ ] {stem}\n",
                 encoding="utf-8",
             )
-            # Bound by the five stem and tail fixtures.
+            # Bound by the caller's fixture tuple (six entries in the longest current caller).
             for entry, findings in cases:
                 with self.subTest(entry=entry):
                     body = make_body(items=[default_items()[0], f"- [x] {entry}"])
