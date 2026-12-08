@@ -1980,13 +1980,29 @@ class RequiredTriggerTest(unittest.TestCase):
         """Each required-check workflow's group is the exact template for its keys (secrets.yml adds the event)."""
         _, contexts = ruleset_targets(json.loads(_read_workflow_text(RULESET)))
         faults: list[str] = []
+        held: set[str] = set()
         workflows = workflow_files()
         # Discovery supplies len(workflows) workflow paths, each checked against len(contexts) required contexts.
         for path in workflows:
             text = _read_workflow_text(path)
-            if any(holds_check(text, context) for context in contexts):
+            holding = {context for context in contexts if holds_check(text, context)}
+            held |= holding
+            if holding:
                 faults.extend(group_faults(text, path.name, GROUP_KEYS_BY_WORKFLOW.get(path.name, GROUP_KEYS)))
+        # Every required check is held by a workflow, so no group goes unchecked because no workflow matched.
+        self.assertEqual(held, set(contexts))
         self.assertEqual(faults, [])
+
+    def test_holds_check_matches_job_patterns(self) -> None:
+        """A job name or an unnamed job id gives the check; another name does not; unparsable text raises."""
+        named = "jobs:\n  lint:\n    name: Lint\n    runs-on: ubuntu-latest\n"
+        unnamed = "jobs:\n  lint:\n    runs-on: ubuntu-latest\n"
+        self.assertTrue(holds_check(named, "Lint"))
+        self.assertFalse(holds_check(named, "Lint (linux)"))
+        self.assertTrue(holds_check(unnamed, "lint"))
+        self.assertFalse(holds_check(unnamed, "Lint"))
+        with self.assertRaises(ValueError):
+            holds_check(named + "  lint:\n    name: Again\n", "Lint")
 
     def test_concurrency_group_shapes_with_draft(self) -> None:
         """The folded template passes; an inline group without the workflow span, a missing key or group is a fault."""
