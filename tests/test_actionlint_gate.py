@@ -74,8 +74,8 @@ def _tracked(work):
 def _named_workers() -> list[threading.Thread]:
     """Return the listed threads named like the gate worker that belong to a worker of this test still running.
 
-    CPython 3.11 and 3.12 may keep a finished dummy thread in threading.enumerate, so a name alone can belong to a worker
-    of an earlier call; the ident ties a listed thread to a running worker this test started (`_tracked`)."""
+    CPython 3.11 and 3.12 may keep a finished dummy thread in threading.enumerate, so a name alone can belong to a
+    worker of an earlier call; the ident ties a listed thread to a running worker this test started (`_tracked`)."""
     running = {ident for ident, done in list(_WORKERS) if not done.is_set()}  # bound: workers of one test
     return [thread for thread in threading.enumerate() if thread.name == gate.THREAD_NAME and thread.ident in running]
 
@@ -502,7 +502,9 @@ class ActionlintDeadlineTest(_StubbedGate):
         self._finish_worker()
 
     def test_whole_second_limit_prints_without_a_decimal_point(self) -> None:
-        """Report a 30.0 s limit as `30 s` from the gate itself; the expired wait is simulated, so no test waits 30 s."""
+        """Report a 30.0 s limit as `30 s` from the gate itself.
+
+        The expired wait is simulated, so no test waits 30 s."""
         entered = self.entered
 
         class _ExpiredDone(threading.Event):

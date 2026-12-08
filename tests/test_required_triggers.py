@@ -346,14 +346,22 @@ def _string_name(job: object) -> str | None:
     return name if isinstance(name, str) else None
 
 
+def _job_id_text(job_id: object) -> str:
+    """Return a string job id as written and any other decoded id through `render_decoded_key`.
+
+    An integer past the decimal conversion limit comes back in hexadecimal instead of raising `ValueError`."""
+    return job_id if isinstance(job_id, str) else render_decoded_key(job_id)
+
+
 def job_names(lines: list[str], *, include_ids: bool = True) -> list[str]:
     """Return, in document order, each job id (when include_ids is True) and string job `name` under top-level `jobs`.
 
-    Raises ValueError when `lines` exceeds `MAX_LINES` or does not parse."""
+    Ids go through `_job_id_text`, so an integer id past the decimal conversion limit comes back in hexadecimal instead
+    of raising. Raises ValueError when `lines` exceeds `MAX_LINES` or does not parse."""
     names = []
     for job_id, job in _loaded_jobs(lines).items():  # bound: MAX_NODES decoded jobs
         if include_ids:
-            names.append(str(job_id))
+            names.append(_job_id_text(job_id))
         name = _string_name(job)
         if name is not None:
             names.append(name)
@@ -363,10 +371,9 @@ def job_names(lines: list[str], *, include_ids: bool = True) -> list[str]:
 def unnamed_jobs(lines: list[str]) -> list[str]:
     """Return, in document order, the ids of jobs under top-level `jobs` without a string `name`.
 
-    A string id is returned as written; any other decoded id goes through `render_decoded_key`, so an integer past the
-    decimal conversion limit comes back in hexadecimal instead of raising. Raises ValueError when `lines` exceeds
-    `MAX_LINES` or does not parse."""
-    return [job_id if isinstance(job_id, str) else render_decoded_key(job_id)
+    Ids go through `_job_id_text`, so an integer id past the decimal conversion limit comes back in hexadecimal instead
+    of raising. Raises ValueError when `lines` exceeds `MAX_LINES` or does not parse."""
+    return [_job_id_text(job_id)
             for job_id, job in _loaded_jobs(lines).items() if _string_name(job) is None]
 
 
@@ -1206,9 +1213,9 @@ def declared_status_contexts(lines: list[str]) -> list[str]:
 
     The text is decoded by `load_unique_yaml`, strictly when it holds explicit tags (`construct_strict_yaml`, so
     `!!int 42` stays an integer while a quoted or `!!str` 42 is the name "42"), and source nodes give the lines; above
-    `MAX_LINES`, a YAML or duplicate-key fault raises `ValueError` naming the 1-based line. A missing or non-mapping parent, a missing key or a null value return `[]`. Any other
-    value must be a sequence of `CHECK_NAME` strings (no `${{`, no whitespace but inner spaces); else `ValueError`
-    names the value or item line."""
+    `MAX_LINES`, a YAML or duplicate-key fault raises `ValueError` naming the 1-based line. A missing or non-mapping
+    parent, a missing key or a null value return `[]`. Any other value must be a sequence of `CHECK_NAME` strings (no
+    `${{`, no whitespace but inner spaces); else `ValueError` names the value or item line."""
     if len(lines) > MAX_LINES:
         raise ValueError(f".standards.yaml line count {len(lines)} exceeds {MAX_LINES}")
     source = YamlSource()
@@ -3290,6 +3297,17 @@ class RenderedNameLimitTest(unittest.TestCase):
                          [f'secrets.yml: job "{key}" has no name:; its required check would be the job id'])
         self.assertEqual(unnamed_jobs(("jobs:\n" + named + "  extra:\n    runs-on: ubuntu-26.04\n").splitlines()),
                          ["extra"])
+
+    def test_job_names_render_an_oversized_numeric_job_id(self) -> None:
+        """Job names give a job keyed by a huge hexadecimal integer as the hexadecimal id instead of raising."""
+        self.addCleanup(sys.set_int_max_str_digits, sys.get_int_max_str_digits())
+        sys.set_int_max_str_digits(sys.int_info.default_max_str_digits)
+        key = "0x" + "f" * 4_000
+        named = "  secrets:\n    name: Secret scan\n    runs-on: ubuntu-26.04\n"
+        workflow = f"jobs:\n{named}  ? {key}\n  : {{runs-on: ubuntu-26.04}}\n"
+        self.assertEqual(job_names(workflow.splitlines()), ["secrets", "Secret scan", key])
+        self.assertEqual(job_names(workflow.splitlines(), include_ids=False), ["Secret scan"])
+        self.assertEqual(job_names("jobs:\n  7:\n    runs-on: ubuntu-26.04\n".splitlines()), ["7"])
 
 
 if __name__ == "__main__":
