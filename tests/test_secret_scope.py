@@ -72,12 +72,14 @@ from collections.abc import Callable, Mapping
 from unittest import mock
 
 from test_required_triggers import (
+    EVENT_NAME_KEY,
     GROUP_KEYS,
     HEAD_CONTROLLED_PR,
     RULESET,
     UNSAFE_CHECKOUT_KEY,
     UNSAFE_CHECKOUT_LINE,
     WORKFLOW_LAYOUT,
+    group_template_fault,
     ruleset_targets,
     trigger_and_group_faults,
     with_lines,
@@ -519,7 +521,6 @@ JOB_HEADER_FAULT = (
     "contents: read before steps (no if, continue-on-error, defaults, env, strategy or container)"
 )
 ONE_JOB_FAULT = "secrets.yml: jobs must hold only the secrets job"
-EVENT_NAME_KEY = "github.event_name"
 DRAFT_KEY = "github.event.pull_request.draft"
 HEAD_CONFIG = re.compile(r"--config[ =]+(?:\./)?scan-target/")
 SECRETS_SPAN = re.compile(r"\$\{\{.*?\}\}", re.DOTALL)
@@ -2451,7 +2452,7 @@ class SecretsWorkflowTests(unittest.TestCase):
         self.assertEqual(base.count(piece), 1)
         self._assert_exact_faults(
             base, [("group_without_draft", base.replace(piece, ""),
-                    [f"secrets.yml: concurrency group misses {DRAFT_KEY}", CONCURRENCY_FAULT])]
+                    [f"secrets.yml: {group_template_fault(GROUP_KEYS + (EVENT_NAME_KEY,))}", CONCURRENCY_FAULT])]
         )
 
     def test_secrets_triggers_and_concurrency_blocks_are_exact(self) -> None:
@@ -2514,7 +2515,7 @@ class SecretsWorkflowTests(unittest.TestCase):
         data_tail = "          path: scan-target\n"
         cases = [
             ("group_without_event_name", base.replace(group_plain, "-${{\n    github.event.pull_request.number }}"),
-             ["secrets.yml: concurrency group misses github.event_name", CONCURRENCY_FAULT]),
+             [f"secrets.yml: {group_template_fault(GROUP_KEYS + (EVENT_NAME_KEY,))}", CONCURRENCY_FAULT]),
             ("old_cancel_line", base.replace(CANCEL_LINE, old_cancel),
              [CANCEL_FAULT, CONCURRENCY_FAULT]),
             ("two_event_cancel_line", with_two_event_cancel,

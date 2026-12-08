@@ -18,14 +18,16 @@ try:
     import unique_yaml
     from test_pin_oracle import MISSING_YAML, _missing_yaml_outcome
     from test_required_triggers import (
-        GOOD, GROUP_TEMPLATE_FAULT, K, ROOT, _read_workflow_text, group_faults, workflow_files,
+        GOOD, GROUP_KEYS, GROUP_KEYS_BY_WORKFLOW, GROUP_TEMPLATE_FAULT, K, ROOT, _read_workflow_text,
+        group_faults, workflow_files,
     )
     from unique_yaml import YAMLError, load_unique_yaml, yaml
 except ModuleNotFoundError:  # pragma: no cover
     from tests import unique_yaml  # type: ignore[no-redef]
     from tests.test_pin_oracle import MISSING_YAML, _missing_yaml_outcome  # type: ignore[no-redef]
     from tests.test_required_triggers import (  # type: ignore[no-redef]
-        GOOD, GROUP_TEMPLATE_FAULT, K, ROOT, _read_workflow_text, group_faults, workflow_files,
+        GOOD, GROUP_KEYS, GROUP_KEYS_BY_WORKFLOW, GROUP_TEMPLATE_FAULT, K, ROOT, _read_workflow_text,
+        group_faults, workflow_files,
     )
     from tests.unique_yaml import YAMLError, load_unique_yaml, yaml  # type: ignore[no-redef]
 
@@ -45,28 +47,41 @@ LITERAL_NUMBER = "${{ 'github.event.pull_request.number' }}-${{ github.event.pul
 
 CODEQL_CONCURRENCY = (
     "concurrency:\n"
-    "  # One group per pull request number and head commit: a newer run for the\n"
-    "  # same pull request head replaces the older one, an event for an older head\n"
-    "  # cannot cancel the run of a newer one, and two pull requests from one head\n"
-    "  # commit (to main and to an lts-* branch) keep their own runs. A push or\n"
-    "  # scheduled run gets its own group, so every main commit gets its analysis\n"
-    "  # (tests/test_required_triggers.py).\n"
+    "  # Draft and ready runs for the same pull request head use separate groups.\n"
+    "  # Different pull requests and different heads also keep their own runs.\n"
+    "  # Push and scheduled runs use their own run IDs.\n"
     "  group: >-\n"
     "    ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{\n"
+    "    github.event.pull_request.draft }}-${{\n"
     "    github.event.pull_request.head.sha || github.run_id }}\n"
     "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n"
 )
 REUSE_CONCURRENCY = (
     "concurrency:\n"
-    "  # One group per pull request number and head commit: an event for an older\n"
-    "  # head cannot cancel the run of a newer one, and two pull requests from one\n"
-    "  # head commit keep their own runs (tests/test_required_triggers.py).\n"
+    "  # Draft and ready runs for the same pull request head use separate groups.\n"
+    "  # Different pull requests and different heads also keep their own runs.\n"
     "  group: >-\n"
     "    ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{\n"
+    "    github.event.pull_request.draft }}-${{\n"
     "    github.event.pull_request.head.sha || github.run_id }}\n"
     "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n"
 )
-SECRETS_CONCURRENCY = REUSE_CONCURRENCY
+SECRETS_CONCURRENCY = (
+    "concurrency:\n"
+    "  # One group per event, pull request number, draft state and head commit: draft\n"
+    "  # and ready runs of one head use separate groups, so a late draft event cannot\n"
+    "  # cancel the ready run; an event for an older head cannot cancel the run of a\n"
+    "  # newer one, and the event name separates pull_request_target, push and\n"
+    "  # merge_group runs (tests/test_required_triggers.py; the draft and event-name\n"
+    "  # pieces: tests/test_secret_scope.py). A late draft run still ends as the\n"
+    "  # newest run of this workflow for the head and fails closed at the draft stop.\n"
+    "  group: >-\n"
+    "    ${{ github.workflow }}-${{ github.event_name }}-${{\n"
+    "    github.event.pull_request.number }}-${{\n"
+    "    github.event.pull_request.draft }}-${{\n"
+    "    github.event.pull_request.head.sha || github.run_id }}\n"
+    "  cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}\n"
+)
 
 
 class PlantedCase(NamedTuple):
@@ -185,7 +200,8 @@ class GroupOracleTest(unittest.TestCase):
                 for text, matches_fixture in ((workflow_text, True), (comment_edit, True), (different, False)):
                     actual_group = load_unique_yaml(text)["concurrency"]["group"]
                     self.assertEqual(actual_group == expected_group, matches_fixture, actual_group)
-                    self.assertEqual(group_faults(text, filename), [])
+                    keys = GROUP_KEYS_BY_WORKFLOW.get(filename, GROUP_KEYS)
+                    self.assertEqual(group_faults(text, filename, keys), [])
 
     def test_repository_workflows_are_valid_unique_key_yaml(self) -> None:
         """Load every repository workflow with the shared loader and require a mapping."""
