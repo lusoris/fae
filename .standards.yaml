@@ -34,6 +34,10 @@ overrides:
     # Restore independent review when a second reviewer exists.
     review_mode: single_maintainer
     status_checks_app: github-actions
+    # Secret scan runs on pull_request_target only, and the engine derives required checks
+    # from pull_request workflows, so the repository declares this check itself.
+    status_contexts:
+      - Secret scan
 exceptions:
   - rule: HISS-11
     path: .github/workflows/release.yml

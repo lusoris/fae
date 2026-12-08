@@ -7,24 +7,23 @@ on pull requests to the branches it includes. A workflow that holds such a
 check but filters its pull_request trigger to fewer branches, by changed paths
 or to fewer event types never starts for some of those pull requests, and they
 wait for the check forever. The reader is an allow-list over the top-level
-`on:` mapping: an inline `on:` or `pull_request:` value, a
-`pull_request_target` trigger (except in the one workflow below), any filter other than a one-line `branches` or
-`types` list, a list item other than a plain or quoted name (a quoted comma,
-an unmatched quote or an escape would read differently in YAML), a filter not
-indented by four spaces, a negated pattern, a branch list that misses a ruleset
-branch, a missing type list or a type list that misses one of opened,
-synchronize, reopened, ready_for_review and edited is a fault. A pull request
-marked ready for review must start the check that its draft run stopped, and a
-base change must check the new base, so the list names those two types beside
-the three default types. The top-level concurrency group of such a workflow
-references the pull request number, draft state and head commit in expressions.
-Those fields keep runs for different pull requests, draft states or heads in
-separate groups. Planted texts show each refusal.
+`on:` mapping: an inline `on:`, `pull_request:` or `pull_request_target:` value, a
+`pull_request_target` trigger outside `TARGET_WORKFLOWS`, a `pull_request` trigger inside `TARGET_WORKFLOWS`, any
+filter other than a one-line `branches` or `types` list, a list item other than a plain or quoted name (a quoted
+comma, an unmatched quote or an escape would read differently in YAML), a filter not indented by four spaces, a
+negated pattern, a branch list that misses a ruleset branch, a missing type list or a type list that misses one of
+opened, synchronize, reopened, ready_for_review and edited is a fault. A pull request marked ready for review must
+start the check that its draft run stopped, and a base change must check the new base, so the list names those two
+types beside the three default types. The top-level concurrency group of such a workflow references the pull request
+number, draft state and head commit in expressions. Those fields keep runs for different pull requests, draft states
+or heads in separate groups. Planted texts show each refusal.
 
-One workflow may also start on `pull_request_target`: secrets.yml (TARGET_WORKFLOWS). The scanner behind its required
-check must not be supplied by the head it judges, and GitHub runs the workflow file of the default branch for that
-event. In that workflow `pull_request_target` is read like `pull_request`: it takes the same filter rules, its own
-type list is required, and either event counts as the pull request trigger. Every other workflow keeps the fault.
+One workflow starts on `pull_request_target` only: secrets.yml (TARGET_WORKFLOWS). The scanner behind its required
+check must not be supplied by the head it judges, and GitHub runs the workflow file of the default branch on
+`pull_request_target`, whereas `pull_request` takes the workflow file and configs from the head. In TARGET_WORKFLOWS
+`pull_request` is a fault, a missing `pull_request_target` trigger is a fault, and `pull_request_target` takes the
+same filter and type-list rules as `pull_request`. Every other workflow refuses `pull_request_target` and requires
+`pull_request`.
 
 On `pull_request_target`, `actions/checkout` at `3d3c42e5aac5ba805825da76410c181273ba90b1` (v7.0.1,
 `input-helper.ts` and `unsafe-pr-checkout-helper.ts`) runs `assertSafePrCheckout` whenever a step is not the default
@@ -41,6 +40,22 @@ line followed only by spaces or ` #...`, distinct plain ten-space `with` entries
 without closing `with:`; any other line faults the step once at its first unreadable line number, and a readable step
 whose `with:` sets `repository` or `ref` must hold exact `          allow-unsafe-pr-checkout: true`, while a default
 self-checkout with neither key needs no flag.
+
+Praetor derives required status checks from `pull_request` workflows only and appends
+`.standards.yaml` `overrides.branch_protection.status_contexts`, so deleting that entry and syncing drops a
+`TARGET_WORKFLOWS` check from `.github/rulesets/main.json` while policy and ruleset still agree.
+`declared_status_contexts` (raising `ValueError` above `MAX_LINES`) reads the allow-list path `overrides:` ->
+`  branch_protection:` -> `    status_contexts:` (only spaces or ` #...` after `:`), skips comment lines, collects
+six-space `- <name>` plain scalars (no quote, `#`, `[`, `{`, non-space whitespace, surrounding space, YAML indicator
+start, `: ` mapping separator or trailing `:`), ends the item list at EOF, a document marker (`---` or `...`) or a 0-,
+2- or 4-space mapping key (ignoring trailing `""` lines before that end, returning `[]` when an outer or
+`status_contexts:` key is absent or outer keys are non-block), and raises `ValueError` naming the line on duplicate
+path keys, other `status_contexts` headers, blank lines before further `status_contexts` lines or any other line under
+`status_contexts:`. `target_check_faults` returns the line-bound fault above `MAX_LINES`, `[]` outside
+`TARGET_WORKFLOWS`, a missing-name fault when `jobs:` declares no four-space `name:`, otherwise one fault per job
+without its own `name:` (found by `unnamed_jobs`, since that check would carry the job id), the unexpandable-expression
+fault when a job `name:` contains `${{`, and exact faults when a plain job `name:` is missing from
+`.github/rulesets/main.json` or `.standards.yaml` `overrides.branch_protection.status_contexts` (ruleset fault first).
 """
 
 from __future__ import annotations
@@ -53,6 +68,7 @@ from test_workflow_pins import COMMENT, MAX_LINES, PIN, ROOT, USES, VALUE, workf
 
 RULESET = ROOT / ".github" / "rulesets" / "main.json"
 SECRETS_WORKFLOW = ROOT / ".github" / "workflows" / "secrets.yml"
+STANDARDS = ROOT / ".standards.yaml"
 INCLUDE = re.compile(r"refs/heads/(?P<branch>[A-Za-z0-9_.*/-]+)")
 EXPRESSION = re.compile(r"\$[{]{2}.*?[}]{2}")
 TOP_KEY = re.compile(r"""(?P<key>'[^']*'|"[^"]*"|[A-Za-z_][A-Za-z0-9_-]*):(?P<rest>.*)""")
@@ -71,6 +87,11 @@ DOUBLE_QUOTED = re.compile(r'"[^"]*"')
 REQUIRED_TYPES = ("opened", "synchronize", "reopened", "ready_for_review", "edited")
 UNTYPED = "pull_request lists no types; the default types miss ready_for_review, edited"
 UNTYPED_TARGET = "pull_request_target lists no types; the default types miss ready_for_review, edited"
+UNTYPED_BY_EVENT = (("pull_request", UNTYPED), ("pull_request_target", UNTYPED_TARGET))
+HEAD_CONTROLLED_PR = (
+    "the pull_request run takes the workflow file and configs from the head, "
+    "so this workflow starts on pull_request_target only"
+)
 TARGET_WORKFLOWS = frozenset({"secrets.yml"})
 MAX_RULES = 64
 STEP_NAME = re.compile(r"      (?:- |  )name:\s*(?P<name>.+?)\s*")
@@ -84,6 +105,16 @@ STEP_OPEN = re.compile(rf"      - (?P<key>(?!with:){KEY_PATTERN}):{REST_PATTERN}
 STEP_KEY = re.compile(rf"        (?P<key>(?!with:){KEY_PATTERN}):{REST_PATTERN}\Z")
 WITH_HEADER = re.compile(r"        with:(?: +#.*| *)\Z")
 WITH_ENTRY = re.compile(rf"          (?P<key>(?!uses:){KEY_PATTERN}):{REST_PATTERN}\Z")
+STANDARDS_PATH = ("overrides", "branch_protection", "status_contexts")
+HEADER_TAIL = re.compile(r"(?: +#.*| *)\Z")
+DOC_MARKER = re.compile(r"(?:---|\.\.\.)(?: +#.*| *)\Z")
+COMMENT_LINE = re.compile(r"[ \t]*#.*\Z")
+STANDARDS_KEY = r"""'[^'\r\n]*'|"[^"\r\n]*"|[A-Za-z_][A-Za-z0-9_-]*"""
+MAPPING_KEY = re.compile(rf"(?P<indent>(?:  ){{0,2}})(?P<key>{STANDARDS_KEY}):(?P<rest>.*)\Z")
+PLAIN_HEAD = r"""(?:[^\s\-?:,\[\]{}#&*!|>'"%@`~]|[-?:](?=[^\s'"#\[{:]))"""
+PLAIN_MID = r"""(?:(?= |\S)[^'"#\[{:]|:(?=[^\s'"#\[{]))"""
+PLAIN_TAIL = r"""[^\s'"#\[{:]"""
+STATUS_ITEM = re.compile(rf"      - (?P<name>{PLAIN_HEAD}(?:{PLAIN_MID}*{PLAIN_TAIL})?)\Z")
 
 
 def ruleset_targets(data: dict) -> tuple[list[str], list[str]]:
@@ -114,22 +145,50 @@ def name_pattern(name: str) -> re.Pattern[str]:
     return re.compile(".+".join(re.escape(part) for part in parts))
 
 
-def job_names(lines: list[str]) -> list[str]:
-    """Return the job ids and job `name:` values under the top-level `jobs:` key."""
+def job_names(lines: list[str], *, include_ids: bool = True) -> list[str]:
+    """Return the job ids (when include_ids is True) and job `name:` values under top-level `jobs:`.
+
+    Raises ValueError when `lines` exceeds `MAX_LINES`."""
+    if len(lines) > MAX_LINES:
+        raise ValueError(f"workflow line count {len(lines)} exceeds {MAX_LINES}")
     names = []
     inside = False
-    for line in lines:
+    for line in lines:  # bound: MAX_LINES lines
         top = TOP_KEY.fullmatch(line)
         if top is not None:
             inside = top["key"] == "jobs"
             continue
-        job = JOB_ID.fullmatch(line) if inside else None
+        job = JOB_ID.fullmatch(line) if inside and include_ids else None
         named = JOB_NAME.fullmatch(line) if inside else None
         if job is not None:
             names.append(job["id"])
         elif named is not None:
             names.append(named["name"])
     return names
+
+
+def unnamed_jobs(lines: list[str]) -> list[str]:
+    """Return, in file order, the ids of jobs under top-level `jobs:` that set no four-space `name:`.
+
+    Raises ValueError when `lines` exceeds `MAX_LINES`."""
+    if len(lines) > MAX_LINES:
+        raise ValueError(f"workflow line count {len(lines)} exceeds {MAX_LINES}")
+    named: dict[str, bool] = {}
+    current = None
+    inside = False
+    for line in lines:  # bound: MAX_LINES lines
+        top = TOP_KEY.fullmatch(line)
+        if top is not None:
+            inside = top["key"] == "jobs"
+            current = None
+            continue
+        job = JOB_ID.fullmatch(line) if inside else None
+        if job is not None:
+            current = job["id"]
+            named.setdefault(current, False)
+        elif current is not None and JOB_NAME.fullmatch(line) is not None:
+            named[current] = True
+    return [job_id for job_id, has_name in named.items() if not has_name]
 
 
 def holds_check(text: str, context: str) -> bool:
@@ -189,30 +248,43 @@ def filter_fault(key: str, rest: str, branches: list[str], where: str, event: st
 def trigger_fault(line: str, where: str, watched: tuple[str, ...] = ("pull_request",)) -> tuple[str | None, str | None]:
     """Return the event a two-space `on:` line names and the fault of that line, if any.
 
-    The events in watched are read as pull request triggers; pull_request_target outside watched is a fault."""
+    The events in watched are read as pull request triggers; pull_request or pull_request_target outside watched is a
+    fault."""
     match = TRIGGER.fullmatch(line)
     if match is None:
         return None, f"{where}: unsupported on: layout; write each event as `  <event>:`"
     event = match["key"]
     if event == "pull_request_target" and event not in watched:
         return event, f"{where}: pull_request_target is not pull_request; required checks need pull_request"
+    if event == "pull_request" and event not in watched:
+        return event, f"{where}: {HEAD_CONTROLLED_PR}"
     rest = match["rest"]
     if event in watched and rest.strip() and not COMMENT.match(rest):
         return event, f"{where}: inline {event} value; write its filters as a mapping"
     return event, None
 
 
+def watched_filter_fault(
+    line: str, indent: int, branches: list[str], where: str, event: str
+) -> tuple[bool, str | None]:
+    """Return `(is_types_filter, fault)` for a line inside a watched pull-request event block."""
+    match = FILTER.fullmatch(line) if indent == 4 else None
+    if match is None:
+        return False, f"{where}: unsupported {event} layout; indent each filter by four spaces"
+    return match["key"] == "types", filter_fault(match["key"], match["rest"], branches, where, event)
+
+
 def trigger_faults(text: str, branches: list[str], name: str) -> list[str]:
-    """Return why a workflow may not start on a pull request to every ruleset branch."""
+    """Return why a workflow may not start on a pull request to every ruleset branch, or uses the wrong PR event."""
     lines = text.splitlines()
     if len(lines) > MAX_LINES:
         return [f"{name}: {len(lines)} lines, more than the bound of {MAX_LINES}"]
     block, faults = on_lines(lines, name)
-    watched = ("pull_request", "pull_request_target") if name in TARGET_WORKFLOWS else ("pull_request",)
-    event = None
+    watched = ("pull_request_target",) if name in TARGET_WORKFLOWS else ("pull_request",)
+    event: str | None = None
     seen: set[str] = set()
     typed: set[str] = set()
-    for number, line in block:
+    for number, line in block[:MAX_LINES]:  # bound: MAX_LINES lines
         where = f"{name}:{number}"
         indent = len(line) - len(line.lstrip(" "))
         fault = None
@@ -221,19 +293,17 @@ def trigger_faults(text: str, branches: list[str], name: str) -> list[str]:
             if event in watched:
                 seen.add(event)
         elif event in watched:
-            match = FILTER.fullmatch(line) if indent == 4 else None
-            if match is not None and match["key"] == "types":
+            is_types, fault = watched_filter_fault(line, indent, branches, where, event)
+            if is_types:
                 typed.add(event)
-            fault = (f"{where}: unsupported {event} layout; indent each filter by four spaces" if match is None
-                     else filter_fault(match["key"], match["rest"], branches, where, event))
-        elif indent < 2 or indent == 3:
+        elif indent in (0, 1, 3):
             fault = f"{where}: unsupported on: layout; indent events by two spaces"
         if fault is not None:
             faults.append(fault)
     if not seen:
-        faults.append(f"{name}: no pull_request trigger")
-    for watched_event, untyped in (("pull_request", UNTYPED), ("pull_request_target", UNTYPED_TARGET)):
-        if watched_event in seen and watched_event not in typed:
+        faults.append(f"{name}: no {watched[0]} trigger")
+    for watched_event, untyped in UNTYPED_BY_EVENT:  # bound: two pull-request trigger events
+        if watched_event in seen - typed:
             faults.append(f"{name}: {untyped}")
     return faults
 
@@ -478,6 +548,121 @@ def target_checkout_faults(text: str, name: str) -> list[str]:
     return faults
 
 
+def unmatched_line_depth(line: str, depth: int) -> int | None:
+    """Return the `STANDARDS_PATH` depth a line `MAPPING_KEY` does not match closes the open path to, else `None`.
+
+    At depth 1 or 2, a non-blank line with n leading spaces, n below `2 * depth`, sits at an ancestor level and closes
+    the path to `n // 2`; a tab-led line counts n = 0. Blank and whitespace-only lines, lines with n of `2 * depth` or
+    more, and depth 0 or 3 return `None`."""
+    if depth not in (1, 2) or line.strip() == "":
+        return None
+    indent = len(line) - len(line.lstrip(" "))
+    return indent // 2 if indent < 2 * depth else None
+
+
+def outer_standards_depth(number: int, line: str, depth: int, seen: set[int]) -> int | None:
+    """Return the updated `STANDARDS_PATH` depth for a document marker or 0-, 2- or 4-space mapping key.
+
+    Any other line returns `unmatched_line_depth(line, depth)`: at depth 1 or 2 a non-blank line indented less than
+    the open path closes it to its own level; blank, whitespace-only and deeper lines, and depth 0 or 3, return `None`.
+    Duplicate `overrides`, `branch_protection` (under `overrides:`) or `status_contexts` (under `branch_protection:`)
+    keys, and any `status_contexts` header under `overrides.branch_protection` other than plain `    status_contexts:`
+    (with optional spaces or ` #...`), raise `ValueError` naming `number`."""
+    if DOC_MARKER.fullmatch(line) is not None:
+        return 0
+    match = MAPPING_KEY.fullmatch(line)
+    if match is None:
+        return unmatched_line_depth(line, depth)
+    level = len(match["indent"]) // 2
+    if level > depth:
+        return depth
+    target = STANDARDS_PATH[level]
+    if match["key"].strip("'\"") != target:
+        return level
+    if level in seen:
+        raise ValueError(f".standards.yaml:{number}: duplicate {target} key")
+    seen.add(level)
+    plain = match["key"] == target and HEADER_TAIL.fullmatch(match["rest"]) is not None
+    if level == 2 and not plain:
+        raise ValueError(f".standards.yaml:{number}: unsupported status_contexts header; write `    status_contexts:`")
+    return level + 1 if plain else level
+
+
+def declared_status_contexts(lines: list[str]) -> list[str]:
+    """Return the plain-scalar items of `overrides.branch_protection.status_contexts` from `.standards.yaml` lines.
+
+    Inputs above `MAX_LINES` raise `ValueError`. Accepts top-level `overrides:`, two-space `branch_protection:`,
+    four-space `status_contexts:` (only spaces or ` #...` after `:`), comment lines (`[ \\t]*#.*`) at any indentation,
+    and six-space `- <name>` plain scalars (no quote, `#`, `[`, `{`, non-space whitespace, surrounding space, YAML
+    indicator start, `: ` mapping separator or trailing `:`). Missing or non-block outer keys return `[]`. Above the
+    list, a non-blank line that is no such key and is indented less than the open `overrides` or `branch_protection`
+    path closes that path (`unmatched_line_depth`), so a later `status_contexts:` under another parent is not read. Ends
+    the item list at EOF, a document marker (`---` or `...`) or a 0-, 2- or 4-space mapping key (ignoring trailing
+    `""` lines before that end); duplicate path keys, other `status_contexts` headers, blank lines before further
+    `status_contexts` lines or any other line under `status_contexts:` raise `ValueError` naming the 1-based line."""
+    if len(lines) > MAX_LINES:
+        raise ValueError(f".standards.yaml line count {len(lines)} exceeds {MAX_LINES}")
+    items: list[str] = []
+    seen: set[int] = set()
+    depth = 0
+    blank_line: int | None = None
+    for number, line in enumerate(lines, start=1):  # bound: MAX_LINES lines
+        if COMMENT_LINE.fullmatch(line) is not None:
+            continue
+        next_depth = outer_standards_depth(number, line, depth, seen)
+        if next_depth is not None:
+            blank_line = None
+            depth = next_depth
+        elif depth == 3 and line == "":
+            blank_line = blank_line or number
+        elif depth == 3:
+            item_match = STATUS_ITEM.fullmatch(line)
+            if item_match is None or blank_line is not None:
+                bad = blank_line or number
+                raise ValueError(
+                    f".standards.yaml:{bad}: unsupported status_contexts line; "
+                    "write six-space `- <plain name>` items"
+                )
+            items.append(item_match["name"])
+    return items
+
+
+def target_check_faults(
+    name: str, workflow_text: str, contexts: list[str], declared: list[str]
+) -> list[str]:
+    """Return missing-ruleset, undeclared and expression-name faults for a `TARGET_WORKFLOWS` workflow.
+
+    Texts above `MAX_LINES` return the line-bound fault, workflows outside `TARGET_WORKFLOWS` return `[]`, and a
+    target workflow with no four-space job `name:` under `jobs:` returns a missing-name fault. Otherwise each job
+    without its own `name:` faults first, since its check would carry the job id; each job `name:` containing `${{`
+    faults as unexpandable; every other job `name:` must appear in `contexts` (`.github/rulesets/main.json`) and in
+    `declared` (`.standards.yaml` `overrides.branch_protection.status_contexts`), ruleset fault first."""
+    lines = workflow_text.splitlines()
+    if len(lines) > MAX_LINES:
+        return [f"{name}: {len(lines)} lines, more than the bound of {MAX_LINES}"]
+    if name not in TARGET_WORKFLOWS:
+        return []
+    checks = job_names(lines, include_ids=False)
+    if not checks:
+        return [f"{name}: no job name: under jobs:"]
+    faults = [
+        f'{name}: job "{job_id}" has no name:; its required check would be the job id'
+        for job_id in unnamed_jobs(lines)
+    ]
+    for check in checks:  # bound: MAX_LINES job names
+        if "${{" in check:
+            faults.append(f'{name}: job name "{check}" contains ${{{{; expression check names cannot be declared')
+            continue
+        if check not in contexts:
+            faults.append(f'{name}: required check "{check}" missing from .github/rulesets/main.json')
+        if check not in declared:
+            faults.append(
+                f'{name}: required check "{check}" not declared in '
+                ".standards.yaml overrides.branch_protection.status_contexts"
+            )
+    return faults
+
+
 TYPES = "    types: [opened, synchronize, reopened, ready_for_review, edited]"
 GOOD = """'on':
   pull_request:
@@ -644,25 +829,62 @@ class RequiredTriggerTest(unittest.TestCase):
                 self.assertTrue(trigger_faults(text, ["main"], "bad.yml"))
 
     def test_target_workflow_reads_pull_request_target_like_pull_request(self) -> None:
-        """In secrets.yml both triggers, or pull_request_target alone with its type list, pass."""
+        """In secrets.yml pull_request_target alone with its type list passes, and pull_request is refused."""
         both = f"'on':\n  pull_request:\n{TYPES}\n  pull_request_target:\n{TYPES}\n  push:\n"
         only = f"'on':\n  pull_request_target:\n{TYPES}\n  push:\n"
-        self.assertEqual(trigger_faults(both, ["main", "lts-*"], "secrets.yml"), [])
+        self.assertEqual(
+            trigger_faults(both, ["main", "lts-*"], "secrets.yml"),
+            [f"secrets.yml:2: {HEAD_CONTROLLED_PR}"],
+        )
         self.assertEqual(trigger_faults(only, ["main", "lts-*"], "secrets.yml"), [])
         branched = only.replace(TYPES, f"    branches: ['main', 'lts-*']\n{TYPES}")
         self.assertEqual(trigger_faults(branched, ["main", "lts-*"], "secrets.yml"), [])
 
     def test_target_workflow_needs_a_type_list_per_event(self) -> None:
-        """A pull_request_target without types, or either event of a pair without its own list, is a fault."""
+        """In secrets.yml pull_request_target without its own type list faults, and pull_request faults at its line."""
         bare = "'on':\n  pull_request_target:\n"
         self.assertEqual(trigger_faults(bare, ["main"], "secrets.yml"), [f"secrets.yml: {UNTYPED_TARGET}"])
         typed_request = f"'on':\n  pull_request:\n{TYPES}\n  pull_request_target:\n"
-        self.assertEqual(trigger_faults(typed_request, ["main"], "secrets.yml"), [f"secrets.yml: {UNTYPED_TARGET}"])
+        self.assertEqual(
+            trigger_faults(typed_request, ["main"], "secrets.yml"),
+            [f"secrets.yml:2: {HEAD_CONTROLLED_PR}", f"secrets.yml: {UNTYPED_TARGET}"],
+        )
         typed_target = f"'on':\n  pull_request:\n  pull_request_target:\n{TYPES}\n"
-        self.assertEqual(trigger_faults(typed_target, ["main"], "secrets.yml"), [f"secrets.yml: {UNTYPED}"])
+        self.assertEqual(
+            trigger_faults(typed_target, ["main"], "secrets.yml"),
+            [f"secrets.yml:2: {HEAD_CONTROLLED_PR}"],
+        )
         neither = "'on':\n  pull_request:\n  pull_request_target:\n"
-        self.assertEqual(trigger_faults(neither, ["main"], "secrets.yml"),
-                         [f"secrets.yml: {UNTYPED}", f"secrets.yml: {UNTYPED_TARGET}"])
+        self.assertEqual(
+            trigger_faults(neither, ["main"], "secrets.yml"),
+            [f"secrets.yml:2: {HEAD_CONTROLLED_PR}", f"secrets.yml: {UNTYPED_TARGET}"],
+        )
+
+    def test_secrets_workflow_starts_on_pull_request_target_only(self) -> None:
+        """Real secrets.yml passes; adding pull_request or dropping pull_request_target gives the exact single fault."""
+        branches, _ = ruleset_targets(json.loads(RULESET.read_text(encoding="utf-8")))
+        base = SECRETS_WORKFLOW.read_text(encoding="utf-8")
+        self.assertEqual(trigger_faults(base, branches, "secrets.yml"), [])
+        prt_block = f"  pull_request_target:\n{TYPES}\n"
+        pr_block = f"  pull_request:\n{TYPES}\n"
+        with_pr = base.replace(prt_block, pr_block + prt_block, 1)
+        self.assertNotEqual(with_pr, base)
+        pr_line = with_pr.splitlines().index("  pull_request:") + 1
+        self.assertEqual(
+            trigger_faults(with_pr, branches, "secrets.yml"),
+            [f"secrets.yml:{pr_line}: {HEAD_CONTROLLED_PR}"],
+        )
+        without_prt = base.replace(prt_block, "", 1)
+        self.assertNotEqual(without_prt, base)
+        self.assertEqual(
+            trigger_faults(without_prt, branches, "secrets.yml"),
+            ["secrets.yml: no pull_request_target trigger"],
+        )
+        only_pr = base.replace(prt_block, pr_block, 1)
+        self.assertEqual(
+            trigger_faults(only_pr, branches, "secrets.yml"),
+            [f"secrets.yml:{pr_line}: {HEAD_CONTROLLED_PR}", "secrets.yml: no pull_request_target trigger"],
+        )
 
     def test_target_workflow_filters_name_pull_request_target(self) -> None:
         """Path, negated, one-line and short-type filters under pull_request_target give faults naming it."""
@@ -688,16 +910,21 @@ class RequiredTriggerTest(unittest.TestCase):
                          "secrets.yml:2: inline pull_request_target value; write its filters as a mapping")
 
     def test_other_workflows_refuse_pull_request_target(self) -> None:
-        """Outside TARGET_WORKFLOWS pull_request_target keeps the existing fault, with or without pull_request."""
+        """Outside TARGET_WORKFLOWS pull_request alone passes and pull_request_target keeps the existing fault."""
         self.assertEqual(TARGET_WORKFLOWS, frozenset({"secrets.yml"}))
         refused = "other.yml:4: pull_request_target is not pull_request; required checks need pull_request"
+        pr_only = f"'on':\n  pull_request:\n{TYPES}\n"
+        self.assertEqual(trigger_faults(pr_only, ["main"], "other.yml"), [])
         only = f"'on':\n  pull_request_target:\n{TYPES}\n"
         self.assertEqual(trigger_faults(only, ["main"], "other.yml"),
                          ["other.yml:2: pull_request_target is not pull_request; required checks need pull_request",
                           "other.yml: no pull_request trigger"])
         both = f"'on':\n  pull_request:\n{TYPES}\n  pull_request_target:\n"
         self.assertEqual(trigger_faults(both, ["main"], "other.yml"), [refused])
-        self.assertEqual(trigger_faults(both, ["main"], "secrets.yml"), [f"secrets.yml: {UNTYPED_TARGET}"])
+        self.assertEqual(
+            trigger_faults(both, ["main"], "secrets.yml"),
+            [f"secrets.yml:2: {HEAD_CONTROLLED_PR}", f"secrets.yml: {UNTYPED_TARGET}"],
+        )
 
     def test_group_keys_parameter_adds_required_names(self) -> None:
         """group_faults checks the extra keys it is given and keeps GROUP_KEYS as the default."""
@@ -946,6 +1173,197 @@ class RequiredTriggerTest(unittest.TestCase):
         self.assertEqual(target_checkout_faults(commented_steps, "prt.yml"), [f"prt.yml:7: {stray_tail}"])
         self.assertEqual(target_checkout_faults(flow_step, "prt.yml"), [f"prt.yml:7: {stray_tail}"])
         self.assertEqual(target_checkout_faults(comment_only, "prt.yml"), [])
+
+    def test_target_workflow_checks_stay_declared_required(self) -> None:
+        """Every TARGET_WORKFLOWS file keeps its job check names in main.json and .standards.yaml."""
+        _, contexts = ruleset_targets(json.loads(RULESET.read_text(encoding="utf-8")))
+        declared = declared_status_contexts(STANDARDS.read_text(encoding="utf-8").splitlines())
+        seen: set[str] = set()
+        faults: list[str] = []
+        for path in workflow_files():  # bound: MAX_FILES workflows
+            if path.name in TARGET_WORKFLOWS:
+                seen.add(path.name)
+                faults.extend(target_check_faults(path.name, path.read_text(encoding="utf-8"), contexts, declared))
+        self.assertEqual(seen, TARGET_WORKFLOWS)
+        self.assertEqual(faults, [])
+
+    def test_target_check_faults_missing_declarations_and_ruleset_entries(self) -> None:
+        """Planted .standards.yaml texts and ruleset contexts without Secret scan give exact ordered faults."""
+        workflow = SECRETS_WORKFLOW.read_text(encoding="utf-8")
+        missing_ruleset = 'secrets.yml: required check "Secret scan" missing from .github/rulesets/main.json'
+        not_declared = (
+            'secrets.yml: required check "Secret scan" not declared in '
+            ".standards.yaml overrides.branch_protection.status_contexts"
+        )
+        planted_full = (
+            "overrides:\n  branch_protection:\n    review_mode: single_maintainer\n"
+            "    status_contexts:\n      - Secret scan\nexceptions:\n  - rule: HISS-11\n"
+        )
+        without_item = planted_full.replace("      - Secret scan\n", "", 1)
+        without_key = planted_full.replace("    status_contexts:\n      - Secret scan\n", "", 1)
+        contexts = ["CodeQL (python)", "Secret scan"]
+        trimmed = ["CodeQL (python)"]
+        declared = declared_status_contexts(planted_full.splitlines())
+        self.assertEqual(declared, ["Secret scan"])
+        self.assertEqual(declared_status_contexts(without_item.splitlines()), [])
+        self.assertEqual(declared_status_contexts(without_key.splitlines()), [])
+        self.assertEqual(
+            target_check_faults("secrets.yml", workflow, contexts, declared_status_contexts(without_item.splitlines())),
+            [not_declared],
+        )
+        self.assertEqual(
+            target_check_faults("secrets.yml", workflow, contexts, declared_status_contexts(without_key.splitlines())),
+            [not_declared],
+        )
+        self.assertEqual(target_check_faults("secrets.yml", workflow, trimmed, declared), [missing_ruleset])
+        self.assertEqual(target_check_faults("secrets.yml", workflow, trimmed, []), [missing_ruleset, not_declared])
+
+    def test_status_contexts_under_other_parents_are_not_read(self) -> None:
+        """`status_contexts:` outside `overrides.branch_protection` returns `[]` and faults as undeclared."""
+        workflow = SECRETS_WORKFLOW.read_text(encoding="utf-8")
+        not_declared = [
+            'secrets.yml: required check "Secret scan" not declared in '
+            ".standards.yaml overrides.branch_protection.status_contexts"
+        ]
+        cases = (
+            "labels:\n  branch_protection:\n    status_contexts:\n      - Secret scan\n",
+            "overrides:\n  status_contexts:\n    - Secret scan\n",
+            "overrides:\n  status_contexts:\n      - Secret scan\n",
+            "overrides:\n  other:\n    status_contexts:\n      - Secret scan\n",
+            "overrides:\n  branch_protection:\n    review_mode: single_maintainer\n"
+            "  other:\n    status_contexts:\n      - Secret scan\n",
+            "'overrides':\n  branch_protection:\n    status_contexts:\n      - Secret scan\n",
+            "overrides:\n  'branch_protection':\n    status_contexts:\n      - Secret scan\n",
+            "overrides: {}\n",
+            "overrides:\n  branch_protection: {}\n",
+            "overrides:\n  branch_protection:\n    review_mode: single_maintainer\n"
+            "  other.key:\n    status_contexts:\n      - Secret scan\n",
+            "overrides:\n  branch_protection:\n    review_mode: single_maintainer\n"
+            "  other key:\n    status_contexts:\n      - Secret scan\n",
+            "overrides:\n  branch_protection:\n    review_mode: x\n"
+            "other.key:\n  branch_protection:\n    status_contexts:\n      - Secret scan\n",
+            "overrides:\n  branch_protection:\n\tother:\n    status_contexts:\n      - Secret scan\n",
+        )
+        for planted in cases:  # bound: thirteen non-matching parent shapes
+            with self.subTest(planted=planted):
+                declared = declared_status_contexts(planted.splitlines())
+                self.assertEqual(declared, [])
+                self.assertEqual(target_check_faults("secrets.yml", workflow, ["Secret scan"], declared), not_declared)
+
+    def test_unmatched_lines_inside_the_path_keep_it_open(self) -> None:
+        """Unmatched sibling, deeper, blank and whitespace-only lines under `branch_protection:` keep the path open."""
+        head = "overrides:\n  branch_protection:\n"
+        tail = "    status_contexts:\n      - Secret scan\n"
+        cases = (
+            head + "    review.mode: single_maintainer\n" + tail,
+            head + "    review_mode:\n      nested.key: 1\n" + tail,
+            head + "   \n\n" + tail,
+        )
+        for planted in cases:  # bound: three path-keeping shapes
+            with self.subTest(planted=planted):
+                self.assertEqual(declared_status_contexts(planted.splitlines()), ["Secret scan"])
+
+    def test_declared_status_contexts_refuses_flow_quoted_and_misindented_items(self) -> None:
+        """Flow lists, quoted or indicator items, wrong indentations, blank gaps and duplicates raise ValueError."""
+        head = "overrides:\n  branch_protection:\n"
+        cases = (
+            ("flow_list", head + "    status_contexts: [Secret scan]\n", 3),
+            ("empty_flow_list", head + "    status_contexts: []\n", 3),
+            ("inline_scalar", head + "    status_contexts: Secret scan\n", 3),
+            ("unspaced_comment", head + "    status_contexts:#note\n      - Secret scan\n", 3),
+            ("quoted_header", head + "    'status_contexts':\n      - Secret scan\n", 3),
+            ("single_quoted_item", head + "    status_contexts:\n      - 'Secret scan'\n", 4),
+            ("double_quoted_item", head + '    status_contexts:\n      - "Secret scan"\n', 4),
+            ("four_space_item", head + "    status_contexts:\n    - Secret scan\n", 4),
+            ("eight_space_item", head + "    status_contexts:\n        - Secret scan\n", 4),
+            ("two_space_item", head + "    status_contexts:\n  - Secret scan\n", 4),
+            ("five_space_item", head + "    status_contexts:\n     - Secret scan\n", 4),
+            ("inline_item_comment", head + "    status_contexts:\n      - Secret scan # note\n", 4),
+            ("flow_item", head + "    status_contexts:\n      - [Secret scan]\n", 4),
+            ("brace_item", head + "    status_contexts:\n      - CI (${{ matrix.os }})\n", 4),
+            ("leading_space_item", head + "    status_contexts:\n      -  Secret scan\n", 4),
+            ("trailing_space_item", head + "    status_contexts:\n      - Secret scan \n", 4),
+            ("tab_in_item", head + "    status_contexts:\n      - Secret\tscan\n", 4),
+            ("mapping_item", head + "    status_contexts:\n      - key: value\n", 4),
+            ("trailing_colon_item", head + "    status_contexts:\n      - Secret scan:\n", 4),
+            ("anchor_item", head + "    status_contexts:\n      - &s Secret scan\n", 4),
+            ("blank_between_items", head + "    status_contexts:\n      - First\n\n      - Secret scan\n", 5),
+            ("duplicate_status_contexts", head + "    status_contexts:\n      - A\n    status_contexts:\n", 5),
+            ("duplicate_branch_protection", head + "    status_contexts:\n      - A\n  branch_protection:\n", 5),
+            ("duplicate_overrides", head + "    status_contexts:\n      - A\noverrides:\n", 5),
+        )
+        for label, text, line in cases:  # bound: twenty-four invalid status_contexts shapes
+            with self.subTest(case=label):
+                with self.assertRaises(ValueError) as caught:
+                    declared_status_contexts(text.splitlines())
+                self.assertIn(f".standards.yaml:{line}:", str(caught.exception))
+        with self.assertRaises(ValueError) as over_bound:
+            declared_status_contexts([""] * (MAX_LINES + 1))
+        self.assertIn(str(MAX_LINES), str(over_bound.exception))
+
+    def test_declared_status_contexts_comments_extra_names_and_empty_block(self) -> None:
+        """Comments between items and extra declared names pass; empty `status_contexts:` blocks return `[]`."""
+        workflow = SECRETS_WORKFLOW.read_text(encoding="utf-8")
+        commented = (
+            "---\noverrides:  # root\n  branch_protection:  # child\n    status_contexts:  # list\n"
+            "      # before first\n      - Secret scan\n    # four-space comment\n# zero-space comment\n"
+            "      - Extra check\n\nexceptions:\n  - rule: HISS-11\n...\n"
+        )
+        declared = declared_status_contexts(commented.splitlines())
+        self.assertEqual(declared, ["Secret scan", "Extra check"])
+        self.assertEqual(target_check_faults("secrets.yml", workflow, ["Secret scan"], declared), [])
+        empty_cases = (
+            "overrides:\n  branch_protection:\n    status_contexts:\n",
+            "overrides:\n  branch_protection:\n    status_contexts:\nexceptions:\n  - rule: HISS-11\n",
+            "overrides:\n  branch_protection:\n    status_contexts:\n    review_mode: single_maintainer\n",
+            "overrides:\n  branch_protection:\n    status_contexts:\n      # comment only\nexceptions:\n",
+        )
+        for text in empty_cases:  # bound: four empty status_contexts layouts
+            with self.subTest(text=text):
+                self.assertEqual(declared_status_contexts(text.splitlines()), [])
+
+    def test_target_check_faults_refuses_expressions_and_bounds(self) -> None:
+        """Expression job names, unnamed target jobs and oversized files fault; non-target workflows return `[]`."""
+        expression_job = "jobs:\n  secrets:\n    name: Secret scan (${{ matrix.os }})\n"
+        self.assertEqual(
+            target_check_faults("secrets.yml", expression_job, ["Secret scan (linux)"], ["Secret scan (linux)"]),
+            [
+                'secrets.yml: job name "Secret scan (${{ matrix.os }})" '
+                "contains ${{; expression check names cannot be declared"
+            ],
+        )
+        self.assertEqual(target_check_faults("ci.yml", expression_job, [], []), [])
+        unnamed_job = "jobs:\n  secrets:\n    runs-on: ubuntu-26.04\n"
+        self.assertEqual(
+            target_check_faults("secrets.yml", unnamed_job, ["secrets"], ["secrets"]),
+            ["secrets.yml: no job name: under jobs:"],
+        )
+        over_bound = "\n" * (MAX_LINES + 1)
+        self.assertEqual(
+            target_check_faults("secrets.yml", over_bound, ["Secret scan"], ["Secret scan"]),
+            [f"secrets.yml: {MAX_LINES + 1} lines, more than the bound of {MAX_LINES}"],
+        )
+        with self.assertRaises(ValueError):
+            job_names([""] * (MAX_LINES + 1))
+
+    def test_target_check_faults_unnamed_job_beside_named_job(self) -> None:
+        """A target job without `name:` faults even when another job is named and declared."""
+        named = "  secrets:\n    name: Secret scan\n    runs-on: ubuntu-26.04\n"
+        unnamed = "  extra:  # a second job\n    runs-on: ubuntu-26.04\n"
+        fault = 'secrets.yml: job "extra" has no name:; its required check would be the job id'
+        cases = (
+            ("unnamed job last", "jobs:\n" + named + unnamed, [fault]),
+            ("unnamed job first", "jobs:\n" + unnamed + named, [fault]),
+            ("every job named", "jobs:\n" + named + unnamed.replace("  # a second job\n", "\n    name: Extra\n"), [
+                'secrets.yml: required check "Extra" missing from .github/rulesets/main.json',
+                'secrets.yml: required check "Extra" not declared in '
+                ".standards.yaml overrides.branch_protection.status_contexts",
+            ]),
+        )
+        for label, workflow, want in cases:  # bound: three layouts
+            with self.subTest(label=label):
+                self.assertEqual(target_check_faults("secrets.yml", workflow, ["Secret scan"], ["Secret scan"]), want)
+        self.assertEqual(target_check_faults("ci.yml", "jobs:\n" + named + unnamed, [], []), [])
 
 
 if __name__ == "__main__":
