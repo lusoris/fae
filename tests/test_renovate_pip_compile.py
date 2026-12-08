@@ -4,8 +4,14 @@ r"""Allow-list checks for Renovate's pip-compile manager configuration and pip l
 
 Mirrors the Renovate 45.16.1 pip-compile extractor (`common.ts`, `extract.ts`) and
 the repository's lock conventions:
-- `renovate.json` sets `pip_requirements` to a mapping with `enabled` strictly `False`
-  and sets `pip-compile.managerFilePatterns` (at most `MAX_PATTERNS` entries) to
+- `renovate.json` has no top-level `pip_requirements` key (only absence passes, so the
+  manager stays on for other requirements files such as `tools/ge_mcp/requirements.txt`)
+  and exactly one `packageRules` entry (at most `MAX_PACKAGE_RULES` entries) whose
+  `matchManagers` names `pip_requirements`; that entry holds only `description` (a
+  non-empty string), `matchManagers` `["pip_requirements"]`, `enabled` strictly `False`
+  and `matchFileNames` listing exactly the two expected lock paths below as literal
+  strings without duplicates. `renovate.json` also sets
+  `pip-compile.managerFilePatterns` (at most `MAX_PATTERNS` entries) to
   `/<regex>/` strings matching `.config/semgrep/requirements.txt` and
   `requirements-test.txt` and no other tracked path (at most `MAX_TRACKED_FILES`
   paths). A tracked path containing CR or LF is a fault (fail closed) and is left out
@@ -27,7 +33,9 @@ the repository's lock conventions:
   lines) contains only comment, blank, four-space comment or `--hash=sha256:...`, and
   unindented `name==version` lines, and every unindented pin is followed by at least
   one `--hash=sha256:` line joined to it by trailing ` \` continuations, with no hash
-  line that continues nothing (what `pip install --require-hashes` needs); and when lock
+  line that continues nothing and no unindented line other than a blank or `#` line
+  right after a line ending in ` \`, which pip would join to the previous requirement
+  (what `pip install --require-hashes` needs); and when lock
   lines have no format faults, every
   `.in` pin (under PEP 503 name normalization) matches every version recorded for that
   package in its lock.
@@ -87,6 +95,9 @@ READ_ERRORS: tuple[type[Exception], ...] = (
     ValueError,
     TimeoutError,
 )
+PIP_REQUIREMENTS_RULE_KEYS: frozenset[str] = frozenset(
+    {"description", "matchManagers", "matchFileNames", "enabled"}
+)
 UV_FLAGS: frozenset[str] = frozenset({"--generate-hashes", "--universal"})
 UV_VALUE_OPTIONS: frozenset[str] = frozenset(
     {"--python-version", "--exclude-newer", "--override", "--output-file"}
@@ -107,6 +118,7 @@ GIT_TIMEOUT_S = 10.0
 MAX_LS_FILES_BYTES = 4 * 1024 * 1024
 MAX_TRACKED_FILES = 10_000
 MAX_PATTERNS = 32
+MAX_PACKAGE_RULES = 256
 MAX_HEADER_ARGS = 64
 MAX_LOCK_LINES = 5_000
 MAX_PATH_PARTS = 32
@@ -272,11 +284,70 @@ def match_manager_locks(compiled: list[re.Pattern[str]], tracked: Sequence[str])
     return matched
 
 
+def check_pip_requirements_rule(config: dict[str, object]) -> list[str]:
+    """Check that pip_requirements is off for exactly the expected locks and for no other file.
+
+    Only absence of a top-level `pip_requirements` key passes: a global setting there
+    would also stop updates for other requirements files. A missing or non-list
+    `packageRules` counts as no entries; more than `MAX_PACKAGE_RULES` entries is one fault
+    and stops the entry checks. Exactly one dict entry may name `pip_requirements` in a
+    list `matchManagers`, and it must hold only `description` (a non-empty string),
+    `matchManagers` `["pip_requirements"]`, `enabled` strictly `False` and `matchFileNames`
+    listing each EXPECTED_LOCKS path once as a literal string (a glob or `/regex/` string
+    is a mismatch). Returns one fault string per broken rule.
+    """
+    faults: list[str] = []
+    if "pip_requirements" in config:
+        faults.append("renovate.json: top-level pip_requirements must be absent; disable it per lock in packageRules")
+    rules = config.get("packageRules")
+    if not isinstance(rules, list):
+        rules = []
+    if len(rules) > MAX_PACKAGE_RULES:
+        return [*faults, f"renovate.json: more than {MAX_PACKAGE_RULES} packageRules entries"]
+    candidates = [
+        rule
+        for rule in rules[:MAX_PACKAGE_RULES]  # bound: MAX_PACKAGE_RULES packageRules entries
+        if isinstance(rule, dict)
+        and isinstance(rule.get("matchManagers"), list)
+        and "pip_requirements" in rule["matchManagers"]
+    ]
+    if not candidates:
+        return [*faults, "renovate.json: no packageRules entry disables pip_requirements for the pip-compile locks"]
+    if len(candidates) > 1:
+        return [*faults, "renovate.json: more than one packageRules entry names pip_requirements"]
+    rule = candidates[0]
+    description = rule.get("description")
+    if (
+        set(rule) != PIP_REQUIREMENTS_RULE_KEYS
+        or rule["matchManagers"] != ["pip_requirements"]
+        or rule.get("enabled") is not False
+        or not isinstance(description, str)
+        or not description
+    ):
+        faults.append(
+            "renovate.json: the pip_requirements packageRules entry must hold only description, "
+            'matchManagers ["pip_requirements"], matchFileNames and enabled false'
+        )
+    names = rule.get("matchFileNames")
+    if (
+        not isinstance(names, list)
+        or len(names) != len(EXPECTED_LOCKS)
+        or sorted(name for name in names if isinstance(name, str)) != sorted(EXPECTED_LOCKS)
+    ):
+        faults.append(
+            "renovate.json: the pip_requirements packageRules entry must list exactly "
+            f"{' and '.join(EXPECTED_LOCKS)}"
+        )
+    return faults
+
+
 def check_renovate_config(config: object, tracked: Sequence[str]) -> tuple[set[str], list[str]]:
-    """Check pip_requirements, pip-compile.managerFilePatterns and tracked path line terminators.
+    """Check the pip_requirements rule, pip-compile.managerFilePatterns and tracked path line terminators.
 
     A tracked path holding CR or LF is one fault each (fail closed): Python `$` and
     JavaScript `$` without `m` disagree on a final newline, so its match cannot be checked.
+    `check_pip_requirements_rule` faults (top-level `pip_requirements` present, or no
+    single exact `packageRules` entry turning it off for the expected locks) are added.
     """
     if not isinstance(config, dict):
         return set(), ["renovate.json: top-level JSON value must be an object"]
@@ -284,9 +355,7 @@ def check_renovate_config(config: object, tracked: Sequence[str]) -> tuple[set[s
     for path in tracked[:MAX_TRACKED_FILES]:  # bound: MAX_TRACKED_FILES tracked paths
         if "\n" in path or "\r" in path:
             faults.append(f"renovate.json: tracked path {path!r} holds a line terminator")
-    pip_req = config.get("pip_requirements")
-    if not isinstance(pip_req, dict) or pip_req.get("enabled") is not False:
-        faults.append("renovate.json: pip_requirements.enabled must be false")
+    faults.extend(check_pip_requirements_rule(config))
     pip_compile = config.get("pip-compile")
     raw_patterns = pip_compile.get("managerFilePatterns") if isinstance(pip_compile, dict) else None
     compiled, pattern_faults = compile_manager_patterns(raw_patterns)
@@ -400,7 +469,10 @@ def parse_lock_pins(lock_path: str, text: str) -> tuple[dict[str, set[str]], lis
     `--hash=sha256:` line belongs to a pin only when the pin line and every hash line
     between them end in a space and a backslash. Each unindented pin needs at least one such
     hash line; a pin without one is a fault, because `pip install --require-hashes` rejects
-    it, and a hash line that continues no line is a fault of its own.
+    it, and a hash line that continues no line is a fault of its own. An unindented line
+    other than a blank or `#` line, right after a line ending in a space and a backslash,
+    is a fault too: pip joins it to the previous requirement, so a pin there is never
+    installed; a blank or `#` line ends the join and stays valid.
     """
     lines = text.splitlines()
     if len(lines) > MAX_LOCK_LINES:
@@ -423,6 +495,8 @@ def parse_lock_pins(lock_path: str, text: str) -> tuple[dict[str, set[str]], lis
         if unhashed is not None:
             faults.append(f"{lock_path}:{unhashed[0]}: pin {unhashed[1]} has no --hash line")
             unhashed = None
+        if continued and raw and not raw.startswith("#"):
+            faults.append(f"{lock_path}:{number}: line continues the previous requirement")
         continued = False
         if not raw or raw.startswith("#"):
             continue
@@ -597,16 +671,28 @@ def validate_repository(
     return faults
 
 
+def fixture_pip_rule(**changes: object) -> dict[str, object]:
+    """Return a fresh valid pip_requirements packageRules entry, with changes applied on top."""
+    rule: dict[str, object] = {
+        "description": "pip-compile locks: the pip-compile manager updates these files",
+        "matchManagers": ["pip_requirements"],
+        "matchFileNames": list(EXPECTED_LOCKS),
+        "enabled": False,
+    }
+    rule.update(changes)
+    return rule
+
+
 def fixture_tree() -> tuple[dict[str, str], dict[str, str], dict[str, object]]:
     """Return in-memory (files, tracked_modes, renovate_config) for a valid synthetic repository."""
     config: dict[str, object] = {
+        "packageRules": [fixture_pip_rule()],
         "pip-compile": {
             "managerFilePatterns": [
                 r"/^\.config/semgrep/requirements\.txt$/",
                 r"/^requirements-test\.txt$/",
             ]
         },
-        "pip_requirements": {"enabled": False},
     }
     files: dict[str, str] = {
         ".config/reuse/requirements.txt": "# praetor-managed\n\nreuse==6.2.0\n",
@@ -772,12 +858,42 @@ class Negative(unittest.TestCase):
             self, faults, SEMGREP_LOCK, "expected --exclude-newer=P3D, got '2026-12-06T09:00:00Z'"
         )
 
-    def test_pip_requirements_enabled_or_absent_faults(self) -> None:
-        """pip_requirements enabled=true or omitted each produce one renovate.json fault."""
-        enabled = plant_config_edit({"pip_requirements": {"enabled": True}})
-        assert_single_fault(self, enabled, "renovate.json", "pip_requirements.enabled must be false")
-        absent = plant_config_edit({}, drop_key="pip_requirements")
-        assert_single_fault(self, absent, "renovate.json", "pip_requirements.enabled must be false")
+    def test_global_pip_requirements_disable_faults(self) -> None:
+        """A top-level pip_requirements disable (CodeRabbit 4838384034) produces one fault."""
+        for value in ({"enabled": False}, {"enabled": True}, {}):  # bound: three top-level values
+            with self.subTest(value=value):
+                faults = plant_config_edit({"pip_requirements": value})
+                assert_single_fault(self, faults, "renovate.json", "top-level pip_requirements must be absent")
+
+    def test_pip_requirements_rule_missing_faults(self) -> None:
+        """No packageRules, or rules without a pip_requirements entry, produce one fault."""
+        cases = (
+            ("dropped", None),
+            ("empty", {"packageRules": []}),
+            ("not a list", {"packageRules": {"matchManagers": ["pip_requirements"]}}),
+        )
+        for label, mutator in cases:  # bound: three missing-rule cases
+            with self.subTest(case=label):
+                faults = plant_config_edit(mutator or {}, drop_key="packageRules" if mutator is None else None)
+                assert_single_fault(
+                    self, faults, "renovate.json", "no packageRules entry disables pip_requirements"
+                )
+
+    def test_pip_requirements_rule_wrong_files_faults(self) -> None:
+        """A rule naming one lock, a third file, a glob or a duplicate produces one fault."""
+        cases = (
+            ["requirements-test.txt"],
+            [*EXPECTED_LOCKS, "tools/ge_mcp/requirements.txt"],
+            ["**/requirements*.txt"],
+            ["/requirements(-test)?\\.txt$/", SEMGREP_LOCK],
+            [TEST_LOCK, TEST_LOCK],
+            "requirements-test.txt",
+        )
+        for names in cases:  # bound: six wrong matchFileNames cases
+            with self.subTest(names=names):
+                faults = plant_config_edit({"packageRules": [fixture_pip_rule(matchFileNames=names)]})
+                assert_single_fault(self, faults, "renovate.json", "must list exactly")
+
 
     def test_pattern_missing_one_lock_faults(self) -> None:
         """A managerFilePatterns list missing requirements-test.txt produces one fault."""
@@ -855,6 +971,17 @@ class Negative(unittest.TestCase):
         self.assertIn("pin pyyaml has no --hash line", faults[1])
         for fault in faults:  # bound: two faults
             self.assertTrue(fault.startswith(f"{TEST_LOCK}:"), fault)
+
+    def test_pin_after_continued_hash_faults(self) -> None:
+        """A pin right after a hash line ending ' \\' (CodeRabbit 4838384055) produces one fault on its line."""
+        faults = plant_lock_edit(
+            TEST_LOCK,
+            f"    --hash=sha256:{SAMPLE_HASH}\n    # via",
+            f"    --hash=sha256:{SAMPLE_HASH} \\\npackaging==26.4 \\\n    --hash=sha256:{SAMPLE_HASH}\n    # via",
+        )
+        assert_single_fault(self, faults, TEST_LOCK, "line continues the previous requirement")
+        pin_line = TEST_HEADER.count("\n") + 3
+        self.assertTrue(faults[0].startswith(f"{TEST_LOCK}:{pin_line}: "), faults[0])
 
     def test_parent_check_stall_hits_the_read_deadline(self) -> None:
         """A parent-directory symlink check that stalls past deadline_s makes read_live raise TimeoutError."""
@@ -967,6 +1094,49 @@ class Boundary(unittest.TestCase):
         self.assertEqual(continued, [])
         broken = plant_lock_edit(TEST_LOCK, one, one + second)
         assert_single_fault(self, broken, TEST_LOCK, "--hash line continues no pin")
+
+    def test_pip_requirements_rule_shape_faults(self) -> None:
+        """enabled true, an extra key, an empty description or a second manager produce one fault."""
+        cases = (
+            fixture_pip_rule(enabled=True),
+            fixture_pip_rule(enabled=0),
+            fixture_pip_rule(automerge=False),
+            fixture_pip_rule(description=""),
+            fixture_pip_rule(matchManagers=["pip_requirements", "pip-compile"]),
+        )
+        for rule in cases:  # bound: five rule-shape cases
+            with self.subTest(rule=rule):
+                faults = plant_config_edit({"packageRules": [rule]})
+                assert_single_fault(self, faults, "renovate.json", "must hold only description")
+
+    def test_two_pip_requirements_rules_fault(self) -> None:
+        """Two entries naming pip_requirements produce one fault, even when both are valid."""
+        faults = plant_config_edit({"packageRules": [fixture_pip_rule(), fixture_pip_rule()]})
+        assert_single_fault(self, faults, "renovate.json", "more than one packageRules entry")
+
+    def test_package_rules_cap_faults(self) -> None:
+        """More than MAX_PACKAGE_RULES entries produce one fault; exactly the cap passes."""
+        filler = [{"matchPackageNames": ["x"], "enabled": False}] * (MAX_PACKAGE_RULES - 1)
+        at_cap = plant_config_edit({"packageRules": [*filler, fixture_pip_rule()]})
+        self.assertEqual(at_cap, [])
+        over = plant_config_edit({"packageRules": [*filler, fixture_pip_rule(), {"enabled": False}]})
+        assert_single_fault(self, over, "renovate.json", f"more than {MAX_PACKAGE_RULES} packageRules entries")
+
+    def test_other_package_rules_pass(self) -> None:
+        """Unrelated packageRules entries beside the pip_requirements entry pass."""
+        rules = [{"matchManagers": ["github-actions"], "enabled": False}, "not a dict", fixture_pip_rule()]
+        self.assertEqual(plant_config_edit({"packageRules": rules}), [])
+
+    def test_continued_hash_before_blank_or_comment_passes(self) -> None:
+        """A hash line ending ' \\' followed by a blank or top-level '#' line passes (pip ends the join)."""
+        for follower in ("\n", "# trailing comment\n"):  # bound: two join-ending lines
+            with self.subTest(follower=follower):
+                faults = plant_lock_edit(
+                    TEST_LOCK,
+                    f"    --hash=sha256:{SAMPLE_HASH}\n    # via",
+                    f"    --hash=sha256:{SAMPLE_HASH} \\\n{follower}    # via",
+                )
+                self.assertEqual(faults, [])
 
 
 if __name__ == "__main__":

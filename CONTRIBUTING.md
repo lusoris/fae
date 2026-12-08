@@ -29,7 +29,9 @@ Alternatively, install the distribution package (`python-yaml` on Arch Linux,
 `requirements-test.txt` and `.config/semgrep/requirements.txt` are compiled
 from `requirements-test.in` and `.config/semgrep/requirements.in` by the
 `uv pip compile` command in each lock header. Renovate keeps both locks current
-through its `pip-compile` manager (`pip_requirements` is disabled). To change a
+through its `pip-compile` manager; a `packageRules` entry in `renovate.json` turns
+`pip_requirements` off for these two files only, so other requirements files keep
+their updates. To change a
 dependency by hand, edit its `.in` file and rerun the lock's header command
 from the repository root, keeping any comments above the `uv` header.
 

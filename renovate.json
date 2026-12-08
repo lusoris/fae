@@ -26,6 +26,17 @@
         "tekmora/praetor/**"
       ],
       "enabled": false
+    },
+    {
+      "description": "pip-compile locks: the pip-compile manager updates these files, so pip_requirements must not update them too",
+      "matchManagers": [
+        "pip_requirements"
+      ],
+      "matchFileNames": [
+        ".config/semgrep/requirements.txt",
+        "requirements-test.txt"
+      ],
+      "enabled": false
     }
   ],
   "customManagers": [
@@ -50,8 +61,5 @@
       "/^\\.config/semgrep/requirements\\.txt$/",
       "/^requirements-test\\.txt$/"
     ]
-  },
-  "pip_requirements": {
-    "enabled": false
   }
 }
