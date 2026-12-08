@@ -3174,7 +3174,7 @@ class AITypicalWording(unittest.TestCase):
         test_checklist_masks_nonfinal_stem_lines).
         """
         stem = "Release notes stay pivotal"
-        seven = "<!-- -->".join("Release") + " notes stay pivotal"
+        seven = "<!-- -->".join("Release ") + "notes stay pivotal"
         cases = (
             ("Release<!-- note --> notes stay pivotal", []),
             ("Release<!-- note --> notes stay pivotal: vibrant", [self.finding("vibrant", 11)]),
