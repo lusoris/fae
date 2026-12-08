@@ -487,19 +487,19 @@ class ActionlintDeadlineTest(_StubbedGate):
 
     def test_stalled_output_kills_the_published_child_from_the_caller(self) -> None:
         """Kill a running child at the deadline and return before the worker collects output."""
-        self.child.kill.side_effect = self.release.set
+        killed = threading.Event()
+        self.child.kill.side_effect = killed.set
         self.child.communicate.side_effect = self._blocker(("", ""))
         self._assert_deadline("execution")
+        self.assertTrue(killed.is_set())
         self._finish_worker()
         self.child.kill.assert_called_once_with()
 
-    def test_deadline_text_follows_the_current_stage_and_formats_the_limit(self) -> None:
-        """Name the stage reached and print a 30-second limit without a decimal point."""
+    def test_deadline_text_follows_the_current_stage(self) -> None:
+        """Name the stage reached in the deadline error."""
         self.which.side_effect = self._blocker(str(self.entry))
-        with mock.patch.object(gate, "ACTIONLINT_TIMEOUT_S", 0.2):
-            self._assert_deadline("PATH lookup")
-        self.release.set()
-        self.assertEqual(_unfinished_workers(), [])
+        self._assert_deadline("PATH lookup")
+        self._finish_worker()
 
     def test_whole_second_limit_prints_without_a_decimal_point(self) -> None:
         """Report a 30.0 s limit as `30 s` from the gate itself; the expired wait is simulated, so no test waits 30 s."""
