@@ -8,14 +8,16 @@ the repository's lock conventions:
   and sets `pip-compile.managerFilePatterns` (at most `MAX_PATTERNS` entries) to
   `/<regex>/` strings matching `.config/semgrep/requirements.txt` and
   `requirements-test.txt` and no other tracked path (at most `MAX_TRACKED_FILES`
-  paths). Tracked paths containing CR or LF are ignored during pattern matching so
-  Python `$` matches end-of-string like JavaScript `RegExp` without `m`.
+  paths). A tracked path containing CR or LF is a fault (fail closed) and is left out
+  of pattern matching, because Python `$` also matches before a final newline while
+  JavaScript `RegExp` without `m` does not.
 - Each matched expected lock has regular-file Git index mode (`100644` or `100755`),
   starts with leading `#` comment lines and a four-space `#    uv pip compile ...`
   header matched by Renovate's header regex (at most `MAX_HEADER_ARGS` words), uses
   only this repository's uv option allow-list (`--generate-hashes`, `--universal`,
   `--python-version=`, `--exclude-newer=`, `--override=`, `--output-file=`) with `=`
-  on every value-taking option and no duplicates, sets `--output-file=` to the lock's
+  on every value-taking option and no duplicates, carries `--generate-hashes`, sets
+  `--output-file=` to the lock's
   own path and `--exclude-newer=P3D`, names a readable regular-mode (`100644` or
   `100755`) tracked path when `--override=` is given, carries no `-` stdin token, and
   names at least one readable regular-mode tracked `.in` file as a positional argument
@@ -23,18 +25,24 @@ the repository's lock conventions:
 - Every `.in` file (at most `MAX_LOCK_LINES` lines) contains at least one exact
   `name==version` pin and no unpinned directives; every lock (at most `MAX_LOCK_LINES`
   lines) contains only comment, blank, four-space comment or `--hash=sha256:...`, and
-  unindented `name==version` lines; and when lock lines have no format faults, every
+  unindented `name==version` lines, and every unindented pin is followed by at least
+  one `--hash=sha256:` line before the next unindented line or the end of the file
+  (what `pip install --require-hashes` needs); and when lock lines have no format faults, every
   `.in` pin (under PEP 503 name normalization) matches every version recorded for that
   package in its lock.
 - Validation reads `renovate.json`, each matched lock, any `--override=` file, and each
   `.in` source through one `read_text(rel_path)` seam, defaulting to `read_live`, which
-  calls `test_renovate_preset.read_config(ROOT / rel_path)` (10 s deadline, 1 MiB cap) for
-  the live tree and turning reader `OSError`, `UnicodeDecodeError`, `ValueError`, or
-  `TimeoutError` into `<path>: <error>` faults. Live index enumeration runs
-  `git ls-files -s -z` with an explicit timeout, `MAX_LS_FILES_BYTES` byte cap, and
-  `MAX_TRACKED_FILES` entry cap to map stage-0 paths to index modes without filesystem
-  stat calls; synthetic test fixtures hold file text and index modes in memory with no
-  disk reads or writes.
+  calls `test_renovate_preset.read_config(ROOT / rel_path)` (10 s deadline, 1 MiB cap,
+  final component opened without following a symlink) for the live tree after refusing
+  any working-tree symlink among the parent directories, and turning reader `OSError`,
+  `UnicodeDecodeError`, `ValueError`, or `TimeoutError` into `<path>: <error>` faults.
+  Live index enumeration runs `git ls-files -s -z` through `capped_command_output`,
+  which sends the output to an anonymous temporary file with an explicit timeout and
+  checks its size against the `MAX_LS_FILES_BYTES` byte cap before reading it, so memory
+  never holds more than the cap plus one byte; a `MAX_TRACKED_FILES` entry cap then maps
+  stage-0 paths to index modes without filesystem stat calls. Synthetic test fixtures
+  hold file text and index modes in memory; only the symlink tests write files, into a
+  temporary directory.
 """
 
 from __future__ import annotations
@@ -42,9 +50,12 @@ from __future__ import annotations
 import dataclasses
 import errno
 import json
+import os
 import pathlib
 import re
 import subprocess
+import sys
+import tempfile
 import unittest
 from collections.abc import Callable, Mapping, Sequence
 
@@ -89,6 +100,7 @@ MAX_TRACKED_FILES = 10_000
 MAX_PATTERNS = 32
 MAX_HEADER_ARGS = 64
 MAX_LOCK_LINES = 5_000
+MAX_PATH_PARTS = 32
 
 SEMGREP_LOCK = ".config/semgrep/requirements.txt"
 TEST_LOCK = "requirements-test.txt"
@@ -179,20 +191,37 @@ def parse_ls_files_stage(raw: bytes) -> dict[str, str]:
     return modes
 
 
-def tracked_files(root: pathlib.Path = ROOT, timeout_s: float = GIT_TIMEOUT_S) -> dict[str, str]:
+def capped_command_output(
+    args: Sequence[str], cwd: pathlib.Path, timeout_s: float, max_bytes: int
+) -> bytes:
+    """Return the stdout bytes of args run in cwd, holding at most max_bytes + 1 of them in memory.
+
+    The command writes into an anonymous temporary file instead of a pipe, under an explicit
+    timeout_s deadline, with stderr discarded. The file size is checked before anything is
+    read: ValueError when it exceeds max_bytes. Raises subprocess.TimeoutExpired past
+    timeout_s, subprocess.CalledProcessError on a non-zero exit, and OSError when the
+    command cannot start.
+    """
+    with tempfile.TemporaryFile() as sink:
+        subprocess.run(list(args), cwd=cwd, stdout=sink, stderr=subprocess.DEVNULL, timeout=timeout_s, check=True)
+        size = os.fstat(sink.fileno()).st_size
+        if size > max_bytes:
+            raise ValueError(f"{args[0]} output of {size} bytes exceeds {max_bytes} bytes")
+        sink.seek(0)
+        return sink.read(max_bytes + 1)
+
+
+def tracked_files(
+    root: pathlib.Path = ROOT, timeout_s: float = GIT_TIMEOUT_S, max_bytes: int = MAX_LS_FILES_BYTES
+) -> dict[str, str]:
     """Return {path: mode} from `git ls-files -s -z` in root within timeout_s.
 
-    Raises subprocess.SubprocessError or OSError when git fails or times out, and ValueError
-    when parse_ls_files_stage rejects the output.
+    Reads the listing through capped_command_output, so memory holds at most max_bytes + 1
+    bytes of it. Raises subprocess.SubprocessError or OSError when git fails or times out,
+    and ValueError when the listing exceeds max_bytes or parse_ls_files_stage rejects it.
     """
-    completed = subprocess.run(
-        ["git", "ls-files", "-s", "-z"],
-        cwd=root,
-        capture_output=True,
-        timeout=timeout_s,
-        check=True,
-    )
-    return parse_ls_files_stage(completed.stdout)
+    raw = capped_command_output(["git", "ls-files", "-s", "-z"], root, timeout_s, max_bytes)
+    return parse_ls_files_stage(raw)
 
 
 def compile_manager_patterns(raw_patterns: object) -> tuple[list[re.Pattern[str]], list[str]]:
@@ -216,7 +245,10 @@ def compile_manager_patterns(raw_patterns: object) -> tuple[list[re.Pattern[str]
 
 
 def match_manager_locks(compiled: list[re.Pattern[str]], tracked: Sequence[str]) -> set[str]:
-    """Return the single-line tracked paths matched by at least one compiled Renovate pattern."""
+    """Return the single-line tracked paths matched by at least one compiled Renovate pattern.
+
+    Paths holding CR or LF are left out here; check_renovate_config reports each as a fault.
+    """
     if len(tracked) > MAX_TRACKED_FILES:
         raise ValueError(f"tracked file count exceeds {MAX_TRACKED_FILES}")
     matched: set[str] = set()
@@ -232,10 +264,17 @@ def match_manager_locks(compiled: list[re.Pattern[str]], tracked: Sequence[str])
 
 
 def check_renovate_config(config: object, tracked: Sequence[str]) -> tuple[set[str], list[str]]:
-    """Check pip_requirements and pip-compile.managerFilePatterns in parsed renovate.json."""
+    """Check pip_requirements, pip-compile.managerFilePatterns and tracked path line terminators.
+
+    A tracked path holding CR or LF is one fault each (fail closed): Python `$` and
+    JavaScript `$` without `m` disagree on a final newline, so its match cannot be checked.
+    """
     if not isinstance(config, dict):
         return set(), ["renovate.json: top-level JSON value must be an object"]
     faults: list[str] = []
+    for path in tracked[:MAX_TRACKED_FILES]:  # bound: MAX_TRACKED_FILES tracked paths
+        if "\n" in path or "\r" in path:
+            faults.append(f"renovate.json: tracked path {path!r} holds a line terminator")
     pip_req = config.get("pip_requirements")
     if not isinstance(pip_req, dict) or pip_req.get("enabled") is not False:
         faults.append("renovate.json: pip_requirements.enabled must be false")
@@ -346,22 +385,38 @@ def parse_in_pins(source_path: str, text: str) -> tuple[list[tuple[str, str]], l
 
 
 def parse_lock_pins(lock_path: str, text: str) -> tuple[dict[str, set[str]], list[str]]:
-    """Return (normalized_name -> versions, faults) from entries of a compiled lock."""
+    """Return (normalized_name -> versions, faults) from entries of a compiled lock.
+
+    Each unindented pin needs at least one four-space `--hash=sha256:` line before the next
+    unindented line or the end of text; a pin without one is a fault, because
+    `pip install --require-hashes` rejects it.
+    """
     lines = text.splitlines()
     if len(lines) > MAX_LOCK_LINES:
         return {}, [f"{lock_path}: exceeds {MAX_LOCK_LINES} lines"]
     versions: dict[str, set[str]] = {}
     faults: list[str] = []
+    unhashed: tuple[int, str] | None = None
     for number, raw in enumerate(lines[:MAX_LOCK_LINES], start=1):  # bound: MAX_LOCK_LINES lock lines
-        if not raw or raw.startswith("#") or raw.startswith(" "):
-            if raw.startswith(" ") and not INDENTED_LOCK_RE.fullmatch(raw):
+        if raw.startswith(" "):
+            if not INDENTED_LOCK_RE.fullmatch(raw):
                 faults.append(f"{lock_path}:{number}: unsupported indented lock line")
+            elif raw.startswith("    --hash="):
+                unhashed = None
+            continue
+        if unhashed is not None:
+            faults.append(f"{lock_path}:{unhashed[0]}: pin {unhashed[1]} has no --hash line")
+            unhashed = None
+        if not raw or raw.startswith("#"):
             continue
         match = LOCK_PIN_RE.fullmatch(raw)
         if match is None:
             faults.append(f"{lock_path}:{number}: unsupported top-level lock line {raw!r}")
             continue
         versions.setdefault(normalize_name(match.group("name")), set()).add(match.group("version"))
+        unhashed = (number, match.group("name"))
+    if unhashed is not None:
+        faults.append(f"{lock_path}:{unhashed[0]}: pin {unhashed[1]} has no --hash line")
     return versions, faults
 
 
@@ -371,12 +426,14 @@ def _check_header_values(
     tracked: Mapping[str, str],
     read_text: Callable[[str], str],
 ) -> tuple[list[str], list[str]]:
-    """Validate header options, readable --override= path, and up to MAX_HEADER_ARGS .in sources.
+    """Validate header options (--generate-hashes required), --override= path, and .in sources.
 
     Returns (valid_sources, faults), turning read_text READ_ERRORS on --override= into a
     `<path>: <error>` fault.
     """
     faults = list(parsed.faults)
+    if "--generate-hashes" not in parsed.flags:
+        faults.append(f"{lock_path}: header lacks --generate-hashes")
     output_file = parsed.options.get("--output-file")
     if output_file != lock_path:
         faults.append(f"{lock_path}: --output-file={output_file!r} does not match {lock_path!r}")
@@ -435,9 +492,26 @@ def _check_source_pins_in_lock(
     return faults
 
 
-def read_live(rel_path: str) -> str:
-    """Return the text of rel_path under ROOT via read_config (10 s deadline, 1 MiB cap)."""
-    return read_config(ROOT / rel_path)
+def read_live(rel_path: str, root: pathlib.Path = ROOT) -> str:
+    """Return the text of rel_path under root via read_config (10 s deadline, 1 MiB cap).
+
+    read_config opens the final component without following a symlink (O_NOFOLLOW, or an
+    lstat check where the platform lacks it) and raises ValueError for one. O_NOFOLLOW does
+    not cover parent directories, so this raises ValueError when any parent directory of
+    rel_path under root is a working-tree symlink, and when rel_path is not a normalized
+    repository-relative path or has more than MAX_PATH_PARTS components.
+    """
+    if not is_repo_rel_path(rel_path):
+        raise ValueError(f"{rel_path!r}: not a normalized repository-relative path")
+    parts = pathlib.PurePosixPath(rel_path).parts
+    if len(parts) > MAX_PATH_PARTS:
+        raise ValueError(f"{rel_path}: more than {MAX_PATH_PARTS} path components")
+    current = root
+    for part in parts[:-1][:MAX_PATH_PARTS]:  # bound: MAX_PATH_PARTS parent directories
+        current = current / part
+        if current.is_symlink():
+            raise ValueError(f"{rel_path}: parent directory {current.relative_to(root)} is a symlink")
+    return read_config(root.joinpath(*parts))
 
 
 def check_lock(
@@ -703,6 +777,44 @@ class Negative(unittest.TestCase):
                 assert_single_fault(self, faults, TEST_LOCK, reason)
 
 
+    def test_lock_without_hashes_faults(self) -> None:
+        """A header without --generate-hashes, or a top-level pin with no --hash line, each produce one fault."""
+        header = plant_lock_edit(TEST_LOCK, "--generate-hashes ", "")
+        assert_single_fault(self, header, TEST_LOCK, "header lacks --generate-hashes")
+        unhashed = plant_lock_edit(TEST_LOCK, f"pyyaml==6.0.4 \\\n    --hash=sha256:{SAMPLE_HASH}\n", "pyyaml==6.0.4\n")
+        assert_single_fault(self, unhashed, TEST_LOCK, "pin pyyaml has no --hash line")
+
+    def test_tracked_path_with_line_terminator_faults(self) -> None:
+        """A tracked path ending in LF or CR produces one renovate.json fault instead of being skipped."""
+        for suffix in ("\n", "\r"):  # bound: two line terminators
+            with self.subTest(suffix=repr(suffix)):
+                files, tracked, _config = fixture_tree()
+                tracked[TEST_LOCK + suffix] = "100644"
+                faults = validate_repository(tracked, fixture_reader(files))
+                assert_single_fault(self, faults, "renovate.json", "holds a line terminator")
+
+    def test_ls_files_byte_cap_raises(self) -> None:
+        """tracked_files raises ValueError when the git listing of this repository exceeds a 16-byte cap."""
+        with self.assertRaisesRegex(ValueError, "exceeds 16 bytes"):
+            tracked_files(ROOT, max_bytes=16)
+
+    def test_working_tree_symlinks_are_refused(self) -> None:
+        """A symlinked file or a symlinked parent directory raises ValueError; a regular file reads."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "real").mkdir()
+            (root / "real" / "lock.txt").write_text("pyyaml==6.0.4\n", encoding="utf-8")
+            try:
+                (root / "link.txt").symlink_to(root / "real" / "lock.txt")
+                (root / "linkdir").symlink_to(root / "real", target_is_directory=True)
+            except (OSError, NotImplementedError) as error:
+                self.skipTest(f"symlink creation is not permitted on this platform: {error}")
+            self.assertEqual(read_live("real/lock.txt", root), "pyyaml==6.0.4\n")
+            for rel_path in ("link.txt", "linkdir/lock.txt"):  # bound: two symlink shapes
+                with self.subTest(rel_path=rel_path), self.assertRaises(ValueError):
+                    read_live(rel_path, root)
+
+
 class Boundary(unittest.TestCase):
     """Leading comment lines, header indentation, index modes and scalar bounds follow the allow-list."""
 
@@ -762,6 +874,28 @@ class Boundary(unittest.TestCase):
         for bad in bad_records:  # bound: three malformed stage byte streams
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 parse_ls_files_stage(bad)
+
+
+    def test_hash_line_boundaries(self) -> None:
+        """A hashless pin before the next pin, or at the end of the lock, each produce one fault."""
+        cases = (
+            ("pyyaml==6.0.4 \\", "early==1.0\npyyaml==6.0.4 \\", "pin early has no --hash line"),
+            (
+                "    # via -r requirements-test.in\n",
+                "    # via -r requirements-test.in\nlate==1.0\n",
+                "pin late has no --hash line",
+            ),
+        )
+        for old, new, reason in cases:  # bound: two hashless pin positions
+            with self.subTest(reason=reason):
+                assert_single_fault(self, plant_lock_edit(TEST_LOCK, old, new), TEST_LOCK, reason)
+
+    def test_capped_output_boundary(self) -> None:
+        """Output of exactly max_bytes is returned whole; one byte over the cap raises ValueError."""
+        args = [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'x' * 100)"]
+        self.assertEqual(capped_command_output(args, ROOT, GIT_TIMEOUT_S, 100), b"x" * 100)
+        with self.assertRaisesRegex(ValueError, "exceeds 99 bytes"):
+            capped_command_output(args, ROOT, GIT_TIMEOUT_S, 99)
 
 
 if __name__ == "__main__":
