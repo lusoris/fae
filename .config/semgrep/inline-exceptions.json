@@ -8,6 +8,22 @@
     "expires": "2027-04-02"
   },
   {
+    "path": "tools/ge_mcp/fetch.py",
+    "rules": ["dangerous-subprocess-use-audit"],
+    "reason": "The runner starts a list argv without a shell, and refuses any argv[0] outside PROGRAMS before a process starts. The test test_runner_refuses_other_programs plants other programs and checks that none starts.",
+    "category": "D",
+    "entered": "2026-12-07",
+    "expires": "2027-04-06"
+  },
+  {
+    "path": "tools/ge_mcp/launch.py",
+    "rules": ["non-literal-import"],
+    "reason": "The group name reaches the import only from the fixed ALLOW mapping, through load_tools(ALLOW, ...), its one production caller. test_allow_equals_expected fails when ALLOW gains a tool, and test_load_tools_returns_callables_and_groups fails when the loaded groups differ from the five pinned ones.",
+    "category": "D",
+    "entered": "2026-12-07",
+    "expires": "2027-04-06"
+  },
+  {
     "path": "tools/pr_body/check.py",
     "rules": ["regex_dos"],
     "reason": "The test test_html_block_7_near_misses_at_body_limit checks that near misses at the maximum body size finish in under 0.25 seconds.",
