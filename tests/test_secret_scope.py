@@ -10,11 +10,11 @@ sha256 value regexes, plus a MEL category, non-future entry date and non-expired
 .standards.yaml carries no HISS-12 text. Temporary replay fixtures verify gitleaks dir behavior, and workflow checks
 verify .github/workflows/secrets.yml runs these checks before scanning git history.
 
-The workflow also runs on pull_request_target, where the checkout without a ref is the trusted default branch and the
-scanned commit sits in scan-target/ as data. The scan-target/ checkout sets allow-unsafe-pr-checkout: true so
-actions/checkout checks out fork pull request heads under pull_request_target; workflow_extra_faults refuses
-allow-unsafe-pr-checkout anywhere else (a second occurrence, a value other than true, another step, a run block or a
-comment). The files read as data come from the scan root: FAE_SECRET_SCAN_ROOT when
+The workflow runs pull request checks on pull_request_target, where the checkout without a ref is the trusted default
+branch and the scanned commit sits in scan-target/ as data. The scan-target/ checkout sets
+allow-unsafe-pr-checkout: true so actions/checkout checks out fork pull request heads under pull_request_target;
+workflow_extra_faults refuses allow-unsafe-pr-checkout anywhere else (a second occurrence, a value other than true,
+another step, a run block or a comment). The files read as data come from the scan root: FAE_SECRET_SCAN_ROOT when
 set (an absolute directory that is not a symbolic link), else the repository root. Those are .gitleaks.toml (parsed,
 and written to a temporary file that replay tests pass to gitleaks as its configuration) and .standards.yaml. Both are
 read once at import through read_scan_file (a regular file, no symbolic link, at most MAX_SCAN_FILE_BYTES, strict
@@ -27,9 +27,9 @@ so the scope step fails closed. A platform without os.O_NOFOLLOW or os.O_NONBLOC
 The workflow scans the history twice. The first scan reads the .gitleaks.toml at the workspace root
 (--config .gitleaks.toml): on pull_request_target that is the default branch tip, whatever base branch the pull
 request targets (GitHub changelog 2025-11-07), and on push the new main tip, so a pull request cannot add an allowlist
-entry that suppresses its own finding. On pull_request and merge_group the workflow file, the workspace root and both
-configs come from a commit that holds the pull request's changes (the merge commit or the merge group commit), so
-those runs are head-controlled; a later pull request removes the pull_request trigger. Scan scope: pull request events
+entry that suppresses its own finding. Pull request events run under pull_request_target only, from the default branch
+copy of the workflow and the trusted checkout; on merge_group the workflow file, the workspace root and both configs
+come from the merge group commit, so merge_group runs are head-controlled. Scan scope: pull request events
 scan the scanned head's history (SCAN_REFS is HEAD), push and merge_group scan every ref (SCAN_REFS is --all). The
 second scan, after this module validated the scanned commit's copy (shape, scope, expiry), reads that copy
 (--config scan-target/.gitleaks.toml): a pull request that removes an entry whose secret is still in history fails
@@ -37,8 +37,8 @@ before the merge, not on main. The log options end with -- so a file named HEAD 
 revision, and since gitleaks 8.30.1 logs a git error and still exits 0 after reading no history (gitleaks issue 2129),
 both scans copy their output to a log and the last step (ERROR_CHECK_CMD) fails when a log holds an ERR line or is
 missing; ScanRunReplayTests runs the scan steps and that check with bash against scratch repositories and logs.
-The 'on' and concurrency blocks are exact (header_block_faults), so neither pull request trigger can be
-dropped and the group cannot collapse both pull request events into one.
+The 'on' and concurrency blocks are exact (header_block_faults), so triggers cannot be added or dropped and the
+group cannot collapse event names into a boolean expression.
 
 The scanned commit cannot suppress a finding either: check_scan_inputs refuses a scan root that holds a
 .gitleaksignore in any form, and the workflow scan passes --ignore-gitleaks-allow so inline allow comments of the
@@ -73,6 +73,7 @@ from unittest import mock
 
 from test_required_triggers import (
     GROUP_KEYS,
+    HEAD_CONTROLLED_PR,
     RULESET,
     UNSAFE_CHECKOUT_KEY,
     UNSAFE_CHECKOUT_LINE,
@@ -369,9 +370,8 @@ UNSAFE_CHECKOUT_FAULT = (
     "in the data checkout with: block"
 )
 CHECKOUT_USES = "uses: actions/checkout@"
-CANCEL_LINE = (
-    "  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_target' }}"
-)
+CANCEL_LINE = "  cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}"
+CANCEL_FAULT = "secrets.yml: cancel-in-progress must name pull_request_target only"
 DRAFT_STOP_STEP_LINES = (
     "      - name: Stop on a draft pull request",
     "        if: github.event.pull_request.draft == true",
@@ -478,8 +478,6 @@ TOP_LEVEL_LINES = ("name: Secret scan", "'on':", "permissions: {}", "concurrency
 PULL_REQUEST_TYPES = "    types: [opened, synchronize, reopened, ready_for_review, edited]"
 ON_LINES = (
     "'on':",
-    "  pull_request:",
-    PULL_REQUEST_TYPES,
     "  pull_request_target:",
     PULL_REQUEST_TYPES,
     "  push:",
@@ -495,7 +493,7 @@ CONCURRENCY_LINES = (
     CANCEL_LINE,
 )
 ON_FAULT = (
-    "secrets.yml: the 'on' block must be exactly pull_request and pull_request_target with the five types, "
+    "secrets.yml: the 'on' block must be exactly pull_request_target with the five types, "
     "push to main and merge_group"
 )
 CONCURRENCY_FAULT = (
@@ -1344,7 +1342,7 @@ def workflow_extra_faults(text: str, lines: list[str]) -> list[str]:
     if job_permission_lines(lines) != ["      contents: read"]:
         faults.append("secrets.yml: job permissions must be exactly contents: read")
     if CANCEL_LINE not in lines:
-        faults.append("secrets.yml: cancel-in-progress must name pull_request and pull_request_target")
+        faults.append(CANCEL_FAULT)
     return faults
 
 
@@ -1367,11 +1365,12 @@ def top_level_block(lines: list[str], key: str) -> list[str] | None:
 def header_block_faults(lines: list[str]) -> list[str]:
     """Return faults when the 'on' or the concurrency block differs from its exact lines.
 
-    trigger_faults passes secrets.yml with either pull request trigger alone, and group_faults only asks that each key
-    is a name inside an expression, so a value such as ${{ github.event_name == 'push' }} that collapses both pull
-    request events into one group passes it. Both blocks are therefore exact: the 'on' block equals ON_LINES, and the
-    concurrency block holds only comment lines (`  #` or `  # ...`) before CONCURRENCY_LINES. A comment inside the
-    folded group value is part of the value, so it is a fault. Only empty lines may follow either block."""
+    trigger_faults checks only the pull-request triggers (refusing pull_request and requiring pull_request_target), so
+    it passes changed push or merge_group triggers or extra events, and group_faults only asks that each key is a name
+    inside an expression, so a value such as ${{ github.event_name == 'push' }} that collapses pull_request_target and
+    merge_group into one boolean bucket passes it. Both blocks are therefore exact: the 'on' block equals ON_LINES,
+    and the concurrency block holds only comment lines (`  #` or `  # ...`) before CONCURRENCY_LINES. A comment inside
+    the folded group value is part of the value, so it is a fault. Only empty lines may follow either block."""
     faults: list[str] = []
     on_block = top_level_block(lines, "'on':")
     if on_block is None or ["'on':", *on_block] != list(ON_LINES):
@@ -1393,8 +1392,8 @@ def secrets_workflow_faults(text: str, branches: list[str]) -> list[str]:
     The first scan step must read the trusted .gitleaks.toml and a second scan step, after the scope step, the scanned
     commit's copy (scan-target/.gitleaks.toml). It also refuses an
     expression in a run block, secrets or the token in an expression, allow-unsafe-pr-checkout outside its single true
-    line in the data checkout with: block, job permissions other than contents: read and a cancel-in-progress line that
-    omits pull_request_target. Keys
+    line in the data checkout with: block, job permissions other than contents: read and a cancel-in-progress line other
+    than pull_request_target only. Keys
     outside the exact top-level and job-header allow-lists and a second job are faults (workflow_shape_faults); the
     required-line presence checks stay, so a changed runner or permission also gives the header fault. Every step is
     exact: eight steps, steps 0-4 and 7 equal EXPECTED_STEPS and the scan steps scan_step_block, and no job key may
@@ -2457,8 +2456,9 @@ class SecretsWorkflowTests(unittest.TestCase):
         )
 
     def test_secrets_triggers_and_concurrency_blocks_are_exact(self) -> None:
-        """Dropping either pull request trigger, an extra event, a collapsed group value or a key after the cancel line
-        each give the block fault alone, because trigger_faults and group_faults pass them.
+        """Adding pull_request or dropping pull_request_target gives its trigger_faults fault plus ON_FAULT (and
+        ON_FAULT alone in header_block_faults); an extra event, a collapsed group value or a key after the cancel line
+        give the block fault alone, because trigger_faults and group_faults pass them.
 
         Comment lines before the group are optional (boundary: none passes), but a comment inside the folded value is
         part of the value and fails; so does a tab-led line inside the 'on' block, which ends the block early."""
@@ -2467,6 +2467,11 @@ class SecretsWorkflowTests(unittest.TestCase):
         self.assertEqual(header_block_faults(base.splitlines()), [])
         prt = "  pull_request_target:\n" + PULL_REQUEST_TYPES + "\n"
         plain = "  pull_request:\n" + PULL_REQUEST_TYPES + "\n"
+        with_pr = base.replace(prt, plain + prt, 1)
+        without_prt = base.replace(prt, "", 1)
+        pr_line = with_pr.splitlines().index("  pull_request:") + 1
+        self.assertEqual(header_block_faults(with_pr.splitlines()), [ON_FAULT])
+        self.assertEqual(header_block_faults(without_prt.splitlines()), [ON_FAULT])
         group_head = "  group: >-\n"
         lines = base.splitlines(keepends=True)
         start = lines.index("concurrency:\n") + 1
@@ -2476,8 +2481,8 @@ class SecretsWorkflowTests(unittest.TestCase):
         self.assertNotEqual(uncommented, base)
         self.assertEqual(secrets_workflow_faults(uncommented, ["main", "lts-*"]), [])
         cases = [
-            ("without_pull_request", base.replace(plain, "", 1), [ON_FAULT]),
-            ("without_pull_request_target", base.replace(prt, "", 1), [ON_FAULT]),
+            ("with_pull_request", with_pr, [f"secrets.yml:{pr_line}: {HEAD_CONTROLLED_PR}", ON_FAULT]),
+            ("without_pull_request_target", without_prt, ["secrets.yml: no pull_request_target trigger", ON_FAULT]),
             ("extra_event", base.replace("  merge_group:\n", "  merge_group:\n  workflow_dispatch:\n", 1),
              [ON_FAULT]),
             ("tab_in_on_block", base.replace("  push:\n", "\t\n  push:\n", 1),
@@ -2496,6 +2501,15 @@ class SecretsWorkflowTests(unittest.TestCase):
         """Plants in the group, cancel line, run blocks, expressions, unsafe checkout and permissions fail exactly."""
         base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
         old_cancel = "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}"
+        two_event_cancel = (
+            "  cancel-in-progress: ${{ github.event_name == 'pull_request' "
+            "|| github.event_name == 'pull_request_target' }}"
+        )
+        with_two_event_cancel = base.replace(CANCEL_LINE, two_event_cancel)
+        self.assertEqual(
+            workflow_extra_faults(with_two_event_cancel, with_two_event_cancel.splitlines()),
+            [CANCEL_FAULT],
+        )
         group_plain = "-${{ github.event_name }}-${{\n    github.event.pull_request.number }}"
         env_line = "          FAE_REQUIRE_GITLEAKS: '1'\n"
         data_tail = "          path: scan-target\n"
@@ -2503,7 +2517,9 @@ class SecretsWorkflowTests(unittest.TestCase):
             ("group_without_event_name", base.replace(group_plain, "-${{\n    github.event.pull_request.number }}"),
              ["secrets.yml: concurrency group misses github.event_name", CONCURRENCY_FAULT]),
             ("old_cancel_line", base.replace(CANCEL_LINE, old_cancel),
-             ["secrets.yml: cancel-in-progress must name pull_request and pull_request_target", CONCURRENCY_FAULT]),
+             [CANCEL_FAULT, CONCURRENCY_FAULT]),
+            ("two_event_cancel_line", with_two_event_cancel,
+             [CANCEL_FAULT, CONCURRENCY_FAULT]),
             ("title_in_scan_run",
              base.replace(SCAN_STEP_CMD, SCAN_STEP_CMD + " ${{ github.event.pull_request.title }}"),
              [TRUSTED_BLOCK_FAULT,
