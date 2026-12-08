@@ -2981,6 +2981,34 @@ class RenderedNameLimitTest(unittest.TestCase):
         self.assertEqual(target_checkout_faults(comment_only, "prt.yml"), [])
         job_reference = self._prt_checkout(f"      - run: echo ok\n  call:\n    uses: actions/checkout@{PIN}\n")
         self.assertEqual(target_checkout_faults(job_reference, "prt.yml"), [f"prt.yml:9: {stray_tail}"])
+        key_reference = self._prt_checkout("      - run: echo ok\n        env:\n          actions/checkout: x\n")
+        self.assertEqual(target_checkout_faults(key_reference, "prt.yml"), [f"prt.yml:9: {stray_tail}"])
+
+    def test_is_default_checkout_reads_decoded_inputs(self) -> None:
+        """No inputs or inputs without repository and ref are default; those keys or a non-mapping value are not."""
+        for inputs in (None, {}, {"fetch-depth": 1}, {"path": "data", UNSAFE_CHECKOUT_KEY: True}):
+            with self.subTest(inputs=inputs):
+                self.assertTrue(is_default_checkout(inputs))
+        for inputs in ({"ref": "x"}, {"repository": "o/r"}, "ref: x", [], 0):
+            with self.subTest(inputs=inputs):
+                self.assertFalse(is_default_checkout(inputs))
+
+    def test_workflow_steps_read_first_or_every_job(self) -> None:
+        """Steps come from the first job, or every job with all_jobs; checkout faults count steps across jobs."""
+        uses = f"        uses: actions/checkout@{PIN}  # v7.0.1\n"
+        text = self._prt_checkout(
+            "      - run: echo one\n"
+            f"  second:\n    steps:\n      - name: Head\n{uses}        with:\n          ref: x\n"
+        )
+        lines = text.splitlines()
+        self.assertEqual(workflow_steps(lines), ["      - run: echo one"])
+        self.assertEqual(
+            workflow_steps(lines, all_jobs=True),
+            ["      - run: echo one", f"      - name: Head\n{uses}        with:\n          ref: x"],
+        )
+        self.assertEqual([number for number, _line in numbered_steps(lines, all_jobs=True)[1]], [10, 11, 12, 13])
+        self.assertEqual(target_checkout_faults(text, "prt.yml"), self._missing_flag("steps[1] (Head)"))
+        self.assertEqual(workflow_steps(["jobs: ["]), [])
 
     def test_target_workflow_checks_stay_declared_required(self) -> None:
         """Every TARGET_WORKFLOWS file keeps its job check names in main.json and .standards.yaml."""
