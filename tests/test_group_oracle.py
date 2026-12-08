@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import ast
 import copy
 import datetime
 import math
@@ -15,7 +16,7 @@ from unittest import mock
 try:
     import unique_yaml
     from test_pin_oracle import MISSING_YAML, _missing_yaml_outcome
-    from test_scope_owners import filesystem_call_faults
+    from test_scope_owners import MAX_AST_NODES, _allowed_call_within_fn, _enter_ast_scope, filesystem_call_faults
     from test_required_triggers import (
         GOOD, GROUP_KEYS, GROUP_KEYS_BY_WORKFLOW, GROUP_TEMPLATE_FAULT, K, ROOT, _read_workflow_text,
         group_faults, workflow_files,
@@ -24,7 +25,9 @@ try:
 except ModuleNotFoundError:  # pragma: no cover
     from tests import unique_yaml  # type: ignore[no-redef]
     from tests.test_pin_oracle import MISSING_YAML, _missing_yaml_outcome  # type: ignore[no-redef]
-    from tests.test_scope_owners import filesystem_call_faults  # type: ignore[no-redef]
+    from tests.test_scope_owners import (  # type: ignore[no-redef]
+        MAX_AST_NODES, _allowed_call_within_fn, _enter_ast_scope, filesystem_call_faults,
+    )
     from tests.test_required_triggers import (  # type: ignore[no-redef]
         GOOD, GROUP_KEYS, GROUP_KEYS_BY_WORKFLOW, GROUP_TEMPLATE_FAULT, K, ROOT, _read_workflow_text,
         group_faults, workflow_files,
@@ -110,13 +113,40 @@ PLANTED = (
 )
 
 
+def _fault_line(fault: str) -> int:
+    """Return the line number of a `<scope>:<line>: <name>` fault."""
+    return int(fault.split(": ", 1)[0].rsplit(":", 1)[1])
+
+
+def _wrapped_read_faults(source: str) -> list[str]:
+    """Return `<scope>:<line>: <name>` faults for read names passed as `call_within`'s function argument.
+
+    The shared scanner exempts that argument (`_allowed_call_within_fn`); scopes follow its `_enter_ast_scope`.
+    Raises ValueError when the tree exceeds `MAX_AST_NODES` nodes."""
+    faults: list[str] = []
+    stack: list[tuple[str, ast.AST]] = [("<module>", ast.parse(source))]
+    for _ in range(MAX_AST_NODES + 1):  # bound: at most MAX_AST_NODES nodes before raising ValueError
+        if not stack:
+            return faults
+        scope, node = stack.pop()
+        child_scope, _defs, _def_faults = _enter_ast_scope(node, scope, False, 0)
+        fn = _allowed_call_within_fn(node) if isinstance(node, ast.Call) else None
+        name = fn.id if isinstance(fn, ast.Name) else getattr(fn, "attr", None)
+        if fn is not None and name in READ_CALL_NAMES:
+            faults.append(f"{scope}:{fn.lineno}: {name}")
+        stack.extend((child_scope, child) for child in reversed(tuple(ast.iter_child_nodes(node))))  # bound: one node
+    raise ValueError(f"AST exceeds {MAX_AST_NODES} nodes")
+
+
 def raw_read_faults(source: str) -> list[str]:
-    """Return `<scope>:<line>: <name>` raw-read faults from the shared filesystem-call scanner.
+    """Return `<scope>:<line>: <name>` raw-read faults in line order, `call_within` arguments included.
 
     `filesystem_call_faults` in `test_scope_owners` lists every filesystem name outside `call_within`; this audit
     keeps the read names alone, since the audited modules may list and stat files but read them only through
-    `read_config`."""
-    return [fault for fault in filesystem_call_faults(source) if fault.rsplit(": ", 1)[-1] in READ_CALL_NAMES]
+    `read_config`. A read passed to `call_within` has a deadline but not `read_config`'s byte cap, so
+    `_wrapped_read_faults` adds those the shared scanner exempts."""
+    shared = [fault for fault in filesystem_call_faults(source) if fault.rsplit(": ", 1)[-1] in READ_CALL_NAMES]
+    return sorted(shared + _wrapped_read_faults(source), key=_fault_line)
 
 
 def unbounded_read_faults() -> list[str]:
@@ -207,6 +237,20 @@ class GroupOracleTest(unittest.TestCase):
         self.assertEqual(
             raw_read_faults(sample),
             ["<module>:1: read_text", "<module>:2: read_bytes", "<module>:3: open", "<module>:4: open"],
+        )
+
+    def test_raw_read_audit_flags_deadline_only_reads(self) -> None:
+        """A read passed to `call_within` has a deadline but no byte cap, so the audit flags it like a bare read."""
+        sample = (
+            'call_within("read fixture", path.read_text, encoding="utf-8")\n'
+            'call_within("read bytes", fn=path.read_bytes)\n'
+            "def load():\n"
+            '    return call_within("open", open, "x")\n'
+            'call_within("stat", path.exists)\n'
+        )
+        self.assertEqual(
+            raw_read_faults(sample),
+            ["<module>:1: read_text", "<module>:2: read_bytes", "load:4: open"],
         )
 
     def test_planted_cases(self) -> None:

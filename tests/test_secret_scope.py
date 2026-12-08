@@ -2756,6 +2756,14 @@ class SecretsWorkflowTests(unittest.TestCase):
         self._assert_exact_faults(base, cases)
         self.assertEqual(workflow_shape_faults([]), [TOP_LEVEL_FAULT, JOB_HEADER_FAULT])
 
+    def test_secrets_workflow_empty_steps_report_every_step_fault(self) -> None:
+        """An empty `steps: []` gives no step block, so every step check faults instead of the reader raising."""
+        base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
+        empty = base[:base.index("\n    steps:\n") + 1] + "    steps: []\n"
+        self._assert_exact_faults(base, [
+            ("empty_steps", empty, ["secrets.yml: holds no pinned uses: line", *STEPS_UNREAD_FAULTS, JOB_HEADER_FAULT]),
+        ])
+
     def test_secrets_workflow_refuses_top_level_defaults_and_env(self) -> None:
         """A top-level `defaults` or `env` changes every job (working directory, config path), so the keys are exact."""
         base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")

@@ -54,24 +54,41 @@ def _unknown_key(position: str, key: str, section: str, fields: str) -> str:
     return f'{position}: unexpected key "{key}" for "{section}" section. expected one of {fields} [syntax-check]'
 
 
+# One entry per gate worker the current test started: the worker thread's ident and an event set when its body returns.
+_WORKERS: list[tuple[int, threading.Event]] = []
+
+
+def _tracked(work):
+    """Wrap the gate worker body so each worker records its ident on entry and sets its event when the body returns."""
+    def run(*args) -> None:
+        """Record this worker, run the real body, then mark it finished whatever the body raised."""
+        done = threading.Event()
+        _WORKERS.append((threading.get_ident(), done))
+        try:
+            work(*args)
+        finally:
+            done.set()
+    return run
+
+
 def _named_workers() -> list[threading.Thread]:
-    """Return the registered threads named like the gate worker."""
-    return [thread for thread in threading.enumerate() if thread.name == gate.THREAD_NAME]
+    """Return the listed threads named like the gate worker that belong to a worker of this test still running.
+
+    CPython 3.11 and 3.12 may keep a finished dummy thread in threading.enumerate, so a name alone can belong to a worker
+    of an earlier call; the ident ties a listed thread to a running worker this test started (`_tracked`)."""
+    running = {ident for ident, done in list(_WORKERS) if not done.is_set()}  # bound: workers of one test
+    return [thread for thread in threading.enumerate() if thread.name == gate.THREAD_NAME and thread.ident in running]
 
 
-def _gate_threads() -> list[threading.Thread]:
-    """Poll for at most five seconds until no gate worker is registered; return any still registered.
+def _unfinished_workers() -> list[int]:
+    """Wait at most five seconds in all for every worker this test started to return; give the idents still running.
 
-    The worker is a dummy thread, which cannot be joined, so this polls with a
-    bounded timed wait. A worker is registered before it enters any stage, so a
-    caller that saw a stage or a result cannot miss a live worker here.
-    """
-    pause = threading.Event()
-    for _ in range(500):
-        if not _named_workers():
-            break
-        pause.wait(timeout=0.01)
-    return _named_workers()
+    Completion comes from the wrapped worker body (`_tracked`), never from threading.enumerate: the worker is a dummy
+    thread, which cannot be joined, and CPython before 3.13 may keep a finished one listed."""
+    deadline = time.monotonic() + 5.0
+    for _ident, done in list(_WORKERS):  # bound: workers started by one test
+        done.wait(timeout=max(0.0, deadline - time.monotonic()))
+    return [ident for ident, done in list(_WORKERS) if not done.is_set()]
 
 
 _POPEN = subprocess.Popen
@@ -101,6 +118,8 @@ class _GateFixture(unittest.TestCase):
         self.bin_dir.mkdir()
         member, self.platform_name, self.digest = gate._binary_details()
         self.entry = self.bin_dir / member
+        _WORKERS.clear()
+        self.enterContext(mock.patch.object(gate, "_work", _tracked(gate._work)))
 
     def _lint(self) -> dict[str, list[str]]:
         """Lint the staged workflow using the live runner-label configuration."""
@@ -150,7 +169,7 @@ class ActionlintBinaryTest(_GateFixture):
         with mock.patch.object(gate.subprocess, "Popen", wraps=subprocess.Popen) as popen:
             self.assertEqual(self._lint(), {})
             popen.assert_called_once()
-        self.assertEqual(_gate_threads(), [])
+        self.assertEqual(_unfinished_workers(), [])
 
     def test_pinned_symlink_runs_a_private_copy_and_removes_it(self) -> None:
         """Follow a symlink to the release binary and discard the private copy after lint."""
@@ -366,7 +385,7 @@ class ActionlintDeadlineTest(_StubbedGate):
 
     def _join_worker(self) -> None:
         """Require the worker thread to be gone within five seconds."""
-        self.assertEqual(_gate_threads(), [])
+        self.assertEqual(_unfinished_workers(), [])
 
     def _blocker(self, value):
         """Return a stub that records its entry, waits for the release event (at most ten seconds), then returns value."""
@@ -421,7 +440,7 @@ class ActionlintDeadlineTest(_StubbedGate):
     def _finish_worker(self) -> None:
         """Release the blocked stub and wait for the worker to exit."""
         self.release.set()
-        self.assertEqual(_gate_threads(), [])
+        self.assertEqual(_unfinished_workers(), [])
 
     def test_stalled_lookup_names_its_stage(self) -> None:
         """Return at the deadline while PATH lookup blocks, then stop the worker before the read."""
@@ -480,8 +499,33 @@ class ActionlintDeadlineTest(_StubbedGate):
         with mock.patch.object(gate, "ACTIONLINT_TIMEOUT_S", 0.2):
             self._assert_deadline("PATH lookup")
         self.release.set()
-        self.assertEqual(_gate_threads(), [])
-        self.assertEqual(f"{30.0:g}", "30")
+        self.assertEqual(_unfinished_workers(), [])
+
+    def test_whole_second_limit_prints_without_a_decimal_point(self) -> None:
+        """Report a 30.0 s limit as `30 s` from the gate itself; the expired wait is simulated, so no test waits 30 s."""
+        entered = self.entered
+
+        class _ExpiredDone(threading.Event):
+            """Done event whose deadline wait reports expiry once the stalled stub has been entered."""
+
+            def wait(self, timeout=None) -> bool:
+                """Wait (at most five seconds) for stub entry, then report whether the worker already finished."""
+                entered.wait(timeout=5.0)
+                return self.is_set()
+
+        class _ExpiredCall(gate._Call):
+            """Call state with the expiring done event."""
+
+            def __init__(self, deadline: float) -> None:
+                """Build the plain call state and swap in the expiring done event."""
+                super().__init__(deadline)
+                self.done = _ExpiredDone()
+
+        self.which.side_effect = self._blocker(str(self.entry))
+        with mock.patch.object(gate, "ACTIONLINT_TIMEOUT_S", 30.0), mock.patch.object(gate, "_Call", _ExpiredCall):
+            self._assert_unavailable("actionlint 1.7.12 did not finish PATH lookup within 30 s")
+        self.release.set()
+        self.assertEqual(_unfinished_workers(), [])
 
     def test_worker_exception_is_reraised_unchanged(self) -> None:
         """Hand an unexpected worker exception to the caller as the same object."""
@@ -490,7 +534,7 @@ class ActionlintDeadlineTest(_StubbedGate):
         with self.assertRaises(MemoryError) as raised:
             self._lint()
         self.assertIs(raised.exception, failure)
-        self.assertEqual(_gate_threads(), [])
+        self.assertEqual(_unfinished_workers(), [])
 
     def test_stalled_root_check_names_the_temporary_directory_check(self) -> None:
         """Return at the deadline while the temp-root check blocks, then stop before mkdtemp and the copy."""
@@ -571,7 +615,7 @@ class ActionlintDeadlineTest(_StubbedGate):
         self.assertEqual(_named_workers(), [])
         self.release.set()
         self.assertTrue(finished.wait(timeout=5.0))
-        self.assertEqual(_gate_threads(), [])
+        self.assertEqual(_unfinished_workers(), [])
         for stub in (self.which, self.read, self.write, self.popen):
             stub.assert_not_called()
 
@@ -603,7 +647,23 @@ class ActionlintDeadlineTest(_StubbedGate):
         self.which.side_effect = look
         self.assertEqual(self._lint(), {})
         self.assertEqual(seen, [[gate.THREAD_NAME]])
-        self.assertEqual(_gate_threads(), [])
+        self.assertEqual(_unfinished_workers(), [])
+
+    def test_a_finished_worker_still_listed_by_name_counts_as_no_worker(self) -> None:
+        """A finished dummy thread that CPython 3.11 and 3.12 keep listed under the worker name is no live worker."""
+        class _Listed:
+            """A thread-list entry left by an earlier call: the worker name and an ident no worker of this test has."""
+
+            name = gate.THREAD_NAME
+            ident = 0
+
+        listed = threading.enumerate
+        with mock.patch.object(threading, "enumerate", side_effect=lambda: [*listed(), _Listed()]):
+            self.assertEqual(_named_workers(), [])
+            self.assertEqual(self._lint(), {})
+            self.assertEqual(_unfinished_workers(), [])
+            self.assertEqual(_named_workers(), [])
+        self.assertEqual(len(_WORKERS), 1)
 
     def test_removal_failure_is_named_without_hiding_the_result(self) -> None:
         """Report a directory that cannot be removed after an otherwise clean run."""
@@ -776,7 +836,7 @@ class ActionlintWindowsLookupTest(_GateFixture):
             self._lint()
         which.assert_called_once_with("actionlint.exe")
         self.assertTrue(str(raised.exception).startswith("actionlint 1.7.12 is not on PATH. "))
-        self.assertEqual(_gate_threads(), [])
+        self.assertEqual(_unfinished_workers(), [])
 
 
 class ActionlintGrammarTest(unittest.TestCase):

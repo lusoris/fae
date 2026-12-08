@@ -363,8 +363,11 @@ def job_names(lines: list[str], *, include_ids: bool = True) -> list[str]:
 def unnamed_jobs(lines: list[str]) -> list[str]:
     """Return, in document order, the ids of jobs under top-level `jobs` without a string `name`.
 
-    Raises ValueError when `lines` exceeds `MAX_LINES` or does not parse."""
-    return [str(job_id) for job_id, job in _loaded_jobs(lines).items() if _string_name(job) is None]
+    A string id is returned as written; any other decoded id goes through `render_decoded_key`, so an integer past the
+    decimal conversion limit comes back in hexadecimal instead of raising. Raises ValueError when `lines` exceeds
+    `MAX_LINES` or does not parse."""
+    return [job_id if isinstance(job_id, str) else render_decoded_key(job_id)
+            for job_id, job in _loaded_jobs(lines).items() if _string_name(job) is None]
 
 
 def holds_check(text: str, context: str) -> bool:
@@ -545,6 +548,21 @@ def _parse_workflow(text: str, name: str, source: YamlSource | None = None) -> t
         return None, [f"{name}: {line_count} lines, more than the bound of {MAX_LINES}"]
     load = partial(load_unique_yaml, text) if source is None else partial(load_unique_yaml, text, source=source)
     return _workflow_yaml(load, name)
+
+
+def _strict_needed(source: YamlSource) -> bool:
+    """Return whether a source load kept explicit tags or a strict tag error, so only the strict decode is exact."""
+    return source.strict_tag_error is not None or (source.root is not None and bool(source.tags))
+
+
+def _strict_policy_document(document: object, source: YamlSource, name: str) -> tuple[object, list[str]]:
+    """Return the strict decode of a source load that kept explicit tags, else `document` unchanged.
+
+    A source load returns tagged scalars as their text (`!!bool true` as "true"); policy decisions read the strict
+    decode, and a strict decoding error becomes the named YAML fault."""
+    if not _strict_needed(source):
+        return document, []
+    return _workflow_yaml(partial(construct_strict_yaml, source), name)
 
 
 def _uncovered_branches(branches: list[str], patterns: set[str]) -> list[str]:
@@ -940,9 +958,8 @@ def _inspect_workflow(
     """Prefer strict candidacy and retain source shape diagnostics when strict decoding fails."""
     source = YamlSource()
     document, parse_faults = _parse_workflow(text, filename, source)
-    strict_needed = source.strict_tag_error is not None or (source.root is not None and bool(source.tags))
     strict_faults = []
-    if strict_needed:
+    if _strict_needed(source):
         strict_document, strict_faults = _workflow_yaml(partial(construct_strict_yaml, source), filename)
         if not strict_faults:
             document, parse_faults = strict_document, []
@@ -1026,11 +1043,14 @@ def numbered_steps(lines: list[str], *, all_jobs: bool = False) -> list[list[tup
     The blocks come from the shared loader's composed tree (`_composed_root`: kept through a duplicate key, none when
     the text does not compose). A step block runs from its item's first line to the line before the next item, and the
     last block to the line before the next token after the sequence, so comment and blank lines after a step's keys
-    join that step. Raises ValueError when `lines` exceeds `MAX_LINES`."""
+    join that step. An empty sequence (`steps: []`) gives no block. Raises ValueError when `lines` exceeds
+    `MAX_LINES`."""
     if len(lines) > MAX_LINES:
         raise ValueError(f"workflow line count {len(lines)} exceeds {MAX_LINES}")
     blocks: list[list[tuple[int, str]]] = []
     for sequence in _step_sequences(_composed_root("\n".join(lines)), all_jobs=all_jobs):  # bound: MAX_NODES lists
+        if not sequence.value:
+            continue
         starts = [item.start_mark.line for item in sequence.value]  # bound: MAX_NODES items
         ends = [*starts[1:], _end_line(lines, sequence.end_mark)]
         blocks.extend(
@@ -1131,7 +1151,9 @@ def target_checkout_faults(text: str, name: str) -> list[str]:
     """Return stray-reference and missing-opt-in checkout faults for a `pull_request_target` workflow.
 
     Texts above `MAX_LINES` return the line-bound fault, a text the shared loader refuses returns its fault, and a
-    decoded document whose top-level `on` mapping has no `pull_request_target` returns `[]`. Each step of every job
+    decoded document whose top-level `on` mapping has no `pull_request_target` returns `[]`. Decisions read the strict
+    decode when the text holds explicit tags (`_strict_policy_document`: `!!bool true` is True, a quoted or `!!str`
+    "true" stays a string), and source nodes give the lines. Each step of every job
     whose `uses` names `actions/checkout` and whose `with` is not a default self-checkout (`is_default_checkout`) must
     set `allow-unsafe-pr-checkout` to true, else one fault names the step (`step_label`); `stray_checkout_faults`
     then faults every other key or value naming `actions/checkout`, once per source line."""
@@ -1140,6 +1162,8 @@ def target_checkout_faults(text: str, name: str) -> list[str]:
         return [f"{name}: {len(lines)} lines, more than the bound of {MAX_LINES}"]
     source = YamlSource()
     document, faults = _parse_workflow(text, name, source)
+    if not faults:
+        document, faults = _strict_policy_document(document, source, name)
     if faults:
         return faults
     triggers = document.get("on") if isinstance(document, dict) else None
@@ -1180,8 +1204,9 @@ def _mapping_child(node: object, key: str) -> yaml.Node | None:
 def declared_status_contexts(lines: list[str]) -> list[str]:
     """Return the check names of `overrides.branch_protection.status_contexts` from `.standards.yaml` lines.
 
-    The text is decoded by `load_unique_yaml`; above `MAX_LINES`, a YAML or duplicate-key fault raises `ValueError`
-    naming the 1-based line. A missing or non-mapping parent, a missing key or a null value return `[]`. Any other
+    The text is decoded by `load_unique_yaml`, strictly when it holds explicit tags (`construct_strict_yaml`, so
+    `!!int 42` stays an integer while a quoted or `!!str` 42 is the name "42"), and source nodes give the lines; above
+    `MAX_LINES`, a YAML or duplicate-key fault raises `ValueError` naming the 1-based line. A missing or non-mapping parent, a missing key or a null value return `[]`. Any other
     value must be a sequence of `CHECK_NAME` strings (no `${{`, no whitespace but inner spaces); else `ValueError`
     names the value or item line."""
     if len(lines) > MAX_LINES:
@@ -1189,6 +1214,8 @@ def declared_status_contexts(lines: list[str]) -> list[str]:
     source = YamlSource()
     try:
         value = load_unique_yaml("\n".join(lines), source=source)
+        if _strict_needed(source):
+            value = construct_strict_yaml(source)
     except (YAMLError, RecursionError, ValueError, LookupError, AttributeError, OverflowError) as error:
         raise _standards_fault(error) from error
     node = source.root
@@ -2886,6 +2913,21 @@ class RenderedNameLimitTest(unittest.TestCase):
                 workflow = self._prt_checkout(step_body, preamble)
                 self.assertEqual(target_checkout_faults(workflow, "prt.yml"), want)
 
+    def test_target_checkout_reads_the_opt_in_flag_strictly(self) -> None:
+        """A `!!bool true` opt-in decodes to True and passes; a quoted or `!!str` true stays a string and faults."""
+        uses = f"        uses: actions/checkout@{PIN}  # v7.0.1\n"
+        head = f"      - name: Head\n{uses}        with:\n          ref: x\n"
+        cases = (
+            ("bool_tag", "allow-unsafe-pr-checkout: !!bool true", []),
+            ("plain", "allow-unsafe-pr-checkout: true", []),
+            ("quoted", "allow-unsafe-pr-checkout: 'true'", self._missing_flag()),
+            ("str_tag", "allow-unsafe-pr-checkout: !!str true", self._missing_flag()),
+        )
+        for label, flag, want in cases:  # bound: four flag spellings
+            with self.subTest(case=label):
+                workflow = self._prt_checkout(head + f"          {flag}\n")
+                self.assertEqual(target_checkout_faults(workflow, "prt.yml"), want)
+
     def test_target_checkout_comments_keep_with_open_and_empty_with_passes(self) -> None:
         """Comments inside `with:` keep later `ref:` entries visible; comment-only `with:`, plain opt-in and
         `fetch-depth: 1` pass."""
@@ -3009,6 +3051,15 @@ class RenderedNameLimitTest(unittest.TestCase):
         self.assertEqual([number for number, _line in numbered_steps(lines, all_jobs=True)[1]], [10, 11, 12, 13])
         self.assertEqual(target_checkout_faults(text, "prt.yml"), self._missing_flag("steps[1] (Head)"))
         self.assertEqual(workflow_steps(["jobs: ["]), [])
+
+    def test_empty_step_sequences_give_no_step_blocks(self) -> None:
+        """An empty `steps: []` gives no block and leaves the other jobs' blocks, instead of raising ValueError."""
+        empty = "jobs:\n  first:\n    steps: []\n"
+        self.assertEqual(numbered_steps(empty.splitlines()), [])
+        self.assertEqual(workflow_steps(empty.splitlines()), [])
+        both = empty + "  second:\n    steps:\n      - run: echo two\n"
+        self.assertEqual(workflow_steps(both.splitlines(), all_jobs=True), ["      - run: echo two"])
+        self.assertEqual(numbered_steps(both.splitlines(), all_jobs=True), [[(6, "      - run: echo two")]])
 
     def test_target_workflow_checks_stay_declared_required(self) -> None:
         """Every TARGET_WORKFLOWS file keeps its job check names in main.json and .standards.yaml."""
@@ -3143,8 +3194,10 @@ class RenderedNameLimitTest(unittest.TestCase):
             ("duplicate_branch_protection", head + "    status_contexts:\n      - A\n  branch_protection:\n",
              ".standards.yaml:5:"),
             ("duplicate_overrides", head + "    status_contexts:\n      - A\noverrides:\n", ".standards.yaml:5:"),
+            ("int_tag_item", head + "    status_contexts:\n      - !!int 42\n", ".standards.yaml:4:"),
+            ("bool_tag_item", head + "    status_contexts:\n      - A\n      - !!bool true\n", ".standards.yaml:5:"),
         )
-        for label, text, where in cases:  # bound: twelve invalid status_contexts shapes
+        for label, text, where in cases:  # bound: fourteen invalid status_contexts shapes
             with self.subTest(case=label):
                 with self.assertRaises(ValueError) as caught:
                     declared_status_contexts(text.splitlines())
@@ -3152,6 +3205,13 @@ class RenderedNameLimitTest(unittest.TestCase):
         with self.assertRaises(ValueError) as over_bound:
             declared_status_contexts([""] * (MAX_LINES + 1))
         self.assertIn(str(MAX_LINES), str(over_bound.exception))
+
+    def test_declared_status_contexts_read_tagged_items_strictly(self) -> None:
+        """A quoted or `!!str` number is a check name; the strict decode keeps `!!int 42` from reading as "42"."""
+        head = "overrides:\n  branch_protection:\n    status_contexts:\n"
+        for label, item in (("double_quoted", '"42"'), ("single_quoted", "'42'"), ("str_tag", "!!str 42")):
+            with self.subTest(case=label):  # bound: three string spellings
+                self.assertEqual(declared_status_contexts((head + f"      - {item}\n").splitlines()), ["42"])
 
     def test_declared_status_contexts_comments_extra_names_and_empty_block(self) -> None:
         """Comments between items and extra declared names pass; empty `status_contexts:` blocks return `[]`."""
@@ -3216,6 +3276,20 @@ class RenderedNameLimitTest(unittest.TestCase):
             with self.subTest(label=label):
                 self.assertEqual(target_check_faults("secrets.yml", workflow, ["Secret scan"], ["Secret scan"]), want)
         self.assertEqual(target_check_faults("ci.yml", "jobs:\n" + named + unnamed, [], []), [])
+
+    @unittest.skipUnless(hasattr(sys, "set_int_max_str_digits"), "requires an integer decimal conversion limit")
+    def test_target_check_faults_render_an_oversized_numeric_job_id(self) -> None:
+        """An unnamed job keyed by a huge hexadecimal integer faults with the hexadecimal id instead of raising."""
+        self.addCleanup(sys.set_int_max_str_digits, sys.get_int_max_str_digits())
+        sys.set_int_max_str_digits(sys.int_info.default_max_str_digits)
+        key = "0x" + "f" * 4_000
+        named = "  secrets:\n    name: Secret scan\n    runs-on: ubuntu-26.04\n"
+        workflow = f"jobs:\n{named}  ? {key}\n  : {{runs-on: ubuntu-26.04}}\n"
+        self.assertEqual(unnamed_jobs(workflow.splitlines()), [key])
+        self.assertEqual(target_check_faults("secrets.yml", workflow, ["Secret scan"], ["Secret scan"]),
+                         [f'secrets.yml: job "{key}" has no name:; its required check would be the job id'])
+        self.assertEqual(unnamed_jobs(("jobs:\n" + named + "  extra:\n    runs-on: ubuntu-26.04\n").splitlines()),
+                         ["extra"])
 
 
 if __name__ == "__main__":

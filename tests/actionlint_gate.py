@@ -27,8 +27,10 @@ enters its first step, so a call that reports any step has a registered,
 findable worker. A call that reports the worker start stage has a worker that
 has not yet entered its first step: it may not have run yet, or it may already
 be registered under its name. Either way it stops at its first step once it
-reaches it. A dummy thread cannot be joined; callers that need the worker gone
-poll threading.enumerate for the name.
+reaches it. A dummy thread cannot be joined, and CPython before 3.13 may keep a
+finished one listed in threading.enumerate, so a caller that needs to know the
+worker finished tracks the return of its body (_work, which sets call.done in
+its finally block) rather than the thread list.
 
 The caller waits for the worker until the deadline. Each worker step (PATH
 lookup, binary read, temporary directory check, binary copy, execution,
