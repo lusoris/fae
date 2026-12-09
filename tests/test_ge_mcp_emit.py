@@ -25,6 +25,7 @@ STREAMS = {"stdout", "stderr", "__stdout__", "__stderr__"}
 LOG_METHODS = {"debug", "info", "warning", "warn", "error", "exception", "critical", "log"}
 DATA_WRITES = {
     ("editor.py", "_copy", "dst"): "Write the captured Lua bytes to a temporary regular file.",
+    ("editor.py", "write_new", "handle"): "Write the empty scene skeleton to a new regular file.",
     ("fetch.py", "_publish", "handle"): "Write bounded pin or receipt bytes before atomic replacement.",
 }
 UPSTREAM_SITES = {

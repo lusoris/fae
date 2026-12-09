@@ -232,7 +232,7 @@ def scene_folder(root: Path) -> Path:
         try:
             folder.mkdir(exist_ok=True)
         except OSError as exc:
-            raise EditorError(f"cannot create {rel}: {exc.strerror or exc}") from exc
+            raise EditorError(f"cannot create {rel}: {pinlib.error_kind(exc)}") from exc
     if folder.resolve() != root.resolve().joinpath(*SCENE_DIR):
         raise EditorError("the scene folder resolves outside the fae checkout")
     return folder
@@ -262,13 +262,13 @@ def write_new(path: Path, data: bytes) -> None:
     except FileExistsError as exc:
         raise EditorError(f"the scene {path.name} already exists; scene --new never replaces a file") from exc
     except OSError as exc:
-        raise EditorError(f"cannot create the scene {path.name}: {exc.strerror or exc}") from exc
+        raise EditorError(f"cannot create the scene {path.name}: {pinlib.error_kind(exc)}") from exc
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)
     except OSError as exc:
         path.unlink(missing_ok=True)
-        raise EditorError(f"writing the scene {path.name} failed: {exc.strerror or exc}") from exc
+        raise EditorError(f"writing the scene {path.name} failed: {pinlib.error_kind(exc)}") from exc
 
 
 def cmd_scene(name: str, root: Path) -> dict:

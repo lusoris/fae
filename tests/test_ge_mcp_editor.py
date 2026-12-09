@@ -3035,7 +3035,7 @@ class NewScene(Fixture):
         with mock.patch.object(editor.os, "fdopen", Broken):
             rc, report = self.new_scene("fae-audit")
         self.assertEqual(rc, 1)
-        self.assertIn("writing the scene fae-audit.i3d failed: No space left on device", report["error"])
+        self.assertIn("writing the scene fae-audit.i3d failed: OSError (ENOSPC)", report["error"])
         self.assertFalse((self.folder / "fae-audit.i3d").exists())
 
     def test_name_length_boundaries(self) -> None:
