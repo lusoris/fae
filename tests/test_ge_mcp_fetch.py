@@ -192,6 +192,7 @@ DIAGNOSTIC_VALUES = {
         "unit_state": ("rc",),
         "wait_armed": ("ARMED", "wait_s", "UNIT", "LOG_NAME"),
         "write_new": ("name", "pinlib.error_kind(exc)"),  # SCENE_STEM-checked name plus .i3d.
+        "refuse_moved_folder": ("MOVED_FOLDER",),  # Fixed text naming .cache/fae-scenes, no input.
     },
     "launch.py": {
         "SnapshotFinder.__init__": ("rel",),  # Validated pin key.
@@ -266,7 +267,7 @@ DIAGNOSTIC_CLASSES = {
     "LaunchError", "LockBusy", "ProbeError", "ToolFailure",
 }
 DIAGNOSTIC_CONSTANTS = {
-    "editor.py": {"PROTON_NOT_FOUND"},
+    "editor.py": {"PROTON_NOT_FOUND", "MOVED_FOLDER"},
     "launch.py": {"TOOL_BUSY", "VENV_REQUIRED"},
     "probe.py": {"NONFINITE_ERR"},
 }
