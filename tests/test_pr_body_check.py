@@ -1971,8 +1971,9 @@ def _parse_step(raw_lines: list[str]) -> WorkflowStep:
     )
 
 
-# The exact job-level condition of pr-body.yml: drafts are skipped, and so are pull requests opened by the exact
-# login renovate[bot] (decision fae-renovate-pr-body-scope-20261209); every other author keeps the check.
+# The exact job-level condition of pr-body.yml: drafts are skipped, and so are pull requests opened by the login
+# renovate[bot] (decision fae-renovate-pr-body-scope-20261209); every other author keeps the check. GitHub ignores
+# case when it compares strings in an expression; logins are unique regardless of case.
 JOB_CONDITION = (
     "    if: github.event.pull_request.draft != true && github.event.pull_request.user.login != 'renovate[bot]'"
 )
@@ -2618,10 +2619,11 @@ class ReviewFollowups(unittest.TestCase):
             self.assertEqual(body_findings("body"), [])
 
     def test_workflow_job_condition_skips_only_drafts_and_renovate(self) -> None:
-        """The job condition is exactly JOB_CONDITION; a dropped, widened or misspelled Renovate clause is refused.
+        """The job condition is exactly JOB_CONDITION; a dropped, widened or near-login Renovate clause is refused.
 
-        Boundary: only the exact login renovate[bot] is skipped, so a near login such as renovate or
-        Renovate[bot] keeps the check and fails this test."""
+        Boundary: only the login renovate[bot] is skipped. GitHub ignores case when it compares strings in an
+        expression, and logins are unique regardless of case, so the clause names one account; a near login such
+        as renovate would skip a different account and fails this test."""
         wf_path = pr_body.ROOT / ".github" / "workflows" / "pr-body.yml"
         lines = wf_path.read_text(encoding="utf-8").splitlines()
         self.assertEqual(_parse_workflow_steps(lines)[1], [])
@@ -2630,7 +2632,6 @@ class ReviewFollowups(unittest.TestCase):
         for label, planted in (
             ("dropped", JOB_CONDITION.replace(clause, "")),
             ("near login", JOB_CONDITION.replace("'renovate[bot]'", "'renovate'")),
-            ("case", JOB_CONDITION.replace("'renovate[bot]'", "'Renovate[bot]'")),
             ("any bot", JOB_CONDITION.replace(clause, " && github.event.pull_request.user.type != 'Bot'")),
             ("or", JOB_CONDITION.replace(" && ", " || ")),
         ):

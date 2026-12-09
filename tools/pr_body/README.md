@@ -236,8 +236,9 @@ in the body. The workflow passes the file via `--event` and the run's head via
 gives no body verdict. Run steps get workflow values from `env:`. Not every
 pull request event produces a run or a verdict: the job-level
 `if: github.event.pull_request.draft != true` skips draft pull requests;
-the same condition skips pull requests opened by the exact login
-`renovate[bot]`, whose generated body does not follow the pull request
+the same condition skips pull requests opened by the login `renovate[bot]`
+(GitHub ignores case when it compares strings, and logins are unique
+regardless of case), whose generated body does not follow the pull request
 template, while every other author, other bots included, keeps the check;
 GitHub starts no `pull_request` run while the pull request has a merge
 conflict, or when the head commit message holds a skip instruction such as
