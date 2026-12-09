@@ -9,14 +9,16 @@ local action's action.yml or action.yaml under .github/actions names either
 `# v7.0.1`, or a local action or workflow inside those two folders, whose own
 `uses:` lines this test reads too. The reader is an allow-list: any other
 shape is a fault, and so is any other spelling of a `uses` key (quoted, in a
-flow mapping, with the value on the next line, escaped, as a complex key or as
-an alias). Comment lines, the body of a `|` or `>` block scalar and a line
-that holds one complete key or value (plain, quoted, an empty flow mapping or a
-one-line flow list of names) are not read for keys. The first line the reader
-cannot read that way may open a quote or a flow node that ends on a later
-line, so it ends these exemptions for the rest of the file: from there every
-line is read, and so is a comment line that holds a quote. Planted lines show
-each refusal.
+flow mapping, with the value on the next line, escaped, continued across lines
+with a backslash, as a complex key with or without properties or in flow, or as
+an alias). Comment lines, the body of a
+`|` or `>` block scalar (with or without an indentation digit or properties)
+and a line that holds one complete key or value (plain, quoted, an empty flow
+mapping or a one-line flow list of names) are not read for keys. The first line
+the reader cannot read that way may open a quote or a flow node that ends on a
+later line, so it ends these exemptions for the rest of the file: from there
+every line is read, and so is a comment line that holds a quote. Planted lines
+show each refusal.
 """
 
 from __future__ import annotations
@@ -30,12 +32,15 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
 ACTIONS = ROOT / ".github" / "actions"
-USES = re.compile(r"^\s*(?:-\s+)?uses:\s*(?P<ref>\S+)(?P<rest>.*)$")
-PINNED = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$")
-VERSION_COMMENT = re.compile(r"^\s+#\s+v\d+(?:\.\d+)*\S*$")
+USES = re.compile(r"\s*(?:-\s+)?uses:\s*(?P<ref>\S+)(?P<rest>.*)")
+PINNED = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}")
+VERSION_COMMENT = re.compile(r"\s+#\s+v\d+(?:\.\d+)*\S*")
 OTHER_USES = re.compile(r"""\buses\b["']?\s*:""")
 ESCAPED_KEY = re.compile(r"""(?:^\s*(?:-\s+)*|[{,\[]\s*)(?:[!&]\S*\s+)*"[^"\n]*\\[^"\n]*"\s*:""")
-COMPLEX_KEY = re.compile(r"^\s*(?:-\s+)?\?(?:\s|$)")
+# Double-quoted scalar opened where a key may start and continued with an odd trailing backslash run; `continued_key`
+# checks whether its closing quote is followed by `:`.
+CONTINUED_KEY = re.compile(r"""(?:^\s*(?:-\s+)*|[{,\[]\s*)(?:[!&]\S*\s+)*(?P<quote>"(?:[^"\\\r\n]|\\[^\r\n])*\\)\Z""")
+COMPLEX_KEY = re.compile(r"(?:^\s*(?:-\s+)*|[{,\[]\s*)(?:[!&]\S*\s+)*\?")
 ALIAS_KEY = re.compile(r"""(?:^\s*(?:-\s+)*|[{,\[]\s*)\*[^\s\[\]{},]+\s*:""")
 SQ = r"'(?:[^'\n]|'')*'"
 DQ = r'"(?:[^"\\\n]|\\.)*"'
@@ -44,12 +49,15 @@ FLOW_PLAIN = r"""(?:[^\s\-?:,\[\]{}#&*!|>'"%@`]|[-?:](?=[^\s,\[\]{}]))(?:[^:,\[\
 FLOW_ITEM = rf"(?:{SQ}|{DQ}|{FLOW_PLAIN})"
 VALUE = rf"(?:{SQ}|{DQ}|\[\s*(?:{FLOW_ITEM}\s*(?:,\s*{FLOW_ITEM}\s*)*)?\]|\{{\s*\}}|{PLAIN})"
 KEY = r"""(?:(?!uses:)[A-Za-z0-9_-]+|'(?!uses')[A-Za-z0-9_-]+'|"(?!uses")[A-Za-z0-9_-]+")"""
-NODE = re.compile(rf"^ *(?:-\s+)*(?:{KEY}:(?:\s+{VALUE})?|{VALUE})(?:\s+#.*)?\s*$")
-BLOCK = re.compile(r"^ *(?:-\s+)*(?!uses:)(?P<key>[A-Za-z0-9_-]+):\s+(?:[!&]\S*\s+)*[|>][+-]?(?:\s+#.*)?\s*$")
+NODE = re.compile(rf"^ *(?:-\s+)*(?:{KEY}:(?:\s+{VALUE})?|{VALUE})(?:\s+#.*)?\s*")
+BLOCK_HEADER = r"[|>](?:[1-9][+-]?|[+-][1-9]?)?"
+BLOCK = re.compile(
+    rf"^ *(?:-\s+)*(?!uses:)(?P<key>[A-Za-z0-9_-]+):\s+(?:[!&]\S*\s+)*(?P<header>{BLOCK_HEADER})(?:\s+#.*)?\s*"
+)
 OPENERS = re.compile(r"""['"\[{]""")
 QUOTE = re.compile(r"""['"]""")
 SEGMENT = r"[A-Za-z0-9_-][A-Za-z0-9_.-]*"
-LOCAL = re.compile(rf"^\./\.github/(?:actions/{SEGMENT}(?:/{SEGMENT})*|workflows/{SEGMENT}\.ya?ml)$")
+LOCAL = re.compile(rf"^\./\.github/(?:actions/{SEGMENT}(?:/{SEGMENT})*|workflows/{SEGMENT}\.ya?ml)")
 COMMENT = re.compile(r"^\s*#")
 MAX_FILES = 64
 MAX_LINES = 5000
@@ -74,16 +82,39 @@ def action_files(root: pathlib.Path = ACTIONS) -> list[pathlib.Path]:
 
 
 def unsupported_uses(line: str) -> bool:
-    """Return whether a line that is not a plain `uses:` line still names or may hide a `uses` key."""
-    return bool(OTHER_USES.search(line) or ESCAPED_KEY.search(line) or COMPLEX_KEY.match(line)
-                or ALIAS_KEY.search(line))
+    """Return whether a single line that is not a plain `uses:` line names or may hide a non-continued `uses` key."""
+    return bool(OTHER_USES.search(line) or ESCAPED_KEY.search(line)
+                or COMPLEX_KEY.search(line) or ALIAS_KEY.search(line))
 
 
-def body_end(lines: list[str], start: int, column: int) -> int:
+def continued_key(lines: list[str], index: int, start: int) -> bool:
+    """Return whether the double-quoted scalar opened at `lines[index][start]` closes before optional spaces and `:`.
+
+    A backslash escapes the next character on its line or continues the scalar at the end of a line; an unclosed scalar
+    or one spanning more than `MAX_LINES` lines stays a fault."""
+    for cursor in range(index, len(lines)):
+        if cursor - index >= MAX_LINES:
+            return True
+        line = lines[cursor]
+        offset = start + 1 if cursor == index else 0
+        escaped = False
+        for pos in range(offset, len(line)):
+            ch = line[pos]
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                return line[pos + 1:].lstrip().startswith(":")
+    return True
+
+
+def body_end(lines: list[str], start: int, column: int, step: int = 0) -> int:
     """Return the index of the first line after a block scalar body that starts at index start under a key at column.
 
-    The body ends at the first non-blank line indented to the key's column or less, or less than its first line."""
-    content = 0
+    The body ends at the first non-blank line indented to the key's column or less, or below its explicit step or first
+    line."""
+    content = column + step if step else 0
     for index in range(start, len(lines)):
         line = lines[index]
         if not line.strip():
@@ -95,25 +126,30 @@ def body_end(lines: list[str], start: int, column: int) -> int:
     return len(lines)
 
 
-def line_fault(line: str, closed: bool) -> bool:
-    """Return whether a line that is not a plain `uses:` line names or may hide a `uses` key.
+def line_fault(lines: list[str], index: int, closed: bool) -> bool:
+    """Return whether `lines[index]`, when not a plain `uses:` line, names or may hide a `uses` key.
 
     While every earlier line was read as complete (closed), a comment line or one complete key or value hides none.
     After that, a comment line may close an open quote, so one that holds a quote is read too."""
+    line = lines[index]
     if COMMENT.match(line):
-        return not closed and bool(QUOTE.search(line)) and unsupported_uses(line)
-    if closed and NODE.match(line):
+        if closed or not QUOTE.search(line):
+            return False
+    elif closed and (NODE.fullmatch(line) or BLOCK.fullmatch(line)):
         return False
-    return unsupported_uses(line)
+    if unsupported_uses(line):
+        return True
+    match = CONTINUED_KEY.search(line)
+    return match is not None and continued_key(lines, index, match.start("quote"))
 
 
 def ref_fault(ref: str, rest: str) -> str | None:
     """Return why the reference of one `uses:` line is refused, or None when it passes."""
     if ref.startswith("./"):
-        return None if LOCAL.match(ref) else f"{ref} is a local action outside .github/actions and .github/workflows"
-    if not PINNED.match(ref):
+        return None if LOCAL.fullmatch(ref) else f"{ref} is a local action outside .github/actions and .github/workflows"
+    if not PINNED.fullmatch(ref):
         return f"{ref} is not pinned to a full commit id"
-    if not VERSION_COMMENT.match(rest):
+    if not VERSION_COMMENT.fullmatch(rest):
         return f"{ref} carries no version comment"
     return None
 
@@ -129,19 +165,20 @@ def pin_faults(text: str, name: str) -> tuple[list[str], int]:
     for number, line in enumerate(lines, start=1):
         if number <= skip:
             continue
-        match = None if COMMENT.match(line) else USES.match(line)
+        match = None if COMMENT.match(line) else USES.fullmatch(line)
         if match is not None:
             count += 1
             fault = ref_fault(match["ref"], match["rest"])
             if fault is not None:
                 faults.append(f"{name}:{number}: {fault}")
             continue
-        if line_fault(line, closed):
+        if line_fault(lines, number - 1, closed):
             faults.append(f"{name}:{number}: unsupported uses form; write `uses: owner/repo@<commit>  # v<version>`")
-        block = BLOCK.match(line) if closed else None
+        block = BLOCK.fullmatch(line) if closed else None
         if block is not None:
-            skip = body_end(lines, number, block.start("key"))
-        elif closed and not COMMENT.match(line) and not NODE.match(line) and OPENERS.search(line):
+            step = next((int(ch) for ch in block["header"] if ch.isdigit()), 0)
+            skip = body_end(lines, number, block.start("key"), step)
+        elif closed and not COMMENT.match(line) and not NODE.fullmatch(line) and OPENERS.search(line):
             closed = False
     return faults, count
 
@@ -248,30 +285,173 @@ class WorkflowPinTest(unittest.TestCase):
         self.assertIn("more than the bound", faults[0])
 
     def test_other_uses_forms_are_refused(self) -> None:
-        """A quoted, flow-mapped, split, spaced, escaped (also tagged, anchored or listed) or complex `uses` key is a
-        fault next to a pinned line."""
+        """A quoted, flow-mapped, split, spaced, escaped or complex `uses` key (also with properties, nested dashes
+        or in flow) is a fault next to a pinned line."""
         pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
         for form in ('      - "uses": actions/checkout@v7', "      - {uses: actions/checkout@v7}",
                      f"      - {{uses: actions/checkout@{PIN}}}  # v7.0.1", "      - 'uses': actions/checkout@v7",
                      "      - !!str uses: actions/checkout@v7", "      - uses:\n          actions/checkout@v7",
                      "      - uses : actions/checkout@v7", r'      - "\u0075ses": actions/checkout@v7',
                      r'      - !!str "\u0075ses": actions/checkout@v7', r'      - &k "\u0075ses": actions/checkout@v7',
-                     r'      - ["\u0075ses": actions/checkout@v7]', "      - ? uses\n        : actions/checkout@v7"):
+                     r'      - ["\u0075ses": actions/checkout@v7]', "      - ? uses\n        : actions/checkout@v7",
+                     "      - &s ? uses\n        : actions/checkout@v7",
+                     "      - !!map ? |-\n          uses\n        : actions/checkout@v7",
+                     r'      - {? "\u0075ses": actions/checkout@v7}',
+                     r'      - {?"\u0075ses": actions/checkout@v7}',
+                     "      - [? uses\n        : actions/checkout@v7]",
+                     "      - - ? uses\n          : actions/checkout@v7"):
             with self.subTest(form=form):
-                faults, count = pin_faults(form + "\n" + pinned, "bad.yml")
-                self.assertEqual(count, 1)
+                self._assert_one_unsupported_form(form + "\n" + pinned)
+
+    def _assert_one_unsupported_form(self, text: str) -> None:
+        """Assert `text` holds one pinned `uses` value and exactly one unsupported-form fault."""
+        faults, count = pin_faults(text, "bad.yml")
+        self.assertEqual(count, 1)
+        self.assertEqual(len(faults), 1, faults)
+        self.assertIn("unsupported uses form", faults[0])
+
+    def test_continued_double_quoted_key_is_refused(self) -> None:
+        """A key-position double-quoted scalar continued across lines before `:` or left unclosed is refused."""
+        pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
+        forms = (
+            '- "us\\\n  es": actions/checkout@v4',
+            '  "us\\\n  es": x',
+            '- {"us\\\n  es": x}',
+            '      - "us\\\n        es": actions/checkout@v7',
+            '      - name: x\n        "us\\\n        es": actions/checkout@v7',
+            '      - !!str &k "us\\\n        es": actions/checkout@v7',
+            '      - &k !<tag:yaml.org,2002:str> "us\\\n        es": actions/checkout@v7',
+            '      - {"us\\\n        es": actions/checkout@v7}',
+            '      - {a: 1, "us\\\n        es": actions/checkout@v7}',
+            '      - ["us\\\n        es": actions/checkout@v7]',
+            '      - "a\\"us\\\\\\\n        es": actions/checkout@v7',
+            '      - "u\\\n        \\"s": actions/checkout@v4',
+            '      - "us\\\n        e\\\n        s": actions/checkout@v4',
+        )
+        for form in forms:
+            with self.subTest(form=form):
+                self._assert_one_unsupported_form(form + "\n" + pinned)
+        for unclosed in ('      - "ubuntu-\\\n        24.04\n', '      - "ubuntu-\\\n'):
+            with self.subTest(unclosed=unclosed):
+                self._assert_one_unsupported_form(pinned + unclosed)
+                faults, count = pin_faults(unclosed, "bad.yml")
+                self.assertEqual(count, 0)
                 self.assertEqual(len(faults), 1, faults)
                 self.assertIn("unsupported uses form", faults[0])
+
+    def test_continued_double_quoted_value_passes(self) -> None:
+        """A double-quoted value continued across lines with a trailing backslash passes `pin_faults`."""
+        matrix_text = (
+            "jobs:\n"
+            "  a:\n"
+            "    strategy:\n"
+            "      matrix:\n"
+            "        os:\n"
+            '          - "ubuntu-\\\n'
+            '            24.04"\n'
+        )
+        run_text = (
+            "steps:\n"
+            "- run:\n"
+            '    "echo \\\n'
+            '    hello"\n'
+        )
+        for text in (matrix_text, run_text):
+            with self.subTest(text=text):
+                self.assertEqual(pin_faults(text, "ok.yml"), ([], 0))
+        pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
+        steps = (
+            '      - run: "echo \\\n          hello"\n',
+            '      - "run": "echo \\\n          hello"\n',
+            '      - run:\n          "echo \\\n          hello"\n',
+            '      - run:\n          "echo \\\n          more \\\n          hello"\n',
+            '      - run:\n          "echo \\\n          \\": 1"\n',
+        )
+        for step in steps:
+            with self.subTest(step=step):
+                self.assertEqual(pin_faults(pinned + step, "ok.yml"), ([], 1))
+
+    def test_continued_scalar_closing_boundaries(self) -> None:
+        """Spaces before `:` after a closing quote still fault; comments, flow `,` and even `\\\\` runs do not."""
+        pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
+        for key_form in ('      - "us\\\n        es"   : actions/checkout@v4',
+                         '      - {"us\\\n        es" : x}',
+                         '      - "us\\\n        es"\t: x'):
+            with self.subTest(key_form=key_form):
+                self._assert_one_unsupported_form(key_form + "\n" + pinned)
+        value_forms = (
+            '      - "ubuntu-\\\n        24.04" # lts\n',
+            '      - "ubuntu-\\\n        24.04" # note: not a key\n',
+            '      - with:\n          os: ["ubuntu-\\\n            24.04", "ubuntu-26.04"]\n',
+            '      - ["a", "ubuntu-\\\n          24.04", "b"]\n',
+        )
+        for value_form in value_forms:
+            with self.subTest(value_form=value_form):
+                self.assertEqual(pin_faults(pinned + value_form, "ok.yml"), ([], 1))
+        self.assertIsNone(CONTINUED_KEY.search('- "a\\\\'))
+        for even in ('- "a\\\\\n  b"\n', '- "a\\\\\n  b": x\n'):
+            with self.subTest(even=even):
+                self.assertEqual(pin_faults(even + pinned, "even.yml"), ([], 1))
+
+    def test_continued_scalar_column_zero_escape_reset(self) -> None:
+        """A trailing backslash continues onto column 0 without escaping its first character."""
+        pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
+        escaped_quote = (
+            "      - run:\n"
+            '          "echo \\\n'
+            '\\": 1"\n'
+        )
+        closing_col0 = (
+            "      - run:\n"
+            '          "echo \\\n'
+            '": 1"\n'
+        )
+        self.assertEqual(pin_faults(pinned + escaped_quote, "ok.yml"), ([], 1))
+        negative = pinned + closing_col0
+        echo_lines = [
+            number for number, line in enumerate(negative.splitlines(), start=1)
+            if line.strip() == '"echo \\'
+        ]
+        self.assertEqual(len(echo_lines), 1)
+        faults, count = pin_faults(negative, "bad.yml")
+        self.assertEqual(count, 1)
+        self.assertEqual(
+            faults,
+            [f"bad.yml:{echo_lines[0]}: unsupported uses form; write `uses: owner/repo@<commit>  # v<version>`"],
+        )
+        first_line = '  "a\\'
+        self.assertTrue(continued_key([first_line, '": x"'], 0, 2))
+        self.assertFalse(continued_key([first_line, '\\": x"'], 0, 2))
+
+    def test_continued_key_scan_bound_and_inner_uses(self) -> None:
+        """`continued_key` scans at most `MAX_LINES` lines, and `uses:` inside a continued value still faults."""
+        at_bound = ['  "echo \\', *(["  more \\"] * (MAX_LINES - 2)), '  done"']
+        over_bound = ['  "echo \\', *(["  more \\"] * (MAX_LINES - 1)), '  done"']
+        self.assertFalse(continued_key(at_bound, 0, 2))
+        self.assertTrue(continued_key(over_bound, 0, 2))
+        self.assertFalse(continued_key(["jobs:", *at_bound], 1, 2))
+        self.assertTrue(continued_key(["jobs:", *over_bound], 1, 2))
+        for inner in ('steps:\n- run:\n    "echo \\\n    uses: actions/checkout@v4"\n',
+                      'steps:\n- run:\n    "echo \\\n    say uses: actions/checkout@v4"\n'):
+            with self.subTest(inner=inner):
+                faults, _ = pin_faults(inner, "bad.yml")
+                self.assertTrue(faults)
+
+    def test_unclosed_quoted_key_with_even_backslashes_is_not_continued_key(self) -> None:
+        """An unclosed quoted key ending in even backslashes is not a continued key; `pin_faults` returns `([], 1)`."""
+        pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
+        self.assertIsNone(CONTINUED_KEY.search('      - "us\\\\'))
+        for step in ('      - "us\\\\\n        es": actions/checkout@v7\n',
+                     '      - name: x\n        "us\\\\\n        es": actions/checkout@v7\n'):
+            with self.subTest(step=step):
+                self.assertEqual(pin_faults(step + pinned, "even.yml"), ([], 1))
 
     def test_alias_keys_are_refused(self) -> None:
         """An alias in key position may stand for a `uses` key, so it is a fault; an anchor on a value is none."""
         pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
         for form in ("      - *k : actions/checkout@v7", "      *k: x", "    {*k : x}", "    - [*k : x]"):
             with self.subTest(form=form):
-                faults, count = pin_faults(form + "\n" + pinned, "bad.yml")
-                self.assertEqual(count, 1)
-                self.assertEqual(len(faults), 1, faults)
-                self.assertIn("unsupported uses form", faults[0])
+                self._assert_one_unsupported_form(form + "\n" + pinned)
         self.assertEqual(pin_faults("      - name: &k uses\n" + pinned, "ok.yml"), ([], 1))
         self.assertEqual(pin_faults("    - cron: '41 4 * * 3'\n" + pinned, "ok.yml"), ([], 1))
 
@@ -288,6 +468,8 @@ class WorkflowPinTest(unittest.TestCase):
         for extra in ("      - run: |\n          echo 'uses: actions/checkout@v7'\n",
                       "      - run: |\n          uses: actions/checkout@v7\n\n          echo done\n",
                       "      - run: >-  # folded\n          uses: actions/checkout@v7\n",
+                      "      - run: |2  # uses: actions/checkout@v7\n            echo a\n"
+                      "          uses: actions/checkout@v7\n",
                       "      - name: 'list uses: entries'\n        run: true\n",
                       '      - name: "list \\"uses\\": entries"\n',
                       "      - run: make  # uses: entries\n",
@@ -296,15 +478,16 @@ class WorkflowPinTest(unittest.TestCase):
                 self.assertEqual(pin_faults(pinned + extra + pinned, "ok.yml"), ([], 2))
 
     def test_skipped_text_ends_where_yaml_ends_it(self) -> None:
-        """A block scalar ends at its key's column or at a line shallower than its first line; a `uses` key opens
-        no skipped body."""
+        """A block scalar ends at its key's column, below an explicit indent digit or below its first line; a `uses`
+        key opens no skipped body."""
         pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
         late = "bad.yml:4: actions/checkout@v7 is not pinned to a full commit id"
+        early = "bad.yml:3: actions/checkout@v7 is not pinned to a full commit id"
         cases = (("      - run: |\n          echo a\n        uses: actions/checkout@v7\n", ([late], 2)),
                  ("      - run: |\n            echo a\n          uses: actions/checkout@v7\n", ([late], 2)),
+                 ("      - run: |4\n          uses: actions/checkout@v7\n", ([early], 2)),
                  ("      - uses: |\n          uses: actions/checkout@v7\n",
-                  (["bad.yml:2: | is not pinned to a full commit id",
-                    "bad.yml:3: actions/checkout@v7 is not pinned to a full commit id"], 3)))
+                  (["bad.yml:2: | is not pinned to a full commit id", early], 3)))
         for text, want in cases:
             with self.subTest(text=text):
                 self.assertEqual(pin_faults(pinned + text, "bad.yml"), want)
