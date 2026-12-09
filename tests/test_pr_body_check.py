@@ -2070,8 +2070,7 @@ def _step_faults(steps: list[WorkflowStep]) -> list[str]:
 
 def pr_body_workflow_faults(text: str, name: str = "pr-body.yml") -> list[str]:
     """Return workflow contract faults for pr-body.yml or a planted mutation."""
-    faults = list(test_required_triggers.trigger_faults(text, ["main", "lts-*"], name))
-    faults.extend(test_required_triggers.group_faults(text, name))
+    faults = test_required_triggers.trigger_and_group_faults(text, ["main", "lts-*"], name)
     pin_errs, _ = test_workflow_pins.pin_faults(text, name)
     faults.extend(pin_errs)
     if "pull_request.body" in text:

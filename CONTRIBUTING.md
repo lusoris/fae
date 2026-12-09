@@ -26,6 +26,14 @@ python3 -m pip install --require-hashes -r requirements-test.txt
 Alternatively, install the distribution package (`python-yaml` on Arch Linux,
 `python3-yaml` on Debian and Ubuntu, or `python3-pyyaml` on Fedora).
 
+`make test` requires the actionlint 1.7.12 release binary on PATH. The tests
+hash it against the release digest and report a named failure for a missing
+binary, a mise shim, or a Go-built binary. Install it with
+`mise use --global aqua:rhysd/actionlint@1.7.12` and evaluate the output of
+`mise activate` for your shell or link the binary into a PATH directory.
+PATH must reach the installed binary itself. A mise shim resolves to mise and
+fails the digest check.
+
 `requirements-test.txt` and `.config/semgrep/requirements.txt` are compiled
 from `requirements-test.in` and `.config/semgrep/requirements.in` by the
 `uv pip compile` command in each lock header. Renovate keeps both locks current

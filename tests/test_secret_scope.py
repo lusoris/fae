@@ -72,14 +72,16 @@ from collections.abc import Callable, Mapping
 from unittest import mock
 
 from test_required_triggers import (
+    EVENT_NAME_KEY,
     GROUP_KEYS,
     HEAD_CONTROLLED_PR,
     RULESET,
     UNSAFE_CHECKOUT_KEY,
     UNSAFE_CHECKOUT_LINE,
-    group_faults,
+    WORKFLOW_LAYOUT,
+    group_template_fault,
     ruleset_targets,
-    trigger_faults,
+    trigger_and_group_faults,
     with_lines,
     workflow_steps,
 )
@@ -519,8 +521,23 @@ JOB_HEADER_FAULT = (
     "contents: read before steps (no if, continue-on-error, defaults, env, strategy or container)"
 )
 ONE_JOB_FAULT = "secrets.yml: jobs must hold only the secrets job"
-EVENT_NAME_KEY = "github.event_name"
 DRAFT_KEY = "github.event.pull_request.draft"
+# The exact group secrets.yml must hold, and the shared loader's fault for a tab where YAML wants indentation.
+SECRETS_GROUP_FAULT = f"secrets.yml: {group_template_fault(GROUP_KEYS + (EVENT_NAME_KEY,))}"
+TAB_YAML_FAULT = "secrets.yml: invalid YAML: found character '\\t' that cannot start any token"
+# A text whose jobs.secrets.steps sequence the shared loader cannot compose (a tab, a renamed jobs key) gives no step
+# blocks, so every step check faults, in this order, and the unsafe-flag check finds no data checkout to hold it.
+STEPS_UNREAD_FAULTS = (
+    STEP_COUNT_FAULT,
+    "secrets.yml: missing draft pull request stop step at steps[0]",
+    "secrets.yml: the job must hold exactly two checkout steps",
+    "secrets.yml: install step must invoke tools/release_install/install.sh for gitleaks v8.30.1 and check its version",
+    "secrets.yml: scope step must run test_secret_scope.py with FAE_REQUIRE_GITLEAKS: '1' "
+    "and FAE_SECRET_SCAN_ROOT in scan-target",
+    "secrets.yml: missing full-history gitleaks git step",
+    "secrets.yml: missing the gitleaks git step with the scanned commit's .gitleaks.toml "
+    "(catches a removed allowlist entry)",
+)
 HEAD_CONFIG = re.compile(r"--config[ =]+(?:\./)?scan-target/")
 SECRETS_SPAN = re.compile(r"\$\{\{.*?\}\}", re.DOTALL)
 RUN_KEY = re.compile(r"(?P<indent> *)run:(?P<rest>.*)")
@@ -1402,9 +1419,8 @@ def secrets_workflow_faults(text: str, branches: list[str]) -> list[str]:
     lines = text.splitlines()
     if len(lines) > MAX_LINES:
         return [f"secrets.yml: {len(lines)} lines exceed bound of {MAX_LINES}"]
-    faults = trigger_faults(text, branches, "secrets.yml")
     # GROUP_KEYS already names the draft state (DRAFT_KEY); only the event name is extra here.
-    faults += group_faults(text, "secrets.yml", GROUP_KEYS + (EVENT_NAME_KEY,))
+    faults = trigger_and_group_faults(text, branches, "secrets.yml", GROUP_KEYS + (EVENT_NAME_KEY,))
     pins, pin_count = pin_faults(text, ".github/workflows/secrets.yml")
     faults.extend(pins)
     if pin_count < 1:
@@ -2452,16 +2468,18 @@ class SecretsWorkflowTests(unittest.TestCase):
         self.assertEqual(base.count(piece), 1)
         self._assert_exact_faults(
             base, [("group_without_draft", base.replace(piece, ""),
-                    [f"secrets.yml: concurrency group misses {DRAFT_KEY}", CONCURRENCY_FAULT])]
+                    [SECRETS_GROUP_FAULT, CONCURRENCY_FAULT])]
         )
 
     def test_secrets_triggers_and_concurrency_blocks_are_exact(self) -> None:
         """Adding pull_request or dropping pull_request_target gives its trigger_faults fault plus ON_FAULT (and
-        ON_FAULT alone in header_block_faults); an extra event, a collapsed group value or a key after the cancel line
-        give the block fault alone, because trigger_faults and group_faults pass them.
+        ON_FAULT alone in header_block_faults); an extra event or a key after the cancel line give the block fault
+        alone, because trigger_faults and group_faults pass them. A collapsed group value fails the exact group
+        template as well.
 
         Comment lines before the group are optional (boundary: none passes), but a comment inside the folded value is
-        part of the value and fails; so does a tab-led line inside the 'on' block, which ends the block early."""
+        part of the value and fails the block and the template; a tab-led line inside the 'on' block fails the block
+        and is invalid YAML."""
         base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
         self.assertEqual(secrets_workflow_faults(base, ["main", "lts-*"]), [])
         self.assertEqual(header_block_faults(base.splitlines()), [])
@@ -2469,7 +2487,6 @@ class SecretsWorkflowTests(unittest.TestCase):
         plain = "  pull_request:\n" + PULL_REQUEST_TYPES + "\n"
         with_pr = base.replace(prt, plain + prt, 1)
         without_prt = base.replace(prt, "", 1)
-        pr_line = with_pr.splitlines().index("  pull_request:") + 1
         self.assertEqual(header_block_faults(with_pr.splitlines()), [ON_FAULT])
         self.assertEqual(header_block_faults(without_prt.splitlines()), [ON_FAULT])
         group_head = "  group: >-\n"
@@ -2481,16 +2498,17 @@ class SecretsWorkflowTests(unittest.TestCase):
         self.assertNotEqual(uncommented, base)
         self.assertEqual(secrets_workflow_faults(uncommented, ["main", "lts-*"]), [])
         cases = [
-            ("with_pull_request", with_pr, [f"secrets.yml:{pr_line}: {HEAD_CONTROLLED_PR}", ON_FAULT]),
+            ("with_pull_request", with_pr, [f"secrets.yml: {HEAD_CONTROLLED_PR}", ON_FAULT]),
             ("without_pull_request_target", without_prt, ["secrets.yml: no pull_request_target trigger", ON_FAULT]),
             ("extra_event", base.replace("  merge_group:\n", "  merge_group:\n  workflow_dispatch:\n", 1),
              [ON_FAULT]),
             ("tab_in_on_block", base.replace("  push:\n", "\t\n  push:\n", 1),
-             [TOP_LEVEL_FAULT, ON_FAULT]),
+             [TAB_YAML_FAULT, *STEPS_UNREAD_FAULTS, TOP_LEVEL_FAULT, UNSAFE_CHECKOUT_FAULT, ON_FAULT]),
             ("collapsed_event_value",
-             base.replace("${{ github.event_name }}", "${{ github.event_name == 'push' }}", 1), [CONCURRENCY_FAULT]),
+             base.replace("${{ github.event_name }}", "${{ github.event_name == 'push' }}", 1),
+             [SECRETS_GROUP_FAULT, CONCURRENCY_FAULT]),
             ("comment_in_group_value", base.replace(group_head, group_head + "    # note\n", 1),
-             [CONCURRENCY_FAULT]),
+             [SECRETS_GROUP_FAULT, CONCURRENCY_FAULT]),
             ("key_after_cancel", base.replace(CANCEL_LINE + "\n", CANCEL_LINE + "\n  queue: max\n", 1),
              [CONCURRENCY_FAULT]),
         ]
@@ -2515,7 +2533,7 @@ class SecretsWorkflowTests(unittest.TestCase):
         data_tail = "          path: scan-target\n"
         cases = [
             ("group_without_event_name", base.replace(group_plain, "-${{\n    github.event.pull_request.number }}"),
-             ["secrets.yml: concurrency group misses github.event_name", CONCURRENCY_FAULT]),
+             [SECRETS_GROUP_FAULT, CONCURRENCY_FAULT]),
             ("old_cancel_line", base.replace(CANCEL_LINE, old_cancel),
              [CANCEL_FAULT, CONCURRENCY_FAULT]),
             ("two_event_cancel_line", with_two_event_cancel,
@@ -2529,7 +2547,8 @@ class SecretsWorkflowTests(unittest.TestCase):
             ("token_in_env_value", base.replace(env_line, env_line + "          TOKEN: ${{ github.token }}\n"),
              [step_block_fault(4), "secrets.yml: an expression reads secrets or the token"]),
             ("allow_unsafe_checkout", base.replace(data_tail, data_tail + "          allow-unsafe-pr-checkout: true\n"),
-             [step_block_fault(2), DATA_CHECKOUT_FAULT, UNSAFE_CHECKOUT_FAULT]),
+             [f"secrets.yml: {WORKFLOW_LAYOUT}: found duplicate key 'allow-unsafe-pr-checkout'",
+              step_block_fault(2), DATA_CHECKOUT_FAULT, UNSAFE_CHECKOUT_FAULT]),
             ("second_job_permission",
              base.replace("      contents: read\n", "      contents: read\n      pull-requests: write\n"),
              [JOB_HEADER_FAULT, "secrets.yml: job permissions must be exactly contents: read"]),
@@ -2689,8 +2708,10 @@ class SecretsWorkflowTests(unittest.TestCase):
         commented_exit = base.replace("          exit 1\n", "          # exit 1\n", 1)
         stop_token = "steps[0] must be 'Stop on a draft pull request'"
         cases = (
-            ("dup_stop_if", dup_stop_if, (stop_token, step_block_fault(0))),
-            ("dup_later_if", dup_later_if, ("steps[5] must carry", "trusted scan step must hold only")),
+            # A repeated `if:` key is also a workflow layout fault: GitHub refuses a
+            # workflow that defines a key twice in one mapping.
+            ("dup_stop_if", dup_stop_if, (WORKFLOW_LAYOUT, stop_token, step_block_fault(0))),
+            ("dup_later_if", dup_later_if, (WORKFLOW_LAYOUT, "steps[5] must carry", "trusted scan step must hold only")),
             ("commented_exit", commented_exit, (stop_token, step_block_fault(0))),
         )
         self._assert_planted_faults(base, branches, cases)
@@ -2729,10 +2750,19 @@ class SecretsWorkflowTests(unittest.TestCase):
         anchor = "    timeout-minutes: 10\n"
         cases = [
             ("header_comment", base.replace(anchor, anchor + "    # note\n", 1), [JOB_HEADER_FAULT]),
-            ("jobs_renamed", base.replace("\njobs:\n", "\njobs2:\n", 1), [TOP_LEVEL_FAULT, JOB_HEADER_FAULT]),
+            ("jobs_renamed", base.replace("\njobs:\n", "\njobs2:\n", 1),
+             [*STEPS_UNREAD_FAULTS, TOP_LEVEL_FAULT, JOB_HEADER_FAULT, UNSAFE_CHECKOUT_FAULT]),
         ]
         self._assert_exact_faults(base, cases)
         self.assertEqual(workflow_shape_faults([]), [TOP_LEVEL_FAULT, JOB_HEADER_FAULT])
+
+    def test_secrets_workflow_empty_steps_report_every_step_fault(self) -> None:
+        """An empty `steps: []` gives no step block, so every step check faults instead of the reader raising."""
+        base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
+        empty = base[:base.index("\n    steps:\n") + 1] + "    steps: []\n"
+        self._assert_exact_faults(base, [
+            ("empty_steps", empty, ["secrets.yml: holds no pinned uses: line", *STEPS_UNREAD_FAULTS, JOB_HEADER_FAULT]),
+        ])
 
     def test_secrets_workflow_refuses_top_level_defaults_and_env(self) -> None:
         """A top-level `defaults` or `env` changes every job (working directory, config path), so the keys are exact."""
@@ -2776,8 +2806,9 @@ class SecretsWorkflowTests(unittest.TestCase):
         cases = [(label, base.rstrip("\n") + "\n" + tail, [JOB_TAIL_FAULT]) for label, tail in tails.items()]
         # The comment joins the final step block (workflow_steps), so that step's block differs as well.
         cases[-1] = ("comment_then_if", cases[-1][1], [step_block_fault(ERROR_CHECK_INDEX), JOB_TAIL_FAULT])
-        cases.append(("tab_led_if", base.rstrip("\n") + "\n\tif: false\n", [TOP_LEVEL_FAULT, JOB_TAIL_FAULT]))
-        cases.append(("tab_only_line", base.rstrip("\n") + "\n\t\n", [TOP_LEVEL_FAULT, JOB_TAIL_FAULT]))
+        unread = [TAB_YAML_FAULT, *STEPS_UNREAD_FAULTS, TOP_LEVEL_FAULT, JOB_TAIL_FAULT, UNSAFE_CHECKOUT_FAULT]
+        cases.append(("tab_led_if", base.rstrip("\n") + "\n\tif: false\n", unread))
+        cases.append(("tab_only_line", base.rstrip("\n") + "\n\t\n", unread))
         self._assert_exact_faults(base, cases)
         self.assertEqual(job_tail_faults(["    steps:", "      - run: x", "", "      # c", "# top"]), [])
         self.assertEqual(job_tail_faults(["    steps:", "  \tif: false"]), [JOB_TAIL_FAULT])
@@ -2800,8 +2831,11 @@ class SecretsWorkflowTests(unittest.TestCase):
             for column in (4, 2, 0)  # bound: three comment columns
         ]
         self._assert_exact_faults(base, cases)
-        self.assertEqual(workflow_steps(["    steps:", "      - run: x", "    # c", "        shell: bash"]),
-                         ["      - run: x\n    # c\n        shell: bash"])
+        # The YAML reader takes steps from jobs.<id>.steps, so the fragment carries its job header.
+        self.assertEqual(
+            workflow_steps(["jobs:", "  a:", "    steps:", "      - run: x", "    # c", "        shell: bash"]),
+            ["      - run: x\n    # c\n        shell: bash"],
+        )
 
     def test_secrets_workflow_refuses_keys_added_to_exact_steps(self) -> None:
         """A last key in a checkout, install, scope or error check step (continue-on-error, working-directory,
