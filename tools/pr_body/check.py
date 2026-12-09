@@ -154,7 +154,9 @@ PARAGRAPH_HTML_START_RE = re.compile(
 # keeping horizontal `spacechar` `[ \t\x0b\f]`, spelled `\x0b` because CodeQL's
 # Python regex model reads `\v` both as U+000B and as the letter `v`, and not
 # excluding type-1 names).
-HTML_BLOCK_7_RE = re.compile(
+# test_html_block_7_near_misses_at_body_limit in tests/test_pr_body_check.py
+# checks that near misses at the maximum body size finish in under 0.25 seconds.
+HTML_BLOCK_7_RE = re.compile(  # nosemgrep: regex_dos
     r"(?:"
     r"<[A-Za-z][A-Za-z0-9-]*"
     r"(?:[ \t\x0b\f]+[A-Za-z_:][A-Za-z0-9_.:-]*"
