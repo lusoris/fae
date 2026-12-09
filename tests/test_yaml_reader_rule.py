@@ -15,8 +15,10 @@ Counted imports are `from unique_yaml import ...`, `from tests.unique_yaml impor
 `import tests.unique_yaml` and `from tests import unique_yaml`, each with or without `as`, at module level or inside
 a function or `try` block. Counted calls are `name(...)` for a function name such an import binds and
 `module.load_unique_yaml(...)` or `module.construct_strict_yaml(...)` on a module name it binds. A bare reference
-without a call, a call on any other object and a same-named local function do not count, and a module that imports
-tests/unique_yaml.py without a counted call is refused whether or not it names a YAML file.
+without a call, a call on any other object and a same-named local function do not count. A module that imports
+tests/unique_yaml.py and neither makes a counted call nor reads an attribute of a module name it binds (such as
+`unique_yaml.MAX_DEPTH`) is refused whether or not it names a YAML file, with or without a row; reading an attribute
+clears only that import fault, so such a module still needs a call or a row when it names a YAML file.
 
 A counted name stops counting for the whole module once any other statement binds it again: a def or class, an
 assignment, delete, loop, with, except or walrus target, a parameter, a match capture, a type parameter, or another
@@ -58,7 +60,10 @@ NAMES_FAULT = (
     "names a YAML file but calls neither load_unique_yaml nor construct_strict_yaml from tests/unique_yaml.py "
     "and has no exemption row"
 )
-IMPORT_FAULT = "imports tests/unique_yaml.py but calls neither load_unique_yaml nor construct_strict_yaml"
+IMPORT_FAULT = (
+    "imports tests/unique_yaml.py but neither calls load_unique_yaml or construct_strict_yaml nor reads an "
+    "attribute of the module"
+)
 
 
 class Exempt(NamedTuple):
@@ -72,11 +77,13 @@ class Exempt(NamedTuple):
 
 
 class ModuleFacts(NamedTuple):
-    """What the AST of one module shows: a YAML file name, a tests/unique_yaml.py import, a counted call."""
+    """What the AST of one module shows: a YAML file name, a tests/unique_yaml.py import, a counted call, and a use
+    of the import (a counted call or a read of an attribute of a bound module name)."""
 
     names_yaml: bool
     imports_unique: bool
     calls_unique: bool
+    uses_unique: bool
 
 
 def _exempt_d(reader: str, reason: str) -> Exempt:
@@ -129,6 +136,11 @@ REGISTRY: tuple[Exempt, ...] = (
     _exempt_d(
         "tests/test_semgrep_scope.py",
         "hand text reader of the semgrep workflow; move it to tests/unique_yaml.py (issue 45)",
+    ),
+    _exempt_d(
+        "tests/test_trigger_oracle.py",
+        "YAML 1.2 core oracle for tests/test_required_triggers.py; parses with its own load_core12 on purpose so the "
+        "oracle stays independent of the reader it checks, and reads unique_yaml.MAX_DEPTH for its depth boundary test",
     ),
     _exempt_d(
         "tests/test_trivy_scope.py",
@@ -360,6 +372,15 @@ def _calls_unique_yaml(nodes: list[ast.AST], functions: set[str], modules: set[s
     return False
 
 
+def _reads_unique_yaml_attribute(nodes: list[ast.AST], modules: set[str]) -> bool:
+    """Return whether `nodes` load any attribute of a bound tests/unique_yaml.py module name (`module.MAX_DEPTH`);
+    an attribute store, an attribute of another object and a name a `from` import binds do not count."""
+    return any(
+        isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load) and _is_module_ref(node.value, modules)
+        for node in nodes
+    )
+
+
 def _exempt_faults(row: Exempt, today: datetime.date) -> list[str]:
     """Return rule, reason, category, entered-date and expiry faults for one `Exempt` row."""
     faults: list[str] = []
@@ -400,10 +421,12 @@ def _parse_sources(sources: dict[str, str]) -> tuple[dict[str, ModuleFacts], lis
             continue
         nodes = _ast_nodes(tree, path)
         functions, modules = _unique_yaml_bindings(nodes)
+        calls = _calls_unique_yaml(nodes, functions, modules)
         facts[path] = ModuleFacts(
             names_yaml=_has_yaml_filename(nodes),
             imports_unique=_imports_unique_yaml(nodes),
-            calls_unique=_calls_unique_yaml(nodes, functions, modules),
+            calls_unique=calls,
+            uses_unique=calls or _reads_unique_yaml_attribute(nodes, modules),
         )
     return facts, faults
 
@@ -439,8 +462,9 @@ def registry_faults(
 ) -> list[str]:
     """Return the sorted faults of `sources` against `registry` on `today`.
 
-    Row faults come from _row_faults. A module that imports tests/unique_yaml.py without a counted call gets
-    IMPORT_FAULT; a module that names a YAML file without a counted call and without a row gets NAMES_FAULT.
+    Row faults come from _row_faults. A module that imports tests/unique_yaml.py and neither makes a counted call nor
+    reads an attribute of a bound module name gets IMPORT_FAULT, with or without a row; a module that names a YAML
+    file without a counted call and without a row gets NAMES_FAULT.
     Raises TypeError when `today` is not a datetime.date and ValueError above MAX_FILES rows."""
     if not isinstance(today, datetime.date) or isinstance(today, datetime.datetime):
         raise TypeError("today must be a datetime.date")
@@ -451,7 +475,7 @@ def registry_faults(
     for index, row in enumerate(registry):
         faults.extend(_row_faults(row, index, facts, seen, today))
     for path, fact in sorted(facts.items()):
-        if fact.imports_unique and not fact.calls_unique:
+        if fact.imports_unique and not fact.uses_unique:
             faults.append(f"{path}: {IMPORT_FAULT}")
         if fact.names_yaml and not fact.calls_unique and path not in seen:
             faults.append(f"{path}: {NAMES_FAULT}")
@@ -589,6 +613,40 @@ class YamlReaderRuleTests(unittest.TestCase):
             with self.subTest(body=body):
                 faults = registry_faults({SAMPLE_READER: WORKFLOW_LINE + body}, (), TODAY)
                 self.assertEqual(faults, _sample_faults(*kinds))
+
+    def test_attribute_read_of_the_import_clears_only_the_import_fault(self) -> None:
+        """Replay modules that import tests/unique_yaml.py as a module and read one of its attributes without a
+        counted call: the import fault goes, the names fault stays without a row (green with no YAML name or with a
+        row; red: names fault with a YAML name and no row)."""
+        reads = (
+            "import unique_yaml\nLIMIT = unique_yaml.MAX_DEPTH\n",
+            "import tests.unique_yaml\nLIMIT = tests.unique_yaml.MAX_DEPTH\n",
+            "from tests import unique_yaml as uy\nLIMIT = uy.MAX_DEPTH\n",
+        )
+        for body in reads:  # bound: three bodies
+            with self.subTest(body=body):
+                self.assertEqual(registry_faults({SAMPLE_READER: body}, (), TODAY), [])
+                with_name = {SAMPLE_READER: WORKFLOW_LINE + body}
+                self.assertEqual(registry_faults(with_name, (), TODAY), _sample_faults("names"))
+                self.assertEqual(registry_faults(with_name, (_row(),), TODAY), [])
+
+    def test_imports_without_an_attribute_read_keep_the_import_fault(self) -> None:
+        """Replay imports of tests/unique_yaml.py whose module attributes are never read: a bare import, an
+        attribute store, a read on another module or on the tests package, a read through a rebound module name, and
+        a `from` import of another name used as a plain name (red: the import fault each, also with a row)."""
+        bodies = (
+            "import unique_yaml\n",
+            "import unique_yaml\nunique_yaml.MAX_DEPTH = 3\n",
+            "import unique_yaml\nimport other\nLIMIT = other.MAX_DEPTH\n",
+            "import tests.unique_yaml\nLIMIT = tests.MAX_DEPTH\n",
+            "import unique_yaml as uy\nuy = None\nLIMIT = uy.MAX_DEPTH\n",
+            "from unique_yaml import MAX_DEPTH\nLIMIT = MAX_DEPTH\n",
+        )
+        for body in bodies:  # bound: six bodies
+            with self.subTest(body=body):
+                self.assertEqual(registry_faults({SAMPLE_READER: body}, (), TODAY), _sample_faults("import"))
+                with_row = {SAMPLE_READER: WORKFLOW_LINE + body}
+                self.assertEqual(registry_faults(with_row, (_row(),), TODAY), _sample_faults("import"))
 
     def test_rebound_loader_names_do_not_count(self) -> None:
         """Replay a counted import whose name the module binds again (a def, an assignment, another import, a class,
