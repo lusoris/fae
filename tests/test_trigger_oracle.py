@@ -1,18 +1,22 @@
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""Differential PyYAML oracle for the line-based workflow `on:` trigger reader.
+"""Differential YAML 1.2 core oracle for the workflow `on:` trigger reader.
 
 Whole-document soundness property: whenever `trigger_faults(text, branches,
-name)` returns `[]`, `yaml.safe_load(text)` parses and constructs the entire
-workflow. Its `on` mapping (key `"on"`, or
-`True` because PyYAML reads a bare `on` as a YAML 1.1 boolean) holds a
-`pull_request` mapping whose keys are a subset of `{branches, types}`; `types`
+name)` returns `[]`, `load_core12(text)` parses and constructs the entire
+workflow with the rules of GitHub's workflow parser (the npm `yaml` package v2
+`parseDocument` defaults: YAML 1.2, core schema, no `<<` merge keys), so `on`,
+`yes`, `no`, dates and `=` are strings. Its `on` mapping (the string key
+`"on"`) holds a `pull_request` mapping whose keys are a subset of `{branches, types}`; `types`
 is present, a list of strings holding `opened`, `synchronize`, `reopened`,
 `ready_for_review` and `edited`; `branches`, when present, is a list of strings
 holding every ruleset branch and no item starting with `!`.
 
-Review rounds on PR 25 and PR 31 exposed unverified assumptions in the
-line-based reader where accepted text disagreed with YAML:
+Main's reader now parses through tests/unique_yaml.py (#42); this oracle
+keeps its own loader, so it stays independent of the code it checks. Review
+rounds on PR 25 and PR 31 exposed unverified assumptions in the earlier
+line-based reader where accepted text disagreed with YAML; the corpus keeps a
+family for each:
 1. Review 6128687652: assuming every `pull_request` filter sat at four spaces
    and skipping lines indented deeper than four spaces below `  pull_request:`,
    which let a deeper `paths:` filter escape.
@@ -55,6 +59,11 @@ import test_required_triggers as reader
 from test_required_triggers import GOOD, RULESET, ruleset_targets, holds_check, trigger_faults
 from test_workflow_pins import workflow_files
 
+try:
+    import unique_yaml
+except ModuleNotFoundError:  # pragma: no cover
+    from tests import unique_yaml  # type: ignore[no-redef]
+
 MISSING_YAML = "PyYAML is required for the trigger oracle: install python-yaml / pip install pyyaml"
 BRANCHES_LINE = "    branches: ['main', 'lts-*']"
 ALLOWED_PR_KEYS = frozenset({"branches", "types"})
@@ -68,18 +77,83 @@ SPELLINGS = (
     "y", "n", "null", "Null", "~", "0", "1", "0x1", "0o7", "017",
     "1_000", "1.5", ".5", "1e3", ".inf", "-.inf", ".nan", "2001-12-14", "12:30", "<<", "=",
 )
+# PyYAML's scanner ends a simple (implicit) key after 1024 characters.
+SIMPLE_KEY_LIMIT = 1024
 Reader = Callable[[str, list[str], str], list[str]]
+QUOTED_COMMA_ITEM = re.compile(r"'([^',]*),\s*([^']*)'")
+
+if yaml is not None:
+
+    class Core12Resolver(yaml.resolver.BaseResolver):
+        """Resolve plain scalars by the YAML 1.2 core schema only, as GitHub's workflow parser does.
+
+        The parser (yaml v2 parseDocument defaults) reads null, true/false, core ints and floats and makes
+        every other plain scalar a string: no YAML 1.1 booleans (`on`, `yes`), timestamps or `=` value tag."""
+
+        yaml_implicit_resolvers: dict = {}
+
+    Core12Resolver.add_implicit_resolver(
+        "tag:yaml.org,2002:null", re.compile(r"^(?:~|null|Null|NULL|)\Z"), ["~", "n", "N", ""])
+    Core12Resolver.add_implicit_resolver(
+        "tag:yaml.org,2002:bool", re.compile(r"^(?:true|True|TRUE|false|False|FALSE)\Z"), list("tTfF"))
+    Core12Resolver.add_implicit_resolver(
+        "tag:yaml.org,2002:int", re.compile(r"^(?:[-+]?[0-9]+|0o[0-7]+|0x[0-9a-fA-F]+)\Z"), list("-+0123456789"))
+    Core12Resolver.add_implicit_resolver(
+        "tag:yaml.org,2002:float",
+        re.compile(r"^(?:[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?"
+                   r"|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))\Z"),
+        list("-+0123456789."))
+
+    class Core12Constructor(yaml.constructor.SafeConstructor):
+        """Construct like GitHub's workflow parser: core ints in 0o and 0x form, and no `<<` merge keys."""
+
+        def construct_yaml_int(self, node: yaml.ScalarNode) -> int:
+            """Read a core int; a value that is no int raises ValueError, as PyYAML's own int constructor does."""
+            value = self.construct_scalar(node)
+            if value.startswith("0o"):
+                return int(value[2:], 8)
+            if value.startswith("0x"):
+                return int(value[2:], 16)
+            return int(value)
+
+        def flatten_mapping(self, node: yaml.MappingNode) -> None:
+            """Keep `<<` as an ordinary key: YAML 1.2 has no merge keys."""
+            return None
+
+    Core12Constructor.add_constructor("tag:yaml.org,2002:int", Core12Constructor.construct_yaml_int)
+
+    class Core12Loader(yaml.reader.Reader, yaml.scanner.Scanner, yaml.parser.Parser, yaml.composer.Composer,
+                       Core12Constructor, Core12Resolver):
+        """PyYAML loader with GitHub's workflow parser rules: YAML 1.2, core schema, no merge keys."""
+
+        def __init__(self, stream: str) -> None:
+            """Initialise each PyYAML stage over `stream`."""
+            yaml.reader.Reader.__init__(self, stream)
+            yaml.scanner.Scanner.__init__(self)
+            yaml.parser.Parser.__init__(self)
+            yaml.composer.Composer.__init__(self)
+            Core12Constructor.__init__(self)
+            Core12Resolver.__init__(self)
+
+
+def load_core12(text: str) -> object:
+    """Construct the single document of `text` with `Core12Loader`; raise PyYAML's error for a second document."""
+    loader = Core12Loader(text)
+    try:
+        return loader.get_single_data()
+    finally:
+        loader.dispose()
 
 
 def _on_mapping(doc: object) -> tuple[dict[object, object] | None, str | None]:
     """Return the parsed top-level `on` mapping of `doc`, or `(None, fault)`."""
     if not isinstance(doc, dict):
         return None, f"workflow document is {type(doc).__name__}, not a mapping"
-    on_keys = [key for key in doc if (type(key) is str and key == "on") or key is True]
+    on_keys = [key for key in doc if type(key) is str and key == "on"]
     if not on_keys:
         return None, "missing top-level on mapping"
     if len(on_keys) > 1:
-        return None, "multiple top-level on keys ('on' and bare on)"
+        return None, "multiple top-level on keys"
     triggers = doc[on_keys[0]]
     if not isinstance(triggers, dict):
         return None, f"on value is {type(triggers).__name__}, not a mapping"
@@ -114,11 +188,12 @@ def _branches_faults(pr: dict[object, object], branches: list[str]) -> list[str]
 
 
 def yaml_faults(text: str, branches: list[str]) -> list[str]:
-    """Return why PyYAML disagrees that `text` starts on every pull request to `branches`."""
+    """Return why the YAML 1.2 core oracle (`load_core12`) disagrees that `text` starts on every pull request to
+    `branches`; a parse or constructor error is one fault."""
     if yaml is None:
         raise AssertionError(MISSING_YAML)
     try:
-        doc = yaml.safe_load(text)
+        doc = load_core12(text)
     except yaml.YAMLError as exc:
         detail = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
         return [f"YAMLError ({type(exc).__name__}): {detail}"]
@@ -362,10 +437,10 @@ def _character_variants() -> list[str]:
 
 
 def _block_variants() -> list[str]:
-    """Return `F-block`: fixed examples and block shapes crossed with indentation and follower positions."""
+    """Return `F-block`: block shapes crossed with indentation and follower positions."""
     shapes = ("", "# comment", "A:", "A: x", "- A:", "- A: x", "- x", "A: |", "- A: >-")
     on = GOOD.partition("jobs:\n")[0]
-    examples = [text for text, _ in reader.block_cases()]
+    examples: list[str] = []
     for before, after in (("env:\n", GOOD), (on + "jobs:\n  analyze:\n", "")):
         for indent in range(1, 7):
             followers = (
@@ -406,7 +481,7 @@ def _planted_reader_a(text: str, branches: list[str], name: str) -> list[str]:
     for line in text.splitlines(keepends=True):
         stripped = line.lstrip(" ")
         indent = len(line) - len(stripped)
-        if stripped.strip() and not reader.COMMENT.match(line):
+        if stripped.strip() and not stripped.startswith("#"):
             if indent <= 2:
                 in_pr = indent == 2 and stripped.startswith("pull_request:")
             elif in_pr and indent > 4:
@@ -415,8 +490,18 @@ def _planted_reader_a(text: str, branches: list[str], name: str) -> list[str]:
     return trigger_faults("".join(kept), branches, name)
 
 
+def _planted_reader_b(text: str, branches: list[str], name: str) -> list[str]:
+    """Split each single-quoted flow item holding a comma into two items before `trigger_faults`.
+
+    `'main, lts-*'` becomes `'main', 'lts-*'`, as a reader that splits on commas before matching quotes reads
+    it. At most one split per line; lines past `MAX_TEXTS` are kept unchanged."""
+    lines = text.splitlines(keepends=True)
+    rewritten = [QUOTED_COMMA_ITEM.sub(r"'\1', '\2'", line, count=1) for line in lines[:MAX_TEXTS]]
+    return trigger_faults("".join(rewritten + lines[MAX_TEXTS:]), branches, name)
+
+
 class TriggerOracleTest(unittest.TestCase):
-    """Differential checks comparing `trigger_faults` against PyYAML `safe_load`."""
+    """Differential checks comparing `trigger_faults` against the YAML 1.2 core oracle `load_core12`."""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -430,21 +515,22 @@ class TriggerOracleTest(unittest.TestCase):
         checked = 0
         for path in workflow_files():
             text = path.read_text(encoding="utf-8")
-            if any(holds_check(text, context, path.name) for context in contexts):
+            if any(holds_check(text, context) for context in contexts):
                 checked += 1
                 with self.subTest(workflow=path.name):
                     self.assertEqual(disagreements([text], branches), [])
         self.assertGreater(checked, 0, "no required-check workflow found")
 
     def test_corpus_agrees_with_yaml_and_is_not_vacuous(self) -> None:
-        """PyYAML accepts every text the reader accepts, with floors for both reader outcomes."""
+        """The YAML 1.2 core oracle accepts every text the reader accepts, with floors for both reader outcomes."""
         branches = ["main", "lts-*"]
         texts = corpus()
         self.assertEqual(disagreements(texts, branches), [])
         accepted = sum(1 for text in texts if trigger_faults(text, branches, "x.yml") == [])
         refused = len(texts) - accepted
-        self.assertGreaterEqual(accepted, 333, f"expected >= 333 accepted texts, got {accepted}")
-        self.assertGreaterEqual(refused, 748, f"expected >= 748 refused texts, got {refused}")
+        # Measured 2026-12-09 on main 147c3a4: 1046 texts, 505 accepted, 541 refused.
+        self.assertGreaterEqual(accepted, 505, f"expected >= 505 accepted texts, got {accepted}")
+        self.assertGreaterEqual(refused, 541, f"expected >= 541 refused texts, got {refused}")
 
     def test_yaml_constructor_value_error_is_a_fault(self) -> None:
         """Report the first line of the constructor's ValueError for an invalid explicit integer."""
@@ -452,38 +538,37 @@ class TriggerOracleTest(unittest.TestCase):
         self.assertEqual(yaml_faults(text, ["main", "lts-*"]),
                          ["YAML constructor error (ValueError): invalid literal for int() with base 10: 'x'"])
 
-    def test_deep_blocks_stay_within_the_oracle_stack(self) -> None:
-        """The deepest accepted block parses, and the next level gives an exact depth fault."""
+    def test_depth_limit_matches_the_shared_loader(self) -> None:
+        """`env:` plus `MAX_DEPTH - 1` nested keys parses in the reader and the oracle; one more level gives the
+        shared loader's exact depth fault from `trigger_faults` (the oracle has no depth limit of its own)."""
         branches = ["main", "lts-*"]
-        limit = reader.MAX_BLOCK_DEPTH
-        nested = "env:\n" + "".join(f"{' ' * indent}key:\n" for indent in range(1, limit + 1))
+        limit = unique_yaml.MAX_DEPTH
+        nested = "env:\n" + "".join(f"{' ' * indent}key:\n" for indent in range(1, limit))
         self.assertEqual(trigger_faults(nested + GOOD, branches, "x.yml"), [])
         self.assertEqual(yaml_faults(nested + GOOD, branches), [])
-        too_deep = f"{nested}{' ' * (limit + 1)}key:\n{GOOD}"
+        too_deep = f"{nested}{' ' * limit}key:\n{GOOD}"
         self.assertEqual(trigger_faults(too_deep, branches, "x.yml"),
-                         [f"x.yml:{limit + 2}: block depth exceeds {limit}; reduce the nesting"])
+                         [f"x.yml: invalid YAML: YAML collection depth exceeds {limit}"])
 
     def test_simple_key_size_matches_the_oracle(self) -> None:
-        """Use YAML's simple-key bound for block entries and for keys under on."""
+        """A key of `SIMPLE_KEY_LIMIT` characters is accepted by the reader and the oracle in each of four positions;
+        one character more ends PyYAML's simple key, so both refuse it."""
         branches = ["main", "lts-*"]
         on, _, on_tail = GOOD.partition("\n")
-        block = "unsupported block entry; use a mapping key or a sequence item with a supported value"
-        event = "unsupported on: layout; write each event as `  <event>:`"
-        child = ("unsupported child of release; quote each scalar unless it holds one of _.*/- "
-                 "or is a GitHub activity type, or use a one-line [...] list")
-        for before, entry, tail, line, fault in (
-            ("env:\n", "  {}:\n", GOOD, 2, block),
-            (f"{on}\n", "  {}:\n", on_tail, 2, event),
-            (f"{on}\n  release:\n", "    {}:\n", on_tail, 3, child),
-            (f"{on}\n  release:\n", "    - {}: published\n", on_tail, 3, child),
+        for before, entry, tail in (
+            ("env:\n", "  {}:\n", GOOD),
+            (f"{on}\n", "  {}:\n", on_tail),
+            (f"{on}\n  release:\n", "    {}:\n", on_tail),
+            (f"{on}\n  release:\n", "    - {}: published\n", on_tail),
         ):
-            key = "a" * reader.MAX_SIMPLE_KEY
+            key = "a" * SIMPLE_KEY_LIMIT
             accepted = before + entry.format(key) + tail
             with self.subTest(before=before, entry=entry):
                 self.assertEqual(trigger_faults(accepted, branches, "x.yml"), [])
                 self.assertEqual(yaml_faults(accepted, branches), [])
                 refused = before + entry.format(key + "a") + tail
-                self.assertEqual(trigger_faults(refused, branches, "x.yml"), [f"x.yml:{line}: {fault}"])
+                self.assertEqual(trigger_faults(refused, branches, "x.yml"),
+                                 ["x.yml: invalid YAML: mapping values are not allowed here"])
                 self.assertTrue(yaml_faults(refused, branches))
 
     def test_yaml_accepts_character_controls(self) -> None:
@@ -505,7 +590,8 @@ class TriggerOracleTest(unittest.TestCase):
                 self.assertEqual(yaml_faults(text, ["main", "lts-*"]), [])
 
     def test_implicit_quoted_branch_positive_controls(self) -> None:
-        """Quoted `SPELLINGS` branch items pass for `[A-Za-z0-9_.*/-]+` and fail for `'~'`, `'12:30'`, `'<<'`, `'='`."""
+        """Every one of the 31 quoted `SPELLINGS` passes as a branch item: a quoted scalar is a string in YAML, so the
+        reader accepts all and the oracle agrees."""
         branches = ["main", "lts-*"]
         accepted: set[str] = set()
         refused: set[str] = set()
@@ -517,11 +603,9 @@ class TriggerOracleTest(unittest.TestCase):
                 accepted.add(spelling)
             else:
                 refused.add(spelling)
-        want_refused = {"~", "12:30", "<<", "="}
-        want_accepted = set(SPELLINGS) - want_refused
-        self.assertEqual(len(want_accepted), 27)
-        self.assertEqual(refused, want_refused)
-        self.assertEqual(accepted, want_accepted)
+        self.assertEqual(len(SPELLINGS), 31)
+        self.assertEqual(refused, set())
+        self.assertEqual(accepted, set(SPELLINGS))
         self.assertEqual(disagreements(quoted_variants, branches), [])
 
     def test_planted_reader_a_catches_deep_pull_request_filter(self) -> None:
@@ -531,10 +615,8 @@ class TriggerOracleTest(unittest.TestCase):
         self.assertTrue(any("      paths: ['tools/**']" in item for item in found), found)
 
     def test_planted_reader_b_catches_quoted_comma_item(self) -> None:
-        """Splitting flow items on commas before quote matching disagrees on `'main, lts-*'`."""
-        lax_item = re.compile(r"""^(?P<quote>['"]?)(?P<value>[^'"]*)['"]?$""")
-        with unittest.mock.patch.object(reader, "FLOW_ITEM", lax_item):
-            found = disagreements(corpus(), ["main", "lts-*"])
+        """Splitting a quoted flow item on its comma (`_planted_reader_b`) disagrees on `'main, lts-*'`."""
+        found = disagreements(corpus(), ["main", "lts-*"], read=_planted_reader_b)
         self.assertTrue(found)
         self.assertTrue(any("'main, lts-*'" in item for item in found), found)
 
