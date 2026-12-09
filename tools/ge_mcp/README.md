@@ -169,8 +169,14 @@ every MCP client, because the server enforces it.
      elements of an editor-saved empty scene and no Export element naming
      the editor (`test_new_scene_matches_the_editor_saved_shape`). It needs
      no editor, settings, pin or lock (`test_new_scene_on_fresh_checkout`).
-     It never replaces a file, refuses a symlinked or misplaced scene
-     folder, and takes 1 to 64 ASCII letters, digits, `_` and `-` starting
+     It never replaces a file: it writes a staging file and links it to
+     the name, which fails at any existing entry, and a failure removes
+     only the staging file (`test_cleanup_never_removes_a_replacement_scene`).
+     It makes and opens each scene folder part relative to the one above
+     it without following a symlink, so a part swapped in during the run
+     is refused too (`test_scene_folder_part_swapped_after_mkdir_is_not_followed`).
+     It refuses a symlinked scene folder, and takes 1 to 64 ASCII letters,
+     digits, `_` and `-` starting
      with a letter or digit, not a Windows device name
      (`test_existing_scene_is_never_replaced`,
      `test_symlinked_scene_folder_is_refused`, `test_bad_names_are_refused`,

@@ -16,8 +16,8 @@ Materials, Shapes, Scene; no Export element) to
 ``start`` opens scenes from, so a fresh checkout needs no hand-saved scene.
 NAME is 1 to 64 ASCII letters, digits, ``_`` and ``-``, starting with a
 letter or digit, with an optional ``.i3d``; a Windows device name is refused.
-It never replaces a file and refuses a symlinked scene folder. It needs no
-editor, settings, pin or lock.
+It never replaces a file and refuses a symlinked scene folder, also one
+swapped in during the run. It needs no editor, settings, pin or lock.
 
 ``start --scene PATH`` (Linux host, Proton through umu-run) starts the
 editor in the systemd user unit ``fae-giants-editor`` with one ``.i3d``
@@ -121,6 +121,9 @@ SCENE_DIR = (".cache", "fae-scenes")
 SCENE_STEM = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 WINDOWS_DEVICES = frozenset({"CON", "PRN", "AUX", "NUL", *(f"{dev}{n}" for dev in ("COM", "LPT") for n in range(10))})
 SCENE_PARTS = ("Asset", "Files", "Materials", "Shapes", "Scene")
+DIR_OPEN = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
+NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+SCENE_FD_CALLS = frozenset({os.open, os.mkdir, os.link, os.unlink})
 I3D_VERSION = "1.6"
 I3D_SCHEMA = "http://i3d.giants.ch/schema/i3d-1.6.xsd"
 XSI = "http://www.w3.org/2001/XMLSchema-instance"
@@ -221,21 +224,35 @@ def scene_stem(name: str) -> str:
     return stem
 
 
-def scene_folder(root: Path) -> Path:
-    """Create .cache/fae-scenes in the checkout and return it; refuse a symlink or a folder elsewhere."""
-    folder = root
-    for part in SCENE_DIR:
-        folder = folder / part
-        rel = folder.relative_to(root).as_posix()
-        if folder.is_symlink():
-            raise EditorError(f"{rel} is a symlink; the scene folder must be a plain folder")
-        try:
-            folder.mkdir(exist_ok=True)
-        except OSError as exc:
-            raise EditorError(f"cannot create {rel}: {pinlib.error_kind(exc)}") from exc
-    if folder.resolve() != root.resolve().joinpath(*SCENE_DIR):
-        raise EditorError("the scene folder resolves outside the fae checkout")
-    return folder
+def scene_folder(root: Path) -> int:
+    """Open .cache/fae-scenes in the checkout, creating its parts, and return the folder's descriptor.
+
+    Each part is made and opened relative to the descriptor of the folder above it with O_NOFOLLOW, so a
+    part swapped for a symlink after the lexical check fails the open instead of moving the scene elsewhere.
+    """
+    if not SCENE_FD_CALLS <= os.supports_dir_fd:
+        raise EditorError("scene --new needs dir_fd file calls, which this platform lacks")
+    try:
+        fd = os.open(root, DIR_OPEN)
+    except OSError as exc:
+        raise EditorError(f"cannot open the fae checkout: {pinlib.error_kind(exc)}") from exc
+    try:
+        for depth, part in enumerate(SCENE_DIR, 1):
+            rel = "/".join(SCENE_DIR[:depth])
+            if root.joinpath(*SCENE_DIR[:depth]).is_symlink():
+                raise EditorError(f"{rel} is a symlink; the scene folder must be a plain folder")
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(part, 0o777, dir_fd=fd)
+            child = os.open(part, DIR_OPEN | NOFOLLOW, dir_fd=fd)
+            parent, fd = fd, child
+            os.close(parent)
+    except OSError as exc:
+        os.close(fd)
+        raise EditorError(f"cannot create {rel}: {pinlib.error_kind(exc)}") from exc
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
 
 
 def scene_skeleton(file_name: str) -> bytes:
@@ -249,33 +266,44 @@ def scene_skeleton(file_name: str) -> bytes:
     return (XML_HEAD + "\n" + body + "\n").encode("iso-8859-1")
 
 
-def write_new(path: Path, data: bytes) -> None:
-    """Create ``path`` with ``data`` and remove a partial file on a failed write.
+def write_new(folder_fd: int, name: str, data: bytes) -> None:
+    """Write ``data`` to a staging file in the scene folder, then link it to ``name``, which must not exist.
 
-    O_CREAT with O_EXCL refuses any existing entry at ``path``, a symlink
-    included (open fails with EEXIST and never follows it), so no scene is
-    replaced and nothing outside the scene folder is written.
+    os.link refuses any existing entry at ``name``, a symlink included (EEXIST), so no scene is replaced.
+    A failure removes only the staging file, never ``name``, which another process may own by then.
     """
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    staging = f".{name}.{os.urandom(8).hex()}.fae-tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
     try:
-        fd = os.open(path, flags, 0o644)
-    except FileExistsError as exc:
-        raise EditorError(f"the scene {path.name} already exists; scene --new never replaces a file") from exc
+        fd = os.open(staging, flags, 0o644, dir_fd=folder_fd)
     except OSError as exc:
-        raise EditorError(f"cannot create the scene {path.name}: {pinlib.error_kind(exc)}") from exc
+        raise EditorError(f"cannot create the scene {name}: {pinlib.error_kind(exc)}") from exc
     try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-    except OSError as exc:
-        path.unlink(missing_ok=True)
-        raise EditorError(f"writing the scene {path.name} failed: {pinlib.error_kind(exc)}") from exc
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+        except OSError as exc:
+            raise EditorError(f"writing the scene {name} failed: {pinlib.error_kind(exc)}") from exc
+        try:
+            os.link(staging, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd, follow_symlinks=False)
+        except FileExistsError as exc:
+            raise EditorError(f"the scene {name} already exists; scene --new never replaces a file") from exc
+        except OSError as exc:
+            raise EditorError(f"cannot create the scene {name}: {pinlib.error_kind(exc)}") from exc
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(staging, dir_fd=folder_fd)
 
 
 def cmd_scene(name: str, root: Path) -> dict:
     """Write a new empty scene into .cache/fae-scenes and return its checkout-relative path and size."""
     file_name = f"{scene_stem(name)}.i3d"
     data = scene_skeleton(file_name)
-    write_new(scene_folder(root) / file_name, data)
+    folder_fd = scene_folder(root)
+    try:
+        write_new(folder_fd, file_name, data)
+    finally:
+        os.close(folder_fd)
     return {"scene": Path(*SCENE_DIR, file_name).as_posix(), "bytes": len(data)}
 
 

@@ -3000,14 +3000,31 @@ class NewScene(Fixture):
                 self.assertEqual(list(self.outside.iterdir()), [])
                 link.unlink()
 
-    def test_scene_folder_resolving_outside_is_refused(self) -> None:
-        """When the symlink check is passed (a swap after it), the resolved folder check still refuses the write."""
+    def test_scene_folder_swapped_after_check_is_not_followed(self) -> None:
+        """A .cache symlink that the lexical check misses fails the no-follow open; nothing is made outside."""
         self.symlink(self.root / ".cache", self.outside)
         with mock.patch.object(editor.Path, "is_symlink", return_value=False):
             rc, report = self.new_scene("fae-audit")
         self.assertEqual(rc, 1)
-        self.assertIn("resolves outside", report["error"])
-        self.assertEqual(list(self.outside.rglob("*.i3d")), [])
+        self.assertIn("cannot create .cache: ", report["error"])
+        self.assertEqual(list(self.outside.iterdir()), [])
+
+    def test_scene_folder_part_swapped_after_mkdir_is_not_followed(self) -> None:
+        """fae-scenes replaced by a symlink between its mkdir and its open is refused; nothing is made outside."""
+        real_mkdir = os.mkdir
+
+        def swap(path, mode=0o777, *, dir_fd=None):
+            """Make the part, then swap fae-scenes for a symlink to the outside folder."""
+            real_mkdir(path, mode, dir_fd=dir_fd)
+            if path == "fae-scenes":
+                os.rmdir(self.folder)
+                self.symlink(self.folder, self.outside)
+
+        with mock.patch.object(editor.os, "mkdir", swap):
+            rc, report = self.new_scene("fae-audit")
+        self.assertEqual(rc, 1)
+        self.assertIn("cannot create .cache/fae-scenes: ", report["error"])
+        self.assertEqual(list(self.outside.iterdir()), [])
 
     def test_scene_folder_that_is_a_file_is_refused(self) -> None:
         """A file named fae-scenes where the folder belongs is a refusal naming the folder, not a traceback."""
@@ -3046,7 +3063,31 @@ class NewScene(Fixture):
             rc, report = self.new_scene("fae-audit")
         self.assertEqual(rc, 1)
         self.assertIn("writing the scene fae-audit.i3d failed: OSError (ENOSPC)", report["error"])
-        self.assertFalse((self.folder / "fae-audit.i3d").exists())
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_cleanup_never_removes_a_replacement_scene(self) -> None:
+        """A scene another process puts at the name during the run stays; only the staging file is removed."""
+        real_link = os.link
+
+        def race(src, dst, **kwargs):
+            """Let another writer take the name first, then link as editor.py does."""
+            (self.folder / dst).write_bytes(b"theirs\n")
+            real_link(src, dst, **kwargs)
+
+        with mock.patch.object(editor.os, "link", race):
+            rc, report = self.new_scene("fae-audit")
+        self.assertEqual(rc, 1)
+        self.assertIn("already exists", report["error"])
+        self.assertEqual((self.folder / "fae-audit.i3d").read_bytes(), b"theirs\n")
+        self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ["fae-audit.i3d"])
+
+    def test_scene_needs_dir_fd_calls(self) -> None:
+        """Without dir_fd support for open, mkdir, link and unlink, scene --new refuses and writes nothing."""
+        with mock.patch.object(editor.os, "supports_dir_fd", set()):
+            rc, report = self.new_scene("fae-audit")
+        self.assertEqual(rc, 1)
+        self.assertIn("scene --new needs dir_fd file calls", report["error"])
+        self.assertFalse((self.root / ".cache").exists())
 
     def test_name_length_boundaries(self) -> None:
         """1 and 64 characters (with or without .i3d) are accepted, 65 refused; device-like longer names pass."""

@@ -191,7 +191,7 @@ DIAGNOSTIC_VALUES = {
         "unit_argv": ("key",),  # Literal host-path field name.
         "unit_state": ("rc",),
         "wait_armed": ("ARMED", "wait_s", "UNIT", "LOG_NAME"),
-        "write_new": ("path.name", "pinlib.error_kind(exc)"),  # SCENE_STEM-checked name plus .i3d.
+        "write_new": ("name", "pinlib.error_kind(exc)"),  # SCENE_STEM-checked name plus .i3d.
     },
     "launch.py": {
         "SnapshotFinder.__init__": ("rel",),  # Validated pin key.
