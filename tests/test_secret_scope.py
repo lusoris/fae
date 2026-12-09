@@ -170,6 +170,12 @@ def encoding_attribute_faults(scan_dir: pathlib.Path) -> list[str]:
     """Return one fault per line that any commit of any ref in scan_dir adds to a .gitattributes file naming
     working-tree-encoding, at any depth, merges diffed against every parent (-m); [] when none does.
 
+    Only lines added inside a hunk count: a "diff --git " line ends a hunk, an "@@" line starts one, and a "+++ "
+    line is the file header only outside a hunk. Inside a hunk it is an added line that starts with "++", checked
+    like any other, so it neither hides an attribute nor changes the path a later fault names. Each fault names the
+    file and the attribute ("<path>: adds working-tree-encoding"), never the text of the history line, because
+    the fault reaches the public run log.
+
     git runs without the GIT_* environment, user or system configuration, external diff or textconv, within
     GIT_TIMEOUT_S, writing to a temporary file. Output over MAX_SCAN_FILE_BYTES * 8 bytes, a git exit code other than
     0 (a scan_dir that is not a repository gives 128) and a missing git are faults, so the check fails closed. A
@@ -191,11 +197,16 @@ def encoding_attribute_faults(scan_dir: pathlib.Path) -> list[str]:
         lines = out.read(limit).decode("utf-8", errors="replace").splitlines()
     faults: list[str] = []
     path = ""
+    in_hunk = False
     for line in lines[:limit]:  # bound: the output holds at most limit bytes
-        if line.startswith("+++ "):
+        if line.startswith("diff --git "):
+            in_hunk = False
+        elif line.startswith("@@"):
+            in_hunk = True
+        elif line.startswith("+++ ") and not in_hunk:
             path = line[4:].removeprefix("b/")
-        elif line.startswith("+") and ENCODING_ATTRIBUTE in line:
-            faults.append(f"{path}: {line[1:].strip()}")
+        elif line.startswith("+") and in_hunk and ENCODING_ATTRIBUTE in line:
+            faults.append(f"{path}: adds {ENCODING_ATTRIBUTE}")
     return faults
 
 
@@ -372,8 +383,9 @@ def scan_command(config: str, log: str) -> str:
     merge resolution adds is read. SCAN_REFS is HEAD on pull request events and --all otherwise, and the closing --
     keeps a file named HEAD in the scanned tree from being read as a revision. gitleaks 8.30.1 logs a git error and
     still exits 0 after reading no history (gitleaks issue 2129), so the text copies stdout and stderr to log for the
-    error check step (ERROR_CHECK_CMD); --no-color keeps the level plain text for its grep. Lines after the first carry their
-    workflow indentation, so the text is both the run block of secrets.yml and a bash script (ScanRunReplayTests)."""
+    error check step (ERROR_CHECK_CMD); --no-color keeps the level plain text for its grep. Lines after the first
+    carry their workflow indentation, so the text is both the run block of secrets.yml and a bash script
+    (ScanRunReplayTests)."""
     return (
         f"gitleaks git --config {config} --redact --exit-code 1 --no-banner --no-color \\\n"
         f"            {SCAN_ALLOW_FLAG} \\\n"
@@ -2177,7 +2189,7 @@ class EncodingAttributeTests(unittest.TestCase):
 
     def test_attribute_set_in_history_is_refused_at_root_and_nested(self) -> None:
         """A root or nested .gitattributes that sets working-tree-encoding, even one a later commit removes, raises
-        ENCODING_FAULT naming the file."""
+        ENCODING_FAULT naming the file and attribute only, never the history line text."""
         line = "*.txt working-tree-encoding=UTF-16LE\n"
         for name in (".gitattributes", "sub/.gitattributes"):  # bound: two depths
             for remove in (False, True):  # bound: kept and removed
@@ -2186,7 +2198,17 @@ class EncodingAttributeTests(unittest.TestCase):
                     with self.assertRaises(ValueError) as caught:
                         check_scan_inputs(root)
                     self.assertTrue(str(caught.exception).startswith(ENCODING_FAULT), caught.exception)
-                    self.assertIn(f"{name}: *.txt working-tree-encoding=UTF-16LE", str(caught.exception))
+                    self.assertIn(f"{name}: adds working-tree-encoding", str(caught.exception))
+                    self.assertNotIn("UTF-16LE", str(caught.exception))
+
+    def test_attribute_line_that_prints_as_a_header_is_refused(self) -> None:
+        """An added .gitattributes line "++ working-tree-encoding=UTF-16LE" prints in the diff as "+++ ..." inside a
+        hunk; it counts as an added line and raises ENCODING_FAULT naming the file and the attribute only."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.make_repo(pathlib.Path(tmp), {".gitattributes": "++ working-tree-encoding=UTF-16LE\n"}, False)
+            with self.assertRaises(ValueError) as caught:
+                check_scan_inputs(root)
+            self.assertEqual(str(caught.exception), f"{ENCODING_FAULT}: .gitattributes: adds working-tree-encoding")
 
     def test_attribute_on_another_ref_is_refused(self) -> None:
         """An attribute committed only on a side branch, absent from the checked-out branch, is refused (--all)."""
@@ -2198,7 +2220,20 @@ class EncodingAttributeTests(unittest.TestCase):
             self.assertFalse((root / ".gitattributes").exists())
             with self.assertRaises(ValueError) as caught:
                 check_scan_inputs(root)
-            self.assertIn(".gitattributes: *.txt working-tree-encoding=UTF-16LE", str(caught.exception))
+            self.assertIn(".gitattributes: adds working-tree-encoding", str(caught.exception))
+
+    def test_added_line_that_prints_as_a_header_keeps_the_path(self) -> None:
+        """Boundary: an added line "++ b/elsewhere" (printed "+++ b/elsewhere" inside the hunk) is no fault and does
+        not change the path that a later attribute line's fault names; without the attribute the same file passes."""
+        attribute = "++ b/elsewhere\n*.txt working-tree-encoding=UTF-16LE\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.make_repo(pathlib.Path(tmp), {"sub/.gitattributes": attribute}, False)
+            with self.assertRaises(ValueError) as caught:
+                check_scan_inputs(root)
+            self.assertEqual(str(caught.exception), f"{ENCODING_FAULT}: sub/.gitattributes: adds working-tree-encoding")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.make_repo(pathlib.Path(tmp), {".gitattributes": "*.txt text\n++ b/elsewhere\n"}, False)
+            self.assertEqual(check_scan_inputs(root), (GITLEAKS_TEXT, STANDARDS_TEXT))
 
     def test_other_attributes_pass(self) -> None:
         """Boundary: a .gitattributes that sets only text and eol passes and returns both data texts."""
