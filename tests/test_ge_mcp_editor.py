@@ -3113,8 +3113,74 @@ class NewScene(Fixture):
         self.assertEqual((self.folder / "fae-audit.i3d").read_bytes(), b"theirs\n")
         self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ["fae-audit.i3d"])
 
+    def move_during_link(self, after=None):
+        """Return an os.link stand-in that renames the scene folder to outside/moved, runs ``after`` (if given)
+        before the real link, and returns the moved folder's path with it."""
+        real_link = os.link
+        moved = self.outside / "moved"
+
+        def link(src, dst, **kwargs):
+            """Move fae-scenes out of the checkout, then link as editor.py does."""
+            os.rename(self.folder, moved)
+            if after is not None:
+                after()
+            real_link(src, dst, **kwargs)
+
+        return link, moved
+
+    def test_scene_folder_moved_during_write_is_refused(self) -> None:
+        """fae-scenes renamed out of the checkout before the link is refused; the moved folder keeps no scene or
+        staging file and the checkout holds no scene."""
+        link, moved = self.move_during_link()
+        with mock.patch.object(editor.os, "link", link):
+            rc, report = self.new_scene("fae-audit")
+        self.assertEqual(rc, 1)
+        self.assertEqual(report["error"], editor.MOVED_FOLDER)
+        self.assertEqual(list(moved.iterdir()), [])
+        self.assertFalse((self.folder / "fae-audit.i3d").exists())
+
+    def test_scene_folder_replaced_during_write_is_refused(self) -> None:
+        """fae-scenes renamed out and a new empty folder made in its place is refused; both folders stay empty."""
+        link, moved = self.move_during_link(after=self.folder.mkdir)
+        with mock.patch.object(editor.os, "link", link):
+            rc, report = self.new_scene("fae-audit")
+        self.assertEqual(rc, 1)
+        self.assertEqual(report["error"], editor.MOVED_FOLDER)
+        self.assertEqual(list(self.folder.iterdir()), [])
+        self.assertEqual(list(moved.iterdir()), [])
+
+    def test_moved_folder_keeps_a_scene_it_did_not_write(self) -> None:
+        """A scene another process puts at the name in the moved folder after the link stays: the refusal
+        removes only the file this run wrote."""
+        link, moved = self.move_during_link()
+
+        def link_then_replace(src, dst, **kwargs):
+            """Link as editor.py does, then replace the linked scene with another file of the same name."""
+            link(src, dst, **kwargs)
+            (moved / dst).unlink()
+            (moved / dst).write_bytes(b"theirs")
+
+        with mock.patch.object(editor.os, "link", link_then_replace):
+            rc, report = self.new_scene("fae-audit")
+        self.assertEqual(rc, 1)
+        self.assertEqual(report["error"], editor.MOVED_FOLDER)
+        self.assertEqual((moved / "fae-audit.i3d").read_bytes(), b"theirs")
+        self.assertEqual(sorted(p.name for p in moved.iterdir()), ["fae-audit.i3d"])
+
+    def test_scene_folder_identity_creates_nothing(self) -> None:
+        """scene_folder_identity on a fresh checkout returns None and makes no folder; after a scene write it
+        returns the folder's (st_dev, st_ino), and a symlinked fae-scenes gives None."""
+        self.assertIsNone(editor.scene_folder_identity(self.root))
+        self.assertFalse((self.root / ".cache").exists())
+        self.assertEqual(self.new_scene("fae-audit")[0], 0)
+        info = self.folder.stat()
+        self.assertEqual(editor.scene_folder_identity(self.root), (info.st_dev, info.st_ino))
+        os.rename(self.folder, self.outside / "real")
+        self.symlink(self.folder, self.outside / "real")
+        self.assertIsNone(editor.scene_folder_identity(self.root))
+
     def test_scene_needs_dir_fd_calls(self) -> None:
-        """Without dir_fd support for open, mkdir, link and unlink, scene --new refuses and writes nothing."""
+        """Without dir_fd support for open, mkdir, link, unlink and stat, scene --new refuses and writes nothing."""
         with mock.patch.object(editor.os, "supports_dir_fd", set()):
             rc, report = self.new_scene("fae-audit")
         self.assertEqual(rc, 1)

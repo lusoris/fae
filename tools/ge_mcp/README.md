@@ -175,6 +175,14 @@ every MCP client, because the server enforces it.
      It makes and opens each scene folder part relative to the one above
      it without following a symlink, so a part swapped in during the run
      is refused too (`test_scene_folder_part_swapped_after_mkdir_is_not_followed`).
+     After the link it re-opens the folder path from the checkout without
+     following symlinks and refuses when the folder it wrote into is no
+     longer there, removing its own scene from the moved folder but not a
+     file another process put at the name
+     (`test_scene_folder_moved_during_write_is_refused`,
+     `test_scene_folder_replaced_during_write_is_refused`,
+     `test_moved_folder_keeps_a_scene_it_did_not_write`). A move after that
+     final check cannot be detected.
      It refuses a symlinked scene folder, and takes 1 to 64 ASCII letters,
      digits, `_` and `-` starting
      with a letter or digit, not a Windows device name
