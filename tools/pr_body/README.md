@@ -236,6 +236,9 @@ in the body. The workflow passes the file via `--event` and the run's head via
 gives no body verdict. Run steps get workflow values from `env:`. Not every
 pull request event produces a run or a verdict: the job-level
 `if: github.event.pull_request.draft != true` skips draft pull requests;
+the same condition skips pull requests opened by the exact login
+`renovate[bot]`, whose generated body does not follow the pull request
+template, while every other author, other bots included, keeps the check;
 GitHub starts no `pull_request` run while the pull request has a merge
 conflict, or when the head commit message holds a skip instruction such as
 `[skip ci]` (GitHub docs, "Events that trigger workflows" `pull_request` note
@@ -247,7 +250,8 @@ later run gives one. When the job runs, it runs on a Linux runner because it
 checks forge data. `check.py` is standard-library Python with no platform
 branch, and `tests/test_pr_body_check.py` runs on every platform the
 repository gates run on. The check is advisory because the job-level
-`if: github.event.pull_request.draft != true` condition keeps it out of the
+condition (`github.event.pull_request.draft != true` and the `renovate[bot]`
+author clause) keeps it out of the
 derived required checks, and
 [.github/rulesets/main.json](../../.github/rulesets/main.json) does not list
 it.

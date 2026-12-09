@@ -1971,13 +1971,20 @@ def _parse_step(raw_lines: list[str]) -> WorkflowStep:
     )
 
 
+# The exact job-level condition of pr-body.yml: drafts are skipped, and so are pull requests opened by the exact
+# login renovate[bot] (decision fae-renovate-pr-body-scope-20261209); every other author keeps the check.
+JOB_CONDITION = (
+    "    if: github.event.pull_request.draft != true && github.event.pull_request.user.login != 'renovate[bot]'"
+)
+
+
 def _parse_workflow_steps(lines: list[str]) -> tuple[list[WorkflowStep], list[str]]:
-    """Verify job-level draft guard and parse steps under `    steps:`."""
+    """Verify the exact job-level draft and Renovate condition (JOB_CONDITION) and parse steps under `    steps:`."""
     faults: list[str] = []
     runs_on = [i for i, line in enumerate(lines) if line.startswith("    runs-on:")]
     if len(runs_on) != 1 or runs_on[0] == 0:
         faults.append("expected exactly one runs-on line after job-level if")
-    elif lines[runs_on[0] - 1] != "    if: github.event.pull_request.draft != true":
+    elif lines[runs_on[0] - 1] != JOB_CONDITION:
         faults.append("missing job-level draft condition before runs-on")
     if "    steps:" not in lines:
         return [], [*faults, "missing steps: block"]
@@ -2609,6 +2616,28 @@ class ReviewFollowups(unittest.TestCase):
         ok = (0, f"pr-body: ok (head {HEAD[:12]})\n", "")
         with mock.patch.object(module, "run_body", return_value=ok):
             self.assertEqual(body_findings("body"), [])
+
+    def test_workflow_job_condition_skips_only_drafts_and_renovate(self) -> None:
+        """The job condition is exactly JOB_CONDITION; a dropped, widened or misspelled Renovate clause is refused.
+
+        Boundary: only the exact login renovate[bot] is skipped, so a near login such as renovate or
+        Renovate[bot] keeps the check and fails this test."""
+        wf_path = pr_body.ROOT / ".github" / "workflows" / "pr-body.yml"
+        lines = wf_path.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(_parse_workflow_steps(lines)[1], [])
+        self.assertIn(JOB_CONDITION, lines)
+        clause = " && github.event.pull_request.user.login != 'renovate[bot]'"
+        for label, planted in (
+            ("dropped", JOB_CONDITION.replace(clause, "")),
+            ("near login", JOB_CONDITION.replace("'renovate[bot]'", "'renovate'")),
+            ("case", JOB_CONDITION.replace("'renovate[bot]'", "'Renovate[bot]'")),
+            ("any bot", JOB_CONDITION.replace(clause, " && github.event.pull_request.user.type != 'Bot'")),
+            ("or", JOB_CONDITION.replace(" && ", " || ")),
+        ):
+            with self.subTest(case=label):
+                self.assertNotEqual(planted, JOB_CONDITION)
+                changed = [planted if line == JOB_CONDITION else line for line in lines]
+                self.assertEqual(_parse_workflow_steps(changed)[1], ["missing job-level draft condition before runs-on"])
 
     def test_workflow_step1_swapped_branches_are_refused(self) -> None:
         """Swapping present=true and present=false in step 1 fails _step_faults."""
