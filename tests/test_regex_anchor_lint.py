@@ -4193,15 +4193,15 @@ class ScanExceptionTests(unittest.TestCase):
         self.assertEqual(apply_scan_exceptions(self.listed_hits, (first, second), self.today), [])
 
     def test_exception_does_not_consume_sites_before_entry(self) -> None:
-        """The eight tracked findings remain on the day before the exceptions begin."""
+        """Each tracked exception keeps its findings the day before its entered date and consumes them on that date."""
         entries = TRACKED_SCAN_EXCEPTIONS
-        hits = [f"{entry.path}:{line}: {FINDING_MESSAGE}" for entry in entries for line in entry.sites]
-        self.assertEqual(len(hits), 8)
-        entered = {entry.entered for entry in entries}
-        self.assertEqual(len(entered), 1, "the tracked exceptions share one entered date")
-        start = entered.pop()
-        self.assertEqual(apply_scan_exceptions(hits, entries, start - datetime.timedelta(days=1)), hits)
-        self.assertEqual(apply_scan_exceptions(hits, entries, start), [])
+        self.assertEqual(sum(len(entry.sites) for entry in entries), 8)
+        for entry in entries:  # Bounded by len(TRACKED_SCAN_EXCEPTIONS).
+            with self.subTest(path=entry.path):
+                hits = [f"{entry.path}:{line}: {FINDING_MESSAGE}" for line in entry.sites]
+                before = entry.entered - datetime.timedelta(days=1)
+                self.assertEqual(apply_scan_exceptions(hits, (entry,), before), hits)
+                self.assertEqual(apply_scan_exceptions(hits, (entry,), entry.entered), [])
 
     def test_future_exception_does_not_duplicate_an_active_site(self) -> None:
         """An active entry consumes the sole finding when a future entry names the same site."""

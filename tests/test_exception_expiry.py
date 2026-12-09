@@ -24,6 +24,7 @@ from __future__ import annotations
 import dataclasses
 import datetime
 import json
+import re
 import tomllib
 import unittest
 
@@ -31,9 +32,8 @@ import tool_loader
 
 try:
     import test_regex_anchor_lint
-    import test_secret_scope
 except ModuleNotFoundError:  # pragma: no cover
-    from tests import test_regex_anchor_lint, test_secret_scope  # type: ignore[no-redef]
+    from tests import test_regex_anchor_lint  # type: ignore[no-redef]
 
 try:
     import yaml
@@ -41,8 +41,14 @@ except ModuleNotFoundError:  # pragma: no cover
     yaml = None  # type: ignore[assignment]
 
 ROOT = tool_loader.ROOT
-INTERVALS = test_secret_scope.INTERVALS
-DESCRIPTION = test_secret_scope.DESCRIPTION
+# Not taken from tests/test_secret_scope.py: that module skips itself at import on a platform without
+# os.O_NOFOLLOW, which would skip this whole module with it. ReaderTests holds both copies equal.
+INTERVALS = tool_loader.load_tool("tools/semgrep_scan/scan.py").INTERVALS
+# The trailing fields of a .gitleaks.toml allow-list description; tests/test_secret_scope.py checks the full format.
+DESCRIPTION_FIELDS = re.compile(
+    r" \| category: (?P<category>[ABCD]) \| entered: (?P<entered>\d{4}-\d{2}-\d{2})"
+    r" \| expires: (?P<expires>\d{4}-\d{2}-\d{2})\Z"
+)
 MAX_WARNING_DAYS = 14
 MAX_ENTRIES = 256
 ANCHOR_SOURCE = "tests/test_regex_anchor_lint.py"
@@ -159,7 +165,7 @@ def gitleaks_dates(text: str) -> list[DatedException]:
         where = f"{GITLEAKS_SOURCE} allowlists[{index}]"
         item = entry_map(raw, where)
         description = item.get("description")
-        match = DESCRIPTION.fullmatch(description) if isinstance(description, str) else None
+        match = DESCRIPTION_FIELDS.search(description) if isinstance(description, str) else None
         if match is None:
             raise AssertionError(f"{where}: description carries no category, entered and expires fields")
         dates.append(DatedException(
@@ -263,6 +269,9 @@ class ReaderTests(unittest.TestCase):
         faults = due_faults(anchor_lint_dates((planted,)), TODAY)
         self.assertEqual(len(faults), 1)
         self.assertTrue(faults[0].startswith(f"{ANCHOR_SOURCE}: a.py expires on 2026-12-12"), faults[0])
+        self.assertEqual([entry.category for entry in anchor_lint_dates((planted,))], ["C"])
+        later = dataclasses.replace(planted, expires=TODAY + datetime.timedelta(days=7))
+        self.assertEqual(due_faults(anchor_lint_dates((later,)), TODAY), [], "7 days out is clear for category C")
 
     def test_semgrep_entry_falls_due_and_malformed_entry_fails(self) -> None:
         """A category D Semgrep entry 14 days from expiry is due, 15 days is not, and a missing date fails."""
@@ -271,6 +280,7 @@ class ReaderTests(unittest.TestCase):
         clear = json.dumps([dict(entry, entered="2026-08-26", expires="2026-12-24")])
         self.assertEqual(len(due_faults(semgrep_dates("s.json", due), TODAY)), 1)
         self.assertEqual(due_faults(semgrep_dates("s.json", clear), TODAY), [])
+        self.assertEqual([entry.category for entry in semgrep_dates("s.json", due)], ["D"])
         with self.assertRaisesRegex(AssertionError, r"s\.json\[0\]\.expires: expected a YYYY-MM-DD date"):
             semgrep_dates("s.json", json.dumps([entry]))
         with self.assertRaisesRegex(AssertionError, r"s\.json: expected a list"):
@@ -285,8 +295,31 @@ class ReaderTests(unittest.TestCase):
         faults = due_faults(gitleaks_dates(planted), TODAY)
         self.assertEqual(len(faults), 1)
         self.assertIn("1 of its 1 warning days left on 2026-12-09", faults[0])
+        self.assertEqual([entry.category for entry in gitleaks_dates(planted)], ["B"])
         with self.assertRaisesRegex(AssertionError, "description carries no category"):
             gitleaks_dates('[[allowlists]]\ndescription = "digest"\n')
+
+    def test_gitleaks_fields_and_intervals_match_the_secret_scope_test(self) -> None:
+        """The copies of the description fields and the category intervals read as tests/test_secret_scope.py's do.
+
+        Imported here, not at module level: on a platform without os.O_NOFOLLOW the import skips this test only.
+        """
+        try:
+            import test_secret_scope
+        except ModuleNotFoundError:  # pragma: no cover
+            from tests import test_secret_scope  # type: ignore[no-redef]
+        self.assertEqual(INTERVALS, test_secret_scope.INTERVALS)
+        live = tomllib.loads((ROOT / GITLEAKS_SOURCE).read_text(encoding="utf-8")).get("allowlists", [])
+        descriptions = [item["description"] for item in live[:MAX_ENTRIES]]  # Bounded by MAX_ENTRIES.
+        descriptions.append("digest | category: B | entered: 2026-12-07 | expires: 2026-12-10")
+        for description in descriptions:  # Bounded by MAX_ENTRIES + 1.
+            with self.subTest(description=description[:40]):
+                full = test_secret_scope.DESCRIPTION.fullmatch(description)
+                fields = DESCRIPTION_FIELDS.search(description)
+                self.assertIsNotNone(full)
+                self.assertIsNotNone(fields)
+                names = ("category", "entered", "expires")
+                self.assertEqual([fields[name] for name in names], [full[name] for name in names])
 
     def test_standards_entry_without_category_uses_fourteen_days(self) -> None:
         """A .standards.yaml entry without category or entered is due 14 days out and clear 15 days out."""
@@ -296,6 +329,14 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(due_faults(standards_dates(clear), TODAY), [])
         with self.assertRaisesRegex(AssertionError, r"exceptions\[0\]\.expires: expected a YYYY-MM-DD date"):
             standards_dates(due.replace("'2026-12-23'", "soon"))
+
+    def test_emptied_registries_read_as_no_entries(self) -> None:
+        """A registry with every exception removed reads as no entries and no faults."""
+        self.assertEqual(semgrep_dates("s.json", "[]"), [])
+        self.assertEqual(gitleaks_dates("[extend]\nuseDefault = true\n"), [])
+        self.assertEqual(standards_dates("version: 1\nexceptions: []\n"), [])
+        self.assertEqual(anchor_lint_dates(()), [])
+        self.assertEqual(due_faults([], TODAY), [])
 
 
 class RepositoryTests(unittest.TestCase):
@@ -307,11 +348,24 @@ class RepositoryTests(unittest.TestCase):
         if yaml is None:
             raise AssertionError(MISSING_YAML)
 
-    def test_every_registry_yields_entries(self) -> None:
-        """Each registry reader finds at least one entry, so a reader that reads nothing cannot pass."""
+    def test_every_reader_reads_every_entry(self) -> None:
+        """Each reader returns as many entries as a plain text count of its file, so an emptied registry passes.
+
+        A reader that skips the entries of a non-empty registry still fails.
+        """
         found = repository_dates()
         self.assertEqual(sorted(found), sorted((ANCHOR_SOURCE, *SEMGREP_SOURCES, GITLEAKS_SOURCE, STANDARDS_SOURCE)))
-        self.assertEqual([source for source, entries in found.items() if not entries], [])
+        texts = {
+            source: (ROOT / source).read_text(encoding="utf-8")
+            for source in (*SEMGREP_SOURCES, GITLEAKS_SOURCE, STANDARDS_SOURCE)  # Four files.
+        }
+        expected = {
+            ANCHOR_SOURCE: len(test_regex_anchor_lint.TRACKED_SCAN_EXCEPTIONS),
+            **{source: texts[source].count('"expires":') for source in SEMGREP_SOURCES},
+            GITLEAKS_SOURCE: len(re.findall(r"(?m)^\[\[allowlists\]\]", texts[GITLEAKS_SOURCE])),
+            STANDARDS_SOURCE: len(re.findall(r"(?m)^ +expires:", texts[STANDARDS_SOURCE])),
+        }
+        self.assertEqual({source: len(entries) for source, entries in found.items()}, expected)
 
     def test_no_exception_is_inside_its_warning_window(self) -> None:
         """No tracked exception has expired or is inside its warning window today."""
