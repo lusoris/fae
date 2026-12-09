@@ -1,14 +1,21 @@
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""AST-based registry check ensuring every hand-written YAML reader has a PyYAML oracle or MEL exemption.
+"""Rule: a tracked Python module that names a YAML file reads YAML through tests/unique_yaml.py or holds an exemption.
 
 Pull requests 25 and 32 each caught a hand-written regex reader over workflow YAML whose hand-picked tests missed
-YAML tags, anchors, and `uses:` text inside scalars or comments. This module inspects Python sources under
-`tests/*.py` (top level) and `tools/**/*.py` (at most 4 directory levels, at most 500 files in total) via `ast`
-without importing or executing them. Any module whose AST holds a `str` constant matching a YAML file name and that
-imports neither `yaml` nor `ruamel` must appear once in `REGISTRY` as an `Oracle` row (backed by a module that
-imports `yaml`, calls a PyYAML loader on `yaml`, and imports the reader) or a non-expired `Exempt` row under MEL
-category B, C, or D.
+YAML tags, anchors and `uses:` text inside scalars or comments. This module lists the Python files git tracks
+(`git ls-files`, every directory, hidden ones such as .config and .github included; untracked files do not count)
+and reads each through `ast` without importing or running it. A module holding a `str` constant that fully matches
+`YAML_FILE_RE` must call `load_unique_yaml` or `construct_strict_yaml` from tests/unique_yaml.py, or hold one
+non-expired `Exempt` row in `REGISTRY` under MEL category B, C or D. A row is stale when its module is not tracked,
+calls tests/unique_yaml.py or names no YAML file.
+
+Counted imports are `from unique_yaml import ...`, `from tests.unique_yaml import ...`, `import unique_yaml`,
+`import tests.unique_yaml` and `from tests import unique_yaml`, each with or without `as`, at module level or inside
+a function or `try` block. Counted calls are `name(...)` for a function name such an import binds and
+`module.load_unique_yaml(...)` or `module.construct_strict_yaml(...)` on a module name it binds. A bare reference
+without a call, a call on any other object and a same-named local function do not count, and a module that imports
+tests/unique_yaml.py without a counted call is refused whether or not it names a YAML file.
 """
 
 from __future__ import annotations
@@ -17,43 +24,34 @@ import ast
 import collections.abc
 import datetime
 import itertools
+import os
 import pathlib
 import re
+import shutil
+import subprocess
 import tempfile
 import unittest
 from typing import NamedTuple
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 YAML_FILE_RE = re.compile(r"(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.ya?ml")
-YAML_LIBRARIES = frozenset({"yaml", "ruamel"})
-YAML_LOADERS = frozenset({
-    "safe_load",
-    "safe_load_all",
-    "load",
-    "compose",
-    "compose_all",
-    "parse",
-    "scan",
-})
 EXEMPT_DAYS = {"B": 3, "C": 10, "D": 120}
-RULE_NAME = "reader-oracle"
-MAX_TOOLS_LEVELS = 4
+RULE_NAME = "unique-yaml-reader"
+UNIQUE_YAML_CALLS = frozenset({"load_unique_yaml", "construct_strict_yaml"})
+UNIQUE_YAML_MODULES = frozenset({"unique_yaml", "tests.unique_yaml"})
 MAX_FILES = 500
-MAX_DIRS = 500
-MAX_DIR_ENTRIES = 2000
 MAX_SOURCE_BYTES = 1024 * 1024
 MAX_AST_NODES = 200_000
-
-
-class Oracle(NamedTuple):
-    """Registry row pairing a hand YAML reader module with its PyYAML oracle module."""
-
-    reader: str
-    oracle: str
+GIT_TIMEOUT_S = 30
+NAMES_FAULT = (
+    "names a YAML file but calls neither load_unique_yaml nor construct_strict_yaml from tests/unique_yaml.py "
+    "and has no exemption row"
+)
+IMPORT_FAULT = "imports tests/unique_yaml.py but calls neither load_unique_yaml nor construct_strict_yaml"
 
 
 class Exempt(NamedTuple):
-    """Time-bounded MEL exemption row for a hand YAML reader module without an oracle."""
+    """Time-bounded MEL exemption row for a module that names a YAML file without calling tests/unique_yaml.py."""
 
     reader: str
     rule: str
@@ -62,56 +60,117 @@ class Exempt(NamedTuple):
     entered: datetime.date
 
 
-RegistryRow = Oracle | Exempt
+class ModuleFacts(NamedTuple):
+    """What the AST of one module shows: a YAML file name, a tests/unique_yaml.py import, a counted call."""
 
-REGISTRY: tuple[RegistryRow, ...] = (
-    Oracle(
-        reader="tests/test_workflow_pins.py",
-        oracle="tests/test_pin_oracle.py",
+    names_yaml: bool
+    imports_unique: bool
+    calls_unique: bool
+
+
+def _exempt_d(reader: str, reason: str) -> Exempt:
+    """Return a category D row of this rule entered on 2026-12-09 (expires 2027-04-08)."""
+    return Exempt(reader=reader, rule=RULE_NAME, reason=reason, category="D", entered=datetime.date(2026, 12, 9))
+
+
+REGISTRY: tuple[Exempt, ...] = (
+    _exempt_d(
+        ".config/lefthook/scripts/checkpoint.py",
+        "names hosts.yml only to check that the gh CLI config file exists; parses no YAML",
     ),
-    Exempt(
-        reader="tests/test_pr_body_check.py",
-        rule=RULE_NAME,
-        reason="missing PyYAML oracle for pr_body_workflow_faults workflow reader",
-        category="C",
-        entered=datetime.date(2026, 12, 2),
+    _exempt_d(
+        "tests/test_actionlint_gate.py",
+        "parses workflow text through tests/test_required_triggers.py helpers, which call tests/unique_yaml.py; "
+        "no direct call",
     ),
-    Exempt(
-        reader="tests/test_required_triggers.py",
-        rule=RULE_NAME,
-        reason="oracle tests/test_group_oracle.py in open pull request 42",
-        category="C",
-        entered=datetime.date(2026, 12, 2),
+    _exempt_d(
+        "tests/test_checkout_scope.py",
+        "names workflow paths as changed-path fixtures for tools/checkout_scope; parses no YAML",
     ),
-    Exempt(
-        reader="tests/test_secret_scope.py",
-        rule=RULE_NAME,
-        reason="missing PyYAML oracle for secrets_workflow_faults workflow reader",
-        category="C",
-        entered=datetime.date(2026, 12, 2),
+    _exempt_d(
+        "tests/test_lane_brief_policy.py",
+        "parses lane-brief policy YAML with its own PyYAML unique-key loader; fold it into tests/unique_yaml.py "
+        "(issue 45)",
+    ),
+    _exempt_d(
+        "tests/test_pin_oracle.py",
+        "PyYAML oracle for tests/test_workflow_pins.py; uses plain yaml.safe_load_all on purpose so the oracle stays "
+        "independent of the reader it checks",
+    ),
+    _exempt_d(
+        "tests/test_pr_body_check.py",
+        "hand line reader of the pr-body workflow job condition and steps; move it to tests/unique_yaml.py (issue 45)",
+    ),
+    _exempt_d(
+        "tests/test_scope_owners.py",
+        "names lane-brief and other config paths as owner-scope fixtures; parses no YAML",
+    ),
+    _exempt_d(
+        "tests/test_secret_scope.py",
+        "hand line reader of the secrets workflow steps, triggers and concurrency; move it to tests/unique_yaml.py "
+        "(issue 45)",
+    ),
+    _exempt_d(
+        "tests/test_semgrep_scope.py",
+        "hand text reader of the semgrep workflow; move it to tests/unique_yaml.py (issue 45)",
+    ),
+    _exempt_d(
+        "tests/test_trivy_scope.py",
+        "hand text reader of the trivy workflow; move it to tests/unique_yaml.py (issue 45)",
+    ),
+    _exempt_d(
+        "tests/test_workflow_pins.py",
+        "hand pin reader; pull request 43 replaces it with a node walk through tests/unique_yaml.py",
+    ),
+    _exempt_d("tools/checkout_scope/tree.py", "names lefthook.yml only to match a changed path; parses no YAML"),
+    _exempt_d(
+        "tools/trivy_scan/scan.py",
+        "names fae-trivy-secret.yaml as the Trivy secret config file it writes and passes to Trivy; parses no YAML",
     ),
 )
 
 
+def git_environment() -> dict[str, str]:
+    """Return os.environ without GIT_* variables, so git reads the index of the -C directory and not a hook's."""
+    return {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+
+
+def tracked_python_files(root: pathlib.Path, run=subprocess.run) -> list[str]:
+    """Return the sorted paths git tracks under `root` that match the pathspec `*.py`.
+
+    Runs `git -C <root> ls-files -z --cached -- *.py` with a 30-second timeout and check=True, without inherited
+    GIT_* variables. git's `*.py` pathspec matches in every directory, hidden ones included; untracked and ignored
+    files are not listed. Raises ValueError above MAX_FILES paths, and git's CalledProcessError or TimeoutExpired."""
+    result = run(
+        ["git", "-C", str(root), "ls-files", "-z", "--cached", "--", "*.py"],
+        capture_output=True,
+        timeout=GIT_TIMEOUT_S,
+        check=True,
+        env=git_environment(),
+    )
+    names = [item.decode("utf-8") for item in result.stdout.split(b"\0") if item]
+    if len(names) > MAX_FILES:
+        raise ValueError(f"{root}: exceeds {MAX_FILES} tracked Python files")
+    return sorted(names)
+
+
 def _is_eligible_path(rel_path: str) -> bool:
-    """Return whether `rel_path` names a top-level `tests/*.py` or `tools/**/*.py` within 4 levels."""
+    """Return whether `rel_path` is a relative POSIX path of a `.py` file (leaf not exactly `.py`).
+
+    Refuses an empty path, a leading `/`, a backslash, `//`, and any empty, `.` or `..` part; any directory counts."""
     if not rel_path or rel_path.startswith("/") or "\\" in rel_path or "//" in rel_path:
         return False
     parts = pathlib.PurePosixPath(rel_path).parts
     if any(part in ("", ".", "..") for part in parts):
         return False
     leaf = parts[-1]
-    if not leaf.endswith(".py") or leaf == ".py":
-        return False
-    if parts[0] == "tests":
-        return len(parts) == 2
-    if parts[0] == "tools":
-        return 2 <= len(parts) <= MAX_TOOLS_LEVELS + 1
-    return False
+    return leaf.endswith(".py") and leaf != ".py"
 
 
 def _read_python_source(path: pathlib.Path, rel: str) -> str:
-    """Read UTF-8 Python source from regular file `path`, enforcing `MAX_SOURCE_BYTES`."""
+    """Read UTF-8 Python source from regular file `path`, enforcing `MAX_SOURCE_BYTES`.
+
+    Raises ValueError when the leaf is a symlink or not a regular file, or the file exceeds MAX_SOURCE_BYTES."""
     if path.is_symlink() or not path.is_file():
         raise ValueError(f"{rel}: not a regular file")
     with path.open("rb") as handle:
@@ -121,58 +180,17 @@ def _read_python_source(path: pathlib.Path, rel: str) -> str:
     return raw.decode("utf-8")
 
 
-def _sorted_entries(directory: pathlib.Path) -> list[pathlib.Path]:
-    """Return sorted directory entries up to `MAX_DIR_ENTRIES`, raising above the cap."""
-    entries = list(itertools.islice(directory.iterdir(), MAX_DIR_ENTRIES + 1))
-    if len(entries) > MAX_DIR_ENTRIES:
-        raise ValueError(f"{directory}: exceeds {MAX_DIR_ENTRIES} entries")
-    return sorted(entries, key=lambda item: item.name)
+def collect_sources(root: pathlib.Path, paths: collections.abc.Sequence[str]) -> dict[str, str]:
+    """Return the source text of each eligible path in `paths`, read from `root`, keyed by the path.
 
-
-def _record_source(root: pathlib.Path, entry: pathlib.Path, sources: dict[str, str]) -> None:
-    """Read `entry` into `sources` keyed by POSIX relative path, enforcing `MAX_FILES`."""
-    if len(sources) >= MAX_FILES:
-        raise ValueError(f"{root}: exceeds {MAX_FILES} Python files")
-    rel = entry.relative_to(root).as_posix()
-    sources[rel] = _read_python_source(entry, rel)
-
-
-def _collect_tools_sources(root: pathlib.Path, tools_dir: pathlib.Path, sources: dict[str, str]) -> None:
-    """Walk `tools_dir` iteratively up to `MAX_TOOLS_LEVELS` directory levels into `sources`."""
-    queue: list[tuple[pathlib.Path, int]] = [(tools_dir, 1)]
-    cursor = 0
-    for _ in range(MAX_DIRS):
-        if cursor >= len(queue):
-            return
-        current, level = queue[cursor]
-        cursor += 1
-        for entry in _sorted_entries(current):
-            if entry.name == "__pycache__" or (entry.name.startswith(".") and entry.is_dir()):
-                continue
-            if entry.is_dir() and not entry.is_symlink():
-                if level < MAX_TOOLS_LEVELS:
-                    if len(queue) >= MAX_DIRS:
-                        raise ValueError(f"{tools_dir}: exceeds {MAX_DIRS} directories")
-                    queue.append((entry, level + 1))
-            elif entry.name.endswith(".py") and entry.name != ".py":
-                _record_source(root, entry, sources)
-    if cursor < len(queue):
-        raise ValueError(f"{tools_dir}: exceeds {MAX_DIRS} directories")
-
-
-def collect_sources(root: pathlib.Path = ROOT) -> dict[str, str]:
-    """Collect Python source texts under top-level `tests/` and bounded `tools/` from `root`."""
+    Raises ValueError above MAX_FILES paths, and from _read_python_source for a symlink, a non-file or an oversize
+    file. Paths that fail _is_eligible_path are skipped."""
+    if len(paths) > MAX_FILES:
+        raise ValueError(f"paths count {len(paths)} exceeds {MAX_FILES}")
     sources: dict[str, str] = {}
-    tests_dir = root / "tests"
-    if tests_dir.is_dir() and not tests_dir.is_symlink():
-        for entry in _sorted_entries(tests_dir):
-            if entry.is_dir() and not entry.is_symlink():
-                continue
-            if entry.name.endswith(".py") and entry.name != ".py":
-                _record_source(root, entry, sources)
-    tools_dir = root / "tools"
-    if tools_dir.is_dir() and not tools_dir.is_symlink():
-        _collect_tools_sources(root, tools_dir, sources)
+    for rel in paths:
+        if _is_eligible_path(rel):
+            sources[rel] = _read_python_source(root / rel, rel)
     return sources
 
 
@@ -194,92 +212,62 @@ def _has_yaml_filename(nodes: list[ast.AST]) -> bool:
     )
 
 
-def _is_yaml_lib_name(module_name: str) -> bool:
-    """Return whether dotted `module_name` belongs to top-level `yaml` or `ruamel`."""
-    return module_name.partition(".")[0] in YAML_LIBRARIES
+def _unique_yaml_bindings(nodes: list[ast.AST]) -> tuple[set[str], set[str]]:
+    """Return (function names, module names) that the counted import forms of tests/unique_yaml.py bind.
 
-
-def _imports_yaml_library(nodes: list[ast.AST]) -> bool:
-    """Return whether `nodes` import `yaml` or `ruamel` via absolute `import` or `from ... import`."""
+    `from unique_yaml import f` and `from tests.unique_yaml import f` (absolute only) bind the asname or name of each
+    alias in UNIQUE_YAML_CALLS as a function; `import unique_yaml`, `import tests.unique_yaml` and
+    `from tests import unique_yaml` bind the asname, or else the dotted module name, as a module."""
+    functions: set[str] = set()
+    modules: set[str] = set()
     for node in nodes:
-        if isinstance(node, ast.Import):
-            if any(_is_yaml_lib_name(alias.name) for alias in node.names):
-                return True
-        elif isinstance(node, ast.ImportFrom):
-            if node.level == 0 and node.module is not None and _is_yaml_lib_name(node.module):
-                return True
-    return False
+        if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module in UNIQUE_YAML_MODULES:
+            functions.update(alias.asname or alias.name for alias in node.names if alias.name in UNIQUE_YAML_CALLS)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == "tests":
+            modules.update(alias.asname or alias.name for alias in node.names if alias.name == "unique_yaml")
+        elif isinstance(node, ast.Import):
+            modules.update(alias.asname or alias.name for alias in node.names if alias.name in UNIQUE_YAML_MODULES)
+    return functions, modules
 
 
-def is_yaml_reader(source: str, path: str = "<memory>") -> bool:
-    """Return whether Python `source` names a YAML file constant without importing a YAML library."""
-    nodes = _ast_nodes(ast.parse(source, filename=path), path)
-    return _has_yaml_filename(nodes) and not _imports_yaml_library(nodes)
-
-
-def _imports_yaml_module(nodes: list[ast.AST]) -> bool:
-    """Return whether `nodes` bind `yaml` via `import yaml` (or `import yaml.<submodule>`)."""
+def _imports_unique_yaml(nodes: list[ast.AST]) -> bool:
+    """Return whether `nodes` hold any counted import form of tests/unique_yaml.py, whatever name it imports."""
     for node in nodes:
-        if not isinstance(node, ast.Import):
-            continue
-        for alias in node.names:
-            if alias.name == "yaml" and alias.asname in (None, "yaml"):
+        if isinstance(node, ast.ImportFrom) and node.level == 0:
+            if node.module in UNIQUE_YAML_MODULES:
                 return True
-            if alias.name.startswith("yaml.") and alias.asname is None:
+            if node.module == "tests" and any(alias.name == "unique_yaml" for alias in node.names):
                 return True
-    return False
-
-
-def _calls_yaml_loader(nodes: list[ast.AST]) -> bool:
-    """Return whether `nodes` contain an attribute call `yaml.<loader>(...)` from `YAML_LOADERS`."""
-    for node in nodes:
-        if not isinstance(node, ast.Call):
-            continue
-        func = node.func
-        if (
-            isinstance(func, ast.Attribute)
-            and isinstance(func.value, ast.Name)
-            and func.value.id == "yaml"
-            and func.attr in YAML_LOADERS
-        ):
+        elif isinstance(node, ast.Import) and any(alias.name in UNIQUE_YAML_MODULES for alias in node.names):
             return True
     return False
 
 
-def _imports_reader(nodes: list[ast.AST], reader_path: str) -> bool:
-    """Return whether `nodes` import the `tests/<stem>.py` reader module in one of the 5 allowed forms."""
-    pure = pathlib.PurePosixPath(reader_path)
-    if pure.parent != pathlib.PurePosixPath("tests"):
-        return False
-    stem = pure.stem
-    qualified = f"tests.{stem}"
+def _is_module_ref(value: ast.expr, modules: set[str]) -> bool:
+    """Return whether `value` is a bound module name, or `tests.unique_yaml` when that dotted import is bound."""
+    if isinstance(value, ast.Name):
+        return value.id in modules
+    return (
+        "tests.unique_yaml" in modules
+        and isinstance(value, ast.Attribute)
+        and value.attr == "unique_yaml"
+        and isinstance(value.value, ast.Name)
+        and value.value.id == "tests"
+    )
+
+
+def _calls_unique_yaml(nodes: list[ast.AST], functions: set[str], modules: set[str]) -> bool:
+    """Return whether `nodes` hold a call of a bound function name or of a UNIQUE_YAML_CALLS attribute of a bound
+    module; a reference without a call or a call on any other object does not count."""
     for node in nodes:
-        if isinstance(node, ast.Import):
-            if any(alias.name in (stem, qualified) for alias in node.names):
-                return True
-        elif isinstance(node, ast.ImportFrom) and node.level == 0:
-            if node.module == "tests" and any(alias.name == stem for alias in node.names):
-                return True
-            if node.module in (stem, qualified) and bool(node.names):
-                return True
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Name) and func.id in functions:
+            return True
+        if isinstance(func, ast.Attribute) and func.attr in UNIQUE_YAML_CALLS and _is_module_ref(func.value, modules):
+            return True
     return False
-
-
-def _oracle_faults(row: Oracle, parsed: dict[str, list[ast.AST]], sources: dict[str, str]) -> list[str]:
-    """Return faults for one `Oracle` row against `sources` and pre-parsed AST node lists."""
-    if row.oracle not in sources or not _is_eligible_path(row.oracle):
-        return [f"{row.reader}: oracle {row.oracle} does not exist"]
-    if row.oracle not in parsed:
-        return []
-    oracle_nodes = parsed[row.oracle]
-    faults: list[str] = []
-    if not _imports_yaml_module(oracle_nodes):
-        faults.append(f"{row.reader}: oracle {row.oracle} does not import yaml")
-    if not _calls_yaml_loader(oracle_nodes):
-        faults.append(f"{row.reader}: oracle {row.oracle} calls no PyYAML loader on yaml")
-    if not _imports_reader(oracle_nodes, row.reader):
-        faults.append(f"{row.reader}: oracle {row.oracle} does not import {row.reader}")
-    return faults
 
 
 def _exempt_faults(row: Exempt, today: datetime.date) -> list[str]:
@@ -303,12 +291,14 @@ def _exempt_faults(row: Exempt, today: datetime.date) -> list[str]:
     return faults
 
 
-def _parse_sources(sources: dict[str, str]) -> tuple[dict[str, list[ast.AST]], set[str], list[str]]:
-    """Parse eligible `sources` entries into AST node lists and identify hand YAML readers."""
+def _parse_sources(sources: dict[str, str]) -> tuple[dict[str, ModuleFacts], list[str]]:
+    """Parse each eligible entry of `sources` in sorted path order into ModuleFacts.
+
+    Raises ValueError above MAX_FILES sources or MAX_AST_NODES nodes; a SyntaxError becomes a fault and leaves the
+    path out of the returned facts."""
     if len(sources) > MAX_FILES:
         raise ValueError(f"sources count {len(sources)} exceeds {MAX_FILES}")
-    parsed: dict[str, list[ast.AST]] = {}
-    readers: set[str] = set()
+    facts: dict[str, ModuleFacts] = {}
     faults: list[str] = []
     for path, source in sorted(sources.items()):
         if not _is_eligible_path(path):
@@ -319,68 +309,86 @@ def _parse_sources(sources: dict[str, str]) -> tuple[dict[str, list[ast.AST]], s
             faults.append(f"{path}: invalid Python syntax ({exc.msg})")
             continue
         nodes = _ast_nodes(tree, path)
-        parsed[path] = nodes
-        if _has_yaml_filename(nodes) and not _imports_yaml_library(nodes):
-            readers.add(path)
-    return parsed, readers, faults
+        functions, modules = _unique_yaml_bindings(nodes)
+        facts[path] = ModuleFacts(
+            names_yaml=_has_yaml_filename(nodes),
+            imports_unique=_imports_unique_yaml(nodes),
+            calls_unique=_calls_unique_yaml(nodes, functions, modules),
+        )
+    return facts, faults
 
 
 def _row_faults(
     row: object,
     index: int,
-    readers: set[str],
-    parsed: dict[str, list[ast.AST]],
-    sources: dict[str, str],
+    facts: dict[str, ModuleFacts],
     seen: set[str],
     today: datetime.date,
 ) -> list[str]:
-    """Validate one `registry[index]` entry against `readers`, `parsed` and `today`."""
-    if not isinstance(row, (Oracle, Exempt)):
-        return [f"registry[{index}]: expected Oracle or Exempt, got {type(row).__name__}"]
+    """Validate `registry[index]`: an Exempt, not a duplicate, a parsed module that names a YAML file without a
+    counted call, then the row's own fields; adds the reader of every Exempt that is not a duplicate to `seen`."""
+    if not isinstance(row, Exempt):
+        return [f"registry[{index}]: expected Exempt, got {type(row).__name__}"]
     if row.reader in seen:
         return [f"{row.reader}: duplicate registry row"]
     seen.add(row.reader)
-    if row.reader not in readers:
-        why = "does not exist" if row.reader not in sources else "is not a hand YAML reader"
-        return [f"{row.reader}: stale registry row ({why})"]
-    if isinstance(row, Oracle):
-        return _oracle_faults(row, parsed, sources)
+    fact = facts.get(row.reader)
+    if fact is None:
+        return [f"{row.reader}: stale registry row (does not exist)"]
+    if fact.calls_unique:
+        return [f"{row.reader}: stale registry row (calls tests/unique_yaml.py)"]
+    if not fact.names_yaml:
+        return [f"{row.reader}: stale registry row (names no YAML file)"]
     return _exempt_faults(row, today)
 
 
 def registry_faults(
     sources: dict[str, str],
-    registry: collections.abc.Sequence[RegistryRow],
+    registry: collections.abc.Sequence[Exempt],
     today: datetime.date,
 ) -> list[str]:
-    """Return sorted fault messages for `sources` and `registry` evaluated on `today`."""
+    """Return the sorted faults of `sources` against `registry` on `today`.
+
+    Row faults come from _row_faults. A module that imports tests/unique_yaml.py without a counted call gets
+    IMPORT_FAULT; a module that names a YAML file without a counted call and without a row gets NAMES_FAULT.
+    Raises TypeError when `today` is not a datetime.date and ValueError above MAX_FILES rows."""
     if not isinstance(today, datetime.date) or isinstance(today, datetime.datetime):
         raise TypeError("today must be a datetime.date")
     if len(registry) > MAX_FILES:
         raise ValueError(f"registry count {len(registry)} exceeds {MAX_FILES}")
-    parsed, readers, faults = _parse_sources(sources)
+    facts, faults = _parse_sources(sources)
     seen: set[str] = set()
     for index, row in enumerate(registry):
-        faults.extend(_row_faults(row, index, readers, parsed, sources, seen, today))
-    for path in sorted(readers - seen):
-        faults.append(f"{path}: hand YAML reader without oracle or exemption")
+        faults.extend(_row_faults(row, index, facts, seen, today))
+    for path, fact in sorted(facts.items()):
+        if fact.imports_unique and not fact.calls_unique:
+            faults.append(f"{path}: {IMPORT_FAULT}")
+        if fact.names_yaml and not fact.calls_unique and path not in seen:
+            faults.append(f"{path}: {NAMES_FAULT}")
     return sorted(faults)
 
 
 TODAY = datetime.date(2026, 12, 2)
 SAMPLE_READER = "tests/test_sample_reader.py"
-SAMPLE_ORACLE = "tests/test_sample_oracle.py"
+WORKFLOW_LINE = 'WORKFLOW = ".github/workflows/x.yml"\n'
 UNREGISTERED_READER_SRC = (
-    "# hand regex reader without import yaml\n"
+    "# hand regex reader without tests/unique_yaml.py\n"
     "import re\n"
     'WORKFLOW = ".github/workflows/x.yml"\n'
     'USES = re.compile(r"^\\s*uses:\\s*(.+)$")\n'
 )
-VALID_ORACLE_SRC = (
-    "import yaml\n"
-    "import test_sample_reader\n"
-    'yaml.safe_load("on: push\\n")\n'
+CALL_FORMS = (
+    "from unique_yaml import load_unique_yaml\nload_unique_yaml(TEXT)\n",
+    "from tests.unique_yaml import construct_strict_yaml as strict\nstrict(SRC)\n",
+    "import unique_yaml\nunique_yaml.load_unique_yaml(TEXT)\n",
+    "import unique_yaml as uy\nuy.construct_strict_yaml(SRC)\n",
+    "import tests.unique_yaml\ntests.unique_yaml.load_unique_yaml(TEXT)\n",
+    "from tests import unique_yaml\nunique_yaml.load_unique_yaml(TEXT)\n",
+    "try:\n    from unique_yaml import load_unique_yaml\n"
+    "except ModuleNotFoundError:\n    from tests.unique_yaml import load_unique_yaml\n"
+    "load_unique_yaml(TEXT)\n",
 )
+IMPORT_ONLY_SRC = "from unique_yaml import load_unique_yaml\n"
 
 
 def _yml_name(stem: str, suffix: str) -> str:
@@ -388,217 +396,153 @@ def _yml_name(stem: str, suffix: str) -> str:
     return f"{stem}{suffix}"
 
 
-class ReaderOracleTests(unittest.TestCase):
-    """Positive, negative and boundary tests for hand-written YAML reader oracle enforcement."""
+def _sample_faults(*kinds: str) -> list[str]:
+    """Return the sorted SAMPLE_READER faults named by `kinds` ("import" or "names")."""
+    texts = {"import": IMPORT_FAULT, "names": NAMES_FAULT}
+    return sorted(f"{SAMPLE_READER}: {texts[kind]}" for kind in kinds)
 
-    def test_repository_readers_match_registry(self) -> None:
-        """Replay real repository sources against REGISTRY today (green: zero faults, self excluded)."""
-        sources = collect_sources(ROOT)
-        self.assertIn("tests/test_reader_oracles.py", sources)
-        self.assertFalse(is_yaml_reader(sources["tests/test_reader_oracles.py"], "tests/test_reader_oracles.py"))
-        self.assertTrue(REGISTRY)
+
+def _row(category: str = "C", entered: datetime.date = TODAY, **overrides: str) -> Exempt:
+    """Return an Exempt row for SAMPLE_READER with `category` and `entered`, fields overridden by `overrides`."""
+    fields = {"reader": SAMPLE_READER, "rule": RULE_NAME, "reason": "pending move", **overrides}
+    return Exempt(category=category, entered=entered, **fields)
+
+
+class YamlReaderRuleTests(unittest.TestCase):
+    """Positive, negative and boundary tests of the unique-yaml-reader rule."""
+
+    def test_repository_modules_match_registry(self) -> None:
+        """Replay every tracked Python module against REGISTRY today (green: zero faults; hidden directories and
+        this module are read, and this module names no YAML file)."""
+        sources = collect_sources(ROOT, tracked_python_files(ROOT))
+        self_path = "tests/test_yaml_reader_rule.py"
+        self.assertIn(self_path, sources)
+        self.assertIn(".config/lefthook/scripts/checkpoint.py", sources)
+        facts, faults = _parse_sources({self_path: sources[self_path]})
+        self.assertEqual(faults, [])
+        self.assertFalse(facts[self_path].names_yaml)
         self.assertEqual(registry_faults(sources, REGISTRY, datetime.date.today()), [])
 
+    def test_unique_yaml_call_forms_pass(self) -> None:
+        """Replay each counted import and call form next to a workflow file name, with no row (green)."""
+        for form in CALL_FORMS:  # bound: seven forms
+            with self.subTest(form=form):
+                self.assertEqual(registry_faults({SAMPLE_READER: WORKFLOW_LINE + form}, (), TODAY), [])
+
+    def test_exempt_on_expiry_day_passes(self) -> None:
+        """Replay a category C Exempt row on its exact 10-day expiry date (green: zero faults)."""
+        faults = registry_faults({SAMPLE_READER: UNREGISTERED_READER_SRC}, (_row(),), datetime.date(2026, 12, 12))
+        self.assertEqual(faults, [])
+
+    def test_bare_suffix_module_passes(self) -> None:
+        """Replay a module naming only the bare suffixes .yaml and .yml, no file name (green: zero faults)."""
+        source = 'TEXT_SUFFIXES = {".yaml", ".yml"}\n'
+        self.assertEqual(registry_faults({SAMPLE_READER: source}, (), TODAY), [])
+
+    def test_tracked_python_files_lists_hidden_and_deep_files(self) -> None:
+        """Replay git ls-files in a scratch repository: hidden, deep and top-level tracked .py files are listed,
+        a tracked .txt file and an untracked .py file are not (green)."""
+        git = shutil.which("git")
+        if git is None:
+            self.skipTest("git not on PATH")
+        env = dict(git_environment(), GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            subprocess.run([git, "-C", tmp, "init", "-q"], env=env, timeout=GIT_TIMEOUT_S, check=True)
+            tracked = (".config/hooks/a.py", "tests/t.py", "a/b/c/d/e/f.py", "notes.txt")
+            for rel in (*tracked, "untracked.py"):  # bound: five files
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text("X = 1\n", encoding="utf-8")
+            add = [git, "-C", tmp, "add", "--", *tracked]
+            subprocess.run(add, env=env, timeout=GIT_TIMEOUT_S, check=True)
+            self.assertEqual(tracked_python_files(root), [".config/hooks/a.py", "a/b/c/d/e/f.py", "tests/t.py"])
+
     def test_unregistered_reader_is_refused(self) -> None:
-        """Replay an unregistered regex reader over .github/workflows/x.yml (red: one unregistered fault)."""
+        """Replay a regex reader over .github/workflows/x.yml with no row (red: the names fault)."""
         faults = registry_faults({SAMPLE_READER: UNREGISTERED_READER_SRC}, (), TODAY)
-        self.assertEqual(faults, [f"{SAMPLE_READER}: hand YAML reader without oracle or exemption"])
+        self.assertEqual(faults, _sample_faults("names"))
 
-    def test_oracle_without_yaml_import_is_refused(self) -> None:
-        """Replay a registered Oracle whose source lacks AST import yaml despite comments (red: missing-yaml fault)."""
-        oracle_src = (
-            "# forgets import yaml in code\n"
-            "import test_sample_reader\n"
-            'yaml.safe_load("on: push\\n")\n'
+    def test_yaml_and_ruamel_readers_are_refused(self) -> None:
+        """Replay a PyYAML reader and a ruamel.yaml reader of a workflow file, which the old oracle rule passed
+        (red: the names fault each)."""
+        readers = (
+            WORKFLOW_LINE + "import yaml\nyaml.safe_load(TEXT)\n",
+            WORKFLOW_LINE + "from ruamel.yaml import YAML\n",
         )
-        row = Oracle(reader=SAMPLE_READER, oracle=SAMPLE_ORACLE)
-        sources = {SAMPLE_READER: UNREGISTERED_READER_SRC, SAMPLE_ORACLE: oracle_src}
-        self.assertEqual(
-            registry_faults(sources, (row,), TODAY),
-            [f"{SAMPLE_READER}: oracle {SAMPLE_ORACLE} does not import yaml"],
-        )
-        comment_only = "# import yaml only in comment\nimport test_sample_reader\n"
-        self.assertEqual(
-            registry_faults({SAMPLE_READER: UNREGISTERED_READER_SRC, SAMPLE_ORACLE: comment_only}, (row,), TODAY),
-            [
-                f"{SAMPLE_READER}: oracle {SAMPLE_ORACLE} calls no PyYAML loader on yaml",
-                f"{SAMPLE_READER}: oracle {SAMPLE_ORACLE} does not import yaml",
-            ],
-        )
+        for source in readers:  # bound: two readers
+            with self.subTest(source=source):
+                self.assertEqual(registry_faults({SAMPLE_READER: source}, (), TODAY), _sample_faults("names"))
 
-    def test_oracle_without_reader_import_is_refused(self) -> None:
-        """Replay a registered Oracle that imports yaml and loads YAML without importing its reader (red: one fault)."""
-        oracle_src = 'import yaml\nyaml.safe_load("on: push\\n")\n'
-        sources = {SAMPLE_READER: UNREGISTERED_READER_SRC, SAMPLE_ORACLE: oracle_src}
-        row = Oracle(reader=SAMPLE_READER, oracle=SAMPLE_ORACLE)
-        faults = registry_faults(sources, (row,), TODAY)
-        self.assertEqual(faults, [f"{SAMPLE_READER}: oracle {SAMPLE_ORACLE} does not import {SAMPLE_READER}"])
-
-    def test_oracle_calling_only_yaml_dump_is_refused(self) -> None:
-        """Replay a registered Oracle whose only yaml call is yaml.dump or non-call access (red: one fault each)."""
-        bad_oracles = (
-            "import yaml\nimport test_sample_reader\nyaml.dump({'on': 'push'})\n",
-            "import yaml\nimport test_sample_reader\nloader = yaml.safe_load\n",
-            'import yaml\nimport test_sample_reader\nother.safe_load("on: push\\n")\n',
+    def test_import_without_call_is_refused(self) -> None:
+        """Replay an import of tests/unique_yaml.py without a counted call: with a workflow name (red: both faults),
+        without one (red: import fault), with a bare reference (red: both faults), with a row (red: import fault)."""
+        with_name = WORKFLOW_LINE + IMPORT_ONLY_SRC
+        cases = (
+            ({SAMPLE_READER: with_name}, (), _sample_faults("import", "names")),
+            ({SAMPLE_READER: IMPORT_ONLY_SRC}, (), _sample_faults("import")),
+            ({SAMPLE_READER: with_name + "loader = load_unique_yaml\n"}, (), _sample_faults("import", "names")),
+            ({SAMPLE_READER: with_name}, (_row(),), _sample_faults("import")),
         )
-        row = Oracle(reader=SAMPLE_READER, oracle=SAMPLE_ORACLE)
-        expected = [f"{SAMPLE_READER}: oracle {SAMPLE_ORACLE} calls no PyYAML loader on yaml"]
-        for oracle_src in bad_oracles:
-            with self.subTest(oracle_src=oracle_src):
-                sources = {SAMPLE_READER: UNREGISTERED_READER_SRC, SAMPLE_ORACLE: oracle_src}
-                self.assertEqual(registry_faults(sources, (row,), TODAY), expected)
+        for sources, registry, expected in cases:  # bound: four cases
+            with self.subTest(source=sources[SAMPLE_READER], rows=len(registry)):
+                self.assertEqual(registry_faults(sources, registry, TODAY), expected)
 
-    def test_missing_oracle_module_is_refused(self) -> None:
-        """Replay a registered Oracle whose oracle module does not exist in sources (red: one fault)."""
-        row = Oracle(reader=SAMPLE_READER, oracle=SAMPLE_ORACLE)
-        faults = registry_faults({SAMPLE_READER: UNREGISTERED_READER_SRC}, (row,), TODAY)
-        self.assertEqual(faults, [f"{SAMPLE_READER}: oracle {SAMPLE_ORACLE} does not exist"])
+    def test_lookalike_calls_do_not_count(self) -> None:
+        """Replay a same-named local function, a call on another module, and an import of another name from
+        tests/unique_yaml.py without a call (red: names fault, names fault, both faults)."""
+        cases = (
+            ("def load_unique_yaml(text):\n    return text\nload_unique_yaml(TEXT)\n", ("names",)),
+            ("import other\nother.load_unique_yaml(TEXT)\n", ("names",)),
+            ("from unique_yaml import YamlSource\n", ("import", "names")),
+        )
+        for body, kinds in cases:  # bound: three cases
+            with self.subTest(body=body):
+                faults = registry_faults({SAMPLE_READER: WORKFLOW_LINE + body}, (), TODAY)
+                self.assertEqual(faults, _sample_faults(*kinds))
 
     def test_expired_exempt_row_is_refused(self) -> None:
         """Replay a category C Exempt row one day past its 10-day expiry (red: one expired fault)."""
-        row = Exempt(reader=SAMPLE_READER, rule=RULE_NAME, reason="pending oracle", category="C", entered=TODAY)
-        faults = registry_faults({SAMPLE_READER: UNREGISTERED_READER_SRC}, (row,), datetime.date(2026, 12, 13))
+        faults = registry_faults({SAMPLE_READER: UNREGISTERED_READER_SRC}, (_row(),), datetime.date(2026, 12, 13))
         self.assertEqual(faults, [f"{SAMPLE_READER}: exempt row expired on 2026-12-12 (today is 2026-12-13)"])
 
     def test_duplicate_and_stale_rows_are_refused(self) -> None:
-        """Replay duplicate reader rows and stale missing or non-reader rows (red: one fault per case)."""
-        row = Exempt(reader=SAMPLE_READER, rule=RULE_NAME, reason="pending oracle", category="C", entered=TODAY)
-        dup_faults = registry_faults({SAMPLE_READER: UNREGISTERED_READER_SRC}, (row, row), TODAY)
-        self.assertEqual(dup_faults, [f"{SAMPLE_READER}: duplicate registry row"])
-
-        missing_faults = registry_faults({}, (row,), TODAY)
-        self.assertEqual(missing_faults, [f"{SAMPLE_READER}: stale registry row (does not exist)"])
-
-        non_reader_faults = registry_faults({SAMPLE_READER: "VALUE = 1\n"}, (row,), TODAY)
-        self.assertEqual(non_reader_faults, [f"{SAMPLE_READER}: stale registry row (is not a hand YAML reader)"])
+        """Replay a duplicate row and rows for a missing module, a module naming no YAML file and a module calling
+        tests/unique_yaml.py (red: one fault each)."""
+        row = _row()
+        cases = (
+            ({SAMPLE_READER: UNREGISTERED_READER_SRC}, (row, row), "duplicate registry row"),
+            ({}, (row,), "stale registry row (does not exist)"),
+            ({SAMPLE_READER: "X = 1\n"}, (row,), "stale registry row (names no YAML file)"),
+            ({SAMPLE_READER: WORKFLOW_LINE + CALL_FORMS[0]}, (row,), "stale registry row (calls tests/unique_yaml.py)"),
+        )
+        for sources, registry, fault in cases:  # bound: four cases
+            with self.subTest(fault=fault):
+                self.assertEqual(registry_faults(sources, registry, TODAY), [f"{SAMPLE_READER}: {fault}"])
 
     def test_exempt_category_a_empty_reason_bad_rule_and_future_date_are_refused(self) -> None:
         """Replay Exempt rows with category A, empty reason, bad rule or future entered date (red: one fault each)."""
         sources = {SAMPLE_READER: UNREGISTERED_READER_SRC}
         cases = (
-            (
-                Exempt(reader=SAMPLE_READER, rule=RULE_NAME, reason="stated", category="A", entered=TODAY),
-                f"{SAMPLE_READER}: unsupported exempt category 'A'",
-            ),
-            (
-                Exempt(reader=SAMPLE_READER, rule=RULE_NAME, reason="", category="C", entered=TODAY),
-                f"{SAMPLE_READER}: exempt reason is empty",
-            ),
-            (
-                Exempt(reader=SAMPLE_READER, rule=RULE_NAME, reason="   ", category="C", entered=TODAY),
-                f"{SAMPLE_READER}: exempt reason is empty",
-            ),
-            (
-                Exempt(reader=SAMPLE_READER, rule="other", reason="pending", category="C", entered=TODAY),
-                f"{SAMPLE_READER}: exempt rule must be 'reader-oracle', got 'other'",
-            ),
-            (
-                Exempt(
-                    reader=SAMPLE_READER,
-                    rule=RULE_NAME,
-                    reason="pending",
-                    category="C",
-                    entered=datetime.date(2026, 12, 3),
-                ),
-                f"{SAMPLE_READER}: exempt entered 2026-12-03 is after today 2026-12-02",
-            ),
+            (_row(category="A"), "unsupported exempt category 'A'"),
+            (_row(reason=""), "exempt reason is empty"),
+            (_row(reason="   "), "exempt reason is empty"),
+            (_row(rule="other"), f"exempt rule must be {RULE_NAME!r}, got 'other'"),
+            (_row(entered=datetime.date(2026, 12, 3)), "exempt entered 2026-12-03 is after today 2026-12-02"),
         )
-        for row, expected in cases:
+        for row, fault in cases:  # bound: five cases
             with self.subTest(row=row):
-                self.assertEqual(registry_faults(sources, (row,), TODAY), [expected])
+                self.assertEqual(registry_faults(sources, (row,), TODAY), [f"{SAMPLE_READER}: {fault}"])
 
-    def test_registered_reader_with_valid_oracle_passes(self) -> None:
-        """Replay the planted reader with valid PyYAML loaders and all 5 reader import shapes (green: zero faults)."""
-        row = Oracle(reader=SAMPLE_READER, oracle=SAMPLE_ORACLE)
-        sources = {SAMPLE_READER: UNREGISTERED_READER_SRC, SAMPLE_ORACLE: VALID_ORACLE_SRC}
-        self.assertEqual(registry_faults(sources, (row,), TODAY), [])
-
-        for loader in sorted(YAML_LOADERS):
-            with self.subTest(loader=loader):
-                oracle_src = f'import yaml\nimport test_sample_reader\nyaml.{loader}("on: push\\n")\n'
-                pair = {SAMPLE_READER: UNREGISTERED_READER_SRC, SAMPLE_ORACLE: oracle_src}
-                self.assertEqual(registry_faults(pair, (row,), TODAY), [])
-
-        reader_imports = (
-            "import test_sample_reader",
-            "import tests.test_sample_reader",
-            "from tests import test_sample_reader",
-            "from tests.test_sample_reader import WORKFLOW",
-            "from test_sample_reader import WORKFLOW",
-        )
-        for imp in reader_imports:
-            with self.subTest(reader_import=imp):
-                oracle_src = f'import yaml\n{imp}\nyaml.safe_load("on: push\\n")\n'
-                pair = {SAMPLE_READER: UNREGISTERED_READER_SRC, SAMPLE_ORACLE: oracle_src}
-                self.assertEqual(registry_faults(pair, (row,), TODAY), [])
-
-    def test_oracle_try_except_from_tests_import_passes(self) -> None:
-        """Replay from tests import <stem> inside try/except ModuleNotFoundError as in test_pin_oracle (green)."""
-        oracle_try = (
-            "import yaml\n"
-            "try:\n"
-            "    from tests import test_sample_reader\n"
-            "except ModuleNotFoundError:\n"
-            "    test_sample_reader = None\n"
-            'yaml.safe_load_all("on: push\\n")\n'
-        )
-        oracle_fallback = (
-            "import yaml\n"
-            "try:\n"
-            "    import other_helper\n"
-            "except ModuleNotFoundError:\n"
-            "    from tests import test_sample_reader\n"
-            'yaml.safe_load_all("on: push\\n")\n'
-        )
-        row = Oracle(reader=SAMPLE_READER, oracle=SAMPLE_ORACLE)
-        for oracle_src in (oracle_try, oracle_fallback):
-            with self.subTest(oracle_src=oracle_src):
-                sources = {SAMPLE_READER: UNREGISTERED_READER_SRC, SAMPLE_ORACLE: oracle_src}
-                self.assertEqual(registry_faults(sources, (row,), TODAY), [])
-
-    def test_exempt_on_expiry_day_passes(self) -> None:
-        """Replay a category C Exempt row on its exact 10-day expiry date (green: zero faults)."""
-        row = Exempt(reader=SAMPLE_READER, rule=RULE_NAME, reason="pending oracle", category="C", entered=TODAY)
-        self.assertEqual(
-            registry_faults({SAMPLE_READER: UNREGISTERED_READER_SRC}, (row,), datetime.date(2026, 12, 12)),
-            [],
-        )
-
-    def test_bare_suffix_and_yaml_importing_modules_pass_unregistered(self) -> None:
-        """Replay modules naming only bare .yml/.yaml suffixes or importing yaml/ruamel (green: zero faults)."""
-        bare_suffix_src = 'TEXT_SUFFIXES = {".yaml", ".yml"}\n'
-        self.assertEqual(registry_faults({SAMPLE_READER: bare_suffix_src}, (), TODAY), [])
-
-        yaml_imports = (
-            "import yaml",
-            "import yaml as y",
-            "from yaml import safe_load",
-            "import ruamel.yaml",
-            "from ruamel import yaml",
-            "from ruamel.yaml import YAML",
-        )
-        for imp in yaml_imports:
-            with self.subTest(yaml_import=imp):
-                src = f'{imp}\nWORKFLOW = ".github/workflows/x.yml"\n'
-                self.assertEqual(registry_faults({SAMPLE_READER: src}, (), TODAY), [])
-
-        rel_import_src = 'from . import yaml\nWORKFLOW = ".github/workflows/x.yml"\n'
-        self.assertEqual(
-            registry_faults({"tools/pkg/reader.py": rel_import_src}, (), TODAY),
-            ["tools/pkg/reader.py: hand YAML reader without oracle or exemption"],
-        )
+    def test_non_exempt_registry_entry_is_refused(self) -> None:
+        """Replay a registry entry that is a plain tuple, the shape of a removed Oracle row (red: one fault)."""
+        faults = registry_faults({}, (("tests/x.py", "oracle"),), TODAY)  # type: ignore[arg-type]
+        self.assertEqual(faults, ["registry[0]: expected Exempt, got tuple"])
 
     def test_exempt_category_boundaries(self) -> None:
         """Replay Exempt categories B (+3d), C (+10d) and D (+120d) at expiry and expiry + 1 day (boundary)."""
         sources = {SAMPLE_READER: UNREGISTERED_READER_SRC}
-        for category, days in sorted(EXEMPT_DAYS.items()):
-            row = Exempt(
-                reader=SAMPLE_READER,
-                rule=RULE_NAME,
-                reason="bounded exemption",
-                category=category,
-                entered=TODAY,
-            )
+        for category, days in sorted(EXEMPT_DAYS.items()):  # bound: three categories
+            row = _row(category=category)
             expiry = TODAY + datetime.timedelta(days=days)
             with self.subTest(category=category, phase="at_expiry"):
                 self.assertEqual(registry_faults(sources, (row,), expiry), [])
@@ -610,54 +554,52 @@ class ReaderOracleTests(unittest.TestCase):
                 )
 
     def test_yaml_filename_regex_boundaries(self) -> None:
-        """Replay YAML_FILE_RE on a.yml, .yml, dir/x.yaml, x.yml.bak and case-sensitive X-1.YML (boundary).
+        """Replay YAML_FILE_RE on a.yml, dir/x.yaml, .yml, x.yml.bak, X-1.YML and a.yml plus newline (boundary).
 
-        `X-1.YML` is not a reader name because `YAML_FILE_RE` matching is case-sensitive on `.yml`/`.yaml`.
-        """
+        `X-1.YML` is not a YAML file name because `YAML_FILE_RE` matching is case-sensitive on `.yml`/`.yaml`."""
         matched_names = (_yml_name("a", ".yml"), _yml_name("dir/x", ".yaml"))
         rejected_names = (".yml", "x.yml.bak", "X-1.YML", _yml_name("a", ".yml\n"))
-        for valid_name in matched_names:
-            with self.subTest(valid_name=valid_name):
-                self.assertIsNotNone(YAML_FILE_RE.fullmatch(valid_name))
-                self.assertTrue(is_yaml_reader(f"TARGET = {valid_name!r}\n"))
-        for invalid_name in rejected_names:
-            with self.subTest(invalid_name=invalid_name):
-                self.assertIsNone(YAML_FILE_RE.fullmatch(invalid_name))
-                self.assertFalse(is_yaml_reader(f"TARGET = {invalid_name!r}\n"))
+        for name in (*matched_names, *rejected_names):  # bound: six names
+            matched = name in matched_names
+            with self.subTest(name=name):
+                self.assertEqual(YAML_FILE_RE.fullmatch(name) is not None, matched)
+                faults = registry_faults({SAMPLE_READER: f"TARGET = {name!r}\n"}, (), TODAY)
+                self.assertEqual(faults, _sample_faults("names") if matched else [])
 
-    def test_collect_sources_depth_and_file_count_boundaries(self) -> None:
-        """Replay collect_sources across top-level tests/, 4-level tools/ depth and the 500-file cap (boundary)."""
+    def test_tracked_python_files_cap(self) -> None:
+        """Replay a fake git run listing MAX_FILES names (boundary: all returned) and MAX_FILES + 1 names (red:
+        ValueError); the run receives timeout=30 and check=True."""
+        calls: list[dict[str, object]] = []
+
+        def fake_run(count: int):
+            def run(args: list[str], **kwargs: object) -> object:
+                calls.append(kwargs)
+                stdout = b"\0".join(f"m{i}.py".encode() for i in range(count)) + b"\0"
+                return subprocess.CompletedProcess(args, 0, stdout=stdout)
+
+            return run
+
+        self.assertEqual(len(tracked_python_files(ROOT, run=fake_run(MAX_FILES))), MAX_FILES)
+        with self.assertRaises(ValueError):
+            tracked_python_files(ROOT, run=fake_run(MAX_FILES + 1))
+        for kwargs in calls:  # bound: two calls
+            self.assertEqual((kwargs["timeout"], kwargs["check"]), (30, True))
+
+    def test_collect_sources_refuses_symlink_and_oversize(self) -> None:
+        """Replay a symlinked module and a module of MAX_SOURCE_BYTES + 1 bytes (red: ValueError each), a module of
+        exactly MAX_SOURCE_BYTES bytes (boundary: read) and the ineligible path ../x.py (skipped)."""
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            (root / "tests" / "nested").mkdir(parents=True)
-            (root / "tests" / "top.py").write_text("X = 1\n", encoding="utf-8")
-            (root / "tests" / "nested" / "ignored.py").write_text("X = 2\n", encoding="utf-8")
-            (root / "tools" / "a" / "b" / "c" / "d").mkdir(parents=True)
-            (root / "tools" / "l1.py").write_text("X = 1\n", encoding="utf-8")
-            (root / "tools" / "a" / "l2.py").write_text("X = 2\n", encoding="utf-8")
-            (root / "tools" / "a" / "b" / "l3.py").write_text("X = 3\n", encoding="utf-8")
-            (root / "tools" / "a" / "b" / "c" / "l4.py").write_text("X = 4\n", encoding="utf-8")
-            (root / "tools" / "a" / "b" / "c" / "d" / "l5.py").write_text("X = 5\n", encoding="utf-8")
-            collected = collect_sources(root)
-            self.assertEqual(
-                sorted(collected),
-                [
-                    "tests/top.py",
-                    "tools/a/b/c/l4.py",
-                    "tools/a/b/l3.py",
-                    "tools/a/l2.py",
-                    "tools/l1.py",
-                ],
-            )
-        with tempfile.TemporaryDirectory() as cap_tmp:
-            cap_root = pathlib.Path(cap_tmp)
-            (cap_root / "tests").mkdir()
-            for index in range(MAX_FILES):
-                (cap_root / "tests" / f"m_{index:03d}.py").write_text("X = 1\n", encoding="utf-8")
-            self.assertEqual(len(collect_sources(cap_root)), MAX_FILES)
-            (cap_root / "tests" / "m_overflow.py").write_text("X = 1\n", encoding="utf-8")
-            with self.assertRaises(ValueError):
-                collect_sources(cap_root)
+            (root / "target.py").write_text("X = 1\n", encoding="utf-8")
+            (root / "link.py").symlink_to(root / "target.py")
+            (root / "big.py").write_bytes(b"#" + b" " * MAX_SOURCE_BYTES)
+            (root / "exact.py").write_bytes(b"#" + b" " * (MAX_SOURCE_BYTES - 1))
+            for rel in ("link.py", "big.py"):  # bound: two refused files
+                with self.subTest(rel=rel), self.assertRaises(ValueError):
+                    collect_sources(root, [rel])
+            sources = collect_sources(root, ["exact.py", "../x.py"])
+            self.assertEqual(list(sources), ["exact.py"])
+            self.assertEqual(len(sources["exact.py"]), MAX_SOURCE_BYTES)
 
 
 if __name__ == "__main__":
