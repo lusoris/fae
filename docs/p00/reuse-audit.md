@@ -29,7 +29,9 @@ decide that the in-game modules must be written in fae.
 - Receipts: [receipts/](receipts/), one JSON file per candidate, keys from
   [handoff/registries/reuse-receipt-template.json](../../handoff/registries/reuse-receipt-template.json).
 - Test: [tests/test_p00_receipts.py](../../tests/test_p00_receipts.py) checks
-  every receipt and checks that the tables below match the receipts.
+  every receipt and checks that this page is its template,
+  [reuse-audit.md.tmpl](reuse-audit.md.tmpl), rendered from the receipts, byte
+  for byte.
 
 ## Reproduce
 
@@ -52,13 +54,26 @@ The test reads only files in this repository. It checks:
   cluster, issue or row, and every row and open count against the published
   issue snapshot;
 - every snapshot row, cited or not: four fields, no repeated issue, the order
-  stated below, blank lines only where stated, and the issue totals stated
-  below;
-- that the decision table (full commit and licence included), the cluster
-  rows, the module coverage table and the comparison classes match the
-  receipts; that the count tables equal the audited screening breakdown label
-  by label; and that the comparison classes are exactly the items of
-  REUSE-FIRST;
+  stated below, and blank lines only where stated;
+- that this page equals [reuse-audit.md.tmpl](reuse-audit.md.tmpl) rendered
+  with `string.Template`, byte for byte. Any other difference, including line
+  endings and the final newline, fails and names the first differing line.
+  The page and the template are each read up to 100000 bytes and must be
+  UTF-8. The slots hold the repository, commit, modules, decision and licence
+  of each decision row, the receipt counts by decision, the repositories in
+  the module coverage table and its uncovered list, the incumbent, cluster
+  name, count, open count and issue numbers of each cluster row, every count
+  in the screening tables, the counting sentences, the label and status of
+  each comparison class with the class counts that follow from the statuses,
+  and the issue total of each snapshot. Each slot is used once, the slots and the data are the same set,
+  and in each table row the slots sit in their own row and column order;
+- that the audited counts add up (verdicts to the organisation totals,
+  held-back receipts to fourteen minus the published ones); that the comparison
+  classes are exactly the items of REUSE-FIRST, each with a known status; that
+  the template states `Status: partial, not yet the reuse gate.` on a line of
+  its own while a class is not compared, and drops that line once every class
+  is compared; and that the existing user implementation is not compared while
+  the screening left repositories unknown;
 - that no receipt, snapshot or page holds a Steam account id (17 digits
   starting `7656119`), an email address, or a home folder path: one under
   `/home`, `/Users` or the root account's home, a Windows profile path (a
@@ -66,8 +81,11 @@ The test reads only files in this repository. It checks:
   USERPROFILE variable, or the Proton prefix user name. A home folder anywhere
   else, for example under `/export`, is not caught.
 
-Each check has a planted defect that must fail it. The Why and Pain point
-columns paraphrase receipt fields and are not compared.
+Each check has a planted defect that must fail it. All other page text is
+template prose and is not compared with the receipts: the Why and Pain point
+columns, the module notes, the licence decisions, the leads, the release
+cadence and the unresolved items. The SPDX header is template prose too, and
+`reuse lint` covers both files.
 
 The pinned commits can be read back from the forge, metadata only:
 
