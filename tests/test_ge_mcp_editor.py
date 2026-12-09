@@ -2953,6 +2953,16 @@ class NewScene(Fixture):
         self.assertEqual(commands, {"scene", "install", "start", "stop", "status"})
         self.assertEqual(set(editor.EDITOR_COMMAND_PREFIX), commands)
 
+    def test_scene_xml_is_built_never_parsed(self) -> None:
+        """editor.py touches only the ElementTree names that build the scene, so it parses no XML input."""
+        module = ast.parse(pathlib.Path(editor.__file__).read_text(encoding="utf-8"))
+        used = {
+            node.attr
+            for node in ast.walk(module)
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "ET"
+        }
+        self.assertEqual(used, {"Element", "SubElement", "indent", "tostring"})
+
     def test_symlink_at_the_scene_name_is_not_followed(self) -> None:
         """A dangling symlink at <name>.i3d is refused as existing; its target is never created."""
         self.folder.mkdir(parents=True)
