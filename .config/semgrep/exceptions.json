@@ -1,0 +1,34 @@
+[
+  {
+    "path": ".config/agent/hooks/block_evasion.py",
+    "rules": ["string-concat-in-list"],
+    "reason": "Praetor adoption generates this hook. Update the generator before regenerating the file.",
+    "category": "D",
+    "entered": "2026-12-03",
+    "expires": "2027-04-02"
+  },
+  {
+    "path": ".config/lefthook/scripts/common.py",
+    "rules": ["dangerous-subprocess-use-audit", "tempfile-without-flush"],
+    "reason": "Praetor adoption generates this helper. Update the generator before regenerating the file.",
+    "category": "D",
+    "entered": "2026-12-03",
+    "expires": "2027-04-02"
+  },
+  {
+    "path": "handoff/tools/build_index.py",
+    "rules": ["formatted-sql-query", "sqlalchemy-execute-raw-query"],
+    "reason": "The handoff manifest records this evidence file's exact bytes. Editing it breaks the manifest receipt.",
+    "category": "D",
+    "entered": "2026-12-03",
+    "expires": "2027-04-02"
+  },
+  {
+    "path": "handoff/tools/run_references.py",
+    "rules": ["dangerous-subprocess-use-audit"],
+    "reason": "The handoff manifest records this evidence file's exact bytes. Editing it breaks the manifest receipt.",
+    "category": "D",
+    "entered": "2026-12-03",
+    "expires": "2027-04-02"
+  }
+]
