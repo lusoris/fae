@@ -509,17 +509,20 @@ class TriggerOracleTest(unittest.TestCase):
         if yaml is None:
             raise AssertionError(MISSING_YAML)
 
-    def test_required_check_workflows_agree_with_yaml(self) -> None:
-        """Every workflow holding a required check of the ruleset has zero oracle disagreements."""
+    def test_every_workflow_agrees_with_yaml(self) -> None:
+        """Every workflow file has zero oracle disagreements, and at least one of them holds a required check.
+
+        `disagreements` reads each text under the name x.yml, so a reader exemption tied to a file name does not
+        apply: secrets.yml, which starts on pull_request_target only, is refused by the reader under that name and
+        so is not compared."""
         branches, contexts = ruleset_targets(json.loads(RULESET.read_text(encoding="utf-8")))
-        checked = 0
+        held = 0
         for path in workflow_files():
             text = path.read_text(encoding="utf-8")
-            if any(holds_check(text, context) for context in contexts):
-                checked += 1
-                with self.subTest(workflow=path.name):
-                    self.assertEqual(disagreements([text], branches), [])
-        self.assertGreater(checked, 0, "no required-check workflow found")
+            held += any(holds_check(text, context) for context in contexts)
+            with self.subTest(workflow=path.name):
+                self.assertEqual(disagreements([text], branches), [])
+        self.assertGreater(held, 0, "no required-check workflow found")
 
     def test_corpus_agrees_with_yaml_and_is_not_vacuous(self) -> None:
         """The YAML 1.2 core oracle accepts every text the reader accepts, with floors for both reader outcomes."""
