@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+#
+# Historical owner-map snapshot for PR 41 fixture replays (the map postdates base 631a881d0).
+.config/lane-brief.yaml lanes
+.config/scope-owners.txt scopes
+renovate.json renovate,deps
+.coderabbit.yaml review
+.github/pull_request_template.md pr-body

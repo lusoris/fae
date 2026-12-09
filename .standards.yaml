@@ -33,19 +33,19 @@ overrides:
     # Declared 2026-11-30: one maintainer account, no review bot with approval rights.
     # Restore independent review when a second reviewer exists.
     review_mode: single_maintainer
+    status_checks_app: github-actions
+    # Secret scan runs on pull_request_target only, and the engine derives required checks
+    # from pull_request workflows, so the repository declares this check itself.
+    status_contexts:
+      - Secret scan
 exceptions:
   - rule: HISS-11
     path: .github/workflows/release.yml
     reason: adoption found the release workflows short of the declared supply chain (SLSA Build Level 3 declared, Level 0 measured; enforce_cosign without a cosign signing step; require_sbom without an SBOM step); raise them as docs/guides/releasing.md in Praetor describes, then remove this entry
     expires: "2027-02-28"
     category: D
-  - rule: declared-linters
-    tool: semgrep
-    reason: adoption scaffolds no CI job for semgrep declared by profile "template-seed", facet "agent:sandboxed"; run it in a workflow, or remove this entry
-    expires: "2027-02-28"
-    category: D
-  - rule: declared-linters
-    tool: trivy
-    reason: adoption scaffolds no CI job for trivy declared by facet "security:high"; run it in a workflow, or remove this entry
-    expires: "2027-02-28"
-    category: D
+  - rule: HISS-18
+    path: .github/workflows/pr-body.yml
+    reason: the PR body check stays advisory by design (decision fae-decided-pr-body-check-advisory, 2026-12-02); its job-level draft condition keeps the governance engine from deriving it as a required status check, and a step-level draft stop failed the audit with ruleset drift; making the check required is a separate decision (ruleset edit applied to the forge); category A, interval 90 days, the HISS-18 expiry limit
+    expires: "2027-03-08"
+    category: A

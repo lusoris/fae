@@ -16,6 +16,7 @@ import tempfile
 import unittest
 import zipfile
 from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
 
 from tool_loader import load_tool
 
@@ -149,6 +150,46 @@ class CensusPositive(unittest.TestCase):
 
 class CensusNegative(unittest.TestCase):
     """The census refuses bad input and never leaks redacted data."""
+
+    def test_xml_readers_refuse_document_type_declarations(self) -> None:
+        """Both XML readers refuse declarations before expanding internal entities."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "fixture.xml"
+            path.write_text(
+                '\ufeff\ufeff<?xml version="1.0"?>\n<!-- <!DOCTYPE root> -->\n<?sample instruction?>\n'
+                '<!DOCTYPE root [<!ENTITY name "Fixture">]>'
+                '<root><function category="&name;"/><tag name="&name;"/></root>',
+                encoding="utf-8",
+            )
+            with mock.patch.object(census.ET, "fromstring", wraps=census.ET.fromstring) as parser:
+                with self.assertRaises(census.CensusError) as binding_error:
+                    census.script_binding(path)
+                with self.assertRaises(census.CensusError) as named_error:
+                    census.named_elements(path, "tag")
+                self.assertEqual(parser.call_count, 0)
+        self.assertEqual(str(binding_error.exception), "XML document type declarations are not supported")
+        self.assertEqual(str(named_error.exception), "XML document type declarations are not supported")
+
+    def test_xml_reader_refuses_utf16_autodetection(self) -> None:
+        """NUL characters cannot make ElementTree reinterpret census text as UTF-16."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "fixture.xml"
+            path.write_bytes('<root><tag name="sample"/></root>'.encode("utf-16le"))
+            with self.assertRaises(census.CensusError) as error:
+                census.named_elements(path, "tag")
+        self.assertEqual(str(error.exception), "XML input contains a NUL character")
+
+    def test_xml_readers_accept_declaration_text_in_a_comment(self) -> None:
+        """Non-declaration text in comments and CDATA preserves ordinary entity parsing."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "fixture.xml"
+            path.write_text(
+                '<!-- <!DOCTYPE root> --><root><![CDATA[<!DOCTYPE root>]]>'
+                '<function category="A&amp;B"/><tag name="A&amp;B"/></root>',
+                encoding="utf-8",
+            )
+            self.assertEqual(census.script_binding(path)["by_category"], {"A&B": 1})
+            self.assertEqual(census.named_elements(path, "tag"), ["A&B"])
 
     def test_output_holds_no_account_path_or_key(self) -> None:
         """Planted owner id, home path, licence key, DLC name and tmp path stay out."""

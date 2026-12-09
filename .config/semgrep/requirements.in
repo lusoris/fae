@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+#
+# Source of .config/semgrep/requirements.txt. Regenerate from the repository root:
+# uv pip compile --generate-hashes --universal --python-version=3.11 --exclude-newer=P3D --override=.config/semgrep/overrides.txt --output-file=.config/semgrep/requirements.txt .config/semgrep/requirements.in
+semgrep==1.188.0
