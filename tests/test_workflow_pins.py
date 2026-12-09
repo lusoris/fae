@@ -1274,6 +1274,18 @@ class WorkflowPinTest(unittest.TestCase):
         baseline, scaled = self._paired_thread_cpu_min(*samples)
         self.assertLessEqual(scaled, 6 * baseline, f"4x step-walk CPU ratio {scaled / baseline:.2f}")
 
+    def test_remote_step_walk_growth(self) -> None:
+        """Check uncached walk growth on composed pinned remote steps, whose version comments are read per step.
+
+        A walk that rescans the document for each step's comment grows with the square of the step count."""
+        samples = []
+        for count in (512, 2048):
+            text = f"- uses: actions/checkout@{PIN}  # v7.0.1\n" * count
+            root = yaml.compose(text, Loader=_PinLoader)
+            samples.append((partial(_walk_uses, text, root, "ok.yml"), ([], count)))
+        baseline, scaled = self._paired_thread_cpu_min(*samples)
+        self.assertLessEqual(scaled, 6 * baseline, f"4x remote step-walk CPU ratio {scaled / baseline:.2f}")
+
     def _rejected_step_walk_sample(
         self, count: int, checked: dict[yaml.MappingNode, tuple[list[tuple[yaml.Mark, str]], int]],
     ) -> _CpuSample:

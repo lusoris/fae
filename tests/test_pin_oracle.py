@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Compare the composed pin reader against a PyYAML construction oracle.
 
-When pin_faults reports no faults on the generated corpus, the safe_load_all
-oracle finds no unpinned or out-of-folder reference. Both readers accept
+When pin_faults reports no faults on the generated corpus, the SafeLoader
+oracle finds no unpinned or out-of-folder reference. The oracle bounds numeric
+text on its own and refuses scalars PyYAML cannot construct. Both readers accept
 ordinary workflows with uses text in scalar values or comments. The separate
 tests check source spelling, malformed YAML, and four weakened readers.
 """
@@ -36,6 +37,8 @@ MISSING_YAML = test_workflow_pins.MISSING_YAML
 MAX_NODES = 10_000
 MAX_TEXTS = 50_000
 MAX_REQ_LINES = 1_000
+MAX_NUMERIC_CHARS = 64
+NUMERIC_TAGS = frozenset(("tag:yaml.org,2002:int", "tag:yaml.org,2002:float"))
 PINNED_PYYAML = re.compile(r"^pyyaml==[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?(?:\.post[0-9]+)?\Z")
 SHA256_HASH = re.compile(r"^--hash=sha256:[0-9a-f]{64}\Z")
 PINNED_STEP = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
@@ -123,6 +126,39 @@ VALUES = (
 )
 
 
+if yaml is not None:
+
+    class _OracleLoader(yaml.SafeLoader):
+        """SafeLoader that bounds numeric text and reports constructor failures at the scalar's mark.
+
+        Written apart from the pin reader's loader, so the oracle stays independent of the code it checks."""
+
+        def construct_object(self, node: yaml.Node, deep: bool = False) -> object:
+            """Refuse numeric text over MAX_NUMERIC_CHARS; turn ValueError or OverflowError into a ConstructorError."""
+            if isinstance(node, yaml.ScalarNode) and node.tag in NUMERIC_TAGS and len(node.value) > MAX_NUMERIC_CHARS:
+                raise yaml.constructor.ConstructorError(
+                    None, None, f"numeric scalar exceeds {MAX_NUMERIC_CHARS} characters", node.start_mark,
+                )
+            try:
+                return super().construct_object(node, deep=deep)
+            except (ValueError, OverflowError) as exc:
+                raise yaml.constructor.ConstructorError(None, None, str(exc), node.start_mark) from exc
+
+
+def _load_documents(text: str) -> list[object]:
+    """Construct every document of `text` with `_OracleLoader`, at most `MAX_NODES + 1` of them."""
+    loader = _OracleLoader(text)
+    try:
+        documents: list[object] = []
+        for _ in range(MAX_NODES + 1):
+            if not loader.check_data():
+                break
+            documents.append(loader.get_data())
+        return documents
+    finally:
+        loader.dispose()
+
+
 def _visit_node(node: object, found: list[object]) -> list[object] | None:
     """Check collection size against `MAX_NODES`, record direct `"uses"` entries, and return child nodes."""
     if isinstance(node, dict):
@@ -140,13 +176,13 @@ def _visit_node(node: object, found: list[object]) -> list[object] | None:
 
 
 def yaml_uses(text: str) -> list[object] | None:
-    """Parse every document of `text` with `yaml.safe_load_all` and iteratively collect every mapping `"uses"` value.
+    """Parse every document of `text` with `_load_documents` and iteratively collect every mapping `"uses"` value.
 
     Returns `None` on `yaml.YAMLError`. Raises `ValueError` if a collection or total pushed nodes exceed `MAX_NODES`."""
     if yaml is None:
         raise AssertionError(MISSING_YAML)
     try:
-        documents = list(yaml.safe_load_all(text))
+        documents = _load_documents(text)
     except yaml.YAMLError:
         return None
     pushed = len(documents)
@@ -791,7 +827,7 @@ class PinOracleTest(unittest.TestCase):
                 yaml_uses("a: 1\nb: 2\nc: 3\nd: 4\n")
             with self.assertRaisesRegex(ValueError, r"^YAML node count exceeds 3\Z"):
                 yaml_uses("1\n---\n2\n---\n3\n---\n4\n")
-            with mock.patch.object(yaml, "safe_load_all", return_value=[oversized]):
+            with mock.patch(f"{__name__}._load_documents", return_value=[oversized]):
                 with self.assertRaisesRegex(ValueError, r"^YAML collection exceeds 3 items\Z"):
                     yaml_uses("ignored: true\n")
         with mock.patch.object(sys.modules[__name__], "MAX_NODES", 4):
@@ -801,6 +837,24 @@ class PinOracleTest(unittest.TestCase):
             self.assertEqual(_missing_yaml_outcome(PinOracleTest.setUpClass), MISSING_YAML)
             self.assertEqual(_missing_yaml_outcome(lambda: yaml_uses("on: push\n")), MISSING_YAML)
 
+
+    def test_oracle_bounds_numeric_text_and_reports_constructor_failures(self) -> None:
+        """Numeric text over 64 characters and a date PyYAML cannot construct are refused, not raised.
+
+        Boundary: 64 digits and a valid date construct. A refused scalar names its own source mark."""
+        self.assertEqual(yaml_uses("env: {BUILD_ID: " + "1" * MAX_NUMERIC_CHARS + "}\n"), [])
+        self.assertIsNone(yaml_uses("env: {BUILD_ID: " + "1" * (MAX_NUMERIC_CHARS + 1) + "}\n"))
+        self.assertIsNone(yaml_uses("env: {RATIO: 1." + "0" * MAX_NUMERIC_CHARS + "}\n"))
+        self.assertEqual(yaml_uses("env: {CUTOFF: 2026-02-28}\n"), [])
+        self.assertIsNone(yaml_uses("env: {CUTOFF: 2026-02-30}\n"))
+        self.assertEqual(oracle_faults("env: {CUTOFF: 2026-02-30}\n"), [])
+        with self.assertRaises(yaml.constructor.ConstructorError) as raised:
+            _load_documents("env:\n  CUTOFF: 2026-02-30\n")
+        self.assertEqual((raised.exception.problem_mark.line, raised.exception.problem_mark.column), (1, 10))
+        with self.assertRaises(yaml.constructor.ConstructorError) as raised:
+            _load_documents("env:\n  BUILD_ID: " + "1" * (MAX_NUMERIC_CHARS + 1) + "\n")
+        self.assertEqual((raised.exception.problem_mark.line, raised.exception.problem_mark.column), (1, 12))
+        self.assertIn(f"exceeds {MAX_NUMERIC_CHARS} characters", str(raised.exception))
     def test_requirements_test_pins_pyyaml_with_sha256_hashes(self) -> None:
         """`requirements-test.txt` holds one exact `pyyaml==<version>` pin with `sha256` hashes."""
         self.assertTrue(REQUIREMENTS_TEST.is_file(), "requirements-test.txt is missing")
