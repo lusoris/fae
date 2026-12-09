@@ -934,6 +934,7 @@ def _failure_detail(exc: BaseException) -> str:
 
 
 EDITOR_COMMAND_PREFIX = {
+    "scene": emit.Message.EDITOR_SCENE,
     "install": emit.Message.EDITOR_INSTALL,
     "start": emit.Message.EDITOR_START,
     "stop": emit.Message.EDITOR_STOP,

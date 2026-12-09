@@ -2935,8 +2935,23 @@ class NewScene(Fixture):
         (self.folder / "fae-audit.i3d").write_bytes(b"keep\n")
         rc, report = self.new_scene("fae-audit")
         self.assertEqual(rc, 1)
-        self.assertIn("already exists", report["error"])
+        self.assertEqual(report["error"], "editor.py scene: the scene fae-audit.i3d already exists; "
+                         "scene --new never replaces a file: FileExistsError (EEXIST)")
         self.assertEqual((self.folder / "fae-audit.i3d").read_bytes(), b"keep\n")
+
+    def test_every_command_has_an_error_prefix(self) -> None:
+        """Each subcommand parse_args adds has an EDITOR_COMMAND_PREFIX entry, so an OS-caused refusal names it."""
+        module = ast.parse(pathlib.Path(editor.__file__).read_text(encoding="utf-8"))
+        parse_args = next(
+            node for node in module.body if isinstance(node, ast.FunctionDef) and node.name == "parse_args"
+        )
+        commands = {
+            call.args[0].value
+            for call in ast.walk(parse_args)
+            if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr == "add_parser"
+        }
+        self.assertEqual(commands, {"scene", "install", "start", "stop", "status"})
+        self.assertEqual(set(editor.EDITOR_COMMAND_PREFIX), commands)
 
     def test_symlink_at_the_scene_name_is_not_followed(self) -> None:
         """A dangling symlink at <name>.i3d is refused as existing; its target is never created."""
