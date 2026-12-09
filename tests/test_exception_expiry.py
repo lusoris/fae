@@ -349,9 +349,9 @@ class RepositoryTests(unittest.TestCase):
             raise AssertionError(MISSING_YAML)
 
     def test_every_reader_reads_every_entry(self) -> None:
-        """Each reader returns as many entries as a plain text count of its file, so an emptied registry passes.
+        """Each reader returns one entry per item of its parsed registry, so an emptied registry passes.
 
-        A reader that skips the entries of a non-empty registry still fails.
+        A reader that skips the entries of a non-empty registry still fails, whatever the file's layout.
         """
         found = repository_dates()
         self.assertEqual(sorted(found), sorted((ANCHOR_SOURCE, *SEMGREP_SOURCES, GITLEAKS_SOURCE, STANDARDS_SOURCE)))
@@ -361,9 +361,9 @@ class RepositoryTests(unittest.TestCase):
         }
         expected = {
             ANCHOR_SOURCE: len(test_regex_anchor_lint.TRACKED_SCAN_EXCEPTIONS),
-            **{source: texts[source].count('"expires":') for source in SEMGREP_SOURCES},
-            GITLEAKS_SOURCE: len(re.findall(r"(?m)^\[\[allowlists\]\]", texts[GITLEAKS_SOURCE])),
-            STANDARDS_SOURCE: len(re.findall(r"(?m)^ +expires:", texts[STANDARDS_SOURCE])),
+            **{source: len(json.loads(texts[source])) for source in SEMGREP_SOURCES},
+            GITLEAKS_SOURCE: len(tomllib.loads(texts[GITLEAKS_SOURCE]).get("allowlists", [])),
+            STANDARDS_SOURCE: len(yaml.safe_load(texts[STANDARDS_SOURCE]).get("exceptions") or []),
         }
         self.assertEqual({source: len(entries) for source, entries in found.items()}, expected)
 
