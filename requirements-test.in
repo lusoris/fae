@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+#
+# Source of requirements-test.txt. Regenerate from the repository root and keep the two leading comments of requirements-test.txt above the uv header:
+# uv pip compile --generate-hashes --universal --python-version=3.10 --exclude-newer=P3D --output-file=requirements-test.txt requirements-test.in
+pyyaml==6.0.4

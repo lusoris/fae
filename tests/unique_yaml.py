@@ -1,0 +1,343 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+"""Load workflow YAML with bounded depth and collections, unique keys, and an allow-list of tags.
+
+Check event limits and explicit collection tags while composing a single
+parse of the document. Check each collection's size before constructing its
+entries and comparing their plain scalar readings. Treat all float NaN keys
+in a mapping as duplicates of one another, preserving a lone NaN key.
+Render duplicate integer keys in hexadecimal when decimal conversion fails.
+
+Known limits. Anchors, aliases, the explicit non-specific tag `!` and YAML
+1.1 merge keys are refused by the default loader. Source inspection retains
+explicit tag events, including `!`, for workflow policy diagnostics. It reads
+explicitly tagged scalars as text and substitutes the default collection tag
+for a mismatched collection tag. The first strict tag error detected during
+composition is retained. Strict construction reuses the same composed tree
+and replaces the inspected keys only after decoding succeeds.
+Plain untagged scalars must agree in tag and value
+between the configured PyYAML loader and the YAML 1.2 core schema.
+The configured loader preserves YAML 1.2
+boolean spellings, resolves signed leading-dot floats with an optional signed
+exponent, and treats untagged dates as strings. The schema used by GitHub
+Actions is unverified.
+
+YAML 1.2.2 (2021-10-01), section 10.3.2, Tag Resolution:
+https://yaml.org/spec/1.2.2/#1032-tag-resolution
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Hashable
+
+try:
+    from test_pin_oracle import MISSING_YAML
+except ModuleNotFoundError:  # pragma: no cover
+    from tests.test_pin_oracle import MISSING_YAML  # type: ignore[no-redef]
+
+try:
+    import yaml
+except ModuleNotFoundError:  # pragma: no cover
+    yaml = None  # type: ignore[assignment]
+
+MAX_NODES = 10_000
+MAX_DEPTH = 64
+TAG_PREFIX = "tag:yaml.org,2002:"
+BOOL_TAG = TAG_PREFIX + "bool"
+MERGE_TAG = TAG_PREFIX + "merge"
+BOOL_SPELLING = re.compile(r"(?:true|True|TRUE|false|False|FALSE)\Z")
+CORE_NULLS = frozenset(("", "~", "null", "Null", "NULL"))
+CORE_INTS = (
+    (re.compile(r"[-+]?[0-9]+"), 10),
+    (re.compile(r"0o[0-7]+"), 8),
+    (re.compile(r"0x[0-9a-fA-F]+"), 16),
+)
+CORE_FLOAT = re.compile(r"[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?")
+CORE_FLOAT_SPECIAL = re.compile(r"[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)")
+FLOAT_TAG = TAG_PREFIX + "float"
+SIGNED_LEADING_DOT = re.compile(r"[-+]\.[0-9]+(?:[eE][-+][0-9]+)?\Z")
+_NAN_KEY = object()
+
+_BaseConstructorError = yaml.constructor.ConstructorError if yaml is not None else ValueError
+_BaseSafeLoader = yaml.SafeLoader if yaml is not None else object
+YAMLError = yaml.YAMLError if yaml is not None else ValueError
+if yaml is not None:
+    NODE_KINDS = {TAG_PREFIX + tag: yaml.ScalarNode for tag in ("str", "int", "float", "bool", "null")}
+    NODE_KINDS.update({TAG_PREFIX + "seq": yaml.SequenceNode, TAG_PREFIX + "map": yaml.MappingNode})
+    EVENT_NODE_KINDS = {
+        yaml.ScalarEvent: yaml.ScalarNode,
+        yaml.SequenceStartEvent: yaml.SequenceNode,
+        yaml.MappingStartEvent: yaml.MappingNode,
+    }
+
+
+class DuplicateKeyError(_BaseConstructorError):  # type: ignore[misc,valid-type]
+    """Raised by `_UniqueKeyLoader` when a YAML mapping repeats a key."""
+
+
+class MergeKeyError(_BaseConstructorError):  # type: ignore[misc,valid-type]
+    """Raised by `_UniqueKeyLoader` when a YAML mapping uses the YAML 1.1 `<<` merge key."""
+
+
+class YamlSource:
+    """Keep the composed tree, explicit tags and decoded keys from one load.
+
+    A plain class, not a dataclass: the dataclass decorator looks the
+    defining module up in `sys.modules`, which fails on Python 3.14 when
+    the module is executed under another name (`runpy.run_module`).
+    """
+
+    __slots__ = ("root", "tags", "keys", "node_count", "strict_tag_error", "plain_scalars")
+
+    def __init__(self) -> None:
+        """Start with empty source metadata and no strict tag error."""
+        self.root: yaml.Node | None = None
+        self.tags: dict[yaml.Node, str] = {}
+        self.keys: dict[yaml.Node, Hashable] = {}
+        self.node_count = 0
+        self.strict_tag_error: YAMLError | None = None
+        self.plain_scalars: set[yaml.ScalarNode] = set()
+
+
+def render_decoded_key(key: object) -> str:
+    """Render decoded collections by kind and oversized decimal integers in hexadecimal."""
+    kind = type(key)
+    if kind is dict:
+        return "mapping"
+    if kind is list:
+        return "sequence"
+    if kind not in (str, int, float, bool, type(None)):
+        return "unsupported type"
+    try:
+        return repr(key)
+    except ValueError:
+        return hex(key)
+
+
+def _check_sequence_size(node: yaml.SequenceNode) -> None:
+    """Refuse an oversized sequence before constructing its entries."""
+    if len(node.value) > MAX_NODES:
+        raise yaml.constructor.ConstructorError(
+            "while constructing a sequence", node.start_mark,
+            f"sequence exceeds {MAX_NODES} entries", node.start_mark,
+        )
+
+
+def _core_scalar(value: str) -> tuple[str, object]:
+    """Resolve a plain scalar using the YAML 1.2 core schema."""
+    if value in CORE_NULLS:
+        return TAG_PREFIX + "null", None
+    if BOOL_SPELLING.fullmatch(value):
+        return BOOL_TAG, value.lower() == "true"
+    for pattern, base in CORE_INTS:
+        if pattern.fullmatch(value):
+            return TAG_PREFIX + "int", int(value, base)
+    if CORE_FLOAT.fullmatch(value):
+        return FLOAT_TAG, float(value)
+    if CORE_FLOAT_SPECIAL.fullmatch(value):
+        return FLOAT_TAG, float(value.replace(".", "", 1))
+    return TAG_PREFIX + "str", value
+
+
+def _agrees_with_core(node: yaml.ScalarNode, actual: object) -> bool:
+    """Compare the configured PyYAML tag and scalar value with the core reading."""
+    tag, expected = _core_scalar(node.value)
+    if node.tag != tag:
+        return False
+    if isinstance(actual, float) and isinstance(expected, float) and math.isnan(expected):
+        return math.isnan(actual)
+    return actual == expected
+
+
+def _check_tag_kind(tag: str, actual: type[yaml.Node], mark: yaml.Mark) -> None:
+    """Refuse a tag outside the allow-list or attached to the wrong node kind."""
+    expected = NODE_KINDS.get(tag)
+    if expected is None:
+        raise yaml.constructor.ConstructorError(None, None, f"unsupported YAML tag {tag!r}", mark)
+    if actual is not expected:
+        raise yaml.constructor.ConstructorError(
+            None, None, f"expected a {expected.id} node, but found {actual.id}", mark
+        )
+
+
+class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
+    """PyYAML `SafeLoader` with event and collection bounds and strict key and scalar checks."""
+
+    def __init__(self, stream: str, source: YamlSource | None = None) -> None:
+        """Bound events by source length, including stream and document markers."""
+        self._event_limit = 4 * len(stream) + 4
+        self._event_count = 0
+        self._depth = 0
+        self._plain_scalars = set() if source is None else source.plain_scalars
+        self._keys = None if source is None else source.keys
+        self._source = source
+        super().__init__(stream)
+
+    def get_event(self) -> yaml.Event | None:
+        """Validate each consumed event before composition descends into its children."""
+        event = super().get_event()
+        if event is None:
+            return None
+        self._event_count += 1
+        if self._event_count > self._event_limit:
+            raise YAMLError("YAML parse event limit exceeded")
+        if isinstance(event, yaml.AliasEvent):
+            raise YAMLError(f"YAML aliases are unsupported at line {event.start_mark.line + 1}")
+        if getattr(event, "anchor", None) is not None:
+            raise YAMLError(f"YAML anchors are unsupported at line {event.start_mark.line + 1}")
+        self._check_explicit_tag(event)
+        if isinstance(event, (yaml.MappingStartEvent, yaml.SequenceStartEvent)):
+            self._depth += 1
+            if self._depth > MAX_DEPTH:
+                raise YAMLError(f"YAML collection depth exceeds {MAX_DEPTH}")
+        elif isinstance(event, (yaml.MappingEndEvent, yaml.SequenceEndEvent)):
+            self._depth -= 1
+        return event
+
+    def _check_explicit_tag(self, event: yaml.Event) -> None:
+        """Validate explicit tags and retain the first strict error during source inspection."""
+        tag = getattr(event, "tag", None)
+        if tag is None:
+            return
+        source = self._source
+        kind = EVENT_NODE_KINDS[type(event)]
+        try:
+            if tag == "!":
+                raise YAMLError(f"explicit non-specific tag ! is unsupported at line {event.start_mark.line + 1}")
+            if source is not None or kind is not yaml.ScalarNode:
+                _check_tag_kind(tag, kind, event.start_mark)
+        except YAMLError as error:
+            if source is None:
+                raise
+            if source.strict_tag_error is None:
+                source.strict_tag_error = error
+            event.tag = None
+
+    def compose_node(self, parent: yaml.Node | None, index: yaml.Node | int | None) -> yaml.Node:
+        """Associate an explicit parser tag with its exact composed node for source inspection."""
+        source = self._source
+        tag = getattr(self.peek_event(), "tag", None) if source is not None else None
+        node = super().compose_node(parent, index)
+        if source is not None:
+            source.node_count += 1
+            if tag is not None:
+                source.tags[node] = tag
+        return node
+
+    def compose_scalar_node(self, anchor: str | None) -> yaml.ScalarNode:
+        """Mark plain untagged scalars for comparison during construction, excluding merge keys."""
+        event = self.peek_event()
+        node = super().compose_scalar_node(anchor)
+        if event.tag is None and event.implicit[0] and node.tag != MERGE_TAG:
+            self._plain_scalars.add(node)
+        return node
+
+    def construct_object(self, node: yaml.Node, deep: bool = False) -> object:
+        """Inspect explicit scalar text or validate and construct a node."""
+        if self._source is not None and isinstance(node, yaml.ScalarNode) and node in self._source.tags:
+            return node.value
+        _check_tag_kind(node.tag, type(node), node.start_mark)
+        actual = super().construct_object(node, deep=deep)
+        if isinstance(node, yaml.ScalarNode) and node in self._plain_scalars and not _agrees_with_core(node, actual):
+            line = node.start_mark.line + 1
+            raise YAMLError(f"plain YAML scalar {node.value!r} disagrees with YAML 1.2 core at line {line}")
+        return actual
+
+    def construct_sequence(self, node: yaml.Node, deep: bool = False) -> list[object]:
+        """Refuse an oversized sequence before constructing its entries."""
+        if isinstance(node, yaml.SequenceNode):
+            _check_sequence_size(node)
+        return super().construct_sequence(node, deep=deep)
+
+    def construct_mapping(self, node: object, deep: bool = False) -> dict[object, object]:
+        """Construct a YAML mapping while rejecting merge, unhashable, oversized, or duplicate keys."""
+        if not isinstance(node, yaml.MappingNode):
+            raise yaml.constructor.ConstructorError(
+                None, None, f"expected a mapping node, but found {getattr(node, 'id', type(node))}",
+                getattr(node, "start_mark", None),
+            )
+        if len(node.value) > MAX_NODES:
+            raise yaml.constructor.ConstructorError(
+                "while constructing a mapping", node.start_mark,
+                f"mapping exceeds {MAX_NODES} entries", node.start_mark,
+            )
+        mapping: dict[object, object] = {}
+        seen: set[tuple[type, object]] = set()
+        for key_node, value_node in node.value:
+            if key_node.tag == MERGE_TAG:
+                raise MergeKeyError(
+                    "while constructing a mapping", node.start_mark,
+                    "found unsupported YAML 1.1 '<<' merge key", key_node.start_mark,
+                )
+            key = self.construct_object(key_node, deep=deep)
+            if not isinstance(key, Hashable):
+                raise yaml.constructor.ConstructorError(
+                    "while constructing a mapping", node.start_mark, "found unhashable key", key_node.start_mark
+                )
+            comparable = _NAN_KEY if isinstance(key, float) and math.isnan(key) else key
+            typed_key = (type(key), comparable)
+            if typed_key in seen or key in mapping:
+                raise DuplicateKeyError(
+                    "while constructing a mapping", node.start_mark,
+                    f"found duplicate key {render_decoded_key(key)}", key_node.start_mark,
+                )
+            seen.add(typed_key)
+            if self._keys is not None:
+                self._keys[key_node] = key
+            mapping[key] = self.construct_object(value_node, deep=deep)
+        return mapping
+
+
+def _construct_bool(loader: _UniqueKeyLoader, node: yaml.Node) -> bool:
+    """Accept the same boolean spellings for explicit tags and implicit resolution."""
+    value = loader.construct_scalar(node)
+    if not BOOL_SPELLING.fullmatch(value):
+        raise yaml.constructor.ConstructorError(
+            None, None, f"invalid YAML 1.2 boolean {value!r}", node.start_mark
+        )
+    return value.lower() == "true"
+
+
+if yaml is not None:
+    _UniqueKeyLoader.yaml_implicit_resolvers = {
+        first: [(tag, pattern) for tag, pattern in resolvers
+                if (tag in NODE_KINDS and tag != BOOL_TAG) or tag == MERGE_TAG]
+        for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+    }
+    _UniqueKeyLoader.add_implicit_resolver(BOOL_TAG, BOOL_SPELLING, "tTfF")
+    _UniqueKeyLoader.add_implicit_resolver(FLOAT_TAG, SIGNED_LEADING_DOT, "-+")
+    _UniqueKeyLoader.add_constructor(BOOL_TAG, _construct_bool)
+
+
+def load_unique_yaml(text: str, *, source: YamlSource | None = None) -> object:
+    """Decode one document, optionally retaining source information for workflow policy."""
+    if yaml is None:
+        raise AssertionError(MISSING_YAML)
+    loader = _UniqueKeyLoader(text, source)
+    try:
+        root = loader.get_single_node()
+        if source is not None:
+            source.root = root
+        return loader.construct_document(root) if root is not None else None
+    finally:
+        loader.dispose()
+
+
+def construct_strict_yaml(source: YamlSource) -> object:
+    """Decode the composed tree with strict tags and publish decoded keys on success."""
+    if source.strict_tag_error is not None:
+        raise source.strict_tag_error
+    if source.root is None:
+        return None
+    loader = _UniqueKeyLoader("")
+    loader._plain_scalars = source.plain_scalars
+    keys: dict[yaml.Node, Hashable] = {}
+    loader._keys = keys
+    try:
+        document = loader.construct_document(source.root)
+    finally:
+        loader.dispose()
+    source.keys = keys
+    return document
