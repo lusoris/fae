@@ -190,11 +190,12 @@ TRACKED_SCAN_EXCEPTIONS = (
             "newline can reach both searches. Line 395 searches for constructs that veto removing "
             "read-only words. It can receive shell text containing a final newline. Line 593 "
             "compares one shell character to the expansion marker, so a newline can reach the "
-            "comparison but is a different character. The fix belongs in the Praetor template."
+            "comparison but is a different character. The fix belongs in the Praetor template. "
+            "Renewed as category D on 2026-12-09: the fix lies outside this repository."
         ),
-        category="C",
-        entered=datetime.date(2026, 12, 2),
-        expires=datetime.date(2026, 12, 12),
+        category="D",
+        entered=datetime.date(2026, 12, 9),
+        expires=datetime.date(2027, 4, 8),
     ),
     ScanException(
         path=".config/lefthook/scripts/checkpoint.py",
@@ -206,11 +207,12 @@ TRACKED_SCAN_EXCEPTIONS = (
             "fields. A final newline cannot reach either fullmatch. Lines 72 and 73 fullmatch "
             "repository components and ref names, respectively. A final newline can reach "
             "both via configuration strings, where fullmatch rejects it. The fix belongs in "
-            "the Praetor template."
+            "the Praetor template. Renewed as category D on 2026-12-09: the fix lies outside "
+            "this repository."
         ),
-        category="C",
-        entered=datetime.date(2026, 12, 2),
-        expires=datetime.date(2026, 12, 12),
+        category="D",
+        entered=datetime.date(2026, 12, 9),
+        expires=datetime.date(2027, 4, 8),
     ),
 )
 
@@ -4195,8 +4197,11 @@ class ScanExceptionTests(unittest.TestCase):
         entries = TRACKED_SCAN_EXCEPTIONS
         hits = [f"{entry.path}:{line}: {FINDING_MESSAGE}" for entry in entries for line in entry.sites]
         self.assertEqual(len(hits), 8)
-        self.assertEqual(apply_scan_exceptions(hits, entries, self.today - datetime.timedelta(days=1)), hits)
-        self.assertEqual(apply_scan_exceptions(hits, entries, self.today), [])
+        entered = {entry.entered for entry in entries}
+        self.assertEqual(len(entered), 1, "the tracked exceptions share one entered date")
+        start = entered.pop()
+        self.assertEqual(apply_scan_exceptions(hits, entries, start - datetime.timedelta(days=1)), hits)
+        self.assertEqual(apply_scan_exceptions(hits, entries, start), [])
 
     def test_future_exception_does_not_duplicate_an_active_site(self) -> None:
         """An active entry consumes the sole finding when a future entry names the same site."""
