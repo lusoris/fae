@@ -3128,24 +3128,25 @@ class NewScene(Fixture):
 
         return link, moved
 
+    def assert_move_refused(self, link) -> None:
+        """Run scene --new fae-audit with ``link`` standing in for os.link and check the moved-folder refusal:
+        rc 1 and the MOVED_FOLDER error."""
+        with mock.patch.object(editor.os, "link", link):
+            rc, report = self.new_scene("fae-audit")
+        self.assertEqual((rc, report["error"]), (1, editor.MOVED_FOLDER))
+
     def test_scene_folder_moved_during_write_is_refused(self) -> None:
         """fae-scenes renamed out of the checkout before the link is refused; the moved folder keeps no scene or
         staging file and the checkout holds no scene."""
         link, moved = self.move_during_link()
-        with mock.patch.object(editor.os, "link", link):
-            rc, report = self.new_scene("fae-audit")
-        self.assertEqual(rc, 1)
-        self.assertEqual(report["error"], editor.MOVED_FOLDER)
+        self.assert_move_refused(link)
         self.assertEqual(list(moved.iterdir()), [])
         self.assertFalse((self.folder / "fae-audit.i3d").exists())
 
     def test_scene_folder_replaced_during_write_is_refused(self) -> None:
         """fae-scenes renamed out and a new empty folder made in its place is refused; both folders stay empty."""
         link, moved = self.move_during_link(after=self.folder.mkdir)
-        with mock.patch.object(editor.os, "link", link):
-            rc, report = self.new_scene("fae-audit")
-        self.assertEqual(rc, 1)
-        self.assertEqual(report["error"], editor.MOVED_FOLDER)
+        self.assert_move_refused(link)
         self.assertEqual(list(self.folder.iterdir()), [])
         self.assertEqual(list(moved.iterdir()), [])
 
@@ -3160,10 +3161,7 @@ class NewScene(Fixture):
             (moved / dst).unlink()
             (moved / dst).write_bytes(b"theirs")
 
-        with mock.patch.object(editor.os, "link", link_then_replace):
-            rc, report = self.new_scene("fae-audit")
-        self.assertEqual(rc, 1)
-        self.assertEqual(report["error"], editor.MOVED_FOLDER)
+        self.assert_move_refused(link_then_replace)
         self.assertEqual((moved / "fae-audit.i3d").read_bytes(), b"theirs")
         self.assertEqual(sorted(p.name for p in moved.iterdir()), ["fae-audit.i3d"])
 
