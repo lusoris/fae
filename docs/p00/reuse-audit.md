@@ -59,19 +59,21 @@ The test reads only files in this repository. It checks:
   with `string.Template`, byte for byte. Any other difference, including line
   endings and the final newline, fails and names the first differing line.
   The page and the template are each read up to 100000 bytes and must be
-  UTF-8. The slots hold the commit, modules, decision and licence of each
-  decision row, the receipt counts by decision, the repositories in the module
-  coverage table and its uncovered list, the count, open count and issue
-  numbers of each cluster row, every count in the screening tables, the
-  counting sentences, the status of each comparison class with the class
-  counts that follow from the statuses, and the issue total of each snapshot.
-  Each slot is used once, and the slots and the data are the same set;
+  UTF-8. The slots hold the repository, commit, modules, decision and licence
+  of each decision row, the receipt counts by decision, the repositories in
+  the module coverage table and its uncovered list, the incumbent, cluster
+  name, count, open count and issue numbers of each cluster row, every count
+  in the screening tables, the counting sentences, the label and status of
+  each comparison class with the class counts that follow from the statuses,
+  and the issue total of each snapshot. Each slot is used once, the slots and the data are the same set,
+  and in each table row the slots sit in their own row and column order;
 - that the audited counts add up (verdicts to the organisation totals,
   held-back receipts to fourteen minus the published ones); that the comparison
   classes are exactly the items of REUSE-FIRST, each with a known status; that
-  the template states `Status: partial, not yet the reuse gate.` while a class
-  is not compared; and that the existing user implementation is not compared
-  while the screening left repositories unknown;
+  the template states `Status: partial, not yet the reuse gate.` on a line of
+  its own while a class is not compared, and drops that line once every class
+  is compared; and that the existing user implementation is not compared while
+  the screening left repositories unknown;
 - that no receipt, snapshot or page holds a Steam account id (17 digits
   starting `7656119`), an email address, or a home folder path: one under
   `/home`, `/Users` or the root account's home, a Windows profile path (a

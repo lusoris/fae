@@ -68,7 +68,7 @@ RAN_AND_PASSED = re.compile(
 )
 NEVER_PUBLISH = re.compile(
     r"(?s:.*?)(7656119[0-9]{10}"
-    r"|/home/[^\s/]+|/Users/[^\s/]+|(?<![A-Za-z0-9])(?i:[a-z]:[\\/]+users[\\/]+)"
+    r"|/home/[^\s/\"]+|/Users/[^\s/\"]+|(?<![A-Za-z0-9])(?i:[a-z]:[\\/]+users[\\/]+)"
     r"|(?i:%userprofile%)|(?i:steamuser)"
     r"|(?<![\w~/.-])~/|\$\{?HOME\b|(?<![\w.:/-])/root(?:/|\b)"
     r"|[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z0-9.-]+" r")(?s:.*)"
@@ -113,6 +113,9 @@ WORDS = ("no", "one", "two", "three", "four", "five", "six", "seven", "eight", "
          "thirteen", "fourteen")
 STATUS_PARTIAL = "Status: partial, not yet the reuse gate."
 INCUMBENTS = {"AutoDrive": "incumbent-autodrive", "Courseplay": "incumbent-courseplay"}
+# The slots of one Decisions row and of one cluster row, in column order, after the row key.
+ROW_FIELDS = {"decision_": ("repo", "commit", "modules", "decision", "licence"),
+              "cluster_": ("incumbent", "name", "count", "open", "issues")}
 
 
 def joined(*parts: str) -> str:
@@ -382,15 +385,16 @@ def slot_name(*parts: str) -> str:
 
 
 def decision_slots(recs: dict) -> list:
-    """Slots for the Decisions table: commit, modules, decision and licence of each published receipt."""
+    """Slots for the Decisions table: repository, commit, modules, decision and licence of each published
+    receipt, in column order."""
     pairs = []
     # The receipt loader bounds recs by MAX_RECEIPTS.
     for rec in list(recs.values())[:MAX_RECEIPTS]:
         ids = rec.get("module_ids")
         modules = ", ".join(map(str, ids[:MAX_LIST])) if isinstance(ids, list) else ""
-        cells = (("commit", rec.get("commit")), ("modules", modules or "none"),
+        cells = (("repo", rec.get("repo")), ("commit", rec.get("commit")), ("modules", modules or "none"),
                  ("decision", rec.get("decision")), ("licence", licence(rec)))
-        # Four cells per receipt.
+        # Five cells per receipt.
         pairs += [(("decision", str(rec.get("repo")), field), str(value)) for field, value in cells]
     return pairs
 
@@ -417,14 +421,16 @@ def coverage_slots(recs: dict, modules: set) -> list:
 
 
 def cluster_slots(recs: dict) -> list:
-    """Slots for each incumbent cluster row: its count, open count and issue numbers."""
+    """Slots for each incumbent cluster row, in column order: the incumbent label, the cluster name as the
+    receipt spells it, its count, open count and issue numbers."""
     pairs = []
     # Two incumbents, each bounded by MAX_LIST clusters.
-    for stem in INCUMBENTS.values():
+    for label, stem in INCUMBENTS.items():
         for c in clusters_of(recs.get(stem, {})):
             key = ("cluster", stem, str(c["cluster"]))
             numbers = ", ".join(map(str, numbers_of(c)[:MAX_LIST]))
-            pairs += [(key + ("count",), str(c.get("count"))), (key + ("open",), str(c.get("open_count"))),
+            pairs += [(key + ("incumbent",), label), (key + ("name",), str(c["cluster"])),
+                      (key + ("count",), str(c.get("count"))), (key + ("open",), str(c.get("open_count"))),
                       (key + ("issues",), numbers)]
     return pairs
 
@@ -459,13 +465,14 @@ def sentence_slots(recs: dict) -> list:
 
 
 def class_slots() -> list:
-    """Slots for each comparison class status, the class counts in Short answer and in Unresolved, and
-    the unknown-repository counts in the Comparison classes paragraph and its first table row."""
+    """Slots for each comparison class label and status, the class counts in Short answer and in Unresolved,
+    and the unknown-repository counts in the Comparison classes paragraph and its first table row."""
     count = collections.Counter(CLASS_STATUS.values())
     done, part, none = count["compared"], count["partial"], count["not compared"]
     partial = f"{word(part)} {'is' if part == 1 else 'are'} partial"
     public, private = SCREENING_VERDICTS.get("unknown", (0, 0))
-    pairs = [(("status", name), status) for name, status in CLASS_STATUS.items()]
+    pairs = [(("class", name), name) for name in CLASS_STATUS]
+    pairs += [(("status", name), status) for name, status in CLASS_STATUS.items()]
     return pairs + [
         (("short", "compared"), "None" if done == 0 else word(done).capitalize()),
         (("short", "total"), word(len(CLASS_STATUS))),
@@ -525,7 +532,8 @@ def slot_uses(template_text: str) -> list:
 
 def template_problems(template_text: str, slots: dict) -> list:
     """Problems with the template itself: an invalid placeholder, or slot names that differ from the
-    data, or a slot written more than once. An invalid placeholder is the only finding when present."""
+    data, or a slot written more than once, then row_slot_problems. An invalid placeholder is the only
+    finding when present."""
     template = string.Template(template_text)
     if not template.is_valid():
         return [INVALID_FINDING]
@@ -533,7 +541,48 @@ def template_problems(template_text: str, slots: dict) -> list:
     out = [f"template slot without data: {name}" for name in sorted(names - set(slots))]
     out += [f"data without a template slot: {name}" for name in sorted(set(slots) - names)]
     uses = collections.Counter(slot_uses(template_text))
-    return out + [f"template slot used more than once: {name}" for name in sorted(uses) if uses[name] > 1]
+    out += [f"template slot used more than once: {name}" for name in sorted(uses) if uses[name] > 1]
+    return out + row_slot_problems(template_text)
+
+
+def _fielded_slots_in_place(slots: list, prefix: str, fields: tuple) -> bool:
+    """True when the row holds no slot starting with prefix, or exactly one per field, in field order, all
+    sharing one row key (`<key>_<field>`)."""
+    mine = [name for name in slots if name.startswith(prefix)]
+    if not mine:
+        return True
+    head = f"_{fields[0]}"
+    key = mine[0][:-len(head)] if mine[0].endswith(head) else ""
+    return bool(key) and mine == [f"{key}_{field}" for field in fields]
+
+
+def _row_slots_in_place(line: str, slots: list) -> bool:
+    """True when a table row's slots sit in place: ROW_FIELDS rows hold their fields in column order under one
+    key, a class row's second slot is the status of the same class, and each coverage slot names the module
+    that starts the row (the first word of the first cell, lower-cased)."""
+    # ROW_FIELDS has two entries.
+    if not all(_fielded_slots_in_place(slots, prefix, fields) for prefix, fields in ROW_FIELDS.items()):
+        return False
+    first = slots[0]
+    if first.startswith("class_") and slots[1:2] != ["status_" + first[len("class_"):]]:
+        return False
+    cells = line.split("|", 2)
+    words = cells[1].split() if len(cells) > 1 else []
+    module = words[0].lower() if words else ""
+    return all(name.startswith(f"coverage_{module}_") for name in slots if name.startswith("coverage_"))
+
+
+def row_slot_problems(template_text: str) -> list:
+    """One finding per table row (a line starting with `|`) whose slots are out of place, naming its
+    one-based line and its slots in order. Lines outside tables are not checked; the slot names alone
+    decide, so a row may still hold the right slots under the wrong header column."""
+    out = []
+    # The template is read up to MAX_PAGE_BYTES, which bounds its lines.
+    for number, line in enumerate(template_text.splitlines(), start=1):
+        slots = slot_uses(line) if line.startswith("|") else []
+        if slots and not _row_slots_in_place(line, slots):
+            out.append(f"template line {number}: slots out of place: {', '.join(slots)}")
+    return out
 
 
 def render_template(template_text: str, slots: dict) -> str:
@@ -601,9 +650,10 @@ def file_problems(page: bytes, template: bytes, slots: dict) -> list:
 
 
 def class_status_problems(template_text: str) -> list:
-    """CLASS_STATUS holds exactly the classes of REUSE_FIRST_CLASSES with known statuses, a status other
-    than compared needs STATUS_PARTIAL in the template, and the existing user implementation is not
-    compared while the screening left repositories unknown."""
+    """CLASS_STATUS holds exactly the classes of REUSE_FIRST_CLASSES with known statuses. While any class is
+    not compared the template holds STATUS_PARTIAL as a whole line, and once every class is compared it
+    holds no such line; the sentence quoted inside another line (the Reproduce list) counts for neither.
+    The existing user implementation is not compared while the screening left repositories unknown."""
     out = []
     classes = {c for cs in REUSE_FIRST_CLASSES.values() for c in cs}
     if set(CLASS_STATUS) != classes:
@@ -612,8 +662,12 @@ def class_status_problems(template_text: str) -> list:
     # CLASS_STATUS is a fixed table of seven classes.
     out += [f"class {name!r} has the unknown status {status!r}"
             for name, status in CLASS_STATUS.items() if status not in STATUSES]
-    if any(status != "compared" for status in CLASS_STATUS.values()) and STATUS_PARTIAL not in template_text:
+    stated = STATUS_PARTIAL in template_text.splitlines()
+    every = all(status == "compared" for status in CLASS_STATUS.values())
+    if not every and not stated:
         out.append(f"the template does not state: {STATUS_PARTIAL}")
+    if every and stated:
+        out.append(f"the template states {STATUS_PARTIAL} while every class is compared")
     if sum(SCREENING_VERDICTS.get("unknown", (0, 0))) and CLASS_STATUS.get("existing user implementation") == "compared":
         out.append("existing user implementation is compared while the screening left repositories unknown")
     return out
@@ -755,7 +809,7 @@ class ReceiptTests(unittest.TestCase):
             (joined("/ro", "ot/.ssh"), 6), (joined("c:", "\\users\\someone"), 11),
             (joined("C:", "\\Users\\someone"), 11), (joined("%USER", "PROFILE%\\x"), 13),
             (joined("C:", "/Users/someone/private"), 9), (joined("c:", "/users/someone"), 9),
-            (joined("/Us", "ers/someone"), 17),
+            (joined("/Us", "ers/someone"), 14),
         )
         # Thirteen fixed private-value formats.
         for value, length in values:
@@ -966,16 +1020,24 @@ class ReceiptTests(unittest.TestCase):
                               self.snaps if snaps is None else snaps)
 
     def test_published_page_equals_its_template(self) -> None:
-        """The published page, template, receipts, snapshots and constants have no problems."""
+        """The published page, template, receipts, snapshots and constants have no problems; the page equals
+        its rendered template and both start with the SPDX block once CRLF line ends are read as LF."""
         self.assertEqual(self.check(), [])
         self.assertEqual(constant_problems(self.recs, self.template_text), [])
         for stem, lines in self.snaps.items():
             with self.subTest(snapshot=stem):
                 total = int(self.slots[f"snapshot_issues_{stem.replace('-', '_')}"])
                 self.assertEqual(snapshot_shape_problems(lines, total, SNAPSHOT_BLANKS[stem]), [])
-        self.assertEqual(self.page_raw, render_template(self.template_text, self.slots).encode("utf-8"))
-        self.assertTrue(self.page_raw.startswith(SPDX_BLOCK.encode("utf-8")))
-        self.assertTrue(self.template_raw.startswith(SPDX_BLOCK.encode("utf-8")))
+        rendered = render_template(self.template_text, self.slots).encode("utf-8").replace(b"\r\n", b"\n")
+        spdx = SPDX_BLOCK.encode("utf-8")
+        page, template = self.page_raw.replace(b"\r\n", b"\n"), self.template_raw.replace(b"\r\n", b"\n")
+        # The checkout bytes, then a CRLF copy of both files as a Windows checkout may hold them.
+        for label, raw_page, raw_template in (("checkout", self.page_raw, self.template_raw),
+                                              ("CRLF", page.replace(b"\n", b"\r\n"), template.replace(b"\n", b"\r\n"))):
+            with self.subTest(line_endings=label):
+                self.assertEqual(raw_page.replace(b"\r\n", b"\n"), rendered)
+                self.assertTrue(raw_page.replace(b"\r\n", b"\n").startswith(spdx))
+                self.assertTrue(raw_template.replace(b"\r\n", b"\n").startswith(spdx))
         self.assertLessEqual(len(self.page_raw), MAX_PAGE_BYTES)
 
     def test_slot_names_are_valid_and_deterministic(self) -> None:
@@ -1083,7 +1145,8 @@ class ReceiptTests(unittest.TestCase):
                 "existing user implementation is compared while the screening left repositories unknown"])
 
     def test_constant_consistency_defects_fail(self) -> None:
-        """Each broken constant relation has one exact finding, and the boundary cases pass."""
+        """Each broken constant relation has one exact finding, and the boundary cases pass: the status
+        sentence counts only as a whole line, and a fully compared audit must drop it."""
         with mock.patch.dict(CLASS_STATUS, {"clean new implementation": "mostly"}):
             self.assertEqual(constant_problems(self.recs, self.template_text),
                              ["class 'clean new implementation' has the unknown status 'mostly'"])
@@ -1096,11 +1159,17 @@ class ReceiptTests(unittest.TestCase):
                 "CLASS_STATUS classes differ from REUSE_FIRST_CLASSES: missing ['installed mods'], extra []"])
         self.assertEqual(constant_problems(self.recs, self.template_text.replace(STATUS_PARTIAL, "Status: done.")),
                          [f"the template does not state: {STATUS_PARTIAL}"])
+        lead_removed = self.template_text.replace("\n" + STATUS_PARTIAL + "\n", "\n\n", 1)
+        self.assertIn(STATUS_PARTIAL, lead_removed, "the Reproduce list still quotes the sentence")
+        self.assertEqual(constant_problems(self.recs, lead_removed),
+                         [f"the template does not state: {STATUS_PARTIAL}"])
         everything = dict.fromkeys(CLASS_STATUS, "compared")
         with mock.patch.object(sys.modules[__name__], "CLASS_STATUS", everything), \
                 mock.patch.dict(SCREENING_VERDICTS, {"unknown": (0, 0), "reject": (41, 42)}):
             self.assertEqual(constant_problems(self.recs, "no status sentence"), [],
                              "every class compared and nothing unknown needs no status sentence")
+            self.assertEqual(constant_problems(self.recs, self.template_text),
+                             [f"the template states {STATUS_PARTIAL} while every class is compared"])
         self.assertEqual(constant_problems({}, self.template_text),
                          [f"held-back counts do not add up to {TOTAL_RECEIPTS} minus 0 published"])
 
@@ -1115,6 +1184,7 @@ class ReceiptTests(unittest.TestCase):
             "data without a template slot: decision_plurano_other_decision",
             "data without a template slot: decision_plurano_other_licence",
             "data without a template slot: decision_plurano_other_modules",
+            "data without a template slot: decision_plurano_other_repo",
         ])
         fewer = {k: v for k, v in self.recs.items() if k != "vidiko__alveus"}
         self.assertEqual(self.check(slots=self.slots_for(fewer)), [
@@ -1122,6 +1192,7 @@ class ReceiptTests(unittest.TestCase):
             "template slot without data: decision_vidiko_alveus_decision",
             "template slot without data: decision_vidiko_alveus_licence",
             "template slot without data: decision_vidiko_alveus_modules",
+            "template slot without data: decision_vidiko_alveus_repo",
         ])
         twice = self.template_raw + b"${count_reuse}\n"
         self.assertEqual(self.check(template=twice), ["template slot used more than once: count_reuse"])
@@ -1146,10 +1217,47 @@ class ReceiptTests(unittest.TestCase):
         clash["plurano__amussis"]["repo"] = "plurano/a_b"
         with self.assertRaises(ValueError) as caught:
             self.slots_for(clash)
-        self.assertEqual(str(caught.exception).count("slot name collision: "), 4)
+        self.assertEqual(str(caught.exception).count("slot name collision: "), 5)
         self.assertTrue(str(caught.exception).startswith(
-            "slot name collision: decision_plurano_a_b_commit from ('decision', 'plurano/a_b', 'commit') "
-            "and ('decision', 'plurano/a-b', 'commit')"))
+            "slot name collision: decision_plurano_a_b_repo from ('decision', 'plurano/a_b', 'repo') "
+            "and ('decision', 'plurano/a-b', 'repo')"))
+
+    def test_planted_label_renames_fail(self) -> None:
+        """Labels are slots: a cluster renamed to hyphens keeps its slot names but changes the page at its row,
+        and a class row label swapped for another class's slot is used twice, leaves its own data unused and
+        is out of place in its row."""
+        renamed = copy.deepcopy(self.recs)
+        cluster = clusters_of(renamed["incumbent-autodrive"])[0]
+        old = str(cluster["cluster"])
+        cluster["cluster"] = old.replace("_", "-")
+        self.assertNotEqual(cluster["cluster"], old)
+        self.assertEqual(set(self.slots_for(renamed)), set(self.slots))
+        line = self.page_raw.count(b"\n", 0, self.page_raw.index(f"`{old}`".encode())) + 1
+        self.assertEqual(self.check(slots=self.slots_for(renamed)), [DIFFER_FINDING.format(line=line)])
+        own, other = "${class_installed_mods}", "${class_native_documented_functionality}"
+        swapped = self.template_text.replace(own, other, 1)
+        number = swapped.splitlines().index(next(x for x in swapped.splitlines() if x.startswith(f"| {other}") and
+                                                 "status_installed_mods" in x)) + 1
+        self.assertEqual(self.check(template=swapped.encode("utf-8")), [
+            "data without a template slot: class_installed_mods",
+            "template slot used more than once: class_native_documented_functionality",
+            f"template line {number}: slots out of place: class_native_documented_functionality, "
+            "status_installed_mods",
+        ])
+
+    def test_slots_out_of_place_in_a_row_fail(self) -> None:
+        """Swapping the commit and decision slots of one Decisions row gives exactly one finding naming that
+        line and its slots in their new order; the slot sets still match the data."""
+        commit, decision = "${decision_vidiko_alveus_commit}", "${decision_vidiko_alveus_decision}"
+        lines = self.template_text.splitlines(keepends=True)
+        number = next(i for i, x in enumerate(lines, start=1) if commit in x)
+        swapped_line = lines[number - 1].replace(commit, "@@", 1).replace(decision, commit, 1).replace("@@", decision)
+        planted = "".join(lines[:number - 1] + [swapped_line] + lines[number:])
+        self.assertEqual(row_slot_problems(self.template_text), [])
+        self.assertEqual(self.check(template=planted.encode("utf-8")), [
+            f"template line {number}: slots out of place: decision_vidiko_alveus_repo, "
+            "decision_vidiko_alveus_decision, decision_vidiko_alveus_modules, decision_vidiko_alveus_commit, "
+            "decision_vidiko_alveus_licence"])
 
     def test_render_refuses_missing_data_and_invalid_placeholders(self) -> None:
         """render_template raises KeyError for a slot without data and ValueError for an invalid placeholder,
@@ -1165,7 +1273,8 @@ class ReceiptTests(unittest.TestCase):
     def test_page_and_template_bounds(self) -> None:
         """Page and template at MAX_PAGE_BYTES pass; one byte more gives the size finding; bytes that are
         not UTF-8 give the UTF-8 finding; a read stops one byte past the bound."""
-        at_bound = b"y" * MAX_PAGE_BYTES
+        # Words of 99 bytes and a space keep the never-publish scan linear; still exactly MAX_PAGE_BYTES.
+        at_bound = (b"y" * 99 + b" ") * (MAX_PAGE_BYTES // 100)
         self.assertEqual(file_problems(at_bound, at_bound, {}), [])
         self.assertEqual(file_problems(at_bound + b"y", at_bound, {}), [PAGE_SIZE_FINDING])
         self.assertEqual(file_problems(at_bound, at_bound + b"y", {}), [TEMPLATE_SIZE_FINDING])
