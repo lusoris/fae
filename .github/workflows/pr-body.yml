@@ -11,6 +11,13 @@
 # the job-level if: github.event.pull_request.draft != true skips draft pull
 # requests (so the governance engine does not derive this advisory job as a
 # required status check, and .github/rulesets/main.json stays unchanged);
+# the same if: skips pull requests opened by the login renovate[bot]
+# (GitHub ignores case when it compares strings, and logins are unique
+# regardless of case), whose generated body (a details block and
+# Renovate's own checklist) does not follow .github/pull_request_template.md
+# (decision fae-renovate-pr-body-scope-20261209); every other check still
+# runs on them, and every other author, other bots included, keeps this
+# check;
 # GitHub starts no pull_request run while the pull request has a merge
 # conflict, or when the head commit message holds a skip instruction such as
 # [skip ci] (GitHub docs, Events that trigger workflows pull_request note and
@@ -45,7 +52,8 @@ permissions:
 jobs:
   pr-body:
     name: PR body check
-    if: github.event.pull_request.draft != true
+    # yamllint disable-line rule:line-length
+    if: github.event.pull_request.draft != true && github.event.pull_request.user.login != 'renovate[bot]'
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
