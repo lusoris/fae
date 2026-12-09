@@ -175,14 +175,20 @@ every MCP client, because the server enforces it.
      It makes and opens each scene folder part relative to the one above
      it without following a symlink, so a part swapped in during the run
      is refused too (`test_scene_folder_part_swapped_after_mkdir_is_not_followed`).
-     After the link it re-opens the folder path from the checkout without
-     following symlinks and refuses when the folder it wrote into is no
-     longer there, removing its own scene from the moved folder but not a
-     file another process put at the name
-     (`test_scene_folder_moved_during_write_is_refused`,
+     Before and after the link it re-opens the folder path from the
+     checkout without following symlinks and refuses when the folder it
+     writes into is no longer there. Before the link, nothing is linked and
+     only the staging file is removed, best effort: if that removal fails,
+     the staging file stays in the moved folder
+     (`test_scene_folder_moved_before_staging_is_refused`,
+     `test_failed_staging_cleanup_keeps_only_the_staging_file`). After the
+     link, the scene stays in the moved folder, because it never removes
+     the scene name: a name can be replaced between any check and a
+     removal (`test_scene_folder_moved_at_the_link_keeps_the_scene_there`,
      `test_scene_folder_replaced_during_write_is_refused`,
-     `test_moved_folder_keeps_a_scene_it_did_not_write`). A move after that
-     final check cannot be detected.
+     `test_moved_folder_keeps_a_scene_it_did_not_write`,
+     `test_moved_folder_refusal_never_unlinks_the_scene_name`). A move
+     after the final check cannot be detected.
      It refuses a symlinked scene folder, and takes 1 to 64 ASCII letters,
      digits, `_` and `-` starting
      with a letter or digit, not a Windows device name

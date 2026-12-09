@@ -3128,31 +3128,47 @@ class NewScene(Fixture):
 
         return link, moved
 
-    def assert_move_refused(self, link) -> None:
+    def assert_move_refused(self, link, error: str) -> None:
         """Run scene --new fae-audit with ``link`` standing in for os.link and check the moved-folder refusal:
-        rc 1 and the MOVED_FOLDER error."""
+        rc 1 and ``error``."""
         with mock.patch.object(editor.os, "link", link):
             rc, report = self.new_scene("fae-audit")
-        self.assertEqual((rc, report["error"]), (1, editor.MOVED_FOLDER))
+        self.assertEqual((rc, report["error"]), (1, error))
 
-    def test_scene_folder_moved_during_write_is_refused(self) -> None:
-        """fae-scenes renamed out of the checkout before the link is refused; the moved folder keeps no scene or
-        staging file and the checkout holds no scene."""
+    def move_after_scene_folder(self):
+        """Return a scene_folder stand-in that opens the folder as editor.py does, then renames it to
+        outside/moved before write_new runs, and the moved folder's path with it."""
+        real_scene_folder = editor.scene_folder
+        moved = self.outside / "moved"
+
+        def scene_folder(root):
+            """Open .cache/fae-scenes, then move it out of the checkout."""
+            fd = real_scene_folder(root)
+            os.rename(self.folder, moved)
+            return fd
+
+        return scene_folder, moved
+
+    def test_scene_folder_moved_at_the_link_keeps_the_scene_there(self) -> None:
+        """fae-scenes renamed out of the checkout after the first folder check, right before the link, is
+        refused with MOVED_AFTER_LINK; the new scene stays in the moved folder, the checkout holds none."""
         link, moved = self.move_during_link()
-        self.assert_move_refused(link)
-        self.assertEqual(list(moved.iterdir()), [])
+        self.assert_move_refused(link, editor.MOVED_AFTER_LINK)
+        self.assertEqual(sorted(p.name for p in moved.iterdir()), ["fae-audit.i3d"])
+        self.assertEqual((moved / "fae-audit.i3d").read_bytes(), editor.scene_skeleton("fae-audit.i3d"))
         self.assertFalse((self.folder / "fae-audit.i3d").exists())
 
     def test_scene_folder_replaced_during_write_is_refused(self) -> None:
-        """fae-scenes renamed out and a new empty folder made in its place is refused; both folders stay empty."""
+        """fae-scenes renamed out and a new empty folder made in its place right before the link is refused
+        with MOVED_AFTER_LINK; the new folder stays empty and the moved folder holds only the scene."""
         link, moved = self.move_during_link(after=self.folder.mkdir)
-        self.assert_move_refused(link)
+        self.assert_move_refused(link, editor.MOVED_AFTER_LINK)
         self.assertEqual(list(self.folder.iterdir()), [])
-        self.assertEqual(list(moved.iterdir()), [])
+        self.assertEqual(sorted(p.name for p in moved.iterdir()), ["fae-audit.i3d"])
 
     def test_moved_folder_keeps_a_scene_it_did_not_write(self) -> None:
         """A scene another process puts at the name in the moved folder after the link stays: the refusal
-        removes only the file this run wrote."""
+        removes no scene."""
         link, moved = self.move_during_link()
 
         def link_then_replace(src, dst, **kwargs):
@@ -3161,9 +3177,60 @@ class NewScene(Fixture):
             (moved / dst).unlink()
             (moved / dst).write_bytes(b"theirs")
 
-        self.assert_move_refused(link_then_replace)
+        self.assert_move_refused(link_then_replace, editor.MOVED_AFTER_LINK)
         self.assertEqual((moved / "fae-audit.i3d").read_bytes(), b"theirs")
         self.assertEqual(sorted(p.name for p in moved.iterdir()), ["fae-audit.i3d"])
+
+    def test_scene_folder_moved_before_staging_is_refused(self) -> None:
+        """fae-scenes renamed out after scene_folder opens it and before the staging write is refused with
+        MOVED_FOLDER before any link: the moved folder ends empty and the checkout holds no scene."""
+        scene_folder, moved = self.move_after_scene_folder()
+        link = mock.Mock(side_effect=os.link)
+        with mock.patch.object(editor, "scene_folder", scene_folder), mock.patch.object(editor.os, "link", link):
+            rc, report = self.new_scene("fae-audit")
+        self.assertEqual((rc, report["error"]), (1, editor.MOVED_FOLDER))
+        link.assert_not_called()
+        self.assertEqual(list(moved.iterdir()), [])
+        self.assertFalse(self.folder.exists())
+
+    def test_failed_staging_cleanup_keeps_only_the_staging_file(self) -> None:
+        """A folder moved before the staging write whose staging removal fails still refuses with MOVED_FOLDER;
+        the moved folder then holds only the staging file and no scene."""
+        scene_folder, moved = self.move_after_scene_folder()
+        unlink = mock.Mock(side_effect=OSError(errno.EIO, "io"))
+        with mock.patch.object(editor, "scene_folder", scene_folder), mock.patch.object(editor.os, "unlink", unlink):
+            rc, report = self.new_scene("fae-audit")
+        self.assertEqual((rc, report["error"]), (1, editor.MOVED_FOLDER))
+        names = [p.name for p in moved.iterdir()]
+        self.assertEqual(len(names), 1, names)
+        self.assertTrue(names[0].startswith(".fae-audit.i3d.") and names[0].endswith(".fae-tmp"), names)
+        self.assertEqual(unlink.call_count, 1)
+
+    def test_moved_folder_refusal_never_unlinks_the_scene_name(self) -> None:
+        """A move right before the link removes only the staging file: every os.unlink call names a .fae-tmp
+        file, none names the scene, so no replacement at the scene name can be removed."""
+        link, _moved = self.move_during_link()
+        unlink = mock.Mock(side_effect=os.unlink)
+        with mock.patch.object(editor.os, "unlink", unlink):
+            self.assert_move_refused(link, editor.MOVED_AFTER_LINK)
+        names = [call.args[0] for call in unlink.call_args_list]
+        self.assertEqual(len(names), 1, names)
+        self.assertTrue(all(name.endswith(".fae-tmp") for name in names), names)
+        self.assertNotIn("fae-audit.i3d", names)
+
+    def test_folder_in_place_boundaries(self) -> None:
+        """folder_in_place is True for the folder scene_folder opened, False once it is renamed away, and still
+        False when a new empty folder takes its path; a closed descriptor gives False."""
+        fd = editor.scene_folder(self.root)
+        try:
+            self.assertTrue(editor.folder_in_place(fd, self.root))
+            os.rename(self.folder, self.outside / "moved")
+            self.assertFalse(editor.folder_in_place(fd, self.root))
+            self.folder.mkdir()
+            self.assertFalse(editor.folder_in_place(fd, self.root))
+        finally:
+            os.close(fd)
+        self.assertFalse(editor.folder_in_place(fd, self.root))
 
     def test_scene_folder_identity_creates_nothing(self) -> None:
         """scene_folder_identity on a fresh checkout returns None and makes no folder; after a scene write it

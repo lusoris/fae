@@ -17,7 +17,10 @@ Materials, Shapes, Scene; no Export element) to
 NAME is 1 to 64 ASCII letters, digits, ``_`` and ``-``, starting with a
 letter or digit, with an optional ``.i3d``; a Windows device name is refused.
 It never replaces a file and refuses a symlinked scene folder, also one
-swapped in during the run. It needs no editor, settings, pin or lock.
+swapped in during the run. It refuses a scene folder moved out of the
+checkout during the run and never removes the scene name, so a move just
+before the link leaves the new scene in the moved folder. It needs no
+editor, settings, pin or lock.
 
 ``start --scene PATH`` (Linux host, Proton through umu-run) starts the
 editor in the systemd user unit ``fae-giants-editor`` with one ``.i3d``
@@ -125,6 +128,10 @@ DIR_OPEN = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC"
 NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 SCENE_FD_CALLS = frozenset({os.open, os.mkdir, os.link, os.unlink, os.stat})
 MOVED_FOLDER = "the scene folder .cache/fae-scenes moved during the run; no scene was created in the checkout"
+MOVED_AFTER_LINK = (
+    "the scene folder .cache/fae-scenes moved during the run; the scene was linked in the moved folder and left "
+    "there, not in the checkout"
+)
 I3D_VERSION = "1.6"
 I3D_SCHEMA = "http://i3d.giants.ch/schema/i3d-1.6.xsd"
 XSI = "http://www.w3.org/2001/XMLSchema-instance"
@@ -267,13 +274,20 @@ def scene_skeleton(file_name: str) -> bytes:
     return (XML_HEAD + "\n" + body + "\n").encode("iso-8859-1")
 
 
-def write_new(folder_fd: int, name: str, data: bytes) -> tuple[int, int]:
-    """Write ``data`` to a staging file in the scene folder, link it to ``name``, which must not exist, and return
-    the (st_dev, st_ino) pair of the written file, read with os.fstat before the file is closed.
+def write_new(folder_fd: int, root: Path, name: str, data: bytes) -> None:
+    """Write ``data`` to a staging file in the scene folder ``folder_fd`` and link it to ``name``, which must not
+    exist, refusing when the folder is no longer .cache/fae-scenes of ``root``.
 
-    os.link refuses any existing entry at ``name``, a symlink included (EEXIST), so no scene is replaced.
-    The staging file is removed on success and on failure; a failure never removes ``name``, which another
-    process may own by then.
+    The order is: staging write, folder check (folder_in_place), link, staging removal, folder check. A mismatch
+    at the first check raises MOVED_FOLDER before any link, so no scene exists anywhere. A mismatch at the second
+    raises MOVED_AFTER_LINK and leaves the linked scene in the moved folder: write_new never removes ``name``,
+    because a name can be replaced between any identity read and a removal, and the entry may then be another
+    process's file. A move between the first check and the link therefore ends in MOVED_AFTER_LINK with the scene
+    in the moved folder; a move after the second check cannot be detected.
+
+    os.link refuses any existing entry at ``name``, a symlink included (EEXIST), so no scene is replaced. The
+    staging file is removed on success and on every failure, best effort: an OSError from that removal is
+    suppressed, and the staging file then stays in its folder, moved or not.
     """
     staging = f".{name}.{os.urandom(8).hex()}.fae-tmp"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
@@ -285,9 +299,10 @@ def write_new(folder_fd: int, name: str, data: bytes) -> tuple[int, int]:
         try:
             with os.fdopen(fd, "wb") as handle:
                 handle.write(data)
-                info = os.fstat(handle.fileno())
         except OSError as exc:
             raise EditorError(f"writing the scene {name} failed: {pinlib.error_kind(exc)}") from exc
+        if not folder_in_place(folder_fd, root):
+            raise EditorError(MOVED_FOLDER)
         try:
             os.link(staging, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd, follow_symlinks=False)
         except FileExistsError as exc:
@@ -297,7 +312,8 @@ def write_new(folder_fd: int, name: str, data: bytes) -> tuple[int, int]:
     finally:
         with contextlib.suppress(OSError):
             os.unlink(staging, dir_fd=folder_fd)
-    return (info.st_dev, info.st_ino)
+    if not folder_in_place(folder_fd, root):
+        raise EditorError(MOVED_AFTER_LINK)
 
 
 def scene_folder_identity(root: Path) -> tuple[int, int] | None:
@@ -324,41 +340,32 @@ def scene_folder_identity(root: Path) -> tuple[int, int] | None:
         os.close(fd)
 
 
-def refuse_moved_folder(folder_fd: int, root: Path, name: str, written: tuple[int, int]) -> None:
-    """Raise EditorError(MOVED_FOLDER) when ``folder_fd`` no longer names .cache/fae-scenes of ``root``.
+def folder_in_place(folder_fd: int, root: Path) -> bool:
+    """True when the folder ``folder_fd`` holds is still .cache/fae-scenes of ``root``.
 
-    The folder the descriptor holds is compared by (st_dev, st_ino) with scene_folder_identity(root). On a
-    mismatch, ``name`` is removed from the descriptor's folder only when its entry, read without following a
-    symlink, is still the file ``written`` names; an OSError from that read or removal is suppressed. An
-    entry replaced between that read and the removal, and a move after the comparison, cannot be detected.
+    Compares the (st_dev, st_ino) pair of os.fstat(folder_fd) with scene_folder_identity(root), which re-opens
+    the folder path from the checkout without following symlinks. An OSError from os.fstat gives False. It
+    creates and removes nothing.
     """
     try:
         held = os.fstat(folder_fd)
-        same = scene_folder_identity(root) == (held.st_dev, held.st_ino)
     except OSError:
-        same = False
-    if same:
-        return
-    with contextlib.suppress(OSError):
-        entry = os.stat(name, dir_fd=folder_fd, follow_symlinks=False)
-        if (entry.st_dev, entry.st_ino) == written:
-            os.unlink(name, dir_fd=folder_fd)
-    raise EditorError(MOVED_FOLDER)
+        return False
+    return scene_folder_identity(root) == (held.st_dev, held.st_ino)
 
 
 def cmd_scene(name: str, root: Path) -> dict:
     """Write a new empty scene into .cache/fae-scenes and return its checkout-relative path and size.
 
-    After the link it re-opens the folder path from the checkout without following symlinks and refuses
-    (refuse_moved_folder) when the descriptor's folder is no longer there, removing only its own scene from
-    the moved folder. A move after that final check cannot be detected.
+    write_new refuses a scene folder moved out of the checkout during the run, before the link (MOVED_FOLDER,
+    no scene anywhere) or after it (MOVED_AFTER_LINK, the scene stays in the moved folder); it never removes
+    the scene name. A move after its final check cannot be detected.
     """
     file_name = f"{scene_stem(name)}.i3d"
     data = scene_skeleton(file_name)
     folder_fd = scene_folder(root)
     try:
-        written = write_new(folder_fd, file_name, data)
-        refuse_moved_folder(folder_fd, root, file_name, written)
+        write_new(folder_fd, root, file_name, data)
     finally:
         os.close(folder_fd)
     return {"scene": Path(*SCENE_DIR, file_name).as_posix(), "bytes": len(data)}
