@@ -3066,6 +3066,37 @@ class NewScene(Fixture):
         self.assertIn("writing the scene fae-audit.i3d failed: OSError (ENOSPC)", report["error"])
         self.assertEqual(list(self.folder.iterdir()), [])
 
+    def test_interrupted_write_leaves_no_scene_and_no_staging_file(self) -> None:
+        """An interrupt during the write propagates and leaves the folder empty, so a retry can take the name."""
+        real_fdopen = os.fdopen
+
+        class Interrupted:
+            """File handle that writes ten bytes, then is interrupted as Ctrl-C does."""
+
+            def __init__(self, fd, mode):
+                """Open the real handle over the staging file."""
+                self.handle = real_fdopen(fd, mode)
+
+            def __enter__(self):
+                """Enter the with block."""
+                return self
+
+            def __exit__(self, *exc):
+                """Close the real handle."""
+                self.handle.close()
+
+            def write(self, data):
+                """Write a part, then raise KeyboardInterrupt."""
+                self.handle.write(data[:10])
+                self.handle.flush()
+                raise KeyboardInterrupt
+
+        with mock.patch.object(editor.os, "fdopen", Interrupted), self.assertRaises(KeyboardInterrupt):
+            self.new_scene("fae-audit")
+        self.assertEqual(list(self.folder.iterdir()), [])
+        self.assertEqual(self.new_scene("fae-audit")[0], 0)
+        self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ["fae-audit.i3d"])
+
     def test_cleanup_never_removes_a_replacement_scene(self) -> None:
         """A scene another process puts at the name during the run stays; only the staging file is removed."""
         real_link = os.link
