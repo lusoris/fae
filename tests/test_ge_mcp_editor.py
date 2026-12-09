@@ -2923,11 +2923,12 @@ class NewScene(Fixture):
                          (self.folder / "fae-audit.i3d").resolve())
 
     def test_i3d_suffix_is_optional_and_case_free(self) -> None:
-        """NAME.i3d and NAME.I3D write NAME.i3d; mixed case, digits, _ and - are kept."""
+        """NAME.i3d and NAME.I3D write NAME.i3d with the skeleton; mixed case, digits, _ and - are kept."""
         for name, file_name in (("Fae_Audit-2.i3d", "Fae_Audit-2.i3d"), ("x9.I3D", "x9.i3d")):
             with self.subTest(name=name):
                 rc, report = self.new_scene(name)
                 self.assertEqual((rc, report.get("scene")), (0, f".cache/fae-scenes/{file_name}"), report)
+                self.assertEqual((self.folder / file_name).read_bytes(), editor.scene_skeleton(file_name))
 
     def test_existing_scene_is_never_replaced(self) -> None:
         """An existing file of that name stays byte-identical and the command exits 1."""
@@ -3090,11 +3091,15 @@ class NewScene(Fixture):
         self.assertFalse((self.root / ".cache").exists())
 
     def test_name_length_boundaries(self) -> None:
-        """1 and 64 characters (with or without .i3d) are accepted, 65 refused; device-like longer names pass."""
+        """1 and 64 characters (with or without .i3d) are accepted, 65 refused; device-like longer names pass.
+
+        Each accepted name writes its scene file and the refused name writes none."""
         for name, rc_want in (("a", 0), ("b" * 64, 0), ("c" * 64 + ".i3d", 0), ("d" * 65, 1),
                               ("COM10", 0), ("console", 0), ("nul_x", 0), ("9", 0)):
             with self.subTest(name=name):
+                stem = name[:-4] if name.lower().endswith(".i3d") else name
                 self.assertEqual(self.new_scene(name)[0], rc_want)
+                self.assertEqual((self.folder / f"{stem}.i3d").is_file(), rc_want == 0)
 
     def test_scene_file_mode(self) -> None:
         """The scene is created 0644 under the process umask."""
