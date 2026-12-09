@@ -2,26 +2,24 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Check action pins in workflows and local action metadata.
 
-PyYAML decides which nodes are mapping keys. The reader accepts only a block
-mapping's bare `uses: <value>` with a plain value on the same line. Remote
-references need a full lowercase commit ID and a version comment. Local
-references must point inside the workflow or action directories and take no
-version comment.
+The reader composes each file through tests/unique_yaml.py, the repository's
+YAML loader, and walks the composed nodes. It accepts only a block mapping's
+bare `uses: <value>` with a plain value on the same line. Remote references
+need a full lowercase commit ID and a version comment. Local references must
+point inside the workflow or action directories and take no version comment.
 
-Other forms of the `uses` key, `uses` mappings inside complex keys, duplicate
-scalar keys, merge keys, and invalid YAML produce faults. In keys and values,
-mappings require the `tag:yaml.org,2002:map` tag and sequences require the
-`tag:yaml.org,2002:seq` tag. The scanner refuses anchors, aliases, and `%TAG`
-directives at their source lines.
-
-Scalar keys support string, integer, float, boolean, and null tags. A key with
-the YAML value tag is read as a string only if its scalar text is exactly `=`.
-Keys resolve by PyYAML's YAML 1.1 rules, so `1e3` is a string key and
-`1.0e+3` a float key. Duplicate scalar identities pair the resolved tag with
-the constructed value's canonical string. The shared scalar guard limits
-integer and float text to 64 characters before construction. The reader
-bounds input lines and composed nodes. An event pre-pass limits collection
-nesting before composing. The word `uses` can occur in comments and scalar content.
+The shared loader reads one document and refuses a second one. It refuses
+anchors, aliases, merge keys, the tag `!`, tags outside its allow-list
+(string, integer, float, boolean, null, sequence, mapping), collection keys,
+collection depth past 64, more than 4 * len(text) + 4 parser events, and plain
+scalars that YAML 1.2 core reads differently from PyYAML (`1e3`, `020`,
+sexagesimal numbers). It decodes keys by YAML 1.2 core and refuses keys equal
+by decoded value, so `1`, `1.0` and `true` collide while `YES` is a string.
+The pin reader adds two key rules on the walk: a scalar key spelled like an
+earlier key of the same mapping (`1` and `'1'`), and an integer or float key
+longer than 64 characters. It also bounds input lines and node visits. Other
+forms of the `uses` key and invalid YAML produce faults. The word `uses` can
+occur in comments and scalar content.
 
 GitHub Actions accepts anchors and aliases in workflows (GitHub Changelog,
 2025-09-18, "Actions: YAML anchors and non-public workflow templates", and
@@ -40,8 +38,7 @@ import sys
 import tempfile
 import time
 import unittest
-from collections.abc import Callable, Iterator
-from contextlib import closing
+from collections.abc import Callable
 from functools import partial
 from unittest import mock
 
@@ -62,14 +59,12 @@ MAX_FILES = 64
 MAX_LINES = 5000
 PIN = "3d3c42e5aac5ba805825da76410c181273ba90b1"
 MAX_NODES = 10_000
-MAX_DEPTH = 64
 MAX_NUMERIC_SCALAR_CHARS = 64
 YAML_TAG = "tag:yaml.org,2002:"
-SCALAR_KEY_TAGS = frozenset(f"{YAML_TAG}{tag}" for tag in ("str", "int", "float", "bool", "null"))
 NUMERIC_SCALAR_TAGS = frozenset((f"{YAML_TAG}int", f"{YAML_TAG}float"))
-ANCHOR_ALIAS_FAULT = "anchors and aliases are not allowed"
 UNSUPPORTED_USES = "unsupported uses form; write `uses: owner/repo@<commit>  # v<version>`"
 YAML_BREAK = re.compile(r"\r\n|[\r\n\x85\u2028\u2029]")
+SHARED_LINE = re.compile(r" at line ([1-9][0-9]{0,6})\Z")
 VALUE_SEPARATOR = re.compile(r": +")
 MISSING_YAML = (
     "PyYAML is required to run the workflow pin oracle tests; install it in an active virtual environment with "
@@ -86,165 +81,58 @@ def guard_numeric_scalar(node: yaml.ScalarNode, *, role: str) -> None:
         )
 
 
-if yaml is not None:
+def _check_key_spellings(mapping: yaml.MappingNode) -> None:
+    """Refuse a scalar key spelled like an earlier key of the same mapping, or a numeric key over 64 characters.
 
-    class _PinLoader(yaml.SafeLoader):
-        """Compose bounded YAML trees with supported, unique scalar keys and no merge keys."""
-
-        def __init__(self, stream: str) -> None:
-            """Start a node budget for the entire stream."""
-            super().__init__(stream)
-            self.nodes_left = MAX_NODES
-
-        # Node events may start at an earlier tag or never be emitted for malformed input.
-        def fetch_anchor(self) -> None:
-            """Refuse an anchor at its scanner mark before a parser event can use it."""
-            raise yaml.composer.ComposerError(None, None, ANCHOR_ALIAS_FAULT, self.get_mark())
-
-        def fetch_alias(self) -> None:
-            """Refuse an alias at its scanner mark before a parser event can use it."""
-            raise yaml.composer.ComposerError(None, None, ANCHOR_ALIAS_FAULT, self.get_mark())
-
-        def scan_directive_name(self, start_mark: yaml.Mark) -> str:
-            """Refuse TAG at its directive mark before scanning the payload."""
-            name = super().scan_directive_name(start_mark)
-            if name == "TAG":
-                raise yaml.composer.ComposerError(None, None, "TAG directives are not allowed", start_mark)
-            return name
-
-        def parse_block_mapping_key(self) -> yaml.events.Event:
-            """Preserve the explicit marker on a block mapping key event."""
-            token = self.peek_token()
-            return self._mark_explicit_key(token, super().parse_block_mapping_key())
-
-        def parse_flow_mapping_key(self, first: bool = False) -> yaml.events.Event:
-            """Preserve the explicit marker on a brace-delimited mapping key event."""
-            if not first and self.check_token(yaml.tokens.FlowEntryToken):
-                # The parent skips this comma before it inspects the key.
-                self.get_token()
-                first = True
-            token = self.peek_token()
-            return self._mark_explicit_key(token, super().parse_flow_mapping_key(first=first))
-
-        def parse_flow_sequence_entry_mapping_key(self) -> yaml.events.Event:
-            """Preserve the explicit marker on a mapping key event inside a flow sequence."""
-            token = self.peek_token()
-            return self._mark_explicit_key(token, super().parse_flow_sequence_entry_mapping_key())
-
-        @staticmethod
-        def _mark_explicit_key(token: yaml.tokens.Token, event: yaml.events.Event) -> yaml.events.Event:
-            """Record the scanner mark of a key token that consumes a source character."""
-            if isinstance(token, yaml.tokens.KeyToken) and token.start_mark.index < token.end_mark.index:
-                event.explicit_key_mark = token.start_mark
-            return event
-
-        def compose_node(self, parent: yaml.Node | None, index: object) -> yaml.Node:
-            """Charge each node and retain the source location of each mapping key."""
-            event = self.peek_event()
-            if self.nodes_left == 0:
-                raise yaml.composer.ComposerError(None, None, f"node count exceeds {MAX_NODES}", event.start_mark)
-            self.nodes_left -= 1
-            try:
-                node = super().compose_node(parent, index)
-            except RecursionError as exc:
-                raise yaml.composer.ComposerError(
-                    None, None, "YAML nesting exceeds parser recursion limit", event.start_mark,
-                ) from exc
-            if isinstance(parent, yaml.MappingNode) and index is None:
-                if not hasattr(parent, "pin_key_marks"):
-                    parent.pin_key_marks = []
-                parent.pin_key_marks.append(getattr(event, "explicit_key_mark", event.start_mark))
-            return node
-
-        def compose_mapping_node(self, anchor: str | None) -> yaml.MappingNode:
-            """Enforce the mapping tag and refuse duplicate scalar keys and merge keys."""
-            self._check_collection_tag(yaml.MappingNode, "map")
-            mapping = super().compose_mapping_node(anchor)
-            spellings: set[str] = set()
-            resolved: set[tuple[str, str]] = set()
-            for position, (key, _) in enumerate(mapping.value):
-                mark = mapping.pin_key_marks[position]
-                if key.tag == f"{YAML_TAG}merge":
-                    raise yaml.composer.ComposerError(None, None, "merge key is not allowed", mark)
-                if not isinstance(key, yaml.ScalarNode):
-                    continue
-                identity = self._scalar_identity(key)
-                if key.value in spellings or identity in resolved:
-                    raise yaml.composer.ComposerError(None, None, f"duplicate scalar key {key.value!r}", mark)
-                spellings.add(key.value)
-                resolved.add(identity)
-            return mapping
-
-        def compose_sequence_node(self, anchor: str | None) -> yaml.SequenceNode:
-            """Enforce the sequence tag before composing the sequence."""
-            self._check_collection_tag(yaml.SequenceNode, "seq")
-            return super().compose_sequence_node(anchor)
-
-        def _check_collection_tag(self, kind: type[yaml.Node], expected: str) -> None:
-            """Check the collection tag at the start event using the composer's resolution rule."""
-            event = self.peek_event()
-            tag = event.tag
-            if tag in (None, "!"):
-                tag = self.resolve(kind, None, event.implicit)
-            if tag != f"{YAML_TAG}{expected}":
-                raise yaml.composer.ComposerError(None, None, f"unsupported collection tag {tag!r}", event.start_mark)
-
-        def _scalar_identity(self, key: yaml.ScalarNode) -> tuple[str, str]:
-            """Normalize value-tagged equals and pair the resolved tag with canonical scalar text."""
-            mark = key.start_mark
-            if key.tag == f"{YAML_TAG}value" and key.value == "=":
-                key.tag = f"{YAML_TAG}str"
-            if key.tag not in SCALAR_KEY_TAGS:
-                raise yaml.constructor.ConstructorError(None, None, f"unsupported scalar key tag {key.tag!r}", mark)
-            guard_numeric_scalar(key, role="key")
-            try:
-                value = self.construct_object(key)
-            except (AttributeError, IndexError, KeyError, OverflowError, TypeError, ValueError) as exc:
-                raise yaml.constructor.ConstructorError(None, None, str(exc), mark) from exc
-            if key.tag == f"{YAML_TAG}float":
-                if math.isnan(value):
-                    return key.tag, "nan"
-                if math.isinf(value):
-                    return key.tag, "inf" if value > 0 else "-inf"
-                return key.tag, repr(0.0 if value == 0.0 else value)
-            if key.tag == f"{YAML_TAG}bool":
-                return key.tag, "true" if value else "false"
-            if key.tag == f"{YAML_TAG}null":
-                return key.tag, "null"
-            return key.tag, str(value)
+    tests/unique_yaml.py compares keys by decoded value, so `1` and `'1'` pass it as two keys; the pin reader
+    refuses the second spelling whatever its decoded type. The shared loader has already constructed the key, so
+    the length check is a refusal of the planted shape, not a bound on construction work."""
+    spellings: set[str] = set()
+    for key, _ in mapping.value:
+        if not isinstance(key, yaml.ScalarNode):
+            continue
+        guard_numeric_scalar(key, role="key")
+        if key.value in spellings:
+            raise yaml.composer.ComposerError(None, None, f"duplicate scalar key {key.value!r}", key.start_mark)
+        spellings.add(key.value)
 
 
-def _check_depth(text: str) -> None:
-    """Reject anchors, aliases, TAG directives, and deep collections before composition."""
-    depth = 0
-    # A collection contributes at most two events, plus two for a one-node document.
-    with closing(yaml.parse(text, Loader=_PinLoader)) as events:
-        for _ in range(4 * MAX_NODES + 2):
-            try:
-                event = next(events, None)
-            except (yaml.reader.ReaderError, yaml.scanner.ScannerError, yaml.parser.ParserError,
-                    ValueError, OverflowError):
-                # Composing preserves earlier duplicate-key faults and supplies scanner marks.
-                return
-            if event is None:
-                return
-            if isinstance(event, yaml.events.CollectionStartEvent):
-                depth += 1
-                if depth > MAX_DEPTH:
-                    raise yaml.composer.ComposerError(None, None, f"YAML nesting exceeds {MAX_DEPTH}",
-                                                      event.start_mark)
-            elif isinstance(event, yaml.events.CollectionEndEvent):
-                depth -= 1
+def anchor_fault(line: int) -> str:
+    """Return the tests/unique_yaml.py refusal of an anchor on a node that starts at `line`."""
+    return f"YAML anchors are unsupported at line {line}"
 
 
-def _compose_documents(text: str) -> Iterator[yaml.Node]:
-    """Compose bounded documents and report unmarked scanner errors at the live scanner mark."""
-    loader = _PinLoader(text)
+def core_fault(value: str, line: int) -> str:
+    """Return the tests/unique_yaml.py refusal of a plain scalar that YAML 1.2 core reads differently."""
+    return f"plain YAML scalar {value!r} disagrees with YAML 1.2 core at line {line}"
+
+
+def alias_fault(line: int) -> str:
+    """Return the tests/unique_yaml.py refusal of an alias at `line`."""
+    return f"YAML aliases are unsupported at line {line}"
+
+
+def shared_loader():
+    """Return tests/unique_yaml.py, imported on first use.
+
+    tests/unique_yaml.py imports tests/test_pin_oracle.py, which reads PIN, pin_faults, ROOT and MISSING_YAML from
+    this module at import time, so a module-level import here would be circular."""
     try:
-        with closing(yaml.compose_all(text, Loader=lambda _stream: loader)) as documents:
-            yield from itertools.islice(documents, MAX_NODES + 1)
-    except (ValueError, OverflowError) as exc:
-        raise yaml.composer.ComposerError(None, None, str(exc), loader.get_mark()) from exc
+        import unique_yaml
+    except ModuleNotFoundError:  # pragma: no cover
+        from tests import unique_yaml  # type: ignore[no-redef]
+    return unique_yaml
+
+
+def compose_source(text: str) -> object:
+    """Compose and strictly construct ``text`` with tests/unique_yaml.py; return its YamlSource.
+
+    Raises yaml.YAMLError for every refusal of the shared loader (see compose_workflow)."""
+    unique_yaml = shared_loader()
+    source = unique_yaml.YamlSource()
+    unique_yaml.load_unique_yaml(text, source=source)
+    unique_yaml.construct_strict_yaml(source)
+    return source
 
 
 def workflow_files() -> list[pathlib.Path]:
@@ -314,13 +202,16 @@ def _uses_fault(
 def _mapping_faults(
     text: str, mapping: yaml.MappingNode, complex_key: yaml.Mark | None, complex_faults: set[int],
 ) -> tuple[list[tuple[yaml.Mark, str]], int]:
-    """Check a mapping's uses entries and report an enclosing complex key once."""
+    """Check a mapping's key spellings and uses entries and report an enclosing complex key once.
+
+    Raises yaml.composer.ComposerError from _check_key_spellings; inspect_workflow reports it as a YAML fault."""
+    _check_key_spellings(mapping)
     faults: list[tuple[yaml.Mark, str]] = []
     count = 0
     for position, (key, value) in enumerate(mapping.value):
         if not _is_uses_key(key):
             continue
-        mark = mapping.pin_key_marks[position]
+        mark = key.start_mark
         fault, read = _uses_fault(text, mapping, key, value, mark)
         count += read
         if fault is not None:
@@ -351,7 +242,7 @@ def _walk_uses(text: str, root: yaml.Node, name: str) -> tuple[list[str], int]:
             count += read
             for position in range(len(node.value) - 1, -1, -1):
                 key, value = node.value[position]
-                mark = node.pin_key_marks[position]
+                mark = key.start_mark
                 stack.append((value, complex_key))
                 stack.append((key, complex_key or mark))
     if stack:
@@ -361,28 +252,43 @@ def _walk_uses(text: str, root: yaml.Node, name: str) -> tuple[list[str], int]:
 
 
 def _yaml_fault(text: str, name: str, error: yaml.YAMLError) -> str:
-    """Format the parser's problem and source line, including unmarked reader errors."""
+    """Format the parser's problem and source line, including unmarked reader and shared-loader errors.
+
+    tests/unique_yaml.py raises unmarked errors for anchors, aliases, the tag `!`, collection depth and plain
+    scalars that YAML 1.2 core reads differently; their text ends with `at line N`, which gives the line. Any
+    other unmarked error that is not a reader error reports line 1."""
     if isinstance(error, yaml.MarkedYAMLError):
         return f"{name}:{error.problem_mark.line + 1}: YAML error: {error.problem}"
+    reason = error.reason if isinstance(error, yaml.reader.ReaderError) else str(error)
+    stated = SHARED_LINE.search(reason)
+    if stated is not None:
+        return f"{name}:{stated.group(1)}: YAML error: {reason}"
     position = error.position if isinstance(error, yaml.reader.ReaderError) else 0
     line = sum(1 for _ in YAML_BREAK.finditer(text, 0, position)) + 1
-    reason = error.reason if isinstance(error, yaml.reader.ReaderError) else str(error)
     return f"{name}:{line}: YAML error: {reason}"
 
 
 def compose_workflow(text: str, name: str) -> tuple[list[str], list[yaml.Node] | None]:
-    """Return YAML trees within the line, depth, and node limits, or a fault."""
+    """Return the YAML tree composed by tests/unique_yaml.py within the line bound, or a fault.
+
+    The shared loader composes one document (a second document is a fault) and refuses anchors, aliases, the tag
+    `!`, merge keys, duplicate keys by decoded value (1 and 1.0 are duplicates), collection depth past 64, more
+    than 4 * len(text) + 4 parser events and plain scalars that YAML 1.2 core reads differently; strict
+    construction then raises the first strict tag error it kept. An empty document gives an empty tree list."""
     if yaml is None:
         raise AssertionError(MISSING_YAML)
     lines = text.splitlines()
     if len(lines) > MAX_LINES:
         return [f"{name}: {len(lines)} lines, more than the bound of {MAX_LINES}"], None
     try:
-        _check_depth(text)
-        with closing(_compose_documents(text)) as documents:
-            return [], list(documents)
+        source = compose_source(text)
     except yaml.YAMLError as exc:
         return [_yaml_fault(text, name, exc)], None
+    except (ValueError, OverflowError) as exc:
+        # The shared loader passes on a scanner or constructor ValueError (an escape past U+10FFFF, `!!int x`)
+        # without a source mark, so the fault names no line.
+        return [f"{name}: YAML error: {exc}"], None
+    return [], [] if source.root is None else [source.root]
 
 
 def inspect_workflow(text: str, name: str) -> tuple[list[str], int, list[yaml.Node] | None]:
@@ -437,7 +343,9 @@ class WorkflowPinTest(unittest.TestCase):
         self.assertEqual(pin_faults(text, "ok.yml"), ([], 5))
 
     def test_original_five_reference_fixture_has_duplicate_key(self) -> None:
-        """Refuse the original fixture at its repeated uses key before reaching the indentation error."""
+        """Refuse the original fixture at its indentation error and its first three lines at the repeated uses key.
+
+        tests/unique_yaml.py parses the whole stream before it checks keys, so the later parser error comes first."""
         text = (
             f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
             f"        uses: github/codeql-action/init@{PIN}  # v4.39.5\n"
@@ -445,7 +353,9 @@ class WorkflowPinTest(unittest.TestCase):
             "      - uses: ./.github/actions/a/b\n"
             "    uses: ./.github/workflows/reuse.yml\n"
         )
-        self._assert_yaml_error(text, 2, "duplicate scalar key 'uses'")
+        self._assert_yaml_error(text, 5, "expected '<document start>', but found '<block mapping start>'")
+        head = "".join(text.splitlines(keepends=True)[:3])
+        self._assert_yaml_error(head, 2, "found duplicate key 'uses'")
 
     def test_local_refs_outside_the_folders_are_refused(self) -> None:
         """A local reference outside .github/actions and .github/workflows, through .. or a hidden name is a fault."""
@@ -552,7 +462,9 @@ class WorkflowPinTest(unittest.TestCase):
         self.assertIn("more than the bound", faults[0])
 
     def test_other_uses_forms_are_refused(self) -> None:
-        """Refuse other uses spellings and property placements that PyYAML cannot compose."""
+        """Refuse other uses spellings and property placements that PyYAML cannot compose.
+
+        A property before an explicit `?` key is a parser error ("mapping keys are not allowed here")."""
         pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
         for form in ('      - "uses": actions/checkout@v7', "      - {uses: actions/checkout@v7}",
                      f"      - {{uses: actions/checkout@{PIN}}}  # v7.0.1", "      - 'uses': actions/checkout@v7",
@@ -568,9 +480,9 @@ class WorkflowPinTest(unittest.TestCase):
                      "      - - ? uses\n          : actions/checkout@v7"):
             with self.subTest(form=form):
                 text = form + "\n" + pinned
-                if form.startswith(("      - &k ", "      - &s ")):
-                    self._assert_yaml_error(text, 1, "anchors and aliases are not allowed")
-                elif form.startswith("      - !!map ?"):
+                if form.startswith("      - &k "):
+                    self._assert_yaml_error(text, 1, anchor_fault(1))
+                elif form.startswith(("      - !!map ?", "      - &s ?")):
                     self._assert_yaml_error(text, 1, "mapping keys are not allowed here")
                 else:
                     self._assert_unsupported(text, 1, count=1)
@@ -584,7 +496,7 @@ class WorkflowPinTest(unittest.TestCase):
         self.assertEqual(pin_faults(text, "bad.yml"), ([f"bad.yml:{line}: YAML error: {reason}"], 0))
 
     def test_multiline_implicit_keys_raise_yaml_errors(self) -> None:
-        """Refuse split implicit keys and report earlier anchors on their own lines."""
+        """Refuse split implicit keys and report an anchor at the line where its node starts."""
         pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
         block = "mapping values are not allowed here"
         flow = "expected ',' or '}', but got ':'"
@@ -594,9 +506,8 @@ class WorkflowPinTest(unittest.TestCase):
             ('- {"us\\\n  es": x}', 2, flow),
             ('      - "us\\\n        es": actions/checkout@v7', 2, block),
             ('      - name: x\n        "us\\\n        es": actions/checkout@v7', 3, "could not find expected ':'"),
-            ('      - !!str &k "us\\\n        es": actions/checkout@v7', 1, "anchors and aliases are not allowed"),
-            ('      - &k !<tag:yaml.org,2002:str> "us\\\n        es": actions/checkout@v7', 1,
-             "anchors and aliases are not allowed"),
+            ('      - !!str &k "us\\\n        es": actions/checkout@v7', 1, anchor_fault(1)),
+            ('      - &k !<tag:yaml.org,2002:str> "us\\\n        es": actions/checkout@v7', 1, anchor_fault(1)),
             ('      - {"us\\\n        es": actions/checkout@v7}', 2, flow),
             ('      - {a: 1, "us\\\n        es": actions/checkout@v7}', 2, flow),
             ('      - ["us\\\n        es": actions/checkout@v7]', 2, "expected ',' or ']', but got ':'"),
@@ -716,7 +627,7 @@ class WorkflowPinTest(unittest.TestCase):
         for inner in ('steps:\n- run:\n    "echo \\\n    uses: actions/checkout@v4"\n',
                       'steps:\n- run:\n    "echo \\\n    say uses: actions/checkout@v4"\n'):
             with self.subTest(inner=inner):
-                root = yaml.compose(inner, Loader=_PinLoader)
+                root = compose_source(inner).root
                 [(key, steps)] = root.value
                 [(run_key, _)] = steps.value[0].value
                 self.assertEqual((key.value, run_key.value), ("steps", "run"))
@@ -739,14 +650,14 @@ class WorkflowPinTest(unittest.TestCase):
         pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
         for form in ("      - *k : actions/checkout@v7", "      *k: x", "    {*k : x}", "    - [*k : x]"):
             with self.subTest(form=form):
-                self._assert_yaml_error(form + "\n" + pinned, 1, "anchors and aliases are not allowed")
+                self._assert_yaml_error(form + "\n" + pinned, 1, alias_fault(1))
         for text in (
             "      - name: &k uses\n" + pinned,
             "      - name: &k uses\n      - *k : actions/checkout@v7\n",
             "      - name: &k run\n      - *k : x\n",
         ):
             with self.subTest(text=text):
-                self._assert_yaml_error(text, 1, "anchors and aliases are not allowed")
+                self._assert_yaml_error(text, 1, anchor_fault(1))
 
     def test_yaml_reads_quoted_cron_stars_with_consistent_step_indentation(self) -> None:
         """PyYAML reads stars inside the cron scalar and checks indentation of the next step."""
@@ -843,7 +754,7 @@ class WorkflowPinTest(unittest.TestCase):
         for form, expected_key in cases:
             with self.subTest(form=form):
                 text = form + "\n" + pinned
-                steps = yaml.compose(text, Loader=_PinLoader)
+                steps = compose_source(text).root
                 self.assertEqual([step.value[0][0].value for step in steps.value], [expected_key, "uses"])
                 self.assertEqual(pin_faults(text, "ok.yml"), ([], 1))
 
@@ -873,7 +784,7 @@ class WorkflowPinTest(unittest.TestCase):
     def test_plain_step_name_can_contain_escaped_key_text(self) -> None:
         """PyYAML reads the apparent escaped key inside an ordinary step name as text."""
         text = '- env: {MODE: ci}\n  name: report, "a\\"b":v1\n  run: echo ok'
-        step = yaml.compose(text, Loader=_PinLoader).value[0]
+        step = compose_source(text).root.value[0]
         self.assertEqual([(k.value, v.value) for k, v in step.value[1:]], [
             ("name", r'report, "a\"b":v1'), ("run", "echo ok"),
         ])
@@ -882,7 +793,7 @@ class WorkflowPinTest(unittest.TestCase):
     def test_flow_hash_after_nbsp_and_ascii_space(self) -> None:
         """U+00A0 keeps the hash inside the name and U+0020 starts a comment before the closing brace."""
         nbsp = '- {name: qa\u00a0#1, "uses": null}'
-        step = yaml.compose(nbsp, Loader=_PinLoader).value[0]
+        step = compose_source(nbsp).root.value[0]
         self.assertEqual([(k.value, v.value) for k, v in step.value], [("name", "qa\u00a0#1"), ("uses", "null")])
         self._assert_unsupported(nbsp, 1)
         ascii_space = '- {name: qa #1, "uses": null}'
@@ -891,7 +802,7 @@ class WorkflowPinTest(unittest.TestCase):
     def test_flow_uses_key_with_omitted_value_is_refused(self) -> None:
         """PyYAML composes the flow set entry as a uses mapping key with an empty value."""
         text = '- {"uses"}'
-        [(key, value)] = yaml.compose(text, Loader=_PinLoader).value[0].value
+        [(key, value)] = compose_source(text).root.value[0].value
         self.assertEqual((key.value, value.value), ("uses", ""))
         self._assert_unsupported(text, 1)
 
@@ -902,183 +813,194 @@ class WorkflowPinTest(unittest.TestCase):
                       f"|\n  {ref}", f"\n  {ref}", f"{ref}\n  extra"):
             with self.subTest(value=value):
                 self._assert_unsupported(f"uses: {value}\n", 1)
-        self._assert_yaml_error(f"uses: &value {ref}\n", 1, "anchors and aliases are not allowed")
-        self._assert_yaml_error(f"anchor: &value {ref}\nuses: *value  # v7\n", 1, "anchors and aliases are not allowed")
+        self._assert_yaml_error(f"uses: &value {ref}\n", 1, anchor_fault(1))
+        self._assert_yaml_error(f"anchor: &value {ref}\nuses: *value  # v7\n", 1, anchor_fault(1))
         self.assertEqual(pin_faults(f"uses: {ref}  # v7\n", "ok.yml"), ([], 1))
 
     def test_composed_nonplain_style_is_refused_even_with_matching_source(self) -> None:
         """Isolate the style check by planting a style change on an otherwise unchanged composed scalar."""
         text = f"uses: actions/checkout@{PIN}  # v7.0.1\n"
-        node = yaml.compose(text, Loader=_PinLoader)
-        node.value[0][1].style = '"'
-        with mock.patch.object(yaml, "compose_all", return_value=(item for item in (node,))):
+        source = compose_source(text)
+        source.root.value[0][1].style = '"'
+        with mock.patch(f"{__name__}.compose_source", return_value=source):
             self._assert_unsupported(text, 1)
 
     def test_collection_tags_must_match_collection_kinds(self) -> None:
-        """Refuse mismatched key and value tags at the tag line and accept default collection tags."""
+        """Refuse mismatched value tags at the tag line, collection keys at the key line, and accept default tags.
+
+        tests/unique_yaml.py refuses every collection key as unhashable, so a mismatched tag on a key collection
+        is reported as that refusal."""
         cases = (
-            ("? !!str {=: uses}\n: ./.github/actions/setup\n", 1, "str"),
-            ("? !!str [uses]\n: x\n", 1, "str"),
-            ("step: !!str {=: x}\n", 1, "str"),
-            ("- !!omap [a: 1]\n", 1, "omap"),
-            ("?\n  !!seq {a: 1}\n: x\n", 2, "seq"),
-            ("step: !!map [x]\n", 1, "map"),
+            ("? !!str {=: uses}\n: ./.github/actions/setup\n", 1, "found unhashable key"),
+            ("? !!str [uses]\n: x\n", 1, "found unhashable key"),
+            ("step: !!str {=: x}\n", 1, "expected a scalar node, but found mapping"),
+            ("- !!omap [a: 1]\n", 1, "unsupported YAML tag 'tag:yaml.org,2002:omap'"),
+            ("?\n  !!seq {a: 1}\n: x\n", 2, "found unhashable key"),
+            ("step: !!map [x]\n", 1, "expected a mapping node, but found sequence"),
+            ("? {a: 1}\n: x\n", 1, "found unhashable key"),
         )
-        for text, line, tag in cases:
+        for text, line, reason in cases:
             with self.subTest(text=text):
-                self._assert_yaml_error(text, line, f"unsupported collection tag 'tag:yaml.org,2002:{tag}'")
-        self.assertEqual(pin_faults("? {a: 1}\n: x\n", "ok.yml"), ([], 0))
+                self._assert_yaml_error(text, line, reason)
         self.assertEqual(pin_faults("step: !!map {a: !!seq [x]}\n", "ok.yml"), ([], 0))
 
-    def test_non_specific_collection_tags_are_allowed(self) -> None:
-        """Resolve non-specific tags on a mapping and its nested sequence to their default tags."""
-        self.assertEqual(pin_faults("step: ! {items: ! [one]}\n", "ok.yml"), ([], 0))
+    def test_non_specific_collection_tags_are_refused(self) -> None:
+        """Refuse the non-specific tag `!` on a collection at its line, as tests/unique_yaml.py does."""
+        self._assert_yaml_error("step: ! {items: ! [one]}\n", 1, "explicit non-specific tag ! is unsupported at line 1")
 
     def test_duplicate_scalar_key_is_refused_at_second_occurrence(self) -> None:
         """Equivalent scalar spellings in one mapping fault, and names repeated across mappings pass."""
-        self._assert_yaml_error('name: first\n"name": last\n', 2, "duplicate scalar key 'name'")
-        self._assert_yaml_error("holder: &key name\nname: first\n*key : last\n", 1,
-                                "anchors and aliases are not allowed")
+        self._assert_yaml_error('name: first\n"name": last\n', 2, "found duplicate key 'name'")
+        self._assert_yaml_error("holder: &key name\nname: first\n*key : last\n", 1, anchor_fault(1))
         self.assertEqual(pin_faults("- name: first\n- name: last\n", "ok.yml"), ([], 0))
 
     def test_scalar_keys_compare_resolved_values_and_spellings(self) -> None:
-        """Refuse equal integer representations and equal spellings while distinguishing tags."""
-        for key in ("0x1", "01"):
+        """Refuse keys equal by decoded value or by spelling, and plain keys that YAML 1.1 and 1.2 read differently.
+
+        tests/unique_yaml.py decodes keys by YAML 1.2 core: 1, 1.0 and true are equal decoded values, and YES is
+        the string "YES". The pin reader adds the same-spelling rule, so `1` and `'1'` are duplicates."""
+        for key, decoded in (("0x1", "1"), ("1.0", "1.0"), ("true", "True")):
             with self.subTest(key=key):
-                self._assert_yaml_error(f"1: first\n{key}: second\n", 2, f"duplicate scalar key {key!r}")
+                self._assert_yaml_error(f"1: first\n{key}: second\n", 2, f"found duplicate key {decoded}")
         self._assert_yaml_error("1: first\n'1': second\n", 2, "duplicate scalar key '1'")
-        for key in ("true", "1.0", "0o1"):
+        for key in ("01", "0o1"):
             with self.subTest(key=key):
-                self.assertEqual(pin_faults(f"1: first\n{key}: second\n", "ok.yml"), ([], 0))
-        for key in ("0x10", "020", "!!int 0o20", "1_6"):
+                reason = "found duplicate key 1" if key == "01" else core_fault(key, 2)
+                self._assert_yaml_error(f"1: first\n{key}: second\n", 2, reason)
+        for key in ("0x10", "!!int 0o20"):
             with self.subTest(key=key):
-                spelling = key.removeprefix("!!int ")
-                self._assert_yaml_error(f"16: first\n{key}: second\n", 2, f"duplicate scalar key {spelling!r}")
-        for first, second in (("0.0", "-0.0"), ("true", "YES"), ("null", "~")):
+                self._assert_yaml_error(f"16: first\n{key}: second\n", 2, "found duplicate key 16")
+        for key in ("020", "1_6"):
+            with self.subTest(key=key):
+                self._assert_yaml_error(f"16: first\n{key}: second\n", 2, core_fault(key, 2))
+        for first, second, decoded in (("0.0", "-0.0", "-0.0"), ("null", "~", "None")):
             with self.subTest(first=first, second=second):
-                self._assert_yaml_error(f"{first}: first\n{second}: second\n", 2, f"duplicate scalar key {second!r}")
+                self._assert_yaml_error(f"{first}: first\n{second}: second\n", 2, f"found duplicate key {decoded}")
+        self.assertEqual(pin_faults("true: first\nYES: second\n", "ok.yml"), ([], 0))
 
-    def test_integer_key_identities_are_distinct_decimal_strings(self) -> None:
-        """Each of 200 distinct integer keys returns its own decimal-string identity."""
+    def test_colliding_integer_key_hashes_decode_to_distinct_keys(self) -> None:
+        """Each of 200 distinct integer keys whose hashes collide decodes to its own integer."""
         count = 200
-        values = [str(index * sys.hash_info.modulus) for index in range(count)]
-        loader = _PinLoader("".join(f"{value}: ok\n" for value in values))
-        try:
-            mapping = loader.get_single_node()
-            self.assertEqual(len(mapping.value), count)
-            identities = [loader._scalar_identity(key) for key, _ in mapping.value]
-        finally:
-            loader.dispose()
-        self.assertEqual(len(set(identities)), count)
-        self.assertEqual(identities, [(f"{YAML_TAG}int", value) for value in values])
+        values = [index * sys.hash_info.modulus for index in range(count)]
+        source = compose_source("".join(f"{value}: ok\n" for value in values))
+        self.assertEqual(len(source.root.value), count)
+        self.assertEqual([source.keys[key] for key, _ in source.root.value], values)
 
-    def _key_identity(self, spelling: str) -> tuple[str, str]:
-        """Return the identity of a single composed key using the pin loader."""
-        loader = _PinLoader(f"{spelling}: ok\n")
-        try:
-            [(key, _)] = loader.get_single_node().value
-            return loader._scalar_identity(key)
-        finally:
-            loader.dispose()
+    def _decoded_key(self, spelling: str) -> object:
+        """Return the key of a one-entry mapping as tests/unique_yaml.py decodes it."""
+        source = compose_source(f"{spelling}: ok\n")
+        [(key, _)] = source.root.value
+        return source.keys[key]
 
-    def test_key_identities_use_canonical_text_for_every_supported_tag(self) -> None:
-        """Return the expected tag and an exact string for every supported scalar key type."""
-        cases = (("text", "str", "text"), ("0x10", "int", "16"), ("1.00", "float", "1.0"),
-                 ("YES", "bool", "true"), ("OFF", "bool", "false"), ("~", "null", "null"),
-                 (".Inf", "float", "inf"), ("-.INF", "float", "-inf"), ("-0.0", "float", "0.0"))
-        for spelling, tag, expected in cases:
+    def test_keys_decode_by_yaml_core_for_every_supported_tag(self) -> None:
+        """Decode every supported scalar key type by YAML 1.2 core; YES and OFF are strings there."""
+        cases = (("text", "text"), ("0x10", 16), ("1.00", 1.0), ("TRUE", True), ("false", False), ("~", None),
+                 (".Inf", math.inf), ("-.INF", -math.inf), ("-0.0", -0.0), ("YES", "YES"), ("OFF", "OFF"))
+        for spelling, expected in cases:
             with self.subTest(spelling=spelling):
-                identity = self._key_identity(spelling)
-                self.assertIs(type(identity[1]), str)
-                self.assertEqual(identity, (f"{YAML_TAG}{tag}", expected))
+                decoded = self._decoded_key(spelling)
+                self.assertIs(type(decoded), type(expected))
+                self.assertEqual(decoded, expected)
 
-    def test_nan_key_identity_uses_a_sentinel_without_float_repr(self) -> None:
-        """Use the NaN sentinel for all accepted casings without calling repr on the float."""
-        with mock.patch(f"{__name__}.repr", create=True, side_effect=AssertionError("NaN must use its sentinel")):
-            for spelling in (".nan", ".NaN", ".NAN"):
-                with self.subTest(spelling=spelling):
-                    self.assertEqual(self._key_identity(spelling), (f"{YAML_TAG}float", "nan"))
+    def test_nan_keys_decode_to_float_nan(self) -> None:
+        """Decode every accepted NaN casing to a float NaN key."""
+        for spelling in (".nan", ".NaN", ".NAN"):
+            with self.subTest(spelling=spelling):
+                decoded = self._decoded_key(spelling)
+                self.assertIs(type(decoded), float)
+                self.assertTrue(math.isnan(decoded))
 
     def test_equivalent_float_keys_are_duplicates(self) -> None:
-        """Refuse equivalent float spellings at the second key, including NaN and signed zero."""
-        cases = (("1.0", "1.00"), ("1.0e+3", "1000.0"), (".inf", ".Inf"),
-                 ("-.inf", "-.INF"), (".nan", ".NaN"), ("0.0", "-0.0"))
-        for first, second in cases:
+        """Refuse equivalent float spellings at the second key, including NaN and signed zero, by decoded value."""
+        cases = (("1.0", "1.00", "1.0"), ("1.0e+3", "1000.0", "1000.0"), (".inf", ".Inf", "inf"),
+                 ("-.inf", "-.INF", "-inf"), (".nan", ".NaN", "nan"), ("0.0", "-0.0", "-0.0"))
+        for first, second, decoded in cases:
             with self.subTest(first=first, second=second):
-                self._assert_yaml_error(f"{first}: a\n{second}: b\n", 2, f"duplicate scalar key {second!r}")
+                self._assert_yaml_error(f"{first}: a\n{second}: b\n", 2, f"found duplicate key {decoded}")
 
     def test_distinct_float_keys_and_scalar_tags_are_allowed(self) -> None:
-        """Keep distinct float values and integer, float, boolean, or string tags distinct.
+        """Keep distinct float values and quoted or string-tagged spellings distinct from float keys.
 
-        PyYAML's YAML 1.1 resolver reads `1e3` and `1.0e3` as strings, so they
-        do not collide with the float key `1000.0`.
-        """
-        for text in ("2147483647.0: a\n4294967294.0: b\n", "1: a\n1.0: b\ntrue: c\n",
-                     "'1e3': a\n1000.0: b\n", "!!str 1e3: a\n1000.0: b\n",
-                     "1e3: a\n1000.0: b\n", "1.0e3: a\n1000.0: b\n"):
+        1, 1.0 and true decode to equal values and collide. PyYAML's YAML 1.1 resolver reads plain `1e3` and
+        `1.0e3` as strings while YAML 1.2 core reads floats, so tests/unique_yaml.py refuses them as plain keys."""
+        for text in ("2147483647.0: a\n4294967294.0: b\n", "'1e3': a\n1000.0: b\n", "!!str 1e3: a\n1000.0: b\n"):
             with self.subTest(text=text):
                 self.assertEqual(pin_faults(text, "ok.yml"), ([], 0))
+        self._assert_yaml_error("1: a\n1.0: b\ntrue: c\n", 2, "found duplicate key 1.0")
+        for key in ("1e3", "1.0e3"):
+            with self.subTest(key=key):
+                self._assert_yaml_error(f"{key}: a\n1000.0: b\n", 1, core_fault(key, 1))
 
     def test_explicit_scalar_validation_faults_use_the_node_line(self) -> None:
-        """Report tag, construction, and length faults on the key line below the explicit marker."""
+        """Report tag and length faults on the key line below the explicit marker; a constructor ValueError has no line.
+
+        tests/unique_yaml.py passes on the ValueError of `!!int nope` without a source mark."""
         cases = (
-            ("!!timestamp 2026-01-02", "unsupported scalar key tag 'tag:yaml.org,2002:timestamp'"),
-            ("!!int nope", "invalid literal for int() with base 10: 'nope'"),
+            ("!!timestamp 2026-01-02", "unsupported YAML tag 'tag:yaml.org,2002:timestamp'"),
             ("1" * 65, "numeric key exceeds 64 characters"),
         )
         for key, reason in cases:
             with self.subTest(key=key):
                 self._assert_yaml_error(f"?\n  {key}\n: ok\n", 2, reason)
+        self.assertEqual(pin_faults("?\n  !!int nope\n: ok\n", "bad.yml"),
+                         (["bad.yml: YAML error: invalid literal for int() with base 10: 'nope'"], 0))
 
     def test_explicit_duplicate_key_fault_uses_the_marker_line(self) -> None:
-        """Report a duplicate key on the explicit marker line even when its node is below it."""
-        self._assert_yaml_error("name: first\n?\n  name\n: second\n", 2, "duplicate scalar key 'name'")
+        """Report a duplicate key on its own line below an explicit marker."""
+        self._assert_yaml_error("name: first\n?\n  name\n: second\n", 3, "found duplicate key 'name'")
 
     def test_explicit_flow_duplicate_key_fault_uses_the_marker_line(self) -> None:
-        """Report explicit flow duplicates at the marker and implicit duplicates at the key."""
-        for separator, line in ((", ?", 1), (",", 2)):
+        """Report explicit and implicit flow duplicates at the key line."""
+        for separator in (", ?", ","):
             with self.subTest(separator=separator):
-                self._assert_yaml_error(f"{{name: first{separator}\n  name: second}}\n", line,
-                                        "duplicate scalar key 'name'")
+                text = f"{{name: first{separator}\n  name: second}}\n"
+                self._assert_yaml_error(text, 2, "found duplicate key 'name'")
 
     def test_explicit_flow_uses_fault_uses_the_marker_line(self) -> None:
-        """Report an explicit uses key at its marker in either flow mapping syntax."""
+        """Report an explicit uses key at its key line in either flow mapping syntax."""
         for text in ("{?\n  uses: ./.github/actions/setup}\n", "[?\n  uses: ./.github/actions/setup]\n"):
             with self.subTest(text=text):
-                self.assertEqual(pin_faults(text, "bad.yml"), ([f"bad.yml:1: {UNSUPPORTED_USES}"], 0))
+                self.assertEqual(pin_faults(text, "bad.yml"), ([f"bad.yml:2: {UNSUPPORTED_USES}"], 0))
 
     def test_invalid_scalar_key_construction_is_a_yaml_fault(self) -> None:
-        """Report a refused key tag or an invalid integer value on the key line."""
-        self._assert_yaml_error("name: ok\n!custom key: value\n", 2, "unsupported scalar key tag '!custom'")
-        self._assert_yaml_error("name: ok\n!!int nope: value\n", 2, "invalid literal for int() with base 10: 'nope'")
+        """Report a refused key tag on the key line and an invalid integer key without a line."""
+        self._assert_yaml_error("name: ok\n!custom key: value\n", 2, "unsupported YAML tag '!custom'")
+        self.assertEqual(pin_faults("name: ok\n!!int nope: value\n", "bad.yml"),
+                         (["bad.yml: YAML error: invalid literal for int() with base 10: 'nope'"], 0))
 
     def test_only_supported_scalar_key_tags_are_constructed(self) -> None:
-        """Refuse collection, binary and timestamp tags on scalar keys, and accept the five supported tags."""
-        for tag, value in (("seq", "x"), ("map", "x"), ("binary", "eA=="), ("timestamp", "2026-01-01")):
+        """Refuse collection, binary and timestamp tags on scalar keys, and accept string, integer, float and null keys.
+
+        1, 1.0 and true decode to equal values, so one mapping holds only one of them."""
+        cases = (("seq", "x", "expected a sequence node, but found scalar"),
+                 ("map", "x", "expected a mapping node, but found scalar"),
+                 ("binary", "eA==", "unsupported YAML tag 'tag:yaml.org,2002:binary'"),
+                 ("timestamp", "2026-01-01", "unsupported YAML tag 'tag:yaml.org,2002:timestamp'"))
+        for tag, value, reason in cases:
             with self.subTest(tag=tag):
-                self.assertEqual(pin_faults(f"!!{tag} {value}: ok\n", "w.yml"), (
-                    [f"w.yml:1: YAML error: unsupported scalar key tag 'tag:yaml.org,2002:{tag}'"], 0,
-                ))
-        self.assertEqual(pin_faults("{text: ok, 1: ok, 1.0: ok, true: ok, null: ok}", "w.yml"), ([], 0))
+                self.assertEqual(pin_faults(f"!!{tag} {value}: ok\n", "w.yml"), ([f"w.yml:1: YAML error: {reason}"], 0))
+        self.assertEqual(pin_faults("{text: ok, 2: ok, 2.5: ok, true: ok, null: ok}", "w.yml"), ([], 0))
+        self.assertEqual(pin_faults("{1: ok, 1.0: ok}", "w.yml"), (["w.yml:1: YAML error: found duplicate key 1.0"], 0))
 
     def test_yaml_value_key_is_a_string_and_collides_with_quoted_equals(self) -> None:
-        """Accept plain and tagged equals keys singly and refuse duplicate equals keys or other value keys."""
+        """Accept a plain equals key as a string, refuse duplicate equals keys, and refuse every `!!value` tag.
+
+        tests/unique_yaml.py resolves a plain `=` to a string and has no value tag in its allow-list."""
         self.assertEqual(pin_faults("{=: ok}", "w.yml"), ([], 0))
-        self.assertEqual(pin_faults("!!value =: ok\n", "w.yml"), ([], 0))
         for text in ('{=: a, "=": b}', '{"=": a, =: b}', '{!!value =: a, "=": b}'):
             with self.subTest(text=text):
-                self._assert_yaml_error(text, 1, "duplicate scalar key '='")
-        for text in ("!!value label: ok\n", "!!value uses: ./.github/actions/setup\n", '!!value "": ok\n'):
+                self._assert_yaml_error(text, 1, "found duplicate key '='")
+        for text in ("!!value =: ok\n", "!!value label: ok\n", "!!value uses: ./.github/actions/setup\n",
+                     '!!value "": ok\n'):
             with self.subTest(text=text):
-                self._assert_yaml_error(text, 1, "unsupported scalar key tag 'tag:yaml.org,2002:value'")
+                self._assert_yaml_error(text, 1, "unsupported YAML tag 'tag:yaml.org,2002:value'")
 
     def test_sexagesimal_key_length_limit(self) -> None:
-        """Construct a 64-character sexagesimal key and refuse a 65-character key."""
+        """Refuse 64- and 65-character sexagesimal keys: YAML 1.2 core reads them as strings, PyYAML as integers."""
         fields = ":02" * 21
         decimal = 60**21 + 2 * (60**21 - 1) // 59
-        self._assert_yaml_error(f"? 1{fields}\n: first\n{decimal}: second\n", 3, f"duplicate scalar key '{decimal}'")
-        self.assertEqual(pin_faults(f"? 10{fields}\n: ok\n", "w.yml"),
-                         (["w.yml:1: YAML error: numeric key exceeds 64 characters"], 0))
+        self._assert_yaml_error(f"? 1{fields}\n: first\n{decimal}: second\n", 1, core_fault(f"1{fields}", 1))
+        self._assert_yaml_error(f"? 10{fields}\n: ok\n", 1, core_fault(f"10{fields}", 1))
 
     def test_float_key_length_limit_leaves_long_string_keys_allowed(self) -> None:
         """Apply the same character boundary to float keys and accept a longer quoted spelling."""
@@ -1089,113 +1011,105 @@ class WorkflowPinTest(unittest.TestCase):
 
     def test_merge_key_is_refused_but_quoted_text_is_ordinary(self) -> None:
         """Refuse merge keys and anchors, and accept a quoted merge spelling in anchor-free YAML."""
-        self._assert_yaml_error("base: &base {name: demo}\nstep:\n  <<: *base\n", 1,
-                                "anchors and aliases are not allowed")
-        self._assert_yaml_error('base: &base {name: demo}\nstep:\n  "<<": *base\n', 1,
-                                "anchors and aliases are not allowed")
-        self._assert_yaml_error("step:\n  <<: {name: demo}\n", 2, "merge key is not allowed")
+        self._assert_yaml_error("base: &base {name: demo}\nstep:\n  <<: *base\n", 1, anchor_fault(1))
+        self._assert_yaml_error('base: &base {name: demo}\nstep:\n  "<<": *base\n', 1, anchor_fault(1))
+        self._assert_yaml_error("step:\n  <<: {name: demo}\n", 2, "found unsupported YAML 1.1 '<<' merge key")
         self.assertEqual(pin_faults('step:\n  "<<": {name: demo}\n', "ok.yml"), ([], 0))
 
     def test_merge_tag_on_complex_keys_is_refused(self) -> None:
-        """Refuse the merge tag on either collection type at the collection's tag."""
+        """Refuse the merge tag on either collection type used as a key; the collection key is unhashable."""
         for key in ("[]", "{}"):
             with self.subTest(key=key):
-                self._assert_yaml_error(f"? !!merge {key}\n: {{name: demo}}\n", 1,
-                                        "unsupported collection tag 'tag:yaml.org,2002:merge'")
+                self._assert_yaml_error(f"? !!merge {key}\n: {{name: demo}}\n", 1, "found unhashable key")
 
     def test_uses_in_complex_key_is_refused_inline_or_through_alias(self) -> None:
-        """Refuse an inline uses mapping on the complex-key line and an aliased key on the anchor line."""
-        self._assert_unsupported("? {uses: ./.github/actions/setup}\n: value\n", 1)
-        self._assert_yaml_error("step: &s\n  uses: ./.github/actions/setup\n? *s\n: value\n", 1,
-                                "anchors and aliases are not allowed")
+        """Refuse a uses mapping as a complex key, which tests/unique_yaml.py reads as an unhashable key, and an
+        aliased key on the anchor line."""
+        self._assert_yaml_error("? {uses: ./.github/actions/setup}\n: value\n", 1, "found unhashable key")
+        self._assert_yaml_error("step: &s\n  uses: ./.github/actions/setup\n? *s\n: value\n", 1, anchor_fault(1))
 
     def test_repeated_complex_key_aliases_are_refused_at_the_anchor(self) -> None:
         """Refuse a mapping anchored as a value and then reused as two distinct complex keys."""
         text = "step: &s\n  uses: ./.github/actions/setup\none:\n  ? *s\n  : a\ntwo:\n  ? *s\n  : b\n"
         self.assertEqual(pin_faults(text, "w.yml"), (
-            ["w.yml:1: YAML error: anchors and aliases are not allowed"], 0,
+            [f"w.yml:1: YAML error: {anchor_fault(1)}"], 0,
         ))
 
-    def test_anchor_fault_uses_its_own_line_after_a_tag(self) -> None:
-        """Report the anchor on its actual line when the node starts earlier with a tag."""
-        self._assert_yaml_error("name: !!str\n  &label setup\n", 2, "anchors and aliases are not allowed")
+    def test_anchor_fault_uses_the_node_start_line_after_a_tag(self) -> None:
+        """Report an anchor at the line where its node starts, which is the tag line when a tag comes first."""
+        self._assert_yaml_error("name: !!str\n  &label setup\n", 1, "YAML anchors are unsupported at line 1")
 
     def test_anchor_and_alias_spelling_in_values_and_comments_is_allowed(self) -> None:
         """Accept the same characters in scalar content and comments and refuse them as node properties."""
         text = "name: '&label *label'  # &label *label\nuses: ./.github/actions/setup\n"
         self.assertEqual(pin_faults(text, "w.yml"), ([], 1))
-        with mock.patch(f"{__name__}._compose_documents", side_effect=AssertionError("composition started")):
-            for value in ("&label setup", "*label"):
-                with self.subTest(value=value):
-                    self._assert_yaml_error(text + f"extra: {value}\n", 3, "anchors and aliases are not allowed")
+        for value, kind in (("&label setup", "anchors"), ("*label", "aliases")):
+            with self.subTest(value=value):
+                self._assert_yaml_error(text + f"extra: {value}\n", 3, f"YAML {kind} are unsupported at line 3")
 
-    def test_tag_directives_are_refused_before_composition(self) -> None:
-        """Report TAG at the scanner's directive line and preserve YAML and undefined-handle outcomes."""
+    def test_tag_directives_resolve_only_to_supported_tags(self) -> None:
+        """A %TAG directive is read, and every tag it produces must still be a supported tag of the shared loader.
+
+        A handle that resolves to a tag outside the allow-list is refused at the node; a handle that resolves to
+        a core tag such as tag:yaml.org,2002:str is accepted like `!!str`."""
         tagged_nodes = "---\n- !e!a one\n- !e!a two\n"
-        cases = (
-            ("%TAG !e! tag:example.org,2026:x/\n" + tagged_nodes, 1),
-            ("name: first\n...\n# later document\n%TAG !! tag:yaml.org,2002:\n---\nname: second\n", 4),
-            ("%TAG\n---\nname: missing payload\n", 1),
-        )
-        for text, line in cases:
-            with (
-                self.subTest(text=text),
-                mock.patch(f"{__name__}._compose_documents", wraps=_compose_documents) as compose,
-            ):
-                self._assert_yaml_error(text, line, "TAG directives are not allowed")
-                compose.assert_not_called()
+        self._assert_yaml_error("%TAG !e! tag:example.org,2026:x/\n" + tagged_nodes, 3,
+                                "unsupported YAML tag 'tag:example.org,2026:x/a'")
+        later = "name: first\n...\n# later document\n%TAG !! tag:yaml.org,2002:\n---\nname: second\n"
+        self._assert_yaml_error(later, 4, "but found another document")
+        self._assert_yaml_error("%TAG\n---\nname: missing payload\n", 1, "expected '!', but found '\\n'")
         self._assert_yaml_error(tagged_nodes, 2, "found undefined tag handle '!e!'")
+        core = "%TAG !e! tag:yaml.org,2002:\n---\nname: !e!str x\n"
+        self.assertEqual(pin_faults(core, "ok.yml"), ([], 0))
         versioned = "%YAML 1.1\n---\nname: '%TAG !e! example'\n"
         self.assertEqual(pin_faults(versioned, "ok.yml"), ([], 0))
 
     def test_node_bound_spans_collections_and_documents(self) -> None:
-        """Allow four nodes and refuse a fifth, and refuse anchors independently of that budget."""
-        with mock.patch(f"{__name__}.MAX_NODES", 4):
-            self._assert_yaml_error("a: &a [*a]", 1, "anchors and aliases are not allowed")
-            self._assert_yaml_error("a: &a [*a, *a]", 1, "anchors and aliases are not allowed")
+        """Refuse anchors, a second document and a collection past the shared loader's entry bound."""
+        self._assert_yaml_error("a: &a [*a]", 1, "YAML anchors are unsupported at line 1")
+        self._assert_yaml_error("1\n---\n2\n", 2, "but found another document")
+        with mock.patch.object(shared_loader(), "MAX_NODES", 1):
             self.assertEqual(pin_faults("a: [b]", "ok.yml"), ([], 0))
-            self._assert_yaml_error("a: [b, c]", 1, "node count exceeds 4")
-            self.assertEqual(pin_faults("1\n---\n2\n---\n3\n---\n4\n", "ok.yml"), ([], 0))
-            self._assert_yaml_error("1\n---\n2\n---\n3\n---\n4\n---\n5\n", 9, "node count exceeds 4")
+            self._assert_yaml_error("a: [b, c]", 1, "sequence exceeds 1 entries")
+            self._assert_yaml_error("a: {b: 1, c: 2}", 1, "mapping exceeds 1 entries")
 
     def test_recursive_anchor_is_refused(self) -> None:
         """Refuse a self-referencing sequence before counting the pinned action beside it."""
         text = f"loop: &a [*a]\nuses: actions/checkout@{PIN}  # v7.0.1\n"
-        self._assert_yaml_error(text, 1, "anchors and aliases are not allowed")
+        self._assert_yaml_error(text, 1, "YAML anchors are unsupported at line 1")
 
     def test_parser_nesting_limit_is_a_yaml_fault(self) -> None:
-        """The composer still returns a marked fault if the depth pre-pass is bypassed."""
+        """Nesting as deep as the recursion limit is a depth fault, not a RecursionError."""
         self.assertEqual(pin_faults("[[a]]", "ok.yml"), ([], 0))
         depth = sys.getrecursionlimit()
-        with mock.patch(f"{__name__}._check_depth"):
-            self._assert_yaml_error("[" * depth + "a" + "]" * depth, 1, "YAML nesting exceeds parser recursion limit")
+        self._assert_yaml_error("[" * depth + "a" + "]" * depth, 1, "YAML collection depth exceeds 64")
 
     def test_collection_depth_limit_precedes_composition(self) -> None:
-        """Accept 64 nested collections and report the line that opens the 65th."""
+        """Accept 64 nested collections and refuse the 65th; the shared loader names no line, so the fault is line 1."""
         self.assertEqual(pin_faults("[" * 64 + "a" + "]" * 64, "ok.yml"), ([], 0))
-        self._assert_yaml_error("[" * 64 + "\n [a]" + "]" * 64, 2, "YAML nesting exceeds 64")
+        self._assert_yaml_error("[" * 64 + "\n [a]" + "]" * 64, 1, "YAML collection depth exceeds 64")
 
     def test_out_of_range_unicode_escape_is_a_yaml_fault(self) -> None:
-        """Report the scanner's line for an invalid escape and accept the largest Unicode code point."""
+        """Report an escape past U+10FFFF without a line and accept the largest Unicode code point.
+
+        PyYAML's scanner raises the ValueError of chr(), which tests/unique_yaml.py passes on without a mark."""
         with self.assertRaises(ValueError) as error:
             chr(0x110000)
-        self._assert_yaml_error('on: push\nname: "\\U00110000"\n', 2, str(error.exception))
+        self.assertEqual(pin_faults('on: push\nname: "\\U00110000"\n', "bad.yml"),
+                         ([f"bad.yml: YAML error: {error.exception}"], 0))
         self.assertEqual(pin_faults('on: push\nname: "\\U0010FFFF"\n', "ok.yml"), ([], 0))
 
     def test_yaml_error_replaces_partial_document_results(self) -> None:
-        """A malformed later document yields one fault at the parser's problem line."""
+        """A later document, well-formed or not, yields one fault at its marker and no partial results."""
         first = f"uses: actions/checkout@{PIN}  # v7.0.1\n---\n"
-        self.assertEqual(pin_faults(first + "name: ok\n", "ok.yml"), ([], 1))
-        self._assert_yaml_error(first + 'name: "\n', 4, "found unexpected end of stream")
+        self._assert_yaml_error(first + "name: ok\n", 2, "but found another document")
+        self._assert_yaml_error(first + 'name: "\n', 2, "but found another document")
         self._assert_yaml_error("name: ok\nvalue: \x00\n", 2, "special characters are not allowed")
 
     def test_every_document_is_checked(self) -> None:
-        """An unpinned reference in a later document faults on its own line."""
+        """A second document is refused at its marker, so no reference in it is read."""
         first = f"uses: actions/checkout@{PIN}  # v7.0.1\n---\n"
-        text = first + "uses: actions/checkout@v7\n"
-        self.assertEqual(pin_faults(text, "bad.yml"), (
-            ["bad.yml:3: actions/checkout@v7 is not pinned to a full commit id"], 2,
-        ))
+        self._assert_yaml_error(first + "uses: actions/checkout@v7\n", 2, "but found another document")
 
     def test_missing_pyyaml_fails_when_the_reader_is_called(self) -> None:
         """Importers can load the module without PyYAML and the reader names the dependency on use."""
@@ -1269,7 +1183,7 @@ class WorkflowPinTest(unittest.TestCase):
         samples = []
         for count in (512, 2048):
             text = "- uses: ./.github/actions/setup\n" * count
-            root = yaml.compose(text, Loader=_PinLoader)
+            root = compose_source(text).root
             samples.append((partial(_walk_uses, text, root, "ok.yml"), ([], count)))
         baseline, scaled = self._paired_thread_cpu_min(*samples)
         self.assertLessEqual(scaled, 6 * baseline, f"4x step-walk CPU ratio {scaled / baseline:.2f}")
@@ -1281,7 +1195,7 @@ class WorkflowPinTest(unittest.TestCase):
         samples = []
         for count in (512, 2048):
             text = f"- uses: actions/checkout@{PIN}  # v7.0.1\n" * count
-            root = yaml.compose(text, Loader=_PinLoader)
+            root = compose_source(text).root
             samples.append((partial(_walk_uses, text, root, "ok.yml"), ([], count)))
         baseline, scaled = self._paired_thread_cpu_min(*samples)
         self.assertLessEqual(scaled, 6 * baseline, f"4x remote step-walk CPU ratio {scaled / baseline:.2f}")
@@ -1291,7 +1205,7 @@ class WorkflowPinTest(unittest.TestCase):
     ) -> _CpuSample:
         """Prepare rejected walks and cache the pin faults for the composed steps."""
         text = "- uses: actions/checkout@v7\n" * count
-        root = yaml.compose(text, Loader=_PinLoader)
+        root = compose_source(text).root
         expected = [f"bad.yml:{line}: actions/checkout@v7 is not pinned to a full commit id"
                     for line in range(1, count + 1)]
         checked.update({step: _mapping_faults(text, step, None, set()) for step in root.value})

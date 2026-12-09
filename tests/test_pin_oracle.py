@@ -551,8 +551,9 @@ class PinOracleTest(unittest.TestCase):
             self.assertEqual(len(parsed_uses or []), expected_count)
 
     def _assert_anchor_alias_fault(self, text: str, name: str, line: int) -> None:
-        """Check the exact anchor or alias fault and an empty reference count."""
-        self.assertEqual(pin_faults(text, name), ([f"{name}:{line}: YAML error: anchors and aliases are not allowed"], 0))
+        """Check the exact fault of the first anchor, which tests/unique_yaml.py refuses at its node line, and no count."""
+        fault = f"{name}:{line}: YAML error: {test_workflow_pins.anchor_fault(line)}"
+        self.assertEqual(pin_faults(text, name), ([fault], 0))
 
     def test_repository_workflows_and_actions_match_oracle(self) -> None:
         """Every repository workflow and local action is accepted by both `pin_faults` and the PyYAML oracle."""
@@ -579,30 +580,33 @@ class PinOracleTest(unittest.TestCase):
         self.assertEqual(oracle_faults(text), [])
         self._assert_anchor_alias_fault(text, "merge-reuse.yml", 6)
 
-    def test_complex_mapping_keys_are_walked_even_when_construction_refuses(self) -> None:
-        """Refuse the anchored originals and check the contents of the anchor-free mapping keys."""
+    def test_complex_mapping_keys_are_refused_whatever_they_hold(self) -> None:
+        """Refuse the anchored originals, and refuse each anchor-free mapping key as unhashable at the key's line.
+
+        tests/unique_yaml.py refuses a collection key while it constructs the tree, before the pin walk, so a
+        pinned reference inside the key is refused the same way as an unpinned one."""
         cases = (
-            ("      - ? {uses: actions/checkout@v7}\n        : true", [], 2),
-            ("      - ?\n          uses: actions/checkout@v7\n        : true",
-             ["complex-map-key.yml:9: actions/checkout@v7 is not pinned to a full commit id"], 3),
-            (f"      - ?\n          uses: actions/checkout@{PIN}  # v7.0.1\n        : true", [], 3),
+            ("      - ? {uses: actions/checkout@v7}\n        : true", 8),
+            ("      - ?\n          uses: actions/checkout@v7\n        : true", 9),
+            (f"      - ?\n          uses: actions/checkout@{PIN}  # v7.0.1\n        : true", 9),
         )
-        for step, extra_faults, count in cases:
+        for step, line in cases:
             with self.subTest(step=step):
                 self._assert_anchor_alias_fault(_wrap_workflow(step), "complex-map-key.yml", 6)
                 text = _wrap_workflow(step, ORDINARY_STEP)
                 self.assertIsNone(yaml_uses(text))
-                unsupported = f"complex-map-key.yml:8: {test_workflow_pins.UNSUPPORTED_USES}"
-                self.assertEqual(pin_faults(text, "complex-map-key.yml"), ([unsupported, *extra_faults], count))
+                self.assertEqual(pin_faults(text, "complex-map-key.yml"), (
+                    [f"complex-map-key.yml:{line}: YAML error: found unhashable key"], 0,
+                ))
 
     def test_mapping_tag_cannot_hide_a_constructed_uses_key(self) -> None:
-        """PyYAML constructs uses from a string-tagged mapping key that the pin reader refuses."""
+        """PyYAML constructs uses from a string-tagged mapping key that the pin reader refuses as unhashable."""
         for ref in ("./.github/actions/setup", "actions/checkout@v7"):
             with self.subTest(ref=ref):
                 text = f"? !!str {{=: uses}}\n: {ref}\n"
                 self.assertEqual(yaml_uses(text), [ref])
                 self.assertEqual(pin_faults(text, "collection-key.yml"), (
-                    ["collection-key.yml:1: YAML error: unsupported collection tag 'tag:yaml.org,2002:str'"], 0,
+                    ["collection-key.yml:1: YAML error: found unhashable key"], 0,
                 ))
 
     def test_multiline_implicit_keys_raise_yaml_errors_for_both_readers(self) -> None:
@@ -777,15 +781,18 @@ class PinOracleTest(unittest.TestCase):
             self.assertEqual(disagreements([text]), [text])
 
     def test_planted_reader_that_stops_after_first_document_disagrees(self) -> None:
-        """The oracle catches a reader that misses a second document's unpinned reference."""
-        compose = yaml.compose_all
+        """The oracle catches a reader that reads only the first document and misses the second's unpinned reference.
 
-        def first_only(text: str, Loader: type[yaml.SafeLoader]) -> Iterable[yaml.Node]:
-            """Yield only the first document while using the selected loader."""
-            yield from itertools.islice(compose(text, Loader=Loader), 1)
+        The pin reader refuses a second document; the planted reader composes the first one with PyYAML's
+        SafeLoader in place of tests/unique_yaml.py."""
+
+        def first_only(text: str) -> mock.Mock:
+            """Return a source whose root is the first composed document only."""
+            return mock.Mock(root=next(iter(yaml.compose_all(text, Loader=yaml.SafeLoader))))
 
         text = f"uses: actions/checkout@{PIN}  # v7\n---\nuses: actions/checkout@v7\n"
-        with mock.patch.object(yaml, "compose_all", side_effect=first_only):
+        self.assertEqual(disagreements([text]), [])
+        with mock.patch.object(test_workflow_pins, "compose_source", side_effect=first_only):
             self.assertEqual(disagreements([text]), [text])
 
     def test_planted_reader_that_ignores_value_spelling_accepts_a_quote(self) -> None:

@@ -2558,7 +2558,7 @@ class SecretsWorkflowTests(unittest.TestCase):
             ("allow_unsafe_checkout", base.replace(data_tail, data_tail + "          allow-unsafe-pr-checkout: true\n"),
              [f"secrets.yml: {WORKFLOW_LAYOUT}: found duplicate key 'allow-unsafe-pr-checkout'",
               pin_yaml_fault(base.splitlines().index("          allow-unsafe-pr-checkout: true") + 2,
-                             "YAML error: duplicate scalar key 'allow-unsafe-pr-checkout'"),
+                             "YAML error: found duplicate key 'allow-unsafe-pr-checkout'"),
               step_block_fault(2), DATA_CHECKOUT_FAULT, UNSAFE_CHECKOUT_FAULT]),
             ("second_job_permission",
              base.replace("      contents: read\n", "      contents: read\n      pull-requests: write\n"),
@@ -2720,7 +2720,7 @@ class SecretsWorkflowTests(unittest.TestCase):
         )
         commented_exit = base.replace("          exit 1\n", "          # exit 1\n", 1)
         stop_token = "steps[0] must be 'Stop on a draft pull request'"
-        pin_dup_if = "YAML error: duplicate scalar key 'if'"
+        pin_dup_if = "YAML error: found duplicate key 'if'"
         cases = (
             # A repeated `if:` key is also a workflow layout fault: GitHub refuses a
             # workflow that defines a key twice in one mapping.
