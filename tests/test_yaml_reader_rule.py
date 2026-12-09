@@ -6,7 +6,8 @@ Pull requests 25 and 32 each caught a hand-written regex reader over workflow YA
 YAML tags, anchors and `uses:` text inside scalars or comments. This module lists the Python files git tracks
 (`git ls-files`, every directory, hidden ones such as .config and .github included; untracked files do not count)
 and reads each through `ast` without importing or running it. A module holding a `str` constant that fully matches
-`YAML_FILE_RE` must call `load_unique_yaml` or `construct_strict_yaml` from tests/unique_yaml.py, or hold one
+`YAML_FILE_RE` (Unicode word characters, dots and dashes; a hidden name such as .standards.yaml counts, a name
+with a space does not) must call `load_unique_yaml` or `construct_strict_yaml` from tests/unique_yaml.py, or hold one
 non-expired `Exempt` row in `REGISTRY` under MEL category B, C or D. A row is stale when its module is not tracked,
 calls tests/unique_yaml.py or names no YAML file.
 
@@ -34,7 +35,7 @@ import unittest
 from typing import NamedTuple
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-YAML_FILE_RE = re.compile(r"(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.ya?ml")
+YAML_FILE_RE = re.compile(r"(?:[\w.-]+/)*\.?[\w-][\w.-]*\.ya?ml")
 EXEMPT_DAYS = {"B": 3, "C": 10, "D": 120}
 RULE_NAME = "unique-yaml-reader"
 UNIQUE_YAML_CALLS = frozenset({"load_unique_yaml", "construct_strict_yaml"})
@@ -86,6 +87,11 @@ REGISTRY: tuple[Exempt, ...] = (
     _exempt_d(
         "tests/test_checkout_scope.py",
         "names workflow paths as changed-path fixtures for tools/checkout_scope; parses no YAML",
+    ),
+    _exempt_d(
+        "tests/test_exception_expiry.py",
+        "reads .standards.yaml with plain yaml.safe_load, which keeps the last of two equal keys; move it to "
+        "tests/unique_yaml.py (issue 45)",
     ),
     _exempt_d(
         "tests/test_lane_brief_policy.py",
@@ -554,12 +560,20 @@ class YamlReaderRuleTests(unittest.TestCase):
                 )
 
     def test_yaml_filename_regex_boundaries(self) -> None:
-        """Replay YAML_FILE_RE on a.yml, dir/x.yaml, .yml, x.yml.bak, X-1.YML and a.yml plus newline (boundary).
+        """Replay YAML_FILE_RE on a.yml, dir/x.yaml, the hidden .standards.yaml and dir/.h.yml, the non-ASCII
+        \u00fcber.yml, then .yml, x.yml.bak, X-1.YML, a b.yml and a.yml plus newline (boundary).
 
-        `X-1.YML` is not a YAML file name because `YAML_FILE_RE` matching is case-sensitive on `.yml`/`.yaml`."""
-        matched_names = (_yml_name("a", ".yml"), _yml_name("dir/x", ".yaml"))
-        rejected_names = (".yml", "x.yml.bak", "X-1.YML", _yml_name("a", ".yml\n"))
-        for name in (*matched_names, *rejected_names):  # bound: six names
+        `X-1.YML` is not a YAML file name because `YAML_FILE_RE` matching is case-sensitive on `.yml`/`.yaml`; a bare
+        suffix and a name with a space are not file names either."""
+        matched_names = (
+            _yml_name("a", ".yml"),
+            _yml_name("dir/x", ".yaml"),
+            _yml_name(".standards", ".yaml"),
+            _yml_name("dir/.h", ".yml"),
+            _yml_name("\u00fcber", ".yml"),
+        )
+        rejected_names = (".yml", "x.yml.bak", "X-1.YML", _yml_name("a b", ".yml"), _yml_name("a", ".yml\n"))
+        for name in (*matched_names, *rejected_names):  # bound: ten names
             matched = name in matched_names
             with self.subTest(name=name):
                 self.assertEqual(YAML_FILE_RE.fullmatch(name) is not None, matched)
