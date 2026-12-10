@@ -3223,6 +3223,22 @@ class RenderedNameLimitTest(unittest.TestCase):
             with self.subTest(case=label):  # bound: three string spellings
                 self.assertEqual(declared_status_contexts((head + f"      - {item}\n").splitlines()), ["42"])
 
+    def test_unreadable_tagged_numbers_are_yaml_faults(self) -> None:
+        """An empty !!int or !!float reaches each reader as the shared loader's YAML error: the workflow parse and
+        the strict policy decode name `invalid YAML integer '': no digits` (or float), and the .standards.yaml
+        reader names the line as well."""
+        self.assertEqual(_parse_workflow("on: push\nname: !!int ''\n", "w.yml")[1],
+                         ["w.yml: invalid YAML: invalid YAML integer '': no digits"])
+        source = YamlSource()
+        document, faults = _parse_workflow("on: push\nname: !!float ''\n", "w.yml", source)
+        self.assertEqual(faults, [])
+        self.assertEqual(_strict_policy_document(document, source, "w.yml")[1],
+                         ["w.yml: invalid YAML: invalid YAML float '': no digits"])
+        lines = ["overrides:", "  branch_protection:", "    status_contexts: !!int ''"]
+        with self.assertRaises(ValueError) as caught:
+            declared_status_contexts(lines)
+        self.assertEqual(str(caught.exception), ".standards.yaml:3: invalid YAML integer '': no digits")
+
     def test_declared_status_contexts_comments_extra_names_and_empty_block(self) -> None:
         """Comments between items and extra declared names pass; empty `status_contexts:` blocks return `[]`."""
         workflow = _read_workflow_text(SECRETS_WORKFLOW)
@@ -3302,7 +3318,8 @@ class RenderedNameLimitTest(unittest.TestCase):
                          ["extra"])
 
     def test_job_names_render_an_oversized_numeric_job_id(self) -> None:
-        """Job names give a hexadecimal job id past the decimal conversion limit as written; a decimal one raises."""
+        """Job names give a hexadecimal job id past the decimal conversion limit as written; a decimal one raises
+        the shared loader's YAML error, which names the id's length and the limit instead of the id."""
         self.addCleanup(sys.set_int_max_str_digits, sys.get_int_max_str_digits())
         sys.set_int_max_str_digits(sys.int_info.default_max_str_digits)
         key = "0x" + "f" * 4_000
@@ -3312,8 +3329,9 @@ class RenderedNameLimitTest(unittest.TestCase):
         self.assertEqual(job_names(workflow.splitlines(), include_ids=False), ["Secret scan"])
         self.assertEqual(job_names("jobs:\n  7:\n    runs-on: ubuntu-26.04\n".splitlines()), ["7"])
         decimal = f"jobs:\n  ? {'9' * 5_000}\n  : {{runs-on: ubuntu-26.04}}\n".splitlines()
+        refused = r"invalid YAML: invalid YAML integer of 5000 characters: Exceeds the limit \(4300 digits\)"
         for read in (job_names, unnamed_jobs):  # bound: two readers
-            with self.subTest(read=read.__name__), self.assertRaisesRegex(ValueError, "invalid YAML: Exceeds"):
+            with self.subTest(read=read.__name__), self.assertRaisesRegex(ValueError, refused):
                 read(decimal)
 
 
