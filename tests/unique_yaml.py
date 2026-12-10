@@ -6,8 +6,9 @@ Check event limits and explicit collection tags while composing a single
 parse of the document. A collection beyond depth 64 reports its opening line.
 Check each collection's size before constructing its entries and comparing
 their plain scalar readings. Treat all float NaN keys in a mapping as
-duplicates of one another, preserving a lone NaN key. Reject a mapping's
-ninth key with the same hash as eight earlier keys at that key's line.
+duplicates of one another, preserving a lone NaN key. Report repeated keys
+as duplicates before checking the shared-hash limit. A ninth distinct key
+with one hash reports the shared-hash fault at that key's line.
 Render duplicate integer keys in hexadecimal when decimal conversion fails.
 
 Known limits. Anchors, aliases, the explicit non-specific tag `!` and YAML
@@ -283,7 +284,8 @@ class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
     def construct_mapping(self, node: object, deep: bool = False) -> dict[object, object]:
         """Reject oversized mappings and merge, unhashable, or duplicate keys.
 
-        Report the ninth key with the same hash as eight earlier keys at that key's line.
+        Report repeated keys as duplicates before checking the shared-hash limit.
+        The ninth distinct key with one hash reports the shared-hash fault at that key's line.
         """
         if not isinstance(node, yaml.MappingNode):
             raise yaml.constructor.ConstructorError(
@@ -311,20 +313,22 @@ class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
                 )
             comparable = _NAN_KEY if isinstance(key, float) and math.isnan(key) else key
             typed_key = (type(key), comparable)
+            if typed_key in seen or key in mapping:
+                raise DuplicateKeyError(
+                    "while constructing a mapping", node.start_mark,
+                    f"found duplicate key {render_decoded_key(key)}", key_node.start_mark,
+                )
             # The dict probes with the key's own hash, and the count caps each own-hash bucket at eight keys
             # of any type. The set's typed-key hashes follow the own hash within one type, except the one NaN
             # sentinel, so a set bucket holds at most one key more.
+            # The duplicate check reports repeats before counting them, and its dict probe sees at most eight
+            # keys per own-hash bucket.
             key_hash = hash(key)
             shared[key_hash] = shared.get(key_hash, 0) + 1
             if shared[key_hash] > MAX_SHARED_HASH:
                 raise yaml.constructor.ConstructorError(
                     "while constructing a mapping", node.start_mark,
                     f"more than {MAX_SHARED_HASH} keys of one mapping share a hash", key_node.start_mark,
-                )
-            if typed_key in seen or key in mapping:
-                raise DuplicateKeyError(
-                    "while constructing a mapping", node.start_mark,
-                    f"found duplicate key {render_decoded_key(key)}", key_node.start_mark,
                 )
             seen.add(typed_key)
             if self._keys is not None:

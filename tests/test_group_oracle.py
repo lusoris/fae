@@ -515,8 +515,13 @@ class GroupOracleTest(unittest.TestCase):
         )
 
     def test_depth_fault_names_its_line(self) -> None:
-        """64 nested collections load and the 65th collection reports its opening line."""
-        self.assertIsInstance(load_unique_yaml("[" * 64 + "a" + "]" * 64), list)
+        """64 nested collections load in full and the 65th reports its opening line."""
+        nested = load_unique_yaml("[" * 64 + "a" + "]" * 64)
+        for _ in range(63):  # bound: 63 nested levels
+            self.assertIsInstance(nested, list)
+            self.assertEqual(len(nested), 1)
+            nested = nested[0]
+        self.assertEqual(nested, ["a"])
         with self.assertRaises(YAMLError) as raised:
             load_unique_yaml("[" * 64 + "\n [a]" + "]" * 64)
         self.assertEqual(str(raised.exception), "YAML collection depth exceeds 64 at line 2")
@@ -537,7 +542,8 @@ class GroupOracleTest(unittest.TestCase):
     def test_mapping_keys_sharing_one_hash_are_bounded(self) -> None:
         """Eight keys with one hash load as distinct entries.
 
-        A ninth key with that hash reports its line, whether its type is the same or different.
+        A ninth distinct key with that hash reports its line, whether its type is the same or different.
+        A repeat of an earlier key is reported as a duplicate even when its hash bucket is full.
         """
         stride = sys.hash_info.modulus
         eight = "".join(f"{i * stride}: item\n" for i in range(1, 9))  # bound: eight colliding keys
@@ -549,6 +555,10 @@ class GroupOracleTest(unittest.TestCase):
         with self.assertRaises(unique_yaml.yaml.constructor.ConstructorError) as raised:
             load_unique_yaml(f"{eight}0.0: item\n")
         self.assertEqual(raised.exception.problem, "more than 8 keys of one mapping share a hash")
+        self.assertEqual(raised.exception.problem_mark.line, 8)
+        with self.assertRaises(unique_yaml.DuplicateKeyError) as raised:
+            load_unique_yaml(f"{eight}{1 * stride}: item\n")
+        self.assertTrue(raised.exception.problem.startswith("found duplicate key"))
         self.assertEqual(raised.exception.problem_mark.line, 8)
 
     @unittest.skipUnless(hasattr(sys, "set_int_max_str_digits"), "requires an integer decimal conversion limit")
