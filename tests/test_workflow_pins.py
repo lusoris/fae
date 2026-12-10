@@ -285,8 +285,8 @@ def compose_workflow(text: str, name: str) -> tuple[list[str], list[yaml.Node] |
     except yaml.YAMLError as exc:
         return [_yaml_fault(text, name, exc)], None
     except (ValueError, OverflowError) as exc:
-        # The shared loader passes on a scanner or constructor ValueError (an escape past U+10FFFF, `!!int x`)
-        # without a source mark, so the fault names no line.
+        # The shared loader passes on a scanner ValueError (an escape past U+10FFFF) without a source mark, so the
+        # fault names no line; an unreadable number is a ConstructorError with its line (tests/unique_yaml.py).
         return [f"{name}: YAML error: {exc}"], None
     return [], [] if source.root is None else [source.root]
 
@@ -932,18 +932,15 @@ class WorkflowPinTest(unittest.TestCase):
                 self._assert_yaml_error(f"{key}: a\n1000.0: b\n", 1, core_fault(key, 1))
 
     def test_explicit_scalar_validation_faults_use_the_node_line(self) -> None:
-        """Report tag and length faults on the key line below the explicit marker; a constructor ValueError has no line.
-
-        tests/unique_yaml.py passes on the ValueError of `!!int nope` without a source mark."""
+        """Report tag, length and number faults on the key line below the explicit marker."""
         cases = (
             ("!!timestamp 2026-01-02", "unsupported YAML tag 'tag:yaml.org,2002:timestamp'"),
             ("1" * 65, "numeric key exceeds 64 characters"),
+            ("!!int nope", "invalid YAML integer 'nope': invalid literal for int() with base 10"),
         )
         for key, reason in cases:
             with self.subTest(key=key):
                 self._assert_yaml_error(f"?\n  {key}\n: ok\n", 2, reason)
-        self.assertEqual(pin_faults("?\n  !!int nope\n: ok\n", "bad.yml"),
-                         (["bad.yml: YAML error: invalid literal for int() with base 10: 'nope'"], 0))
 
     def test_explicit_duplicate_key_fault_uses_the_marker_line(self) -> None:
         """Report a duplicate key on its own line below an explicit marker."""
@@ -963,10 +960,30 @@ class WorkflowPinTest(unittest.TestCase):
                 self.assertEqual(pin_faults(text, "bad.yml"), ([f"bad.yml:2: {UNSUPPORTED_USES}"], 0))
 
     def test_invalid_scalar_key_construction_is_a_yaml_fault(self) -> None:
-        """Report a refused key tag on the key line and an invalid integer key without a line."""
+        """Report a refused key tag and an invalid integer key on the key line."""
         self._assert_yaml_error("name: ok\n!custom key: value\n", 2, "unsupported YAML tag '!custom'")
-        self.assertEqual(pin_faults("name: ok\n!!int nope: value\n", "bad.yml"),
-                         (["bad.yml: YAML error: invalid literal for int() with base 10: 'nope'"], 0))
+        nope = "invalid YAML integer 'nope': invalid literal for int() with base 10"
+        self._assert_yaml_error("name: ok\n!!int nope: value\n", 2, nope)
+
+    def test_unreadable_tagged_numbers_are_line_faults(self) -> None:
+        """Report an `!!int` or `!!float` with nothing left after dropping underscores and a sign as a line fault.
+
+        Such a value or key (`''`, `_`) is a YAML fault on its line, never a built-in exception (CodeRabbit review
+        thread 4865301083). A valid tagged number passes, including a float without digits such as `.inf`."""
+        cases = (
+            ("name: !!int ''\n", 1, "invalid YAML integer '': no digits"),
+            ('name: !!int ""\n', 1, "invalid YAML integer '': no digits"),
+            ("name: !!float ''\n", 1, "invalid YAML float '': no digits"),
+            ("name: !!int _\n", 1, "invalid YAML integer '_': no digits"),
+            ("!!int '': value\n", 1, "invalid YAML integer '': no digits"),
+            ("?\n  !!float ''\n: ok\n", 2, "invalid YAML float '': no digits"),
+        )
+        for text, line, reason in cases:
+            with self.subTest(text=text):
+                self._assert_yaml_error(text, line, reason)
+        for text in ("name: !!int 7\n", "name: !!float .inf\n"):  # bound: two inputs
+            with self.subTest(text=text):
+                self.assertEqual(pin_faults(text, "ok.yml"), ([], 0))
 
     def test_only_supported_scalar_key_tags_are_constructed(self) -> None:
         """Refuse collection, binary and timestamp tags on scalar keys, and accept string, integer, float and null keys.
