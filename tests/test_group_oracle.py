@@ -514,6 +514,56 @@ class GroupOracleTest(unittest.TestCase):
             f"({sys.int_info.default_max_str_digits} digits) for integer string conversion",
         )
 
+    def test_depth_fault_names_its_line(self) -> None:
+        """64 nested collections load and the 65th collection reports its opening line."""
+        self.assertIsInstance(load_unique_yaml("[" * 64 + "a" + "]" * 64), list)
+        with self.assertRaises(YAMLError) as raised:
+            load_unique_yaml("[" * 64 + "\n [a]" + "]" * 64)
+        self.assertEqual(str(raised.exception), "YAML collection depth exceeds 64 at line 2")
+
+    def test_long_sexagesimal_number_is_refused_before_conversion(self) -> None:
+        """A 64-character tagged sexagesimal integer loads and 65-character ints and floats fail."""
+        self.assertEqual(load_unique_yaml("a: !!int 1:30"), {"a": 90})
+        widest = "1" + ":59" * 21
+        self.assertEqual(load_unique_yaml(f"a: !!int {widest}"), {"a": 2 * 60**21 - 1})
+        too_wide = "10" + ":59" * 21
+        self._assert_number_refused(
+            f"a: !!int {too_wide}\n", "invalid YAML integer of 65 characters: sexagesimal number exceeds 64 characters",
+        )
+        self._assert_number_refused(
+            f"a: !!float {too_wide}\n", "invalid YAML float of 65 characters: sexagesimal number exceeds 64 characters",
+        )
+
+    def test_mapping_keys_sharing_one_hash_are_bounded(self) -> None:
+        """Eight keys with one hash load as distinct entries.
+
+        A ninth key with that hash reports its line, whether its type is the same or different.
+        """
+        stride = sys.hash_info.modulus
+        eight = "".join(f"{i * stride}: item\n" for i in range(1, 9))  # bound: eight colliding keys
+        self.assertEqual(len(load_unique_yaml(eight)), 8)
+        with self.assertRaises(unique_yaml.yaml.constructor.ConstructorError) as raised:
+            load_unique_yaml(f"{eight}{9 * stride}: item\n")
+        self.assertEqual(raised.exception.problem, "more than 8 keys of one mapping share a hash")
+        self.assertEqual(raised.exception.problem_mark.line, 8)
+        with self.assertRaises(unique_yaml.yaml.constructor.ConstructorError) as raised:
+            load_unique_yaml(f"{eight}0.0: item\n")
+        self.assertEqual(raised.exception.problem, "more than 8 keys of one mapping share a hash")
+        self.assertEqual(raised.exception.problem_mark.line, 8)
+
+    @unittest.skipUnless(hasattr(sys, "set_int_max_str_digits"), "requires an integer decimal conversion limit")
+    def test_unreadable_core_integer_is_a_marked_fault(self) -> None:
+        """A plain leading-zero integer past Python's decimal digit limit reports its length and line."""
+        self.addCleanup(sys.set_int_max_str_digits, sys.get_int_max_str_digits())
+        limit = sys.int_info.default_max_str_digits
+        sys.set_int_max_str_digits(limit)
+        with self.assertRaises(YAMLError) as raised:
+            load_unique_yaml(f"a: 0{'1' * limit}\n")
+        self.assertEqual(
+            str(raised.exception),
+            f"plain YAML scalar of {limit + 1} characters disagrees with YAML 1.2 core at line 1",
+        )
+
     def _number_errors(self, text: str) -> tuple[YAMLError, YAMLError]:
         """Return the YAML errors that the plain load and the strict decode of a source load of ``text`` raise;
         each load must raise one."""
