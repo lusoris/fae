@@ -10,6 +10,7 @@ import datetime
 import math
 import runpy
 import sys
+import traceback
 import unittest
 from typing import NamedTuple
 from unittest import mock
@@ -484,9 +485,21 @@ class GroupOracleTest(unittest.TestCase):
             with self.subTest(scalar=scalar[:20]):
                 self._assert_number_refused(f"version: {scalar}\n", f"invalid YAML {problem}")
         valid = load_unique_yaml("[!!int 7, !!int -0x1A, !!float .5, !!float -.inf]")
-        self.assertEqual(valid, [7, -26, 0.5, -math.inf])
+        self.assertEqual([(type(item), item) for item in valid],
+                         [(int, 7), (int, -26), (float, 0.5), (float, -math.inf)])
         long_reason = unique_yaml._number_problem("integer", "x", ValueError("a" * 200))
         self.assertEqual(long_reason, "invalid YAML integer 'x': " + "a" * unique_yaml.MAX_SHOWN_REASON)
+
+    def test_number_fault_traceback_omits_an_oversized_scalar(self) -> None:
+        """A refused number's YAML error does not chain the conversion error, so neither the plain load nor the
+        strict decode of a source load prints a 10000-character scalar in its traceback; the problem names the
+        scalar by its length."""
+        scalar = "x" * 10000
+        for raised in self._number_errors(f"version: !!float {scalar}\n"):  # bound: two load paths
+            printed = "".join(traceback.format_exception(raised))
+            self.assertIsNone(raised.__cause__)
+            self.assertNotIn(scalar, printed)
+            self.assertIn("of 10000 characters", printed)
 
     @unittest.skipUnless(hasattr(sys, "set_int_max_str_digits"), "requires an integer decimal conversion limit")
     def test_loader_names_the_decimal_digit_limit(self) -> None:
@@ -501,15 +514,20 @@ class GroupOracleTest(unittest.TestCase):
             f"({sys.int_info.default_max_str_digits} digits) for integer string conversion",
         )
 
-    def _assert_number_refused(self, text: str, problem: str) -> None:
-        """Check that the plain load and the strict decode of a source load both raise ``problem`` at line 0."""
+    def _number_errors(self, text: str) -> tuple[YAMLError, YAMLError]:
+        """Return the YAML errors that the plain load and the strict decode of a source load of ``text`` raise;
+        each load must raise one."""
         with self.assertRaises(YAMLError) as plain:
             load_unique_yaml(text)
         source = unique_yaml.YamlSource()
         load_unique_yaml(text, source=source)
         with self.assertRaises(YAMLError) as strict:
             unique_yaml.construct_strict_yaml(source)
-        for raised in (plain.exception, strict.exception):  # bound: two load paths
+        return plain.exception, strict.exception
+
+    def _assert_number_refused(self, text: str, problem: str) -> None:
+        """Check that the plain load and the strict decode of a source load both raise ``problem`` at line 0."""
+        for raised in self._number_errors(text):  # bound: two load paths
             self.assertEqual((raised.problem, raised.problem_mark.line), (problem, 0))
 
     def _assert_core_agreements(self) -> None:

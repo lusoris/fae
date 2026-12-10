@@ -23,8 +23,9 @@ exponent, and treats untagged dates as strings. An int or float scalar
 that PyYAML cannot read (no digits, not a number, or more digits than
 Python converts) raises a ConstructorError with the scalar's line, the
 scalar (its length past 64 characters) and the conversion error's first
-clause, never a built-in exception; valid numbers decode as before. The
-schema used by GitHub Actions is unverified.
+clause, never a built-in exception; the conversion error is not chained,
+so no printed traceback repeats an oversized scalar; valid numbers decode
+as before. The schema used by GitHub Actions is unverified.
 
 YAML 1.2.2 (2021-10-01), section 10.3.2, Tag Resolution:
 https://yaml.org/spec/1.2.2/#1032-tag-resolution
@@ -321,15 +322,16 @@ def _construct_number(loader: _UniqueKeyLoader, node: yaml.Node) -> int | float:
     PyYAML 6.0.4 drops underscores and the sign, indexes the first character left (IndexError when none is left)
     and then calls int() or float() (ValueError when it is not a number or, for int(), when it has more digits than
     sys.get_int_max_str_digits() allows). Either becomes a ConstructorError with _number_problem's text and the
-    scalar's line, so every caller gets a YAML error with a mark instead of a built-in exception. Valid numbers
-    decode exactly as SafeLoader decodes them."""
+    scalar's line, so every caller gets a YAML error with a mark instead of a built-in exception; the conversion
+    error is not chained, so no printed traceback repeats an oversized scalar. Valid numbers decode exactly as
+    SafeLoader decodes them."""
     integer = node.tag == INT_TAG
     construct = yaml.SafeLoader.construct_yaml_int if integer else yaml.SafeLoader.construct_yaml_float
     try:
         return construct(loader, node)
     except (ValueError, LookupError, OverflowError) as error:
         problem = _number_problem("integer" if integer else "float", node.value, error)
-        raise yaml.constructor.ConstructorError(None, None, problem, node.start_mark) from error
+        raise yaml.constructor.ConstructorError(None, None, problem, node.start_mark) from None
 
 
 if yaml is not None:
