@@ -19,8 +19,13 @@ Plain untagged scalars must agree in tag and value
 between the configured PyYAML loader and the YAML 1.2 core schema.
 The configured loader preserves YAML 1.2
 boolean spellings, resolves signed leading-dot floats with an optional signed
-exponent, and treats untagged dates as strings. The schema used by GitHub
-Actions is unverified.
+exponent, and treats untagged dates as strings. An int or float scalar
+that PyYAML cannot read (no digits, not a number, or more digits than
+Python converts) raises a ConstructorError with the scalar's line, the
+scalar (its length past 64 characters) and the conversion error's first
+clause, never a built-in exception; the conversion error is not chained,
+so no printed traceback repeats an oversized scalar; valid numbers decode
+as before. The schema used by GitHub Actions is unverified.
 
 YAML 1.2.2 (2021-10-01), section 10.3.2, Tag Resolution:
 https://yaml.org/spec/1.2.2/#1032-tag-resolution
@@ -44,6 +49,8 @@ except ModuleNotFoundError:  # pragma: no cover
 
 MAX_NODES = 10_000
 MAX_DEPTH = 64
+MAX_SHOWN_SCALAR = 64
+MAX_SHOWN_REASON = 80
 TAG_PREFIX = "tag:yaml.org,2002:"
 BOOL_TAG = TAG_PREFIX + "bool"
 MERGE_TAG = TAG_PREFIX + "merge"
@@ -57,6 +64,7 @@ CORE_INTS = (
 CORE_FLOAT = re.compile(r"[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?")
 CORE_FLOAT_SPECIAL = re.compile(r"[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)")
 FLOAT_TAG = TAG_PREFIX + "float"
+INT_TAG = TAG_PREFIX + "int"
 SIGNED_LEADING_DOT = re.compile(r"[-+]\.[0-9]+(?:[eE][-+][0-9]+)?\Z")
 _NAN_KEY = object()
 
@@ -300,6 +308,32 @@ def _construct_bool(loader: _UniqueKeyLoader, node: yaml.Node) -> bool:
     return value.lower() == "true"
 
 
+def _number_problem(kind: str, value: str, error: Exception) -> str:
+    """Name an unreadable number: the scalar (or its length past MAX_SHOWN_SCALAR) and the first clause of the
+    conversion error, at most MAX_SHOWN_REASON characters; an IndexError means no digit was left to read."""
+    shown = render_decoded_key(value) if len(value) <= MAX_SHOWN_SCALAR else f"of {len(value)} characters"
+    reason = "no digits" if isinstance(error, LookupError) else str(error).split(":", 1)[0][:MAX_SHOWN_REASON]
+    return f"invalid YAML {kind} {shown}: {reason}"
+
+
+def _construct_number(loader: _UniqueKeyLoader, node: yaml.Node) -> int | float:
+    """Decode an explicit or resolved int or float scalar with SafeLoader's constructor; refuse what it cannot read.
+
+    PyYAML 6.0.4 drops underscores and the sign, indexes the first character left (IndexError when none is left)
+    and then calls int() or float() (ValueError when it is not a number or, for int(), when it has more digits than
+    sys.get_int_max_str_digits() allows). Either becomes a ConstructorError with _number_problem's text and the
+    scalar's line, so every caller gets a YAML error with a mark instead of a built-in exception; the conversion
+    error is not chained, so no printed traceback repeats an oversized scalar. Valid numbers decode exactly as
+    SafeLoader decodes them."""
+    integer = node.tag == INT_TAG
+    construct = yaml.SafeLoader.construct_yaml_int if integer else yaml.SafeLoader.construct_yaml_float
+    try:
+        return construct(loader, node)
+    except (ValueError, LookupError, OverflowError) as error:
+        problem = _number_problem("integer" if integer else "float", node.value, error)
+        raise yaml.constructor.ConstructorError(None, None, problem, node.start_mark) from None
+
+
 if yaml is not None:
     _UniqueKeyLoader.yaml_implicit_resolvers = {
         first: [(tag, pattern) for tag, pattern in resolvers
@@ -309,6 +343,8 @@ if yaml is not None:
     _UniqueKeyLoader.add_implicit_resolver(BOOL_TAG, BOOL_SPELLING, "tTfF")
     _UniqueKeyLoader.add_implicit_resolver(FLOAT_TAG, SIGNED_LEADING_DOT, "-+")
     _UniqueKeyLoader.add_constructor(BOOL_TAG, _construct_bool)
+    _UniqueKeyLoader.add_constructor(INT_TAG, _construct_number)
+    _UniqueKeyLoader.add_constructor(FLOAT_TAG, _construct_number)
 
 
 def load_unique_yaml(text: str, *, source: YamlSource | None = None) -> object:
