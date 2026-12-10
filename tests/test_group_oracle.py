@@ -9,6 +9,7 @@ import copy
 import datetime
 import math
 import runpy
+import sys
 import unittest
 from typing import NamedTuple
 from unittest import mock
@@ -469,24 +470,47 @@ class GroupOracleTest(unittest.TestCase):
         self._assert_core_agreements()
 
     def test_loader_refuses_unreadable_tagged_numbers(self) -> None:
-        """An explicit !!int or !!float scalar PyYAML cannot read raises a YAML error naming it and its line, in the
-        plain load and in the strict decode of a source load; valid tagged numbers decode as before."""
-        cases = (("!!int ''", "integer ''"), ('!!int ""', "integer ''"), ("!!float ''", "float ''"),
-                 ("!!int x", "integer 'x'"), ("!!float x", "float 'x'"))
-        for scalar, problem in cases:  # bound: five unreadable numbers
-            text = f"version: {scalar}\n"
-            with self.subTest(scalar=scalar):
-                with self.assertRaises(YAMLError) as plain:
-                    load_unique_yaml(text)
-                source = unique_yaml.YamlSource()
-                load_unique_yaml(text, source=source)
-                with self.assertRaises(YAMLError) as strict:
-                    unique_yaml.construct_strict_yaml(source)
-                for raised in (plain.exception, strict.exception):  # bound: two load paths
-                    self.assertEqual(raised.problem, f"invalid YAML {problem}")
-                    self.assertEqual(raised.problem_mark.line, 0)
+        """An int or float scalar PyYAML cannot read raises a YAML error with its line, the scalar (its length past
+        MAX_SHOWN_SCALAR) and the conversion error's first clause, in the plain load and in the strict decode of a
+        source load; valid tagged numbers decode as before."""
+        int_reason, float_reason = "invalid literal for int() with base 10", "could not convert string to float"
+        widest, too_wide = "x" * unique_yaml.MAX_SHOWN_SCALAR, "x" * (unique_yaml.MAX_SHOWN_SCALAR + 1)
+        cases = (("!!int ''", "integer '': no digits"), ('!!int ""', "integer '': no digits"),
+                 ("!!float ''", "float '': no digits"), ("!!int _", "integer '_': no digits"),
+                 ("!!int x", f"integer 'x': {int_reason}"), ("!!float x", f"float 'x': {float_reason}"),
+                 (f"!!int {widest}", f"integer '{widest}': {int_reason}"),
+                 (f"!!float {too_wide}", f"float of {len(too_wide)} characters: {float_reason}"))
+        for scalar, problem in cases:  # bound: eight unreadable numbers
+            with self.subTest(scalar=scalar[:20]):
+                self._assert_number_refused(f"version: {scalar}\n", f"invalid YAML {problem}")
         valid = load_unique_yaml("[!!int 7, !!int -0x1A, !!float .5, !!float -.inf]")
         self.assertEqual(valid, [7, -26, 0.5, -math.inf])
+        long_reason = unique_yaml._number_problem("integer", "x", ValueError("a" * 200))
+        self.assertEqual(long_reason, "invalid YAML integer 'x': " + "a" * unique_yaml.MAX_SHOWN_REASON)
+
+    @unittest.skipUnless(hasattr(sys, "set_int_max_str_digits"), "requires an integer decimal conversion limit")
+    def test_loader_names_the_decimal_digit_limit(self) -> None:
+        """A `!!int` decimal past Python's conversion limit is a YAML error naming its length and the limit; an
+        untagged one already fails the source load (the job id test in test_required_triggers.py)."""
+        self.addCleanup(sys.set_int_max_str_digits, sys.get_int_max_str_digits())
+        sys.set_int_max_str_digits(sys.int_info.default_max_str_digits)
+        digits = sys.int_info.default_max_str_digits + 1
+        self._assert_number_refused(
+            f"version: !!int {'9' * digits}\n",
+            f"invalid YAML integer of {digits} characters: Exceeds the limit "
+            f"({sys.int_info.default_max_str_digits} digits) for integer string conversion",
+        )
+
+    def _assert_number_refused(self, text: str, problem: str) -> None:
+        """Check that the plain load and the strict decode of a source load both raise ``problem`` at line 0."""
+        with self.assertRaises(YAMLError) as plain:
+            load_unique_yaml(text)
+        source = unique_yaml.YamlSource()
+        load_unique_yaml(text, source=source)
+        with self.assertRaises(YAMLError) as strict:
+            unique_yaml.construct_strict_yaml(source)
+        for raised in (plain.exception, strict.exception):  # bound: two load paths
+            self.assertEqual((raised.problem, raised.problem_mark.line), (problem, 0))
 
     def _assert_core_agreements(self) -> None:
         """Check values and types for agreeing integers, floats, nulls and strings."""
