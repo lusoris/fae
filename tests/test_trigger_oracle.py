@@ -105,7 +105,8 @@ if yaml is not None:
         list("-+0123456789."))
 
     class Core12Constructor(yaml.constructor.SafeConstructor):
-        """Construct like GitHub's workflow parser: core ints in 0o and 0x form, and no `<<` merge keys."""
+        """Construct like GitHub's workflow parser: core ints in 0o and 0x form, no `<<` merge keys; an int or
+        float scalar the oracle cannot read raises ValueError, which yaml_faults reports as one fault."""
 
         def construct_yaml_int(self, node: yaml.ScalarNode) -> int:
             """Read a core int; a value that is no int raises ValueError, as PyYAML's own int constructor does."""
@@ -116,11 +117,24 @@ if yaml is not None:
                 return int(value[2:], 16)
             return int(value)
 
+        def construct_yaml_float(self, node: yaml.ScalarNode) -> float:
+            """Read a float with PyYAML's float constructor; valid floats decode as before.
+
+            That constructor drops underscores and reads the first character, so a scalar with nothing left (`''`,
+            `_`) raises IndexError there; this method raises float()'s ValueError text for it instead. Any other
+            scalar that is no float already raises float()'s ValueError."""
+            try:
+                return yaml.constructor.SafeConstructor.construct_yaml_float(self, node)
+            except LookupError as error:
+                raise ValueError(
+                    f"could not convert string to float: {self.construct_scalar(node)!r}") from error
+
         def flatten_mapping(self, node: yaml.MappingNode) -> None:
             """Keep `<<` as an ordinary key: YAML 1.2 has no merge keys."""
             return None
 
     Core12Constructor.add_constructor("tag:yaml.org,2002:int", Core12Constructor.construct_yaml_int)
+    Core12Constructor.add_constructor("tag:yaml.org,2002:float", Core12Constructor.construct_yaml_float)
 
     class Core12Loader(yaml.reader.Reader, yaml.scanner.Scanner, yaml.parser.Parser, yaml.composer.Composer,
                        Core12Constructor, Core12Resolver):
@@ -540,6 +554,23 @@ class TriggerOracleTest(unittest.TestCase):
         text = f"env:\n  FOO: !!int x\n{GOOD}"
         self.assertEqual(yaml_faults(text, ["main", "lts-*"]),
                          ["YAML constructor error (ValueError): invalid literal for int() with base 10: 'x'"])
+
+    def test_unreadable_float_is_a_fault(self) -> None:
+        """Report an explicit float with nothing left to read as one ValueError fault, never an IndexError.
+
+        `!!float ''` and `!!float _` (PyYAML's float constructor indexes an empty string) each give float()'s
+        ValueError text; `!!float .5` and `!!float -1_0.5` (valid floats) give none."""
+        branches = ["main", "lts-*"]
+        for scalar, value in [("!!float ''", ""), ("!!float _", "_")]:  # bound: 2
+            with self.subTest(scalar=scalar):
+                text = f"env:\n  FOO: {scalar}\n{GOOD}"
+                self.assertEqual(
+                    yaml_faults(text, branches),
+                    [f"YAML constructor error (ValueError): could not convert string to float: {value!r}"])
+        for scalar in ["!!float .5", "!!float -1_0.5"]:  # bound: 2
+            with self.subTest(scalar=scalar):
+                text = f"env:\n  FOO: {scalar}\n{GOOD}"
+                self.assertEqual(yaml_faults(text, branches), [])
 
     def test_depth_limit_matches_the_shared_loader(self) -> None:
         """`env:` plus `MAX_DEPTH - 1` nested keys parses in the reader and the oracle; one more level gives the
