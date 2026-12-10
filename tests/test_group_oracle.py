@@ -468,6 +468,26 @@ class GroupOracleTest(unittest.TestCase):
 
         self._assert_core_agreements()
 
+    def test_loader_refuses_unreadable_tagged_numbers(self) -> None:
+        """An explicit !!int or !!float scalar PyYAML cannot read raises a YAML error naming it and its line, in the
+        plain load and in the strict decode of a source load; valid tagged numbers decode as before."""
+        cases = (("!!int ''", "integer ''"), ('!!int ""', "integer ''"), ("!!float ''", "float ''"),
+                 ("!!int x", "integer 'x'"), ("!!float x", "float 'x'"))
+        for scalar, problem in cases:  # bound: five unreadable numbers
+            text = f"version: {scalar}\n"
+            with self.subTest(scalar=scalar):
+                with self.assertRaises(YAMLError) as plain:
+                    load_unique_yaml(text)
+                source = unique_yaml.YamlSource()
+                load_unique_yaml(text, source=source)
+                with self.assertRaises(YAMLError) as strict:
+                    unique_yaml.construct_strict_yaml(source)
+                for raised in (plain.exception, strict.exception):  # bound: two load paths
+                    self.assertEqual(raised.problem, f"invalid YAML {problem}")
+                    self.assertEqual(raised.problem_mark.line, 0)
+        valid = load_unique_yaml("[!!int 7, !!int -0x1A, !!float .5, !!float -.inf]")
+        self.assertEqual(valid, [7, -26, 0.5, -math.inf])
+
     def _assert_core_agreements(self) -> None:
         """Check values and types for agreeing integers, floats, nulls and strings."""
         text = "[0, -19, 0x3A, .5, +12.5, ~, null, main, ubuntu-26.04, 00, 0.0, -.Inf, .NaN]"

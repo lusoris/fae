@@ -19,7 +19,10 @@ Plain untagged scalars must agree in tag and value
 between the configured PyYAML loader and the YAML 1.2 core schema.
 The configured loader preserves YAML 1.2
 boolean spellings, resolves signed leading-dot floats with an optional signed
-exponent, and treats untagged dates as strings. The schema used by GitHub
+exponent, and treats untagged dates as strings. An explicit `!!int` or
+`!!float` scalar that PyYAML cannot read (empty, or not a number) raises a
+ConstructorError naming the scalar and its line, never a built-in
+exception; valid numbers decode as before. The schema used by GitHub
 Actions is unverified.
 
 YAML 1.2.2 (2021-10-01), section 10.3.2, Tag Resolution:
@@ -57,6 +60,7 @@ CORE_INTS = (
 CORE_FLOAT = re.compile(r"[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?")
 CORE_FLOAT_SPECIAL = re.compile(r"[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)")
 FLOAT_TAG = TAG_PREFIX + "float"
+INT_TAG = TAG_PREFIX + "int"
 SIGNED_LEADING_DOT = re.compile(r"[-+]\.[0-9]+(?:[eE][-+][0-9]+)?\Z")
 _NAN_KEY = object()
 
@@ -300,6 +304,24 @@ def _construct_bool(loader: _UniqueKeyLoader, node: yaml.Node) -> bool:
     return value.lower() == "true"
 
 
+def _construct_number(loader: _UniqueKeyLoader, node: yaml.Node) -> int | float:
+    """Decode an explicit or resolved int or float scalar with SafeLoader's constructor; refuse what it cannot read.
+
+    PyYAML 6.0.4 indexes the first character of the scalar (IndexError when it is empty) and then calls int() or
+    float() (ValueError when it is not a number). Either becomes a ConstructorError naming the scalar and its line,
+    so every caller gets a YAML error with a mark instead of a built-in exception. Valid numbers decode exactly as
+    SafeLoader decodes them."""
+    integer = node.tag == INT_TAG
+    construct = yaml.SafeLoader.construct_yaml_int if integer else yaml.SafeLoader.construct_yaml_float
+    try:
+        return construct(loader, node)
+    except (ValueError, LookupError, OverflowError) as error:
+        kind = "integer" if integer else "float"
+        raise yaml.constructor.ConstructorError(
+            None, None, f"invalid YAML {kind} {node.value!r}", node.start_mark
+        ) from error
+
+
 if yaml is not None:
     _UniqueKeyLoader.yaml_implicit_resolvers = {
         first: [(tag, pattern) for tag, pattern in resolvers
@@ -309,6 +331,8 @@ if yaml is not None:
     _UniqueKeyLoader.add_implicit_resolver(BOOL_TAG, BOOL_SPELLING, "tTfF")
     _UniqueKeyLoader.add_implicit_resolver(FLOAT_TAG, SIGNED_LEADING_DOT, "-+")
     _UniqueKeyLoader.add_constructor(BOOL_TAG, _construct_bool)
+    _UniqueKeyLoader.add_constructor(INT_TAG, _construct_number)
+    _UniqueKeyLoader.add_constructor(FLOAT_TAG, _construct_number)
 
 
 def load_unique_yaml(text: str, *, source: YamlSource | None = None) -> object:

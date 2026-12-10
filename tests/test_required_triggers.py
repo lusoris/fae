@@ -3223,6 +3223,22 @@ class RenderedNameLimitTest(unittest.TestCase):
             with self.subTest(case=label):  # bound: three string spellings
                 self.assertEqual(declared_status_contexts((head + f"      - {item}\n").splitlines()), ["42"])
 
+    def test_unreadable_tagged_numbers_are_yaml_faults(self) -> None:
+        """An empty !!int or !!float reaches each reader as the shared loader's YAML error: the workflow parse and
+        the strict policy decode name `invalid YAML integer ''` (or float), and the .standards.yaml reader names
+        the line as well."""
+        self.assertEqual(_parse_workflow("on: push\nname: !!int ''\n", "w.yml")[1],
+                         ["w.yml: invalid YAML: invalid YAML integer ''"])
+        source = YamlSource()
+        document, faults = _parse_workflow("on: push\nname: !!float ''\n", "w.yml", source)
+        self.assertEqual(faults, [])
+        self.assertEqual(_strict_policy_document(document, source, "w.yml")[1],
+                         ["w.yml: invalid YAML: invalid YAML float ''"])
+        lines = ["overrides:", "  branch_protection:", "    status_contexts: !!int ''"]
+        with self.assertRaises(ValueError) as caught:
+            declared_status_contexts(lines)
+        self.assertEqual(str(caught.exception), ".standards.yaml:3: invalid YAML integer ''")
+
     def test_declared_status_contexts_comments_extra_names_and_empty_block(self) -> None:
         """Comments between items and extra declared names pass; empty `status_contexts:` blocks return `[]`."""
         workflow = _read_workflow_text(SECRETS_WORKFLOW)
