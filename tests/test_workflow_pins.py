@@ -879,12 +879,14 @@ class WorkflowPinTest(unittest.TestCase):
         self.assertEqual(pin_faults("true: first\nYES: second\n", "ok.yml"), ([], 0))
 
     def test_colliding_integer_key_hashes_decode_to_distinct_keys(self) -> None:
-        """Each of 200 distinct integer keys whose hashes collide decodes to its own integer."""
-        count = 200
-        values = [index * sys.hash_info.modulus for index in range(count)]
-        source = compose_source("".join(f"{value}: ok\n" for value in values))
-        self.assertEqual(len(source.root.value), count)
+        """Decode eight hash-sharing integer keys distinctly and report the ninth on line 9."""
+        values = [index * sys.hash_info.modulus for index in (0, 1, 2, 3, 4, 5, 6, 7)]
+        text = "".join(f"{value}: ok\n" for value in values)
+        source = compose_source(text)
+        self.assertEqual(len(source.root.value), 8)
         self.assertEqual([source.keys[key] for key, _ in source.root.value], values)
+        self._assert_yaml_error(f"{text}{8 * sys.hash_info.modulus}: ok\n", 9,
+                                "more than 8 keys of one mapping share a hash")
 
     def _decoded_key(self, spelling: str) -> object:
         """Return the key of a one-entry mapping as tests/unique_yaml.py decodes it."""
@@ -1013,11 +1015,12 @@ class WorkflowPinTest(unittest.TestCase):
                 self._assert_yaml_error(text, 1, "unsupported YAML tag 'tag:yaml.org,2002:value'")
 
     def test_sexagesimal_key_length_limit(self) -> None:
-        """Refuse 64- and 65-character sexagesimal keys: YAML 1.2 core reads them as strings, PyYAML as integers."""
+        """Report a core disagreement at 64 characters and refuse conversion at 65, both on line 1."""
         fields = ":02" * 21
         decimal = 60**21 + 2 * (60**21 - 1) // 59
         self._assert_yaml_error(f"? 1{fields}\n: first\n{decimal}: second\n", 1, core_fault(f"1{fields}", 1))
-        self._assert_yaml_error(f"? 10{fields}\n: ok\n", 1, core_fault(f"10{fields}", 1))
+        self._assert_yaml_error(f"? 10{fields}\n: ok\n", 1,
+                                "invalid YAML integer of 65 characters: sexagesimal number exceeds 64 characters")
 
     def test_float_key_length_limit_leaves_long_string_keys_allowed(self) -> None:
         """Apply the same character boundary to float keys and accept a longer quoted spelling."""
@@ -1096,15 +1099,15 @@ class WorkflowPinTest(unittest.TestCase):
         self._assert_yaml_error(text, 1, "YAML anchors are unsupported at line 1")
 
     def test_parser_nesting_limit_is_a_yaml_fault(self) -> None:
-        """Nesting as deep as the recursion limit is a depth fault, not a RecursionError."""
+        """Accept two nested sequences and report the loader's 64-collection limit on line 1 at recursion depth."""
         self.assertEqual(pin_faults("[[a]]", "ok.yml"), ([], 0))
         depth = sys.getrecursionlimit()
-        self._assert_yaml_error("[" * depth + "a" + "]" * depth, 1, "YAML collection depth exceeds 64")
+        self._assert_yaml_error("[" * depth + "a" + "]" * depth, 1, "YAML collection depth exceeds 64 at line 1")
 
     def test_collection_depth_limit_precedes_composition(self) -> None:
-        """Accept 64 nested collections and refuse the 65th; the shared loader names no line, so the fault is line 1."""
+        """Accept 64 nested collections and report the loader's depth fault where the 65th opens on line 2."""
         self.assertEqual(pin_faults("[" * 64 + "a" + "]" * 64, "ok.yml"), ([], 0))
-        self._assert_yaml_error("[" * 64 + "\n [a]" + "]" * 64, 1, "YAML collection depth exceeds 64")
+        self._assert_yaml_error("[" * 64 + "\n [a]" + "]" * 64, 2, "YAML collection depth exceeds 64 at line 2")
 
     def test_out_of_range_unicode_escape_is_a_yaml_fault(self) -> None:
         """Report an escape past U+10FFFF without a line and accept the largest Unicode code point.

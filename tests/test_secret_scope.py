@@ -2689,12 +2689,11 @@ class SecretsWorkflowTests(unittest.TestCase):
         self._assert_planted_faults(base, branches, cases)
 
     def test_secrets_workflow_refuses_inverted_or_bypassed_draft_conditions(self) -> None:
-        """An inverted `draft != true` stop condition, empty/excess steps or duplicate/commented tokens fail.
+        """Reject an inverted draft stop guard, duplicate `if:` keys, a commented exit and empty or excess steps.
 
-        A duplicate `if:` on the trusted scan step also differs from its exact block, so it gives a second fault; a
-        change to the draft stop also gives the step-block fault (step block exact).
-        The pin reader refuses the duplicate `if:` with its own fault and then reads no uses: line, so
-        `holds no pinned uses` is not reported."""
+        Each duplicate gives a layout fault, a pin fault on the repeated key's line, and guard and block faults
+        for the affected step. The inverted guard and commented exit give draft stop guard and block faults.
+        Empty steps give a missing stop step fault and excess steps raise ValueError."""
         branches = ["main", "lts-*"]
         base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
         inverted = base.replace(
@@ -2720,17 +2719,25 @@ class SecretsWorkflowTests(unittest.TestCase):
         )
         commented_exit = base.replace("          exit 1\n", "          # exit 1\n", 1)
         stop_token = "steps[0] must be 'Stop on a draft pull request'"
-        pin_dup_if = "YAML error: found duplicate key 'if'"
-        cases = (
-            # A repeated `if:` key is also a workflow layout fault: GitHub refuses a
-            # workflow that defines a key twice in one mapping.
-            ("dup_stop_if", dup_stop_if, (WORKFLOW_LAYOUT, pin_dup_if, stop_token, step_block_fault(0))),
-            ("dup_later_if", dup_later_if, (
-                WORKFLOW_LAYOUT, pin_dup_if, "steps[5] must carry", "trusted scan step must hold only",
-            )),
+        stop_line = dup_stop_if.splitlines().index("        if: false") + 1
+        later_line = dup_later_if.splitlines().index("        if: always()") + 1
+        duplicate = "found duplicate key 'if'"
+        layout_fault = f"secrets.yml: {WORKFLOW_LAYOUT}: {duplicate}"
+        pin_reason = f"YAML error: {duplicate}"
+        self._assert_exact_faults(base, [
+            ("dup_stop_if", dup_stop_if, [
+                layout_fault, pin_yaml_fault(stop_line, pin_reason), step_block_fault(0),
+                f"secrets.yml: {stop_token} with `if: github.event.pull_request.draft == true` and `exit 1`",
+            ]),
+            ("dup_later_if", dup_later_if, [
+                layout_fault, pin_yaml_fault(later_line, pin_reason),
+                "secrets.yml: steps[5] must carry `if: github.event.pull_request.draft != true` after `- name:`",
+                TRUSTED_BLOCK_FAULT,
+            ]),
+        ])
+        self._assert_planted_faults(base, branches, (
             ("commented_exit", commented_exit, (stop_token, step_block_fault(0))),
-        )
-        self._assert_planted_faults(base, branches, cases)
+        ))
         self.assertEqual(draft_step_faults([]), ["secrets.yml: missing draft pull request stop step at steps[0]"])
         with self.assertRaises(ValueError):
             draft_step_faults(["      - name: x"] * (MAX_KEYS + 1))
