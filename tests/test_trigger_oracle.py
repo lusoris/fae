@@ -573,16 +573,15 @@ class TriggerOracleTest(unittest.TestCase):
                 self.assertEqual(yaml_faults(text, branches), [])
 
     def test_depth_limit_matches_the_shared_loader(self) -> None:
-        """`env:` plus `MAX_DEPTH - 1` nested keys parses in the reader and the oracle; one more level gives the
-        shared loader's exact depth fault from `trigger_faults` (the oracle has no depth limit of its own)."""
+        """The reader and oracle accept 64 collection levels and the depth fault names the extra key's line."""
         branches = ["main", "lts-*"]
         limit = unique_yaml.MAX_DEPTH
-        nested = "env:\n" + "".join(f"{' ' * indent}key:\n" for indent in range(1, limit))
+        nested = "env:\n" + "".join(f"{' ' * indent}key:\n" for indent in range(1, limit))  # bound: limit - 1 keys
         self.assertEqual(trigger_faults(nested + GOOD, branches, "x.yml"), [])
         self.assertEqual(yaml_faults(nested + GOOD, branches), [])
         too_deep = f"{nested}{' ' * limit}key:\n{GOOD}"
         self.assertEqual(trigger_faults(too_deep, branches, "x.yml"),
-                         [f"x.yml: invalid YAML: YAML collection depth exceeds {limit}"])
+                         [f"x.yml: invalid YAML: YAML collection depth exceeds {limit} at line {limit + 1}"])
 
     def test_simple_key_size_matches_the_oracle(self) -> None:
         """A key of `SIMPLE_KEY_LIMIT` characters is accepted by the reader and the oracle in each of four positions;

@@ -2726,16 +2726,17 @@ class RequiredTriggerTest(unittest.TestCase):
                 self.assertEqual(trigger_faults(text, ["main", "lts-*"], "bad.yml"), faults)
 
     def test_yaml_collection_depth_boundary(self) -> None:
-        """Block and flow collections pass at MAX_DEPTH and fault once at MAX_DEPTH + 1."""
+        """Block and flow collections pass at depth 64 and report the sequence line at depth 65."""
         good = f"{GOOD}concurrency:\n  group: {K}\nenv:\n  VALUE:\n    "
-        for style in ("block", "flow"):
-            for depth in (MAX_DEPTH, MAX_DEPTH + 1):
+        for style in ("block", "flow"):  # bound: two collection styles
+            for depth in (MAX_DEPTH, MAX_DEPTH + 1):  # bound: two depths per style
                 with self.subTest(style=style, depth=depth):
                     # The root and env mappings contribute two levels.
                     levels = depth - 2
                     sequence = "- " * levels + "value" if style == "block" else "[" * levels + "value" + "]" * levels
                     expected = [] if depth == MAX_DEPTH else [
-                        f"deep.yml: invalid YAML: YAML collection depth exceeds {MAX_DEPTH}"
+                        f"deep.yml: invalid YAML: YAML collection depth exceeds {MAX_DEPTH} "
+                        f"at line {good.count(chr(10)) + 1}"
                     ]
                     self.assertEqual(group_faults(f"{good}{sequence}\n", "deep.yml"), expected)
 
