@@ -2353,6 +2353,26 @@ class EncodingAttributeTests(unittest.TestCase):
                 check_scan_inputs(root)
             self.assertEqual(str(caught.exception), f"{ENCODING_FAULT}: git log of .gitattributes history exited 128")
 
+    def test_attribute_history_hunk_and_commit_marker(self) -> None:
+        """A working-tree-encoding addition in a hunk without a commit marker yields one missing-marker fault.
+
+        A preceding marker gives one fault naming the commit. The same line before the first hunk gives no fault.
+        """
+        commit = "a" * 40
+        marker = f"commit {commit}\n".encode("ascii")
+        line = b"+*.txt working-tree-encoding=UTF-16LE\n"
+        hunk = b"@@ -0,0 +1 @@\n" + line
+        cases = (
+            ("missing commit marker", hunk, ["git log of .gitattributes history is missing a commit marker"]),
+            ("after commit marker", marker + hunk, [f"{commit}: adds working-tree-encoding in a .gitattributes file"]),
+            ("before first hunk", marker + line, []),
+        )
+        for case, output, expected in cases:  # bound: three cases
+            with self.subTest(case=case), mock.patch.object(
+                sys.modules[__name__], "encoding_log_output", return_value=output,
+            ):
+                self.assertEqual(encoding_attribute_faults(pathlib.Path.cwd()), expected)
+
     def test_oversized_history_output_is_refused(self) -> None:
         """Nine bytes yield the size fault while the child is still running, before the one-second timeout."""
         code = "import os, time; os.write(1, b'123456789'); time.sleep(3)"
