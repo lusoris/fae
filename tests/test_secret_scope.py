@@ -66,11 +66,13 @@ import json
 import os
 import pathlib
 import re
+import select
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import unittest
 from collections.abc import Callable, Mapping
@@ -161,52 +163,97 @@ ENCODING_FAULT = (
 ENCODING_ATTRIBUTE = "working-tree-encoding"
 MAX_REPORTED_FAULTS = 8  # faults named in the ENCODING_FAULT message; the rest are dropped from it
 ENCODING_LOG_ARGS = (
-    "log", "--all", "--full-history", "-m", "--text", "-p", "--no-ext-diff", "--no-textconv", "--format=",
+    "log", "--all", "--full-history", "-m", "--text", "-p", "--no-ext-diff", "--no-textconv", "--format=commit %H",
     "--", ":(glob)**/.gitattributes",
 )
+ENCODING_COMMIT = re.compile(r"commit ([0-9a-f]{40})")
+
+
+def read_encoding_log(process: subprocess.Popen[bytes], limit: int, deadline: float) -> bytearray:
+    """Read at most limit + 1 bytes from git's stdout and wait for git at EOF, within the monotonic deadline."""
+    assert process.stdout is not None
+    output = bytearray()
+    for _ in range(limit + 1):  # bound: each read adds at least one byte or reaches EOF
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([process.stdout], [], [], remaining)[0]:
+            raise subprocess.TimeoutExpired(process.args, GIT_TIMEOUT_S)
+        chunk = os.read(process.stdout.fileno(), min(65536, limit + 1 - len(output)))
+        if not chunk:
+            process.wait(timeout=max(0, deadline - time.monotonic()))
+            break
+        output.extend(chunk)
+        if len(output) > limit:
+            break
+    return output
+
+
+def encoding_log_output(scan_dir: pathlib.Path, limit: int) -> bytearray | str:
+    """Return git's bounded patch output or a fault for missing git, I/O failure, timeout, size or nonzero exit.
+
+    Git runs without inherited GIT_* variables, global or system configuration, external diff or textconv. The
+    stdout and exit deadline is GIT_TIMEOUT_S. An unfinished child is killed and waited on with a timeout before
+    a fault is returned. Git's stderr is discarded."""
+    git = shutil.which("git")
+    if git is None:
+        return "git not on PATH; the working-tree-encoding history check cannot run"
+    # bound: len(os.environ) inherited entries
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", LC_ALL="C")
+    deadline = time.monotonic() + GIT_TIMEOUT_S
+    try:
+        process = subprocess.Popen(
+            [git, "-C", str(scan_dir), *ENCODING_LOG_ARGS], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env,
+        )
+        assert process.stdout is not None
+        with process.stdout:
+            try:
+                output = read_encoding_log(process, limit, deadline)
+            finally:
+                if process.returncode is None:
+                    try:
+                        process.kill()
+                    finally:
+                        process.wait(timeout=GIT_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return f"git log of .gitattributes history timed out after {GIT_TIMEOUT_S} s"
+    except (OSError, ValueError):
+        return "git log of .gitattributes history could not run"
+    if len(output) > limit:
+        return f"git log of .gitattributes history exceeds {limit} bytes"
+    if process.returncode != 0:
+        return f"git log of .gitattributes history exited {process.returncode}"
+    return output
 
 
 def encoding_attribute_faults(scan_dir: pathlib.Path) -> list[str]:
-    """Return one fault per line that any commit of any ref in scan_dir adds to a .gitattributes file naming
-    working-tree-encoding, at any depth, merges diffed against every parent (-m); [] when none does.
+    """List faults for added .gitattributes lines naming working-tree-encoding on any ref and at any depth.
 
-    Only lines added inside a hunk count: a "diff --git " line ends a hunk, an "@@" line starts one, and a "+++ "
-    line is the file header only outside a hunk. Inside a hunk it is an added line that starts with "++", checked
-    like any other, so it neither hides an attribute nor changes the path a later fault names. Each fault names the
-    file and the attribute ("<path>: adds working-tree-encoding"), never the text of the history line, because
-    the fault reaches the public run log.
-
-    git runs without the GIT_* environment, user or system configuration, external diff or textconv, within
-    GIT_TIMEOUT_S, writing to a temporary file. Output over MAX_SCAN_FILE_BYTES * 8 bytes, a git exit code other than
-    0 (a scan_dir that is not a repository gives 128) and a missing git are faults, so the check fails closed. A
-    comment line naming the attribute is refused too."""
-    git = shutil.which("git")
-    if git is None:
-        return ["git not on PATH; the working-tree-encoding history check cannot run"]
-    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", LC_ALL="C")
+    Merges are diffed against every parent. A commit marker or "diff --git " ends a hunk and "@@" starts one.
+    Inside a hunk, added lines beginning "+++ " and comments count too. Faults name the commit and attribute,
+    with no repository paths or line text. A git failure, patch output over MAX_SCAN_FILE_BYTES * 8 or a matching
+    line without a commit marker yields one fault. A successful log without added attribute lines yields no faults."""
     limit = MAX_SCAN_FILE_BYTES * 8
-    with tempfile.TemporaryFile() as out:
-        done = subprocess.run([git, "-C", str(scan_dir), *ENCODING_LOG_ARGS], stdout=out, stderr=subprocess.PIPE,
-                              env=env, timeout=GIT_TIMEOUT_S, check=False)
-        if done.returncode != 0:
-            return [f"git log of .gitattributes history exited {done.returncode}"]
-        if os.fstat(out.fileno()).st_size > limit:
-            return [f"git log of .gitattributes history exceeds {limit} bytes"]
-        out.seek(0)
-        lines = out.read(limit).decode("utf-8", errors="replace").splitlines()
+    output = encoding_log_output(scan_dir, limit)
+    if isinstance(output, str):
+        return [output]
     faults: list[str] = []
-    path = ""
+    commit = ""
     in_hunk = False
-    for line in lines[:limit]:  # bound: the output holds at most limit bytes
-        if line.startswith("diff --git "):
+    # Git prefixes each LF-delimited patch line. Other control characters can occur in repository content.
+    lines = output.decode("utf-8", errors="replace").split("\n")
+    for line in lines:  # bound: at most limit newlines and a trailing field
+        marker = ENCODING_COMMIT.fullmatch(line)
+        if marker:
+            commit = marker[1]
+            in_hunk = False
+        elif line.startswith("diff --git "):
             in_hunk = False
         elif line.startswith("@@"):
             in_hunk = True
-        elif line.startswith("+++ ") and not in_hunk:
-            path = line[4:].removeprefix("b/")
         elif line.startswith("+") and in_hunk and ENCODING_ATTRIBUTE in line:
-            faults.append(f"{path}: adds {ENCODING_ATTRIBUTE}")
+            if not commit:
+                return ["git log of .gitattributes history is missing a commit marker"]
+            faults.append(f"{commit}: adds {ENCODING_ATTRIBUTE} in a .gitattributes file")
     return faults
 
 
@@ -1843,8 +1890,9 @@ class ScanRunReplayTests(unittest.TestCase):
 
         root_no_diff: a root .gitattributes marks *.toml -diff. nested_binary: sub/.gitattributes marks *.toml binary.
         type_change: settings.toml is a symlink, then a regular file holding the value. merge_only: the value enters
-        in the resolution of a merge whose parents both lack it. Skips the test where the file system has no
-        symlinks."""
+        in the resolution of a merge whose parents both lack it. encoding: git reads even-length ASCII bytes as
+        UTF-16LE and stores a converted blob without the value. The type_change case skips if symlinks are
+        unavailable."""
         repo = root / "scan-target"
         line = f'{"_".join(("api", "key"))} = "{"".join(PLANTED_VALUE_CHUNKS)}"\n'
         commit = [["add", "-A"], ["commit", "-q", "-m", channel]]
@@ -1870,6 +1918,10 @@ class ScanRunReplayTests(unittest.TestCase):
             (repo / "main.txt").write_text("main\n", encoding="utf-8")
             self.run_git(root, env, [*commit, ["merge", "-q", "--no-ff", "--no-commit", "feature"]])
             (repo / "settings.toml").write_text(line, encoding="utf-8")
+        elif channel == "encoding":
+            (repo / ".gitattributes").write_text("*.toml working-tree-encoding=UTF-16LE\n", encoding="utf-8")
+            raw = line.encode("ascii")
+            (repo / "settings.toml").write_bytes(raw + b"\n" * (len(raw) % 2))
         else:
             raise ValueError(f"unknown history channel {channel!r}")
         self.run_git(root, env, commit)
@@ -1878,33 +1930,35 @@ class ScanRunReplayTests(unittest.TestCase):
         self, commands: tuple[str, ...], refs: str, plant: bool = False, head_branch: bool = False,
         channel: str | None = None,
     ) -> tuple[int, str]:
-        """Build the scratch workspace and run each command as a step script with SCAN_REFS=refs, as the job does.
-
-        With channel, plant_channel adds the planted assignment through that history channel after build_repo.
-
-        Each step runs in its own bash -eo pipefail process, and the first non-zero exit ends the run, because a later
-        step's `if:` names no status function and so implies success(). Return that exit status (0 when every step
-        passed) and the joined output."""
-        bash = require_tool(self, "bash", "bash not on PATH")
-        require_tool(self, "gitleaks", GITLEAKS_INSTALL_HINT)
-        output = ""
+        """Build the scratch workspace, optionally plant a history channel, and return the steps' status and output."""
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             env = self.scan_env(root)
             self.build_repo(root, env, plant, head_branch)
             if channel is not None:
                 self.plant_channel(root, env, channel)
-            script = root / "runner" / "step.sh"
-            for command in commands[:MAX_KEYS]:  # bound: MAX_KEYS steps
-                script.write_text(scan_run_script(command), encoding="utf-8")
-                result = subprocess.run(
-                    [bash, "--noprofile", "--norc", "-eo", "pipefail", str(script)], cwd=root,
-                    env={**env, "SCAN_REFS": refs}, capture_output=True, text=True, timeout=GITLEAKS_TIMEOUT_S,
-                    check=False,
-                )
-                output += result.stdout + result.stderr
-                if result.returncode != 0:
-                    return result.returncode, output
+            return self.run_workspace_steps(root, env, commands, refs)
+
+    def run_workspace_steps(
+        self, root: pathlib.Path, env: dict[str, str], commands: tuple[str, ...], refs: str,
+    ) -> tuple[int, str]:
+        """Run each step in its own bash -eo pipefail process with SCAN_REFS=refs, in an existing scratch workspace.
+
+        Return the first nonzero status, or 0 if all steps pass, and the joined output from the steps that ran."""
+        bash = require_tool(self, "bash", "bash not on PATH")
+        require_tool(self, "gitleaks", GITLEAKS_INSTALL_HINT)
+        output = ""
+        script = root / "runner" / "step.sh"
+        for command in commands[:MAX_KEYS]:  # bound: MAX_KEYS steps
+            script.write_text(scan_run_script(command), encoding="utf-8")
+            result = subprocess.run(
+                [bash, "--noprofile", "--norc", "-eo", "pipefail", str(script)], cwd=root,
+                env={**env, "SCAN_REFS": refs}, capture_output=True, text=True, timeout=GITLEAKS_TIMEOUT_S,
+                check=False,
+            )
+            output += result.stdout + result.stderr
+            if result.returncode != 0:
+                return result.returncode, output
         return 0, output
 
     def test_scan_runs_read_the_history_past_a_file_named_head(self) -> None:
@@ -1959,6 +2013,29 @@ class ScanRunReplayTests(unittest.TestCase):
                     self.assertNotEqual(old, command)
                     rc_old, output_old = self.run_steps((old,), refs, channel=channel)
                     self.assertEqual(rc_old, 0, output_old)
+
+    def test_scope_refuses_an_encoding_that_both_scans_miss(self) -> None:
+        """The scope check refuses the encoding without exposing the value; both scans report no leaks on each ref set.
+
+        Each scan reports three commits on HEAD and four on --all, with no error log lines."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            env = self.scan_env(root)
+            self.build_repo(root, env, plant=False, head_branch=False)
+            repo = root / "scan-target"
+            (repo / STANDARDS_NAME).write_text(STANDARDS_TEXT, encoding="utf-8")
+            self.plant_channel(root, env, "encoding")
+            with self.assertRaises(ValueError) as caught:
+                check_scan_inputs(repo)
+            self.assertTrue(str(caught.exception).startswith(ENCODING_FAULT), caught.exception)
+            self.assertNotIn("".join(PLANTED_VALUE_CHUNKS), str(caught.exception))
+            for refs, commits in (("HEAD", 3), ("--all", 4)):  # bound: two scan scopes
+                with self.subTest(refs=refs):
+                    rc, output = self.run_workspace_steps(root, env, (SCAN_STEP_CMD, HEAD_SCAN_STEP_CMD), refs)
+                    self.assertEqual(rc, 0, output)
+                    self.assertEqual(output.count(f"{commits} commits scanned"), 2, output)
+                    self.assertEqual(output.count("no leaks found"), 2, output)
+                    self.assertNotIn(" ERR ", output)
 
     def test_scan_runs_find_a_value_behind_a_root_no_diff_attribute(self) -> None:
         """--text makes git print the diff of a file that a root .gitattributes marks -diff."""
@@ -2152,10 +2229,11 @@ class ReadScanFileTests(unittest.TestCase):
             self.refused(path, 100, f"{self.NAME} in the scan root must be a regular file")
 
 
-def run_scratch_git(repo: pathlib.Path, commands: list[list[str]]) -> None:
+def run_scratch_git(repo: pathlib.Path, commands: list[list[str]]) -> bytes:
     """Run each git command in repo with a throwaway identity, commit signing off and no GIT_*, user or system config.
 
-    At most MAX_KEYS commands run, each within GIT_TIMEOUT_S; a failing command raises CalledProcessError."""
+    At most MAX_KEYS commands run, each within GIT_TIMEOUT_S; a failing command raises CalledProcessError. Return
+    the last command's stdout, or empty bytes if no commands run."""
     git = shutil.which("git")
     if git is None:
         raise AssertionError("git not on PATH; the scan-root history check needs it")
@@ -2163,12 +2241,33 @@ def run_scratch_git(repo: pathlib.Path, commands: list[list[str]]) -> None:
     env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", LC_ALL="C")
     identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
     base = [git, "-C", str(repo), *identity]
+    output = b""
     for args in commands[:MAX_KEYS]:  # bound: MAX_KEYS commands
-        subprocess.run([*base, *args], env=env, check=True, capture_output=True, timeout=GIT_TIMEOUT_S)
+        output = subprocess.run([*base, *args], env=env, check=True, capture_output=True, timeout=GIT_TIMEOUT_S).stdout
+    return output
 
 
 class EncodingAttributeTests(unittest.TestCase):
     """check_scan_inputs refuses a scan root whose history sets working-tree-encoding in any .gitattributes."""
+
+    def assert_attribute_fault(self, root: pathlib.Path, ref: str) -> None:
+        """Assert the exact scope fault naming the commit resolved from ref in the scratch repository."""
+        commit = run_scratch_git(root, [["rev-parse", ref]]).decode("ascii").strip()
+        with self.assertRaises(ValueError) as caught:
+            check_scan_inputs(root)
+        self.assertEqual(
+            str(caught.exception), f"{ENCODING_FAULT}: {commit}: adds working-tree-encoding in a .gitattributes file",
+        )
+
+    def encoding_faults_from_stub(self, root: pathlib.Path, code: str) -> list[str]:
+        """Run the history check with an executable Git stub at the front of its PATH lookup."""
+        stub = root / "git"
+        stub.write_text(f"#!/usr/bin/env python3\n{code}\n", encoding="utf-8")
+        stub.chmod(0o700)
+        path = os.pathsep.join((str(root), os.environ.get("PATH", os.defpath)))
+        which = shutil.which
+        with mock.patch.object(shutil, "which", side_effect=lambda name: which(name, path=path)):
+            return encoding_attribute_faults(root)
 
     def make_repo(self, base: pathlib.Path, attributes: dict[str, str], remove: bool) -> pathlib.Path:
         """Return a git repository under base holding both data files and the given .gitattributes files.
@@ -2189,48 +2288,51 @@ class EncodingAttributeTests(unittest.TestCase):
 
     def test_attribute_set_in_history_is_refused_at_root_and_nested(self) -> None:
         """A root or nested .gitattributes that sets working-tree-encoding, even one a later commit removes, raises
-        ENCODING_FAULT naming the file and attribute only, never the history line text."""
+        ENCODING_FAULT naming the commit that added the attribute."""
         line = "*.txt working-tree-encoding=UTF-16LE\n"
         for name in (".gitattributes", "sub/.gitattributes"):  # bound: two depths
             for remove in (False, True):  # bound: kept and removed
                 with self.subTest(name=name, remove=remove), tempfile.TemporaryDirectory() as tmp:
                     root = self.make_repo(pathlib.Path(tmp), {name: line}, remove)
-                    with self.assertRaises(ValueError) as caught:
-                        check_scan_inputs(root)
-                    self.assertTrue(str(caught.exception).startswith(ENCODING_FAULT), caught.exception)
-                    self.assertIn(f"{name}: adds working-tree-encoding", str(caught.exception))
-                    self.assertNotIn("UTF-16LE", str(caught.exception))
+                    self.assert_attribute_fault(root, "HEAD~1" if remove else "HEAD")
+
+    def test_attribute_fault_omits_secret_bearing_path(self) -> None:
+        """An attribute under a directory containing the planted value yields a fault without the directory or value."""
+        value = "".join(PLANTED_VALUE_CHUNKS)
+        directory = f"settings-{value}"
+        attributes = {f"{directory}/.gitattributes": "*.txt working-tree-encoding=UTF-16LE\n"}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.make_repo(pathlib.Path(tmp), attributes, False)
+            with self.assertRaises(ValueError) as caught:
+                check_scan_inputs(root)
+            message = str(caught.exception)
+            self.assertTrue(message.startswith(ENCODING_FAULT), message)
+            self.assertNotIn(directory, message)
+            self.assertNotIn(value, message)
 
     def test_attribute_line_that_prints_as_a_header_is_refused(self) -> None:
         """An added .gitattributes line "++ working-tree-encoding=UTF-16LE" prints in the diff as "+++ ..." inside a
-        hunk; it counts as an added line and raises ENCODING_FAULT naming the file and the attribute only."""
+        hunk; it counts as an added line and raises ENCODING_FAULT naming its commit and the attribute."""
         with tempfile.TemporaryDirectory() as tmp:
             root = self.make_repo(pathlib.Path(tmp), {".gitattributes": "++ working-tree-encoding=UTF-16LE\n"}, False)
-            with self.assertRaises(ValueError) as caught:
-                check_scan_inputs(root)
-            self.assertEqual(str(caught.exception), f"{ENCODING_FAULT}: .gitattributes: adds working-tree-encoding")
+            self.assert_attribute_fault(root, "HEAD")
 
     def test_attribute_on_another_ref_is_refused(self) -> None:
-        """An attribute committed only on a side branch, absent from the checked-out branch, is refused (--all)."""
+        """An attribute absent from the checked-out branch yields a fault naming the commit on the side branch."""
         with tempfile.TemporaryDirectory() as tmp:
             root = self.make_repo(pathlib.Path(tmp), {}, False)
             run_scratch_git(root, [["switch", "-q", "-c", "side"]])
             (root / ".gitattributes").write_text("*.txt working-tree-encoding=UTF-16LE\n", encoding="utf-8")
             run_scratch_git(root, [["add", "-A"], ["commit", "-q", "-m", "side"], ["switch", "-q", "main"]])
             self.assertFalse((root / ".gitattributes").exists())
-            with self.assertRaises(ValueError) as caught:
-                check_scan_inputs(root)
-            self.assertIn(".gitattributes: adds working-tree-encoding", str(caught.exception))
+            self.assert_attribute_fault(root, "side")
 
-    def test_added_line_that_prints_as_a_header_keeps_the_path(self) -> None:
-        """Boundary: an added line "++ b/elsewhere" (printed "+++ b/elsewhere" inside the hunk) is no fault and does
-        not change the path that a later attribute line's fault names; without the attribute the same file passes."""
+    def test_added_line_that_prints_as_a_header_keeps_the_hunk(self) -> None:
+        """An added "++ b/elsewhere" inside a hunk leaves a later attribute line detectable and passes on its own."""
         attribute = "++ b/elsewhere\n*.txt working-tree-encoding=UTF-16LE\n"
         with tempfile.TemporaryDirectory() as tmp:
             root = self.make_repo(pathlib.Path(tmp), {"sub/.gitattributes": attribute}, False)
-            with self.assertRaises(ValueError) as caught:
-                check_scan_inputs(root)
-            self.assertEqual(str(caught.exception), f"{ENCODING_FAULT}: sub/.gitattributes: adds working-tree-encoding")
+            self.assert_attribute_fault(root, "HEAD")
         with tempfile.TemporaryDirectory() as tmp:
             root = self.make_repo(pathlib.Path(tmp), {".gitattributes": "*.txt text\n++ b/elsewhere\n"}, False)
             self.assertEqual(check_scan_inputs(root), (GITLEAKS_TEXT, STANDARDS_TEXT))
@@ -2252,11 +2354,27 @@ class EncodingAttributeTests(unittest.TestCase):
             self.assertEqual(str(caught.exception), f"{ENCODING_FAULT}: git log of .gitattributes history exited 128")
 
     def test_oversized_history_output_is_refused(self) -> None:
-        """git output over MAX_SCAN_FILE_BYTES * 8 bytes is a fault, not a truncated read."""
-        with tempfile.TemporaryDirectory() as tmp:
-            root = self.make_repo(pathlib.Path(tmp), {".gitattributes": "*.txt text\n"}, False)
-            with mock.patch(f"{__name__}.MAX_SCAN_FILE_BYTES", 1):
-                self.assertEqual(encoding_attribute_faults(root), ["git log of .gitattributes history exceeds 8 bytes"])
+        """Nine bytes yield the size fault while the child is still running, before the one-second timeout."""
+        code = "import os, time; os.write(1, b'123456789'); time.sleep(3)"
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.multiple(
+            sys.modules[__name__], MAX_SCAN_FILE_BYTES=1, GIT_TIMEOUT_S=1,
+        ):
+            faults = self.encoding_faults_from_stub(pathlib.Path(tmp), code)
+        self.assertEqual(faults, ["git log of .gitattributes history exceeds 8 bytes"])
+
+    def test_history_timeout_is_refused(self) -> None:
+        """A git child that sends no output before the deadline yields the exact timeout fault."""
+        with tempfile.TemporaryDirectory() as tmp, mock.patch(f"{__name__}.GIT_TIMEOUT_S", 1):
+            faults = self.encoding_faults_from_stub(pathlib.Path(tmp), "import time; time.sleep(3)")
+        self.assertEqual(faults, ["git log of .gitattributes history timed out after 1 s"])
+
+    def test_history_start_failure_is_refused(self) -> None:
+        """A failure to start git yields a fixed fault without the exception's text."""
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            subprocess, "Popen", side_effect=OSError("detail"),
+        ):
+            faults = encoding_attribute_faults(pathlib.Path(tmp))
+        self.assertEqual(faults, ["git log of .gitattributes history could not run"])
 
     def test_module_import_reports_the_fault_from_the_scan_root(self) -> None:
         """Importing this module with FAE_SECRET_SCAN_ROOT naming a refused root fails with the fault text, as the scope
