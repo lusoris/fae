@@ -47,6 +47,7 @@ gate uses no network.
 from __future__ import annotations
 
 import _thread
+import contextlib
 import hashlib
 import json
 import os
@@ -110,7 +111,7 @@ def _binary_details() -> tuple[str, str, str]:
 
 
 def _read_binary(path: str) -> bytes:
-    """Read a regular file through one descriptor, stopping at EOF or one byte over the cap."""
+    """Read a regular file to EOF or one byte over the cap, preserving read errors if close also fails."""
     flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     fd = os.open(path, flags)
     try:
@@ -122,13 +123,17 @@ def _read_binary(path: str) -> bytes:
         for _ in range(limit):
             chunk = os.read(fd, min(65536, limit - len(data)))
             if not chunk:
-                return bytes(data)
+                break
             data.extend(chunk)
             if len(data) == limit:
-                break
-        raise ActionlintUnavailable(f"actionlint {VERSION} binary {path} exceeds {MAX_BINARY_BYTES} bytes")
-    finally:
-        os.close(fd)
+                raise ActionlintUnavailable(f"actionlint {VERSION} binary {path} exceeds {MAX_BINARY_BYTES} bytes")
+        result = bytes(data)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+        raise
+    os.close(fd)
+    return result
 
 
 def _verified_binary(entry: str, platform_name: str, expected: str) -> bytes:
@@ -149,14 +154,17 @@ def _verified_binary(entry: str, platform_name: str, expected: str) -> bytes:
 
 
 def _write_binary(path: pathlib.Path, data: bytes) -> None:
-    """Create the executable copy exclusively and write the verified bytes."""
+    """Create the executable copy exclusively, write the verified bytes and preserve write errors on close."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     fd = os.open(path, flags, 0o700)
     try:
         with os.fdopen(fd, "wb", closefd=False) as copy:
             copy.write(data)
-    finally:
-        os.close(fd)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+        raise
+    os.close(fd)
 
 
 def _format_findings(stdout: str, files: set[str]) -> dict[str, list[str]]:

@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import array
 import base64
+import contextlib
 import json
 import os
 import pathlib
@@ -33,6 +34,7 @@ import threading
 import time
 import unittest
 import xml.etree.ElementTree as ET
+from unittest import mock
 
 from tool_loader import ROOT, load_tool
 
@@ -71,6 +73,16 @@ def stub_poller(
         partial = box / "mcp_response.tmp"
         partial.write_text(body, encoding="utf-8")
         os.replace(partial, response)
+
+
+async def stop_launcher(process: asyncio.subprocess.Process, *, preserve_error: bool = False) -> None:
+    """Kill a running launcher and wait up to ten seconds for its pipes, optionally suppressing OSError."""
+    ignored = (OSError,) if preserve_error else ()
+    if process.returncode is None:
+        with contextlib.suppress(*ignored):
+            process.kill()
+    with contextlib.suppress(*ignored):
+        await asyncio.wait_for(process.communicate(), timeout=10)
 
 
 class StubReplay(unittest.TestCase):
@@ -182,10 +194,11 @@ class StubReplay(unittest.TestCase):
             await self._write_rpc(process, "tools/call", {"name": "ping_editor", "arguments": {}}, 3)
             await self._wait_for_request()
             await asyncio.wait_for(self._assert_launcher_timeout_reply(process), timeout=CLIENT_CALL_TIMEOUT)
-        finally:
-            if process.returncode is None:
-                process.kill()
-            await asyncio.wait_for(process.communicate(), timeout=10)
+        except BaseException:
+            await stop_launcher(process, preserve_error=True)
+            raise
+        else:
+            await stop_launcher(process)
 
     async def _assert_launcher_timeout_reply(self, process) -> None:
         """Check the server's own timeout reply before the client call can expire."""
@@ -267,7 +280,19 @@ class StubReplay(unittest.TestCase):
                 pending = os.read(process.stdout.fileno(), launch.MAX_STDIN_FRAME_BYTES)
                 self.assertTrue(pending)
                 self.assertNotIn(b"\n", pending, "the initialization reply was left in the pipe")
-            finally:
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    process.stdin.close()
+                with contextlib.suppress(OSError):
+                    if process.poll() is None:
+                        with contextlib.suppress(OSError):
+                            process.terminate()
+                        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                            process.wait(timeout=10)
+                with contextlib.suppress(OSError):
+                    process.stdout.close()
+                raise
+            else:
                 process.stdin.close()
                 if process.poll() is None:
                     process.terminate()
@@ -335,10 +360,9 @@ class StubReplay(unittest.TestCase):
             result = await self._read_rpc(process, 2, RUN_TIMEOUT)
             self.assertTrue(result["isError"])
             _, stderr = await asyncio.wait_for(process.communicate(), timeout=10)
-        finally:
-            if process.returncode is None:
-                process.kill()
-                await asyncio.wait_for(process.communicate(), timeout=10)
+        except BaseException:
+            await stop_launcher(process, preserve_error=True)
+            raise
         self.assertIn("WARNING mcp.server.lowlevel.server: message withheld\n", stderr.decode())
         self.assertEqual(result["content"][0]["text"], "fae launcher: unknown tool")
         for output in (result["content"][0]["text"], stderr.decode()):
@@ -354,6 +378,29 @@ class StubReplay(unittest.TestCase):
         self.assertIn("timeout after 1 s", report["problems"])
         self.assertFalse(report["ok"])
         self.assertFalse((self.box / launch.MAILBOX_REQUEST).exists())
+
+
+class StubLauncherCleanupTests(unittest.TestCase):
+    def test_unknown_tool_success_communicates_once(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            replay = StubReplay()
+            replay.root = replay.tools = pathlib.Path(directory)
+            replay.box = replay.root / "mailbox"
+            replay.python = sys.executable
+            replay.editor_environment = mock.Mock(return_value={})
+            replay._write_rpc = mock.AsyncMock()
+            replay._read_rpc = mock.AsyncMock(side_effect=[{}, {
+                "isError": True, "content": [{"text": "fae launcher: unknown tool"}],
+            }])
+            process = mock.Mock(returncode=0)
+            process.communicate = mock.AsyncMock(side_effect=[
+                (b"", b"WARNING mcp.server.lowlevel.server: message withheld\n"),
+                OSError("communicate called twice"),
+            ])
+            with mock.patch.object(asyncio, "create_subprocess_exec", return_value=process):
+                asyncio.run(replay._check_unknown_tool())
+        process.communicate.assert_awaited_once_with()
+        process.kill.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -608,8 +608,10 @@ def tracked_python_paths(
             status = wait_child_status(process, deadline, OSError, clock=clock)
         except (OSError, subprocess.TimeoutExpired):
             if process.returncode is None:
-                process.kill()
-                process.wait(timeout=WORKER_REAP_SECONDS)
+                with contextlib.suppress(OSError):
+                    process.kill()
+                with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                    process.wait(timeout=WORKER_REAP_SECONDS)
             raise
         if status:
             raise subprocess.CalledProcessError(status, command)
@@ -626,16 +628,20 @@ def tracked_python_paths(
 
 
 def read_regular_file(path: pathlib.Path, max_bytes: int) -> bytes:
-    """Read a bounded prefix after checking the type of the opened descriptor."""
+    """Read a bounded prefix of a regular file and preserve read errors if close also fails."""
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
     fd = os.open(path, flags)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ValueError("not a regular file")
         with os.fdopen(fd, "rb", closefd=False) as handle:
-            return handle.read(max_bytes + 1)
-    finally:
-        os.close(fd)
+            data = handle.read(max_bytes + 1)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+        raise
+    os.close(fd)
+    return data
 
 
 class WorkerOutputBudgetExceeded(Exception):
@@ -777,24 +783,28 @@ def worker_io(failure: str) -> Iterator[None]:
 
 @contextmanager
 def child_output_file(owner: str) -> Iterator[BinaryIO]:
-    """Create temporary child output and record close failures on any pending exception."""
+    """Create and close temporary child output, adding a close failure to any pending error as a note.
+
+    Creation and standalone close failures from OSError carry the supervisor stage and original cause.
+    """
     with worker_io(f"{owner} could not create its output file"):
         output_file = tempfile.TemporaryFile()
-    failure = None
     try:
         yield output_file
-    except BaseException as exc:
-        failure = exc
-        raise
-    finally:
+    except BaseException as failure:
+        close_error = None
         try:
-            with worker_io(f"{owner} could not close its output file"):
-                output_file.close()
+            output_file.close()
         except BaseException as exc:
-            if failure is None:
-                raise
-            note = f"{exc}: {exc.__cause__}" if exc.__cause__ is not None else str(exc)
-            failure.add_note(note)
+            close_error = exc
+        if isinstance(close_error, OSError):
+            failure.add_note(f"{owner} could not close its output file: {close_error}")
+        elif close_error is not None:
+            cause = close_error.__cause__
+            failure.add_note(f"{close_error}: {cause}" if cause is not None else str(close_error))
+        raise
+    with worker_io(f"{owner} could not close its output file"):
+        output_file.close()
 
 
 def stop_scan_worker(process: subprocess.Popen[bytes]) -> None:

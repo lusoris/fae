@@ -41,6 +41,7 @@ import time
 import types
 import unittest
 import xml.etree.ElementTree as ET
+from collections import UserList
 from unittest import mock
 
 from tool_loader import ROOT, load_tool
@@ -1045,6 +1046,30 @@ class Positive(Fixture):
             tools, _ = launch.load_tools(launch.ALLOW, self.home_re)
         self.assertEqual(tools["ping_editor"](), "pong")
 
+    def _fail_finder_removal(self, cleanup: ValueError) -> tuple[UserList, mock.Mock]:
+        finders = UserList(sys.meta_path)
+        self.enterContext(mock.patch.object(sys, "meta_path", finders))
+        remove = self.enterContext(mock.patch.object(finders, "remove", side_effect=cleanup))
+        return finders, remove
+
+    def test_snapshot_body_error_survives_finder_removal_failure(self) -> None:
+        failure = RuntimeError("import body failed")
+        finders, remove = self._fail_finder_removal(ValueError("finder already removed"))
+        with self.assertRaises(RuntimeError) as caught, launch.snapshot_imports(self.src, fixture_pin(self.src)):
+            raise failure
+        self.assertIs(caught.exception, failure)
+        self.assertIsNone(caught.exception.__cause__)
+        self.assertIsNone(caught.exception.__context__)
+        remove.assert_called_once_with(finders[0])
+
+    def test_snapshot_reports_finder_removal_failure_after_success(self) -> None:
+        cleanup = ValueError("finder already removed")
+        finders, remove = self._fail_finder_removal(cleanup)
+        with self.assertRaises(ValueError) as caught, launch.snapshot_imports(self.src, fixture_pin(self.src)):
+            pass
+        self.assertIs(caught.exception, cleanup)
+        remove.assert_called_once_with(finders[0])
+
     def test_module_snapshot_refuses_a_digest_mismatch(self) -> None:
         """A same-size change after the tree check cannot enter the Python snapshot."""
         pin = fixture_pin(self.src)
@@ -1892,8 +1917,11 @@ raise AssertionError("watchdog returned with a live worker")
                 free.append(got)
                 if got:
                     launch._unlock(fd)
-            finally:
-                os.close(fd)
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+                raise
+            os.close(fd)
             return ("image", mode, width, height)
 
         narrowed = launch.narrow({**tools, "viewport_screenshot": shot}, shot_lock=self.shot_lock)
@@ -2935,11 +2963,18 @@ class Negative(Fixture):
                                                 sleep=sleeps.append, clock=lambda: sum(sleeps))
                 try:
                     reply = wrapped("return 1")
-                finally:
+                except BaseException:
                     if kind == "directory":
-                        request.rmdir()
+                        with contextlib.suppress(OSError):
+                            request.rmdir()
                     else:
-                        request.unlink()
+                        with contextlib.suppress(OSError):
+                            request.unlink()
+                    raise
+                if kind == "directory":
+                    request.rmdir()
+                else:
+                    request.unlink()
                 expected = launch.MAILBOX_UNCONSUMED + "0.12 s" if kind == "file" else (
                     launch.MAILBOX_ENTRY_ERR + "OSError (EINVAL)"
                 )
@@ -3545,6 +3580,87 @@ class WindowsLockOpen(unittest.TestCase):
                 fd = launch._open_lock_fd(lock)
                 os.close(fd)
         self.assertFalse(lock.exists())
+
+
+class FileCleanupErrors(unittest.TestCase):
+    def _mock_lock(self) -> None:
+        self.enterContext(mock.patch.multiple(
+            launch, _open_lock_fd=mock.Mock(return_value=41), _acquire=mock.DEFAULT, _unlock=mock.DEFAULT,
+        ))
+
+    @unittest.skipUnless(launch.NOFOLLOW and os.name != "nt", "requires the POSIX lock opener")
+    def test_lock_open_validation_error_survives_descriptor_close_failure(self) -> None:
+        failure = OSError(errno.EIO, "lock fstat failed")
+        cleanup = OSError(errno.EBADF, "lock close failed")
+        with (
+            mock.patch.object(launch.os, "open", return_value=41),
+            mock.patch.object(launch.os, "fstat", side_effect=failure),
+            mock.patch.object(launch.os, "close", side_effect=cleanup) as close,
+            self.assertRaises(OSError) as caught,
+        ):
+            launch._open_lock_fd(pathlib.Path("unused.lock"))
+        self.assertIs(caught.exception, failure)
+        close.assert_called_once_with(41)
+
+    @unittest.skipUnless(getattr(os, "O_NOFOLLOW", 0), "requires the POSIX regular-file opener")
+    def test_regular_open_validation_error_survives_descriptor_close_failure(self) -> None:
+        failure = PermissionError(errno.EACCES, "regular file fdopen failed")
+        cleanup = OSError(errno.EBADF, "regular file close failed")
+        with (
+            mock.patch.object(pinlib.os, "open", return_value=41),
+            mock.patch.object(pinlib.os, "fstat", return_value=types.SimpleNamespace(st_mode=stat.S_IFREG)),
+            mock.patch.object(pinlib.os, "fdopen", side_effect=failure),
+            mock.patch.object(pinlib.os, "close", side_effect=cleanup) as close,
+            self.assertRaises(OSError) as caught,
+        ):
+            pinlib.open_regular(pathlib.Path("unused.json"))
+        self.assertIs(caught.exception, failure)
+        close.assert_called_once_with(41)
+
+    def test_file_lock_body_error_survives_descriptor_close_failure(self) -> None:
+        failure = RuntimeError("lock body failed")
+        cleanup = OSError(errno.EBADF, "lock close failed")
+        self._mock_lock()
+        with (
+            mock.patch.object(launch.os, "close", side_effect=cleanup) as close,
+            self.assertRaises(RuntimeError) as caught,
+            launch.file_lock(pathlib.Path("unused.lock"), 0),
+        ):
+            raise failure
+        self.assertIs(caught.exception, failure)
+        close.assert_called_once_with(41)
+
+    def test_file_lock_unlock_failure_preserves_body_error_and_surfaces_after_success(self) -> None:
+        self._mock_lock()
+        for body_error in (RuntimeError("lock body failed"), None):
+            cleanup = OSError(errno.EIO, "unlock failed")
+            expected = body_error if body_error is not None else cleanup
+            with self.subTest(body_error=body_error):
+                with (
+                    mock.patch.object(launch, "_unlock", side_effect=cleanup) as unlock,
+                    mock.patch.object(launch.os, "close") as close,
+                    self.assertRaises(type(expected)) as caught,
+                    launch.file_lock(pathlib.Path("unused.lock"), 0),
+                ):
+                    if body_error is not None:
+                        raise body_error
+                self.assertIs(caught.exception, expected)
+                self.assertIsNone(caught.exception.__cause__)
+                self.assertIsNone(caught.exception.__context__)
+                unlock.assert_called_once_with(41)
+                close.assert_called_once_with(41)
+
+    def test_file_lock_reports_descriptor_close_failure_after_success(self) -> None:
+        cleanup = OSError(errno.EBADF, "lock close failed")
+        self._mock_lock()
+        with (
+            mock.patch.object(launch.os, "close", side_effect=cleanup) as close,
+            self.assertRaises(OSError) as caught,
+            launch.file_lock(pathlib.Path("unused.lock"), 0),
+        ):
+            pass
+        self.assertIs(caught.exception, cleanup)
+        close.assert_called_once_with(41)
 
 
 class Boundary(Fixture):
