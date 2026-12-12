@@ -43,6 +43,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 import xml.etree.ElementTree as ET
 from unittest import mock
@@ -2879,6 +2880,9 @@ def xml_shape(root) -> list[tuple]:
 class NewScene(Fixture):
     """editor.py scene --new writes an empty scene skeleton into .cache/fae-scenes/ only."""
 
+    MOVED_FOLDER_MESSAGE = "the checkout path .cache/fae-scenes no longer leads to the folder scene --new opened"
+    MOVED_AFTER_LINK_MESSAGE = f"{MOVED_FOLDER_MESSAGE}; the scene was linked in the opened folder and left there"
+
     def setUp(self) -> None:
         """Start from a fresh checkout: no .cache folder, a folder outside the checkout to watch."""
         super().setUp()
@@ -2904,6 +2908,27 @@ class NewScene(Fixture):
         self.assertFalse((self.runtime / editor.LOCK_NAME).exists())
         self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ["fae-audit.i3d"])
 
+    def test_new_scene_in_a_4090_byte_checkout(self) -> None:
+        """Publish the complete scene when appending /.cache to the checkout would exceed Linux PATH_MAX."""
+        depth = 20
+        root = self.root
+        width, extra = divmod(4090 - len(os.fsencode(root)), depth)
+        for level in range(depth):
+            root /= "d" * (width - 1 + (level < extra))
+            root.mkdir()
+        self.assertEqual(len(os.fsencode(root)), 4090)
+        self.root = root
+
+        rc, report = self.new_scene("fae-audit")
+        expected = editor.scene_skeleton("fae-audit.i3d")
+        scene = ".cache/fae-scenes/fae-audit.i3d"
+        self.assertEqual((rc, report), (0, {"ok": True, "scene": scene, "bytes": len(expected)}))
+        root_fd = os.open(root, editor.DIR_OPEN)
+        self.addCleanup(os.close, root_fd)
+        scene_fd = os.open(scene, os.O_RDONLY, dir_fd=root_fd)
+        self.addCleanup(os.close, scene_fd)
+        self.assertEqual(os.read(scene_fd, len(expected) + 1), expected)
+
     def test_new_scene_matches_the_editor_saved_shape(self) -> None:
         """The skeleton parses to the editor-saved scene minus Export: same tags, order, attributes, no text."""
         data = editor.scene_skeleton("fae-audit.i3d")
@@ -2922,6 +2947,15 @@ class NewScene(Fixture):
         self.assertEqual(editor.fae_scene(str(self.root / report["scene"]), self.root),
                          (self.folder / "fae-audit.i3d").resolve())
 
+    def test_new_scene_follows_a_symlink_to_the_checkout_root(self) -> None:
+        """A checkout alias yields the scene at the same path under the real root."""
+        alias = self.base / "checkout-alias"
+        self.symlink(alias, self.root)
+        self.root = alias
+        rc, report = self.new_scene("fae-audit")
+        self.assertEqual((rc, report.get("scene")), (0, ".cache/fae-scenes/fae-audit.i3d"), report)
+        self.assertEqual((self.folder / "fae-audit.i3d").read_bytes(), editor.scene_skeleton("fae-audit.i3d"))
+
     def test_i3d_suffix_is_optional_and_case_free(self) -> None:
         """NAME.i3d and NAME.I3D write NAME.i3d with the skeleton; mixed case, digits, _ and - are kept."""
         for name, file_name in (("Fae_Audit-2.i3d", "Fae_Audit-2.i3d"), ("x9.I3D", "x9.i3d")):
@@ -2939,6 +2973,25 @@ class NewScene(Fixture):
         self.assertEqual(report["error"], "editor.py scene: the scene fae-audit.i3d already exists; "
                          "scene --new never replaces a file: FileExistsError (EEXIST)")
         self.assertEqual((self.folder / "fae-audit.i3d").read_bytes(), b"keep\n")
+
+    def test_write_new_link_refusals(self) -> None:
+        """Check both link refusal messages, the occupied entry's bytes and the lack of a new entry."""
+        fd = editor.scene_folder(self.root)
+        self.addCleanup(os.close, fd)
+        occupied = self.folder / "fae-audit.i3d"
+        occupied.write_bytes(b"keep\n")
+        with self.assertRaises(editor.EditorError) as raised:
+            editor.write_new(fd, self.root, occupied.name, b"new scene")
+        self.assertEqual(str(raised.exception),
+                         "the scene fae-audit.i3d already exists; scene --new never replaces a file")
+        self.assertEqual(raised.exception.__cause__.errno, errno.EEXIST)
+
+        with mock.patch.object(editor.os, "link", side_effect=OSError(errno.EXDEV, "injected link error")), \
+                self.assertRaises(editor.EditorError) as raised:
+            editor.write_new(fd, self.root, "other.i3d", b"new scene")
+        self.assertEqual(str(raised.exception), "cannot create the scene other.i3d: OSError (EXDEV)")
+        self.assertEqual(occupied.read_bytes(), b"keep\n")
+        self.assertEqual(list(self.folder.iterdir()), [occupied])
 
     def test_every_command_has_an_error_prefix(self) -> None:
         """Each subcommand parse_args adds has an EDITOR_COMMAND_PREFIX entry, so an OS-caused refusal names it."""
@@ -2963,6 +3016,151 @@ class NewScene(Fixture):
             if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "ET"
         }
         self.assertEqual(used, {"Element", "SubElement", "indent", "tostring"})
+
+    @staticmethod
+    def scene_binding(node: ast.AST) -> str | None:
+        """Return the name introduced by a binding node."""
+        match node:
+            case ast.Name(id=name, ctx=ast.Store()) | ast.arg(arg=name):
+                return name
+            case ast.alias(name=name, asname=alias):
+                return alias or name.partition(".")[0]
+            case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name):
+                return name
+            case ast.ExceptHandler(name=name) | ast.MatchAs(name=name) | ast.MatchStar(name=name):
+                return name
+            case ast.MatchMapping(rest=name):
+                return name
+        if isinstance(node, getattr(ast, "type_param", ())):
+            return node.name
+        return None
+
+    @staticmethod
+    def scene_flag_getattr(call: ast.Call) -> bool:
+        """Accept only a positional lookup of an uppercase os name with an optional literal default."""
+        if call.keywords or len(call.args) not in (2, 3):
+            return False
+        namespace, name, *default = call.args
+        return (
+            isinstance(namespace, ast.Name) and namespace.id == "os"
+            and isinstance(name, ast.Constant) and isinstance(name.value, str) and name.value.isupper()
+            and (not default or isinstance(default[0], ast.Constant))
+        )
+
+    def scene_guard_violations(
+        self, function: ast.FunctionDef | ast.AsyncFunctionDef, allowed: set[str], protected: set[str],
+    ) -> list[tuple[int, str]]:
+        """Find disallowed calls and bindings in the body and protected names in the parameter list."""
+        parameters = (
+            *(node for node in ast.iter_child_nodes(function.args) if isinstance(node, ast.arg)),
+            *getattr(function, "type_params", ()),
+        )
+        violations = [
+            (node.lineno, f"rebinding {binding}")
+            for node in parameters
+            if (binding := self.scene_binding(node)) in protected
+        ]
+        for statement in function.body:
+            # ast.walk visits at most the number of AST nodes in this statement.
+            for node in ast.walk(statement):
+                binding = self.scene_binding(node)
+                if binding in protected:
+                    violations.append((node.lineno, f"rebinding {binding}"))
+                if isinstance(node, ast.Call):
+                    callee = ast.unparse(node.func)
+                    if callee not in allowed or (callee == "getattr" and not self.scene_flag_getattr(node)):
+                        violations.append((node.lineno, f"disallowed call {ast.unparse(node)}"))
+        return violations
+
+    def test_scene_io_uses_editor_os(self) -> None:
+        """Check scene call spellings, flag lookups and bindings in the listed functions."""
+        checked = (
+            "cmd_scene", "scene_stem", "scene_skeleton", "scene_folder", "write_new", "_link_scene_output",
+            "_check_scene_folder", "folder_in_place", "scene_folder_identity", "_open_scene_folder_part",
+            "_close_after_error",
+        )
+        non_io = {
+            "EditorError",  # Construct an editor refusal.
+            "contextlib.suppress",  # Set up exception handling for cleanup.
+            "enumerate",  # Number the fixed scene folder components.
+            "len",  # Count bytes in the scene skeleton.
+            "range",  # Bound the write loop by the number of bytes.
+            "memoryview",  # View the unwritten bytes without copying them.
+            "getattr",  # Read optional flag constants from os.
+            "pinlib.error_kind",  # Format the exception type and errno.
+            "stat.S_ISLNK",  # Inspect the mode bits from lstat.
+            "'/'.join",  # Join the folder components for diagnostics.
+            "name.lower",  # Fold the input for the suffix check.
+            "name.lower().endswith",  # Check for the optional .i3d suffix.
+            "SCENE_STEM.fullmatch",  # Validate the scene name against the compiled pattern.
+            "stem.upper",  # Fold the validated stem for the device-name check.
+            "ET.Element",  # Build the root XML element in memory.
+            "ET.SubElement",  # Append a scene element in memory.
+            "ET.indent",  # Format the in-memory XML tree.
+            "ET.tostring",  # Serialize the in-memory XML tree to text.
+            "(XML_HEAD + '\\n' + body + '\\n').encode",  # Encode the XML text as scene bytes.
+            "Path",  # Construct the scene's checkout-relative report path.
+            "Path(*SCENE_DIR, file_name).as_posix",  # Format that report path with forward slashes.
+        }
+        traced = {f"os.{name}" for name, value in vars(editor.os).items() if callable(value)}
+        module = ast.parse(pathlib.Path(editor.__file__).read_text(encoding="utf-8"))
+        functions = {
+            node.name: node for node in module.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        scope = f"Scene functions checked: {', '.join(checked)}"
+        self.assertLessEqual(set(checked), functions.keys(), scope)
+        allowed = traced | set(checked) | (non_io - functions.keys())
+        protected = allowed | {"os", "stat", "pinlib", "contextlib", "ET", "Path"}
+        bypasses = []
+        for name in checked:
+            bypasses.extend(
+                f"{name}:{line}: {violation}"
+                for line, violation in self.scene_guard_violations(functions[name], allowed, protected)
+            )
+        self.assertEqual(bypasses, [], scope)
+
+    def test_scene_guard_refuses_bindings(self) -> None:
+        """Check that AST bindings of protected names are reported for each supported syntax."""
+        cases = (
+            ("len = callback", "len"),
+            ("len += 1", "len"),
+            ("for os in (os,): pass", "os"),
+            ("with lock as pinlib: pass", "pinlib"),
+            ("(stat := callback)", "stat"),
+            ("try: pass\n    except OSError as ET: pass", "ET"),
+            ("import os.path", "os"),
+            ("from pkg import callback as contextlib", "contextlib"),
+            ("def getattr(): pass", "getattr"),
+            ("async def getattr(): pass", "getattr"),
+            ("class Path: pass", "Path"),
+            ("match names:\n        case len: pass", "len"),
+            ("match names:\n        case [*len]: pass", "len"),
+            ("match names:\n        case {**len}: pass", "len"),
+        )
+        for statement, name in cases:
+            with self.subTest(statement=statement):
+                function, = ast.parse(f"def sample():\n    {statement}").body
+                violations = self.scene_guard_violations(function, set(), {name})
+                self.assertEqual([message for _, message in violations], [f"rebinding {name}"])
+        function, = ast.parse("def sample(len, /, *os, stat=None, **Path): pass").body
+        protected = {"len", "os", "stat", "Path"}
+        violations = self.scene_guard_violations(function, set(), protected)
+        self.assertCountEqual([message for _, message in violations], [f"rebinding {name}" for name in protected])
+
+    def test_scene_guard_limits_getattr_to_os_flag_lookups(self) -> None:
+        """Check allowed and refused getattr argument forms with the result unused."""
+        accepted = ("os, 'O_TMPFILE'", "os, 'O_TMPFILE', 0")
+        refused = (
+            "os.path, 'getsize'", "os, 'open'", "os, flag", "os, 0", "os",
+            "os, 'O_TMPFILE', default", "os, 'O_TMPFILE', 0, 0", "os, 'O_TMPFILE', default=0",
+        )
+        for args in (*accepted, *refused):
+            with self.subTest(args=args):
+                call = f"getattr({args})"
+                function, = ast.parse(f"def sample():\n    {call}").body
+                violations = self.scene_guard_violations(function, {"getattr"}, {"os", "getattr"})
+                expected = [] if args in accepted else [(2, f"disallowed call {call}")]
+                self.assertEqual(violations, expected)
 
     def test_symlink_at_the_scene_name_is_not_followed(self) -> None:
         """A dangling symlink at <name>.i3d is refused as existing; its target is never created."""
@@ -3002,12 +3200,39 @@ class NewScene(Fixture):
                 link.unlink()
 
     def test_scene_folder_swapped_after_check_is_not_followed(self) -> None:
-        """A .cache symlink that the lexical check misses fails the no-follow open; nothing is made outside."""
+        """A .cache symlink that lstat misses fails the no-follow open and leaves the target empty."""
         self.symlink(self.root / ".cache", self.outside)
-        with mock.patch.object(editor.Path, "is_symlink", return_value=False):
+        with mock.patch.object(editor.os, "lstat", return_value=os.stat(self.outside)):
             rc, report = self.new_scene("fae-audit")
         self.assertEqual(rc, 1)
         self.assertIn("cannot create .cache: ", report["error"])
+        self.assertEqual(list(self.outside.iterdir()), [])
+
+    def test_scene_lstat_checks_each_component_from_its_parent(self) -> None:
+        """Trace each lstat path and the identity of the directory descriptor supplied with it."""
+        real_lstat = os.lstat
+        lookups = []
+
+        def lstat(path, *, dir_fd=None):
+            """Record the parent while its descriptor is still open, then perform the lookup."""
+            parent = os.fstat(dir_fd) if dir_fd is not None else None
+            lookups.append((path, parent))
+            return real_lstat(path, dir_fd=dir_fd)
+
+        with mock.patch.object(editor.os, "lstat", side_effect=lstat):
+            editor.cmd_scene("trace", self.root)
+        self.assertEqual([path for path, _ in lookups], [".cache", "fae-scenes"])
+        for (_, parent), expected in zip(lookups, (self.root, self.root / ".cache"), strict=True):
+            self.assertIsNotNone(parent)
+            self.assertTrue(os.path.samestat(parent, expected.stat()))
+
+    def test_scene_folder_symlink_refusal_survives_cleanup_close_error(self) -> None:
+        """A cleanup EIO leaves the symlink refusal in force and the symlink target empty."""
+        self.symlink(self.root / ".cache", self.outside)
+        with self.scene_io(3) as calls, self.assertRaises(editor.EditorError) as raised:
+            editor.cmd_scene("fae-audit", self.root)
+        self.assertEqual(str(raised.exception), ".cache is a symlink; the scene folder must be a plain folder")
+        self.assertEqual(calls, ["open", "lstat", "close"])
         self.assertEqual(list(self.outside.iterdir()), [])
 
     def test_scene_folder_part_swapped_after_mkdir_is_not_followed(self) -> None:
@@ -3036,91 +3261,329 @@ class NewScene(Fixture):
         self.assertIn("cannot create .cache/fae-scenes", report["error"])
 
     def test_failed_write_leaves_no_partial_scene(self) -> None:
-        """A write that fails part-way removes the partial file and names the scene and the reason."""
-        real_fdopen = os.fdopen
+        """ENOSPC after a short write leaves no scene and survives an output close EIO."""
+        real_write = os.write
+        size = len(editor.scene_skeleton("fae-audit.i3d"))
 
-        class Broken:
-            """File handle that writes ten bytes, then fails as a full disk does."""
+        def write(fd, data):
+            """Write ten bytes on the full request, then raise ENOSPC on the remaining bytes."""
+            if len(data) == size:
+                return real_write(fd, data[:10])
+            raise OSError(errno.ENOSPC, "No space left on device")
 
-            def __init__(self, fd, mode):
-                """Open the real handle over the new file."""
-                self.handle = real_fdopen(fd, mode)
+        for fail_close in (False, True):
+            with self.subTest(fail_close=fail_close), self.record_output_closes(fail_close=fail_close) as closed, \
+                    mock.patch.object(editor.os, "write", write):
+                rc, report = self.new_scene("fae-audit")
+                self.assertEqual(
+                    (rc, report.get("error")),
+                    (1, "editor.py scene: writing the scene fae-audit.i3d failed: OSError (ENOSPC)"),
+                )
+                self.assertEqual(len(closed), 1)
+                self.assertEqual(list(self.folder.iterdir()), [])
 
-            def __enter__(self):
-                """Enter the with block."""
-                return self
-
-            def __exit__(self, *exc):
-                """Close the real handle."""
-                self.handle.close()
-
-            def write(self, data):
-                """Write a part, then raise ENOSPC."""
-                self.handle.write(data[:10])
-                self.handle.flush()
-                raise OSError(28, "No space left on device")
-
-        with mock.patch.object(editor.os, "fdopen", Broken):
+    def test_zero_byte_write_refuses_to_publish(self) -> None:
+        """A zero-byte write refuses with the fixed message and leaves the scene folder empty."""
+        with mock.patch.object(editor.os, "write", return_value=0) as write:
             rc, report = self.new_scene("fae-audit")
-        self.assertEqual(rc, 1)
-        self.assertIn("writing the scene fae-audit.i3d failed: OSError (ENOSPC)", report["error"])
+        self.assertEqual((rc, report.get("error")),
+                         (1, "writing the scene fae-audit.i3d failed: os.write returned zero bytes"))
+        write.assert_called_once()
         self.assertEqual(list(self.folder.iterdir()), [])
 
-    def test_interrupted_write_leaves_no_scene_and_no_staging_file(self) -> None:
-        """An interrupt during the write propagates and leaves the folder empty, so a retry can take the name."""
-        real_fdopen = os.fdopen
+    def test_one_byte_writes_publish_the_complete_scene(self) -> None:
+        """One-byte writes still publish every byte of the scene skeleton."""
+        real_write = os.write
 
-        class Interrupted:
-            """File handle that writes ten bytes, then is interrupted as Ctrl-C does."""
+        def write_byte(fd, data):
+            """Write at most the first byte of this request."""
+            return real_write(fd, data[:1])
 
-            def __init__(self, fd, mode):
-                """Open the real handle over the staging file."""
-                self.handle = real_fdopen(fd, mode)
+        with mock.patch.object(editor.os, "write", side_effect=write_byte):
+            rc, report = self.new_scene("fae-audit")
+        self.assertEqual(rc, 0, report)
+        self.assertEqual((self.folder / "fae-audit.i3d").read_bytes(), editor.scene_skeleton("fae-audit.i3d"))
 
-            def __enter__(self):
-                """Enter the with block."""
-                return self
+    def test_one_byte_writes_use_one_call_per_byte(self) -> None:
+        """A writer reporting one byte of progress uses exactly the length of the skeleton in calls."""
+        data = editor.scene_skeleton("fae-audit.i3d")
+        with mock.patch.object(editor.os, "write", return_value=1) as write:
+            rc, report = self.new_scene("fae-audit")
+        self.assertEqual(write.call_count, len(data))
+        self.assertEqual(rc, 0, report)
 
-            def __exit__(self, *exc):
-                """Close the real handle."""
-                self.handle.close()
+    def test_exhausted_write_loop_refuses_to_publish(self) -> None:
+        """When the loop runs out of iterations before the data, refuse and leave the folder empty."""
+        with mock.patch.object(editor, "range", return_value=(0,), create=True), \
+                mock.patch.object(editor.os, "write", return_value=1) as write:
+            rc, report = self.new_scene("fae-audit")
+        self.assertEqual((rc, report.get("error")),
+                         (1, "writing the scene fae-audit.i3d failed: write loop ended with bytes remaining"))
+        write.assert_called_once()
+        self.assertEqual(list(self.folder.iterdir()), [])
 
-            def write(self, data):
-                """Write a part, then raise KeyboardInterrupt."""
-                self.handle.write(data[:10])
-                self.handle.flush()
-                raise KeyboardInterrupt
+    @contextlib.contextmanager
+    def record_output_closes(self, *, fail_close=False):
+        """Record regular-file closes and optionally report EIO after releasing each regular descriptor."""
+        real_close = os.close
+        closed = []
 
-        with mock.patch.object(editor.os, "fdopen", Interrupted), self.assertRaises(KeyboardInterrupt):
+        def close(fd):
+            """Record the output by descriptor type since the folder lookup can reuse its number."""
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                real_close(fd)
+                return
+            closed.append(fd)
+            real_close(fd)
+            if fail_close:
+                raise OSError(errno.EIO, "injected output close error")
+
+        with mock.patch.object(editor.os, "close", wraps=close):
+            yield closed
+
+    @contextlib.contextmanager
+    def scene_io(self, failing_call=0, number=errno.EIO, *, fail_cleanup=False):
+        """Trace editor.os calls, optionally failing one call and its immediate cleanup close."""
+        calls = []
+
+        def intercept(operation, real_call):
+            """Wrap an operation, releasing descriptors before reporting close errors."""
+            def call(*args, **kwargs):
+                """Record the operation, inject any scheduled error and delegate successful calls."""
+                calls.append(operation)
+                result = real_call(*args, **kwargs) if operation == "close" else None
+                if len(calls) == failing_call:
+                    raise OSError(number, "injected scene I/O error")
+                if operation == "close" and fail_cleanup and len(calls) == failing_call + 1:
+                    calls[-1] = "cleanup close (EIO)"
+                    raise OSError(errno.EIO, "injected cleanup close error")
+                return result if operation == "close" else real_call(*args, **kwargs)
+
+            return call
+
+        def write(fd, data):
+            """Limit each write to 200 bytes so the scene needs two writes."""
+            return os.write(fd, data[:200])
+
+        operations = vars(editor.os) | {"write": write}
+        # Add at most one wrapper per attribute of the installed os module.
+        scene_os = types.SimpleNamespace(**{
+            operation: intercept(operation, value) if callable(value) else value
+            for operation, value in operations.items()
+        })
+        with mock.patch.object(editor, "os", scene_os):
+            yield calls
+
+    def test_scene_io_failures_keep_the_first_error(self) -> None:
+        """Trace editor.os callables during cmd_scene.
+
+        Success traces open, mkdir, close, fstat, link, two writes and two lstat calls. Check the exact
+        error and publication state for each injected failure. If a cleanup close follows, fail it on a second run.
+        """
+        cache = "cannot create .cache"
+        folder = "cannot create .cache/fae-scenes"
+        create = "cannot create the scene fae-audit.i3d"
+        before, after = editor.UNCHECKED_BEFORE, editor.UNCHECKED_AFTER
+        cases = (
+            ("open", "setup checkout", errno.ENFILE, "cannot open the fae checkout"),
+            ("lstat", "setup .cache", errno.EIO, cache),
+            ("mkdir", "setup .cache", errno.ENOSPC, cache),
+            ("open", "setup .cache", errno.ENODEV, cache),
+            ("close", "setup checkout", errno.EBADF, cache),
+            ("lstat", "setup fae-scenes", errno.EIO, folder),
+            ("mkdir", "setup fae-scenes", errno.EDQUOT, folder),
+            ("open", "setup fae-scenes", errno.EREMOTE, folder),
+            ("close", "setup .cache", errno.ESTALE, folder),
+            ("open", "unnamed output", errno.EFBIG, create),
+            ("write", "unnamed output first part", errno.ECOMM, "writing the scene fae-audit.i3d failed"),
+            ("write", "unnamed output remainder", errno.ENOSPC, "writing the scene fae-audit.i3d failed"),
+            ("fstat", "before: held folder", errno.EOVERFLOW, before),
+            ("open", "before: lookup checkout", errno.ENOMEM, before),
+            ("open", "before: lookup .cache", errno.EMFILE, before),
+            ("close", "before: lookup checkout", errno.EBUSY, before),
+            ("open", "before: lookup fae-scenes", errno.ENXIO, before),
+            ("close", "before: lookup .cache", errno.ERANGE, before),
+            ("fstat", "before: lookup fae-scenes", errno.EPROTO, before),
+            ("close", "before: lookup fae-scenes", errno.EILSEQ, before),
+            ("link", "unnamed output", errno.EXDEV, create),
+            ("close", "linked output", errno.ENOLCK, editor.CLOSE_AFTER_LINK),
+            ("fstat", "after: held folder", errno.EFAULT, after),
+            ("open", "after: lookup checkout", errno.ENOMSG, after),
+            ("open", "after: lookup .cache", errno.EBADMSG, after),
+            ("close", "after: lookup checkout", errno.EMLINK, after),
+            ("open", "after: lookup fae-scenes", errno.ETXTBSY, after),
+            ("close", "after: lookup .cache", errno.EDEADLK, after),
+            ("fstat", "after: lookup fae-scenes", errno.ENODATA, after),
+            ("close", "after: lookup fae-scenes", errno.ECANCELED, after),
+            ("close", "held folder", errno.ENOSYS, None),
+        )
+        with self.scene_io() as calls:
+            editor.cmd_scene("trace", self.root)
+        self.assertEqual(tuple(calls), tuple(row[0] for row in cases))
+        self.assertEqual((self.folder / "trace.i3d").read_bytes(), editor.scene_skeleton("trace.i3d"))
+        link_call = calls.index("link") + 1
+        for ordinal, (operation, target, number, message) in enumerate(cases, 1):
+            for fail_cleanup in ((False, True) if 1 < ordinal < len(cases) else (False,)):
+                with self.subTest(operation=operation, target=target, fail_cleanup=fail_cleanup):
+                    self.assert_scene_io_failure(ordinal, number, message, fail_cleanup, ordinal > link_call)
+
+    def assert_scene_io_failure(self, ordinal, number, message, fail_cleanup, linked) -> None:
+        """Inject the selected failure in a fresh checkout and check the result, cleanup and scene entries."""
+        root = self.root / f"{ordinal}-{fail_cleanup}"
+        root.mkdir()
+        with self.scene_io(ordinal, number, fail_cleanup=fail_cleanup) as calls:
+            if message is None:
+                result = editor.cmd_scene("fae-audit", root)
+                self.assertEqual(result["scene"], ".cache/fae-scenes/fae-audit.i3d")
+            else:
+                with self.assertRaises(editor.EditorError) as raised:
+                    editor.cmd_scene("fae-audit", root)
+                self.assertEqual(str(raised.exception), f"{message}: OSError ({errno.errorcode[number]})")
+        self.assertGreaterEqual(len(calls), ordinal)
+        if fail_cleanup:
+            self.assertEqual(calls[ordinal:ordinal + 1], ["cleanup close (EIO)"])
+        folder = root / ".cache" / "fae-scenes"
+        entries = os.listdir(folder) if folder.exists() else []
+        self.assertCountEqual(entries, ["fae-audit.i3d"] if linked else [])
+
+    def test_successful_link_closes_output_once(self) -> None:
+        """A successful link closes its output descriptor once and leaves the skeleton."""
+        with self.record_output_closes() as closed:
+            rc, report = self.new_scene("fae-audit")
+        self.assertEqual(rc, 0, report)
+        self.assertEqual(len(closed), 1)
+        self.assertEqual((self.folder / "fae-audit.i3d").read_bytes(), editor.scene_skeleton("fae-audit.i3d"))
+
+    def test_output_close_error_after_link_keeps_scene(self) -> None:
+        """EIO closing the linked output is reported once and the skeleton stays in place."""
+        with self.record_output_closes(fail_close=True) as closed:
+            rc, report = self.new_scene("fae-audit")
+        self.assertEqual((rc, report.get("error")), (1, f"{editor.CLOSE_AFTER_LINK}: OSError (EIO)"))
+        self.assertEqual(len(closed), 1)
+        self.assertEqual((self.folder / "fae-audit.i3d").read_bytes(), editor.scene_skeleton("fae-audit.i3d"))
+
+    def test_read_only_folder_close_error_keeps_success(self) -> None:
+        """An EIO closing cmd_scene's read-only folder descriptor leaves the successful result intact."""
+        folder_fd = editor.scene_folder(self.root)
+        real_close = os.close
+
+        def close(fd):
+            """Release each descriptor, reporting EIO only for the folder held by cmd_scene."""
+            real_close(fd)
+            if fd == folder_fd:
+                raise OSError(errno.EIO, "injected folder close error")
+
+        with mock.patch.object(editor, "scene_folder", return_value=folder_fd), \
+                mock.patch.object(editor.os, "close", wraps=close) as close_calls:
+            result = editor.cmd_scene("fae-audit", self.root)
+        self.assertEqual(close_calls.call_args_list.count(mock.call(folder_fd)), 1)
+        self.assertEqual(result["scene"], ".cache/fae-scenes/fae-audit.i3d")
+        self.assertEqual((self.folder / "fae-audit.i3d").read_bytes(), editor.scene_skeleton("fae-audit.i3d"))
+
+    def require_unnamed_scene_output(self) -> None:
+        """Skip when O_TMPFILE is absent or unsupported in the fixture's scene folder."""
+        if not hasattr(os, "O_TMPFILE"):
+            self.skipTest("os does not provide O_TMPFILE")
+        self.folder.mkdir(parents=True)
+        try:
+            fd = os.open(self.folder, os.O_TMPFILE | os.O_WRONLY, 0o644)
+        except OSError as exc:
+            if exc.errno in (errno.EOPNOTSUPP, errno.EISDIR, errno.EINVAL):
+                self.skipTest(f"fixture scene folder does not support O_TMPFILE: {editor.pinlib.error_kind(exc)}")
+            raise
+        os.close(fd)
+
+    def assert_interrupted_write_leaves_folder_empty(self) -> None:
+        """Assert the interrupted write propagates, leaves the folder empty and allows a retry to create the scene."""
+        real_write = os.write
+
+        def interrupt(fd, data):
+            """Write ten bytes, then raise KeyboardInterrupt."""
+            real_write(fd, data[:10])
+            raise KeyboardInterrupt
+
+        with mock.patch.object(editor.os, "write", interrupt), self.assertRaises(KeyboardInterrupt):
             self.new_scene("fae-audit")
         self.assertEqual(list(self.folder.iterdir()), [])
         self.assertEqual(self.new_scene("fae-audit")[0], 0)
         self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ["fae-audit.i3d"])
 
-    def test_cleanup_never_removes_a_replacement_scene(self) -> None:
-        """A scene another process puts at the name during the run stays; only the staging file is removed."""
-        real_link = os.link
+    def test_interrupted_unnamed_write_leaves_no_scene_and_never_unlinks(self) -> None:
+        """An interrupted unnamed write propagates, leaves an empty folder and permits a retry without unlinking."""
+        self.require_unnamed_scene_output()
+        with mock.patch.object(editor.os, "unlink", wraps=os.unlink) as unlink:
+            self.assert_interrupted_write_leaves_folder_empty()
+        unlink.assert_not_called()
 
-        def race(src, dst, **kwargs):
-            """Let another writer take the name first, then link as editor.py does."""
-            (self.folder / dst).write_bytes(b"theirs\n")
-            real_link(src, dst, **kwargs)
+    def test_unnamed_scene_appears_only_at_the_link(self) -> None:
+        """The first check sees an empty folder, the final check sees only the scene, and nothing is unlinked.
 
-        with mock.patch.object(editor.os, "link", race):
+        The command succeeds and the scene contains the skeleton bytes.
+        """
+        self.require_unnamed_scene_output()
+        real_check = editor.folder_in_place
+        contents = []
+
+        def check(folder_fd, root):
+            """Record the folder entries at each check and run the real check."""
+            contents.append(sorted(os.listdir(self.folder)))
+            return real_check(folder_fd, root)
+
+        with mock.patch.object(editor, "folder_in_place", check), mock.patch.object(editor.os, "unlink") as unlink:
             rc, report = self.new_scene("fae-audit")
-        self.assertEqual(rc, 1)
-        self.assertIn("already exists", report["error"])
-        self.assertEqual((self.folder / "fae-audit.i3d").read_bytes(), b"theirs\n")
-        self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ["fae-audit.i3d"])
+        self.assertEqual(rc, 0, report)
+        self.assertEqual(contents, [[], ["fae-audit.i3d"]])
+        self.assertEqual((self.folder / "fae-audit.i3d").read_bytes(), editor.scene_skeleton("fae-audit.i3d"))
+        unlink.assert_not_called()
 
-    def move_during_link(self, after=None):
-        """Return an os.link stand-in that renames the scene folder to outside/moved, runs ``after`` (if given)
-        before the real link, and returns the moved folder's path with it."""
+    def test_unnamed_open_refuses_with_the_kind_for_each_errno(self) -> None:
+        """Unsupported flags and other open failures have distinct messages and leave the folder empty."""
+        if not hasattr(os, "O_TMPFILE"):
+            self.skipTest("os does not provide O_TMPFILE to inject an open error against")
+        real_open = os.open
+        unsupported_kind = f"OSError ({errno.errorcode[errno.EOPNOTSUPP]})"
+        for number, expected in (
+            (errno.EOPNOTSUPP, f"{editor.NO_TMPFILE}: {unsupported_kind}"),
+            (errno.EISDIR, f"{editor.NO_TMPFILE}: OSError (EISDIR)"),
+            (errno.EINVAL, f"{editor.NO_TMPFILE}: OSError (EINVAL)"),
+            (errno.EACCES, "editor.py scene: cannot create the scene fae-audit.i3d: OSError (EACCES)"),
+            (errno.EMFILE, "editor.py scene: cannot create the scene fae-audit.i3d: OSError (EMFILE)"),
+        ):
+            with self.subTest(number=number):
+                def open_file(path, flags, mode=0o777, *, dir_fd=None):
+                    """Fail only the unnamed open with the injected base OSError and errno."""
+                    if path == "." and flags & os.O_TMPFILE == os.O_TMPFILE:
+                        error = OSError("injected unnamed open error")
+                        error.errno = number
+                        raise error
+                    return real_open(path, flags, mode, dir_fd=dir_fd)
+
+                with mock.patch.object(editor.os, "open", side_effect=open_file):
+                    rc, report = self.new_scene("fae-audit")
+                self.assertEqual((rc, report.get("error")), (1, expected))
+                self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_missing_tmpfile_flag_refuses_without_creating_a_scene(self) -> None:
+        """Missing O_TMPFILE reports the missing flag and leaves an empty scene folder."""
+        scene_os = types.SimpleNamespace(**vars(os))
+        if hasattr(scene_os, "O_TMPFILE"):
+            del scene_os.O_TMPFILE
+        with mock.patch.object(editor, "os", scene_os):
+            rc, report = self.new_scene("fae-audit")
+        self.assertEqual((rc, report.get("error")), (1, f"{editor.NO_TMPFILE}: O_TMPFILE missing"))
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def move_during_link(self, after=None, *, moved=None):
+        """Return a link stand-in and rename destination, which defaults to outside/moved.
+
+        The stand-in renames the scene folder, runs the optional callback, then calls the real link.
+        """
         real_link = os.link
-        moved = self.outside / "moved"
+        if moved is None:
+            moved = self.outside / "moved"
 
         def link(src, dst, **kwargs):
-            """Move fae-scenes out of the checkout, then link as editor.py does."""
+            """Rename fae-scenes, run the optional callback and link the scene."""
             os.rename(self.folder, moved)
             if after is not None:
                 after()
@@ -3150,77 +3613,142 @@ class NewScene(Fixture):
         return scene_folder, moved
 
     def test_scene_folder_moved_at_the_link_keeps_the_scene_there(self) -> None:
-        """fae-scenes renamed out of the checkout after the first folder check, right before the link, is
-        refused with MOVED_AFTER_LINK; the new scene stays in the moved folder, the checkout holds none."""
-        link, moved = self.move_during_link()
-        self.assert_move_refused(link, editor.MOVED_AFTER_LINK)
-        self.assertEqual(sorted(p.name for p in moved.iterdir()), ["fae-audit.i3d"])
-        self.assertEqual((moved / "fae-audit.i3d").read_bytes(), editor.scene_skeleton("fae-audit.i3d"))
-        self.assertFalse((self.folder / "fae-audit.i3d").exists())
+        """Renaming fae-scenes at the link gives MOVED_AFTER_LINK for either destination.
+
+        The opened folder still holds the scene skeleton, including when renamed within the checkout.
+        """
+        for destination in (self.outside / "moved", self.folder.with_name("fae-scenes-renamed")):
+            with self.subTest(destination=destination):
+                link, moved = self.move_during_link(moved=destination)
+                self.assert_move_refused(link, self.MOVED_AFTER_LINK_MESSAGE)
+                self.assertEqual(os.listdir(moved), ["fae-audit.i3d"])
+                self.assertEqual((moved / "fae-audit.i3d").read_bytes(), editor.scene_skeleton("fae-audit.i3d"))
+                self.assertFalse(self.folder.exists())
 
     def test_scene_folder_replaced_during_write_is_refused(self) -> None:
         """fae-scenes renamed out and a new empty folder made in its place right before the link is refused
         with MOVED_AFTER_LINK; the new folder stays empty and the moved folder holds only the scene."""
         link, moved = self.move_during_link(after=self.folder.mkdir)
-        self.assert_move_refused(link, editor.MOVED_AFTER_LINK)
+        self.assert_move_refused(link, self.MOVED_AFTER_LINK_MESSAGE)
         self.assertEqual(list(self.folder.iterdir()), [])
         self.assertEqual(sorted(p.name for p in moved.iterdir()), ["fae-audit.i3d"])
 
     def test_moved_folder_keeps_a_scene_it_did_not_write(self) -> None:
-        """A scene another process puts at the name in the moved folder after the link stays: the refusal
-        removes no scene."""
+        """The lookup mismatch gives MOVED_AFTER_LINK and leaves the replacement scene untouched."""
         link, moved = self.move_during_link()
+        real_check = editor.folder_in_place
 
-        def link_then_replace(src, dst, **kwargs):
-            """Link as editor.py does, then replace the linked scene with another file of the same name."""
-            link(src, dst, **kwargs)
-            (moved / dst).unlink()
-            (moved / dst).write_bytes(b"theirs")
+        def check(folder_fd, root):
+            """Replace the linked scene at the final folder check, then check the folder."""
+            if moved.exists():
+                replacement = self.outside / "replacement"
+                replacement.write_bytes(b"theirs")
+                os.replace(replacement, moved / "fae-audit.i3d")
+            return real_check(folder_fd, root)
 
-        self.assert_move_refused(link_then_replace, editor.MOVED_AFTER_LINK)
+        with mock.patch.object(editor, "folder_in_place", check):
+            self.assert_move_refused(link, self.MOVED_AFTER_LINK_MESSAGE)
         self.assertEqual((moved / "fae-audit.i3d").read_bytes(), b"theirs")
         self.assertEqual(sorted(p.name for p in moved.iterdir()), ["fae-audit.i3d"])
 
-    def test_scene_folder_moved_before_staging_is_refused(self) -> None:
-        """fae-scenes renamed out after scene_folder opens it and before the staging write is refused with
-        MOVED_FOLDER before any link: the moved folder ends empty and the checkout holds no scene."""
+    def test_unnamed_scene_in_moved_folder_before_link_leaves_no_file(self) -> None:
+        """A move before the link gives MOVED_FOLDER, closes the output once and leaves an empty folder."""
+        self.require_unnamed_scene_output()
         scene_folder, moved = self.move_after_scene_folder()
-        link = mock.Mock(side_effect=os.link)
-        with mock.patch.object(editor, "scene_folder", scene_folder), mock.patch.object(editor.os, "link", link):
+        with self.record_output_closes() as closed, mock.patch.object(editor, "scene_folder", scene_folder), \
+                mock.patch.object(editor.os, "unlink") as unlink:
             rc, report = self.new_scene("fae-audit")
-        self.assertEqual((rc, report["error"]), (1, editor.MOVED_FOLDER))
-        link.assert_not_called()
+        self.assertEqual((rc, report.get("error")), (1, self.MOVED_FOLDER_MESSAGE))
         self.assertEqual(list(moved.iterdir()), [])
-        self.assertFalse(self.folder.exists())
+        self.assertEqual(len(closed), 1)
+        unlink.assert_not_called()
 
-    def test_failed_staging_cleanup_keeps_only_the_staging_file(self) -> None:
-        """A folder moved before the staging write whose staging removal fails still refuses with MOVED_FOLDER;
-        the moved folder then holds only the staging file and no scene."""
-        scene_folder, moved = self.move_after_scene_folder()
-        unlink = mock.Mock(side_effect=OSError(errno.EIO, "io"))
-        with mock.patch.object(editor, "scene_folder", scene_folder), mock.patch.object(editor.os, "unlink", unlink):
-            rc, report = self.new_scene("fae-audit")
-        self.assertEqual((rc, report["error"]), (1, editor.MOVED_FOLDER))
-        names = [p.name for p in moved.iterdir()]
-        self.assertEqual(len(names), 1, names)
-        self.assertTrue(names[0].startswith(".fae-audit.i3d.") and names[0].endswith(".fae-tmp"), names)
-        self.assertEqual(unlink.call_count, 1)
+    def test_moved_folder_refusal_for_unnamed_scene_never_unlinks(self) -> None:
+        """A move at the unnamed link gives MOVED_AFTER_LINK, keeps the linked skeleton and calls no unlink."""
+        self.require_unnamed_scene_output()
+        link, moved = self.move_during_link()
+        with mock.patch.object(editor.os, "unlink") as unlink:
+            self.assert_move_refused(link, self.MOVED_AFTER_LINK_MESSAGE)
+        self.assertEqual((moved / "fae-audit.i3d").read_bytes(), editor.scene_skeleton("fae-audit.i3d"))
+        unlink.assert_not_called()
 
-    def test_moved_folder_refusal_never_unlinks_the_scene_name(self) -> None:
-        """A move right before the link removes only the staging file: every os.unlink call names a .fae-tmp
-        file, none names the scene, so no replacement at the scene name can be removed."""
-        link, _moved = self.move_during_link()
-        unlink = mock.Mock(side_effect=os.unlink)
-        with mock.patch.object(editor.os, "unlink", unlink):
-            self.assert_move_refused(link, editor.MOVED_AFTER_LINK)
-        names = [call.args[0] for call in unlink.call_args_list]
-        self.assertEqual(len(names), 1, names)
-        self.assertTrue(all(name.endswith(".fae-tmp") for name in names), names)
-        self.assertNotIn("fae-audit.i3d", names)
+    def test_folder_lookup_emfile_refusals_report_when_the_link_happened(self) -> None:
+        """EMFILE gives UNCHECKED_BEFORE with no scene, or UNCHECKED_AFTER with the linked skeleton in place."""
+        self.folder.mkdir(parents=True)
+        identity = editor.scene_folder_identity(self.root)
+        error = OSError(errno.EMFILE, "too many open files")
+        for stem, results, expected in (
+            ("before", (error,), editor.UNCHECKED_BEFORE),
+            ("after", (identity, error), editor.UNCHECKED_AFTER),
+        ):
+            with self.subTest(stem=stem), mock.patch.object(editor, "scene_folder_identity", side_effect=results):
+                rc, report = self.new_scene(stem)
+                self.assertEqual((rc, report.get("error")), (1, f"{expected}: OSError (EMFILE)"))
+        self.assertEqual(sorted(os.listdir(self.folder)), ["after.i3d"])
+        self.assertEqual((self.folder / "after.i3d").read_bytes(), editor.scene_skeleton("after.i3d"))
+
+    def test_write_new_folder_fstat_errors_report_when_the_link_happened(self) -> None:
+        """EIO on the held folder descriptor leaves no scene before the link and keeps it afterwards."""
+        self.assert_write_new_fstat_errors(lookup=False)
+
+    def test_write_new_lookup_fstat_errors_report_when_the_link_happened(self) -> None:
+        """EIO on the lookup descriptor gives UNCHECKED_BEFORE without a scene and UNCHECKED_AFTER with one."""
+        self.assert_write_new_fstat_errors(lookup=True)
+
+    def assert_write_new_fstat_errors(self, *, lookup: bool) -> None:
+        """Fail fstat on the selected descriptor before and after the link and check the message and scene."""
+        fd = editor.scene_folder(self.root)
+        self.addCleanup(os.close, fd)
+        real_fstat = os.fstat
+        for phase, stem, expected in (
+            (1, "before", editor.UNCHECKED_BEFORE),
+            (2, "after", editor.UNCHECKED_AFTER),
+        ):
+            checks = 0
+
+            def fstat(descriptor):
+                """Inject EIO for the selected descriptor and phase, delegating the other calls."""
+                nonlocal checks
+                is_lookup = descriptor != fd
+                if is_lookup == lookup:
+                    checks += 1
+                    if checks == phase:
+                        raise OSError(errno.EIO, "injected folder fstat error")
+                return real_fstat(descriptor)
+
+            name = f"{stem}.i3d"
+            with self.subTest(phase=phase), mock.patch.object(editor.os, "fstat", side_effect=fstat):
+                with self.assertRaises(editor.EditorError) as raised:
+                    editor.write_new(fd, self.root, name, editor.scene_skeleton(name))
+                self.assertEqual(str(raised.exception), f"{expected}: OSError (EIO)")
+                self.assertEqual(sorted(os.listdir(self.folder)), [] if phase == 1 else [name])
+        self.assertEqual((self.folder / "after.i3d").read_bytes(), editor.scene_skeleton("after.i3d"))
+
+    def test_scene_folder_identity_distinguishes_open_errors(self) -> None:
+        """Opening the checkout or scene folder maps ENOENT, ENOTDIR, ELOOP and EMLINK to None, and raises EMFILE."""
+        self.folder.mkdir(parents=True)
+        real_open = os.open
+        for failing_path in (self.root, "fae-scenes"):
+            for number in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.EMLINK, errno.EMFILE):
+                with self.subTest(path=failing_path, number=number):
+
+                    def open_file(path, flags, mode=0o777, *, dir_fd=None):
+                        """Fail the selected path's open with the injected errno and delegate other opens."""
+                        if path == failing_path:
+                            raise OSError(number, "injected folder open error")
+                        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+                    with mock.patch.object(editor.os, "open", side_effect=open_file):
+                        if number == errno.EMFILE:
+                            with self.assertRaises(OSError) as raised:
+                                editor.scene_folder_identity(self.root)
+                            self.assertEqual(raised.exception.errno, errno.EMFILE)
+                        else:
+                            self.assertIsNone(editor.scene_folder_identity(self.root))
 
     def test_folder_in_place_boundaries(self) -> None:
         """folder_in_place is True for the folder scene_folder opened, False once it is renamed away, and still
-        False when a new empty folder takes its path; a closed descriptor gives False."""
+        False when a new empty folder takes its path. A closed descriptor raises EBADF."""
         fd = editor.scene_folder(self.root)
         try:
             self.assertTrue(editor.folder_in_place(fd, self.root))
@@ -3230,7 +3758,9 @@ class NewScene(Fixture):
             self.assertFalse(editor.folder_in_place(fd, self.root))
         finally:
             os.close(fd)
-        self.assertFalse(editor.folder_in_place(fd, self.root))
+        with self.assertRaises(OSError) as raised:
+            editor.folder_in_place(fd, self.root)
+        self.assertEqual(raised.exception.errno, errno.EBADF)
 
     def test_scene_folder_identity_creates_nothing(self) -> None:
         """scene_folder_identity on a fresh checkout returns None and makes no folder; after a scene write it
@@ -3245,11 +3775,23 @@ class NewScene(Fixture):
         self.assertIsNone(editor.scene_folder_identity(self.root))
 
     def test_scene_needs_dir_fd_calls(self) -> None:
-        """Without dir_fd support for open, mkdir, link, unlink and stat, scene --new refuses and writes nothing."""
-        with mock.patch.object(editor.os, "supports_dir_fd", set()):
+        """With no dir_fd calls or with lstat missing from them, scene --new refuses before setup."""
+        for supported in (set(), os.supports_dir_fd - {os.lstat}):
+            with self.subTest(supported=bool(supported)), mock.patch.object(editor.os, "supports_dir_fd", supported):
+                rc, report = self.new_scene("fae-audit")
+                self.assertEqual(rc, 1)
+                self.assertIn("scene --new needs dir_fd file calls", report["error"])
+                self.assertFalse((self.root / ".cache").exists())
+
+    def test_scene_needs_dir_fd_link(self) -> None:
+        """Refuse the command without calling scene I/O when only link support is missing."""
+        supported = editor.os.supports_dir_fd - {editor.os.link}
+        with self.scene_io() as calls, mock.patch.object(editor.os, "supports_dir_fd", supported):
             rc, report = self.new_scene("fae-audit")
-        self.assertEqual(rc, 1)
-        self.assertIn("scene --new needs dir_fd file calls", report["error"])
+        self.assertEqual(
+            (rc, report), (1, {"ok": False, "error": "scene --new needs dir_fd file calls, which this platform lacks"}),
+        )
+        self.assertEqual(calls, [])
         self.assertFalse((self.root / ".cache").exists())
 
     def test_name_length_boundaries(self) -> None:

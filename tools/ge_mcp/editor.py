@@ -16,11 +16,26 @@ Materials, Shapes, Scene; no Export element) to
 ``start`` opens scenes from, so a fresh checkout needs no hand-saved scene.
 NAME is 1 to 64 ASCII letters, digits, ``_`` and ``-``, starting with a
 letter or digit, with an optional ``.i3d``; a Windows device name is refused.
-It never replaces a file and refuses a symlinked scene folder, also one
-swapped in during the run. It refuses a scene folder moved out of the
-checkout during the run and never removes the scene name, so a move just
-before the link leaves the new scene in the moved folder. It needs no
-editor, settings, pin or lock.
+It requires O_TMPFILE and links the unnamed output through /proc/self/fd
+without replacing or unlinking any entry. It follows symlinks to the
+checkout root and opens each scene folder component without following
+symlinks. It checks whether the checkout path still leads to the opened
+folder before the link and again after closing the linked output. A close
+failure after linking reports ``CLOSE_AFTER_LINK`` and skips the post-link
+folder check. A mismatch after linking leaves the linked entry untouched.
+Replacement of the linked name and in-place modification or truncation of
+the linked file after linking go undetected. A folder move during or after
+the final check can go undetected.
+The command resolves the home folder before scene setup and refuses if
+resolution fails.
+The command needs no editor, settings, pin or lock.
+
+The scene AST test checks call spellings in the bodies of cmd_scene and its
+listed helpers and refuses bindings of allow-listed names and namespaces,
+including parameters. For getattr, it requires os, an uppercase string
+literal and an optional constant default. Its scope excludes module-level
+code, code reached through passed-in objects and main()'s home lookup
+before cmd_scene.
 
 ``start --scene PATH`` (Linux host, Proton through umu-run) starts the
 editor in the systemd user unit ``fae-giants-editor`` with one ``.i3d``
@@ -46,15 +61,22 @@ Settings: ``FAE_GE_APPDATA`` (as for the launcher), optional
 in the Steam libraries, default ``Proton 10.0``). A systemd user service
 inherits the user manager's environment, so the unit runs ``env -i``
 first: only WINEPREFIX, PROTONPATH and the variables in ``PASS_ENV``
-reach the editor. Every run prints one JSON report with the home folder
-and Steam ids masked. Exit 0 on success, 1 on a refusal, a failed wait or a failed
-file or systemctl call, 2 on a usage error, 143 on SIGTERM during start.
+reach the editor. Commands write a JSON report to stdout with the home folder
+and Steam IDs masked. EPIPE from writing the report is suppressed. For
+scene --new with buffered stdout and a closed pipe, the flush at interpreter
+shutdown raises BrokenPipeError and the process exits 120. With unbuffered
+stdout and a closed pipe, the report is absent and the command keeps its
+exit status, including 0 on success.
+Exit 1 on a refusal, a failed wait or a failed file or systemctl call, 143
+on SIGTERM during start. Argparse usage errors exit 2
+with a message on stderr and no JSON report. Argparse help prints to stdout and exits 0.
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import errno
 import functools
 import importlib.util
 import itertools
@@ -126,11 +148,19 @@ WINDOWS_DEVICES = frozenset({"CON", "PRN", "AUX", "NUL", *(f"{dev}{n}" for dev i
 SCENE_PARTS = ("Asset", "Files", "Materials", "Shapes", "Scene")
 DIR_OPEN = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
 NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
-SCENE_FD_CALLS = frozenset({os.open, os.mkdir, os.link, os.unlink, os.stat})
-MOVED_FOLDER = "the scene folder .cache/fae-scenes moved during the run; no scene was created in the checkout"
-MOVED_AFTER_LINK = (
-    "the scene folder .cache/fae-scenes moved during the run; the scene was linked in the moved folder and left "
-    "there, not in the checkout"
+SCENE_FD_CALLS = frozenset({os.open, os.lstat, os.mkdir, os.link})
+MOVED_FOLDER = "the checkout path .cache/fae-scenes no longer leads to the folder scene --new opened"
+MOVED_AFTER_LINK = f"{MOVED_FOLDER}; the scene was linked in the opened folder and left there"
+NO_TMPFILE = (
+    "scene --new needs O_TMPFILE in .cache/fae-scenes, which this platform or filesystem does not support; "
+    "no scene was created"
+)
+CLOSE_AFTER_LINK = "the scene was linked, but closing its file failed; check its contents"
+UNCHECKED_BEFORE = (
+    "could not check that the scene folder .cache/fae-scenes is still in the checkout; no scene was created"
+)
+UNCHECKED_AFTER = (
+    "the scene was linked, but whether the scene folder .cache/fae-scenes is still in the checkout could not be checked"
 )
 I3D_VERSION = "1.6"
 I3D_SCHEMA = "http://i3d.giants.ch/schema/i3d-1.6.xsd"
@@ -232,11 +262,18 @@ def scene_stem(name: str) -> str:
     return stem
 
 
-def scene_folder(root: Path) -> int:
-    """Open .cache/fae-scenes in the checkout, creating its parts, and return the folder's descriptor.
+def _close_after_error(fd: int) -> None:
+    """Close the descriptor, suppressing OSError during cleanup of an earlier error."""
+    with contextlib.suppress(OSError):
+        os.close(fd)
 
-    Each part is made and opened relative to the descriptor of the folder above it with O_NOFOLLOW, so a
-    part swapped for a symlink after the lexical check fails the open instead of moving the scene elsewhere.
+
+def scene_folder(root: Path) -> int:
+    """Open and return the descriptor for .cache/fae-scenes in the checkout.
+
+    Use the parent descriptor for lstat, mkdir and O_NOFOLLOW open. Refuse symlinks. ENOENT lets
+    setup proceed to mkdir, and other lstat errors give a setup refusal with the part and error kind.
+    Setup runs before any O_TMPFILE check, so a refusal can leave folders.
     """
     if not SCENE_FD_CALLS <= os.supports_dir_fd:
         raise EditorError("scene --new needs dir_fd file calls, which this platform lacks")
@@ -247,18 +284,24 @@ def scene_folder(root: Path) -> int:
     try:
         for depth, part in enumerate(SCENE_DIR, 1):
             rel = "/".join(SCENE_DIR[:depth])
-            if root.joinpath(*SCENE_DIR[:depth]).is_symlink():
-                raise EditorError(f"{rel} is a symlink; the scene folder must be a plain folder")
+            try:
+                entry = os.lstat(part, dir_fd=fd)
+            except OSError as exc:
+                if exc.errno != errno.ENOENT:
+                    raise
+            else:
+                if stat.S_ISLNK(entry.st_mode):
+                    raise EditorError(f"{rel} is a symlink; the scene folder must be a plain folder")
             with contextlib.suppress(FileExistsError):
                 os.mkdir(part, 0o777, dir_fd=fd)
             child = os.open(part, DIR_OPEN | NOFOLLOW, dir_fd=fd)
             parent, fd = fd, child
             os.close(parent)
     except OSError as exc:
-        os.close(fd)
+        _close_after_error(fd)
         raise EditorError(f"cannot create {rel}: {pinlib.error_kind(exc)}") from exc
     except BaseException:
-        os.close(fd)
+        _close_after_error(fd)
         raise
     return fd
 
@@ -274,92 +317,159 @@ def scene_skeleton(file_name: str) -> bytes:
     return (XML_HEAD + "\n" + body + "\n").encode("iso-8859-1")
 
 
-def write_new(folder_fd: int, root: Path, name: str, data: bytes) -> None:
-    """Write ``data`` to a staging file in the scene folder ``folder_fd`` and link it to ``name``, which must not
-    exist, refusing when the folder is no longer .cache/fae-scenes of ``root``.
-
-    The order is: staging write, folder check (folder_in_place), link, staging removal, folder check. A mismatch
-    at the first check raises MOVED_FOLDER before any link, so no scene exists anywhere. A mismatch at the second
-    raises MOVED_AFTER_LINK and leaves the linked scene in the moved folder: write_new never removes ``name``,
-    because a name can be replaced between any identity read and a removal, and the entry may then be another
-    process's file. A move between the first check and the link therefore ends in MOVED_AFTER_LINK with the scene
-    in the moved folder; a move after the second check cannot be detected.
-
-    os.link refuses any existing entry at ``name``, a symlink included (EEXIST), so no scene is replaced. The
-    staging file is removed on success and on every failure, best effort: an OSError from that removal is
-    suppressed, and the staging file then stays in its folder, moved or not.
-    """
-    staging = f".{name}.{os.urandom(8).hex()}.fae-tmp"
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+def _link_scene_output(folder_fd: int, fd: int, name: str) -> None:
+    """Link the unnamed file via /proc/self/fd, preserving any existing entry and reporting link errors."""
     try:
-        fd = os.open(staging, flags, 0o644, dir_fd=folder_fd)
+        os.link(f"/proc/self/fd/{fd}", name, dst_dir_fd=folder_fd, follow_symlinks=True)
+    except FileExistsError as exc:
+        raise EditorError(f"the scene {name} already exists; scene --new never replaces a file") from exc
     except OSError as exc:
         raise EditorError(f"cannot create the scene {name}: {pinlib.error_kind(exc)}") from exc
+
+
+def _check_scene_folder(folder_fd: int, root: Path, *, after_link: bool) -> None:
+    """Refuse a folder mismatch or a failed lookup with the diagnostic for the current link phase."""
     try:
+        in_place = folder_in_place(folder_fd, root)
+    except OSError as exc:
+        unchecked = UNCHECKED_AFTER if after_link else UNCHECKED_BEFORE
+        raise EditorError(f"{unchecked}: {pinlib.error_kind(exc)}") from None
+    if not in_place:
+        raise EditorError(MOVED_AFTER_LINK if after_link else MOVED_FOLDER)
+
+
+def write_new(folder_fd: int, root: Path, name: str, data: bytes) -> None:
+    """Write an unnamed O_TMPFILE in ``folder_fd`` and link it as ``name`` via /proc/self/fd.
+
+    A missing flag gives NO_TMPFILE with the missing flag named. An open error of EOPNOTSUPP, EISDIR
+    or EINVAL gives NO_TMPFILE with the error kind.
+    An occupied name gives the already-exists refusal without an error kind and preserves the entry.
+    Other open and link errors give a create refusal with the error kind. After a short write, write
+    the remaining bytes. A write error gives a write refusal with its kind. A zero-byte write or an
+    exhausted write loop with bytes remaining gives a write refusal with a fixed message. A folder
+    mismatch or failed check before the link gives MOVED_FOLDER or UNCHECKED_BEFORE. These refusals
+    publish no scene.
+
+    Once the output descriptor is opened, one close is attempted. A close error during failure leaves
+    the first error in force. After the link, a close error gives CLOSE_AFTER_LINK with the error kind
+    and skips the final folder check. That check gives MOVED_AFTER_LINK on a mismatch or UNCHECKED_AFTER
+    with the error kind on a held-folder fstat error or a lookup error.
+    Each post-link refusal leaves the linked entry alone. This function never unlinks anything.
+    Replacement of the linked name and in-place modification or truncation of the linked file after
+    linking go undetected. A folder move during or after the final check can go undetected.
+    """
+    flags = getattr(os, "O_TMPFILE", 0)
+    if not flags:
+        raise EditorError(f"{NO_TMPFILE}: O_TMPFILE missing")
+    try:
+        fd = os.open(".", flags | os.O_WRONLY | getattr(os, "O_CLOEXEC", 0), 0o644, dir_fd=folder_fd)
+    except OSError as exc:
+        kind = pinlib.error_kind(exc)
+        if exc.errno in (errno.EOPNOTSUPP, errno.EISDIR, errno.EINVAL):
+            raise EditorError(f"{NO_TMPFILE}: {kind}") from None
+        raise EditorError(f"cannot create the scene {name}: {kind}") from exc
+    linked = False
+    try:
+        write_error = f"writing the scene {name} failed"
         try:
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(data)
+            remaining = memoryview(data)
+            # Each continuing iteration consumes at least one of the original len(data) bytes.
+            for _ in range(len(data)):
+                written = os.write(fd, remaining)
+                if written == 0:
+                    raise EditorError(f"{write_error}: os.write returned zero bytes")
+                remaining = remaining[written:]
+                if not remaining:
+                    break
         except OSError as exc:
-            raise EditorError(f"writing the scene {name} failed: {pinlib.error_kind(exc)}") from exc
-        if not folder_in_place(folder_fd, root):
-            raise EditorError(MOVED_FOLDER)
-        try:
-            os.link(staging, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd, follow_symlinks=False)
-        except FileExistsError as exc:
-            raise EditorError(f"the scene {name} already exists; scene --new never replaces a file") from exc
-        except OSError as exc:
-            raise EditorError(f"cannot create the scene {name}: {pinlib.error_kind(exc)}") from exc
+            raise EditorError(f"{write_error}: {pinlib.error_kind(exc)}") from exc
+        if remaining:
+            raise EditorError(f"{write_error}: write loop ended with bytes remaining")
+        _check_scene_folder(folder_fd, root, after_link=False)
+        _link_scene_output(folder_fd, fd, name)
+        linked = True
     finally:
-        with contextlib.suppress(OSError):
-            os.unlink(staging, dir_fd=folder_fd)
-    if not folder_in_place(folder_fd, root):
-        raise EditorError(MOVED_AFTER_LINK)
+        if linked:
+            try:
+                os.close(fd)
+            except OSError as exc:
+                raise EditorError(f"{CLOSE_AFTER_LINK}: {pinlib.error_kind(exc)}") from None
+        else:
+            _close_after_error(fd)
+    _check_scene_folder(folder_fd, root, after_link=True)
+
+
+def _open_scene_folder_part(path: Path | str, flags: int, parent_fd: int | None = None) -> int | None:
+    """Open a folder with the caller's flags, mapping ENOENT, ENOTDIR, ELOOP and EMLINK to None."""
+    try:
+        return os.open(path, flags, dir_fd=parent_fd)
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.EMLINK):
+            return None
+        raise
 
 
 def scene_folder_identity(root: Path) -> tuple[int, int] | None:
-    """Return the (st_dev, st_ino) pair of .cache/fae-scenes as the checkout path reaches it now, else None.
+    """Return the (st_dev, st_ino) pair of .cache/fae-scenes as the checkout path reaches it now.
 
-    Opens the checkout, then each SCENE_DIR part relative to the descriptor above with O_NOFOLLOW, so a part
-    that is missing, a symlink or not a folder gives None, as does any other OSError. It creates nothing and
-    closes every descriptor it opened.
+    Follow symlinks to the checkout root as scene_folder does. Open each SCENE_DIR part relative to its
+    parent with O_NOFOLLOW. An open error of ENOENT, ENOTDIR, ELOOP or EMLINK gives None. Other open
+    errors and stat errors propagate. The lookup attempts to close each descriptor it opens. Close
+    errors propagate during lookup or after a result, and are suppressed during error cleanup.
+    The result describes the folder reached at lookup and can miss a move during or after that
+    lookup. The lookup creates and unlinks nothing and never inspects the scene name.
     """
-    try:
-        fd = os.open(root, DIR_OPEN)
-    except OSError:
+    fd = _open_scene_folder_part(root, DIR_OPEN)
+    if fd is None:
         return None
+    failed = False
     try:
         for part in SCENE_DIR:
-            child = os.open(part, DIR_OPEN | NOFOLLOW, dir_fd=fd)
+            child = _open_scene_folder_part(part, DIR_OPEN | NOFOLLOW, fd)
+            if child is None:
+                return None
             parent, fd = fd, child
             os.close(parent)
         info = os.fstat(fd)
         return (info.st_dev, info.st_ino)
-    except OSError:
-        return None
+    except BaseException:
+        failed = True
+        raise
     finally:
-        os.close(fd)
+        if failed:
+            _close_after_error(fd)
+        else:
+            os.close(fd)
 
 
 def folder_in_place(folder_fd: int, root: Path) -> bool:
-    """True when the folder ``folder_fd`` holds is still .cache/fae-scenes of ``root``.
+    """Return whether the held folder's identity matches the folder reached by the checkout lookup.
 
-    Compares the (st_dev, st_ino) pair of os.fstat(folder_fd) with scene_folder_identity(root), which re-opens
-    the folder path from the checkout without following symlinks. An OSError from os.fstat gives False. It
-    creates and removes nothing.
+    Compare fstat(folder_fd) with scene_folder_identity(root), which follows symlinks to the root and
+    opens the scene folder parts with O_NOFOLLOW. A missing or different folder gives False. An OSError
+    from fstat or the lookup propagates. The check creates and unlinks nothing. Replacement of the
+    linked name and in-place modification or truncation of the linked file after linking go
+    undetected. A folder move during or after the lookup can go undetected.
     """
-    try:
-        held = os.fstat(folder_fd)
-    except OSError:
-        return False
+    held = os.fstat(folder_fd)
     return scene_folder_identity(root) == (held.st_dev, held.st_ino)
 
 
 def cmd_scene(name: str, root: Path) -> dict:
     """Write a new empty scene into .cache/fae-scenes and return its checkout-relative path and size.
 
-    write_new refuses a scene folder moved out of the checkout during the run, before the link (MOVED_FOLDER,
-    no scene anywhere) or after it (MOVED_AFTER_LINK, the scene stays in the moved folder); it never removes
-    the scene name. A move after its final check cannot be detected.
+    The CLI resolves the home folder before calling this function and refuses if resolution fails.
+    Invalid names and failures opening or creating the scene folder refuse before writing, though folder
+    setup can leave directories. write_new requires an unnamed O_TMPFILE and links it via /proc/self/fd.
+    Missing or unsupported O_TMPFILE, open, write or link errors, a pre-link folder mismatch or check
+    error, and an occupied name all refuse without publishing a scene. An existing entry stays intact.
+    A cleanup close error after a write error keeps the write error and publishes nothing. A close
+    error after linking reports CLOSE_AFTER_LINK and skips the post-link folder check. A post-link
+    folder mismatch or check error also refuses. Each post-link refusal leaves the linked entry alone.
+    The read-only folder descriptor is closed even on refusal and its close errors are suppressed.
+    write_new never unlinks anything. Replacement of the linked name and in-place modification or
+    truncation of the linked file after linking go undetected. A folder move during or after the
+    final check can go undetected.
     """
     file_name = f"{scene_stem(name)}.i3d"
     data = scene_skeleton(file_name)
@@ -367,7 +477,9 @@ def cmd_scene(name: str, root: Path) -> dict:
     try:
         write_new(folder_fd, root, file_name, data)
     finally:
-        os.close(folder_fd)
+        # Closing this read-only directory descriptor cannot flush scene data.
+        with contextlib.suppress(OSError):
+            os.close(folder_fd)
     return {"scene": Path(*SCENE_DIR, file_name).as_posix(), "bytes": len(data)}
 
 
