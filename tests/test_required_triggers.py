@@ -114,6 +114,11 @@ edited is a fault, named with the watched event. A pull request marked ready for
 start the check that its draft run stopped, and a base change must check the new base, so the list names those two
 types beside the three default types. Planted texts show each refusal.
 
+`required_check_source_faults` refuses missing integration IDs and values
+other than the integer 15368, the GitHub Actions app ID returned by
+`gh api apps/github-actions` on 2026-12-11. A missing ID lets any writer set
+the status. Pinning the app makes only GitHub Actions statuses count.
+
 One workflow starts on `pull_request_target` only: secrets.yml (TARGET_WORKFLOWS). The scanner behind its required
 check must not be supplied by the head it judges, and GitHub runs the workflow file of the default branch on
 `pull_request_target`, whereas `pull_request` takes the workflow file and configs from the head. In TARGET_WORKFLOWS
@@ -189,6 +194,9 @@ except ModuleNotFoundError:  # pragma: no cover
     )
 
 RULESET = ROOT / ".github" / "rulesets" / "main.json"
+# GitHub Actions app ID from `gh api apps/github-actions` on 2026-12-11.
+# Only statuses from that app satisfy checks pinned to it.
+GITHUB_ACTIONS_APP_ID = 15368
 SECRETS_WORKFLOW = ROOT / ".github" / "workflows" / "secrets.yml"
 STANDARDS = ROOT / ".standards.yaml"
 ACTIONLINT_CONFIG = ROOT / ".github" / "actionlint.yaml"
@@ -255,14 +263,39 @@ def ruleset_targets(data: dict) -> tuple[list[str], list[str]]:
         if match is None:
             raise ValueError(f"ruleset include {ref!r} is not a refs/heads/<branch> pattern")
         branches.append(match["branch"])
-    contexts = []
+    return branches, [check["context"] for check in required_checks(data)]
+
+
+def required_checks(data: dict) -> list[dict]:
+    """Collect checks in document order from at most MAX_RULES rules with MAX_RULES checks each."""
+    rules = data["rules"]
+    if len(rules) > MAX_RULES:
+        raise ValueError(f"ruleset holds more than {MAX_RULES} rules")
+    required = []
     for rule in rules:
         if rule.get("type") == "required_status_checks":
             checks = rule["parameters"]["required_status_checks"]
             if len(checks) > MAX_RULES:
                 raise ValueError(f"ruleset requires more than {MAX_RULES} checks")
-            contexts.extend(check["context"] for check in checks)
-    return branches, contexts
+            required.extend(checks)
+    return required
+
+
+def required_check_source_faults(data: dict) -> list[str]:
+    """Report each missing, non-integer or foreign integration ID in document order."""
+    faults = []
+    for check in required_checks(data):
+        context = render_decoded_key(check["context"])
+        if "integration_id" not in check:
+            faults.append(f"required check {context} names no integration_id, so any writer can set it")
+            continue
+        value = check["integration_id"]
+        if type(value) is not int or value != GITHUB_ACTIONS_APP_ID:
+            faults.append(
+                f"required check {context} has integration_id {render_decoded_key(value)}, "
+                f"not the GitHub Actions app {GITHUB_ACTIONS_APP_ID}"
+            )
+    return faults
 
 
 def group_template(keys: tuple[str, ...] = GROUP_KEYS) -> str:
@@ -1486,6 +1519,49 @@ class RequiredTriggerTest(unittest.TestCase):
             self.assertIsNotNone(pattern.fullmatch(job_id))
         self.assertEqual(faults, [
             f"pr.yml: jobs.{label}: job ID must match [A-Za-z_][A-Za-z0-9_-]*" for _, label in invalid
+        ])
+
+    def test_live_ruleset_binds_every_required_check_to_github_actions(self) -> None:
+        """Check that the live ruleset names at least one required check and yields no source faults."""
+        data = json.loads(_read_workflow_text(RULESET))
+        self.assertTrue(required_checks(data), "the ruleset names no required check")
+        self.assertEqual(required_check_source_faults(data), [])
+
+    def test_check_source_refuses_a_missing_or_foreign_integration_id(self) -> None:
+        """Check exact faults for missing, foreign and non-integer IDs, and order for two faults."""
+        ruleset_text = _read_workflow_text(RULESET)
+        missing = "names no integration_id, so any writer can set it"
+        wrong_app = "not the GitHub Actions app 15368"
+        for value, rendered in (
+            (None, None),
+            (1, "1"),
+            (True, "True"),
+            ("15368", "'15368'"),
+            (15368.0, "15368.0"),
+            (None, "None"),
+            ({}, "mapping"),
+            ([], "sequence"),
+        ):
+            with self.subTest(integration_id="key removed" if rendered is None else rendered):
+                data = json.loads(ruleset_text)
+                first = required_checks(data)[0]
+                context = render_decoded_key(first["context"])
+                if rendered is None:
+                    del first["integration_id"]
+                    expected = f"required check {context} {missing}"
+                else:
+                    first["integration_id"] = value
+                    expected = f"required check {context} has integration_id {rendered}, {wrong_app}"
+                self.assertEqual(required_check_source_faults(data), [expected])
+
+        data = json.loads(ruleset_text)
+        checks = required_checks(data)
+        first, second = checks[0], checks[1]
+        del first["integration_id"]
+        second["integration_id"] = 1
+        self.assertEqual(required_check_source_faults(data), [
+            f"required check {render_decoded_key(first['context'])} {missing}",
+            f"required check {render_decoded_key(second['context'])} has integration_id 1, {wrong_app}",
         ])
 
     def test_required_check_workflows_cover_branches_and_group_pull_requests(self) -> None:
