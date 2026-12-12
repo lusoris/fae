@@ -54,6 +54,19 @@
         "(?m)^[\\t ]*(PRAETOR_REF)[\\t ]*[:=][\\t ]*[\"']?(?<currentDigest>[0-9a-fA-F]{7,40})[\"']?[\\t ]*(#[^\\r\\n]*)?\\r?$"
       ],
       "packageNameTemplate": "https://github.com/cordanaLLM/praetor"
+    },
+    {
+      "currentValueTemplate": "main",
+      "customType": "regex",
+      "datasourceTemplate": "git-refs",
+      "description": "GitHub REST ruleset schema source commit",
+      "managerFilePatterns": [
+        "/^tests/fixtures/github-rest/repository-ruleset-request\\.json$/"
+      ],
+      "matchStrings": [
+        "(?m)^[\\t ]*\"commit\":[\\t ]*\"(?<currentDigest>[0-9a-f]{40})\",[\\t ]*\\r?$"
+      ],
+      "packageNameTemplate": "https://github.com/github/rest-api-description"
     }
   ],
   "pip-compile": {
