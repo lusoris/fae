@@ -20,6 +20,7 @@ Git pipes under byte and time bounds, runs every direct filesystem call (includi
 module and `tests/test_renovate_preset.py` through `call_within` or symlink-refusing `read_config`
 under `READ_DEADLINE_S` and `MAX_LIVE_WORKERS` (checked on both ASTs), and replays PR 41 fixtures
 against `tests/fixtures/scope_owners/owners-snapshot.txt` and isolated temporary Git repositories.
+`ScopeCheckDocumentationTests` checks the CONTRIBUTING.md sentence about where the branch check runs.
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ import threading
 import time
 import unittest
 from collections.abc import Mapping, Sequence, Set as AbstractSet
+from fnmatch import fnmatchcase
 from typing import BinaryIO
 from unittest import mock
 
@@ -950,6 +952,176 @@ class LiveRepositoryTests(unittest.TestCase):
             with self.subTest(path=rel_path):
                 out = run_git(ROOT, "check-attr", "eol", "--", rel_path).stdout.decode("utf-8")
                 self.assertEqual(out, f"{rel_path}: eol: lf\n")
+
+
+SCOPE_CHECK_CLAIMS = "runs in `make verify-all` (the `test` target), not in the pull-request workflows"
+DISCOVERY_COMMAND_RE = re.compile(
+    r"""(?:[\w./-]*/)?python(?:3(?:\.\d+)?)?[ \t]+(?:-[\w-]+[ \t]+)*-m[ \t]*['"]?unittest['"]?"""
+    r"""(?:[ \t]+-[\w-]+)*[ \t]+['"]?discover['"]?(?:[ \t]+(.*))?""",
+)
+
+
+def scope_check_doc_faults(text: str) -> list[str]:
+    """Require both execution claims together in CONTRIBUTING.md, regardless of line wrapping."""
+    if SCOPE_CHECK_CLAIMS in " ".join(text.split()):
+        return []
+    return [f"CONTRIBUTING.md: missing branch scope check statement that it {SCOPE_CHECK_CLAIMS}"]
+
+
+def discovery_options(command: str) -> tuple[str, str] | None:
+    """Return the start directory and filename pattern from a literal Python unittest discovery command."""
+    match = DISCOVERY_COMMAND_RE.fullmatch(command)
+    if match is None:
+        return None
+    args = (match[1] or "").split()
+    options = {"start": ".", "pattern": "test*.py"}
+    names = {"-s": "start", "--start-directory": "start", "-p": "pattern", "--pattern": "pattern"}
+    # bound: two optional positional arguments for the start and pattern, before named options.
+    for name, arg in zip(("start", "pattern"), args):
+        if arg.startswith("-"):
+            break
+        options[name] = arg.strip("'\"")
+    # bound: at most len(args) tokens in the discovery command.
+    for index, arg in enumerate(args):
+        flag, equals, value = arg.partition("=")
+        if flag in names and (equals or index + 1 < len(args)):
+            options[names[flag]] = (value if equals else args[index + 1]).strip("'\"")
+    return options["start"].removeprefix("./").rstrip("/") or ".", options["pattern"]
+
+
+def scope_check_makefile_faults(text: str) -> list[str]:
+    """Require verify-all to depend on test and that target's recipe to discover tests/test_*.py."""
+    target = ""
+    has_test_dependency = False
+    has_discovery = False
+    lines = " ".join(text.split("\\\n")).splitlines()
+    # bound: at most len(lines) Makefile lines.
+    for line in lines:
+        statement = line.partition("#")[0].strip()
+        if line.startswith("\t"):
+            if target == "test" and discovery_options(statement.lstrip("@+-")) == ("tests", "test_*.py"):
+                has_discovery = True
+        elif statement:
+            name, colon, prerequisites = statement.partition(":")
+            target = name.strip() if colon and not prerequisites.startswith("=") else ""
+            if target == "verify-all" and "test" in prerequisites.split():
+                has_test_dependency = True
+    faults = []
+    if not has_test_dependency:
+        faults.append("Makefile: verify-all must depend on test")
+    if not has_discovery:
+        faults.append("Makefile: test recipe must run unittest discovery over tests with pattern test_*.py")
+    return faults
+
+
+def scope_check_workflow_faults(workflows: Mapping[str, str]) -> list[str]:
+    """Report workflows naming the scope check, invoking its Makefile targets, or discovering its tests."""
+    faults = []
+    # bound: at most len(workflows) tracked workflow files.
+    for path, text in workflows.items():
+        if "test_scope_owners" in text:
+            faults.append(f"{path}: names test_scope_owners")
+            continue
+        lines = " ".join(text.split("\\\n")).splitlines()
+        # bound: at most len(lines) lines in this workflow file.
+        for line in lines:
+            command = line.strip().removeprefix("- ").removeprefix("run:").strip()
+            if command[:1] in ("'", '"') and command[-1:] == command[:1]:
+                command = command[1:-1]
+            command = command.partition(" #")[0].strip()
+            words = command.split()
+            if words and words[0] in ("make", "gmake") and {"test", "verify-all"}.intersection(words[1:]):
+                faults.append(f"{path}: invokes a Makefile target that runs the scope check")
+                break
+            options = discovery_options(command)
+            if options and options[0] in (".", "tests") and fnmatchcase(MODULE_PATH.name, options[1]):
+                faults.append(f"{path}: runs repository test discovery that includes {MODULE_PATH.name}")
+                break
+    return faults
+
+
+class ScopeCheckDocumentationTests(unittest.TestCase):
+    """Keep the contributor instructions in step with the Makefile and tracked workflows."""
+
+    def test_documented_execution_matches_repository(self) -> None:
+        """CONTRIBUTING.md, the Makefile and the tracked workflows agree on where the branch check runs."""
+        doc_faults = scope_check_doc_faults(read_config(ROOT / "CONTRIBUTING.md"))
+        makefile_faults = scope_check_makefile_faults(read_config(ROOT / "Makefile"))
+        # bound: at most MAX_TRACKED_PATHS paths, enforced by tracked_paths.
+        workflows = {
+            path: read_config(ROOT / path)
+            for path in sorted(tracked_paths(ROOT))
+            if path.startswith(".github/workflows/")
+        }
+        self.assertEqual([*doc_faults, *makefile_faults, *scope_check_workflow_faults(workflows)], [])
+
+    def test_documentation_requires_both_claims(self) -> None:
+        """A text missing either execution claim, or both, gives one fault."""
+        cases = (
+            "The check runs locally.",
+            "It runs in `make verify-all` (the `test` target).",
+            "The check does not run in the pull-request workflows.",
+        )
+        # bound: three texts, omitting both claims or one of them.
+        for text in cases:
+            with self.subTest(text=text):
+                self.assertEqual(len(scope_check_doc_faults(text)), 1)
+
+    def test_documentation_accepts_rewrapped_claims(self) -> None:
+        """Line breaks and tabs inside the claims do not hide them."""
+        text = "The check runs in `make\nverify-all` (the `test` target),\n not in the pull-request\tworkflows."
+        self.assertEqual(scope_check_doc_faults(text), [])
+
+    def test_makefile_requires_discovery_in_test_recipe(self) -> None:
+        """Discovery in a recipe other than the test target does not count."""
+        text = (
+            "verify-all: test\ntest: build\n\t@true\nbuild:\n"
+            "\t@python3 -I -m unittest discover -s tests -p 'test_*.py'\n"
+        )
+        self.assertEqual(
+            scope_check_makefile_faults(text),
+            ["Makefile: test recipe must run unittest discovery over tests with pattern test_*.py"],
+        )
+
+    def test_makefile_requires_test_dependency(self) -> None:
+        """A test named only in a comment is not a verify-all dependency."""
+        text = "verify-all: audit # test\ntest: build\n\t@python3 -I -m unittest discover -s tests -p 'test_*.py'"
+        self.assertEqual(scope_check_makefile_faults(text), ["Makefile: verify-all must depend on test"])
+
+    def test_workflow_rejects_repository_discovery(self) -> None:
+        """Discovery over tests whose pattern matches this module is a workflow fault."""
+        path = ".github/workflows/scope.yml"
+        # bound: three discovery commands that select this module.
+        for args in ("-s tests", "-s tests -p 'test_*.py'", "--start-directory=./tests --pattern='test_scope*.py'"):
+            with self.subTest(args=args):
+                text = f"steps:\n  - run: python3 -I -B -m unittest discover {args}\n"
+                self.assertEqual(
+                    scope_check_workflow_faults({path: text}),
+                    [f"{path}: runs repository test discovery that includes test_scope_owners.py"],
+                )
+
+    def test_workflow_rejects_module_name(self) -> None:
+        """A workflow naming test_scope_owners is a fault."""
+        path = ".github/workflows/scope.yml"
+        text = "steps:\n  - run: python3 -I -B -m unittest discover -s tests -p test_scope_owners.py\n"
+        self.assertEqual(scope_check_workflow_faults({path: text}), [f"{path}: names test_scope_owners"])
+
+    def test_workflow_rejects_makefile_targets(self) -> None:
+        """A workflow running make test or make verify-all is a fault."""
+        path = ".github/workflows/scope.yml"
+        # bound: two Makefile entry points that run the scope check.
+        for target in ("test", "verify-all"):
+            with self.subTest(target=target):
+                text = f"steps:\n  - run: make {target}\n"
+                self.assertEqual(
+                    scope_check_workflow_faults({path: text}),
+                    [f"{path}: invokes a Makefile target that runs the scope check"],
+                )
+
+    def test_workflow_allows_discovery_of_another_module(self) -> None:
+        """Discovery limited to another module is not a fault."""
+        text = "steps:\n  - run: python3 -I -B -m unittest discover -s tests -p 'test_trivy_scope.py'\n"
+        self.assertEqual(scope_check_workflow_faults({".github/workflows/trivy.yml": text}), [])
 
 
 class FixtureReplayTests(unittest.TestCase):

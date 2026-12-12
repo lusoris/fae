@@ -104,7 +104,9 @@ merge-base path, reports owner-map and scope faults together, and skips the
 branch check when `refs/remotes/origin/main` or `HEAD` is absent. The check
 runs in `make verify-all` (the `test` target), not in the pull-request
 workflows, so run `make verify-all` before pushing a change to an owned file;
-issue 96 tracks running it from a `pull_request_target` job. Before running
+issue 96 tracks running it from a `pull_request_target` job.
+`ScopeCheckDocumentationTests` in `tests/test_scope_owners.py` checks this
+statement against the Makefile and the tracked workflow files. Before running
 `make verify-all` in a shallow clone (`git rev-parse --is-shallow-repository`
 prints `true`), run `git fetch --unshallow` and check that the same command
 then prints `false`: a plain fetch keeps the shallow boundary, so the
