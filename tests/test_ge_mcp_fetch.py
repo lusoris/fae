@@ -191,8 +191,15 @@ DIAGNOSTIC_VALUES = {
         "unit_argv": ("key",),  # Literal host-path field name.
         "unit_state": ("rc",),
         "wait_armed": ("ARMED", "wait_s", "UNIT", "LOG_NAME"),
-        # SCENE_STEM-checked name plus .i3d; MOVED_FOLDER and MOVED_AFTER_LINK are fixed texts, no input.
-        "write_new": ("name", "pinlib.error_kind(exc)", "MOVED_FOLDER", "MOVED_AFTER_LINK"),
+        # SCENE_STEM-checked name plus .i3d and the checked OS failure kind.
+        "_link_scene_output": ("name", "pinlib.error_kind(exc)"),
+        # Fixed folder-check texts (module constants, no input) and the checked OS failure kind.
+        "_check_scene_folder": (
+            "UNCHECKED_AFTER", "UNCHECKED_BEFORE", "pinlib.error_kind(exc)", "MOVED_AFTER_LINK", "MOVED_FOLDER",
+        ),
+        # SCENE_STEM-checked name plus .i3d, the checked OS failure kind, and fixed NO_TMPFILE and
+        # CLOSE_AFTER_LINK texts (module constants, no input).
+        "write_new": ("name", "pinlib.error_kind(exc)", "NO_TMPFILE", "CLOSE_AFTER_LINK"),
     },
     "launch.py": {
         "SnapshotFinder.__init__": ("rel",),  # Validated pin key.

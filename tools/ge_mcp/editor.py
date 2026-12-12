@@ -332,10 +332,13 @@ def _check_scene_folder(folder_fd: int, root: Path, *, after_link: bool) -> None
     try:
         in_place = folder_in_place(folder_fd, root)
     except OSError as exc:
-        unchecked = UNCHECKED_AFTER if after_link else UNCHECKED_BEFORE
-        raise EditorError(f"{unchecked}: {pinlib.error_kind(exc)}") from None
+        if after_link:
+            raise EditorError(f"{UNCHECKED_AFTER}: {pinlib.error_kind(exc)}") from None
+        raise EditorError(f"{UNCHECKED_BEFORE}: {pinlib.error_kind(exc)}") from None
     if not in_place:
-        raise EditorError(MOVED_AFTER_LINK if after_link else MOVED_FOLDER)
+        if after_link:
+            raise EditorError(MOVED_AFTER_LINK)
+        raise EditorError(MOVED_FOLDER)
 
 
 def write_new(folder_fd: int, root: Path, name: str, data: bytes) -> None:
@@ -364,27 +367,25 @@ def write_new(folder_fd: int, root: Path, name: str, data: bytes) -> None:
     try:
         fd = os.open(".", flags | os.O_WRONLY | getattr(os, "O_CLOEXEC", 0), 0o644, dir_fd=folder_fd)
     except OSError as exc:
-        kind = pinlib.error_kind(exc)
         if exc.errno in (errno.EOPNOTSUPP, errno.EISDIR, errno.EINVAL):
-            raise EditorError(f"{NO_TMPFILE}: {kind}") from None
-        raise EditorError(f"cannot create the scene {name}: {kind}") from exc
+            raise EditorError(f"{NO_TMPFILE}: {pinlib.error_kind(exc)}") from None
+        raise EditorError(f"cannot create the scene {name}: {pinlib.error_kind(exc)}") from exc
     linked = False
     try:
-        write_error = f"writing the scene {name} failed"
         try:
             remaining = memoryview(data)
             # Each continuing iteration consumes at least one of the original len(data) bytes.
             for _ in range(len(data)):
                 written = os.write(fd, remaining)
                 if written == 0:
-                    raise EditorError(f"{write_error}: os.write returned zero bytes")
+                    raise EditorError(f"writing the scene {name} failed: os.write returned zero bytes")
                 remaining = remaining[written:]
                 if not remaining:
                     break
         except OSError as exc:
-            raise EditorError(f"{write_error}: {pinlib.error_kind(exc)}") from exc
+            raise EditorError(f"writing the scene {name} failed: {pinlib.error_kind(exc)}") from exc
         if remaining:
-            raise EditorError(f"{write_error}: write loop ended with bytes remaining")
+            raise EditorError(f"writing the scene {name} failed: write loop ended with bytes remaining")
         _check_scene_folder(folder_fd, root, after_link=False)
         _link_scene_output(folder_fd, fd, name)
         linked = True
