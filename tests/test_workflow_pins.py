@@ -1015,12 +1015,28 @@ class WorkflowPinTest(unittest.TestCase):
                 self._assert_yaml_error(text, 1, "unsupported YAML tag 'tag:yaml.org,2002:value'")
 
     def test_sexagesimal_key_length_limit(self) -> None:
-        """Report a core disagreement at 64 characters and refuse conversion at 65, both on line 1."""
+        """On lines 1 and 2, assert the exact YAML fault and zero pin references for both key lengths.
+
+        The 64-character key calls the integer constructor once and then disagrees with YAML 1.2 core.
+        The 65-character key raises the length fault without calling the integer constructor."""
         fields = ":02" * 21
         decimal = 60**21 + 2 * (60**21 - 1) // 59
-        self._assert_yaml_error(f"? 1{fields}\n: first\n{decimal}: second\n", 1, core_fault(f"1{fields}", 1))
-        self._assert_yaml_error(f"? 10{fields}\n: ok\n", 1,
-                                "invalid YAML integer of 65 characters: sexagesimal number exceeds 64 characters")
+        at_limit = f"1{fields}"
+        length_fault = "invalid YAML integer of 65 characters: sexagesimal number exceeds 64 characters"
+        safe_loader = yaml.SafeLoader
+        for line, prefix in ((1, ""), (2, "# leading comment\n")):
+            with (
+                self.subTest(line=line),
+                mock.patch.object(safe_loader, "construct_yaml_int", wraps=safe_loader.construct_yaml_int) as convert,
+            ):
+                self._assert_yaml_error(
+                    f"{prefix}? {at_limit}\n: first\n{decimal}: second\n", line, core_fault(at_limit, line),
+                )
+                convert.assert_called_once()
+                self.assertEqual(convert.call_args.args[1].value, at_limit)
+                convert.reset_mock()
+                self._assert_yaml_error(f"{prefix}? 10{fields}\n: ok\n", line, length_fault)
+                convert.assert_not_called()
 
     def test_float_key_length_limit_leaves_long_string_keys_allowed(self) -> None:
         """Apply the same character boundary to float keys and accept a longer quoted spelling."""

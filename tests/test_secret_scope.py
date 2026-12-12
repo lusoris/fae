@@ -2691,9 +2691,10 @@ class SecretsWorkflowTests(unittest.TestCase):
     def test_secrets_workflow_refuses_inverted_or_bypassed_draft_conditions(self) -> None:
         """Reject an inverted draft stop guard, duplicate `if:` keys, a commented exit and empty or excess steps.
 
-        Each duplicate gives a layout fault, a pin fault on the repeated key's line, and guard and block faults
-        for the affected step. The inverted guard and commented exit give draft stop guard and block faults.
-        Empty steps give a missing stop step fault and excess steps raise ValueError."""
+        The inverted guard and commented exit each give the exact draft stop block fault followed by its guard fault.
+        Each duplicate gives a layout fault and a pin fault on the repeated key's line. The stop step then gives
+        its block and guard faults, in that order. The trusted scan step then gives its guard and block faults,
+        in that order. Empty steps give only the missing stop step fault and excess steps raise ValueError."""
         branches = ["main", "lts-*"]
         base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
         inverted = base.replace(
@@ -2702,11 +2703,15 @@ class SecretsWorkflowTests(unittest.TestCase):
             "        if: github.event.pull_request.draft != true\n",
             1,
         )
-        self.assertNotEqual(inverted, base)
-        inverted_faults = secrets_workflow_faults(inverted, branches)
-        self.assertEqual(len(inverted_faults), 2, inverted_faults)
-        self.assertEqual(inverted_faults[0], step_block_fault(0))
-        self.assertIn("steps[0]", inverted_faults[1])
+        commented_exit = base.replace("          exit 1\n", "          # exit 1\n", 1)
+        stop_guard_fault = (
+            "secrets.yml: steps[0] must be 'Stop on a draft pull request' with "
+            "`if: github.event.pull_request.draft == true` and `exit 1`"
+        )
+        for case, planted in (("inverted_guard", inverted), ("commented_exit", commented_exit)):
+            with self.subTest(case=case):
+                self.assertNotEqual(planted, base)
+                self.assertEqual(secrets_workflow_faults(planted, branches), [step_block_fault(0), stop_guard_fault])
 
         dup_stop_if = base.replace("        shell: bash\n", "        if: false\n        shell: bash\n", 1)
         dup_later_if = base.replace(
@@ -2717,8 +2722,6 @@ class SecretsWorkflowTests(unittest.TestCase):
             "        if: always()\n",
             1,
         )
-        commented_exit = base.replace("          exit 1\n", "          # exit 1\n", 1)
-        stop_token = "steps[0] must be 'Stop on a draft pull request'"
         stop_line = dup_stop_if.splitlines().index("        if: false") + 1
         later_line = dup_later_if.splitlines().index("        if: always()") + 1
         duplicate = "found duplicate key 'if'"
@@ -2726,8 +2729,7 @@ class SecretsWorkflowTests(unittest.TestCase):
         pin_reason = f"YAML error: {duplicate}"
         self._assert_exact_faults(base, [
             ("dup_stop_if", dup_stop_if, [
-                layout_fault, pin_yaml_fault(stop_line, pin_reason), step_block_fault(0),
-                f"secrets.yml: {stop_token} with `if: github.event.pull_request.draft == true` and `exit 1`",
+                layout_fault, pin_yaml_fault(stop_line, pin_reason), step_block_fault(0), stop_guard_fault,
             ]),
             ("dup_later_if", dup_later_if, [
                 layout_fault, pin_yaml_fault(later_line, pin_reason),
@@ -2735,9 +2737,6 @@ class SecretsWorkflowTests(unittest.TestCase):
                 TRUSTED_BLOCK_FAULT,
             ]),
         ])
-        self._assert_planted_faults(base, branches, (
-            ("commented_exit", commented_exit, (stop_token, step_block_fault(0))),
-        ))
         self.assertEqual(draft_step_faults([]), ["secrets.yml: missing draft pull request stop step at steps[0]"])
         with self.assertRaises(ValueError):
             draft_step_faults(["      - name: x"] * (MAX_KEYS + 1))
