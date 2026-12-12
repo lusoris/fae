@@ -51,7 +51,12 @@ MISSING_YAML = (
 MAX_NODES = 10_000
 MAX_TEXTS = 50_000
 MAX_REQ_LINES = 1_000
-PINNED_PYYAML = re.compile(r"^pyyaml==[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?(?:\.post[0-9]+)?\Z")
+PIN_VERSION = r"[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?(?:\.post[0-9]+)?"
+MARKER_CLAUSE = rf"python_(?:full_)?version\s*(?:<=|>=|==|!=|<|>)\s*'{PIN_VERSION}'"
+PINNED_REQUIREMENT = re.compile(
+    rf"(?P<name>[a-z0-9]+(?:-[a-z0-9]+)*)=={PIN_VERSION}"
+    rf"(?:\s*;\s*(?P<marker>{MARKER_CLAUSE}(?:\s+and\s+{MARKER_CLAUSE})*))?"
+)
 SHA256_HASH = re.compile(r"^--hash=sha256:[0-9a-f]{64}\Z")
 PINNED_STEP = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
 ANCHOR_STEP = f"      - name: &uk uses\n        uses: actions/checkout@{PIN}  # v7.0.1\n"
@@ -193,12 +198,12 @@ def disagreements(texts: Iterable[str], read: Reader = pin_faults) -> list[str]:
     return found
 
 
-def _requirement_entries(lines: list[str]) -> tuple[list[list[str]], list[str]]:
-    """Group `lines` into tokenized requirement entries, refusing comments or blanks inside continuations."""
-    entries: list[list[str]] = []
+def _requirement_entries(lines: list[str]) -> tuple[list[str], list[str]]:
+    """Join continuation lines into requirement entries, refusing comments or blanks inside continuations."""
+    entries: list[str] = []
     faults: list[str] = []
     parts: list[str] = []
-    for number, raw in enumerate(lines, start=1):
+    for number, raw in enumerate(lines, start=1):  # bound: MAX_REQ_LINES in requirement_faults
         stripped = raw.strip()
         if not parts and not stripped:
             continue
@@ -214,7 +219,7 @@ def _requirement_entries(lines: list[str]) -> tuple[list[list[str]], list[str]]:
             continue
         parts.append(body)
         if not continued:
-            entries.append("".join(parts).split())
+            entries.append("".join(parts).strip())
             parts = []
     if parts:
         faults.append("dangling continuation backslash at end of text")
@@ -222,24 +227,46 @@ def _requirement_entries(lines: list[str]) -> tuple[list[list[str]], list[str]]:
 
 
 def requirement_faults(text: str) -> list[str]:
-    """Return faults if `text` does not pin `pyyaml==<version>` as its sole requirement with `sha256` hashes."""
+    """Report faults in a requirements file that must include `pyyaml`.
+
+    Each entry needs an exact `name==version` pin with a lowercase, hyphen-normalized name and a `PIN_VERSION` version.
+    An optional `;` marker allows `python_version` or `python_full_version` clauses with `<`, `<=`, `>`, `>=`, `==`
+    or `!=`, single-quoted `PIN_VERSION` values, and whitespace-delimited `and` joins.
+    A repeated name needs a marker on every entry, with distinct marker text after trimming surrounding whitespace.
+    Each pin and its optional marker must be followed by one or more whitespace-separated `--hash=sha256:` options,
+    each with 64 lowercase hex digits.
+    The reader skips standalone blanks and comments that do not end in a continuation, and reports malformed
+    continuations, unsupported entry text, and more than `MAX_REQ_LINES` lines or hash options per entry.
+    """
     lines = text.splitlines()
     if len(lines) > MAX_REQ_LINES:
         return [f"requirements text exceeds {MAX_REQ_LINES} lines"]
     entries, faults = _requirement_entries(lines)
-    if len(entries) != 1:
-        faults.append(f"expected exactly 1 requirement, found {len(entries)}")
-        return faults
-    spec, *hashes = entries[0]
-    if len(hashes) > MAX_REQ_LINES:
-        return [*faults, f"hash options exceed {MAX_REQ_LINES}"]
-    if not PINNED_PYYAML.fullmatch(spec):
-        faults.append(f"expected exact pyyaml==<version> pin, got {spec!r}")
-    if not hashes:
-        faults.append(f"{spec} carries no --hash=sha256:<64 hex>")
-    for item in hashes:
-        if not SHA256_HASH.fullmatch(item):
-            faults.append(f"invalid hash option: {item!r}")
+    markers_by_name: dict[str, set[str | None]] = {}
+    for entry in entries:  # bound: at most one entry per line, up to MAX_REQ_LINES
+        raw_spec, hash_prefix, hash_tail = entry.partition("--hash=")
+        spec = raw_spec.rstrip()
+        pin = PINNED_REQUIREMENT.fullmatch(spec)
+        if pin is None or (hash_prefix and raw_spec == spec):
+            faults.append(f"invalid exact pin or marker before hash options: {spec!r}")
+            continue
+        name, marker = pin.group("name", "marker")
+        markers = markers_by_name.setdefault(name, set())
+        if markers and (marker is None or None in markers or marker in markers):
+            faults.append(f"duplicate requirement name without distinct markers: {name}")
+        markers.add(marker)
+        if not hash_prefix:
+            faults.append(f"{spec} carries no --hash=sha256:<64 hex>")
+            continue
+        hashes = (hash_prefix + hash_tail).split(maxsplit=MAX_REQ_LINES)
+        if len(hashes) > MAX_REQ_LINES:
+            faults.append(f"hash options exceed {MAX_REQ_LINES}")
+            continue
+        for item in hashes:  # bound: MAX_REQ_LINES hash options per entry
+            if not SHA256_HASH.fullmatch(item):
+                faults.append(f"invalid hash option: {item!r}")
+    if "pyyaml" not in markers_by_name:
+        faults.append("expected a pyyaml requirement")
     return faults
 
 
@@ -603,14 +630,31 @@ class PinOracleTest(unittest.TestCase):
             self.assertEqual(_missing_yaml_outcome(lambda: yaml_uses("on: push\n")), MISSING_YAML)
 
     def test_requirements_test_pins_pyyaml_with_sha256_hashes(self) -> None:
-        """`requirements-test.txt` holds one exact `pyyaml==<version>` pin with `sha256` hashes."""
+        """Apply the pin, marker, duplicate and SHA-256 rules to the live lock and valid fixtures.
+
+        The fixtures cover a sole `pyyaml` pin, two hashed packages, and a package repeated with distinct markers.
+        """
+        hash_option = f"--hash=sha256:{'a' * 64}"
+        pyyaml_pin = f"pyyaml==6.0.4 {hash_option}\n"
         self.assertTrue(REQUIREMENTS_TEST.is_file(), "requirements-test.txt is missing")
         self.assertEqual(requirement_faults(REQUIREMENTS_TEST.read_text(encoding="utf-8")), [])
-        self.assertEqual(requirement_faults(f"pyyaml==6.0.4 --hash=sha256:{'a' * 64}\n"), [])
+        self.assertEqual(requirement_faults(pyyaml_pin), [])
+        self.assertEqual(requirement_faults(f"{pyyaml_pin}requests==2.32.0 {hash_option}\n"), [])
+        marked_pins = (
+            f"requests==2.32.0; python_version < '3.11' {hash_option}\n"
+            f"requests==2.32.1; python_version >= '3.11' and python_full_version != '3.11.0' {hash_option}\n"
+        )
+        self.assertEqual(requirement_faults(pyyaml_pin + marked_pins), [])
 
     def test_requirement_faults_refuses_unhashed_or_unpinned_inputs(self) -> None:
-        """`requirement_faults` refuses missing hashes, `>=` ranges, extra packages, and bad continuations."""
+        """Reject missing `pyyaml`, invalid pins, hashes, options, markers and continuations.
+
+        Repeated names fail when an occurrence lacks a marker or two occurrences share marker text.
+        """
         digest = "0" * 64
+        pyyaml_pin = f"pyyaml==6.0.4 --hash=sha256:{digest}\n"
+        requests_pin = f"requests==2.32.0 --hash=sha256:{digest}\n"
+        marked_pin = f"requests==2.32.0 ; python_version == '3.11' --hash=sha256:{digest}\n"
         bad_inputs = (
             "",
             "# comment only\n",
@@ -620,8 +664,19 @@ class PinOracleTest(unittest.TestCase):
             f"pyyaml~=6.0 --hash=sha256:{digest}\n",
             f"pyyaml==6.* --hash=sha256:{digest}\n",
             f"pyyaml===6.0.4 --hash=sha256:{digest}\n",
-            f"requests==2.32.0 --hash=sha256:{digest}\n",
-            f"pyyaml==6.0.4 --hash=sha256:{digest}\nrequests==2.32.0 --hash=sha256:{digest}\n",
+            requests_pin,
+            pyyaml_pin + "requests==2.32.0\n",
+            pyyaml_pin + f"Requests==2.32.0 --hash=sha256:{digest}\n",
+            pyyaml_pin + f"some_package==2.32.0 --hash=sha256:{digest}\n",
+            pyyaml_pin + requests_pin + requests_pin,
+            pyyaml_pin + requests_pin + marked_pin,
+            pyyaml_pin + marked_pin + requests_pin,
+            pyyaml_pin + marked_pin + marked_pin.replace("2.32.0", "2.32.1"),
+            pyyaml_pin + f"requests==2.32.0 ; sys_platform == 'linux' --hash=sha256:{digest}\n",
+            pyyaml_pin + f"requests==2.32.0 ; python_version < '3.11' or python_version >= '3.13'"
+            f" --hash=sha256:{digest}\n",
+            pyyaml_pin + f"requests==2.32.0 ; python_version == 3.11 --hash=sha256:{digest}\n",
+            pyyaml_pin + f"requests==2.32.0 --other-option --hash=sha256:{digest}\n",
             f"--index-url https://example.invalid/simple\npyyaml==6.0.4 --hash=sha256:{digest}\n",
             f"pyyaml==6.0.4 --hash=sha256:{'0' * 63}\n",
             f"pyyaml==6.0.4 --hash=sha256:{'0' * 65}\n",
@@ -635,7 +690,7 @@ class PinOracleTest(unittest.TestCase):
             f"pyyaml==6.0.4 \\ \n    --hash=sha256:{digest}\n",
             f"pyyaml==6.0.4 --hash=sha256:{digest} \\\n",
         )
-        for bad in bad_inputs:
+        for bad in bad_inputs:  # bound: the fixed invalid-input table above
             with self.subTest(bad=bad):
                 self.assertTrue(requirement_faults(bad), f"accepted invalid requirement text: {bad!r}")
 

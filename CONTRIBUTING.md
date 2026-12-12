@@ -43,6 +43,14 @@ their updates. To change a
 dependency by hand, edit its `.in` file and rerun the lock's header command
 from the repository root, keeping any comments above the `uv` header.
 
+The GitHub ruleset shape tests use the pinned REST request schema in
+`tests/fixtures/github-rest/repository-ruleset-request.json`. To refresh it, obtain the full description at the new
+`github/rest-api-description` commit and run
+`python3 -I -B tools/github_schema/extract_ruleset_schema.py DESCRIPTION COMMIT SHA256 --size BYTES`
+from the repository root with its verified SHA-256 and byte count. Update the source pin in
+`tests/test_github_ruleset_schema.py` and review any schema changes before committing the regenerated fixture.
+The upstream description is MIT-licensed, Copyright (c) 2020 GitHub.
+
 ### Modernized NASA JPL Power-of-10 Rules
 
 1. **Simple Control Flow (HISS-01)**: Recursion is strictly banned; call graph

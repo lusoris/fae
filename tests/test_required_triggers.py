@@ -114,10 +114,16 @@ edited is a fault, named with the watched event. A pull request marked ready for
 start the check that its draft run stopped, and a base change must check the new base, so the list names those two
 types beside the three default types. Planted texts show each refusal.
 
-`required_check_source_faults` refuses missing integration IDs and values
-other than the integer 15368, the GitHub Actions app ID returned by
-`gh api apps/github-actions` on 2026-12-11. A missing ID lets any writer set
-the status. Pinning the app makes only GitHub Actions statuses count.
+`load_ruleset` limits input bytes and nesting, refuses duplicate keys and the
+tokens NaN, Infinity and -Infinity, and validates the GitHub REST request shape.
+OpenAPI 3.0 schema objects are validated with Draft 4 semantics, so `nullable`
+is not honoured: a null bypass actor_id is refused, which GitHub accepts.
+The validator leaves `format` unchecked. The schema is open, so unknown keys pass validation.
+Fae also requires conditions, ref_name, include, rules and parameters on each
+required status check rule. The target and check readers apply local count
+limits and require refs/heads/<branch> include patterns. Source checks report
+missing integration IDs and values other than the integer 15368, the GitHub
+Actions app ID, even when enforcement is disabled.
 
 One workflow starts on `pull_request_target` only: secrets.yml (TARGET_WORKFLOWS). The scanner behind its required
 check must not be supplied by the head it judges, and GitHub runs the workflow file of the default branch on
@@ -167,18 +173,24 @@ import sys
 import tempfile
 import unittest
 from collections.abc import Callable, Iterator
-from functools import partial
+from functools import lru_cache, partial
 from typing import NamedTuple
 from unittest import mock
 
+from jsonschema import Draft4Validator, ValidationError
+from referencing import Registry
+from referencing.jsonschema import DRAFT4
+
 try:
+    import test_p00_receipts
     from actionlint_gate import lint_workflows
-    from test_renovate_preset import read_config
+    from test_renovate_preset import MAX_CONFIG_BYTES, read_config
     from unique_yaml import (MAX_DEPTH, MAX_NODES, DuplicateKeyError, YamlSource, YAMLError,
                              construct_strict_yaml, load_unique_yaml, render_decoded_key, yaml)
 except ModuleNotFoundError:  # pragma: no cover
+    from tests import test_p00_receipts  # type: ignore[no-redef]
     from tests.actionlint_gate import lint_workflows  # type: ignore[no-redef]
-    from tests.test_renovate_preset import read_config  # type: ignore[no-redef]
+    from tests.test_renovate_preset import MAX_CONFIG_BYTES, read_config  # type: ignore[no-redef]
     from tests.unique_yaml import (  # type: ignore[no-redef]
         MAX_DEPTH, MAX_NODES, DuplicateKeyError, YamlSource, YAMLError, construct_strict_yaml, load_unique_yaml,
         render_decoded_key, yaml,
@@ -194,8 +206,11 @@ except ModuleNotFoundError:  # pragma: no cover
     )
 
 RULESET = ROOT / ".github" / "rulesets" / "main.json"
+RULESET_SCHEMA = ROOT / "tests" / "fixtures" / "github-rest" / "repository-ruleset-request.json"
+RULESET_SCHEMA_URI = "urn:fae:github-ruleset-request"
 # GitHub Actions app ID from `gh api apps/github-actions` on 2026-12-11.
-# Only statuses from that app satisfy checks pinned to it.
+# `integration_id`: "The optional integration ID that this status check must originate from."
+# https://docs.github.com/en/rest/repos/rules?apiVersion=2026-03-10#create-a-repository-ruleset
 GITHUB_ACTIONS_APP_ID = 15368
 SECRETS_WORKFLOW = ROOT / ".github" / "workflows" / "secrets.yml"
 STANDARDS = ROOT / ".standards.yaml"
@@ -216,7 +231,7 @@ RUNNER_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 ACTION_OWNER = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*")
 ACTION_COMPONENT = re.compile(r"[A-Za-z0-9_.-]+")
 OUTSIDE_ALLOW_LIST = "outside the required-workflow allow-list"
-# The root of a YAML path in diagnostics. The regex anchor lint reads literals only,
+# The root marker in path diagnostics. The regex anchor lint reads literals only,
 # so the dollar sign is built at runtime (tests/test_regex_anchor_lint.py, DOLLAR).
 ROOT_PATH = chr(0x24)
 MAX_MATRIX_JOBS = 256
@@ -231,6 +246,7 @@ HEAD_CONTROLLED_PR = (
 )
 TARGET_WORKFLOWS = frozenset({"secrets.yml"})
 MAX_RULES = 64
+MAX_RULESET_DEPTH = 32
 READ_DEADLINE_S = 10.0
 _TYPE_NAMES = {dict: "mapping", list: "sequence", str: "string", int: "integer",
                float: "float", bool: "boolean", type(None): "null"}
@@ -250,41 +266,124 @@ STANDARDS_PATH = ("overrides", "branch_protection", "status_contexts")
 # A declared check name: no expression, no whitespace but inner spaces.
 CHECK_NAME = re.compile(r"(?!.*\$\{\{)\S(?: *\S)*\Z")
 
+@lru_cache(maxsize=1)
+def _ruleset_validator() -> Draft4Validator:
+    """Resolve the request and its component references within one fixture."""
+    fixture = json.loads(_read_workflow_text(RULESET_SCHEMA), object_pairs_hook=test_p00_receipts.unique_object)
+    registry = Registry().with_resource(RULESET_SCHEMA_URI, DRAFT4.create_resource(fixture))
+    return Draft4Validator({"$ref": f"{RULESET_SCHEMA_URI}#/request"}, registry=registry)
+
+
+def _schema_error_order(error: ValidationError) -> tuple[int, str, bool, str]:
+    """Prefer shallower paths, then type faults over other keywords at the same path."""
+    return len(error.absolute_path), error.json_path, error.validator != "type", error.validator
+
+
+def _ruleset_schema_error(data: object) -> ValidationError | None:
+    """Select one violation, using a rule variant's error when its type enum matches."""
+    error = min(_ruleset_validator().iter_errors(data), key=_schema_error_order, default=None)
+    if error is None or error.validator != "oneOf":
+        return error
+    # Bound: the errors of the union's alternatives in the fixture.
+    rejected = {
+        child.schema_path[0] for child in error.context
+        if tuple(child.schema_path)[1:] == ("properties", "type", "enum")
+    }
+    errors = [child for child in error.context if child.schema_path[0] not in rejected]
+    if len({child.schema_path[0] for child in errors}) == 1:
+        return min(errors, key=_schema_error_order)
+    return error
+
+
+def _require_ruleset_fields(data: dict) -> None:
+    """Require the optional REST fields that fae needs to enumerate targets and checks."""
+    if "conditions" not in data:
+        raise ValueError("ruleset conditions is not an object")
+    if "ref_name" not in data["conditions"]:
+        raise ValueError("ruleset conditions.ref_name is not an object")
+    if "include" not in data["conditions"]["ref_name"]:
+        raise ValueError("ruleset conditions.ref_name.include is not a list")
+    if "rules" not in data:
+        raise ValueError("ruleset rules is not a list")
+    for position, rule in enumerate(data["rules"], start=1):  # Bound: MAX_CONFIG_BYTES of ruleset JSON.
+        if rule["type"] == "required_status_checks" and "parameters" not in rule:
+            raise ValueError(f"ruleset rules[{position}].parameters is not an object")
+
+
+def _reject_ruleset_constant(token: str) -> None:
+    """Raise ValueError naming the NaN, Infinity or -Infinity token."""
+    raise ValueError(f"ruleset contains non-JSON number {token}")
+
+
+def load_ruleset(text: str) -> dict:
+    """Enforce byte and depth limits, decode strict JSON and validate ruleset fields.
+
+    Validation omits cross-field constraints documented only in prose.
+    GitHub requires an Integration bypass actor to supply actor_id. This loader accepts its omission.
+    """
+    if len(text) > MAX_CONFIG_BYTES or len(text.encode("utf-8")) > MAX_CONFIG_BYTES:
+        raise ValueError(f"ruleset exceeds {MAX_CONFIG_BYTES} bytes")
+    depth = 0
+    in_string = False
+    escaped = False
+    for character in text:  # Bound: MAX_CONFIG_BYTES characters.
+        if in_string:
+            if escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif character == '"':
+                in_string = False
+        elif character == '"':
+            in_string = True
+        elif character in "[{":
+            depth += 1
+            if depth > MAX_RULESET_DEPTH:
+                raise ValueError(f"ruleset nesting exceeds {MAX_RULESET_DEPTH}")
+        elif character in "]}":
+            depth -= 1
+    data = json.loads(text, object_pairs_hook=test_p00_receipts.unique_object, parse_constant=_reject_ruleset_constant)
+    if (error := _ruleset_schema_error(data)) is not None:
+        raise ValueError(f"ruleset {error.json_path}: {error.validator}")
+    _require_ruleset_fields(data)
+    return data
+
 
 def ruleset_targets(data: dict) -> tuple[list[str], list[str]]:
-    """Return the branches and the required check names of a parsed ruleset."""
+    """Extract branch patterns and check names from validated data, applying the local limits."""
     includes = data["conditions"]["ref_name"]["include"]
-    rules = data["rules"]
-    if len(includes) > MAX_RULES or len(rules) > MAX_RULES:
+    if len(includes) > MAX_RULES or len(data["rules"]) > MAX_RULES:
         raise ValueError(f"ruleset holds more than {MAX_RULES} includes or rules")
     branches = []
-    for ref in includes:
+    for ref in includes:  # Bound: MAX_RULES includes.
         match = INCLUDE.fullmatch(ref)
         if match is None:
-            raise ValueError(f"ruleset include {ref!r} is not a refs/heads/<branch> pattern")
+            raise ValueError(f"ruleset include {render_decoded_key(ref)} is not a refs/heads/<branch> pattern")
         branches.append(match["branch"])
+    # Bound: MAX_RULES rules with up to MAX_RULES checks each.
     return branches, [check["context"] for check in required_checks(data)]
 
 
 def required_checks(data: dict) -> list[dict]:
-    """Collect checks in document order from at most MAX_RULES rules with MAX_RULES checks each."""
+    """Collect checks from validated data in rule and check order, with limits on both lists."""
     rules = data["rules"]
     if len(rules) > MAX_RULES:
         raise ValueError(f"ruleset holds more than {MAX_RULES} rules")
     required = []
-    for rule in rules:
-        if rule.get("type") == "required_status_checks":
-            checks = rule["parameters"]["required_status_checks"]
-            if len(checks) > MAX_RULES:
-                raise ValueError(f"ruleset requires more than {MAX_RULES} checks")
-            required.extend(checks)
+    for rule in rules:  # Bound: MAX_RULES rules.
+        if rule["type"] != "required_status_checks":
+            continue
+        checks = rule["parameters"]["required_status_checks"]
+        if len(checks) > MAX_RULES:
+            raise ValueError(f"ruleset requires more than {MAX_RULES} checks")
+        required.extend(checks)
     return required
 
 
 def required_check_source_faults(data: dict) -> list[str]:
-    """Report each missing, non-integer or foreign integration ID in document order."""
+    """Report each missing, non-integer or foreign integration ID in validated check order."""
     faults = []
-    for check in required_checks(data):
+    for check in required_checks(data):  # Bound: MAX_RULES rules with up to MAX_RULES checks each.
         context = render_decoded_key(check["context"])
         if "integration_id" not in check:
             faults.append(f"required check {context} names no integration_id, so any writer can set it")
@@ -1471,6 +1570,53 @@ def _decoded_key_repr_faults(filename: str, text: str) -> list[str]:
     raise AssertionError(f"{filename}: source AST exceeds the inspection bound")
 
 
+_RulesetPath = tuple[str | int, ...]
+_RULESET_MISSING = object()
+
+def _replace_ruleset_value(data: dict, path: _RulesetPath, value: object) -> object:
+    """Replace one value, delete its key for _RULESET_MISSING, or replace the root."""
+    if not path:
+        return value
+    parent = data
+    for part in path[:-1]:  # Bound: five parent components in the mutation tests.
+        parent = parent[part]
+    if value is _RULESET_MISSING:
+        del parent[path[-1]]
+    else:
+        parent[path[-1]] = value
+    return data
+
+
+def _ruleset_example(**overrides: object) -> dict:
+    """Supply the GitHub and fae fields shared by the synthetic rulesets."""
+    return {
+        "name": "checks",
+        "enforcement": "active",
+        "conditions": {"ref_name": {"include": ["refs/heads/main"]}},
+        "rules": [],
+        **overrides,
+    }
+
+
+def _status_check_rule(checks: list) -> dict:
+    """Build a required status checks rule with its mandatory policy flag."""
+    return {
+        "type": "required_status_checks",
+        "parameters": {"required_status_checks": checks, "strict_required_status_checks_policy": True},
+    }
+
+
+def _first_status_rule_index(data: dict) -> int:
+    """Find the first required status checks rule in the live test input."""
+    # Bound: the rules in the fixed live fixture.
+    return next(index for index, rule in enumerate(data["rules"]) if rule["type"] == "required_status_checks")
+
+
+def _schema_diagnostic(path: str, keyword: str) -> str:
+    """Render a schema diagnostic for a path relative to the document root."""
+    return f"ruleset {ROOT_PATH}{path}: {keyword}"
+
+
 class RequiredTriggerTest(unittest.TestCase):
     """Replay workflow grammar, group isolation and required trigger coverage."""
 
@@ -1523,50 +1669,400 @@ class RequiredTriggerTest(unittest.TestCase):
 
     def test_live_ruleset_binds_every_required_check_to_github_actions(self) -> None:
         """Check that the live ruleset names at least one required check and yields no source faults."""
-        data = json.loads(_read_workflow_text(RULESET))
+        data = load_ruleset(_read_workflow_text(RULESET))
         self.assertTrue(required_checks(data), "the ruleset names no required check")
         self.assertEqual(required_check_source_faults(data), [])
 
-    def test_check_source_refuses_a_missing_or_foreign_integration_id(self) -> None:
-        """Check exact faults for missing, foreign and non-integer IDs, and order for two faults."""
+    def test_load_ruleset_refuses_duplicate_integration_id(self) -> None:
+        """A second integration_id key in one check raises the duplicate-key diagnostic."""
         ruleset_text = _read_workflow_text(RULESET)
-        missing = "names no integration_id, so any writer can set it"
-        wrong_app = "not the GitHub Actions app 15368"
-        for value, rendered in (
-            (None, None),
-            (1, "1"),
-            (True, "True"),
-            ("15368", "'15368'"),
-            (15368.0, "15368.0"),
-            (None, "None"),
-            ({}, "mapping"),
-            ([], "sequence"),
-        ):
-            with self.subTest(integration_id="key removed" if rendered is None else rendered):
-                data = json.loads(ruleset_text)
-                first = required_checks(data)[0]
-                context = render_decoded_key(first["context"])
-                if rendered is None:
-                    del first["integration_id"]
-                    expected = f"required check {context} {missing}"
-                else:
-                    first["integration_id"] = value
-                    expected = f"required check {context} has integration_id {rendered}, {wrong_app}"
-                self.assertEqual(required_check_source_faults(data), [expected])
+        planted = ruleset_text.replace('"integration_id": 15368', '"integration_id": 1, "integration_id": 15368', 1)
+        with self.assertRaises(ValueError) as raised:
+            load_ruleset(planted)
+        self.assertEqual(str(raised.exception), "duplicate key: integration_id")
 
-        data = json.loads(ruleset_text)
+    def test_load_ruleset_refuses_non_json_numbers_in_used_and_ignored_fields(self) -> None:
+        """Name each invalid number token in an integration ID and in an ignored array."""
+        text = _read_workflow_text(RULESET)
+        for token in ("NaN", "Infinity", "-Infinity"):
+            prefix = json.dumps(_ruleset_example())[:-1]
+            cases = (
+                ("integration_id", text.replace('"integration_id": 15368', f'"integration_id": {token}', 1)),
+                ("ignored", prefix + ',"unused":{"nested":[' + token + ']}}'),
+            )
+            for field, planted in cases:
+                with self.subTest(token=token, field=field):
+                    with self.assertRaises(ValueError) as raised:
+                        load_ruleset(planted)
+                    self.assertEqual(str(raised.exception), f"ruleset contains non-JSON number {token}")
+            self.assertEqual(load_ruleset(json.dumps(_ruleset_example(unused=token)))["unused"], token)
+
+    def test_load_ruleset_refuses_non_object(self) -> None:
+        """Array, null and number roots raise at the document root."""
+        for text in ["[]", "null", "1"]:
+            with self.subTest(text=text):
+                with self.assertRaises(ValueError) as raised:
+                    load_ruleset(text)
+                self.assertEqual(str(raised.exception), _schema_diagnostic("", "type"))
+
+    def test_load_ruleset_refuses_duplicate_keys_before_checking_root_type(self) -> None:
+        """A duplicate key inside an array is reported before the array root."""
+        with self.assertRaises(ValueError) as raised:
+            load_ruleset('[{"x":0,"x":1}]')
+        self.assertEqual(str(raised.exception), "duplicate key: x")
+
+    def test_load_ruleset_enforces_depth_at_32(self) -> None:
+        """Count the root object and accept depth 32 but reject depth 33."""
+        for array_depth in (31, 32):
+            with self.subTest(array_depth=array_depth):
+                prefix = json.dumps(_ruleset_example())[:-1]
+                text = prefix + ',"nested":' + "[" * array_depth + "0" + "]" * array_depth + "}"
+                if array_depth == 31:
+                    self.assertIn("nested", load_ruleset(text))
+                else:
+                    with self.assertRaises(ValueError) as raised:
+                        load_ruleset(text)
+                    self.assertEqual(str(raised.exception), "ruleset nesting exceeds 32")
+
+    def test_load_ruleset_rejects_1200_nested_arrays(self) -> None:
+        """Report the depth limit for 1,200 arrays at conditions.ref_name.include."""
+        nested = "[" * 1_200 + "0" + "]" * 1_200
+        text = json.dumps(_ruleset_example()).replace('["refs/heads/main"]', nested, 1)
+        with self.assertRaises(ValueError) as raised:
+            load_ruleset(text)
+        self.assertEqual(str(raised.exception), "ruleset nesting exceeds 32")
+
+    def test_load_ruleset_ignores_brackets_in_escaped_strings(self) -> None:
+        """Ignore brackets past an escaped quote and resume counting after an escaped backslash."""
+        for array_depth, brackets in ((31, "[{"), (32, "]}")):
+            with self.subTest(array_depth=array_depth):
+                quoted = '"' + brackets * 40 + "\\"
+                nested = "[" * array_depth + "0" + "]" * array_depth
+                prefix = json.dumps(_ruleset_example(quoted=quoted))[:-1]
+                text = prefix + ',"nested":' + nested + "}"
+                if array_depth == 31:
+                    self.assertEqual(load_ruleset(text)["quoted"], quoted)
+                else:
+                    with self.assertRaises(ValueError) as raised:
+                        load_ruleset(text)
+                    self.assertEqual(str(raised.exception), "ruleset nesting exceeds 32")
+
+    def test_load_ruleset_limits_utf8_bytes(self) -> None:
+        """A text at the byte cap loads and another byte is refused."""
+        text = json.dumps(_ruleset_example(unused=""), ensure_ascii=False)
+        padding = MAX_CONFIG_BYTES - len(text.encode("utf-8"))
+        at_bound = text.replace('""', '"' + "é" * (padding // 2) + " " * (padding % 2) + '"')
+        self.assertIn("unused", load_ruleset(at_bound))
+        with self.assertRaisesRegex(ValueError, f"ruleset exceeds {MAX_CONFIG_BYTES} bytes"):
+            load_ruleset(at_bound + " ")
+
+    def test_ruleset_accepts_open_schema_fields_and_boundary_values(self) -> None:
+        """Check exact targets and sources for valid extensions, contexts and limits."""
+        text = _read_workflow_text(RULESET)
+        live = load_ruleset(text)
+        # Bound: the includes in the fixed live fixture.
+        branches = [entry.removeprefix("refs/heads/") for entry in live["conditions"]["ref_name"]["include"]]
+        rule_index = _first_status_rule_index(live)
+        checks = live["rules"][rule_index]["parameters"]["required_status_checks"]
+        checks_path = ("rules", rule_index, "parameters", "required_status_checks")
+        context_path = (*checks_path, 0, "context")
+        limit_checks = [
+            {"context": f"check-{position}", "integration_id": GITHUB_ACTIONS_APP_ID}
+            for position in range(MAX_RULES * MAX_RULES)
+        ]
+        limit_rules = [
+            _status_check_rule(limit_checks[start:start + MAX_RULES])
+            for start in range(0, len(limit_checks), MAX_RULES)
+        ]
+        cases = (
+            ("unknown key", ("unused",), {"nested": False}, branches, checks),
+            ("exclude", ("conditions", "ref_name", "exclude"), ["refs/heads/old"], branches, checks),
+            ("source conditions", ("conditions",), {"ref_name": {"include": []}}, [], checks),
+            ("tag target", ("target",), "tag", branches, checks),
+            ("push target", ("target",), "push", branches, checks),
+            ("disabled enforcement", ("enforcement",), "disabled", branches, checks),
+            ("empty bypass actors", ("bypass_actors",), [], branches, checks),
+            ("valid bypass actor", ("bypass_actors",), [{"actor_id": 1, "actor_type": "Integration"}],
+             branches, checks),
+            ("empty context", context_path, "", branches, [{**checks[0], "context": ""}, *checks[1:]]),
+            ("non-ASCII context", context_path, "検査", branches, [{**checks[0], "context": "検査"}, *checks[1:]]),
+            ("255-character context", context_path, "a" * 255, branches,
+             [{**checks[0], "context": "a" * 255}, *checks[1:]]),
+            ("maximum includes", ("conditions", "ref_name", "include"), ["refs/heads/main"] * MAX_RULES,
+             ["main"] * MAX_RULES, checks),
+            ("maximum rules and checks", ("rules",), limit_rules, branches, limit_checks),
+            ("empty checks", checks_path, [], branches, []),
+            ("empty checks before populated rule", ("rules",),
+             [_status_check_rule([]), _status_check_rule(checks)], branches, checks),
+        )
+        for label, path, value, expected_branches, expected_checks in cases:
+            with self.subTest(case=label):
+                planted = _replace_ruleset_value(json.loads(text), path, value)
+                data = load_ruleset(json.dumps(planted))
+                self.assertEqual(required_checks(data), expected_checks)
+                self.assertEqual(required_check_source_faults(data), [])
+                # Bound: at most MAX_RULES checks in each of MAX_RULES rules.
+                contexts = [check["context"] for check in expected_checks]
+                self.assertEqual(ruleset_targets(data), (expected_branches, contexts))
+
+    def test_ruleset_rejects_invalid_values_in_rest_fields(self) -> None:
+        """Refuse the former ignored fields when they violate the REST schema."""
+        cases = (
+            (("conditions", "ref_name", "exclude"), False, ".conditions.ref_name.exclude"),
+            (("conditions",), False, ".conditions"),
+            (("target",), False, ".target"),
+            (("bypass_actors",), False, ".bypass_actors"),
+            (("bypass_actors",), [{"actor_type": "DeployKey", "actor_id": None}], ".bypass_actors[0].actor_id"),
+        )
+        for path, value, diagnostic in cases:
+            with self.subTest(path=path, diagnostic=diagnostic):
+                planted = _replace_ruleset_value(_ruleset_example(), path, value)
+                with self.assertRaises(ValueError) as raised:
+                    load_ruleset(json.dumps(planted))
+                self.assertEqual(str(raised.exception), _schema_diagnostic(diagnostic, "type"))
+
+    def test_ruleset_requires_fae_fields_after_schema_validation(self) -> None:
+        """Retain the five local presence diagnostics for REST-optional fields."""
+        text = _read_workflow_text(RULESET)
+        rule_index = _first_status_rule_index(load_ruleset(text))
+        cases = (
+            (("conditions",), "ruleset conditions is not an object"),
+            (("conditions", "ref_name"), "ruleset conditions.ref_name is not an object"),
+            (("conditions", "ref_name", "include"), "ruleset conditions.ref_name.include is not a list"),
+            (("rules",), "ruleset rules is not a list"),
+            (("rules", rule_index, "parameters"), f"ruleset rules[{rule_index + 1}].parameters is not an object"),
+        )
+        for path, expected in cases:
+            with self.subTest(path=path):
+                self.assert_missing_value_refused(text, path, expected)
+
+    def test_ruleset_refuses_each_wrong_type_at_the_schema_path(self) -> None:
+        """Replace each previously walked value with all six other JSON types."""
+        text = _read_workflow_text(RULESET)
+        live = load_ruleset(text)
+        rule_index = _first_status_rule_index(live)
+        include_count = len(live["conditions"]["ref_name"]["include"])
+        rule_count = len(live["rules"])
+        check_count = len(live["rules"][rule_index]["parameters"]["required_status_checks"])
+        includes = ("conditions", "ref_name", "include")
+        checks = ("rules", rule_index, "parameters", "required_status_checks")
+        parameters_path = f".rules[{rule_index}].parameters"
+        checks_path = parameters_path + ".required_status_checks"
+        fields = (
+            ((), dict, "", "type"),
+            (("conditions",), dict, ".conditions", "type"),
+            (("conditions", "ref_name"), dict, ".conditions.ref_name", "type"),
+            (includes, list, ".conditions.ref_name.include", "type"),
+            (("rules",), list, ".rules", "type"),
+            (checks[:-1], dict, parameters_path, "type"),
+            (checks, list, checks_path, "type"),
+            *(((*includes, i), str, f".conditions.ref_name.include[{i}]", "type") for i in range(include_count)),
+            *((("rules", i), dict, f".rules[{i}]", "type") for i in range(rule_count)),
+            *((("rules", i, "type"), str, f".rules[{i}]", "oneOf") for i in range(rule_count)),
+            *(((*checks, i), dict, f"{checks_path}[{i}]", "type") for i in range(check_count)),
+            *(((*checks, i, "context"), str, f"{checks_path}[{i}].context", "type") for i in range(check_count)),
+        )
+        candidates = (None, 1, 1.5, True, "invalid", [], {})
+        for path, kind, diagnostic, keyword in fields:  # Bound: the paths in the fixed live fixture.
+            for value in candidates:  # Bound: seven JSON values, one of each kind.
+                if type(value) is kind:
+                    continue
+                with self.subTest(path=path, replacement=type(value).__name__):
+                    planted = _replace_ruleset_value(json.loads(text), path, value)
+                    with self.assertRaises(ValueError) as raised:
+                        load_ruleset(json.dumps(planted))
+                    self.assertEqual(str(raised.exception), _schema_diagnostic(diagnostic, keyword))
+
+    def assert_missing_value_refused(self, text: str, path: _RulesetPath, expected: str) -> None:
+        """Remove the value at path from the ruleset text and assert the exact load_ruleset ValueError."""
+        planted = _replace_ruleset_value(json.loads(text), path, _RULESET_MISSING)
+        with self.assertRaises(ValueError) as raised:
+            load_ruleset(json.dumps(planted))
+        self.assertEqual(str(raised.exception), expected)
+
+    def test_ruleset_refuses_missing_rest_fields(self) -> None:
+        """Refuse missing schema-required names, rule types, check fields and policy flags."""
+        text = _read_workflow_text(RULESET)
+        live = load_ruleset(text)
+        rule_index = _first_status_rule_index(live)
+        parameters = ("rules", rule_index, "parameters")
+        parameters_path = f".rules[{rule_index}].parameters"
+        checks = live["rules"][rule_index]["parameters"]["required_status_checks"]
+        # Bound: the rules and checks in the fixed live fixture.
+        for path, diagnostic, keyword in (
+            (("name",), "", "required"),
+            (("enforcement",), "", "required"),
+            *((("rules", i, "type"), f".rules[{i}]", "oneOf") for i in range(len(live["rules"]))),
+            ((*parameters, "required_status_checks"), parameters_path, "required"),
+            ((*parameters, "strict_required_status_checks_policy"), parameters_path, "required"),
+            *(((*parameters, "required_status_checks", i, "context"),
+               f"{parameters_path}.required_status_checks[{i}]", "required") for i in range(len(checks))),
+        ):
+            with self.subTest(path=path):
+                self.assert_missing_value_refused(text, path, _schema_diagnostic(diagnostic, keyword))
+
+    def test_ruleset_reports_one_violation_when_targets_and_rules_are_invalid(self) -> None:
+        """Pin the selected schema violation when multiple faults occur together."""
+        cases = (
+            (None, None, ".conditions"),
+            ({"ref_name": None}, None, ".rules"),
+            ({"ref_name": {"include": None}}, None, ".rules"),
+            ({"ref_name": {"include": [None]}}, None, ".rules"),
+            ({"ref_name": {"include": [None] * 65}}, [None], ".rules[0]"),
+            ({"ref_name": {"include": [None]}}, [None] * 65, ".rules[0]"),
+            ({"ref_name": {"include": [None]}}, [None], ".rules[0]"),
+            ({"ref_name": {"include": ["refs/tags/v1"]}}, [None], ".rules[0]"),
+        )
+        for index, (conditions, rules, diagnostic) in enumerate(cases, start=1):
+            with self.subTest(case=index):
+                with self.assertRaises(ValueError) as raised:
+                    load_ruleset(json.dumps(_ruleset_example(conditions=conditions, rules=rules)))
+                self.assertEqual(str(raised.exception), _schema_diagnostic(diagnostic, "type"))
+
+    def test_check_source_validates_check_shapes_before_integration_ids(self) -> None:
+        """Report a schema fault before a source check can report an integration ID."""
+        missing_id = _status_check_rule([{"context": "first"}])
+        missing_context = _status_check_rule([{"integration_id": 1}])
+        over_bound = _status_check_rule([None] * 65)
+        cases = (
+            ([None] * 65, ".rules[0]", "type"),
+            ([over_bound], ".rules[0].parameters.required_status_checks[0]", "type"),
+            ([missing_context, over_bound], ".rules[0].parameters.required_status_checks[0]", "required"),
+            ([missing_id, missing_context], ".rules[1].parameters.required_status_checks[0]", "required"),
+        )
+        for rules, diagnostic, keyword in cases:
+            with self.subTest(path=diagnostic, keyword=keyword):
+                with self.assertRaises(ValueError) as raised:
+                    required_check_source_faults(load_ruleset(json.dumps(_ruleset_example(rules=rules))))
+                self.assertEqual(str(raised.exception), _schema_diagnostic(diagnostic, keyword))
+
+    def test_required_checks_enforces_per_rule_bound(self) -> None:
+        """Keep 64 checks in order; refuse a schema-valid list of 65 checks."""
+        checks = [{"context": "check"}] * 64
+        data = _ruleset_example(rules=[_status_check_rule(checks)])
+        self.assertEqual(required_checks(load_ruleset(json.dumps(data))), checks)
+        checks.append({"context": "extra"})
+        with self.assertRaises(ValueError) as raised:
+            required_checks(load_ruleset(json.dumps(data)))
+        self.assertEqual(str(raised.exception), "ruleset requires more than 64 checks")
+
+    def test_required_checks_enforces_rule_bound(self) -> None:
+        """Refuse a schema-valid list of 65 rules when collecting targets or sources."""
+        data = load_ruleset(json.dumps(_ruleset_example(rules=[{"type": "creation"}] * 65)))
+        for walk, expected in (
+            (ruleset_targets, "ruleset holds more than 64 includes or rules"),
+            (required_check_source_faults, "ruleset holds more than 64 rules"),
+        ):
+            with self.subTest(walk=walk.__name__):
+                with self.assertRaises(ValueError) as raised:
+                    walk(data)
+                self.assertEqual(str(raised.exception), expected)
+
+    def test_required_checks_collects_later_rules_and_reports_their_source_faults(self) -> None:
+        """Collect both rules' checks in order and report only the second rule's missing ID."""
+        data = load_ruleset(_read_workflow_text(RULESET))
+        # Bound: the rules in the live fixture.
+        first_rule = next(rule for rule in data["rules"] if rule["type"] == "required_status_checks")
+        first_parameters = first_rule["parameters"]
+        second_checks = [{"context": "second"}]
+        second_rule = {**first_rule, "parameters": {**first_parameters, "required_status_checks": second_checks}}
+        data["rules"] = [first_rule, second_rule]
+        data = load_ruleset(json.dumps(data))
+
+        with self.subTest(walk="required_checks"):
+            self.assertEqual(required_checks(data), first_parameters["required_status_checks"] + second_checks)
+        with self.subTest(walk="required_check_source_faults"):
+            self.assertEqual(required_check_source_faults(data), [
+                "required check 'second' names no integration_id, so any writer can set it",
+            ])
+
+    def test_check_source_reports_each_invalid_integration_id(self) -> None:
+        """Check missing and invalid IDs for each live check, and pin the order of simultaneous faults."""
+        text = _read_workflow_text(RULESET)
+        data = load_ruleset(text)
         checks = required_checks(data)
-        first, second = checks[0], checks[1]
-        del first["integration_id"]
-        second["integration_id"] = 1
-        self.assertEqual(required_check_source_faults(data), [
-            f"required check {render_decoded_key(first['context'])} {missing}",
-            f"required check {render_decoded_key(second['context'])} has integration_id 1, {wrong_app}",
+        rule_index = _first_status_rule_index(data)
+        missing_fault = "names no integration_id, so any writer can set it"
+        bad_source = "not the GitHub Actions app 15368"
+        replacements = (
+            ("missing", _RULESET_MISSING, missing_fault),
+            ("null", None, None),
+            ("string", "15368", None),
+            ("float", 15368.0, None),
+            ("fraction", 1.5, None),
+            ("boolean", True, None),
+            ("list", [], None),
+            ("object", {}, None),
+            ("foreign integer", 1, f"has integration_id 1, {bad_source}"),
+        )
+        rule_path = f".rules[{rule_index}].parameters.required_status_checks"
+        cases = 0
+        for position, check in enumerate(checks):  # Bound: MAX_RULES rules with up to MAX_RULES checks each.
+            context = render_decoded_key(check["context"])
+            for name, value, fault in replacements:
+                cases += 1
+                with self.subTest(position=position + 1, replacement=name):
+                    planted = json.loads(text)
+                    target = planted["rules"][rule_index]["parameters"]["required_status_checks"][position]
+                    _replace_ruleset_value(target, ("integration_id",), value)
+                    if fault is None:
+                        with self.assertRaises(ValueError) as raised:
+                            load_ruleset(json.dumps(planted))
+                        expected = _schema_diagnostic(f"{rule_path}[{position}].integration_id", "type")
+                        self.assertEqual(str(raised.exception), expected)
+                    else:
+                        validated = load_ruleset(json.dumps(planted))
+                        self.assertEqual(required_check_source_faults(validated), [f"required check {context} {fault}"])
+        self.assertEqual(cases, 54)
+
+        del checks[0]["integration_id"]
+        checks[-1]["integration_id"] = 1
+        self.assertEqual(required_check_source_faults(load_ruleset(json.dumps(data))), [
+            "required check 'CodeQL (actions)' names no integration_id, so any writer can set it",
+            "required check 'Secret scan' has integration_id 1, not the GitHub Actions app 15368",
         ])
+
+        for check in checks:  # Bound: MAX_RULES rules with up to MAX_RULES checks each.
+            check.pop("integration_id", None)
+        self.assertEqual(required_check_source_faults(load_ruleset(json.dumps(data))), [
+            "required check 'CodeQL (actions)' names no integration_id, so any writer can set it",
+            "required check 'CodeQL (python)' names no integration_id, so any writer can set it",
+            "required check 'REUSE lint' names no integration_id, so any writer can set it",
+            "required check 'Semgrep scan' names no integration_id, so any writer can set it",
+            "required check 'Trivy scan' names no integration_id, so any writer can set it",
+            "required check 'Secret scan' names no integration_id, so any writer can set it",
+        ])
+
+    def test_check_source_faults_type_check_ids_planted_after_loading(self) -> None:
+        """Report a float or boolean integration_id equal to the app id when it bypasses the schema."""
+        text = _read_workflow_text(RULESET)
+        for value in (15368.0, True):  # Bound: two fixed replacements.
+            with self.subTest(value=value):
+                planted = load_ruleset(text)
+                checks = required_checks(planted)
+                self.assertTrue(checks)
+                for check in checks:  # Bound: required_checks caps the list at MAX_RULES rules of MAX_RULES checks.
+                    check["integration_id"] = value
+                faults = required_check_source_faults(planted)
+                self.assertEqual(len(faults), len(checks))
+                self.assertTrue(all(fault.endswith("not the GitHub Actions app 15368") for fault in faults))
+
+    def test_check_source_reports_invalid_ids_for_tag_push_and_disabled_rulesets(self) -> None:
+        """Require the Actions app on tag and push targets and under disabled enforcement."""
+        for setting in ({"target": "tag"}, {"target": "push"}, {"enforcement": "disabled"}):
+            for fields, fault in (
+                ({}, "required check 'build' names no integration_id, so any writer can set it"),
+                ({"integration_id": 1},
+                 "required check 'build' has integration_id 1, not the GitHub Actions app 15368"),
+            ):
+                with self.subTest(setting=setting, integration_id=fields.get("integration_id", "missing")):
+                    rule = _status_check_rule([{"context": "build", **fields}])
+                    data = load_ruleset(json.dumps(_ruleset_example(rules=[rule], **setting)))
+                    self.assertEqual(required_check_source_faults(data), [fault])
 
     def test_required_check_workflows_cover_branches_and_group_pull_requests(self) -> None:
         """Check required coverage and group isolation in the live repository workflows."""
-        branches, contexts = ruleset_targets(json.loads(_read_workflow_text(RULESET)))
+        branches, contexts = ruleset_targets(load_ruleset(_read_workflow_text(RULESET)))
         self.assertTrue(branches and contexts, "the ruleset names no branch or no required check")
         workflows = {}
         faults: list[str] = []
@@ -1747,7 +2243,7 @@ class RequiredTriggerTest(unittest.TestCase):
             copied = _read_workflow_text(copy)
             workflows = {path.name: _read_workflow_text(path) for path in workflow_files()}
             workflows[copy.name] = copied
-            branches, contexts = ruleset_targets(json.loads(_read_workflow_text(RULESET)))
+            branches, contexts = ruleset_targets(load_ruleset(_read_workflow_text(RULESET)))
             self.assertEqual(required_workflow_faults(workflows, branches, contexts), [])
             self._assert_codeql_rename_collision(copied, reuse)
 
@@ -2058,7 +2554,7 @@ class RequiredTriggerTest(unittest.TestCase):
 
     def test_concurrency_groups_name_pull_request_and_head(self) -> None:
         """Each required-check workflow's group is the exact template for its keys (secrets.yml adds the event)."""
-        _, contexts = ruleset_targets(json.loads(_read_workflow_text(RULESET)))
+        _, contexts = ruleset_targets(load_ruleset(_read_workflow_text(RULESET)))
         faults: list[str] = []
         held: set[str] = set()
         workflows = workflow_files()
@@ -2384,7 +2880,7 @@ class RequiredTriggerTest(unittest.TestCase):
 
     def test_secrets_workflow_starts_on_pull_request_target_only(self) -> None:
         """Real secrets.yml passes; adding pull_request or dropping pull_request_target gives the exact single fault."""
-        branches, _ = ruleset_targets(json.loads(_read_workflow_text(RULESET)))
+        branches, _ = ruleset_targets(load_ruleset(_read_workflow_text(RULESET)))
         base = _read_workflow_text(SECRETS_WORKFLOW)
         self.assertEqual(trigger_faults(base, branches, "secrets.yml"), [])
         prt_block = f"  pull_request_target:\n{TYPES}\n"
@@ -2688,16 +3184,22 @@ class RequiredTriggerTest(unittest.TestCase):
 
     def test_ruleset_bounds_and_include_shapes(self) -> None:
         """Ruleset includes other than refs/heads/<pattern>, and more includes than the bound, are errors."""
-        rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "c"}]}}]
-        ok = {"conditions": {"ref_name": {"include": ["refs/heads/main", "refs/heads/lts-*"]}}, "rules": rules}
-        self.assertEqual(ruleset_targets(ok), (["main", "lts-*"], ["c"]))
-        for include in (["~DEFAULT_BRANCH"], ["refs/tags/v1"], ["refs/heads/main"] * (MAX_RULES + 1)):
+        data = _ruleset_example(rules=[_status_check_rule([{"context": "c"}])])
+        ref_name = data["conditions"]["ref_name"]
+        ref_name["include"] = ["refs/heads/main", "refs/heads/lts-*"]
+        self.assertEqual(ruleset_targets(load_ruleset(json.dumps(data))), (["main", "lts-*"], ["c"]))
+        cases = (
+            (["~DEFAULT_BRANCH"], "ruleset include '~DEFAULT_BRANCH' is not a refs/heads/<branch> pattern"),
+            (["refs/tags/v1"], "ruleset include 'refs/tags/v1' is not a refs/heads/<branch> pattern"),
+            (["refs/heads/main"] * (MAX_RULES + 1), "ruleset holds more than 64 includes or rules"),
+            (["refs/heads/main\n"], "ruleset include 'refs/heads/main\\n' is not a refs/heads/<branch> pattern"),
+        )
+        for include, expected in cases:
             with self.subTest(include=include[:2]):
-                with self.assertRaises(ValueError):
-                    ruleset_targets({"conditions": {"ref_name": {"include": include}}, "rules": rules})
-        with self.assertRaises(ValueError) as raised:
-            ruleset_targets({"conditions": {"ref_name": {"include": ["refs/heads/main\n"]}}, "rules": rules})
-        self.assertEqual(str(raised.exception), "ruleset include 'refs/heads/main\\n' is not a refs/heads/<branch> pattern")
+                ref_name["include"] = include
+                with self.assertRaises(ValueError) as raised:
+                    ruleset_targets(load_ruleset(json.dumps(data)))
+                self.assertEqual(str(raised.exception), expected)
 
     def test_line_bound(self) -> None:
         """A workflow at the line bound is read; one line more is a fault, not a silent cut."""
@@ -2870,10 +3372,12 @@ class RenderedNameLimitTest(unittest.TestCase):
 
     def test_ruleset_include_with_trailing_newline_is_refused(self) -> None:
         """A ruleset include ending in a newline raises ValueError with the exact refusal message."""
-        rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "c"}]}}]
-        bad = {"conditions": {"ref_name": {"include": ["refs/heads/main\n"]}}, "rules": rules}
+        bad = _ruleset_example(
+            conditions={"ref_name": {"include": ["refs/heads/main\n"]}},
+            rules=[_status_check_rule([{"context": "c"}])],
+        )
         with self.assertRaises(ValueError) as caught:
-            ruleset_targets(bad)
+            ruleset_targets(load_ruleset(json.dumps(bad)))
         self.assertEqual(
             str(caught.exception),
             "ruleset include 'refs/heads/main\\n' is not a refs/heads/<branch> pattern",
@@ -3150,7 +3654,7 @@ class RenderedNameLimitTest(unittest.TestCase):
 
     def test_target_workflow_checks_stay_declared_required(self) -> None:
         """Every TARGET_WORKFLOWS file keeps its job check names in main.json and .standards.yaml."""
-        _, contexts = ruleset_targets(json.loads(_read_workflow_text(RULESET)))
+        _, contexts = ruleset_targets(load_ruleset(_read_workflow_text(RULESET)))
         declared = declared_status_contexts(_read_workflow_text(STANDARDS).splitlines())
         seen: set[str] = set()
         faults: list[str] = []

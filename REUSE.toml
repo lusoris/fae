@@ -13,3 +13,9 @@ path = ["**"]
 precedence = "closest"
 SPDX-FileCopyrightText = "2026 Lusoris"
 SPDX-License-Identifier = "EUPL-1.2"
+
+[[annotations]]
+path = ["tests/fixtures/github-rest/repository-ruleset-request.json"]
+precedence = "closest"
+SPDX-FileCopyrightText = "2020 GitHub"
+SPDX-License-Identifier = "MIT"

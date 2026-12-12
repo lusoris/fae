@@ -1,6 +1,10 @@
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
 #
-# Source of requirements-test.txt. Regenerate from the repository root and keep the two leading comments of requirements-test.txt above the uv header:
-# uv pip compile --generate-hashes --universal --python-version=3.10 --exclude-newer=P3D --output-file=requirements-test.txt requirements-test.in
+# Regenerate requirements-test.txt from the repository root, then restore its three leading comment lines above
+# the uv header (Renovate's pip-compile manager reads the command from that header):
+# uv pip compile --generate-hashes --universal --python-version=3.10 --exclude-newer=P3D \
+#   --output-file=requirements-test.txt requirements-test.in
+jsonschema==4.26.0
+# jsonschema validates .github/rulesets/main.json against the vendored GitHub REST ruleset schema.
 pyyaml==6.0.4
