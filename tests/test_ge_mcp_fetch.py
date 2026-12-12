@@ -184,11 +184,15 @@ DIAGNOSTIC_VALUES = {
         "proton_path": ("PROTON_NOT_FOUND", "ignored"),
         "query_budget": ("preparation_wait",),
         "require_systemd": ("LAUNCHER", "rc", "MIN_SYSTEMD"),  # Fixed launcher name, exit status, minimum version.
+        "scene_folder": ("rel", "pinlib.error_kind(exc)"),  # A SCENE_DIR prefix and the checked OS failure.
+        "scene_stem": ("stem",),  # Matched SCENE_STEM: 1 to 64 ASCII letters, digits, _ and -.
         "stop_unit": ("rc", "UNIT"),
         "systemctl": ("fetch.command_label(argv)",),  # Fixed program/subcommand labels.
         "unit_argv": ("key",),  # Literal host-path field name.
         "unit_state": ("rc",),
         "wait_armed": ("ARMED", "wait_s", "UNIT", "LOG_NAME"),
+        # SCENE_STEM-checked name plus .i3d; MOVED_FOLDER and MOVED_AFTER_LINK are fixed texts, no input.
+        "write_new": ("name", "pinlib.error_kind(exc)", "MOVED_FOLDER", "MOVED_AFTER_LINK"),
     },
     "launch.py": {
         "SnapshotFinder.__init__": ("rel",),  # Validated pin key.
@@ -263,7 +267,7 @@ DIAGNOSTIC_CLASSES = {
     "LaunchError", "LockBusy", "ProbeError", "ToolFailure",
 }
 DIAGNOSTIC_CONSTANTS = {
-    "editor.py": {"PROTON_NOT_FOUND"},
+    "editor.py": {"PROTON_NOT_FOUND", "MOVED_FOLDER", "MOVED_AFTER_LINK"},
     "launch.py": {"TOOL_BUSY", "VENV_REQUIRED"},
     "probe.py": {"NONFINITE_ERR"},
 }
