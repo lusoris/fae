@@ -341,6 +341,7 @@ class ShebangFixturePlatformTests(unittest.TestCase):
                 self.assert_reported(self.alias_source() + body)
 
     def test_outermost_decorator_controls_guard(self) -> None:
+        """A skip guard below another decorator is reported; the same guard as the outermost decorator passes."""
         for definition in (self.fixture(), "class Suite:\n" + self.fixture_in_class()):
             name = "Suite.test_script" if definition.startswith("class") else "test_script"
             direct = f"@{self.skip_call}\n"
@@ -349,6 +350,7 @@ class ShebangFixturePlatformTests(unittest.TestCase):
                 self.assert_reported(self.imports + "import inspect\n" + direct + "@inspect.unwrap\n" + definition)
 
     def test_subclass_skip_flag_disables_all_guards(self) -> None:
+        """A subclass assigning __unittest_skip__ disables the base class guard, so its test is reported."""
         method = self.fixture_in_class()
         source = (
             self.imports + f"@{self.skip_call}\nclass Suite(unittest.TestCase):\n{method}"
@@ -357,6 +359,7 @@ class ShebangFixturePlatformTests(unittest.TestCase):
         self.assert_reported(source, "Suite.test_script")
 
     def test_skip_marker_attribute_and_string_disable_all_guards(self) -> None:
+        """A setattr, attribute load or del naming either unittest skip marker disables every guard in the module."""
         guarded = self.imports + f"@{self.skip_call}\n" + self.fixture()
         for marker in ("__unittest_skip__", "__unittest_skip_why__"):
             for use in (f"setattr(test_script, {marker!r}, False)", f"other.{marker}", f"del {marker}"):
@@ -364,24 +367,29 @@ class ShebangFixturePlatformTests(unittest.TestCase):
                     self.assert_reported(guarded + use + "\n", "test_script")
 
     def test_framework_load_as_alias_disables_all_guards(self) -> None:
+        """Binding the test framework module to another name disables both the aliased and the direct guard."""
         aliased_call = self.skip_call.replace("unittest.", "ut.")
         source = self.imports + "ut = unittest\n" + f"@{aliased_call}\n" + self.fixture("test_alias")
         source += f"@{self.skip_call}\n" + self.fixture("test_direct")
         self.assert_reported(source, "test_alias", "test_direct")
 
     def test_framework_skip_function_cannot_be_replaced(self) -> None:
+        """Assigning a lambda to unittest.skipUnless disables the guard that calls it."""
         source = self.imports + "unittest.skipUnless = lambda *a: (lambda f: f)\n"
         self.assert_reported(source + f"@{self.skip_call}\n" + self.fixture(), "test_script")
 
     def test_local_import_disables_all_guards(self) -> None:
+        """An import of os inside a helper function disables the module's guards."""
         source = self.imports + "def helper():\n    import os\n" + f"@{self.skip_call}\n" + self.fixture()
         self.assert_reported(source, "test_script")
 
     def test_identity_operator_is_not_a_platform_comparison(self) -> None:
+        """A guard comparing os.name with `is` instead of `==` does not count, so its test is reported."""
         call = self.skip_call.replace("==", "is")
         self.assert_reported(self.imports + f"@{call}\n" + self.fixture(), "test_script")
 
     def test_factory_test_class_is_scanned(self) -> None:
+        """Test classes built inside a factory function, and classes nested in them, are scanned and reported."""
         nested_class = "class Nested:\n" + self.fixture_in_class()
         factory = (
             "def make_suite():\n    class Suite(unittest.TestCase):\n"
@@ -394,6 +402,7 @@ class ShebangFixturePlatformTests(unittest.TestCase):
         )
 
     def test_any_lexically_enclosing_class_can_guard_the_test(self) -> None:
+        """A guard on the outer or the inner of two nested classes inside a function covers the test."""
         nested_class = "class Inner:\n" + self.fixture_in_class()
         guard = f"@{self.skip_call}\n"
         for outer, inner in ((guard, ""), ("", guard)):
@@ -403,6 +412,7 @@ class ShebangFixturePlatformTests(unittest.TestCase):
                 self.assert_reported(source)
 
     def test_inherited_guard_does_not_count(self) -> None:
+        """A guard on a base class does not cover a test defined in an unguarded subclass."""
         source = self.imports + f"@{self.skip_call}\nclass Base:\n    pass\n"
         self.assert_reported(source + "class Child(Base):\n" + self.fixture_in_class(), "Child.test_script")
 
@@ -495,11 +505,13 @@ class ShebangFixturePlatformTests(unittest.TestCase):
                 self.assert_reported(self.alias_source() + rebind + named + direct, "test_named", "test_direct")
 
     def test_named_guard_in_inner_decorator_position_disables_all_guards(self) -> None:
+        """A named guard used below another decorator disables every guard, the direct one included."""
         named = "@other\n@posix\n" + self.fixture("test_named")
         direct = f"@{self.skip_call}\n" + self.fixture("test_direct")
         self.assert_reported(self.alias_source() + named + direct, "test_named", "test_direct")
 
     def test_unused_assignment_name_is_outside_the_binding_check(self) -> None:
+        """Reassigning the guard name after its one binding, without using it, leaves the direct guard valid."""
         self.assert_reported(self.alias_source() + "posix = other\n" + f"@{self.skip_call}\n" + self.fixture())
 
     def test_framework_and_platform_bindings_are_checked_module_wide(self) -> None:
@@ -528,6 +540,7 @@ class ShebangFixturePlatformTests(unittest.TestCase):
         self.assert_reported(aliased + self.fixture(), "test_script")
 
     def test_type_parameter_names_are_guarded(self) -> None:
+        """A type parameter named os, *os or **os rebinds a protected name and disables the module's guards."""
         if not hasattr(ast, "TypeVar"):
             self.skipTest("Type parameters require Python 3.12")
         for parameter in ("os", "*os", "**os"):
@@ -536,6 +549,7 @@ class ShebangFixturePlatformTests(unittest.TestCase):
                 self.assert_reported(source + f"@{self.skip_call}\n" + self.fixture(), "test_script")
 
     def test_out_of_model_rebinding_and_other_constants(self) -> None:
+        """Out-of-model rebinding, a star import and protected names in constants leave the guard valid."""
         source = (
             self.imports + "import sys, importlib\nfrom other import *\n"
             "sys.modules['os'] = other\n"
