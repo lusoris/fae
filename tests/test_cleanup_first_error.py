@@ -133,6 +133,7 @@ class Site(NamedTuple):
 
 
 def callee_name(node: ast.expr) -> str | None:
+    """Return the called name of a plain name or attribute callee, else None."""
     if isinstance(node, ast.Name):
         return node.id
     if isinstance(node, ast.Attribute):
@@ -141,6 +142,7 @@ def callee_name(node: ast.expr) -> str | None:
 
 
 def attribute_root(node: ast.expr) -> ast.expr:
+    """Return the expression at the root of a dotted attribute chain."""
     for _ in ast.walk(node):  # At most the number of nodes in the expression.
         if not isinstance(node, ast.Attribute):
             break
@@ -149,6 +151,7 @@ def attribute_root(node: ast.expr) -> ast.expr:
 
 
 def bound_names(node: ast.AST) -> Iterable[str]:
+    """Return the names one node binds or declares: stores, deletes, definitions, captures, imports."""
     if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
         return (node.id,)
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, *TYPE_PARAMETER_NODES)):
@@ -167,6 +170,7 @@ def bound_names(node: ast.AST) -> Iterable[str]:
 
 
 def import_bindings(node: ast.Import | ast.ImportFrom) -> Iterable[str]:
+    """Yield the names an import binds; a plain guard-module import binds none, an aliased one adds it."""
     for alias in node.names:
         if isinstance(node, ast.Import) and alias.asname is None and alias.name in GUARD_MODULES:
             continue
@@ -177,6 +181,7 @@ def import_bindings(node: ast.Import | ast.ImportFrom) -> Iterable[str]:
 
 
 def builtin_call_name(call: ast.Call) -> str | None:
+    """Return the name of a call to a bare name or a builtins attribute, else None."""
     func = call.func
     if isinstance(func, ast.Name):
         return func.id
@@ -186,6 +191,7 @@ def builtin_call_name(call: ast.Call) -> str | None:
 
 
 def disrupts_bindings(node: ast.AST) -> bool:
+    """Report whether a node names __builtins__ or rebinds through qualifiers, namespace dicts or setattr."""
     if isinstance(node, ast.Name):
         return node.id == BUILTINS_NAME
     if isinstance(node, ast.alias):
@@ -211,11 +217,13 @@ def disrupts_bindings(node: ast.AST) -> bool:
 
 
 def module_allows_guards(nodes: list[ast.AST], used: set[str]) -> bool:
+    """Report whether no node disrupts bindings or rebinds a guard module, used name, star or __builtins__."""
     forbidden = GUARD_MODULES | used | {"*", BUILTINS_NAME}
     return all(not disrupts_bindings(node) and forbidden.isdisjoint(bound_names(node)) for node in nodes)
 
 
 def exception_class(node: ast.expr) -> type[BaseException] | None:
+    """Resolve a builtin exception name or subprocess.TimeoutExpired to its class, else None."""
     if isinstance(node, ast.Name):
         candidate = getattr(builtins, node.id, None)
         if isinstance(candidate, type) and issubclass(candidate, BaseException):
@@ -227,6 +235,7 @@ def exception_class(node: ast.expr) -> type[BaseException] | None:
 
 
 def suppress_types(node: ast.With) -> list[ast.expr]:
+    """Return the arguments of a lone contextlib suppress item without a target, else an empty list."""
     if len(node.items) != 1:
         return []
     item = node.items[0]
@@ -239,6 +248,7 @@ def suppress_types(node: ast.With) -> list[ast.expr]:
 
 
 def capture_name_conflicts(node: ast.Try, handler: str, target: str, parents: dict[ast.AST, ast.AST]) -> bool:
+    """Report whether capture names repeat each other or an enclosing handler name in the same scope."""
     if handler == target:
         return True
     for child, parent in ancestors(node, parents):  # At most len(parents) pairs.
@@ -250,6 +260,7 @@ def capture_name_conflicts(node: ast.Try, handler: str, target: str, parents: di
 
 
 def capture_types(node: ast.Try, parents: dict[ast.AST, ast.AST]) -> list[ast.expr]:
+    """Return the types of a try whose only handler saves the exception to a fresh name, else empty."""
     if len(node.handlers) != 1 or node.orelse or node.finalbody:
         return []
     handler = node.handlers[0]
@@ -265,6 +276,7 @@ def capture_types(node: ast.Try, parents: dict[ast.AST, ast.AST]) -> list[ast.ex
 
 
 def guard_types(call: ast.Call, parents: dict[ast.AST, ast.AST]) -> list[ast.expr]:
+    """Return the exception types of a suppress or capture guard around this call statement alone."""
     statement = parents.get(call)
     if not isinstance(statement, ast.Expr) or statement.value is not call:
         return []
@@ -275,6 +287,7 @@ def guard_types(call: ast.Call, parents: dict[ast.AST, ast.AST]) -> list[ast.exp
 
 
 def guard_covers(call: ast.Call, name: str, types: list[ast.expr]) -> bool:
+    """Report whether all guard types resolve, arguments are plain, and the types cover each modelled error."""
     resolved = [kind for node in types if (kind := exception_class(node)) is not None]
     if not resolved or len(resolved) != len(types):
         return False
@@ -317,6 +330,7 @@ def ancestors(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> Iterator[tuple[
 
 
 def raising_handlers(nodes: list[ast.AST], parents: dict[ast.AST, ast.AST]) -> set[ast.ExceptHandler]:
+    """Return the except handlers whose own scope contains a raise statement."""
     raising: set[ast.ExceptHandler] = set()
     for node in nodes:
         if not isinstance(node, ast.Raise):
@@ -331,6 +345,7 @@ def raising_handlers(nodes: list[ast.AST], parents: dict[ast.AST, ast.AST]) -> s
 
 def call_site(call: ast.Call, name: str, parents: dict[ast.AST, ast.AST],
               raising: set[ast.ExceptHandler], types: list[ast.expr]) -> Site | None:
+    """Return the site of a call in a finally block or a raising handler, else None."""
     for child, parent in ancestors(call, parents):  # At most len(parents) pairs.
         if ((isinstance(parent, TRY_NODES) and child in parent.finalbody)
                 or (isinstance(parent, ast.ExceptHandler) and child in parent.body and parent in raising)):
@@ -359,6 +374,7 @@ def scan(source: str, path: str) -> list[Site]:
 
 
 def exception_problem(entry: ExceptionEntry, today: date) -> str | None:
+    """Return why an exception entry has invalid metadata or has expired, else None."""
     days = entry.interval_days if entry.category == "A" else MEL_DAYS.get(entry.category)
     if entry.rule != RULE or not entry.reason.strip() or days is None or days < 1:
         return "invalid exception metadata"
@@ -413,10 +429,12 @@ def tracked_sources(root: Path) -> Iterator[tuple[str, str]]:
 
 class CleanupFirstErrorTests(unittest.TestCase):
     def assert_sites(self, source: str, expected: Iterable[tuple[int, str]]) -> None:
+        """Assert the unprotected cleanup sites the scanner reports for a planted source."""
         sites = scan(dedent(source).lstrip("\n"), "<planted>")
         self.assertCountEqual([(site.line, site.callee) for site in sites if not site.protected], expected)
 
     def test_finally_cleanup(self) -> None:
+        """Report a descriptor close in a finally block."""
         self.assert_sites("""
             try:
                 write()
@@ -425,6 +443,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
             """, {(4, "close")})
 
     def test_try_star_finally_cleanup(self) -> None:
+        """Report a cleanup call in the finally block of a try with except*."""
         self.assert_sites("""
             try:
                 work()
@@ -435,6 +454,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
             """, {(6, "close")})
 
     def test_finally_cleanup_inside_method(self) -> None:
+        """Report a cleanup call in a finally block inside a method."""
         self.assert_sites("""
             class Owner:
                 def stop(self):
@@ -445,6 +465,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
             """, {(6, "kill")})
 
     def test_cleanup_followed_by_bare_raise(self) -> None:
+        """Report a cleanup call that precedes a bare raise in a handler."""
         self.assert_sites("""
             try:
                 write()
@@ -454,6 +475,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
             """, {(4, "close")})
 
     def test_handler_raise_inside_if(self) -> None:
+        """Report a cleanup call in a handler that raises only under a condition."""
         self.assert_sites("""
             try:
                 write()
@@ -464,6 +486,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
             """, {(4, "close")})
 
     def test_cleanup_in_non_raising_handler(self) -> None:
+        """Leave handler cleanup unreported when the only raise is in a nested function."""
         self.assert_sites("""
             try:
                 write()
@@ -474,6 +497,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
             """, set())
 
     def test_cleanup_under_explicit_suppress(self) -> None:
+        """Leave cleanup under an OSError suppress unreported in finally, handler and method."""
         self.assert_sites("""
             try:
                 write()
@@ -496,6 +520,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
             """, set())
 
     def test_unrelated_context_manager_and_empty_suppress(self) -> None:
+        """Report cleanup under an unrelated manager, an empty suppress and a string argument."""
         self.assert_sites("""
             try:
                 write()
@@ -509,6 +534,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
             """, {(5, "close"), (7, "close"), (9, "close")})
 
     def test_suppress_requires_a_superclass_of_all_modelled_errors(self) -> None:
+        """Protect cleanup only when resolved suppressed types cover every error modelled for the call."""
         self.assert_sites("""
             class CleanupFault(builtins.OSError):
                 pass
@@ -530,6 +556,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
             """, {(9, "close"), (11, "close"), (13, "wait")})
 
     def test_suppress_does_not_confuse_a_local_class_with_its_builtin_namesake(self) -> None:
+        """Report cleanup under a local OSError class and under the qualified builtins name."""
         self.assert_sites("""
             class OSError(builtins.OSError):
                 pass
@@ -543,6 +570,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
             """, {(7, "close"), (9, "close")})
 
     def test_nested_suppress_calls_cannot_combine_coverage(self) -> None:
+        """Report wait under nested suppress calls that cover its errors only together, or one type alone."""
         self.assert_sites("""
             try:
                 work()
@@ -557,6 +585,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
             """, {(8, "wait"), (10, "wait")})
 
     def test_explicit_unlock_in_finally_is_cleanup(self) -> None:
+        """Report an explicit unlock call in a finally block."""
         self.assert_sites("""
             try:
                 work()
@@ -565,6 +594,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
             """, {(4, "_unlock")})
 
     def test_suppress_models_missing_meta_path_finder_as_value_error(self) -> None:
+        """Protect a meta_path finder removal under ValueError and report it under OSError."""
         self.assert_sites("""
             try:
                 work()
@@ -576,14 +606,17 @@ class CleanupFirstErrorTests(unittest.TestCase):
             """, {(7, "remove")})
 
     def test_generic_remove_guard_requires_key_error(self) -> None:
+        """Leave a generic remove unprotected when its guard omits KeyError."""
         self.assert_guard("with contextlib.suppress(OSError, ValueError):\n    mapping.remove(key)",
                           protected=False, prefix="import contextlib\n")
 
     def assert_finally_sites(self, body: str, expected: Iterable[tuple[int, str]]) -> None:
+        """Assert the sites reported when the planted body is the finally block of a try."""
         source = "try:\n    write()\nfinally:\n" + indent(dedent(body).strip(), "    ")
         self.assert_sites(source, expected)
 
     def test_nested_try_catches_cleanup_error(self) -> None:
+        """Protect a cleanup call whose nested try saves the OSError."""
         self.assert_finally_sites("""
             try:
                 os.close(fd)
@@ -592,6 +625,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
             """, set())
 
     def test_nested_try_must_handle_cleanup_error(self) -> None:
+        """Report cleanup whose nested try catches only ValueError or turns the OSError into another raise."""
         self.assert_finally_sites("""
             try:
                 os.close(fd)
@@ -604,6 +638,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
             """, {(5, "close"), (9, "close")})
 
     def test_outer_except_cannot_protect_finally_cleanup(self) -> None:
+        """Report finally cleanup whatever handler an outer try adds."""
         for handler in (
             "except OSError:\n    pass",
             "except ValueError:\n    pass",
@@ -618,6 +653,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
                 self.assert_sites(source + handler, {(6, "close")})
 
     def test_outer_suppress_cannot_protect_finally_cleanup(self) -> None:
+        """Report finally cleanup inside an outer suppress block."""
         self.assert_sites("""
             with contextlib.suppress(OSError):
                 try:
@@ -627,6 +663,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
             """, {(5, "close")})
 
     def test_outer_except_cannot_protect_cleanup_in_reraising_handler(self) -> None:
+        """Report cleanup in a re-raising handler even when an outer try catches OSError."""
         self.assert_sites("""
             try:
                 try:
@@ -639,6 +676,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
             """, {(5, "close")})
 
     def test_innermost_risky_boundary_wins(self) -> None:
+        """Report cleanup in an inner finally even when an outer suppress encloses it."""
         self.assert_sites("""
             try:
                 work()
@@ -651,6 +689,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
             """, {(8, "close")})
 
     def test_rebound_builtin_exception_name_does_not_protect_cleanup(self) -> None:
+        """Report guarded cleanup once the module rebinds OSError in any binding form."""
         for binding in (
             "OSError = PermissionError",
             "import custom as OSError",
@@ -678,6 +717,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
                 self.assert_sites(source + binding, {(5, "close")})
 
     def test_rebound_qualified_names_do_not_protect_cleanup(self) -> None:
+        """Report cleanup whose guards use builtins, contextlib or subprocess after those names are rebound."""
         self.assert_sites("""
             import builtins
             import contextlib
@@ -701,6 +741,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
             """, {(11, "close"), (13, "close"), (17, "wait")})
 
     def test_class_shadow_in_another_scope_blocks_builtin_handler_resolution(self) -> None:
+        """Report cleanup whose handlers name OSError when a class shadows that name in another scope."""
         self.assert_sites("""
             def other_scope():
                 class OSError(PermissionError):
@@ -717,6 +758,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
             """, {(8, "close")})
 
     def test_unresolved_handler_blocks_later_matching_handler(self) -> None:
+        """Report cleanup when an unresolved handler type precedes a matching handler."""
         self.assert_sites("""
             E = OSError
             try:
@@ -731,6 +773,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
             """, {(6, "close")})
 
     def test_invalid_handler_tuple_does_not_protect_cleanup(self) -> None:
+        """Report cleanup whose first handler tuple holds an entry that is not an exception class."""
         self.assert_sites("""
             try:
                 work()
@@ -744,6 +787,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
             """, {(5, "close")})
 
     def test_suppress_refuses_tuple_arguments(self) -> None:
+        """Report cleanup under suppress calls given a tuple of types."""
         self.assert_sites("""
             try:
                 work()
@@ -757,6 +801,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
             """, {(5, "close"), (7, "remove"), (9, "close")})
 
     def test_raise_caught_inside_handler_still_makes_it_raising(self) -> None:
+        """Treat a handler as raising even when its raise is caught inside it."""
         self.assert_sites("""
             try:
                 work()
@@ -769,6 +814,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
             """, {(4, "close")})
 
     def test_raise_escaping_nested_try_makes_handler_raising(self) -> None:
+        """Treat a handler as raising when its nested try misses or re-raises the error."""
         for handler in ("except ValueError:\n        pass", "except OSError:\n        raise"):
             with self.subTest(handler=handler):
                 source = (
@@ -778,6 +824,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
                 self.assert_sites(source + "    " + handler, {(4, "close")})
 
     def test_definition_expressions_are_scanned_in_finally(self) -> None:
+        """Report cleanup in decorators, defaults and annotations in a finally block, not in bodies."""
         self.assert_sites("""
             try:
                 work()
@@ -793,6 +840,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
                   (7, "close"), (8, "close"), (10, "close"), (10, "close")])
 
     def test_definition_expressions_are_scanned_in_reraising_handler(self) -> None:
+        """Report cleanup in decorators, defaults and annotations inside a re-raising handler."""
         self.assert_sites("""
             try:
                 work()
@@ -804,6 +852,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
             """, [(4, "close"), (5, "close"), (5, "close")])
 
     def test_handlers_do_not_protect_their_own_finally(self) -> None:
+        """Report finally cleanup even when the same try catches OSError."""
         self.assert_sites("""
             try:
                 work()
@@ -814,6 +863,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
             """, {(6, "close")})
 
     def test_implicit_exits_and_handler_helpers_are_outside_scan(self) -> None:
+        """Report only the explicit close; context exits and helpers called from a handler are not scanned."""
         self.assert_sites("""
             def cleanup():
                 handle.close()
@@ -834,6 +884,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
             """, {(16, "close")})
 
     def test_except_star_does_not_establish_cleanup_protection(self) -> None:
+        """Report wait guarded by except* handlers and protect it under a saving except."""
         self.assert_sites("""
             try:
                 work()
@@ -853,6 +904,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
             """, {(5, "wait"), (9, "wait")})
 
     def test_function_and_lambda_in_finally_are_separate(self) -> None:
+        """Leave cleanup in a function or lambda body defined in a finally block unreported."""
         self.assert_sites("""
             try:
                 write()
@@ -863,6 +915,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
             """, set())
 
     def test_exception_follows_source_line_after_three_line_insertion(self) -> None:
+        """Match an exception entry by its source text after three lines are inserted above the site."""
         path = "shifted.py"
         entry = ExceptionEntry(path, "os.close(fd)", RULE, "planted exception", "D", ENTRY_DATE)
         source = "try:\n    work()\nfinally:\n    os.close(fd)\n"
@@ -871,6 +924,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
                 self.assertEqual(cleanup_findings([(path, prefix + source)], (entry,), ENTRY_DATE), [])
 
     def test_missing_exception_line_is_stale(self) -> None:
+        """Report an exception entry as stale when its cleanup site is gone."""
         path = "missing.py"
         entry = ExceptionEntry(path, "os.close(fd)", RULE, "planted exception", "D", ENTRY_DATE)
         source = "try:\n    work()\nfinally:\n    log()\n"
@@ -879,6 +933,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
         ])
 
     def test_matching_unexpired_exception_requires_reason(self) -> None:
+        """Report an exception entry with a blank reason as invalid metadata."""
         path = "blank-reason.py"
         entry = ExceptionEntry(path, "os.close(fd)", RULE, "", "D", ENTRY_DATE)
         source = "try:\n    work()\nfinally:\n    os.close(fd)\n"
@@ -887,6 +942,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
         ])
 
     def test_exception_occurrences_follow_file_order(self) -> None:
+        """Number repeated cleanup sites in file order so each entry waives its own occurrence."""
         path = "duplicate.py"
         first = ExceptionEntry(path, "os.close(fd)", RULE, "planted exception", "D", ENTRY_DATE)
         second = first._replace(occurrence=2)
@@ -910,6 +966,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
                 self.assertEqual(cleanup_findings([(path, source)], entries, ENTRY_DATE), expected)
 
     def test_duplicate_exception_entries_are_invalid(self) -> None:
+        """Report two entries for the same site and occurrence as a duplicate exception."""
         path = "duplicate.py"
         entry = ExceptionEntry(path, "os.close(fd)", RULE, "planted exception", "D", ENTRY_DATE)
         duplicate = entry._replace(reason="different reason for the same site")
@@ -919,6 +976,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
         ])
 
     def test_exception_for_protected_occurrence_is_invalid(self) -> None:
+        """Report an entry that waives a protected occurrence of the cleanup text."""
         path = "protected.py"
         entry = ExceptionEntry(path, "os.close(fd)", RULE, "planted exception", "D", ENTRY_DATE)
         source = dedent("""\
@@ -937,12 +995,14 @@ class CleanupFirstErrorTests(unittest.TestCase):
         self.assertEqual(cleanup_findings([(path, source)], (entry._replace(occurrence=2),), ENTRY_DATE), [])
 
     def assert_guard(self, body: str, *, protected: bool, prefix: str = "", suffix: str = "") -> None:
+        """Assert that a planted body in a finally block yields one site with the given protection."""
         source = prefix + "try:\n    work()\nfinally:\n" + indent(dedent(body).strip(), "    ") + "\n" + suffix
         sites = scan(source, "<planted>")
         self.assertEqual(len(sites), 1, sites)
         self.assertEqual(sites[0].protected, protected, sites)
 
     def test_fixed_guard_spellings(self) -> None:
+        """Protect cleanup under each accepted suppress and capture guard spelling."""
         for guard in (
             "with contextlib.suppress(OSError):\n    f.close()",
             "with contextlib.suppress(ValueError, OSError):\n    f.close(handles.active, flush=False)",
@@ -955,6 +1015,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
                 self.assert_guard(guard, protected=True, prefix=imports)
 
     def test_earlier_handler_can_intercept_a_subtype(self) -> None:
+        """Leave cleanup unprotected when an earlier handler re-raises an OSError subtype."""
         handler = "try:\n    f.close()\nexcept {}:\n    raise\nexcept OSError:\n    pass"
         for name, prefix, suffix in (
             ("PermissionError", "", ""),
@@ -965,15 +1026,18 @@ class CleanupFirstErrorTests(unittest.TestCase):
                 self.assert_guard(handler.format(name), protected=False, prefix=prefix, suffix=suffix)
 
     def test_suppress_rejects_decorated_exception_binding(self) -> None:
+        """Leave cleanup unprotected when a suppress names a decorated local exception class."""
         prefix = "import contextlib\n\ndef erase(cls): return None\n\n@erase\nclass LocalError(OSError): pass\n"
         self.assert_guard("with contextlib.suppress(LocalError, OSError):\n    f.close()",
                           protected=False, prefix=prefix)
 
     def test_reassigned_suppress_does_not_protect_cleanup(self) -> None:
+        """Leave cleanup unprotected after the contextlib suppress attribute is reassigned."""
         prefix = "import contextlib\ncontextlib.suppress = contextlib.nullcontext\n"
         self.assert_guard("with contextlib.suppress(OSError):\n    f.close()", protected=False, prefix=prefix)
 
     def test_rebound_remove_receivers_disable_every_guard(self) -> None:
+        """Report the remove and the suppressed close once os or sys is rebound."""
         for binding, receiver, error in (
             ("os = []", "os", "OSError"),
             ("del sys", "sys.meta_path", "ValueError"),
@@ -995,6 +1059,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
                     """, [(7, "remove"), (11, "close")])
 
     def test_invalid_module_bindings_disable_all_guards(self) -> None:
+        """Disable every guard when the module rebinds qualifiers, namespace dicts, imports or OSError."""
         guard = "try:\n    f.close()\nexcept Exception as exc:\n    cleanup = exc"
         other_guard = "with contextlib.suppress(OSError):\n    f.close()"
         for binding in (
@@ -1019,10 +1084,12 @@ class CleanupFirstErrorTests(unittest.TestCase):
                                   suffix=other_guard + "\n", protected=False)
 
     def test_unrelated_builtin_binding_keeps_guard_valid(self) -> None:
+        """Keep an OSError suppress guard valid when only ValueError is rebound."""
         guard = "with contextlib.suppress(OSError):\n    f.close()"
         self.assert_guard(guard, prefix="import contextlib\nValueError = object\n", protected=True)
 
     def test_builtins_identifier_disables_guards(self) -> None:
+        """Disable the guard for each identifier form naming __builtins__."""
         guard = "with contextlib.suppress(OSError):\n    f.close()"
         mentions = (
             "import builtins as __builtins__",
@@ -1039,11 +1106,13 @@ class CleanupFirstErrorTests(unittest.TestCase):
                 self.assert_guard(guard, prefix=f"import contextlib\n{mention}\n", protected=False)
 
     def test_builtins_text_without_identifier_keeps_guard_valid(self) -> None:
+        """Keep the guard valid when __builtins__ appears only in a string and a comment."""
         guard = "with contextlib.suppress(OSError):\n    f.close()"
         prefix = "import contextlib\nlook_at('__builtins__')  # __builtins__\n"
         self.assert_guard(guard, prefix=prefix, protected=True)
 
     def test_suppress_shape_must_be_exact(self) -> None:
+        """Leave cleanup unprotected for each suppress shape other than one exact item around one call."""
         cases = {
             "alias": "with ignored(OSError):\n    f.close()",
             "several items": "with contextlib.suppress(OSError), manager:\n    f.close()",
@@ -1065,6 +1134,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
                 self.assert_guard(body, protected=False, prefix=imports)
 
     def test_async_with_does_not_protect_cleanup(self) -> None:
+        """Report cleanup under an async with suppress block."""
         self.assert_sites("""
             async def owner():
                 try:
@@ -1075,6 +1145,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
             """, [(6, "close")])
 
     def test_capture_shape_must_be_exact(self) -> None:
+        """Leave cleanup unprotected for each capture shape other than one handler saving the exception."""
         cases = {
             "other value": "except OSError as exc:\n    saved = other",
             "multiple targets": "except OSError as exc:\n    saved = other = exc",
@@ -1088,21 +1159,25 @@ class CleanupFirstErrorTests(unittest.TestCase):
                 self.assert_guard("try:\n    f.close()\n" + handler, protected=False)
 
     def test_returning_handler_does_not_protect_cleanup(self) -> None:
+        """Report cleanup whose handler returns instead of saving the exception."""
         self.assert_sites(
             "def owner():\n    try:\n        work()\n    finally:\n        try:\n"
             "            f.close()\n        except OSError as exc:\n            return", [(6, "close")],
         )
 
     def test_intervening_except_cannot_protect_innermost_finally(self) -> None:
+        """Report innermost finally cleanup even when an intervening try catches OSError."""
         self.assert_sites(
             "try:\n    work()\nfinally:\n    try:\n        try:\n            work()\n"
             "        finally:\n            f.close()\n    except OSError:\n        pass", [(8, "close")],
         )
 
     def test_capture_requires_cleanup_to_be_entire_try_body(self) -> None:
+        """Leave cleanup unprotected when the capturing try body holds another statement."""
         self.assert_guard("try:\n    f.close()\n    log()\nexcept OSError as exc:\n    saved = exc", protected=False)
 
     def test_capture_names_cannot_reuse_enclosing_handler_name(self) -> None:
+        """Report cleanup whose capture reuses an enclosing handler name as handler or target."""
         for handler, target in (("cleanup", "first"), ("first", "saved")):
             with self.subTest(handler=handler, target=target):
                 self.assert_sites(f"""
@@ -1118,9 +1193,11 @@ class CleanupFirstErrorTests(unittest.TestCase):
                     """, [(6, "close")])
 
     def test_capture_target_must_outlive_handler(self) -> None:
+        """Leave cleanup unprotected when the capture assigns the handler name to itself."""
         self.assert_guard("try:\n    f.close()\nexcept OSError as exc:\n    exc = exc", protected=False)
 
     def test_capture_names_can_reuse_names_from_another_scope(self) -> None:
+        """Protect cleanup whose capture reuses a handler name from an enclosing function scope."""
         self.assert_sites("""
             try:
                 work()
@@ -1137,6 +1214,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
             """, [])
 
     def test_raise_inside_nested_class_does_not_make_handler_raising(self) -> None:
+        """Leave handler cleanup unreported when the only raise sits in a nested class body."""
         self.assert_sites("""
             try:
                 work()
@@ -1147,6 +1225,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
             """, [])
 
     def test_expired_exception_is_invalid(self) -> None:
+        """Accept a category C entry on its entry date and report it expired ten days later."""
         path = "expired.py"
         entry = ExceptionEntry(path, "f.close()", RULE, "planted expiry", "C", ENTRY_DATE)
         source = "try:\n    work()\nfinally:\n    f.close()\n"
@@ -1157,6 +1236,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
         ])
 
     def test_tracked_python_preserves_first_error(self) -> None:
+        """Fail when any tracked Python file has an unprotected cleanup site without a valid exception."""
         findings = cleanup_findings(tracked_sources(ROOT), EXCEPTIONS, date.today())
         if findings:
             self.fail("\n".join(findings))

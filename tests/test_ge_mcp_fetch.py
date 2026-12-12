@@ -1562,6 +1562,7 @@ class Negative(Fixture):
         cleanup = PermissionError(errno.EACCES, "partial removal denied")
 
         def deny_removal(_path, *, ignore_errors=False):
+            """Raise the planted cleanup error unless the caller ignores errors."""
             if not ignore_errors:
                 raise cleanup
 
@@ -1712,6 +1713,7 @@ class Negative(Fixture):
         self._assert_pin_write_failure("fsync")
 
     def test_publish_write_error_survives_close_failure(self) -> None:
+        """Report the write error, not the close error, when both fail, and keep the old pin bytes."""
         out = self.root / "kept-pin.json"
         out.write_bytes(b"old")
         failure = OSError(errno.ENOSPC, "disk full")
@@ -1743,11 +1745,13 @@ class Negative(Fixture):
         opened = []
 
         def record_mkstemp(*args, **kwargs):
+            """Create the temporary file and record its descriptor and path."""
             entry = real_mkstemp(*args, **kwargs)
             opened.append(entry)
             return entry
 
         def record_close(fd):
+            """Close the descriptor, then raise the planted close error when one is set."""
             real_close(fd)
             if close_error is not None:
                 raise close_error
@@ -1764,6 +1768,7 @@ class Negative(Fixture):
                         real_close(fd)
 
     def test_publish_success_closes_descriptor_once(self) -> None:
+        """Close the temporary descriptor once on success, write the new bytes and leave no temporary file."""
         out = self.root / "pin.json"
         with self._record_publish_descriptor() as (opened, close):
             fetch._publish(out, b"new")
@@ -1773,6 +1778,7 @@ class Negative(Fixture):
         self.assertFalse(pathlib.Path(raw).exists())
 
     def test_publish_fdopen_failure_closes_descriptor(self) -> None:
+        """Close the raw descriptor once after fdopen fails, report that error and keep the old pin bytes."""
         out = self.root / "kept-pin.json"
         out.write_bytes(b"old")
         failure = OSError(errno.EINVAL, "fdopen failed")
@@ -1789,6 +1795,7 @@ class Negative(Fixture):
         self.assertEqual(list(out.parent.glob(f".{out.name}.*.tmp")), [])
 
     def test_publish_descriptor_cleanup_propagates_interrupt_after_write_error(self) -> None:
+        """Propagate an interrupt raised by the descriptor close after a write error."""
         out = self.root / "pin.json"
         interrupt = KeyboardInterrupt("closing the raw descriptor")
         handle = mock.Mock(spec=io.BufferedWriter)
@@ -1806,6 +1813,7 @@ class Negative(Fixture):
         self.assertFalse(out.exists())
 
     def test_publish_path_interrupt_closes_descriptor_once(self) -> None:
+        """Close the descriptor once when building the temporary path is interrupted."""
         out = self.root / "pin.json"
         interrupt = KeyboardInterrupt("constructing temporary path")
         with self._record_publish_descriptor() as (opened, close):
@@ -1820,6 +1828,7 @@ class Negative(Fixture):
         self.assertFalse(out.exists())
 
     def test_publish_line_interrupts_close_descriptor_once(self) -> None:
+        """Interrupt _publish after descriptor acquisition and before its success close; it closes once."""
         lines, start = inspect.getsourcelines(fetch._publish)
         after_open = next(i for i, line in enumerate(lines) if "tempfile.mkstemp(" in line) + 1
         # Skip the ownership update when present so the interrupt hits the first protected statement.
@@ -1836,6 +1845,7 @@ class Negative(Fixture):
                 previous_trace = sys.gettrace()
 
                 def trace(frame, event, _arg):
+                    """Raise the interrupt on the chosen line of _publish and keep tracing its frame."""
                     if frame.f_code is not fetch._publish.__code__:
                         return None
                     if event == "line" and frame.f_lineno == start + offset:
@@ -1855,6 +1865,7 @@ class Negative(Fixture):
                 self.assertFalse(out.exists())
 
     def test_publish_does_not_retry_failed_descriptor_close(self) -> None:
+        """Close the descriptor once when that close fails, report EIO and keep the old pin bytes."""
         out = self.root / "kept-pin.json"
         out.write_bytes(b"old")
         failure = OSError(errno.EIO, "descriptor close failed")
@@ -1869,15 +1880,18 @@ class Negative(Fixture):
         self.assertFalse(pathlib.Path(raw).exists())
 
     def test_publish_close_failure_after_successful_write_keeps_old_bytes(self) -> None:
+        """Keep the old pin bytes and no temporary file when the close after a good write fails."""
         out = self.root / "kept-pin.json"
         out.write_bytes(b"old")
         failure = OSError(errno.EIO, "close failed")
         real_fdopen = fetch.os.fdopen
 
         def open_with_close_error(fd, mode, **kwargs):
+            """Open the real handle and wrap it so its close raises after closing."""
             handle = real_fdopen(fd, mode, **kwargs)
 
             def close_with_error():
+                """Close the real handle, then raise the planted close error."""
                 handle.close()
                 raise failure
 

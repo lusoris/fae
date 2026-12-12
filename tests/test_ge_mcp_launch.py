@@ -1047,12 +1047,14 @@ class Positive(Fixture):
         self.assertEqual(tools["ping_editor"](), "pong")
 
     def _fail_finder_removal(self, cleanup: ValueError) -> tuple[UserList, mock.Mock]:
+        """Patch sys.meta_path with a list whose remove raises the given error."""
         finders = UserList(sys.meta_path)
         self.enterContext(mock.patch.object(sys, "meta_path", finders))
         remove = self.enterContext(mock.patch.object(finders, "remove", side_effect=cleanup))
         return finders, remove
 
     def test_snapshot_body_error_survives_finder_removal_failure(self) -> None:
+        """Raise the body error unchained when removing the import finder also fails."""
         failure = RuntimeError("import body failed")
         finders, remove = self._fail_finder_removal(ValueError("finder already removed"))
         with self.assertRaises(RuntimeError) as caught, launch.snapshot_imports(self.src, fixture_pin(self.src)):
@@ -1063,6 +1065,7 @@ class Positive(Fixture):
         remove.assert_called_once_with(finders[0])
 
     def test_snapshot_reports_finder_removal_failure_after_success(self) -> None:
+        """Raise the finder removal error when the snapshot body succeeds."""
         cleanup = ValueError("finder already removed")
         finders, remove = self._fail_finder_removal(cleanup)
         with self.assertRaises(ValueError) as caught, launch.snapshot_imports(self.src, fixture_pin(self.src)):
@@ -3584,12 +3587,14 @@ class WindowsLockOpen(unittest.TestCase):
 
 class FileCleanupErrors(unittest.TestCase):
     def _mock_lock(self) -> None:
+        """Stub the lock open, acquire and unlock helpers, opening descriptor 41."""
         self.enterContext(mock.patch.multiple(
             launch, _open_lock_fd=mock.Mock(return_value=41), _acquire=mock.DEFAULT, _unlock=mock.DEFAULT,
         ))
 
     @unittest.skipUnless(launch.NOFOLLOW and os.name != "nt", "requires the POSIX lock opener")
     def test_lock_open_validation_error_survives_descriptor_close_failure(self) -> None:
+        """Raise the fstat error, not the close error, when the lock file fails validation."""
         failure = OSError(errno.EIO, "lock fstat failed")
         cleanup = OSError(errno.EBADF, "lock close failed")
         with (
@@ -3604,6 +3609,7 @@ class FileCleanupErrors(unittest.TestCase):
 
     @unittest.skipUnless(getattr(os, "O_NOFOLLOW", 0), "requires the POSIX regular-file opener")
     def test_regular_open_validation_error_survives_descriptor_close_failure(self) -> None:
+        """Raise the fdopen error, not the close error, when opening a regular file fails."""
         failure = PermissionError(errno.EACCES, "regular file fdopen failed")
         cleanup = OSError(errno.EBADF, "regular file close failed")
         with (
@@ -3618,6 +3624,7 @@ class FileCleanupErrors(unittest.TestCase):
         close.assert_called_once_with(41)
 
     def test_file_lock_body_error_survives_descriptor_close_failure(self) -> None:
+        """Raise the body error, not the descriptor close error, from file_lock."""
         failure = RuntimeError("lock body failed")
         cleanup = OSError(errno.EBADF, "lock close failed")
         self._mock_lock()
@@ -3631,6 +3638,7 @@ class FileCleanupErrors(unittest.TestCase):
         close.assert_called_once_with(41)
 
     def test_file_lock_unlock_failure_preserves_body_error_and_surfaces_after_success(self) -> None:
+        """Raise the body error when unlock then fails, and the unlock error after a clean body."""
         self._mock_lock()
         for body_error in (RuntimeError("lock body failed"), None):
             cleanup = OSError(errno.EIO, "unlock failed")
@@ -3651,6 +3659,7 @@ class FileCleanupErrors(unittest.TestCase):
                 close.assert_called_once_with(41)
 
     def test_file_lock_reports_descriptor_close_failure_after_success(self) -> None:
+        """Raise the descriptor close error from file_lock after a clean body."""
         cleanup = OSError(errno.EBADF, "lock close failed")
         self._mock_lock()
         with (

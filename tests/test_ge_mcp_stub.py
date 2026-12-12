@@ -382,6 +382,7 @@ class StubReplay(unittest.TestCase):
 
 class StubLauncherCleanupTests(unittest.TestCase):
     def test_unknown_tool_success_communicates_once(self) -> None:
+        """Await communicate once and never kill the process when the unknown-tool check succeeds."""
         with tempfile.TemporaryDirectory() as directory:
             replay = StubReplay()
             replay.root = replay.tools = pathlib.Path(directory)
