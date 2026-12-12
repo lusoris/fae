@@ -3,9 +3,12 @@
 """Load workflow YAML with bounded depth and collections, unique keys, and an allow-list of tags.
 
 Check event limits and explicit collection tags while composing a single
-parse of the document. Check each collection's size before constructing its
-entries and comparing their plain scalar readings. Treat all float NaN keys
-in a mapping as duplicates of one another, preserving a lone NaN key.
+parse of the document. A collection beyond depth 64 reports its opening line.
+Check each collection's size before constructing its entries and comparing
+their plain scalar readings. Treat all float NaN keys in a mapping as
+duplicates of one another, preserving a lone NaN key. Report repeated keys
+as duplicates before checking the shared-hash limit. A ninth distinct key
+with one hash reports the shared-hash fault at that key's line.
 Render duplicate integer keys in hexadecimal when decimal conversion fails.
 
 Known limits. Anchors, aliases, the explicit non-specific tag `!` and YAML
@@ -17,9 +20,14 @@ composition is retained. Strict construction reuses the same composed tree
 and replaces the inspected keys only after decoding succeeds.
 Plain untagged scalars must agree in tag and value
 between the configured PyYAML loader and the YAML 1.2 core schema.
+A plain leading-zero integer that PyYAML reads in base 8 but whose decimal
+reading passes Python's digit limit fails this comparison at its source
+line; a disagreeing scalar past 64 characters is shown by its length.
 The configured loader preserves YAML 1.2
 boolean spellings, resolves signed leading-dot floats with an optional signed
-exponent, and treats untagged dates as strings. An int or float scalar
+exponent, and treats untagged dates as strings.
+Refuse integer and float scalars containing a colon if they exceed 64
+characters, before numeric conversion. An int or float scalar
 that PyYAML cannot read (no digits, not a number, or more digits than
 Python converts) raises a ConstructorError with the scalar's line, the
 scalar (its length past 64 characters) and the conversion error's first
@@ -51,6 +59,8 @@ MAX_NODES = 10_000
 MAX_DEPTH = 64
 MAX_SHOWN_SCALAR = 64
 MAX_SHOWN_REASON = 80
+MAX_SEXAGESIMAL_CHARS = 64
+MAX_SHARED_HASH = 8
 TAG_PREFIX = "tag:yaml.org,2002:"
 BOOL_TAG = TAG_PREFIX + "bool"
 MERGE_TAG = TAG_PREFIX + "merge"
@@ -124,6 +134,11 @@ def render_decoded_key(key: object) -> str:
         return hex(key)
 
 
+def _shown_scalar(value: str) -> str:
+    """Render a scalar through 64 characters and report only its length above that."""
+    return render_decoded_key(value) if len(value) <= MAX_SHOWN_SCALAR else f"of {len(value)} characters"
+
+
 def _check_sequence_size(node: yaml.SequenceNode) -> None:
     """Refuse an oversized sequence before constructing its entries."""
     if len(node.value) > MAX_NODES:
@@ -151,7 +166,12 @@ def _core_scalar(value: str) -> tuple[str, object]:
 
 def _agrees_with_core(node: yaml.ScalarNode, actual: object) -> bool:
     """Compare the configured PyYAML tag and scalar value with the core reading."""
-    tag, expected = _core_scalar(node.value)
+    try:
+        tag, expected = _core_scalar(node.value)
+    except ValueError:
+        # PyYAML reads a leading-zero integer in base 8; its core decimal reading raises ValueError past Python's
+        # digit limit, so that scalar does not agree.
+        return False
     if node.tag != tag:
         return False
     if isinstance(actual, float) and isinstance(expected, float) and math.isnan(expected):
@@ -199,7 +219,7 @@ class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
         if isinstance(event, (yaml.MappingStartEvent, yaml.SequenceStartEvent)):
             self._depth += 1
             if self._depth > MAX_DEPTH:
-                raise YAMLError(f"YAML collection depth exceeds {MAX_DEPTH}")
+                raise YAMLError(f"YAML collection depth exceeds {MAX_DEPTH} at line {event.start_mark.line + 1}")
         elif isinstance(event, (yaml.MappingEndEvent, yaml.SequenceEndEvent)):
             self._depth -= 1
         return event
@@ -250,7 +270,9 @@ class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
         actual = super().construct_object(node, deep=deep)
         if isinstance(node, yaml.ScalarNode) and node in self._plain_scalars and not _agrees_with_core(node, actual):
             line = node.start_mark.line + 1
-            raise YAMLError(f"plain YAML scalar {node.value!r} disagrees with YAML 1.2 core at line {line}")
+            raise YAMLError(
+                f"plain YAML scalar {_shown_scalar(node.value)} disagrees with YAML 1.2 core at line {line}"
+            )
         return actual
 
     def construct_sequence(self, node: yaml.Node, deep: bool = False) -> list[object]:
@@ -260,7 +282,11 @@ class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
         return super().construct_sequence(node, deep=deep)
 
     def construct_mapping(self, node: object, deep: bool = False) -> dict[object, object]:
-        """Construct a YAML mapping while rejecting merge, unhashable, oversized, or duplicate keys."""
+        """Reject oversized mappings and merge, unhashable, or duplicate keys.
+
+        Report repeated keys as duplicates before checking the shared-hash limit.
+        The ninth distinct key with one hash reports the shared-hash fault at that key's line.
+        """
         if not isinstance(node, yaml.MappingNode):
             raise yaml.constructor.ConstructorError(
                 None, None, f"expected a mapping node, but found {getattr(node, 'id', type(node))}",
@@ -273,7 +299,8 @@ class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
             )
         mapping: dict[object, object] = {}
         seen: set[tuple[type, object]] = set()
-        for key_node, value_node in node.value:
+        shared: dict[int, int] = {}
+        for key_node, value_node in node.value:  # bound: MAX_NODES entries
             if key_node.tag == MERGE_TAG:
                 raise MergeKeyError(
                     "while constructing a mapping", node.start_mark,
@@ -290,6 +317,18 @@ class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
                 raise DuplicateKeyError(
                     "while constructing a mapping", node.start_mark,
                     f"found duplicate key {render_decoded_key(key)}", key_node.start_mark,
+                )
+            # The dict probes with the key's own hash, and the count caps each own-hash bucket at eight keys
+            # of any type. The set's typed-key hashes follow the own hash within one type, except the one NaN
+            # sentinel, so a set bucket holds at most one key more.
+            # The duplicate check reports repeats before counting them, and its dict probe sees at most eight
+            # keys per own-hash bucket.
+            key_hash = hash(key)
+            shared[key_hash] = shared.get(key_hash, 0) + 1
+            if shared[key_hash] > MAX_SHARED_HASH:
+                raise yaml.constructor.ConstructorError(
+                    "while constructing a mapping", node.start_mark,
+                    f"more than {MAX_SHARED_HASH} keys of one mapping share a hash", key_node.start_mark,
                 )
             seen.add(typed_key)
             if self._keys is not None:
@@ -311,7 +350,7 @@ def _construct_bool(loader: _UniqueKeyLoader, node: yaml.Node) -> bool:
 def _number_problem(kind: str, value: str, error: Exception) -> str:
     """Name an unreadable number: the scalar (or its length past MAX_SHOWN_SCALAR) and the first clause of the
     conversion error, at most MAX_SHOWN_REASON characters; an IndexError means no digit was left to read."""
-    shown = render_decoded_key(value) if len(value) <= MAX_SHOWN_SCALAR else f"of {len(value)} characters"
+    shown = _shown_scalar(value)
     reason = "no digits" if isinstance(error, LookupError) else str(error).split(":", 1)[0][:MAX_SHOWN_REASON]
     return f"invalid YAML {kind} {shown}: {reason}"
 
@@ -323,14 +362,22 @@ def _construct_number(loader: _UniqueKeyLoader, node: yaml.Node) -> int | float:
     and then calls int() or float() (ValueError when it is not a number or, for int(), when it has more digits than
     sys.get_int_max_str_digits() allows). Either becomes a ConstructorError with _number_problem's text and the
     scalar's line, so every caller gets a YAML error with a mark instead of a built-in exception; the conversion
-    error is not chained, so no printed traceback repeats an oversized scalar. Valid numbers decode exactly as
-    SafeLoader decodes them."""
+    error is not chained, so no printed traceback repeats an oversized scalar. Integer and float scalars with
+    a colon and more than 64 characters raise ConstructorError at the scalar's line before conversion."""
     integer = node.tag == INT_TAG
     construct = yaml.SafeLoader.construct_yaml_int if integer else yaml.SafeLoader.construct_yaml_float
+    kind = "integer" if integer else "float"
+    if ":" in node.value and len(node.value) > MAX_SEXAGESIMAL_CHARS:
+        raise yaml.constructor.ConstructorError(
+            None, None,
+            f"invalid YAML {kind} of {len(node.value)} characters: "
+            f"sexagesimal number exceeds {MAX_SEXAGESIMAL_CHARS} characters",
+            node.start_mark,
+        )
     try:
         return construct(loader, node)
     except (ValueError, LookupError, OverflowError) as error:
-        problem = _number_problem("integer" if integer else "float", node.value, error)
+        problem = _number_problem(kind, node.value, error)
         raise yaml.constructor.ConstructorError(None, None, problem, node.start_mark) from None
 
 
