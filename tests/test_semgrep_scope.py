@@ -16,8 +16,8 @@ import sys
 import tempfile
 import textwrap
 import unittest
+import unittest.mock as mock
 from typing import Callable, NoReturn
-from unittest import mock
 
 import scope_helpers
 import tool_loader
@@ -36,9 +36,10 @@ INLINE_EXCEPTIONS = ROOT / ".config" / "semgrep" / "inline-exceptions.json"
 OVERRIDES = ROOT / ".config" / "semgrep" / "overrides.txt"
 MAX_FINDINGS = 65_536
 MAX_AST_NODES = 32_768
-SHEBANG_STUB_SKIP_REASON = (
+posix_stub = unittest.skipUnless(
+    os.name == "posix",
     "the stub executable is a shebang script that only POSIX launches, "
-    "and the step it stands in for runs on the Linux runner"
+    "and the step it stands in for runs on the Linux runner",
 )
 TODAY = dt.date(2026, 12, 3)
 # A workflow whose block run value starts on line 6 after a commented line.
@@ -46,6 +47,7 @@ RUN_INDENT = " " * 10
 WORKFLOW_RUN_HEAD = "# python3 tools/check.txt\njobs:\n  j:\n    steps:\n      - run: |\n" + RUN_INDENT
 PLANTED_PATH = "tools/fs25_census/census.py"
 PLANTED_RULE = "use-defused-xml"
+PYTHON_SHEBANG = "#!/usr/bin/env python3\n"
 MCP_CONFLICT = "semgrep 1.188.0 has requirement mcp==1.29.0, but you have mcp 1.30.0."
 WCMATCH_CONFLICT = "semgrep 1.188.0 has requirement wcmatch~=8.3, but you have wcmatch 13.0."
 DEFAULT_INSTALLED_PACKAGES = (
@@ -148,11 +150,6 @@ def step_expected_conflicts() -> list[tuple[str, str]]:
         raise AssertionError(f"unexpected expected-pair matches: {matches!r}")
     # The step declares at most 16 expected override conflict pairs.
     return [(name, constants[symbol]) for name, symbol in matches]
-
-
-def posix_stub(test: Callable[..., None]) -> Callable[..., None]:
-    """Skip a shebang-stub test outside POSIX using SHEBANG_STUB_SKIP_REASON."""
-    return unittest.skipUnless(os.name == "posix", SHEBANG_STUB_SKIP_REASON)(test)
 
 
 def run_install_pip_check(
@@ -1113,6 +1110,9 @@ class SemgrepScopeTests(unittest.TestCase):
         self.assertIn("a .py suffix", split)
         self.assertIsNone(self.consumer_verdict("run.sh", "echo python3 tools/example.txt\n"))
 
+    @unittest.skipUnless(
+        os.name == "posix", "the Python shebang fixture uses POSIX executable mode before Git stages it",
+    )
     def test_checkout_refuses_executable_python_with_ordinary_suffix(self) -> None:
         """An executable Python shebang requires coverage even without a tracked caller."""
         with tempfile.TemporaryDirectory() as temp:
@@ -1147,10 +1147,11 @@ class SemgrepScopeTests(unittest.TestCase):
                 self.assertEqual(scan.scan_checkout(rules_dir, [], [], cwd=root), 1)
         return output.getvalue()
 
+    @unittest.skipIf(os.name == "nt", "check and check. collide on Windows because it strips the trailing period")
     def test_live_checkout_scans_suffixless_python(self) -> None:
-        """Find the pinned Python rule with or without an executable Python shebang."""
+        """Find the pinned Python rule in suffixless files with and without a Python shebang."""
         _, rules_dir = self.live_semgrep()
-        cases = ((("check", "check."), ""), (("script",), "#!/usr/bin/env python3\n"))
+        cases = ((("check", "check."), ""), (("script",), PYTHON_SHEBANG))
         # The two cases cover missing suffixes and a Python shebang.
         for paths, shebang in cases:
             with self.subTest(paths=paths), tempfile.TemporaryDirectory() as temp:
