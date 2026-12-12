@@ -85,7 +85,7 @@ from test_required_triggers import (
     with_lines,
     workflow_steps,
 )
-from test_workflow_pins import MAX_LINES, pin_faults
+from test_workflow_pins import MAX_LINES, inspect_workflow
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 GITLEAKS_NAME = ".gitleaks.toml"
@@ -578,6 +578,13 @@ DELETED_HISS12_ENTRY = (
     '    expires: "2027-03-30"\n'
     "    category: D\n"
 )
+# The pin reader composes secrets.yml itself, so a plant PyYAML cannot compose also gives its fault at the plant line.
+PIN_TAB_REASON = "YAML error: found character '\\t' that cannot start any token"
+
+
+def pin_yaml_fault(line: int, reason: str) -> str:
+    """Return the pin reader's fault for YAML it cannot compose at a one-based line of secrets.yml."""
+    return f".github/workflows/secrets.yml:{line}: {reason}"
 
 
 def is_rule_id(value: str) -> bool:
@@ -1421,9 +1428,10 @@ def secrets_workflow_faults(text: str, branches: list[str]) -> list[str]:
         return [f"secrets.yml: {len(lines)} lines exceed bound of {MAX_LINES}"]
     # GROUP_KEYS already names the draft state (DRAFT_KEY); only the event name is extra here.
     faults = trigger_and_group_faults(text, branches, "secrets.yml", GROUP_KEYS + (EVENT_NAME_KEY,))
-    pins, pin_count = pin_faults(text, ".github/workflows/secrets.yml")
+    pins, pin_count, roots = inspect_workflow(text, ".github/workflows/secrets.yml")
     faults.extend(pins)
-    if pin_count < 1:
+    # The pin reader reports YAML it cannot compose; only a composed file is read for its uses: lines.
+    if roots is not None and pin_count < 1:
         faults.append("secrets.yml: holds no pinned uses: line")
     for required in ("permissions: {}", "    runs-on: ubuntu-26.04", "      contents: read"):
         if required not in lines:
@@ -2479,7 +2487,7 @@ class SecretsWorkflowTests(unittest.TestCase):
 
         Comment lines before the group are optional (boundary: none passes), but a comment inside the folded value is
         part of the value and fails the block and the template; a tab-led line inside the 'on' block fails the block
-        and is invalid YAML."""
+        and is invalid YAML, which the pin reader reports at the tab's line too."""
         base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
         self.assertEqual(secrets_workflow_faults(base, ["main", "lts-*"]), [])
         self.assertEqual(header_block_faults(base.splitlines()), [])
@@ -2503,7 +2511,8 @@ class SecretsWorkflowTests(unittest.TestCase):
             ("extra_event", base.replace("  merge_group:\n", "  merge_group:\n  workflow_dispatch:\n", 1),
              [ON_FAULT]),
             ("tab_in_on_block", base.replace("  push:\n", "\t\n  push:\n", 1),
-             [TAB_YAML_FAULT, *STEPS_UNREAD_FAULTS, TOP_LEVEL_FAULT, UNSAFE_CHECKOUT_FAULT, ON_FAULT]),
+             [TAB_YAML_FAULT, pin_yaml_fault(base.splitlines().index("  push:") + 1, PIN_TAB_REASON),
+              *STEPS_UNREAD_FAULTS, TOP_LEVEL_FAULT, UNSAFE_CHECKOUT_FAULT, ON_FAULT]),
             ("collapsed_event_value",
              base.replace("${{ github.event_name }}", "${{ github.event_name == 'push' }}", 1),
              [SECRETS_GROUP_FAULT, CONCURRENCY_FAULT]),
@@ -2548,6 +2557,8 @@ class SecretsWorkflowTests(unittest.TestCase):
              [step_block_fault(4), "secrets.yml: an expression reads secrets or the token"]),
             ("allow_unsafe_checkout", base.replace(data_tail, data_tail + "          allow-unsafe-pr-checkout: true\n"),
              [f"secrets.yml: {WORKFLOW_LAYOUT}: found duplicate key 'allow-unsafe-pr-checkout'",
+              pin_yaml_fault(base.splitlines().index("          allow-unsafe-pr-checkout: true") + 2,
+                             "YAML error: found duplicate key 'allow-unsafe-pr-checkout'"),
               step_block_fault(2), DATA_CHECKOUT_FAULT, UNSAFE_CHECKOUT_FAULT]),
             ("second_job_permission",
              base.replace("      contents: read\n", "      contents: read\n      pull-requests: write\n"),
@@ -2678,10 +2689,12 @@ class SecretsWorkflowTests(unittest.TestCase):
         self._assert_planted_faults(base, branches, cases)
 
     def test_secrets_workflow_refuses_inverted_or_bypassed_draft_conditions(self) -> None:
-        """An inverted `draft != true` stop condition, empty/excess steps or duplicate/commented tokens fail.
+        """Reject an inverted draft stop guard, duplicate `if:` keys, a commented exit and empty or excess steps.
 
-        A duplicate `if:` on the trusted scan step also differs from its exact block, so it gives a second fault; a
-        change to the draft stop also gives the step-block fault (step block exact)."""
+        The inverted guard and commented exit each give the exact draft stop block fault followed by its guard fault.
+        Each duplicate gives a layout fault and a pin fault on the repeated key's line. The stop step then gives
+        its block and guard faults, in that order. The trusted scan step then gives its guard and block faults,
+        in that order. Empty steps give only the missing stop step fault and excess steps raise ValueError."""
         branches = ["main", "lts-*"]
         base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
         inverted = base.replace(
@@ -2690,11 +2703,15 @@ class SecretsWorkflowTests(unittest.TestCase):
             "        if: github.event.pull_request.draft != true\n",
             1,
         )
-        self.assertNotEqual(inverted, base)
-        inverted_faults = secrets_workflow_faults(inverted, branches)
-        self.assertEqual(len(inverted_faults), 2, inverted_faults)
-        self.assertEqual(inverted_faults[0], step_block_fault(0))
-        self.assertIn("steps[0]", inverted_faults[1])
+        commented_exit = base.replace("          exit 1\n", "          # exit 1\n", 1)
+        stop_guard_fault = (
+            "secrets.yml: steps[0] must be 'Stop on a draft pull request' with "
+            "`if: github.event.pull_request.draft == true` and `exit 1`"
+        )
+        for case, planted in (("inverted_guard", inverted), ("commented_exit", commented_exit)):
+            with self.subTest(case=case):
+                self.assertNotEqual(planted, base)
+                self.assertEqual(secrets_workflow_faults(planted, branches), [step_block_fault(0), stop_guard_fault])
 
         dup_stop_if = base.replace("        shell: bash\n", "        if: false\n        shell: bash\n", 1)
         dup_later_if = base.replace(
@@ -2705,16 +2722,21 @@ class SecretsWorkflowTests(unittest.TestCase):
             "        if: always()\n",
             1,
         )
-        commented_exit = base.replace("          exit 1\n", "          # exit 1\n", 1)
-        stop_token = "steps[0] must be 'Stop on a draft pull request'"
-        cases = (
-            # A repeated `if:` key is also a workflow layout fault: GitHub refuses a
-            # workflow that defines a key twice in one mapping.
-            ("dup_stop_if", dup_stop_if, (WORKFLOW_LAYOUT, stop_token, step_block_fault(0))),
-            ("dup_later_if", dup_later_if, (WORKFLOW_LAYOUT, "steps[5] must carry", "trusted scan step must hold only")),
-            ("commented_exit", commented_exit, (stop_token, step_block_fault(0))),
-        )
-        self._assert_planted_faults(base, branches, cases)
+        stop_line = dup_stop_if.splitlines().index("        if: false") + 1
+        later_line = dup_later_if.splitlines().index("        if: always()") + 1
+        duplicate = "found duplicate key 'if'"
+        layout_fault = f"secrets.yml: {WORKFLOW_LAYOUT}: {duplicate}"
+        pin_reason = f"YAML error: {duplicate}"
+        self._assert_exact_faults(base, [
+            ("dup_stop_if", dup_stop_if, [
+                layout_fault, pin_yaml_fault(stop_line, pin_reason), step_block_fault(0), stop_guard_fault,
+            ]),
+            ("dup_later_if", dup_later_if, [
+                layout_fault, pin_yaml_fault(later_line, pin_reason),
+                "secrets.yml: steps[5] must carry `if: github.event.pull_request.draft != true` after `- name:`",
+                TRUSTED_BLOCK_FAULT,
+            ]),
+        ])
         self.assertEqual(draft_step_faults([]), ["secrets.yml: missing draft pull request stop step at steps[0]"])
         with self.assertRaises(ValueError):
             draft_step_faults(["      - name: x"] * (MAX_KEYS + 1))
@@ -2795,7 +2817,7 @@ class SecretsWorkflowTests(unittest.TestCase):
         A comment line before the key does not hide it. Each plant gives only the tail fault; a tab-led key also
         gives the top-level fault, since both checks count only spaces as indentation. A line holding only a tab, or
         a tab before a comment, fails both checks too although YAML reads it as blank (fails closed); a line of
-        spaces only is blank."""
+        spaces only is blank. The pin reader cannot compose a file with a tab-led line and reports it at that line."""
         base = SECRETS_WORKFLOW_PATH.read_text(encoding="utf-8")
         tails = {
             "if_key": "    if: false\n",
@@ -2806,7 +2828,9 @@ class SecretsWorkflowTests(unittest.TestCase):
         cases = [(label, base.rstrip("\n") + "\n" + tail, [JOB_TAIL_FAULT]) for label, tail in tails.items()]
         # The comment joins the final step block (workflow_steps), so that step's block differs as well.
         cases[-1] = ("comment_then_if", cases[-1][1], [step_block_fault(ERROR_CHECK_INDEX), JOB_TAIL_FAULT])
-        unread = [TAB_YAML_FAULT, *STEPS_UNREAD_FAULTS, TOP_LEVEL_FAULT, JOB_TAIL_FAULT, UNSAFE_CHECKOUT_FAULT]
+        tab_line = len(base.rstrip("\n").splitlines()) + 1
+        unread = [TAB_YAML_FAULT, pin_yaml_fault(tab_line, PIN_TAB_REASON),
+                  *STEPS_UNREAD_FAULTS, TOP_LEVEL_FAULT, JOB_TAIL_FAULT, UNSAFE_CHECKOUT_FAULT]
         cases.append(("tab_led_if", base.rstrip("\n") + "\n\tif: false\n", unread))
         cases.append(("tab_only_line", base.rstrip("\n") + "\n\t\n", unread))
         self._assert_exact_faults(base, cases)
