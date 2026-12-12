@@ -1,30 +1,17 @@
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""Rule: a tracked Python module that names a YAML file reads YAML through tests/unique_yaml.py or holds an exemption.
+"""Refuse tracked Python modules that import tests/unique_yaml.py without using it, or that name a YAML file
+without a counted call or an exemption row.
 
-Pull requests 25 and 32 each caught a hand-written regex reader over workflow YAML whose hand-picked tests missed
-YAML tags, anchors and `uses:` text inside scalars or comments. This module lists the Python files git tracks
-(`git ls-files`, every directory, hidden ones such as .config and .github included; untracked files do not count)
-and reads each through `ast` without importing or running it. A module holding a `str` constant that fully matches
-`YAML_FILE_RE` (Unicode word characters, dots and dashes; a hidden name such as .standards.yaml counts, a name
-with a space does not) must call `load_unique_yaml` or `construct_strict_yaml` from tests/unique_yaml.py, or hold one
-non-expired `Exempt` row in `REGISTRY` under MEL category B, C or D. A row is stale when its module is not tracked,
-calls tests/unique_yaml.py or names no YAML file.
-
-Counted imports are `from unique_yaml import ...`, `from tests.unique_yaml import ...`, `import unique_yaml`,
-`import tests.unique_yaml` and `from tests import unique_yaml`, each with or without `as`, at module level or inside
-a function or `try` block. Counted calls are `name(...)` for a function name such an import binds and
-`module.load_unique_yaml(...)` or `module.construct_strict_yaml(...)` on a module name it binds. A bare reference
-without a call, a call on any other object and a same-named local function do not count. A module that imports
-tests/unique_yaml.py and neither makes a counted call nor reads an attribute of a module name it binds (such as
-`unique_yaml.MAX_DEPTH`) is refused whether or not it names a YAML file, with or without a row; reading an attribute
-clears only that import fault, so such a module still needs a call or a row when it names a YAML file.
-
-A counted name stops counting for the whole module once any other statement binds it again: a def or class, an
-assignment, delete, loop, with, except or walrus target, a parameter, a match capture, a type parameter, or another
-import. The check reads the module as a whole, so a rebinding before or after the call and in any function or class
-ends the binding; that is stricter than Python's own scoping. A repeated counted import keeps the binding, and a
-plain `import tests.other` keeps `import tests.unique_yaml`, since both bind the same package.
+A counted call or a read of an attribute on a bound reader module marks the import as used.
+Counted imports and calls follow a closed set across module level, functions, classes and try blocks.
+Direct calls use bindings of `load_unique_yaml` or `construct_strict_yaml`.
+See the case tables in `test_unique_yaml_call_forms_pass`, `test_lookalike_calls_do_not_count`,
+`test_import_without_call_is_refused`, `test_attribute_read_of_the_import_clears_only_the_import_fault`,
+`test_imports_without_an_attribute_read_keep_the_import_fault`, `test_rebound_loader_names_do_not_count`,
+`test_rebinding_that_keeps_the_loader_passes`, `test_star_import_and_attribute_store_limits`,
+`test_relative_imports_do_not_count`, `test_duplicate_and_stale_rows_are_refused`,
+`test_exempt_category_a_empty_reason_bad_rule_and_future_date_are_refused` and `test_exempt_category_boundaries`.
 """
 
 from __future__ import annotations
@@ -48,7 +35,6 @@ EXEMPT_DAYS = {"B": 3, "C": 10, "D": 120}
 RULE_NAME = "unique-yaml-reader"
 UNIQUE_YAML_CALLS = frozenset({"load_unique_yaml", "construct_strict_yaml"})
 UNIQUE_YAML_MODULES = frozenset({"unique_yaml", "tests.unique_yaml"})
-PACKAGE_ROOTS = frozenset({"unique_yaml", "tests"})
 TYPE_PARAM_NODES = tuple(
     node for node in (getattr(ast, name, None) for name in ("TypeVar", "ParamSpec", "TypeVarTuple")) if node is not None
 )
@@ -240,33 +226,19 @@ def _has_yaml_filename(nodes: list[ast.AST]) -> bool:
     )
 
 
-def _counted_alias(node: ast.Import | ast.ImportFrom, alias: ast.alias) -> bool:
-    """Return whether `alias` of the import statement `node` is a counted import form of tests/unique_yaml.py: a
-    module in UNIQUE_YAML_MODULES (`import`), a name in UNIQUE_YAML_CALLS from one of them, or `unique_yaml` from
-    `tests` (absolute `from` imports only)."""
+def _counted_import_target(node: ast.Import | ast.ImportFrom, alias: ast.alias) -> tuple[str, str] | None:
+    """Return the canonical (kind, name) for a counted reader import, or None for other imports."""
     if isinstance(node, ast.Import):
-        return alias.name in UNIQUE_YAML_MODULES
+        if alias.name in UNIQUE_YAML_MODULES:
+            return ("module", "unique_yaml")
+        return None
     if node.level != 0:
-        return False
-    if node.module in UNIQUE_YAML_MODULES:
-        return alias.name in UNIQUE_YAML_CALLS
-    return node.module == "tests" and alias.name == "unique_yaml"
-
-
-def _import_rebindings(node: ast.Import | ast.ImportFrom, names: set[str], roots: set[str]) -> None:
-    """Add the names an import statement binds outside the counted forms: an asname, the imported name of a `from`
-    import, or the first dotted part of a plain `import` (to `roots` when that part is a package of
-    PACKAGE_ROOTS, which `import tests.other` binds to the same package object, else to `names`); `*` adds none."""
-    for alias in node.names:  # bound: aliases of one import statement
-        if alias.name == "*" or _counted_alias(node, alias):
-            continue
-        if alias.asname:
-            names.add(alias.asname)
-        elif isinstance(node, ast.Import):
-            root = alias.name.partition(".")[0]
-            (roots if root in PACKAGE_ROOTS else names).add(root)
-        else:
-            names.add(alias.name)
+        return None
+    if node.module in UNIQUE_YAML_MODULES and alias.name in UNIQUE_YAML_CALLS:
+        return ("function", alias.name)
+    if node.module == "tests" and alias.name == "unique_yaml":
+        return ("module", "unique_yaml")
+    return None
 
 
 def _node_binding(node: ast.AST) -> str | None:
@@ -286,50 +258,59 @@ def _node_binding(node: ast.AST) -> str | None:
     return None
 
 
-def _rebound_names(nodes: list[ast.AST]) -> tuple[set[str], set[str]]:
-    """Return (names, package roots) that any node of the module binds other than through a counted import alias.
-
-    The scan is module-wide and ignores order and scope: a binding before or after a call, at module level or in
-    any function or class, counts."""
-    names: set[str] = set()
-    roots: set[str] = set()
-    for node in nodes:
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
-            _import_rebindings(node, names, roots)
-            continue
-        name = _node_binding(node)
-        if name is not None:
-            names.add(name)
-    return names, roots
+def _rebound_names(nodes: list[ast.AST]) -> set[str]:
+    """Return names bound or deleted by non-import nodes anywhere in the module, regardless of order or scope."""
+    # Bound: len(nodes), at most MAX_AST_NODES collected nodes.
+    return {name for node in nodes if (name := _node_binding(node)) is not None}
 
 
 def _unique_yaml_bindings(nodes: list[ast.AST]) -> tuple[set[str], set[str]]:
-    """Return (function names, module names) that the counted import forms of tests/unique_yaml.py bind and that
-    no other binding of the module ends.
+    """Return the function and module names that counted reader imports bind without a conflicting rebinding.
 
-    `from unique_yaml import f` and `from tests.unique_yaml import f` (absolute only) bind the asname or name of each
-    alias in UNIQUE_YAML_CALLS as a function; `import unique_yaml`, `import tests.unique_yaml` and
-    `from tests import unique_yaml` bind the asname, or else the dotted module name, as a module. A repeated counted
-    import keeps the binding. Any other binding of a function name, or of the first dotted part of a module name,
-    anywhere in the module (`_rebound_names`) drops it for the whole module, which is stricter than Python's
-    scoping; a plain `import tests.other` or `import unique_yaml.other` ends only a module binding under an asname,
-    since it binds the same package as the counted import."""
+    Record import targets under their bound Python names. An unaliased dotted import records its package root
+    and, for the reader, its dotted module accessor. Both `import tests` and `import tests as tests` record the
+    same package target as `import tests.unique_yaml`. Direct imports of either reader path share a module target,
+    including an explicitly aliased dotted reader import. Star imports add no bindings and leave existing bindings
+    in place.
+
+    A reader binding survives only when its name has one import target and no non-import rebinding anywhere in
+    the module. A dotted module accessor depends on its root's package target, and an attribute store leaves the
+    root binding in place."""
+    targets_by_name: dict[str, set[tuple[str, str] | None]] = {}
+    dotted_modules_by_root: dict[str, set[str]] = {}
+    for node in nodes:  # bound: collected AST nodes
+        if not isinstance(node, (ast.Import, ast.ImportFrom)):
+            continue
+        for alias in node.names:  # bound: aliases of one import statement
+            if alias.name == "*":
+                continue
+            name = alias.asname or alias.name
+            target = _counted_import_target(node, alias)
+            if isinstance(node, ast.Import) and alias.asname in (None, alias.name):
+                name, dot, _ = alias.name.partition(".")
+                if dot and target is not None:
+                    dotted_modules_by_root.setdefault(name, set()).add(alias.name)
+                if dot or target is None:
+                    target = ("package", name)
+            targets_by_name.setdefault(name, set()).add(target)
+
+    rebound_names = _rebound_names(nodes)
     functions: set[str] = set()
     modules: set[str] = set()
-    for node in nodes:
-        if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module in UNIQUE_YAML_MODULES:
-            functions.update(alias.asname or alias.name for alias in node.names if alias.name in UNIQUE_YAML_CALLS)
-        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == "tests":
-            modules.update(alias.asname or alias.name for alias in node.names if alias.name == "unique_yaml")
-        elif isinstance(node, ast.Import):
-            modules.update(alias.asname or alias.name for alias in node.names if alias.name in UNIQUE_YAML_MODULES)
-    names, roots = _rebound_names(nodes)
-    kept_modules = {
-        module for module in modules
-        if module.partition(".")[0] not in names
-        and (module in UNIQUE_YAML_MODULES or module.partition(".")[0] not in roots)
-    }
-    return functions - names - roots, kept_modules
+    for name, targets in targets_by_name.items():  # bound: names bound by import aliases
+        if name in rebound_names or len(targets) != 1:
+            continue
+        target = next(iter(targets))
+        if target is None:
+            continue
+        kind, _ = target
+        if kind == "function":
+            functions.add(name)
+        elif kind == "module":
+            modules.add(name)
+        elif kind == "package":
+            modules.update(dotted_modules_by_root.get(name, ()))
+    return functions, modules
 
 
 def _imports_unique_yaml(nodes: list[ast.AST]) -> bool:
@@ -501,6 +482,9 @@ CALL_FORMS = (
     "try:\n    from unique_yaml import load_unique_yaml\n"
     "except ModuleNotFoundError:\n    from tests.unique_yaml import load_unique_yaml\n"
     "load_unique_yaml(TEXT)\n",
+    "def read():\n    from unique_yaml import load_unique_yaml\n    return load_unique_yaml(TEXT)\n",
+    "class Reader:\n    from unique_yaml import construct_strict_yaml\n    document = construct_strict_yaml(TEXT)\n",
+    "try:\n    import unique_yaml\n    unique_yaml.load_unique_yaml(TEXT)\nexcept ValueError:\n    pass\n",
 )
 IMPORT_ONLY_SRC = "from unique_yaml import load_unique_yaml\n"
 
@@ -537,9 +521,16 @@ class YamlReaderRuleTests(unittest.TestCase):
         self.assertFalse(facts[self_path].names_yaml)
         self.assertEqual(registry_faults(sources, REGISTRY, datetime.date.today()), [])
 
+    def assert_body_faults(self, cases: tuple[tuple[str, tuple[str, ...]], ...]) -> None:
+        """Replay each body after a workflow file name with no row and expect the listed fault kinds."""
+        for body, kinds in cases:  # bound: len(cases), a fixed tuple of the caller
+            with self.subTest(body=body):
+                faults = registry_faults({SAMPLE_READER: WORKFLOW_LINE + body}, (), TODAY)
+                self.assertEqual(faults, _sample_faults(*kinds))
+
     def test_unique_yaml_call_forms_pass(self) -> None:
         """Replay each counted import and call form next to a workflow file name, with no row (green)."""
-        for form in CALL_FORMS:  # bound: seven forms
+        for form in CALL_FORMS:  # bound: ten forms
             with self.subTest(form=form):
                 self.assertEqual(registry_faults({SAMPLE_READER: WORKFLOW_LINE + form}, (), TODAY), [])
 
@@ -589,30 +580,35 @@ class YamlReaderRuleTests(unittest.TestCase):
 
     def test_import_without_call_is_refused(self) -> None:
         """Replay an import of tests/unique_yaml.py without a counted call: with a workflow name (red: both faults),
-        without one (red: import fault), with a bare reference (red: both faults), with a row (red: import fault)."""
+        without one (red: import fault), with a bare reference (red: both faults), with a row (red: import fault),
+        and the package form `from tests import unique_yaml` with a workflow name (red: both faults)."""
         with_name = WORKFLOW_LINE + IMPORT_ONLY_SRC
         cases = (
             ({SAMPLE_READER: with_name}, (), _sample_faults("import", "names")),
             ({SAMPLE_READER: IMPORT_ONLY_SRC}, (), _sample_faults("import")),
             ({SAMPLE_READER: with_name + "loader = load_unique_yaml\n"}, (), _sample_faults("import", "names")),
             ({SAMPLE_READER: with_name}, (_row(),), _sample_faults("import")),
+            ({SAMPLE_READER: WORKFLOW_LINE + "from tests import unique_yaml\n"}, (), _sample_faults("import", "names")),
         )
-        for sources, registry, expected in cases:  # bound: four cases
+        for sources, registry, expected in cases:  # bound: five cases
             with self.subTest(source=sources[SAMPLE_READER], rows=len(registry)):
                 self.assertEqual(registry_faults(sources, registry, TODAY), expected)
 
     def test_lookalike_calls_do_not_count(self) -> None:
-        """Replay a same-named local function, a call on another module, and an import of another name from
-        tests/unique_yaml.py without a call (red: names fault, names fault, both faults)."""
+        """Replay a same-named local function, a call on another module, an import of another name from
+        tests/unique_yaml.py without a call, a call of another reader function imported directly (red: both faults) or
+        through the module (red: names fault; the attribute read uses the import), and dotted calls whose root or
+        member differs from tests.unique_yaml (red: both faults)."""
         cases = (
             ("def load_unique_yaml(text):\n    return text\nload_unique_yaml(TEXT)\n", ("names",)),
             ("import other\nother.load_unique_yaml(TEXT)\n", ("names",)),
             ("from unique_yaml import YamlSource\n", ("import", "names")),
+            ("from unique_yaml import render_decoded_key\nrender_decoded_key(TEXT)\n", ("import", "names")),
+            ("import unique_yaml\nunique_yaml.render_decoded_key(TEXT)\n", ("names",)),
+            ("import tests.unique_yaml\nother.unique_yaml.load_unique_yaml(TEXT)\n", ("import", "names")),
+            ("import tests.unique_yaml\ntests.other.load_unique_yaml(TEXT)\n", ("import", "names")),
         )
-        for body, kinds in cases:  # bound: three cases
-            with self.subTest(body=body):
-                faults = registry_faults({SAMPLE_READER: WORKFLOW_LINE + body}, (), TODAY)
-                self.assertEqual(faults, _sample_faults(*kinds))
+        self.assert_body_faults(cases)
 
     def test_attribute_read_of_the_import_clears_only_the_import_fault(self) -> None:
         """Replay modules that import tests/unique_yaml.py as a module and read one of its attributes without a
@@ -649,13 +645,14 @@ class YamlReaderRuleTests(unittest.TestCase):
                 self.assertEqual(registry_faults(with_row, (_row(),), TODAY), _sample_faults("import"))
 
     def test_rebound_loader_names_do_not_count(self) -> None:
-        """Replay a counted import whose name the module binds again (a def, an assignment, another import, a class,
-        a parameter, a loop target, a module name reassigned or imported again, an asname that a plain package import
-        rebinds, a rebinding after the call): the binding ends for the whole module, so each call is not counted (red:
-        import and names faults each)."""
+        """Expect both faults for conflicting rebindings, including after the call or in another scope.
+        Exercise defs, async defs, assignments, deletions, classes, parameters, loop targets and conflicting import
+        targets.
+        Equivalent import repeats pass in `test_rebinding_that_keeps_the_loader_passes`."""
         imported = "from unique_yaml import load_unique_yaml\n"
         bodies = (
             imported + "def load_unique_yaml(text):\n    return text\nload_unique_yaml(TEXT)\n",
+            imported + "async def load_unique_yaml(text):\n    return text\nload_unique_yaml(TEXT)\n",
             imported + "load_unique_yaml = str\nload_unique_yaml(TEXT)\n",
             imported + "import other as load_unique_yaml\nload_unique_yaml(TEXT)\n",
             imported + "from other import load_unique_yaml\nload_unique_yaml(TEXT)\n",
@@ -663,29 +660,92 @@ class YamlReaderRuleTests(unittest.TestCase):
             imported + "def f(load_unique_yaml):\n    return load_unique_yaml(TEXT)\n",
             imported + "for load_unique_yaml in ():\n    pass\nload_unique_yaml(TEXT)\n",
             imported + "load_unique_yaml(TEXT)\nload_unique_yaml = str\n",
+            imported + "del load_unique_yaml\nload_unique_yaml(TEXT)\n",
+            imported + "def f(load_unique_yaml):\n    pass\nload_unique_yaml(TEXT)\n",
             "import unique_yaml as uy\nuy = None\nuy.load_unique_yaml(TEXT)\n",
             "import unique_yaml as uy\nimport uy\nuy.load_unique_yaml(TEXT)\n",
             "import tests.unique_yaml\ntests = None\ntests.unique_yaml.load_unique_yaml(TEXT)\n",
             "import unique_yaml as tests\nimport tests.other\ntests.load_unique_yaml(TEXT)\n",
+            "from unique_yaml import load_unique_yaml as loader\nimport unique_yaml as loader\nloader(TEXT)\n",
+            "import unique_yaml as loader\nfrom unique_yaml import load_unique_yaml as loader\nloader(TEXT)\n",
+            "from unique_yaml import load_unique_yaml as f\nfrom unique_yaml import construct_strict_yaml as f\n"
+            "f(TEXT)\n",
+            "from unique_yaml import load_unique_yaml as f, construct_strict_yaml as f\nf(TEXT)\n",
+            "from tests import unique_yaml as loader\nfrom unique_yaml import load_unique_yaml as loader\n"
+            "loader.load_unique_yaml(TEXT)\n",
+            "from unique_yaml import load_unique_yaml as tests\nimport tests.unique_yaml\ntests(TEXT)\n",
+            "import tests.unique_yaml\nfrom unique_yaml import load_unique_yaml as tests\n"
+            "tests.unique_yaml.load_unique_yaml(TEXT)\n",
+            "import unique_yaml as tests\nimport tests.unique_yaml\ntests.unique_yaml.load_unique_yaml(TEXT)\n",
+            "import tests.unique_yaml\nimport tests.unique_yaml as tests\ntests.unique_yaml.load_unique_yaml(TEXT)\n",
+            "import tests.unique_yaml\nimport tests.other as tests\ntests.unique_yaml.load_unique_yaml(TEXT)\n",
         )
-        for body in bodies:  # bound: twelve bodies
+        for body in bodies:  # bound: twenty-five bodies
             with self.subTest(body=body):
                 faults = registry_faults({SAMPLE_READER: WORKFLOW_LINE + body}, (), TODAY)
                 self.assertEqual(faults, _sample_faults("import", "names"))
 
     def test_rebinding_that_keeps_the_loader_passes(self) -> None:
-        """Replay forms that bind the name again to the same loader or package, or bind other names only: the same
-        counted import twice, a counted alias next to an unrelated assignment, and `import tests.other` next to
-        `import tests.unique_yaml` (both bind the tests package) (green: zero faults)."""
+        """Expect zero faults for equivalent function, module and package-root imports, and an unrelated assignment.
+        Exercise the package self-alias before and after the dotted reader import."""
         bodies = (
             "from unique_yaml import load_unique_yaml\nfrom tests.unique_yaml import load_unique_yaml\n"
             "load_unique_yaml(TEXT)\n",
             "from unique_yaml import load_unique_yaml as lu\nother = 1\nlu(TEXT)\n",
             "import tests.unique_yaml\nimport tests.other\ntests.unique_yaml.load_unique_yaml(TEXT)\n",
+            "import tests.unique_yaml\nimport tests\ntests.unique_yaml.load_unique_yaml(TEXT)\n",
+            "import tests.unique_yaml\nimport tests as tests\ntests.unique_yaml.load_unique_yaml(TEXT)\n",
+            "import tests as tests\nimport tests.unique_yaml\ntests.unique_yaml.load_unique_yaml(TEXT)\n",
+            "from unique_yaml import load_unique_yaml as loader\n"
+            "from tests.unique_yaml import load_unique_yaml as loader\n"
+            "loader(TEXT)\n",
+            "import unique_yaml as uy\nfrom tests import unique_yaml as uy\nuy.load_unique_yaml(TEXT)\n",
+            "import unique_yaml as uy\nimport tests.unique_yaml as uy\nuy.load_unique_yaml(TEXT)\n",
         )
-        for body in bodies:  # bound: three bodies
+        for body in bodies:  # bound: nine bodies
             with self.subTest(body=body):
                 self.assertEqual(registry_faults({SAMPLE_READER: WORKFLOW_LINE + body}, (), TODAY), [])
+
+    def test_star_import_and_attribute_store_limits(self) -> None:
+        cases = {
+            "reader star": "from unique_yaml import *\nload_unique_yaml(TEXT)\n",
+            "unrelated star": "from unique_yaml import load_unique_yaml as loader\nfrom math import *\nloader(TEXT)\n",
+            "reader star after alias": (
+                "from unique_yaml import load_unique_yaml as loader\nfrom unique_yaml import *\nloader(TEXT)\n"
+            ),
+            "attribute store": (
+                "import tests.unique_yaml\ntests.unique_yaml = None\ntests.unique_yaml.load_unique_yaml(TEXT)\n"
+            ),
+            "attribute deletion": (
+                "import tests.unique_yaml\ndel tests.unique_yaml\ntests.unique_yaml.load_unique_yaml(TEXT)\n"
+            ),
+        }
+        faults = {
+            case: registry_faults({SAMPLE_READER: WORKFLOW_LINE + body}, (), TODAY)
+            for case, body in cases.items()  # bound: five cases
+        }
+        self.assertEqual(
+            faults,
+            {
+                "reader star": _sample_faults("import", "names"),
+                "unrelated star": [],
+                "reader star after alias": [],
+                "attribute store": [],
+                "attribute deletion": [],
+            },
+        )
+
+    def test_relative_imports_do_not_count(self) -> None:
+        """Replay relative reader imports: alone they count for nothing, beside an absolute import of the same name
+        they end its binding in either order (red: the listed faults)."""
+        absolute_import = "from tests.unique_yaml import load_unique_yaml as loader\n"
+        relative_import = "from .unique_yaml import load_unique_yaml as loader\n"
+        cases = (
+            ("from .unique_yaml import load_unique_yaml\nload_unique_yaml(TEXT)\n", ("names",)),
+            (absolute_import + relative_import + "loader(TEXT)\n", ("import", "names")),
+            (relative_import + absolute_import + "loader(TEXT)\n", ("import", "names")),
+        )
+        self.assert_body_faults(cases)
 
     def test_expired_exempt_row_is_refused(self) -> None:
         """Replay a category C Exempt row one day past its 10-day expiry (red: one expired fault)."""
