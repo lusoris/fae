@@ -78,7 +78,7 @@ import unittest
 import warnings
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
-from types import SimpleNamespace
+from types import FrameType, SimpleNamespace
 from unittest import mock
 
 from test_required_triggers import (
@@ -1874,6 +1874,20 @@ class ScanRunReplayTests(unittest.TestCase):
             output = result.stdout
         return output
 
+    def test_run_git_with_no_commands_returns_empty_bytes(self) -> None:
+        with mock.patch.object(shutil, "which", return_value="/stub/git"), mock.patch.object(subprocess, "run") as run:
+            output = self.run_git(pathlib.Path.cwd(), {}, [])
+        self.assertEqual(output, b"")
+        run.assert_not_called()
+
+    def test_run_git_caps_the_number_of_commands(self) -> None:
+        """Of MAX_KEYS + 1 numbered commands, run_git runs the first MAX_KEYS in order."""
+        commands = [["version", str(number)] for number in range(MAX_KEYS + 1)]
+        with mock.patch.object(shutil, "which", return_value="/stub/git"), mock.patch.object(subprocess, "run") as run:
+            self.run_git(pathlib.Path.cwd(), {}, commands)
+        ran = [call.args[0][-1] for call in run.call_args_list]
+        self.assertEqual(ran, [str(number) for number in range(MAX_KEYS)])
+
     def build_repo(self, root: pathlib.Path, env: dict[str, str], plant: bool, head_branch: bool) -> None:
         """Create scan-target/ under root: two commits on main, the tip holding a file named HEAD, and a side commit.
 
@@ -2035,8 +2049,8 @@ class ScanRunReplayTests(unittest.TestCase):
     def test_scope_refuses_an_encoding_that_both_scans_miss(self) -> None:
         """Verify the planted assignment in the ASCII worktree text and its value's absence from the stored blob.
 
-        The scope check refuses the encoding without exposing the value. Each scan reports no leaks and no error
-        log lines, with three commits on HEAD and four on --all.
+        Assert the sole history fault and the full scope error name the adding commit without exposing the value.
+        Both scans report no leaks and no error log lines, with three commits on HEAD and four on --all.
         """
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -2050,9 +2064,12 @@ class ScanRunReplayTests(unittest.TestCase):
             self.assertIn(line, (repo / "settings.toml").read_bytes().decode("ascii"))
             blob = self.run_git(root, env, [["cat-file", "-p", "HEAD:settings.toml"]])
             self.assertNotIn(value.encode("ascii"), blob)
+            commit = self.run_git(root, env, [["rev-parse", "HEAD"]]).decode("ascii").strip()
+            fault = f"{commit}: adds working-tree-encoding in a .gitattributes file"
+            self.assertEqual(encoding_attribute_faults(repo), [fault])
             with self.assertRaises(ValueError) as caught:
                 check_scan_inputs(repo)
-            self.assertTrue(str(caught.exception).startswith(ENCODING_FAULT), caught.exception)
+            self.assertEqual(str(caught.exception), f"{ENCODING_FAULT}: {fault}")
             self.assertNotIn(value, str(caught.exception))
             for refs, commits in (("HEAD", 3), ("--all", 4)):  # bound: two scan scopes
                 with self.subTest(refs=refs):
@@ -2444,7 +2461,7 @@ class EncodingAttributeTests(unittest.TestCase):
             attributes = {".gitattributes": "*.txt working-tree-encoding=UTF-16LE\n"}
             root = self.make_repo(pathlib.Path(tmp), attributes, False, object_format="sha256")
             commit = run_scratch_git(root, [["rev-parse", "HEAD"]]).decode("ascii").strip()
-            self.assertRegex(commit, r"^[0-9a-f]{64}$")
+            self.assertRegex(commit, r"^[0-9a-f]{64}\Z")
             self.assert_attribute_fault(root, "HEAD")
 
     def test_added_line_that_prints_as_a_header_keeps_the_hunk(self) -> None:
@@ -2574,6 +2591,107 @@ class EncodingAttributeTests(unittest.TestCase):
             f"git log of .gitattributes history exceeds {limit} bytes",
             scan_history=True,
         )
+
+    def assert_history_clock_case(
+        self, ticks: tuple[int, ...], chunks: tuple[bytes, ...], eof_times_out: bool,
+        expected_read: bytes | int, expected_log: bytes | str, reads: int | None = None,
+    ) -> None:
+        """Check reader output or timeout, the number of reads (len(chunks) unless reads is given), and the
+        caller's result for a mock child whose stdout is readable while chunks is not empty."""
+        clock = iter(ticks)
+        pending = iter(chunks)
+        stdout = mock.MagicMock()
+        stdout.fileno.return_value = 5
+        child = SimpleNamespace(stdout=stdout, args=["git"], returncode=None, kill=mock.Mock())
+        wait_results = iter((eof_times_out,))
+        reader = read_encoding_log
+        results: list[bytearray | subprocess.TimeoutExpired] = []
+
+        def wait(*, timeout: int) -> int:
+            if next(wait_results, False):
+                raise subprocess.TimeoutExpired(child.args, timeout)
+            child.returncode = -9 if child.kill.called else 0
+            return child.returncode
+
+        def select_stdout(_readers, _writers, _errors, timeout: int) -> tuple[list, list, list]:
+            if timeout < 0:
+                raise ValueError("timeout must be non-negative")
+            return ([stdout] if chunks else [], [], [])
+
+        def record_read(process: subprocess.Popen[bytes], limit: int, deadline: float) -> bytearray:
+            try:
+                output = reader(process, limit, deadline)
+            except subprocess.TimeoutExpired as error:
+                results.append(error)
+                raise
+            results.append(output)
+            return output
+
+        child.wait = wait
+        with (
+            mock.patch.object(shutil, "which", return_value="/stub/git"),
+            mock.patch.object(time, "monotonic", side_effect=lambda: next(clock, ticks[-1])),
+            mock.patch.object(subprocess, "Popen", return_value=child),
+            mock.patch.object(select, "select", side_effect=select_stdout),
+            mock.patch.object(os, "read", side_effect=lambda _fd, _size: next(pending, b"")) as read,
+            mock.patch.object(sys.modules[__name__], "read_encoding_log", side_effect=record_read),
+        ):
+            log = encoding_log_output(pathlib.Path.cwd(), 8)
+
+        self.assertIsInstance(log, bytearray if isinstance(expected_log, bytes) else str)
+        self.assertEqual(log, expected_log)
+        (result,) = results
+        if isinstance(expected_read, int):
+            self.assertIsInstance(result, subprocess.TimeoutExpired)
+            self.assertEqual((result.cmd, result.timeout), (child.args, expected_read))
+        else:
+            self.assertIsInstance(result, bytearray)
+            self.assertEqual(result, expected_read)
+        self.assertEqual(read.call_count, len(chunks) if reads is None else reads)
+
+    def test_history_reader_clock_cases_cover_every_line(self) -> None:
+        """Check six fake-clock scenarios and require each executable reader line to run."""
+        timeout = f"git log of .gitattributes history timed out after {GIT_TIMEOUT_S} s"
+        size = "git log of .gitattributes history exceeds 8 bytes"
+        cases = (
+            ("spawn exhausts budget", (0, GIT_TIMEOUT_S + 1), (), False, GIT_TIMEOUT_S, timeout),
+            ("select times out", (0, 1), (), False, GIT_TIMEOUT_S, timeout),
+            ("chunk then EOF", (0, 1, 2, 3), (b"x", b""), False, b"x", b"x"),
+            ("EOF wait times out", (0, 1, 2), (b"",), True, GIT_TIMEOUT_S - 2, timeout),
+            ("limit plus one", (0, 1, 2), (b"1234", b"56789"), False, b"123456789", size),
+            ("immediate EOF", (0, 1, 2), (b"",), False, b"", b""),
+        )
+        code = read_encoding_log.__code__
+        # bound: one entry per bytecode range; exclude the definition and ranges with no executable line
+        executable = {
+            line for start, end, line in code.co_lines()
+            if start < end and line is not None and line != code.co_firstlineno
+        }
+        visited: set[int] = set()
+
+        def trace(frame: FrameType, event: str, _arg: object) -> Callable | None:
+            if frame.f_code is not code:
+                return None
+            if event == "line":
+                visited.add(frame.f_lineno)
+            return trace
+
+        previous = sys.gettrace()
+        try:
+            sys.settrace(trace)
+            for name, ticks, chunks, eof_times_out, expected_read, expected_log in cases:  # bound: six cases
+                with self.subTest(case=name):
+                    self.assert_history_clock_case(ticks, chunks, eof_times_out, expected_read, expected_log)
+        finally:
+            sys.settrace(previous)
+
+        missing = sorted(executable - visited)
+        self.assertFalse(missing, f"uncovered read_encoding_log lines: {missing}")
+
+    def test_history_reader_times_out_at_exactly_zero_remaining(self) -> None:
+        """A spawn that leaves exactly zero time gives the timeout before any read, although output is ready."""
+        timeout = f"git log of .gitattributes history timed out after {GIT_TIMEOUT_S} s"
+        self.assert_history_clock_case((0, GIT_TIMEOUT_S), (b"x", b""), False, GIT_TIMEOUT_S, timeout, reads=0)
 
     def test_history_read_and_eof_wait_share_the_pre_spawn_deadline(self) -> None:
         """With a fake clock, the deadline is read before Popen; each select and the EOF wait get the time left, and
