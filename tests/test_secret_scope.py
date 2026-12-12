@@ -75,7 +75,10 @@ import tempfile
 import time
 import tomllib
 import unittest
+import warnings
 from collections.abc import Callable, Mapping
+from contextlib import ExitStack
+from types import SimpleNamespace
 from unittest import mock
 
 from test_required_triggers import (
@@ -166,7 +169,7 @@ ENCODING_LOG_ARGS = (
     "log", "--all", "--full-history", "-m", "--text", "-p", "--no-ext-diff", "--no-textconv", "--format=commit %H",
     "--", ":(glob)**/.gitattributes",
 )
-ENCODING_COMMIT = re.compile(r"commit ([0-9a-f]{40})")
+ENCODING_COMMIT = re.compile(r"commit ([0-9a-f]{40}(?:[0-9a-f]{24})?)")
 
 
 def read_encoding_log(process: subprocess.Popen[bytes], limit: int, deadline: float) -> bytearray:
@@ -190,9 +193,13 @@ def read_encoding_log(process: subprocess.Popen[bytes], limit: int, deadline: fl
 def encoding_log_output(scan_dir: pathlib.Path, limit: int) -> bytearray | str:
     """Return git's bounded patch output or a fault for missing git, I/O failure, timeout, size or nonzero exit.
 
-    Git runs without inherited GIT_* variables, global or system configuration, external diff or textconv. The
-    stdout and exit deadline is GIT_TIMEOUT_S. An unfinished child is killed and waited on with a timeout before
-    a fault is returned. Git's stderr is discarded."""
+    Git runs without inherited GIT_* variables, global or system configuration, external diff or textconv.
+    Git's stderr is discarded. Reading stdout and waiting at EOF share a GIT_TIMEOUT_S deadline set before
+    Popen. Starting git can overrun that deadline because Popen runs to completion.
+
+    After the read, an unfinished child is killed and waited on for up to another GIT_TIMEOUT_S. If that
+    wait times out, the child is left unreaped and the size fault or read timeout takes precedence.
+    """
     git = shutil.which("git")
     if git is None:
         return "git not on PATH; the working-tree-encoding history check cannot run"
@@ -208,18 +215,22 @@ def encoding_log_output(scan_dir: pathlib.Path, limit: int) -> bytearray | str:
         with process.stdout:
             try:
                 output = read_encoding_log(process, limit, deadline)
+                if len(output) > limit:
+                    return f"git log of .gitattributes history exceeds {limit} bytes"
             finally:
                 if process.returncode is None:
                     try:
                         process.kill()
                     finally:
-                        process.wait(timeout=GIT_TIMEOUT_S)
+                        try:
+                            process.wait(timeout=GIT_TIMEOUT_S)
+                        except subprocess.TimeoutExpired:
+                            # The read raised or exceeded the byte limit if the child still needs reaping.
+                            pass
     except subprocess.TimeoutExpired:
         return f"git log of .gitattributes history timed out after {GIT_TIMEOUT_S} s"
     except (OSError, ValueError):
         return "git log of .gitattributes history could not run"
-    if len(output) > limit:
-        return f"git log of .gitattributes history exceeds {limit} bytes"
     if process.returncode != 0:
         return f"git log of .gitattributes history exited {process.returncode}"
     return output
@@ -1848,13 +1859,20 @@ class ScanRunReplayTests(unittest.TestCase):
             "LC_ALL": "C",
         }
 
-    def run_git(self, root: pathlib.Path, env: dict[str, str], commands: list[list[str]]) -> None:
-        """Run each git command in scan-target/ with a throwaway identity and commit signing off."""
+    def run_git(self, root: pathlib.Path, env: dict[str, str], commands: list[list[str]]) -> bytes:
+        """Run up to MAX_KEYS git commands in scan-target/ with a throwaway identity and signing off.
+
+        Use env and GIT_TIMEOUT_S for each command. A nonzero exit raises CalledProcessError. Return the last
+        command's stdout, or empty bytes if no commands run.
+        """
         git = require_tool(self, "git", "git not on PATH")
         base = [git, "-C", str(root / "scan-target"), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
                 "-c", "commit.gpgsign=false"]
+        output = b""
         for args in commands[:MAX_KEYS]:  # bound: MAX_KEYS commands
-            subprocess.run([*base, *args], env=env, check=True, capture_output=True, timeout=GIT_TIMEOUT_S)
+            result = subprocess.run([*base, *args], env=env, check=True, capture_output=True, timeout=GIT_TIMEOUT_S)
+            output = result.stdout
+        return output
 
     def build_repo(self, root: pathlib.Path, env: dict[str, str], plant: bool, head_branch: bool) -> None:
         """Create scan-target/ under root: two commits on main, the tip holding a file named HEAD, and a side commit.
@@ -2015,9 +2033,11 @@ class ScanRunReplayTests(unittest.TestCase):
                     self.assertEqual(rc_old, 0, output_old)
 
     def test_scope_refuses_an_encoding_that_both_scans_miss(self) -> None:
-        """The scope check refuses the encoding without exposing the value; both scans report no leaks on each ref set.
+        """Verify the planted assignment in the ASCII worktree text and its value's absence from the stored blob.
 
-        Each scan reports three commits on HEAD and four on --all, with no error log lines."""
+        The scope check refuses the encoding without exposing the value. Each scan reports no leaks and no error
+        log lines, with three commits on HEAD and four on --all.
+        """
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             env = self.scan_env(root)
@@ -2025,10 +2045,15 @@ class ScanRunReplayTests(unittest.TestCase):
             repo = root / "scan-target"
             (repo / STANDARDS_NAME).write_text(STANDARDS_TEXT, encoding="utf-8")
             self.plant_channel(root, env, "encoding")
+            value = "".join(PLANTED_VALUE_CHUNKS)
+            line = f'{"_".join(("api", "key"))} = "{value}"\n'
+            self.assertIn(line, (repo / "settings.toml").read_bytes().decode("ascii"))
+            blob = self.run_git(root, env, [["cat-file", "-p", "HEAD:settings.toml"]])
+            self.assertNotIn(value.encode("ascii"), blob)
             with self.assertRaises(ValueError) as caught:
                 check_scan_inputs(repo)
             self.assertTrue(str(caught.exception).startswith(ENCODING_FAULT), caught.exception)
-            self.assertNotIn("".join(PLANTED_VALUE_CHUNKS), str(caught.exception))
+            self.assertNotIn(value, str(caught.exception))
             for refs, commits in (("HEAD", 3), ("--all", 4)):  # bound: two scan scopes
                 with self.subTest(refs=refs):
                     rc, output = self.run_workspace_steps(root, env, (SCAN_STEP_CMD, HEAD_SCAN_STEP_CMD), refs)
@@ -2259,21 +2284,84 @@ class EncodingAttributeTests(unittest.TestCase):
             str(caught.exception), f"{ENCODING_FAULT}: {commit}: adds working-tree-encoding in a .gitattributes file",
         )
 
-    def encoding_faults_from_stub(self, root: pathlib.Path, code: str) -> list[str]:
-        """Run the history check with an executable Git stub at the front of its PATH lookup."""
+    def assert_stub_output(
+        self, code: str, expected: str, *, cleanup_times_out: bool = False, scan_history: bool = False,
+    ) -> None:
+        """Check the stub's fault and reap state, optionally forcing cleanup wait expiry or using the history check.
+
+        Assert that the stub invocation and fixture cleanup emit no ResourceWarning.
+        """
+        with tempfile.TemporaryDirectory() as tmp, warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", ResourceWarning)
+            self.run_encoding_stub(
+                pathlib.Path(tmp), code, expected, cleanup_times_out=cleanup_times_out, scan_history=scan_history,
+            )
+        # bound: warnings recorded during one stub invocation
+        self.assertFalse(any(issubclass(warning.category, ResourceWarning) for warning in caught), caught)
+
+    def run_encoding_stub(
+        self, root: pathlib.Path, code: str, expected: str, *, cleanup_times_out: bool, scan_history: bool,
+    ) -> None:
+        """Check the stub's fault at the history cap or the reader's eight-byte limit, with a one-second timeout.
+
+        Check the child's reap state before fixture cleanup. If cleanup_times_out is set, force the wait after kill
+        to expire and check that the child is still unreaped before the fixture reaps it.
+        """
         stub = root / "git"
         stub.write_text(f"#!/usr/bin/env python3\n{code}\n", encoding="utf-8")
         stub.chmod(0o700)
         path = os.pathsep.join((str(root), os.environ.get("PATH", os.defpath)))
         which = shutil.which
-        with mock.patch.object(shutil, "which", side_effect=lambda name: which(name, path=path)):
-            return encoding_attribute_faults(root)
+        popen = subprocess.Popen
+        children: list[subprocess.Popen[bytes]] = []
+        expired_wait = mock.Mock(side_effect=subprocess.TimeoutExpired("git stub", 1))
 
-    def make_repo(self, base: pathlib.Path, attributes: dict[str, str], remove: bool) -> pathlib.Path:
+        with ExitStack() as stack:
+            def start(*args, **kwargs) -> subprocess.Popen[bytes]:
+                """Start the real child, record it and register its reaping at fixture exit."""
+                child = popen(*args, **kwargs)
+                children.append(child)
+
+                def reap() -> None:
+                    """Kill and wait for the child if the code under test left it running."""
+                    if child.returncode is None:
+                        child.kill()
+                        child.wait(timeout=1)
+
+                stack.callback(reap)
+                if cleanup_times_out:
+                    kill = child.kill
+
+                    def kill_and_expire_wait() -> None:
+                        """Kill the child, then make its next wait raise TimeoutExpired."""
+                        kill()
+                        stack.enter_context(mock.patch.object(child, "wait", expired_wait))
+
+                    stack.enter_context(mock.patch.object(child, "kill", kill_and_expire_wait))
+                return child
+
+            stack.enter_context(mock.patch.object(shutil, "which", side_effect=lambda name: which(name, path=path)))
+            stack.enter_context(mock.patch.object(subprocess, "Popen", side_effect=start))
+            stack.enter_context(mock.patch.object(sys.modules[__name__], "GIT_TIMEOUT_S", 1))
+            if scan_history:
+                self.assertEqual(encoding_attribute_faults(root), [expected])
+            else:
+                self.assertEqual(encoding_log_output(root, 8), expected)
+            (child,) = children
+            if cleanup_times_out:
+                expired_wait.assert_called_once_with(timeout=1)
+                self.assertIsNone(child.returncode)
+            else:
+                self.assertIsNotNone(child.returncode)
+
+    def make_repo(
+        self, base: pathlib.Path, attributes: dict[str, str], remove: bool, *, object_format: str = "sha1",
+    ) -> pathlib.Path:
         """Return a git repository under base holding both data files and the given .gitattributes files.
 
-        attributes maps a relative .gitattributes path to its text; with remove a second commit deletes them, so only
-        the history holds the attribute."""
+        attributes maps relative .gitattributes paths to their text. With remove a second commit deletes them.
+        object_format selects the repository's hash algorithm.
+        """
         root = base / "root"
         root.mkdir()
         (root / GITLEAKS_NAME).write_text(GITLEAKS_TEXT, encoding="utf-8")
@@ -2281,7 +2369,10 @@ class EncodingAttributeTests(unittest.TestCase):
         for name, text in list(attributes.items())[:MAX_KEYS]:  # bound: MAX_KEYS files
             os.makedirs(root / os.path.dirname(name), exist_ok=True)
             (root / name).write_text(text, encoding="utf-8")
-        run_scratch_git(root, [["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "one"]])
+        run_scratch_git(root, [
+            ["init", "-q", "-b", "main", f"--object-format={object_format}"],
+            ["add", "-A"], ["commit", "-q", "-m", "one"],
+        ])
         if remove:
             run_scratch_git(root, [["rm", "-q", *attributes], ["commit", "-q", "-m", "two"]])
         return root
@@ -2326,6 +2417,35 @@ class EncodingAttributeTests(unittest.TestCase):
             run_scratch_git(root, [["add", "-A"], ["commit", "-q", "-m", "side"], ["switch", "-q", "main"]])
             self.assertFalse((root / ".gitattributes").exists())
             self.assert_attribute_fault(root, "side")
+
+    def test_merge_resolution_attribute_is_refused(self) -> None:
+        """A merge that introduces .gitattributes yields one fault naming the merge in each parent's diff."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.make_repo(pathlib.Path(tmp), {}, False)
+            (root / "main.txt").touch()
+            run_scratch_git(root, [["add", "-A"], ["commit", "-q", "-m", "main"]])
+            (root / "main.txt").unlink()
+            (root / "side.txt").touch()
+            tree = run_scratch_git(root, [["add", "-A"], ["write-tree"]]).decode("ascii").strip()
+            side = run_scratch_git(root, [["commit-tree", tree, "-p", "HEAD~1", "-m", "side"]]).decode("ascii").strip()
+            (root / "main.txt").touch()
+            (root / ".gitattributes").write_text("*.txt working-tree-encoding=UTF-16LE\n", encoding="utf-8")
+            tree = run_scratch_git(root, [["add", "-A"], ["write-tree"]]).decode("ascii").strip()
+            merge = run_scratch_git(
+                root, [["commit-tree", tree, "-p", "HEAD", "-p", side, "-m", "merge resolution"]],
+            ).decode("ascii").strip()
+            run_scratch_git(root, [["update-ref", "HEAD", merge]])
+            fault = f"{merge}: adds working-tree-encoding in a .gitattributes file"
+            self.assertEqual(encoding_attribute_faults(root), [fault, fault])
+
+    def test_sha256_history_attribute_is_refused(self) -> None:
+        """The refusal in a SHA-256 repository names the full 64-character commit ID."""
+        with tempfile.TemporaryDirectory() as tmp:
+            attributes = {".gitattributes": "*.txt working-tree-encoding=UTF-16LE\n"}
+            root = self.make_repo(pathlib.Path(tmp), attributes, False, object_format="sha256")
+            commit = run_scratch_git(root, [["rev-parse", "HEAD"]]).decode("ascii").strip()
+            self.assertRegex(commit, r"^[0-9a-f]{64}$")
+            self.assert_attribute_fault(root, "HEAD")
 
     def test_added_line_that_prints_as_a_header_keeps_the_hunk(self) -> None:
         """An added "++ b/elsewhere" inside a hunk leaves a later attribute line detectable and passes on its own."""
@@ -2373,20 +2493,215 @@ class EncodingAttributeTests(unittest.TestCase):
             ):
                 self.assertEqual(encoding_attribute_faults(pathlib.Path.cwd()), expected)
 
+    def assert_patch_faults(self, output: bytes, expected: list[str]) -> None:
+        """Check the exact faults from parsing a stubbed git log patch."""
+        with mock.patch.object(sys.modules[__name__], "encoding_log_output", return_value=output):
+            self.assertEqual(encoding_attribute_faults(pathlib.Path.cwd()), expected)
+
+    def test_added_attribute_comment_is_refused(self) -> None:
+        """An added comment naming the attribute yields a fault for its commit."""
+        commit = "a" * 40
+        patch = f"commit {commit}\n@@ -0,0 +1 @@\n+# working-tree-encoding=UTF-16LE\n"
+        fault = f"{commit}: adds working-tree-encoding in a .gitattributes file"
+        self.assert_patch_faults(patch.encode("ascii"), [fault])
+
+    def test_attribute_in_file_header_is_ignored(self) -> None:
+        """A new file header ends the previous hunk before a path naming the attribute appears."""
+        patch = (
+            f"commit {'a' * 40}\n@@ -0,0 +1 @@\n+*.txt text\n"
+            "diff --git a/working-tree-encoding/.gitattributes b/working-tree-encoding/.gitattributes\n"
+            "+++ b/working-tree-encoding/.gitattributes\n"
+        )
+        self.assert_patch_faults(patch.encode("ascii"), [])
+
+    def test_attribute_before_new_commit_hunk_is_ignored(self) -> None:
+        """A new commit marker ends the previous hunk before a plus-prefixed attribute line appears."""
+        patch = (
+            f"commit {'a' * 40}\n@@ -0,0 +1 @@\n+*.txt text\n"
+            f"commit {'b' * 40}\n+*.txt working-tree-encoding=UTF-16LE\n"
+        )
+        self.assert_patch_faults(patch.encode("ascii"), [])
+
+    def test_attribute_after_non_lf_control_character_is_refused(self) -> None:
+        """Vertical tab, form feed and file separator keep the attribute on its added patch line."""
+        commit = "a" * 40
+        fault = f"{commit}: adds working-tree-encoding in a .gitattributes file"
+        for separator in ("\v", "\f", "\x1c"):
+            with self.subTest(separator=repr(separator)):
+                patch = f"commit {commit}\n@@ -0,0 +1 @@\n+*.txt{separator}working-tree-encoding=UTF-16LE\n"
+                self.assert_patch_faults(patch.encode("ascii"), [fault])
+
+    def test_invalid_commit_markers_are_refused(self) -> None:
+        """A marker with an invalid width or a character outside lowercase hex yields the missing-marker fault."""
+        for marker in ("a" * 41, "a" * 63, "A" * 40, "g" * 64):
+            with self.subTest(marker=marker):
+                patch = f"commit {marker}\n@@ -0,0 +1 @@\n+*.txt working-tree-encoding=UTF-16LE\n"
+                self.assert_patch_faults(
+                    patch.encode("ascii"), ["git log of .gitattributes history is missing a commit marker"],
+                )
+
     def test_oversized_history_output_is_refused(self) -> None:
-        """Nine bytes yield the size fault while the child is still running, before the one-second timeout."""
-        code = "import os, time; os.write(1, b'123456789'); time.sleep(3)"
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.multiple(
-            sys.modules[__name__], MAX_SCAN_FILE_BYTES=1, GIT_TIMEOUT_S=1,
+        """Read only nine bytes from a larger output, report the size fault and reap the child."""
+        read = os.read
+        bytes_read = 0
+
+        def count_bytes(fd: int, size: int) -> bytes:
+            """Read through os.read and add the bytes returned to bytes_read."""
+            nonlocal bytes_read
+            chunk = read(fd, size)
+            bytes_read += len(chunk)
+            return chunk
+
+        with mock.patch.object(os, "read", side_effect=count_bytes):
+            self.assert_stub_output(
+                "import os, time; os.write(1, b'x' * 100000); time.sleep(3)",
+                "git log of .gitattributes history exceeds 8 bytes",
+            )
+        self.assertEqual(bytes_read, 9)
+
+    def test_history_check_passes_the_byte_cap_to_the_reader(self) -> None:
+        """The history check asks the reader for at most MAX_SCAN_FILE_BYTES * 8 bytes of patch output."""
+        root = pathlib.Path.cwd()
+        with mock.patch.object(sys.modules[__name__], "encoding_log_output", return_value=bytearray()) as read:
+            self.assertEqual(encoding_attribute_faults(root), [])
+        read.assert_called_once_with(root, MAX_SCAN_FILE_BYTES * 8)
+
+    def test_history_check_refuses_one_byte_over_its_cap(self) -> None:
+        """A stub git printing one byte over MAX_SCAN_FILE_BYTES * 8 gives the history check one size fault."""
+        limit = MAX_SCAN_FILE_BYTES * 8
+        self.assert_stub_output(
+            f"import sys; sys.stdout.buffer.write(b'x' * {limit + 1})",
+            f"git log of .gitattributes history exceeds {limit} bytes",
+            scan_history=True,
+        )
+
+    def test_history_read_and_eof_wait_share_the_pre_spawn_deadline(self) -> None:
+        """With a fake clock, the deadline is read before Popen; each select and the EOF wait get the time left, and
+        the wait after kill gets its own GIT_TIMEOUT_S."""
+        root = pathlib.Path.cwd()
+        stdout = mock.MagicMock()
+        stdout.fileno.return_value = 5
+        events = mock.Mock()
+        child = SimpleNamespace(stdout=stdout, args=["git"], returncode=None, wait=events.wait, kill=events.kill)
+        events.monotonic.side_effect = (100, 103, 107, 111)
+        events.start.return_value = child
+        events.select.return_value = ([stdout], [], [])
+        events.read.side_effect = (b"x", b"")
+        events.wait.side_effect = (subprocess.TimeoutExpired(child.args, GIT_TIMEOUT_S - 11), -9)
+
+        with (
+            mock.patch.object(shutil, "which", return_value="/stub/git"),
+            mock.patch.object(time, "monotonic", events.monotonic),
+            mock.patch.object(subprocess, "Popen", new=lambda *args, **kwargs: events.start()),
+            mock.patch.object(select, "select", events.select),
+            mock.patch.object(os, "read", events.read),
         ):
-            faults = self.encoding_faults_from_stub(pathlib.Path(tmp), code)
-        self.assertEqual(faults, ["git log of .gitattributes history exceeds 8 bytes"])
+            fault = encoding_log_output(root, 8)
+
+        self.assertEqual(fault, f"git log of .gitattributes history timed out after {GIT_TIMEOUT_S} s")
+        self.assertEqual(events.mock_calls, [
+            mock.call.monotonic(),
+            mock.call.start(),
+            mock.call.monotonic(),
+            mock.call.select([stdout], [], [], GIT_TIMEOUT_S - 3),
+            mock.call.read(5, 9),
+            mock.call.monotonic(),
+            mock.call.select([stdout], [], [], GIT_TIMEOUT_S - 7),
+            mock.call.read(5, 8),
+            mock.call.monotonic(),
+            mock.call.wait(timeout=GIT_TIMEOUT_S - 11),
+            mock.call.kill(),
+            mock.call.wait(timeout=GIT_TIMEOUT_S),
+        ])
+
+    def test_history_git_starts_with_isolated_config_and_diff_options(self) -> None:
+        """Git starts with stderr discarded, no inherited GIT_* variable, global and system config off, and the
+        --no-ext-diff and --no-textconv options."""
+        root = pathlib.Path.cwd()
+        with (
+            mock.patch.dict(os.environ, {"GIT_DIR": "inherited-dir", "GIT_EXTERNAL_DIFF": "true"}),
+            mock.patch.object(shutil, "which", return_value="/stub/git"),
+            mock.patch.object(subprocess, "Popen", side_effect=OSError) as popen,
+        ):
+            encoding_log_output(root, 8)
+
+        (spawn,) = popen.call_args_list
+        (argv,) = spawn.args
+        self.assertEqual(spawn.kwargs.get("stderr"), subprocess.DEVNULL)
+        env = spawn.kwargs["env"]
+        git_keys = {key for key in env if key.startswith("GIT_")}  # bound: len(env) entries
+        self.assertEqual(git_keys, {"GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"})
+        self.assertEqual(env["GIT_CONFIG_GLOBAL"], os.devnull)
+        self.assertEqual(env["GIT_CONFIG_NOSYSTEM"], "1")
+        self.assertIn("--no-ext-diff", argv)
+        self.assertIn("--no-textconv", argv)
+
+    def test_history_git_finds_the_attribute_with_silent_parent_diff_drivers(self) -> None:
+        """A parent environment whose global config and GIT_EXTERNAL_DIFF name diff drivers that print nothing does not
+        hide a planted working-tree-encoding line from the history check."""
+        attributes = {".gitattributes": ".gitattributes diff=silent\n*.txt working-tree-encoding=UTF-16LE\n"}
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            root = self.make_repo(base, attributes, False)
+            commit = run_scratch_git(root, [["rev-parse", "HEAD"]]).decode("ascii").strip()
+            config = base / "gitconfig"
+            config.write_text('[diff]\n\texternal = true\n[diff "silent"]\n\ttextconv = true\n', encoding="utf-8")
+            parent_env = {
+                "PATH": os.environ.get("PATH", os.defpath),
+                "GIT_CONFIG_GLOBAL": str(config),
+                "GIT_EXTERNAL_DIFF": "true",
+            }
+            # Model the inherited Git settings in memory for the guard.
+            fixture_os = SimpleNamespace(environ=parent_env, devnull=os.devnull, read=os.read)
+            with mock.patch.object(sys.modules[__name__], "os", fixture_os):
+                faults = encoding_attribute_faults(root)
+        self.assertEqual(faults, [f"{commit}: adds working-tree-encoding in a .gitattributes file"])
+
+    def test_history_read_error_after_start_is_refused_and_child_is_reaped(self) -> None:
+        """An EIO from the read after git started gives the could-not-run fault, and the child is reaped."""
+        read_log = read_encoding_log
+        read = mock.Mock(side_effect=OSError(errno.EIO, os.strerror(errno.EIO)))
+
+        def read_with_error(process: subprocess.Popen[bytes], limit: int, deadline: float) -> bytearray:
+            """Run the real reader with os.read failing."""
+            with mock.patch.object(os, "read", read):
+                return read_log(process, limit, deadline)
+
+        with mock.patch.object(sys.modules[__name__], "read_encoding_log", side_effect=read_with_error):
+            self.assert_stub_output(
+                "import os, time; os.write(1, b'x'); time.sleep(3)",
+                "git log of .gitattributes history could not run",
+            )
+        read.assert_called_once()
 
     def test_history_timeout_is_refused(self) -> None:
-        """A git child that sends no output before the deadline yields the exact timeout fault."""
-        with tempfile.TemporaryDirectory() as tmp, mock.patch(f"{__name__}.GIT_TIMEOUT_S", 1):
-            faults = self.encoding_faults_from_stub(pathlib.Path(tmp), "import time; time.sleep(3)")
-        self.assertEqual(faults, ["git log of .gitattributes history timed out after 1 s"])
+        """Report the timeout fault and reap a child that stays silent past the deadline."""
+        self.assert_stub_output("import time; time.sleep(3)", "git log of .gitattributes history timed out after 1 s")
+
+    def test_history_eof_timeout_is_refused(self) -> None:
+        """Report the timeout fault and reap a child that closes stdout and keeps running."""
+        self.assert_stub_output(
+            "import os, time; os.close(1); time.sleep(3)", "git log of .gitattributes history timed out after 1 s",
+        )
+
+    def test_history_nonzero_exit_is_refused(self) -> None:
+        """Report the exact nonzero exit fault once the child is reaped."""
+        self.assert_stub_output("raise SystemExit(7)", "git log of .gitattributes history exited 7")
+
+    def test_history_size_fault_survives_cleanup_timeout(self) -> None:
+        """An expired cleanup wait leaves the child unreaped and preserves the size fault."""
+        self.assert_stub_output(
+            "import os, time; os.write(1, b'x' * 100000); time.sleep(3)",
+            "git log of .gitattributes history exceeds 8 bytes",
+            cleanup_times_out=True,
+        )
+
+    def test_history_read_timeout_survives_cleanup_timeout(self) -> None:
+        """An expired cleanup wait leaves the child unreaped and preserves the read timeout fault."""
+        self.assert_stub_output(
+            "import time; time.sleep(3)", "git log of .gitattributes history timed out after 1 s",
+            cleanup_times_out=True,
+        )
 
     def test_history_start_failure_is_refused(self) -> None:
         """A failure to start git yields a fixed fault without the exception's text."""
