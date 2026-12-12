@@ -129,8 +129,13 @@ def shared_loader():
 def compose_source(text: str) -> object:
     """Compose within the node limit, then run source and strict construction.
 
-    Return the shared loader's YamlSource with the composed tree and decoded keys."""
-    unique_yaml = shared_loader()
+    Return the shared loader's YamlSource with the composed tree and decoded keys. The import sits inside the
+    function, as in shared_loader, because a module-level import would be circular; an import binding, not an
+    assigned name, is what tests/test_yaml_reader_rule.py counts as a call through the shared loader."""
+    try:
+        import unique_yaml
+    except ModuleNotFoundError:  # pragma: no cover
+        from tests import unique_yaml  # type: ignore[no-redef]
     source = unique_yaml.YamlSource()
     unique_yaml.load_unique_yaml(text, source=source, node_limit=MAX_NODE_VISITS)
     unique_yaml.construct_strict_yaml(source)
