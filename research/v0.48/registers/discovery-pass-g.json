@@ -1,0 +1,520 @@
+{
+  "version": "0.45",
+  "date": "2026-11-29",
+  "baseline": "0.44",
+  "status": "material_discoveries_found_not_saturated",
+  "scope": "Targeted territorial, property rights, basin accounting, cooperative allocation and landscape externality screen; not exhaustive.",
+  "query_batches": [
+    {
+      "area": "Tenure",
+      "queries": [
+        "FS25 ModHub field leasing farmland marketplace factories auctions sale",
+        "GIANTS FarmlandManager and WorkArea",
+        "ISO 19152 LADM FAO land tenure"
+      ],
+      "disposition": "Native S105/S209/S652 and Rent Your Field S665 retained; new provider distinctions and rights scope."
+    },
+    {
+      "area": "Basin",
+      "queries": [
+        "FAO water tenure and real water savings",
+        "irrigation efficiency and basin depletion",
+        "NRCS watershed nutrient transport"
+      ],
+      "disposition": "Extend existing water/solute contracts, not new planner."
+    },
+    {
+      "area": "Cooperation and landscape",
+      "queries": [
+        "multi-cooperative machinery scheduling divisible workload",
+        "FAO land consolidation and access",
+        "landscape pollination and field size biodiversity",
+        "cooperative game water allocation"
+      ],
+      "disposition": "Retain external effects and separate participation; no method selection."
+    }
+  ],
+  "new_source_ids": [
+    "S1110",
+    "S1111",
+    "S1112",
+    "S1113",
+    "S1114",
+    "S1115",
+    "S1116",
+    "S1117",
+    "S1118",
+    "S1119",
+    "S1120",
+    "S1121",
+    "S1122",
+    "S1123",
+    "S1124",
+    "S1125",
+    "S1126",
+    "S1127",
+    "S1128",
+    "S1129"
+  ],
+  "reused_sources": [
+    "S105",
+    "S209",
+    "S646",
+    "S652",
+    "S665",
+    "S1040"
+  ],
+  "findings": [
+    {
+      "id": "DG01",
+      "title": "Scoped land and facility tenure, offer/lease lifecycle and affected rights",
+      "priority": "P1",
+      "material": true,
+      "tracks": [
+        "G01",
+        "G03",
+        "G08",
+        "G12",
+        "G13",
+        "G23",
+        "G26",
+        "G30",
+        "G37"
+      ],
+      "packages": [
+        "P01",
+        "P04",
+        "P06",
+        "P07",
+        "P11",
+        "P12",
+        "P13",
+        "P16",
+        "P17"
+      ],
+      "owners": [
+        "M01",
+        "M02",
+        "M04",
+        "M06",
+        "M07",
+        "M08",
+        "M09",
+        "M10",
+        "M14",
+        "M15",
+        "M16"
+      ],
+      "facets": [
+        "K01",
+        "K02",
+        "K04",
+        "K06",
+        "K08",
+        "K09",
+        "K10",
+        "K11",
+        "K12",
+        "K16",
+        "K18"
+      ],
+      "existing_operations": [
+        "land_lease_offer",
+        "contract_field_access_observe",
+        "lease_condition_return",
+        "facility_layout_preview",
+        "temporary_haul_access",
+        "site_placeable_relocation"
+      ],
+      "sources": [
+        "S105",
+        "S209",
+        "S652",
+        "S665",
+        "S1110",
+        "S1111",
+        "S1112",
+        "S1113",
+        "S1114",
+        "S1115",
+        "S1116",
+        "S1117",
+        "S1123"
+      ],
+      "novelty": "Existing land-lease offers and contract permissions do not fully represent access lost at offer time, scope of separate title/use rights, easements, whole parcel bundles, plant and placeable effects, or access throughout an occupied footprint and interval."
+    },
+    {
+      "id": "DG02",
+      "title": "Shared basin withdrawals, depletion, return flows and water tenure",
+      "priority": "P1",
+      "material": true,
+      "tracks": [
+        "G10",
+        "G14",
+        "G16",
+        "G17",
+        "G19",
+        "G22",
+        "G23",
+        "G29",
+        "G30",
+        "G37"
+      ],
+      "packages": [
+        "P04",
+        "P08",
+        "P11",
+        "P12",
+        "P13",
+        "P14",
+        "P17"
+      ],
+      "owners": [
+        "M01",
+        "M02",
+        "M06",
+        "M07",
+        "M08",
+        "M09",
+        "M11",
+        "M12",
+        "M15",
+        "M16"
+      ],
+      "facets": [
+        "K01",
+        "K02",
+        "K07",
+        "K09",
+        "K10",
+        "K11",
+        "K13",
+        "K14",
+        "K17",
+        "K18"
+      ],
+      "existing_operations": [
+        "field_water_budget",
+        "rice_water_control",
+        "water_quality_route",
+        "drainage_design_preview"
+      ],
+      "sources": [
+        "S1040",
+        "S1118",
+        "S1119",
+        "S1120",
+        "S1127",
+        "S1128"
+      ],
+      "novelty": "Existing quantity and chemistry balances lack explicit basin-boundary attribution of consumptive/nonrecoverable losses, timely quality-qualified returns, shared allocation and water tenure; withdrawal reduction is not necessarily a depletion reduction."
+    },
+    {
+      "id": "DG03",
+      "title": "Multi-owner cooperation, divisible commitments and allocation stability",
+      "priority": "P1",
+      "material": true,
+      "tracks": [
+        "G06",
+        "G09",
+        "G12",
+        "G13",
+        "G20",
+        "G22",
+        "G26",
+        "G29",
+        "G37"
+      ],
+      "packages": [
+        "P04",
+        "P07",
+        "P08",
+        "P09",
+        "P11",
+        "P12",
+        "P13",
+        "P17"
+      ],
+      "owners": [
+        "M01",
+        "M06",
+        "M07",
+        "M08",
+        "M09",
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "facets": [
+        "K01",
+        "K05",
+        "K06",
+        "K07",
+        "K08",
+        "K09",
+        "K10",
+        "K11",
+        "K12",
+        "K17"
+      ],
+      "existing_operations": [
+        "contract_supply_commit",
+        "contract_accept_authorized",
+        "schedule_shared_production",
+        "reserve_shared_storage",
+        "mobile_technician_dispatch"
+      ],
+      "sources": [
+        "S1121",
+        "S1122",
+        "S1128",
+        "S1129"
+      ],
+      "novelty": "Existing multi-farm dispatch and cost accounting do not alone model consent to divisible workload, simultaneous reservations, outside options, cost-allocation stability or independently governed objectives. Regional total benefit does not prove individual participation."
+    },
+    {
+      "id": "DG04",
+      "title": "Landscape-scale ecological externalities and rights-preserving territorial design",
+      "priority": "P1",
+      "material": true,
+      "tracks": [
+        "G07",
+        "G08",
+        "G14",
+        "G15",
+        "G18",
+        "G21",
+        "G22",
+        "G23",
+        "G29",
+        "G30",
+        "G37"
+      ],
+      "packages": [
+        "P04",
+        "P06",
+        "P09",
+        "P11",
+        "P12",
+        "P13",
+        "P14",
+        "P17"
+      ],
+      "owners": [
+        "M01",
+        "M02",
+        "M03",
+        "M05",
+        "M06",
+        "M08",
+        "M09",
+        "M11",
+        "M12",
+        "M15",
+        "M16"
+      ],
+      "facets": [
+        "K01",
+        "K02",
+        "K03",
+        "K05",
+        "K06",
+        "K08",
+        "K10",
+        "K11",
+        "K13",
+        "K14",
+        "K17",
+        "K18"
+      ],
+      "existing_operations": [
+        "assess_habitat_layout",
+        "pollination_monitor",
+        "estimate_erosion_risk",
+        "facility_layout_preview",
+        "map_export_authoring",
+        "reserve_expansion_area"
+      ],
+      "sources": [
+        "S646",
+        "S1040",
+        "S1123",
+        "S1124",
+        "S1125",
+        "S1126",
+        "S1127"
+      ],
+      "novelty": "Existing habitat, geometry and environmental models do not specify cross-property benefit/exposure propagation with independent owners, legal and physical parcels, nonlocal tradeoffs, protected edges and approval of reconfiguration. No automatic merge or imposed redistribution."
+    }
+  ],
+  "candidate_operation_refinements": [
+    {
+      "id": "DG-OP01",
+      "finding": "DG01",
+      "name": "observe_tenure_and_offer_state",
+      "intent": "observation",
+      "related_legacy_operation": "land_lease_offer",
+      "constraint": "Provider-scoped title, offer, accepted, expired, terminated and effective access states; no grant inferred from a listing.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DG-OP02",
+      "finding": "DG01",
+      "name": "verify_spatiotemporal_property_access",
+      "intent": "verification",
+      "related_legacy_operation": "contract_field_access_observe",
+      "constraint": "Check operation class, footprint including implement, full occupied interval, explicit restriction, uncertainty and current provider authority.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DG-OP03",
+      "finding": "DG01",
+      "name": "review_parcel_bundle_and_dependent_assets",
+      "intent": "verification",
+      "related_legacy_operation": "site_placeable_relocation",
+      "constraint": "All-or-nothing only if provider establishes it; reconcile buildings, crops, utilities and access dependencies before authorized change.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DG-OP04",
+      "finding": "DG01",
+      "name": "preview_rights_preserving_land_reconfiguration",
+      "intent": "planning",
+      "related_legacy_operation": "facility_layout_preview",
+      "constraint": "Non-destructive scenario; keep cultivated area distinct from title, legal space and service corridors; consent and independent review.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DG-OP05",
+      "finding": "DG02",
+      "name": "observe_water_allocation_and_return_scope",
+      "intent": "observation",
+      "related_legacy_operation": "field_water_budget",
+      "constraint": "Source, withdrawal, consumptive use, recoverable/nonrecoverable return, timing, quality, boundaries and lawful scope distinct.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DG-OP06",
+      "finding": "DG02",
+      "name": "reserve_shared_water_service",
+      "intent": "reservation",
+      "related_legacy_operation": "rice_water_control",
+      "constraint": "Capacity and permitted allocation scoped by time, claimant and environmental reserve; no automatic real-world grant.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DG-OP07",
+      "finding": "DG02",
+      "name": "verify_basin_depletion_and_downstream_delivery",
+      "intent": "verification",
+      "related_legacy_operation": "water_quality_route",
+      "constraint": "Conservation, storage changes, return lag and chemistry; avoid double credit for reused quantities or local withdrawal reduction.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DG-OP08",
+      "finding": "DG03",
+      "name": "plan_divisible_cross_farm_workload",
+      "intent": "planning",
+      "related_legacy_operation": "contract_supply_commit",
+      "constraint": "Only genuinely divisible work; physical coverage, minimum viable chunk, transfer/setup costs, time windows and participant agreement.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DG-OP09",
+      "finding": "DG03",
+      "name": "review_cooperative_cost_and_service_allocation",
+      "intent": "planning",
+      "related_legacy_operation": "schedule_shared_production",
+      "constraint": "Record individual outside options, workload/timing and transparent cost basis; no imposed share or payment.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DG-OP10",
+      "finding": "DG03",
+      "name": "reconcile_shared_asset_service_commitments",
+      "intent": "reconciliation",
+      "related_legacy_operation": "contract_settlement_observe",
+      "constraint": "Separate accepted reservation, completed physical service, expense, proposed allocation, approval and payment receipt.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DG-OP11",
+      "finding": "DG04",
+      "name": "estimate_landscape_cross_boundary_effects",
+      "intent": "planning",
+      "related_legacy_operation": "assess_habitat_layout",
+      "constraint": "Explicit spatial/temporal causal hypothesis and uncertainty; pollinator, water, sediment, pest and habitat models remain independent.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DG-OP12",
+      "finding": "DG04",
+      "name": "verify_landscape_scenario_participation_and_effect_scope",
+      "intent": "verification",
+      "related_legacy_operation": "pollination_monitor",
+      "constraint": "Report owner-specific and regional metrics, negative effects and scope; no automatic property edits or inferred permission.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    }
+  ],
+  "gate_routes": {
+    "DG-G01": "DG01",
+    "DG-G02": "DG01",
+    "DG-G03": "DG01",
+    "DG-G04": "DG01",
+    "DG-G05": "DG02",
+    "DG-G06": "DG02",
+    "DG-G07": "DG02",
+    "DG-G08": "DG03",
+    "DG-G09": "DG03",
+    "DG-G10": "DG03",
+    "DG-G11": "DG04",
+    "DG-G12": "DG04",
+    "DG-G13": "DG04",
+    "DG-G14": null
+  },
+  "closure": {
+    "successive_zero_material_passes": 0,
+    "saturated": false,
+    "prior_five_partial_tracks": [
+      "G01",
+      "G02",
+      "G03",
+      "G30",
+      "G38"
+    ],
+    "controller_submissions": 0,
+    "production_gates_closed": 0
+  },
+  "evidence_overlay": {
+    "path": "experiments/discovery-g-territory-results.json",
+    "sha256": "9989d131c700ac684022b8ab8af6b41a3ffe109f14bb8be36c2d21bc5fdf962a",
+    "script": "experiments/discovery_g_territory_oracle.py",
+    "script_sha256": "c5bdde55f4d1493ac41908e34908ff43e851a6228483e56114d06f5e7c0d32c4",
+    "kind": "numerical_reference",
+    "status": "executed_twice_identical_bytes",
+    "candidate_packages": [
+      "P04",
+      "P06",
+      "P08",
+      "P09",
+      "P11",
+      "P12",
+      "P13",
+      "P17"
+    ]
+  },
+  "pass": "G"
+}

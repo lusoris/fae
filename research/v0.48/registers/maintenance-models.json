@@ -1,0 +1,228 @@
+{
+  "version": "0.14",
+  "status": "candidate families and effect conflicts; no architecture freeze",
+  "families": [
+    {
+      "id": "asset_identity",
+      "candidate_owner": "world",
+      "methods": "hierarchical asset/component identity and configuration revision",
+      "sources": [
+        "S529",
+        "S139",
+        "S557"
+      ],
+      "gate": "detach, ownership, lease, replacement and reload"
+    },
+    {
+      "id": "health_capabilities",
+      "candidate_owner": "operations",
+      "methods": "typed reported vs inferred condition; fault-to-function graph",
+      "sources": [
+        "S379",
+        "S534",
+        "S538"
+      ],
+      "gate": "unknown status and partial capability restrictions"
+    },
+    {
+      "id": "duty_wear",
+      "candidate_owner": "estimation",
+      "methods": "operating exposure, age proxy, imperfect service, physical load model",
+      "sources": [
+        "S529",
+        "S545",
+        "S546"
+      ],
+      "gate": "time-base and per-provider calibration"
+    },
+    {
+      "id": "survival_prognosis",
+      "candidate_owner": "estimation",
+      "methods": "empirical survival, Weibull, competing risks, censored exposure",
+      "sources": [
+        "S545",
+        "S553",
+        "S556"
+      ],
+      "gate": "held-out assets and calibration, no future leakage"
+    },
+    {
+      "id": "condition_diagnostics",
+      "candidate_owner": "estimation",
+      "methods": "residuals, trends, FMEA, sensor fusion, abstention",
+      "sources": [
+        "S395",
+        "S544",
+        "S555"
+      ],
+      "gate": "measured data and false alarm burden"
+    },
+    {
+      "id": "maintenance_scheduling",
+      "candidate_owner": "planning",
+      "methods": "interval, rolling-horizon, stochastic DP/MILP/CP-SAT candidates",
+      "sources": [
+        "S547",
+        "S548",
+        "S550",
+        "S551"
+      ],
+      "gate": "finite oracle and actual deadline feasibility"
+    },
+    {
+      "id": "service_queue",
+      "candidate_owner": "coordination",
+      "methods": "bay, technician, tool and access reservation",
+      "sources": [
+        "S530",
+        "S533",
+        "S547"
+      ],
+      "gate": "service capacity and cancellation"
+    },
+    {
+      "id": "spare_parts",
+      "candidate_owner": "operations",
+      "methods": "compatibility, physical procurement and material ledger",
+      "sources": [
+        "S543",
+        "S548",
+        "S549"
+      ],
+      "gate": "lead time, custody, one debit"
+    },
+    {
+      "id": "physical_recovery",
+      "candidate_owner": "operations",
+      "methods": "verified physical tow/transport or mobile service; abstract recovery labeled",
+      "sources": [
+        "S394",
+        "S539",
+        "S540",
+        "S541"
+      ],
+      "gate": "no position shortcut as physical operation"
+    },
+    {
+      "id": "replacement_economics",
+      "candidate_owner": "planning",
+      "methods": "life-cycle costs, salvage, renting and downtime",
+      "sources": [
+        "S552",
+        "S557",
+        "S558"
+      ],
+      "gate": "G12 scenario and native accounting"
+    },
+    {
+      "id": "provider_adapter",
+      "candidate_owner": "fs25",
+      "methods": "native/mod state and approved service interface",
+      "sources": [
+        "S379",
+        "S533",
+        "S535",
+        "S538"
+      ],
+      "gate": "licenses, effect owner, permissions and quote"
+    },
+    {
+      "id": "fault_scenarios",
+      "candidate_owner": "sim",
+      "methods": "deterministic seeded disposable-scenario fault injection",
+      "sources": [
+        "S395",
+        "S554"
+      ],
+      "gate": "no live save mutations, no per-frame probability bias"
+    },
+    {
+      "id": "maintenance_access_pv",
+      "candidate_owner": "planning",
+      "methods": "bifacial layout and maintenance access/energy risk",
+      "sources": [
+        "S560",
+        "S561",
+        "S562"
+      ],
+      "gate": "compare PAR and vehicle geometry"
+    }
+  ],
+  "effect_conflicts": [
+    {
+      "effect": "damage_condition",
+      "possible_writers": [
+        "native",
+        "ADS",
+        "EVM",
+        "Advanced Maintenance"
+      ],
+      "policy": "discover exact authority per effect and asset/config; one authoritative writer; read-only on ambiguity; preserve independent safety checks"
+    },
+    {
+      "effect": "fault_generation",
+      "possible_writers": [
+        "ADS",
+        "EVM",
+        "native",
+        "FAE extension"
+      ],
+      "policy": "discover exact authority per effect and asset/config; one authoritative writer; read-only on ambiguity; preserve independent safety checks"
+    },
+    {
+      "effect": "operating_hours",
+      "possible_writers": [
+        "native",
+        "maintenance provider",
+        "shadow estimation"
+      ],
+      "policy": "discover exact authority per effect and asset/config; one authoritative writer; read-only on ambiguity; preserve independent safety checks"
+    },
+    {
+      "effect": "battery_thermal",
+      "possible_writers": [
+        "physics",
+        "utilities",
+        "maintenance provider"
+      ],
+      "policy": "discover exact authority per effect and asset/config; one authoritative writer; read-only on ambiguity; preserve independent safety checks"
+    },
+    {
+      "effect": "service_debit",
+      "possible_writers": [
+        "native workshop",
+        "maintenance provider",
+        "FAE finance"
+      ],
+      "policy": "discover exact authority per effect and asset/config; one authoritative writer; read-only on ambiguity; preserve independent safety checks"
+    },
+    {
+      "effect": "parts_custody",
+      "possible_writers": [
+        "provider",
+        "operations ledger"
+      ],
+      "policy": "discover exact authority per effect and asset/config; one authoritative writer; read-only on ambiguity; preserve independent safety checks"
+    },
+    {
+      "effect": "recovery_position",
+      "possible_writers": [
+        "native reset",
+        "recovery mod",
+        "physical transport"
+      ],
+      "policy": "discover exact authority per effect and asset/config; one authoritative writer; read-only on ambiguity; preserve independent safety checks"
+    },
+    {
+      "effect": "control_lock",
+      "possible_writers": [
+        "native",
+        "player",
+        "AD/CP",
+        "FAE",
+        "workshop"
+      ],
+      "policy": "discover exact authority per effect and asset/config; one authoritative writer; read-only on ambiguity; preserve independent safety checks"
+    }
+  ]
+}

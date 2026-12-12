@@ -1,0 +1,168 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+"""Tests for tools/research_import/check_tree.py on synthetic receipts.
+
+Every receipt and tree is built in a temporary directory. Classes: positive
+(exact match), negative (changed, missing, extra and symlinked files, bad
+receipts) and boundary (pending suffixes, empty receipt, size-only change).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import pathlib
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+
+from tool_loader import load_tool
+
+check = load_tool("tools/research_import/check_tree.py")
+
+PREFIX = "ROOT/"
+FILES = {"README.md": b"# readme\n", "data/a.json": b"{}\n", "tools/run.py": b"print(1)\n"}
+
+
+def receipt_text(files: dict) -> str:
+    """Return receipt TSV text for ``{relative path: bytes}`` under PREFIX."""
+    rows = [check.reconcile.RECEIPT_HEADER]
+    for rel, raw in sorted(files.items()):
+        rows.append(f"{PREFIX}{rel}\t{len(raw)}\t{hashlib.sha256(raw).hexdigest()}")
+    return "\n".join(rows) + "\n"
+
+
+class Fixture:
+    """A temporary receipt plus tree, written from a files mapping."""
+
+    def __init__(self, tmp: pathlib.Path, receipt: dict, tree: dict) -> None:
+        """Write the receipt for ``receipt`` and the files of ``tree``."""
+        self.receipt = tmp / "members.tsv"
+        self.tree = tmp / "tree"
+        self.tree.mkdir()
+        self.receipt.write_text(receipt_text(receipt), encoding="utf-8")
+        for rel, raw in tree.items():
+            path = self.tree / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(raw)
+
+    def run(self, *extra: str) -> tuple:
+        """Run main on the fixture; return (exit code, summary dict, stdout lines)."""
+        out, err = io.StringIO(), io.StringIO()
+        args = ["--members", str(self.receipt), "--tree", str(self.tree), "--prefix", PREFIX, *extra]
+        with redirect_stdout(out), redirect_stderr(err):
+            code = check.main(args)
+        lines = out.getvalue().splitlines()
+        return code, (json.loads(lines[0]) if lines else {}), lines[1:]
+
+
+class PositiveTests(unittest.TestCase):
+    """A tree equal to its receipt passes."""
+
+    def test_exact_tree_matches(self) -> None:
+        """Every receipt row present byte for byte gives exit 0."""
+        with tempfile.TemporaryDirectory() as tmp:
+            code, summary, lines = Fixture(pathlib.Path(tmp), FILES, FILES).run()
+        self.assertEqual(code, 0)
+        self.assertEqual(summary["matched"], 3)
+        self.assertEqual(lines, [])
+
+
+class NegativeTests(unittest.TestCase):
+    """Each kind of mismatch fails, and bad receipts are usage errors."""
+
+    def test_changed_file_differs(self) -> None:
+        """Same size, different bytes is reported as differs."""
+        tree = dict(FILES, **{"README.md": b"# README\n"})
+        with tempfile.TemporaryDirectory() as tmp:
+            code, summary, lines = Fixture(pathlib.Path(tmp), FILES, tree).run()
+        self.assertEqual(code, 1)
+        self.assertEqual(summary["differs"], 1)
+        self.assertEqual(lines, ["differs\tREADME.md"])
+
+    def test_missing_file_fails_without_pending(self) -> None:
+        """An absent member whose suffix is not pending is missing."""
+        tree = {k: v for k, v in FILES.items() if k != "tools/run.py"}
+        with tempfile.TemporaryDirectory() as tmp:
+            code, summary, lines = Fixture(pathlib.Path(tmp), FILES, tree).run()
+        self.assertEqual(code, 1)
+        self.assertEqual(lines, ["missing\ttools/run.py"])
+
+    def test_extra_file_fails(self) -> None:
+        """A file in the tree but not in the receipt is extra."""
+        tree = dict(FILES, **{"notes.md": b"added\n"})
+        with tempfile.TemporaryDirectory() as tmp:
+            code, summary, lines = Fixture(pathlib.Path(tmp), FILES, tree).run()
+        self.assertEqual(code, 1)
+        self.assertEqual(lines, ["extra\tnotes.md"])
+
+    def test_symlink_fails_even_when_pending(self) -> None:
+        """A symlink in place of a pending member is a symlink finding, not pending."""
+        tree = {k: v for k, v in FILES.items() if k != "tools/run.py"}
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Fixture(pathlib.Path(tmp), FILES, tree)
+            (fixture.tree / "tools").mkdir()
+            (fixture.tree / "tools" / "run.py").symlink_to(fixture.tree / "README.md")
+            code, summary, lines = fixture.run("--pending", ".py")
+        self.assertEqual(code, 1)
+        self.assertEqual(summary["pending"], 0)
+        self.assertIn("symlinks\ttools/run.py", lines)
+
+    def test_row_outside_prefix_exits_two(self) -> None:
+        """A receipt row that does not start with the prefix is rejected."""
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Fixture(pathlib.Path(tmp), FILES, FILES)
+            text = fixture.receipt.read_text(encoding="utf-8").replace(PREFIX + "README", "OTHER/README")
+            fixture.receipt.write_text(text, encoding="utf-8")
+            code, summary, _ = fixture.run()
+        self.assertEqual(code, 2)
+        self.assertEqual(summary, {})
+
+    def test_wrong_header_exits_two(self) -> None:
+        """A receipt without the reconcile header is rejected."""
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Fixture(pathlib.Path(tmp), FILES, FILES)
+            fixture.receipt.write_text("path\tsize\thash\n", encoding="utf-8")
+            code, _, _ = fixture.run()
+        self.assertEqual(code, 2)
+
+
+class BoundaryTests(unittest.TestCase):
+    """Edges: pending suffixes, empty receipt, size-only change."""
+
+    def test_absent_pending_member_passes(self) -> None:
+        """An absent member with a pending suffix is counted as pending and passes."""
+        tree = {k: v for k, v in FILES.items() if k != "tools/run.py"}
+        with tempfile.TemporaryDirectory() as tmp:
+            code, summary, lines = Fixture(pathlib.Path(tmp), FILES, tree).run("--pending", ".py")
+        self.assertEqual(code, 0)
+        self.assertEqual((summary["matched"], summary["pending"], summary["missing"]), (2, 1, 0))
+        self.assertEqual(lines, [])
+
+    def test_present_pending_member_must_match(self) -> None:
+        """A pending-suffix member that is present but changed still fails."""
+        tree = dict(FILES, **{"tools/run.py": b"print(2)\n"})
+        with tempfile.TemporaryDirectory() as tmp:
+            code, summary, lines = Fixture(pathlib.Path(tmp), FILES, tree).run("--pending", ".py")
+        self.assertEqual(code, 1)
+        self.assertEqual(lines, ["differs\ttools/run.py"])
+
+    def test_empty_receipt_and_tree_pass(self) -> None:
+        """A header-only receipt against an empty tree matches zero files."""
+        with tempfile.TemporaryDirectory() as tmp:
+            code, summary, _ = Fixture(pathlib.Path(tmp), {}, {}).run()
+        self.assertEqual(code, 0)
+        self.assertEqual(summary["members"], 0)
+
+    def test_size_change_differs(self) -> None:
+        """One byte appended changes the size and is reported as differs."""
+        tree = dict(FILES, **{"data/a.json": b"{}\n\n"})
+        with tempfile.TemporaryDirectory() as tmp:
+            code, _, lines = Fixture(pathlib.Path(tmp), FILES, tree).run()
+        self.assertEqual(code, 1)
+        self.assertEqual(lines, ["differs\tdata/a.json"])
+
+
+if __name__ == "__main__":
+    unittest.main()

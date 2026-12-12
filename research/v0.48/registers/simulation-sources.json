@@ -1,0 +1,123 @@
+{
+  "version": "0.23",
+  "scope": "Targeted HTML documentation, listings and catalogues; no installed game or full standard review",
+  "sources": [
+    {
+      "id": "S835",
+      "title": "Dedicated Servers – FS25 (community guide)",
+      "url": "https://www.farmsimgame.com/Docs/Farming-Simulator-25/Dedicated-Servers/",
+      "evidence": "Pause if empty, separate save and web API intervals; community documentation, actual server behavior untested."
+    },
+    {
+      "id": "S836",
+      "title": "GIANTS AnimatedObject scripting reference",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=63&class=568&version=script",
+      "evidence": "hourChanged checks server role and opening-hours state; no guarantee of catch-up."
+    },
+    {
+      "id": "S837",
+      "title": "Real Time Sync ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=306897",
+      "evidence": "UTC sync, fast-forward or slow-down/time set, sleep disabled; listing only."
+    },
+    {
+      "id": "S838",
+      "title": "FastNight ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=306236",
+      "evidence": "Scheduled time-scale changes, MP admin management; listing only."
+    },
+    {
+      "id": "S839",
+      "title": "Ingame Time Operating Hours ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=311491&title=fs2025",
+      "evidence": "Explicit scale of fuel and hours with in-game time; provider-specific listing, no measured equivalence."
+    },
+    {
+      "id": "S840",
+      "title": "BetterSleep ModHub (2026-11-25)",
+      "url": "https://farming-simulator.com/mod.php?country=ca&lang=en&mod_id=377519",
+      "evidence": "Per-farm sleep limits and multi-day time off; new listing, source and behavior unverified."
+    },
+    {
+      "id": "S841",
+      "title": "SimPy time and scheduling",
+      "url": "https://simpy.readthedocs.io/en/stable/topical_guides/time_and_scheduling.html",
+      "evidence": "Sequential event handling and insertion ID for ties; independent comparison candidate."
+    },
+    {
+      "id": "S842",
+      "title": "FMI 3.0.2 specification",
+      "url": "https://fmi-standard.org/docs/3.0.2/",
+      "evidence": "Clocks, co-simulation early return, event mode and capabilities; master algorithm not supplied."
+    },
+    {
+      "id": "S843",
+      "title": "APSIM Clock model documentation",
+      "url": "https://docs.apsim.info/model/Clock",
+      "evidence": "Daily time steps and ordered day/month/year events; model licensing separately gated."
+    },
+    {
+      "id": "S844",
+      "title": "Chrono 9.0.0 terrain models",
+      "url": "https://api.projectchrono.org/9.0.0/vehicle_terrain.html",
+      "evidence": "Deformable soil and empirical SCM parameters; candidate reference not runtime dependency."
+    },
+    {
+      "id": "S845",
+      "title": "ROS 2 Clock and Time design",
+      "url": "https://design.ros2.org/articles/clock_and_time.html",
+      "evidence": "Separate time abstractions and backward jumps; simulation clock not hardware lease time."
+    },
+    {
+      "id": "S846",
+      "title": "NASA-STD-7009B catalogue",
+      "url": "https://standards.nasa.gov/standard/NASA/NASA-STD-7009",
+      "evidence": "Model lifecycle and credibility scope, verification and validation; catalogue only."
+    },
+    {
+      "id": "S847",
+      "title": "NASA-HDBK-7009B catalogue (2026)",
+      "url": "https://standards.nasa.gov/standard/nasa/nasa-hdbk-7009",
+      "evidence": "Implementation guidance for modeling/simulation; catalogue only."
+    },
+    {
+      "id": "S848",
+      "title": "W3C PROV overview",
+      "url": "https://www.w3.org/TR/prov-overview/",
+      "evidence": "Provenance concepts and interchange; no mandated RDF runtime."
+    },
+    {
+      "id": "S849",
+      "title": "ACM SIGSIM artifact evaluation guidelines",
+      "url": "https://sigsim.acm.org/conf/pads/2024/blog/artifact-evaluation/",
+      "evidence": "Runnable artifact, environment, instructions, dependencies, figures; no peer evaluation performed."
+    },
+    {
+      "id": "S850",
+      "title": "SPEC CPU2026 run and reporting rules",
+      "url": "https://spec.org/cpu2026/docs/runrules.html",
+      "evidence": "Repeated validated runs, disclosed system and conditions; not a SPEC result."
+    },
+    {
+      "id": "S851",
+      "title": "Random123 counter-based RNG",
+      "url": "https://random123.com/",
+      "evidence": "Stateless indexed draws and parallel streams; license and implementation qualification pending."
+    },
+    {
+      "id": "S852",
+      "title": "Modeling Using Discrete Event Simulation (2012)",
+      "url": "https://journals.sagepub.com/doi/10.1177/0272989x12455462",
+      "evidence": "Separate common random streams and variance-reduction guidance; domain transfer unvalidated."
+    }
+  ],
+  "reused_sources": [
+    "S18",
+    "S81",
+    "S96",
+    "S160",
+    "S178",
+    "S446",
+    "S611"
+  ]
+}

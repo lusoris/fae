@@ -1,0 +1,449 @@
+{
+  "date": "2026-11-29",
+  "method": "GitHub Git Trees recursive API, path/blob hash comparison; selected file fetches; two whole-file token-shingle probes; no complete corpus download",
+  "repositories": [
+    {
+      "id": "AD",
+      "repo": "Stephan-S/FS25_AutoDrive",
+      "commit": "8fc6741a4e5c4cd6dca1104076de124280355563",
+      "lua_files": 129,
+      "lua_bytes": 1731317,
+      "license_screen": "MIT",
+      "role": "baseline",
+      "tree_truncated": false
+    },
+    {
+      "id": "CP",
+      "repo": "Courseplay/Courseplay_FS25",
+      "commit": "518b0ea1467c50ab5b5c460f4d5a287285039310",
+      "lua_files": 277,
+      "lua_bytes": 3131117,
+      "license_screen": "GPLv3 text",
+      "role": "baseline",
+      "tree_truncated": false
+    },
+    {
+      "id": "UAL",
+      "repo": "loki79uk/FS25_UniversalAutoload",
+      "commit": "feb4b7330821228d9bd439009256965606bcb563",
+      "lua_files": 26,
+      "lua_bytes": 466831,
+      "license_screen": "no license-named file located; unresolved",
+      "role": "geometry research / opt-in shortcut compatibility only",
+      "tree_truncated": false
+    },
+    {
+      "id": "VDT",
+      "repo": "VertexDezign/VDTelemetry",
+      "commit": "462833a30f294dac071368482388554961dbcf84",
+      "lua_files": 189,
+      "lua_bytes": 1822065,
+      "license_screen": "MIT root and vdTelemetry; per-file review",
+      "role": "preferred telemetry candidate",
+      "tree_truncated": false
+    },
+    {
+      "id": "OD",
+      "repo": "DTM-Mods/FS25_AutoDrive",
+      "commit": "2d491d9d3e4ca41923931ccc0de1b0a2ab219af6",
+      "lua_files": 173,
+      "lua_bytes": 2444766,
+      "license_screen": "MIT claimed by README; verify file-level",
+      "role": "alternative AD baseline",
+      "tree_truncated": false
+    },
+    {
+      "id": "CP-M",
+      "repo": "antler22/Courseplay_FS25",
+      "commit": "4a13d2ebd4d4b9d72f169873368e6a46c3b3b883",
+      "lua_files": 273,
+      "lua_bytes": 3091954,
+      "license_screen": "LICENSE present; verify derivative terms",
+      "role": "manual combine baseline",
+      "tree_truncated": false
+    },
+    {
+      "id": "CP-S",
+      "repo": "scrapjo/Courseplay_FS25",
+      "commit": "2f796a5f37e4e42ac9c6972576eb7f60d45d55aa",
+      "lua_files": 253,
+      "lua_bytes": 2835203,
+      "license_screen": "LICENSE present; verify derivative terms",
+      "role": "tree-only fork baseline candidate",
+      "tree_truncated": false
+    },
+    {
+      "id": "WM",
+      "repo": "CSchoch/FS25_WorkflowManager",
+      "commit": "cc580fcb2e68497adb0731e827576851b012656a",
+      "lua_files": 54,
+      "lua_bytes": 1011853,
+      "license_screen": "no license-named file located; unresolved",
+      "role": "workflow comparison and interoperability",
+      "tree_truncated": false
+    },
+    {
+      "id": "NET",
+      "repo": "Alcyoneus01/fs25-autodrive-netgen",
+      "commit": "d5d5d33def37b7fc141c7c69156538ab6889bee5",
+      "lua_files": 0,
+      "lua_bytes": 0,
+      "license_screen": "MIT stated in README; notices present",
+      "role": "offline mapping comparison",
+      "tree_truncated": false
+    },
+    {
+      "id": "GPS",
+      "repo": "Hans-Reiner/FS25_CourseplayGps",
+      "commit": "bbc935896a34706cc72ce91bf6caf518acf00d44",
+      "lua_files": 3,
+      "lua_bytes": 37508,
+      "license_screen": "no license-named file located; unresolved",
+      "role": "manual field navigation baseline",
+      "tree_truncated": false
+    },
+    {
+      "id": "UME",
+      "repo": "exekx/FS25_CourseplayPlayerUnload",
+      "commit": "576443c1f600818c79478fdcaeba9bfbb2c466cc",
+      "lua_files": 5,
+      "lua_bytes": 142778,
+      "license_screen": "GPLv3 claimed; LICENSE present",
+      "role": "cooperative harvest baseline",
+      "tree_truncated": false
+    }
+  ],
+  "fork_comparisons": [
+    {
+      "baseline": "AD",
+      "fork": "OD",
+      "same": 70,
+      "changed": 59,
+      "added": 44,
+      "removed": 0
+    },
+    {
+      "baseline": "CP",
+      "fork": "CP-M",
+      "same": 237,
+      "changed": 34,
+      "added": 2,
+      "removed": 6
+    },
+    {
+      "baseline": "CP",
+      "fork": "CP-S",
+      "same": 79,
+      "changed": 146,
+      "added": 28,
+      "removed": 52
+    }
+  ],
+  "cross_project_exact_lua_overlap": {
+    "projects": [
+      "AD",
+      "CP",
+      "UAL",
+      "VDT"
+    ],
+    "all_six_pairs": 0
+  },
+  "token_comparisons": [
+    {
+      "files": [
+        "AD:scripts/Utils/Dubins.lua",
+        "CP:scripts/pathfinder/Dubins.lua"
+      ],
+      "a": 2725,
+      "b": 2055,
+      "intersection": 82,
+      "k": 15,
+      "jaccard": 0.017454235845040442,
+      "smaller_containment": 0.03990267639902676
+    },
+    {
+      "files": [
+        "AD:scripts/Modules/PathFinderModule.lua",
+        "OD:scripts/Modules/PathFinderModule.lua"
+      ],
+      "a": 19792,
+      "b": 20136,
+      "intersection": 19550,
+      "k": 15,
+      "jaccard": 0.9593679458239278,
+      "smaller_containment": 0.9877728375101051
+    }
+  ],
+  "file_receipts": [
+    {
+      "repo_id": "AD",
+      "path": "scripts/Utils/Dubins.lua",
+      "blob_sha": "3fbf020d0fe1e519616452255f4903f798d47d34",
+      "split_line_count": 429,
+      "finding": "Walker MIT notice; six Dubins families",
+      "url": "https://github.com/Stephan-S/FS25_AutoDrive/blob/8fc6741a4e5c4cd6dca1104076de124280355563/scripts/Utils/Dubins.lua"
+    },
+    {
+      "repo_id": "CP",
+      "path": "scripts/pathfinder/Dubins.lua",
+      "blob_sha": "0dfec92b31b9a7ee6c33ac40b5db8d5e2798ca91",
+      "split_line_count": 352,
+      "finding": "Walker notice; Courseplay Lua port",
+      "url": "https://github.com/Courseplay/Courseplay_FS25/blob/518b0ea1467c50ab5b5c460f4d5a287285039310/scripts/pathfinder/Dubins.lua"
+    },
+    {
+      "repo_id": "AD",
+      "path": "scripts/Utils/SortedQueue.lua",
+      "blob_sha": "5586f85b9f080fd9bf87f735c1a61b17bf46afaa",
+      "split_line_count": 75,
+      "finding": "sorted array; front removal; peek spelling/count concern; call sites not traced",
+      "url": "https://github.com/Stephan-S/FS25_AutoDrive/blob/8fc6741a4e5c4cd6dca1104076de124280355563/scripts/Utils/SortedQueue.lua"
+    },
+    {
+      "repo_id": "AD",
+      "path": "scripts/PathCalculation.lua",
+      "blob_sha": "88f453b5226e82404afb0e246b04163e6ea76b65",
+      "split_line_count": 197,
+      "finding": "predecessor-sensitive graph search",
+      "url": "https://github.com/Stephan-S/FS25_AutoDrive/blob/8fc6741a4e5c4cd6dca1104076de124280355563/scripts/PathCalculation.lua"
+    },
+    {
+      "repo_id": "AD",
+      "path": "scripts/Modules/PathFinderModule.lua",
+      "blob_sha": "37ccacb9f6a3d9f54353d5c5cedcace9811ec6f3",
+      "split_line_count": 3079,
+      "finding": "A* candidate scan; engine geometry queries; Dubins",
+      "url": "https://github.com/Stephan-S/FS25_AutoDrive/blob/8fc6741a4e5c4cd6dca1104076de124280355563/scripts/Modules/PathFinderModule.lua"
+    },
+    {
+      "repo_id": "OD",
+      "path": "scripts/Modules/PathFinderModule.lua",
+      "blob_sha": "58a97bc749498a188aefb2721fbc74f6cc3149eb",
+      "split_line_count": 3138,
+      "finding": "similar pathfinder; pop_best_node at 2635",
+      "url": "https://github.com/DTM-Mods/FS25_AutoDrive/blob/2d491d9d3e4ca41923931ccc0de1b0a2ab219af6/scripts/Modules/PathFinderModule.lua"
+    },
+    {
+      "repo_id": "AD",
+      "path": "scripts/Manager/Scheduler.lua",
+      "blob_sha": "f708834ba3595969476d190d498c99f18be261fe",
+      "split_line_count": 157,
+      "finding": "round-robin active vehicle and FPS steps",
+      "url": "https://github.com/Stephan-S/FS25_AutoDrive/blob/8fc6741a4e5c4cd6dca1104076de124280355563/scripts/Manager/Scheduler.lua"
+    },
+    {
+      "repo_id": "OD",
+      "path": "scripts/Manager/Scheduler.lua",
+      "blob_sha": "f708834ba3595969476d190d498c99f18be261fe",
+      "split_line_count": 157,
+      "finding": "identical scheduler",
+      "url": "https://github.com/DTM-Mods/FS25_AutoDrive/blob/2d491d9d3e4ca41923931ccc0de1b0a2ab219af6/scripts/Manager/Scheduler.lua"
+    },
+    {
+      "repo_id": "AD",
+      "path": "scripts/Manager/HarvestManager.lua",
+      "blob_sha": "e24bbd91bccc3728573515ea1201a3cfeae4e3e0",
+      "split_line_count": 438,
+      "finding": "closest eligible idle unloader",
+      "url": "https://github.com/Stephan-S/FS25_AutoDrive/blob/8fc6741a4e5c4cd6dca1104076de124280355563/scripts/Manager/HarvestManager.lua"
+    },
+    {
+      "repo_id": "OD",
+      "path": "scripts/Manager/HarvestManager.lua",
+      "blob_sha": "5fa112af70fb8a1ba8592bf463e87653e591aeff",
+      "split_line_count": 534,
+      "finding": "modified harvester manager, closest-idle method remains; behavior compare",
+      "url": "https://github.com/DTM-Mods/FS25_AutoDrive/blob/2d491d9d3e4ca41923931ccc0de1b0a2ab219af6/scripts/Manager/HarvestManager.lua"
+    },
+    {
+      "repo_id": "AD",
+      "path": "scripts/ExternalInterface.lua",
+      "blob_sha": "e78a91720cdb474a8512f053a92f97e0a8473ff1",
+      "split_line_count": 1052,
+      "finding": "route/destination API and CP/UAL integration",
+      "url": "https://github.com/Stephan-S/FS25_AutoDrive/blob/8fc6741a4e5c4cd6dca1104076de124280355563/scripts/ExternalInterface.lua"
+    },
+    {
+      "repo_id": "AD",
+      "path": "scripts/Modules/TaskModule.lua",
+      "blob_sha": "5a8dd807531fe996d383355a6799346f4e352029",
+      "split_line_count": 201,
+      "finding": "per-vehicle task lifecycle",
+      "url": "https://github.com/Stephan-S/FS25_AutoDrive/blob/8fc6741a4e5c4cd6dca1104076de124280355563/scripts/Modules/TaskModule.lua"
+    },
+    {
+      "repo_id": "AD",
+      "path": "scripts/Modules/CollisionDetectionModule.lua",
+      "blob_sha": "e1be4c5b2839325637e0afb61e25e40d46e18e53",
+      "split_line_count": 359,
+      "finding": "traffic and obstruction sensing",
+      "url": "https://github.com/Stephan-S/FS25_AutoDrive/blob/8fc6741a4e5c4cd6dca1104076de124280355563/scripts/Modules/CollisionDetectionModule.lua"
+    },
+    {
+      "repo_id": "CP",
+      "path": "scripts/pathfinder/BinaryHeap.lua",
+      "blob_sha": "979edfe27d60bc8c473be41187a81dd4c5efa72c",
+      "split_line_count": 428,
+      "finding": "heap implementation with separate Thijs Schreijer attribution",
+      "url": "https://github.com/Courseplay/Courseplay_FS25/blob/518b0ea1467c50ab5b5c460f4d5a287285039310/scripts/pathfinder/BinaryHeap.lua"
+    },
+    {
+      "repo_id": "CP",
+      "path": "scripts/pathfinder/AStar.lua",
+      "blob_sha": "db63c7318c3cfd93cce1f1deeb51b36efe9987fc",
+      "split_line_count": 143,
+      "finding": "A* implementation",
+      "url": "https://github.com/Courseplay/Courseplay_FS25/blob/518b0ea1467c50ab5b5c460f4d5a287285039310/scripts/pathfinder/AStar.lua"
+    },
+    {
+      "repo_id": "CP",
+      "path": "scripts/pathfinder/Dijkstra.lua",
+      "blob_sha": "f48bc60dea660189f44198b90965b16d39ef3fc3",
+      "split_line_count": 198,
+      "finding": "Dijkstra implementation",
+      "url": "https://github.com/Courseplay/Courseplay_FS25/blob/518b0ea1467c50ab5b5c460f4d5a287285039310/scripts/pathfinder/Dijkstra.lua"
+    },
+    {
+      "repo_id": "CP",
+      "path": "scripts/pathfinder/HybridAStar.lua",
+      "blob_sha": "83d713912962f7a496ad11e95f3f534a36b49154",
+      "split_line_count": 802,
+      "finding": "analytic paths, reverse/hitch support",
+      "url": "https://github.com/Courseplay/Courseplay_FS25/blob/518b0ea1467c50ab5b5c460f4d5a287285039310/scripts/pathfinder/HybridAStar.lua"
+    },
+    {
+      "repo_id": "CP",
+      "path": "scripts/pathfinder/GraphPathfinder.lua",
+      "blob_sha": "f620153d79730e9a2e1d43c1410d6ec45707906a",
+      "split_line_count": 398,
+      "finding": "graph connection and entry/exit",
+      "url": "https://github.com/Courseplay/Courseplay_FS25/blob/518b0ea1467c50ab5b5c460f4d5a287285039310/scripts/pathfinder/GraphPathfinder.lua"
+    },
+    {
+      "repo_id": "CP",
+      "path": "scripts/ai/PurePursuitController.lua",
+      "blob_sha": "4a8982985766f96a41f77775e1df8d21640906d5",
+      "split_line_count": 648,
+      "finding": "tracking controller",
+      "url": "https://github.com/Courseplay/Courseplay_FS25/blob/518b0ea1467c50ab5b5c460f4d5a287285039310/scripts/ai/PurePursuitController.lua"
+    },
+    {
+      "repo_id": "CP",
+      "path": "scripts/ai/strategies/AIDriveStrategyUnloadCombine.lua",
+      "blob_sha": "b48f3de881f5f29183e5f266631a83c08e37aae5",
+      "split_line_count": 3088,
+      "finding": "unload strategy and implement controller integration",
+      "url": "https://github.com/Courseplay/Courseplay_FS25/blob/518b0ea1467c50ab5b5c460f4d5a287285039310/scripts/ai/strategies/AIDriveStrategyUnloadCombine.lua"
+    },
+    {
+      "repo_id": "CP",
+      "path": "scripts/ai/util/FillLevelUtil.lua",
+      "blob_sha": "1a4ca55f0ed417df4c1ec3d5b79a7748cd395bc7",
+      "split_line_count": 251,
+      "finding": "recursive fill-level aggregation and eligibility",
+      "url": "https://github.com/Courseplay/Courseplay_FS25/blob/518b0ea1467c50ab5b5c460f4d5a287285039310/scripts/ai/util/FillLevelUtil.lua"
+    },
+    {
+      "repo_id": "CP",
+      "path": "scripts/courseGenerator/geometry/LineSegment.lua",
+      "blob_sha": "879971b64123016f8551e3051d4f2bccfd71b98a",
+      "split_line_count": 319,
+      "finding": "geometry primitives",
+      "url": "https://github.com/Courseplay/Courseplay_FS25/blob/518b0ea1467c50ab5b5c460f4d5a287285039310/scripts/courseGenerator/geometry/LineSegment.lua"
+    },
+    {
+      "repo_id": "CP",
+      "path": ".github/workflows/unit-test.yml",
+      "blob_sha": "767048df2731b6c62adaaffe292f2e23e705c7c7",
+      "split_line_count": 58,
+      "finding": "unit tests CI",
+      "url": "https://github.com/Courseplay/Courseplay_FS25/blob/518b0ea1467c50ab5b5c460f4d5a287285039310/.github/workflows/unit-test.yml"
+    },
+    {
+      "repo_id": "UAL",
+      "path": "UniversalAutoload.lua",
+      "blob_sha": "7395d29f05bde75338419e2a908a77ea71c6f7b8",
+      "split_line_count": 6620,
+      "finding": "load/unload uses moveObjectNodes; world transforms",
+      "url": "https://github.com/loki79uk/FS25_UniversalAutoload/blob/feb4b7330821228d9bd439009256965606bcb563/UniversalAutoload.lua"
+    },
+    {
+      "repo_id": "UAL",
+      "path": "scripts/LoadingVolume.lua",
+      "blob_sha": "e052dec0452463bb3c09be2117cab419e7a6bb41",
+      "split_line_count": 618,
+      "finding": "loading surface and volume detection",
+      "url": "https://github.com/loki79uk/FS25_UniversalAutoload/blob/feb4b7330821228d9bd439009256965606bcb563/scripts/LoadingVolume.lua"
+    },
+    {
+      "repo_id": "VDT",
+      "path": "vdTelemetry/src/collect/FleetExporter.lua",
+      "blob_sha": "25fea60648d403e9f56d817a3ca6c1585b03506c",
+      "split_line_count": 318,
+      "finding": "fleet collection and farm selection",
+      "url": "https://github.com/VertexDezign/VDTelemetry/blob/462833a30f294dac071368482388554961dbcf84/vdTelemetry/src/collect/FleetExporter.lua"
+    },
+    {
+      "repo_id": "VDT",
+      "path": "vdTelemetry/src/integrations/AutoDrive.lua",
+      "blob_sha": "57216589278a20f65cf7dbfff9c6041105e9b6a3",
+      "split_line_count": 336,
+      "finding": "AD state/mode/fill type translation",
+      "url": "https://github.com/VertexDezign/VDTelemetry/blob/462833a30f294dac071368482388554961dbcf84/vdTelemetry/src/integrations/AutoDrive.lua"
+    },
+    {
+      "repo_id": "VDT",
+      "path": "vdTelemetry/src/export/ExportChannels.lua",
+      "blob_sha": "a2a63fabe5deb0ad70faf719f9c0af4991f026c8",
+      "split_line_count": 502,
+      "finding": "channel profiles, dirty tracking, interval and tick",
+      "url": "https://github.com/VertexDezign/VDTelemetry/blob/462833a30f294dac071368482388554961dbcf84/vdTelemetry/src/export/ExportChannels.lua"
+    },
+    {
+      "repo_id": "WM",
+      "path": "src/integration/AutoDriveIntegration.lua",
+      "blob_sha": "62d6e1f2cd1b4e7dfdcae597ef71117d26326a7c",
+      "split_line_count": 1130,
+      "finding": "AD routing, service actions, completion handoff",
+      "url": "https://github.com/CSchoch/FS25_WorkflowManager/blob/cc580fcb2e68497adb0731e827576851b012656a/src/integration/AutoDriveIntegration.lua"
+    },
+    {
+      "repo_id": "WM",
+      "path": "src/integration/CourseplayIntegration.lua",
+      "blob_sha": "a29fd4fbad6dbf491f1f0252248b1c037b24353b",
+      "split_line_count": 1023,
+      "finding": "CP start/stop and spec",
+      "url": "https://github.com/CSchoch/FS25_WorkflowManager/blob/cc580fcb2e68497adb0731e827576851b012656a/src/integration/CourseplayIntegration.lua"
+    },
+    {
+      "repo_id": "WM",
+      "path": "src/WorkflowExecutor.lua",
+      "blob_sha": "03c1f8c20b2da57def35ded0fe454036c45b0716",
+      "split_line_count": 1775,
+      "finding": "start/stop steps, pending starts and save resumption",
+      "url": "https://github.com/CSchoch/FS25_WorkflowManager/blob/cc580fcb2e68497adb0731e827576851b012656a/src/WorkflowExecutor.lua"
+    },
+    {
+      "repo_id": "WM",
+      "path": "docs/API_Analysis.md",
+      "blob_sha": "8d2b5a89b28514dd1e5b0ce66bd9fc92e1bb38ef",
+      "split_line_count": 298,
+      "finding": "January 2026 API notes",
+      "url": "https://github.com/CSchoch/FS25_WorkflowManager/blob/cc580fcb2e68497adb0731e827576851b012656a/docs/API_Analysis.md"
+    },
+    {
+      "repo_id": "CP-M",
+      "path": "scripts/ai/CpManualCombineProxy.lua",
+      "blob_sha": "76da294462a3d0bda78008b3f375afdbabd0676b",
+      "split_line_count": 400,
+      "finding": "manual combine proxy, dynamic course, unloader registration",
+      "url": "https://github.com/antler22/Courseplay_FS25/blob/4a13d2ebd4d4b9d72f169873368e6a46c3b3b883/scripts/ai/CpManualCombineProxy.lua"
+    }
+  ],
+  "limitations": [
+    "No full repository clones: container DNS unavailable; GitHub read connector supplied tree metadata and selected text.",
+    "Fork listing endpoint rejected; search results are non-exhaustive.",
+    "No AST or full function-pair clone scan; no profiling; no semantic equivalence proven.",
+    "License screening is not a redistribution clearance."
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "scope": "synthetic integer inventory, fixed horizon, no real time measurements",
+  "fixtures": 160,
+  "horizon_slots_per_fixture": 26280,
+  "fixed_tick_intervals": 4204800,
+  "event_driven_intervals": 16298,
+  "interval_reduction_factor": 257.995,
+  "checkpoint_restart_checks": 640,
+  "invalid_checkpoint_rejects": 320,
+  "daily_coarsening_different_final_state": 160,
+  "daily_coarsening_unserved_delta_min": -8305,
+  "daily_coarsening_unserved_delta_max": 8320,
+  "keyed_draw_order_independence_checks": 1200,
+  "mismatches": 0,
+  "fixture_output_digest": "004d0158daf3d7333c72ef3b404a920bb12a661429a33d964eb584a235ef8a64"
+}

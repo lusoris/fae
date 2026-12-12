@@ -1,0 +1,92 @@
+{
+  "version": "0.27",
+  "scope": "Selected public source screens; no normative full-text appraisal or data acquisition",
+  "sources": [
+    {
+      "id": "S895",
+      "title": "OGC CityGML 3.0",
+      "url": "https://www.ogc.org/standards/citygml/",
+      "evidence": "Semantic 3D city model and encoding; not survey or building-physics validation.",
+      "previously_registered": false
+    },
+    {
+      "id": "S896",
+      "title": "OGC LandInfra / InfraGML",
+      "url": "https://www.ogc.org/standards/infragml/",
+      "evidence": "Land, facilities, survey, road, railway and alignment concepts; candidate interchange, not full normative review.",
+      "previously_registered": false
+    },
+    {
+      "id": "S897",
+      "title": "PROJ coordinate operation computation",
+      "url": "https://proj.org/en/stable/operations/operations_computation.html",
+      "evidence": "Area of use, accuracy and grid availability affect coordinate operation selection; pin actual operation and grid.",
+      "previously_registered": false
+    },
+    {
+      "id": "S898",
+      "title": "PROJ glossary: ballpark transformation",
+      "url": "https://proj.org/en/stable/glossary.html",
+      "evidence": "Unknown-accuracy approximate datum transformations; round-trip is not geodetic validation.",
+      "previously_registered": false
+    },
+    {
+      "id": "S899",
+      "title": "Copernicus ERA5-Land hourly data",
+      "url": "https://cds.climate.copernicus.eu/datasets/reanalysis-era5-land",
+      "evidence": "Historical reanalysis at 9 km native resolution, hourly, not farm observation or future weather prediction.",
+      "previously_registered": false
+    },
+    {
+      "id": "S900",
+      "title": "Joint LAI and soil moisture assimilation in WOFOST (2019)",
+      "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC6679303/",
+      "evidence": "Sentinel-based LAI/soil moisture assimilation, winter wheat in Hengshui, 2016–2017; crop/site-specific field comparison, not general transfer.",
+      "previously_registered": false
+    },
+    {
+      "id": "S901",
+      "title": "Gneiting et al., probabilistic forecasts, calibration and sharpness (2007)",
+      "url": "https://doi.org/10.1111/j.1467-9868.2007.00587.x",
+      "evidence": "Calibration and sharpness jointly evaluate predictive distributions; no particular model admitted.",
+      "previously_registered": false
+    },
+    {
+      "id": "S902",
+      "title": "Gneiting and Raftery, strictly proper scoring rules (2007)",
+      "url": "https://doi.org/10.1198/016214506000001437",
+      "evidence": "CRPS, interval and other proper scoring rules; empirical finite distribution reference, not field validity.",
+      "previously_registered": false
+    },
+    {
+      "id": "S903",
+      "title": "Forecasting: Principles and Practice, time-series cross-validation",
+      "url": "https://otexts.com/fpp3/tscv.html",
+      "evidence": "Rolling forecast origins, no future data in training, horizon-specific validation; spatial and group holdout additional.",
+      "previously_registered": false
+    },
+    {
+      "id": "S904",
+      "title": "Glasserman and Yao, common random numbers (1992)",
+      "url": "https://business.columbia.edu/faculty/research/some-guidelines-and-guarantees-common-random-numbers",
+      "evidence": "Common exogenous draws for stochastic system comparison; variance benefit conditional on dependence structure.",
+      "previously_registered": false
+    }
+  ],
+  "reused_source_ids": [
+    "S31",
+    "S57",
+    "S173",
+    "S176",
+    "S185",
+    "S235",
+    "S464",
+    "S465",
+    "S608",
+    "S609",
+    "S610",
+    "S846",
+    "S847"
+  ],
+  "new_source_entries": 10
+}

@@ -1,0 +1,4310 @@
+{
+  "version": "0.37",
+  "scope": "Provisional primary review routes for all 296 model-family rows. A primary route is not a complete method inventory, solver choice, new module, or equivalence. The original row and owner remain authoritative. Supporting contracts are included to avoid classifying them as algorithms.",
+  "families": [
+    {
+      "id": "A01",
+      "subject": "Typed identity, coordinates, units and configuration",
+      "kind": "support",
+      "provisional_owner": "M01",
+      "semantic_facets": [
+        "K01",
+        "K02",
+        "K16"
+      ],
+      "existing_work_packages": [
+        "P01",
+        "P04"
+      ],
+      "baseline": "Explicit units, stable IDs and typed schemas",
+      "candidate_alternatives": "Qualified CRS transforms, rational or checked integer conversion, configuration CSP",
+      "domain_boundary": "Mass basis, CRS/vertical datum, precision, identity generations; dimensions never erase semantic basis",
+      "acceptance": "Round trips, invalid unit/scope/overflow tests; native handles never persist",
+      "disposition": "review_only_no_dependency_or_algorithm_selection"
+    },
+    {
+      "id": "A02",
+      "subject": "Robust geometry, spatial queries and coverage",
+      "kind": "kernel",
+      "provisional_owner": "M03",
+      "semantic_facets": [
+        "K02",
+        "K03",
+        "K05"
+      ],
+      "existing_work_packages": [
+        "P04",
+        "P09",
+        "P10"
+      ],
+      "baseline": "Exact-sign predicates, spatial indexes, union and intersection",
+      "candidate_alternatives": "R-tree/grid/BVH, sweep, robust polygon clipping, triangulation, swept envelopes",
+      "domain_boundary": "Field and surface tolerances, physical work footprint, uncertain geometry and full body shapes",
+      "acceptance": "Independent polygon and sweep oracle, adversarial degeneracy, actual footprint verification",
+      "disposition": "review_only_no_dependency_or_algorithm_selection"
+    },
+    {
+      "id": "A03",
+      "subject": "Graph search, routes and time-dependent reachability",
+      "kind": "kernel",
+      "provisional_owner": "M04",
+      "semantic_facets": [
+        "K04",
+        "K09",
+        "K10"
+      ],
+      "existing_work_packages": [
+        "P06",
+        "P08",
+        "P12"
+      ],
+      "baseline": "Heap Dijkstra on appropriate state graph",
+      "candidate_alternatives": "A*, D* Lite, contraction hierarchies, time-expanded and safe-interval search",
+      "domain_boundary": "Directed service, FIFO vs non-FIFO, waiting, permission, mode, turn costs, articulation",
+      "acceptance": "Reference shortest path, blocked edges, invalidation, route feasibility and measured amortized speed",
+      "disposition": "review_only_no_dependency_or_algorithm_selection"
+    },
+    {
+      "id": "A04",
+      "subject": "Machine dynamics, kinematics, actuation and feedback",
+      "kind": "domain",
+      "provisional_owner": "M04",
+      "semantic_facets": [
+        "K03",
+        "K04",
+        "K05",
+        "K11"
+      ],
+      "existing_work_packages": [
+        "P06",
+        "P09",
+        "P10",
+        "P12"
+      ],
+      "baseline": "Analytical FK/IK and bounded classical feedback",
+      "candidate_alternatives": "Lattice/Hybrid A*, constrained IK, MPC, LQR, input shaping, contact models",
+      "domain_boundary": "Separate vehicle/implement/rail/marine/aerial dynamics, loads, slip, timing and hydraulic couplings",
+      "acceptance": "Branches, singularities, swept bodies, tracking and verified operating domain; native calibration",
+      "disposition": "review_only_no_dependency_or_algorithm_selection"
+    },
+    {
+      "id": "A05",
+      "subject": "Assignment, routing with resources and constrained scheduling",
+      "kind": "kernel",
+      "provisional_owner": "M08",
+      "semantic_facets": [
+        "K06",
+        "K09",
+        "K10"
+      ],
+      "existing_work_packages": [
+        "P08",
+        "P11",
+        "P12"
+      ],
+      "baseline": "Feasible greedy and exact small assignment/flow enumeration",
+      "candidate_alternatives": "Min-cost flow, matching, MILP, CP-SAT, VRP/CARP, conflict-based search, decomposition",
+      "domain_boundary": "Finite buffers, multi-resource capacity, deadlines, priorities, labor and physical custody; no plan-only effects",
+      "acceptance": "Exact small cases, infeasibility, lower bounds, anytime quality, CPU/memory budgets, incumbents",
+      "disposition": "review_only_no_dependency_or_algorithm_selection"
+    },
+    {
+      "id": "A06",
+      "subject": "Layered state search and finite-horizon decisions",
+      "kind": "kernel",
+      "provisional_owner": "M08",
+      "semantic_facets": [
+        "K10",
+        "K14",
+        "K17"
+      ],
+      "existing_work_packages": [
+        "P11",
+        "P12",
+        "P13",
+        "P17"
+      ],
+      "baseline": "Finite-horizon DP on complete state with bounded integer costs",
+      "candidate_alternatives": "Label-setting on DAG, sparse DP, scenario tree, robust/stochastic DP, rolling horizon",
+      "domain_boundary": "Transition timing, terminal constraints, overflow sinks, uncertain disturbance, state sufficiency, nonanticipativity",
+      "acceptance": "Independent schedule enumeration, counterexamples for unsafe projection and within-step effects, resource bound",
+      "disposition": "review_only_no_dependency_or_algorithm_selection"
+    },
+    {
+      "id": "A07",
+      "subject": "Conservation, inventory, capacity and transformation",
+      "kind": "kernel",
+      "provisional_owner": "M06",
+      "semantic_facets": [
+        "K07",
+        "K08",
+        "K14"
+      ],
+      "existing_work_packages": [
+        "P07",
+        "P10",
+        "P11",
+        "P12"
+      ],
+      "baseline": "Typed balance and observed transfer receipts",
+      "candidate_alternatives": "Network incidence, lot/recipe accounting, explicit source/sink terms",
+      "domain_boundary": "Dry/wet mass, living biomass, energy quality, chemical species, storage stages; custody distinct from balance",
+      "acceptance": "Closure and loss bounds, duplicate receipts, capacity at every phase, observed native transfer",
+      "disposition": "review_only_no_dependency_or_algorithm_selection"
+    },
+    {
+      "id": "A08",
+      "subject": "Continuous and hybrid physical/biological models",
+      "kind": "domain",
+      "provisional_owner": "M12",
+      "semantic_facets": [
+        "K14",
+        "K17",
+        "K18"
+      ],
+      "existing_work_packages": [
+        "P12",
+        "P13",
+        "P17"
+      ],
+      "baseline": "Calibrated reduced physical balance equations",
+      "candidate_alternatives": "ODE/DAE integration, hydraulics, thermal, soil, biological process models, FMI coupling",
+      "domain_boundary": "Head-flow vs electrical vs heat equations, material constitutive laws, species, unit and time scales",
+      "acceptance": "Analytic limits, residuals, convergence, field holdouts, solver failure and validity envelope",
+      "disposition": "review_only_no_dependency_or_algorithm_selection"
+    },
+    {
+      "id": "A09",
+      "subject": "Estimation, identification and diagnostics",
+      "kind": "kernel",
+      "provisional_owner": "M11",
+      "semantic_facets": [
+        "K13",
+        "K14"
+      ],
+      "existing_work_packages": [
+        "P13",
+        "P14",
+        "P17"
+      ],
+      "baseline": "Physics/empirical baseline, residuals and grouped parameter fits",
+      "candidate_alternatives": "Regression, Kalman/ensemble filters, survival models, drift and anomaly detection",
+      "domain_boundary": "Observation support, censoring, confounding, configuration, measurement noise and model mismatch",
+      "acceptance": "Identifiability, held-out location/time, negative controls, abstention and uncertainty coverage",
+      "disposition": "review_only_no_dependency_or_algorithm_selection"
+    },
+    {
+      "id": "A10",
+      "subject": "Uncertainty, decision risk and forecast comparison",
+      "kind": "kernel",
+      "provisional_owner": "M11",
+      "semantic_facets": [
+        "K10",
+        "K13",
+        "K17"
+      ],
+      "existing_work_packages": [
+        "P11",
+        "P14",
+        "P17"
+      ],
+      "baseline": "Explicit scenarios, calibration/coverage and simple risk criteria",
+      "candidate_alternatives": "Scenario sampling, CRPS, quantiles, CVaR, common random numbers, robust optimization",
+      "domain_boundary": "Probability provenance, correlated disturbances, risk preference and stochastic information timing",
+      "acceptance": "Proper scores, distribution shift, paired vs independent variance, stress scenarios",
+      "disposition": "review_only_no_dependency_or_algorithm_selection"
+    },
+    {
+      "id": "A11",
+      "subject": "Commercial and lifecycle accounting",
+      "kind": "domain",
+      "provisional_owner": "M06",
+      "semantic_facets": [
+        "K08",
+        "K10"
+      ],
+      "existing_work_packages": [
+        "P07",
+        "P11",
+        "P12"
+      ],
+      "baseline": "Separate physical, cash, obligations and settlement ledgers",
+      "candidate_alternatives": "Discounted cashflow, enterprise budgets, credit, opportunity cost, replacement economics",
+      "domain_boundary": "Price basis, taxes, currency, real vs simulated settlement, liquidity and approvals",
+      "acceptance": "Conservation of financial records, delay/duplicate/reversal tests, scope-specific economics",
+      "disposition": "review_only_no_dependency_or_algorithm_selection"
+    },
+    {
+      "id": "A12",
+      "subject": "Discrete events, queueing and coupled time",
+      "kind": "kernel",
+      "provisional_owner": "M15",
+      "semantic_facets": [
+        "K09",
+        "K14",
+        "K17"
+      ],
+      "existing_work_packages": [
+        "P11",
+        "P12",
+        "P17"
+      ],
+      "baseline": "Ordered discrete events with explicit clocks",
+      "candidate_alternatives": "DES, blocking queues, hybrid co-simulation, conservative parallel execution",
+      "domain_boundary": "Clock semantics, event order, nonlinear dynamics between events, reproducible RNG streams",
+      "acceptance": "Hourly reference, simultaneous events, restart, conservation, no acceleration of native effects by assumption",
+      "disposition": "review_only_no_dependency_or_algorithm_selection"
+    },
+    {
+      "id": "A13",
+      "subject": "Lifecycle, history, revisions and recovery",
+      "kind": "support",
+      "provisional_owner": "M10",
+      "semantic_facets": [
+        "K06",
+        "K08",
+        "K12",
+        "K17"
+      ],
+      "existing_work_packages": [
+        "P04",
+        "P05",
+        "P07",
+        "P16"
+      ],
+      "baseline": "Explicit independent state machines and revisioned records",
+      "candidate_alternatives": "Event sourcing, graph of dependencies, transactional reconciliation and fencing",
+      "domain_boundary": "Native effects cannot be inferred from queued commands; restore and migration scope",
+      "acceptance": "State-transition enumeration, crash/reload, stale and unknown effects, no automatic replay",
+      "disposition": "review_only_no_dependency_or_algorithm_selection"
+    },
+    {
+      "id": "A14",
+      "subject": "Permission, effect ownership and independent validation",
+      "kind": "support",
+      "provisional_owner": "M09",
+      "semantic_facets": [
+        "K06",
+        "K11",
+        "K12",
+        "K16",
+        "K18"
+      ],
+      "existing_work_packages": [
+        "P04",
+        "P05",
+        "P13",
+        "P16"
+      ],
+      "baseline": "Deny unsupported actions, scoped admission, resource-side checks",
+      "candidate_alternatives": "Versioned policy, effect registry, capability qualification, independent validation",
+      "domain_boundary": "Manual choice, provider-specific semantics, real-world review and isolation boundaries",
+      "acceptance": "Adversarial scopes, commit-time authority, native race tests, never infer real actuation permission",
+      "disposition": "review_only_no_dependency_or_algorithm_selection"
+    },
+    {
+      "id": "A15",
+      "subject": "Human interface, projections, input and media",
+      "kind": "support",
+      "provisional_owner": "M17",
+      "semantic_facets": [
+        "K15",
+        "K19"
+      ],
+      "existing_work_packages": [
+        "P05",
+        "P15",
+        "P16"
+      ],
+      "baseline": "Native manual and assisted controls, scoped read-only views",
+      "candidate_alternatives": "Input calibration, haptic and camera policies, causal media scheduling",
+      "domain_boundary": "Device-specific input, accessibility, spoilers, game renderer limits",
+      "acceptance": "User study, input disconnect, privacy, measured frame times, human freedom",
+      "disposition": "review_only_no_dependency_or_algorithm_selection"
+    },
+    {
+      "id": "A16",
+      "subject": "Scientific evidence, testing and software qualification",
+      "kind": "support",
+      "provisional_owner": "M18",
+      "semantic_facets": [
+        "K11",
+        "K13",
+        "K20"
+      ],
+      "existing_work_packages": [
+        "P00",
+        "P03",
+        "P16",
+        "P17"
+      ],
+      "baseline": "Independent oracles, complete evidence scope and deterministic receipts",
+      "candidate_alternatives": "Covering arrays, targeted higher-order tests, dependency graph invalidation, reproducibility",
+      "domain_boundary": "Independent implementations, legal scopes, exact release/toolchain identity and data availability",
+      "acceptance": "No self-validation, known failure regression, exact receipts, limits explicit, independent scientific review",
+      "disposition": "review_only_no_dependency_or_algorithm_selection"
+    },
+    {
+      "id": "A17",
+      "subject": "Provider integration, native discovery and exchange",
+      "kind": "support",
+      "provisional_owner": "M14",
+      "semantic_facets": [
+        "K01",
+        "K16",
+        "K18",
+        "K20"
+      ],
+      "existing_work_packages": [
+        "P01",
+        "P02",
+        "P04",
+        "P12",
+        "P16"
+      ],
+      "baseline": "Read-only discovery and typed adapters",
+      "candidate_alternatives": "Version negotiation, schema mapping, staged import, host/IPC probes",
+      "domain_boundary": "FS25 API, opaque DLC, platform and mod behavior; no vendor lock-in",
+      "acceptance": "Actual installed runtime, compatible revisions, failure fallback, unsupported coverage reported",
+      "disposition": "review_only_no_dependency_or_algorithm_selection"
+    },
+    {
+      "id": "A18",
+      "subject": "Adaptive topology, learning and optional intelligence",
+      "kind": "research",
+      "provisional_owner": "M13",
+      "semantic_facets": [
+        "K10",
+        "K13",
+        "K15",
+        "K18"
+      ],
+      "existing_work_packages": [
+        "P14",
+        "P17"
+      ],
+      "baseline": "Rules, conventional optimization and physical baselines",
+      "candidate_alternatives": "Biomimetic reinforcement, backpressure, learning, bounded inference, sparse routing",
+      "domain_boundary": "No default preference for bio/AI; energy and information budgets; scientific separation",
+      "acceptance": "Equal-budget comparison, held-out tests, negative results retained, no authority promotion",
+      "disposition": "review_only_no_dependency_or_algorithm_selection"
+    }
+  ],
+  "rows": [
+    {
+      "register": "aquaculture-models.json",
+      "id": "AQ-M01",
+      "description": "native_aquaculture",
+      "primary_review_family": "A17",
+      "review_owners": [
+        "M06",
+        "M14"
+      ],
+      "original_row_sha256": "d2c94e7e86e8fae109f5a5fe54e367826166ebcffc1c185cf7111b284bc0e1ec",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "aquaculture-models.json",
+      "id": "AQ-M02",
+      "description": "cohort_growth",
+      "primary_review_family": "A08",
+      "review_owners": [
+        "M11",
+        "M12"
+      ],
+      "original_row_sha256": "a30a315ad72d695f6ad7a007bbb4b2460c578ef515de3ad0b281d99d1cc1a787",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "aquaculture-models.json",
+      "id": "AQ-M03",
+      "description": "water_quality",
+      "primary_review_family": "A08",
+      "review_owners": [
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "original_row_sha256": "46696b3bc8d203f526d5764979bf6709696f6b5d3bae3549907e767cdb0c9042",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "aquaculture-models.json",
+      "id": "AQ-M04",
+      "description": "life_support",
+      "primary_review_family": "A06",
+      "review_owners": [
+        "M06",
+        "M08",
+        "M12"
+      ],
+      "original_row_sha256": "3afd963698a06911ca139185a4f8b3cd56ebf19223e8a1f4dd370b6c40539f63",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "aquaculture-models.json",
+      "id": "AQ-M05",
+      "description": "aquaponics",
+      "primary_review_family": "A08",
+      "review_owners": [
+        "M12"
+      ],
+      "original_row_sha256": "361a04fc001d51bd1f5846290d5295a63e1a7d9eb0435cf31aec7e28e15febdd",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "aquaculture-models.json",
+      "id": "AQ-M06",
+      "description": "imta",
+      "primary_review_family": "A08",
+      "review_owners": [
+        "M12",
+        "M15"
+      ],
+      "original_row_sha256": "04853e5d8e601fc2d102db2ba7d09d9535d6a62d9ffa90cf38ce2062df7c327d",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "aquaculture-models.json",
+      "id": "AQ-M07",
+      "description": "marine_dynamics",
+      "primary_review_family": "A04",
+      "review_owners": [
+        "M03",
+        "M04",
+        "M11"
+      ],
+      "original_row_sha256": "9e5a1a40fc80e33a48a7443ce5d9052c8e9b16593ab1a7b559ff3f564a14804d",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "aquaculture-models.json",
+      "id": "AQ-M08",
+      "description": "marine_geo",
+      "primary_review_family": "A02",
+      "review_owners": [
+        "M02",
+        "M03"
+      ],
+      "original_row_sha256": "0f1df0c4e52a35d8c318989ea9b8e8faa88fa0ef75302729b9f98cdc8a7d7fd9",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "aquaculture-models.json",
+      "id": "AQ-M09",
+      "description": "marine_route",
+      "primary_review_family": "A03",
+      "review_owners": [
+        "M04",
+        "M07"
+      ],
+      "original_row_sha256": "d193071c0df034dfb3152994020c30490b3bb19f4cb26163802a0313fce795e3",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "aquaculture-models.json",
+      "id": "AQ-M10",
+      "description": "berth_and_ferry",
+      "primary_review_family": "A05",
+      "review_owners": [
+        "M06",
+        "M07",
+        "M14"
+      ],
+      "original_row_sha256": "5885e500a9d86df8e8adadbc27dec0782281ab227d7c2f1d4341b682d07a2937",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "aquaculture-models.json",
+      "id": "AQ-M11",
+      "description": "stowage",
+      "primary_review_family": "A05",
+      "review_owners": [
+        "M03",
+        "M06",
+        "M09"
+      ],
+      "original_row_sha256": "4b3d3332becc33bbc6015f59d3b60c4f4fdec727dec1fe5ad5eb9d8483b57760",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "aquaculture-models.json",
+      "id": "AQ-M12",
+      "description": "service_vessels",
+      "primary_review_family": "A05",
+      "review_owners": [
+        "M07",
+        "M08"
+      ],
+      "original_row_sha256": "52fa8744766eabee4d26f08a87bddfdcc9f626bbe7666666d18963ead56446c8",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "aquaculture-models.json",
+      "id": "AQ-M13",
+      "description": "health_and_cold_chain",
+      "primary_review_family": "A09",
+      "review_owners": [
+        "M06",
+        "M12"
+      ],
+      "original_row_sha256": "0cf494e27d90dd0a184135db9855baba0855d5164049f07619c87ed7a24e850d",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "aquaculture-models.json",
+      "id": "AQ-M14",
+      "description": "marine_biomimetics",
+      "primary_review_family": "A18",
+      "review_owners": [
+        "M04",
+        "M11",
+        "M15"
+      ],
+      "original_row_sha256": "6137f09bf9cde2dc4133c8b9475ce5c727040fa9f6c543ed3ccc866b5850d642",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "aquaculture-models.json",
+      "id": "AQ-M15",
+      "description": "regulatory_interop",
+      "primary_review_family": "A17",
+      "review_owners": [
+        "M01",
+        "M09",
+        "M16"
+      ],
+      "original_row_sha256": "3aaf94a9f59c790e2280b4d5b7d7f18232bfb79e9d3b8016059b619c33271e30",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "census-models.json",
+      "id": "IC-M01",
+      "description": "package_descriptor",
+      "primary_review_family": "A17",
+      "review_owners": [
+        "M01",
+        "M02",
+        "M14"
+      ],
+      "original_row_sha256": "305994dd7675722c7741bb9388cfe5eb3ba619f7a2639f4e2a08238d2d90a97f",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "census-models.json",
+      "id": "IC-M02",
+      "description": "store_registry",
+      "primary_review_family": "A17",
+      "review_owners": [
+        "M02",
+        "M14"
+      ],
+      "original_row_sha256": "d23afc94c6556ae2cdb92271cf64540df1d5198344ae7db8f119d1af2dbc6bd5",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "census-models.json",
+      "id": "IC-M03",
+      "description": "type_specializations",
+      "primary_review_family": "A17",
+      "review_owners": [
+        "M02",
+        "M14"
+      ],
+      "original_row_sha256": "0eb66c83d1286ce620887072b9a012e039bb6ff585da419d88293dc163ceec3e",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "census-models.json",
+      "id": "IC-M04",
+      "description": "config_variant_constraints",
+      "primary_review_family": "A01",
+      "review_owners": [
+        "M01",
+        "M02",
+        "M14"
+      ],
+      "original_row_sha256": "dfa8c68800228d57326c640416c8ffd52a6c74c98dc2aae8fbe8281838f128f6",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "census-models.json",
+      "id": "IC-M05",
+      "description": "material_crop_identity",
+      "primary_review_family": "A01",
+      "review_owners": [
+        "M01",
+        "M02",
+        "M14"
+      ],
+      "original_row_sha256": "56d4def91d52899ce47f481597150f2e4b67ccd1cd11ae61966ceda329f52ecb",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "census-models.json",
+      "id": "IC-M06",
+      "description": "instance_lifecycle",
+      "primary_review_family": "A13",
+      "review_owners": [
+        "M02",
+        "M14"
+      ],
+      "original_row_sha256": "262e4ae51029505c051b24b5a6e25da675d2207463bd7f9114157686670486d6",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "census-models.json",
+      "id": "IC-M07",
+      "description": "unit_acceptance",
+      "primary_review_family": "A01",
+      "review_owners": [
+        "M02",
+        "M09",
+        "M14"
+      ],
+      "original_row_sha256": "75e624624a1b4419a1d1d7775da9237eca02d3cda91683a46a5ac5c2ace2694d",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "census-models.json",
+      "id": "IC-M08",
+      "description": "map_and_domain_inventory",
+      "primary_review_family": "A17",
+      "review_owners": [
+        "M02",
+        "M14"
+      ],
+      "original_row_sha256": "21746e9e135f16993ba8b7730c9369263ddc3cd3b9b1d3ae40bec4362a70c0ab",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "census-models.json",
+      "id": "IC-M09",
+      "description": "applicability_partition",
+      "primary_review_family": "A14",
+      "review_owners": [
+        "M01",
+        "M09"
+      ],
+      "original_row_sha256": "0db916b5793f62efee61b946dbeb74b684f898457cdf68e9308fafb55d4cfa24",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "census-models.json",
+      "id": "IC-M10",
+      "description": "context_invalidation",
+      "primary_review_family": "A13",
+      "review_owners": [
+        "M02",
+        "M09",
+        "M14"
+      ],
+      "original_row_sha256": "2641b7c27b56189a6a1e089b9febb6123ea65e1660664fa3b630f31974697e9f",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "census-models.json",
+      "id": "IC-M11",
+      "description": "private_local_acquisition",
+      "primary_review_family": "A17",
+      "review_owners": [
+        "M02",
+        "M10",
+        "M17"
+      ],
+      "original_row_sha256": "7b0bcee4b76b646388dc7f83fa40f869c8172946fbaf443ddc568ca2a932df57",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "census-models.json",
+      "id": "IC-M12",
+      "description": "installed_release_receipt",
+      "primary_review_family": "A16",
+      "review_owners": [
+        "M01",
+        "M02"
+      ],
+      "original_row_sha256": "4af302e0f3df15b865a3753698634c7ec41fb2eb7ea78d6e890b1e250befcf96",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "commerce-models.json",
+      "id": "cashflow",
+      "description": "Event-time cash projections, liquidity floor",
+      "primary_review_family": "A11",
+      "review_owners": [
+        "M08"
+      ],
+      "original_row_sha256": "f133437355eb221739b4946948fde8ad9b1a573084c547ce3fda54ba531daf28",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "commerce-models.json",
+      "id": "enterprise_budget",
+      "description": "Gross margin, partial and whole-farm cost basis",
+      "primary_review_family": "A11",
+      "review_owners": [
+        "M08"
+      ],
+      "original_row_sha256": "0553146ab5be91b7b7edfa1e04c1569ec2bb56c76d7a76165184bfaa1f43aa92",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "commerce-models.json",
+      "id": "capital_recovery",
+      "description": "NPV, residual value, replacement/lease comparisons",
+      "primary_review_family": "A11",
+      "review_owners": [
+        "M08"
+      ],
+      "original_row_sha256": "deb80faa375ae0e8965e4ab2aec513b40ffd9efcb653c5ee0c4397f8bc937305",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "commerce-models.json",
+      "id": "market",
+      "description": "Quote curves, capacity, sale pressure, scenarios",
+      "primary_review_family": "A11",
+      "review_owners": [
+        "M08"
+      ],
+      "original_row_sha256": "c165b203dfa19482629348566ca4cdeb5aacb371fa4a412b2d810a346aaa8b0a",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "commerce-models.json",
+      "id": "risk",
+      "description": "Scenario recourse, lower tail, nonanticipativity",
+      "primary_review_family": "A10",
+      "review_owners": [
+        "M08"
+      ],
+      "original_row_sha256": "7d33f12827de606bab082fa39b44290d3b7515518e8048419f6b9b12abf5b9fe",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "commerce-models.json",
+      "id": "credit",
+      "description": "Cash, principal, interest and approved borrowing",
+      "primary_review_family": "A11",
+      "review_owners": [
+        "M08"
+      ],
+      "original_row_sha256": "6c026791de00d42eea45a92a7ca53ab2241c7d11642d719a0af27b2505aa68c3",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "commerce-models.json",
+      "id": "contract",
+      "description": "Terms, authorization, physical work graph, delivery",
+      "primary_review_family": "A13",
+      "review_owners": [
+        "M06"
+      ],
+      "original_row_sha256": "657da58273ab4b73664f1a78441261af53835847870efe9dd842c65bf5e1462a",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "commerce-models.json",
+      "id": "mission",
+      "description": "Native permission, progress and settlement",
+      "primary_review_family": "A14",
+      "review_owners": [
+        "M14"
+      ],
+      "original_row_sha256": "06328503144d083b71f0a22340cb98f9a4ba2bc32ed6a81a795485d4fc8c6138",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "commerce-models.json",
+      "id": "invoice",
+      "description": "Business intent, observed settlement, receipts",
+      "primary_review_family": "A11",
+      "review_owners": [
+        "M06",
+        "M14"
+      ],
+      "original_row_sha256": "3c4574f35902ccaa8492f14795c01ec5e5b86a0bafab121b2a6ceb83168a6523",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "commerce-models.json",
+      "id": "custody",
+      "description": "Observed lot, accepted volume, title and possession",
+      "primary_review_family": "A07",
+      "review_owners": [
+        "M06"
+      ],
+      "original_row_sha256": "dc0c8232ef382b1eef6805fcea9ca27d486b3730c6b109ad98a07ce94b732c45",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "commerce-models.json",
+      "id": "tax_policy",
+      "description": "Native/provider tax, subsidies, reputation",
+      "primary_review_family": "A11",
+      "review_owners": [
+        "M14"
+      ],
+      "original_row_sha256": "c6cf7c5c00170115ce20efe33af40ebe18429c01b4294502b7423239107a2567",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "commerce-models.json",
+      "id": "labor_custom",
+      "description": "Human time, opportunity cost, contractor availability",
+      "primary_review_family": "A05",
+      "review_owners": [
+        "M08"
+      ],
+      "original_row_sha256": "c59c6c4e3dcc64d09502f3d1c5659d5a876cacd205cd64d876e3eaa23765b455",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "commerce-models.json",
+      "id": "commercial_recovery",
+      "description": "Journal reconciliation and unknown external effect",
+      "primary_review_family": "A13",
+      "review_owners": [
+        "M10"
+      ],
+      "original_row_sha256": "287576eba4894ab00ac353c32f4a71777dd05baeff2184e9240919a6ccbaf80d",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "commerce-models.json",
+      "id": "market_data",
+      "description": "Calibration, price basis, vintage and uncertainty",
+      "primary_review_family": "A09",
+      "review_owners": [
+        "M11"
+      ],
+      "original_row_sha256": "4e806298818704ee115a20b2b406b6bfcc468b74a8929b2eeda9715be8df59e1",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "community-models.json",
+      "id": "SDK-M01",
+      "description": "data_only_authoring",
+      "primary_review_family": "A17",
+      "review_owners": [
+        "M01",
+        "M02",
+        "M14"
+      ],
+      "original_row_sha256": "6988ad6df850178f8a0fedc27e7e8b681dedcbb8cd701a9f8c435d87b5a058a9",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "community-models.json",
+      "id": "SDK-M02",
+      "description": "native_adapter",
+      "primary_review_family": "A17",
+      "review_owners": [
+        "M09",
+        "M14"
+      ],
+      "original_row_sha256": "45bd2f62266ef907a5b470c30e7f97e7c7072de91697887c042a86459514d53c",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "community-models.json",
+      "id": "SDK-M03",
+      "description": "content_authoring",
+      "primary_review_family": "A17",
+      "review_owners": [
+        "M03",
+        "M14",
+        "M17"
+      ],
+      "original_row_sha256": "d68c381bd4052eae7c6a456c211b4535d6a178fe52ad8e203b63ed6bd3a300e5",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "community-models.json",
+      "id": "SDK-M04",
+      "description": "version_negotiation",
+      "primary_review_family": "A17",
+      "review_owners": [
+        "M01",
+        "M14",
+        "M18"
+      ],
+      "original_row_sha256": "1b776c8500bff818ff9b6f0fff5f752b010b1c384703a13ba8813aef33cd55cb",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "community-models.json",
+      "id": "SDK-M05",
+      "description": "compatibility_evidence",
+      "primary_review_family": "A16",
+      "review_owners": [
+        "M14",
+        "M18"
+      ],
+      "original_row_sha256": "705d4d5f9c01e43828e6d2bf42b6bb632981a557d867dced2ee9d7865488d9d9",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "community-models.json",
+      "id": "SDK-M06",
+      "description": "constrained_regression",
+      "primary_review_family": "A16",
+      "review_owners": [
+        "M18"
+      ],
+      "original_row_sha256": "8f88b234b8c4e8b2afd081133e5e33c5813b637d16546514561d38505cd20f4e",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "community-models.json",
+      "id": "SDK-M07",
+      "description": "free_distribution",
+      "primary_review_family": "A16",
+      "review_owners": [
+        "M18"
+      ],
+      "original_row_sha256": "54e73b72c9c4264e03fb32aa028d43938a749748387847fc3d885dc20eee0d2b",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "community-models.json",
+      "id": "SDK-M08",
+      "description": "optional_update_delivery",
+      "primary_review_family": "A13",
+      "review_owners": [
+        "M14",
+        "M18"
+      ],
+      "original_row_sha256": "eb90c8317eaffac6e13efcd26107ec0bca8810121fbb173c76338dd4bcb126f0",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "community-models.json",
+      "id": "SDK-M09",
+      "description": "save_migration_recovery",
+      "primary_review_family": "A13",
+      "review_owners": [
+        "M10",
+        "M14",
+        "M18"
+      ],
+      "original_row_sha256": "eae163aeae16067f3486605f69332f21fa18b10564d96589251cd9848b0e8007",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "community-models.json",
+      "id": "SDK-M10",
+      "description": "local_onboarding_accessibility",
+      "primary_review_family": "A15",
+      "review_owners": [
+        "M17"
+      ],
+      "original_row_sha256": "0d1cf5fa38ebc95734ab36b29425869f4d440e38d069f4fc19635b6860d386d7",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "community-models.json",
+      "id": "SDK-M11",
+      "description": "contribution_and_security_intake",
+      "primary_review_family": "A16",
+      "review_owners": [
+        "M17",
+        "M18"
+      ],
+      "original_row_sha256": "aa034e359f43298772fecb549862130fede4e908c31e9ceb216874b51a7e503b",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "community-models.json",
+      "id": "SDK-M12",
+      "description": "bounded_release_governance",
+      "primary_review_family": "A16",
+      "review_owners": [
+        "M18"
+      ],
+      "original_row_sha256": "75e62f5b6b45c7924c2b6765116db9631aef6fed98557bbba8ac461e76a79b66",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "cooperative-models.json",
+      "id": "HC-M01",
+      "description": "device_capability_and_calibration",
+      "primary_review_family": "A15",
+      "review_owners": [
+        "M14",
+        "M18"
+      ],
+      "original_row_sha256": "8af9da8ca6c339c7ec6344417129259f6c320227cd55e302f8f37409792368cc",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "cooperative-models.json",
+      "id": "HC-M02",
+      "description": "input_context_and_remapping",
+      "primary_review_family": "A15",
+      "review_owners": [
+        "M14",
+        "M17"
+      ],
+      "original_row_sha256": "56259e7dc18d80e5a8ba33ecffc3e706a47ac2b4f150950ef86e41f3f7029cd2",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "cooperative-models.json",
+      "id": "HC-M03",
+      "description": "separate_haptic_effect_owner",
+      "primary_review_family": "A14",
+      "review_owners": [
+        "M14"
+      ],
+      "original_row_sha256": "cd3508b44393b1e687de9d1354e5f31851b42e81f43add14cf09c9e2582850fd",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "cooperative-models.json",
+      "id": "HC-M04",
+      "description": "channel_group_ownership",
+      "primary_review_family": "A14",
+      "review_owners": [
+        "M10",
+        "M14"
+      ],
+      "original_row_sha256": "117901c25b9b0c366a39a2440e3c21c43e3880c3268e664295373fab5a5897a0",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "cooperative-models.json",
+      "id": "HC-M05",
+      "description": "commit_time_fence",
+      "primary_review_family": "A14",
+      "review_owners": [
+        "M10",
+        "M14"
+      ],
+      "original_row_sha256": "de1b0771d19f31afd6dedb8706c057f3d2d9a4913e2699b4e6ba258c42f2e188",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "cooperative-models.json",
+      "id": "HC-M06",
+      "description": "explicit_reacquisition",
+      "primary_review_family": "A13",
+      "review_owners": [
+        "M10",
+        "M14"
+      ],
+      "original_row_sha256": "082f20d608986f56635b03c6e182590dad3b8feb0d5d01b655dfcdb23445c78f",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "cooperative-models.json",
+      "id": "HC-M07",
+      "description": "job_claim_and_manual_progress",
+      "primary_review_family": "A13",
+      "review_owners": [
+        "M06",
+        "M07",
+        "M08"
+      ],
+      "original_row_sha256": "8dd1a849942c070dae239f94960e6bd7399d475720a08bd75ca6758dd217441c",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "cooperative-models.json",
+      "id": "HC-M08",
+      "description": "passenger_and_free_play",
+      "primary_review_family": "A15",
+      "review_owners": [
+        "M08",
+        "M14"
+      ],
+      "original_row_sha256": "7878139186afac76ef6802f458dc7a0bd182d9c5b95387473bb20b5a936f234c",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "cooperative-models.json",
+      "id": "HC-M09",
+      "description": "human_factors_evaluation",
+      "primary_review_family": "A16",
+      "review_owners": [
+        "M18"
+      ],
+      "original_row_sha256": "aff5a785198541e582f52947991599fa347c741421ff2e5676c307f8f03c1e98",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "cooperative-models.json",
+      "id": "HC-M10",
+      "description": "permission_and_save_reconciliation",
+      "primary_review_family": "A13",
+      "review_owners": [
+        "M06",
+        "M10",
+        "M14"
+      ],
+      "original_row_sha256": "433dcc559a19ef1e461f0ec99a63c1c771e8de58ccccca39e18b542a213840dc",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "cooperative-models.json",
+      "id": "HC-M11",
+      "description": "scoped_projection_and_privacy",
+      "primary_review_family": "A15",
+      "review_owners": [
+        "M02",
+        "M10",
+        "M17"
+      ],
+      "original_row_sha256": "18c76e0d9eb4478369e927278dcd246468d7dee3c6daeca31f777b89bb8ffe7d",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "cooperative-models.json",
+      "id": "HC-M12",
+      "description": "observer_and_clip_lifecycle",
+      "primary_review_family": "A15",
+      "review_owners": [
+        "M17"
+      ],
+      "original_row_sha256": "4cfa856ea556897fbe67afb061e92a0d57f4fcc659a73b488a7213fe7e5f8705",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "cooperative-models.json",
+      "id": "HC-M13",
+      "description": "cross_project_integration",
+      "primary_review_family": "A17",
+      "review_owners": [
+        "M18"
+      ],
+      "original_row_sha256": "dccfef7840a088fb57c93ab21f5a3cd7ae71aa3afaea09e0933b7a3e8ece1985",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "earthwork-models.json",
+      "id": "survey",
+      "description": "game height samples; later survey/DEM adapters",
+      "primary_review_family": "A02",
+      "review_owners": [
+        "M02",
+        "M03"
+      ],
+      "original_row_sha256": "506a530e462b650137d1ac35f673648b014d9b2744d0ef725db9b88ef61d4161",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "earthwork-models.json",
+      "id": "quantities",
+      "description": "raster and split triangular integration; mass not signed volume",
+      "primary_review_family": "A02",
+      "review_owners": [
+        "M03"
+      ],
+      "original_row_sha256": "7a4a761208afba3cb28f3d2575b5488f3bbeb0570971f25d809695553a392efb",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "earthwork-models.json",
+      "id": "grade_choice",
+      "description": "discrete grade, constrained surfaces, compare MILP/SOCP",
+      "primary_review_family": "A05",
+      "review_owners": [
+        "M08"
+      ],
+      "original_row_sha256": "6bcbd72ec143a23c17af3eb5de72d4ec1b6f34b26177015eb4321dbbdb00a632",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "earthwork-models.json",
+      "id": "material_state",
+      "description": "single observed ledger, shadow dry/water mass",
+      "primary_review_family": "A07",
+      "review_owners": [
+        "M02",
+        "M06"
+      ],
+      "original_row_sha256": "0769761d013ba67f1de013b776e8d16a9a4bac3fd65fcb60e38222e1fbd3cf93",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "earthwork-models.json",
+      "id": "soil_tool",
+      "description": "analytical then optional higher fidelity; measure",
+      "primary_review_family": "A04",
+      "review_owners": [
+        "M04"
+      ],
+      "original_row_sha256": "45cd2bd49f93f35c41624214a93f53f95b408797ed7b12af3080b4b1d1f6d8cd",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "earthwork-models.json",
+      "id": "digging_sequence",
+      "description": "site/pose/dig hierarchy, deterministic first",
+      "primary_review_family": "A04",
+      "review_owners": [
+        "M04",
+        "M06"
+      ],
+      "original_row_sha256": "6f0d2e960a921318ac69b69a4dd1bf7900368b2777ccefa671345681748e1157",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "earthwork-models.json",
+      "id": "blade_and_compaction",
+      "description": "surface quality separate from density",
+      "primary_review_family": "A04",
+      "review_owners": [
+        "M04",
+        "M05"
+      ],
+      "original_row_sha256": "95d743813a02bda43a3934683ffe41732e6c9da71fd1bf0847ef79d468eb9373",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "earthwork-models.json",
+      "id": "allocation",
+      "description": "min cost flow then multi-material/road/time/stock models",
+      "primary_review_family": "A05",
+      "review_owners": [
+        "M08"
+      ],
+      "original_row_sha256": "c762e9477ee78aafed785571c0dfca2786ec49c5188e732993d32d550beb04d5",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "earthwork-models.json",
+      "id": "dispatch",
+      "description": "coupled loading, trucks, queues and processors",
+      "primary_review_family": "A05",
+      "review_owners": [
+        "M07",
+        "M08"
+      ],
+      "original_row_sha256": "9b8c5fc3bd49d555f2f94527e234a26de9ad9a6d36cc703b1f6c5cbce12e6e1d",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "earthwork-models.json",
+      "id": "terrain_effect",
+      "description": "one provider writer, observation/reconciliation",
+      "primary_review_family": "A17",
+      "review_owners": [
+        "M02",
+        "M14"
+      ],
+      "original_row_sha256": "239e82a1f1823a99bd049004e3cfe99d3b5432398387939a4aebf0dda8e9c197",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "earthwork-models.json",
+      "id": "construction_project",
+      "description": "native stage receipts and approved design; optional IFC",
+      "primary_review_family": "A05",
+      "review_owners": [
+        "M06",
+        "M08"
+      ],
+      "original_row_sha256": "a218e4d1fc9168074518114a943d0f8ba405319ba932e4a207b3f039704847b0",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "earthwork-models.json",
+      "id": "operating_policy",
+      "description": "different scope and editions; no hardware execution",
+      "primary_review_family": "A14",
+      "review_owners": [
+        "M09",
+        "M14"
+      ],
+      "original_row_sha256": "cc3b7d922f3095e5cf9411079b5d4870679b61d28c36a54d6e3c52ce260469b8",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "effect-ownership-models.json",
+      "id": "EO-M01",
+      "description": "semantic_effect_and_alias",
+      "primary_review_family": "A14",
+      "review_owners": [
+        "M01",
+        "M06",
+        "M14"
+      ],
+      "original_row_sha256": "f72d735e04d642b0f7dba04ef9f07c42cc4fc12a44202de04633a882f533d4e5",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "effect-ownership-models.json",
+      "id": "EO-M02",
+      "description": "active_provider_scope",
+      "primary_review_family": "A14",
+      "review_owners": [
+        "M02",
+        "M14",
+        "M18"
+      ],
+      "original_row_sha256": "3f9779788e268e6f2694086ac058887c8cb1c2582b9d5bb8031396838fb6f41f",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "effect-ownership-models.json",
+      "id": "EO-M03",
+      "description": "vehicle_control_handover",
+      "primary_review_family": "A14",
+      "review_owners": [
+        "M06",
+        "M10",
+        "M14"
+      ],
+      "original_row_sha256": "4f306c15c9a162c1019b766a744ea7b3971430a59a4a5d9a996e8981a1555e53",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "effect-ownership-models.json",
+      "id": "EO-M04",
+      "description": "interaction_and_input",
+      "primary_review_family": "A14",
+      "review_owners": [
+        "M14",
+        "M17"
+      ],
+      "original_row_sha256": "e17dbb4b6dcfc6d96202a66fa531c3d33e0f5a3b57b76fa1ae115092bcda0326",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "effect-ownership-models.json",
+      "id": "EO-M05",
+      "description": "material_custody",
+      "primary_review_family": "A07",
+      "review_owners": [
+        "M06",
+        "M14"
+      ],
+      "original_row_sha256": "70c99a722d1dfb2ae81254a1ac19e60bd044b1910159b2a5cd17a4ad904e6ba9",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "effect-ownership-models.json",
+      "id": "EO-M06",
+      "description": "agronomy_effects",
+      "primary_review_family": "A14",
+      "review_owners": [
+        "M12",
+        "M14"
+      ],
+      "original_row_sha256": "6441942d64fb948a5d8931785fcc7bd96c6f43e533319046f55e6c0c426c0276",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "effect-ownership-models.json",
+      "id": "EO-M07",
+      "description": "wear_and_repair",
+      "primary_review_family": "A14",
+      "review_owners": [
+        "M06",
+        "M14"
+      ],
+      "original_row_sha256": "a6a00146165d1c0fb8f8228d3cd680cb2a559c9bae7e179da8834c3f42f6188c",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "effect-ownership-models.json",
+      "id": "EO-M08",
+      "description": "economic_settlement",
+      "primary_review_family": "A11",
+      "review_owners": [
+        "M06",
+        "M14"
+      ],
+      "original_row_sha256": "5c4a7dbe3ae25e2c74970a6748f03b549e0062e015f62d10db5893486d3566a7",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "effect-ownership-models.json",
+      "id": "EO-M09",
+      "description": "ordered_composition",
+      "primary_review_family": "A14",
+      "review_owners": [
+        "M09",
+        "M14",
+        "M18"
+      ],
+      "original_row_sha256": "ebdabf5d20c4c6f961ebafc76df8bc197b968acbdc6d4153a55aaf341fa59d49",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "effect-ownership-models.json",
+      "id": "EO-M10",
+      "description": "scoped_invalidation",
+      "primary_review_family": "A13",
+      "review_owners": [
+        "M09",
+        "M10"
+      ],
+      "original_row_sha256": "e9e149c803e067e4254a23a6f98bbdf149dd82bf34363d7ef7b22c671d62ed28",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "effect-ownership-models.json",
+      "id": "EO-M11",
+      "description": "restore_and_migrate",
+      "primary_review_family": "A13",
+      "review_owners": [
+        "M10",
+        "M14"
+      ],
+      "original_row_sha256": "d65453a408a61d1d194cdec7ef56d1eb85ea6e473edc9169d4d6fdaf84ca9aee",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "effect-ownership-models.json",
+      "id": "EO-M12",
+      "description": "compatibility_projection",
+      "primary_review_family": "A15",
+      "review_owners": [
+        "M02",
+        "M18"
+      ],
+      "original_row_sha256": "e3698360c97b04b119a8797ce787c9d325e339cb02b7bfbf0e1530497e4d9d77",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "facility-models.json",
+      "id": "facility_layout",
+      "description": "QAP, MILP, CP-SAT, local search",
+      "primary_review_family": "A05",
+      "review_owners": [
+        "M08"
+      ],
+      "original_row_sha256": "4278b4ff416c7e8f92e2cc0b782c023c3f999b8a50d70a61d53e255c4fd0cc5a",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "facility-models.json",
+      "id": "joint_aisles",
+      "description": "Joint layout/aisle MILP",
+      "primary_review_family": "A05",
+      "review_owners": [
+        "M08"
+      ],
+      "original_row_sha256": "3ff3ad8880788af931f8320c84c0faca849129fe97502a55ea00099b22896c32",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "facility-models.json",
+      "id": "footprints",
+      "description": "Polygon intersections, containment, buffers, swept envelopes",
+      "primary_review_family": "A02",
+      "review_owners": [
+        "M03"
+      ],
+      "original_row_sha256": "4fabe0cec56364e329b56b14b356372e519c5bb5c734ca6f8ca96398d4a5a1db",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "facility-models.json",
+      "id": "process_buffer",
+      "description": "Conservation, queueing and DES",
+      "primary_review_family": "A12",
+      "review_owners": [
+        "M08"
+      ],
+      "original_row_sha256": "096d8cb16e44100fef402577d35a856b82a6048957ba1bfdd3f87ec73c7eb832",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "facility-models.json",
+      "id": "yard_traffic",
+      "description": "Time-space reservations and visitor flow",
+      "primary_review_family": "A05",
+      "review_owners": [
+        "M07"
+      ],
+      "original_row_sha256": "b60e150967cb052ed2a68733d9c52b874c6159614557056e5adcdf7e89a7d9b4",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "facility-models.json",
+      "id": "asset_lifecycle",
+      "description": "Versioned asset identity, geometry, ports and dependencies",
+      "primary_review_family": "A01",
+      "review_owners": [
+        "M02"
+      ],
+      "original_row_sha256": "5cd6654fe9ad1a4f2d5a73f64443938f706c02f8a78c502c0ee0413d7ad467b3",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "facility-models.json",
+      "id": "construction_preview",
+      "description": "Declarative patch + approval and observation",
+      "primary_review_family": "A13",
+      "review_owners": [
+        "M06"
+      ],
+      "original_row_sha256": "4cd30a152a010d1902de9b6a04e53d381ecef4c3fced6244032751c543fe83bd",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "facility-models.json",
+      "id": "map_authoring",
+      "description": "External authoring adapters, versioned export",
+      "primary_review_family": "A17",
+      "review_owners": [
+        "M14"
+      ],
+      "original_row_sha256": "f681ca26481c670b9bbc6b79c9c0f65be2b6b0080ec6c8d02701fd5855160816",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "facility-models.json",
+      "id": "bim_exchange",
+      "description": "IFC reference/alignment import",
+      "primary_review_family": "A17",
+      "review_owners": [
+        "M14"
+      ],
+      "original_row_sha256": "39879c7057183d52e719039e78c8bc09946d404dd3bcd9a8faae640fe59da740",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "facility-models.json",
+      "id": "facility_services",
+      "description": "Water, electrical, environmental and building services models",
+      "primary_review_family": "A08",
+      "review_owners": [
+        "M06",
+        "M08",
+        "M12",
+        "M14"
+      ],
+      "original_row_sha256": "7255a57cc50ce448919dc70ae1ea86614db47f59d770758088d78352ec4c8865",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "forestry-models.json",
+      "id": "FM01",
+      "description": "stand_inventory",
+      "primary_review_family": "A01",
+      "review_owners": [
+        "M02",
+        "M11",
+        "M14"
+      ],
+      "original_row_sha256": "b85dba35bf88c8f6b8cce07509d1efc6ad789fefe8693010e5abc113cd0e7962",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "forestry-models.json",
+      "id": "FM02",
+      "description": "growth_and_regeneration",
+      "primary_review_family": "A08",
+      "review_owners": [
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "original_row_sha256": "997e6c7fb5f6a6f204f5a909a4e269febddf949ad5939822864618384e0d5416",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "forestry-models.json",
+      "id": "FM03",
+      "description": "bucking",
+      "primary_review_family": "A06",
+      "review_owners": [
+        "M03",
+        "M06",
+        "M08"
+      ],
+      "original_row_sha256": "0fd5c63741d3b10c22fa71a2d658b4e33cabcfecd127008598d533e40ba43562",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "forestry-models.json",
+      "id": "FM04",
+      "description": "felling_and_delimbing",
+      "primary_review_family": "A04",
+      "review_owners": [
+        "M03",
+        "M04",
+        "M06",
+        "M14"
+      ],
+      "original_row_sha256": "2df3312f137ec2f0dbd738e79c72f87badecda22c1d0b191e7e03d0882a73da3",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "forestry-models.json",
+      "id": "FM05",
+      "description": "forwarding",
+      "primary_review_family": "A05",
+      "review_owners": [
+        "M03",
+        "M04",
+        "M07",
+        "M08",
+        "M12"
+      ],
+      "original_row_sha256": "24686ad631c7c5d2a888cef7bfbd74384db47175322dae394eb5c9ef21bbafc9",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "forestry-models.json",
+      "id": "FM06",
+      "description": "cable_extraction",
+      "primary_review_family": "A04",
+      "review_owners": [
+        "M03",
+        "M04",
+        "M06",
+        "M07",
+        "M09",
+        "M14"
+      ],
+      "original_row_sha256": "61c48ede75cfc12c6d34fbe440df44177bc207328dbb03d31d0c1e85f2717611",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "forestry-models.json",
+      "id": "FM07",
+      "description": "crane_and_grapple",
+      "primary_review_family": "A04",
+      "review_owners": [
+        "M03",
+        "M04",
+        "M06",
+        "M09",
+        "M14"
+      ],
+      "original_row_sha256": "590f7767deacf7a32623a55936346ef67bd311d17e5aa6c8dccd5448be56fba5",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "forestry-models.json",
+      "id": "FM08",
+      "description": "landing_design",
+      "primary_review_family": "A05",
+      "review_owners": [
+        "M03",
+        "M07",
+        "M08"
+      ],
+      "original_row_sha256": "62b425abb00aa3e4123c4be357e05ac65b617d2171ba870dcc5e68045cf80e7a",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "forestry-models.json",
+      "id": "FM09",
+      "description": "log_loading",
+      "primary_review_family": "A07",
+      "review_owners": [
+        "M03",
+        "M06",
+        "M09",
+        "M14"
+      ],
+      "original_row_sha256": "78a3f376d025fbf7debd83534c7d864703da1c23ea2e138e0b0ebd20e5528e37",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "forestry-models.json",
+      "id": "FM10",
+      "description": "mill_conversion",
+      "primary_review_family": "A07",
+      "review_owners": [
+        "M06",
+        "M12",
+        "M14"
+      ],
+      "original_row_sha256": "56757db1d5615c890e932c7cfb123ee1fce429b6565e462339cf8f8dac907438",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "forestry-models.json",
+      "id": "FM11",
+      "description": "forest_ecology",
+      "primary_review_family": "A08",
+      "review_owners": [
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "original_row_sha256": "4c863af79ef5496b73f55bd1fd2c102182641b41c75f3b472c212e18d2f6fa40",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "forestry-models.json",
+      "id": "FM12",
+      "description": "forest_economics",
+      "primary_review_family": "A11",
+      "review_owners": [
+        "M06",
+        "M08",
+        "M11"
+      ],
+      "original_row_sha256": "f32d3db067e9150efda14702fc879aceb7d4060a41db4ae0116a4516088df6fc",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "forestry-models.json",
+      "id": "FM13",
+      "description": "interop",
+      "primary_review_family": "A17",
+      "review_owners": [
+        "M01",
+        "M06",
+        "M16"
+      ],
+      "original_row_sha256": "8b5bfe3b3db3367066d44b86ce35b713401563577450c9a2146ba77633ca17e0",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "industry-models.json",
+      "id": "production_modes",
+      "description": "finite process/recipe mode models",
+      "primary_review_family": "A07",
+      "review_owners": [
+        "M08"
+      ],
+      "original_row_sha256": "4907e945beb01a5654d5fd6018df0f44d7cc25d4c0feb5eb1c9c0bed67dcb0f8",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "industry-models.json",
+      "id": "finite_buffer_flowshop",
+      "description": "blocking flowshop, CP-SAT/MIP, DES",
+      "primary_review_family": "A05",
+      "review_owners": [
+        "M08"
+      ],
+      "original_row_sha256": "e4634d959bbc589395419502c920e595d339567fed553987ec11f6a3bf871591",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "industry-models.json",
+      "id": "flexible_jobshop_transport",
+      "description": "disjunctive graph, tabu search, exact bounds",
+      "primary_review_family": "A05",
+      "review_owners": [
+        "M08"
+      ],
+      "original_row_sha256": "de014b9748a2186bbb00ce13922cb4e810c25ac5e1f3f8ac1d14ad17294dd85b",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "industry-models.json",
+      "id": "intermodal_terminal",
+      "description": "crane interference, yard trucks, berth scheduling",
+      "primary_review_family": "A05",
+      "review_owners": [
+        "M07"
+      ],
+      "original_row_sha256": "4033a10fbb2642667a8b525eda92e8dc45124ee834bdf080bde121e3f7fc02eb",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "industry-models.json",
+      "id": "warehouse_slotting",
+      "description": "assignment, routing, batching",
+      "primary_review_family": "A05",
+      "review_owners": [
+        "M08"
+      ],
+      "original_row_sha256": "0a22dd648e955377b6e868a3f347066405fe574634fa008603ab7923f4dd594b",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "industry-models.json",
+      "id": "staged_manipulation",
+      "description": "IK and task/motion planning",
+      "primary_review_family": "A04",
+      "review_owners": [
+        "M04"
+      ],
+      "original_row_sha256": "0056c73d15e8419b575604ef43892992ce81bccd50219080bbbdb6f262d39328",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "industry-models.json",
+      "id": "pallet_pose",
+      "description": "native pose vs real sensor estimation",
+      "primary_review_family": "A09",
+      "review_owners": [
+        "M11"
+      ],
+      "original_row_sha256": "c8f7f95a78a060df8d7dab5bd5fcabefe80e2c0bce4717280ccbe5be1b5b57b2",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "industry-models.json",
+      "id": "packing_support",
+      "description": "3D packing, support and load bearing",
+      "primary_review_family": "A05",
+      "review_owners": [
+        "M03"
+      ],
+      "original_row_sha256": "b8e579f62d4ca55571189585163c132d2b7b0703d000930d0d4b44ba4d8e9253",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "industry-models.json",
+      "id": "load_sequence",
+      "description": "axle reactions for every prefix",
+      "primary_review_family": "A04",
+      "review_owners": [
+        "M09"
+      ],
+      "original_row_sha256": "092d49e30e616c5a01fb36209764c691d7f9038cd17f1e1c07b237bbc1ae9acd",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "industry-models.json",
+      "id": "bulk_flow",
+      "description": "empirical flow vs continuum/DEM",
+      "primary_review_family": "A08",
+      "review_owners": [
+        "M06"
+      ],
+      "original_row_sha256": "b9e02a067b6f976b26f6588a92318803836a6a684af0e8bba0a481042b154585",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "industry-models.json",
+      "id": "suspended_load",
+      "description": "input shaping and LQR candidates",
+      "primary_review_family": "A04",
+      "review_owners": [
+        "M04"
+      ],
+      "original_row_sha256": "f61fd6437cc1581cc6124055319f876812ebcf0543c5c3ffa2c35ee33f6de19b",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "industry-models.json",
+      "id": "lot_trace",
+      "description": "EPCIS-style transformation export",
+      "primary_review_family": "A07",
+      "review_owners": [
+        "M06"
+      ],
+      "original_row_sha256": "723d311dd0c9872445b0eed34c47a192fbc21a21928d0e38bcd9c0f9e26192cc",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "industry-models.json",
+      "id": "twin_state_assimilation",
+      "description": "ensemble state update, holdout and uncertainty",
+      "primary_review_family": "A09",
+      "review_owners": [
+        "M11"
+      ],
+      "original_row_sha256": "0c7589b846aa95e0f49544d356b82a378ae2a3b11f8be7373d1f183b8cb8bb98",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "industry-models.json",
+      "id": "twin_model_exchange",
+      "description": "FMI and independent coupled model candidates",
+      "primary_review_family": "A17",
+      "review_owners": [
+        "M15"
+      ],
+      "original_row_sha256": "6c80cb9b9d5c39807b9624d1867cb56c5700201be8e072f20f62ef7087a5ada9",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "industry-models.json",
+      "id": "twin_branch",
+      "description": "immutable observations, isolated scenario",
+      "primary_review_family": "A13",
+      "review_owners": [
+        "M02"
+      ],
+      "original_row_sha256": "1b56f6dbfd5528c00dd0c73a9bb313fa9bc4f0fd62f3fd9817efbde541277443",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "intelligence-models.json",
+      "id": "I01",
+      "description": "causal duration and queue prediction",
+      "primary_review_family": "A09",
+      "review_owners": [
+        "M08",
+        "M11"
+      ],
+      "original_row_sha256": "ec9dd0e358a69e34a17c0ebae2a748495385de13b5285dcdd24203769e0130ef",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "intelligence-models.json",
+      "id": "I02",
+      "description": "throughput and inventory forecast",
+      "primary_review_family": "A09",
+      "review_owners": [
+        "M06",
+        "M11"
+      ],
+      "original_row_sha256": "9f00801d901b6c3bb4f89377609203204a47fc54e6e30bf037eda03a28b2bc0e",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "intelligence-models.json",
+      "id": "I03",
+      "description": "fuel, battery and wear estimation",
+      "primary_review_family": "A09",
+      "review_owners": [
+        "M11"
+      ],
+      "original_row_sha256": "58375f0d0cf22407180410530d3e78426cac9570405ea6eafd1bb7743ba230f5",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "intelligence-models.json",
+      "id": "I04",
+      "description": "prediction uncertainty",
+      "primary_review_family": "A10",
+      "review_owners": [
+        "M08",
+        "M11"
+      ],
+      "original_row_sha256": "afd0b9f137c503f37963f81b41f1a6c512cd501db2b067fdc689ba4cecefd69a",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "intelligence-models.json",
+      "id": "I05",
+      "description": "drift and anomaly monitoring",
+      "primary_review_family": "A09",
+      "review_owners": [
+        "M11"
+      ],
+      "original_row_sha256": "9f1da1c5327074a915e70f4b7eb234b11be291df53d00ebb36eb075370519795",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "intelligence-models.json",
+      "id": "I06",
+      "description": "demonstrations and operation templates",
+      "primary_review_family": "A18",
+      "review_owners": [
+        "M04",
+        "M06",
+        "M11"
+      ],
+      "original_row_sha256": "465fa6f20dec42b825fc8f07bbc066b2e8b42316c7cd16bbcaab893de4079427",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "intelligence-models.json",
+      "id": "I07",
+      "description": "residual and offline reinforcement learning",
+      "primary_review_family": "A18",
+      "review_owners": [
+        "M11",
+        "M18"
+      ],
+      "original_row_sha256": "512b156e8c0b663ec2598812abfaaff39a5e1f9a1e54af72b025be1114ef6cb3",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "intelligence-models.json",
+      "id": "I08",
+      "description": "optional numeric inference runtime",
+      "primary_review_family": "A18",
+      "review_owners": [
+        "M10",
+        "M11"
+      ],
+      "original_row_sha256": "73bca05b2f71e0e1a200251bcb68d8becd36b2df94abc2ed28a99b58c0c162ca",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "intelligence-models.json",
+      "id": "I09",
+      "description": "structured intent and explanation",
+      "primary_review_family": "A18",
+      "review_owners": [
+        "M13"
+      ],
+      "original_row_sha256": "4325308e2d860d6d8fa8b63e594473afe028fc912dc414e265fd6c92c779d213",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "intelligence-models.json",
+      "id": "I10",
+      "description": "real-world sensing and domain gap",
+      "primary_review_family": "A09",
+      "review_owners": [
+        "M11",
+        "M15",
+        "M16"
+      ],
+      "original_row_sha256": "88d35ff978355d86eada3765e2d23a2b5c0aa9a2c5356d42fc2e1232b9604c51",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "maintenance-models.json",
+      "id": "asset_identity",
+      "description": "hierarchical asset/component identity and configuration revision",
+      "primary_review_family": "A01",
+      "review_owners": [
+        "M02"
+      ],
+      "original_row_sha256": "8c971b0891b92a1f3c05f303398bcf99b74acaca2d585ee2830862973bf852b3",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "maintenance-models.json",
+      "id": "health_capabilities",
+      "description": "typed reported vs inferred condition; fault-to-function graph",
+      "primary_review_family": "A09",
+      "review_owners": [
+        "M06"
+      ],
+      "original_row_sha256": "86663372876718e9dbe1ad47788b1498c1890c9beaf10de95bcf50f563009d07",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "maintenance-models.json",
+      "id": "duty_wear",
+      "description": "operating exposure, age proxy, imperfect service, physical load model",
+      "primary_review_family": "A08",
+      "review_owners": [
+        "M11"
+      ],
+      "original_row_sha256": "a06b81ec9491ffa6eac7cf69bb62b628ff27519384c19d86a7fb1a40bc22c3c1",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "maintenance-models.json",
+      "id": "survival_prognosis",
+      "description": "empirical survival, Weibull, competing risks, censored exposure",
+      "primary_review_family": "A09",
+      "review_owners": [
+        "M11"
+      ],
+      "original_row_sha256": "2e982af51c304af35e3edb93b01b82f5a3fa4619c8014de8e6558c95f2fa0bf5",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "maintenance-models.json",
+      "id": "condition_diagnostics",
+      "description": "residuals, trends, FMEA, sensor fusion, abstention",
+      "primary_review_family": "A09",
+      "review_owners": [
+        "M11"
+      ],
+      "original_row_sha256": "ad207db84a3427c368120c961c1502f45ae426415eff30c6fb4ed457f8bcc923",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "maintenance-models.json",
+      "id": "maintenance_scheduling",
+      "description": "interval, rolling-horizon, stochastic DP/MILP/CP-SAT candidates",
+      "primary_review_family": "A05",
+      "review_owners": [
+        "M08"
+      ],
+      "original_row_sha256": "f789becad67f766b0877f9a647ffabb0796ade7341b027f51057fb1a557376d3",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "maintenance-models.json",
+      "id": "service_queue",
+      "description": "bay, technician, tool and access reservation",
+      "primary_review_family": "A05",
+      "review_owners": [
+        "M07"
+      ],
+      "original_row_sha256": "65edbfe4f1029a6ff8c5379e59ea6fead93f1a274189a69f8812e6830f6a4ff8",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "maintenance-models.json",
+      "id": "spare_parts",
+      "description": "compatibility, physical procurement and material ledger",
+      "primary_review_family": "A07",
+      "review_owners": [
+        "M06"
+      ],
+      "original_row_sha256": "053996d6a56d5a1de58142bb630315a3ff5ea1761a7e0f586a184dfa757233c9",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "maintenance-models.json",
+      "id": "physical_recovery",
+      "description": "verified physical tow/transport or mobile service; abstract recovery labeled",
+      "primary_review_family": "A04",
+      "review_owners": [
+        "M06"
+      ],
+      "original_row_sha256": "019f00e25f787c4e9f7c75e9b008b07c6b0c3cbe43890aca92b9734f07f6fcfa",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "maintenance-models.json",
+      "id": "replacement_economics",
+      "description": "life-cycle costs, salvage, renting and downtime",
+      "primary_review_family": "A11",
+      "review_owners": [
+        "M08"
+      ],
+      "original_row_sha256": "20027fca1bab69cead62c513e8081654c9987f1ba83bbe35cf11424da461f4ef",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "maintenance-models.json",
+      "id": "provider_adapter",
+      "description": "native/mod state and approved service interface",
+      "primary_review_family": "A17",
+      "review_owners": [
+        "M14"
+      ],
+      "original_row_sha256": "0de7c93d837c431270bf85cc19132ab15386ceba69beb85fc998856d243bb255",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "maintenance-models.json",
+      "id": "fault_scenarios",
+      "description": "deterministic seeded disposable-scenario fault injection",
+      "primary_review_family": "A12",
+      "review_owners": [
+        "M15"
+      ],
+      "original_row_sha256": "5f1fa6f205a7002eb873d16728f813b8bfcbdb35c2136e1010e16846e65ccb4f",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "maintenance-models.json",
+      "id": "maintenance_access_pv",
+      "description": "bifacial layout and maintenance access/energy risk",
+      "primary_review_family": "A05",
+      "review_owners": [
+        "M08"
+      ],
+      "original_row_sha256": "5ad49f974be7ca501b55d76388a9356379a39db2d6ffb0668bf62231e9ab6358",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "manipulation-models.json",
+      "id": "MAN-M01",
+      "description": "machine_graph_and_topology",
+      "primary_review_family": "A02",
+      "review_owners": [
+        "M02",
+        "M03"
+      ],
+      "original_row_sha256": "321e17248ec2e96c6ee6c7a7479e2775f1480a469b6ab11c5a081e7fac0eeeaf",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "manipulation-models.json",
+      "id": "MAN-M02",
+      "description": "coupler_pair_and_alignment",
+      "primary_review_family": "A02",
+      "review_owners": [
+        "M03",
+        "M04",
+        "M06"
+      ],
+      "original_row_sha256": "ec8a840216eb11ff73b760949e2b3876cecc1f57a1ce94fe12f7d1575b5e85b1",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "manipulation-models.json",
+      "id": "MAN-M03",
+      "description": "service_port_requirements",
+      "primary_review_family": "A01",
+      "review_owners": [
+        "M01",
+        "M06",
+        "M14"
+      ],
+      "original_row_sha256": "9b26bcdfb3f53f29511c1c853cc95954e196e26b424a461d9fa7eb2f2cdfbc08",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "manipulation-models.json",
+      "id": "MAN-M04",
+      "description": "joint_branch_ik",
+      "primary_review_family": "A04",
+      "review_owners": [
+        "M03",
+        "M04"
+      ],
+      "original_row_sha256": "594be11c1154bb33d1da1adfc4ed34ed9fa08360fc6d325bcc74a9fa11b70954",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "manipulation-models.json",
+      "id": "MAN-M05",
+      "description": "swept_contact_geometry",
+      "primary_review_family": "A02",
+      "review_owners": [
+        "M03",
+        "M04",
+        "M09"
+      ],
+      "original_row_sha256": "a23c8aa6050de9e8dbff4bc0538b98d823768025acf4d37a679f3e98bdad7274",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "manipulation-models.json",
+      "id": "MAN-M06",
+      "description": "shared_hydraulic_power",
+      "primary_review_family": "A08",
+      "review_owners": [
+        "M07",
+        "M11",
+        "M15"
+      ],
+      "original_row_sha256": "0562327699e2cfb026f6402135788baa1a05dcdec1fb2bb1e10cb7f3703bef4d",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "manipulation-models.json",
+      "id": "MAN-M07",
+      "description": "contact_aware_excavation",
+      "primary_review_family": "A04",
+      "review_owners": [
+        "M04",
+        "M06",
+        "M15"
+      ],
+      "original_row_sha256": "ee71ebaf100034ac2df990e27248269bc488ea21169f88f33f24ca82373fd80d",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "manipulation-models.json",
+      "id": "MAN-M08",
+      "description": "grasp_and_custody",
+      "primary_review_family": "A04",
+      "review_owners": [
+        "M03",
+        "M06",
+        "M14"
+      ],
+      "original_row_sha256": "646f6430d8eb6dfc82f179886db899dc30f076a60fbf90cdcc540ec078eba830",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "manipulation-models.json",
+      "id": "MAN-M09",
+      "description": "hooklift_and_support",
+      "primary_review_family": "A04",
+      "review_owners": [
+        "M06",
+        "M07",
+        "M14"
+      ],
+      "original_row_sha256": "c49480745a77ed618451239207fbac1b1f01683487e3a78f9fcee6100be269cf",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "manipulation-models.json",
+      "id": "MAN-M10",
+      "description": "manual_coupled_control",
+      "primary_review_family": "A14",
+      "review_owners": [
+        "M10",
+        "M14"
+      ],
+      "original_row_sha256": "4a6fecdf7099031f05bdcc9e67ab1e5fe9dcb3f25795b101581416c37ee1ea07",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "manipulation-models.json",
+      "id": "MAN-M11",
+      "description": "footprint_and_effect_accounting",
+      "primary_review_family": "A07",
+      "review_owners": [
+        "M02",
+        "M05",
+        "M06"
+      ],
+      "original_row_sha256": "5bd48f2d4c59845a069f919b5a18caa2362b94f21ebeb03a23b02cfd742a933c",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "manipulation-models.json",
+      "id": "MAN-M12",
+      "description": "work_quality_and_measurement",
+      "primary_review_family": "A02",
+      "review_owners": [
+        "M05",
+        "M06",
+        "M11",
+        "M12"
+      ],
+      "original_row_sha256": "9861f4b8c83b70b6e83e51efc7fac9680b3963070c65d9c8025e62eab7724ca2",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "manipulation-models.json",
+      "id": "MAN-M13",
+      "description": "soft_underactuated_manipulation",
+      "primary_review_family": "A04",
+      "review_owners": [
+        "M03",
+        "M04",
+        "M11",
+        "M15"
+      ],
+      "original_row_sha256": "956c4b39879fee6dfc5e670b9f71437df79da2e953a04d731bbf517fbc329b16",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "manipulation-models.json",
+      "id": "MAN-M14",
+      "description": "shared_library_boundary",
+      "primary_review_family": "A16",
+      "review_owners": [
+        "M03",
+        "M18"
+      ],
+      "original_row_sha256": "217f913bb6e6ed75077488898c40c4c51c1145d04770dc01d39fd291aea05048",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "motion-models.json",
+      "id": "MOTION-01",
+      "description": "ackermann_front_rear",
+      "primary_review_family": "A04",
+      "review_owners": [
+        "M03",
+        "M04",
+        "M11",
+        "M14",
+        "M15"
+      ],
+      "original_row_sha256": "5ae5c2c3b1c32709af243d256c2bca213cc39ff12442100d7cc66668b42b91c9",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "motion-models.json",
+      "id": "MOTION-02",
+      "description": "articulated_chassis",
+      "primary_review_family": "A04",
+      "review_owners": [
+        "M03",
+        "M04",
+        "M11",
+        "M14",
+        "M15"
+      ],
+      "original_row_sha256": "95955c1329d58856aef2ad1a54defab3c4f485b0760ee93857e64a5c385c8e8c",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "motion-models.json",
+      "id": "MOTION-03",
+      "description": "multi_axle_crab",
+      "primary_review_family": "A04",
+      "review_owners": [
+        "M03",
+        "M04",
+        "M11",
+        "M14",
+        "M15"
+      ],
+      "original_row_sha256": "21fcc466f4a0e5b9f3529480a496d444052428a75fb3d07d8198ee88f5966b33",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "motion-models.json",
+      "id": "MOTION-04",
+      "description": "tracked_skid_differential",
+      "primary_review_family": "A04",
+      "review_owners": [
+        "M03",
+        "M04",
+        "M11",
+        "M14",
+        "M15"
+      ],
+      "original_row_sha256": "f3d38b2a48a8bc7c12350f6a0412df9e83292a3b63a23909110ceb24de39cca0",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "motion-models.json",
+      "id": "MOTION-05",
+      "description": "trailer_chain",
+      "primary_review_family": "A04",
+      "review_owners": [
+        "M03",
+        "M04",
+        "M11",
+        "M14",
+        "M15"
+      ],
+      "original_row_sha256": "430d1a450943cdd319ed8f3c5259fa92510f474ebdb7251511831798dc23d8b3",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "motion-models.json",
+      "id": "MOTION-06",
+      "description": "rail_spline",
+      "primary_review_family": "A04",
+      "review_owners": [
+        "M03",
+        "M04",
+        "M11",
+        "M14",
+        "M15"
+      ],
+      "original_row_sha256": "b76c6dddf2e40942c743303dc1e21dd83dc1361445284bb49a531d793f9e2795",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "motion-models.json",
+      "id": "MOTION-07",
+      "description": "manipulator",
+      "primary_review_family": "A04",
+      "review_owners": [
+        "M03",
+        "M04",
+        "M11",
+        "M14",
+        "M15"
+      ],
+      "original_row_sha256": "724e836a7da0625bf194d9ba600b3630bfc9fc279e8783c17f2abe29512bc519",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "motion-models.json",
+      "id": "MOTION-08",
+      "description": "marine",
+      "primary_review_family": "A04",
+      "review_owners": [
+        "M03",
+        "M04",
+        "M11",
+        "M14",
+        "M15"
+      ],
+      "original_row_sha256": "7187b48416d4e2fbb06afdae70879119be9fa0d3a8856369e34dd67d5accfaa3",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "motion-models.json",
+      "id": "MOTION-09",
+      "description": "aerial",
+      "primary_review_family": "A04",
+      "review_owners": [
+        "M03",
+        "M04",
+        "M11",
+        "M14",
+        "M15"
+      ],
+      "original_row_sha256": "ab20b27ef94717c654e4a52b077790a768bd317a1f32d52724d78b9983ef39a2",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "municipal-models.json",
+      "id": "MU-M01",
+      "description": "directed_arc_service",
+      "primary_review_family": "A05",
+      "review_owners": [
+        "M03",
+        "M04",
+        "M05",
+        "M08"
+      ],
+      "original_row_sha256": "d65972be9dc53de2b543ddffe079e33ba7be235e7d3499e70c46674b600482b1",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "municipal-models.json",
+      "id": "MU-M02",
+      "description": "weather_surface_state",
+      "primary_review_family": "A08",
+      "review_owners": [
+        "M02",
+        "M11",
+        "M12",
+        "M14"
+      ],
+      "original_row_sha256": "1c3e247e7b748c5b00deabad53f6ae1999040f055c92561b0c112c21ea06ffb5",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "municipal-models.json",
+      "id": "MU-M03",
+      "description": "snow_inventory_and_disposal",
+      "primary_review_family": "A07",
+      "review_owners": [
+        "M06",
+        "M08",
+        "M12",
+        "M14"
+      ],
+      "original_row_sha256": "5aa7ba2940b7094e04b2872c898f1d587a8b216cb9ebd42634453bbaba8d061b",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "municipal-models.json",
+      "id": "MU-M04",
+      "description": "winter_depot_stock",
+      "primary_review_family": "A07",
+      "review_owners": [
+        "M06",
+        "M08"
+      ],
+      "original_row_sha256": "abf8d97d5d48c82b7b6496167fbbf6b1c482c4f3a2ddab057337957c5ae5e8a0",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "municipal-models.json",
+      "id": "MU-M05",
+      "description": "salt_and_runoff",
+      "primary_review_family": "A08",
+      "review_owners": [
+        "M11",
+        "M12",
+        "M14"
+      ],
+      "original_row_sha256": "5b8b0b8981e04e2d7a0fffceac11259702068db914cb1778348e102ff0e586d6",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "municipal-models.json",
+      "id": "MU-M06",
+      "description": "boom_mower_geometry",
+      "primary_review_family": "A04",
+      "review_owners": [
+        "M03",
+        "M04",
+        "M05",
+        "M06"
+      ],
+      "original_row_sha256": "f0c0ba1dd92512e0300e8a53962a0e4f815a3b43c991a01679890ce94a89233d",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "municipal-models.json",
+      "id": "MU-M07",
+      "description": "non_owned_access",
+      "primary_review_family": "A14",
+      "review_owners": [
+        "M01",
+        "M06",
+        "M09",
+        "M14"
+      ],
+      "original_row_sha256": "68de09ff2bc37aeb1c7271e6188cb6c21788a2586988411ffa0b138355eca7ef",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "municipal-models.json",
+      "id": "MU-M08",
+      "description": "ecological_verges",
+      "primary_review_family": "A08",
+      "review_owners": [
+        "M05",
+        "M11",
+        "M12"
+      ],
+      "original_row_sha256": "caa4a8148e086f9eaa21d3f137f4d67e826816cef125d95463a628a708cec6d7",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "municipal-models.json",
+      "id": "MU-M09",
+      "description": "green_infrastructure",
+      "primary_review_family": "A08",
+      "review_owners": [
+        "M03",
+        "M06",
+        "M12"
+      ],
+      "original_row_sha256": "fb866774899c72d95785fae36b4c0ead78335a40f33c977dc2bd686839b140e1",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "municipal-models.json",
+      "id": "MU-M10",
+      "description": "street_sweeping",
+      "primary_review_family": "A07",
+      "review_owners": [
+        "M06",
+        "M12",
+        "M14"
+      ],
+      "original_row_sha256": "2d0c344b61b280d0cefaf49908265fffd48f443a395f4cc9ac8737c3e2d2d83a",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "municipal-models.json",
+      "id": "MU-M11",
+      "description": "municipal_contracts",
+      "primary_review_family": "A11",
+      "review_owners": [
+        "M06",
+        "M08",
+        "M10",
+        "M14"
+      ],
+      "original_row_sha256": "f23cf4cc65f7ae3dd003a4f952e4b186a17436a8d8bb60530428279992e11da0",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "municipal-models.json",
+      "id": "MU-M12",
+      "description": "game_emergency_missions",
+      "primary_review_family": "A14",
+      "review_owners": [
+        "M06",
+        "M07",
+        "M08",
+        "M09",
+        "M14"
+      ],
+      "original_row_sha256": "1713e80c3c6077fb44c6b4e48c56755e2e3334122715f125b6009f4428035827",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "municipal-models.json",
+      "id": "MU-M13",
+      "description": "preemption_and_handover",
+      "primary_review_family": "A13",
+      "review_owners": [
+        "M06",
+        "M07",
+        "M09",
+        "M10"
+      ],
+      "original_row_sha256": "4ba347734231be52f94ea67c2d46c51aefb8245900fe0a996204ef742e8e5cb4",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "municipal-models.json",
+      "id": "MU-M14",
+      "description": "creative_and_leisure",
+      "primary_review_family": "A15",
+      "review_owners": [
+        "M06",
+        "M09",
+        "M14",
+        "M17"
+      ],
+      "original_row_sha256": "855d88aa4efc694df19216e3c362349b4b07c613068e790e0207a0171f3009ec",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "municipal-models.json",
+      "id": "MU-M15",
+      "description": "icephobic_biomimetics",
+      "primary_review_family": "A18",
+      "review_owners": [
+        "M11",
+        "M15",
+        "M18"
+      ],
+      "original_row_sha256": "7dc835d14d4c5550cc25e9fc8c8fed1b5ae479e7572547e649b003dae0c7b229",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "navigation-models.json",
+      "id": "N01",
+      "description": "native discovery",
+      "primary_review_family": "A17",
+      "review_owners": [
+        "M02",
+        "M14"
+      ],
+      "original_row_sha256": "6157cd94acae3b5338b3aa4782f4c01fd8b0fc70526522aa3f1f7f7accbde206",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "navigation-models.json",
+      "id": "N02",
+      "description": "robust geometry and spatial index",
+      "primary_review_family": "A02",
+      "review_owners": [
+        "M02",
+        "M03"
+      ],
+      "original_row_sha256": "f2779ec901636158b9b87a54db5579f74ea72d412c79cabe66d6d486eeef1cef",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "navigation-models.json",
+      "id": "N03",
+      "description": "semantic road routing",
+      "primary_review_family": "A03",
+      "review_owners": [
+        "M04"
+      ],
+      "original_row_sha256": "ca744910b796f998eb01f3036a1c5981c2933dd8cbc2fcdb2885dc9093f8a856",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "navigation-models.json",
+      "id": "N04",
+      "description": "incremental and repeated routing",
+      "primary_review_family": "A03",
+      "review_owners": [
+        "M04"
+      ],
+      "original_row_sha256": "19897d04c969468f4a7bbda0aa04df0e82b5dcd57838367d5afe7013720faf2b",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "navigation-models.json",
+      "id": "N05",
+      "description": "kinematic local planning",
+      "primary_review_family": "A04",
+      "review_owners": [
+        "M04"
+      ],
+      "original_row_sha256": "c327fa9f0ac4a83b07c98e023c7444946cf34b847019870ce07f330a6264de82",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "navigation-models.json",
+      "id": "N06",
+      "description": "work coverage",
+      "primary_review_family": "A02",
+      "review_owners": [
+        "M05"
+      ],
+      "original_row_sha256": "db0564761c1e68d81b6eb8f732135a70b11aa2e16408047411a329eca939ad22",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "navigation-models.json",
+      "id": "N07",
+      "description": "fleet coordination",
+      "primary_review_family": "A05",
+      "review_owners": [
+        "M07"
+      ],
+      "original_row_sha256": "de14cc941e2b9505b90746be142f6023ca48a109a1fe4036195ec4c5e5178c50",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "navigation-models.json",
+      "id": "N08",
+      "description": "multimodal motion and transfers",
+      "primary_review_family": "A03",
+      "review_owners": [
+        "M04",
+        "M06",
+        "M07"
+      ],
+      "original_row_sha256": "19f3b30923de88f7a8c01ab87abe6913a2b8348deeae8d605ef699a810b1e9e1",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "navigation-models.json",
+      "id": "N09",
+      "description": "player edits and assisted navigation",
+      "primary_review_family": "A15",
+      "review_owners": [
+        "M02",
+        "M10",
+        "M14"
+      ],
+      "original_row_sha256": "5617806dbb4ac002d438e012b67057ab497f562b6ed32e8192c2fe2f680167ba",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "navigation-models.json",
+      "id": "N10",
+      "description": "geospatial interchange",
+      "primary_review_family": "A01",
+      "review_owners": [
+        "M01",
+        "M03",
+        "M16"
+      ],
+      "original_row_sha256": "81811f2c52ecfb25b848a309647feaf7aa093654080da34825c99829225374cf",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "play-choice-models.json",
+      "id": "PC-M01",
+      "description": "activity_intent_and_scope",
+      "primary_review_family": "A14",
+      "review_owners": [
+        "M06",
+        "M08",
+        "M10"
+      ],
+      "original_row_sha256": "ec2f890afe5253949861e435b148a3479579eb377573608b4969f0b8a3c674d4",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "play-choice-models.json",
+      "id": "PC-M02",
+      "description": "personal_and_leisure_progress",
+      "primary_review_family": "A13",
+      "review_owners": [
+        "M06",
+        "M14"
+      ],
+      "original_row_sha256": "a3580e9c112c867a188fb4aeed787ced43abf70a429f0ee444031d76206f35f1",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "play-choice-models.json",
+      "id": "PC-M03",
+      "description": "native_rule_composition",
+      "primary_review_family": "A14",
+      "review_owners": [
+        "M09",
+        "M10",
+        "M14"
+      ],
+      "original_row_sha256": "a4176a7242b4f41b9cd90b2f2c8a96e5818ed2ea231c26dcce374de29030e50a",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "play-choice-models.json",
+      "id": "PC-M04",
+      "description": "hand_tool_custody",
+      "primary_review_family": "A07",
+      "review_owners": [
+        "M06",
+        "M14"
+      ],
+      "original_row_sha256": "14dfd0646d8605a5ad97b078065de0fac3e96ce1e9eae80490d75ba9d5924260",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "play-choice-models.json",
+      "id": "PC-M05",
+      "description": "rideable_care_and_transport",
+      "primary_review_family": "A04",
+      "review_owners": [
+        "M06",
+        "M14"
+      ],
+      "original_row_sha256": "c510eebe000bf478f6b2f35cd03d0e6ccc87be9a21316ab9eccffd62227e885a",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "play-choice-models.json",
+      "id": "PC-M06",
+      "description": "spoiler_projection",
+      "primary_review_family": "A15",
+      "review_owners": [
+        "M10",
+        "M17"
+      ],
+      "original_row_sha256": "47517dfd615b930e441962c4e5fa5258e64d36f23e41f6b29e7464935619ffb2",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "play-choice-models.json",
+      "id": "PC-M07",
+      "description": "recipient_visibility",
+      "primary_review_family": "A15",
+      "review_owners": [
+        "M10",
+        "M17"
+      ],
+      "original_row_sha256": "204a0f459cb6e1162b68cf0dace8fd752022eaa76bae0a5bc745282ffa33b0bb",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "play-choice-models.json",
+      "id": "PC-M08",
+      "description": "ambient_activity_identity",
+      "primary_review_family": "A01",
+      "review_owners": [
+        "M02",
+        "M06",
+        "M14"
+      ],
+      "original_row_sha256": "01ea206576bb24e5a3412782144a8426dc8aad67448266087c6741574eb2737e",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "play-choice-models.json",
+      "id": "PC-M09",
+      "description": "roleplay_business_and_delivery",
+      "primary_review_family": "A11",
+      "review_owners": [
+        "M06",
+        "M08",
+        "M14"
+      ],
+      "original_row_sha256": "7efa291860f488ab1d7244a47f99674ac3be113dab6332a66b129c9b6cb258d6",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "play-choice-models.json",
+      "id": "PC-M10",
+      "description": "scenario_constraints",
+      "primary_review_family": "A05",
+      "review_owners": [
+        "M01",
+        "M09",
+        "M14"
+      ],
+      "original_row_sha256": "e6e273723c46cb84b82ffd85837189d320b95d1b43610a44c164b4f359021b98",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "play-choice-models.json",
+      "id": "PC-M11",
+      "description": "player_driven_time_off",
+      "primary_review_family": "A15",
+      "review_owners": [
+        "M08",
+        "M10",
+        "M14"
+      ],
+      "original_row_sha256": "6a83503c44f8dbf92b0fecef6ac73a055c7260a9e5c2dd06dc709d61087a974e",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "play-choice-models.json",
+      "id": "PC-M12",
+      "description": "usability_evaluation",
+      "primary_review_family": "A16",
+      "review_owners": [
+        "M17",
+        "M18"
+      ],
+      "original_row_sha256": "227406e61d94669d7523dd5976873a925673122effbb49efc1213d7ef65a7dac",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "player-studio-models.json",
+      "id": "manual_control",
+      "description": "Native ownership, channel grouping, explicit handback",
+      "primary_review_family": "A14",
+      "review_owners": [
+        "M10",
+        "M14"
+      ],
+      "original_row_sha256": "0d23ae19b48d1bda8fa634d2595537aea7883a8adb3fffba189665ea8e9cf24a",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "player-studio-models.json",
+      "id": "manual_guidance",
+      "description": "One motion/coverage source, advisory without actuation",
+      "primary_review_family": "A15",
+      "review_owners": [
+        "M04",
+        "M05",
+        "M14"
+      ],
+      "original_row_sha256": "73a12c0c4ff2b18373b3b8e28a39730f76ece050e28d000a37c4adb27cf8e11e",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "player-studio-models.json",
+      "id": "job_and_farm",
+      "description": "Claims, native permissions and physical custody",
+      "primary_review_family": "A13",
+      "review_owners": [
+        "M06",
+        "M08",
+        "M14"
+      ],
+      "original_row_sha256": "9231be2db512cfd72c5689cbe3a1ce8ce7a0301373189579d1481639832e4784",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "player-studio-models.json",
+      "id": "scoped_projection",
+      "description": "Per-view sequence, snapshot and delta; authorized read only",
+      "primary_review_family": "A15",
+      "review_owners": [
+        "M01",
+        "M02",
+        "M10",
+        "M17"
+      ],
+      "original_row_sha256": "d2577a904107dfdb5799448422ca7ab5a9085f2f91ead3ff5441a96367c5d0ab",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "player-studio-models.json",
+      "id": "observer_render",
+      "description": "Three tiers; concurrent render unverified",
+      "primary_review_family": "A15",
+      "review_owners": [
+        "M14",
+        "M17"
+      ],
+      "original_row_sha256": "70e254e77b92f709cfc2c110442754b99e8617afc61cb8e7aab7aaabcd032fbd",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "player-studio-models.json",
+      "id": "director",
+      "description": "Causal feasibility, utility, dwell and fallback",
+      "primary_review_family": "A15",
+      "review_owners": [
+        "M17"
+      ],
+      "original_row_sha256": "80502a3fef4b7b228c576a0915fb96a02da1d4db01168754fead978cc71468bb",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "player-studio-models.json",
+      "id": "media",
+      "description": "OBS delegation, no game authority",
+      "primary_review_family": "A15",
+      "review_owners": [
+        "M17"
+      ],
+      "original_row_sha256": "bd595c5d3d14a3a75ef03354ac796972f454defef3781f3bd6983cc28595d36b",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "player-studio-models.json",
+      "id": "replay",
+      "description": "Decision, telemetry, video and scenario replay distinct",
+      "primary_review_family": "A13",
+      "review_owners": [
+        "M10",
+        "M17",
+        "M18"
+      ],
+      "original_row_sha256": "687eebb6e7c86415797d6113f1f6485d4817931f214edaf5571cca1ef3764c07",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "player-studio-models.json",
+      "id": "human_factors",
+      "description": "Human agency, workload, accessibility and enjoyment",
+      "primary_review_family": "A16",
+      "review_owners": [
+        "M14",
+        "M17",
+        "M18"
+      ],
+      "original_row_sha256": "d839b254d61e2e18a98885b88e022ef8d6a18ff2b07ab851a7158e41f790ab67",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "runtime-bridge-models.json",
+      "id": "RT-M01",
+      "description": "native_lifecycle",
+      "primary_review_family": "A13",
+      "review_owners": [
+        "M14"
+      ],
+      "original_row_sha256": "79e77d2cc200d786737e1fcf41381c4aefab872a3350c27f2909dff6a02bb2ea",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "runtime-bridge-models.json",
+      "id": "RT-M02",
+      "description": "file_exchange",
+      "primary_review_family": "A17",
+      "review_owners": [
+        "M10",
+        "M14"
+      ],
+      "original_row_sha256": "c2b758a95d9353c209371b6f4e0d294e3b48072fd631e43fc8f0dc9d38aa3c1d",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "runtime-bridge-models.json",
+      "id": "RT-M03",
+      "description": "complete_observation_coalescing",
+      "primary_review_family": "A12",
+      "review_owners": [
+        "M02",
+        "M10"
+      ],
+      "original_row_sha256": "f20b9bceec6baccc12c2266f2256ff071bded1a3562fcdcc7bb207e07c68ed39",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "runtime-bridge-models.json",
+      "id": "RT-M04",
+      "description": "delta_resync",
+      "primary_review_family": "A13",
+      "review_owners": [
+        "M02",
+        "M10",
+        "M14"
+      ],
+      "original_row_sha256": "fe18e2bc5113c514b2ce7fbd79ced3f419aeee2e6238d76e76b05cb0f373f34c",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "runtime-bridge-models.json",
+      "id": "RT-M05",
+      "description": "receipt_reservation",
+      "primary_review_family": "A13",
+      "review_owners": [
+        "M06",
+        "M10",
+        "M14"
+      ],
+      "original_row_sha256": "69e0261cb62856cce9b586b2eae061f7006c5e456365f267fce3441d026447e7",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "runtime-bridge-models.json",
+      "id": "RT-M06",
+      "description": "work_and_byte_budgets",
+      "primary_review_family": "A12",
+      "review_owners": [
+        "M10",
+        "M14"
+      ],
+      "original_row_sha256": "09501178283adbe7617aa15098b9b9eac4ea6a00b7668c74ff3242dea2f47ac5",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "runtime-bridge-models.json",
+      "id": "RT-M07",
+      "description": "native_takeover",
+      "primary_review_family": "A14",
+      "review_owners": [
+        "M09",
+        "M10",
+        "M14"
+      ],
+      "original_row_sha256": "6da3fc9bc09381b5afe6bd32e0c1559a31bb9de11451c1fd97e79c5b77389590",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "runtime-bridge-models.json",
+      "id": "RT-M08",
+      "description": "host_and_engine_measurement",
+      "primary_review_family": "A16",
+      "review_owners": [
+        "M14",
+        "M18"
+      ],
+      "original_row_sha256": "82af493f013be7c4921f7f02370a3393c814ee76bdc0fc71e0067b03fd645531",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "runtime-bridge-models.json",
+      "id": "RT-M09",
+      "description": "distribution_fallback",
+      "primary_review_family": "A17",
+      "review_owners": [
+        "M10",
+        "M14"
+      ],
+      "original_row_sha256": "401c9bfaf92a432e8e2938081c95bc0d1167c6cc54cec213fae933af31dfa71c",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "runtime-bridge-models.json",
+      "id": "RT-M10",
+      "description": "optional_workload_shedding",
+      "primary_review_family": "A12",
+      "review_owners": [
+        "M10",
+        "M17",
+        "M18"
+      ],
+      "original_row_sha256": "8673e514c3c596b69f672a91c6a9cd0c812c519c91189bb039b5b460b6d6d93c",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "runtime-bridge-models.json",
+      "id": "RT-M11",
+      "description": "read_only_probe",
+      "primary_review_family": "A17",
+      "review_owners": [
+        "M14",
+        "M18"
+      ],
+      "original_row_sha256": "81f6c6de8e3140b1848ccd1fa81609ec83c0306ab61e57c07162e12d642688b9",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "simulation-models.json",
+      "id": "SIM-M01",
+      "description": "native_clock_observation",
+      "primary_review_family": "A01",
+      "review_owners": [
+        "M01",
+        "M14"
+      ],
+      "original_row_sha256": "77ef80b212cb9a0d33cf3ca86aef8a1a1dad481cc36b870419fdbad799abb454",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "simulation-models.json",
+      "id": "SIM-M02",
+      "description": "time_scale_and_sleep_authority",
+      "primary_review_family": "A14",
+      "review_owners": [
+        "M09",
+        "M10",
+        "M14"
+      ],
+      "original_row_sha256": "732bf5b4cfebb3aa8bd8194fc8db791b599a43a80f15190f7e4316b77f667f41",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "simulation-models.json",
+      "id": "SIM-M03",
+      "description": "event_driven_execution",
+      "primary_review_family": "A12",
+      "review_owners": [
+        "M15"
+      ],
+      "original_row_sha256": "2f6765870a06a4de830334bb19289f42a2ee1aa77449bdcff988a526bd34bec3",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "simulation-models.json",
+      "id": "SIM-M04",
+      "description": "continuous_model_coupling",
+      "primary_review_family": "A08",
+      "review_owners": [
+        "M12",
+        "M15"
+      ],
+      "original_row_sha256": "a15b062c08cb21d85dbaa412779755e961eb27e58d91fabd8cfe914743556b5e",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "simulation-models.json",
+      "id": "SIM-M05",
+      "description": "scenario_and_snapshot_identity",
+      "primary_review_family": "A01",
+      "review_owners": [
+        "M01",
+        "M15",
+        "M18"
+      ],
+      "original_row_sha256": "b228d9b3df09e571e992df10961bfb4327fe36416c3338e2845e234efeba6214",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "simulation-models.json",
+      "id": "SIM-M06",
+      "description": "farm_model_reference",
+      "primary_review_family": "A12",
+      "review_owners": [
+        "M12",
+        "M15"
+      ],
+      "original_row_sha256": "d2c09215ddd59be1f962a3a4e67f225d4487b2cfc5d82aa26d70d9ff33ff2358",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "simulation-models.json",
+      "id": "SIM-M07",
+      "description": "physics_reference",
+      "primary_review_family": "A08",
+      "review_owners": [
+        "M03",
+        "M15"
+      ],
+      "original_row_sha256": "cc242aaaa98cee9064dca15b49f3a7d6a376164373a82bc667996192351930ad",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "simulation-models.json",
+      "id": "SIM-M08",
+      "description": "checkpoint_restart",
+      "primary_review_family": "A13",
+      "review_owners": [
+        "M10",
+        "M15"
+      ],
+      "original_row_sha256": "cd3951396d94ccc125136d63d4fdfddaa8f66460b281e693d38ba1f52e9ef6f4",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "simulation-models.json",
+      "id": "SIM-M09",
+      "description": "random_stream_design",
+      "primary_review_family": "A10",
+      "review_owners": [
+        "M15",
+        "M18"
+      ],
+      "original_row_sha256": "962bec9cf6e979518717f9c627452aa3399a1e6a2ca4e10d9dfe6cff62d596da",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "simulation-models.json",
+      "id": "SIM-M10",
+      "description": "benchmark_evidence",
+      "primary_review_family": "A16",
+      "review_owners": [
+        "M18"
+      ],
+      "original_row_sha256": "8fe2637ec35621fd73df65c0589e14ce6c8b4c5adb7aa5b2c84e4482b802f638",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "simulation-models.json",
+      "id": "SIM-M11",
+      "description": "parallel_scenario_execution",
+      "primary_review_family": "A12",
+      "review_owners": [
+        "M15",
+        "M18"
+      ],
+      "original_row_sha256": "49655174c77f54eb83dd525562b317a77c44a5311e5d3285f5e322fc1d218142",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "simulation-models.json",
+      "id": "SIM-M12",
+      "description": "cross_project_evidence_owner",
+      "primary_review_family": "A16",
+      "review_owners": [
+        "M18"
+      ],
+      "original_row_sha256": "e132aaafe42c0f9f18d623bc08f1cf8ccb1f68cbcef117cd7694b88491379163",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "specialty-models.json",
+      "id": "cultivation_representation",
+      "description": "density grid, permanent row, individual plant, cohort, recipe producer",
+      "primary_review_family": "A01",
+      "review_owners": [
+        "M02"
+      ],
+      "original_row_sha256": "fc206e738ea668db0654fb992a64c89eb93921f61c8009292c500db9bdffe813",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "specialty-models.json",
+      "id": "permanent_row_layout",
+      "description": "access-aware layout and crop investment alternatives",
+      "primary_review_family": "A05",
+      "review_owners": [
+        "M03"
+      ],
+      "original_row_sha256": "e34f9900319d86deab2dc111e20d11450e82f90ddd9eedd3a56f2a2d5558543a",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "specialty-models.json",
+      "id": "precision_footprint",
+      "description": "swept footprint, unique union and actual exposure receipts",
+      "primary_review_family": "A02",
+      "review_owners": [
+        "M05"
+      ],
+      "original_row_sha256": "01fb45ede9ded218312ff98f8370cc9b38f53c15c29be80f1fe024273eef8864",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "specialty-models.json",
+      "id": "scout_calibration",
+      "description": "calibrated probabilities and site-held-out tests",
+      "primary_review_family": "A09",
+      "review_owners": [
+        "M11"
+      ],
+      "original_row_sha256": "c1191449899754b3c6581cb617d888f4c73c5377f3be821af6cff171b1352c00",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "specialty-models.json",
+      "id": "selective_intervention",
+      "description": "finite budget action/inspection and constrained spatial allocation",
+      "primary_review_family": "A05",
+      "review_owners": [
+        "M08"
+      ],
+      "original_row_sha256": "d8cf4cf0c0d6e30deb07b3eeff0e25c1b7402763a1c2f68389f525cb7d336636",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "specialty-models.json",
+      "id": "orchard_manipulation",
+      "description": "task/motion feasibility with plant geometry and custody",
+      "primary_review_family": "A04",
+      "review_owners": [
+        "M04"
+      ],
+      "original_row_sha256": "e8f7c05ec08a87d69a93db75f6ce48ad7c74658467375c550f975564884266fb",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "specialty-models.json",
+      "id": "crop_disease",
+      "description": "host-specific process and observation models",
+      "primary_review_family": "A08",
+      "review_owners": [
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "original_row_sha256": "aee4fd22da90dc7bba4c753ad9d6efae88ef1eace73a86e86d48732f5ee10448",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "specialty-models.json",
+      "id": "greenhouse_climate",
+      "description": "GreenLight state and heat/light/water/CO2 models",
+      "primary_review_family": "A08",
+      "review_owners": [
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "original_row_sha256": "4658b1defa7ef2952cafcd85a1a987a20b66d7d7b5084f5f3b1ef537ad071e5f",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "specialty-models.json",
+      "id": "greenhouse_dispatch",
+      "description": "rule/MPC comparison under utility limits",
+      "primary_review_family": "A06",
+      "review_owners": [
+        "M08"
+      ],
+      "original_row_sha256": "d858f882012d14a6c6c31de48eb705ca8cadb85eef4f34b5851ec5057d08629a",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "specialty-models.json",
+      "id": "crop_input_response",
+      "description": "variable-rate response models with local validation",
+      "primary_review_family": "A09",
+      "review_owners": [
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "original_row_sha256": "5758cce04a455d4610c11670778b145452e7343befeb31a3e4d90905578a640e",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "specialty-models.json",
+      "id": "pollination",
+      "description": "guild-specific nesting and floral resource spatial index",
+      "primary_review_family": "A08",
+      "review_owners": [
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "original_row_sha256": "f20b1280fb2ed0cdc25136b9f2be9001a0469e42df8122adccde12c41ed3e3b8",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "specialty-models.json",
+      "id": "erosion",
+      "description": "RUSLE2 with appropriate inputs and boundaries",
+      "primary_review_family": "A08",
+      "review_owners": [
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "original_row_sha256": "47bf23a190b2d56eab0372e5ca741ea5897eed9c62950c7ca1860f1674d84f2e",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "specialty-models.json",
+      "id": "habitat_and_diversification",
+      "description": "habitat connectivity and context-dependent ecological indicators",
+      "primary_review_family": "A08",
+      "review_owners": [
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "original_row_sha256": "52b168d6999c970263c971bf79fa848878cfc386f927799b8691f0eb5d4474d2",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "specialty-models.json",
+      "id": "emission_accounting",
+      "description": "boundary-explicit AFOLU accounting, uncertainty and stock change",
+      "primary_review_family": "A07",
+      "review_owners": [
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "original_row_sha256": "d708ffbbfa2ededa1e307adf4e297d54daab748bdbb32665c93023e8049624ca",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "specialty-models.json",
+      "id": "ambient_npc",
+      "description": "independent actor tracking, abstract inventory flagged",
+      "primary_review_family": "A17",
+      "review_owners": [
+        "M02"
+      ],
+      "original_row_sha256": "967d69fb88ba6832812276a2a51ae22667095168b823e92f31bf960968cedf0c",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "trust-models.json",
+      "id": "TRUST-M01",
+      "description": "semantic_mapping",
+      "primary_review_family": "A01",
+      "review_owners": [
+        "M01",
+        "M02"
+      ],
+      "original_row_sha256": "2ce39fdec83f4112b0904f7c332e92f2974afdb1125d21a4375cfa85856b5849",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "trust-models.json",
+      "id": "TRUST-M02",
+      "description": "scoped_field_projection",
+      "primary_review_family": "A14",
+      "review_owners": [
+        "M09",
+        "M10"
+      ],
+      "original_row_sha256": "de9984b35417f402e7414d298c6e6aa1168ffee68a4ae55d9df2c2976b7daa1d",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "trust-models.json",
+      "id": "TRUST-M03",
+      "description": "native_connection_identity",
+      "primary_review_family": "A14",
+      "review_owners": [
+        "M14"
+      ],
+      "original_row_sha256": "055118b6e7a10bd1be5cafa875c867110aeb47ccac5bccbceadc8d9f4957db91",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "trust-models.json",
+      "id": "TRUST-M04",
+      "description": "isolated_import",
+      "primary_review_family": "A17",
+      "review_owners": [
+        "M10",
+        "M16"
+      ],
+      "original_row_sha256": "42ae7624bc5733f6eb7db5b8d889f276875999cc8a4ac222561e8a7eefbe8852",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "trust-models.json",
+      "id": "TRUST-M05",
+      "description": "deterministic_encoding",
+      "primary_review_family": "A01",
+      "review_owners": [
+        "M01"
+      ],
+      "original_row_sha256": "bd3eedbc88321c49be791f3f8ff77bf6b1adf583f1afca22ab3a686c4f81ec83",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "trust-models.json",
+      "id": "TRUST-M06",
+      "description": "proposal_only_assistant",
+      "primary_review_family": "A14",
+      "review_owners": [
+        "M09",
+        "M13"
+      ],
+      "original_row_sha256": "47fad6ad988b307fe205f12c072193f62c65d8b869a9f5486cfcc9f34173f32a",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "trust-models.json",
+      "id": "TRUST-M07",
+      "description": "ot_separate_authority",
+      "primary_review_family": "A14",
+      "review_owners": [
+        "M16"
+      ],
+      "original_row_sha256": "cc63fec2c3bfe353a56fc175caa816c14afb8dfe7861b721a50bf6d7e6dafdbd",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "trust-models.json",
+      "id": "TRUST-M08",
+      "description": "optional_agricultural_adapters",
+      "primary_review_family": "A17",
+      "review_owners": [
+        "M16"
+      ],
+      "original_row_sha256": "9e2b638147bce819c3cdd7ca830bc79fb55263a5457b874b063b03fbcec6339e",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "trust-models.json",
+      "id": "TRUST-M09",
+      "description": "optional_industrial_adapters",
+      "primary_review_family": "A17",
+      "review_owners": [
+        "M16"
+      ],
+      "original_row_sha256": "4971b87f36662ec5e6899febddb5d07c2312080f6dcfad5bb07062ef8d0d404c",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "trust-models.json",
+      "id": "TRUST-M10",
+      "description": "offline_and_resource_bounds",
+      "primary_review_family": "A17",
+      "review_owners": [
+        "M10"
+      ],
+      "original_row_sha256": "3612d19d80af49ce745cdfcbfeb813c844d5ef9c011d12e4f08e00f4fb5bffc8",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "trust-models.json",
+      "id": "TRUST-M11",
+      "description": "shared_library_qualification",
+      "primary_review_family": "A16",
+      "review_owners": [
+        "M18"
+      ],
+      "original_row_sha256": "ed5eb9a6ea57f0b34f2492b6facf29f3931d40d42e59a6bdc0ac42f3535c82d9",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "twin-models.json",
+      "id": "TWIN-M01",
+      "description": "property_snapshot",
+      "primary_review_family": "A01",
+      "review_owners": [
+        "M01",
+        "M02"
+      ],
+      "original_row_sha256": "ba4b06bf65d1d820ac27100118e73a1eb39ffda206d606c73f6a1cbcf28b1e16",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "twin-models.json",
+      "id": "TWIN-M02",
+      "description": "geospatial_and_vertical_reference",
+      "primary_review_family": "A01",
+      "review_owners": [
+        "M03"
+      ],
+      "original_row_sha256": "465be510b6e49d213ccb86d95e6b9f9835711fe70b8684177bae0a6052bac2e5",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "twin-models.json",
+      "id": "TWIN-M03",
+      "description": "asset_correspondence_and_map_export",
+      "primary_review_family": "A17",
+      "review_owners": [
+        "M03",
+        "M14",
+        "M16"
+      ],
+      "original_row_sha256": "297e6f13d6647eae579c57f0ed3c2a4c31544a53c8b03185ca53622eeb2ac2df",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "twin-models.json",
+      "id": "TWIN-M04",
+      "description": "observation_quality_and_support",
+      "primary_review_family": "A09",
+      "review_owners": [
+        "M01",
+        "M02",
+        "M11"
+      ],
+      "original_row_sha256": "538d1be7371670d52cecb1037b782e54f4edb5305e24c4ad792caddc4fdcadd1",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "twin-models.json",
+      "id": "TWIN-M05",
+      "description": "calibration_and_identifiability",
+      "primary_review_family": "A09",
+      "review_owners": [
+        "M11",
+        "M12"
+      ],
+      "original_row_sha256": "1287da820d12ade80dfed4550e8bb560b8d91f518f64d5ba6a9fad7c45775348",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "twin-models.json",
+      "id": "TWIN-M06",
+      "description": "probabilistic_forecast_evaluation",
+      "primary_review_family": "A10",
+      "review_owners": [
+        "M11",
+        "M18"
+      ],
+      "original_row_sha256": "cb9fa8d503f45e55d6f3cdfbfdbecd20c25d0afccdd44737421930c6eb69b263",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "twin-models.json",
+      "id": "TWIN-M07",
+      "description": "intended_use_and_model_evidence",
+      "primary_review_family": "A16",
+      "review_owners": [
+        "M09",
+        "M11",
+        "M18"
+      ],
+      "original_row_sha256": "9984de44f7e62e912e6395fd266a547887aec4b2caac28b6aebf23ab779f348f",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "twin-models.json",
+      "id": "TWIN-M08",
+      "description": "immutable_scenario_branch",
+      "primary_review_family": "A13",
+      "review_owners": [
+        "M08",
+        "M15"
+      ],
+      "original_row_sha256": "5a80e223f2d4525101fd843c9bd42c6b0ce17b633cc36a5d35f00b83da720f4e",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "twin-models.json",
+      "id": "TWIN-M09",
+      "description": "paired_counterfactual_simulation",
+      "primary_review_family": "A10",
+      "review_owners": [
+        "M08",
+        "M15",
+        "M18"
+      ],
+      "original_row_sha256": "f8db623a0cb36397d0eb4cb815783093b520d312a9e5d0a57f0226024e025288",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "twin-models.json",
+      "id": "TWIN-M10",
+      "description": "coupled_domain_resource_accounting",
+      "primary_review_family": "A07",
+      "review_owners": [
+        "M06",
+        "M08",
+        "M15"
+      ],
+      "original_row_sha256": "299bc6f20292fe8237ea4de0da7aea7623bbf196cc79fda31c65a7ac9d766700",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "twin-models.json",
+      "id": "TWIN-M11",
+      "description": "proposal_reconciliation",
+      "primary_review_family": "A13",
+      "review_owners": [
+        "M08",
+        "M09",
+        "M10"
+      ],
+      "original_row_sha256": "d63b52f0a8bbee7646106734ae86ff69c0944e2b8a6eb1fe67c0a2b75b75061e",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "twin-models.json",
+      "id": "TWIN-M12",
+      "description": "authorized_review_export",
+      "primary_review_family": "A14",
+      "review_owners": [
+        "M09",
+        "M16"
+      ],
+      "original_row_sha256": "7c56e38fe449c730565a60cc9deb5d0a72f21a1b516a6da8646308e02b7d625b",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "utility-models.json",
+      "id": "root_zone_balance",
+      "description": "FAO-56, AquaCrop, WOFOST; daily soil-water balance and crop stress",
+      "primary_review_family": "A08",
+      "review_owners": [
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "original_row_sha256": "ebb20b100ff801191b273f37607ff9a5e094913929b4f221678258746ddd0981",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "utility-models.json",
+      "id": "irrigation_allocation",
+      "description": "LP/MILP, rolling horizon, stochastic/robust delivery schedule",
+      "primary_review_family": "A06",
+      "review_owners": [
+        "M08"
+      ],
+      "original_row_sha256": "8aa90625657a109acc1d3f1669aa66528de9282eaa225efd3747e63005e07f14",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "utility-models.json",
+      "id": "pressurized_water",
+      "description": "Measured native rates; EPANET, WNTR and reduced hydraulic graph",
+      "primary_review_family": "A08",
+      "review_owners": [
+        "M06",
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "original_row_sha256": "3cecba83f58c105f1736af82563781aa4f7c853576ac897970ae775608987564",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "utility-models.json",
+      "id": "drainage_groundwater",
+      "description": "DRAINMOD, SWMM, soil-water/catchment balance",
+      "primary_review_family": "A08",
+      "review_owners": [
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "original_row_sha256": "10d7efc8b5e618cc9cbb11130d2fc0db9a231683dfa94ca83583ddb6584156ed",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "utility-models.json",
+      "id": "hose_topology",
+      "description": "Typed ports, dynamic connected paths, length/bend/clearance constraints",
+      "primary_review_family": "A02",
+      "review_owners": [
+        "M02"
+      ],
+      "original_row_sha256": "ccec214397c78e0e68236581b9886de0cb14bfe1c89728f1e8073dfeddf7e1a5",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "utility-models.json",
+      "id": "slurry_rheology",
+      "description": "Empirical transfer map, solids-dependent rheology, separate pump curves",
+      "primary_review_family": "A08",
+      "review_owners": [
+        "M06",
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "original_row_sha256": "591a5ba44a139caebf9a43ad925f19f27a3d5a518ca0c1436eaa51c679dfb306",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "utility-models.json",
+      "id": "manure_separation",
+      "description": "Material-lot conversion and mass/nutrient closure",
+      "primary_review_family": "A07",
+      "review_owners": [
+        "M06",
+        "M12",
+        "M15"
+      ],
+      "original_row_sha256": "bf17682ca2131c97ec5ec6af95e458669d4400402ce578fa5e0cdac9d624f1f5",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "utility-models.json",
+      "id": "energy_dispatch",
+      "description": "Finite-horizon DP/MILP, REopt/PyPSA reference",
+      "primary_review_family": "A06",
+      "review_owners": [
+        "M08"
+      ],
+      "original_row_sha256": "ebc63c71a70a535eb232c93aad729854bdd3cf5e5a07cfb1594d93c8197af11e",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "utility-models.json",
+      "id": "renewable_forecast",
+      "description": "pvlib PV, measured wind curve, weather and shade models",
+      "primary_review_family": "A09",
+      "review_owners": [
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "original_row_sha256": "7bebd130ff5cc05c91bd178e8fb3bd74dd71c568cf90d3dfc550d4e0a586b58c",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "utility-models.json",
+      "id": "electric_machine_service",
+      "description": "Measured configuration consumption, charger queue, mobile delivery, battery exchange",
+      "primary_review_family": "A05",
+      "review_owners": [
+        "M06"
+      ],
+      "original_row_sha256": "0a2065e30adc9475aa6e4da70edf770fbb7f08e75706028994e8690e4c7eae38",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "utility-models.json",
+      "id": "biogas_process",
+      "description": "Native recipe, ADM1 and reduced process models; gas/storage vs CHP dispatch",
+      "primary_review_family": "A08",
+      "review_owners": [
+        "M06",
+        "M12",
+        "M15"
+      ],
+      "original_row_sha256": "b5c6fe7ab814190950a3cfb661e2dd031340b7aa96a746536954f82cf0357559",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "utility-models.json",
+      "id": "thermal_network",
+      "description": "Heat recovery, thermal storage, energy/temperature balance",
+      "primary_review_family": "A08",
+      "review_owners": [
+        "M06",
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "original_row_sha256": "b70e4e4c69b7e4c2bc0429ae96d5bd60effd36105e2de8947aa02b438b7d6d20",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "utility-models.json",
+      "id": "rain_snow_collection",
+      "description": "Weather input, catchment/store balance, freeze and thaw conversion",
+      "primary_review_family": "A07",
+      "review_owners": [
+        "M06",
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "original_row_sha256": "d8c4edb3f8f497b8730818041fd087558ea5297d7f72f0fbec9c83355e14bace",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "utility-models.json",
+      "id": "water_quality_and_reuse",
+      "description": "Material class, compatibility and explicit source/quality constraints",
+      "primary_review_family": "A07",
+      "review_owners": [
+        "M06",
+        "M11",
+        "M12",
+        "M15"
+      ],
+      "original_row_sha256": "b345a8417743aa72da4d0f8c1c6957a5db478e43dd1ef13658b0c534924c738c",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    },
+    {
+      "register": "utility-models.json",
+      "id": "utility_accounting",
+      "description": "Physical vs abstract service receipts, energy/power/charge units, time",
+      "primary_review_family": "A07",
+      "review_owners": [
+        "M06"
+      ],
+      "original_row_sha256": "c0114694e4440dece841959a49b8c10fe0ddde53dd0be5fc018e83c1442e33f6",
+      "disposition": "retain_domain_contract_and_independent_evidence",
+      "retain_original_methods_and_gates": true
+    }
+  ],
+  "approved_solver_choices": [],
+  "approved_new_dependencies": [],
+  "controller_submissions": 0
+}

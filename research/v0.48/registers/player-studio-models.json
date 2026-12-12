@@ -1,0 +1,178 @@
+{
+  "schema_version": "0.8",
+  "status": "research candidates; no runtime verification",
+  "families": [
+    {
+      "id": "manual_control",
+      "owners": [
+        "M10",
+        "M14"
+      ],
+      "source_ids": [
+        "S270",
+        "S271",
+        "S273",
+        "S287",
+        "S289"
+      ],
+      "gates": [
+        "G8-01",
+        "G8-02",
+        "G8-03"
+      ],
+      "scope": "Native ownership, channel grouping, explicit handback",
+      "status": "candidate"
+    },
+    {
+      "id": "manual_guidance",
+      "owners": [
+        "M04",
+        "M05",
+        "M14"
+      ],
+      "source_ids": [
+        "S75",
+        "S278",
+        "S280",
+        "S282"
+      ],
+      "gates": [
+        "G8-07"
+      ],
+      "scope": "One motion/coverage source, advisory without actuation",
+      "status": "candidate"
+    },
+    {
+      "id": "job_and_farm",
+      "owners": [
+        "M06",
+        "M08",
+        "M14"
+      ],
+      "source_ids": [
+        "S272",
+        "S279",
+        "S281"
+      ],
+      "gates": [
+        "G8-03",
+        "G8-04"
+      ],
+      "scope": "Claims, native permissions and physical custody",
+      "status": "candidate"
+    },
+    {
+      "id": "scoped_projection",
+      "owners": [
+        "M01",
+        "M02",
+        "M10",
+        "M17"
+      ],
+      "source_ids": [
+        "S292",
+        "S293",
+        "S294"
+      ],
+      "gates": [
+        "G8-05",
+        "G8-06"
+      ],
+      "scope": "Per-view sequence, snapshot and delta; authorized read only",
+      "status": "candidate"
+    },
+    {
+      "id": "observer_render",
+      "owners": [
+        "M14",
+        "M17"
+      ],
+      "source_ids": [
+        "S274",
+        "S275",
+        "S276",
+        "S284",
+        "S285",
+        "S286"
+      ],
+      "gates": [
+        "G8-08"
+      ],
+      "scope": "Three tiers; concurrent render unverified",
+      "status": "candidate"
+    },
+    {
+      "id": "director",
+      "owners": [
+        "M17"
+      ],
+      "source_ids": [
+        "S53",
+        "S295",
+        "S296",
+        "S297",
+        "S298"
+      ],
+      "gates": [
+        "G8-09"
+      ],
+      "scope": "Causal feasibility, utility, dwell and fallback",
+      "status": "candidate"
+    },
+    {
+      "id": "media",
+      "owners": [
+        "M17"
+      ],
+      "source_ids": [
+        "S28",
+        "S299",
+        "S300",
+        "S301"
+      ],
+      "gates": [
+        "G8-10",
+        "G8-12"
+      ],
+      "scope": "OBS delegation, no game authority",
+      "status": "candidate"
+    },
+    {
+      "id": "replay",
+      "owners": [
+        "M10",
+        "M17",
+        "M18"
+      ],
+      "source_ids": [
+        "S292",
+        "S294",
+        "S299"
+      ],
+      "gates": [
+        "G8-11"
+      ],
+      "scope": "Decision, telemetry, video and scenario replay distinct",
+      "status": "candidate"
+    },
+    {
+      "id": "human_factors",
+      "owners": [
+        "M14",
+        "M17",
+        "M18"
+      ],
+      "source_ids": [
+        "S287",
+        "S288",
+        "S290",
+        "S291"
+      ],
+      "gates": [
+        "G8-13"
+      ],
+      "scope": "Human agency, workload, accessibility and enjoyment",
+      "status": "candidate"
+    }
+  ]
+}

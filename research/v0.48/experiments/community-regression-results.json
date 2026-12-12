@@ -1,0 +1,658 @@
+{
+  "excluded": 228,
+  "factors": {
+    "bridge": [
+      "off",
+      "on"
+    ],
+    "content": [
+      "base",
+      "custom"
+    ],
+    "driver": [
+      "native",
+      "guided",
+      "auto"
+    ],
+    "network": [
+      "normal",
+      "degraded"
+    ],
+    "provider": [
+      "base",
+      "external",
+      "conflicting"
+    ],
+    "save": [
+      "fresh",
+      "migrated",
+      "reload"
+    ],
+    "session": [
+      "solo",
+      "host",
+      "dedicated"
+    ]
+  },
+  "feasible": 420,
+  "fixture_digest": "b9b654d469d62dbf6b020f604f9333d2f5e288d9df29022afc953a03c5e86b7c",
+  "full_cartesian": 648,
+  "limitations": [
+    "greedy selection not proven minimum",
+    "synthetic constraints not installed census",
+    "configuration interaction coverage not execution, behavior, sequence or code coverage",
+    "mandatory high-risk transitions and save recovery need separate dynamic tests"
+  ],
+  "mandatory_fixture": {
+    "bridge": "off",
+    "content": "base",
+    "driver": "native",
+    "network": "normal",
+    "provider": "base",
+    "save": "fresh",
+    "session": "dedicated"
+  },
+  "pairwise_missed_triple_witness": {
+    "bridge": "off",
+    "driver": "native",
+    "session": "dedicated"
+  },
+  "scope": "synthetic constrained configuration space; no executed game tests",
+  "status": "passed",
+  "suites": {
+    "pairwise": {
+      "feasible_pairs": 135,
+      "feasible_triples": 547,
+      "fixtures": [
+        {
+          "bridge": "off",
+          "content": "base",
+          "driver": "guided",
+          "network": "degraded",
+          "provider": "base",
+          "save": "fresh",
+          "session": "dedicated"
+        },
+        {
+          "bridge": "on",
+          "content": "custom",
+          "driver": "auto",
+          "network": "normal",
+          "provider": "external",
+          "save": "migrated",
+          "session": "dedicated"
+        },
+        {
+          "bridge": "off",
+          "content": "base",
+          "driver": "native",
+          "network": "normal",
+          "provider": "conflicting",
+          "save": "reload",
+          "session": "host"
+        },
+        {
+          "bridge": "on",
+          "content": "custom",
+          "driver": "auto",
+          "network": "degraded",
+          "provider": "base",
+          "save": "reload",
+          "session": "host"
+        },
+        {
+          "bridge": "on",
+          "content": "custom",
+          "driver": "guided",
+          "network": "normal",
+          "provider": "conflicting",
+          "save": "fresh",
+          "session": "solo"
+        },
+        {
+          "bridge": "off",
+          "content": "base",
+          "driver": "guided",
+          "network": "degraded",
+          "provider": "external",
+          "save": "migrated",
+          "session": "host"
+        },
+        {
+          "bridge": "off",
+          "content": "custom",
+          "driver": "native",
+          "network": "normal",
+          "provider": "base",
+          "save": "migrated",
+          "session": "solo"
+        },
+        {
+          "bridge": "on",
+          "content": "base",
+          "driver": "native",
+          "network": "degraded",
+          "provider": "conflicting",
+          "save": "fresh",
+          "session": "dedicated"
+        },
+        {
+          "bridge": "on",
+          "content": "base",
+          "driver": "auto",
+          "network": "normal",
+          "provider": "external",
+          "save": "fresh",
+          "session": "solo"
+        },
+        {
+          "bridge": "off",
+          "content": "base",
+          "driver": "guided",
+          "network": "degraded",
+          "provider": "external",
+          "save": "reload",
+          "session": "dedicated"
+        },
+        {
+          "bridge": "off",
+          "content": "base",
+          "driver": "native",
+          "network": "degraded",
+          "provider": "external",
+          "save": "fresh",
+          "session": "host"
+        },
+        {
+          "bridge": "off",
+          "content": "base",
+          "driver": "guided",
+          "network": "degraded",
+          "provider": "conflicting",
+          "save": "migrated",
+          "session": "dedicated"
+        },
+        {
+          "bridge": "off",
+          "content": "base",
+          "driver": "guided",
+          "network": "normal",
+          "provider": "base",
+          "save": "reload",
+          "session": "solo"
+        }
+      ],
+      "missing_pairs": 0,
+      "missing_triples": 190,
+      "rows": 13
+    },
+    "pairwise_plus_witness": {
+      "feasible_pairs": 135,
+      "feasible_triples": 547,
+      "fixtures": [
+        {
+          "bridge": "off",
+          "content": "base",
+          "driver": "native",
+          "network": "normal",
+          "provider": "base",
+          "save": "fresh",
+          "session": "dedicated"
+        },
+        {
+          "bridge": "on",
+          "content": "custom",
+          "driver": "auto",
+          "network": "degraded",
+          "provider": "external",
+          "save": "migrated",
+          "session": "dedicated"
+        },
+        {
+          "bridge": "off",
+          "content": "base",
+          "driver": "guided",
+          "network": "degraded",
+          "provider": "conflicting",
+          "save": "reload",
+          "session": "host"
+        },
+        {
+          "bridge": "on",
+          "content": "custom",
+          "driver": "guided",
+          "network": "normal",
+          "provider": "base",
+          "save": "reload",
+          "session": "solo"
+        },
+        {
+          "bridge": "on",
+          "content": "custom",
+          "driver": "native",
+          "network": "degraded",
+          "provider": "conflicting",
+          "save": "fresh",
+          "session": "host"
+        },
+        {
+          "bridge": "off",
+          "content": "base",
+          "driver": "native",
+          "network": "normal",
+          "provider": "external",
+          "save": "migrated",
+          "session": "solo"
+        },
+        {
+          "bridge": "on",
+          "content": "base",
+          "driver": "auto",
+          "network": "normal",
+          "provider": "base",
+          "save": "migrated",
+          "session": "host"
+        },
+        {
+          "bridge": "off",
+          "content": "custom",
+          "driver": "guided",
+          "network": "normal",
+          "provider": "conflicting",
+          "save": "migrated",
+          "session": "dedicated"
+        },
+        {
+          "bridge": "off",
+          "content": "base",
+          "driver": "guided",
+          "network": "degraded",
+          "provider": "external",
+          "save": "fresh",
+          "session": "host"
+        },
+        {
+          "bridge": "off",
+          "content": "base",
+          "driver": "native",
+          "network": "degraded",
+          "provider": "base",
+          "save": "reload",
+          "session": "dedicated"
+        },
+        {
+          "bridge": "on",
+          "content": "base",
+          "driver": "auto",
+          "network": "normal",
+          "provider": "base",
+          "save": "fresh",
+          "session": "solo"
+        },
+        {
+          "bridge": "on",
+          "content": "base",
+          "driver": "auto",
+          "network": "degraded",
+          "provider": "external",
+          "save": "reload",
+          "session": "dedicated"
+        },
+        {
+          "bridge": "off",
+          "content": "base",
+          "driver": "guided",
+          "network": "normal",
+          "provider": "conflicting",
+          "save": "fresh",
+          "session": "solo"
+        }
+      ],
+      "missing_pairs": 0,
+      "missing_triples": 186,
+      "rows": 13
+    },
+    "three_way": {
+      "feasible_pairs": 135,
+      "feasible_triples": 547,
+      "fixtures": [
+        {
+          "bridge": "off",
+          "content": "base",
+          "driver": "guided",
+          "network": "degraded",
+          "provider": "base",
+          "save": "fresh",
+          "session": "dedicated"
+        },
+        {
+          "bridge": "off",
+          "content": "custom",
+          "driver": "native",
+          "network": "normal",
+          "provider": "conflicting",
+          "save": "migrated",
+          "session": "dedicated"
+        },
+        {
+          "bridge": "on",
+          "content": "base",
+          "driver": "auto",
+          "network": "normal",
+          "provider": "external",
+          "save": "reload",
+          "session": "dedicated"
+        },
+        {
+          "bridge": "on",
+          "content": "custom",
+          "driver": "auto",
+          "network": "degraded",
+          "provider": "base",
+          "save": "migrated",
+          "session": "host"
+        },
+        {
+          "bridge": "on",
+          "content": "custom",
+          "driver": "guided",
+          "network": "normal",
+          "provider": "conflicting",
+          "save": "fresh",
+          "session": "solo"
+        },
+        {
+          "bridge": "off",
+          "content": "custom",
+          "driver": "guided",
+          "network": "degraded",
+          "provider": "external",
+          "save": "reload",
+          "session": "host"
+        },
+        {
+          "bridge": "on",
+          "content": "base",
+          "driver": "native",
+          "network": "degraded",
+          "provider": "conflicting",
+          "save": "fresh",
+          "session": "host"
+        },
+        {
+          "bridge": "off",
+          "content": "base",
+          "driver": "native",
+          "network": "normal",
+          "provider": "base",
+          "save": "reload",
+          "session": "solo"
+        },
+        {
+          "bridge": "off",
+          "content": "base",
+          "driver": "guided",
+          "network": "normal",
+          "provider": "external",
+          "save": "migrated",
+          "session": "host"
+        },
+        {
+          "bridge": "on",
+          "content": "custom",
+          "driver": "native",
+          "network": "degraded",
+          "provider": "base",
+          "save": "reload",
+          "session": "dedicated"
+        },
+        {
+          "bridge": "off",
+          "content": "custom",
+          "driver": "native",
+          "network": "normal",
+          "provider": "external",
+          "save": "fresh",
+          "session": "host"
+        },
+        {
+          "bridge": "on",
+          "content": "base",
+          "driver": "guided",
+          "network": "degraded",
+          "provider": "conflicting",
+          "save": "migrated",
+          "session": "dedicated"
+        },
+        {
+          "bridge": "on",
+          "content": "base",
+          "driver": "auto",
+          "network": "normal",
+          "provider": "base",
+          "save": "fresh",
+          "session": "solo"
+        },
+        {
+          "bridge": "on",
+          "content": "custom",
+          "driver": "native",
+          "network": "normal",
+          "provider": "external",
+          "save": "migrated",
+          "session": "solo"
+        },
+        {
+          "bridge": "on",
+          "content": "custom",
+          "driver": "auto",
+          "network": "degraded",
+          "provider": "external",
+          "save": "fresh",
+          "session": "dedicated"
+        },
+        {
+          "bridge": "on",
+          "content": "base",
+          "driver": "guided",
+          "network": "normal",
+          "provider": "conflicting",
+          "save": "reload",
+          "session": "host"
+        },
+        {
+          "bridge": "off",
+          "content": "custom",
+          "driver": "guided",
+          "network": "normal",
+          "provider": "base",
+          "save": "migrated",
+          "session": "solo"
+        },
+        {
+          "bridge": "off",
+          "content": "base",
+          "driver": "native",
+          "network": "degraded",
+          "provider": "external",
+          "save": "migrated",
+          "session": "dedicated"
+        },
+        {
+          "bridge": "off",
+          "content": "custom",
+          "driver": "guided",
+          "network": "degraded",
+          "provider": "conflicting",
+          "save": "reload",
+          "session": "dedicated"
+        },
+        {
+          "bridge": "on",
+          "content": "custom",
+          "driver": "auto",
+          "network": "normal",
+          "provider": "external",
+          "save": "reload",
+          "session": "solo"
+        },
+        {
+          "bridge": "on",
+          "content": "base",
+          "driver": "auto",
+          "network": "degraded",
+          "provider": "base",
+          "save": "reload",
+          "session": "host"
+        },
+        {
+          "bridge": "off",
+          "content": "base",
+          "driver": "guided",
+          "network": "normal",
+          "provider": "external",
+          "save": "fresh",
+          "session": "solo"
+        },
+        {
+          "bridge": "on",
+          "content": "base",
+          "driver": "auto",
+          "network": "normal",
+          "provider": "base",
+          "save": "migrated",
+          "session": "dedicated"
+        },
+        {
+          "bridge": "off",
+          "content": "custom",
+          "driver": "guided",
+          "network": "normal",
+          "provider": "base",
+          "save": "fresh",
+          "session": "host"
+        },
+        {
+          "bridge": "off",
+          "content": "base",
+          "driver": "native",
+          "network": "normal",
+          "provider": "conflicting",
+          "save": "fresh",
+          "session": "solo"
+        },
+        {
+          "bridge": "on",
+          "content": "base",
+          "driver": "guided",
+          "network": "normal",
+          "provider": "external",
+          "save": "fresh",
+          "session": "dedicated"
+        },
+        {
+          "bridge": "off",
+          "content": "custom",
+          "driver": "native",
+          "network": "degraded",
+          "provider": "conflicting",
+          "save": "migrated",
+          "session": "host"
+        },
+        {
+          "bridge": "on",
+          "content": "base",
+          "driver": "auto",
+          "network": "normal",
+          "provider": "external",
+          "save": "fresh",
+          "session": "host"
+        },
+        {
+          "bridge": "on",
+          "content": "base",
+          "driver": "auto",
+          "network": "normal",
+          "provider": "external",
+          "save": "migrated",
+          "session": "solo"
+        },
+        {
+          "bridge": "on",
+          "content": "base",
+          "driver": "guided",
+          "network": "normal",
+          "provider": "base",
+          "save": "reload",
+          "session": "solo"
+        },
+        {
+          "bridge": "off",
+          "content": "base",
+          "driver": "native",
+          "network": "degraded",
+          "provider": "base",
+          "save": "fresh",
+          "session": "dedicated"
+        },
+        {
+          "bridge": "off",
+          "content": "base",
+          "driver": "native",
+          "network": "degraded",
+          "provider": "base",
+          "save": "migrated",
+          "session": "host"
+        },
+        {
+          "bridge": "off",
+          "content": "base",
+          "driver": "native",
+          "network": "degraded",
+          "provider": "conflicting",
+          "save": "reload",
+          "session": "host"
+        },
+        {
+          "bridge": "off",
+          "content": "base",
+          "driver": "guided",
+          "network": "degraded",
+          "provider": "conflicting",
+          "save": "fresh",
+          "session": "dedicated"
+        },
+        {
+          "bridge": "off",
+          "content": "base",
+          "driver": "native",
+          "network": "degraded",
+          "provider": "external",
+          "save": "reload",
+          "session": "dedicated"
+        },
+        {
+          "bridge": "off",
+          "content": "base",
+          "driver": "guided",
+          "network": "normal",
+          "provider": "conflicting",
+          "save": "migrated",
+          "session": "solo"
+        },
+        {
+          "bridge": "off",
+          "content": "base",
+          "driver": "guided",
+          "network": "normal",
+          "provider": "conflicting",
+          "save": "reload",
+          "session": "solo"
+        }
+      ],
+      "missing_pairs": 0,
+      "missing_triples": 0,
+      "rows": 37
+    }
+  }
+}

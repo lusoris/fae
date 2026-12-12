@@ -1,0 +1,114 @@
+{
+  "scope": "Synthetic ordered queue scheduler, response-threshold-inspired fixed incumbent bias; not a biological reproduction or decentralized fleet implementation",
+  "seed": 181903,
+  "paired_scenarios": 240,
+  "slots_per_scenario": 24,
+  "workers": 3,
+  "task_types": 3,
+  "switch_delay_slots": 1,
+  "incumbent_bias": 2,
+  "groups": {
+    "alternating_bursts": {
+      "backlog_integral": {
+        "greedy_mean": 497.4125,
+        "hysteresis_mean": 236.05,
+        "serve_first_mean": 167.475
+      },
+      "terminal_backlog": {
+        "greedy_mean": 41.125,
+        "hysteresis_mean": 18.0875,
+        "serve_first_mean": 11.3
+      },
+      "switches": {
+        "greedy_mean": 37.85,
+        "hysteresis_mean": 14.5875,
+        "serve_first_mean": 7.7125
+      },
+      "served": {
+        "greedy_mean": 31.1625,
+        "hysteresis_mean": 54.2,
+        "serve_first_mean": 60.9875
+      },
+      "backlog_integral_pairwise": {
+        "improved": 80,
+        "equal": 0,
+        "worse": 0
+      },
+      "hysteresis_vs_serve_first": {
+        "improved": 3,
+        "equal": 0,
+        "worse": 77
+      }
+    },
+    "sustained_load": {
+      "backlog_integral": {
+        "greedy_mean": 189.925,
+        "hysteresis_mean": 62.5,
+        "serve_first_mean": 55.1125
+      },
+      "terminal_backlog": {
+        "greedy_mean": 15.7625,
+        "hysteresis_mean": 3.95,
+        "serve_first_mean": 3.1
+      },
+      "switches": {
+        "greedy_mean": 24.0375,
+        "hysteresis_mean": 11.0625,
+        "serve_first_mean": 9.9375
+      },
+      "served": {
+        "greedy_mean": 43.825,
+        "hysteresis_mean": 55.6375,
+        "serve_first_mean": 56.4875
+      },
+      "backlog_integral_pairwise": {
+        "improved": 80,
+        "equal": 0,
+        "worse": 0
+      },
+      "hysteresis_vs_serve_first": {
+        "improved": 1,
+        "equal": 37,
+        "worse": 42
+      }
+    },
+    "random_failures": {
+      "backlog_integral": {
+        "greedy_mean": 490.05,
+        "hysteresis_mean": 333.7125,
+        "serve_first_mean": 272.8625
+      },
+      "terminal_backlog": {
+        "greedy_mean": 39.5875,
+        "hysteresis_mean": 26.9375,
+        "serve_first_mean": 20.8
+      },
+      "switches": {
+        "greedy_mean": 22.8,
+        "hysteresis_mean": 10.1,
+        "serve_first_mean": 3.925
+      },
+      "served": {
+        "greedy_mean": 32.95,
+        "hysteresis_mean": 45.6,
+        "serve_first_mean": 51.7375
+      },
+      "backlog_integral_pairwise": {
+        "improved": 80,
+        "equal": 0,
+        "worse": 0
+      },
+      "hysteresis_vs_serve_first": {
+        "improved": 1,
+        "equal": 0,
+        "worse": 79
+      }
+    }
+  },
+  "admission_negative_cases": 7,
+  "limitations": [
+    "No travel geometry, deadlines, communication delays, real job types or variable service times; same instantaneous shared queue for all policies.",
+    "No training or tuning split; parameter is illustrative, not selected as an optimum.",
+    "No safety, availability or efficiency guarantees for production; no real-time profiling or actual game data."
+  ]
+}

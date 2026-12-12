@@ -1,0 +1,209 @@
+{
+  "version": "0.21",
+  "scope": "Additive refinement to player-studio-models; candidates not verified, same canonical owners.",
+  "families": [
+    {
+      "id": "HC-M01",
+      "family": "device_capability_and_calibration",
+      "owner": "M14/M18",
+      "sources": [
+        "S805",
+        "S806",
+        "S809"
+      ],
+      "gate": "Jitter, error=0, reconnect and conflicting context; actual device observations",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "HC-M02",
+      "family": "input_context_and_remapping",
+      "owner": "M14/M17",
+      "sources": [
+        "S273",
+        "S791",
+        "S793",
+        "S802",
+        "S804"
+      ],
+      "gate": "Keyboard/controller/accessible workflows without traps",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "HC-M03",
+      "family": "separate_haptic_effect_owner",
+      "owner": "M14",
+      "sources": [
+        "S795",
+        "S807",
+        "S808",
+        "S809"
+      ],
+      "gate": "Finite effects, optional, focus loss and cancellation measured",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "HC-M04",
+      "family": "channel_group_ownership",
+      "owner": "M10/M14",
+      "sources": [
+        "S270",
+        "S271",
+        "S800"
+      ],
+      "gate": "Native compatibility/coupling and no competing writes",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "HC-M05",
+      "family": "commit_time_fence",
+      "owner": "M10/M14",
+      "sources": [
+        "S293",
+        "S810"
+      ],
+      "gate": "Synthetic oracle; actual before-write native hook and fault tests pending",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "HC-M06",
+      "family": "explicit_reacquisition",
+      "owner": "M10/M14",
+      "sources": [
+        "S102",
+        "S143",
+        "S797"
+      ],
+      "gate": "No inactivity/exit/reconnect resume; observe state and fresh fence",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "HC-M07",
+      "family": "job_claim_and_manual_progress",
+      "owner": "M06/M07/M08",
+      "sources": [
+        "S278",
+        "S279",
+        "S281"
+      ],
+      "gate": "One task, physical observation, ETA and handover",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "HC-M08",
+      "family": "passenger_and_free_play",
+      "owner": "M14/M08",
+      "sources": [
+        "S796",
+        "S99",
+        "S76"
+      ],
+      "gate": "No accidental authority or forced play",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "HC-M09",
+      "family": "human_factors_evaluation",
+      "owner": "M18",
+      "sources": [
+        "S287",
+        "S288",
+        "S289",
+        "S290",
+        "S800",
+        "S801"
+      ],
+      "gate": "Opt-in controlled playtest, effort/workload/agency and performance",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "HC-M10",
+      "family": "permission_and_save_reconciliation",
+      "owner": "M06/M10/M14",
+      "sources": [
+        "S270",
+        "S272",
+        "S277",
+        "S292",
+        "S810"
+      ],
+      "gate": "Rollback, join/rejoin, permission change and unknown native effects",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "HC-M11",
+      "family": "scoped_projection_and_privacy",
+      "owner": "M02/M10/M17",
+      "sources": [
+        "S292",
+        "S294",
+        "S299"
+      ],
+      "gate": "Scope revocation/gap test and real renderer privacy",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "HC-M12",
+      "family": "observer_and_clip_lifecycle",
+      "owner": "M17",
+      "sources": [
+        "S274",
+        "S284",
+        "S285",
+        "S299",
+        "S300",
+        "S301"
+      ],
+      "gate": "No automatic recording, real source and output evidence",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "HC-M13",
+      "family": "cross_project_integration",
+      "owner": "M18",
+      "sources": [
+        "S287",
+        "S810"
+      ],
+      "gate": "G38 immutable API/license/build qualification; no agent planner dependency",
+      "status": "candidate_not_runtime_validated"
+    }
+  ],
+  "effect_conflicts": [
+    {
+      "effect": "steering",
+      "rule": "Native/AD/CP/mouse/FAE distinct candidate providers; one writer per group; prove hook."
+    },
+    {
+      "effect": "cruise_and_transmission",
+      "rule": "Native, gearbox mods, FAE; independent only when proven."
+    },
+    {
+      "effect": "implement",
+      "rule": "IC or standalone interaction provider; no duplicate calls."
+    },
+    {
+      "effect": "haptics",
+      "rule": "Native/device driver/optional adapter one owner; bounded effects; no force steering."
+    },
+    {
+      "effect": "camera_and_focus",
+      "rule": "Native/cab/headtrack/observer distinct, no capture-driven actuator or player camera write."
+    },
+    {
+      "effect": "job_claim_and_permission",
+      "rule": "Server scope independent from claim, occupancy and lease."
+    },
+    {
+      "effect": "settlement",
+      "rule": "Native/provider physical transaction reconciliation, no replay."
+    },
+    {
+      "effect": "save_recovery",
+      "rule": "Native save authoritative; no live lease restore."
+    },
+    {
+      "effect": "recording",
+      "rule": "Explicit capture approval, read projection only; confirm actual clip."
+    }
+  ]
+}

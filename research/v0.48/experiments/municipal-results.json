@@ -1,0 +1,150 @@
+{
+  "scope": "synthetic static directed single-vehicle arc routing with depot refills, not game or road-safety evidence",
+  "seed": 20261129,
+  "stats": {
+    "fixtures": 200,
+    "feasible": 103,
+    "infeasible": 97,
+    "enumerated_feasible_orders": 36712,
+    "disagreements": 0,
+    "nearest_infeasible_when_opt_feasible": 0,
+    "strict_improvements": 56,
+    "ties": 47,
+    "total_opt_on_paired": 6130,
+    "total_nearest_on_paired": 6770
+  },
+  "largest_observed_absolute_gap": {
+    "nodes": 5,
+    "edges": [
+      [
+        0,
+        4,
+        9
+      ],
+      [
+        1,
+        0,
+        3
+      ],
+      [
+        1,
+        2,
+        5
+      ],
+      [
+        1,
+        3,
+        1
+      ],
+      [
+        1,
+        4,
+        1
+      ],
+      [
+        2,
+        1,
+        3
+      ],
+      [
+        2,
+        4,
+        2
+      ],
+      [
+        3,
+        2,
+        9
+      ],
+      [
+        3,
+        4,
+        5
+      ],
+      [
+        4,
+        0,
+        4
+      ],
+      [
+        4,
+        3,
+        8
+      ]
+    ],
+    "tasks": [
+      [
+        1,
+        3,
+        4
+      ],
+      [
+        9,
+        3,
+        1
+      ],
+      [
+        7,
+        2,
+        2
+      ],
+      [
+        6,
+        1,
+        4
+      ],
+      [
+        4,
+        4,
+        2
+      ]
+    ],
+    "capacity": 4,
+    "refill": 4,
+    "optimal": 136,
+    "nearest": 168,
+    "path": [
+      "travel:0",
+      "travel:10",
+      "service:7",
+      "service:6",
+      "travel:9",
+      "refill",
+      "travel:0",
+      "service:9",
+      "refill",
+      "travel:0",
+      "travel:10",
+      "travel:7",
+      "travel:5",
+      "service:1",
+      "refill",
+      "travel:0",
+      "travel:10",
+      "travel:7",
+      "travel:5",
+      "service:4",
+      "travel:9"
+    ],
+    "fixture": 138
+  },
+  "directional_cases": [
+    {
+      "cost": 7,
+      "path": [
+        "travel:0",
+        "service:1"
+      ]
+    },
+    {
+      "cost": 13,
+      "path": [
+        "service:0",
+        "travel:1",
+        "refill",
+        "travel:0",
+        "service:1"
+      ]
+    }
+  ]
+}

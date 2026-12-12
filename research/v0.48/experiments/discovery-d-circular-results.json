@@ -1,0 +1,26 @@
+{
+  "circular_startup": {
+    "endpoint_balance_feasible": 240,
+    "endpoint_false_feasible": 4,
+    "executable": 236,
+    "fixtures": 400,
+    "independent_orders": 4016
+  },
+  "disagreements": 0,
+  "pedigree": {
+    "distinct_pairs_positive_kinship": 1450,
+    "fixtures": 100,
+    "inbred_descendants": 113,
+    "inheritance_histories": 25600,
+    "kinship_entries": 3600
+  },
+  "scope": "synthetic mathematical references only; no real biological or process parameters",
+  "substitution": {
+    "enumerated_vectors": 98628,
+    "feasible": 67,
+    "fixtures": 240,
+    "quantity_only_false_feasible": 168,
+    "quantity_only_feasible": 235,
+    "quantity_only_invalid_choice": 216
+  }
+}

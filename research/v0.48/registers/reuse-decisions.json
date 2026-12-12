@@ -1,0 +1,255 @@
+{
+  "dispositions": [
+    {
+      "id": "D01",
+      "primary_owner": "M04",
+      "decision": "delegate",
+      "subject": "native / AD / CP / OD"
+    },
+    {
+      "id": "D02",
+      "primary_owner": "M04",
+      "decision": "canonicalize",
+      "subject": "Dubins"
+    },
+    {
+      "id": "D03",
+      "primary_owner": "M04",
+      "decision": "benchmark",
+      "subject": "heap / indexed queue"
+    },
+    {
+      "id": "D04",
+      "primary_owner": "M04",
+      "decision": "strategy",
+      "subject": "hybrid/local/engine pathfinding"
+    },
+    {
+      "id": "D05",
+      "primary_owner": "M05",
+      "decision": "reuse",
+      "subject": "coverage and geometry"
+    },
+    {
+      "id": "D06",
+      "primary_owner": "M07",
+      "decision": "retain_independent",
+      "subject": "reservations and sensing"
+    },
+    {
+      "id": "D07",
+      "primary_owner": "M08",
+      "decision": "replace_if_better",
+      "subject": "dispatch"
+    },
+    {
+      "id": "D08",
+      "primary_owner": "M06",
+      "decision": "adapt",
+      "subject": "workflow lifecycle"
+    },
+    {
+      "id": "D09",
+      "primary_owner": "M14",
+      "decision": "reuse_candidate",
+      "subject": "VDT telemetry"
+    },
+    {
+      "id": "D10",
+      "primary_owner": "M06",
+      "decision": "quarantine_shortcut",
+      "subject": "cargo effects"
+    },
+    {
+      "id": "D11",
+      "primary_owner": "M03",
+      "decision": "research_only",
+      "subject": "packing/manipulation"
+    },
+    {
+      "id": "D12",
+      "primary_owner": "M02",
+      "decision": "adapt",
+      "subject": "map discovery/import"
+    },
+    {
+      "id": "D13",
+      "primary_owner": "M14",
+      "decision": "adapt",
+      "subject": "GPS/player assistance"
+    },
+    {
+      "id": "D14",
+      "primary_owner": "M12",
+      "decision": "single_effect_owner",
+      "subject": "realism"
+    },
+    {
+      "id": "D15",
+      "primary_owner": "M08",
+      "decision": "benchmark",
+      "subject": "solver choice"
+    },
+    {
+      "id": "D16",
+      "primary_owner": "M11",
+      "decision": "optional",
+      "subject": "inference"
+    },
+    {
+      "id": "D17",
+      "primary_owner": "M17",
+      "decision": "reuse_candidate",
+      "subject": "Studio/OBS"
+    },
+    {
+      "id": "D18",
+      "primary_owner": "M10",
+      "decision": "canonicalize",
+      "subject": "journal"
+    },
+    {
+      "id": "D19",
+      "primary_owner": "M16",
+      "decision": "isolate",
+      "subject": "physical backend"
+    },
+    {
+      "id": "D20",
+      "primary_owner": "M09",
+      "decision": "retain_independent",
+      "subject": "oracles"
+    }
+  ],
+  "candidates": [
+    {
+      "name": "std::collections::BinaryHeap",
+      "owner": "M04",
+      "status": "baseline",
+      "license_screen": "Rust std; no extra package",
+      "gate": "ties, stale updates, memory",
+      "selected": false
+    },
+    {
+      "name": "geo",
+      "owner": "M03",
+      "status": "candidate",
+      "license_screen": "license and chosen transitive features pending",
+      "gate": "geometry robustness, degeneracies, no unwanted networking",
+      "selected": false
+    },
+    {
+      "name": "rstar",
+      "owner": "M02",
+      "status": "candidate",
+      "license_screen": "MIT OR Apache-2.0 declared",
+      "gate": "moving object updates and indexed queries",
+      "selected": false
+    },
+    {
+      "name": "pathfinding",
+      "owner": "M04",
+      "status": "candidate",
+      "license_screen": "pending version-specific review",
+      "gate": "search quality/latency",
+      "selected": false
+    },
+    {
+      "name": "reinterpretcat/vrp",
+      "owner": "M08",
+      "status": "lab_first",
+      "license_screen": "Apache-2.0 declared; experimental support",
+      "gate": "rolling VRP quality and termination",
+      "selected": false
+    },
+    {
+      "name": "HiGHS",
+      "owner": "M08",
+      "status": "lab_first",
+      "license_screen": "MIT declared; native C++",
+      "gate": "LP/MIP quality, packaging",
+      "selected": false
+    },
+    {
+      "name": "OR-Tools CP-SAT",
+      "owner": "M08",
+      "status": "lab_first",
+      "license_screen": "version-specific review pending",
+      "gate": "integer scaling and solver statuses",
+      "selected": false
+    },
+    {
+      "name": "rusqlite",
+      "owner": "M10",
+      "status": "candidate",
+      "license_screen": "version and native SQLite linkage review",
+      "gate": "crash/migration and storage contention",
+      "selected": false
+    },
+    {
+      "name": "tract",
+      "owner": "M11",
+      "status": "optional_candidate",
+      "license_screen": "MIT OR Apache-2.0 original code; other notices",
+      "gate": "operators, latency and CPU/memory",
+      "selected": false
+    },
+    {
+      "name": "ort",
+      "owner": "M11",
+      "status": "optional_candidate",
+      "license_screen": "wrapper/native dependency licenses pending",
+      "gate": "CPU provider, deployment and ABI",
+      "selected": false
+    },
+    {
+      "name": "OBS WebSocket",
+      "owner": "M17",
+      "status": "optional_external",
+      "license_screen": "upstream and protocol version review",
+      "gate": "observer-only, compatibility and resource load",
+      "selected": false
+    },
+    {
+      "name": "VDTelemetry",
+      "owner": "M14",
+      "status": "candidate",
+      "license_screen": "MIT root and nested; per-file review",
+      "gate": "stale/scope/fleet discovery and IPC",
+      "selected": false
+    },
+    {
+      "name": "Fields2Cover",
+      "owner": "M05",
+      "status": "lab_first",
+      "license_screen": "version/license review pending",
+      "gate": "coverage benchmark and geometry",
+      "selected": false
+    },
+    {
+      "name": "UAL",
+      "owner": "M06",
+      "status": "blocked_copy",
+      "license_screen": "no license-named file found",
+      "gate": "explicit rights and physical-vs-shortcut policy",
+      "selected": false
+    },
+    {
+      "name": "Workflow Manager",
+      "owner": "M06",
+      "status": "blocked_copy",
+      "license_screen": "no license-named file found",
+      "gate": "explicit rights and no competing ownership",
+      "selected": false
+    },
+    {
+      "name": "CP",
+      "owner": "M14",
+      "status": "external_baseline",
+      "license_screen": "GPLv3 text; obligations review",
+      "gate": "public interface; derivative obligations",
+      "selected": false
+    }
+  ],
+  "note": "No approved runtime dependencies or locked graph; proposals only; cross-owner handoffs defined in design/38."
+}

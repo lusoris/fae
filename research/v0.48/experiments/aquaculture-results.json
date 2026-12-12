@@ -1,0 +1,78 @@
+{
+  "scope": "Synthetic abstract dispatch and graph oracle; perfect availability and bounded demand known; not real oxygen/welfare/vessel or FS25 control evidence.",
+  "seed": 190319,
+  "dispatch_example": {
+    "prices": [
+      1,
+      7,
+      2,
+      8,
+      3,
+      9
+    ],
+    "upper_demand": [
+      2,
+      2,
+      2,
+      2,
+      2,
+      2
+    ],
+    "availability": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      0
+    ],
+    "actions": [
+      1,
+      0,
+      1,
+      0,
+      1,
+      0
+    ],
+    "cost": 6,
+    "worst_case_stock": [
+      5,
+      7,
+      5,
+      7,
+      5,
+      7,
+      5
+    ],
+    "spill": 0,
+    "reactive": null
+  },
+  "dispatch_comparisons": {
+    "fixtures": 160,
+    "feasible_fixtures": 100,
+    "infeasible_fixtures": 60,
+    "enumerated_schedules": 5524,
+    "feasible_schedules": 1071,
+    "demand_corner_paths": 3226,
+    "reactive_infeasible_when_robust_feasible": 65,
+    "robust_cheaper_when_both_feasible": 21,
+    "both_feasible": 35,
+    "mismatches": 0
+  },
+  "analytic_cstr": {
+    "fixtures": 100,
+    "max_absolute_error": 0.0002432139125225774,
+    "steps": 10000
+  },
+  "route_example": {
+    "immediate_arrival": 6,
+    "optimal_arrival": 2,
+    "wait": 1
+  },
+  "route_comparisons": {
+    "fixtures": 240,
+    "reachable": 130,
+    "unreachable": 110,
+    "mismatches": 0
+  }
+}
