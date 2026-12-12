@@ -17,9 +17,10 @@ sexagesimal numbers). It decodes keys by YAML 1.2 core and refuses keys equal
 by decoded value, so `1`, `1.0` and `true` collide while `YES` is a string.
 The pin reader adds two key rules on the walk: a scalar key spelled like an
 earlier key of the same mapping (`1` and `'1'`), and an integer or float key
-longer than 64 characters. It also bounds input lines and node visits. Other
-forms of the `uses` key and invalid YAML produce faults. The word `uses` can
-occur in comments and scalar content.
+longer than 64 characters. It bounds input lines and visits up to 20,000
+nodes during composition and the walk. Other forms of the `uses` key and
+invalid YAML produce faults. The word `uses` can occur in comments and
+scalar content.
 
 GitHub Actions accepts anchors and aliases in workflows (GitHub Changelog,
 2025-09-18, "Actions: YAML anchors and non-public workflow templates", and
@@ -59,6 +60,7 @@ MAX_FILES = 64
 MAX_LINES = 5000
 PIN = "3d3c42e5aac5ba805825da76410c181273ba90b1"
 MAX_NODES = 10_000
+MAX_NODE_VISITS = 2 * MAX_NODES
 MAX_NUMERIC_SCALAR_CHARS = 64
 YAML_TAG = "tag:yaml.org,2002:"
 NUMERIC_SCALAR_TAGS = frozenset((f"{YAML_TAG}int", f"{YAML_TAG}float"))
@@ -125,12 +127,12 @@ def shared_loader():
 
 
 def compose_source(text: str) -> object:
-    """Compose and strictly construct ``text`` with tests/unique_yaml.py; return its YamlSource.
+    """Compose within the node limit, then run source and strict construction.
 
-    Raises yaml.YAMLError for every refusal of the shared loader (see compose_workflow)."""
+    Return the shared loader's YamlSource with the composed tree and decoded keys."""
     unique_yaml = shared_loader()
     source = unique_yaml.YamlSource()
-    unique_yaml.load_unique_yaml(text, source=source)
+    unique_yaml.load_unique_yaml(text, source=source, node_limit=MAX_NODE_VISITS)
     unique_yaml.construct_strict_yaml(source)
     return source
 
@@ -199,16 +201,14 @@ def _uses_fault(
     return ref_fault(value.value, text[end.index:line_end]), 1
 
 
-def _mapping_faults(
-    text: str, mapping: yaml.MappingNode, complex_key: yaml.Mark | None, complex_faults: set[int],
-) -> tuple[list[tuple[yaml.Mark, str]], int]:
-    """Check a mapping's key spellings and uses entries and report an enclosing complex key once.
+def _mapping_faults(text: str, mapping: yaml.MappingNode) -> tuple[list[tuple[yaml.Mark, str]], int]:
+    """Check a mapping's key spellings and uses entries.
 
-    Raises yaml.composer.ComposerError from _check_key_spellings; inspect_workflow reports it as a YAML fault."""
+    Key checks can raise a YAML error, which inspect_workflow reports as a fault."""
     _check_key_spellings(mapping)
     faults: list[tuple[yaml.Mark, str]] = []
     count = 0
-    for position, (key, value) in enumerate(mapping.value):
+    for key, value in mapping.value:  # bound: the loader's per-mapping limit
         if not _is_uses_key(key):
             continue
         mark = key.start_mark
@@ -216,37 +216,31 @@ def _mapping_faults(
         count += read
         if fault is not None:
             faults.append((mark, fault))
-        if complex_key is not None and complex_key.index not in complex_faults:
-            complex_faults.add(complex_key.index)
-            if complex_key.line != mark.line or fault != UNSUPPORTED_USES:
-                faults.append((complex_key, UNSUPPORTED_USES))
     return faults, count
 
 
 def _walk_uses(text: str, root: yaml.Node, name: str) -> tuple[list[str], int]:
     """Walk the tree iteratively and check each uses entry at its source position."""
-    stack = [(root, None)]
+    stack = [root]
     faults: list[tuple[yaml.Mark, str]] = []
-    complex_faults: set[int] = set()
     count = 0
-    walk_limit = 2 * MAX_NODES
-    for _ in range(walk_limit):
+    for _ in range(MAX_NODE_VISITS):
         if not stack:
             break
-        node, complex_key = stack.pop()
+        node = stack.pop()
         if isinstance(node, yaml.SequenceNode):
-            stack.extend((child, complex_key) for child in reversed(node.value))
+            stack.extend(reversed(node.value))
         elif isinstance(node, yaml.MappingNode):
-            found, read = _mapping_faults(text, node, complex_key, complex_faults)
+            found, read = _mapping_faults(text, node)
             faults.extend(found)
             count += read
-            for position in range(len(node.value) - 1, -1, -1):
-                key, value = node.value[position]
-                mark = key.start_mark
-                stack.append((value, complex_key))
-                stack.append((key, complex_key or mark))
+            for key, value in reversed(node.value):  # bound: the loader's per-mapping limit
+                stack.append(value)
+                stack.append(key)
     if stack:
-        raise yaml.composer.ComposerError(None, None, f"walk exceeds {walk_limit} node visits", stack[-1][0].start_mark)
+        raise yaml.composer.ComposerError(
+            None, None, f"walk exceeds {MAX_NODE_VISITS} node visits", stack[-1].start_mark,
+        )
     faults.sort(key=lambda fault: fault[0].index)
     return [f"{name}:{mark.line + 1}: {reason}" for mark, reason in faults], count
 
@@ -269,12 +263,14 @@ def _yaml_fault(text: str, name: str, error: yaml.YAMLError) -> str:
 
 
 def compose_workflow(text: str, name: str) -> tuple[list[str], list[yaml.Node] | None]:
-    """Return the YAML tree composed by tests/unique_yaml.py within the line bound, or a fault.
+    """Return the tree composed within the line and node bounds, or a fault.
 
     The shared loader composes one document (a second document is a fault) and refuses anchors, aliases, the tag
     `!`, merge keys, duplicate keys by decoded value (1 and 1.0 are duplicates), collection depth past 64, more
-    than 4 * len(text) + 4 parser events and plain scalars that YAML 1.2 core reads differently; strict
-    construction then raises the first strict tag error it kept. An empty document gives an empty tree list."""
+    than 4 * len(text) + 4 parser events and plain scalars that YAML 1.2 core reads differently. If source
+    construction succeeds, strict construction raises the first retained tag error, if any. An empty document gives
+    an empty tree list.
+    """
     if yaml is None:
         raise AssertionError(MISSING_YAML)
     lines = text.splitlines()
@@ -284,9 +280,8 @@ def compose_workflow(text: str, name: str) -> tuple[list[str], list[yaml.Node] |
         source = compose_source(text)
     except yaml.YAMLError as exc:
         return [_yaml_fault(text, name, exc)], None
-    except (ValueError, OverflowError) as exc:
-        # The shared loader passes on a scanner ValueError (an escape past U+10FFFF) without a source mark, so the
-        # fault names no line; an unreadable number is a ConstructorError with its line (tests/unique_yaml.py).
+    except ValueError as exc:
+        # PyYAML's scanner raises an unmarked ValueError for a \U escape past U+10FFFF.
         return [f"{name}: YAML error: {exc}"], None
     return [], [] if source.root is None else [source.root]
 
@@ -1064,6 +1059,12 @@ class WorkflowPinTest(unittest.TestCase):
         self._assert_yaml_error("? {uses: ./.github/actions/setup}\n: value\n", 1, "found unhashable key")
         self._assert_yaml_error("step: &s\n  uses: ./.github/actions/setup\n? *s\n: value\n", 1, anchor_fault(1))
 
+    def test_collection_keys_report_the_loader_line(self) -> None:
+        """Report a mapping or sequence key at the opening line of the collection."""
+        for key in ("uses: ./.github/actions/setup", "[{uses: ./.github/actions/setup}]"):  # bound: two key kinds
+            with self.subTest(key=key):
+                self._assert_yaml_error(f"# heading\n?\n  {key}\n: value\n", 3, "found unhashable key")
+
     def test_repeated_complex_key_aliases_are_refused_at_the_anchor(self) -> None:
         """Refuse a mapping anchored as a value and then reused as two distinct complex keys."""
         text = "step: &s\n  uses: ./.github/actions/setup\none:\n  ? *s\n  : a\ntwo:\n  ? *s\n  : b\n"
@@ -1109,6 +1110,15 @@ class WorkflowPinTest(unittest.TestCase):
             self._assert_yaml_error("a: [b, c]", 1, "sequence exceeds 1 entries")
             self._assert_yaml_error("a: {b: 1, c: 2}", 1, "mapping exceeds 1 entries")
 
+    def test_total_node_limit_stops_before_construction(self) -> None:
+        """Accept 20,000 nodes, then fault at node 20,001 before either construction pass."""
+        first = "first: [" + ", ".join(["x"] * 10_000) + "]\n"
+        at_limit = first + "second: [" + ", ".join(["x"] * 9_995)
+        self.assertEqual(pin_faults(at_limit + "]\n", "ok.yml"), ([], 0))
+        with mock.patch.object(shared_loader()._UniqueKeyLoader, "construct_document", autospec=True) as construct:
+            self._assert_yaml_error(at_limit + ",\n  x]\n", 3, "document exceeds 20000 nodes")
+            construct.assert_not_called()
+
     def test_recursive_anchor_is_refused(self) -> None:
         """Refuse a self-referencing sequence before counting the pinned action beside it."""
         text = f"loop: &a [*a]\nuses: actions/checkout@{PIN}  # v7.0.1\n"
@@ -1134,6 +1144,15 @@ class WorkflowPinTest(unittest.TestCase):
         self.assertEqual(pin_faults('on: push\nname: "\\U00110000"\n', "bad.yml"),
                          ([f"bad.yml: YAML error: {error.exception}"], 0))
         self.assertEqual(pin_faults('on: push\nname: "\\U0010FFFF"\n', "ok.yml"), ([], 0))
+
+    @unittest.skipUnless(hasattr(sys, "set_int_max_str_digits"), "requires an integer decimal conversion limit")
+    def test_yaml_version_digit_limit_reports_a_pin_fault_at_the_directive(self) -> None:
+        """Report an oversized minor version on its directive line."""
+        self.addCleanup(sys.set_int_max_str_digits, sys.get_int_max_str_digits())
+        limit = sys.int_info.default_max_str_digits
+        sys.set_int_max_str_digits(limit)
+        text = f"# heading\n%YAML 1.{'0' * limit}2\n---\nname: demo\n"
+        self._assert_yaml_error(text, 2, "YAML version number exceeds Python's integer digit limit")
 
     def test_yaml_error_replaces_partial_document_results(self) -> None:
         """A later document, well-formed or not, yields one fault at its marker and no partial results."""
@@ -1244,7 +1263,7 @@ class WorkflowPinTest(unittest.TestCase):
         root = compose_source(text).root
         expected = [f"bad.yml:{line}: actions/checkout@v7 is not pinned to a full commit id"
                     for line in range(1, count + 1)]
-        checked.update({step: _mapping_faults(text, step, None, set()) for step in root.value})
+        checked.update({step: _mapping_faults(text, step) for step in root.value})
         return lambda: [_walk_uses(text, root, "bad.yml") for _ in range(4)], [(expected, count)] * 4
 
     def test_rejected_step_walk_growth(self) -> None:
@@ -1253,7 +1272,7 @@ class WorkflowPinTest(unittest.TestCase):
         small = self._rejected_step_walk_sample(512, checked)
         large = self._rejected_step_walk_sample(2048, checked)
 
-        def cached_faults(_text, step, _complex_key, _complex_faults):
+        def cached_faults(_text, step):
             """Return the pin faults already computed for this mapping."""
             return checked[step]
 

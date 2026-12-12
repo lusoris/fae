@@ -193,15 +193,26 @@ def _check_tag_kind(tag: str, actual: type[yaml.Node], mark: yaml.Mark) -> None:
 class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
     """PyYAML `SafeLoader` with event and collection bounds and strict key and scalar checks."""
 
-    def __init__(self, stream: str, source: YamlSource | None = None) -> None:
-        """Bound events by source length, including stream and document markers."""
+    def __init__(self, stream: str, source: YamlSource | None = None, *, node_limit: int | None = None) -> None:
+        """Bound events by source length and accept an optional composition visit limit."""
         self._event_limit = 4 * len(stream) + 4
         self._event_count = 0
+        self._node_limit = node_limit
+        self._node_visits = 0
         self._depth = 0
         self._plain_scalars = set() if source is None else source.plain_scalars
         self._keys = None if source is None else source.keys
         self._source = source
         super().__init__(stream)
+
+    def scan_yaml_directive_number(self, start_mark: yaml.Mark) -> int:
+        """Report version digit conversion failures at the start of the directive."""
+        try:
+            return super().scan_yaml_directive_number(start_mark)
+        except ValueError:
+            raise yaml.scanner.ScannerError(
+                None, None, "YAML version number exceeds Python's integer digit limit", start_mark,
+            ) from None
 
     def get_event(self) -> yaml.Event | None:
         """Validate each consumed event before composition descends into its children."""
@@ -244,7 +255,14 @@ class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
             event.tag = None
 
     def compose_node(self, parent: yaml.Node | None, index: yaml.Node | int | None) -> yaml.Node:
-        """Associate an explicit parser tag with its exact composed node for source inspection."""
+        """Check the optional visit limit before composing and retain explicit tags for source inspection."""
+        limit = self._node_limit
+        if limit is not None:
+            self._node_visits += 1
+            if self._node_visits > limit:
+                raise yaml.composer.ComposerError(
+                    None, None, f"document exceeds {limit} nodes", self.peek_event().start_mark,
+                )
         source = self._source
         tag = getattr(self.peek_event(), "tag", None) if source is not None else None
         node = super().compose_node(parent, index)
@@ -394,11 +412,13 @@ if yaml is not None:
     _UniqueKeyLoader.add_constructor(FLOAT_TAG, _construct_number)
 
 
-def load_unique_yaml(text: str, *, source: YamlSource | None = None) -> object:
-    """Decode one document, optionally retaining source information for workflow policy."""
+def load_unique_yaml(
+    text: str, *, source: YamlSource | None = None, node_limit: int | None = None,
+) -> object:
+    """Decode one document with optional source metadata and an optional total node limit during composition."""
     if yaml is None:
         raise AssertionError(MISSING_YAML)
-    loader = _UniqueKeyLoader(text, source)
+    loader = _UniqueKeyLoader(text, source, node_limit=node_limit)
     try:
         root = loader.get_single_node()
         if source is not None:
