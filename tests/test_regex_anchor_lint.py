@@ -214,6 +214,34 @@ TRACKED_SCAN_EXCEPTIONS = (
         entered=datetime.date(2026, 12, 9),
         expires=datetime.date(2027, 4, 8),
     ),
+    ScanException(
+        path="tools/research_import/reconcile.py",
+        rule=SCAN_RULE,
+        sites=(175, 176),
+        reason=(
+            "Lines 175 and 176 hold the Windows console device names CONIN$ and CONOUT$ as plain "
+            "text in WINDOWS_DEVICES: member names are compared against the set, and nothing "
+            "compiles it as a regex. The lint reports text literals (its 'Reported although safe' "
+            "list). Category D, 120 days: the lint change is queued in the gates backlog as issue "
+            "194 while fae builds the game mod."
+        ),
+        category="D",
+        entered=datetime.date(2026, 12, 13),
+        expires=datetime.date(2027, 4, 12),
+    ),
+    ScanException(
+        path="tests/test_research_reconcile.py",
+        rule=SCAN_RULE,
+        sites=(608,),
+        reason=(
+            "Line 608 lists member names the importer must refuse; R/CONIN$ is a Windows console "
+            "device name used as text, never as a regex. Category D, 120 days: the lint change is "
+            "queued in the gates backlog as issue 194 while fae builds the game mod."
+        ),
+        category="D",
+        entered=datetime.date(2026, 12, 13),
+        expires=datetime.date(2027, 4, 12),
+    ),
 )
 
 
@@ -4242,7 +4270,7 @@ class ScanExceptionTests(unittest.TestCase):
     def test_exception_does_not_consume_sites_before_entry(self) -> None:
         """Each tracked exception keeps its findings the day before its entered date and consumes them on that date."""
         entries = TRACKED_SCAN_EXCEPTIONS
-        self.assertEqual(sum(len(entry.sites) for entry in entries), 8)
+        self.assertEqual(sum(len(entry.sites) for entry in entries), 11)
         for entry in entries:  # Bounded by len(TRACKED_SCAN_EXCEPTIONS).
             with self.subTest(path=entry.path):
                 hits = [f"{entry.path}:{line}: {FINDING_MESSAGE}" for line in entry.sites]
