@@ -628,14 +628,27 @@ def tracked_python_paths(
 
 
 def read_regular_file(path: pathlib.Path, max_bytes: int) -> bytes:
-    """Read a bounded prefix of a regular file and preserve read errors if close also fails."""
+    """Read up to max_bytes + 1 bytes from a regular file through a binary stream.
+
+    Refuse non-regular files with ValueError after fstat on the open descriptor.
+    Suppress OSError when closing the stream after a read error and when closing
+    the descriptor on any error after os.open, so a failing stream or descriptor
+    close never replaces the read, check, fdopen or stream-close error. Close both
+    normally on success.
+    """
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
     fd = os.open(path, flags)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ValueError("not a regular file")
-        with os.fdopen(fd, "rb", closefd=False) as handle:
+        handle = os.fdopen(fd, "rb", closefd=False)
+        try:
             data = handle.read(max_bytes + 1)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                handle.close()
+            raise
+        handle.close()
     except BaseException:
         with contextlib.suppress(OSError):
             os.close(fd)
@@ -1440,6 +1453,30 @@ class BoundaryTests(unittest.TestCase):
                 self.assertRaisesRegex(AssertionError, re.escape(diagnostic) + r"\Z"),
             ):
                 assert_scan_clean(self, root, [path])
+
+    def test_read_regular_file_preserves_read_error_when_stream_close_fails(self) -> None:
+        """Keep the stream read error when closing the stream raises OSError, and close the descriptor once."""
+        read_error = OSError(errno.EIO, "planted stream read failure")
+        close_error = OSError(errno.EIO, "planted stream close failure")
+        stream = io.BytesIO(b"x = 1\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            sample = pathlib.Path(tmp) / "sample.py"
+            sample.write_bytes(b"x = 1\n")
+            with (
+                mock.patch.object(stream, "read", side_effect=read_error) as read_call,
+                mock.patch.object(stream, "close", side_effect=close_error) as close_stream,
+                mock.patch.object(os, "fdopen", return_value=stream) as fdopen_call,
+                mock.patch.object(os, "close", wraps=os.close) as close_fd,
+                self.assertRaises(OSError) as ctx,
+            ):
+                read_regular_file(sample, 16)
+        self.assertIs(ctx.exception, read_error)
+        self.assertIsNone(read_error.__context__)
+        read_call.assert_called_once_with(17)
+        close_stream.assert_called_once_with()
+        opened_fd = fdopen_call.call_args.args[0]
+        fdopen_call.assert_called_once_with(opened_fd, "rb", closefd=False)
+        close_fd.assert_called_once_with(opened_fd)
 
     def _assert_fifo_is_refused(self, base: pathlib.Path, name: str) -> None:
         """Check nonblocking flags before delegating the open to the operating system."""

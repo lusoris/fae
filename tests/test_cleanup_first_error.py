@@ -374,9 +374,15 @@ def scan(source: str, path: str) -> list[Site]:
 
 
 def exception_problem(entry: ExceptionEntry, today: date) -> str | None:
-    """Return why an exception entry has invalid metadata or has expired, else None."""
+    """Validate an exception entry's metadata and lifetime on today, returning a fault reason or None.
+
+    Return "invalid exception metadata" when the rule differs from RULE, the
+    reason is blank, the MEL category has no positive day interval, or
+    entry.entered is after today (a future entered date is invalid). Return the
+    expired diagnostic on or after entry.entered + timedelta(days=days), else None.
+    """
     days = entry.interval_days if entry.category == "A" else MEL_DAYS.get(entry.category)
-    if entry.rule != RULE or not entry.reason.strip() or days is None or days < 1:
+    if entry.rule != RULE or not entry.reason.strip() or days is None or days < 1 or entry.entered > today:
         return "invalid exception metadata"
     expiry = entry.entered + timedelta(days=days)
     if today >= expiry:
@@ -1232,6 +1238,24 @@ class CleanupFirstErrorTests(unittest.TestCase):
         self.assertEqual(cleanup_findings([(path, source)], (entry,), ENTRY_DATE), [])
         expiry = ENTRY_DATE + timedelta(days=10)
         self.assertEqual(cleanup_findings([(path, source)], (entry,), expiry), [
+            f"{path} {RULE}: 'f.close()', occurrence 1: expired exception (MEL C, expired {expiry})",
+        ])
+
+    def test_future_entered_exception_is_invalid_metadata(self) -> None:
+        """Reject an entry entered tomorrow as invalid metadata while accepting one entered today until expiry."""
+        path = "future.py"
+        source = "try:\n    work()\nfinally:\n    f.close()\n"
+        today = ENTRY_DATE
+        future = ExceptionEntry(path, "f.close()", RULE, "planted future", "C", today + timedelta(days=1))
+        self.assertEqual(cleanup_findings([(path, source)], (future,), today), [
+            f"{path} {RULE}: 'f.close()', occurrence 1: invalid exception metadata",
+        ])
+        current = future._replace(reason="planted today", entered=today)
+        expiry = today + timedelta(days=MEL_DAYS["C"])
+        for active_day in (today, expiry - timedelta(days=1)):  # Today and the final day before expiry.
+            with self.subTest(day=active_day):
+                self.assertEqual(cleanup_findings([(path, source)], (current,), active_day), [])
+        self.assertEqual(cleanup_findings([(path, source)], (current,), expiry), [
             f"{path} {RULE}: 'f.close()', occurrence 1: expired exception (MEL C, expired {expiry})",
         ])
 

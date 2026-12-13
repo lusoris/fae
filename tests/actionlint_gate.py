@@ -154,12 +154,24 @@ def _verified_binary(entry: str, platform_name: str, expected: str) -> bytes:
 
 
 def _write_binary(path: pathlib.Path, data: bytes) -> None:
-    """Create the executable copy exclusively, write the verified bytes and preserve write errors on close."""
+    """Create path exclusively with mode 0o700 and write data through a binary stream.
+
+    Suppress OSError when closing the stream after a write error and when closing
+    the descriptor on any error after os.open, so a failing stream or descriptor
+    close never replaces the write, fdopen or stream-close error. Close both
+    normally on success.
+    """
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     fd = os.open(path, flags, 0o700)
     try:
-        with os.fdopen(fd, "wb", closefd=False) as copy:
+        copy = os.fdopen(fd, "wb", closefd=False)
+        try:
             copy.write(data)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                copy.close()
+            raise
+        copy.close()
     except BaseException:
         with contextlib.suppress(OSError):
             os.close(fd)
