@@ -2946,6 +2946,7 @@ class NewScene(Fixture):
 
     def test_new_scene_passes_the_start_scene_check(self) -> None:
         """start's own scene check accepts the written file as a fae-owned .i3d scene."""
+        self.require_unnamed_scene_output()
         rc, report = self.new_scene("fae-audit.i3d")
         self.assertEqual(rc, 0, report)
         self.assertEqual(editor.fae_scene(str(self.root / report["scene"]), self.root),
@@ -2956,12 +2957,15 @@ class NewScene(Fixture):
         alias = self.base / "checkout-alias"
         self.symlink(alias, self.root)
         self.root = alias
+        self.require_unnamed_scene_output()
         rc, report = self.new_scene("fae-audit")
         self.assertEqual((rc, report.get("scene")), (0, ".cache/fae-scenes/fae-audit.i3d"), report)
         self.assertEqual((self.folder / "fae-audit.i3d").read_bytes(), editor.scene_skeleton("fae-audit.i3d"))
 
     def test_i3d_suffix_is_optional_and_case_free(self) -> None:
         """NAME.i3d and NAME.I3D write NAME.i3d with the skeleton; mixed case, digits, _ and - are kept."""
+        self.require_unnamed_scene_output()
+        # Bound: two valid .i3d suffix-case inputs.
         for name, file_name in (("Fae_Audit-2.i3d", "Fae_Audit-2.i3d"), ("x9.I3D", "x9.i3d")):
             with self.subTest(name=name):
                 rc, report = self.new_scene(name)
@@ -2970,6 +2974,7 @@ class NewScene(Fixture):
 
     def test_existing_scene_is_never_replaced(self) -> None:
         """An existing file of that name stays byte-identical and the command exits 1."""
+        self.require_unnamed_scene_output()
         self.folder.mkdir(parents=True)
         (self.folder / "fae-audit.i3d").write_bytes(b"keep\n")
         rc, report = self.new_scene("fae-audit")
@@ -2980,6 +2985,7 @@ class NewScene(Fixture):
 
     def test_write_new_link_refusals(self) -> None:
         """Check both link refusal messages and causes, the occupied entry's bytes and that no scene is created."""
+        self.require_unnamed_scene_output()
         fd = editor.scene_folder(self.root)
         self.addCleanup(os.close, fd)
         occupied = self.folder / "fae-audit.i3d"
@@ -3171,6 +3177,7 @@ class NewScene(Fixture):
 
     def test_symlink_at_the_scene_name_is_not_followed(self) -> None:
         """A dangling symlink at <name>.i3d is refused as existing; its target is never created."""
+        self.require_unnamed_scene_output()
         self.folder.mkdir(parents=True)
         target = self.outside / "target.i3d"
         self.symlink(self.folder / "fae-audit.i3d", target)
@@ -3226,6 +3233,7 @@ class NewScene(Fixture):
 
     def test_scene_stat_checks_each_component_from_its_parent(self) -> None:
         """Trace each no-follow stat path and the identity of the directory descriptor supplied with it."""
+        self.require_unnamed_scene_output()
         real_stat = os.stat
         lookups = []
 
@@ -3279,6 +3287,7 @@ class NewScene(Fixture):
 
     def test_failed_write_leaves_no_partial_scene(self) -> None:
         """ENOSPC after a short write leaves no scene and survives an output close EIO."""
+        self.require_unnamed_scene_output()
         real_write = os.write
         size = len(editor.scene_skeleton("fae-audit.i3d"))
 
@@ -3288,6 +3297,7 @@ class NewScene(Fixture):
                 return real_write(fd, data[:10])
             raise OSError(errno.ENOSPC, "No space left on device")
 
+        # Bound: two output-close outcomes (clean close and EIO).
         for fail_close in (False, True):
             with self.subTest(fail_close=fail_close), self.record_output_closes(fail_close=fail_close) as closed, \
                     mock.patch.object(editor.os, "write", write):
@@ -3301,6 +3311,7 @@ class NewScene(Fixture):
 
     def test_zero_byte_write_refuses_to_publish(self) -> None:
         """A zero-byte write refuses with the fixed message and leaves the scene folder empty."""
+        self.require_unnamed_scene_output()
         with mock.patch.object(editor.os, "write", return_value=0) as write:
             rc, report = self.new_scene("fae-audit")
         self.assertEqual((rc, report.get("error")),
@@ -3310,6 +3321,7 @@ class NewScene(Fixture):
 
     def test_one_byte_writes_publish_the_complete_scene(self) -> None:
         """One-byte writes still publish every byte of the scene skeleton."""
+        self.require_unnamed_scene_output()
         real_write = os.write
 
         def write_byte(fd, data):
@@ -3323,6 +3335,7 @@ class NewScene(Fixture):
 
     def test_one_byte_writes_use_one_call_per_byte(self) -> None:
         """A writer reporting one byte of progress uses exactly the length of the skeleton in calls."""
+        self.require_unnamed_scene_output()
         data = editor.scene_skeleton("fae-audit.i3d")
         with mock.patch.object(editor.os, "write", return_value=1) as write:
             rc, report = self.new_scene("fae-audit")
@@ -3331,6 +3344,7 @@ class NewScene(Fixture):
 
     def test_exhausted_write_loop_refuses_to_publish(self) -> None:
         """When the loop runs out of iterations before the data, refuse and leave the folder empty."""
+        self.require_unnamed_scene_output()
         with mock.patch.object(editor, "range", return_value=(0,), create=True), \
                 mock.patch.object(editor.os, "write", return_value=1) as write:
             rc, report = self.new_scene("fae-audit")
@@ -3391,58 +3405,78 @@ class NewScene(Fixture):
         with mock.patch.object(editor, "os", scene_os):
             yield calls
 
-    def test_scene_io_failures_keep_the_first_error(self) -> None:
-        """Trace editor.os callables during cmd_scene.
+    SCENE_SETUP_IO_CASES = (
+        ("open", "setup checkout", errno.ENFILE, "cannot open the fae checkout"),
+        ("stat", "setup .cache", errno.EIO, "cannot create .cache"),
+        ("mkdir", "setup .cache", errno.ENOSPC, "cannot create .cache"),
+        ("open", "setup .cache", errno.ENODEV, "cannot create .cache"),
+        ("close", "setup checkout", errno.EBADF, "cannot create .cache"),
+        ("stat", "setup fae-scenes", errno.EIO, "cannot create .cache/fae-scenes"),
+        ("mkdir", "setup fae-scenes", errno.EDQUOT, "cannot create .cache/fae-scenes"),
+        ("open", "setup fae-scenes", errno.EREMOTE, "cannot create .cache/fae-scenes"),
+        ("close", "setup .cache", errno.ESTALE, "cannot create .cache/fae-scenes"),
+    )
+    SCENE_WRITE_IO_CASES = (
+        ("open", "unnamed output", errno.EFBIG, "cannot create the scene fae-audit.i3d"),
+        ("write", "unnamed output first part", errno.ECOMM, "writing the scene fae-audit.i3d failed"),
+        ("write", "unnamed output remainder", errno.ENOSPC, "writing the scene fae-audit.i3d failed"),
+        ("fstat", "before: held folder", errno.EOVERFLOW, editor.UNCHECKED_BEFORE),
+        ("open", "before: lookup checkout", errno.ENOMEM, editor.UNCHECKED_BEFORE),
+        ("open", "before: lookup .cache", errno.EMFILE, editor.UNCHECKED_BEFORE),
+        ("close", "before: lookup checkout", errno.EBUSY, editor.UNCHECKED_BEFORE),
+        ("open", "before: lookup fae-scenes", errno.ENXIO, editor.UNCHECKED_BEFORE),
+        ("close", "before: lookup .cache", errno.ERANGE, editor.UNCHECKED_BEFORE),
+        ("fstat", "before: lookup fae-scenes", errno.EPROTO, editor.UNCHECKED_BEFORE),
+        ("close", "before: lookup fae-scenes", errno.EILSEQ, editor.UNCHECKED_BEFORE),
+        ("link", "unnamed output", errno.EXDEV, "cannot create the scene fae-audit.i3d"),
+        ("close", "linked output", errno.ENOLCK, editor.CLOSE_AFTER_LINK),
+        ("fstat", "after: held folder", errno.EFAULT, editor.UNCHECKED_AFTER),
+        ("open", "after: lookup checkout", errno.ENOMSG, editor.UNCHECKED_AFTER),
+        ("open", "after: lookup .cache", errno.EBADMSG, editor.UNCHECKED_AFTER),
+        ("close", "after: lookup checkout", errno.EMLINK, editor.UNCHECKED_AFTER),
+        ("open", "after: lookup fae-scenes", errno.ETXTBSY, editor.UNCHECKED_AFTER),
+        ("close", "after: lookup .cache", errno.EDEADLK, editor.UNCHECKED_AFTER),
+        ("fstat", "after: lookup fae-scenes", errno.ENODATA, editor.UNCHECKED_AFTER),
+        ("close", "after: lookup fae-scenes", errno.ECANCELED, editor.UNCHECKED_AFTER),
+        ("close", "held folder", errno.ENOSYS, None),
+    )
 
-        Success traces open, mkdir, close, fstat, link, two writes and two stat calls. Check the exact
-        error and publication state for each injected failure. If a cleanup close follows, fail it on a second run.
-        """
-        cache = "cannot create .cache"
-        folder = "cannot create .cache/fae-scenes"
-        create = "cannot create the scene fae-audit.i3d"
-        before, after = editor.UNCHECKED_BEFORE, editor.UNCHECKED_AFTER
-        cases = (
-            ("open", "setup checkout", errno.ENFILE, "cannot open the fae checkout"),
-            ("stat", "setup .cache", errno.EIO, cache),
-            ("mkdir", "setup .cache", errno.ENOSPC, cache),
-            ("open", "setup .cache", errno.ENODEV, cache),
-            ("close", "setup checkout", errno.EBADF, cache),
-            ("stat", "setup fae-scenes", errno.EIO, folder),
-            ("mkdir", "setup fae-scenes", errno.EDQUOT, folder),
-            ("open", "setup fae-scenes", errno.EREMOTE, folder),
-            ("close", "setup .cache", errno.ESTALE, folder),
-            ("open", "unnamed output", errno.EFBIG, create),
-            ("write", "unnamed output first part", errno.ECOMM, "writing the scene fae-audit.i3d failed"),
-            ("write", "unnamed output remainder", errno.ENOSPC, "writing the scene fae-audit.i3d failed"),
-            ("fstat", "before: held folder", errno.EOVERFLOW, before),
-            ("open", "before: lookup checkout", errno.ENOMEM, before),
-            ("open", "before: lookup .cache", errno.EMFILE, before),
-            ("close", "before: lookup checkout", errno.EBUSY, before),
-            ("open", "before: lookup fae-scenes", errno.ENXIO, before),
-            ("close", "before: lookup .cache", errno.ERANGE, before),
-            ("fstat", "before: lookup fae-scenes", errno.EPROTO, before),
-            ("close", "before: lookup fae-scenes", errno.EILSEQ, before),
-            ("link", "unnamed output", errno.EXDEV, create),
-            ("close", "linked output", errno.ENOLCK, editor.CLOSE_AFTER_LINK),
-            ("fstat", "after: held folder", errno.EFAULT, after),
-            ("open", "after: lookup checkout", errno.ENOMSG, after),
-            ("open", "after: lookup .cache", errno.EBADMSG, after),
-            ("close", "after: lookup checkout", errno.EMLINK, after),
-            ("open", "after: lookup fae-scenes", errno.ETXTBSY, after),
-            ("close", "after: lookup .cache", errno.EDEADLK, after),
-            ("fstat", "after: lookup fae-scenes", errno.ENODATA, after),
-            ("close", "after: lookup fae-scenes", errno.ECANCELED, after),
-            ("close", "held folder", errno.ENOSYS, None),
-        )
-        with self.scene_io() as calls:
-            editor.cmd_scene("trace", self.root)
-        self.assertEqual(tuple(calls), tuple(row[0] for row in cases))
-        self.assertEqual((self.folder / "trace.i3d").read_bytes(), editor.scene_skeleton("trace.i3d"))
-        link_call = calls.index("link") + 1
-        for ordinal, (operation, target, number, message) in enumerate(cases, 1):
-            for fail_cleanup in ((False, True) if 1 < ordinal < len(cases) else (False,)):
+    def assert_scene_io_cases(
+        self, cases: tuple, *, start_ordinal: int, link_call: int, total_calls: int,
+    ) -> None:
+        """Inject each case's error and any interior cleanup-close EIO; check the refusal and scene entries."""
+        # Bound: cases is a fixed tuple of traced scene I/O steps.
+        for ordinal, (operation, target, number, message) in enumerate(cases, start_ordinal):
+            cleanup_modes = (False, True) if 1 < ordinal < total_calls else (False,)
+            # Bound: at most two cleanup modes (False and True).
+            for fail_cleanup in cleanup_modes:
                 with self.subTest(operation=operation, target=target, fail_cleanup=fail_cleanup):
                     self.assert_scene_io_failure(ordinal, number, message, fail_cleanup, ordinal > link_call)
+
+    def test_scene_setup_io_failures_keep_the_first_error(self) -> None:
+        """Each scene_folder setup error keeps its first refusal, survives cleanup-close EIO and writes nothing."""
+        total = len(self.SCENE_SETUP_IO_CASES) + len(self.SCENE_WRITE_IO_CASES)
+        self.assert_scene_io_cases(
+            self.SCENE_SETUP_IO_CASES, start_ordinal=1, link_call=total + 1, total_calls=total,
+        )
+
+    def test_scene_io_failures_keep_the_first_error(self) -> None:
+        """Trace cmd_scene's editor.os calls and skeleton bytes, then check post-setup I/O and cleanup-close errors.
+
+        Pre-link failures publish nothing; post-link failures and a held-folder close error keep the linked scene.
+        """
+        self.require_unnamed_scene_output()
+        all_cases = (*self.SCENE_SETUP_IO_CASES, *self.SCENE_WRITE_IO_CASES)
+        with self.scene_io() as calls:
+            editor.cmd_scene("trace", self.root)
+        self.assertEqual(tuple(calls), tuple(row[0] for row in all_cases))
+        self.assertEqual((self.folder / "trace.i3d").read_bytes(), editor.scene_skeleton("trace.i3d"))
+        self.assert_scene_io_cases(
+            self.SCENE_WRITE_IO_CASES,
+            start_ordinal=len(self.SCENE_SETUP_IO_CASES) + 1,
+            link_call=calls.index("link") + 1,
+            total_calls=len(all_cases),
+        )
 
     def assert_scene_io_failure(self, ordinal, number, message, fail_cleanup, linked) -> None:
         """Inject the selected failure in a fresh checkout and check the result, cleanup and scene entries."""
@@ -3465,6 +3499,7 @@ class NewScene(Fixture):
 
     def test_successful_link_closes_output_once(self) -> None:
         """A successful link closes its output descriptor once and leaves the skeleton."""
+        self.require_unnamed_scene_output()
         with self.record_output_closes() as closed:
             rc, report = self.new_scene("fae-audit")
         self.assertEqual(rc, 0, report)
@@ -3473,6 +3508,7 @@ class NewScene(Fixture):
 
     def test_output_close_error_after_link_keeps_scene(self) -> None:
         """EIO closing the linked output is reported once and the skeleton stays in place."""
+        self.require_unnamed_scene_output()
         with self.record_output_closes(fail_close=True) as closed:
             rc, report = self.new_scene("fae-audit")
         self.assertEqual((rc, report.get("error")), (1, f"{editor.CLOSE_AFTER_LINK}: OSError (EIO)"))
@@ -3481,6 +3517,7 @@ class NewScene(Fixture):
 
     def test_read_only_folder_close_error_keeps_success(self) -> None:
         """An EIO closing cmd_scene's read-only folder descriptor leaves the successful result intact."""
+        self.require_unnamed_scene_output()
         folder_fd = editor.scene_folder(self.root)
         real_close = os.close
 
@@ -3674,6 +3711,8 @@ class NewScene(Fixture):
 
         The opened folder still holds the scene skeleton, including when renamed within the checkout.
         """
+        self.require_unnamed_scene_output()
+        # Bound: two rename destinations (outside and inside the checkout).
         for destination in (self.outside / "moved", self.folder.with_name("fae-scenes-renamed")):
             with self.subTest(destination=destination):
                 link, moved = self.move_during_link(moved=destination)
@@ -3685,6 +3724,7 @@ class NewScene(Fixture):
     def test_scene_folder_replaced_during_write_is_refused(self) -> None:
         """fae-scenes renamed out and a new empty folder made in its place right before the link is refused
         with MOVED_AFTER_LINK; the new folder stays empty and the moved folder holds only the scene."""
+        self.require_unnamed_scene_output()
         link, moved = self.move_during_link(after=self.folder.mkdir)
         self.assert_move_refused(link, self.MOVED_AFTER_LINK_MESSAGE)
         self.assertEqual(list(self.folder.iterdir()), [])
@@ -3692,6 +3732,7 @@ class NewScene(Fixture):
 
     def test_moved_folder_keeps_a_scene_it_did_not_write(self) -> None:
         """The lookup mismatch gives MOVED_AFTER_LINK and leaves the replacement scene untouched."""
+        self.require_unnamed_scene_output()
         link, moved = self.move_during_link()
         real_check = editor.folder_in_place
 
@@ -3731,9 +3772,11 @@ class NewScene(Fixture):
 
     def test_folder_lookup_emfile_refusals_report_when_the_link_happened(self) -> None:
         """EMFILE gives UNCHECKED_BEFORE with no scene, or UNCHECKED_AFTER with the linked skeleton in place."""
+        self.require_unnamed_scene_output()
         self.folder.mkdir(parents=True)
         identity = editor.scene_folder_identity(self.root)
         error = OSError(errno.EMFILE, "too many open files")
+        # Bound: two lookup-failure phases (before and after linking).
         for stem, results, expected in (
             ("before", (error,), editor.UNCHECKED_BEFORE),
             ("after", (identity, error), editor.UNCHECKED_AFTER),
@@ -3746,10 +3789,12 @@ class NewScene(Fixture):
 
     def test_write_new_folder_fstat_errors_report_when_the_link_happened(self) -> None:
         """EIO on the held folder descriptor leaves no scene before the link and keeps it afterwards."""
+        self.require_unnamed_scene_output()
         self.assert_write_new_fstat_errors(lookup=False)
 
     def test_write_new_lookup_fstat_errors_report_when_the_link_happened(self) -> None:
         """EIO on the lookup descriptor gives UNCHECKED_BEFORE without a scene and UNCHECKED_AFTER with one."""
+        self.require_unnamed_scene_output()
         self.assert_write_new_fstat_errors(lookup=True)
 
     def assert_write_new_fstat_errors(self, *, lookup: bool) -> None:
@@ -3803,35 +3848,49 @@ class NewScene(Fixture):
                         else:
                             self.assertIsNone(editor.scene_folder_identity(self.root))
 
-    def test_scene_folder_identity_missing_part_propagates_close_error(self) -> None:
-        """EIO closing the held descriptor after a missing SCENE_DIR part propagates and gives UNCHECKED_BEFORE."""
+    @staticmethod
+    def _fail_close_for(target_stat):
+        """Return an os.close stand-in that closes each descriptor and raises EIO when its fstat matches target_stat."""
         real_close = os.close
 
-        def fail_close_for(target_stat):
-            """Return an os.close stand-in that releases descriptors and raises EIO on target_stat."""
-            def close_fd(descriptor):
-                """Release descriptor and raise EIO when its fstat matches target_stat."""
-                matched = os.path.samestat(os.fstat(descriptor), target_stat)
-                real_close(descriptor)
-                if matched:
-                    raise OSError(errno.EIO, "injected lookup close error")
+        def close_fd(descriptor):
+            """Release descriptor and raise EIO when its fstat matches target_stat."""
+            matched = os.path.samestat(os.fstat(descriptor), target_stat)
+            real_close(descriptor)
+            if matched:
+                raise OSError(errno.EIO, "injected lookup close error")
 
-            return close_fd
+        return close_fd
 
-        with mock.patch.object(editor.os, "close", side_effect=fail_close_for(self.root.stat())), \
+    def _held_folder_moved_away(self) -> int:
+        """Open the scene folder, close it on cleanup, move it outside the checkout and return its descriptor."""
+        fd = editor.scene_folder(self.root)
+        self.addCleanup(os.close, fd)
+        os.rename(self.folder, self.outside / "moved")
+        return fd
+
+    def _cache_close_error(self) -> contextlib.AbstractContextManager:
+        """Patch editor.os.close to raise EIO after closing the checkout's .cache descriptor."""
+        return mock.patch.object(editor.os, "close", side_effect=self._fail_close_for((self.root / ".cache").stat()))
+
+    def test_scene_folder_identity_missing_part_propagates_close_error(self) -> None:
+        """EIO closing the held parent descriptor after a missing .cache or fae-scenes lookup part propagates."""
+        with mock.patch.object(editor.os, "close", side_effect=self._fail_close_for(self.root.stat())), \
                 self.assertRaises(OSError) as direct:
             editor.scene_folder_identity(self.root)
         self.assertEqual(direct.exception.errno, errno.EIO)
 
-        fd = editor.scene_folder(self.root)
-        self.addCleanup(os.close, fd)
-        os.rename(self.folder, self.outside / "moved")
-        with mock.patch.object(editor.os, "close", side_effect=fail_close_for((self.root / ".cache").stat())):
-            with self.assertRaises(OSError) as nested:
-                editor.scene_folder_identity(self.root)
-            self.assertEqual(nested.exception.errno, errno.EIO)
-            with self.assertRaises(editor.EditorError) as wrapped:
-                editor.write_new(fd, self.root, "fae-audit.i3d", b"new scene")
+        self._held_folder_moved_away()
+        with self._cache_close_error(), self.assertRaises(OSError) as nested:
+            editor.scene_folder_identity(self.root)
+        self.assertEqual(nested.exception.errno, errno.EIO)
+
+    def test_write_new_missing_part_close_error_gives_unchecked_before(self) -> None:
+        """EIO closing .cache after a missing fae-scenes lookup in write_new raises UNCHECKED_BEFORE, writing none."""
+        self.require_unnamed_scene_output()
+        fd = self._held_folder_moved_away()
+        with self._cache_close_error(), self.assertRaises(editor.EditorError) as wrapped:
+            editor.write_new(fd, self.root, "fae-audit.i3d", b"new scene")
         self.assertEqual(str(wrapped.exception), f"{editor.UNCHECKED_BEFORE}: OSError (EIO)")
         self.assertEqual(os.listdir(self.outside / "moved"), [])
 
@@ -3852,10 +3911,13 @@ class NewScene(Fixture):
         self.assertEqual(raised.exception.errno, errno.EBADF)
 
     def test_scene_folder_identity_creates_nothing(self) -> None:
-        """scene_folder_identity on a fresh checkout returns None and makes no folder; after a scene write it
-        returns the folder's (st_dev, st_ino), and a symlinked fae-scenes gives None."""
+        """scene_folder_identity on a fresh checkout returns None and makes no .cache folder."""
         self.assertIsNone(editor.scene_folder_identity(self.root))
         self.assertFalse((self.root / ".cache").exists())
+
+    def test_scene_folder_identity_after_scene_write(self) -> None:
+        """After scene --new writes a scene, scene_folder_identity returns (st_dev, st_ino); a symlink gives None."""
+        self.require_unnamed_scene_output()
         self.assertEqual(self.new_scene("fae-audit")[0], 0)
         info = self.folder.stat()
         self.assertEqual(editor.scene_folder_identity(self.root), (info.st_dev, info.st_ino))
@@ -3895,21 +3957,27 @@ class NewScene(Fixture):
         self.assertEqual(calls, [])
         self.assertFalse((self.root / ".cache").exists())
 
-    def test_name_length_boundaries(self) -> None:
-        """1 and 64 characters (with or without .i3d) are accepted, 65 refused; device-like longer names pass.
+    def test_overlong_scene_name_is_refused(self) -> None:
+        """A 65-character scene name is refused with exit status 1 and writes no scene file."""
+        stem = "d" * 65
+        self.assertEqual(self.new_scene(stem)[0], 1)
+        self.assertFalse((self.folder / f"{stem}.i3d").is_file())
 
-        Each accepted name writes its scene file and the refused name writes none."""
-        for name, rc_want in (("a", 0), ("b" * 64, 0), ("c" * 64 + ".i3d", 0), ("d" * 65, 1),
-                              ("COM10", 0), ("console", 0), ("nul_x", 0), ("9", 0)):
+    def test_name_length_boundaries(self) -> None:
+        """1- and 64-character names (with or without .i3d) and device-like longer names exit 0 and write scenes."""
+        self.require_unnamed_scene_output()
+        # Bound: seven accepted boundary and device-like scene names.
+        for name in ("a", "b" * 64, "c" * 64 + ".i3d", "COM10", "console", "nul_x", "9"):
             with self.subTest(name=name):
                 stem = name[:-4] if name.lower().endswith(".i3d") else name
-                self.assertEqual(self.new_scene(name)[0], rc_want)
-                self.assertEqual((self.folder / f"{stem}.i3d").is_file(), rc_want == 0)
+                self.assertEqual(self.new_scene(name)[0], 0)
+                self.assertTrue((self.folder / f"{stem}.i3d").is_file())
 
     def test_scene_file_mode(self) -> None:
         """The scene is created 0644 under the process umask."""
         if os.name != "posix":
             self.skipTest("POSIX file modes only")
+        self.require_unnamed_scene_output()
         umask = os.umask(0)
         os.umask(umask)
         self.assertEqual(self.new_scene("fae-audit")[0], 0)
@@ -3920,6 +3988,217 @@ class NewScene(Fixture):
         with self.assertRaises(SystemExit) as caught, contextlib.redirect_stderr(io.StringIO()):
             editor.parse_args(["scene"])
         self.assertEqual(caught.exception.code, 2)
+
+
+def _swap_member(items: set | frozenset, old, new):
+    """Return a copy of items with old replaced by new when old is present, or items unchanged otherwise."""
+    if old not in items:
+        return items
+    return type(items)((items - {old}) | {new})
+
+
+@contextlib.contextmanager
+def _simulate_missing_o_tmpfile():
+    """Remove os.O_TMPFILE for one simulation run (S1) and restore the original attribute state afterwards."""
+    had_tmpfile = hasattr(os, "O_TMPFILE")
+    real_tmpfile = getattr(os, "O_TMPFILE", None)
+    if had_tmpfile:
+        delattr(os, "O_TMPFILE")
+    try:
+        yield
+    finally:
+        if had_tmpfile:
+            setattr(os, "O_TMPFILE", real_tmpfile)
+        elif hasattr(os, "O_TMPFILE"):
+            delattr(os, "O_TMPFILE")
+
+
+@contextlib.contextmanager
+def _simulate_tmpfile_open_refused():
+    """Patch os.open and fd-support sets for one run (S2) so flags containing O_TMPFILE raise OSError(EOPNOTSUPP)."""
+    real_open = os.open
+    tmpfile_flag = getattr(os, "O_TMPFILE", 0)
+
+    def open_refusing_tmpfile(path, flags, mode=0o777, *, dir_fd=None):
+        """Raise OSError(EOPNOTSUPP) when all O_TMPFILE bits are set in flags; delegate all other opens."""
+        if tmpfile_flag and (flags & tmpfile_flag) == tmpfile_flag:
+            raise OSError(errno.EOPNOTSUPP, "simulated O_TMPFILE open EOPNOTSUPP")
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    supports_dir = _swap_member(os.supports_dir_fd, real_open, open_refusing_tmpfile)
+    scene_fd = _swap_member(editor.SCENE_FD_CALLS, real_open, open_refusing_tmpfile)
+    with mock.patch.object(os, "open", open_refusing_tmpfile), \
+            mock.patch.object(os, "supports_dir_fd", supports_dir), \
+            mock.patch.object(editor, "SCENE_FD_CALLS", scene_fd):
+        yield
+
+
+@contextlib.contextmanager
+def _simulate_proc_fd_link_refused():
+    """Patch os.link and fd-support sets for one run (S3) so /proc/self/fd sources raise OSError(EOPNOTSUPP)."""
+    real_link = os.link
+
+    def link_refusing_proc_fd(src, dst, *, src_dir_fd=None, dst_dir_fd=None, follow_symlinks=True):
+        """Raise OSError(EOPNOTSUPP) when src is /proc/self/fd or under it; delegate all other links."""
+        source = os.fsdecode(os.fspath(src))
+        if source == "/proc/self/fd" or source.startswith("/proc/self/fd/"):
+            raise OSError(errno.EOPNOTSUPP, "simulated /proc/self/fd link EOPNOTSUPP")
+        return real_link(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd, follow_symlinks=follow_symlinks)
+
+    supports_dir = _swap_member(os.supports_dir_fd, real_link, link_refusing_proc_fd)
+    supports_follow = _swap_member(os.supports_follow_symlinks, real_link, link_refusing_proc_fd)
+    scene_fd = _swap_member(editor.SCENE_FD_CALLS, real_link, link_refusing_proc_fd)
+    with mock.patch.object(os, "link", link_refusing_proc_fd), \
+            mock.patch.object(os, "supports_dir_fd", supports_dir), \
+            mock.patch.object(os, "supports_follow_symlinks", supports_follow), \
+            mock.patch.object(editor, "SCENE_FD_CALLS", scene_fd):
+        yield
+
+
+def _build_simulation_probe_cases() -> tuple[tuple[str, str, type[unittest.TestCase]], ...]:
+    """Build three synthetic TestCase classes that fail in S1, fail in S2, or error in S3 respectively."""
+    class FlagGapCase(unittest.TestCase):
+        """Synthetic case failing when os.O_TMPFILE is absent."""
+
+        def test_flag_gap(self) -> None:
+            """Fail when os has no O_TMPFILE attribute."""
+            self.assertTrue(hasattr(os, "O_TMPFILE"))
+
+    class OpenGapCase(unittest.TestCase):
+        """Synthetic case failing only when os.open refuses O_TMPFILE with EOPNOTSUPP."""
+
+        def test_open_gap(self) -> None:
+            """Skip without O_TMPFILE; fail when os.open with O_TMPFILE raises EOPNOTSUPP."""
+            if not hasattr(os, "O_TMPFILE"):
+                self.skipTest("no O_TMPFILE")
+            with tempfile.TemporaryDirectory() as tmp:
+                try:
+                    fd = os.open(os.path.join(tmp, "absent"), os.O_TMPFILE | os.O_WRONLY, 0o600)
+                except FileNotFoundError:
+                    return
+                except OSError as exc:
+                    if exc.errno == errno.EOPNOTSUPP:
+                        self.fail("O_TMPFILE open refused with EOPNOTSUPP")
+                    raise
+                os.close(fd)
+
+    class LinkGapCase(unittest.TestCase):
+        """Synthetic case raising an uncaught OSError only when /proc/self/fd linking is refused."""
+
+        def test_link_gap(self) -> None:
+            """Skip under S1 and S2; let os.link from /proc/self/fd raise OSError under S3."""
+            if not hasattr(os, "O_TMPFILE"):
+                self.skipTest("no O_TMPFILE")
+            with tempfile.TemporaryDirectory() as tmp:
+                absent = os.path.join(tmp, "absent")
+                try:
+                    fd = os.open(absent, os.O_TMPFILE | os.O_WRONLY, 0o600)
+                except FileNotFoundError:
+                    pass
+                except OSError as exc:
+                    if exc.errno == errno.EOPNOTSUPP:
+                        self.skipTest("O_TMPFILE open refused")
+                    raise
+                else:
+                    os.close(fd)
+                os.link("/proc/self/fd/0", absent)
+
+    return (
+        ("S1", "FAIL", FlagGapCase),
+        ("S2", "FAIL", OpenGapCase),
+        ("S3", "ERROR", LinkGapCase),
+    )
+
+
+class UnnamedSceneOutputGuard(unittest.TestCase):
+    """Behaviour guard for NewScene across simulated missing O_TMPFILE and /proc/self/fd link support.
+
+    Runs a loaded TestCase suite three times: S1 (os has no O_TMPFILE attribute), S2 (os.open with
+    O_TMPFILE in its flags raises OSError EOPNOTSUPP) and S3 (os.link from a /proc/self/fd path raises
+    OSError EOPNOTSUPP). A failure or an error in any run fails the guard and names each failing or
+    erroring test; synthetic cases verify S1/S2 failures and S3 errors are caught.
+    """
+
+    SIMULATIONS = (
+        ("S1 (no os.O_TMPFILE)", _simulate_missing_o_tmpfile),
+        ("S2 (O_TMPFILE open EOPNOTSUPP)", _simulate_tmpfile_open_refused),
+        ("S3 (/proc/self/fd link EOPNOTSUPP)", _simulate_proc_fd_link_refused),
+    )
+
+    def assert_simulations_clean(self, case_type: type[unittest.TestCase]) -> list[tuple[str, int, int]]:
+        """Load case_type with a fresh unittest loader for S1, S2 and S3; fail naming every failure or error.
+
+        A fresh loader, because a -k run sets its name filter on unittest.defaultTestLoader, which would load
+        none of case_type's tests."""
+        loader = unittest.TestLoader()
+        summaries = []
+        problems = []
+        # Bound: three missing-feature simulations in SIMULATIONS.
+        for label, simulate in self.SIMULATIONS:
+            suite = loader.loadTestsFromTestCase(case_type)
+            result = unittest.TestResult()
+            with simulate():
+                suite.run(result)
+            self.assertGreater(result.testsRun, 0, label)
+            summaries.append((label, result.testsRun, len(result.skipped)))
+            if result.failures or result.errors:
+                problems.append(
+                    f"{label}: ran={result.testsRun} failures={len(result.failures)} "
+                    f"errors={len(result.errors)} skipped={len(result.skipped)}"
+                )
+            # Bound: two outcome lists (failures and errors).
+            for kind, entries in (("FAIL", result.failures), ("ERROR", result.errors)):
+                # Bound: at most one entry per executed test or subTest failure/error in this run.
+                for failed_test, trace in entries:
+                    detail = (trace.strip().splitlines() or [""])[-1]
+                    problems.append(f"{label} {kind} {failed_test.id()}: {detail}")
+        if problems:
+            self.fail("\n".join(problems))
+        return summaries
+
+    def test_new_scene_passes_or_skips_without_unnamed_output(self) -> None:
+        """Run NewScene under S1 (os has no O_TMPFILE attribute), S2 (os.open with O_TMPFILE in its flags raises
+        OSError EOPNOTSUPP) and S3 (os.link from a /proc/self/fd path raises OSError EOPNOTSUPP); any failure or
+        error in any run fails this guard, and all patched attributes are restored afterwards."""
+        snapshot = (
+            hasattr(os, "O_TMPFILE"), getattr(os, "O_TMPFILE", None), os.open, os.link,
+            os.supports_dir_fd, os.supports_follow_symlinks, editor.SCENE_FD_CALLS,
+        )
+        self.assert_simulations_clean(NewScene)
+        restored = (
+            hasattr(os, "O_TMPFILE"), getattr(os, "O_TMPFILE", None), os.open, os.link,
+            os.supports_dir_fd, os.supports_follow_symlinks, editor.SCENE_FD_CALLS,
+        )
+        self.assertEqual(restored, snapshot)
+
+    def test_guard_ignores_the_default_loader_name_filter(self) -> None:
+        """A -k name filter set on unittest.defaultTestLoader still lets the guard load and run each case."""
+        class PassingCase(unittest.TestCase):
+            """Synthetic case that passes under every simulation."""
+
+            def test_passes(self) -> None:
+                """Pass whatever the simulation."""
+
+        default = unittest.defaultTestLoader
+        self.addCleanup(setattr, default, "testNamePatterns", default.testNamePatterns)
+        default.testNamePatterns = ["*no_such_test_name*"]
+        summaries = self.assert_simulations_clean(PassingCase)
+        self.assertEqual([ran for _, ran, _ in summaries], [1, 1, 1])
+
+    def test_guard_reports_failures_and_errors_from_each_simulation(self) -> None:
+        """Check assert_simulations_clean fails on an S1 failure, and when os.O_TMPFILE exists, S2 FAIL and S3 ERROR."""
+        cases = _build_simulation_probe_cases()
+        # Bound: three synthetic probe-gap cases (one per simulation).
+        for sim_prefix, expected_kind, case_type in cases:
+            if sim_prefix != "S1" and not hasattr(os, "O_TMPFILE"):
+                continue
+            with self.subTest(simulation=sim_prefix):
+                with self.assertRaises(AssertionError) as raised:
+                    self.assert_simulations_clean(case_type)
+                message = str(raised.exception)
+                self.assertIn(sim_prefix, message)
+                self.assertIn(expected_kind, message)
+                self.assertIn(case_type.__name__, message)
 
 
 class WrapperLua(unittest.TestCase):
