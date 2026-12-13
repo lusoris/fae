@@ -608,8 +608,10 @@ def tracked_python_paths(
             status = wait_child_status(process, deadline, OSError, clock=clock)
         except (OSError, subprocess.TimeoutExpired):
             if process.returncode is None:
-                process.kill()
-                process.wait(timeout=WORKER_REAP_SECONDS)
+                with contextlib.suppress(OSError):
+                    process.kill()
+                with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                    process.wait(timeout=WORKER_REAP_SECONDS)
             raise
         if status:
             raise subprocess.CalledProcessError(status, command)
@@ -626,16 +628,33 @@ def tracked_python_paths(
 
 
 def read_regular_file(path: pathlib.Path, max_bytes: int) -> bytes:
-    """Read a bounded prefix after checking the type of the opened descriptor."""
+    """Read up to max_bytes + 1 bytes from a regular file through a binary stream.
+
+    Refuse non-regular files with ValueError after fstat on the open descriptor.
+    Suppress OSError when closing the stream after a read error and when closing
+    the descriptor on any error after os.open, so a failing stream or descriptor
+    close never replaces the read, check, fdopen or stream-close error. Close both
+    normally on success.
+    """
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
     fd = os.open(path, flags)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ValueError("not a regular file")
-        with os.fdopen(fd, "rb", closefd=False) as handle:
-            return handle.read(max_bytes + 1)
-    finally:
-        os.close(fd)
+        handle = os.fdopen(fd, "rb", closefd=False)
+        try:
+            data = handle.read(max_bytes + 1)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                handle.close()
+            raise
+        handle.close()
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+        raise
+    os.close(fd)
+    return data
 
 
 class WorkerOutputBudgetExceeded(Exception):
@@ -777,24 +796,28 @@ def worker_io(failure: str) -> Iterator[None]:
 
 @contextmanager
 def child_output_file(owner: str) -> Iterator[BinaryIO]:
-    """Create temporary child output and record close failures on any pending exception."""
+    """Create and close temporary child output, adding a close failure to any pending error as a note.
+
+    Creation and standalone close failures from OSError carry the supervisor stage and original cause.
+    """
     with worker_io(f"{owner} could not create its output file"):
         output_file = tempfile.TemporaryFile()
-    failure = None
     try:
         yield output_file
-    except BaseException as exc:
-        failure = exc
-        raise
-    finally:
+    except BaseException as failure:
+        close_error = None
         try:
-            with worker_io(f"{owner} could not close its output file"):
-                output_file.close()
+            output_file.close()
         except BaseException as exc:
-            if failure is None:
-                raise
-            note = f"{exc}: {exc.__cause__}" if exc.__cause__ is not None else str(exc)
-            failure.add_note(note)
+            close_error = exc
+        if isinstance(close_error, OSError):
+            failure.add_note(f"{owner} could not close its output file: {close_error}")
+        elif close_error is not None:
+            cause = close_error.__cause__
+            failure.add_note(f"{close_error}: {cause}" if cause is not None else str(close_error))
+        raise
+    with worker_io(f"{owner} could not close its output file"):
+        output_file.close()
 
 
 def stop_scan_worker(process: subprocess.Popen[bytes]) -> None:
@@ -1430,6 +1453,30 @@ class BoundaryTests(unittest.TestCase):
                 self.assertRaisesRegex(AssertionError, re.escape(diagnostic) + r"\Z"),
             ):
                 assert_scan_clean(self, root, [path])
+
+    def test_read_regular_file_preserves_read_error_when_stream_close_fails(self) -> None:
+        """Keep the stream read error when closing the stream raises OSError, and close the descriptor once."""
+        read_error = OSError(errno.EIO, "planted stream read failure")
+        close_error = OSError(errno.EIO, "planted stream close failure")
+        stream = io.BytesIO(b"x = 1\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            sample = pathlib.Path(tmp) / "sample.py"
+            sample.write_bytes(b"x = 1\n")
+            with (
+                mock.patch.object(stream, "read", side_effect=read_error) as read_call,
+                mock.patch.object(stream, "close", side_effect=close_error) as close_stream,
+                mock.patch.object(os, "fdopen", return_value=stream) as fdopen_call,
+                mock.patch.object(os, "close", wraps=os.close) as close_fd,
+                self.assertRaises(OSError) as ctx,
+            ):
+                read_regular_file(sample, 16)
+        self.assertIs(ctx.exception, read_error)
+        self.assertIsNone(read_error.__context__)
+        read_call.assert_called_once_with(17)
+        close_stream.assert_called_once_with()
+        opened_fd = fdopen_call.call_args.args[0]
+        fdopen_call.assert_called_once_with(opened_fd, "rb", closefd=False)
+        close_fd.assert_called_once_with(opened_fd)
 
     def _assert_fifo_is_refused(self, base: pathlib.Path, name: str) -> None:
         """Check nonblocking flags before delegating the open to the operating system."""
