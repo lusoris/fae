@@ -59,6 +59,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import errno
 import itertools
 import os
 import pathlib
@@ -84,6 +85,8 @@ TEXT_SUFFIXES = (".yml", ".yaml", ".sh", ".py", ".toml")
 SUBCOMMANDS = frozenset({"git", "dir", "detect", "protect", "stdin"})
 REDACT_FLAG = "--redact"
 BINARY_WORD = "gitleaks"
+# Names the binary has as the first item of an argv literal, bare or as the last part of a path.
+BINARY_NAMES = frozenset({BINARY_WORD, BINARY_WORD + ".exe"})
 SELF_REL_PATH = "tests/test_gitleaks_redact.py"
 
 MAX_TRACKED_FILES = 10_000
@@ -140,10 +143,13 @@ def join_continuations(text: str) -> list[tuple[int, str]]:
     """Join physical lines ending with an odd number of backslashes before LF.
 
     CRLF normalizes to LF first. Each logical line removes the single continuation backslash and LF, and keeps the
-    1-based physical line number where it began. Raises ValueError above MAX_LINES physical lines.
+    1-based physical line number where it began. Raises ValueError above MAX_LINES physical lines; a final LF ends
+    the last line and does not count as a further line.
     """
     physical = text.replace("\r\n", "\n").split("\n")
-    if len(physical) > MAX_LINES:
+    # A final LF ends the last line; the empty item split leaves after it is not a physical line.
+    line_count = len(physical) - 1 if physical[-1] == "" else len(physical)
+    if line_count > MAX_LINES:
         raise ValueError(f"input exceeds {MAX_LINES} physical lines")
     total = len(physical)
     joined: list[tuple[int, str]] = []
@@ -198,14 +204,27 @@ def _is_str_constant(node: ast.AST) -> bool:
     return isinstance(node, ast.Constant) and isinstance(node.value, str)
 
 
+def is_binary_name(value: str) -> bool:
+    """Return whether text value names the gitleaks binary, bare or as the last part of a path."""
+    return value.replace("\\", "/").rsplit("/", 1)[-1] in BINARY_NAMES
+
+
 def _literal_missing_redact(node: ast.List | ast.Tuple, rel_path: str) -> str | None:
-    """Return an argv-rule finding when list or tuple node is an unredacted gitleaks scan literal, else None."""
+    """Return an argv-rule finding when list or tuple node is an unredacted gitleaks scan literal, else None.
+
+    The second item must be a scan subcommand. A first item that is a text constant must name the binary (see
+    is_binary_name), so a pair such as ("vcs", "git") is not an argv literal; a first item that is not a constant,
+    such as a variable holding the binary path, is checked.
+    """
     if len(node.elts) > MAX_LIST_ELEMENTS:
         raise ValueError(f"{rel_path}:{node.lineno}: sequence literal exceeds {MAX_LIST_ELEMENTS} elements")
     if len(node.elts) < 2 or not _is_str_constant(node.elts[1]):
         return None
     subcommand = node.elts[1].value
     if subcommand not in SUBCOMMANDS:
+        return None
+    first = node.elts[0]
+    if _is_str_constant(first) and not is_binary_name(first.value):
         return None
     # bound: at most MAX_LIST_ELEMENTS elements in node.elts
     has_redact = any(_is_str_constant(elt) and elt.value == REDACT_FLAG for elt in node.elts)
@@ -338,6 +357,19 @@ def _planted_cases() -> tuple[tuple[str, str, str, list[str]], ...]:
     )
 
 
+def _review_planted_cases() -> tuple[tuple[str, str, str, list[str]], ...]:
+    """Return the planted cases from the review of the first rule: an unrelated pair and a binary named by path."""
+    return (
+        ("argv_unrelated_tuple", "tests/sample.py", 'PAIR = ("vcs", "git")\n', []),
+        (
+            "argv_binary_path_without_redact",
+            "tests/sample.py",
+            f'ARGS = ("/usr/bin/{BINARY_WORD}", "git", "-v")\n',
+            ["tests/sample.py:1: gitleaks git argv literal missing '--redact'"],
+        ),
+    )
+
+
 class GitleaksRedactTests(unittest.TestCase):
     """Repository sweep plus planted positive, negative, and boundary tests for gitleaks --redact enforcement."""
 
@@ -351,8 +383,8 @@ class GitleaksRedactTests(unittest.TestCase):
         self.assertEqual(scan_tracked_text(SELF_REL_PATH, source), [])
 
     def test_planted_cases_match_exact_findings(self) -> None:
-        """Replay the eight brief-mandated planted cases through scan_tracked_text with exact finding text."""
-        for label, path, text, expected in _planted_cases():  # bound: eight planted cases
+        """Replay the ten planted cases through scan_tracked_text with exact finding text."""
+        for label, path, text, expected in _planted_cases() + _review_planted_cases():  # bound: ten planted cases
             with self.subTest(case=label):
                 self.assertEqual(scan_tracked_text(path, text), expected)
 
@@ -456,15 +488,38 @@ class GitleaksRedactTests(unittest.TestCase):
             with mock.patch.object(tree, "tracked_entries", return_value=[("100644", 1, workflow_rel)]):
                 with self.assertRaisesRegex(ValueError, r"unsupported Git stage 1"):
                     tracked_scan_paths(repo)
-            link = repo / "link.sh"
-            link.symlink_to(workflow_file)
-            with self.assertRaisesRegex(ValueError, r"link\.sh: cannot open regular file"):
-                read_regular_utf8(link, "link.sh")
+            with self.subTest(case="symlink"):
+                self.assert_symlink_refused(repo, workflow_file)
+
+    def assert_symlink_refused(self, repo: pathlib.Path, target: pathlib.Path) -> None:
+        """Assert read_regular_utf8 refuses a symlink to target; skip where the host denies symlinks (HISS-21)."""
+        link = repo / "link.sh"
+        try:
+            link.symlink_to(target)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f"this host denies creating symlinks: {exc}")
+        with self.assertRaisesRegex(ValueError, r"link\.sh: cannot open regular file"):
+            read_regular_utf8(link, "link.sh")
+
+    def test_symlink_check_skips_where_symlinks_are_denied(self) -> None:
+        """A host that refuses symlink creation skips the symlink check instead of failing the suite (HISS-21)."""
+        for denial in (OSError(errno.EPERM, "Operation not permitted"), NotImplementedError("no symlinks")):
+            with self.subTest(denial=type(denial).__name__), tempfile.TemporaryDirectory() as tmp:
+                repo = pathlib.Path(tmp)
+                with (
+                    mock.patch.object(pathlib.Path, "symlink_to", side_effect=denial),
+                    self.assertRaises(unittest.SkipTest),
+                ):
+                    self.assert_symlink_refused(repo, repo / "target.sh")
 
     def test_resource_caps_and_regular_file_guards(self) -> None:
         """Enforce every declared MAX_* cap and reject directories, oversize files, and non-UTF-8 bytes."""
-        with mock.patch(f"{__name__}.MAX_LINES", 2), self.assertRaisesRegex(ValueError, r"exceeds 2 physical lines"):
-            join_continuations("a\nb\n")
+        with mock.patch(f"{__name__}.MAX_LINES", 2):
+            self.assertEqual(join_continuations("a\nb\n")[:2], [(1, "a"), (2, "b")])
+            self.assertEqual(join_continuations("a\nb")[:2], [(1, "a"), (2, "b")])
+            for over in ("a\nb\nc\n", "a\nb\nc", "a\nb\n\n"):  # bound: three inputs one line over the cap
+                with self.subTest(over=over), self.assertRaisesRegex(ValueError, r"exceeds 2 physical lines"):
+                    join_continuations(over)
         with (
             mock.patch(f"{__name__}.MAX_SEGMENTS_PER_LINE", 2),
             self.assertRaisesRegex(ValueError, r"exceeds 2 command segments"),
