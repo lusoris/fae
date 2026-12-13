@@ -129,15 +129,18 @@ def shared_loader():
 def compose_source(text: str) -> object:
     """Compose within the node limit, then run source and strict construction.
 
-    Return the shared loader's YamlSource with the composed tree and decoded keys. The import sits inside the
-    function, as in shared_loader, because a module-level import would be circular; an import binding, not an
-    assigned name, is what tests/test_yaml_reader_rule.py counts as a call through the shared loader."""
+    Return the shared loader's YamlSource with the composed tree and decoded keys. An explicit tag outside the YAML
+    1.1 repository raises at its event (defer_unknown_tags=False), so a %TAG prefix is expanded for at most one
+    rejected node instead of being kept for every tagged node until strict construction. Errors of repository tags
+    such as !!merge, !!value or a !!str on a mapping stay deferred, so the first reported fault is unchanged. The import sits inside the function, as in
+    shared_loader, because a module-level import would be circular; an import binding, not an assigned name, is what
+    tests/test_yaml_reader_rule.py counts as a call through the shared loader."""
     try:
         import unique_yaml
     except ModuleNotFoundError:  # pragma: no cover
         from tests import unique_yaml  # type: ignore[no-redef]
     source = unique_yaml.YamlSource()
-    unique_yaml.load_unique_yaml(text, source=source, node_limit=MAX_NODE_VISITS)
+    unique_yaml.load_unique_yaml(text, source=source, node_limit=MAX_NODE_VISITS, defer_unknown_tags=False)
     unique_yaml.construct_strict_yaml(source)
     return source
 
@@ -1123,6 +1126,67 @@ class WorkflowPinTest(unittest.TestCase):
         with mock.patch.object(shared_loader()._UniqueKeyLoader, "construct_document", autospec=True) as construct:
             self._assert_yaml_error(at_limit + ",\n  x]\n", 3, "document exceeds 20000 nodes")
             construct.assert_not_called()
+
+    TAGGED = "%TAG !p! tag:example.com,2000:\n---\nname: push\nlist: [1, " + ", ".join(["!p!x 1"] * 50) + "]\n"
+
+    def test_pin_reader_stops_composing_at_the_first_unsupported_tag(self) -> None:
+        """Fault on the first %TAG-expanded scalar's line after composing only the four scalars before it.
+
+        The pin reader passes defer_unknown_tags=False, so the 49 later tagged scalars are never composed and their
+        expanded tag text is never kept (CodeRabbit 4900138998: deferred errors kept one expanded tag per node)."""
+        loader = shared_loader()
+        created: list[object] = []
+        real_source = loader.YamlSource
+
+        def record_source() -> object:
+            """Create the reader's YamlSource and keep it for inspection."""
+            created.append(real_source())
+            return created[-1]
+
+        with mock.patch.object(loader, "YamlSource", side_effect=record_source):
+            self._assert_yaml_error(self.TAGGED, 4, "unsupported YAML tag 'tag:example.com,2000:x'")
+        self.assertEqual(len(created), 1)
+        self.assertEqual(created[0].node_count, 4)
+        self.assertEqual(created[0].tags, {})
+
+    def test_deferred_tag_errors_stay_the_shared_loader_default(self) -> None:
+        """Without the keyword, compose the whole document and raise the same first tag error in strict construction."""
+        loader = shared_loader()
+        deferred = loader.YamlSource()
+        loader.load_unique_yaml(self.TAGGED, source=deferred)
+        self.assertEqual(deferred.node_count, 56)
+        with self.assertRaises(loader.YAMLError) as late:
+            loader.construct_strict_yaml(deferred)
+        with self.assertRaises(loader.YAMLError) as early:
+            loader.load_unique_yaml(self.TAGGED, source=loader.YamlSource(), defer_unknown_tags=False)
+        self.assertEqual(str(early.exception), str(late.exception))
+
+    REPOSITORY_CASES = (
+        "name: push\nlist: [!!str 1, !!int 2, !!str x]\n",
+        "list: [!!timestamp 2001-12-14, !!str 1, !!str 2]\n",
+        "? !!str {=: uses}\n: x\nlist: [!!str 1, !!str 2]\n",
+        "{!!value =: a, \"=\": b, c: !!merge d}\n",
+    )
+
+    def tag_outcome(self, text: str, **keyword: bool) -> tuple[str, int, int]:
+        """Load and strictly construct text; return the result or first error text, node count and kept tag count."""
+        loader = shared_loader()
+        source = loader.YamlSource()
+        try:
+            loader.load_unique_yaml(text, source=source, **keyword)
+            outcome = repr(loader.construct_strict_yaml(source))
+        except loader.YAMLError as exc:
+            outcome = str(exc)
+        return outcome, source.node_count, len(source.tags)
+
+    def test_fail_fast_mode_treats_repository_tags_as_the_default(self) -> None:
+        """Repository tags (supported, refused, or on the wrong node kind) give the default mode's outcome."""
+        self.assertIn("tag:yaml.org,2002:merge", shared_loader().REPOSITORY_TAGS)
+        self.assertNotIn("tag:example.com,2000:x", shared_loader().REPOSITORY_TAGS)
+        for text in self.REPOSITORY_CASES:
+            with self.subTest(text=text):
+                default = self.tag_outcome(text)
+                self.assertEqual(self.tag_outcome(text, defer_unknown_tags=False), default)
 
     def test_recursive_anchor_is_refused(self) -> None:
         """Refuse a self-referencing sequence before counting the pinned action beside it."""

@@ -84,6 +84,17 @@ YAMLError = yaml.YAMLError if yaml is not None else ValueError
 if yaml is not None:
     NODE_KINDS = {TAG_PREFIX + tag: yaml.ScalarNode for tag in ("str", "int", "float", "bool", "null")}
     NODE_KINDS.update({TAG_PREFIX + "seq": yaml.SequenceNode, TAG_PREFIX + "map": yaml.MappingNode})
+    # YAML 1.1 repository tags (yaml.org/type) that PyYAML's SafeLoader constructs or resolves. Each has short fixed
+    # text, so a deferred error for one keeps no %TAG-expanded string; fail-fast mode raises only for other tags.
+    REPOSITORY_TAGS = frozenset(
+        {tag for tag in _BaseSafeLoader.yaml_constructors if tag and tag.startswith(TAG_PREFIX)}
+        | {
+            tag
+            for resolvers in _BaseSafeLoader.yaml_implicit_resolvers.values()
+            for tag, _pattern in resolvers
+            if tag.startswith(TAG_PREFIX)
+        }
+    )
     EVENT_NODE_KINDS = {
         yaml.ScalarEvent: yaml.ScalarNode,
         yaml.SequenceStartEvent: yaml.SequenceNode,
@@ -193,11 +204,19 @@ def _check_tag_kind(tag: str, actual: type[yaml.Node], mark: yaml.Mark) -> None:
 class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
     """PyYAML `SafeLoader` with event and collection bounds and strict key and scalar checks."""
 
-    def __init__(self, stream: str, source: YamlSource | None = None, *, node_limit: int | None = None) -> None:
-        """Bound events by source length and accept an optional composition visit limit."""
+    def __init__(
+        self, stream: str, source: YamlSource | None = None, *, node_limit: int | None = None,
+        defer_unknown_tags: bool = True,
+    ) -> None:
+        """Bound events by source length and accept an optional composition visit limit.
+
+        defer_unknown_tags applies only with a source: True keeps the first explicit-tag error for
+        construct_strict_yaml and composes the rest of the document; False raises the error of a tag outside
+        REPOSITORY_TAGS at its event, while errors of repository tags stay deferred."""
         self._event_limit = 4 * len(stream) + 4
         self._event_count = 0
         self._node_limit = node_limit
+        self._defer_unknown_tags = defer_unknown_tags
         self._node_visits = 0
         self._depth = 0
         self._plain_scalars = set() if source is None else source.plain_scalars
@@ -236,7 +255,12 @@ class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
         return event
 
     def _check_explicit_tag(self, event: yaml.Event) -> None:
-        """Validate explicit tags and retain the first strict error during source inspection."""
+        """Validate explicit tags; during source inspection retain the first strict error unless it must raise now.
+
+        Without a source the error raises at this event. With defer_unknown_tags False, the error of a tag outside
+        REPOSITORY_TAGS also raises here, so composition stops before the next node and keeps no %TAG-expanded text
+        of later nodes. Other errors with a source wait for construct_strict_yaml as the first error, and the event's
+        tag is cleared."""
         tag = getattr(event, "tag", None)
         if tag is None:
             return
@@ -248,7 +272,7 @@ class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
             if source is not None or kind is not yaml.ScalarNode:
                 _check_tag_kind(tag, kind, event.start_mark)
         except YAMLError as error:
-            if source is None:
+            if source is None or (not self._defer_unknown_tags and tag not in REPOSITORY_TAGS):
                 raise
             if source.strict_tag_error is None:
                 source.strict_tag_error = error
@@ -413,12 +437,17 @@ if yaml is not None:
 
 
 def load_unique_yaml(
-    text: str, *, source: YamlSource | None = None, node_limit: int | None = None,
+    text: str, *, source: YamlSource | None = None, node_limit: int | None = None, defer_unknown_tags: bool = True,
 ) -> object:
-    """Decode one document with optional source metadata and an optional total node limit during composition."""
+    """Decode one document with optional source metadata and an optional total node limit during composition.
+
+    With a source, defer_unknown_tags True (the default) keeps the first explicit-tag error for
+    construct_strict_yaml and composes the whole document. False raises the error of a tag outside REPOSITORY_TAGS
+    at its event, before later nodes are composed, so %TAG-expanded text of later nodes is never retained; errors of
+    repository tags, whose text is short and fixed, stay deferred."""
     if yaml is None:
         raise AssertionError(MISSING_YAML)
-    loader = _UniqueKeyLoader(text, source, node_limit=node_limit)
+    loader = _UniqueKeyLoader(text, source, node_limit=node_limit, defer_unknown_tags=defer_unknown_tags)
     try:
         root = loader.get_single_node()
         if source is not None:
