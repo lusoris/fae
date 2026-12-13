@@ -2,9 +2,11 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Shared fixtures and assertion helpers for the research import test suites.
 
-Provides the malformed and missing ``--extra`` rule cases shared by
-``test_check_tree.py`` and ``test_content_scan.py``, plus the masked
-unrecognized-argument error check both CLI suites run.
+Provides ``EXTRA_LOAD_ERROR_CASES`` and the per-case ``extra_load_error_files``
+context manager for malformed and missing ``--extra`` rule files shared by
+``test_check_tree.py`` and ``test_content_scan.py``, plus
+``assert_masked_argument_error`` for the masked unrecognized-argument check both
+CLI suites run.
 """
 
 from __future__ import annotations
@@ -14,7 +16,7 @@ import pathlib
 import tempfile
 import unittest
 from collections.abc import Callable, Iterator
-from contextlib import redirect_stderr
+from contextlib import contextmanager, redirect_stderr
 from unittest import mock
 
 EXTRA_LOAD_ERROR_CASES: tuple[tuple[str, bytes | None], ...] = (
@@ -26,30 +28,29 @@ EXTRA_LOAD_ERROR_CASES: tuple[tuple[str, bytes | None], ...] = (
 )
 
 
-def extra_load_error_cases(
-    test_case: unittest.TestCase,
+@contextmanager
+def extra_load_error_files(
     scan_module: object,
+    raw: bytes | None,
 ) -> Iterator[tuple[pathlib.Path, pathlib.Path]]:
-    """Yield ``(root, rules)`` for each malformed or missing ``--extra`` rule case.
+    """Create a temporary ``--extra`` rule fixture, patch ``MAX_EXTRA_BYTES``, and yield ``(root, rules)``.
 
-    For each ``(case, raw)`` pair in ``EXTRA_LOAD_ERROR_CASES``, enters
-    ``test_case.subTest(case=case)``, creates a temporary directory ``root`` with a ``Zebedee/``
-    subdirectory (writing ``raw`` to ``Zebedee/rules.tsv`` on disk when ``raw`` is not ``None``),
-    patches ``scan_module.MAX_EXTRA_BYTES`` to ``40``, and yields ``(root, rules)``. Removes the
-    temporary directory from disk after each case finishes.
+    Creates a temporary directory ``root`` on disk with a ``Zebedee/`` subdirectory, writes ``raw``
+    to ``Zebedee/rules.tsv`` on disk when ``raw`` is not ``None`` (leaving ``Zebedee/rules.tsv``
+    absent when ``raw`` is ``None``), patches ``scan_module.MAX_EXTRA_BYTES`` to ``40`` (with
+    ``create=True``), and yields ``(root, rules)``. Restores ``scan_module.MAX_EXTRA_BYTES`` and
+    removes the temporary directory ``root`` and its contents from disk on exit.
     """
-    for case, raw in EXTRA_LOAD_ERROR_CASES:  # bound: 5 malformed or missing --extra cases
-        with (
-            test_case.subTest(case=case),
-            tempfile.TemporaryDirectory() as tmp,
-            mock.patch.object(scan_module, "MAX_EXTRA_BYTES", 40, create=True),
-        ):
-            root = pathlib.Path(tmp)
-            rules = root / "Zebedee" / "rules.tsv"
-            rules.parent.mkdir()
-            if raw is not None:
-                rules.write_bytes(raw)
-            yield root, rules
+    with (
+        tempfile.TemporaryDirectory() as tmp,
+        mock.patch.object(scan_module, "MAX_EXTRA_BYTES", 40, create=True),
+    ):
+        root = pathlib.Path(tmp)
+        rules = root / "Zebedee" / "rules.tsv"
+        rules.parent.mkdir()
+        if raw is not None:
+            rules.write_bytes(raw)
+        yield root, rules
 
 
 def assert_masked_argument_error(

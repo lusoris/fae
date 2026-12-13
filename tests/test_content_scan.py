@@ -31,7 +31,11 @@ from types import SimpleNamespace
 from unittest import mock
 
 from fs_caps import NO_SYMLINKS, SYMLINKS, snapshot_without_ctime
-from research_fixtures import assert_masked_argument_error, extra_load_error_cases
+from research_fixtures import (
+    EXTRA_LOAD_ERROR_CASES,
+    assert_masked_argument_error,
+    extra_load_error_files,
+)
 from scandir_probe import blocking_scandir, counting_scandir, hooked_scandir
 from tool_loader import load_tool
 
@@ -738,12 +742,13 @@ class NegativeTests(unittest.TestCase):
     @unittest.skipUnless(hasattr(signal, "setitimer"), "--extra needs POSIX setitimer")
     def test_extra_load_error_hides_its_path(self) -> None:
         """An ``--extra`` file that cannot load exits 2 naming ``--extra``, never its folder: no rule masks it yet."""
-        for root, rules in extra_load_error_cases(self, scan):  # bound: 5 load-error cases
-            (root / "tree").mkdir()
-            code, _, stderr = run_main(["--tree", str(root / "tree"), "--extra", str(rules)])
-            self.assertEqual(code, 2)
-            self.assertIn("--extra", stderr)
-            self.assertNotIn("Zebedee", stderr)
+        for case, raw in EXTRA_LOAD_ERROR_CASES:  # bound: 5 load-error cases
+            with self.subTest(case=case), extra_load_error_files(scan, raw) as (root, rules):
+                (root / "tree").mkdir()
+                code, _, stderr = run_main(["--tree", str(root / "tree"), "--extra", str(rules)])
+                self.assertEqual(code, 2)
+                self.assertIn("--extra", stderr)
+                self.assertNotIn("Zebedee", stderr)
 
     def test_slow_error_masking_is_withheld(self) -> None:
         """An error message whose masking passes the CPU deadline is withheld, not printed unmasked."""

@@ -34,7 +34,11 @@ from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
 from fs_caps import NO_SYMLINKS, SYMLINKS, snapshot_without_ctime
-from research_fixtures import assert_masked_argument_error, extra_load_error_cases
+from research_fixtures import (
+    EXTRA_LOAD_ERROR_CASES,
+    assert_masked_argument_error,
+    extra_load_error_files,
+)
 from scandir_probe import blocking_scandir, counting_scandir, hooked_scandir
 from tool_loader import load_tool
 
@@ -754,12 +758,13 @@ class PrefixAndMaskTests(unittest.TestCase):
     @unittest.skipUnless(hasattr(signal, "setitimer"), "--extra needs POSIX setitimer")
     def test_extra_load_error_hides_its_path(self) -> None:
         """An ``--extra`` file that cannot load exits 2 naming ``--extra``, never its folder: no rule masks it yet."""
-        for root, rules in extra_load_error_cases(self, check.content_scan):  # bound: 5 load-error cases
-            fixture = Fixture(root, FILES, FILES)
-            code, summary, _ = fixture.run("--extra", str(rules))
-            self.assertEqual((code, summary), (2, {}))
-            self.assertIn("--extra", fixture.stderr)
-            self.assertNotIn("Zebedee", fixture.stderr)
+        for case, raw in EXTRA_LOAD_ERROR_CASES:  # bound: 5 load-error cases
+            with self.subTest(case=case), extra_load_error_files(check.content_scan, raw) as (root, rules):
+                fixture = Fixture(root, FILES, FILES)
+                code, summary, _ = fixture.run("--extra", str(rules))
+                self.assertEqual((code, summary), (2, {}))
+                self.assertIn("--extra", fixture.stderr)
+                self.assertNotIn("Zebedee", fixture.stderr)
 
     def test_extra_without_a_timer_exits_two(self) -> None:
         """``--extra`` is refused where no interval timer can bound its rules."""
