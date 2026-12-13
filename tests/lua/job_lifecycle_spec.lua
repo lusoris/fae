@@ -62,8 +62,17 @@ case("new job is open, unclaimed, epoch zero", function()
     expectEqual(job.quantity, 18000, "quantity")
 end)
 
-case("new refuses a non-table", function()
+case("new refuses a non-table and nil", function()
     expectRefused("must be a table", Jobs.new("job-1"))
+    expectRefused("must be a table", Jobs.new(nil))
+end)
+
+case("new refuses each text field left out", function()
+    for _, name in ipairs({ "id", "source", "destination", "cargo" }) do -- bound: four fields
+        local fields = spec()
+        fields[name] = nil
+        expectRefused("job field " .. name, Jobs.new(fields))
+    end
 end)
 
 case("new refuses each missing or empty text field", function()
@@ -148,7 +157,18 @@ case("hand back returns an active job to the board and records why", function()
     local job, epoch = activeJob()
     expectEqual(Jobs.handBack(job, "player-1", epoch), true, "hand back")
     expectEqual(job.state, Jobs.OPEN, "state")
+    expectEqual(job.claimant, nil, "claimant")
     expectEqual(job.releaseReason, "handBack", "release reason")
+end)
+
+case("cancel works from active and hand back from claimed", function()
+    local active, activeEpoch = activeJob()
+    expectEqual(Jobs.cancel(active, "player-1", activeEpoch), true, "cancel active")
+    expectEqual(active.releaseReason, "cancel", "cancel reason")
+    local claimed, claimedEpoch = claimedJob()
+    expectEqual(Jobs.handBack(claimed, "player-1", claimedEpoch), true, "hand back claimed")
+    expectEqual(claimed.claimant, nil, "claimant")
+    expectEqual(claimed.releaseReason, "handBack", "hand back reason")
 end)
 
 case("cancel and hand back are refused on open and finished jobs", function()
@@ -227,8 +247,8 @@ case("no function raises when handed something that is not a job", function()
 end)
 
 case("a claim at MAX_EPOCH is refused and changes nothing", function()
-    local job = assert(Jobs.fromRecord(Jobs.toRecord(newJob())))
-    job.claimEpoch = Jobs.MAX_EPOCH
+    local job = newJob()
+    job.claimEpoch, job.releaseReason = Jobs.MAX_EPOCH, "cancel"
     expectRefused("used up", Jobs.claim(job, "player-1"))
     expectEqual(job.state, Jobs.OPEN, "state")
     expectEqual(job.claimant, nil, "claimant")
@@ -237,7 +257,7 @@ end)
 
 case("the last epoch below the bound can still be claimed and differs from the one before", function()
     local job = newJob()
-    job.claimEpoch = Jobs.MAX_EPOCH - 1
+    job.claimEpoch, job.releaseReason = Jobs.MAX_EPOCH - 1, "handBack"
     local epoch = assert(Jobs.claim(job, "player-1"))
     expectEqual(epoch, Jobs.MAX_EPOCH, "epoch")
     expectEqual(epoch ~= Jobs.MAX_EPOCH - 1, true, "new epoch")
@@ -274,18 +294,24 @@ end)
 
 case("fromRecord refuses records that break the lifecycle", function()
     local base = Jobs.toRecord(claimedJob())
+    local NONE = {} -- removes the field: a nil in a table constructor sets nothing
     local function broken(changes)
         local record = {}
         for key, value in pairs(base) do -- bound: record fields
             record[key] = value
         end
         for key, value in pairs(changes) do -- bound: change keys
-            record[key] = value
+            if value == NONE then
+                record[key] = nil
+            else
+                record[key] = value
+            end
         end
         return Jobs.fromRecord(record)
     end
     expectRefused("is unknown", broken({ state = "paused" }))
     expectRefused("claimant must be set", broken({ claimant = false }))
+    expectRefused("claimant must be set", broken({ claimant = NONE }))
     expectRefused("claim epoch above zero", broken({ claimEpoch = 0 }))
     expectRefused("whole number", broken({ claimEpoch = -1 }))
     expectRefused("whole number", broken({ claimEpoch = 1.5 }))
@@ -293,10 +319,16 @@ case("fromRecord refuses records that break the lifecycle", function()
     expectRefused("releaseReason", broken({ releaseReason = "cancel" }))
     expectRefused("claimant must be set", broken({ state = Jobs.OPEN }))
     expectRefused("claimant must be set", broken({ state = Jobs.FINISHED, claimant = false }))
-    expectRefused("releaseReason", broken({ state = Jobs.OPEN, claimant = false, releaseReason = "timeout" }))
+    expectRefused("releaseReason", broken({ state = Jobs.OPEN, claimant = NONE, releaseReason = "timeout" }))
+    for _, bad in ipairs({ false, "", 1 }) do -- bound: three values
+        expectRefused("claimant must be set", broken({ state = Jobs.OPEN, claimant = bad, releaseReason = "cancel" }))
+    end
+    local unclaimedRelease = { state = Jobs.OPEN, claimant = NONE, claimEpoch = 0, releaseReason = "cancel" }
+    expectRefused("claimed before", broken(unclaimedRelease))
+    expectRefused("claimed before", broken({ state = Jobs.OPEN, claimant = NONE, claimEpoch = 3 }))
     expectRefused("quantity", broken({ quantity = 0 }))
     expectRefused("must not exceed", broken({ claimEpoch = 9007199254740992 }))
-    expectRefused("must not exceed", broken({ state = Jobs.OPEN, claimant = false, claimEpoch = 2 ^ 60 }))
+    expectRefused("must not exceed", broken({ state = Jobs.OPEN, claimant = NONE, claimEpoch = 2 ^ 60 }))
 end)
 
 case("fromRecord accepts an open job released by cancel", function()
@@ -305,6 +337,28 @@ case("fromRecord accepts an open job released by cancel", function()
     local loaded = assert(Jobs.fromRecord(Jobs.toRecord(job)))
     expectEqual(loaded.releaseReason, "cancel", "release reason")
     expectEqual(loaded.claimEpoch, 1, "epoch")
+end)
+
+case("fromRecord accepts an open job released by hand back", function()
+    local job, epoch = activeJob()
+    assert(Jobs.handBack(job, "player-1", epoch))
+    local loaded = assert(Jobs.fromRecord(Jobs.toRecord(job)))
+    expectEqual(loaded.releaseReason, "handBack", "release reason")
+    expectEqual(loaded.claimant, nil, "claimant")
+end)
+
+case("toRecord returns a copy", function()
+    local job = newJob()
+    local record = assert(Jobs.toRecord(job))
+    record.cargo = "BARLEY"
+    expectEqual(job.cargo, "WHEAT", "job cargo")
+end)
+
+case("a table with a job's id, state and epoch but not its other fields is refused, not moved", function()
+    local fake = { id = "j", state = Jobs.CLAIMED, claimEpoch = 0 }
+    expectRefused("job must be a valid job", Jobs.start(fake, nil, 0))
+    expectEqual(fake.state, Jobs.CLAIMED, "state")
+    expectRefused("job must be a valid job", Jobs.toRecord({ id = "j", state = Jobs.OPEN, claimEpoch = 0 }))
 end)
 
 case("loading defines the global the game's source() relies on", function()
