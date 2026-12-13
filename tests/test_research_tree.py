@@ -80,7 +80,7 @@ class BoundaryTests(unittest.TestCase):
 
     def setUp(self) -> None:
         """Read the receipt rows below the prefix."""
-        self.members = check.read_members(RECEIPT, PREFIX)
+        self.members, _pin = check.read_members(RECEIPT, PREFIX)
 
     def test_excused_manifest_is_a_receipt_row(self) -> None:
         """The HISS-12 excused file has a size and sha256 row."""
