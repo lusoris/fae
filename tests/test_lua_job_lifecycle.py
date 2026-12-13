@@ -4,21 +4,14 @@
 
 from __future__ import annotations
 
-import pathlib
-import shutil
-import subprocess
-import tempfile
 import unittest
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
-MODULE = ROOT / "lua" / "fae" / "JobLifecycle.lua"
-SPEC = ROOT / "tests" / "lua" / "job_lifecycle_spec.lua"
-RUN_SECONDS = 60
-# Lua 5.1 and LuaJIT are the dialects the module targets; LuaJIT is optional on a developer host.
-RUNTIMES = ("lua5.1", "luajit")
+import lua_spec
+
+MODULE = lua_spec.ROOT / "lua" / "fae" / "JobLifecycle.lua"
 
 # Each mutant plants one defect the spec must catch: (name, original text, replacement).
-MUTANTS = (
+LIFECYCLE_MUTANTS = (
     ("stale epoch accepted", "    if epoch ~= job.claimEpoch then", "    if false then"),
     ("second claim allowed", "claim = { from = { open = true }",
      "claim = { from = { open = true, claimed = true }"),
@@ -42,56 +35,13 @@ MUTANTS = (
 )
 
 
-def run_spec(runtime: str, module: pathlib.Path) -> subprocess.CompletedProcess[str]:
-    """Run the spec against one copy of the module and return the finished process."""
-    return subprocess.run(
-        [runtime, str(SPEC), str(module)], capture_output=True, text=True, timeout=RUN_SECONDS, check=False
-    )
+class JobLifecycleSpecTest(lua_spec.LuaSpecCase):
+    """The lifecycle spec passes on the module and fails on every planted defect."""
 
-
-def first_runtime() -> str | None:
-    """Return the first installed Lua 5.1 runtime, or None."""
-    return next((name for name in RUNTIMES if shutil.which(name)), None)
-
-
-class JobLifecycleSpecTest(unittest.TestCase):
-    """The spec passes on the module and fails on every planted defect."""
-
-    def test_spec_passes_on_each_installed_runtime(self) -> None:
-        """Every installed runtime reports ok with the full case count."""
-        installed = [name for name in RUNTIMES if shutil.which(name)]
-        if not installed:
-            self.skipTest("no Lua 5.1 runtime (lua5.1 or luajit) is installed")
-        for runtime in installed:
-            with self.subTest(runtime=runtime):
-                result = run_spec(runtime, MODULE)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertRegex(result.stdout, r"(?m)^ok [1-9][0-9]*\n\Z")
-
-    def test_spec_fails_on_each_planted_defect(self) -> None:
-        """Each mutant makes the spec exit 1 with a FAIL line."""
-        runtime = first_runtime()
-        if runtime is None:
-            self.skipTest("no Lua 5.1 runtime (lua5.1 or luajit) is installed")
-        source = MODULE.read_text(encoding="utf-8")
-        with tempfile.TemporaryDirectory() as folder:
-            for name, original, replacement in MUTANTS:
-                with self.subTest(mutant=name):
-                    self.assertEqual(source.count(original), 1, f"mutant anchor drifted: {name}")
-                    mutant = pathlib.Path(folder) / "JobLifecycle.lua"
-                    mutant.write_text(source.replace(original, replacement), encoding="utf-8")
-                    result = run_spec(runtime, mutant)
-                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                    self.assertIn("FAIL ", result.stdout)
-
-    def test_missing_module_is_an_error_not_a_pass(self) -> None:
-        """A wrong module path fails the run instead of reporting ok."""
-        runtime = first_runtime()
-        if runtime is None:
-            self.skipTest("no Lua 5.1 runtime (lua5.1 or luajit) is installed")
-        result = run_spec(runtime, ROOT / "lua" / "fae" / "Missing.lua")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertNotIn("ok ", result.stdout)
+    SPEC = lua_spec.ROOT / "tests" / "lua" / "job_lifecycle_spec.lua"
+    MODULES = (MODULE,)
+    MUTATED = MODULE
+    MUTANTS = LIFECYCLE_MUTANTS
 
 
 if __name__ == "__main__":

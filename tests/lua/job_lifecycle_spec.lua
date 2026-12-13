@@ -3,31 +3,12 @@
 
 --- Specification of lua/fae/JobLifecycle.lua, run outside the game.
 -- usage: lua5.1 job_lifecycle_spec.lua <path to JobLifecycle.lua>
--- Prints one line per failed case and a final "ok <n>" or "failed <k> of <n>"; exits 1 on any failure.
+-- Uses tests/lua/spec_harness.lua beside it: one FAIL line per failed case, then "ok <n>" or
+-- "failed <k> of <n>"; exit 1 on any failure.
 
-local modulePath = arg[1]
-local Jobs = dofile(modulePath)
-
-local cases = {}
-local function case(name, body)
-    cases[#cases + 1] = { name = name, body = body }
-end
-
-local function expectEqual(actual, expected, what)
-    if actual ~= expected then
-        error(what .. ": expected " .. tostring(expected) .. ", got " .. tostring(actual), 2)
-    end
-end
-
---- Expect a refusal: nil result plus a reason containing the given text.
-local function expectRefused(fragment, result, reason)
-    if result ~= nil then
-        error("expected a refusal, got " .. tostring(result), 2)
-    end
-    if type(reason) ~= "string" or not string.find(reason, fragment, 1, true) then
-        error("refusal reason " .. tostring(reason) .. " lacks " .. fragment, 2)
-    end
-end
+local Spec = dofile((string.match(arg[0], "^(.*)[/\\]") or ".") .. "/spec_harness.lua")
+local case, expectEqual, expectRefused = Spec.case, Spec.expectEqual, Spec.expectRefused
+local Jobs = dofile(arg[1])
 
 local function spec(overrides)
     local fields = { id = "job-1", source = "silo-north", destination = "mill-east", cargo = "WHEAT", quantity = 18000 }
@@ -311,16 +292,4 @@ case("loading defines the global the game's source() relies on", function()
     expectEqual(FaeJobLifecycle, Jobs, "global")
 end)
 
-local failed = 0
-for _, entry in ipairs(cases) do -- bound: number of cases
-    local ok, message = pcall(entry.body)
-    if not ok then
-        failed = failed + 1
-        print("FAIL " .. entry.name .. ": " .. tostring(message))
-    end
-end
-if failed > 0 then
-    print("failed " .. failed .. " of " .. #cases)
-    os.exit(1)
-end
-print("ok " .. #cases)
+Spec.run()
