@@ -63,6 +63,7 @@ FIXTURE_BIN = pathlib.Path(tempfile.gettempdir(), "fae-fixture-bin").absolute()
 UMU = str(FIXTURE_BIN / "umu-run")
 ENV = str(FIXTURE_BIN / "env")
 WHICH = {"umu-run": UMU, "env": ENV}
+NAME_RULE = "the scene name must be 1 to 64 ASCII letters, digits, _ or -, starting with a letter or digit"
 BIG = 9 * 1024 * 1024
 WINE_PATHS = unittest.skipUnless(
     os.name == "posix", "Wine Z: paths map a POSIX host path; a native Windows path keeps its own drive letter")
@@ -2984,7 +2985,7 @@ class NewScene(Fixture):
         self.assertEqual((self.folder / "fae-audit.i3d").read_bytes(), b"keep\n")
 
     def test_write_new_link_refusals(self) -> None:
-        """Check both link refusal messages and causes, the occupied entry's bytes and that no scene is created."""
+        """Refuse an occupied name with its message and EEXIST cause, keep the entry's bytes and create no scene."""
         self.require_unnamed_scene_output()
         fd = editor.scene_folder(self.root)
         self.addCleanup(os.close, fd)
@@ -2995,16 +2996,20 @@ class NewScene(Fixture):
         self.assertEqual(str(raised.exception),
                          "the scene fae-audit.i3d already exists; scene --new never replaces a file")
         self.assertEqual(raised.exception.__cause__.errno, errno.EEXIST)
-
-        with mock.patch.object(editor.os, "link", side_effect=OSError(errno.EXDEV, "injected link error")), \
-                self.assertRaises(editor.EditorError) as raised:
-            editor.write_new(fd, self.root, "other.i3d", b"new scene")
-        self.assertEqual(str(raised.exception), "cannot create the scene other.i3d: OSError (EXDEV)")
-        self.assertIsInstance(raised.exception.__cause__, OSError)
-        self.assertEqual(raised.exception.__cause__.errno, errno.EXDEV)
-        self.assertFalse((self.folder / "other.i3d").exists())
         self.assertEqual(occupied.read_bytes(), b"keep\n")
         self.assertEqual(list(self.folder.iterdir()), [occupied])
+
+    def test_link_scene_output_reports_other_link_errors(self) -> None:
+        """A link refusal other than EEXIST names the scene and the error kind and keeps the OSError as its cause.
+
+        os.link is mocked, so this runs without O_TMPFILE or a /proc/self/fd link on the host."""
+        refusal = OSError(errno.EXDEV, "injected link error")
+        with mock.patch.object(editor.os, "link", side_effect=refusal) as link, \
+                self.assertRaises(editor.EditorError) as raised:
+            editor._link_scene_output(7, 9, "other.i3d")
+        link.assert_called_once_with("/proc/self/fd/9", "other.i3d", dst_dir_fd=7, follow_symlinks=True)
+        self.assertEqual(str(raised.exception), "cannot create the scene other.i3d: OSError (EXDEV)")
+        self.assertIs(raised.exception.__cause__, refusal)
 
     def test_every_command_has_an_error_prefix(self) -> None:
         """Each subcommand parse_args adds has an EDITOR_COMMAND_PREFIX entry, so an OS-caused refusal names it."""
@@ -3958,10 +3963,13 @@ class NewScene(Fixture):
         self.assertFalse((self.root / ".cache").exists())
 
     def test_overlong_scene_name_is_refused(self) -> None:
-        """A 65-character scene name is refused with exit status 1 and writes no scene file."""
-        stem = "d" * 65
-        self.assertEqual(self.new_scene(stem)[0], 1)
-        self.assertFalse((self.folder / f"{stem}.i3d").is_file())
+        """A 65-character scene name is refused by the name check before any folder exists: exit 1, its message.
+
+        Runs without O_TMPFILE: a name check that let 65 characters through would reach the folder step and
+        fail on its message or on the .cache folder it creates."""
+        rc, report = self.new_scene("d" * 65)
+        self.assertEqual((rc, report.get("error")), (1, NAME_RULE))
+        self.assertFalse((self.root / ".cache").exists())
 
     def test_name_length_boundaries(self) -> None:
         """1- and 64-character names (with or without .i3d) and device-like longer names exit 0 and write scenes."""
@@ -4033,6 +4041,9 @@ def _simulate_tmpfile_open_refused():
         yield
 
 
+SIMULATED_LINK_ERROR = "simulated /proc/self/fd link EOPNOTSUPP"
+
+
 @contextlib.contextmanager
 def _simulate_proc_fd_link_refused():
     """Patch os.link and fd-support sets for one run (S3) so /proc/self/fd sources raise OSError(EOPNOTSUPP)."""
@@ -4042,7 +4053,7 @@ def _simulate_proc_fd_link_refused():
         """Raise OSError(EOPNOTSUPP) when src is /proc/self/fd or under it; delegate all other links."""
         source = os.fsdecode(os.fspath(src))
         if source == "/proc/self/fd" or source.startswith("/proc/self/fd/"):
-            raise OSError(errno.EOPNOTSUPP, "simulated /proc/self/fd link EOPNOTSUPP")
+            raise OSError(errno.EOPNOTSUPP, SIMULATED_LINK_ERROR)
         return real_link(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd, follow_symlinks=follow_symlinks)
 
     supports_dir = _swap_member(os.supports_dir_fd, real_link, link_refusing_proc_fd)
@@ -4186,7 +4197,10 @@ class UnnamedSceneOutputGuard(unittest.TestCase):
         self.assertEqual([ran for _, ran, _ in summaries], [1, 1, 1])
 
     def test_guard_reports_failures_and_errors_from_each_simulation(self) -> None:
-        """Check assert_simulations_clean fails on an S1 failure, and when os.O_TMPFILE exists, S2 FAIL and S3 ERROR."""
+        """Check assert_simulations_clean fails on an S1 failure, and when os.O_TMPFILE exists, S2 FAIL and S3 ERROR.
+
+        Each case must give exactly one entry naming its run, kind and class; the S3 entry must carry the injected
+        link error, so a real filesystem error from an unpatched os.link cannot pass for it."""
         cases = _build_simulation_probe_cases()
         # Bound: three synthetic probe-gap cases (one per simulation).
         for sim_prefix, expected_kind, case_type in cases:
@@ -4196,9 +4210,12 @@ class UnnamedSceneOutputGuard(unittest.TestCase):
                 with self.assertRaises(AssertionError) as raised:
                     self.assert_simulations_clean(case_type)
                 message = str(raised.exception)
-                self.assertIn(sim_prefix, message)
-                self.assertIn(expected_kind, message)
-                self.assertIn(case_type.__name__, message)
+                # Bound: one line per problem the guard reported for this case.
+                entries = [line for line in message.splitlines()
+                           if line.startswith(sim_prefix) and f" {expected_kind} " in line and case_type.__name__ in line]
+                self.assertEqual(len(entries), 1, message)
+                if sim_prefix == "S3":
+                    self.assertIn(SIMULATED_LINK_ERROR, entries[0])
 
 
 class WrapperLua(unittest.TestCase):
