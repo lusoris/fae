@@ -1,0 +1,160 @@
+-- SPDX-FileCopyrightText: 2026 Lusoris
+-- SPDX-License-Identifier: EUPL-1.2
+
+--- Specification of lua/fae/Units.lua, run outside the game.
+-- usage: lua5.1 units_spec.lua <path to Units.lua>
+-- Output and exit status come from tests/lua/spec_harness.lua. The frames below are spec fixtures, not claims about
+-- the game: its axes and scale stay unknown until a P01 probe.
+
+local Spec = dofile((string.match(arg[0], "^(.*)[/\\]") or ".") .. "/spec_harness.lua")
+local case, expectEqual, expectRefused = Spec.case, Spec.expectEqual, Spec.expectRefused
+local Units = dofile(arg[1])
+
+--- A spec fixture frame: east = +x, north = -z, one game unit = 1 metre.
+local function fixtureFrame(overrides)
+    local facts = { east = "x", north = "-z", metresPerUnit = 1, source = "spec fixture" }
+    for key, value in pairs(overrides or {}) do -- bound: override keys
+        facts[key] = value
+    end
+    return assert(Units.frame(facts))
+end
+
+--- Expect each row { value, from, to, expected } to convert to exactly the expected value.
+local function expectConversions(rows)
+    for _, row in ipairs(rows) do -- bound: rows given
+        expectEqual(Units.convert(row[1], row[2], row[3]), row[4], row[2] .. " to " .. row[3])
+    end
+end
+
+case("each unit converts to its SI unit exactly", function()
+    expectConversions({ { 1, "km", "m", 1000 }, { 1500, "ms", "s", 1.5 }, { 2, "min", "s", 120 },
+        { 1, "h", "s", 3600 }, { 36, "km/h", "m/s", 10 }, { 2.5, "t", "kg", 2500 } })
+end)
+
+case("each SI unit converts back to the other unit exactly", function()
+    expectConversions({ { 1000, "m", "km", 1 }, { 1.5, "s", "ms", 1500 }, { 120, "s", "min", 2 },
+        { 7200, "s", "h", 2 }, { 10, "m/s", "km/h", 36 }, { 2500, "kg", "t", 2.5 } })
+end)
+
+case("a unit converted to itself keeps the value, including zero and negative values", function()
+    expectEqual(Units.convert(0, "m", "m"), 0, "zero")
+    expectEqual(Units.convert(-12.5, "km/h", "km/h"), -12.5, "negative")
+    expectEqual(Units.convert(-3, "km", "m"), -3000, "negative length")
+end)
+
+case("dimension names each unit's dimension", function()
+    expectEqual(Units.dimension("km"), "length", "km")
+    expectEqual(Units.dimension("ms"), "duration", "ms")
+    expectEqual(Units.dimension("km/h"), "speed", "km/h")
+    expectEqual(Units.dimension("t"), "mass", "t")
+    expectRefused("unit ft is unknown", Units.dimension("ft"))
+end)
+
+case("convert refuses units of two dimensions and names both", function()
+    expectRefused("cannot convert m (length) to s (duration)", Units.convert(1, "m", "s"))
+    expectRefused("cannot convert km/h (speed) to km (length)", Units.convert(1, "km/h", "km"))
+    expectRefused("cannot convert t (mass) to min (duration)", Units.convert(1, "t", "min"))
+end)
+
+case("convert refuses an unknown or missing unit by name", function()
+    expectRefused("unit mph is unknown", Units.convert(1, "mph", "m/s"))
+    expectRefused("unit nil is unknown", Units.convert(1, "m", nil))
+    expectRefused("unit M is unknown", Units.convert(1, "M", "m"))
+end)
+
+case("convert refuses NaN, infinite, missing and text values", function()
+    for _, bad in ipairs({ 0 / 0, math.huge, -math.huge, "1" }) do -- bound: four values
+        expectRefused("value must be a finite number", Units.convert(bad, "m", "km"))
+    end
+    expectRefused("value must be a finite number", Units.convert(nil, "m", "km"))
+end)
+
+case("toMap maps game x/z to east and north through the frame", function()
+    local map = assert(Units.toMap(fixtureFrame(), { x = 120, z = -40 }))
+    expectEqual(map.east, 120, "east")
+    expectEqual(map.north, 40, "north")
+end)
+
+case("toMap applies the frame's scale and axis choice", function()
+    local frame = fixtureFrame({ east = "-z", north = "x", metresPerUnit = 2 })
+    local map = assert(Units.toMap(frame, { x = 5, z = 7 }))
+    expectEqual(map.east, -14, "east")
+    expectEqual(map.north, 10, "north")
+end)
+
+case("toGame inverts toMap", function()
+    for _, facts in ipairs({ {}, { east = "-z", north = "x", metresPerUnit = 2 },
+        { east = "z", north = "-x", metresPerUnit = 0.5 } }) do -- bound: three frames
+        local frame = fixtureFrame(facts)
+        local game = assert(Units.toGame(frame, assert(Units.toMap(frame, { x = 12, z = -30 }))))
+        expectEqual(game.x, 12, "x")
+        expectEqual(game.z, -30, "z")
+    end
+end)
+
+case("without a probe frame every position conversion is refused", function()
+    expectRefused("game frame unknown", Units.toMap(nil, { x = 1, z = 2 }))
+    expectRefused("game frame unknown", Units.toGame(nil, { east = 1, north = 2 }))
+    expectRefused("game frame unknown", Units.toMap({ east = "x", north = "z", metresPerUnit = 1 }, { x = 1, z = 2 }))
+end)
+
+case("a missing coordinate is refused, never read as zero", function()
+    local frame = fixtureFrame()
+    expectRefused("finite x and z", Units.toMap(frame, { x = 1 }))
+    expectRefused("finite x and z", Units.toMap(frame, { z = 1 }))
+    expectRefused("finite x and z", Units.toMap(frame, { x = 0 / 0, z = 1 }))
+    expectRefused("finite east and north", Units.toGame(frame, { east = 1 }))
+    expectRefused("finite east and north", Units.toGame(frame, "1,2"))
+end)
+
+case("frame refuses unknown axes and two choices on one axis", function()
+    expectRefused("must each be x, -x, z or -z",
+        Units.frame({ east = "y", north = "z", metresPerUnit = 1, source = "p" }))
+    expectRefused("must each be x, -x, z or -z", Units.frame({ east = "x", metresPerUnit = 1, source = "p" }))
+    expectRefused("different game axes", Units.frame({ east = "x", north = "-x", metresPerUnit = 1, source = "p" }))
+    expectRefused("different game axes", Units.frame({ east = "-z", north = "z", metresPerUnit = 1, source = "p" }))
+end)
+
+case("frame refuses a zero, negative or non-finite scale and keeps the smallest positive one", function()
+    for _, bad in ipairs({ 0, -1, 0 / 0, math.huge, "1" }) do -- bound: five values
+        expectRefused("metresPerUnit must be a finite number above zero",
+            Units.frame({ east = "x", north = "z", metresPerUnit = bad, source = "p" }))
+    end
+    local tiny = assert(Units.frame({ east = "x", north = "z", metresPerUnit = 1e-300, source = "p" }))
+    expectEqual(tiny.metresPerUnit, 1e-300, "smallest positive scale")
+end)
+
+case("frame refuses facts without a probe source and a non-table", function()
+    expectRefused("source must name the probe", Units.frame({ east = "x", north = "z", metresPerUnit = 1 }))
+    expectRefused("source must name the probe",
+        Units.frame({ east = "x", north = "z", metresPerUnit = 1, source = "" }))
+    expectRefused("frame facts must be a table", Units.frame(nil))
+    expectEqual(fixtureFrame().source, "spec fixture", "source kept")
+end)
+
+case("distance is the horizontal distance in metres", function()
+    expectEqual(Units.distance({ east = 0, north = 0 }, { east = 300, north = 400 }), 500, "3-4-5")
+    expectEqual(Units.distance({ east = -5, north = 2 }, { east = -5, north = 2 }), 0, "same point")
+    expectRefused("finite east and north", Units.distance({ east = 0, north = 0 }, { east = 1 }))
+    expectRefused("finite east and north", Units.distance(nil, { east = 1, north = 1 }))
+end)
+
+case("no function raises on bad input", function()
+    for _, call in ipairs({
+        function() return Units.convert({}, {}, {}) end,
+        function() return Units.dimension({}) end,
+        function() return Units.frame({ east = {}, north = 1 }) end,
+        function() return Units.toMap(42, 42) end,
+        function() return Units.toGame("frame", nil) end,
+        function() return Units.distance(1, 2) end,
+    }) do -- bound: six calls
+        local ok, message = pcall(call)
+        expectEqual(ok, true, "pcall " .. tostring(message))
+    end
+end)
+
+case("loading defines the global the game's source() relies on", function()
+    expectEqual(FaeUnits, Units, "global")
+end)
+
+Spec.run()
