@@ -425,6 +425,8 @@ SCAN_ALLOW_FLAG = "--ignore-gitleaks-allow"
 # git log options of both scan steps; OLD_LOG_OPTS is main's text before issue 114, kept to prove each channel test.
 LOG_OPTS = "--full-history --diff-filter=uxdb --text -m ${SCAN_REFS} --"
 OLD_LOG_OPTS = "--full-history --diff-filter=tuxdb ${SCAN_REFS} --"
+# gitleaks logs one "<N> commits scanned" line per history scan; a scan that read no history logs N = 0.
+COMMITS_SCANNED = re.compile(r"(\d+) commits scanned")
 
 
 TRUSTED_SCAN_LOG = '"${RUNNER_TEMP}/gitleaks-trusted.log"'
@@ -2032,7 +2034,8 @@ class ScanRunReplayTests(unittest.TestCase):
         """Both scans fail on HEAD and --all with the value redacted when only `channel` holds it; OLD_LOG_OPTS pass.
 
         The OLD_LOG_OPTS run is the same step text with main's options before issue 114, so each case is a channel
-        that the old scan missed."""
+        that the old scan missed. That control must read history: it exits 0 with one commit count above 0 and at
+        most the new run's count, one "no leaks found" and no ERR log line."""
         value = "".join(PLANTED_VALUE_CHUNKS)
         for refs in ("HEAD", "--all"):  # bound: two scan scopes
             for command in (SCAN_STEP_CMD, HEAD_SCAN_STEP_CMD):  # bound: two scan steps
@@ -2045,6 +2048,13 @@ class ScanRunReplayTests(unittest.TestCase):
                     self.assertNotEqual(old, command)
                     rc_old, output_old = self.run_steps((old,), refs, channel=channel)
                     self.assertEqual(rc_old, 0, output_old)
+                    scanned = COMMITS_SCANNED.findall(output)
+                    scanned_old = COMMITS_SCANNED.findall(output_old)
+                    self.assertEqual(len(scanned), 1, output)
+                    self.assertEqual(len(scanned_old), 1, output_old)
+                    self.assertTrue(0 < int(scanned_old[0]) <= int(scanned[0]), output_old)
+                    self.assertEqual(output_old.count("no leaks found"), 1, output_old)
+                    self.assertNotIn(" ERR ", output_old)
 
     def test_scope_refuses_an_encoding_that_both_scans_miss(self) -> None:
         """Verify the planted assignment in the ASCII worktree text and its value's absence from the stored blob.
@@ -2868,8 +2878,15 @@ class ImportCheckTests(unittest.TestCase):
         self.assertTrue(GITLEAKS_TEXT and STANDARDS_TEXT)
 
     def test_linked_config_is_refused_before_any_subprocess(self) -> None:
-        """A .gitleaks.toml symlink raises the regular-file error and starts no process."""
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(subprocess, "run") as run:
+        """A .gitleaks.toml symlink raises the regular-file error and starts no process.
+
+        Both process entry points are watched: subprocess.run, and subprocess.Popen, which the Git history read in
+        encoding_attribute_faults uses, so reading history before validating the file fails here."""
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(subprocess, "run") as run,
+            mock.patch.object(subprocess, "Popen") as popen,
+        ):
             base = pathlib.Path(tmp)
             root = self.make_root(base)
             (root / GITLEAKS_NAME).unlink()
@@ -2878,11 +2895,13 @@ class ImportCheckTests(unittest.TestCase):
                 check_scan_inputs(root)
             self.assertEqual(str(caught.exception), ".gitleaks.toml in the scan root must be a regular file")
             run.assert_not_called()
+            popen.assert_not_called()
 
     def test_gitleaksignore_in_any_form_is_refused_before_any_read(self) -> None:
-        """Every form of .gitleaksignore raises exactly GITLEAKSIGNORE_FAULT.
+        """Every form of .gitleaksignore raises exactly GITLEAKSIGNORE_FAULT and starts no process.
 
-        Forms: a regular file, a link, a dangling link and a directory.
+        Forms: a regular file, a link, a dangling link and a directory. Both subprocess.run and subprocess.Popen (the
+        Git history read) are watched, so a history read before the .gitleaksignore check fails here.
         """
         makers = {
             "regular_file": lambda path, base: path.write_text("0" * 8, encoding="utf-8"),
@@ -2891,9 +2910,12 @@ class ImportCheckTests(unittest.TestCase):
             "directory": lambda path, base: path.mkdir(),
         }
         for label, make in makers.items():
-            with self.subTest(form=label), tempfile.TemporaryDirectory() as tmp, mock.patch.object(
-                subprocess, "run"
-            ) as run:
+            with (
+                self.subTest(form=label),
+                tempfile.TemporaryDirectory() as tmp,
+                mock.patch.object(subprocess, "run") as run,
+                mock.patch.object(subprocess, "Popen") as popen,
+            ):
                 base = pathlib.Path(tmp)
                 (base / "target.txt").write_text("a", encoding="utf-8")
                 root = self.make_root(base)
@@ -2902,6 +2924,7 @@ class ImportCheckTests(unittest.TestCase):
                     check_scan_inputs(root)
                 self.assertEqual(str(caught.exception), GITLEAKSIGNORE_FAULT)
                 run.assert_not_called()
+                popen.assert_not_called()
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "os.mkfifo is absent on this platform")
     def test_gitleaksignore_fifo_is_refused_without_blocking(self) -> None:
