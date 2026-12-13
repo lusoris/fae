@@ -257,10 +257,11 @@ class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
     def _check_explicit_tag(self, event: yaml.Event) -> None:
         """Validate explicit tags; during source inspection retain the first strict error unless it must raise now.
 
-        Without a source the error raises at this event. With defer_unknown_tags False, the error of a tag outside
-        REPOSITORY_TAGS also raises here, so composition stops before the next node and keeps no %TAG-expanded text
-        of later nodes. Other errors with a source wait for construct_strict_yaml as the first error, and the event's
-        tag is cleared."""
+        Without a source the error raises at this event. With defer_unknown_tags False, a tag outside REPOSITORY_TAGS
+        also raises here, so composition stops before the next node and keeps no %TAG-expanded text of later nodes;
+        the error raised is the one saved at an earlier node when there is one, else this tag's, so the first fault
+        matches the default mode's. Other errors with a source wait for construct_strict_yaml as the first error, and
+        the event's tag is cleared."""
         tag = getattr(event, "tag", None)
         if tag is None:
             return
@@ -272,8 +273,11 @@ class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
             if source is not None or kind is not yaml.ScalarNode:
                 _check_tag_kind(tag, kind, event.start_mark)
         except YAMLError as error:
-            if source is None or (not self._defer_unknown_tags and tag not in REPOSITORY_TAGS):
+            if source is None:
                 raise
+            if not self._defer_unknown_tags and tag not in REPOSITORY_TAGS:
+                # Stop at this node, but keep the first fault first: an error saved at an earlier node wins.
+                raise source.strict_tag_error or error
             if source.strict_tag_error is None:
                 source.strict_tag_error = error
             event.tag = None

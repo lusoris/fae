@@ -1188,6 +1188,25 @@ class WorkflowPinTest(unittest.TestCase):
                 default = self.tag_outcome(text)
                 self.assertEqual(self.tag_outcome(text, defer_unknown_tags=False), default)
 
+    MIXED_TAG_CASES = (
+        ("first: !!timestamp 2001-12-14\nsecond: !custom x\n", "unsupported YAML tag 'tag:yaml.org,2002:timestamp'"),
+        ("first: !!timestamp nope\nsecond: !custom x\n", "unsupported YAML tag 'tag:yaml.org,2002:timestamp'"),
+        ("first: !!map x\nsecond: !custom x\n", "expected a mapping node, but found scalar"),
+    )
+
+    def test_early_stop_reports_a_tag_error_saved_before_it(self) -> None:
+        """A repository-tag error saved on line 1 stays the reported fault when !custom on line 2 stops composition.
+
+        Fail-fast mode still stops at the !custom node, composing fewer nodes than the default mode, but raises the
+        error saved for strict construction, so both modes report the same first fault (CodeRabbit 4902501188)."""
+        for text, reason in self.MIXED_TAG_CASES:
+            with self.subTest(text=text):
+                self._assert_yaml_error(text, 1, reason)
+                fail_fast = self.tag_outcome(text, defer_unknown_tags=False)
+                default = self.tag_outcome(text)
+                self.assertEqual(fail_fast[0], default[0])
+                self.assertLess(fail_fast[1], default[1])
+
     def test_recursive_anchor_is_refused(self) -> None:
         """Refuse a self-referencing sequence before counting the pinned action beside it."""
         text = f"loop: &a [*a]\nuses: actions/checkout@{PIN}  # v7.0.1\n"
