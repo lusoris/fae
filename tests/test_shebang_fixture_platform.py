@@ -10,7 +10,8 @@ of sync and async functions named with a test prefix at module scope or in a
 class, including classes nested in other classes or functions.
 Findings give the enclosing function and class names in lexical order.
 
-Only the first decorator on the test or on any lexically enclosing class can qualify.
+Only the first decorator on the test or on its defining class can qualify,
+because the standard test framework does not carry a class skip into a nested class.
 Accept unittest.skipUnless with os.name == "posix" or sys.platform != "win32",
 or unittest.skipIf with os.name == "nt", os.name != "posix" or sys.platform == "win32".
 The call takes exactly two positional arguments, the listed single comparison
@@ -275,11 +276,12 @@ def source_findings(source: str | bytes, path: str) -> list[str]:
     imports, aliases = module_guards(module, nodes)
     findings = []
     tests = sorted(qualified_tests(module, len(nodes)), key=lambda entry: entry[0].lineno)
+    # Visit at most len(tests) qualified test definitions in source order.
     for test, enclosing in tests:
         if not has_shebang(test):
             continue
-        classes = (node for node in enclosing if isinstance(node, ast.ClassDef))
-        if any(has_guard(node.decorator_list, imports, aliases) for node in (test, *classes)):
+        # Check at most two decorator lists: the test and its defining class.
+        if any(has_guard(node.decorator_list, imports, aliases) for node in (test, *enclosing[-1:])):
             continue
         name = ".".join(node.name for node in (*enclosing, test))
         findings.append(f"{path}:{test.lineno} {name}: shebang fixture without a platform guard")
@@ -401,15 +403,22 @@ class ShebangFixturePlatformTests(unittest.TestCase):
             "import unittest\n" + factory, "make_suite.Suite.test_script", "make_suite.Suite.Nested.test_script",
         )
 
-    def test_any_lexically_enclosing_class_can_guard_the_test(self) -> None:
-        """A guard on the outer or the inner of two nested classes inside a function covers the test."""
+    def test_only_defining_class_can_guard_nested_test(self) -> None:
+        """Report an outer-class guard on module or factory nested classes, and accept an inner-class guard."""
         nested_class = "class Inner:\n" + self.fixture_in_class()
         guard = f"@{self.skip_call}\n"
-        for outer, inner in ((guard, ""), ("", guard)):
-            with self.subTest(outer=bool(outer), inner=bool(inner)):
-                outer_class = outer + "class Outer:\n" + textwrap.indent(inner + nested_class, "    ")
-                source = self.imports + "def factory():\n" + textwrap.indent(outer_class, "    ")
-                self.assert_reported(source)
+        shapes = (
+            ("", "Outer.Inner.test_script"),
+            ("def factory():\n", "factory.Outer.Inner.test_script"),
+        )
+        # Cover both module-level and factory-function nested class shapes.
+        for header, qualified in shapes:
+            # Check an outer-class guard (reported) and a defining inner-class guard (accepted).
+            for outer, inner, expected in ((guard, "", (qualified,)), ("", guard, ())):
+                with self.subTest(factory=bool(header), outer=bool(outer), inner=bool(inner)):
+                    outer_class = outer + "class Outer:\n" + textwrap.indent(inner + nested_class, "    ")
+                    body = header + textwrap.indent(outer_class, "    ") if header else outer_class
+                    self.assert_reported(self.imports + body, *expected)
 
     def test_inherited_guard_does_not_count(self) -> None:
         """A guard on a base class does not cover a test defined in an unguarded subclass."""

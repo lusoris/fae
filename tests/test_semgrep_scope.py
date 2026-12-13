@@ -1147,26 +1147,37 @@ class SemgrepScopeTests(unittest.TestCase):
                 self.assertEqual(scan.scan_checkout(rules_dir, [], [], cwd=root), 1)
         return output.getvalue()
 
-    @unittest.skipIf(os.name == "nt", "check and check. collide on Windows because it strips the trailing period")
+    @unittest.skipIf(
+        os.name == "nt",
+        "check and check. collide on Windows because it strips the trailing period; "
+        "only this colliding case is skipped because the shebang case scans one file without launching it",
+    )
     def test_live_checkout_scans_suffixless_python(self) -> None:
-        """Find the pinned Python rule in suffixless files with and without a Python shebang."""
+        """Find the pinned Python rule in suffixless check and check. files without a shebang."""
         _, rules_dir = self.live_semgrep()
-        cases = ((("check", "check."), ""), (("script",), PYTHON_SHEBANG))
-        # The two cases cover missing suffixes and a Python shebang.
-        for paths, shebang in cases:
-            with self.subTest(paths=paths), tempfile.TemporaryDirectory() as temp:
-                root = pathlib.Path(temp)
-                # Each case contains at most two fixture files.
-                for path in paths:
-                    source = root / path
-                    source.write_text(shebang + "eval(input())\n", encoding="utf-8")
-                    if shebang:
-                        source.chmod(0o755)
-                stage_fixture(root, list(paths))
-                captured = self.run_failing_checkout_scan(rules_dir, root)
-                # Each case contains at most two fixture files.
-                for path in paths:
-                    self.assertIn(f"::error::{path!r}: suffixless Python finding eval-detected", captured)
+        paths = ("check", "check.")
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            # Write both colliding suffixless fixture files.
+            for path in paths:
+                (root / path).write_text("eval(input())\n", encoding="utf-8")
+            stage_fixture(root, list(paths))
+            captured = self.run_failing_checkout_scan(rules_dir, root)
+            # Check the finding reported for each of the two suffixless files.
+            for path in paths:
+                self.assertIn(f"::error::{path!r}: suffixless Python finding eval-detected", captured)
+
+    def test_live_checkout_scans_suffixless_python_shebang(self) -> None:
+        """Find the pinned Python rule in a suffixless file with PYTHON_SHEBANG and chmod 0o755."""
+        _, rules_dir = self.live_semgrep()
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            script = root / "script"
+            script.write_text(PYTHON_SHEBANG + "eval(input())\n", encoding="utf-8")
+            script.chmod(0o755)
+            stage_fixture(root, ["script"])
+            captured = self.run_failing_checkout_scan(rules_dir, root)
+            self.assertIn("::error::'script': suffixless Python finding eval-detected", captured)
 
     def test_live_checkout_rejects_unreviewed_suffixless_text(self) -> None:
         """The forced Python pass names an unreviewed suffixless file with invalid syntax."""
