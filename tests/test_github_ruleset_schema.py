@@ -74,6 +74,11 @@ class GitHubRulesetSchemaTest(unittest.TestCase):
         source = json.loads(read_config(FIXTURE))["source"]
         self.assertEqual(source, PINNED_SOURCE, f"Update the source pin and regenerate with {REFRESH}")
 
+    def test_contributing_names_pinned_description_path(self) -> None:
+        """Require CONTRIBUTING.md to name the extractor's pinned description path verbatim."""
+        extractor = load_tool(EXTRACTOR)
+        self.assertIn(extractor.DESCRIPTION_PATH, read_config(ROOT / "CONTRIBUTING.md"))
+
     def test_fixture_references_resolve_inside_its_components(self) -> None:
         """Resolve every reference from the request and all 36 bundled components."""
         fixture = json.loads(read_config(FIXTURE))
@@ -174,6 +179,140 @@ class GitHubRulesetSchemaTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stderr, "description size mismatch: expected 400 bytes, read 401\n")
         self.assertIsNone(output)
+
+    def _assert_cli_value_error(
+        self, description: dict, expected_error: str, *, sliced: bool = False,
+    ) -> None:
+        """Require CLI exit 1 with the exact diagnostic, no traceback and no written output."""
+        result, output = self._extract(description, sliced=sliced)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr, f"{expected_error}\n")
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIsNone(output)
+
+    def _assert_slice_output_rejected(self, output_args: list[str]) -> None:
+        """Require CLI exit 2 via parser.error for invalid --slice output options without changing FIXTURE."""
+        before = read_config(FIXTURE)
+        description = _synthetic_description()
+        request = description["paths"][RULESET_PATH]["post"]["requestBody"]["content"]["application/json"]["schema"]
+        sliced = {"openapi": description["openapi"], "components": description["components"], "request": request}
+        with tempfile.TemporaryDirectory() as directory:
+            input_path = pathlib.Path(directory) / "slice.json"
+            input_path.write_bytes(_canonical_json(sliced))
+            command = [
+                sys.executable, "-I", "-B", str(ROOT / EXTRACTOR), str(input_path), SYNTHETIC_COMMIT,
+                "0" * 64, "--size", "1", "--slice", *output_args,
+            ]
+            result = subprocess.run(
+                command, capture_output=True, check=False, cwd=ROOT, encoding="utf-8", timeout=10,
+            )
+        expected = f"extract_ruleset_schema.py: error: --slice requires --output and must not resolve to {FIXTURE}"
+        self.assertEqual(result.returncode, 2)
+        self.assertTrue(result.stderr.startswith("usage: extract_ruleset_schema.py "))
+        self.assertEqual(result.stderr.splitlines()[-1], expected)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(read_config(FIXTURE), before)
+
+    def test_extractor_walks_schema_keywords_and_keeps_literal_refs(self) -> None:
+        """Walk the OpenAPI 3.0.3 schema keywords while keeping $ref inside example and default literals."""
+        names = ("AddProp", "All", "Any", "Item", "Not", "One", "Prop")
+        schemas = {name: {"type": "string"} for name in (*names, "Unused")}
+        request = {
+            "type": "object",
+            "additionalProperties": False,
+            "example": {"$ref": "example.txt"},
+            "default": {"$ref": "default.txt"},
+            "properties": {
+                "prop": {"$ref": f"{SCHEMA_PREFIX}Prop"},
+                "bag": {"type": "object", "additionalProperties": {"$ref": f"{SCHEMA_PREFIX}AddProp"}},
+                "list": {"type": "array", "items": {"$ref": f"{SCHEMA_PREFIX}Item"}},
+                "denied": {"not": {"$ref": f"{SCHEMA_PREFIX}Not"}},
+            },
+            "allOf": [{"$ref": f"{SCHEMA_PREFIX}All"}],
+            "anyOf": [{"$ref": f"{SCHEMA_PREFIX}Any"}],
+            "oneOf": [{"$ref": f"{SCHEMA_PREFIX}One"}],
+        }
+        description = {
+            "openapi": "3.0.3",
+            "paths": {RULESET_PATH: {"post": {"requestBody": {"content": {"application/json": {"schema": request}}}}}},
+            "components": {"schemas": schemas},
+        }
+        result, output = self._extract(description)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertIsNotNone(output)
+        written = json.loads(output)
+        self.assertEqual(written["request"]["example"], {"$ref": "example.txt"})
+        self.assertEqual(written["request"]["default"], {"$ref": "default.txt"})
+        self.assertEqual(set(written["components"]["schemas"]), set(names))
+
+    def test_extractor_refuses_non_string_ref(self) -> None:
+        """Report a non-string $ref without a traceback or output file."""
+        description = _synthetic_description()
+        request = description["paths"][RULESET_PATH]["post"]["requestBody"]["content"]["application/json"]["schema"]
+        request["properties"]["rule"]["$ref"] = 7
+        self._assert_cli_value_error(description, "schema reference must be a string, got int")
+
+    def test_extractor_refuses_deeply_nested_slice_json(self) -> None:
+        """Convert a JSON decoder RecursionError on deeply nested --slice input into a CLI diagnostic."""
+        nested = b"[" * 100_000 + b"]" * 100_000
+        with tempfile.TemporaryDirectory() as directory:
+            input_path = pathlib.Path(directory) / "nested.json"
+            output_path = pathlib.Path(directory) / "fixture.json"
+            input_path.write_bytes(nested)
+            result = self._run_extractor(input_path, output_path, SYNTHETIC_SHA256, 1, sliced=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stderr, "description JSON nests too deeply to decode\n")
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertFalse(output_path.exists())
+
+    def test_extractor_refuses_non_object_request(self) -> None:
+        """Refuse a scalar request schema before computing the closure or writing output."""
+        sliced = {"openapi": "3.0.3", "components": {"schemas": {}}, "request": 42}
+        self._assert_cli_value_error(sliced, "request schema must be a JSON object", sliced=True)
+
+    def test_extractor_refuses_non_object_components_schemas(self) -> None:
+        """Refuse non-object components or components/schemas before computing the closure."""
+        for components in (42, {"schemas": 42}):  # Bound: non-dict components and non-dict schemas.
+            with self.subTest(components=components):
+                sliced = {"openapi": "3.0.3", "components": components, "request": {"type": "object"}}
+                self._assert_cli_value_error(sliced, "components/schemas must be a JSON object", sliced=True)
+
+    def test_extractor_accepts_object_request_without_references(self) -> None:
+        """Keep an object request schema with zero references valid."""
+        request = {"type": "object", "properties": {"name": {"type": "string"}}}
+        sliced = {"openapi": "3.0.3", "components": {"schemas": {"Unused": {"type": "integer"}}}, "request": request}
+        result, output = self._extract(sliced, sliced=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIsNotNone(output)
+        written = json.loads(output)
+        self.assertEqual(written["request"], request)
+        self.assertEqual(written["components"]["schemas"], {})
+
+    def test_extractor_refuses_slice_without_output(self) -> None:
+        """Require --output when --slice is set and leave the tracked fixture untouched."""
+        self._assert_slice_output_rejected([])
+
+    def test_extractor_refuses_slice_output_at_tracked_fixture(self) -> None:
+        """Refuse --slice when --output resolves to the tracked fixture path."""
+        for target in (FIXTURE, FIXTURE.relative_to(ROOT)):  # Bound: absolute and relative fixture paths.
+            with self.subTest(target=target):
+                self._assert_slice_output_rejected(["--output", str(target)])
+
+    def test_extractor_defaults_full_refresh_output_to_fixture(self) -> None:
+        """Keep FIXTURE as the default output path for a full-description refresh."""
+        extractor = load_tool(EXTRACTOR)
+        with tempfile.TemporaryDirectory() as directory:
+            input_path = pathlib.Path(directory) / "description.json"
+            output_path = pathlib.Path(directory) / "default-fixture.json"
+            input_path.write_bytes(_canonical_json(_synthetic_description()))
+            argv = ["extract_ruleset_schema.py", str(input_path), SYNTHETIC_COMMIT, SYNTHETIC_SHA256, "--size", "401"]
+            with (
+                mock.patch.object(extractor, "FIXTURE", output_path),
+                mock.patch.object(sys, "argv", argv),
+            ):
+                extractor.main()
+            self.assertEqual(json.loads(output_path.read_bytes())["extract_digest"], SYNTHETIC_EXTRACT_DIGEST)
 
     @unittest.skipUnless(os.name == "posix", "requires a POSIX FIFO")
     def test_extractor_refuses_fifo_without_waiting_for_a_writer(self) -> None:

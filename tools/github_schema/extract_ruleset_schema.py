@@ -8,7 +8,8 @@ outlast it. Asynchronous interrupts such as a signal-triggered KeyboardInterrupt
 are outside this model. Opening files requires O_NONBLOCK and O_CLOEXEC.
 Writing also requires O_NOFOLLOW.
 
---slice skips the full description's size and SHA-256 checks and marks the
+--slice requires --output at a path that does not resolve to the tracked
+fixture, skips the full description's size and SHA-256 checks, and marks the
 fixture unverified. The fixture source pin test rejects such a fixture.
 """
 
@@ -21,6 +22,7 @@ import pathlib
 import stat
 from collections.abc import Iterator
 from time import monotonic
+from types import MappingProxyType
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 FIXTURE = ROOT / "tests" / "fixtures" / "github-rest" / "repository-ruleset-request.json"
@@ -33,6 +35,17 @@ IO_TIMEOUT_SECONDS = 5
 MAX_SCHEMA_NODES = 100_000
 RULESET_PATH = "/repos/{owner}/{repo}/rulesets"
 SCHEMA_PREFIX = "#/components/schemas/"
+# OpenAPI Specification 3.0.3 section 4.7.24 (Schema Object), subsections 4.7.24.1
+# (Properties) and 4.7.24.2 (Fixed Fields): only these keywords carry Schema Objects.
+SCHEMA_KEYWORDS = MappingProxyType({
+    "properties": "map",
+    "additionalProperties": "schema",
+    "items": "schema",
+    "allOf": "list",
+    "anyOf": "list",
+    "oneOf": "list",
+    "not": "schema",
+})
 
 
 def extract_digest(payload: dict) -> str:
@@ -41,26 +54,47 @@ def extract_digest(payload: dict) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def _enqueue_subschemas(node: dict, pending: list) -> None:
+    """Queue schema-valued children of node permitted by SCHEMA_KEYWORDS."""
+    for keyword, kind in SCHEMA_KEYWORDS.items():  # Bound: seven OpenAPI 3.0.3 schema-valued keywords.
+        value = node.get(keyword)
+        if kind == "map" and isinstance(value, dict):
+            pending.extend(value.values())
+        elif kind == "list" and isinstance(value, list):
+            pending.extend(value)
+        elif kind == "schema" and isinstance(value, dict):
+            pending.append(value)
+
+
 def schema_closure(request: dict, schemas: dict) -> dict:
-    """Collect schemas referenced by the request or by another collected schema."""
+    """Collect local component schemas reachable from request via SCHEMA_KEYWORDS.
+
+    Walk only the OpenAPI 3.0.3 Schema Object allow-list in SCHEMA_KEYWORDS:
+    properties and its values, additionalProperties when a dict, items, allOf,
+    anyOf, oneOf, and not. Literal values such as example, default, enum,
+    description, and any other unlisted keyword are never walked. Raise
+    ValueError on a non-string or unresolved $ref, or when the walk exceeds
+    MAX_SCHEMA_NODES.
+    """
     pending = [request]
     closure = {}
-    for _ in range(MAX_SCHEMA_NODES):
+    for _ in range(MAX_SCHEMA_NODES):  # Bound: visit at most MAX_SCHEMA_NODES schema nodes.
         if not pending:
             break
         node = pending.pop()
-        if isinstance(node, dict):
-            if "$ref" in node:
-                ref = node["$ref"]
-                name = ref.removeprefix(SCHEMA_PREFIX)
-                if name == ref or name not in schemas:
-                    raise ValueError(f"unresolved schema reference: {ref}")
-                if name not in closure:
-                    closure[name] = schemas[name]
-                    pending.append(schemas[name])
-            pending.extend(node.values())
-        elif isinstance(node, list):
-            pending.extend(node)
+        if not isinstance(node, dict):
+            continue
+        if "$ref" in node:
+            ref = node["$ref"]
+            if not isinstance(ref, str):
+                raise ValueError(f"schema reference must be a string, got {type(ref).__name__}")
+            name = ref.removeprefix(SCHEMA_PREFIX)
+            if name == ref or name not in schemas:
+                raise ValueError(f"unresolved schema reference: {ref}")
+            if name not in closure:
+                closure[name] = schemas[name]
+                pending.append(schemas[name])
+        _enqueue_subschemas(node, pending)
     if pending:
         raise ValueError(f"schema closure exceeds {MAX_SCHEMA_NODES} nodes")
     return closure
@@ -137,7 +171,8 @@ def read_description(path: pathlib.Path, expected_sha256: str, expected_size: in
     --slice skips comparing the input against the full description's size
     and SHA-256. The declared size must still be in range, and the slice
     has the same maximum byte limit. Extraction marks that fixture
-    unverified, and the fixture source pin test rejects it.
+    unverified, and the fixture source pin test rejects it. Convert a JSON
+    decoding RecursionError into ValueError.
     """
     if not 0 < expected_size <= MAX_INPUT_BYTES:
         raise ValueError(f"description size must be from 1 to {MAX_INPUT_BYTES} bytes")
@@ -150,16 +185,28 @@ def read_description(path: pathlib.Path, expected_sha256: str, expected_size: in
         raise ValueError(f"description size mismatch: expected {expected_size} bytes, read {len(data)}")
     elif (actual_sha256 := hashlib.sha256(data).hexdigest()) != expected_sha256:
         raise ValueError(f"description sha256 mismatch: expected {expected_sha256}, got {actual_sha256}")
-    return json.loads(data)
+    try:
+        return json.loads(data)
+    except RecursionError as error:
+        raise ValueError("description JSON nests too deeply to decode") from error
 
 
 def fixture_payload(description: dict, commit: str, sha256: str, sliced: bool) -> dict:
-    """Build the fixture and mark the source digest unverified for a slice."""
+    """Build the fixture and mark the source digest unverified for a slice.
+
+    Require both the request schema and components/schemas to be JSON objects
+    before computing the referenced schema closure.
+    """
     if sliced:
         request = description["request"]
     else:
         operation = description["paths"][RULESET_PATH]["post"]
         request = operation["requestBody"]["content"]["application/json"]["schema"]
+    if not isinstance(request, dict):
+        raise ValueError("request schema must be a JSON object")
+    components = description["components"]
+    if not isinstance(components, dict) or not isinstance(components["schemas"], dict):
+        raise ValueError("components/schemas must be a JSON object")
     source = {
         "repository": REPOSITORY,
         "commit": commit,
@@ -170,7 +217,7 @@ def fixture_payload(description: dict, commit: str, sha256: str, sliced: bool) -
     }
     if sliced:
         source["sha256_verified"] = False
-    schemas = schema_closure(request, description["components"]["schemas"])
+    schemas = schema_closure(request, components["schemas"])
     payload = {"source": source, "request": request, "components": {"schemas": schemas}}
     return {**payload, "extract_digest": extract_digest(payload)}
 
@@ -209,7 +256,11 @@ def write_fixture(path: pathlib.Path, data: bytes) -> None:
 
 
 def main() -> None:
-    """Read CLI input and write the fixture after extraction succeeds."""
+    """Read CLI input and write the fixture after validating CLI options and extraction.
+
+    Default --output to FIXTURE for a full description; require an explicit
+    --output that does not resolve to FIXTURE when --slice is set.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("description", type=pathlib.Path)
     parser.add_argument("commit")
@@ -217,15 +268,25 @@ def main() -> None:
     parser.add_argument("--size", type=int, default=DESCRIPTION_SIZE, help="byte size of the full description")
     parser.add_argument(
         "--slice", action="store_true",
-        help="read a request and components slice, skip the source size and SHA-256 checks, and mark it unverified",
+        help=(
+            "read a request and components slice, skip the source size and SHA-256 checks, "
+            "and mark it unverified (requires --output other than the tracked fixture)"
+        ),
     )
-    parser.add_argument("--output", type=pathlib.Path, default=FIXTURE)
+    parser.add_argument(
+        "--output", type=pathlib.Path, default=None,
+        help="destination path (defaults to the tracked fixture unless --slice is set)",
+    )
     args = parser.parse_args()
     try:
+        if args.slice:
+            if args.output is None or args.output.resolve() == FIXTURE.resolve():
+                parser.error(f"--slice requires --output and must not resolve to {FIXTURE}")
+        output = FIXTURE if args.output is None else args.output
         description = read_description(args.description, args.sha256, args.size, args.slice)
         fixture = fixture_payload(description, args.commit, args.sha256, args.slice)
         data = (json.dumps(fixture, indent=2, sort_keys=True) + "\n").encode("utf-8")
-        write_fixture(args.output, data)
+        write_fixture(output, data)
     except (OSError, KeyError, ValueError) as error:
         parser.exit(1, f"{error}\n")
 
