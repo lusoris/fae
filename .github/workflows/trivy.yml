@@ -1,0 +1,157 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+---
+name: Trivy scan
+
+'on':
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+  push:
+    branches: ['main']
+  merge_group:
+
+permissions: {}
+
+concurrency:
+  # Draft and ready runs for the same pull request head use separate groups.
+  # Different pull requests and different heads also keep their own runs.
+  group: >-
+    ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{
+    github.event.pull_request.draft }}-${{
+    github.event.pull_request.head.sha || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  trivy:
+    name: Trivy scan
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Stop on a draft pull request
+        if: github.event.pull_request.draft == true
+        shell: bash
+        env:
+          TITLE: Gate not run on a draft
+          MESSAGE: >-
+            The gate did not run because the pull request is a draft.
+            It runs when the pull request is marked ready for review.
+        run: |
+          echo "::error title=$TITLE::$MESSAGE"
+          echo "$MESSAGE" >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+
+      - name: Check out the source
+        if: github.event.pull_request.draft != true
+        # yamllint disable-line rule:line-length
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Trivy v0.76.2
+        if: github.event.pull_request.draft != true
+        shell: bash
+        env:
+          ARCHIVE_SHA256: >-
+            bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
+        run: |
+          set -euo pipefail
+          bash tools/release_install/install.sh \
+            trivy \
+            https://github.com/aquasecurity/trivy/releases/download/v0.76.2 \
+            trivy_0.76.2_Linux-64bit.tar.gz \
+            trivy_0.76.2_checksums.txt \
+            "${ARCHIVE_SHA256}"
+          bin_dir="$(tail -n 1 "${GITHUB_PATH}")"
+          env -i PATH=/usr/bin:/bin HOME="$HOME" "${bin_dir}/trivy" --version
+
+      - name: Check Trivy scan scope
+        if: github.event.pull_request.draft != true
+        shell: bash
+        env:
+          FAE_REQUIRE_TRIVY: '1'
+          FAE_TRIVY_CACHE: ${{ runner.temp }}/trivy-cache
+        run: python3 -I -B -m unittest discover -s tests -p test_trivy_scope.py
+
+      - name: Prepare the Trivy vulnerability database
+        if: github.event.pull_request.draft != true
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        env:
+          FAE_TRIVY_CACHE: ${{ runner.temp }}/trivy-cache
+        run: |
+          python3 -I -B - <<'PY'
+          import os
+          import runpy
+          import subprocess
+          from pathlib import Path
+
+          scan = runpy.run_path(str(Path(os.environ["GITHUB_WORKSPACE"]) / "tools/trivy_scan/scan.py"))
+          if not scan["trivy_environment_ok"](os.environ):
+              raise SystemExit(1)
+          env = scan["tree"].scanner_environment()
+          subprocess.run(["trivy", "--version"], env=env, check=True, timeout=30)
+          subprocess.run(
+              ["trivy", "fs", "--config", "", "--cache-dir", os.environ["FAE_TRIVY_CACHE"],
+               "--download-db-only", "--skip-version-check", "--no-progress", "--disable-telemetry", "."],
+              env=env, check=True, timeout=120,
+          )
+          PY
+
+      - name: Check that Trivy rejects planted findings
+        if: github.event.pull_request.draft != true
+        shell: bash
+        env:
+          FAE_TRIVY_CACHE: ${{ runner.temp }}/trivy-cache
+        run: |
+          set -euo pipefail
+          work_dir="$(realpath "$(mktemp -d "${RUNNER_TEMP}/trivy-fixture.XXXXXX")")"
+          report="${work_dir}/report.txt"
+          mkdir -p "${work_dir}/fixture/tests" "${work_dir}/fixture/handoff/registries"
+          cd "${work_dir}/fixture"
+          printf '%s\n' 'jinja2==2.10' > requirements-test.txt
+          printf '%s\n' 'scan:' '  skip-files: [requirements-test.txt, README.md, tests/settings.py]' > trivy.yaml
+          printf '%s\n' 'CVE-2019-10906' 'github-pat' > .trivyignore
+          printf '%s\n' 'disable-rules: [github-pat]' > trivy-secret.yaml
+          printf '%s%s%s%s%s\n' 'gh' 'p_' 'k9Qm7Lp2F3Vx' '1yNb4R8t6JwS' 'u0Gd5CzAaEoH' > README.md
+          cp README.md tests/settings.py
+          # Include a binary at the path of the checkout's only binary exemption.
+          printf '\000\001\002\003\004\005\006\007\010\011\012\013' > handoff/registries/research.sqlite3
+          status=0
+          python3 -I -B - "${GITHUB_WORKSPACE}" > "$report" 2>&1 <<'PY' || status=$?
+          import os
+          import runpy
+          import subprocess
+          import sys
+
+          # The comprehension visits len(os.environ) inherited variables.
+          env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+          env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+          git = [
+              "git", "-c", "user.name=Trivy Fixture", "-c", "user.email=trivy@example.invalid",
+              "-c", "commit.gpgsign=false",
+          ]
+          # Each fixture runs exactly three Git commands.
+          for args in (["init", "-q", "--template="], ["add", "--", "."], ["commit", "-qm", "Plant Trivy fixture"]):
+              subprocess.run([*git, *args], env=env, check=True, timeout=30)
+          scan = runpy.run_path(os.path.join(sys.argv[1], "tools/trivy_scan/scan.py"))
+          raise SystemExit(scan["main"](git_env=env))
+          PY
+          if [[ "$status" != 1 ]]; then
+            echo "::error::Trivy fixture returned ${status}, expected 1"
+            exit 1
+          fi
+          if ! grep -Fq -- '::error::requirements-test.txt: CVE-2019-10906 (' "$report" ||
+             ! grep -Fq -- '::error::README.md: github-pat (' "$report" ||
+             ! grep -Fq -- '::error::tests/settings.py: github-pat (' "$report"; then
+            echo '::error::Trivy fixture did not report all three planted findings'
+            exit 1
+          fi
+
+      - name: Scan the checkout with Trivy
+        if: github.event.pull_request.draft != true
+        shell: bash
+        env:
+          FAE_TRIVY_CACHE: ${{ runner.temp }}/trivy-cache
+        run: python3 -I -B tools/trivy_scan/scan.py

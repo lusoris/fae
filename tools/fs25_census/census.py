@@ -26,7 +26,10 @@ import json
 import pathlib
 import re
 import sys
-import xml.etree.ElementTree as ET
+# The Python 3.10 XML security notes describe ElementTree's external entity refusal and
+# Expat's expansion protections. CPython 3.10.0 bundles Expat 2.4.1. The census rejects
+# DTDs before parsing and feeds each size-checked XML file once.
+import xml.etree.ElementTree as ET  # nosemgrep: use-defused-xml
 import zipfile
 
 SCHEMA = "fae.p01.census/1"
@@ -49,11 +52,11 @@ MANIFEST_KEYS = {
     "SizeOnDisk": "size_on_disk_bytes",
     "LastUpdated": "last_updated",
 }
-KV_LINE = re.compile(r'^\s*"([^"]+)"\s+"([^"]*)"\s*$')
-GAME_HEADER = re.compile(r"^Farming Simulator 25 \(([A-Za-z]+)\)\s*$")
-LOG_VERSION = re.compile(r"^\s+Version: (\d+\.\d+\.\d+\.\d+)(?: b(\d+))?\s*$")
-LOG_MODDESC = re.compile(r"^\s+ModDesc Version: (\d+)\s*$")
-LOG_TIME = re.compile(r"^\s+Time: (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s*$")
+KV_LINE = re.compile(r'\s*"([^"]+)"\s+"([^"]*)"\s*')
+GAME_HEADER = re.compile(r"Farming Simulator 25 \(([A-Za-z]+)\)\s*")
+LOG_VERSION = re.compile(r"\s+Version: (\d+\.\d+\.\d+\.\d+)(?: b(\d+))?\s*")
+LOG_MODDESC = re.compile(r"\s+ModDesc Version: (\d+)\s*")
+LOG_TIME = re.compile(r"\s+Time: (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s*")
 UNKNOWN = "unknown"
 
 
@@ -67,6 +70,44 @@ def read_text(path: pathlib.Path) -> str:
     if size > MAX_TEXT_BYTES:
         raise CensusError(f"{path.name}: {size} bytes exceeds {MAX_TEXT_BYTES}")
     return path.read_text(encoding="utf-8-sig", errors="replace")
+
+
+def reject_document_type(text: str) -> None:
+    """Reject a DTD in the prolog, skipping whitespace, comments and processing instructions."""
+    marker = "<!DOCTYPE"
+    if marker not in text:
+        return
+    limit = len(text)
+    offset = int(text.startswith("\ufeff"))
+    # Each iteration advances at least one character within the document or stops.
+    for _ in range(limit):
+        if offset == limit:
+            return
+        if text[offset] in " \t\r\n":
+            offset += 1
+            continue
+        if text.startswith(marker, offset):
+            raise CensusError("XML document type declarations are not supported")
+        if text.startswith("<!--", offset):
+            opener, closer = "<!--", "-->"
+        elif text.startswith("<?", offset):
+            opener, closer = "<?", "?>"
+        else:
+            return
+        end = text.find(closer, offset + len(opener))
+        if end == -1:
+            return
+        offset = end + len(closer)
+
+
+def read_xml(path: pathlib.Path) -> ET.Element:
+    """Parse size-checked UTF-8 XML after checking its prolog for a DTD."""
+    text = read_text(path)
+    if "\0" in text:
+        raise CensusError("XML input contains a NUL character")
+    reject_document_type(text)
+    # Expat must use the same encoding as the prolog check before it sees the text.
+    return ET.fromstring(text, parser=ET.XMLParser(encoding="utf-8"))
 
 
 def utc_from_epoch(value: str) -> str:
@@ -89,7 +130,7 @@ def parse_manifest(text: str) -> dict:
         if stripped == "}":
             depth -= 1
             continue
-        match = KV_LINE.match(line)
+        match = KV_LINE.fullmatch(line)
         if depth == 1 and match and match.group(1) in MANIFEST_KEYS:
             found[MANIFEST_KEYS[match.group(1)]] = match.group(2)
     if found.get("appid") != APPID:
@@ -128,7 +169,7 @@ def script_binding(path: pathlib.Path) -> dict:
     """Count engine script functions per category in scriptBinding.xml."""
     if not path.is_file():
         return {"present": False}
-    root = ET.fromstring(read_text(path))
+    root = read_xml(path)
     categories: dict = {}
     functions = root.findall("function")[:MAX_ENTRIES]
     for func in functions:
@@ -170,7 +211,7 @@ def named_elements(path: pathlib.Path, tag: str) -> list:
     """Return the sorted name attributes of all <tag> elements in an XML file."""
     if not path.is_file():
         return []
-    root = ET.fromstring(read_text(path))
+    root = read_xml(path)
     names = [e.get("name", "") for e in root.iter(tag)][:MAX_ENTRIES]
     return sorted(n for n in names if n)
 
@@ -201,7 +242,7 @@ def log_header(text: str) -> dict:
     """Read the game header block of log.txt through allow-listed patterns."""
     lines = text.splitlines()[:MAX_LINES]
     for index, line in enumerate(lines):
-        header = GAME_HEADER.match(line)
+        header = GAME_HEADER.fullmatch(line)
         if header:
             return header_fields(header.group(1), lines[index + 1 : index + 1 + MAX_HEADER_LINES])
     return {"game_header_found": False}
@@ -211,9 +252,9 @@ def header_fields(edition: str, block: list) -> dict:
     """Extract version, build, time and ModDesc version from a header block."""
     fields: dict = {"game_header_found": True, "edition": edition}
     for line in block:
-        version = LOG_VERSION.match(line)
-        moddesc = LOG_MODDESC.match(line)
-        stamp = LOG_TIME.match(line)
+        version = LOG_VERSION.fullmatch(line)
+        moddesc = LOG_MODDESC.fullmatch(line)
+        stamp = LOG_TIME.fullmatch(line)
         if version:
             fields["game_version"] = version.group(1)
             fields["game_build"] = version.group(2) or UNKNOWN

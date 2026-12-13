@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+#
+# PR 41 after 1917f8938 dropped .config/lane-brief.yaml, paired with final head 59637ed2c paths against 8c85f2988.
+subject: test(lint): flag regex end anchors and match whole strings
+subject: fix(lint): evaluate regex flags and check inline compiled calls
+subject: fix(lint): resolve regex imports, compiled bindings and scoped flags
+subject: fix(lint): follow regex flags, sources and aliases the lint missed
+subject: test(lint): close the review gaps in the dollar-anchor lint
+subject: chore(lint): leave the lane brief guard to its own PR
+path: tests/test_p00_receipts.py
+path: tests/test_pin_oracle.py
+path: tests/test_pr_body_check.py
+path: tests/test_regex_anchor_lint.py
+path: tests/test_required_triggers.py
+path: tests/test_secret_scope.py
+path: tests/test_workflow_pins.py
+path: tools/fs25_census/census.py

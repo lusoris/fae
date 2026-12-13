@@ -51,8 +51,8 @@ MISSING_YAML = (
 MAX_NODES = 10_000
 MAX_TEXTS = 50_000
 MAX_REQ_LINES = 1_000
-PINNED_PYYAML = re.compile(r"^pyyaml==[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?(?:\.post[0-9]+)?$")
-SHA256_HASH = re.compile(r"^--hash=sha256:[0-9a-f]{64}$")
+PINNED_PYYAML = re.compile(r"^pyyaml==[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?(?:\.post[0-9]+)?\Z")
+SHA256_HASH = re.compile(r"^--hash=sha256:[0-9a-f]{64}\Z")
 PINNED_STEP = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
 ANCHOR_STEP = f"      - name: &uk uses\n        uses: actions/checkout@{PIN}  # v7.0.1\n"
 
@@ -582,21 +582,21 @@ class PinOracleTest(unittest.TestCase):
         self.assertEqual(oracle_faults(": :\n"), [])
         self.assertTrue(oracle_faults("uses: actions/checkout@v7\n"))
         self.assertTrue(oracle_faults(f"uses: |\n  actions/checkout@{PIN}\n"))
-        with self.assertRaisesRegex(ValueError, rf"^YAML node count exceeds {MAX_NODES}$"):
+        with self.assertRaisesRegex(ValueError, rf"^YAML node count exceeds {MAX_NODES}\Z"):
             yaml_uses("a: &a [*a, *a]\n")
         oversized = _UniteratedMapping(((1, 1), (2, 2), (3, 3), (4, 4)))
         with mock.patch.object(sys.modules[__name__], "MAX_NODES", 3):
-            with self.assertRaisesRegex(ValueError, r"^YAML collection exceeds 3 items$"):
+            with self.assertRaisesRegex(ValueError, r"^YAML collection exceeds 3 items\Z"):
                 yaml_uses("items: [1, 2, 3, 4]\n")
-            with self.assertRaisesRegex(ValueError, r"^YAML collection exceeds 3 items$"):
+            with self.assertRaisesRegex(ValueError, r"^YAML collection exceeds 3 items\Z"):
                 yaml_uses("a: 1\nb: 2\nc: 3\nd: 4\n")
-            with self.assertRaisesRegex(ValueError, r"^YAML node count exceeds 3$"):
+            with self.assertRaisesRegex(ValueError, r"^YAML node count exceeds 3\Z"):
                 yaml_uses("1\n---\n2\n---\n3\n---\n4\n")
             with mock.patch.object(yaml, "safe_load_all", return_value=[oversized]):
-                with self.assertRaisesRegex(ValueError, r"^YAML collection exceeds 3 items$"):
+                with self.assertRaisesRegex(ValueError, r"^YAML collection exceeds 3 items\Z"):
                     yaml_uses("ignored: true\n")
         with mock.patch.object(sys.modules[__name__], "MAX_NODES", 4):
-            with self.assertRaisesRegex(ValueError, r"^YAML node count exceeds 4$"):
+            with self.assertRaisesRegex(ValueError, r"^YAML node count exceeds 4\Z"):
                 yaml_uses("- [1]\n- [1, 2, 3, 4, 5]\n- []\n")
         with mock.patch.object(sys.modules[__name__], "yaml", None):
             self.assertEqual(_missing_yaml_outcome(PinOracleTest.setUpClass), MISSING_YAML)

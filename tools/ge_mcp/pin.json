@@ -1,0 +1,211 @@
+{
+  "schema": 1,
+  "name": "ge-mcp",
+  "repo": "https://github.com/0h-MARVVV/giants-editor-mcp.git",
+  "tag": "v1.0.1",
+  "commit": "8da37bc7202020948b5377ed8d44991113ce9ee3",
+  "license": {
+    "spdx": "MIT",
+    "file": "LICENSE",
+    "sha256": "1ba377414634eeed1dec8056bedf2c6e2c18d5557749110892c203b65fe3776a"
+  },
+  "reviewed": "2026-11-30",
+  "files": {
+    ".gitignore": {
+      "sha256": "1c09fc69e1b41b67dd6cc36984af859b4c654f94e970b2f3a55a1d495e3229dd",
+      "size": 239
+    },
+    "CHANGELOG.md": {
+      "sha256": "2acf4d7067379260b66c2b1a246a2ca2d098dc3b19233ad57d84eac6bab1e2fe",
+      "size": 6001
+    },
+    "INSTALL.md": {
+      "sha256": "c994dfe3f165095cbfa938ff13f718d27998d585fa833ccf9f922e3cdc7ca228",
+      "size": 9274
+    },
+    "LICENSE": {
+      "sha256": "1ba377414634eeed1dec8056bedf2c6e2c18d5557749110892c203b65fe3776a",
+      "size": 1063
+    },
+    "README.md": {
+      "sha256": "7e559934a15edb6f7ba9c2c09c3f87d6d0ee435dc6a14b5b1b439e1333d1bc75",
+      "size": 9763
+    },
+    "ROADMAP.md": {
+      "sha256": "544c8e65d3d27f4683d1757cbe00021fe8a4f0ba096672d989b97f74dcbaa624",
+      "size": 10939
+    },
+    "docs/ARCHITECTURE.md": {
+      "sha256": "744d2b6cf122191551b2c21b6b8b1e44ee91a0640272a3bb1296dc4fac1d32b4",
+      "size": 4787
+    },
+    "docs/RELEASING.md": {
+      "sha256": "f3b2940388e2e443ec5cf48fb86d61393d6ca0ce4c7207588d92bea28ef903ea",
+      "size": 2481
+    },
+    "docs/TOOLS.md": {
+      "sha256": "66beefb48dfb007101cc070fbffcaaab332f993301b6249f9c5629a3441ae9d3",
+      "size": 35087
+    },
+    "docs/img/demo_catalog_place.png": {
+      "sha256": "25d4a3d00a4493a9471ec0ee62faababd1e347e5d9397018b1853c9714650cef",
+      "size": 649747
+    },
+    "docs/img/demo_flatten_meadow.png": {
+      "sha256": "c8f1c1c60bb8feefde245b8d895dd373d7f5ad9c5c59174c9e4842944afaf733",
+      "size": 793180
+    },
+    "docs/img/demo_topdown_tile.png": {
+      "sha256": "fd0a2ee7627c353d4509c9386ebd5f27ed741a7d267b7ab62145b8fcb1cc8319",
+      "size": 1434534
+    },
+    "docs/img/demo_wheat_field.png": {
+      "sha256": "87ce0e96195e5ac9068350e5b433c8d205e67cf80e53ab8c844acfcee59a0023",
+      "size": 823154
+    },
+    "docs/research/EDITOR_BINARY_NOTES.md": {
+      "sha256": "c2d0f55b333ad5e7ef8ab455f8867b7c2e879043243f658a4e4068095c466c31",
+      "size": 8965
+    },
+    "docs/research/EDITOR_DISCOVERED_FUNCTIONS.txt": {
+      "sha256": "583c7cafb9fa73634df86c89ccbb34026838ad94d7b03fee59e397335072459a",
+      "size": 10748
+    },
+    "ge_mcp/__init__.py": {
+      "sha256": "8e032974102b695d325b47b545770b8aac659d962f5d10730379b1e1bfc689b3",
+      "size": 831
+    },
+    "ge_mcp/api.py": {
+      "sha256": "3768427351b403a3b837c4b05e301fded7fbb8ef74741bafdaee9697eefa84c8",
+      "size": 2622
+    },
+    "ge_mcp/bridge.py": {
+      "sha256": "31e19d22736983c1c4a9ec8c61128a10b65f5967339f659c6c5a18cc8e54f594",
+      "size": 3985
+    },
+    "ge_mcp/config.py": {
+      "sha256": "8b264480016e13d8df4e2638965c502028f0be681b0c061a8d696442fcea4b69",
+      "size": 3195
+    },
+    "ge_mcp/helpers.py": {
+      "sha256": "aad3abd849b445ff7950b190b398ff548e59d2c0e4730a253f04f7e42f3885b2",
+      "size": 3024
+    },
+    "ge_mcp/knowledge.py": {
+      "sha256": "83eb620d5446d00d048a55f7023467538277d9195e0c65d8505637e0d5b04e83",
+      "size": 8009
+    },
+    "ge_mcp/server.py": {
+      "sha256": "34b6500f42d8c2bccd26d480076f10b0a462fbbdf7e2696238743094e7163836",
+      "size": 1851
+    },
+    "ge_mcp/snippets.py": {
+      "sha256": "060bbdcf4b8af3fcd0f2eb2274994c017b735fc52c1f72313c066b6dca376f0a",
+      "size": 6743
+    },
+    "ge_mcp/tools/__init__.py": {
+      "sha256": "41ad4343e095321c6c7f2c8432cff23faab1c09c425b6a491e8ddda73b820e33",
+      "size": 836
+    },
+    "ge_mcp/tools/assets.py": {
+      "sha256": "841d241a5d31b23696518464f868ee2f4820265664e6fba88536a7647d3be279",
+      "size": 18544
+    },
+    "ge_mcp/tools/core.py": {
+      "sha256": "ffe16b50dfde97873954a86eb7fefeee4050c2bb715ea73ff783e62c6267d1dd",
+      "size": 18484
+    },
+    "ge_mcp/tools/fields.py": {
+      "sha256": "db5994f2fed3ade31b8e56b9b57664ef6f040de52b92c7c4ba5cbb3b9e7461ba",
+      "size": 6525
+    },
+    "ge_mcp/tools/hygiene.py": {
+      "sha256": "a4246328549becaa6b078e17971c578ec77f66ad14dcc30b26e5b9a380d8d079",
+      "size": 8153
+    },
+    "ge_mcp/tools/materials.py": {
+      "sha256": "43c5532008f320104778beafc491c3a5ef9fad09842bf848c4d64a841d0a9121",
+      "size": 1803
+    },
+    "ge_mcp/tools/nodes.py": {
+      "sha256": "009303f39af7faff96648212c9c4cf63de84733062474effc22dc0e2c4929c2d",
+      "size": 7247
+    },
+    "ge_mcp/tools/scene.py": {
+      "sha256": "aa875d2f32d9611d68cf359b074dc3d646e5e1e59c009deb0a99ce1b4a6d53d4",
+      "size": 5240
+    },
+    "ge_mcp/tools/snippets.py": {
+      "sha256": "1b02cdadc510c6c6ba13eb8ff2a1a3f1c884d591ba4dc416fbc19424fdb8d3ad",
+      "size": 1889
+    },
+    "ge_mcp/tools/splines.py": {
+      "sha256": "d7c94283519f755e9a9bb4932b56717503d436ce98b0488bb2e10b7ddd559396",
+      "size": 7166
+    },
+    "ge_mcp/tools/terrain.py": {
+      "sha256": "29871db7d66ba3dba657978c817147acb9e4daf1cb28fa76d3929c4d2271c176",
+      "size": 14564
+    },
+    "ge_mcp/tools/traffic.py": {
+      "sha256": "131f61e9767d76297abd4055ad03e7455a0f12dd9afc593eca879512fd91c70b",
+      "size": 1118
+    },
+    "ge_mcp/tools/vision.py": {
+      "sha256": "e634cbdb042c9f9c059b88fb3bf0e773094a64325bbb60aaf36f6fb0aefa8f96",
+      "size": 8906
+    },
+    "ge_mcp/validation.py": {
+      "sha256": "18659f22bfa4d2ffad0b9ba24540e9aa6bd434830f6a12517c9d368c7afcf8d7",
+      "size": 3955
+    },
+    "giants_mcp_server.py": {
+      "sha256": "42116bee39385bc763845dd7d0391537e86d890930f83074cc62611b47e06276",
+      "size": 975
+    },
+    "known_functions.json": {
+      "sha256": "b93afe9cb853457c0f36b74f26138119945c525dc29b66035430f9d2af853383",
+      "size": 116429
+    },
+    "lua/ge_mcp_helpers.lua": {
+      "sha256": "ca39bde7ac6528750f4304259320d6bf6cd8ca581a2928ee4b927f438fedbf73",
+      "size": 139734
+    },
+    "lua/ge_mcp_poller.lua": {
+      "sha256": "e84032518106cf1bc01beb1c86e8a17b7e8be5c627a3039f33b7cc83e950c0a5",
+      "size": 14405
+    },
+    "pyproject.toml": {
+      "sha256": "ce632dab30a434a518c2596a16d774a7b7642f494727f0e56475c1d27dee98c3",
+      "size": 656
+    },
+    "scripts/build_mcpb.py": {
+      "sha256": "c0a4bd83aa39df37d9dd694bd908ebfa83c742ef3637e25d9079db4eef41996a",
+      "size": 4391
+    },
+    "scripts/docgen.py": {
+      "sha256": "f379a1c028fdce6f675929b17e4769b4f7da171262ff58fb482c77fb27ab5f10",
+      "size": 2077
+    },
+    "scripts/regression.py": {
+      "sha256": "b68f0f49c99aa84c7dd6779a824f78f3483e324e600bfb7a5a6b9af1855f3bb5",
+      "size": 7092
+    },
+    "snippets/README.md": {
+      "sha256": "2cf8c210f5cb23b7224d366d67fbc687c1992a6a69b73474a91fb7156a637386",
+      "size": 981
+    },
+    "snippets/capture-heights-rect.json": {
+      "sha256": "7ab106e069d568308ba53908a5f3176d3c72659021ffda35ad6ea2d2f0d113c3",
+      "size": 1113
+    },
+    "snippets/restore-heights-rect.json": {
+      "sha256": "3c77ab56c42263650d08eb6efefbbcf385f0e26c9fda376f000077c51b0280c3",
+      "size": 853
+    },
+    "tests/offline/run_all.py": {
+      "sha256": "4f2b374956ec46249c04c3e82a72c47d78b5dba764c02bdc9789f1d6a804cd91",
+      "size": 10339
+    }
+  }
+}

@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+#
+# PR 41 red head efcc892c5 against 631a881d0: lint-scoped commits with out-of-scope .config/lane-brief.yaml.
+subject: test(lint): flag regex end anchors and match whole strings
+subject: fix(lint): evaluate regex flags and check inline compiled calls
+subject: fix(lint): resolve regex imports, compiled bindings and scoped flags
+subject: fix(lint): follow regex flags, sources and aliases the lint missed
+subject: test(lint): close the review gaps in the dollar-anchor lint
+path: .config/lane-brief.yaml
+path: .gitignore
+path: tests/test_regex_anchor_lint.py
+path: tests/test_required_triggers.py
+path: tests/test_workflow_pins.py
+path: tools/fs25_census/census.py
