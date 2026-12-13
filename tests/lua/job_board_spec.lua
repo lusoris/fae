@@ -286,6 +286,45 @@ case("fromRecords names the index of a refused record and the id it repeats", fu
 end)
 
 --- Expect every board function to refuse a value that is not a board.
+--- Return a board whose job-1 is active for player-1 with 9000 loaded on trailer-7, and the claim epoch.
+local function loadedBoard()
+    local board = boardWith({ "job-1", "job-2" })
+    local epoch = assert(Board.claim(board, "job-1", "player-1"))
+    assert(Board.start(board, "job-1", "player-1", epoch))
+    expectEqual(Board.recordCustody(board, "job-1", "player-1", epoch, { loaded = 9000, carrier = "trailer-7",
+        delivered = 0 }), true, "record custody")
+    return board, epoch
+end
+
+case("custody runs through the board: the holder records it and a cancel keeps it on the board", function()
+    local board, epoch = loadedBoard()
+    local custody = assert(Board.custody(board, "job-1"))
+    expectEqual(custody.loaded .. " " .. custody.carrier .. " " .. tostring(custody.current), "9000 trailer-7 true", "kept")
+    assert(Board.cancel(board, "job-1", "player-1", epoch))
+    custody = assert(Board.custody(board, "job-1"))
+    expectEqual(custody.loaded .. " " .. custody.carrier .. " " .. tostring(custody.current), "9000 trailer-7 false",
+        "after cancel")
+    expectEqual(idsOf(assert(Board.list(board, Jobs.OPEN))), "job-1,job-2", "job back on the board")
+    expectRefused("not allowed", Board.recordCustody(board, "job-1", "player-1", epoch, { loaded = 0, delivered = 0 }))
+end)
+
+case("board custody calls refuse an unknown id and another claimant", function()
+    local board, epoch = loadedBoard()
+    expectRefused("no job job-9", Board.custody(board, "job-9"))
+    expectRefused("no job job-9", Board.recordCustody(board, "job-9", "player-1", epoch, { loaded = 0, delivered = 0 }))
+    expectRefused("is held by", Board.recordCustody(board, "job-1", "player-2", epoch, { loaded = 0, delivered = 0 }))
+    expectEqual(assert(Board.custody(board, "job-1")).loaded, 9000, "unchanged")
+end)
+
+case("releaseClaimant and a saved board keep the custody", function()
+    local board = loadedBoard()
+    expectEqual(Board.releaseClaimant(board, "player-1"), 1, "released")
+    local restored = assert(Board.fromRecords(assert(Board.toRecords(board))))
+    local custody = assert(Board.custody(restored, "job-1"))
+    expectEqual(custody.loaded .. " " .. custody.carrier .. " " .. custody.atSource, "9000 trailer-7 9000", "restored")
+    expectEqual(assert(Board.get(restored, "job-1")).releaseReason, "handBack", "reason")
+end)
+
 local function expectNotABoard(bad)
     expectRefused("board must", Board.add(bad, spec("job-1")))
     expectRefused("board must", Board.get(bad, "job-1"))
@@ -295,6 +334,8 @@ local function expectNotABoard(bad)
         expectRefused("board must", call(bad, "job-1", "player-1", 1))
     end
     expectRefused("board must", Board.handOff(bad, "job-1", "player-1", 1, "auto-1"))
+    expectRefused("board must", Board.recordCustody(bad, "job-1", "player-1", 1, { loaded = 0, delivered = 0 }))
+    expectRefused("board must", Board.custody(bad, "job-1"))
     expectRefused("board must", Board.releaseClaimant(bad, "player-1"))
     expectRefused("board must", Board.removeFinished(bad))
     expectRefused("board must", Board.toRecords(bad))

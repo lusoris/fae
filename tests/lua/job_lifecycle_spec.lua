@@ -439,6 +439,158 @@ case("a table with a job's id, state and epoch but not its other fields is refus
     expectRefused("job must be a valid job", Jobs.toRecord({ id = "j", state = Jobs.OPEN, claimEpoch = 0 }))
 end)
 
+--- Fail the calling case unless the job's custody has these loaded, carrier, delivered, epoch and current values.
+local function expectCustody(job, loaded, carrier, delivered, observedEpoch, current)
+    local custody = assert(Jobs.custody(job))
+    expectEqual(custody.loaded, loaded, "loaded")
+    expectEqual(custody.carrier, carrier, "carrier")
+    expectEqual(custody.delivered, delivered, "delivered")
+    expectEqual(custody.atSource, job.quantity - loaded - delivered, "at source")
+    expectEqual(custody.observedEpoch, observedEpoch, "observed epoch")
+    expectEqual(custody.current, current, "current")
+end
+
+--- Return an active job of `claimant` with 9000 of its 18000 loaded on trailer-7, and the claim epoch.
+local function loadedJob(claimant)
+    local job, epoch = claimedJob(claimant)
+    assert(Jobs.start(job, claimant or "player-1", epoch))
+    assert(Jobs.recordCustody(job, claimant or "player-1", epoch, { loaded = 9000, carrier = "trailer-7", delivered = 0 }))
+    return job, epoch
+end
+
+case("a new job has all its cargo at the source and no current custody", function()
+    expectCustody(newJob(), 0, nil, 0, 0, false)
+end)
+
+case("the holder records custody and sees it as current", function()
+    local job, epoch = loadedJob()
+    expectCustody(job, 9000, "trailer-7", 0, epoch, true)
+end)
+
+case("loaded plus delivered may reach the quantity exactly but not pass it", function()
+    local job, epoch = loadedJob()
+    expectEqual(Jobs.recordCustody(job, "player-1", epoch, { loaded = 6000, carrier = "trailer-7", delivered = 12000 }),
+        true, "exactly the quantity")
+    expectCustody(job, 6000, "trailer-7", 12000, epoch, true)
+    expectRefused("must not exceed", Jobs.recordCustody(job, "player-1", epoch,
+        { loaded = 6000.5, carrier = "trailer-7", delivered = 12000 }))
+    expectCustody(job, 6000, "trailer-7", 12000, epoch, true)
+end)
+
+case("cancel keeps the cargo where it was last seen and the canceller cannot resume or write it (issue 151)", function()
+    local job, epoch = loadedJob()
+    assert(Jobs.cancel(job, "player-1", epoch))
+    expectEqual(job.state, Jobs.OPEN, "state")
+    expectCustody(job, 9000, "trailer-7", 0, epoch, false)
+    expectRefused("not allowed", Jobs.recordCustody(job, "player-1", epoch, { loaded = 0, delivered = 0 }))
+    expectRefused("not allowed", Jobs.start(job, "player-1", epoch))
+    expectCustody(job, 9000, "trailer-7", 0, epoch, false)
+end)
+
+case("fresh handback after a takeover returns the job with its custody and the next claim starts from it (153)",
+    function()
+        local job, automation = loadedJob("automation-1")
+        local player = assert(Jobs.handOff(job, "automation-1", automation, "player-1"))
+        expectRefused("is held by", Jobs.recordCustody(job, "automation-1", automation, { loaded = 0, delivered = 0 }))
+        assert(Jobs.recordCustody(job, "player-1", player, { loaded = 12000, carrier = "trailer-9", delivered = 3000 }))
+        assert(Jobs.handBack(job, "player-1", player))
+        expectCustody(job, 12000, "trailer-9", 3000, player, false)
+        local fresh = assert(Jobs.claim(job, "automation-1"))
+        expectEqual(fresh > player, true, "fresh epoch above the player's")
+        expectCustody(job, 12000, "trailer-9", 3000, player, false)
+        expectEqual(job.id, "job-1", "identity")
+        assert(Jobs.recordCustody(job, "automation-1", fresh, { loaded = 12000, carrier = "trailer-9", delivered = 3000 }))
+        expectCustody(job, 12000, "trailer-9", 3000, fresh, true)
+    end)
+
+case("a handoff keeps the custody but the next holder does not see it as current", function()
+    local job, epoch = loadedJob()
+    local nextEpoch = assert(Jobs.handOff(job, "player-1", epoch, "automation-1"))
+    expectCustody(job, 9000, "trailer-7", 0, epoch, false)
+    expectEqual(nextEpoch, epoch + 1, "next epoch")
+end)
+
+case("recordCustody refuses an open and a finished job", function()
+    local observation = { loaded = 1, carrier = "trailer-7", delivered = 0 }
+    expectRefused("open, so recordCustody is not allowed", Jobs.recordCustody(newJob(), "player-1", 0, observation))
+    local job, epoch = activeJob()
+    assert(Jobs.finish(job, "player-1", epoch))
+    expectRefused("finished, so recordCustody", Jobs.recordCustody(job, "player-1", epoch, observation))
+    expectCustody(job, 0, nil, 0, 0, false)
+end)
+
+case("recordCustody refuses observations it cannot hold and changes nothing", function()
+    local job, epoch = loadedJob()
+    local bad = {
+        { "must be a table", "9000" },
+        { "at least zero", { loaded = -1, delivered = 0 } },
+        { "at least zero", { loaded = 0, delivered = -0.5 } },
+        { "at least zero", { loaded = 0 / 0, carrier = "trailer-7", delivered = 0 } },
+        { "at least zero", { loaded = math.huge, carrier = "trailer-7", delivered = 0 } },
+        { "at least zero", { loaded = "9000", carrier = "trailer-7", delivered = 0 } },
+        { "at least zero", { loaded = 0 } },
+        { "carrier must be", { loaded = 10, delivered = 0 } },
+        { "carrier must be", { loaded = 10, carrier = "", delivered = 0 } },
+        { "carrier must be", { loaded = 10, carrier = 7, delivered = 0 } },
+        { "carrier must be", { loaded = 0, carrier = "trailer-7", delivered = 0 } },
+    }
+    for _, item in ipairs(bad) do -- bound: eleven observations
+        expectRefused(item[1], Jobs.recordCustody(job, "player-1", epoch, item[2]))
+    end
+    expectCustody(job, 9000, "trailer-7", 0, epoch, true)
+end)
+
+case("a delivery is never taken back; the same amount again is accepted", function()
+    local job, epoch = loadedJob()
+    assert(Jobs.recordCustody(job, "player-1", epoch, { loaded = 4000, carrier = "trailer-7", delivered = 5000 }))
+    expectRefused("never taken back", Jobs.recordCustody(job, "player-1", epoch,
+        { loaded = 4000, carrier = "trailer-7", delivered = 4999 }))
+    expectEqual(Jobs.recordCustody(job, "player-1", epoch, { loaded = 0, delivered = 5000 }), true, "same delivered")
+    expectCustody(job, 0, nil, 5000, epoch, true)
+end)
+
+case("custody survives toRecord and fromRecord and the holder carries on", function()
+    local job, epoch = loadedJob()
+    local loaded = assert(Jobs.fromRecord(Jobs.toRecord(job)))
+    expectCustody(loaded, 9000, "trailer-7", 0, epoch, true)
+    expectEqual(Jobs.recordCustody(loaded, "player-1", epoch, { loaded = 0, delivered = 9000 }), true, "carry on")
+end)
+
+case("fromRecord refuses custody that recordCustody cannot produce", function()
+    local job = loadedJob()
+    local NONE = {}
+    local function broken(changes)
+        local record = assert(Jobs.toRecord(job))
+        for key, value in pairs(changes) do -- bound: change keys
+            record[key] = value ~= NONE and value or nil
+        end
+        return Jobs.fromRecord(record)
+    end
+    expectRefused("at least zero", broken({ loaded = -1 }))
+    expectRefused("at least zero", broken({ delivered = 0 / 0 }))
+    expectRefused("at least zero", broken({ delivered = NONE }))
+    expectRefused("at least zero", broken({ loaded = "9000" }))
+    expectRefused("must not exceed", broken({ delivered = 9000.5 }))
+    expectRefused("carrier must be", broken({ carrier = NONE }))
+    expectRefused("carrier must be", broken({ loaded = 0 }))
+    expectRefused("custodyEpoch must be", broken({ custodyEpoch = 2 }))
+    expectRefused("custodyEpoch must be", broken({ custodyEpoch = 0.5 }))
+    expectRefused("custodyEpoch must be", broken({ custodyEpoch = NONE }))
+    expectRefused("stays at the source", broken({ custodyEpoch = 0 }))
+    expectRefused("stays at the source", broken({ loaded = 0, carrier = NONE, delivered = 1, custodyEpoch = 0 }))
+    expectEqual(type(broken({ loaded = 0, carrier = NONE, delivered = 9000 })), "table", "valid change accepted")
+end)
+
+case("a job whose custody was broken in memory is refused by every call", function()
+    local job, epoch = loadedJob()
+    job.loaded = 20000
+    expectRefused("job must be a valid job", Jobs.custody(job))
+    expectRefused("job must be a valid job", Jobs.cancel(job, "player-1", epoch))
+    expectRefused("job must be a valid job", Jobs.recordCustody(job, "player-1", epoch, { loaded = 0, delivered = 0 }))
+    expectEqual(job.state, Jobs.ACTIVE, "state")
+    expectRefused("job must be", Jobs.custody(42))
+end)
+
 case("loading defines the global the game's source() relies on", function()
     expectEqual(FaeJobLifecycle, Jobs, "global")
 end)

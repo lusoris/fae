@@ -35,6 +35,10 @@ BOARD_MUTANTS = (
     ("forged board accepted", 'if type(board) ~= "table" or board[BOARD] ~= true then',
      'if type(board) ~= "table" then'),
     ("board hand off runs hand back", 'JobBoard.handOff = holderCall("handOff")', 'JobBoard.handOff = holderCall("handBack")'),
+    ("board custody record runs the custody read", 'JobBoard.recordCustody = holderCall("recordCustody")',
+     'JobBoard.recordCustody = holderCall("custody")'),
+    ("board custody read runs the record", 'JobBoard.custody = holderCall("custody")',
+     'JobBoard.custody = holderCall("recordCustody")'),
 )
 
 

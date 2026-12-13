@@ -17,7 +17,10 @@
 -- id in a row give the job to the first; the second is refused and changes
 -- nothing (the claim race). `releaseClaimant` hands back every job one claimant
 -- still holds, for a player who leaves or a takeover; their old epochs are then
--- stale, so nothing resumes on its own (fresh handback).
+-- stale, so nothing resumes on its own (fresh handback). `recordCustody` and
+-- `custody` pass on the same way: only the holder records where the cargo is,
+-- and no board call moves or resets it, so a cancelled or handed-back job
+-- shows the next claimant the cargo where it was last seen.
 --
 -- Every function returns a result or `nil` plus a reason; none raises, also
 -- when it is handed something that is not a board. A board is a table made by
@@ -128,7 +131,7 @@ function JobBoard.claim(board, id, claimant)
     return JobLifecycle.claim(job, claimant)
 end
 
---- Return a board call that looks the job up by id and runs one holder call of JobLifecycle with the other arguments.
+--- Return a board call that looks the job up by id and runs one JobLifecycle call on it with the other arguments.
 local function holderCall(name)
     return function(board, id, ...)
         local job, problem = JobBoard.get(board, id)
@@ -150,6 +153,12 @@ JobBoard.handBack = holderCall("handBack")
 --- Pass a held job to the next claimant: JobLifecycle.handOff on the job with this id (board, id, claimant, epoch,
 -- nextClaimant). Returns the next claimant's claim epoch, or nil and the reason.
 JobBoard.handOff = holderCall("handOff")
+--- Record the custody the holder observed: JobLifecycle.recordCustody on the job with this id (board, id, claimant,
+-- epoch, observation). Returns true, or nil and the reason.
+JobBoard.recordCustody = holderCall("recordCustody")
+--- Report where the cargo of the job with this id was last seen: JobLifecycle.custody, which needs no claim.
+-- Returns the custody table, or nil and the reason.
+JobBoard.custody = holderCall("custody")
 
 --- Hand back every claimed or active job `claimant` holds, each with its own current epoch.
 -- Jobs of other claimants and finished jobs stay as they are. Returns the number released, or nil and the reason.
