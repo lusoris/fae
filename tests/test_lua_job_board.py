@@ -34,6 +34,7 @@ BOARD_MUTANTS = (
      'if false then\n            return nil, "record "'),
     ("forged board accepted", 'if type(board) ~= "table" or board[BOARD] ~= true then',
      'if type(board) ~= "table" then'),
+    ("board hand off runs hand back", 'JobBoard.handOff = holderCall("handOff")', 'JobBoard.handOff = holderCall("handBack")'),
 )
 
 

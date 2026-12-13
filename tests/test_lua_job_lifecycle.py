@@ -36,6 +36,16 @@ LIFECYCLE_MUTANTS = (
     ("loaded epoch above the bound accepted", "    if record.claimEpoch > JobLifecycle.MAX_EPOCH then\n",
      "    if false then\n"),
     ("unknown release reason loads", "not RELEASE_REASONS[record.releaseReason]", "false"),
+    ("hand off keeps the old epoch", '    return issueEpoch(job, nextClaimant, "handoff")\n',
+     "    job.claimant = nextClaimant\n    return job.claimEpoch\n"),
+    ("hand off without holder check",
+     'transitionProblem(job, "handOff") or holderProblem(job, claimant, epoch)', 'transitionProblem(job, "handOff")'),
+    ("hand off from open or finished", "handOff = { from = { claimed = true, active = true } }",
+     "handOff = { from = { open = true, claimed = true, active = true, finished = true } }"),
+    ("hand off to the current holder", "    if nextClaimant == job.claimant then\n", "    if false then\n"),
+    ("hand off to a non-text claimant", "    if not isText(nextClaimant) then\n", "    if false then\n"),
+    ("hand off resets an active job", '    return issueEpoch(job, nextClaimant, "handoff")\n',
+     '    job.state = JobLifecycle.CLAIMED\n    return issueEpoch(job, nextClaimant, "handoff")\n'),
 )
 
 

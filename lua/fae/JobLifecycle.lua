@@ -7,13 +7,18 @@
 --
 --   open --claim--> claimed --start--> active --finish--> finished
 --   claimed or active --cancel or handBack--> open
+--   claimed or active --handOff--> the same state, held by the next claimant
 --
 -- `claim` binds the job to one claimant and returns a new claim epoch. Every
 -- later call by that claimant names the claimant and the epoch, so a caller
 -- holding an older claim is refused once the job was released and claimed
 -- again. `cancel` and `handBack` release the claim and return the job to the
 -- board; the job records why it was released and nothing resumes on its own.
--- A finished job keeps the claimant who finished it.
+-- `handOff` passes a held job from its holder to the next claimant (a player
+-- to automation, or back): it raises the claim epoch before the next claimant
+-- is bound, so the previous holder's epoch is stale before the next one can
+-- write, and it keeps the job's state, so an active job stays active and its
+-- custody is not reset. A finished job keeps the claimant who finished it.
 -- The job's identity, source, destination, cargo and quantity never change.
 --
 -- Every function returns a result or `nil` plus a reason; none raises, also
@@ -39,6 +44,7 @@ local TRANSITIONS = {
     finish = { from = { active = true }, to = JobLifecycle.FINISHED },
     cancel = { from = { claimed = true, active = true }, to = JobLifecycle.OPEN },
     handBack = { from = { claimed = true, active = true }, to = JobLifecycle.OPEN },
+    handOff = { from = { claimed = true, active = true } },
 }
 
 local STATES = { open = true, claimed = true, active = true, finished = true }
@@ -163,6 +169,17 @@ local function holderProblem(job, claimant, epoch)
     return nil
 end
 
+--- Raise the job's claim epoch and bind it to `claimant`, for a claim or a handoff (`what` names which).
+-- Returns the new epoch, or nil and the reason when the epochs are used up (MAX_EPOCH); a refusal changes nothing.
+local function issueEpoch(job, claimant, what)
+    if job.claimEpoch >= JobLifecycle.MAX_EPOCH then
+        return nil, "claim epochs of job " .. job.id .. " are used up; a new " .. what .. " would reuse an old epoch"
+    end
+    job.claimEpoch = job.claimEpoch + 1
+    job.claimant = claimant
+    return job.claimEpoch
+end
+
 --- Claim an open job for one claimant.
 -- Returns the new claim epoch, or nil and the reason the claim is refused.
 function JobLifecycle.claim(job, claimant)
@@ -173,14 +190,13 @@ function JobLifecycle.claim(job, claimant)
     if problem ~= nil then
         return nil, problem
     end
-    if job.claimEpoch >= JobLifecycle.MAX_EPOCH then
-        return nil, "claim epochs of job " .. job.id .. " are used up; a new claim would reuse an old epoch"
+    local epoch, reason = issueEpoch(job, claimant, "claim")
+    if epoch == nil then
+        return nil, reason
     end
-    job.claimEpoch = job.claimEpoch + 1
-    job.claimant = claimant
     job.releaseReason = nil
     job.state = TRANSITIONS.claim.to
-    return job.claimEpoch
+    return epoch
 end
 
 --- Run a transition for the current claim holder.
@@ -215,6 +231,26 @@ end
 --- Hand the job back to the board after a takeover. Returns true, or nil and the reason.
 function JobLifecycle.handBack(job, claimant, epoch)
     return holderTransition(job, "handBack", claimant, epoch)
+end
+
+--- Pass a claimed or active job from its holder to `nextClaimant`, keeping its state.
+-- The caller names the current claimant and epoch, as for every holder call. The claim epoch rises first, so the
+-- previous holder's epoch is stale before `nextClaimant` holds the job; every other field stays as it was.
+-- Refused: a `nextClaimant` that is not a non-empty string or already holds the job, a job that is open or
+-- finished, a caller that does not hold the current claim, and a job whose epochs are used up (MAX_EPOCH).
+-- Returns the new claim epoch for `nextClaimant`, or nil and the reason; a refusal changes nothing.
+function JobLifecycle.handOff(job, claimant, epoch, nextClaimant)
+    if not isText(nextClaimant) then
+        return nil, "next claimant must be a non-empty string"
+    end
+    local problem = jobProblem(job) or transitionProblem(job, "handOff") or holderProblem(job, claimant, epoch)
+    if problem ~= nil then
+        return nil, problem
+    end
+    if nextClaimant == job.claimant then
+        return nil, "job " .. job.id .. " is already held by " .. nextClaimant
+    end
+    return issueEpoch(job, nextClaimant, "handoff")
 end
 
 --- Copy a job into a plain record of its saved fields.
