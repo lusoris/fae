@@ -167,7 +167,7 @@ class Census(unittest.TestCase):
                                  [f"editor.py:1: output outside emit.py: {item}" for item in expected])
 
     def test_census_allows_only_the_recorded_descriptor_write(self) -> None:
-        """Allow os.write only on write_new's fd in editor.py; other fds, functions, files and writers are output."""
+        """Allow positional os.write only on write_new's fd in editor.py; report non-positional or other writes."""
         allowed = "def write_new(fd, data):\n    os.write(fd, data)\n"
         self.assertEqual(sink_findings(allowed, "editor.py"), [])
         cases = (
@@ -175,11 +175,13 @@ class Census(unittest.TestCase):
             ("editor.py", "def write_new(fd, data):\n    os.write(1, data)\n", ("os.write()",)),
             ("editor.py", "def write_new(fd, data):\n    os.write(sys.stdout.fileno(), data)\n",
              ("os.write()", "sys.stdout")),
+            ("editor.py", "def write_new(fd, data):\n    os.write()\n", ("os.write()",)),
+            ("editor.py", "def write_new(fd, data):\n    os.write(fd=2, data=data)\n", ("os.write()",)),
             ("editor.py", "def _copy(fd, data):\n    os.write(fd, data)\n", ("os.write()",)),
             ("fetch.py", "def write_new(fd, data):\n    os.write(fd, data)\n", ("os.write()",)),
             ("editor.py", "def write_new(handle, data):\n    handle.write(data)\n", ("handle.write()",)),
         )
-        # bound: six planted writes.
+        # bound: eight planted writes.
         for file, source, expected in cases:
             with self.subTest(file=file, source=source):
                 self.assertEqual(sink_findings(source, file),

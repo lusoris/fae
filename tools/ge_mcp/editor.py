@@ -148,7 +148,8 @@ WINDOWS_DEVICES = frozenset({"CON", "PRN", "AUX", "NUL", *(f"{dev}{n}" for dev i
 SCENE_PARTS = ("Asset", "Files", "Materials", "Shapes", "Scene")
 DIR_OPEN = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
 NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
-SCENE_FD_CALLS = frozenset({os.open, os.lstat, os.mkdir, os.link})
+SCENE_STAT = os.stat
+SCENE_FD_CALLS = frozenset({os.open, os.stat, os.mkdir, os.link})
 MOVED_FOLDER = "the checkout path .cache/fae-scenes no longer leads to the folder scene --new opened"
 MOVED_AFTER_LINK = f"{MOVED_FOLDER}; the scene was linked in the opened folder and left there"
 NO_TMPFILE = (
@@ -271,21 +272,25 @@ def _close_after_error(fd: int) -> None:
 def scene_folder(root: Path) -> int:
     """Open and return the descriptor for .cache/fae-scenes in the checkout.
 
-    Use the parent descriptor for lstat, mkdir and O_NOFOLLOW open. Refuse symlinks. ENOENT lets
-    setup proceed to mkdir, and other lstat errors give a setup refusal with the part and error kind.
-    Setup runs before any O_TMPFILE check, so a refusal can leave folders.
+    Require SCENE_FD_CALLS in os.supports_dir_fd and os.stat in os.supports_follow_symlinks before
+    opening root (following symlinks to root, refusing on open failure). Use the parent descriptor
+    for os.stat(..., follow_symlinks=False), mkdir and O_NOFOLLOW open. Refuse symlinks. ENOENT lets
+    setup proceed to mkdir; other stat, mkdir, open or parent-close errors close the held descriptor
+    and give a setup refusal with the part and error kind. Setup runs before any O_TMPFILE check, so
+    a refusal can leave folders.
     """
-    if not SCENE_FD_CALLS <= os.supports_dir_fd:
+    if not SCENE_FD_CALLS <= os.supports_dir_fd or SCENE_STAT not in os.supports_follow_symlinks:
         raise EditorError("scene --new needs dir_fd file calls, which this platform lacks")
     try:
         fd = os.open(root, DIR_OPEN)
     except OSError as exc:
         raise EditorError(f"cannot open the fae checkout: {pinlib.error_kind(exc)}") from exc
     try:
+        # Bound: SCENE_DIR holds the two fixed scene folder components.
         for depth, part in enumerate(SCENE_DIR, 1):
             rel = "/".join(SCENE_DIR[:depth])
             try:
-                entry = os.lstat(part, dir_fd=fd)
+                entry = os.stat(part, dir_fd=fd, follow_symlinks=False)
             except OSError as exc:
                 if exc.errno != errno.ENOENT:
                     raise
