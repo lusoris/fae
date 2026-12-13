@@ -1207,6 +1207,31 @@ class WorkflowPinTest(unittest.TestCase):
                 self.assertEqual(fail_fast[0], default[0])
                 self.assertLess(fail_fast[1], default[1])
 
+    @unittest.skipUnless(hasattr(sys, "set_int_max_str_digits"), "requires an integer decimal conversion limit")
+    def test_long_decimal_key_is_refused_before_conversion_whatever_the_digit_limit(self) -> None:
+        """With Python's digit limit off (0) or raised, an explicit key of default + 1 decimal digits gets the fault
+        the default limit gives, on its line 3, without int() running; at the default digit count it still converts
+        and reaches the 64-character key guard (CodeRabbit 4869339697)."""
+        self.addCleanup(sys.set_int_max_str_digits, sys.get_int_max_str_digits())
+        default = sys.int_info.default_max_str_digits
+
+        def key_faults(digits: int, limit: int) -> list[str]:
+            """Return the pin faults of a workflow whose only job key is digits decimal ones, under limit."""
+            sys.set_int_max_str_digits(limit)
+            return pin_faults(f"on: push\njobs:\n  ? {'1' * digits}\n  : {{}}\n", "w.yml")[0]
+
+        expected = key_faults(default + 1, default)
+        self.assertEqual(len(expected), 1)
+        prefix = f"w.yml:3: YAML error: invalid YAML integer of {default + 1} characters"
+        self.assertTrue(expected[0].startswith(prefix), expected[0])
+        self.assertIn(f"Exceeds the limit ({default} digits)", expected[0])
+        unconverted = mock.patch.object(yaml.SafeLoader, "construct_yaml_int", side_effect=AssertionError("converted"))
+        for limit in (0, 2 * default):  # bound: the limit off and the limit raised
+            with self.subTest(limit=limit), unconverted:
+                self.assertEqual(key_faults(default + 1, limit), expected)
+            with self.subTest(limit=limit, digits=default):
+                self.assertEqual(key_faults(default, limit), ["w.yml:3: YAML error: numeric key exceeds 64 characters"])
+
     def test_recursive_anchor_is_refused(self) -> None:
         """Refuse a self-referencing sequence before counting the pinned action beside it."""
         text = f"loop: &a [*a]\nuses: actions/checkout@{PIN}  # v7.0.1\n"

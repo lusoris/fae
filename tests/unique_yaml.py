@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import math
 import re
+import sys
 from collections.abc import Hashable
 
 try:
@@ -401,6 +402,20 @@ def _number_problem(kind: str, value: str, error: Exception) -> str:
     return f"invalid YAML {kind} {shown}: {reason}"
 
 
+def _decimal_digits_past_default(value: str) -> int:
+    """Return how many decimal digits PyYAML would pass to int() for value when that count exceeds Python's
+    default digit limit (sys.int_info.default_max_str_digits, 4300), else 0.
+
+    PyYAML drops underscores and one sign. A leading 0 with more digits is octal, and 0b and 0x are binary and
+    hexadecimal; their conversion is linear and has no digit limit, so only plain ASCII decimal digits count."""
+    digits = value.replace("_", "")
+    if digits.startswith(("+", "-")):
+        digits = digits[1:]
+    if not (digits.isascii() and digits.isdigit()) or (len(digits) > 1 and digits.startswith("0")):
+        return 0
+    return len(digits) if len(digits) > sys.int_info.default_max_str_digits else 0
+
+
 def _construct_number(loader: _UniqueKeyLoader, node: yaml.Node) -> int | float:
     """Decode an explicit or resolved int or float scalar with SafeLoader's constructor; refuse what it cannot read.
 
@@ -409,7 +424,10 @@ def _construct_number(loader: _UniqueKeyLoader, node: yaml.Node) -> int | float:
     sys.get_int_max_str_digits() allows). Either becomes a ConstructorError with _number_problem's text and the
     scalar's line, so every caller gets a YAML error with a mark instead of a built-in exception; the conversion
     error is not chained, so no printed traceback repeats an oversized scalar. Integer and float scalars with
-    a colon and more than 64 characters raise ConstructorError at the scalar's line before conversion."""
+    a colon and more than 64 characters raise ConstructorError at the scalar's line before conversion. When the
+    runtime digit limit is off (0) or above Python's default, an integer with more decimal digits than that
+    default gets the error the default limit would raise, before int() runs, so the bound on conversion work
+    does not depend on the interpreter's setting."""
     integer = node.tag == INT_TAG
     construct = yaml.SafeLoader.construct_yaml_int if integer else yaml.SafeLoader.construct_yaml_float
     kind = "integer" if integer else "float"
@@ -420,6 +438,15 @@ def _construct_number(loader: _UniqueKeyLoader, node: yaml.Node) -> int | float:
             f"sexagesimal number exceeds {MAX_SEXAGESIMAL_CHARS} characters",
             node.start_mark,
         )
+    default = sys.int_info.default_max_str_digits
+    if integer and not 0 < sys.get_int_max_str_digits() <= default:
+        count = _decimal_digits_past_default(node.value)
+        if count:
+            error = ValueError(
+                f"Exceeds the limit ({default} digits) for integer string conversion: value has {count} digits"
+            )
+            problem = _number_problem(kind, node.value, error)
+            raise yaml.constructor.ConstructorError(None, None, problem, node.start_mark)
     try:
         return construct(loader, node)
     except (ValueError, LookupError, OverflowError) as error:
