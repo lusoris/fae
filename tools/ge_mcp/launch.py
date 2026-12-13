@@ -359,15 +359,18 @@ def _import_group(group: str, home_re: HomePattern) -> ModuleType:
 
 @contextlib.contextmanager
 def snapshot_imports(checkout: Path, pin: dict) -> Iterator[None]:
-    """Keep imports within the pinned ge_mcp namespace on verified source snapshots."""
+    """Temporarily use verified ge_mcp snapshots and preserve body errors if the finder is already gone."""
     finder = SnapshotFinder(checkout, pin)
     if any(_upstream_module(name) for name in sys.modules):
         raise LaunchError("upstream ge_mcp modules were loaded before verification")
     sys.meta_path.insert(0, finder)
     try:
         yield
-    finally:
-        sys.meta_path.remove(finder)
+    except BaseException:
+        with contextlib.suppress(ValueError):
+            sys.meta_path.remove(finder)
+        raise
+    sys.meta_path.remove(finder)
 
 
 def load_tools(allow: Mapping[str, str], home_re: HomePattern) -> tuple[dict[str, Callable], dict[str, ModuleType]]:
@@ -618,7 +621,8 @@ def _open_lock_fd(path: Path) -> int:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise OSError("lock path is not a regular file")
     except BaseException:
-        os.close(fd)
+        with contextlib.suppress(OSError):
+            os.close(fd)
         raise
     return fd
 
@@ -636,18 +640,25 @@ def file_lock(
     descriptors independently even within one process, and Win32 LockFile
     keeps a region locked against a second handle of the same process, so
     two threads exclude each other without an extra in-process lock. Raises
-    LockBusy when held for the whole wait (wait_s 0 = one try), OSError when
-    it cannot be opened or locked.
+    LockBusy when held for the whole wait (wait_s 0 = one try). Propagates
+    open, lock, unlock and close errors, preserving an earlier error over
+    an OSError from unlock or close.
     """
     fd = _open_lock_fd(path)
     try:
         _acquire(fd, wait_s, sleep, clock, shared=shared)
         try:
             yield
-        finally:
-            _unlock(fd)
-    finally:
-        os.close(fd)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                _unlock(fd)
+            raise
+        _unlock(fd)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+        raise
+    os.close(fd)
 
 
 exclusive_lock = file_lock
