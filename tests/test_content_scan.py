@@ -31,6 +31,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from fs_caps import NO_SYMLINKS, SYMLINKS, snapshot_without_ctime
+from research_fixtures import assert_masked_argument_error, extra_load_error_cases
 from scandir_probe import blocking_scandir, counting_scandir, hooked_scandir
 from tool_loader import load_tool
 
@@ -737,21 +738,12 @@ class NegativeTests(unittest.TestCase):
     @unittest.skipUnless(hasattr(signal, "setitimer"), "--extra needs POSIX setitimer")
     def test_extra_load_error_hides_its_path(self) -> None:
         """An ``--extra`` file that cannot load exits 2 naming ``--extra``, never its folder: no rule masks it yet."""
-        cases = {"bad line": b"person\tZebedee\nno tab\n", "bad regex": b"person\tZebedee\nperson\t(x\n",
-                 "too big": b"person\tZebedee\n" * 4, "not utf-8": b"person\tZebedee\xff\n", "missing": None}
-        for case, raw in cases.items():
-            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
-                root = pathlib.Path(tmp)
-                (root / "tree").mkdir()
-                extra = root / "Zebedee" / "rules.tsv"
-                extra.parent.mkdir()
-                if raw is not None:
-                    extra.write_bytes(raw)
-                with mock.patch.object(scan, "MAX_EXTRA_BYTES", 40, create=True):
-                    code, _, stderr = run_main(["--tree", str(root / "tree"), "--extra", str(extra)])
-                self.assertEqual(code, 2)
-                self.assertIn("--extra", stderr)
-                self.assertNotIn("Zebedee", stderr)
+        for root, rules in extra_load_error_cases(self, scan):  # bound: 5 load-error cases
+            (root / "tree").mkdir()
+            code, _, stderr = run_main(["--tree", str(root / "tree"), "--extra", str(rules)])
+            self.assertEqual(code, 2)
+            self.assertIn("--extra", stderr)
+            self.assertNotIn("Zebedee", stderr)
 
     def test_slow_error_masking_is_withheld(self) -> None:
         """An error message whose masking passes the CPU deadline is withheld, not printed unmasked."""
@@ -1239,14 +1231,7 @@ class EveryPlatformTests(unittest.TestCase):
 
     def test_argument_error_is_masked(self) -> None:
         """A stray argument holding a mail address exits 2 with the usage line and the address masked."""
-        address = "bob" + chr(64) + "exa" + "mple.org"
-        err = io.StringIO()
-        with redirect_stderr(err), self.assertRaises(SystemExit) as caught:
-            scan.main(["--tree", ".", address])
-        self.assertEqual(caught.exception.code, 2)
-        self.assertIn("usage:", err.getvalue())
-        self.assertIn("unrecognized arguments", err.getvalue())
-        self.assertNotIn("mple", err.getvalue())
+        assert_masked_argument_error(self, scan.main, ["--tree", "."])
 
     def test_walk_refused_without_descriptor_support(self) -> None:
         """Without descriptor-relative no-follow opens the scan exits 2 and names why."""

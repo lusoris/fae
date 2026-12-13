@@ -34,6 +34,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
 from fs_caps import NO_SYMLINKS, SYMLINKS, snapshot_without_ctime
+from research_fixtures import assert_masked_argument_error, extra_load_error_cases
 from scandir_probe import blocking_scandir, counting_scandir, hooked_scandir
 from tool_loader import load_tool
 
@@ -705,16 +706,10 @@ class PrefixAndMaskTests(unittest.TestCase):
 
     def test_argument_error_is_masked(self) -> None:
         """A stray argument holding a mail address exits 2 with the usage line and the address masked."""
-        address = "bob" + chr(64) + "exa" + "mple.org"
         with tempfile.TemporaryDirectory() as tmp:
             fixture = Fixture(pathlib.Path(tmp), FILES, FILES)
-            err = io.StringIO()
-            with redirect_stderr(err), self.assertRaises(SystemExit) as caught:
-                check.main(["--members", str(fixture.receipt), "--tree", str(fixture.tree), "--prefix", PREFIX, address])
-        self.assertEqual(caught.exception.code, 2)
-        self.assertIn("usage:", err.getvalue())
-        self.assertIn("unrecognized arguments", err.getvalue())
-        self.assertNotIn("mple", err.getvalue())
+            base_args = ["--members", str(fixture.receipt), "--tree", str(fixture.tree), "--prefix", PREFIX]
+            assert_masked_argument_error(self, check.main, base_args)
 
     @unittest.skipUnless(hasattr(signal, "setitimer"), "--extra needs POSIX setitimer")
     def test_extra_rules_mask_printed_paths(self) -> None:
@@ -759,20 +754,12 @@ class PrefixAndMaskTests(unittest.TestCase):
     @unittest.skipUnless(hasattr(signal, "setitimer"), "--extra needs POSIX setitimer")
     def test_extra_load_error_hides_its_path(self) -> None:
         """An ``--extra`` file that cannot load exits 2 naming ``--extra``, never its folder: no rule masks it yet."""
-        cases = {"bad line": b"person\tZebedee\nno tab\n", "bad regex": b"person\tZebedee\nperson\t(x\n",
-                 "too big": b"person\tZebedee\n" * 4, "not utf-8": b"person\tZebedee\xff\n", "missing": None}
-        for case, raw in cases.items():
-            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
-                fixture = Fixture(pathlib.Path(tmp), FILES, FILES)
-                rules = pathlib.Path(tmp, "Zebedee", "rules.tsv")
-                rules.parent.mkdir()
-                if raw is not None:
-                    rules.write_bytes(raw)
-                with mock.patch.object(check.content_scan, "MAX_EXTRA_BYTES", 40, create=True):
-                    code, summary, _ = fixture.run("--extra", str(rules))
-                self.assertEqual((code, summary), (2, {}))
-                self.assertIn("--extra", fixture.stderr)
-                self.assertNotIn("Zebedee", fixture.stderr)
+        for root, rules in extra_load_error_cases(self, check.content_scan):  # bound: 5 load-error cases
+            fixture = Fixture(root, FILES, FILES)
+            code, summary, _ = fixture.run("--extra", str(rules))
+            self.assertEqual((code, summary), (2, {}))
+            self.assertIn("--extra", fixture.stderr)
+            self.assertNotIn("Zebedee", fixture.stderr)
 
     def test_extra_without_a_timer_exits_two(self) -> None:
         """``--extra`` is refused where no interval timer can bound its rules."""

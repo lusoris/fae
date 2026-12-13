@@ -122,6 +122,22 @@ def corrupt_member(path: pathlib.Path, offset: int) -> None:
     path.write_bytes(bytes(data))
 
 
+def rewrite_archive_in_place(path: pathlib.Path) -> None:
+    """Flip the last byte of ``path`` in place after a 50 ms pause and restore its stat timestamps.
+
+    Stats ``path``, sleeps 0.05 s, reads ``path`` and writes all bytes back to ``path`` on disk in
+    ``r+b`` mode with the last byte XORed with ``0xFF``, restores ``st_atime_ns`` and ``st_mtime_ns``
+    on ``path`` via ``os.utime``, and returns ``None``.
+    """
+    before = os.stat(path)
+    time.sleep(0.05)
+    data = bytearray(path.read_bytes())
+    data[-1] ^= 0xFF
+    with open(path, "r+b") as handle:
+        handle.write(bytes(data))
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+
 def name_fits(folder: pathlib.Path, name: str) -> bool:
     """Return True when ``folder`` takes a file named ``name`` (made, then removed), False when it is too long.
 
@@ -168,6 +184,20 @@ class Fixture:
         with redirect_stdout(out), redirect_stderr(err):
             code = reconcile.main(argv)
         return code, out.getvalue(), err.getvalue()
+
+    def run_main(self, archive: pathlib.Path) -> tuple[int, str, str]:
+        """Run ``reconcile.main`` on ``archive`` using ``self.handoff`` and default output paths under ``self.tmp``.
+
+        Calls ``self.main`` with ``--archive``, ``--handoff``, ``--members`` (``self.tmp / "members.tsv"``)
+        and ``--out`` (``self.tmp / "report.json"``), returns ``(exit_code, stdout, stderr)``, and
+        leaves on disk under ``self.tmp`` whatever ``reconcile.main`` writes or removes during the run.
+        """
+        return self.main([
+            "--archive", str(archive),
+            "--handoff", str(self.handoff),
+            "--members", str(self.tmp / "members.tsv"),
+            "--out", str(self.tmp / "report.json"),
+        ])
 
     def run_with(self, archive: pathlib.Path, members: pathlib.Path, out: pathlib.Path, handoff=None) -> int:
         """Run main() with explicit receipt and report paths; return the exit code."""
@@ -244,6 +274,31 @@ class ReconcileTests(unittest.TestCase):
     def manifest(self, hashes: dict) -> bytes:
         """Return a manifest.json body with the given file_hashes."""
         return json.dumps({"version": "0.48", "file_hashes": hashes}).encode()
+
+    def assert_old_pair_restored(self) -> None:
+        """Assert ``members.tsv`` and ``report.json`` keep their earlier text and no extra file stays.
+
+        Reads ``members.tsv``, ``report.json`` and the directory listing of ``self.fx.tmp``, asserts
+        their texts equal ``"old members\\n"`` and ``"old report\\n"`` and the sorted names equal
+        ``[reconcile.LOCK, "handoff", "members.tsv", "report.json", "research.zip"]``, returns
+        ``None``, and changes nothing on disk.
+        """
+        self.assertEqual((self.fx.tmp / "members.tsv").read_text(encoding="utf-8"), "old members\n")
+        self.assertEqual((self.fx.tmp / "report.json").read_text(encoding="utf-8"), "old report\n")
+        self.assertEqual(self.fx.listing(), [reconcile.LOCK, "handoff", "members.tsv", "report.json", "research.zip"])
+
+    def assert_unpublished_failure(self, archive: pathlib.Path, target: str, side_effect) -> None:
+        """Run ``self.fx.run(archive)`` with ``reconcile.<target>`` patched to ``side_effect`` and assert exit 2.
+
+        Patches ``target`` on ``reconcile`` with ``side_effect`` around ``self.fx.run(archive)``,
+        asserts ``(code, report) == (2, None)`` and that ``self.fx.listing()`` equals
+        ``[reconcile.LOCK, "handoff", "research.zip"]``, returns ``None``, and leaves on disk under
+        ``self.fx.tmp`` whatever ``self.fx.run`` and ``side_effect`` write.
+        """
+        with mock.patch.object(reconcile, target, side_effect=side_effect):
+            code, report, _ = self.fx.run(archive)
+        self.assertEqual((code, report), (2, None))
+        self.assertEqual(self.fx.listing(), [reconcile.LOCK, "handoff", "research.zip"])
 
     # positive
 
@@ -435,9 +490,7 @@ class ReconcileTests(unittest.TestCase):
             with self.subTest(method=method):
                 archive = self.fx.archive({"R/a.md": bytes(range(256)) * 64}, name="packed.zip", method=method)
                 corrupt_member(archive, offset)
-                code, _, err = self.fx.main(["--archive", str(archive), "--handoff", str(self.fx.handoff),
-                                             "--members", str(self.fx.tmp / "members.tsv"),
-                                             "--out", str(self.fx.tmp / "report.json")])
+                code, _, err = self.fx.run_main(archive)
                 self.assertEqual(code, 2)
                 self.assertTrue(err.startswith("error: "), err)
                 self.assertFalse((self.fx.tmp / "members.tsv").exists())
@@ -510,9 +563,7 @@ class ReconcileTests(unittest.TestCase):
         with mock.patch.object(os, "replace", side_effect=flaky_replace(3)):
             code, _, _ = self.fx.run(archive)
         self.assertEqual(code, 2)
-        self.assertEqual((self.fx.tmp / "members.tsv").read_text(encoding="utf-8"), "old members\n")
-        self.assertEqual((self.fx.tmp / "report.json").read_text(encoding="utf-8"), "old report\n")
-        self.assertEqual(self.fx.listing(), [reconcile.LOCK, "handoff", "members.tsv", "report.json", "research.zip"])
+        self.assert_old_pair_restored()
 
     @CAN_PUBLISH
     def test_failed_second_rename_removes_new_receipt(self) -> None:
@@ -660,14 +711,9 @@ class ReconcileTests(unittest.TestCase):
         real = reconcile.read_members
 
         def read_then_write(*args) -> tuple:
+            """Read members with ``real``, corrupt ``archive`` in place keeping its times, and return the scan."""
             scan = real(*args)
-            before = os.stat(archive)
-            time.sleep(0.05)
-            data = bytearray(archive.read_bytes())
-            data[-1] ^= 0xFF
-            with open(archive, "r+b") as handle:
-                handle.write(bytes(data))
-            os.utime(archive, ns=(before.st_atime_ns, before.st_mtime_ns))
+            rewrite_archive_in_place(archive)
             return scan
 
         with mock.patch.object(reconcile, "read_members", side_effect=read_then_write):
@@ -705,19 +751,11 @@ class ReconcileTests(unittest.TestCase):
         real = reconcile.receipt_text
 
         def rewrite(members) -> str:
-            before = os.stat(archive)
-            time.sleep(0.05)
-            data = bytearray(archive.read_bytes())
-            data[-1] ^= 0xFF
-            with open(archive, "r+b") as handle:
-                handle.write(bytes(data))
-            os.utime(archive, ns=(before.st_atime_ns, before.st_mtime_ns))
+            """Corrupt ``archive`` in place keeping its times, then return ``real(members)``."""
+            rewrite_archive_in_place(archive)
             return real(members)
 
-        with mock.patch.object(reconcile, "receipt_text", side_effect=rewrite):
-            code, report, _ = self.fx.run(archive)
-        self.assertEqual((code, report), (2, None))
-        self.assertEqual(self.fx.listing(), [reconcile.LOCK, "handoff", "research.zip"])
+        self.assert_unpublished_failure(archive, "receipt_text", rewrite)
 
     @CAN_PUBLISH
     def test_input_changed_while_evidence_is_hashed_again_exits_2(self) -> None:
@@ -727,13 +765,8 @@ class ReconcileTests(unittest.TestCase):
         first = self.fx.handoff / "evidence" / reconcile.EVIDENCE_SETS[0]
 
         def rewrite_archive() -> None:
-            before = os.stat(archive)
-            time.sleep(0.05)
-            data = bytearray(archive.read_bytes())
-            data[-1] ^= 0xFF
-            with open(archive, "r+b") as handle:
-                handle.write(bytes(data))
-            os.utime(archive, ns=(before.st_atime_ns, before.st_mtime_ns))
+            """Corrupt ``archive`` in place keeping its times; returns ``None``."""
+            rewrite_archive_in_place(archive)
 
         def add_to_first_set() -> None:
             (first / "late.md").write_bytes(CHANGED)
@@ -747,10 +780,8 @@ class ReconcileTests(unittest.TestCase):
                 if len(calls) == 2:
                     change()
 
-            with self.subTest(change=change.__name__), mock.patch.object(reconcile, "recheck_set", side_effect=hook):
-                code, report, _ = self.fx.run(archive)
-                self.assertEqual((code, report), (2, None))
-                self.assertEqual(self.fx.listing(), [reconcile.LOCK, "handoff", "research.zip"])
+            with self.subTest(change=change.__name__):
+                self.assert_unpublished_failure(archive, "recheck_set", hook)
 
     @unittest.skipUnless(hasattr(os, "symlink"), "needs symlinks")
     def test_symlinked_archive_or_evidence_is_refused(self) -> None:
@@ -862,9 +893,7 @@ class ReconcileTests(unittest.TestCase):
         archive = self.fx.archive({"R/a.md": SHARED})
         (self.fx.tmp / reconcile.PLAN).write_bytes(b"")
         (self.fx.tmp / "members.tsv").write_text("old members\n", encoding="utf-8")
-        code, _, err = self.fx.main(["--archive", str(archive), "--handoff", str(self.fx.handoff),
-                                     "--members", str(self.fx.tmp / "members.tsv"),
-                                     "--out", str(self.fx.tmp / "report.json")])
+        code, _, err = self.fx.run_main(archive)
         self.assertEqual(code, 2)
         self.assertIn("--recover", err)
         self.assertEqual((self.fx.tmp / "members.tsv").read_text(encoding="utf-8"), "old members\n")
@@ -1035,9 +1064,7 @@ class ReconcileTests(unittest.TestCase):
                                          "--out", str(self.fx.tmp / "report.json")])
         self.assertEqual(code, 2)
         self.assertIn("deadline", err)
-        self.assertEqual((self.fx.tmp / "members.tsv").read_text(encoding="utf-8"), "old members\n")
-        self.assertEqual((self.fx.tmp / "report.json").read_text(encoding="utf-8"), "old report\n")
-        self.assertEqual(self.fx.listing(), [reconcile.LOCK, "handoff", "members.tsv", "report.json", "research.zip"])
+        self.assert_old_pair_restored()
 
     @CAN_PUBLISH
     def test_failed_folder_sync_after_the_renames_rolls_the_pair_back(self) -> None:
@@ -1060,9 +1087,7 @@ class ReconcileTests(unittest.TestCase):
         with mock.patch.object(os, "replace", side_effect=replace), mock.patch.object(os, "fsync", side_effect=sync):
             code, _, _ = self.fx.run(archive)
         self.assertEqual((code, state["failed"]), (2, 1))
-        self.assertEqual((self.fx.tmp / "members.tsv").read_text(encoding="utf-8"), "old members\n")
-        self.assertEqual((self.fx.tmp / "report.json").read_text(encoding="utf-8"), "old report\n")
-        self.assertEqual(self.fx.listing(), [reconcile.LOCK, "handoff", "members.tsv", "report.json", "research.zip"])
+        self.assert_old_pair_restored()
 
     @CAN_PUBLISH
     def test_backup_links_are_synced_before_the_first_target_rename(self) -> None:
