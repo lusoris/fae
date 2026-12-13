@@ -12,6 +12,7 @@ Stdlib only: the launcher loads this module before its venv packages.
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import errno
 import hashlib
@@ -208,7 +209,8 @@ def open_regular(path: Path) -> BinaryIO:
             raise OSError(errno.EINVAL, "expected a regular file")
         return os.fdopen(fd, "rb")
     except BaseException:
-        os.close(fd)
+        with contextlib.suppress(OSError):
+            os.close(fd)
         raise
 
 
