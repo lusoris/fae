@@ -3,7 +3,7 @@
 
 --- Job lifecycle for the fae job board (work package P05, slice 1).
 --
--- A job moves through five states:
+-- A job moves through four states:
 --
 --   open --claim--> claimed --start--> active --finish--> finished
 --   claimed or active --cancel or handBack--> open
@@ -102,18 +102,42 @@ function JobLifecycle.new(spec)
     }
 end
 
---- Report whether a value is a claim epoch: a whole number from zero to MAX_EPOCH.
-local function isEpoch(value)
-    return isCount(value) and value <= JobLifecycle.MAX_EPOCH
+--- Check the state, claim and release fields of a job or saved record; return nil when they fit, else a reason.
+local function stateProblem(record)
+    if not STATES[record.state] then
+        return "job state " .. tostring(record.state) .. " is unknown"
+    end
+    if not isCount(record.claimEpoch) then
+        return "job claimEpoch must be a whole number of at least zero"
+    end
+    if record.claimEpoch > JobLifecycle.MAX_EPOCH then
+        return "job claimEpoch must not exceed " .. JobLifecycle.MAX_EPOCH
+    end
+    local held = HAS_CLAIMANT[record.state]
+    if (held and not isText(record.claimant)) or (not held and record.claimant ~= nil) then
+        return "job claimant must be set exactly when the job is not open, as a non-empty string"
+    end
+    if held and record.claimEpoch == 0 then
+        return "a claimed, active or finished job needs a claim epoch above zero"
+    end
+    local released = record.releaseReason ~= nil
+    if released and (record.state ~= JobLifecycle.OPEN or not RELEASE_REASONS[record.releaseReason]) then
+        return "job releaseReason must be cancel or handBack on an open job"
+    end
+    if record.state == JobLifecycle.OPEN and released ~= (record.claimEpoch > 0) then
+        return "an open job has a releaseReason exactly when it was claimed before (claimEpoch above zero)"
+    end
+    return nil
 end
 
---- Check that a value is a job this module can read; return nil when it is, else a reason.
+--- Check that a value is a job this module can act on (every field fromRecord checks); nil when it is, else a reason.
 local function jobProblem(job)
     if type(job) ~= "table" then
         return "job must be a table"
     end
-    if not isText(job.id) or not STATES[job.state] or not isEpoch(job.claimEpoch) then
-        return "job must have a text id, a known state and a claim epoch from 0 to " .. JobLifecycle.MAX_EPOCH
+    local problem = fieldProblem(job) or stateProblem(job)
+    if problem ~= nil then
+        return "job must be a valid job: " .. problem
     end
     return nil
 end
@@ -207,32 +231,12 @@ function JobLifecycle.toRecord(job)
     return record
 end
 
---- Check the state, claim and release fields of a saved record.
-local function stateProblem(record)
-    if not STATES[record.state] then
-        return "job state " .. tostring(record.state) .. " is unknown"
-    end
-    if not isCount(record.claimEpoch) then
-        return "job claimEpoch must be a whole number of at least zero"
-    end
-    if record.claimEpoch > JobLifecycle.MAX_EPOCH then
-        return "job claimEpoch must not exceed " .. JobLifecycle.MAX_EPOCH
-    end
-    if HAS_CLAIMANT[record.state] ~= isText(record.claimant) then
-        return "job claimant must be set exactly when the job is not open"
-    end
-    if HAS_CLAIMANT[record.state] and record.claimEpoch == 0 then
-        return "a claimed, active or finished job needs a claim epoch above zero"
-    end
-    local released = record.releaseReason ~= nil
-    if released and (record.state ~= JobLifecycle.OPEN or not RELEASE_REASONS[record.releaseReason]) then
-        return "job releaseReason must be cancel or handBack on an open job"
-    end
-    return nil
-end
-
---- Rebuild a job from a saved record, refusing any field that does not fit the lifecycle.
--- Returns the job, or nil and the reason.
+--- Rebuild a job from a saved record, refusing any record the lifecycle cannot produce.
+-- Refused: invalid id, source, destination, cargo or quantity (as `new` refuses them); an unknown state; a claim
+-- epoch that is not a whole number from 0 to MAX_EPOCH; a claimant on an open job, or a missing or non-text one on
+-- a claimed, active or finished job; epoch 0 on a claimed, active or finished job; a releaseReason other than
+-- cancel or handBack, or one on a job that is not open; and an open job whose releaseReason and epoch disagree
+-- (released means claimed before, so epoch above zero). Returns a copy of the job, or nil and the reason.
 function JobLifecycle.fromRecord(record)
     local problem = fieldProblem(record) or stateProblem(record)
     if problem ~= nil then
