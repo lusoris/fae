@@ -722,7 +722,7 @@ class PrefixAndMaskTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             fixture = Fixture(pathlib.Path(tmp), FILES, dict(FILES, **{"Zebedee/notes.md": b"x\n"}))
             rules = pathlib.Path(tmp, "private.tsv")
-            rules.write_text("person\t^Zebedee$\n", encoding="utf-8")
+            rules.write_text("person\t(?m:^Zebedee$)\n", encoding="utf-8")
             code, summary, lines = fixture.run("--extra", str(rules))
         self.assertEqual((code, summary.get("extra")), (1, 2))
         self.assertEqual(len(lines), 2)
@@ -734,7 +734,7 @@ class PrefixAndMaskTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             fixture = Fixture(pathlib.Path(tmp), FILES, FILES)
             rules = pathlib.Path(tmp, "private.tsv")
-            rules.write_text("person\t^Zebedee$\n", encoding="utf-8")
+            rules.write_text("person\t(?m:^Zebedee$)\n", encoding="utf-8")
             code, _, stderr = run_check(["--members", str(pathlib.Path(tmp, "Zebedee", "m.tsv")), "--tree",
                                          str(fixture.tree), "--prefix", PREFIX, "--extra", str(rules)])
         self.assertEqual(code, 2)
@@ -749,7 +749,7 @@ class PrefixAndMaskTests(unittest.TestCase):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
                 fixture = Fixture(pathlib.Path(tmp), FILES, FILES)
                 rules = pathlib.Path(tmp, "private.tsv")
-                rules.write_text(f"person\t^{regex}$\n", encoding="utf-8")
+                rules.write_text(f"person\t^{regex}(?=\\n|\\Z)\n", encoding="utf-8")
                 code, _, stderr = run_check(["--members", str(pathlib.Path(tmp, name, "m.tsv")), "--tree",
                                              str(fixture.tree), "--prefix", PREFIX, "--extra", str(rules)])
                 self.assertEqual(code, 2)

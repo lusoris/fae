@@ -583,7 +583,7 @@ class NegativeTests(unittest.TestCase):
         """A backtracking extra rule stops at the per-file deadline with exit 2 instead of hanging."""
         with tempfile.TemporaryDirectory() as tmp:
             extra = pathlib.Path(tmp, "extra.tsv")
-            extra.write_text("slow\t(a+)+$\n", encoding="utf-8")
+            extra.write_text("slow\t(?m:(a+)+$)\n", encoding="utf-8")
             (pathlib.Path(tmp) / "tree").mkdir()
             pathlib.Path(tmp, "tree", "a.md").write_text("a" * 34 + "b\n", encoding="utf-8")
             started = time.monotonic()
@@ -637,7 +637,7 @@ class NegativeTests(unittest.TestCase):
             for parts in ((name,), (name, "sub")):
                 with self.subTest(name=name, inside=len(parts) > 1), tempfile.TemporaryDirectory() as tmp:
                     rules = pathlib.Path(tmp, "private.tsv")
-                    rules.write_text(f"person\t^{regex}$\n", encoding="utf-8")
+                    rules.write_text(f"person\t^{regex}(?=\\n|\\Z)\n", encoding="utf-8")
                     code, stdout, stderr = run_main(["--tree", str(pathlib.Path(tmp, *parts)), "--extra", str(rules)])
                     self.assertEqual(code, 2)
                     self.assertIn("content_scan:", stderr)
@@ -646,7 +646,7 @@ class NegativeTests(unittest.TestCase):
     @unittest.skipUnless(hasattr(signal, "setitimer"), "masking runs under a CPU deadline")
     def test_error_text_keeps_a_quoted_name_whole(self) -> None:
         """``error_text`` masks a name holding a quote: bare or quoted, last or inside a path, and in an ``OSError``."""
-        masks = scan.compile_patterns(scan.merge_extra(scan.PATTERNS, [("person", "^O'Brien$")]))
+        masks = scan.compile_patterns(scan.merge_extra(scan.PATTERNS, [("person", "(?m:^O'Brien$)")]))
         path = "/srv/O'Brien"
         cases = {"bare last": ValueError(f"--tree: {path}"), "bare inside": ValueError(f"--tree: {path}/sub: no"),
                  "quoted last": ValueError(f"--tree: {path!r}"), "quoted inside": ValueError(f"{path + '/sub'!r}"),
@@ -1154,7 +1154,7 @@ class ExtraMaskTests(unittest.TestCase):
             locked = root / "tree" / "Zebedee"
             locked.mkdir(parents=True)
             (locked / "a.md").write_text(CLEAN, encoding="utf-8")
-            extra = extra_file(root, "person\t^Zebedee$\n")
+            extra = extra_file(root, "person\t(?m:^Zebedee$)\n")
             locked.chmod(0)
             try:
                 code, stdout, stderr = run_main(["--tree", str(root / "tree"), "--extra", str(extra)])

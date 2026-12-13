@@ -171,7 +171,9 @@ RESERVED = re.compile(r"\.reconcile\.(?:lock|publish)|\.reconcile\.[0-9a-f]{16}\
 BUSY = f"another run holds {LOCK} in the output folder; wait until it ends"
 STOPPED = (f"{PLAN} exists in the output folder: an earlier run stopped before it finished; "
            "run again with --recover to put the earlier pair back")
-WINDOWS_DEVICES = frozenset({"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
+WINDOWS_DEVICES = frozenset({"CON", "PRN", "AUX", "NUL",
+                             "CONIN$",
+                             "CONOUT$",
                              *(f"{port}{digit}" for port in ("COM", "LPT") for digit in "123456789\u00b9\u00b2\u00b3")})
 FORBIDDEN = frozenset('\\<>:"|?*\x7f') | frozenset(map(chr, range(32)))
 HIDDEN_NAME = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
