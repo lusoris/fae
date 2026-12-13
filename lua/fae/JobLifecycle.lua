@@ -1,0 +1,212 @@
+-- SPDX-FileCopyrightText: 2026 Lusoris
+-- SPDX-License-Identifier: EUPL-1.2
+
+--- Job lifecycle for the fae job board (work package P05, slice 1).
+--
+-- A job moves through five states:
+--
+--   open --claim--> claimed --start--> active --finish--> finished
+--   claimed or active --cancel or handBack--> open
+--
+-- `claim` binds the job to one claimant and returns a new claim epoch. Every
+-- later call by that claimant names the claimant and the epoch, so a caller
+-- holding an older claim is refused once the job was released and claimed
+-- again. `cancel` and `handBack` release the claim and return the job to the
+-- board; the job records why it was released and nothing resumes on its own.
+-- A finished job keeps the claimant who finished it.
+-- The job's identity, source, destination, cargo and quantity never change.
+--
+-- Every function returns a result or `nil` plus a reason; none raises. The
+-- module touches no game API, UI or vehicle, so it runs under Lua 5.1 and
+-- LuaJIT outside the game. Loaded with `source()` it defines the global
+-- `FaeJobLifecycle`; loaded with `dofile` it also returns the table.
+
+local JobLifecycle = {}
+
+JobLifecycle.OPEN = "open"
+JobLifecycle.CLAIMED = "claimed"
+JobLifecycle.ACTIVE = "active"
+JobLifecycle.FINISHED = "finished"
+
+--- Allowed source states and the target state of each transition.
+local TRANSITIONS = {
+    claim = { from = { open = true }, to = JobLifecycle.CLAIMED },
+    start = { from = { claimed = true }, to = JobLifecycle.ACTIVE },
+    finish = { from = { active = true }, to = JobLifecycle.FINISHED },
+    cancel = { from = { claimed = true, active = true }, to = JobLifecycle.OPEN },
+    handBack = { from = { claimed = true, active = true }, to = JobLifecycle.OPEN },
+}
+
+local STATES = { open = true, claimed = true, active = true, finished = true }
+--- States that carry a claimant: every state but open (a finished job keeps who finished it).
+local HAS_CLAIMANT = { open = false, claimed = true, active = true, finished = true }
+local RELEASE_REASONS = { cancel = true, handBack = true }
+local TEXT_FIELDS = { "id", "source", "destination", "cargo" }
+local RECORD_FIELDS = { "id", "source", "destination", "cargo", "quantity", "state", "claimant", "claimEpoch",
+    "releaseReason" }
+
+--- Report whether a value is a non-empty string.
+local function isText(value)
+    return type(value) == "string" and value ~= ""
+end
+
+--- Report whether a value is a finite number.
+local function isFinite(value)
+    return type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge
+end
+
+--- Report whether a value is a whole number of at least zero.
+local function isCount(value)
+    return isFinite(value) and value >= 0 and math.floor(value) == value
+end
+
+--- Check the fields every job carries; return nil when valid, else a reason.
+local function fieldProblem(spec)
+    if type(spec) ~= "table" then
+        return "job fields must be a table"
+    end
+    for _, name in ipairs(TEXT_FIELDS) do -- bound: four text fields
+        if not isText(spec[name]) then
+            return "job field " .. name .. " must be a non-empty string"
+        end
+    end
+    if not isFinite(spec.quantity) or spec.quantity <= 0 then
+        return "job field quantity must be a finite number above zero"
+    end
+    return nil
+end
+
+--- Create an open job from its id, source, destination, cargo and quantity.
+-- Returns the job, or nil and the reason the fields are invalid.
+function JobLifecycle.new(spec)
+    local problem = fieldProblem(spec)
+    if problem ~= nil then
+        return nil, problem
+    end
+    return {
+        id = spec.id,
+        source = spec.source,
+        destination = spec.destination,
+        cargo = spec.cargo,
+        quantity = spec.quantity,
+        state = JobLifecycle.OPEN,
+        claimant = nil,
+        claimEpoch = 0,
+        releaseReason = nil,
+    }
+end
+
+--- Check that a transition may run from the job's current state.
+local function transitionProblem(job, name)
+    local rule = TRANSITIONS[name]
+    if not rule.from[job.state] then
+        return "job " .. job.id .. " is " .. job.state .. ", so " .. name .. " is not allowed"
+    end
+    return nil
+end
+
+--- Check that the caller holds the job's current claim.
+local function holderProblem(job, claimant, epoch)
+    if claimant ~= job.claimant then
+        return "job " .. job.id .. " is held by " .. tostring(job.claimant) .. ", not " .. tostring(claimant)
+    end
+    if epoch ~= job.claimEpoch then
+        return "claim epoch " .. tostring(epoch) .. " of job " .. job.id .. " is stale, current is " ..
+            tostring(job.claimEpoch)
+    end
+    return nil
+end
+
+--- Claim an open job for one claimant.
+-- Returns the new claim epoch, or nil and the reason the claim is refused.
+function JobLifecycle.claim(job, claimant)
+    if not isText(claimant) then
+        return nil, "claimant must be a non-empty string"
+    end
+    local problem = transitionProblem(job, "claim")
+    if problem ~= nil then
+        return nil, problem
+    end
+    job.claimEpoch = job.claimEpoch + 1
+    job.claimant = claimant
+    job.releaseReason = nil
+    job.state = TRANSITIONS.claim.to
+    return job.claimEpoch
+end
+
+--- Run a transition for the current claim holder.
+local function holderTransition(job, name, claimant, epoch)
+    local problem = transitionProblem(job, name) or holderProblem(job, claimant, epoch)
+    if problem ~= nil then
+        return nil, problem
+    end
+    job.state = TRANSITIONS[name].to
+    if RELEASE_REASONS[name] then
+        job.claimant = nil
+        job.releaseReason = name
+    end
+    return true
+end
+
+--- Start driving a claimed job. Returns true, or nil and the reason.
+function JobLifecycle.start(job, claimant, epoch)
+    return holderTransition(job, "start", claimant, epoch)
+end
+
+--- Finish an active job. Returns true, or nil and the reason.
+function JobLifecycle.finish(job, claimant, epoch)
+    return holderTransition(job, "finish", claimant, epoch)
+end
+
+--- Cancel the caller's claim and return the job to the board. Returns true, or nil and the reason.
+function JobLifecycle.cancel(job, claimant, epoch)
+    return holderTransition(job, "cancel", claimant, epoch)
+end
+
+--- Hand the job back to the board after a takeover. Returns true, or nil and the reason.
+function JobLifecycle.handBack(job, claimant, epoch)
+    return holderTransition(job, "handBack", claimant, epoch)
+end
+
+--- Copy a job into a plain record of its saved fields.
+function JobLifecycle.toRecord(job)
+    local record = {}
+    for _, name in ipairs(RECORD_FIELDS) do -- bound: nine record fields
+        record[name] = job[name]
+    end
+    return record
+end
+
+--- Check the state, claim and release fields of a saved record.
+local function stateProblem(record)
+    if not STATES[record.state] then
+        return "job state " .. tostring(record.state) .. " is unknown"
+    end
+    if not isCount(record.claimEpoch) then
+        return "job claimEpoch must be a whole number of at least zero"
+    end
+    if HAS_CLAIMANT[record.state] ~= isText(record.claimant) then
+        return "job claimant must be set exactly when the job is not open"
+    end
+    if HAS_CLAIMANT[record.state] and record.claimEpoch == 0 then
+        return "a claimed, active or finished job needs a claim epoch above zero"
+    end
+    local released = record.releaseReason ~= nil
+    if released and (record.state ~= JobLifecycle.OPEN or not RELEASE_REASONS[record.releaseReason]) then
+        return "job releaseReason must be cancel or handBack on an open job"
+    end
+    return nil
+end
+
+--- Rebuild a job from a saved record, refusing any field that does not fit the lifecycle.
+-- Returns the job, or nil and the reason.
+function JobLifecycle.fromRecord(record)
+    local problem = fieldProblem(record) or stateProblem(record)
+    if problem ~= nil then
+        return nil, problem
+    end
+    return JobLifecycle.toRecord(record)
+end
+
+FaeJobLifecycle = JobLifecycle
+return JobLifecycle

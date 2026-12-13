@@ -1,0 +1,286 @@
+-- SPDX-FileCopyrightText: 2026 Lusoris
+-- SPDX-License-Identifier: EUPL-1.2
+
+--- Specification of lua/fae/JobLifecycle.lua, run outside the game.
+-- usage: lua5.1 job_lifecycle_spec.lua <path to JobLifecycle.lua>
+-- Prints one line per failed case and a final "ok <n>" or "failed <k> of <n>"; exits 1 on any failure.
+
+local modulePath = arg[1]
+local Jobs = dofile(modulePath)
+
+local cases = {}
+local function case(name, body)
+    cases[#cases + 1] = { name = name, body = body }
+end
+
+local function expectEqual(actual, expected, what)
+    if actual ~= expected then
+        error(what .. ": expected " .. tostring(expected) .. ", got " .. tostring(actual), 2)
+    end
+end
+
+--- Expect a refusal: nil result plus a reason containing the given text.
+local function expectRefused(fragment, result, reason)
+    if result ~= nil then
+        error("expected a refusal, got " .. tostring(result), 2)
+    end
+    if type(reason) ~= "string" or not string.find(reason, fragment, 1, true) then
+        error("refusal reason " .. tostring(reason) .. " lacks " .. fragment, 2)
+    end
+end
+
+local function spec(overrides)
+    local fields = { id = "job-1", source = "silo-north", destination = "mill-east", cargo = "WHEAT", quantity = 18000 }
+    for key, value in pairs(overrides or {}) do -- bound: override keys
+        fields[key] = value
+    end
+    return fields
+end
+
+local function newJob(overrides)
+    local job = assert(Jobs.new(spec(overrides)))
+    return job
+end
+
+local function claimedJob(claimant)
+    local job = newJob()
+    local epoch = assert(Jobs.claim(job, claimant or "player-1"))
+    return job, epoch
+end
+
+local function activeJob()
+    local job, epoch = claimedJob()
+    assert(Jobs.start(job, "player-1", epoch))
+    return job, epoch
+end
+
+case("new job is open, unclaimed, epoch zero", function()
+    local job = newJob()
+    expectEqual(job.state, Jobs.OPEN, "state")
+    expectEqual(job.claimant, nil, "claimant")
+    expectEqual(job.claimEpoch, 0, "epoch")
+    expectEqual(job.quantity, 18000, "quantity")
+end)
+
+case("new refuses a non-table", function()
+    expectRefused("must be a table", Jobs.new("job-1"))
+end)
+
+case("new refuses each missing or empty text field", function()
+    for _, name in ipairs({ "id", "source", "destination", "cargo" }) do -- bound: four fields
+        expectRefused("job field " .. name, Jobs.new(spec({ [name] = "" })))
+        expectRefused("job field " .. name, Jobs.new(spec({ [name] = 7 })))
+    end
+end)
+
+case("new refuses zero, negative, NaN, infinite and text quantities", function()
+    for _, bad in ipairs({ 0, -1, 0 / 0, math.huge, -math.huge, "18000" }) do -- bound: six values
+        expectRefused("quantity", Jobs.new(spec({ quantity = bad })))
+    end
+end)
+
+case("new accepts the smallest positive and a fractional quantity", function()
+    expectEqual(newJob({ quantity = 1e-9 }).quantity, 1e-9, "tiny quantity")
+    expectEqual(newJob({ quantity = 0.5 }).quantity, 0.5, "fractional quantity")
+end)
+
+case("claim binds one claimant and returns epoch one", function()
+    local job, epoch = claimedJob("player-1")
+    expectEqual(epoch, 1, "epoch")
+    expectEqual(job.state, Jobs.CLAIMED, "state")
+    expectEqual(job.claimant, "player-1", "claimant")
+end)
+
+case("claim race: a second claimant is denied and the first keeps the job", function()
+    local job = claimedJob("player-1")
+    expectRefused("is claimed", Jobs.claim(job, "player-2"))
+    expectEqual(job.claimant, "player-1", "claimant")
+    expectEqual(job.claimEpoch, 1, "epoch")
+end)
+
+case("claim refuses an empty or missing claimant", function()
+    local job = newJob()
+    expectRefused("claimant must be", Jobs.claim(job, ""))
+    expectRefused("claimant must be", Jobs.claim(job, nil))
+    expectEqual(job.state, Jobs.OPEN, "state")
+end)
+
+case("start, then finish, by the holder", function()
+    local job, epoch = claimedJob()
+    expectEqual(Jobs.start(job, "player-1", epoch), true, "start")
+    expectEqual(job.state, Jobs.ACTIVE, "state after start")
+    expectEqual(Jobs.finish(job, "player-1", epoch), true, "finish")
+    expectEqual(job.state, Jobs.FINISHED, "state after finish")
+end)
+
+case("another claimant cannot start, finish, cancel or hand back", function()
+    local job, epoch = claimedJob("player-1")
+    expectRefused("not player-2", Jobs.start(job, "player-2", epoch))
+    expectRefused("not player-2", Jobs.cancel(job, "player-2", epoch))
+    expectRefused("not player-2", Jobs.handBack(job, "player-2", epoch))
+    assert(Jobs.start(job, "player-1", epoch))
+    expectRefused("not player-2", Jobs.finish(job, "player-2", epoch))
+    expectEqual(job.state, Jobs.ACTIVE, "state")
+end)
+
+case("finish needs an active job", function()
+    local job, epoch = claimedJob()
+    expectRefused("finish is not allowed", Jobs.finish(job, "player-1", epoch))
+    expectEqual(job.state, Jobs.CLAIMED, "state")
+end)
+
+case("start needs a claimed job", function()
+    local job = newJob()
+    expectRefused("start is not allowed", Jobs.start(job, "player-1", 0))
+    local active, epoch = activeJob()
+    expectRefused("start is not allowed", Jobs.start(active, "player-1", epoch))
+end)
+
+case("cancel returns a claimed job to the board and records why", function()
+    local job, epoch = claimedJob()
+    expectEqual(Jobs.cancel(job, "player-1", epoch), true, "cancel")
+    expectEqual(job.state, Jobs.OPEN, "state")
+    expectEqual(job.claimant, nil, "claimant")
+    expectEqual(job.releaseReason, "cancel", "release reason")
+end)
+
+case("hand back returns an active job to the board and records why", function()
+    local job, epoch = activeJob()
+    expectEqual(Jobs.handBack(job, "player-1", epoch), true, "hand back")
+    expectEqual(job.state, Jobs.OPEN, "state")
+    expectEqual(job.releaseReason, "handBack", "release reason")
+end)
+
+case("cancel and hand back are refused on open and finished jobs", function()
+    local open = newJob()
+    expectRefused("cancel is not allowed", Jobs.cancel(open, nil, 0))
+    expectRefused("handBack is not allowed", Jobs.handBack(open, nil, 0))
+    local finished, epoch = activeJob()
+    assert(Jobs.finish(finished, "player-1", epoch))
+    expectRefused("cancel is not allowed", Jobs.cancel(finished, "player-1", epoch))
+    expectRefused("handBack is not allowed", Jobs.handBack(finished, "player-1", epoch))
+    expectRefused("claim is not allowed", Jobs.claim(finished, "player-2"))
+end)
+
+case("fresh handback: the old holder's epoch is stale after a new claim, so nothing resumes", function()
+    local job, oldEpoch = activeJob()
+    assert(Jobs.handBack(job, "player-1", oldEpoch))
+    local newEpoch = assert(Jobs.claim(job, "player-1"))
+    expectEqual(newEpoch, oldEpoch + 1, "new epoch")
+    expectRefused("is stale", Jobs.start(job, "player-1", oldEpoch))
+    expectEqual(job.state, Jobs.CLAIMED, "state")
+    expectEqual(Jobs.start(job, "player-1", newEpoch), true, "start with the new epoch")
+end)
+
+case("a new claim clears the previous release reason", function()
+    local job, epoch = claimedJob()
+    assert(Jobs.cancel(job, "player-1", epoch))
+    assert(Jobs.claim(job, "player-2"))
+    expectEqual(job.releaseReason, nil, "release reason")
+end)
+
+case("identity, route, cargo and quantity survive every transition", function()
+    local job, epoch = activeJob()
+    assert(Jobs.handBack(job, "player-1", epoch))
+    epoch = assert(Jobs.claim(job, "automation-1"))
+    assert(Jobs.start(job, "automation-1", epoch))
+    assert(Jobs.finish(job, "automation-1", epoch))
+    expectEqual(job.id, "job-1", "id")
+    expectEqual(job.source, "silo-north", "source")
+    expectEqual(job.destination, "mill-east", "destination")
+    expectEqual(job.cargo, "WHEAT", "cargo")
+    expectEqual(job.quantity, 18000, "quantity")
+end)
+
+case("no function raises on bad input", function()
+    local job = newJob()
+    for _, call in ipairs({
+        function() return Jobs.claim(job, {}) end,
+        function() return Jobs.start(job, nil, nil) end,
+        function() return Jobs.fromRecord(nil) end,
+        function() return Jobs.fromRecord({}) end,
+    }) do -- bound: four calls
+        local ok, message = pcall(call)
+        expectEqual(ok, true, "pcall " .. tostring(message))
+    end
+end)
+
+case("save and load round trip for every state", function()
+    local open = newJob()
+    local claimed = claimedJob()
+    local active = activeJob()
+    local finished, epoch = activeJob()
+    assert(Jobs.finish(finished, "player-1", epoch))
+    for _, job in ipairs({ open, claimed, active, finished }) do -- bound: four jobs
+        local loaded = assert(Jobs.fromRecord(Jobs.toRecord(job)))
+        for _, name in ipairs({ "id", "source", "destination", "cargo", "quantity", "state", "claimant",
+            "claimEpoch", "releaseReason" }) do -- bound: nine fields
+            expectEqual(loaded[name], job[name], job.state .. " " .. name)
+        end
+    end
+end)
+
+case("a loaded job keeps its claim: the holder resumes only with the saved epoch", function()
+    local job, epoch = claimedJob("player-1")
+    local loaded = assert(Jobs.fromRecord(Jobs.toRecord(job)))
+    expectRefused("is stale", Jobs.start(loaded, "player-1", epoch - 1))
+    expectEqual(Jobs.start(loaded, "player-1", epoch), true, "start after load")
+end)
+
+case("fromRecord copies the record", function()
+    local record = Jobs.toRecord(newJob())
+    local loaded = assert(Jobs.fromRecord(record))
+    record.state = Jobs.FINISHED
+    expectEqual(loaded.state, Jobs.OPEN, "state")
+end)
+
+case("fromRecord refuses records that break the lifecycle", function()
+    local base = Jobs.toRecord(claimedJob())
+    local function broken(changes)
+        local record = {}
+        for key, value in pairs(base) do -- bound: record fields
+            record[key] = value
+        end
+        for key, value in pairs(changes) do -- bound: change keys
+            record[key] = value
+        end
+        return Jobs.fromRecord(record)
+    end
+    expectRefused("is unknown", broken({ state = "paused" }))
+    expectRefused("claimant must be set", broken({ claimant = false }))
+    expectRefused("claim epoch above zero", broken({ claimEpoch = 0 }))
+    expectRefused("whole number", broken({ claimEpoch = -1 }))
+    expectRefused("whole number", broken({ claimEpoch = 1.5 }))
+    expectRefused("whole number", broken({ claimEpoch = 0 / 0 }))
+    expectRefused("releaseReason", broken({ releaseReason = "cancel" }))
+    expectRefused("claimant must be set", broken({ state = Jobs.OPEN }))
+    expectRefused("claimant must be set", broken({ state = Jobs.FINISHED, claimant = false }))
+    expectRefused("releaseReason", broken({ state = Jobs.OPEN, claimant = false, releaseReason = "timeout" }))
+    expectRefused("quantity", broken({ quantity = 0 }))
+end)
+
+case("fromRecord accepts an open job released by cancel", function()
+    local job, epoch = claimedJob()
+    assert(Jobs.cancel(job, "player-1", epoch))
+    local loaded = assert(Jobs.fromRecord(Jobs.toRecord(job)))
+    expectEqual(loaded.releaseReason, "cancel", "release reason")
+    expectEqual(loaded.claimEpoch, 1, "epoch")
+end)
+
+case("loading defines the global the game's source() relies on", function()
+    expectEqual(FaeJobLifecycle, Jobs, "global")
+end)
+
+local failed = 0
+for _, entry in ipairs(cases) do -- bound: number of cases
+    local ok, message = pcall(entry.body)
+    if not ok then
+        failed = failed + 1
+        print("FAIL " .. entry.name .. ": " .. tostring(message))
+    end
+end
+if failed > 0 then
+    print("failed " .. failed .. " of " .. #cases)
+    os.exit(1)
+end
+print("ok " .. #cases)
