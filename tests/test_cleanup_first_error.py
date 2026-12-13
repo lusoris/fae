@@ -3,7 +3,7 @@
 """Scan explicit cleanup calls in finally bodies and handlers containing a raise.
 
 Callee names come from a bare call name or its final attribute.
-A guard takes the cleanup call as its sole statement, in expression form.
+A guard takes the cleanup call, or one `await` directly around it, as its sole expression statement.
 The suppress spelling is a synchronous, one-item `with contextlib.suppress(N1, ...):`
 with positional arguments and no as-target.
 The capture spelling is a try with one ordinary `except N as e:` or
@@ -12,6 +12,10 @@ The capture requires distinct `v` and `e`, and neither may match the name bound
 by an enclosing exception handler whose body contains the try in the same scope.
 Exception expressions must be bare builtin exception classes or `subprocess.TimeoutExpired`,
 and the guard must name a superclass or exact class for every modelled error.
+A guard is credited only when each qualifier it relies on has a plain unaliased import
+directly in the module body (`import contextlib` for `contextlib.suppress`,
+`import subprocess` for `subprocess.TimeoutExpired`); function-local and conditional
+imports do not credit.
 Receivers and argument values must be names, constants or attribute chains rooted at a name.
 Argument unpacking is refused.
 
@@ -35,20 +39,23 @@ wait, OSError for os.remove, ValueError for sys.meta_path.remove, and
 OSError, ValueError and KeyError for other remove calls.
 
 The innermost risky boundary applies, and a guard outside that boundary cannot cover the cleanup.
-A raise in a handler counts even when caught locally, including for enclosing handlers in its scope.
-Function, lambda and class bodies stop the walk for enclosing handler names and raises.
-Definition headers are scanned with the enclosing code, and function and lambda bodies
-are scanned separately when finding cleanup sites.
+A raise in a handler counts even when caught locally, including inside nested class bodies and for
+enclosing handlers; function, async function (including method) and lambda bodies stop the raise walk.
+Function, async function, lambda and class bodies stop the walk for enclosing handler names.
+Definition headers and class bodies are scanned with the enclosing code, and function, async function
+and lambda bodies are scanned separately when finding cleanup sites.
 
 The model excludes following aliases of guarded modules, `__dict__` and other indirect writes,
-import scope and control flow such as function-local or conditional imports, rebinding via
-`sys.modules` or `importlib`, and runtime rebinding including mock patching.
+local import shadowing and import control flow (function-local or conditional imports do not credit),
+rebinding via `sys.modules` or `importlib`, and runtime rebinding including mock patching.
 The model also excludes other callee names and callee behaviour beyond the modelled error families.
 Attribute reads and argument evaluation are treated as non-raising for accepted shapes.
 Implicit with and async-with exits and raises in helpers called by handlers are outside the model.
 Interrupts between mkstemp returning and the flag update, or between the close and the flag clear,
 are outside the model.
 
+Repository discovery yields tracked `.py` files and tracked suffixless executables (Git index
+mode `100755`) whose first line is a Python shebang (`python_word` directly or after `env`).
 Dated exceptions identify sites by file, stripped line and occurrence.
 Invalid metadata, expiry, stale entries, duplicate entries and entries for
 protected sites are rejected.
@@ -58,21 +65,27 @@ from __future__ import annotations
 
 import ast
 import builtins
+import io
+import os
 import subprocess
 import sys
+import tempfile
 import tokenize
 import unittest
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from datetime import date, timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from textwrap import dedent, indent
 from typing import NamedTuple
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 try:
-    from tools.checkout_scope.tree import tracked_entries
+    from tools.checkout_scope.tree import shell_words, tracked_entries
+    from tools.ge_mcp.pinlib import open_regular
+    from tools.semgrep_scan.scan import python_word
 finally:
     sys.path.pop(0)
 
@@ -222,13 +235,24 @@ def module_allows_guards(nodes: list[ast.AST], used: set[str]) -> bool:
     return all(not disrupts_bindings(node) and forbidden.isdisjoint(bound_names(node)) for node in nodes)
 
 
-def exception_class(node: ast.expr) -> type[BaseException] | None:
-    """Resolve a builtin exception name or subprocess.TimeoutExpired to its class, else None."""
+def module_imports(module: ast.Module) -> set[str]:
+    """Return guard qualifiers imported by plain unaliased import statements directly in the module body."""
+    imported: set[str] = set()
+    for statement in module.body:  # Bounded by len(module.body) top-level statements.
+        if isinstance(statement, ast.Import):
+            for alias in statement.names:  # Bounded by len(statement.names) aliases in the import.
+                if alias.asname is None and alias.name in {"contextlib", "subprocess"}:
+                    imported.add(alias.name)
+    return imported
+
+
+def exception_class(node: ast.expr, imported: Collection[str] = ("subprocess",)) -> type[BaseException] | None:
+    """Resolve a bare builtin exception name, or subprocess.TimeoutExpired when subprocess is in imported."""
     if isinstance(node, ast.Name):
         candidate = getattr(builtins, node.id, None)
         if isinstance(candidate, type) and issubclass(candidate, BaseException):
             return candidate
-    if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+    if ("subprocess" in imported and isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
             and (node.value.id, node.attr) == ("subprocess", "TimeoutExpired")):
         return subprocess.TimeoutExpired
     return None
@@ -275,20 +299,36 @@ def capture_types(node: ast.Try, parents: dict[ast.AST, ast.AST]) -> list[ast.ex
     return []
 
 
-def guard_types(call: ast.Call, parents: dict[ast.AST, ast.AST]) -> list[ast.expr]:
-    """Return the exception types of a suppress or capture guard around this call statement alone."""
-    statement = parents.get(call)
-    if not isinstance(statement, ast.Expr) or statement.value is not call:
-        return []
+def call_statement(call: ast.Call, parents: dict[ast.AST, ast.AST]) -> ast.Expr | None:
+    """Return the enclosing ast.Expr when call, or one ast.Await around call, is its value, else None."""
+    expr: ast.AST = call
+    parent = parents.get(call)
+    if isinstance(parent, ast.Await) and parent.value is call:
+        expr = parent
+        parent = parents.get(parent)
+    return parent if isinstance(parent, ast.Expr) and parent.value is expr else None
+
+
+def guard_types(call: ast.Call, parents: dict[ast.AST, ast.AST]) -> tuple[set[str], list[ast.expr]]:
+    """Return required module qualifiers and exception types for a lone guard around call or await call."""
+    statement = call_statement(call, parents)
+    if statement is None:
+        return set(), []
     guard = parents.get(statement)
-    if isinstance(guard, (ast.With, ast.Try)) and guard.body == [statement]:
-        return suppress_types(guard) if isinstance(guard, ast.With) else capture_types(guard, parents)
-    return []
+    if isinstance(guard, ast.With) and guard.body == [statement]:
+        types = suppress_types(guard)
+        return ({"contextlib"} if types else set()), types
+    if isinstance(guard, ast.Try) and guard.body == [statement]:
+        return set(), capture_types(guard, parents)
+    return set(), []
 
 
-def guard_covers(call: ast.Call, name: str, types: list[ast.expr]) -> bool:
-    """Report whether all guard types resolve, arguments are plain, and the types cover each modelled error."""
-    resolved = [kind for node in types if (kind := exception_class(node)) is not None]
+def guard_covers(call: ast.Call, name: str, qualifiers: set[str], types: list[ast.expr],
+                 imported: set[str]) -> bool:
+    """Report whether module-body imports exist, guard types resolve, args are plain and errors are covered."""
+    if not qualifiers <= imported:
+        return False
+    resolved = [kind for node in types if (kind := exception_class(node, imported)) is not None]
     if not resolved or len(resolved) != len(types):
         return False
     if any(keyword.arg is None for keyword in call.keywords):
@@ -330,44 +370,47 @@ def ancestors(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> Iterator[tuple[
 
 
 def raising_handlers(nodes: list[ast.AST], parents: dict[ast.AST, ast.AST]) -> set[ast.ExceptHandler]:
-    """Return the except handlers whose own scope contains a raise statement."""
+    """Return except handlers where a raise runs, counting class bodies and stopping at function or lambda bodies."""
     raising: set[ast.ExceptHandler] = set()
-    for node in nodes:
+    for node in nodes:  # Bounded by len(nodes) AST nodes in the module.
         if not isinstance(node, ast.Raise):
             continue
         for child, parent in ancestors(node, parents):  # At most len(parents) pairs per raise.
-            if isinstance(parent, ast.ClassDef) and child in parent.body:
-                break
             if isinstance(parent, ast.ExceptHandler) and child in parent.body:
                 raising.add(parent)
     return raising
 
 
 def call_site(call: ast.Call, name: str, parents: dict[ast.AST, ast.AST],
-              raising: set[ast.ExceptHandler], types: list[ast.expr]) -> Site | None:
-    """Return the site of a call in a finally block or a raising handler, else None."""
+              raising: set[ast.ExceptHandler], guard: tuple[set[str], list[ast.expr]],
+              imported: set[str]) -> Site | None:
+    """Return the site of a call in a finally block or raising handler, crediting guards with module imports."""
+    qualifiers, types = guard
     for child, parent in ancestors(call, parents):  # At most len(parents) pairs.
         if ((isinstance(parent, TRY_NODES) and child in parent.finalbody)
                 or (isinstance(parent, ast.ExceptHandler) and child in parent.body and parent in raising)):
-            return Site(call.lineno, name, guard_covers(call, name, types))
+            return Site(call.lineno, name, guard_covers(call, name, qualifiers, types, imported))
     return None
 
 
 def scan(source: str, path: str) -> list[Site]:
-    """Find protected and unprotected cleanup call sites in source order."""
-    nodes = list(ast.walk(ast.parse(source, filename=path)))
+    """Find cleanup call sites in source order, crediting guards whose qualifiers have module-body imports."""
+    module = ast.parse(source, filename=path)
+    nodes = list(ast.walk(module))
     parents = {child: node for node in nodes for child in ast.iter_child_nodes(node)}
     calls = [(node, name) for node in nodes if isinstance(node, ast.Call)
              and (name := callee_name(node.func)) in CLEANUP_CALLS]
+    imported = module_imports(module)
     guards = {call: guard_types(call, parents) for call, _ in calls}
-    used = {node.id for types in guards.values() for node in types
+    used = {node.id for _, types in guards.values() for node in types
             if isinstance(node, ast.Name) and exception_class(node) is not None}
     allow_guards = module_allows_guards(nodes, used)
     raising = raising_handlers(nodes, parents)
     sites = []
     calls.sort(key=lambda pair: (pair[0].lineno, pair[0].col_offset))
-    for call, name in calls:
-        site = call_site(call, name, parents, raising, guards[call] if allow_guards else [])
+    empty_guard: tuple[set[str], list[ast.expr]] = (set(), [])
+    for call, name in calls:  # Bounded by len(calls) cleanup call nodes.
+        site = call_site(call, name, parents, raising, guards[call] if allow_guards else empty_guard, imported)
         if site is not None:
             sites.append(site)
     return sites
@@ -425,15 +468,43 @@ def cleanup_findings(sources: Iterable[tuple[str, str]], entries: tuple[Exceptio
     return findings
 
 
+def is_python_shebang(first: bytes) -> bool:
+    """Report whether an executable's first line is a Python shebang directly or after env."""
+    words = shell_words(os.fsdecode(first[2:])) if first.startswith(b"#!") else []
+    if not words:
+        return False
+    head = words[0]
+    if python_word(head):
+        return True
+    if head.rsplit("/", 1)[-1] != "env":
+        return False
+    return any(python_word(word) for word in words[1:])  # Bounded by len(words) shebang words.
+
+
 def tracked_sources(root: Path) -> Iterator[tuple[str, str]]:
-    """Yield the path and decoded contents of each tracked Python file."""
-    paths = sorted({path for _, _, path in tracked_entries(root) if path.endswith(".py")})
-    for path in paths:
-        with tokenize.open(root / path) as stream:
-            yield path, stream.read()
+    """Yield the path and decoded text of each tracked .py file and suffixless 100755 Python-shebang executable."""
+    entries = tracked_entries(root)
+    # Each comprehension visits at most len(entries) Git index entries.
+    executables = {path for mode, _, path in entries if mode == "100755"}
+    candidates = sorted({
+        path for _, _, path in entries
+        if path.endswith(".py") or (path in executables and PurePosixPath(path).suffix in ("", "."))
+    })
+    for path in candidates:  # Bounded by len(candidates) tracked candidate files.
+        with open_regular(root / path) as stream:
+            if not path.endswith(".py") and not is_python_shebang(stream.readline()):
+                continue
+            stream.seek(0)
+            encoding, _ = tokenize.detect_encoding(stream.readline)
+            stream.seek(0)
+            with io.TextIOWrapper(stream, encoding, line_buffering=True) as text:
+                content = text.read()
+        yield path, content
 
 
 class CleanupFirstErrorTests(unittest.TestCase):
+    """Verify cleanup-first-error scanning, guard binding rules, exception metadata and tracked discovery."""
+
     def assert_sites(self, source: str, expected: Iterable[tuple[int, str]]) -> None:
         """Assert the unprotected cleanup sites the scanner reports for a planted source."""
         sites = scan(dedent(source).lstrip("\n"), "<planted>")
@@ -505,6 +576,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
     def test_cleanup_under_explicit_suppress(self) -> None:
         """Leave cleanup under an OSError suppress unreported in finally, handler and method."""
         self.assert_sites("""
+            import contextlib
             try:
                 write()
             finally:
@@ -528,6 +600,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
     def test_unrelated_context_manager_and_empty_suppress(self) -> None:
         """Report cleanup under an unrelated manager, an empty suppress and a string argument."""
         self.assert_sites("""
+            import contextlib
             try:
                 write()
             finally:
@@ -537,11 +610,12 @@ class CleanupFirstErrorTests(unittest.TestCase):
                     os.close(fd)
                 with contextlib.suppress("OSError"):
                     f.close()
-            """, {(5, "close"), (7, "close"), (9, "close")})
+            """, {(6, "close"), (8, "close"), (10, "close")})
 
     def test_suppress_requires_a_superclass_of_all_modelled_errors(self) -> None:
         """Protect cleanup only when resolved suppressed types cover every error modelled for the call."""
         self.assert_sites("""
+            import contextlib
             class CleanupFault(builtins.OSError):
                 pass
             class NarrowerFault(CleanupFault):
@@ -559,11 +633,12 @@ class CleanupFirstErrorTests(unittest.TestCase):
                     process.wait(timeout=1)
                 with contextlib.suppress(BaseException):
                     _unlock(fd)
-            """, {(9, "close"), (11, "close"), (13, "wait")})
+            """, {(10, "close"), (12, "close"), (14, "wait")})
 
     def test_suppress_does_not_confuse_a_local_class_with_its_builtin_namesake(self) -> None:
         """Report cleanup under a local OSError class and under the qualified builtins name."""
         self.assert_sites("""
+            import contextlib
             class OSError(builtins.OSError):
                 pass
             try:
@@ -573,11 +648,13 @@ class CleanupFirstErrorTests(unittest.TestCase):
                     os.close(fd)
                 with contextlib.suppress(builtins.OSError):
                     os.close(fd)
-            """, {(7, "close"), (9, "close")})
+            """, {(8, "close"), (10, "close")})
 
     def test_nested_suppress_calls_cannot_combine_coverage(self) -> None:
         """Report wait under nested suppress calls that cover its errors only together, or one type alone."""
         self.assert_sites("""
+            import contextlib
+            import subprocess
             try:
                 work()
             finally:
@@ -588,7 +665,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
                         process.wait(timeout=1)
                 with contextlib.suppress(subprocess.TimeoutExpired):
                     process.wait(timeout=1)
-            """, {(8, "wait"), (10, "wait")})
+            """, {(10, "wait"), (12, "wait")})
 
     def test_explicit_unlock_in_finally_is_cleanup(self) -> None:
         """Report an explicit unlock call in a finally block."""
@@ -602,6 +679,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
     def test_suppress_models_missing_meta_path_finder_as_value_error(self) -> None:
         """Protect a meta_path finder removal under ValueError and report it under OSError."""
         self.assert_sites("""
+            import contextlib
             try:
                 work()
             finally:
@@ -609,7 +687,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
                     sys.meta_path.remove(finder)
                 with contextlib.suppress(OSError):
                     sys.meta_path.remove(finder)
-            """, {(7, "remove")})
+            """, {(8, "remove")})
 
     def test_generic_remove_guard_requires_key_error(self) -> None:
         """Leave a generic remove unprotected when its guard omits KeyError."""
@@ -661,12 +739,13 @@ class CleanupFirstErrorTests(unittest.TestCase):
     def test_outer_suppress_cannot_protect_finally_cleanup(self) -> None:
         """Report finally cleanup inside an outer suppress block."""
         self.assert_sites("""
+            import contextlib
             with contextlib.suppress(OSError):
                 try:
                     work()
                 finally:
                     f.close()
-            """, {(5, "close")})
+            """, {(6, "close")})
 
     def test_outer_except_cannot_protect_cleanup_in_reraising_handler(self) -> None:
         """Report cleanup in a re-raising handler even when an outer try catches OSError."""
@@ -684,6 +763,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
     def test_innermost_risky_boundary_wins(self) -> None:
         """Report cleanup in an inner finally even when an outer suppress encloses it."""
         self.assert_sites("""
+            import contextlib
             try:
                 work()
             finally:
@@ -692,7 +772,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
                         work()
                     finally:
                         f.close()
-            """, {(8, "close")})
+            """, {(9, "close")})
 
     def test_rebound_builtin_exception_name_does_not_protect_cleanup(self) -> None:
         """Report guarded cleanup once the module rebinds OSError in any binding form."""
@@ -717,10 +797,10 @@ class CleanupFirstErrorTests(unittest.TestCase):
         ):
             with self.subTest(binding=binding):
                 source = (
-                    "try:\n    work()\nfinally:\n"
+                    "import contextlib\ntry:\n    work()\nfinally:\n"
                     "    with contextlib.suppress(OSError):\n        f.close()\n"
                 )
-                self.assert_sites(source + binding, {(5, "close")})
+                self.assert_sites(source + binding, {(6, "close")})
 
     def test_rebound_qualified_names_do_not_protect_cleanup(self) -> None:
         """Report cleanup whose guards use builtins, contextlib or subprocess after those names are rebound."""
@@ -795,6 +875,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
     def test_suppress_refuses_tuple_arguments(self) -> None:
         """Report cleanup under suppress calls given a tuple of types."""
         self.assert_sites("""
+            import contextlib
             try:
                 work()
             finally:
@@ -804,7 +885,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
                     items.remove(key)
                 with contextlib.suppress((ValueError, KeyError)):
                     f.close()
-            """, {(5, "close"), (7, "remove"), (9, "close")})
+            """, {(6, "close"), (8, "remove"), (10, "close")})
 
     def test_raise_caught_inside_handler_still_makes_it_raising(self) -> None:
         """Treat a handler as raising even when its raise is caught inside it."""
@@ -892,6 +973,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
     def test_except_star_does_not_establish_cleanup_protection(self) -> None:
         """Report wait guarded by except* handlers and protect it under a saving except."""
         self.assert_sites("""
+            import subprocess
             try:
                 work()
             finally:
@@ -907,7 +989,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
                     process.wait(timeout=1)
                 except (OSError, subprocess.TimeoutExpired) as exc:
                     saved = exc
-            """, {(5, "wait"), (9, "wait")})
+            """, {(6, "wait"), (10, "wait")})
 
     def test_function_and_lambda_in_finally_are_separate(self) -> None:
         """Leave cleanup in a function or lambda body defined in a finally block unreported."""
@@ -1140,15 +1222,19 @@ class CleanupFirstErrorTests(unittest.TestCase):
                 self.assert_guard(body, protected=False, prefix=imports)
 
     def test_async_with_does_not_protect_cleanup(self) -> None:
-        """Report cleanup under an async with suppress block."""
+        """Report synchronous and awaited cleanup under an async with suppress block."""
         self.assert_sites("""
+            import contextlib
+            import subprocess
             async def owner():
                 try:
                     work()
                 finally:
                     async with contextlib.suppress(OSError):
                         f.close()
-            """, [(6, "close")])
+                    async with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                        await process.wait()
+            """, [(8, "close"), (10, "wait")])
 
     def test_capture_shape_must_be_exact(self) -> None:
         """Leave cleanup unprotected for each capture shape other than one handler saving the exception."""
@@ -1219,16 +1305,98 @@ class CleanupFirstErrorTests(unittest.TestCase):
                 raise first
             """, [])
 
-    def test_raise_inside_nested_class_does_not_make_handler_raising(self) -> None:
-        """Leave handler cleanup unreported when the only raise sits in a nested class body."""
-        self.assert_sites("""
-            try:
-                work()
-            except ValueError:
-                f.close()
-                class Unrelated:
-                    raise RuntimeError()
-            """, [])
+    def test_guard_qualifiers_require_module_level_plain_import(self) -> None:
+        """Credit guards only when contextlib and subprocess have plain module-body imports."""
+        suppress_close = "with contextlib.suppress(OSError):\n    f.close()"
+        suppress_extra = "with contextlib.suppress(OSError, subprocess.TimeoutExpired):\n    f.close()"
+        suppress_wait = "with contextlib.suppress(OSError, subprocess.TimeoutExpired):\n    process.wait(timeout=1)"
+        capture_wait = ("try:\n    process.wait(timeout=1)\n"
+                        "except (OSError, subprocess.TimeoutExpired) as exc:\n    saved = exc")
+        cases = (
+            ("module contextlib", suppress_close, "import contextlib\n", True),
+            ("missing contextlib", suppress_close, "", False),
+            ("conditional contextlib", suppress_close, "if enabled:\n    import contextlib\n", False),
+            ("module both", suppress_wait, "import contextlib, subprocess\n", True),
+            ("suppress missing subprocess", suppress_wait, "import contextlib\n", False),
+            ("extra type missing subprocess", suppress_extra, "import contextlib\n", False),
+            ("module subprocess", capture_wait, "import subprocess\n", True),
+            ("capture missing subprocess", capture_wait, "", False),
+            ("conditional subprocess", capture_wait, "if enabled:\n    import subprocess\n", False),
+        )
+        for label, body, prefix, protected in cases:  # Nine qualifier import cases.
+            with self.subTest(case=label):
+                self.assert_guard(body, protected=protected, prefix=prefix)
+        for module, guard, expected in (  # Two function-local import cases.
+            ("contextlib", suppress_close, [(7, "close")]),
+            ("subprocess", capture_wait, [(7, "wait")]),
+        ):
+            with self.subTest(local_import=module):
+                head = f"def release():\n    import {module}\n    try:\n        work()\n    finally:\n"
+                self.assert_sites(head + indent(guard, " " * 8), expected)
+
+    def test_awaited_cleanup_call_requires_lone_await_statement(self) -> None:
+        """Protect one awaited cleanup call statement under a guard and reject larger expressions."""
+        header = "import contextlib, subprocess\nasync def stop():\n    try:\n        await work()\n    finally:\n"
+        capture = "try:\n    await process.wait()\nexcept (OSError, subprocess.TimeoutExpired) as exc:\n    saved = exc"
+        self.assert_sites(header + indent(capture, " " * 8), [])
+        suppress = "        with contextlib.suppress(OSError, subprocess.TimeoutExpired):\n            {}\n"
+        cases = (
+            ("await process.wait()", []),
+            ("await wrap(process.wait())", [(7, "wait")]),
+            ("await process.wait() or other()", [(7, "wait")]),
+            ("code = await process.wait()", [(7, "wait")]),
+            ("await (await process.wait())", [(7, "wait")]),
+        )
+        for statement, expected in cases:  # One protected shape and four rejected awaited shapes.
+            with self.subTest(statement=statement):
+                self.assert_sites(header + suppress.format(statement), expected)
+
+    def test_raise_inside_nested_class_body_makes_handler_raising(self) -> None:
+        """Report handler cleanup when a nested class body raises, not when a method body raises."""
+        head = "try:\n    work()\nexcept ValueError:\n    f.close()\n    class C:\n"
+        cases = (
+            ("raise", [(4, "close")]),
+            ("raise RuntimeError()", [(4, "close")]),
+            ("def m(self):\n    raise", []),
+            ("async def m(self):\n    raise", []),
+        )
+        for member, expected in cases:  # Two class-body raises and two method-body raises.
+            with self.subTest(member=member):
+                self.assert_sites(head + indent(member, " " * 8), expected)
+
+    def test_tracked_sources_scans_suffixless_python_executables(self) -> None:
+        """Scan tracked .py files and 100755 suffixless Python-shebang files, skipping shell and 100644 files."""
+        body = "try:\n    work()\nfinally:\n    f.close()\n"
+        # At most len(os.environ) inherited environment variables.
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        with tempfile.TemporaryDirectory() as temp:
+            repo = Path(temp)
+            (repo / "tool.py").write_text(body, encoding="utf-8")
+            (repo / "tool").write_text("#!/usr/bin/env python3\n" + body, encoding="utf-8")
+            (repo / "tool2").write_text("#!/usr/bin/python3\n" + body, encoding="utf-8")
+            (repo / "run").write_text("#!/bin/sh\nif [ \"$#\" -eq 0 ]; then exit 1; fi\n", encoding="utf-8")
+            (repo / "no_shebang").write_text(body, encoding="utf-8")
+            (repo / "not_exec").write_text("#!/usr/bin/env python3\n" + body, encoding="utf-8")
+            subprocess.run(["git", "init", "-q", "--template="], cwd=repo, env=env,
+                           capture_output=True, timeout=30, check=True)
+            subprocess.run(["git", "add", "--chmod=+x", "--", "tool", "tool2", "run", "no_shebang"],
+                           cwd=repo, env=env, capture_output=True, timeout=30, check=True)
+            subprocess.run(["git", "add", "--chmod=-x", "--", "tool.py", "not_exec"],
+                           cwd=repo, env=env, capture_output=True, timeout=30, check=True)
+            modes = {path: mode for mode, _, path in tracked_entries(repo, env=env)}  # Six staged fixture entries.
+            with mock.patch("tools.checkout_scope.tree.git_environment", return_value=env):
+                sources = list(tracked_sources(repo))
+        self.assertEqual(modes, {
+            "no_shebang": "100755", "not_exec": "100644", "run": "100755",
+            "tool": "100755", "tool.py": "100644", "tool2": "100755",
+        })
+        self.assertEqual(cleanup_findings(sources, (), ENTRY_DATE), [
+            f"tool:5 close: {RULE}",
+            f"tool.py:4 close: {RULE}",
+            f"tool2:5 close: {RULE}",
+        ])
+        self.assertEqual([path for path, _ in sources], ["tool", "tool.py", "tool2"])  # At most 6 fixture files.
 
     def test_expired_exception_is_invalid(self) -> None:
         """Accept a category C entry on its entry date and report it expired ten days later."""
