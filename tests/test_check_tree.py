@@ -19,6 +19,7 @@ everywhere and checks the refusal.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import json
@@ -561,7 +562,8 @@ class TreeShapeTests(unittest.TestCase):
                 try:
                     return real_open(path, *rest, **named)
                 finally:
-                    inside.unlink()
+                    with contextlib.suppress(OSError):
+                        inside.unlink()
                     os.rename(outside, inside)
 
             with mock.patch.object(check.tree_walk, "open_regular", swap_around_read):

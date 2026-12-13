@@ -15,6 +15,7 @@ runs everywhere.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import pathlib
@@ -341,7 +342,8 @@ class DurabilityTests(unittest.TestCase):
             try:
                 walk.write_at(fd, path.name, "text\n")
             finally:
-                os.close(fd)
+                with contextlib.suppress(OSError):
+                    os.close(fd)
 
         def recorder(events: list) -> tuple:
             def sync(fd) -> None:

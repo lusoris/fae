@@ -644,7 +644,8 @@ def open_output_folder(folder: pathlib.Path):
             raise ValueError(f"{folder}: changed while it was opened")
         yield fd
     finally:
-        os.close(fd)
+        with contextlib.suppress(OSError):
+            os.close(fd)
 
 
 @contextlib.contextmanager
@@ -661,7 +662,8 @@ def hold_lock(fd: int):
             raise ValueError(BUSY) from exc
         yield
     finally:
-        os.close(lock)
+        with contextlib.suppress(OSError):
+            os.close(lock)
 
 
 def target_tag(target: str) -> str:

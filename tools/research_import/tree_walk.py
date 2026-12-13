@@ -167,7 +167,8 @@ def open_root(tree: pathlib.Path):
             raise ValueError(f"{tree}: changed between listing and reading")
         yield fd
     finally:
-        os.close(fd)
+        with contextlib.suppress(OSError):
+            os.close(fd)
 
 
 def open_below(root_fd: int, parts: tuple, flags: int) -> int:
@@ -187,7 +188,8 @@ def open_below(root_fd: int, parts: tuple, flags: int) -> int:
                 os.close(previous)
     except BaseException:
         if fd != root_fd:
-            os.close(fd)
+            with contextlib.suppress(OSError):
+                os.close(fd)
         raise
     return fd
 
@@ -212,7 +214,8 @@ def open_folder(root_fd: int, tree: pathlib.Path, parts: tuple, listed):
         with os.scandir(fd) as listing:
             yield listing
     finally:
-        os.close(fd)
+        with contextlib.suppress(OSError):
+            os.close(fd)
 
 
 def entries(tree: pathlib.Path, limit: int, below: tuple = (), below_info=None) -> list:
@@ -251,7 +254,8 @@ def check_below(tree: pathlib.Path, parts: tuple):
         try:
             return os.fstat(fd)
         finally:
-            os.close(fd)
+            with contextlib.suppress(OSError):
+                os.close(fd)
 
 
 def snapshot(pairs: list) -> frozenset:
@@ -450,7 +454,8 @@ def write_new(name, data: bytes, mode: int, dir_fd: int | None = None) -> None:
             set_mode(fd, name, mode)
             fill(fd, data)
         finally:
-            os.close(fd)
+            with contextlib.suppress(OSError):
+                os.close(fd)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(name, dir_fd=dir_fd)
@@ -470,7 +475,8 @@ def stage_text(path: pathlib.Path, text: str) -> str:
             set_mode(fd, tmp, mode)
             fill(fd, text.encode("utf-8"))
         finally:
-            os.close(fd)
+            with contextlib.suppress(OSError):
+                os.close(fd)
     except BaseException:
         discard(tmp)
         raise

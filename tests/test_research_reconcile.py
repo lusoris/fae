@@ -886,7 +886,8 @@ class ReconcileTests(unittest.TestCase):
             self.assertIn(reconcile.LOCK, err)
             self.assertEqual(self.fx.recover()[0], 2)
         finally:
-            os.close(lock)
+            with contextlib.suppress(OSError):
+                os.close(lock)
         self.assertEqual((self.fx.tmp / "report.json").read_text(encoding="utf-8"), "old report\n")
         self.assertEqual(self.fx.run(archive)[0], 0)
 
@@ -1001,7 +1002,8 @@ class ReconcileTests(unittest.TestCase):
         try:
             reconcile.restore(fd, {**reconcile.step_names("members.tsv", RUN), "old": True})
         finally:
-            os.close(fd)
+            with contextlib.suppress(OSError):
+                os.close(fd)
         self.assertEqual(target.read_text(encoding="utf-8"), "old members\n")
         self.assertFalse(backup.exists())
 
@@ -1090,7 +1092,8 @@ class ReconcileTests(unittest.TestCase):
                 os.link(step["target"], step["backup"], src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
             os.replace(steps[0]["staged"], steps[0]["target"], src_dir_fd=fd, dst_dir_fd=fd)
         finally:
-            os.close(fd)
+            with contextlib.suppress(OSError):
+                os.close(fd)
         events = []
         with traced(events):
             self.assertEqual(self.fx.recover(), (0, "reconcile: put back 2 outputs\n"))

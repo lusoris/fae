@@ -130,6 +130,7 @@ from __future__ import annotations
 
 import argparse
 import codecs
+import contextlib
 import hashlib
 import heapq
 import os
@@ -596,7 +597,8 @@ def check_out(tree: pathlib.Path, out: pathlib.Path | None, pairs: list, extra: 
         if any(tree_walk.same_file(info, listed) for _, listed in pairs):
             raise ValueError(f"{out}: --out is the same file as a scanned tree file")
     except BaseException:
-        os.close(folder)
+        with contextlib.suppress(OSError):
+            os.close(folder)
         raise
     return folder
 
@@ -621,7 +623,8 @@ def refuse_inside(folder: int, tree: pathlib.Path, out: pathlib.Path) -> None:
             if tree_walk.same_file(os.fstat(current), info):
                 return
     finally:
-        os.close(current)
+        with contextlib.suppress(OSError):
+            os.close(current)
     raise ValueError(f"{out}: the --out folder is more than {MAX_DEPTH} levels deep")
 
 
@@ -644,7 +647,8 @@ def run(args: argparse.Namespace, compiled: list, extra: list) -> tuple:
             write_out(folder, args.out.name, result)
     finally:
         if folder is not None:
-            os.close(folder)
+            with contextlib.suppress(OSError):
+                os.close(folder)
     return result
 
 

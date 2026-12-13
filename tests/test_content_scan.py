@@ -17,6 +17,7 @@ walks a tree is skipped, with the reason named, where
 from __future__ import annotations
 
 import codecs
+import contextlib
 import io
 import os
 import pathlib
@@ -1078,7 +1079,8 @@ class BoundaryTests(unittest.TestCase):
             try:
                 scan.write_out(folder, path.name, result)
             finally:
-                os.close(folder)
+                with contextlib.suppress(OSError):
+                    os.close(folder)
             written = path.read_text(encoding="utf-8")
         self.assertNotIn(chr(27), out.getvalue() + written)
         self.assertIn("per\\u001bson\ta.md\t1", written)
