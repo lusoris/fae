@@ -27,7 +27,17 @@ MUTANTS = (
     ("finish from claimed", "finish = { from = { active = true }",
      "finish = { from = { active = true, claimed = true }"),
     ("zero quantity accepted", "spec.quantity <= 0", "spec.quantity < 0"),
-    ("open record with claimant loads", "open = false, claimed = true", "open = nil, claimed = true"),
+    ("open record with claimant loads", "if HAS_CLAIMANT[record.state] ~= isText(record.claimant) then",
+     "if HAS_CLAIMANT[record.state] and not isText(record.claimant) then"),
+    ("non-job argument indexed", "    local problem = jobProblem(job) or transitionProblem(job, \"claim\")\n",
+     "    local problem = transitionProblem(job, \"claim\")\n"),
+    ("non-job argument indexed by a holder transition", "jobProblem(job) or transitionProblem(job, name)",
+     "transitionProblem(job, name)"),
+    ("non-job argument copied by toRecord", "toRecord(job)\n    local problem = jobProblem(job)\n",
+     "toRecord(job)\n    local problem = nil\n"),
+    ("exhausted epoch reissued", "    if job.claimEpoch >= JobLifecycle.MAX_EPOCH then\n", "    if false then\n"),
+    ("loaded epoch above the bound accepted", "    if record.claimEpoch > JobLifecycle.MAX_EPOCH then\n",
+     "    if false then\n"),
     ("unknown release reason loads", "not RELEASE_REASONS[record.releaseReason]", "false"),
 )
 

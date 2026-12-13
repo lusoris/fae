@@ -16,7 +16,11 @@
 -- A finished job keeps the claimant who finished it.
 -- The job's identity, source, destination, cargo and quantity never change.
 --
--- Every function returns a result or `nil` plus a reason; none raises. The
+-- Every function returns a result or `nil` plus a reason; none raises, also
+-- when it is handed something that is not a job. Claim epochs stop at
+-- MAX_EPOCH (2^53 - 1, the last whole number a Lua 5.1 double can step past
+-- exactly): a claim at the bound is refused, never wrapped, so an old epoch is
+-- never handed out again. The
 -- module touches no game API, UI or vehicle, so it runs under Lua 5.1 and
 -- LuaJIT outside the game. Loaded with `source()` it defines the global
 -- `FaeJobLifecycle`; loaded with `dofile` it also returns the table.
@@ -42,6 +46,8 @@ local STATES = { open = true, claimed = true, active = true, finished = true }
 local HAS_CLAIMANT = { open = false, claimed = true, active = true, finished = true }
 local RELEASE_REASONS = { cancel = true, handBack = true }
 local TEXT_FIELDS = { "id", "source", "destination", "cargo" }
+--- Largest claim epoch: above 2^53 - 1 a double cannot represent epoch + 1, so a new claim would reuse an old epoch.
+JobLifecycle.MAX_EPOCH = 9007199254740991
 local RECORD_FIELDS = { "id", "source", "destination", "cargo", "quantity", "state", "claimant", "claimEpoch",
     "releaseReason" }
 
@@ -96,6 +102,22 @@ function JobLifecycle.new(spec)
     }
 end
 
+--- Report whether a value is a claim epoch: a whole number from zero to MAX_EPOCH.
+local function isEpoch(value)
+    return isCount(value) and value <= JobLifecycle.MAX_EPOCH
+end
+
+--- Check that a value is a job this module can read; return nil when it is, else a reason.
+local function jobProblem(job)
+    if type(job) ~= "table" then
+        return "job must be a table"
+    end
+    if not isText(job.id) or not STATES[job.state] or not isEpoch(job.claimEpoch) then
+        return "job must have a text id, a known state and a claim epoch from 0 to " .. JobLifecycle.MAX_EPOCH
+    end
+    return nil
+end
+
 --- Check that a transition may run from the job's current state.
 local function transitionProblem(job, name)
     local rule = TRANSITIONS[name]
@@ -123,9 +145,12 @@ function JobLifecycle.claim(job, claimant)
     if not isText(claimant) then
         return nil, "claimant must be a non-empty string"
     end
-    local problem = transitionProblem(job, "claim")
+    local problem = jobProblem(job) or transitionProblem(job, "claim")
     if problem ~= nil then
         return nil, problem
+    end
+    if job.claimEpoch >= JobLifecycle.MAX_EPOCH then
+        return nil, "claim epochs of job " .. job.id .. " are used up; a new claim would reuse an old epoch"
     end
     job.claimEpoch = job.claimEpoch + 1
     job.claimant = claimant
@@ -136,7 +161,7 @@ end
 
 --- Run a transition for the current claim holder.
 local function holderTransition(job, name, claimant, epoch)
-    local problem = transitionProblem(job, name) or holderProblem(job, claimant, epoch)
+    local problem = jobProblem(job) or transitionProblem(job, name) or holderProblem(job, claimant, epoch)
     if problem ~= nil then
         return nil, problem
     end
@@ -169,7 +194,12 @@ function JobLifecycle.handBack(job, claimant, epoch)
 end
 
 --- Copy a job into a plain record of its saved fields.
+-- Returns the record, or nil and the reason the value is not a job.
 function JobLifecycle.toRecord(job)
+    local problem = jobProblem(job)
+    if problem ~= nil then
+        return nil, problem
+    end
     local record = {}
     for _, name in ipairs(RECORD_FIELDS) do -- bound: nine record fields
         record[name] = job[name]
@@ -184,6 +214,9 @@ local function stateProblem(record)
     end
     if not isCount(record.claimEpoch) then
         return "job claimEpoch must be a whole number of at least zero"
+    end
+    if record.claimEpoch > JobLifecycle.MAX_EPOCH then
+        return "job claimEpoch must not exceed " .. JobLifecycle.MAX_EPOCH
     end
     if HAS_CLAIMANT[record.state] ~= isText(record.claimant) then
         return "job claimant must be set exactly when the job is not open"

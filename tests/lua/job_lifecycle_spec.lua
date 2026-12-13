@@ -205,6 +205,44 @@ case("no function raises on bad input", function()
     end
 end)
 
+--- Expect every job function to refuse a value that is not a job.
+local function expectNotAJob(bad)
+    expectRefused("job must", Jobs.claim(bad, "player-1"))
+    expectRefused("job must", Jobs.start(bad, "player-1", 1))
+    expectRefused("job must", Jobs.finish(bad, "player-1", 1))
+    expectRefused("job must", Jobs.cancel(bad, "player-1", 1))
+    expectRefused("job must", Jobs.handBack(bad, "player-1", 1))
+    expectRefused("job must", Jobs.toRecord(bad))
+end
+
+case("no function raises when handed nil instead of a job", function()
+    expectNotAJob(nil) -- outside the list below: ipairs stops at a nil element
+end)
+
+case("no function raises when handed something that is not a job", function()
+    for _, bad in ipairs({ 42, "job-1", {}, { id = "j", state = "paused", claimEpoch = 0 },
+        { id = "j", state = "open", claimEpoch = -1 } }) do -- bound: five values
+        expectNotAJob(bad)
+    end
+end)
+
+case("a claim at MAX_EPOCH is refused and changes nothing", function()
+    local job = assert(Jobs.fromRecord(Jobs.toRecord(newJob())))
+    job.claimEpoch = Jobs.MAX_EPOCH
+    expectRefused("used up", Jobs.claim(job, "player-1"))
+    expectEqual(job.state, Jobs.OPEN, "state")
+    expectEqual(job.claimant, nil, "claimant")
+    expectEqual(job.claimEpoch, Jobs.MAX_EPOCH, "epoch")
+end)
+
+case("the last epoch below the bound can still be claimed and differs from the one before", function()
+    local job = newJob()
+    job.claimEpoch = Jobs.MAX_EPOCH - 1
+    local epoch = assert(Jobs.claim(job, "player-1"))
+    expectEqual(epoch, Jobs.MAX_EPOCH, "epoch")
+    expectEqual(epoch ~= Jobs.MAX_EPOCH - 1, true, "new epoch")
+end)
+
 case("save and load round trip for every state", function()
     local open = newJob()
     local claimed = claimedJob()
@@ -257,6 +295,8 @@ case("fromRecord refuses records that break the lifecycle", function()
     expectRefused("claimant must be set", broken({ state = Jobs.FINISHED, claimant = false }))
     expectRefused("releaseReason", broken({ state = Jobs.OPEN, claimant = false, releaseReason = "timeout" }))
     expectRefused("quantity", broken({ quantity = 0 }))
+    expectRefused("must not exceed", broken({ claimEpoch = 9007199254740992 }))
+    expectRefused("must not exceed", broken({ state = Jobs.OPEN, claimant = false, claimEpoch = 2 ^ 60 }))
 end)
 
 case("fromRecord accepts an open job released by cancel", function()
