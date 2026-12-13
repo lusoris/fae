@@ -15,6 +15,7 @@ READ_DEADLINE_S and at most MAX_LIVE_WORKERS concurrent daemon workers.
 """
 from __future__ import annotations
 
+import contextlib
 import errno
 import json
 import os
@@ -145,7 +146,8 @@ def _read_bounded_bytes(path: pathlib.Path) -> bytes:
     try:
         handle = os.fdopen(fd, "rb")
     except BaseException:
-        os.close(fd)
+        with contextlib.suppress(OSError):
+            os.close(fd)
         raise
     with handle:
         return handle.read(MAX_CONFIG_BYTES + 1)
