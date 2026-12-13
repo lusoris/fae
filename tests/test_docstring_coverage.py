@@ -149,6 +149,15 @@ def coverage_check(root: Path, env: dict[str, str]) -> subprocess.CompletedProce
     )
 
 
+def observed_status(root: Path, env: dict[str, str]) -> str:
+    """Return root's porcelain status without letting Git refresh stale index stat data (GIT_OPTIONAL_LOCKS=0).
+
+    A plain ``git status`` rewrites the index when a tracked file's contents are unchanged but its stat
+    data is stale, which would read as a write by coverage_check (Git 2.56.1, CodeRabbit 4903492682).
+    """
+    return run_git(root, {**env, "GIT_OPTIONAL_LOCKS": "0"}, "status", "--porcelain=v1", "-uall").stdout
+
+
 def git(root: Path, *arguments: str) -> None:
     """Run Git in a fixture repository with isolated configuration."""
     run_git(root, FIXTURE_ENV, *arguments)
@@ -203,12 +212,12 @@ class DocstringCoverageTests(unittest.TestCase):
         before_index = index_bytes(root, env)
         before_refs = run_git(root, env, "show-ref", check=False).stdout
         before_head = run_git(root, env, "rev-parse", "HEAD").stdout
-        before_status = run_git(root, env, "status", "--porcelain=v1", "-uall").stdout
+        before_status = observed_status(root, env)
         result = coverage_check(root, env)
         self.assertEqual(index_bytes(root, env), before_index)
         self.assertEqual(run_git(root, env, "show-ref", check=False).stdout, before_refs)
         self.assertEqual(run_git(root, env, "rev-parse", "HEAD").stdout, before_head)
-        self.assertEqual(run_git(root, env, "status", "--porcelain=v1", "-uall").stdout, before_status)
+        self.assertEqual(observed_status(root, env), before_status)
         return result
 
     def assert_verdict(
@@ -235,6 +244,20 @@ class DocstringCoverageTests(unittest.TestCase):
     def test_branch_meets_pre_push_threshold(self) -> None:
         """Functions this branch's next push adds or changes meet the threshold the pre-push hook enforces."""
         self.assert_verdict(self.checked_run(ROOT, REPOSITORY_ENV), passed=True)
+
+    def test_status_observation_keeps_stale_index_bytes(self) -> None:
+        """Observing status around the check leaves the index bytes equal when a tracked file's stat data is stale."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            git(root, "init", "-q", "--template=", "-b", "main")
+            (root / "tracked.txt").write_text("same\n", encoding="utf-8")
+            git(root, "add", "tracked.txt")
+            commit(root, "Track one file")
+            stat = (root / "tracked.txt").stat()
+            os.utime(root / "tracked.txt", ns=(stat.st_atime_ns, stat.st_mtime_ns + 5_000_000_000))
+            before = index_bytes(root, FIXTURE_ENV)
+            self.assertEqual(observed_status(root, FIXTURE_ENV), "")
+            self.assertEqual(index_bytes(root, FIXTURE_ENV), before)
 
     def test_repository_run_leaves_real_index_unchanged(self) -> None:
         """Running coverage_check on the repository root leaves the real Git index bytes equal before and after."""
