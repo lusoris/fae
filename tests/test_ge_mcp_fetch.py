@@ -25,6 +25,7 @@ import contextlib
 import errno
 import functools
 import hashlib
+import inspect
 import io
 import json
 import os
@@ -1465,6 +1466,43 @@ class Negative(Fixture):
         self.assertFalse(any(head.startswith("uv ") for head in run.heads()))
         self.assertIn("rematerializing", err.getvalue())
 
+    def _repair_with_denied_unlink(
+        self, reverification: fetch.FetchError | None,
+    ) -> tuple[fetch.FetchError, mock.MagicMock, dict[str, str]]:
+        """Return the repair error, unlink mock, and converted paths for the given reverification outcome."""
+        path = "ge_mcp/tools/core.py"
+        converted = fetch.CheckoutConversions("converted bytes", {path: "a" * 40})
+        cleanup = PermissionError(errno.EACCES, "journal unlink denied")
+        with (
+            mock.patch.object(fetch, "verify", side_effect=[converted, reverification]),
+            mock.patch.object(fetch, "rematerialize"),
+            mock.patch.object(fetch.Path, "unlink", autospec=True, side_effect=cleanup) as unlink,
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaises(fetch.FetchError) as caught,
+        ):
+            fetch.update_existing(self.checkout, self.pin, self.runner())
+        return caught.exception, unlink.mock, converted.paths
+
+    def test_failed_reverification_keeps_repair_journal(self) -> None:
+        """Reverification raises the original error, skips unlink, and preserves the journal paths."""
+        failure = fetch.FetchError("re-verification failed")
+        caught, unlink, converted_paths = self._repair_with_denied_unlink(failure)
+        self.assertIs(caught, failure)
+        unlink.assert_not_called()
+        journal = self.checkout.parent / fetch.REPAIR_JOURNAL
+        self.assertEqual(json.loads(journal.read_bytes()), converted_paths)
+
+    def test_repair_journal_unlink_error_after_reverification(self) -> None:
+        """Wrap the sole journal unlink's EACCES, keep its cause context-free, and preserve the journal paths."""
+        caught, unlink, converted_paths = self._repair_with_denied_unlink(None)
+        cleanup = unlink.side_effect
+        journal = self.checkout.parent / fetch.REPAIR_JOURNAL
+        unlink.assert_called_once_with(journal)
+        self.assertEqual(json.loads(journal.read_bytes()), converted_paths)
+        self.assertEqual(str(caught), "cannot complete checkout repair: PermissionError (EACCES)")
+        self.assertIs(caught.__cause__, cleanup)
+        self.assertIsNone(cleanup.__context__)
+
     def test_pin_reports_unreadable_tracked_file_and_keeps_old_pin(self) -> None:
         """PermissionError on a tracked file returns exit 2 and preserves the old pin."""
         before = self.pin_file.read_bytes()
@@ -1529,22 +1567,30 @@ class Negative(Fixture):
                 self.assertEqual(run.heads(), ["git clone --no-checkout"])
 
     def test_failed_clone_reports_cleanup_failure(self) -> None:
-        """Preserve the exact clone failure first and identify the remaining partial folder."""
+        """Report both clone and cleanup failures, with the original clone failure as cause."""
         shutil.rmtree(self.checkout)
         run = self.runner(extra={("git", "clone"): (128, "", "fatal: early EOF")})
+        cleanup = PermissionError(errno.EACCES, "partial removal denied")
 
         def deny_removal(_path, *, ignore_errors=False):
-            """Model a permission failure and shutil's ignore_errors behavior."""
+            """Raise the planted cleanup error unless the caller ignores errors."""
             if not ignore_errors:
-                raise PermissionError("fixture cleanup denied")
+                raise cleanup
 
-        with mock.patch.object(fetch.shutil, "rmtree", side_effect=deny_removal), \
-                self.assertRaises(fetch.FetchError) as caught:
+        with (
+            mock.patch.object(fetch.shutil, "rmtree", side_effect=deny_removal) as remove,
+            self.assertRaises(fetch.FetchError) as caught,
+        ):
             fetch.cmd_fetch(self.root, run)
-        partial = pathlib.Path(run.calls[0][0][-1])
+        partial, = self.checkout.parent.glob(f"{fetch.PARTIAL_PREFIX}*")
         self.assertTrue(partial.is_dir())
+        remove.assert_called_once_with(partial)
         self.assertEqual(str(caught.exception), "git clone --no-checkout: exit 128; "
-                         "cannot remove incomplete clone: PermissionError (UNKNOWN_ERRNO)")
+                         "cannot remove incomplete clone: PermissionError (EACCES)")
+        original = caught.exception.__cause__
+        self.assertIsInstance(original, fetch.FetchError)
+        self.assertEqual(str(original), "git clone --no-checkout: exit 128")
+        self.assertIs(caught.exception.__context__, original)
 
     def test_existing_checkout_must_be_its_own_repository(self) -> None:
         """A src without .git, a src that is a file, or a src inside another repository is refused before any fetch."""
@@ -1677,6 +1723,202 @@ class Negative(Fixture):
         """A failed os.fsync in cmd_pin raises FetchError, keeps the old pin and removes the temporary file."""
         self._assert_pin_write_failure("fsync")
 
+    def test_publish_write_error_survives_close_failure(self) -> None:
+        """Report the write error, not the close error, when both fail, and keep the old pin bytes."""
+        out = self.root / "kept-pin.json"
+        out.write_bytes(b"old")
+        failure = OSError(errno.ENOSPC, "disk full")
+        cleanup = OSError(errno.EIO, "close failed")
+        handle = mock.MagicMock(spec=io.BufferedWriter)
+        handle.write.side_effect = failure
+        handle.close.side_effect = cleanup
+        handle.__enter__.return_value = handle
+        handle.__exit__.side_effect = lambda *_: handle.close()
+        with (
+            mock.patch.object(fetch.os, "fdopen", return_value=handle),
+            self.assertRaises(fetch.FetchError) as caught,
+        ):
+            fetch._publish(out, b"new")
+        self.assertEqual(str(caught.exception), "writing ge-mcp metadata failed: OSError (ENOSPC)")
+        self.assertIs(caught.exception.__cause__, failure)
+        self.assertIs(caught.exception.__context__, failure)
+        self.assertIsNone(failure.__cause__)
+        self.assertIsNone(failure.__context__)
+        handle.close.assert_called_once_with()
+        self.assertEqual(out.read_bytes(), b"old")
+        self.assertEqual(list(out.parent.glob(f".{out.name}.*.tmp")), [])
+
+    @contextlib.contextmanager
+    def _record_publish_descriptor(self, close_error: BaseException | None = None):
+        """Record allocations and closes, optionally raise after a close, and release skipped descriptors."""
+        real_mkstemp = fetch.tempfile.mkstemp
+        real_close = fetch.os.close
+        opened = []
+
+        def record_mkstemp(*args, **kwargs):
+            """Create the temporary file and record its descriptor and path."""
+            entry = real_mkstemp(*args, **kwargs)
+            opened.append(entry)
+            return entry
+
+        def record_close(fd):
+            """Close the descriptor, then raise the planted close error when one is set."""
+            real_close(fd)
+            if close_error is not None:
+                raise close_error
+
+        with (
+            mock.patch.object(fetch.tempfile, "mkstemp", side_effect=record_mkstemp),
+            mock.patch.object(fetch.os, "close", side_effect=record_close) as close,
+        ):
+            try:
+                yield opened, close
+            finally:
+                for fd, _ in opened:
+                    if mock.call(fd) not in close.call_args_list:
+                        real_close(fd)
+
+    def test_publish_success_closes_descriptor_once(self) -> None:
+        """Close the temporary descriptor once on success, write the new bytes and leave no temporary file."""
+        out = self.root / "pin.json"
+        with self._record_publish_descriptor() as (opened, close):
+            fetch._publish(out, b"new")
+            [(fd, raw)] = opened
+            close.assert_called_once_with(fd)
+        self.assertEqual(out.read_bytes(), b"new")
+        self.assertFalse(pathlib.Path(raw).exists())
+
+    def test_publish_fdopen_failure_closes_descriptor(self) -> None:
+        """Close the raw descriptor once after fdopen fails, report that error and keep the old pin bytes."""
+        out = self.root / "kept-pin.json"
+        out.write_bytes(b"old")
+        failure = OSError(errno.EINVAL, "fdopen failed")
+        cleanup = OSError(errno.EIO, "descriptor close failed")
+        with self._record_publish_descriptor(cleanup) as (opened, close):
+            with mock.patch.object(fetch.os, "fdopen", side_effect=failure), \
+                    self.assertRaises(fetch.FetchError) as caught:
+                fetch._publish(out, b"new")
+            [(fd, _)] = opened
+            close.assert_called_once_with(fd)
+        self.assertEqual(str(caught.exception), "writing ge-mcp metadata failed: OSError (EINVAL)")
+        self.assertIs(caught.exception.__cause__, failure)
+        self.assertEqual(out.read_bytes(), b"old")
+        self.assertEqual(list(out.parent.glob(f".{out.name}.*.tmp")), [])
+
+    def test_publish_descriptor_cleanup_propagates_interrupt_after_write_error(self) -> None:
+        """Propagate an interrupt raised by the descriptor close after a write error."""
+        out = self.root / "pin.json"
+        interrupt = KeyboardInterrupt("closing the raw descriptor")
+        handle = mock.Mock(spec=io.BufferedWriter)
+        handle.write.side_effect = OSError(errno.ENOSPC, "disk full")
+        with (
+            self._record_publish_descriptor(interrupt) as (opened, close),
+            mock.patch.object(fetch.os, "fdopen", return_value=handle),
+            self.assertRaises(KeyboardInterrupt) as caught,
+        ):
+            fetch._publish(out, b"new")
+        [(fd, raw)] = opened
+        close.assert_called_once_with(fd)
+        self.assertIs(caught.exception, interrupt)
+        self.assertTrue(pathlib.Path(raw).is_file())
+        self.assertFalse(out.exists())
+
+    def test_publish_path_interrupt_closes_descriptor_once(self) -> None:
+        """Close the descriptor once when building the temporary path is interrupted."""
+        out = self.root / "pin.json"
+        interrupt = KeyboardInterrupt("constructing temporary path")
+        with self._record_publish_descriptor() as (opened, close):
+            with mock.patch.object(fetch, "Path", side_effect=interrupt) as path, \
+                    self.assertRaises(KeyboardInterrupt) as caught:
+                fetch._publish(out, b"new")
+            [(fd, raw)] = opened
+            path.assert_called_once_with(raw)
+            close.assert_called_once_with(fd)
+        self.assertIs(caught.exception, interrupt)
+        self.assertTrue(pathlib.Path(raw).is_file())
+        self.assertFalse(out.exists())
+
+    def test_publish_line_interrupts_close_descriptor_once(self) -> None:
+        """Interrupt _publish after descriptor acquisition and before its success close; it closes once."""
+        lines, start = inspect.getsourcelines(fetch._publish)
+        after_open = next(i for i, line in enumerate(lines) if "tempfile.mkstemp(" in line) + 1
+        # Skip the ownership update when present so the interrupt hits the first protected statement.
+        if lines[after_open].strip() == "descriptor_open = True":
+            after_open += 1
+        # Search only _publish's AST nodes and each try's immediate body.
+        success_close = next(statement.lineno - 1 for node in ast.walk(ast.parse("".join(lines)))
+                             if isinstance(node, ast.Try) for statement in node.body
+                             if lines[statement.lineno - 1].strip() == "os.close(fd)")
+        for boundary, offset in (("after acquisition", after_open), ("before success close", success_close)):
+            with self.subTest(boundary=boundary), self._record_publish_descriptor() as (opened, close):
+                out = self.root / "pin.json"
+                interrupt = KeyboardInterrupt(boundary)
+                previous_trace = sys.gettrace()
+
+                def trace(frame, event, _arg):
+                    """Raise the interrupt on the chosen line of _publish and keep tracing its frame."""
+                    if frame.f_code is not fetch._publish.__code__:
+                        return None
+                    if event == "line" and frame.f_lineno == start + offset:
+                        raise interrupt
+                    return trace
+
+                with self.assertRaises(KeyboardInterrupt) as caught:
+                    sys.settrace(trace)
+                    try:
+                        fetch._publish(out, b"new")
+                    finally:
+                        sys.settrace(previous_trace)
+                self.assertIs(caught.exception, interrupt)
+                [(fd, raw)] = opened
+                close.assert_called_once_with(fd)
+                self.assertTrue(pathlib.Path(raw).is_file())
+                self.assertFalse(out.exists())
+
+    def test_publish_does_not_retry_failed_descriptor_close(self) -> None:
+        """Close the descriptor once when that close fails, report EIO and keep the old pin bytes."""
+        out = self.root / "kept-pin.json"
+        out.write_bytes(b"old")
+        failure = OSError(errno.EIO, "descriptor close failed")
+        with self._record_publish_descriptor(failure) as (opened, close):
+            with self.assertRaises(fetch.FetchError) as caught:
+                fetch._publish(out, b"new")
+            [(fd, raw)] = opened
+            close.assert_called_once_with(fd)
+        self.assertEqual(str(caught.exception), "writing ge-mcp metadata failed: OSError (EIO)")
+        self.assertIs(caught.exception.__cause__, failure)
+        self.assertEqual(out.read_bytes(), b"old")
+        self.assertFalse(pathlib.Path(raw).exists())
+
+    def test_publish_close_failure_after_successful_write_keeps_old_bytes(self) -> None:
+        """Keep the old pin bytes and no temporary file when the close after a good write fails."""
+        out = self.root / "kept-pin.json"
+        out.write_bytes(b"old")
+        failure = OSError(errno.EIO, "close failed")
+        real_fdopen = fetch.os.fdopen
+
+        def open_with_close_error(fd, mode, **kwargs):
+            """Open the real handle and wrap it so its close raises after closing."""
+            handle = real_fdopen(fd, mode, **kwargs)
+
+            def close_with_error():
+                """Close the real handle, then raise the planted close error."""
+                handle.close()
+                raise failure
+
+            wrapper = mock.Mock(spec=io.BufferedWriter, wraps=handle)
+            wrapper.close.side_effect = close_with_error
+            return wrapper
+
+        with (
+            mock.patch.object(fetch.os, "fdopen", side_effect=open_with_close_error),
+            self.assertRaises(fetch.FetchError) as caught,
+        ):
+            fetch._publish(out, b"new")
+        self.assertIs(caught.exception.__cause__, failure)
+        self.assertEqual(out.read_bytes(), b"old")
+        self.assertEqual(list(out.parent.glob(f".{out.name}.*.tmp")), [])
+
     def test_cmd_pin_chmod_and_cleanup_errors_wrapped(self) -> None:
         """A failed chmod or missing/unremovable temp file in _publish still keeps old bytes and raises FetchError."""
         self._assert_pin_write_failure("chmod", "chmod denied")
@@ -1696,14 +1938,19 @@ class Negative(Fixture):
         self.assertNotIn("removing", str(vanished.exception))
         self.assertEqual(out.read_bytes(), old_bytes)
 
-        with mock.patch.object(fetch.os, "replace", side_effect=OSError("disk full")), \
-                mock.patch.object(pathlib.Path, "unlink", side_effect=PermissionError("unlink denied")), \
+        failure = OSError(errno.ENOSPC, "disk full")
+        cleanup = PermissionError(errno.EACCES, "unlink denied")
+        with mock.patch.object(fetch.os, "replace", side_effect=failure), \
+                mock.patch.object(pathlib.Path, "unlink", autospec=True, side_effect=cleanup) as unlink, \
                 self.assertRaises(fetch.FetchError) as cleanup_err:
             fetch.cmd_pin(self.root, "v0.0.1", COMMIT, "2026-11-30", out, self.runner())
-        self.assertEqual(str(cleanup_err.exception), "writing ge-mcp metadata failed: OSError (UNKNOWN_ERRNO); "
-                                                    "removing temporary metadata failed: PermissionError (UNKNOWN_ERRNO)")
-        for leftover in out.parent.glob(f".{out.name}.*.tmp"):
-            os.unlink(leftover)
+        self.assertEqual(str(cleanup_err.exception), "writing ge-mcp metadata failed: OSError (ENOSPC); "
+                         "removing temporary metadata failed: PermissionError (EACCES)")
+        self.assertIs(cleanup_err.exception.__cause__, failure)
+        self.assertIs(cleanup_err.exception.__context__, failure)
+        partial, = out.parent.glob(f".{out.name}.*.tmp")
+        unlink.assert_called_once_with(partial, missing_ok=True)
+        self.assertEqual(out.read_bytes(), old_bytes)
 
     def test_main_pin_refuses_missing_old_license(self) -> None:
         """Return the fixed old-pin metadata error before a replacement can be written."""
