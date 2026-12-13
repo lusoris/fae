@@ -63,6 +63,8 @@ This runs the Praetor gates (agent context, audit, secret scan) and then:
   These are synthetic test references, not game or real-world data.
 - `python3 -I -m unittest discover -s tests -p 'test_*.py'`: unit tests for
   the tools in `tools/`, run on synthetic fixtures (no game install needed).
+  The suite needs PyYAML 6 (`python-yaml` from the system packages, or
+  `pip install pyyaml`); the YAML oracle tests fail, not skip, without it.
 
 The targets live in the [Makefile](Makefile).
 

@@ -1,0 +1,289 @@
+<!--
+SPDX-FileCopyrightText: 2026 Lusoris
+SPDX-License-Identifier: EUPL-1.2
+-->
+
+# P00: reuse audit
+
+This is the reuse-first audit for work package P00
+([handoff/registries/work-packages.json](../../handoff/registries/work-packages.json)),
+run under the rules in [handoff/controller/REUSE-FIRST.md](../../handoff/controller/REUSE-FIRST.md).
+Before fae writes a module, it checks whether a maintained project already
+does the job. Each candidate gets one receipt with one decision: `reuse`,
+`adapt`, `external_reference`, `reject` or `unknown`.
+
+Status: partial, not yet the reuse gate.
+
+Short answer: no published receipt marks a component for reuse yet. Three
+fleet projects are design references only (`external_reference`). Two are
+`unknown`: `plurano/cistula` waits for its test suite to run, and
+`vidiko/alveus` has no framework code yet. The two incumbent FS25 mods are
+benchmarks whose open problems become fae's acceptance targets. ${short_compared} of the
+${short_total} comparison classes in REUSE-FIRST ${short_verb} fully compared; ${short_partial}
+(see [Comparison classes](#comparison-classes)), so this audit does not yet
+decide that the in-game modules must be written in fae.
+
+- Checked: 2026-11-30. Each fleet candidate was read at the commit named in
+  its receipt. The incumbents were judged from repository metadata and issue
+  trackers, not from their source.
+- Receipts: [receipts/](receipts/), one JSON file per candidate, keys from
+  [handoff/registries/reuse-receipt-template.json](../../handoff/registries/reuse-receipt-template.json).
+- Test: [tests/test_p00_receipts.py](../../tests/test_p00_receipts.py) checks
+  every receipt and checks that this page is its template,
+  [reuse-audit.md.tmpl](reuse-audit.md.tmpl), rendered from the receipts, byte
+  for byte.
+
+## Reproduce
+
+```sh
+python3 -I -m unittest discover -s tests -p test_p00_receipts.py -v
+```
+
+The test reads only files in this repository. It checks:
+
+- the set of published receipts, their keys and field types against the
+  template, the decision vocabulary, full 40-digit commit ids, module ids
+  against [handoff/registries/modules.json](../../handoff/registries/modules.json),
+  and `files_and_lines` rows of the form `<path>:<line>` or
+  `<path>:<first>-<last>`;
+- that `reuse`, `adapt` and `external_reference` name a module, and that
+  `reuse` records a test command that ran and passed: the command, its source
+  line, the test count, a log committed under `runs/` and that log's sha256.
+  Text that says `not run` never counts;
+- the incumbent clusters: integer issue numbers and counts, no repeated
+  cluster, issue or row, and every row and open count against the published
+  issue snapshot;
+- every snapshot row, cited or not: four fields, no repeated issue, the order
+  stated below, and blank lines only where stated;
+- that this page equals [reuse-audit.md.tmpl](reuse-audit.md.tmpl) rendered
+  with `string.Template`, byte for byte. Any other difference, including line
+  endings and the final newline, fails and names the first differing line.
+  The page and the template are each read up to 100000 bytes and must be
+  UTF-8. The slots hold the repository, commit, modules, decision and licence
+  of each decision row, the receipt counts by decision, the repositories in
+  the module coverage table and its uncovered list, the incumbent, cluster
+  name, count, open count and issue numbers of each cluster row, every count
+  in the screening tables, the counting sentences, the label and status of
+  each comparison class with the class counts that follow from the statuses,
+  and the issue total of each snapshot. Each slot is used once, the slots and the data are the same set,
+  and in each table row the slots sit in their own row and column order;
+- that the audited counts add up (verdicts to the organisation totals,
+  held-back receipts to fourteen minus the published ones); that the comparison
+  classes are exactly the items of REUSE-FIRST, each with a known status; that
+  the template states `Status: partial, not yet the reuse gate.` on a line of
+  its own while a class is not compared, and drops that line once every class
+  is compared; and that the existing user implementation is not compared while
+  the screening left repositories unknown;
+- that no receipt, snapshot or page holds a Steam account id (17 digits
+  starting `7656119`), an email address, or a home folder path: one under
+  `/home`, `/Users` or the root account's home, a Windows profile path (a
+  drive letter, then `Users`, with either slash), a tilde path, the HOME or
+  USERPROFILE variable, or the Proton prefix user name. A home folder anywhere
+  else, for example under `/export`, is not caught.
+
+Each check has a planted defect that must fail it. All other page text is
+template prose and is not compared with the receipts: the Why and Pain point
+columns, the module notes, the licence decisions, the leads, the release
+cadence and the unresolved items. The SPDX header is template prose too, and
+`reuse lint` covers both files.
+
+The pinned commits can be read back from the forge, metadata only:
+
+```sh
+gh api repos/<owner>/<name>/git/commits/<commit> --jq .sha
+```
+
+The seven commits in the decision table were read back this way on
+2026-11-30; each returned itself.
+
+The fleet receipts were written by reading each candidate's licence,
+manifests, README and source at the pinned commit. The incumbent receipts
+come from repository metadata, release tags and issue trackers; their source
+was not read. No candidate was built and no candidate test suite was run, so
+every test command in the receipts is marked `not run`.
+
+## How candidates were found
+
+All repositories of the four fleet organisations were screened by
+description, language, fork and archive state against the module list. The
+organisation counts come from
+`gh repo list <org> --visibility public --limit 1000 --json name --jq length`
+and the same command with `--visibility private`, recounted on 2026-11-30
+with equal results; they change as repositories are added. The screening
+rows are not published: a list of the public rows would name the private
+repositories by difference, and those names are withheld.
+
+| Organisation | Public | Private |
+| :--- | ---: | ---: |
+| lusoris | ${org_lusoris_public} | ${org_lusoris_private} |
+| plurano | ${org_plurano_public} | ${org_plurano_private} |
+| tekmora | ${org_tekmora_public} | ${org_tekmora_private} |
+| vidiko | ${org_vidiko_public} | ${org_vidiko_private} |
+| Total | ${org_total_public} | ${org_total_private} |
+
+| Screening verdict | Public | Private |
+| :--- | ---: | ---: |
+| deep (read in full or noted as a lead) | ${verdict_deep_public} | ${verdict_deep_private} |
+| reject (no module overlap, fork or archived) | ${verdict_reject_public} | ${verdict_reject_private} |
+| unknown (overlap not decidable from the screening inputs) | ${verdict_unknown_public} | ${verdict_unknown_private} |
+
+${sentence_candidates} candidates received a receipt: ${sentence_fleet} fleet repositories and the two
+incumbent FS25 mods. This page names public repositories only. ${sentence_published} receipts
+are published in [receipts/](receipts/). The other ${sentence_held_back} are held back and
+counted below, without names: ${sentence_held_public} cover public repositories and ${sentence_held_private} cover
+private ones.
+
+## Decisions
+
+| Repository | Commit | Modules | Decision | Licence | Why |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `${decision_plurano_cistula_repo}` | `${decision_plurano_cistula_commit}` | ${decision_plurano_cistula_modules} | ${decision_plurano_cistula_decision} | ${decision_plurano_cistula_licence} | Standard-library Python helpers (`sha256_file`, strict `read_json`, atomic writes, `run` with a time limit) that fae's repository tools now repeat; `reuse` waits until its test suite passes at the pinned commit |
+| `${decision_plurano_amussis_repo}` | `${decision_plurano_amussis_commit}` | ${decision_plurano_amussis_modules} | ${decision_plurano_amussis_decision} | ${decision_plurano_amussis_licence} | Risk-levelled decision gate with approval and an operator stop; a Rust, Wasm and Go library that cannot load in the game's Lua |
+| `${decision_lusoris_rhizomorph_repo}` | `${decision_lusoris_rhizomorph_commit}` | ${decision_lusoris_rhizomorph_modules} | ${decision_lusoris_rhizomorph_decision} | ${decision_lusoris_rhizomorph_licence} | Lease lifecycle (issue, renew, expire) and priority arbitration of competing commands; a building-automation Rust kernel |
+| `${decision_tekmora_epitrop_repo}` | `${decision_tekmora_epitrop_commit}` | ${decision_tekmora_epitrop_modules} | ${decision_tekmora_epitrop_decision} | ${decision_tekmora_epitrop_licence} | Bounded acyclic task graph and an append-only event log rebuilt by replay; Go `internal/` packages, not importable |
+| `${decision_vidiko_alveus_repo}` | `${decision_vidiko_alveus_commit}` | ${decision_vidiko_alveus_modules} | ${decision_vidiko_alveus_decision} | ${decision_vidiko_alveus_licence} | No framework code yet; its clean-room attestation checker is a lead for repository tooling |
+| `${decision_stephan_s_fs25_autodrive_repo}` | `${decision_stephan_s_fs25_autodrive_commit}` | ${decision_stephan_s_fs25_autodrive_modules} | ${decision_stephan_s_fs25_autodrive_decision} | ${decision_stephan_s_fs25_autodrive_licence} | Incumbent route-driving mod; benchmark only |
+| `${decision_courseplay_courseplay_fs25_repo}` | `${decision_courseplay_courseplay_fs25_commit}` | ${decision_courseplay_courseplay_fs25_modules} | ${decision_courseplay_courseplay_fs25_decision} | ${decision_courseplay_courseplay_fs25_licence} | Incumbent fieldwork mod; benchmark only |
+
+Published receipts by decision:
+
+| Decision | Receipts |
+| :--- | ---: |
+| `external_reference` | ${count_external_reference} |
+| `unknown` | ${count_unknown} |
+| `reuse` | ${count_reuse} |
+| `adapt` | ${count_adapt} |
+| `reject` | ${count_reject} |
+
+Held-back receipts, by visibility and decision:
+
+| Visibility | reject | external_reference | unknown |
+| :--- | ---: | ---: | ---: |
+| public | ${held_public_reject} | ${held_public_external_reference} | ${held_public_unknown} |
+| private | ${held_private_reject} | ${held_private_external_reference} | ${held_private_unknown} |
+
+The visibility of every named repository was checked on the forge on
+2026-11-30, because the receipts record that their inputs did not state it.
+
+## Licence decisions
+
+- `plurano/cistula` (`unknown`): EUPL-1.2, the same licence as fae, so the
+  licences match. Matching licences do not remove the licence's obligations:
+  if fae distributes or communicates copies of cistula, or of a work derived
+  from it, Article 5 of [EUPL-1.2](../../LICENSES/EUPL-1.2.txt) still applies.
+  fae must keep its copyright and licence notices intact, include a copy of
+  the notices and of the Licence, mark modified files with the date of
+  modification, and provide or point to the source. Adoption also needs the
+  steps under "Unresolved" before any tool imports it.
+- `external_reference`: fae reads the design and writes its own code. No code
+  is copied, so the candidate's licence places no terms on fae.
+- Incumbents (MIT, GPL-3.0): benchmark only. Their code is not read or
+  copied. The inputs were repository metadata, issue numbers, titles,
+  labels, comment counts and release tags.
+
+## Module coverage
+
+| Module | Reference in a published receipt |
+| :--- | :--- |
+| M07 coordination | ${coverage_m07_lusoris_rhizomorph} (command arbitration) |
+| M08 planning | ${coverage_m08_tekmora_epitrop} (task graph) |
+| M09 validation | ${coverage_m09_plurano_amussis} (permission gate, operator stop) |
+| M10 runtime | ${coverage_m10_lusoris_rhizomorph} (leases), ${coverage_m10_tekmora_epitrop} (journal replay) |
+| M18 lab | ${coverage_m18_plurano_cistula} (`unknown` until its tests run) |
+
+No fleet candidate in a published receipt: ${uncovered_modules}.
+
+The incumbent receipts name modules too, but only as benchmarks.
+
+## Comparison classes
+
+[handoff/controller/REUSE-FIRST.md](../../handoff/controller/REUSE-FIRST.md)
+lists the classes a decision compares before fae writes new code. This audit
+compares the fleet repositories and the incumbents in part: the screening
+left ${unknown_paragraph_public} public and ${unknown_paragraph_private} private repositories `unknown`, and the incumbents'
+behaviour is not measured.
+
+| Class | Status | Source or next step |
+| :--- | :--- | :--- |
+| ${class_existing_user_implementation} | ${status_existing_user_implementation} | the four fleet organisations, screened above; ${unknown_row_public} public and ${unknown_row_private} private repositories stay unknown at screening |
+| ${class_native_documented_functionality} | ${status_native_documented_functionality} | `handoff/evidence/recovered-early/10-sources.md` S74 (built-in steering assist and AI workers) |
+| ${class_autodrive_and_courseplay} | ${status_autodrive_and_courseplay} | metadata, releases and issue trackers; behaviour not measured, source not read |
+| ${class_forks_of_autodrive_and_courseplay} | ${status_forks_of_autodrive_and_courseplay} | `handoff/evidence/recovered-early/10-sources.md` S304, S305 |
+| ${class_installed_mods} | ${status_installed_mods} | ModHub entries S75 and S280 in the same file; the census in [docs/p01/fs25-census.md](../p01/fs25-census.md) compares no mod |
+| ${class_established_external_references} | ${status_established_external_references} | `handoff/evidence/recovered-early/10-sources.md` |
+| ${class_clean_new_implementation} | ${status_clean_new_implementation} | decided per module once the classes above are compared |
+
+## Leads not yet receipted
+
+| Repository | Screening note | When it matters |
+| :--- | :--- | :--- |
+| `tekmora/praetor` | Governance gates, already adopted (`make verify-all`, lefthook) | reuse in place; no new code |
+| `plurano/horistes` | Reusable CI workflow templates | if fae adds CI (M18) |
+| `plurano/golusoris` | Go backend framework | only if fae picks Go for an out-of-game runtime (M10) |
+| `plurano/sveltesentio` | SvelteKit framework | only if fae ships a web interface |
+
+## Incumbent acceptance targets
+
+The incumbents' issue trackers show where players get stuck. fae treats each
+cluster as an acceptance target: a fae feature in that area ships with a test
+for the failure. The summaries are paraphrased. Issue numbers refer to each
+incumbent's own tracker.
+
+Each receipt's `files_and_lines` rows point into its issue snapshot:
+`issues.tsv:N` is line N of [issues/incumbent-autodrive.tsv](issues/incumbent-autodrive.tsv)
+or [issues/incumbent-courseplay.tsv](issues/incumbent-courseplay.tsv). The
+snapshots hold all ${snapshot_issues_incumbent_autodrive} and ${snapshot_issues_incumbent_courseplay} issues fetched on 2026-11-30, sorted by
+comment count (most first), then by issue number, with the number, state,
+comment count and creation date of
+each. Titles and labels are removed. One AutoDrive line is blank because an
+issue title ended in a line break; line numbers are kept as fetched.
+
+| Incumbent | Cluster | Issues | Open | Issue numbers | Pain point |
+| :--- | :--- | ---: | ---: | :--- | :--- |
+| ${cluster_incumbent_autodrive_steering_oscillation_and_road_departure_incumbent} | `${cluster_incumbent_autodrive_steering_oscillation_and_road_departure_name}` | ${cluster_incumbent_autodrive_steering_oscillation_and_road_departure_count} | ${cluster_incumbent_autodrive_steering_oscillation_and_road_departure_open} | ${cluster_incumbent_autodrive_steering_oscillation_and_road_departure_issues} | Steered axles and loaders oscillate off the road, cut corners or jump to nearby routes |
+| ${cluster_incumbent_autodrive_savegame_route_and_settings_persistence_incumbent} | `${cluster_incumbent_autodrive_savegame_route_and_settings_persistence_name}` | ${cluster_incumbent_autodrive_savegame_route_and_settings_persistence_count} | ${cluster_incumbent_autodrive_savegame_route_and_settings_persistence_open} | ${cluster_incumbent_autodrive_savegame_route_and_settings_persistence_issues} | Saves crash on load; settings, routes and parking state are lost on save |
+| ${cluster_incumbent_autodrive_load_and_unload_point_handling_incumbent} | `${cluster_incumbent_autodrive_load_and_unload_point_handling_name}` | ${cluster_incumbent_autodrive_load_and_unload_point_handling_count} | ${cluster_incumbent_autodrive_load_and_unload_point_handling_open} | ${cluster_incumbent_autodrive_load_and_unload_point_handling_issues} | Load and unload points at silos, conveyors and triggers are missed; second trailers stay empty |
+| ${cluster_incumbent_autodrive_pallet_and_autoload_integration_incumbent} | `${cluster_incumbent_autodrive_pallet_and_autoload_integration_name}` | ${cluster_incumbent_autodrive_pallet_and_autoload_integration_count} | ${cluster_incumbent_autodrive_pallet_and_autoload_integration_open} | ${cluster_incumbent_autodrive_pallet_and_autoload_integration_issues} | Pallet, log and autoload trailer cycles fail to pick up or deliver |
+| ${cluster_incumbent_autodrive_combine_unload_coordination_incumbent} | `${cluster_incumbent_autodrive_combine_unload_coordination_name}` | ${cluster_incumbent_autodrive_combine_unload_coordination_count} | ${cluster_incumbent_autodrive_combine_unload_coordination_open} | ${cluster_incumbent_autodrive_combine_unload_coordination_issues} | Unloaders lack pipe offsets and dismissal, and miss new harvesters and forage choppers |
+| ${cluster_incumbent_autodrive_cp_interop_handoff_incumbent} | `${cluster_incumbent_autodrive_cp_interop_handoff_name}` | ${cluster_incumbent_autodrive_cp_interop_handoff_count} | ${cluster_incumbent_autodrive_cp_interop_handoff_open} | ${cluster_incumbent_autodrive_cp_interop_handoff_issues} | Handover between the two mods and the built-in helper stalls at refill points |
+| ${cluster_incumbent_autodrive_collision_and_obstacle_awareness_incumbent} | `${cluster_incumbent_autodrive_collision_and_obstacle_awareness_name}` | ${cluster_incumbent_autodrive_collision_and_obstacle_awareness_count} | ${cluster_incumbent_autodrive_collision_and_obstacle_awareness_open} | ${cluster_incumbent_autodrive_collision_and_obstacle_awareness_issues} | Trucks miss vehicles, pedestrians, traffic lights and bridge clearance |
+| ${cluster_incumbent_autodrive_path_finding_and_route_calculation_incumbent} | `${cluster_incumbent_autodrive_path_finding_and_route_calculation_name}` | ${cluster_incumbent_autodrive_path_finding_and_route_calculation_count} | ${cluster_incumbent_autodrive_path_finding_and_route_calculation_open} | ${cluster_incumbent_autodrive_path_finding_and_route_calculation_issues} | Route calculation is slow or fails, with no rerouting or crop-aware field paths |
+| ${cluster_incumbent_autodrive_patch_breakage_and_maintenance_gaps_incumbent} | `${cluster_incumbent_autodrive_patch_breakage_and_maintenance_gaps_name}` | ${cluster_incumbent_autodrive_patch_breakage_and_maintenance_gaps_count} | ${cluster_incumbent_autodrive_patch_breakage_and_maintenance_gaps_open} | ${cluster_incumbent_autodrive_patch_breakage_and_maintenance_gaps_issues} | Game patches break detection and waypoints; Lua errors on dedicated servers |
+| ${cluster_incumbent_autodrive_route_editor_usability_incumbent} | `${cluster_incumbent_autodrive_route_editor_usability_name}` | ${cluster_incumbent_autodrive_route_editor_usability_count} | ${cluster_incumbent_autodrive_route_editor_usability_open} | ${cluster_incumbent_autodrive_route_editor_usability_issues} | Route editing lacks curves, waypoint moves, folders and documentation |
+| ${cluster_incumbent_autodrive_speed_limits_and_waypoint_attributes_incumbent} | `${cluster_incumbent_autodrive_speed_limits_and_waypoint_attributes_name}` | ${cluster_incumbent_autodrive_speed_limits_and_waypoint_attributes_count} | ${cluster_incumbent_autodrive_speed_limits_and_waypoint_attributes_open} | ${cluster_incumbent_autodrive_speed_limits_and_waypoint_attributes_issues} | Repeated requests for speed limits and stop flags on waypoints |
+| ${cluster_incumbent_autodrive_parking_and_service_incumbent} | `${cluster_incumbent_autodrive_parking_and_service_name}` | ${cluster_incumbent_autodrive_parking_and_service_count} | ${cluster_incumbent_autodrive_parking_and_service_open} | ${cluster_incumbent_autodrive_parking_and_service_issues} | Parking drops implements; refuel, repair and recharge at chosen places are missing |
+| ${cluster_incumbent_courseplay_freezes_and_frame_drops_incumbent} | `${cluster_incumbent_courseplay_freezes_and_frame_drops_name}` | ${cluster_incumbent_courseplay_freezes_and_frame_drops_count} | ${cluster_incumbent_courseplay_freezes_and_frame_drops_open} | ${cluster_incumbent_courseplay_freezes_and_frame_drops_issues} | The game stalls or freezes while courses are computed on large fields |
+| ${cluster_incumbent_courseplay_savegame_and_session_load_incumbent} | `${cluster_incumbent_courseplay_savegame_and_session_load_name}` | ${cluster_incumbent_courseplay_savegame_and_session_load_count} | ${cluster_incumbent_courseplay_savegame_and_session_load_open} | ${cluster_incumbent_courseplay_savegame_and_session_load_issues} | Courses fail to persist; saves hang on load; clients cannot rejoin while a helper runs |
+| ${cluster_incumbent_courseplay_field_detection_incumbent} | `${cluster_incumbent_courseplay_field_detection_name}` | ${cluster_incumbent_courseplay_field_detection_count} | ${cluster_incumbent_courseplay_field_detection_open} | ${cluster_incumbent_courseplay_field_detection_issues} | Custom, large, vine and plantation fields are missed or traced wrongly |
+| ${cluster_incumbent_courseplay_course_generation_geometry_incumbent} | `${cluster_incumbent_courseplay_course_generation_geometry_name}` | ${cluster_incumbent_courseplay_course_generation_geometry_count} | ${cluster_incumbent_courseplay_course_generation_geometry_open} | ${cluster_incumbent_courseplay_course_generation_geometry_issues} | Courses mishandle islands, obstacles, headland order and row ends |
+| ${cluster_incumbent_courseplay_harvester_unloader_coordination_incumbent} | `${cluster_incumbent_courseplay_harvester_unloader_coordination_name}` | ${cluster_incumbent_courseplay_harvester_unloader_coordination_count} | ${cluster_incumbent_courseplay_harvester_unloader_coordination_open} | ${cluster_incumbent_courseplay_harvester_unloader_coordination_issues} | Unloaders block each other, find no path, or leave the harvester waiting |
+| ${cluster_incumbent_courseplay_turns_and_boundary_adherence_incumbent} | `${cluster_incumbent_courseplay_turns_and_boundary_adherence_name}` | ${cluster_incumbent_courseplay_turns_and_boundary_adherence_count} | ${cluster_incumbent_courseplay_turns_and_boundary_adherence_open} | ${cluster_incumbent_courseplay_turns_and_boundary_adherence_issues} | Vehicles leave the course, turn the wrong way or overshoot field edges |
+| ${cluster_incumbent_courseplay_bales_and_wrapping_incumbent} | `${cluster_incumbent_courseplay_bales_and_wrapping_name}` | ${cluster_incumbent_courseplay_bales_and_wrapping_count} | ${cluster_incumbent_courseplay_bales_and_wrapping_open} | ${cluster_incumbent_courseplay_bales_and_wrapping_issues} | Bale collection and wrapping misdetect bales or leave the field |
+| ${cluster_incumbent_courseplay_silo_and_loader_work_incumbent} | `${cluster_incumbent_courseplay_silo_and_loader_work_name}` | ${cluster_incumbent_courseplay_silo_and_loader_work_count} | ${cluster_incumbent_courseplay_silo_and_loader_work_open} | ${cluster_incumbent_courseplay_silo_and_loader_work_issues} | Bunker silo and loader jobs find no transport or dump material on the ground |
+| ${cluster_incumbent_courseplay_implement_specific_handling_incumbent} | `${cluster_incumbent_courseplay_implement_specific_handling_name}` | ${cluster_incumbent_courseplay_implement_specific_handling_count} | ${cluster_incumbent_courseplay_implement_specific_handling_open} | ${cluster_incumbent_courseplay_implement_specific_handling_issues} | Specific implements are folded, filled or raised wrongly, leaving gaps or stops |
+| ${cluster_incumbent_courseplay_mod_conflicts_and_lua_errors_incumbent} | `${cluster_incumbent_courseplay_mod_conflicts_and_lua_errors_name}` | ${cluster_incumbent_courseplay_mod_conflicts_and_lua_errors_count} | ${cluster_incumbent_courseplay_mod_conflicts_and_lua_errors_open} | ${cluster_incumbent_courseplay_mod_conflicts_and_lua_errors_issues} | Script errors and log spam follow game patches or other mods |
+| ${cluster_incumbent_courseplay_speed_and_settings_incumbent} | `${cluster_incumbent_courseplay_speed_and_settings_name}` | ${cluster_incumbent_courseplay_speed_and_settings_count} | ${cluster_incumbent_courseplay_speed_and_settings_open} | ${cluster_incumbent_courseplay_speed_and_settings_issues} | Per-vehicle speeds reset; users want clearer, global or typed settings |
+| ${cluster_incumbent_courseplay_service_handoff_and_autostart_incumbent} | `${cluster_incumbent_courseplay_service_handoff_and_autostart_name}` | ${cluster_incumbent_courseplay_service_handoff_and_autostart_count} | ${cluster_incumbent_courseplay_service_handoff_and_autostart_open} | ${cluster_incumbent_courseplay_service_handoff_and_autostart_issues} | Handover, refuelling, repair and resume after restart break between mods |
+
+Release cadence, from the receipts: AutoDrive tagged 8 releases from
+2024-12-25 to 2026-10-05 (0.38 per month), with a gap from 2025-04-18 to
+2025-12-03. Courseplay tagged 27 releases from 2024-12-22 to 2025-12-14 (2.3
+per month) and none after that, while issues kept arriving.
+
+## Unresolved
+
+- ${unresolved_none} comparison ${unresolved_noun} not compared and ${unresolved_partial} (see
+  [Comparison classes](#comparison-classes)). Until they are, the audit is not
+  the reuse gate for any module.
+- No candidate test suite was run. The receipts record each test command as
+  `not run`; `plurano/cistula` moves to `reuse` only after its suite passes at
+  the pinned commit, recorded in its receipt.
+- `plurano/cistula` is alpha (0.1.0). Before a tool imports it, fae needs an
+  exact version pin with a hash in a lock file (HISS-11) and an install step,
+  because the tools run today as `python3 -I` on the standard library alone.
+- `vidiko/alveus` is `unknown`: it has no framework code yet, and its
+  attestation checker would need its template and policy read before any
+  reuse.
+- One held-back public receipt is `unknown`.
+- Every receipt was written by one session with no independent second review;
+  the `reviewer` field says so.

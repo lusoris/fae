@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+#
+# Tracked files that require at least one non-merge commit scope from their entry to change against origin/main.
+.config/lane-brief.yaml lanes
+.config/scope-owners.txt scopes
+renovate.json renovate,deps
+.coderabbit.yaml review
+.github/pull_request_template.md pr-body

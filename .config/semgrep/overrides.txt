@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+#
+# uv overrides for the Semgrep lock. Semgrep 1.188.0 requires mcp==1.29.0,
+# which carries CVE-2026-115563 (HIGH, fixed in mcp 1.30.0). Remove this
+# override when a Semgrep release requires mcp 1.30.0 or later.
+mcp==1.30.0
+
+# Semgrep 1.188.0 requires wcmatch~=8.3, which resolves to wcmatch 8.5.2 and
+# carries CVE-2026-132276 / GHSA-53pm-wgxf-c6qf (MEDIUM, fixed in wcmatch 11.2).
+# Remove this override when a Semgrep release requires wcmatch 11.2 or later.
+wcmatch==13.0

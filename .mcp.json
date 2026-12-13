@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "ge-mcp": {
+      "type": "stdio",
+      "command": ".cache/ge-mcp/venv/bin/python",
+      "args": [
+        "-I",
+        "tools/ge_mcp/launch.py"
+      ],
+      "env": {
+        "FAE_GE_APPDATA": "${FAE_GE_APPDATA:-}",
+        "FAE_GE_GAME_DIR": "${FAE_GE_GAME_DIR:-}"
+      }
+    }
+  }
+}

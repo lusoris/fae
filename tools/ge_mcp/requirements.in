@@ -1,0 +1,8 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+#
+# Runtime for the pinned ge-mcp upstream (tools/ge_mcp/pin.json).
+# Cap <2: upstream v1.0.1 imports mcp.server.fastmcp (ge_mcp/server.py:13,
+# ge_mcp/tools/vision.py:8); mcp 2.x removed that module (renamed MCPServer).
+# Lift the cap when the pin moves to an upstream release built on mcp 2.
+mcp>=1.30.0,<2
