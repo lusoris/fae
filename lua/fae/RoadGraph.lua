@@ -26,6 +26,10 @@
 -- the affected routes only (same file, section 4, step 6: changes invalidate
 -- the path receipts they touch). `progress` measures a vehicle on a route from
 -- the edge it is on and the metres along it, and reports when it left the route.
+-- `reopenEdge` opens a closed edge again, as when a dynamic obstacle clears.
+-- `replan` plans again from the edge a vehicle stands on after a change failed
+-- its route or after it left the route, and names manual guidance as the
+-- fallback when the vehicle cannot go on by itself (issue 157).
 --
 -- Not known until the P01 game probe and the P06 import (issue 154): the road
 -- splines, widths, clearances and lane directions the game reports, and how a
@@ -225,6 +229,25 @@ function RoadGraph.closeEdge(graph, id)
     return revision
 end
 
+--- Open a closed edge again, as when a dynamic obstacle clears: `route` may use it again. The edge gets a new
+-- revision, so routes planned while it was closed keep holding and routes planned before the closure stay failed.
+-- Returns the edge's new revision, or nil and the reason (unknown edge, already open, revisions used up).
+function RoadGraph.reopenEdge(graph, id)
+    local edge, problem = liveEdge(graph, id)
+    if edge == nil then
+        return nil, problem
+    end
+    if not edge.closed then
+        return nil, "edge " .. id .. " is already open"
+    end
+    local revision, reason = nextRevision(graph)
+    if revision == nil then
+        return nil, reason
+    end
+    edge.closed, edge.revision = false, revision
+    return revision
+end
+
 --- Return a copy of the edge with this id, or nil and the reason.
 function RoadGraph.edge(graph, id)
     local edge, problem = liveEdge(graph, id)
@@ -403,6 +426,14 @@ function RoadGraph.checkRoute(graph, route)
     return true
 end
 
+--- Check that `metres` lies on the edge, from 0 to its length; nil when it does, else the reason.
+local function metresProblem(edge, edgeId, metres)
+    if type(metres) ~= "number" or metres ~= metres or metres < 0 or metres > edge.length then
+        return "metres along edge " .. edgeId .. " must be from 0 to its length " .. edge.length
+    end
+    return nil
+end
+
 --- Measure a vehicle on a route from the edge it is on and the metres it has driven along that edge.
 -- Returns { onRoute = true, travelled = m, remaining = m } when the edge is on the route, { onRoute = false } when
 -- the vehicle left it (a route deviation), or nil and the reason (a route `checkRoute` refuses, metres that are
@@ -412,12 +443,13 @@ function RoadGraph.progress(graph, route, edgeId, metres)
     if not valid then
         return nil, problem
     end
-    local edge = graph.edges[edgeId]
+    local edge, missing = liveEdge(graph, edgeId)
     if edge == nil then
-        return nil, "no edge " .. tostring(edgeId) .. " in the graph"
+        return nil, missing
     end
-    if type(metres) ~= "number" or metres ~= metres or metres < 0 or metres > edge.length then
-        return nil, "metres along edge " .. edgeId .. " must be from 0 to its length " .. edge.length
+    problem = metresProblem(edge, edgeId, metres)
+    if problem ~= nil then
+        return nil, problem
     end
     local travelled = 0
     for index = 1, #route.edges do -- bound: edges of the route
@@ -429,6 +461,52 @@ function RoadGraph.progress(graph, route, edgeId, metres)
         travelled = travelled + graph.edges[id].length
     end
     return { onRoute = false }
+end
+
+--- Plan again for a vehicle that stands `metres` along edge `edgeId` and still heads for `route.to`, after a road
+-- change failed its route or after it left the route. The vehicle finishes the edge it is on, so the new route starts
+-- with that edge and runs from its end to the goal by the shortest open road the vehicle fits; `progress` on the new
+-- route then counts from the start of that edge. When the vehicle cannot go on by itself, the reason starts with
+-- "manual guidance:" (issue 157: the job replans or falls back to manual guidance): the edge it stands on is
+-- closed or no longer fits, or no road leads from its end to the goal.
+-- Returns the new route, or nil and the reason (also for an unknown edge, metres off the edge, a route of another
+-- map or one without a goal or vehicle).
+function RoadGraph.replan(graph, route, edgeId, metres)
+    local problem = graphProblem(graph)
+    if problem ~= nil then
+        return nil, problem
+    end
+    if type(route) ~= "table" or route.mapId ~= graph.mapId or graph.nodes[route.to] == nil then
+        return nil, "route must be a route of map " .. graph.mapId .. " with a goal in the graph"
+    end
+    local edge, missing = liveEdge(graph, edgeId)
+    if edge == nil then
+        return nil, missing
+    end
+    problem = metresProblem(edge, edgeId, metres)
+    if problem ~= nil then
+        return nil, problem
+    end
+    local vehicle = { width = route.width, height = route.height }
+    problem = vehicleProblem(vehicle)
+    if problem ~= nil then
+        return nil, "route " .. problem
+    end
+    if not usable(edge, vehicle) then
+        return nil, "manual guidance: edge " .. edgeId .. " is closed or does not fit the vehicle"
+    end
+    local rest, reason = RoadGraph.route(graph, edge.to, route.to, vehicle)
+    if rest == nil then
+        return nil, "manual guidance: " .. reason
+    end
+    local fresh = { mapId = graph.mapId, from = edge.from, to = route.to, edges = { edgeId },
+        revisions = { [edgeId] = edge.revision }, length = edge.length + rest.length, width = vehicle.width,
+        height = vehicle.height }
+    for _, id in ipairs(rest.edges) do -- bound: edges of the rest of the route
+        fresh.edges[#fresh.edges + 1] = id
+        fresh.revisions[id] = rest.revisions[id]
+    end
+    return fresh
 end
 
 FaeRoadGraph = RoadGraph

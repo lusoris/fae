@@ -42,6 +42,15 @@ ROAD_MUTANTS = (
     ("off route reported on route", "    return { onRoute = false }\n",
      "    return { onRoute = true, travelled = 0, remaining = route.length }\n"),
     ("metres past the edge accepted", "metres > edge.length then", "metres > edge.length + 1 then"),
+    ("reopen keeps the old revision", "edge.closed, edge.revision = false, revision", "edge.closed = false"),
+    ("reopen of an open edge accepted", "    if not edge.closed then\n", "    if false then\n"),
+    ("replan drives on a closed edge", '    if not usable(edge, vehicle) then\n        return nil, "manual guidance: edge "',
+     '    if false then\n        return nil, "manual guidance: edge "'),
+    ("replan drops the edge it stands on", "edges = { edgeId },", "edges = {},"),
+    ("replan forgets the edge length", "length = edge.length + rest.length", "length = rest.length"),
+    ("replan hides the manual fallback", 'return nil, "manual guidance: " .. reason', "return nil, reason"),
+    ("replan takes a route of another map", "route.mapId ~= graph.mapId or graph.nodes[route.to] == nil",
+     "graph.nodes[route.to] == nil"),
 )
 
 
