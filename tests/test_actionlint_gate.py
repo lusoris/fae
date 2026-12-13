@@ -252,6 +252,39 @@ class ActionlintBinaryTest(_GateFixture):
         read.assert_called_once()
         close.assert_called_once_with(read.call_args.args[0])
 
+    def test_write_error_survives_stream_close_error_and_closes_descriptor_once(self) -> None:
+        """Keep the stream write error when closing the stream raises OSError, and close the descriptor once."""
+        write_error = OSError("fixture write error")
+        close_error = OSError("fixture stream close error")
+        real_fdopen = os.fdopen
+        stream_closes = []
+
+        def open_failing_stream(*args, **kwargs):
+            """Wrap the real stream so write fails and close fails after releasing the wrapper."""
+            stream = real_fdopen(*args, **kwargs)
+            real_close = stream.close
+
+            def fail_close() -> None:
+                """Release the buffered stream and raise the planted close OSError."""
+                stream_closes.append(True)
+                real_close()
+                raise close_error
+
+            self.enterContext(mock.patch.object(stream, "write", side_effect=write_error))
+            self.enterContext(mock.patch.object(stream, "close", side_effect=fail_close))
+            return stream
+
+        with (mock.patch.object(gate.os, "fdopen", side_effect=open_failing_stream) as fdopen_call,
+              mock.patch.object(gate.os, "close", wraps=os.close) as close_fd,
+              self.assertRaises(OSError) as raised):
+            gate._write_binary(self.entry, b"verified")
+        self.assertIs(raised.exception, write_error)
+        self.assertIsNone(write_error.__context__)
+        self.assertEqual(len(stream_closes), 1)
+        fd = fdopen_call.call_args.args[0]
+        fdopen_call.assert_called_once_with(fd, "wb", closefd=False)
+        close_fd.assert_called_once_with(fd)
+
     def test_swapping_the_path_file_does_not_change_the_verified_copy(self) -> None:
         """Replace the PATH executable at subprocess startup and inspect the copy."""
         content = b"verified fixture"
