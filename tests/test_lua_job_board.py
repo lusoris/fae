@@ -21,6 +21,7 @@ BOARD_MUTANTS = (
     ("list ignores the state", "if state == nil or job.state == state then", "if true then"),
     ("releaseClaimant releases another claimant's job", "if HELD[job.state] and job.claimant == claimant then",
      "if HELD[job.state] then"),
+    ("releaseClaimant skips the rehearsal", "local refused = handBackProblem(job, claimant)", "local refused = nil"),
     ("releaseClaimant skips active jobs",
      "local HELD = { [JobLifecycle.CLAIMED] = true, [JobLifecycle.ACTIVE] = true }",
      "local HELD = { [JobLifecycle.CLAIMED] = true }"),

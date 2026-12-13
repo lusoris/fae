@@ -147,8 +147,22 @@ JobBoard.cancel = holderCall("cancel")
 --- Hand the job back after a takeover: JobLifecycle.handBack on the job with this id. Returns true, or nil and reason.
 JobBoard.handBack = holderCall("handBack")
 
+--- Rehearse the handback of one held job on a copy (JobLifecycle.toRecord); nil when it would pass, else the reason.
+local function handBackProblem(job, claimant)
+    local copy, problem = JobLifecycle.toRecord(job)
+    if copy == nil then
+        return problem
+    end
+    local ok, refused = JobLifecycle.handBack(copy, claimant, copy.claimEpoch)
+    if not ok then
+        return refused
+    end
+    return nil
+end
+
 --- Hand back every claimed or active job `claimant` holds, each with its own current epoch.
--- Jobs of other claimants and finished jobs stay as they are. Returns the number released, or nil and the reason.
+-- Jobs of other claimants and finished jobs stay as they are. Every handback is rehearsed on a copy of its job
+-- first, so a refusal leaves every job as it was. Returns the number released, or nil and the reason.
 function JobBoard.releaseClaimant(board, claimant)
     local problem = boardProblem(board)
     if problem ~= nil then
@@ -157,17 +171,21 @@ function JobBoard.releaseClaimant(board, claimant)
     if type(claimant) ~= "string" or claimant == "" then
         return nil, "claimant must be a non-empty string"
     end
-    local released = 0
+    local held = {}
     for _, job in ipairs(board.order) do -- bound: MAX_JOBS jobs
         if HELD[job.state] and job.claimant == claimant then
-            local ok, refused = JobLifecycle.handBack(job, claimant, job.claimEpoch)
-            if not ok then
+            local refused = handBackProblem(job, claimant)
+            if refused ~= nil then
                 return nil, refused
             end
-            released = released + 1
+            held[#held + 1] = job
         end
     end
-    return released
+    for _, job in ipairs(held) do -- bound: MAX_JOBS jobs
+        -- rehearsed above on an equal copy, so it passes
+        JobLifecycle.handBack(job, claimant, job.claimEpoch)
+    end
+    return #held
 end
 
 --- Remove every finished job and keep the order of the others. Returns the number removed, or nil and the reason.

@@ -189,6 +189,18 @@ case("releaseClaimant returns zero when the claimant holds nothing and refuses a
     expectRefused("claimant must be a non-empty string", Board.releaseClaimant(board, nil))
 end)
 
+case("a refused releaseClaimant hands back none of the claimant's jobs", function()
+    local board = boardWith({ "job-1", "job-2" })
+    local epoch = assert(Board.claim(board, "job-1", "player-1"))
+    assert(Board.claim(board, "job-2", "player-1"))
+    -- Break the second job behind the board's back: its fields are the module's own, so only a caller that breaks
+    -- that rule gets here, and the release must still change nothing.
+    assert(Board.get(board, "job-2")).quantity = 0
+    expectRefused("quantity must be a finite number above zero", Board.releaseClaimant(board, "player-1"))
+    expectEqual(assert(Board.get(board, "job-1")).state, Jobs.CLAIMED, "first job still claimed")
+    expectEqual(Board.start(board, "job-1", "player-1", epoch), true, "its holder still holds it")
+end)
+
 case("removeFinished drops finished jobs and keeps the others in order", function()
     local board = mixedBoard()
     assert(Board.add(board, spec("open-2")))
