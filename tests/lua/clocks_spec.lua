@@ -120,6 +120,33 @@ case("due runs refuse a non-game clock, a bad period and time running back", fun
     expectRefused("the later stamp is before the earlier one", Clocks.dueRuns(game(120), game(0), 60))
 end)
 
+case("a fractional period counts the run at a boundary the quotient rounds below, then nothing repeats", function()
+    -- (0.318 - 0.018) / 0.1 rounds to 2.9999999999999996, yet 0.318 is the third boundary
+    local due, last = Clocks.dueRuns(game(0.018), game(0.318), 0.1)
+    expectEqual(due, 3, "boundary run counted")
+    expectEqual(last.seconds <= 0.318, true, "last run not after now")
+    local again, still = Clocks.dueRuns(last, game(0.318), 0.1)
+    expectEqual(again, 0, "repeat call")
+    expectEqual(still.seconds, last.seconds, "last run kept")
+end)
+
+case("the last due run is never after now, so the repeat call is not refused", function()
+    -- 0.008 + 1 * 0.1 rounds to 0.10800000000000001, past now
+    local due, last = Clocks.dueRuns(game(0.008), game(0.108), 0.1)
+    expectEqual(due, 1, "one run")
+    expectEqual(last.seconds <= 0.108, true, "last run not after now")
+    local again = Clocks.dueRuns(last, game(0.108), 0.1)
+    expectEqual(again, 0, "repeat call")
+end)
+
+case("more due runs than a double counts exactly are refused; the bound itself is counted", function()
+    local due, last = Clocks.dueRuns(game(0), game(Clocks.MAX_DUE_RUNS), 1)
+    expectEqual(due, Clocks.MAX_DUE_RUNS, "at the bound")
+    expectEqual(last.seconds, Clocks.MAX_DUE_RUNS, "last run at the bound")
+    expectRefused("runs of period 1 are due", Clocks.dueRuns(game(0), game(Clocks.MAX_DUE_RUNS + 1), 1))
+    expectRefused("a double cannot count them exactly", Clocks.dueRuns(game(0), game(1e308), 1e-308))
+end)
+
 case("no function raises on bad input", function()
     for _, call in ipairs({
         function() return Clocks.stamp({}, {}, {}) end,

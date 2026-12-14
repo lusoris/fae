@@ -42,6 +42,24 @@ case("a unit converted to itself keeps the value, including zero and negative va
     expectEqual(Units.convert(-3, "km", "m"), -3000, "negative length")
 end)
 
+case("a unit converted to itself keeps even the largest double unchanged", function()
+    expectEqual(Units.convert(1.7976931348623157e308, "km", "km"), 1.7976931348623157e308, "largest km")
+    expectEqual(Units.convert(-1.7976931348623157e308, "h", "h"), -1.7976931348623157e308, "most negative h")
+end)
+
+case("convert divides first when multiplying first would overflow", function()
+    local hours = Units.convert(1e308, "min", "h")
+    local want = 1e308 / 60
+    expectEqual(type(hours), "number", "finite result")
+    expectEqual(math.abs(hours - want) <= want * 1e-15, true, "1e308 min in h within rounding")
+    expectEqual(Units.convert(36, "km/h", "m/s"), 10, "small values still multiply first")
+end)
+
+case("convert refuses a result too large for a double", function()
+    expectRefused("1e+308 km is too large to express in m", Units.convert(1e308, "km", "m"))
+    expectRefused("is too large to express in min", Units.convert(-1e308, "h", "min"))
+end)
+
 case("dimension names each unit's dimension", function()
     expectEqual(Units.dimension("km"), "length", "km")
     expectEqual(Units.dimension("ms"), "duration", "ms")
@@ -92,6 +110,17 @@ case("toGame inverts toMap", function()
     end
 end)
 
+case("a position too large for a double at the frame's scale is refused in both directions", function()
+    local huge = fixtureFrame({ metresPerUnit = 1e300 })
+    expectRefused("map position is too large for a double", Units.toMap(huge, { x = 1e10, z = 0 }))
+    expectRefused("map position is too large for a double", Units.toMap(huge, { x = 0, z = 1e10 }))
+    local tiny = fixtureFrame({ metresPerUnit = 1e-300 })
+    expectRefused("game position is too large for a double", Units.toGame(tiny, { east = 1e10, north = 0 }))
+    expectRefused("game position is too large for a double", Units.toGame(tiny, { east = 0, north = 1e10 }))
+    expectEqual(assert(Units.toMap(huge, { x = 1, z = 0 })).east, 1e300, "representable map position kept")
+    expectEqual(assert(Units.toGame(tiny, { east = 1e-290, north = 0 })).x, 1e10, "representable game position kept")
+end)
+
 case("without a probe frame every position conversion is refused", function()
     expectRefused("game frame unknown", Units.toMap(nil, { x = 1, z = 2 }))
     expectRefused("game frame unknown", Units.toGame(nil, { east = 1, north = 2 }))
@@ -137,6 +166,18 @@ case("distance is the horizontal distance in metres", function()
     expectEqual(Units.distance({ east = -5, north = 2 }, { east = -5, north = 2 }), 0, "same point")
     expectRefused("finite east and north", Units.distance({ east = 0, north = 0 }, { east = 1 }))
     expectRefused("finite east and north", Units.distance(nil, { east = 1, north = 1 }))
+end)
+
+case("distance neither overflows nor vanishes when the offsets are representable", function()
+    expectEqual(Units.distance({ east = 0, north = 0 }, { east = 1e200, north = 0 }), 1e200, "large offset")
+    expectEqual(Units.distance({ east = 0, north = 0 }, { east = 0, north = -1e-200 }), 1e-200, "small offset")
+    expectEqual(Units.distance({ east = 1e-200, north = 0 }, { east = 1e-200, north = 0 }), 0, "same small point")
+end)
+
+case("distance refuses a distance too large for a double", function()
+    expectRefused("too large for a double", Units.distance({ east = -1e308, north = 0 }, { east = 1e308, north = 0 }))
+    expectRefused("too large for a double",
+        Units.distance({ east = 0, north = 0 }, { east = 1.5e308, north = 1.5e308 }))
 end)
 
 case("no function raises on bad input", function()
