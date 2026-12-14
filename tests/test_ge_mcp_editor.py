@@ -55,6 +55,7 @@ pinlib = editor.pinlib
 
 VERSION = "10.0.14"
 POLLER = "-- poller fixture\nprint('[GE-MCP] bridge armed')\n"
+PROTON_SCRIPT = "#!/bin/sh\n"
 FILES = {"LICENSE": "MIT fixture\n", "lua/ge_mcp_poller.lua": POLLER, "ge_mcp/__init__.py": ""}
 OLD_ARMED = "[GE-MCP] bridge armed. listener id=1  loop playing=true"
 NEW_ARMED = "[GE-MCP] bridge armed. listener id=7  loop playing=true"
@@ -329,7 +330,7 @@ class Fixture(unittest.TestCase):
         write_files(self.exe.parent, {"editor.exe": "MZ"})
         self.home = self.base / "home"
         self.proton = self.base / "lib2" / "steamapps" / "common" / "Proton 10.0"
-        write_files(self.proton, {"proton": "#!/bin/sh\n"})
+        write_files(self.proton, {"proton": PROTON_SCRIPT})
         write_files(self.home, {".steam/root/steamapps/libraryfolders.vdf": vdf([self.base / "lib1", self.base / "lib2"])})
         self.scene = self.root / ".cache" / "fae-scenes" / "s.i3d"
         write_files(self.scene.parent, {"s.i3d": "<i3D/>\n"})
@@ -2509,7 +2510,7 @@ class Proton(Fixture):
     def test_relative_library_is_skipped_for_absolute_library(self) -> None:
         """An earlier relative library is ignored even when it contains Proton."""
         relative = pathlib.Path("relative-lib")
-        write_files(self.base / relative, {f"steamapps/common/{editor.DEFAULT_PROTON}/proton": "#!/bin/sh\n"})
+        write_files(self.base / relative, {f"steamapps/common/{editor.DEFAULT_PROTON}/proton": PROTON_SCRIPT})
         write_files(self.home, {".steam/root/steamapps/libraryfolders.vdf": vdf([relative, self.base / "lib2"])})
         with _chdir(self.base):
             self.assertEqual(editor.proton_path({}, self.home), self.proton)
