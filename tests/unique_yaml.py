@@ -22,8 +22,11 @@ Plain untagged scalars must agree in tag and value
 between the configured PyYAML loader and the YAML 1.2 core schema.
 A plain leading-zero integer that PyYAML reads in base 8 but whose decimal
 reading passes Python's default digit limit fails this comparison at its
-source line, before decimal conversion, whatever the runtime limit; a
-disagreeing scalar past 64 characters is shown by its length.
+source line; a disagreeing scalar past 64 characters is shown by its length.
+Every integer conversion, PyYAML's and the core reading's, runs under
+Python's default digit limit when the runtime limit is off or above it and
+restores the runtime limit after, so int() refuses every spelling it accepts
+past that limit before converting, whatever the interpreter's setting.
 The configured loader preserves YAML 1.2
 boolean spellings, resolves signed leading-dot floats with an optional signed
 exponent, and treats untagged dates as strings.
@@ -42,10 +45,11 @@ https://yaml.org/spec/1.2.2/#1032-tag-resolution
 
 from __future__ import annotations
 
+import contextlib
 import math
 import re
 import sys
-from collections.abc import Hashable
+from collections.abc import Hashable, Iterator
 
 try:
     from test_pin_oracle import MISSING_YAML
@@ -161,28 +165,41 @@ def _check_sequence_size(node: yaml.SequenceNode) -> None:
         )
 
 
-def _digit_limit_error(count: int) -> ValueError:
-    """Return the error Python's default digit limit (sys.int_info.default_max_str_digits) raises for count digits."""
+@contextlib.contextmanager
+def _default_digit_limit() -> Iterator[None]:
+    """Run the body under Python's default integer digit limit (sys.int_info.default_max_str_digits) when the runtime
+    limit is off (0) or above it, and restore the runtime limit after, also when the body raises.
+
+    int() then refuses every spelling it accepts past the default count (padding, a sign after spaces, Unicode
+    digits, leading zeros) before it converts, so conversion work does not depend on the interpreter's setting
+    (CodeRabbit 4869339697, 4903005613, 4909463724). A lower runtime limit stays in force. The limit is process-wide
+    while the body runs; the loader serves single-threaded tests."""
+    current = sys.get_int_max_str_digits()
     default = sys.int_info.default_max_str_digits
-    return ValueError(f"Exceeds the limit ({default} digits) for integer string conversion: value has {count} digits")
+    lower = not 0 < current <= default
+    if lower:
+        sys.set_int_max_str_digits(default)
+    try:
+        yield
+    finally:
+        if lower:
+            sys.set_int_max_str_digits(current)
 
 
 def _core_scalar(value: str) -> tuple[str, object]:
     """Resolve a plain scalar using the YAML 1.2 core schema.
 
-    A core decimal integer with more digits than Python's default limit raises that limit's ValueError before int()
-    runs, whatever the runtime limit, so a leading-zero scalar that PyYAML reads in base 8 costs no decimal
-    conversion past that count (CodeRabbit 4903005613)."""
+    Integers convert under _default_digit_limit, so a core decimal past Python's default digit limit raises its
+    ValueError before conversion whatever the runtime limit, also for a leading-zero scalar that PyYAML reads in
+    base 8 (CodeRabbit 4903005613)."""
     if value in CORE_NULLS:
         return TAG_PREFIX + "null", None
     if BOOL_SPELLING.fullmatch(value):
         return BOOL_TAG, value.lower() == "true"
     for pattern, base in CORE_INTS:
         if pattern.fullmatch(value):
-            digits = len(value) - value.startswith(("+", "-"))
-            if base == 10 and digits > sys.int_info.default_max_str_digits:
-                raise _digit_limit_error(digits)
-            return TAG_PREFIX + "int", int(value, base)
+            with _default_digit_limit():
+                return TAG_PREFIX + "int", int(value, base)
     if CORE_FLOAT.fullmatch(value):
         return FLOAT_TAG, float(value)
     if CORE_FLOAT_SPECIAL.fullmatch(value):
@@ -196,7 +213,7 @@ def _agrees_with_core(node: yaml.ScalarNode, actual: object) -> bool:
         tag, expected = _core_scalar(node.value)
     except ValueError:
         # PyYAML reads a leading-zero integer in base 8; its core decimal reading raises ValueError past Python's
-        # default digit limit, whatever the runtime limit, so that scalar does not agree.
+        # default digit limit (_default_digit_limit), whatever the runtime limit, so that scalar does not agree.
         return False
     if node.tag != tag:
         return False
@@ -416,20 +433,6 @@ def _number_problem(kind: str, value: str, error: Exception) -> str:
     return f"invalid YAML {kind} {shown}: {reason}"
 
 
-def _decimal_digits_past_default(value: str) -> int:
-    """Return how many decimal digits PyYAML would pass to int() for value when that count exceeds Python's
-    default digit limit (sys.int_info.default_max_str_digits, 4300), else 0.
-
-    PyYAML drops underscores and one sign. A leading 0 with more digits is octal, and 0b and 0x are binary and
-    hexadecimal; their conversion is linear and has no digit limit, so only plain ASCII decimal digits count."""
-    digits = value.replace("_", "")
-    if digits.startswith(("+", "-")):
-        digits = digits[1:]
-    if not (digits.isascii() and digits.isdigit()) or (len(digits) > 1 and digits.startswith("0")):
-        return 0
-    return len(digits) if len(digits) > sys.int_info.default_max_str_digits else 0
-
-
 def _construct_number(loader: _UniqueKeyLoader, node: yaml.Node) -> int | float:
     """Decode an explicit or resolved int or float scalar with SafeLoader's constructor; refuse what it cannot read.
 
@@ -438,10 +441,9 @@ def _construct_number(loader: _UniqueKeyLoader, node: yaml.Node) -> int | float:
     sys.get_int_max_str_digits() allows). Either becomes a ConstructorError with _number_problem's text and the
     scalar's line, so every caller gets a YAML error with a mark instead of a built-in exception; the conversion
     error is not chained, so no printed traceback repeats an oversized scalar. Integer and float scalars with
-    a colon and more than 64 characters raise ConstructorError at the scalar's line before conversion. When the
-    runtime digit limit is off (0) or above Python's default, an integer with more decimal digits than that
-    default gets the error the default limit would raise, before int() runs, so the bound on conversion work
-    does not depend on the interpreter's setting."""
+    a colon and more than 64 characters raise ConstructorError at the scalar's line before conversion. The
+    conversion runs under _default_digit_limit, so an integer past Python's default digit limit gets that limit's
+    error before int() converts it, in every spelling int() accepts, whatever the interpreter's setting."""
     integer = node.tag == INT_TAG
     construct = yaml.SafeLoader.construct_yaml_int if integer else yaml.SafeLoader.construct_yaml_float
     kind = "integer" if integer else "float"
@@ -452,14 +454,9 @@ def _construct_number(loader: _UniqueKeyLoader, node: yaml.Node) -> int | float:
             f"sexagesimal number exceeds {MAX_SEXAGESIMAL_CHARS} characters",
             node.start_mark,
         )
-    default = sys.int_info.default_max_str_digits
-    if integer and not 0 < sys.get_int_max_str_digits() <= default:
-        count = _decimal_digits_past_default(node.value)
-        if count:
-            problem = _number_problem(kind, node.value, _digit_limit_error(count))
-            raise yaml.constructor.ConstructorError(None, None, problem, node.start_mark)
     try:
-        return construct(loader, node)
+        with _default_digit_limit():
+            return construct(loader, node)
     except (ValueError, LookupError, OverflowError) as error:
         problem = _number_problem(kind, node.value, error)
         raise yaml.constructor.ConstructorError(None, None, problem, node.start_mark) from None

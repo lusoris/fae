@@ -37,7 +37,7 @@ MISSING_YAML = test_workflow_pins.MISSING_YAML
 MAX_NODES = 10_000
 MAX_TEXTS = 50_000
 MAX_REQ_LINES = 1_000
-MAX_NUMERIC_CHARS = 64
+MAX_SEXAGESIMAL_CHARS = 64
 NUMERIC_TAGS = frozenset(("tag:yaml.org,2002:int", "tag:yaml.org,2002:float"))
 PINNED_PYYAML = re.compile(r"^pyyaml==[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?(?:\.post[0-9]+)?\Z")
 SHA256_HASH = re.compile(r"^--hash=sha256:[0-9a-f]{64}\Z")
@@ -129,20 +129,36 @@ VALUES = (
 if yaml is not None:
 
     class _OracleLoader(yaml.SafeLoader):
-        """SafeLoader that bounds numeric text and reports constructor failures at the scalar's mark.
+        """SafeLoader that bounds numeric conversion and reports constructor failures at the scalar's mark.
 
         Written apart from the pin reader's loader, so the oracle stays independent of the code it checks."""
 
         def construct_object(self, node: yaml.Node, deep: bool = False) -> object:
-            """Refuse numeric text over MAX_NUMERIC_CHARS; turn ValueError or OverflowError into a ConstructorError."""
-            if isinstance(node, yaml.ScalarNode) and node.tag in NUMERIC_TAGS and len(node.value) > MAX_NUMERIC_CHARS:
+            """Construct `node` under Python's default integer digit limit; turn ValueError or OverflowError into a
+            ConstructorError at the node's mark.
+
+            A sexagesimal number (an int or float with a colon) over MAX_SEXAGESIMAL_CHARS is refused before
+            conversion, since PyYAML converts its fields one by one. Every other number converts: when the runtime
+            digit limit is off (0) or above sys.int_info.default_max_str_digits, the default holds while this node
+            is constructed and the runtime limit is restored after, so int() refuses a decimal past the default in
+            every spelling it accepts before converting it (CodeRabbit 4909463716: ordinary long values such as a
+            65-digit build id pass, as they pass the pin reader)."""
+            if (isinstance(node, yaml.ScalarNode) and node.tag in NUMERIC_TAGS and ":" in node.value
+                    and len(node.value) > MAX_SEXAGESIMAL_CHARS):
                 raise yaml.constructor.ConstructorError(
-                    None, None, f"numeric scalar exceeds {MAX_NUMERIC_CHARS} characters", node.start_mark,
+                    None, None, f"sexagesimal scalar exceeds {MAX_SEXAGESIMAL_CHARS} characters", node.start_mark,
                 )
+            limit, default = sys.get_int_max_str_digits(), sys.int_info.default_max_str_digits
+            lower = not 0 < limit <= default
+            if lower:
+                sys.set_int_max_str_digits(default)
             try:
                 return super().construct_object(node, deep=deep)
             except (ValueError, OverflowError) as exc:
                 raise yaml.constructor.ConstructorError(None, None, str(exc), node.start_mark) from exc
+            finally:
+                if lower:
+                    sys.set_int_max_str_digits(limit)
 
 
 def _load_documents(text: str) -> list[object]:
@@ -564,6 +580,25 @@ class PinOracleTest(unittest.TestCase):
             with self.subTest(file=rel):
                 self._assert_both_accept(path.read_text(encoding="utf-8"), rel)
 
+    @unittest.skipUnless(hasattr(sys, "set_int_max_str_digits"), "requires an integer decimal conversion limit")
+    def test_long_unquoted_numeric_env_value_matches_pin_reader(self) -> None:
+        """A pinned workflow whose env holds an unquoted decimal of 64, 65 or the default digit count passes the pin
+        reader and the oracle alike; one digit more fails both (CodeRabbit 4909463716)."""
+        self.addCleanup(sys.set_int_max_str_digits, sys.get_int_max_str_digits())
+        default = sys.int_info.default_max_str_digits
+        sys.set_int_max_str_digits(default)
+
+        def workflow(digits: int) -> str:
+            """Return a one-job workflow pinning one action, with an env value of digits sevens."""
+            return (f"on: push\nenv:\n  BUILD_ID: {'7' * digits}\njobs:\n  build:\n    runs-on: ubuntu-26.04\n"
+                    f"    steps:\n{PINNED_STEP}")
+
+        for digits in (64, 65, default):  # bound: the old oracle limit, one past it and the digit limit
+            with self.subTest(digits=digits):
+                self._assert_both_accept(workflow(digits), "w.yml", 1)
+        self.assertEqual(len(pin_faults(workflow(default + 1), "w.yml")[0]), 1)
+        self.assertIsNone(yaml_uses(workflow(default + 1)))
+
     def test_step_alias_reuse_workflow_is_refused_by_pin_loader(self) -> None:
         """The oracle accepts the reused pinned step and the pin loader faults on the anchor."""
         step = f"      - &s\n        uses: actions/checkout@{PIN}  # v7.0.1\n      - *s\n"
@@ -845,13 +880,9 @@ class PinOracleTest(unittest.TestCase):
             self.assertEqual(_missing_yaml_outcome(lambda: yaml_uses("on: push\n")), MISSING_YAML)
 
 
-    def test_oracle_bounds_numeric_text_and_reports_constructor_failures(self) -> None:
-        """Numeric text over 64 characters and a date PyYAML cannot construct are refused, not raised.
-
-        Boundary: 64 digits and a valid date construct. A refused scalar names its own source mark."""
-        self.assertEqual(yaml_uses("env: {BUILD_ID: " + "1" * MAX_NUMERIC_CHARS + "}\n"), [])
-        self.assertIsNone(yaml_uses("env: {BUILD_ID: " + "1" * (MAX_NUMERIC_CHARS + 1) + "}\n"))
-        self.assertIsNone(yaml_uses("env: {RATIO: 1." + "0" * MAX_NUMERIC_CHARS + "}\n"))
+    def test_oracle_reports_constructor_failures_at_their_mark(self) -> None:
+        """A date PyYAML cannot construct and sexagesimal text over 64 characters are refused, not raised, at the
+        scalar's own source mark; a valid date constructs."""
         self.assertEqual(yaml_uses("env: {CUTOFF: 2026-02-28}\n"), [])
         self.assertIsNone(yaml_uses("env: {CUTOFF: 2026-02-30}\n"))
         self.assertEqual(oracle_faults("env: {CUTOFF: 2026-02-30}\n"), [])
@@ -859,9 +890,40 @@ class PinOracleTest(unittest.TestCase):
             _load_documents("env:\n  CUTOFF: 2026-02-30\n")
         self.assertEqual((raised.exception.problem_mark.line, raised.exception.problem_mark.column), (1, 10))
         with self.assertRaises(yaml.constructor.ConstructorError) as raised:
-            _load_documents("env:\n  BUILD_ID: " + "1" * (MAX_NUMERIC_CHARS + 1) + "\n")
-        self.assertEqual((raised.exception.problem_mark.line, raised.exception.problem_mark.column), (1, 12))
-        self.assertIn(f"exceeds {MAX_NUMERIC_CHARS} characters", str(raised.exception))
+            _load_documents("env:\n  AGE: 10" + ":02" * 21 + "\n")
+        self.assertEqual((raised.exception.problem_mark.line, raised.exception.problem_mark.column), (1, 7))
+        self.assertIn(f"sexagesimal scalar exceeds {MAX_SEXAGESIMAL_CHARS} characters", str(raised.exception))
+
+    @unittest.skipUnless(hasattr(sys, "set_int_max_str_digits"), "requires an integer decimal conversion limit")
+    def test_oracle_bounds_numeric_conversion_whatever_the_digit_limit(self) -> None:
+        """Under the default digit limit, with it off (0) and raised: decimals of 64, 65 and the default digit count,
+        a float with 64 fraction digits and a 64-character sexagesimal number construct; a decimal one digit past the
+        default (also padded or in Arabic-Indic digits) and a 65-character sexagesimal number are refused; the runtime
+        limit is back after each load (CodeRabbit 4909463716). A runtime limit below the default stays in force."""
+        self.addCleanup(sys.set_int_max_str_digits, sys.get_int_max_str_digits())
+        default = sys.int_info.default_max_str_digits
+        past = "7" * (default + 1)
+        fields = ":02" * 21
+        accepted = [f"env:\n  BUILD_ID: {'7' * digits}\n" for digits in (64, 65, default)]
+        accepted += ["env:\n  RATIO: 1." + "0" * 64 + "\n", f"env:\n  AGE: 1{fields}\n"]
+        refused = [f"env:\n  BUILD_ID: {past}\n", f'env:\n  BUILD_ID: !!int " {past} "\n',
+                   'env:\n  BUILD_ID: !!int "\u0663' + "\u0663" * default + '"\n', f"env:\n  AGE: 10{fields}\n"]
+        for limit in (default, 0, 2 * default):  # bound: the default limit, the limit off and the limit raised
+            sys.set_int_max_str_digits(limit)
+            for text in accepted:
+                with self.subTest(limit=limit, text=text[:24]):
+                    self.assertEqual(yaml_uses(text), [])
+                    self.assertEqual(sys.get_int_max_str_digits(), limit)
+            for text in refused:
+                with self.subTest(limit=limit, text=text[:24]):
+                    self.assertIsNone(yaml_uses(text))
+                    self.assertEqual(sys.get_int_max_str_digits(), limit)
+        lowest = sys.int_info.str_digits_check_threshold
+        sys.set_int_max_str_digits(lowest)
+        self.assertEqual(yaml_uses(f"env:\n  BUILD_ID: {'7' * lowest}\n"), [])
+        self.assertIsNone(yaml_uses(f"env:\n  BUILD_ID: {'7' * (lowest + 1)}\n"))
+        self.assertEqual(sys.get_int_max_str_digits(), lowest)
+
     def test_requirements_test_pins_pyyaml_with_sha256_hashes(self) -> None:
         """`requirements-test.txt` holds one exact `pyyaml==<version>` pin with `sha256` hashes."""
         self.assertTrue(REQUIREMENTS_TEST.is_file(), "requirements-test.txt is missing")

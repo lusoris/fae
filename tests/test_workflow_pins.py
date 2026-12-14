@@ -1208,60 +1208,109 @@ class WorkflowPinTest(unittest.TestCase):
                 self.assertLess(fail_fast[1], default[1])
 
     @unittest.skipUnless(hasattr(sys, "set_int_max_str_digits"), "requires an integer decimal conversion limit")
-    def test_long_decimal_key_is_refused_before_conversion_whatever_the_digit_limit(self) -> None:
-        """With Python's digit limit off (0) or raised, an explicit key of default + 1 decimal digits gets the fault
-        the default limit gives, on its line 3, without int() running; at the default digit count it still converts
-        and reaches the 64-character key guard (CodeRabbit 4869339697)."""
+    def test_long_decimal_key_converts_under_the_default_digit_limit(self) -> None:
+        """With Python's digit limit off (0) or raised, PyYAML converts an explicit key under the default limit: a key
+        of default + 1 decimal digits gets the default limit's fault on its line 3, a key of the default digit count
+        converts and reaches the 64-character key guard, and the runtime limit is back after the load (CodeRabbit
+        4869339697)."""
         self.addCleanup(sys.set_int_max_str_digits, sys.get_int_max_str_digits())
         default = sys.int_info.default_max_str_digits
+        construct = yaml.SafeLoader.construct_yaml_int
+        seen: list[int] = []
+
+        def recorded(loader: yaml.SafeLoader, node: yaml.ScalarNode) -> int:
+            """Note the digit limit in force, then construct as PyYAML does."""
+            seen.append(sys.get_int_max_str_digits())
+            return construct(loader, node)
 
         def key_faults(digits: int, limit: int) -> list[str]:
             """Return the pin faults of a workflow whose only job key is digits decimal ones, under limit."""
             sys.set_int_max_str_digits(limit)
-            return pin_faults(f"on: push\njobs:\n  ? {'1' * digits}\n  : {{}}\n", "w.yml")[0]
+            faults = pin_faults(f"on: push\njobs:\n  ? {'1' * digits}\n  : {{}}\n", "w.yml")[0]
+            self.assertEqual(sys.get_int_max_str_digits(), limit)
+            return faults
 
         expected = key_faults(default + 1, default)
         self.assertEqual(len(expected), 1)
         prefix = f"w.yml:3: YAML error: invalid YAML integer of {default + 1} characters"
         self.assertTrue(expected[0].startswith(prefix), expected[0])
         self.assertIn(f"Exceeds the limit ({default} digits)", expected[0])
-        unconverted = mock.patch.object(yaml.SafeLoader, "construct_yaml_int", side_effect=AssertionError("converted"))
+        at_default = ["w.yml:3: YAML error: numeric key exceeds 64 characters"]
         for limit in (0, 2 * default):  # bound: the limit off and the limit raised
-            with self.subTest(limit=limit), unconverted:
-                self.assertEqual(key_faults(default + 1, limit), expected)
-            with self.subTest(limit=limit, digits=default):
-                self.assertEqual(key_faults(default, limit), ["w.yml:3: YAML error: numeric key exceeds 64 characters"])
+            for digits, faults in ((default + 1, expected), (default, at_default)):  # bound: past and at the default
+                with self.subTest(limit=limit, digits=digits), mock.patch.object(yaml.SafeLoader, "construct_yaml_int",
+                                                                                 recorded):
+                    seen.clear()
+                    self.assertEqual(key_faults(digits, limit), faults)
+                    self.assertTrue(seen)
+                    self.assertEqual(set(seen), {default})
 
-    def test_long_leading_zero_key_core_reading_is_bounded_whatever_the_digit_limit(self) -> None:
-        """PyYAML reads a plain leading-zero key in base 8; with Python's digit limit off (0) or raised, its YAML 1.2
-        core decimal reading still stops at the default digit count: a key of default + 1 characters disagrees with
-        core on line 3 as under the default limit, without int() seeing it, and default zeros or a sign and default
-        digits still agree and reach the 64-character key guard (CodeRabbit 4903005613)."""
+    @unittest.skipUnless(hasattr(sys, "set_int_max_str_digits"), "requires an integer decimal conversion limit")
+    def test_tagged_integer_spellings_are_bounded_whatever_the_digit_limit(self) -> None:
+        """An explicit !!int of default + 1 digits in every spelling int() accepts (plain, spaces around it, a sign
+        after a space, Arabic-Indic digits) gets the default limit's fault on its line 3 with Python's limit off (0)
+        or raised, as under the default limit, and the runtime limit is back after the load (CodeRabbit 4909463724).
+        A runtime limit below the default stays in force."""
         self.addCleanup(sys.set_int_max_str_digits, sys.get_int_max_str_digits())
         default = sys.int_info.default_max_str_digits
+        digits = "7" * (default + 1)
+        spellings = (digits, f" {digits}", f"{digits} ", f" -{digits}", "\u0663" * (default + 1))
+
+        def value_faults(value: str, limit: int) -> list[str]:
+            """Return the pin faults of a workflow whose env value is value tagged !!int, under limit."""
+            sys.set_int_max_str_digits(limit)
+            faults = pin_faults(f'on: push\nenv:\n  BUILD_ID: !!int "{value}"\n', "w.yml")[0]
+            self.assertEqual(sys.get_int_max_str_digits(), limit)
+            return faults
+
+        for value in spellings:  # bound: five spellings
+            expected = [f"w.yml:3: YAML error: invalid YAML integer of {len(value)} characters: Exceeds the limit "
+                        f"({default} digits) for integer string conversion"]
+            self.assertEqual(value_faults(value, default), expected)
+            for limit in (0, 2 * default):  # bound: the limit off and the limit raised
+                with self.subTest(limit=limit, value=value[:2]):
+                    self.assertEqual(value_faults(value, limit), expected)
+        lowest = sys.int_info.str_digits_check_threshold
+        self.assertEqual(value_faults("7" * (lowest + 1), lowest),
+                         [f"w.yml:3: YAML error: invalid YAML integer of {lowest + 1} characters: Exceeds the limit "
+                          f"({lowest} digits) for integer string conversion"])
+
+    @unittest.skipUnless(hasattr(sys, "set_int_max_str_digits"), "requires an integer decimal conversion limit")
+    def test_long_leading_zero_key_core_reading_converts_under_the_default_digit_limit(self) -> None:
+        """PyYAML reads a plain leading-zero key in base 8; with Python's digit limit off (0) or raised, its YAML 1.2
+        core decimal reading converts under the default limit: a key of default + 1 characters disagrees with core on
+        line 3 as under the default limit, default zeros or a sign and default digits agree and reach the 64-character
+        key guard, and the runtime limit is back after the load (CodeRabbit 4903005613)."""
+        self.addCleanup(sys.set_int_max_str_digits, sys.get_int_max_str_digits())
+        default = sys.int_info.default_max_str_digits
+        seen: list[int] = []
+
+        def recorded_int(value: str, base: int) -> int:
+            """Note the digit limit in force, then convert as int() does."""
+            seen.append(sys.get_int_max_str_digits())
+            return int(value, base)
 
         def key_faults(key: str, limit: int) -> list[str]:
             """Return the pin faults of a workflow whose only job key is the plain scalar key, under limit."""
             sys.set_int_max_str_digits(limit)
-            return pin_faults(f"on: push\njobs:\n  ? {key}\n  : {{}}\n", "w.yml")[0]
-
-        def bounded_int(value: str, base: int) -> int:
-            """Convert as int() does; fail the test when the loader passes a string past the default digit count."""
-            if len(value) > default:
-                raise AssertionError(f"int() converted {len(value)} characters")
-            return int(value, base)
+            faults = pin_faults(f"on: push\njobs:\n  ? {key}\n  : {{}}\n", "w.yml")[0]
+            self.assertEqual(sys.get_int_max_str_digits(), limit)
+            return faults
 
         past = [f"w.yml:3: YAML error: plain YAML scalar of {default + 1} characters disagrees with YAML 1.2 core at "
                 "line 3"]
         self.assertEqual(key_faults("0" * (default + 1), default), past)
-        unconverted = mock.patch.object(shared_loader(), "int", create=True, side_effect=bounded_int)
+        at_default = ["w.yml:3: YAML error: numeric key exceeds 64 characters"]
+        cases = (("0" * (default + 1), past), ("0" + "7" * default, past), ("0" * default, at_default),
+                 ("+" + "7" * default, at_default))
+        core_int = mock.patch.object(shared_loader(), "int", create=True, side_effect=recorded_int)
         for limit in (0, 2 * default):  # bound: the limit off and the limit raised
-            for key in ("0" * (default + 1), "0" + "7" * default):  # bound: an agreeing and a disagreeing reading
-                with self.subTest(limit=limit, key=key[:2]), unconverted:
-                    self.assertEqual(key_faults(key, limit), past)
-            for key in ("0" * default, "+" + "7" * default):  # bound: zeros and a signed key at the default count
-                with self.subTest(limit=limit, key=key[:2], digits=default):
-                    self.assertEqual(key_faults(key, limit), ["w.yml:3: YAML error: numeric key exceeds 64 characters"])
+            for key, faults in cases:  # bound: four keys
+                with self.subTest(limit=limit, key=key[:2], length=len(key)), core_int:
+                    seen.clear()
+                    self.assertEqual(key_faults(key, limit), faults)
+                    self.assertTrue(seen)
+                    self.assertEqual(set(seen), {default})
 
     def test_recursive_anchor_is_refused(self) -> None:
         """Refuse a self-referencing sequence before counting the pinned action beside it."""
