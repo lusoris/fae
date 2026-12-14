@@ -30,8 +30,11 @@ Model
    scan command in the segment, `;`, `|`, `&&`, `||`, or newline). Bare `--redact` must be preceded by horizontal
    whitespace and followed by horizontal whitespace, `\n`, a closing quote/backtick/parenthesis, or the end of the
    command span. `--redact=<value>` does not count because gitleaks reads a numeric value as a partial redaction
-   percentage. Non-scan commands (`gitleaks version`, `command -v gitleaks`) and prose where the subcommand is
-   followed by a word rather than `-` (such as `"missing full-history gitleaks git step"`) do not match.
+   percentage. A scan that passes `--redact=<value>` as well as a bare `--redact` is a finding in either order:
+   gitleaks takes the last value, so a percentage after the bare flag shows part of each secret. The valued flag
+   must follow horizontal whitespace and at most one quote (`'`, `"`, `\'`, or `\"`). Non-scan commands
+   (`gitleaks version`, `command -v gitleaks`) and prose where the subcommand is followed by a word rather than `-`
+   (such as `"missing full-history gitleaks git step"`) do not match.
 
 3. Python argv rule:
    Applies to every tracked `.py` file. The file is parsed with `ast.parse` (a `SyntaxError` becomes a finding so
@@ -42,7 +45,8 @@ Model
    first text item counts only as `gitleaks` or `gitleaks.exe`, bare or as the last part of a path, so a pair such
    as `("vcs", "git")` is no finding. A first element that is not a `str` constant, such as a variable holding the
    binary path, is still checked. Starred elements (`*extra`) count as unknown, so a literal that spreads another
-   sequence must still include `"--redact"` itself. `"--redact=<value>"` elements do not count.
+   sequence must still include `"--redact"` itself. `"--redact=<value>"` elements do not count, and a literal that
+   holds a `str` constant starting with `"--redact="` as well as `"--redact"` is a finding in either order.
 
 Outside the model
 -----------------
@@ -109,6 +113,7 @@ SCAN_START_RE = re.compile(
     rf"""(?<![A-Za-z0-9_.-])gitleaks(?:\\["']|["'`])?[ \t]+(?P<subcommand>{'|'.join(sorted(SUBCOMMANDS))})[ \t]+-"""
 )
 BARE_REDACT_RE = re.compile(r"""(?<=[ \t])--redact(?=[ \t]|\\n|\\["']|["'`)]|\Z)""")
+VALUED_REDACT_RE = re.compile(r"""(?<=[ \t])(?:\\?["'])?--redact=""")
 
 
 def is_text_target(rel_path: str) -> bool:
@@ -176,7 +181,10 @@ def join_continuations(text: str) -> list[tuple[int, str]]:
 
 
 def segment_redact_findings(rel_path: str, line_number: int, segment: str) -> list[str]:
-    """Return findings for gitleaks scan commands in one command segment lacking bare --redact."""
+    """Return findings for gitleaks scan commands in one segment that lack bare --redact or also pass a valued one.
+
+    Each command gives at most one finding. A bare flag does not excuse `--redact=<value>`, whichever comes first.
+    """
     matches = list(itertools.islice(SCAN_START_RE.finditer(segment), MAX_COMMANDS_PER_SEGMENT + 1))
     if len(matches) > MAX_COMMANDS_PER_SEGMENT:
         raise ValueError(f"{rel_path}:{line_number}: segment exceeds {MAX_COMMANDS_PER_SEGMENT} commands")
@@ -184,9 +192,11 @@ def segment_redact_findings(rel_path: str, line_number: int, segment: str) -> li
     for index, match in enumerate(matches):  # bound: at most MAX_COMMANDS_PER_SEGMENT matches
         stop = matches[index + 1].start() if index + 1 < len(matches) else len(segment)
         args_span = segment[match.end("subcommand"):stop]
+        subcommand = match.group("subcommand")
         if BARE_REDACT_RE.search(args_span) is None:
-            subcommand = match.group("subcommand")
             findings.append(f"{rel_path}:{line_number}: gitleaks {subcommand} command missing bare --redact")
+        elif VALUED_REDACT_RE.search(args_span) is not None:
+            findings.append(f"{rel_path}:{line_number}: gitleaks {subcommand} command also passes --redact=<value>")
     return findings
 
 
@@ -221,7 +231,8 @@ def _literal_missing_redact(node: ast.List | ast.Tuple, rel_path: str) -> str | 
 
     The second item must be a scan subcommand. A first item that is a text constant must name the binary (see
     is_binary_name), so a pair such as ("vcs", "git") is not an argv literal; a first item that is not a constant,
-    such as a variable holding the binary path, is checked.
+    such as a variable holding the binary path, is checked. A literal that holds --redact is still a finding when it
+    also holds a text constant starting with --redact=, whichever comes first.
     """
     if len(node.elts) > MAX_LIST_ELEMENTS:
         raise ValueError(f"{rel_path}:{node.lineno}: sequence literal exceeds {MAX_LIST_ELEMENTS} elements")
@@ -234,10 +245,12 @@ def _literal_missing_redact(node: ast.List | ast.Tuple, rel_path: str) -> str | 
     if _is_str_constant(first) and not is_binary_name(first.value):
         return None
     # bound: at most MAX_LIST_ELEMENTS elements in node.elts
-    has_redact = any(_is_str_constant(elt) and elt.value == REDACT_FLAG for elt in node.elts)
-    if has_redact:
-        return None
-    return f"{rel_path}:{node.lineno}: gitleaks {subcommand} argv literal missing '--redact'"
+    texts = [elt.value for elt in node.elts if _is_str_constant(elt)]
+    if REDACT_FLAG not in texts:
+        return f"{rel_path}:{node.lineno}: gitleaks {subcommand} argv literal missing '--redact'"
+    if any(text.startswith(REDACT_FLAG + "=") for text in texts):
+        return f"{rel_path}:{node.lineno}: gitleaks {subcommand} argv literal also holds '--redact=<value>'"
+    return None
 
 
 def argv_redact_findings(rel_path: str, text: str) -> list[str]:
@@ -446,6 +459,46 @@ class GitleaksRedactTests(unittest.TestCase):
             with self.subTest(case=label):
                 self.assertEqual(scan_tracked_text(path, text), expected)
 
+    def test_valued_redact_next_to_bare_redact_is_refused_in_text(self) -> None:
+        """A percentage flag next to a bare one is one finding in either order; look-alike flags are not."""
+        scan = join_words(BINARY_WORD, "git", "--no-banner")
+        finding = "a.sh:1: gitleaks git command also passes --redact=<value>"
+        cases = (
+            ("bare_then_value", f"{scan} --redact --redact=50\n", [finding]),
+            ("value_then_bare", f"{scan} --redact=50 --redact\n", [finding]),
+            ("quoted_value", f'{scan} --redact "--redact=50"\n', [finding]),
+            ("escaped_quote_value", f'{scan} --redact \\"--redact=50\\"\n', [finding]),
+            ("value_only_keeps_its_message", f"{scan} --redact=50\n",
+             ["a.sh:1: gitleaks git command missing bare --redact"]),
+            ("bare_only", f"{scan} --redact\n", []),
+            ("look_alike_flags", f"{scan} --redact --redacted=1 --no-redact=1\n", []),
+            ("value_in_next_segment", f"{scan} --redact ; echo --redact=50\n", []),
+            (
+                "value_in_next_scan",
+                f"{scan} --redact {join_words(BINARY_WORD, 'dir', '--redact', '--redact=50')}\n",
+                ["a.sh:1: gitleaks dir command also passes --redact=<value>"],
+            ),
+        )
+        for label, text, expected in cases:  # bound: nine cases
+            with self.subTest(case=label):
+                self.assertEqual(scan_tracked_text("a.sh", text), expected)
+
+    def test_valued_redact_next_to_bare_redact_is_refused_in_argv(self) -> None:
+        """An argv literal with both flags is one finding in either order; look-alike flags are not."""
+        source = (
+            'BARE_THEN_VALUE = [binary, "git", "--redact", "--redact=50"]\n'
+            'VALUE_THEN_BARE = (binary, "dir", "--redact=50", "--redact")\n'
+            'BARE_ONLY = [binary, "git", "--redact", root]\n'
+            'LOOK_ALIKE = [binary, "git", "--redact", "--redacted=1", "--no-redact=1"]\n'
+        )
+        self.assertEqual(
+            scan_tracked_text("tests/argv_cases.py", source),
+            [
+                "tests/argv_cases.py:1: gitleaks git argv literal also holds '--redact=<value>'",
+                "tests/argv_cases.py:2: gitleaks dir argv literal also holds '--redact=<value>'",
+            ],
+        )
+
     def test_argv_starred_elements_and_near_misses(self) -> None:
         """Starred elements and --redact=<value> do not satisfy the argv rule; non-subcommand positions pass."""
         source = (
@@ -489,12 +542,16 @@ class GitleaksRedactTests(unittest.TestCase):
                     scan_repository(repo),
                     [f"{workflow_rel}:1: gitleaks dir command missing bare --redact"],
                 )
-            with mock.patch.object(tree, "tracked_entries", return_value=[("120000", 0, workflow_rel)]):
-                with self.assertRaisesRegex(ValueError, r"unsupported Git mode 120000"):
-                    tracked_scan_paths(repo)
-            with mock.patch.object(tree, "tracked_entries", return_value=[("100644", 1, workflow_rel)]):
-                with self.assertRaisesRegex(ValueError, r"unsupported Git stage 1"):
-                    tracked_scan_paths(repo)
+            with (
+                mock.patch.object(tree, "tracked_entries", return_value=[("120000", 0, workflow_rel)]),
+                self.assertRaisesRegex(ValueError, r"unsupported Git mode 120000"),
+            ):
+                tracked_scan_paths(repo)
+            with (
+                mock.patch.object(tree, "tracked_entries", return_value=[("100644", 1, workflow_rel)]),
+                self.assertRaisesRegex(ValueError, r"unsupported Git stage 1"),
+            ):
+                tracked_scan_paths(repo)
             with self.subTest(case="symlink"):
                 self.assert_symlink_refused(repo, workflow_file)
 
