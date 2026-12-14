@@ -115,6 +115,16 @@ case("addEdge accepts a length within LENGTH_SLACK below the straight line", fun
         length = 5 - 2 * Roads.LENGTH_SLACK, width = 3, height = 4 }))
 end)
 
+case("addEdge refuses nodes whose straight line is too large for a double, and adds nothing", function()
+    local graph = assert(Roads.new("map-1"))
+    assert(Roads.addNode(graph, "W", at(-1e308, 0)))
+    assert(Roads.addNode(graph, "E", at(1e308, 0)))
+    expectRefused("too large for a double", Roads.addEdge(graph, { id = "we", from = "W", to = "E", length = 1e308,
+        width = 3, height = 4 }))
+    expectEqual(graph.revision, 0, "nothing added")
+    expectEqual(Roads.edge(graph, "we"), nil, "no edge")
+end)
+
 case("route takes the shortest road a car fits and records each edge's revision", function()
     local route = assert(Roads.route(bridgeGraph(), "A", "C", CAR))
     expectEqual(path(route), "e1,e2", "edges")
@@ -180,6 +190,38 @@ case("route finds the shortest road when the road heading towards the goal is th
     end
     local route = assert(Roads.route(graph, "A", "C", CAR))
     expectEqual(path(route) .. " " .. route.length, "ay,yc 170", "shortest")
+end)
+
+case("route plans past a node whose straight line to the goal is too large for a double", function()
+    local graph = assert(Roads.new("map-1"))
+    local nodes = { { "S", at(-5e307, 0) }, { "X", at(-1e308, 0) }, { "M", at(0, 0) }, { "T", at(1e308, 0) } }
+    for _, node in ipairs(nodes) do
+        assert(Roads.addNode(graph, node[1], node[2])) -- bound: four nodes
+    end
+    for _, edge in ipairs({ { "sx", "S", "X", 5e307 }, { "sm", "S", "M", 5e307 }, { "mt", "M", "T", 1e308 } }) do
+        assert(Roads.addEdge(graph, { id = edge[1], from = edge[2], to = edge[3], length = edge[4], width = 3,
+            height = 4 })) -- bound: three edges
+    end
+    local route = assert(Roads.route(graph, "S", "T", CAR))
+    expectEqual(path(route), "sm,mt", "the route past M")
+    expectEqual(route.length, 5e307 + 1e308, "length")
+end)
+
+case("route finds the shortest road when its edges are up to LENGTH_SLACK below their straight lines", function()
+    local slack = Roads.LENGTH_SLACK
+    local graph = assert(Roads.new("map-1"))
+    for _, node in ipairs({ { "S", at(0, 0) }, { "M", at(5, 0) }, { "N", at(7.5, 0) }, { "G", at(10, 0) } }) do
+        assert(Roads.addNode(graph, node[1], node[2])) -- bound: four nodes
+    end
+    local edges = { { "sg", "S", "G", 10 - slack }, { "sm", "S", "M", 5 }, { "mn", "M", "N", 2.5 - slack },
+        { "ng", "N", "G", 2.5 - slack } }
+    for _, edge in ipairs(edges) do -- bound: four edges
+        assert(Roads.addEdge(graph, { id = edge[1], from = edge[2], to = edge[3], length = edge[4], width = 3,
+            height = 4 }))
+    end
+    local route = assert(Roads.route(graph, "S", "G", CAR))
+    expectEqual(path(route), "sm,mn,ng", "two slack edges beat one")
+    expectEqual(route.length, 5 + (2.5 - slack) + (2.5 - slack), "length")
 end)
 
 case("closing an edge fails the routes over it by name, and only those (VS09)", function()

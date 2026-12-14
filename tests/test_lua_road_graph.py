@@ -12,14 +12,15 @@ UNITS = lua_spec.ROOT / "lua" / "fae" / "Units.lua"
 ROADS = lua_spec.ROOT / "lua" / "fae" / "RoadGraph.lua"
 
 # Each mutant plants one defect in RoadGraph.lua the spec must catch: (name, original text, replacement).
-# Not planted: expanding a closed node again. With an estimate that never overestimates and edges never shorter
-# than the straight line, a stale heap entry never improves a cost, so the result is the same; only the work grows.
+# Not planted: expanding a closed node again. The search orders by the length driven so far and every edge length is
+# above zero, so a stale heap entry never improves a cost and the result is the same; only the work grows.
 ROAD_MUTANTS = (
     ("zero measures accepted", "value == value and value > 0 and", "value == value and value >= 0 and"),
     ("edge shorter than the straight line", "    if fields.length < straight - RoadGraph.LENGTH_SLACK then\n",
      "    if false then\n"),
     ("slack applied the wrong way", "fields.length < straight - RoadGraph.LENGTH_SLACK",
      "fields.length < straight + RoadGraph.LENGTH_SLACK"),
+    ("unavailable straight line reaches the arithmetic", "    if straight == nil then\n", "    if false then\n"),
     ("edge from a node to itself", "    if spec.from == spec.to then\n", "    if false then\n"),
     ("repeated edge id replaces the edge", "    if graph.edges[spec.id] ~= nil then\n", "    if false then\n"),
     ("node cap off by one", "graph.nodeCount >= RoadGraph.MAX_NODES", "graph.nodeCount > RoadGraph.MAX_NODES"),
@@ -27,7 +28,11 @@ ROAD_MUTANTS = (
     ("width ignored", "vehicle.width <= edge.width and ", ""),
     ("height ignored", " and vehicle.height <= edge.height", ""),
     ("closed edge routed", "return not edge.closed and vehicle.width", "return vehicle.width"),
-    ("heap pops the largest estimate", "return a.key < b.key or", "return a.key > b.key or"),
+    ("heap pops the largest key", "return a.key < b.key or", "return a.key > b.key or"),
+    ("goal estimate added to the heap key", "heapPush(heap, { key = cost, seq = seq,",
+     "heapPush(heap, { key = cost + (Units.distance(graph.nodes[edge.to], graph.nodes[to]) or 0), seq = seq,"),
+    ("unavailable goal estimate reaches the arithmetic", "heapPush(heap, { key = cost, seq = seq,",
+     "heapPush(heap, { key = cost + Units.distance(graph.nodes[edge.to], graph.nodes[to]), seq = seq,"),
     ("tie goes to the later push", "a.key == b.key and a.seq < b.seq", "a.key == b.key and a.seq > b.seq"),
     ("goal never recognised", "        if entry.node == to then\n", "        if false then\n"),
     ("change keeps the old revision", "fields.height, revision\n", "fields.height, edge.revision\n"),

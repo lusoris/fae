@@ -8,13 +8,15 @@
 -- links with a length, a usable width and a height clearance, all in metres.
 -- An edge is never more than `LENGTH_SLACK` (1e-6 m, rounding in the input)
 -- shorter than the straight line between its nodes: a shorter one is a
--- measurement error, and it would make the straight line an overestimate, so
--- the planner could miss the shortest route.
+-- measurement error. Two nodes whose straight line is too large for a double
+-- take no edge.
 --
 -- `route` finds the shortest route for a vehicle of a given width and height
--- with A* over a binary heap (handoff/evidence/recovered-early/
+-- with Dijkstra's algorithm over a binary heap (handoff/evidence/recovered-early/
 -- 28-geospatial-and-routing.md, section 5: binary heap Dijkstra or A* as the
--- sparse road baseline, A* optimal only with an admissible estimate). It uses
+-- sparse road baseline). It orders the search by the length driven so far and
+-- estimates no length left to drive, so an edge up to `LENGTH_SLACK` shorter
+-- than its straight line cannot make it miss the shortest route. It uses
 -- only open edges wide and high enough for the vehicle, so every route it
 -- returns is valid for that vehicle (issue 155). Equal costs are broken by the
 -- order edges were added, so the same graph and request give the same route.
@@ -114,7 +116,10 @@ local function measureProblem(graph, id, from, to, fields)
     if not isPositive(fields.length) or not isPositive(fields.width) or not isPositive(fields.height) then
         return "edge " .. id .. ": length, width and height must be finite numbers above zero"
     end
-    local straight = Units.distance(graph.nodes[from], graph.nodes[to])
+    local straight, reason = Units.distance(graph.nodes[from], graph.nodes[to])
+    if straight == nil then
+        return "edge " .. id .. ": " .. reason
+    end
     if fields.length < straight - RoadGraph.LENGTH_SLACK then
         return "edge " .. id .. ": length " .. fields.length .. " is shorter than the straight line " .. straight
     end
@@ -132,8 +137,8 @@ end
 
 --- Add a directed edge { id, from, to, length, width, height } between two nodes of the graph.
 -- Refused: a bad or repeated id, an unknown node, an edge from a node to itself, a length, width or height that is
--- not a finite number above zero, a length more than LENGTH_SLACK below the straight line between the nodes, and
--- the cap.
+-- not a finite number above zero, a length more than LENGTH_SLACK below the straight line between the nodes, nodes
+-- whose straight line is too large for a double, and the cap.
 -- Returns the edge's revision, or nil and the reason; a refusal changes nothing.
 function RoadGraph.addEdge(graph, spec)
     local problem = graphProblem(graph)
@@ -273,7 +278,7 @@ local function usable(edge, vehicle)
     return not edge.closed and vehicle.width <= edge.width and vehicle.height <= edge.height
 end
 
---- Report whether heap entry a comes before entry b: lower estimate first, then earlier push.
+--- Report whether heap entry a comes before entry b: lower key (the length driven so far) first, then earlier push.
 local function before(a, b)
     return a.key < b.key or (a.key == b.key and a.seq < b.seq)
 end
@@ -317,12 +322,12 @@ local function heapPop(heap)
     return top
 end
 
---- Run A* from `from` to `to`; return the table of the edge each reached node was reached by, and the distance.
+--- Run Dijkstra's algorithm from `from` to `to`; return the table of the edge each reached node was reached by, and
+-- the distance. A node is final when it is first popped: every edge length is above zero and no estimate is added.
 local function search(graph, from, to, vehicle)
-    local goal = graph.nodes[to]
     local best, via, done = { [from] = 0 }, {}, {}
     local heap, seq = {}, 0
-    heapPush(heap, { key = Units.distance(graph.nodes[from], goal), seq = 0, node = from, cost = 0 })
+    heapPush(heap, { key = 0, seq = 0, node = from, cost = 0 })
     -- Bound: one push per edge relaxation plus the start, so at most MAX_EDGES + 1 pops.
     while #heap > 0 do
         local entry = heapPop(heap)
@@ -335,8 +340,7 @@ local function search(graph, from, to, vehicle)
                 local cost = entry.cost + edge.length
                 if usable(edge, vehicle) and not done[edge.to] and (best[edge.to] == nil or cost < best[edge.to]) then
                     best[edge.to], via[edge.to], seq = cost, edge, seq + 1
-                    heapPush(heap, { key = cost + Units.distance(graph.nodes[edge.to], goal), seq = seq,
-                        node = edge.to, cost = cost })
+                    heapPush(heap, { key = cost, seq = seq, node = edge.to, cost = cost })
                 end
             end
         end
