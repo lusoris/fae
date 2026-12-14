@@ -35,8 +35,23 @@ UNITS_MUTANTS = (
     ),
     (
         "conversion direction swapped",
-        "return value * source.num * target.den / (source.den * target.num)",
-        "return value * source.den * target.num / (source.num * target.den)",
+        "local num, den = source.num * target.den, source.den * target.num",
+        "local num, den = source.den * target.num, source.num * target.den",
+    ),
+    (
+        "identical units go through the ratio",
+        "    if from == to then\n",
+        "    if false then\n",
+    ),
+    (
+        "convert never divides first",
+        "        converted = value / den * num\n",
+        "        converted = converted\n",
+    ),
+    (
+        "convert returns an overflowed value",
+        'return nil, tostring(value) .. " " .. from .. " is too large to express in " .. to',
+        "return converted",
     ),
     (
         "dimension check dropped",
@@ -45,13 +60,28 @@ UNITS_MUTANTS = (
     ),
     (
         "frame sign ignored",
-        "east = frame.east.sign * position[frame.east.name] * scale,",
-        "east = position[frame.east.name] * scale,",
+        "local east = frame.east.sign * position[frame.east.name] * scale",
+        "local east = position[frame.east.name] * scale",
     ),
     (
         "toGame multiplies the scale",
-        "[frame.east.name] = frame.east.sign * position.east / scale,",
-        "[frame.east.name] = frame.east.sign * position.east * scale,",
+        "local east = frame.east.sign * position.east / scale",
+        "local east = frame.east.sign * position.east * scale",
+    ),
+    (
+        "toMap returns an infinite position",
+        'local scaled = scaledProblem(east, north, "map")',
+        "local scaled = nil",
+    ),
+    (
+        "toGame returns an infinite position",
+        'local scaled = scaledProblem(east, north, "game")',
+        "local scaled = nil",
+    ),
+    (
+        "position check reads one coordinate",
+        "if not isFinite(first) or not isFinite(second) then",
+        "if not isFinite(first) then",
     ),
     (
         "one game axis used twice",
@@ -76,8 +106,23 @@ UNITS_MUTANTS = (
     ),
     (
         "distance not euclidean",
-        "return math.sqrt(dEast * dEast + dNorth * dNorth)",
-        "return math.abs(dEast) + math.abs(dNorth)",
+        "local distance = larger * math.sqrt(1 + ratio * ratio)",
+        "local distance = larger + smaller",
+    ),
+    (
+        "distance squares unscaled offsets",
+        "local distance = larger * math.sqrt(1 + ratio * ratio)",
+        "local distance = math.sqrt(larger * larger + smaller * smaller)",
+    ),
+    (
+        "coincident points divide zero by zero",
+        "    if larger == 0 then\n        return 0\n    end\n",
+        "",
+    ),
+    (
+        "distance returns an overflowed value",
+        'return nil, "the distance between the map positions is too large for a double"',
+        "return distance",
     ),
 )
 
