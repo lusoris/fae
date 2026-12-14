@@ -438,8 +438,8 @@ end
 
 --- Measure a vehicle on a route from the edge it is on and the metres it has driven along that edge.
 -- Returns { onRoute = true, travelled = m, remaining = m } when the edge is on the route, { onRoute = false } when
--- the vehicle left it (a route deviation), or nil and the reason (a route `checkRoute` refuses, metres that are
--- not between zero and the edge length).
+-- the vehicle left it (a route deviation), or nil and the reason (a route `checkRoute` refuses, an edge id that is
+-- not in the graph, metres that are not between zero and the edge length).
 function RoadGraph.progress(graph, route, edgeId, metres)
     local valid, problem = RoadGraph.checkRoute(graph, route)
     if not valid then
