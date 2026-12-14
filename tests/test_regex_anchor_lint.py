@@ -232,9 +232,9 @@ TRACKED_SCAN_EXCEPTIONS = (
     ScanException(
         path="tests/test_research_reconcile.py",
         rule=SCAN_RULE,
-        sites=(608,),
+        sites=(659,),
         reason=(
-            "Line 608 lists member names the importer must refuse; R/CONIN$ is a Windows console "
+            "Line 659 lists member names the importer must refuse; R/CONIN$ is a Windows console "
             "device name used as text, never as a regex. Category D, 120 days: the lint change is "
             "queued in the gates backlog as issue 194 while fae builds the game mod."
         ),
