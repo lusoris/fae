@@ -1232,6 +1232,37 @@ class WorkflowPinTest(unittest.TestCase):
             with self.subTest(limit=limit, digits=default):
                 self.assertEqual(key_faults(default, limit), ["w.yml:3: YAML error: numeric key exceeds 64 characters"])
 
+    def test_long_leading_zero_key_core_reading_is_bounded_whatever_the_digit_limit(self) -> None:
+        """PyYAML reads a plain leading-zero key in base 8; with Python's digit limit off (0) or raised, its YAML 1.2
+        core decimal reading still stops at the default digit count: a key of default + 1 characters disagrees with
+        core on line 3 as under the default limit, without int() seeing it, and default zeros or a sign and default
+        digits still agree and reach the 64-character key guard (CodeRabbit 4903005613)."""
+        self.addCleanup(sys.set_int_max_str_digits, sys.get_int_max_str_digits())
+        default = sys.int_info.default_max_str_digits
+
+        def key_faults(key: str, limit: int) -> list[str]:
+            """Return the pin faults of a workflow whose only job key is the plain scalar key, under limit."""
+            sys.set_int_max_str_digits(limit)
+            return pin_faults(f"on: push\njobs:\n  ? {key}\n  : {{}}\n", "w.yml")[0]
+
+        def bounded_int(value: str, base: int) -> int:
+            """Convert as int() does; fail the test when the loader passes a string past the default digit count."""
+            if len(value) > default:
+                raise AssertionError(f"int() converted {len(value)} characters")
+            return int(value, base)
+
+        past = [f"w.yml:3: YAML error: plain YAML scalar of {default + 1} characters disagrees with YAML 1.2 core at "
+                "line 3"]
+        self.assertEqual(key_faults("0" * (default + 1), default), past)
+        unconverted = mock.patch.object(shared_loader(), "int", create=True, side_effect=bounded_int)
+        for limit in (0, 2 * default):  # bound: the limit off and the limit raised
+            for key in ("0" * (default + 1), "0" + "7" * default):  # bound: an agreeing and a disagreeing reading
+                with self.subTest(limit=limit, key=key[:2]), unconverted:
+                    self.assertEqual(key_faults(key, limit), past)
+            for key in ("0" * default, "+" + "7" * default):  # bound: zeros and a signed key at the default count
+                with self.subTest(limit=limit, key=key[:2], digits=default):
+                    self.assertEqual(key_faults(key, limit), ["w.yml:3: YAML error: numeric key exceeds 64 characters"])
+
     def test_recursive_anchor_is_refused(self) -> None:
         """Refuse a self-referencing sequence before counting the pinned action beside it."""
         text = f"loop: &a [*a]\nuses: actions/checkout@{PIN}  # v7.0.1\n"
