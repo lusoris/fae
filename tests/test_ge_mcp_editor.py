@@ -3910,7 +3910,8 @@ class NewScene(Fixture):
             self.folder.mkdir()
             self.assertFalse(editor.folder_in_place(fd, self.root))
         finally:
-            os.close(fd)
+            with contextlib.suppress(OSError):
+                os.close(fd)
         with self.assertRaises(OSError) as raised:
             editor.folder_in_place(fd, self.root)
         self.assertEqual(raised.exception.errno, errno.EBADF)

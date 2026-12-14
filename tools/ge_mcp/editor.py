@@ -375,7 +375,6 @@ def write_new(folder_fd: int, root: Path, name: str, data: bytes) -> None:
         if exc.errno in (errno.EOPNOTSUPP, errno.EISDIR, errno.EINVAL):
             raise EditorError(f"{NO_TMPFILE}: {pinlib.error_kind(exc)}") from None
         raise EditorError(f"cannot create the scene {name}: {pinlib.error_kind(exc)}") from exc
-    linked = False
     try:
         try:
             remaining = memoryview(data)
@@ -393,15 +392,13 @@ def write_new(folder_fd: int, root: Path, name: str, data: bytes) -> None:
             raise EditorError(f"writing the scene {name} failed: write loop ended with bytes remaining")
         _check_scene_folder(folder_fd, root, after_link=False)
         _link_scene_output(folder_fd, fd, name)
-        linked = True
-    finally:
-        if linked:
-            try:
-                os.close(fd)
-            except OSError as exc:
-                raise EditorError(f"{CLOSE_AFTER_LINK}: {pinlib.error_kind(exc)}") from None
-        else:
-            _close_after_error(fd)
+    except BaseException:
+        _close_after_error(fd)
+        raise
+    try:
+        os.close(fd)
+    except OSError as exc:
+        raise EditorError(f"{CLOSE_AFTER_LINK}: {pinlib.error_kind(exc)}") from None
     _check_scene_folder(folder_fd, root, after_link=True)
 
 
@@ -428,24 +425,22 @@ def scene_folder_identity(root: Path) -> tuple[int, int] | None:
     fd = _open_scene_folder_part(root, DIR_OPEN)
     if fd is None:
         return None
-    failed = False
+    identity: tuple[int, int] | None = None
     try:
         for part in SCENE_DIR:
             child = _open_scene_folder_part(part, DIR_OPEN | NOFOLLOW, fd)
             if child is None:
-                return None
+                break
             parent, fd = fd, child
             os.close(parent)
-        info = os.fstat(fd)
-        return (info.st_dev, info.st_ino)
-    except BaseException:
-        failed = True
-        raise
-    finally:
-        if failed:
-            _close_after_error(fd)
         else:
-            os.close(fd)
+            info = os.fstat(fd)
+            identity = (info.st_dev, info.st_ino)
+    except BaseException:
+        _close_after_error(fd)
+        raise
+    os.close(fd)
+    return identity
 
 
 def folder_in_place(folder_fd: int, root: Path) -> bool:
