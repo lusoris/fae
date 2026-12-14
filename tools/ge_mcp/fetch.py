@@ -372,16 +372,20 @@ def clone_fresh(root: Path, checkout: Path, pin: dict, run: Runner) -> None:
             except OSError as exc:
                 raise FetchError(f"cannot publish the finished clone: {pinlib.error_kind(exc)}") from exc
     except BaseException as exc:
+        cleanup_error = None
         try:
             shutil.rmtree(partial)
         except OSError as cleanup:
-            absent = isinstance(cleanup, FileNotFoundError) and cleanup.filename is not None
-            if not (absent and Path(cleanup.filename) == partial):
-                detail = f"cannot remove incomplete clone: {pinlib.error_kind(cleanup)}"
-                if isinstance(exc, FetchError):
-                    raise FetchError(f"{exc.diagnostic}; {detail}") from exc
-                emit_error(emit.Message.REMOVE_CLONE, launch._lexical_mask,
-                           prefix=emit.Message.FETCH_FAILURE, cause=cleanup, stderr=True)
+            cleanup_error = cleanup
+        if (isinstance(cleanup_error, FileNotFoundError) and cleanup_error.filename is not None
+                and Path(cleanup_error.filename) == partial):
+            cleanup_error = None
+        if cleanup_error is not None:
+            if isinstance(exc, FetchError):
+                detail = f"cannot remove incomplete clone: {pinlib.error_kind(cleanup_error)}"
+                raise FetchError(f"{exc.diagnostic}; {detail}") from exc
+            emit_error(emit.Message.REMOVE_CLONE, launch._lexical_mask,
+                       prefix=emit.Message.FETCH_FAILURE, cause=cleanup_error, stderr=True)
         raise
 
 
@@ -509,10 +513,12 @@ def update_existing(checkout: Path, pin: dict, run: Runner) -> None:
         _write_repair_journal(journal, exc.paths)
         rematerialize(checkout, pin["commit"], run, exc.paths, report_restored=True)
         verify(checkout, pin, run)
-        try:
-            journal.unlink()
-        except OSError as cleanup:
-            raise FetchError(f"cannot complete checkout repair: {pinlib.error_kind(cleanup)}") from cleanup
+    else:
+        return
+    try:
+        journal.unlink()
+    except OSError as cleanup:
+        raise FetchError(f"cannot complete checkout repair: {pinlib.error_kind(cleanup)}") from cleanup
 
 
 def _write_repair_journal(path: Path, converted: dict[str, str]) -> None:
@@ -906,26 +912,59 @@ def build_pin(checkout: Path, pin_old: dict, tag: str, commit: str, reviewed: st
 
 
 def _publish(out: Path, data: bytes, *, mode: int = 0o644) -> None:
-    """Write bounded metadata to a sibling temporary file, fsync, set its mode and replace the target."""
+    """Write, fsync, close and chmod a sibling temporary file before replacing out.
+
+    Keep ownership of the descriptor while writing through the stream.
+    Suppress OSError from closing either resource during error handling, and
+    propagate a normal-path close error without retrying that close.
+    On a publishing OSError, attempt to unlink the temporary path if set
+    and raise FetchError from the publishing error, reporting any unlink OSError.
+    A non-OSError interruption between temporary file creation and replacement
+    leaves the temporary file in place.
+    Interrupts between mkstemp returning and the flag update, or between the close and the flag clear,
+    are outside the model.
+    """
     tmp: Path | None = None
+    descriptor_open = False
     try:
-        fd, raw = tempfile.mkstemp(prefix=f".{out.name}.", suffix=".tmp", dir=out.parent)
-        tmp = Path(raw)
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
+        try:
+            fd, raw = tempfile.mkstemp(prefix=f".{out.name}.", suffix=".tmp", dir=out.parent)
+            descriptor_open = True
+            tmp = Path(raw)
+            handle = os.fdopen(fd, "wb", closefd=False)
+            try:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    handle.close()
+                raise
+            handle.close()
+            try:
+                os.close(fd)
+                descriptor_open = False
+            except OSError:
+                descriptor_open = False
+                raise
+        finally:
+            if descriptor_open:
+                with contextlib.suppress(OSError):
+                    os.close(fd)
         os.chmod(tmp, mode)
         os.replace(tmp, out)
     except OSError as exc:
+        cleanup_exc = None
         if tmp is not None:
             try:
                 tmp.unlink(missing_ok=True)
-            except OSError as cleanup_exc:
-                raise FetchError(
-                    f"writing ge-mcp metadata failed: {pinlib.error_kind(exc)}; "
-                    f"removing temporary metadata failed: {pinlib.error_kind(cleanup_exc)}"
-                ) from exc
+            except OSError as cleanup:
+                cleanup_exc = cleanup
+        if cleanup_exc is not None:
+            raise FetchError(
+                f"writing ge-mcp metadata failed: {pinlib.error_kind(exc)}; "
+                f"removing temporary metadata failed: {pinlib.error_kind(cleanup_exc)}"
+            ) from exc
         raise FetchError(f"writing ge-mcp metadata failed: {pinlib.error_kind(exc)}") from exc
 
 
