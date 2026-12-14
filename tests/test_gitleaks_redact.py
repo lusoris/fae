@@ -38,15 +38,22 @@ Model
    invalid syntax cannot bypass the scan), walking at most `MAX_AST_NODES` nodes iteratively. Every `ast.List` or
    `ast.Tuple` literal (`MAX_LIST_ELEMENTS` cap) with at least two syntactic elements whose second element
    (`elts[1]`) is a `str` constant in `{"git", "dir", "detect", "protect", "stdin"}` must hold a `str` constant
-   element equal to `"--redact"`. Starred elements (`*extra`) count as unknown, so a literal that spreads another
+   element equal to `"--redact"`, unless its first element is a `str` constant that does not name the binary: a
+   first text item counts only as `gitleaks` or `gitleaks.exe`, bare or as the last part of a path, so a pair such
+   as `("vcs", "git")` is no finding. A first element that is not a `str` constant, such as a variable holding the
+   binary path, is still checked. Starred elements (`*extra`) count as unknown, so a literal that spreads another
    sequence must still include `"--redact"` itself. `"--redact=<value>"` elements do not count.
 
 Outside the model
 -----------------
 - `argv` sequences built at run time from non-literal parts (`append`, `extend`, `+` concatenation, comprehensions,
-  helper return values, or a starred prefix `[*head, ...]` that moves the subcommand out of `elts[1]`).
+  helper return values, or a starred prefix `[*head, ...]` that moves the subcommand out of `elts[1]`), a global
+  flag placed before the subcommand in an `argv` literal, and the position of `"--redact"` in the literal: it
+  counts even after the option terminator `"--"`, where gitleaks reads it as a positional argument.
 - Commands assembled at run time by string concatenation, formatting, or interpolation across expressions, or split
   across adjacent Python string literals without a physical backslash-newline continuation on an unredacted line.
+- A single `&`, which does not split segments, so a `--redact` in the command after it covers the scan before it.
+- YAML structure: a folded `run: >` scalar is read line by line, not as the one command the workflow runs.
 - Global flags placed before the subcommand in text commands, scan invocations with zero flags after the subcommand,
   full shell quoting or expansion parsing (comments and string literals in eligible files are scanned lexically by
   the same text rule, command separators inside quoted flag arguments still split segments, and `--redact` inside a
