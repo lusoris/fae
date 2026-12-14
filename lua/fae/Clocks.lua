@@ -131,16 +131,18 @@ function Clocks.leaseExpired(deadline, now)
 end
 
 --- Return the game seconds of run `due` after `lastRun`, never past `now`: rounding can put the product a hair after
--- `now`, and a stamp after `now` would make the repeat call refuse time running back.
+-- `now`, and a stamp after `now` would make the repeat call refuse time running back. `due + 0.0` keeps the product a
+-- float: on Lua 5.4 an integer `due` times an integer `period` would wrap past 2^63.
 local function dueSeconds(lastRun, now, period, due)
-    return math.min(lastRun.seconds + due * period, now.seconds)
+    return math.min(lastRun.seconds + (due + 0.0) * period, now.seconds)
 end
 
 --- Count the runs of a recurring effect due at `now` since its last run, both game stamps of one segment.
 -- `period` is the game seconds between runs, finite and above zero. Returns the number of whole periods due and the
 -- stamp of the last due run, at most `now` (store it as the new last run, so a repeat call finds nothing due), or
 -- nil and the reason: stamps not on the game clock, from two segments (reconcile from observed state after a
--- reload), `now` before the last run, or more than MAX_DUE_RUNS runs due (a period too short for the span).
+-- reload), `now` before the last run, more than MAX_DUE_RUNS runs due (a period too short for the span), or a
+-- period shorter than the spacing of doubles near `now` (no stored stamp would leave the repeat call nothing due).
 function Clocks.dueRuns(lastRun, now, period)
     if not isFinite(period) or period <= 0 then
         return nil, "period must be a finite number of seconds above zero"
@@ -163,6 +165,11 @@ function Clocks.dueRuns(lastRun, now, period)
     if due > Clocks.MAX_DUE_RUNS then
         return nil, "more than " .. Clocks.MAX_DUE_RUNS .. " runs of period " .. period .. " are due between game " ..
             "seconds " .. lastRun.seconds .. " and " .. now.seconds .. "; a double cannot count them exactly"
+    end
+    if (now.seconds - seconds) / period >= 1 then
+        -- near 7e19 adjacent doubles lie 16384 s apart: a shorter period cannot be stored within one period of `now`
+        return nil, "period " .. period .. " is shorter than the spacing of game seconds near " .. now.seconds ..
+            ", so the last due run cannot be stored within one period"
     end
     return due, { domain = Clocks.GAME, segment = lastRun.segment, seconds = seconds }
 end
