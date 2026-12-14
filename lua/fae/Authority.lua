@@ -17,11 +17,15 @@
 --             deadline not yet reached, so a stale, replayed or conflicting
 --             command is refused (VS08)
 --   actuate   checks the last accepted command again right before it acts,
---             because "validation at acceptance is insufficient"
+--             same sequence, operation and deadline, because "validation at
+--             acceptance is insufficient"; another deadline needs a higher
+--             sequence through accept
 --
 -- Deadlines are monotonic stamps of FaeClocks, so a game pause or time
 -- acceleration cannot end a lease early or keep it alive, and a lease from an
--- earlier monotonic segment counts as ended. A lease expiry or a revoke ends
+-- earlier monotonic segment counts as ended. The registry keeps copies of the
+-- lease and command deadlines, so a caller changing its stamp table afterwards
+-- moves neither. A lease expiry or a revoke ends
 -- write authority only: it does not release physical occupancy or cancel other
 -- actors, which the caller reconciles from observation.
 --
@@ -76,6 +80,17 @@ local function monotonicProblem(stamp, what)
     return problem
 end
 
+--- Return a copy of a validated monotonic stamp: a lease or accepted deadline must not follow later changes to the
+-- caller's table.
+local function copyStamp(stamp)
+    return { domain = stamp.domain, segment = stamp.segment, seconds = stamp.seconds }
+end
+
+--- Report whether two monotonic stamps name the same instant of the same segment; false when `kept` is nil.
+local function sameStamp(stamp, kept)
+    return kept ~= nil and stamp.segment == kept.segment and stamp.seconds == kept.seconds
+end
+
 --- Check that a value is a registry made by Authority.new; nil when it is, else the reason.
 local function registryProblem(registry)
     if type(registry) ~= "table" or registry[REGISTRY] ~= true then
@@ -114,10 +129,10 @@ local function activeHolder(state, now)
 end
 
 --- Give `chain` to `holder` until `deadline` and raise its epoch; `deadline` and `now` are monotonic stamps of one
--- segment, the deadline after `now`. Returns the token `{ chain, holder, epoch }`, or nil and the reason: a registry
--- not made by `new`, a chain or holder that is not a non-empty string, `now` or `deadline` not a monotonic stamp,
--- stamps from two segments, a deadline not after `now`, a holder whose lease still runs (revoke it first), or epochs
--- used up.
+-- segment, the deadline after `now`; the registry keeps a copy of `deadline`. Returns the token
+-- `{ chain, holder, epoch }`, or nil and the reason: a registry not made by `new`, a chain or holder that is not a
+-- non-empty string, `now` or `deadline` not a monotonic stamp, stamps from two segments, a deadline not after `now`,
+-- a holder whose lease still runs (revoke it first), or epochs used up.
 function Authority.grant(registry, chain, holder, deadline, now)
     local state, problem = lookup(registry, chain)
     if state ~= nil and not isText(holder) then
@@ -142,7 +157,7 @@ function Authority.grant(registry, chain, holder, deadline, now)
     if epoch == nil then
         return nil, used
     end
-    registry.chains[chain] = { epoch = epoch, holder = holder, deadline = deadline, sequence = 0 }
+    registry.chains[chain] = { epoch = epoch, holder = holder, deadline = copyStamp(deadline), sequence = 0 }
     return { chain = chain, holder = holder, epoch = epoch }
 end
 
@@ -220,9 +235,10 @@ local function fence(registry, command, now)
 end
 
 --- Take one command for its chain at the monotonic stamp `now` (VS08). The command names `chain`, `holder`, `epoch`,
--- `sequence`, `operation` and a monotonic `deadline`. Returns true, or nil and the reason: a malformed command, a
--- stale epoch, a holder other than the chain's, an ended lease, a reached deadline, a sequence at or below the last
--- accepted one, or the last accepted sequence with another operation (a conflicting payload).
+-- `sequence`, `operation` and a monotonic `deadline`, of which the registry keeps a copy for `actuate`. Returns true,
+-- or nil and the reason: a malformed command, a stale epoch, a holder other than the chain's, an ended lease, a
+-- reached deadline, a sequence at or below the last accepted one, or the last accepted sequence with another
+-- operation (a conflicting payload).
 function Authority.accept(registry, command, now)
     local state, problem = fence(registry, command, now)
     if state == nil then
@@ -238,11 +254,13 @@ function Authority.accept(registry, command, now)
     end
     state.sequence = command.sequence
     state.operation = command.operation
+    state.accepted = copyStamp(command.deadline)
     return true
 end
 
 --- Check a command again right before it acts at `now`: everything `accept` checks still holds and the command is
--- the chain's last accepted one. Returns true, or nil and the reason.
+-- the chain's last accepted one, with its sequence, operation and deadline. Another deadline is refused: a
+-- replacement command takes a higher sequence through `accept`. Returns true, or nil and the reason.
 function Authority.actuate(registry, command, now)
     local state, problem = fence(registry, command, now)
     if state == nil then
@@ -250,6 +268,10 @@ function Authority.actuate(registry, command, now)
     end
     if command.sequence ~= state.sequence or command.operation ~= state.operation then
         return nil, "only the last accepted command of chain " .. command.chain .. " may act"
+    end
+    if not sameStamp(command.deadline, state.accepted) then
+        return nil, "command " .. command.operation .. " carries a deadline other than the accepted one; a new " ..
+            "deadline needs a higher sequence through accept"
     end
     return true
 end

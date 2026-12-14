@@ -116,6 +116,26 @@ AUTHORITY_MUTANTS = (
         'if type(stamp) ~= "table" or stamp.domain ~= Clocks.MONOTONIC then',
         'if type(stamp) ~= "table" then',
     ),
+    (
+        "grant keeps the caller's deadline table",
+        "deadline = copyStamp(deadline), sequence = 0 }",
+        "deadline = deadline, sequence = 0 }",
+    ),
+    (
+        "accept keeps the caller's deadline table",
+        "    state.accepted = copyStamp(command.deadline)\n",
+        "    state.accepted = command.deadline\n",
+    ),
+    (
+        "actuate ignores the accepted deadline",
+        "    if not sameStamp(command.deadline, state.accepted) then\n",
+        "    if false then\n",
+    ),
+    (
+        "deadline compare ignores the seconds",
+        "kept ~= nil and stamp.segment == kept.segment and stamp.seconds == kept.seconds",
+        "kept ~= nil and stamp.segment == kept.segment",
+    ),
 )
 
 

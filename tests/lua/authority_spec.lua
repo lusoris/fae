@@ -215,6 +215,32 @@ case("actuate checks again: an ended lease or a revoke after accept stops the co
     expectRefused("stale epoch 1", Authority.actuate(registry, command(token, 1), mono(50)))
 end)
 
+case("a caller changing its deadline table after grant does not move the lease", function()
+    local registry = Authority.new()
+    local deadline = mono(10)
+    local token = assert(Authority.grant(registry, CHAIN, "fae", deadline, mono(0)))
+    deadline.seconds = 100
+    expectEqual(Authority.holder(registry, CHAIN, mono(9.5)), "fae", "held before the granted deadline")
+    expectEqual(Authority.holder(registry, CHAIN, mono(11)), false, "lease ended at the granted deadline")
+    expectRefused("has no holder whose lease still runs", Authority.accept(registry, command(token, 1), mono(11)))
+end)
+
+case("actuate needs the accepted deadline; another one takes a higher sequence through accept", function()
+    local registry, token = held("fae", 1000)
+    local first = command(token, 1, "drive", mono(10))
+    expectEqual(Authority.accept(registry, first, mono(1)), true, "accepted until 10")
+    expectRefused("carries a deadline other than the accepted one",
+        Authority.actuate(registry, command(token, 1, "drive", mono(100)), mono(5)))
+    expectRefused("carries a deadline other than the accepted one",
+        Authority.actuate(registry, command(token, 1, "drive", mono(9)), mono(5)))
+    expectRefused("command drive is past its deadline", Authority.actuate(registry, first, mono(11)))
+    first.deadline.seconds = 100
+    expectRefused("carries a deadline other than the accepted one", Authority.actuate(registry, first, mono(11)))
+    expectEqual(Authority.actuate(registry, command(token, 1, "drive", mono(10)), mono(9.9)), true, "same deadline")
+    expectEqual(Authority.accept(registry, command(token, 2, "drive", mono(100)), mono(11)), true, "replacement")
+    expectEqual(Authority.actuate(registry, command(token, 2, "drive", mono(100)), mono(11)), true, "replacement acts")
+end)
+
 case("toRecords saves only epochs, sorted by chain", function()
     local registry = Authority.new()
     assert(Authority.grant(registry, "tractor-9", "fae", mono(50), mono(0)))
