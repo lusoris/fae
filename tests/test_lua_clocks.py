@@ -59,13 +59,18 @@ CLOCKS_MUTANTS = (
     ),
     (
         "due runs miss the boundary the quotient rounds below",
-        "    if (now.seconds - seconds) / period >= 1 then\n",
-        "    if false then\n",
+        "    if (now.seconds - seconds) / period >= 1 then\n        -- the quotient rounded down",
+        "    if false then\n        -- the quotient rounded down",
     ),
     (
         "due run stamp after now",
-        "return math.min(lastRun.seconds + due * period, now.seconds)",
-        "return lastRun.seconds + due * period",
+        "return math.min(lastRun.seconds + (due + 0.0) * period, now.seconds)",
+        "return lastRun.seconds + (due + 0.0) * period",
+    ),
+    (
+        "repeat call counts again past the stamp spacing",
+        "    if (now.seconds - seconds) / period >= 1 then\n        -- near 7e19",
+        "    if false then\n        -- near 7e19",
     ),
     (
         "due runs past the bound counted",

@@ -147,6 +147,18 @@ case("more due runs than a double counts exactly are refused; the bound itself i
     expectRefused("a double cannot count them exactly", Clocks.dueRuns(game(0), game(1e308), 1e-308))
 end)
 
+case("a period shorter than the spacing of game seconds near now is refused, not counted again", function()
+    -- near 7e19 adjacent doubles lie 16384 s apart; one correction leaves the stamp one spacing short of now
+    expectRefused("is shorter than the spacing of game seconds near",
+        Clocks.dueRuns(game(2.910302906216781e19), game(6.944056024904466e19), 5000))
+end)
+
+case("whole-number stamps and periods do not wrap the due product on Lua 5.4", function()
+    local due, last = Clocks.dueRuns(game(0), game(1.8e19), 2000)
+    expectEqual(due, 9e15, "due")
+    expectEqual(last.seconds, 1.8e19, "last due run at now")
+end)
+
 case("no function raises on bad input", function()
     for _, call in ipairs({
         function() return Clocks.stamp({}, {}, {}) end,
