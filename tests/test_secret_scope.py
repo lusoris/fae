@@ -55,6 +55,7 @@ inode). Reads by child processes are not observed; gitleaks gets the temporary c
 """
 
 import ast
+import contextlib
 import datetime
 import errno
 import json
@@ -131,7 +132,8 @@ def read_scan_file(path: pathlib.Path, limit: int) -> str:
             raise ValueError(regular)
         handle = os.fdopen(descriptor, "rb")
     except BaseException:
-        os.close(descriptor)
+        with contextlib.suppress(OSError):
+            os.close(descriptor)
         raise
     with handle:
         data = handle.read(limit + 1)
