@@ -114,8 +114,10 @@ local function activeHolder(state, now)
 end
 
 --- Give `chain` to `holder` until `deadline` and raise its epoch; `deadline` and `now` are monotonic stamps of one
--- segment, the deadline after `now`. Returns the token `{ chain, holder, epoch }`, or nil and the reason: a holder
--- whose lease still runs (revoke it first), or epochs used up.
+-- segment, the deadline after `now`. Returns the token `{ chain, holder, epoch }`, or nil and the reason: a registry
+-- not made by `new`, a chain or holder that is not a non-empty string, `now` or `deadline` not a monotonic stamp,
+-- stamps from two segments, a deadline not after `now`, a holder whose lease still runs (revoke it first), or epochs
+-- used up.
 function Authority.grant(registry, chain, holder, deadline, now)
     local state, problem = lookup(registry, chain)
     if state ~= nil and not isText(holder) then
