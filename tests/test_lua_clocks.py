@@ -44,8 +44,8 @@ CLOCKS_MUTANTS = (
     ),
     (
         "due runs keep the old last run",
-        "seconds = lastRun.seconds + due * period }",
-        "seconds = lastRun.seconds }",
+        "segment = lastRun.segment, seconds = seconds }",
+        "segment = lastRun.segment, seconds = lastRun.seconds }",
     ),
     (
         "due runs round up",
@@ -56,6 +56,26 @@ CLOCKS_MUTANTS = (
         "due runs on another clock",
         "    if lastRun.domain ~= Clocks.GAME then\n",
         "    if false then\n",
+    ),
+    (
+        "due runs miss the boundary the quotient rounds below",
+        "    if (now.seconds - seconds) / period >= 1 then\n",
+        "    if false then\n",
+    ),
+    (
+        "due run stamp after now",
+        "return math.min(lastRun.seconds + due * period, now.seconds)",
+        "return lastRun.seconds + due * period",
+    ),
+    (
+        "due runs past the bound counted",
+        "    if due > Clocks.MAX_DUE_RUNS then\n",
+        "    if false then\n",
+    ),
+    (
+        "due runs bound off by one",
+        "if due > Clocks.MAX_DUE_RUNS then",
+        "if due >= Clocks.MAX_DUE_RUNS then",
     ),
     ("zero period accepted", "period <= 0", "period < 0"),
     ("negative seconds accepted", "stamp.seconds < 0", "stamp.seconds < -1"),

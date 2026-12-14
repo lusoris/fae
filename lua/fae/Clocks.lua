@@ -46,6 +46,8 @@ Clocks.OBSERVATION = "observation"
 local DOMAINS = { game = true, monotonic = true, observation = true }
 --- Largest segment number: above 2^53 - 1 a double cannot represent segment + 1.
 Clocks.MAX_SEGMENT = 9007199254740991
+--- Most runs one `dueRuns` call counts: above 2^53 - 1 a double cannot count them exactly.
+Clocks.MAX_DUE_RUNS = 9007199254740991
 
 --- Report whether a value is a finite number.
 local function isFinite(value)
@@ -128,11 +130,17 @@ function Clocks.leaseExpired(deadline, now)
     return now.seconds >= deadline.seconds
 end
 
+--- Return the game seconds of run `due` after `lastRun`, never past `now`: rounding can put the product a hair after
+-- `now`, and a stamp after `now` would make the repeat call refuse time running back.
+local function dueSeconds(lastRun, now, period, due)
+    return math.min(lastRun.seconds + due * period, now.seconds)
+end
+
 --- Count the runs of a recurring effect due at `now` since its last run, both game stamps of one segment.
 -- `period` is the game seconds between runs, finite and above zero. Returns the number of whole periods due and the
--- stamp of the last due run (store it as the new last run, so a repeat call finds nothing due), or nil and the
--- reason: stamps not on the game clock, from two segments (reconcile from observed state after a reload), or
--- `now` before the last run.
+-- stamp of the last due run, at most `now` (store it as the new last run, so a repeat call finds nothing due), or
+-- nil and the reason: stamps not on the game clock, from two segments (reconcile from observed state after a
+-- reload), `now` before the last run, or more than MAX_DUE_RUNS runs due (a period too short for the span).
 function Clocks.dueRuns(lastRun, now, period)
     if not isFinite(period) or period <= 0 then
         return nil, "period must be a finite number of seconds above zero"
@@ -145,7 +153,18 @@ function Clocks.dueRuns(lastRun, now, period)
         return nil, "recurring effects count on the game clock, not " .. lastRun.domain
     end
     local due = math.floor((now.seconds - lastRun.seconds) / period)
-    return due, { domain = Clocks.GAME, segment = lastRun.segment, seconds = lastRun.seconds + due * period }
+    local seconds = dueSeconds(lastRun, now, period, due)
+    if (now.seconds - seconds) / period >= 1 then
+        -- the quotient rounded down below a boundary that `now` reached, as 0.3 / 0.1 does: count that run too,
+        -- so the repeat call, which measures from the returned stamp, finds nothing due
+        due = due + 1
+        seconds = dueSeconds(lastRun, now, period, due)
+    end
+    if due > Clocks.MAX_DUE_RUNS then
+        return nil, "more than " .. Clocks.MAX_DUE_RUNS .. " runs of period " .. period .. " are due between game " ..
+            "seconds " .. lastRun.seconds .. " and " .. now.seconds .. "; a double cannot count them exactly"
+    end
+    return due, { domain = Clocks.GAME, segment = lastRun.segment, seconds = seconds }
 end
 
 FaeClocks = Clocks

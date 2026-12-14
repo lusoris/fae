@@ -79,7 +79,8 @@ function Units.dimension(name)
 end
 
 --- Convert a finite number from one unit to another unit of the same dimension.
--- Returns the converted value, or nil and the reason: a non-finite value, an unknown unit, or units of two dimensions.
+-- Returns the converted value, or nil and the reason: a non-finite value, an unknown unit, units of two dimensions,
+-- or a result too large for a double.
 function Units.convert(value, from, to)
     if not isFinite(value) then
         return nil, "value must be a finite number"
@@ -96,7 +97,20 @@ function Units.convert(value, from, to)
         return nil, "cannot convert " .. from .. " (" .. source.dimension .. ") to " .. to .. " (" ..
             target.dimension .. ")"
     end
-    return value * source.num * target.den / (source.den * target.num)
+    if from == to then
+        -- the ratio would be num / num: skip it, so the largest values come back unchanged
+        return value
+    end
+    local num, den = source.num * target.den, source.den * target.num
+    -- multiply first, so 36 km/h is exactly 10 m/s; divide first only when the product overflows
+    local converted = value * num / den
+    if not isFinite(converted) then
+        converted = value / den * num
+    end
+    if not isFinite(converted) then
+        return nil, tostring(value) .. " " .. from .. " is too large to express in " .. to
+    end
+    return converted
 end
 
 --- Build a game frame from probe facts: { east = axis, north = axis, metresPerUnit = number, source = text }.
@@ -130,8 +144,17 @@ local function frameProblem(frame)
     return nil
 end
 
+--- Report why a converted position cannot be returned: nil when both coordinates are finite, else the reason.
+local function scaledProblem(first, second, what)
+    if not isFinite(first) or not isFinite(second) then
+        return what .. " position is too large for a double at this frame's metres per unit"
+    end
+    return nil
+end
+
 --- Convert a game position { x = number, z = number } to a map position { east = m, north = m }.
--- Returns the map position, or nil and the reason (no frame, or a missing or non-finite coordinate).
+-- Returns the map position, or nil and the reason (no frame, a missing or non-finite coordinate, or a map position
+-- too large for a double).
 function Units.toMap(frame, position)
     local problem = frameProblem(frame)
     if problem ~= nil then
@@ -141,10 +164,13 @@ function Units.toMap(frame, position)
         return nil, "game position must have finite x and z"
     end
     local scale = frame.metresPerUnit
-    return {
-        east = frame.east.sign * position[frame.east.name] * scale,
-        north = frame.north.sign * position[frame.north.name] * scale,
-    }
+    local east = frame.east.sign * position[frame.east.name] * scale
+    local north = frame.north.sign * position[frame.north.name] * scale
+    local scaled = scaledProblem(east, north, "map")
+    if scaled ~= nil then
+        return nil, scaled
+    end
+    return { east = east, north = north }
 end
 
 --- Check that a value is a map position with finite east and north; nil when it is, else the reason.
@@ -156,27 +182,42 @@ local function mapProblem(position)
 end
 
 --- Convert a map position { east = m, north = m } back to a game position { x = number, z = number }.
--- Returns the game position, or nil and the reason (no frame, or a missing or non-finite coordinate).
+-- Returns the game position, or nil and the reason (no frame, a missing or non-finite coordinate, or a game
+-- position too large for a double).
 function Units.toGame(frame, position)
     local problem = frameProblem(frame) or mapProblem(position)
     if problem ~= nil then
         return nil, problem
     end
     local scale = frame.metresPerUnit
-    return {
-        [frame.east.name] = frame.east.sign * position.east / scale,
-        [frame.north.name] = frame.north.sign * position.north / scale,
-    }
+    local east = frame.east.sign * position.east / scale
+    local north = frame.north.sign * position.north / scale
+    local scaled = scaledProblem(east, north, "game")
+    if scaled ~= nil then
+        return nil, scaled
+    end
+    return { [frame.east.name] = east, [frame.north.name] = north }
 end
 
---- Return the horizontal distance in metres between two map positions, or nil and the reason.
+--- Return the horizontal distance in metres between two map positions, or nil and the reason: a missing or
+-- non-finite coordinate, or a distance too large for a double. The larger offset is factored out before squaring,
+-- so offsets near 1e200 do not overflow and offsets near 1e-200 do not vanish.
 function Units.distance(a, b)
     local problem = mapProblem(a) or mapProblem(b)
     if problem ~= nil then
         return nil, problem
     end
-    local dEast, dNorth = b.east - a.east, b.north - a.north
-    return math.sqrt(dEast * dEast + dNorth * dNorth)
+    local dEast, dNorth = math.abs(b.east - a.east), math.abs(b.north - a.north)
+    local larger, smaller = math.max(dEast, dNorth), math.min(dEast, dNorth)
+    if larger == 0 then
+        return 0
+    end
+    local ratio = smaller / larger
+    local distance = larger * math.sqrt(1 + ratio * ratio)
+    if not isFinite(distance) then
+        return nil, "the distance between the map positions is too large for a double"
+    end
+    return distance
 end
 
 FaeUnits = Units
