@@ -77,6 +77,7 @@ class Message(Enum):
     PROBE_FAILURE = "ge-mcp probe: "
     FETCH_FAILURE = "ge-mcp fetch: "
     FETCH_FILESYSTEM = "filesystem operation failed: {kind}"
+    EDITOR_SCENE = "editor.py scene: "
     EDITOR_INSTALL = "editor.py install: "
     EDITOR_START = "editor.py start: "
     EDITOR_STOP = "editor.py stop: "
