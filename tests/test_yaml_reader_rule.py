@@ -132,10 +132,6 @@ REGISTRY: tuple[Exempt, ...] = (
         "tests/test_trivy_scope.py",
         "hand text reader of the trivy workflow; move it to tests/unique_yaml.py (issue 45)",
     ),
-    _exempt_d(
-        "tests/test_workflow_pins.py",
-        "hand pin reader; pull request 43 replaces it with a node walk through tests/unique_yaml.py",
-    ),
     _exempt_d("tools/checkout_scope/tree.py", "names lefthook.yml only to match a changed path; parses no YAML"),
     _exempt_d(
         "tools/trivy_scan/scan.py",
