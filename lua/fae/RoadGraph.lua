@@ -1,14 +1,15 @@
 -- SPDX-FileCopyrightText: 2026 Lusoris
 -- SPDX-License-Identifier: EUPL-1.2
 
---- Road graph, route planning and route checks for the fae mod (work package P06, issues 155 and 157).
+--- Road graph, route planning, route checks and replanning for the fae mod (work package P06, issues 155 and 157).
 --
 -- A graph belongs to one map, named when it is made. Nodes are map positions
 -- `{ east = <m>, north = <m> }` (lua/fae/Units.lua). Edges are directed road
 -- links with a length, a usable width and a height clearance, all in metres.
--- An edge is never shorter than the straight line between its nodes: a shorter
--- one is a measurement error, and it would make the straight line an
--- overestimate, so the planner could miss the shortest route.
+-- An edge is never more than `LENGTH_SLACK` (1e-6 m, rounding in the input)
+-- shorter than the straight line between its nodes: a shorter one is a
+-- measurement error, and it would make the straight line an overestimate, so
+-- the planner could miss the shortest route.
 --
 -- `route` finds the shortest route for a vehicle of a given width and height
 -- with A* over a binary heap (handoff/evidence/recovered-early/
@@ -18,7 +19,7 @@
 -- returns is valid for that vehicle (issue 155). Equal costs are broken by the
 -- order edges were added, so the same graph and request give the same route.
 --
--- Every change to an edge (`changeEdge`, `closeEdge`) gives that edge a new
+-- Every change to an edge (`changeEdge`, `closeEdge`, `reopenEdge`) gives that edge a new
 -- revision from the graph's counter. A route records the revision of each edge
 -- it uses, and `checkRoute` refuses a route one of whose edges changed, closed
 -- or no longer fits the vehicle, naming the edge (VS09, issue 157). A change to
@@ -131,7 +132,8 @@ end
 
 --- Add a directed edge { id, from, to, length, width, height } between two nodes of the graph.
 -- Refused: a bad or repeated id, an unknown node, an edge from a node to itself, a length, width or height that is
--- not a finite number above zero, a length below the straight line between the nodes, and the cap.
+-- not a finite number above zero, a length more than LENGTH_SLACK below the straight line between the nodes, and
+-- the cap.
 -- Returns the edge's revision, or nil and the reason; a refusal changes nothing.
 function RoadGraph.addEdge(graph, spec)
     local problem = graphProblem(graph)
