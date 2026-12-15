@@ -36,6 +36,10 @@ LIFECYCLE_MUTANTS = (
     ("loaded epoch above the bound accepted", "    if record.claimEpoch > JobLifecycle.MAX_EPOCH then\n",
      "    if false then\n"),
     ("unknown release reason loads", "not RELEASE_REASONS[record.releaseReason]", "false"),
+    ("table with a metatable read", "    if getmetatable(spec) ~= nil then\n", "    if false then\n"),
+    ("state shown through its metamethod", "describe(record.state)", "tostring(record.state)"),
+    ("claimant shown through its metamethod", '", not " .. describe(claimant)', '", not " .. tostring(claimant)'),
+    ("epoch shown through its metamethod", '"claim epoch " .. describe(epoch)', '"claim epoch " .. tostring(epoch)'),
 )
 
 
