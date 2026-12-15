@@ -32,8 +32,11 @@ def run_spec(runtime: str, spec: pathlib.Path, modules: list[pathlib.Path]) -> s
 
 
 def spec_cases(spec: pathlib.Path) -> set[str]:
-    """Return the names of the cases ``spec`` defines with ``case("name", function()``."""
-    return set(re.findall(r'(?m)^case\("([^"\n]+)", function\(\)', spec.read_text(encoding="utf-8")))
+    """Return the names of the cases ``spec`` defines with ``case("name", function()``.
+
+    The ``function()`` may start the next line: a long case name wraps there to keep the line length.
+    """
+    return set(re.findall(r'(?m)^case\("([^"\n]+)",\s*function\(\)', spec.read_text(encoding="utf-8")))
 
 
 def installed_runtimes() -> list[str]:

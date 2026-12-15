@@ -119,6 +119,23 @@ LIFECYCLE_CASES = {
         "hand off refuses an empty, missing or non-text next claimant, and the current holder",
     "hand off resets an active job":
         "hand off keeps an active job active, with its identity, route, cargo and quantity",
+    "custody may pass the quantity": "loaded plus delivered may reach the quantity exactly but not pass it",
+    "custody may not reach the quantity": "loaded plus delivered may reach the quantity exactly but not pass it",
+    "negative custody accepted": "recordCustody refuses observations it cannot hold and changes nothing",
+    "loaded cargo without carrier": "recordCustody refuses observations it cannot hold and changes nothing",
+    "carrier without loaded cargo": "recordCustody refuses observations it cannot hold and changes nothing",
+    "custody epoch above the claim": "fromRecord refuses custody that recordCustody cannot produce",
+    "cargo away from the source unrecorded": "fromRecord refuses custody that recordCustody cannot produce",
+    "custody written by a stale holder":
+        "fresh handback after a takeover returns the job with its custody and the next claim starts from it (153)",
+    "custody written on an open job": "recordCustody refuses an open and a finished job",
+    "delivery taken back": "a delivery is never taken back; the same amount again is accepted",
+    "custody stamp not raised": "the holder records custody and sees it as current",
+    "custody current under any claim": "a handoff keeps the custody but the next holder does not see it as current",
+    "cargo at the source miscounted": "loaded plus delivered may reach the quantity exactly but not pass it",
+    "custody stamp not saved": "custody survives toRecord and fromRecord and the holder carries on",
+    "in-memory custody unchecked": "a job whose custody was broken in memory is refused by every call",
+    "custody observation not checked": "recordCustody refuses observations it cannot hold and changes nothing",
 }
 
 

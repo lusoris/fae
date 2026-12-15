@@ -102,6 +102,10 @@ BOARD_CASES = {
         "no function raises on a table with a metatable or a value whose metamethods raise",
     "board hand off runs hand back":
         "hand off runs through the board: the next claimant holds the job with a new epoch",
+    "board custody record runs the custody read":
+        "custody runs through the board: the holder records it and a cancel keeps it on the board",
+    "board custody read runs the record":
+        "custody runs through the board: the holder records it and a cancel keeps it on the board",
 }
 
 
