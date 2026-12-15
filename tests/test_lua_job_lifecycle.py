@@ -42,6 +42,33 @@ LIFECYCLE_MUTANTS = (
     ("epoch shown through its metamethod", '"claim epoch " .. describe(epoch)', '"claim epoch " .. tostring(epoch)'),
 )
 
+# The spec case each mutant must fail, by mutant name.
+LIFECYCLE_CASES = {
+    "stale epoch accepted": "fresh handback: the old holder's epoch is stale after a new claim, so nothing resumes",
+    "second claim allowed": "claim race: a second claimant is denied and the first keeps the job",
+    "claim keeps the epoch": "claim binds one claimant and returns epoch one",
+    "cancel keeps the claimant": "cancel returns a claimed job to the board and records why",
+    "finish from claimed": "finish needs an active job",
+    "zero quantity accepted": "new refuses zero, negative, NaN, infinite and text quantities",
+    "open record with claimant loads": "fromRecord refuses records that break the lifecycle",
+    "held record without claimant loads": "fromRecord refuses records that break the lifecycle",
+    "open record released without a claim loads": "fromRecord refuses records that break the lifecycle",
+    "shallow job check": "a table with a job's id, state and epoch but not its other fields is refused, not moved",
+    "non-job argument indexed": "no function raises when handed nil instead of a job",
+    "non-job argument indexed by a holder transition": "no function raises when handed nil instead of a job",
+    "non-job argument copied by toRecord": "no function raises when handed nil instead of a job",
+    "exhausted epoch reissued": "a claim at MAX_EPOCH is refused and changes nothing",
+    "loaded epoch above the bound accepted": "fromRecord refuses records that break the lifecycle",
+    "unknown release reason loads": "fromRecord refuses records that break the lifecycle",
+    "table with a metatable read": "a table with a metatable or a value that raises when shown is refused, not raised",
+    "state shown through its metamethod":
+        "a table with a metatable or a value that raises when shown is refused, not raised",
+    "claimant shown through its metamethod":
+        "a table with a metatable or a value that raises when shown is refused, not raised",
+    "epoch shown through its metamethod":
+        "a table with a metatable or a value that raises when shown is refused, not raised",
+}
+
 
 class JobLifecycleSpecTest(lua_spec.LuaSpecCase):
     """The lifecycle spec passes on the module and fails on every planted defect."""
@@ -50,6 +77,7 @@ class JobLifecycleSpecTest(lua_spec.LuaSpecCase):
     MODULES = (MODULE,)
     MUTATED = MODULE
     MUTANTS = LIFECYCLE_MUTANTS
+    MUTANT_CASES = LIFECYCLE_CASES
 
 
 if __name__ == "__main__":

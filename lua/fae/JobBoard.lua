@@ -241,7 +241,9 @@ function JobBoard.removeFinished(board)
 end
 
 --- Return the board's two saved fields: an array of JobLifecycle.toRecord copies in board order, and a new array of
--- the retired ids in the order they were retired. Returns both, or nil and the reason.
+-- the retired ids in the order they were retired. Returns both, or nil and the reason. A job changed by hand so
+-- that JobLifecycle.toRecord refuses it is refused with its place on the board and that reason, so a save never
+-- has a hole.
 function JobBoard.toRecords(board)
     local problem = boardProblem(board)
     if problem ~= nil then
@@ -249,7 +251,11 @@ function JobBoard.toRecords(board)
     end
     local records = {}
     for index, job in ipairs(board.order) do -- bound: MAX_JOBS jobs
-        records[index] = JobLifecycle.toRecord(job)
+        local record, refused = JobLifecycle.toRecord(job)
+        if record == nil then
+            return nil, "job " .. index .. " on the board cannot be saved: " .. refused
+        end
+        records[index] = record
     end
     local retired = {}
     for index, id in ipairs(board.retiredIds) do -- bound: MAX_RETIRED ids

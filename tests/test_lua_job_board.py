@@ -28,7 +28,7 @@ BOARD_MUTANTS = (
     ("removeFinished drops an active job",
      "if job.state == JobLifecycle.FINISHED then\n            board.byId[job.id] = nil",
      "if job.state ~= JobLifecycle.OPEN then\n            board.byId[job.id] = nil"),
-    ("toRecords hands out the live jobs", "records[index] = JobLifecycle.toRecord(job)", "records[index] = job"),
+    ("toRecords hands out the live jobs", "        records[index] = record\n", "        records[index] = job\n"),
     ("fromRecords cap off by one", "if count > limit then", "if count > limit + 1 then"),
     ("fromRecords key check dropped", "if key < 1 or math.floor(key) ~= key then", "if false then"),
     ("fromRecords accepts a duplicate id", 'if board.byId[job.id] ~= nil then\n            return nil, "record "',
@@ -52,7 +52,50 @@ BOARD_MUTANTS = (
     ("retired id type unchecked", 'if type(id) ~= "string" or id == "" then', "if false then"),
     ("record key shown through its metamethod", 'if type(key) ~= "number" then\n            return nil, what',
      'if false then\n            return nil, what'),
+    ("toRecords saves a hole", "        if record == nil then\n            return nil, \"job \" .. index",
+     "        if false then\n            return nil, \"job \" .. index"),
 )
+
+# The spec case each mutant must fail, by mutant name.
+BOARD_CASES = {
+    "duplicate id accepted": "add refuses an id already on the board and keeps the first job",
+    "cap off by one": "add accepts MAX_JOBS jobs and refuses one more",
+    "unknown id not named": "get returns the job by id and refuses an unknown id by name",
+    "list ignores the state": "list filters by state and keeps board order",
+    "releaseClaimant releases another claimant's job":
+        "releaseClaimant hands back only the claimed and active jobs of that claimant",
+    "releaseClaimant skips the rehearsal": "a refused releaseClaimant hands back none of the claimant's jobs",
+    "releaseClaimant skips active jobs": "releaseClaimant hands back only the claimed and active jobs of that claimant",
+    "removeFinished drops an active job": "removeFinished drops finished jobs and keeps the others in order",
+    "toRecords hands out the live jobs": "toRecords returns copies and fromRecords keeps none of the records",
+    "toRecords saves a hole": "toRecords refuses a job changed by hand and names its place instead of saving a hole",
+    "fromRecords cap off by one":
+        "fromRecords accepts MAX_JOBS records and an empty array, and refuses one record more",
+    "fromRecords key check dropped": "fromRecords refuses a non-table and a table that is not an array 1..n",
+    "fromRecords accepts a duplicate id": "fromRecords names the index of a refused record and the id it repeats",
+    "forged board accepted": "no function raises when handed something that is not a board",
+    "board marker read through __index":
+        "no function raises on a table with a metatable or a value whose metamethods raise",
+    "id shown through its metamethod":
+        "no function raises on a table with a metatable or a value whose metamethods raise",
+    "state shown through its metamethod":
+        "no function raises on a table with a metatable or a value whose metamethods raise",
+    "records with a metatable read":
+        "no function raises on a table with a metatable or a value whose metamethods raise",
+    "removed id added again": "a removed id is never added again, so its old claim token cannot act on a later job",
+    "removeFinished forgets the id":
+        "a removed id is never added again, so its old claim token cannot act on a later job",
+    "removeFinished does not save the id": "toRecords saves the retired ids and fromRecords keeps refusing them",
+    "retired cap off by one": "the retired ids stop at MAX_RETIRED: fromRecords and removeFinished refuse one more",
+    "toRecords hands out the live retired ids": "toRecords saves the retired ids and fromRecords keeps refusing them",
+    "fromRecords drops the retired ids": "toRecords saves the retired ids and fromRecords keeps refusing them",
+    "fromRecords accepts a retired record id":
+        "fromRecords refuses a malformed retired field and a record whose id is retired",
+    "retired id repeat accepted": "fromRecords refuses a malformed retired field and a record whose id is retired",
+    "retired id type unchecked": "fromRecords refuses a malformed retired field and a record whose id is retired",
+    "record key shown through its metamethod":
+        "no function raises on a table with a metatable or a value whose metamethods raise",
+}
 
 
 class JobBoardSpecTest(lua_spec.LuaSpecCase):
@@ -62,6 +105,7 @@ class JobBoardSpecTest(lua_spec.LuaSpecCase):
     MODULES = (LIFECYCLE, BOARD)
     MUTATED = BOARD
     MUTANTS = BOARD_MUTANTS
+    MUTANT_CASES = BOARD_CASES
 
 
 if __name__ == "__main__":

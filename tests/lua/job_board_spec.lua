@@ -236,6 +236,13 @@ case("toRecords returns copies and fromRecords keeps none of the records", funct
     expectEqual(assert(Board.get(loaded, "job-1")).cargo, "WHEAT", "loaded after record change")
 end)
 
+case("toRecords refuses a job changed by hand and names its place instead of saving a hole", function()
+    local board = boardWith({ "job-1", "job-2" })
+    assert(Board.get(board, "job-2")).state = "lost"
+    expectRefused("job 2 on the board cannot be saved: job must be a valid job: job state lost is unknown",
+        Board.toRecords(board))
+end)
+
 case("fromRecords accepts MAX_JOBS records and an empty array, and refuses one record more", function()
     expectEqual(#assert(Board.list(assert(Board.fromRecords(openRecords(Board.MAX_JOBS))))), Board.MAX_JOBS, "full")
     expectEqual(#assert(Board.list(assert(Board.fromRecords({})))), 0, "empty")
