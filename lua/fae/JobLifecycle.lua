@@ -75,6 +75,16 @@ local function isText(value)
     return type(value) == "string" and value ~= ""
 end
 
+--- Describe a caller's value in a refusal without running its metamethods: text, numbers, booleans and nil as
+-- written, any other value by its type.
+local function describe(value)
+    local kind = type(value)
+    if kind == "string" or kind == "number" or kind == "boolean" or kind == "nil" then
+        return tostring(value)
+    end
+    return "a " .. kind
+end
+
 --- Report whether a value is a finite number.
 local function isFinite(value)
     return type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge
@@ -89,6 +99,9 @@ end
 local function fieldProblem(spec)
     if type(spec) ~= "table" then
         return "job fields must be a table"
+    end
+    if getmetatable(spec) ~= nil then
+        return "job fields must be a plain table without a metatable"
     end
     for _, name in ipairs(TEXT_FIELDS) do -- bound: four text fields
         if not isText(spec[name]) then
@@ -128,7 +141,7 @@ end
 --- Check the state, claim and release fields of a job or saved record; return nil when they fit, else a reason.
 local function stateProblem(record)
     if not STATES[record.state] then
-        return "job state " .. tostring(record.state) .. " is unknown"
+        return "job state " .. describe(record.state) .. " is unknown"
     end
     if not isCount(record.claimEpoch) then
         return "job claimEpoch must be a whole number of at least zero"
@@ -199,10 +212,10 @@ end
 --- Check that the caller holds the job's current claim.
 local function holderProblem(job, claimant, epoch)
     if claimant ~= job.claimant then
-        return "job " .. job.id .. " is held by " .. tostring(job.claimant) .. ", not " .. tostring(claimant)
+        return "job " .. job.id .. " is held by " .. tostring(job.claimant) .. ", not " .. describe(claimant)
     end
     if epoch ~= job.claimEpoch then
-        return "claim epoch " .. tostring(epoch) .. " of job " .. job.id .. " is stale, current is " ..
+        return "claim epoch " .. describe(epoch) .. " of job " .. job.id .. " is stale, current is " ..
             tostring(job.claimEpoch)
     end
     return nil

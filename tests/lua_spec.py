@@ -4,13 +4,14 @@
 
 A test module subclasses ``LuaSpecCase`` and sets ``SPEC`` (the spec under
 ``tests/lua``), ``MODULES`` (the module paths the spec takes as arguments, in
-order), ``MUTATED`` (the module the mutants change) and ``MUTANTS``. Import this
+order), ``MUTATED`` (the module the mutants change), ``MUTANTS`` and ``MUTANT_CASES``. Import this
 module as ``import lua_spec``, so unittest does not also collect the base class.
 """
 
 from __future__ import annotations
 
 import pathlib
+import re
 import shutil
 import subprocess
 import tempfile
@@ -30,6 +31,11 @@ def run_spec(runtime: str, spec: pathlib.Path, modules: list[pathlib.Path]) -> s
     )
 
 
+def spec_cases(spec: pathlib.Path) -> set[str]:
+    """Return the names of the cases ``spec`` defines with ``case("name", function()``."""
+    return set(re.findall(r'(?m)^case\("([^"\n]+)", function\(\)', spec.read_text(encoding="utf-8")))
+
+
 def installed_runtimes() -> list[str]:
     """Return the installed Lua 5.1 runtimes, in the order of RUNTIMES."""
     return [name for name in RUNTIMES if shutil.which(name)]
@@ -43,6 +49,8 @@ class LuaSpecCase(unittest.TestCase):
     MUTATED: pathlib.Path
     # Each mutant plants one defect the spec must catch: (name, original text, replacement).
     MUTANTS: tuple[tuple[str, str, str], ...]
+    # The spec case each mutant must fail, by mutant name; a failure of another case alone does not catch it.
+    MUTANT_CASES: dict[str, str]
 
     def modules_with(self, replacement: pathlib.Path) -> list[pathlib.Path]:
         """Return MODULES with MUTATED swapped for ``replacement``."""
@@ -68,7 +76,7 @@ class LuaSpecCase(unittest.TestCase):
                 self.assertRegex(result.stdout, r"(?m)^ok [1-9][0-9]*\n\Z")
 
     def test_spec_fails_on_each_planted_defect(self) -> None:
-        """Each mutant makes the spec exit 1 with a FAIL line."""
+        """Each mutant makes the spec exit 1 with a FAIL line for the case it names."""
         runtime = self.first_runtime()
         source = self.MUTATED.read_text(encoding="utf-8")
         with tempfile.TemporaryDirectory() as folder:
@@ -79,7 +87,16 @@ class LuaSpecCase(unittest.TestCase):
                     mutant.write_text(source.replace(original, replacement), encoding="utf-8")
                     result = run_spec(runtime, self.SPEC, self.modules_with(mutant))
                     self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                    self.assertIn("FAIL ", result.stdout)
+                    case = re.escape(self.MUTANT_CASES[name])
+                    self.assertRegex(result.stdout, f"(?m)^FAIL {case}: ", f"{name} did not fail its case")
+
+    def test_each_mutant_names_a_case_of_the_spec(self) -> None:
+        """Every mutant, and only a mutant, names the spec case it must fail, and that case is in the spec."""
+        self.assertEqual(sorted(self.MUTANT_CASES), sorted(name for name, _, _ in self.MUTANTS))
+        cases = spec_cases(self.SPEC)
+        for name, case in self.MUTANT_CASES.items():
+            with self.subTest(mutant=name):
+                self.assertIn(case, cases)
 
     def test_missing_module_is_an_error_not_a_pass(self) -> None:
         """A wrong module path fails the run instead of reporting ok."""

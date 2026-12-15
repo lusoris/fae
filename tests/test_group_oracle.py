@@ -526,6 +526,34 @@ class GroupOracleTest(unittest.TestCase):
             load_unique_yaml("[" * 64 + "\n [a]" + "]" * 64)
         self.assertEqual(str(raised.exception), "YAML collection depth exceeds 64 at line 2")
 
+    @unittest.skipUnless(hasattr(sys, "set_int_max_str_digits"), "requires an integer decimal conversion limit")
+    def test_yaml_version_digit_limit_names_directive_line(self) -> None:
+        """Padded major and minor versions load at the digit limit and fault at the directive above it."""
+        self.addCleanup(sys.set_int_max_str_digits, sys.get_int_max_str_digits())
+        limit = sys.int_info.default_max_str_digits
+        sys.set_int_max_str_digits(limit)
+        for version, last_digit in (("{}.2", "1"), ("1.{}", "2")):  # bound: two version components
+            with self.subTest(version=version):
+                at_limit = "0" * (limit - 1) + last_digit
+                prefix = "# heading\n%YAML "
+                body = "\n---\nname: demo\n"
+                self.assertEqual(load_unique_yaml(prefix + version.format(at_limit) + body), {"name": "demo"})
+                with self.assertRaises(yaml.scanner.ScannerError) as raised:
+                    load_unique_yaml(prefix + version.format("0" + at_limit) + body)
+                self.assertEqual(raised.exception.problem, "YAML version number exceeds Python's integer digit limit")
+                self.assertEqual((raised.exception.problem_mark.line, raised.exception.problem_mark.column), (1, 0))
+
+    def test_total_node_limit_is_optional(self) -> None:
+        """The default loads 20,001 nodes and an explicit limit of 20,000 refuses the last node."""
+        first = ["x"] * 10_000
+        second = ["x"] * 9_998
+        text = f"[[{', '.join(first)}], [{', '.join(second[:-1])},\n x]]"
+        self.assertEqual(load_unique_yaml(text), [first, second])
+        with self.assertRaises(yaml.composer.ComposerError) as raised:
+            load_unique_yaml(text, node_limit=20_000)
+        self.assertEqual(raised.exception.problem, "document exceeds 20000 nodes")
+        self.assertEqual((raised.exception.problem_mark.line, raised.exception.problem_mark.column), (1, 1))
+
     def test_long_sexagesimal_number_is_refused_before_conversion(self) -> None:
         """A 64-character tagged sexagesimal integer loads and 65-character ints and floats fail."""
         self.assertEqual(load_unique_yaml("a: !!int 1:30"), {"a": 90})

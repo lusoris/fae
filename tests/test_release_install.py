@@ -33,6 +33,9 @@ BINARY_NAME = "demo-tool"
 MAX_MEMBERS = 16
 SUBPROCESS_TIMEOUT_S = 30
 REQUIRED_TOOLS = ("bash", "grep", "mktemp", "sha256sum", "tar")
+requires_posix_shebang = unittest.skipUnless(
+    os.name == "posix", "the release installer launches a shebang curl stub found on PATH",
+)
 
 STUB_CURL_SOURCE = """\
 import os
@@ -94,7 +97,7 @@ class ReleaseInstallTests(unittest.TestCase):
     """Positive, negative and boundary replay cases for tools/release_install/install.sh."""
 
     def setUp(self) -> None:
-        """Skip on platforms missing POSIX shell/archive tools and prepare isolated stub directories."""
+        """Require installer tools on PATH and prepare isolated stub, download, and output paths."""
         for tool in REQUIRED_TOOLS:  # bound: five required host utilities
             if shutil.which(tool) is None:
                 self.skipTest(f"{tool} is required on PATH to run install.sh")
@@ -137,6 +140,7 @@ class ReleaseInstallTests(unittest.TestCase):
         """Return the five positional arguments for installing BINARY_NAME with digest."""
         return (BINARY_NAME, BASE_URL, ARCHIVE_NAME, CHECKSUMS_NAME, digest)
 
+    @requires_posix_shebang
     def test_valid_release_installs_executable_and_appends_github_path(self) -> None:
         """A matching checksum line and archive digest install the 0755 binary and append its bin folder."""
         payload = b"#!/bin/sh\necho demo-tool 1.0.0\n"
@@ -173,12 +177,14 @@ class ReleaseInstallTests(unittest.TestCase):
         self.assertEqual(self.github_path.read_text(encoding="utf-8"), "")
         self.assertEqual(list(self.runner_temp.rglob(BINARY_NAME)), [])
 
+    @requires_posix_shebang
     def test_missing_checksum_line_is_refused(self) -> None:
         """Planted: a checksums file lacking the expected archive line fails without publishing a bin path."""
         digest = build_archive(self.downloads / ARCHIVE_NAME, {BINARY_NAME: (b"#!/bin/sh\n", 0o755)})
         (self.downloads / CHECKSUMS_NAME).write_text(f"{'0' * 64}  {ARCHIVE_NAME}\n", encoding="utf-8")
         self.assert_install_refused(digest)
 
+    @requires_posix_shebang
     def test_partial_checksum_line_is_refused(self) -> None:
         """Boundary: a prefix or suffix around '<sha256>  <archive>' fails even when the archive digest matches."""
         digest = build_archive(self.downloads / ARCHIVE_NAME, {BINARY_NAME: (b"#!/bin/sh\n", 0o755)})
@@ -191,6 +197,7 @@ class ReleaseInstallTests(unittest.TestCase):
                 (self.downloads / CHECKSUMS_NAME).write_text(line, encoding="utf-8")
                 self.assert_install_refused(digest)
 
+    @requires_posix_shebang
     def test_changed_archive_bytes_are_refused(self) -> None:
         """Planted: a valid tar.gz whose bytes differ from the checksums digest fails sha256sum -c."""
         expected = build_archive(self.downloads / ARCHIVE_NAME, {BINARY_NAME: (b"#!/bin/sh\necho clean\n", 0o755)})
@@ -199,6 +206,7 @@ class ReleaseInstallTests(unittest.TestCase):
         self.assertNotEqual(tampered, expected)
         self.assert_install_refused(expected)
 
+    @requires_posix_shebang
     def test_extra_archive_member_is_not_extracted(self) -> None:
         """Planted: when the archive holds extra members, only the named binary is extracted into bin."""
         digest = build_archive(

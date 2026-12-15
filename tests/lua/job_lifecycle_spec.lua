@@ -591,6 +591,22 @@ case("a job whose custody was broken in memory is refused by every call", functi
     expectRefused("job must be", Jobs.custody(42))
 end)
 
+case("a table with a metatable or a value that raises when shown is refused, not raised", function()
+    local raising = setmetatable({}, { __index = function() error("field read") end })
+    local shown = setmetatable({}, { __tostring = function() error("shown") end })
+    expectRefused("plain table", Jobs.new(raising))
+    expectRefused("plain table", Jobs.fromRecord(raising))
+    expectRefused("plain table", Jobs.new(setmetatable(spec(), {})))
+    local record = assert(Jobs.toRecord(newJob()))
+    record.state = shown
+    expectRefused("job state a table is unknown", Jobs.fromRecord(record))
+    local job, epoch = claimedJob()
+    expectRefused("not a table", Jobs.start(job, shown, epoch))
+    expectRefused("claim epoch a table of job", Jobs.start(job, "player-1", shown))
+    expectEqual(job.state, Jobs.CLAIMED, "state")
+    expectRefused("plain table", Jobs.start(setmetatable(assert(Jobs.toRecord(job)), {}), "player-1", epoch))
+end)
+
 case("loading defines the global the game's source() relies on", function()
     expectEqual(FaeJobLifecycle, Jobs, "global")
 end)
