@@ -208,7 +208,7 @@ case("removeFinished drops finished jobs and keeps the others in order", functio
     expectEqual(idsOf(assert(Board.list(board))), "open-1,claimed-1,active-1,open-2", "kept")
     expectRefused("no job finished-1", Board.get(board, "finished-1"))
     expectEqual(Board.removeFinished(board), 0, "second pass")
-    assert(Board.add(board, spec("finished-1")))
+    expectRefused("job finished-1 was removed from this board", Board.add(board, spec("finished-1")))
 end)
 
 case("toRecords and fromRecords keep every field and the order", function()
@@ -298,6 +298,77 @@ case("no function raises on a table with a metatable or a value whose metamethod
     local hidden = setmetatable({ [2] = openRecords(1)[1] }, { __index = function() error("read") end })
     expectRefused("plain table without a metatable", Board.fromRecords(hidden))
     expectRefused("plain table without a metatable", Board.fromRecords(setmetatable(openRecords(1), {})))
+end)
+
+--- Return a board whose job `id` was claimed, started, finished and removed by player-1, and that old epoch.
+local function boardWithRemoved(id)
+    local board = boardWith({ id, "job-2" })
+    local epoch = assert(Board.claim(board, id, "player-1"))
+    assert(Board.start(board, id, "player-1", epoch))
+    assert(Board.finish(board, id, "player-1", epoch))
+    expectEqual(assert(Board.removeFinished(board)), 1, "removed")
+    return board, epoch
+end
+
+--- Return an array of `count` distinct retired ids.
+local function manyIds(count)
+    local ids = {}
+    for index = 1, count do -- bound: count
+        ids[index] = "retired-" .. index
+    end
+    return ids
+end
+
+case("a removed id is never added again, so its old claim token cannot act on a later job", function()
+    local board, epoch = boardWithRemoved("job-1")
+    expectRefused("job job-1 was removed from this board", Board.add(board, spec("job-1")))
+    expectRefused("no job job-1 on the board", Board.cancel(board, "job-1", "player-1", epoch))
+    assert(Board.add(board, spec("job-3")))
+end)
+
+case("toRecords saves the retired ids and fromRecords keeps refusing them", function()
+    local board = boardWithRemoved("job-1")
+    local records, retired = Board.toRecords(board)
+    expectEqual(idsOf(records), "job-2", "saved jobs")
+    expectEqual(table.concat(retired, ","), "job-1", "saved retired ids")
+    retired[2] = "changed"
+    expectEqual(#select(2, Board.toRecords(board)), 1, "toRecords returns a copy of the retired ids")
+    retired[2] = nil
+    local loaded = assert(Board.fromRecords(records, retired))
+    expectRefused("job job-1 was removed from this board", Board.add(loaded, spec("job-1")))
+    expectEqual(table.concat(select(2, Board.toRecords(loaded)), ","), "job-1", "retired ids after a round trip")
+    assert(Board.add(loaded, spec("job-3")))
+end)
+
+case("fromRecords refuses a malformed retired field and a record whose id is retired", function()
+    local records = openRecords(2)
+    expectRefused("retired ids must be a table", Board.fromRecords(records, "job-1"))
+    expectRefused("retired ids must be a plain table without a metatable",
+        Board.fromRecords(records, setmetatable({}, {})))
+    expectRefused("retired ids must be an array indexed 1 to n, found a key of type string",
+        Board.fromRecords(records, { name = "x" }))
+    expectRefused("retired id 1 must be a non-empty string, not a number", Board.fromRecords(records, { 7 }))
+    expectRefused("retired id 1 must be a non-empty string, not a string", Board.fromRecords(records, { "" }))
+    expectRefused("retired id x repeats", Board.fromRecords(records, { "x", "x" }))
+    expectRefused("record 2: job job-2 was removed from this board", Board.fromRecords(records, { "job-2" }))
+    expectEqual(#assert(Board.list(assert(Board.fromRecords(records, {})))), 2, "empty retired field")
+end)
+
+case("the retired ids stop at MAX_RETIRED: fromRecords and removeFinished refuse one more", function()
+    local loaded = assert(Board.fromRecords({}, manyIds(Board.MAX_RETIRED)))
+    expectEqual(#select(2, Board.toRecords(loaded)), Board.MAX_RETIRED, "a full set loads")
+    expectRefused("retired ids hold more than " .. Board.MAX_RETIRED .. " ids",
+        Board.fromRecords({}, manyIds(Board.MAX_RETIRED + 1)))
+    local finished = boardWith({ "job-1" })
+    local epoch = assert(Board.claim(finished, "job-1", "player-1"))
+    assert(Board.start(finished, "job-1", "player-1", epoch))
+    assert(Board.finish(finished, "job-1", "player-1", epoch))
+    local saved = assert(Board.toRecords(finished))
+    local full = assert(Board.fromRecords(saved, manyIds(Board.MAX_RETIRED)))
+    expectRefused("would retire more than " .. Board.MAX_RETIRED .. " ids", Board.removeFinished(full))
+    expectEqual(#assert(Board.list(full)), 1, "a refused removeFinished keeps the job")
+    local room = assert(Board.fromRecords(saved, manyIds(Board.MAX_RETIRED - 1)))
+    expectEqual(assert(Board.removeFinished(room)), 1, "the last free slot is used")
 end)
 
 case("loading defines the global the game's source() relies on", function()

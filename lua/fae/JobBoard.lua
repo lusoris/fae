@@ -9,6 +9,11 @@
 -- jobs it leaves. The server owns the board, players claim from it, and the
 -- savegame stores it as `toRecords` and restores it with `fromRecords`.
 --
+-- Job ids are unique for the life of a board: the caller never reuses one. The
+-- board holds to that itself. `removeFinished` retires the ids it removes, `add`
+-- refuses a retired id, and the retired ids are saved and restored with the
+-- jobs, so a claim token of a removed job can never act on a later job.
+--
 -- Each job follows lua/fae/JobLifecycle.lua. `claim`, `start`, `finish`,
 -- `cancel` and `handBack` look the job up by id and pass the call on, so the
 -- lifecycle's rules hold on the board unchanged: one claimant at a time, a claim
@@ -35,6 +40,8 @@ local JobBoard = {}
 
 --- Most jobs one board holds; `add` and `fromRecords` refuse more.
 JobBoard.MAX_JOBS = 256
+--- Most retired ids one board keeps; `removeFinished` and `fromRecords` refuse more.
+JobBoard.MAX_RETIRED = 4096
 
 --- Private key that marks a table as a board made by this module.
 local BOARD = {}
@@ -49,7 +56,7 @@ local HELD = { [JobLifecycle.CLAIMED] = true, [JobLifecycle.ACTIVE] = true }
 
 --- Return an empty board.
 local function emptyBoard()
-    return { [BOARD] = true, order = {}, byId = {} }
+    return { [BOARD] = true, order = {}, byId = {}, retired = {}, retiredIds = {} }
 end
 
 --- Check that a value is a board this module made; return nil when it is, else a reason.
@@ -66,7 +73,7 @@ function JobBoard.new()
 end
 
 --- Add an open job made by JobLifecycle.new from `spec` (id, source, destination, cargo, quantity).
--- Refuses invalid fields, an id already on the board, and a board that holds MAX_JOBS jobs.
+-- Refuses invalid fields, an id already on the board, a retired id, and a board that holds MAX_JOBS jobs.
 -- Returns the job, or nil and the reason.
 function JobBoard.add(board, spec)
     local problem = boardProblem(board)
@@ -79,6 +86,9 @@ function JobBoard.add(board, spec)
     end
     if board.byId[job.id] ~= nil then
         return nil, "job " .. job.id .. " is already on the board"
+    end
+    if board.retired[job.id] then
+        return nil, "job " .. job.id .. " was removed from this board, and a removed id is never added again"
     end
     if #board.order >= JobBoard.MAX_JOBS then
         return nil, "the board is full: it holds " .. JobBoard.MAX_JOBS .. " jobs"
@@ -197,16 +207,30 @@ function JobBoard.releaseClaimant(board, claimant)
     return #held
 end
 
---- Remove every finished job and keep the order of the others. Returns the number removed, or nil and the reason.
+--- Remove every finished job, retire its id, and keep the order of the others.
+-- Refuses, and changes nothing, when the retired ids would pass MAX_RETIRED.
+-- Returns the number removed, or nil and the reason.
 function JobBoard.removeFinished(board)
     local problem = boardProblem(board)
     if problem ~= nil then
         return nil, problem
     end
+    local finished = 0
+    for _, job in ipairs(board.order) do -- bound: MAX_JOBS jobs
+        if job.state == JobLifecycle.FINISHED then
+            finished = finished + 1
+        end
+    end
+    if #board.retiredIds + finished > JobBoard.MAX_RETIRED then
+        return nil, "removing " .. finished .. " finished jobs would retire more than " .. JobBoard.MAX_RETIRED ..
+            " ids"
+    end
     local kept = {}
     for _, job in ipairs(board.order) do -- bound: MAX_JOBS jobs
         if job.state == JobLifecycle.FINISHED then
             board.byId[job.id] = nil
+            board.retired[job.id] = true
+            board.retiredIds[#board.retiredIds + 1] = job.id
         else
             kept[#kept + 1] = job
         end
@@ -216,7 +240,8 @@ function JobBoard.removeFinished(board)
     return removed
 end
 
---- Return the board as an array of JobLifecycle.toRecord copies, in board order, or nil and the reason.
+--- Return the board's two saved fields: an array of JobLifecycle.toRecord copies in board order, and a new array of
+-- the retired ids in the order they were retired. Returns both, or nil and the reason.
 function JobBoard.toRecords(board)
     local problem = boardProblem(board)
     if problem ~= nil then
@@ -226,48 +251,84 @@ function JobBoard.toRecords(board)
     for index, job in ipairs(board.order) do -- bound: MAX_JOBS jobs
         records[index] = JobLifecycle.toRecord(job)
     end
-    return records
+    local retired = {}
+    for index, id in ipairs(board.retiredIds) do -- bound: MAX_RETIRED ids
+        retired[index] = id
+    end
+    return records, retired
 end
 
---- Check that `records` is an array 1..n of at most MAX_JOBS entries; return its length, or nil and the reason.
-local function arrayLength(records)
-    if type(records) ~= "table" then
-        return nil, "records must be a table"
+--- Check that `array` (named `what` in reasons) is a plain array 1..n of at most `limit` entries, each one `unit`.
+-- Returns its length, or nil and the reason.
+local function arrayLength(array, what, limit, unit)
+    if type(array) ~= "table" then
+        return nil, what .. " must be a table"
     end
-    if getmetatable(records) ~= nil then
-        return nil, "records must be a plain table without a metatable"
+    if getmetatable(array) ~= nil then
+        return nil, what .. " must be a plain table without a metatable"
     end
     local count = 0
-    for key in pairs(records) do -- bound: stops after MAX_JOBS + 1 keys
+    for key in pairs(array) do -- bound: stops after limit + 1 keys
         count = count + 1
-        if count > JobBoard.MAX_JOBS then
-            return nil, "records hold more than " .. JobBoard.MAX_JOBS .. " jobs"
+        if count > limit then
+            return nil, what .. " hold more than " .. limit .. " " .. unit
         end
         if type(key) ~= "number" then
-            return nil, "records must be an array indexed 1 to n, found a key of type " .. type(key)
+            return nil, what .. " must be an array indexed 1 to n, found a key of type " .. type(key)
         end
         if key < 1 or math.floor(key) ~= key then
-            return nil, "records must be an array indexed 1 to n, found key " .. key
+            return nil, what .. " must be an array indexed 1 to n, found key " .. key
         end
     end
-    for index = 1, count do -- bound: count <= MAX_JOBS
-        if records[index] == nil then
-            return nil, "records must be an array indexed 1 to n, entry " .. index .. " is missing"
+    for index = 1, count do -- bound: count <= limit
+        if array[index] == nil then
+            return nil, what .. " must be an array indexed 1 to n, entry " .. index .. " is missing"
         end
     end
     return count
 end
 
---- Rebuild a board from saved records, in their order.
--- Refuses a non-table, a table that is not an array 1..n, more than MAX_JOBS records, a record
--- JobLifecycle.fromRecord refuses (the reason names its 1-based index) and a repeated id (the reason names the id).
--- Returns the board, or nil and the reason.
-function JobBoard.fromRecords(records)
-    local count, problem = arrayLength(records)
+--- Read the saved retired ids: nil (a board that never retired an id) or an array of distinct non-empty strings.
+-- Returns the set and the array of ids, or nil and the reason.
+local function retiredIds(retired)
+    local set, ids = {}, {}
+    if retired == nil then
+        return set, ids
+    end
+    local count, problem = arrayLength(retired, "retired ids", JobBoard.MAX_RETIRED, "ids")
     if count == nil then
         return nil, problem
     end
+    for index = 1, count do -- bound: count <= MAX_RETIRED
+        local id = retired[index]
+        if type(id) ~= "string" or id == "" then
+            return nil, "retired id " .. index .. " must be a non-empty string, not a " .. type(id)
+        end
+        if set[id] then
+            return nil, "retired id " .. id .. " repeats"
+        end
+        set[id] = true
+        ids[index] = id
+    end
+    return set, ids
+end
+
+--- Rebuild a board from the two saved fields of toRecords: the records, in their order, and the retired ids.
+-- Refuses a non-table, a table that is not an array 1..n, more than MAX_JOBS records, a record
+-- JobLifecycle.fromRecord refuses (the reason names its 1-based index), a repeated id (the reason names the id),
+-- a malformed retired field (nil stands for none; else at most MAX_RETIRED distinct non-empty strings) and a
+-- record whose id is retired. Returns the board, or nil and the reason.
+function JobBoard.fromRecords(records, retired)
+    local count, problem = arrayLength(records, "records", JobBoard.MAX_JOBS, "jobs")
+    if count == nil then
+        return nil, problem
+    end
+    local set, ids = retiredIds(retired)
+    if set == nil then
+        return nil, ids
+    end
     local board = emptyBoard()
+    board.retired, board.retiredIds = set, ids
     for index = 1, count do -- bound: count <= MAX_JOBS
         local job, invalid = JobLifecycle.fromRecord(records[index])
         if job == nil then
@@ -275,6 +336,9 @@ function JobBoard.fromRecords(records)
         end
         if board.byId[job.id] ~= nil then
             return nil, "record " .. index .. " repeats job id " .. job.id
+        end
+        if set[job.id] then
+            return nil, "record " .. index .. ": job " .. job.id .. " was removed from this board"
         end
         board.order[index] = job
         board.byId[job.id] = job
