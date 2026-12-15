@@ -15,9 +15,10 @@
 -- jobs, so a claim token of a removed job can never act on a later job.
 --
 -- Each job follows lua/fae/JobLifecycle.lua. `claim`, `start`, `finish`,
--- `cancel` and `handBack` look the job up by id and pass the call on, so the
--- lifecycle's rules hold on the board unchanged: one claimant at a time, a claim
--- epoch on every holder call, and a release that records why. Two claims on one
+-- `cancel`, `handBack` and `handOff` look the job up by id and pass the call on,
+-- so the lifecycle's rules hold on the board unchanged: one claimant at a time, a
+-- claim epoch on every holder call, a release that records why, and a handoff
+-- that makes the previous holder's epoch stale first. Two claims on one
 -- id in a row give the job to the first; the second is refused and changes
 -- nothing (the claim race). `releaseClaimant` hands back every job one claimant
 -- still holds, for a player who leaves or a takeover; their old epochs are then
@@ -146,14 +147,14 @@ function JobBoard.claim(board, id, claimant)
     return JobLifecycle.claim(job, claimant)
 end
 
---- Return a board call that looks the job up by id and runs one holder transition of JobLifecycle.
+--- Return a board call that looks the job up by id and runs one holder call of JobLifecycle with the other arguments.
 local function holderCall(name)
-    return function(board, id, claimant, epoch)
+    return function(board, id, ...)
         local job, problem = JobBoard.get(board, id)
         if job == nil then
             return nil, problem
         end
-        return JobLifecycle[name](job, claimant, epoch)
+        return JobLifecycle[name](job, ...)
     end
 end
 
@@ -165,6 +166,9 @@ JobBoard.finish = holderCall("finish")
 JobBoard.cancel = holderCall("cancel")
 --- Hand the job back after a takeover: JobLifecycle.handBack on the job with this id. Returns true, or nil and reason.
 JobBoard.handBack = holderCall("handBack")
+--- Pass a held job to the next claimant: JobLifecycle.handOff on the job with this id (board, id, claimant, epoch,
+-- nextClaimant). Returns the next claimant's claim epoch, or nil and the reason.
+JobBoard.handOff = holderCall("handOff")
 
 --- Rehearse the handback of one held job on a copy (JobLifecycle.toRecord); nil when it would pass, else the reason.
 local function handBackProblem(job, claimant)
