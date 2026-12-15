@@ -89,6 +89,31 @@ CLOCKS_MUTANTS = (
 )
 
 
+CLOCKS_CASES = {
+    "arithmetic across domains": "elapsed refuses two domains: no arithmetic across clocks",
+    "arithmetic across segments": "elapsed refuses stamps from two segments, after a reload or restart",
+    "time running back accepted": "elapsed refuses a later stamp before the earlier one",
+    "lease on the game clock": "a lease deadline or check on the game or observation clock is refused",
+    "lease restored after a restart": "a lease from before a restart is not restored",
+    "lease expires a tick late": "a lease expires exactly at its monotonic deadline, not before",
+    "due runs keep the old last run": "a repeat call with the same time finds nothing due, so no run repeats",
+    "due runs round up": "due runs at the period boundary: one just before is 0, at it is 1",
+    "due runs on another clock": "due runs refuse a non-game clock, a bad period and time running back",
+    "due runs miss the boundary the quotient rounds below":
+        "a fractional period counts the run at a boundary the quotient rounds below, then nothing repeats",
+    "due run stamp after now": "the last due run is never after now, so the repeat call is not refused",
+    "repeat call counts again past the stamp spacing":
+        "a period shorter than the spacing of game seconds near now is refused, not counted again",
+    "due runs past the bound counted":
+        "more due runs than a double counts exactly are refused; the bound itself is counted",
+    "due runs bound off by one": "more due runs than a double counts exactly are refused; the bound itself is counted",
+    "zero period accepted": "due runs refuse a non-game clock, a bad period and time running back",
+    "negative seconds accepted": "stamp refuses an unknown domain, a bad segment and bad seconds",
+    "fractional segment accepted": "stamp refuses an unknown domain, a bad segment and bad seconds",
+    "segment above the bound accepted": "stamp refuses an unknown domain, a bad segment and bad seconds",
+}
+
+
 class ClocksSpecTest(lua_spec.LuaSpecCase):
     """The clocks spec passes on the module and fails on every planted defect."""
 
@@ -96,6 +121,7 @@ class ClocksSpecTest(lua_spec.LuaSpecCase):
     MODULES = (CLOCKS,)
     MUTATED = CLOCKS
     MUTANTS = CLOCKS_MUTANTS
+    MUTANT_CASES = CLOCKS_CASES
 
 
 if __name__ == "__main__":

@@ -127,6 +127,36 @@ UNITS_MUTANTS = (
 )
 
 
+UNITS_CASES = {
+    "km off by ten": "each unit converts to its SI unit exactly",
+    "km/h inverted": "each unit converts to its SI unit exactly",
+    "ms read as seconds": "each unit converts to its SI unit exactly",
+    "tonne read as kilogram": "each unit converts to its SI unit exactly",
+    "conversion direction swapped": "each SI unit converts back to the other unit exactly",
+    "identical units go through the ratio": "a unit converted to itself keeps even the largest double unchanged",
+    "convert never divides first": "convert divides first when multiplying first would overflow",
+    "convert returns an overflowed value": "convert refuses a result too large for a double",
+    "dimension check dropped": "convert refuses units of two dimensions and names both",
+    "frame sign ignored": "toMap applies the frame's scale and axis choice",
+    "toGame multiplies the scale": "toGame inverts toMap",
+    "toMap returns an infinite position":
+        "a position too large for a double at the frame's scale is refused in both directions",
+    "toGame returns an infinite position":
+        "a position too large for a double at the frame's scale is refused in both directions",
+    "position check reads one coordinate":
+        "a position too large for a double at the frame's scale is refused in both directions",
+    "one game axis used twice": "frame refuses unknown axes and two choices on one axis",
+    "frame without probe source": "frame refuses facts without a probe source and a non-table",
+    "zero scale accepted": "frame refuses a zero, negative or non-finite scale and keeps the smallest positive one",
+    "forged frame accepted": "without a probe frame every position conversion is refused",
+    "missing coordinate read": "a missing coordinate is refused, never read as zero",
+    "distance not euclidean": "distance is the horizontal distance in metres",
+    "distance squares unscaled offsets": "distance neither overflows nor vanishes when the offsets are representable",
+    "coincident points divide zero by zero": "distance is the horizontal distance in metres",
+    "distance returns an overflowed value": "distance refuses a distance too large for a double",
+}
+
+
 class UnitsSpecTest(lua_spec.LuaSpecCase):
     """The units spec passes on the module and fails on every planted defect."""
 
@@ -134,6 +164,7 @@ class UnitsSpecTest(lua_spec.LuaSpecCase):
     MODULES = (UNITS,)
     MUTATED = UNITS
     MUTANTS = UNITS_MUTANTS
+    MUTANT_CASES = UNITS_CASES
 
 
 if __name__ == "__main__":
