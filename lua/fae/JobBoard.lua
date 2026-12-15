@@ -19,8 +19,11 @@
 -- stale, so nothing resumes on its own (fresh handback).
 --
 -- Every function returns a result or `nil` plus a reason; none raises, also
--- when it is handed something that is not a board. A board is a table made by
--- `new` or `fromRecords`; its fields are this module's own. The module touches no
+-- when it is handed something that is not a board, a table with a metatable or
+-- a value whose metamethods raise: a refusal shows a caller's id or state only
+-- when it is a string and a record key only when it is a number, else its type.
+-- A board is a table made by `new` or `fromRecords`; its fields are this
+-- module's own. The module touches no
 -- game API, UI or vehicle, so it runs under Lua 5.1 and LuaJIT outside the game.
 -- Load lua/fae/JobLifecycle.lua first: with the game's `source()` that defines
 -- the global this module reads. Loaded with `source()` this module defines the
@@ -51,7 +54,7 @@ end
 
 --- Check that a value is a board this module made; return nil when it is, else a reason.
 local function boardProblem(board)
-    if type(board) ~= "table" or board[BOARD] ~= true then
+    if type(board) ~= "table" or rawget(board, BOARD) ~= true then
         return "board must be a table made by JobBoard.new or JobBoard.fromRecords"
     end
     return nil
@@ -91,9 +94,12 @@ function JobBoard.get(board, id)
     if problem ~= nil then
         return nil, problem
     end
+    if type(id) ~= "string" then
+        return nil, "job id must be a string, not a " .. type(id)
+    end
     local job = board.byId[id]
     if job == nil then
-        return nil, "no job " .. tostring(id) .. " on the board"
+        return nil, "no job " .. id .. " on the board"
     end
     return job
 end
@@ -105,8 +111,11 @@ function JobBoard.list(board, state)
     if problem ~= nil then
         return nil, problem
     end
+    if state ~= nil and type(state) ~= "string" then
+        return nil, "job state must be a string, not a " .. type(state)
+    end
     if state ~= nil and not STATES[state] then
-        return nil, "job state " .. tostring(state) .. " is unknown"
+        return nil, "job state " .. state .. " is unknown"
     end
     local jobs = {}
     for _, job in ipairs(board.order) do -- bound: MAX_JOBS jobs
@@ -225,14 +234,20 @@ local function arrayLength(records)
     if type(records) ~= "table" then
         return nil, "records must be a table"
     end
+    if getmetatable(records) ~= nil then
+        return nil, "records must be a plain table without a metatable"
+    end
     local count = 0
     for key in pairs(records) do -- bound: stops after MAX_JOBS + 1 keys
         count = count + 1
         if count > JobBoard.MAX_JOBS then
             return nil, "records hold more than " .. JobBoard.MAX_JOBS .. " jobs"
         end
-        if type(key) ~= "number" or key < 1 or math.floor(key) ~= key then
-            return nil, "records must be an array indexed 1 to n, found key " .. tostring(key)
+        if type(key) ~= "number" then
+            return nil, "records must be an array indexed 1 to n, found a key of type " .. type(key)
+        end
+        if key < 1 or math.floor(key) ~= key then
+            return nil, "records must be an array indexed 1 to n, found key " .. key
         end
     end
     for index = 1, count do -- bound: count <= MAX_JOBS

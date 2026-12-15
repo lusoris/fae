@@ -29,12 +29,17 @@ BOARD_MUTANTS = (
      "if job.state ~= JobLifecycle.OPEN then"),
     ("toRecords hands out the live jobs", "records[index] = JobLifecycle.toRecord(job)", "records[index] = job"),
     ("fromRecords cap off by one", "if count > JobBoard.MAX_JOBS then", "if count > JobBoard.MAX_JOBS + 1 then"),
-    ("fromRecords key check dropped", 'if type(key) ~= "number" or key < 1 or math.floor(key) ~= key then',
-     'if type(key) ~= "number" then'),
+    ("fromRecords key check dropped", "if key < 1 or math.floor(key) ~= key then", "if false then"),
     ("fromRecords accepts a duplicate id", 'if board.byId[job.id] ~= nil then\n            return nil, "record "',
      'if false then\n            return nil, "record "'),
-    ("forged board accepted", 'if type(board) ~= "table" or board[BOARD] ~= true then',
+    ("forged board accepted", 'if type(board) ~= "table" or rawget(board, BOARD) ~= true then',
      'if type(board) ~= "table" then'),
+    ("board marker read through __index", "rawget(board, BOARD) ~= true", "board[BOARD] ~= true"),
+    ("id shown through its metamethod", 'if type(id) ~= "string" then', "if false then"),
+    ("state shown through its metamethod", 'if state ~= nil and type(state) ~= "string" then', "if false then"),
+    ("records with a metatable read", "    if getmetatable(records) ~= nil then\n", "    if false then\n"),
+    ("record key shown through its metamethod", 'if type(key) ~= "number" then\n            return nil, "records',
+     'if false then\n            return nil, "records'),
 )
 
 
