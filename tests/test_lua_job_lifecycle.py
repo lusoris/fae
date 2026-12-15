@@ -76,6 +76,12 @@ LIFECYCLE_MUTANTS = (
     ("custody stamp not saved", '"loaded", "delivered", "carrier", "custodyEpoch" }', '"loaded", "delivered", "carrier" }'),
     ("in-memory custody unchecked", "stateProblem(job) or custodyProblem(job)", "stateProblem(job)"),
     ("custody observation not checked", "    if type(observation) ~= \"table\" then\n", "    if false then\n"),
+    ("refused hand off writes the job",
+     "    if problem ~= nil then\n        return nil, problem\n    end\n    if nextClaimant == job.claimant then\n",
+     "    if problem ~= nil then\n"
+     '        if type(job) == "table" and (job.state == "open" or job.state == "finished") then\n'
+     '            job.releaseReason = "cancel"\n        end\n'
+     "        return nil, problem\n    end\n    if nextClaimant == job.claimant then\n"),
 )
 
 # The spec case each mutant must fail, by mutant name.
@@ -106,6 +112,7 @@ LIFECYCLE_CASES = {
     "hand off keeps the old epoch": "hand off passes a claimed job to the next claimant with a new epoch",
     "hand off without holder check": "hand off refuses a caller without the current claim and changes nothing",
     "hand off from open or finished": "hand off is refused on open and finished jobs",
+    "refused hand off writes the job": "hand off is refused on open and finished jobs",
     "hand off to the current holder":
         "hand off refuses an empty, missing or non-text next claimant, and the current holder",
     "hand off to a non-text claimant":
