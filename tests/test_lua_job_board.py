@@ -54,6 +54,7 @@ BOARD_MUTANTS = (
      'if false then\n            return nil, what'),
     ("toRecords saves a hole", "        if record == nil then\n            return nil, \"job \" .. index",
      "        if false then\n            return nil, \"job \" .. index"),
+    ("board hand off runs hand back", 'JobBoard.handOff = holderCall("handOff")', 'JobBoard.handOff = holderCall("handBack")'),
 )
 
 # The spec case each mutant must fail, by mutant name.
@@ -95,6 +96,8 @@ BOARD_CASES = {
     "retired id type unchecked": "fromRecords refuses a malformed retired field and a record whose id is retired",
     "record key shown through its metamethod":
         "no function raises on a table with a metatable or a value whose metamethods raise",
+    "board hand off runs hand back":
+        "hand off runs through the board: the next claimant holds the job with a new epoch",
 }
 
 

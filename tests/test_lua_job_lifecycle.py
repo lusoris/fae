@@ -40,6 +40,22 @@ LIFECYCLE_MUTANTS = (
     ("state shown through its metamethod", "describe(record.state)", "tostring(record.state)"),
     ("claimant shown through its metamethod", '", not " .. describe(claimant)', '", not " .. tostring(claimant)'),
     ("epoch shown through its metamethod", '"claim epoch " .. describe(epoch)', '"claim epoch " .. tostring(epoch)'),
+    ("hand off keeps the old epoch", '    return issueEpoch(job, nextClaimant, "handoff")\n',
+     "    job.claimant = nextClaimant\n    return job.claimEpoch\n"),
+    ("hand off without holder check",
+     'transitionProblem(job, "handOff") or holderProblem(job, claimant, epoch)', 'transitionProblem(job, "handOff")'),
+    ("hand off from open or finished", "handOff = { from = { claimed = true, active = true } }",
+     "handOff = { from = { open = true, claimed = true, active = true, finished = true } }"),
+    ("hand off to the current holder", "    if nextClaimant == job.claimant then\n", "    if false then\n"),
+    ("hand off to a non-text claimant", "    if not isText(nextClaimant) then\n", "    if false then\n"),
+    ("hand off resets an active job", '    return issueEpoch(job, nextClaimant, "handoff")\n',
+     '    job.state = JobLifecycle.CLAIMED\n    return issueEpoch(job, nextClaimant, "handoff")\n'),
+    ("refused hand off writes the job",
+     "    if problem ~= nil then\n        return nil, problem\n    end\n    if nextClaimant == job.claimant then\n",
+     "    if problem ~= nil then\n"
+     '        if type(job) == "table" and (job.state == "open" or job.state == "finished") then\n'
+     '            job.releaseReason = "cancel"\n        end\n'
+     "        return nil, problem\n    end\n    if nextClaimant == job.claimant then\n"),
 )
 
 # The spec case each mutant must fail, by mutant name.
@@ -67,6 +83,16 @@ LIFECYCLE_CASES = {
         "a table with a metatable or a value that raises when shown is refused, not raised",
     "epoch shown through its metamethod":
         "a table with a metatable or a value that raises when shown is refused, not raised",
+    "hand off keeps the old epoch": "hand off passes a claimed job to the next claimant with a new epoch",
+    "hand off without holder check": "hand off refuses a caller without the current claim and changes nothing",
+    "hand off from open or finished": "hand off is refused on open and finished jobs",
+    "refused hand off writes the job": "hand off is refused on open and finished jobs",
+    "hand off to the current holder":
+        "hand off refuses an empty, missing or non-text next claimant, and the current holder",
+    "hand off to a non-text claimant":
+        "hand off refuses an empty, missing or non-text next claimant, and the current holder",
+    "hand off resets an active job":
+        "hand off keeps an active job active, with its identity, route, cargo and quantity",
 }
 
 
