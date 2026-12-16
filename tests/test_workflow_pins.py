@@ -31,6 +31,7 @@ position.
 
 from __future__ import annotations
 
+import cProfile
 import itertools
 import math
 import pathlib
@@ -73,6 +74,14 @@ MISSING_YAML = (
     "`python3 -m pip install --require-hashes -r requirements-test.txt` or from a distribution package"
 )
 _Sample = tuple[Callable[[], object], object]
+
+
+def _restore_profiler(previous: Callable[..., object] | cProfile.Profile | None) -> None:
+    """Restore a Python hook or None through sys.setprofile and a non-callable C profiler through enable."""
+    if previous is None or callable(previous):
+        sys.setprofile(previous)
+    else:
+        previous.enable()
 
 
 def guard_numeric_scalar(node: yaml.ScalarNode, *, role: str) -> None:
@@ -1373,14 +1382,22 @@ class WorkflowPinTest(unittest.TestCase):
         return lambda: [pin_faults(text, "ok.yml") for text in texts], [([], count)] * len(texts)
 
     def _call_count(self, sample: _Sample) -> int:
-        """Count Python and C calls during one operation, restore the profiler and check the result."""
+        """Count Python and C calls plus the length of each str or bytes receiver on a C call.
+
+        A regex Pattern method exposes the pattern as its receiver, so the subject length is invisible.
+        Restore the profiler even on error and check the result on success.
+        """
         operation, expected = sample
         calls = 0
 
-        def count_call(_frame, event, _arg):
+        def count_call(_frame, event, arg):
             nonlocal calls
             if event in ("call", "c_call"):
                 calls += 1
+            if event == "c_call":
+                receiver = getattr(arg, "__self__", None)
+                if isinstance(receiver, (str, bytes)):
+                    calls += len(receiver)
 
         previous = sys.getprofile()
         sys.setprofile(count_call)
@@ -1388,12 +1405,12 @@ class WorkflowPinTest(unittest.TestCase):
             result = operation()
             measured = calls  # Exclude the call that restores the profiler.
         finally:
-            sys.setprofile(previous)
+            _restore_profiler(previous)
         self.assertEqual(result, expected)
         return measured
 
     def _assert_call_growth(self, small: _Sample, large: _Sample, limit: float, *, strict: bool = False) -> None:
-        """Bound the ratio of Python and C calls, allowing equality unless strict."""
+        """Bound the weighted call ratio, allowing equality unless strict."""
         baseline = self._call_count(small)
         scaled = self._call_count(large)
         self.assertGreater(baseline, 0)
@@ -1407,12 +1424,45 @@ class WorkflowPinTest(unittest.TestCase):
         self.assertEqual([self._call_count(sample) for _ in range(2)], [2, 2])
         self.assertIs(sys.getprofile(), previous)
 
+    def test_call_count_weights_string_and_bytes_receivers(self) -> None:
+        """Include receiver lengths for str and bytes calls, even when the receiver is empty."""
+        self.assertEqual(self._call_count((lambda: "abc".count("x"), 0)), 2 + 3)
+        self.assertEqual(self._call_count((lambda: b"abcd".find(b"x"), -1)), 2 + 4)
+        self.assertEqual(self._call_count((lambda: "".find("x"), -1)), 2)
+
+    def test_call_count_preserves_active_cprofile(self) -> None:
+        """Check that cProfile records calls after success and after the original exception propagates."""
+        error = ValueError("operation failed")
+
+        def fail():
+            raise error
+
+        def marker():
+            pass
+
+        self.addCleanup(_restore_profiler, sys.getprofile())
+        with cProfile.Profile() as profiler:
+            self._call_count((lambda: 1, 1))
+            marker()
+            with self.assertRaises(ValueError) as caught:
+                self._call_count((fail, None))
+            self.assertIs(caught.exception, error)
+            marker()
+        self.assertEqual([entry.callcount for entry in profiler.getstats() if entry.code is marker.__code__], [2])
+
+    def test_call_count_reenables_displaced_c_profiler(self) -> None:
+        """Exercise the non-callable hook even where cProfile runs independently of sys.setprofile."""
+        profiler = mock.NonCallableMock(spec=cProfile.Profile)
+        with mock.patch.object(sys, "getprofile", return_value=profiler), mock.patch.object(sys, "setprofile"):
+            self._call_count((lambda: 1, 1))
+        profiler.enable.assert_called_once_with()
+
     def test_call_count_restores_profiler_on_error(self) -> None:
         """Restore a pre-existing profiler even when the measured operation raises."""
         def previous(_frame, _event, _arg):
             pass
 
-        self.addCleanup(sys.setprofile, sys.getprofile())
+        self.addCleanup(_restore_profiler, sys.getprofile())
         sys.setprofile(previous)
         with self.assertRaises(ValueError):
             self._call_count((lambda: int("invalid"), None))
@@ -1438,6 +1488,24 @@ class WorkflowPinTest(unittest.TestCase):
             samples.append(self._with_rescan((walk, ([], count)), text))
         with self.assertRaisesRegex(AssertionError, "call ratio"):
             self._assert_call_growth(*samples, limit=6)
+
+    def test_quadratic_step_walk_with_string_scans_is_rejected(self) -> None:
+        """Reject a full count or unsuccessful find on the workflow text per local step."""
+        def sample(count: int, method: str) -> _Sample:
+            text = "- uses: ./.github/actions/setup\n" * count
+            root = compose_source(text).root
+            scan = getattr(text, method)
+
+            def walk():
+                for _ in range(count):
+                    scan("x")
+                return _walk_uses(text, root, "ok.yml")
+
+            return walk, ([], count)
+
+        for method in ("count", "find"):
+            with self.subTest(method=method), self.assertRaisesRegex(AssertionError, "call ratio"):
+                self._assert_call_growth(sample(512, method), sample(2048, method), limit=6)
 
     def test_quadratic_parse_is_rejected(self) -> None:
         """Repeated rescans breach the plain scalar parse's call limit at eight times the input."""
@@ -1493,7 +1561,7 @@ class WorkflowPinTest(unittest.TestCase):
         self.assertLessEqual(scaled, 6 * baseline, f"4x digit-run CPU ratio {scaled / baseline:.2f}")
 
     def test_distinct_step_walk_growth(self) -> None:
-        """Quadrupling composed local steps uses at most six times the Python and C calls in the walk."""
+        """Quadrupling composed local steps increases the walk's weighted call count at most sixfold."""
         samples = []
         for count in (512, 2048):
             text = "- uses: ./.github/actions/setup\n" * count
@@ -1502,7 +1570,7 @@ class WorkflowPinTest(unittest.TestCase):
         self._assert_call_growth(*samples, limit=6)
 
     def test_remote_step_walk_growth(self) -> None:
-        """Bound Python and C calls in the uncached walk, including each remote step's version check."""
+        """Bound weighted calls in the uncached walk, including each remote step's version check."""
         samples = []
         for count in (512, 2048):
             text = f"- uses: actions/checkout@{PIN}  # v7.0.1\n" * count
@@ -1522,7 +1590,7 @@ class WorkflowPinTest(unittest.TestCase):
         return lambda: [_walk_uses(text, root, "bad.yml") for _ in range(4)], [(expected, count)] * 4
 
     def test_rejected_step_walk_growth(self) -> None:
-        """Bound Python and C calls across four walks with a cached pin fault for every step."""
+        """Bound weighted calls across four walks with a cached pin fault for every step."""
         checked: dict[yaml.MappingNode, tuple[list[tuple[yaml.Mark, str]], int]] = {}
         small = self._rejected_step_walk_sample(512, checked)
         large = self._rejected_step_walk_sample(2048, checked)
@@ -1544,18 +1612,18 @@ class WorkflowPinTest(unittest.TestCase):
         return self._parse_sample((value + "\n" + pinned, continued + '\n        tail"\n' + pinned), 1)
 
     def test_escaped_scalar_parse_growth(self) -> None:
-        """Parsing eight times the escaped scalar input takes fewer than 22.5 times the Python and C calls."""
+        """Parsing eight times the escaped scalar input takes fewer than 22.5 times the weighted calls."""
         self._assert_call_growth(self._escaped_scalar_sample(1), self._escaped_scalar_sample(8), 22.5, strict=True)
 
     def test_quoted_property_prefix_parse_growth(self) -> None:
-        """Doubling the quoted property-like input takes at most three times the Python and C calls to parse."""
+        """Doubling the quoted property-like input takes at most three times the weighted calls to parse."""
         n = 32_768  # Fix the former calibration's observed size so host load cannot change the inputs.
         text = "    env: {MSG: '" + ",&a" * (2 * n) + " end'}"
         larger = "    env: {MSG: '" + ",&a" * (4 * n) + " end'}"
         self._assert_call_growth(self._parse_sample((text,), 0), self._parse_sample((larger,), 0), 3)
 
     def test_plain_property_prefix_parse_growth(self) -> None:
-        """Parsing eight times the plain property-like input takes fewer than 16 times the Python and C calls."""
+        """Parsing eight times the plain property-like input takes fewer than 16 times the weighted calls."""
         n = 16_384
         small = self._parse_sample(("- name: x" + ",!<" * n,), 0)
         large = self._parse_sample(("- name: x" + ",!<" * (8 * n),), 0)
