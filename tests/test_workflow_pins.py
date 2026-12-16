@@ -72,7 +72,7 @@ MISSING_YAML = (
     "PyYAML is required to run the workflow pin oracle tests; install it in an active virtual environment with "
     "`python3 -m pip install --require-hashes -r requirements-test.txt` or from a distribution package"
 )
-_CpuSample = tuple[Callable[[], object], object]
+_Sample = tuple[Callable[[], object], object]
 
 
 def guard_numeric_scalar(node: yaml.ScalarNode, *, role: str) -> None:
@@ -1368,21 +1368,87 @@ class WorkflowPinTest(unittest.TestCase):
         self.assertIn("requirements-test.txt", str(caught.exception))
         self.assertEqual(pin_faults("", "ok.yml"), ([], 0))
 
-    def _parse_cpu_sample(self, texts: tuple[str, ...], count: int) -> _CpuSample:
+    def _parse_sample(self, texts: tuple[str, ...], count: int) -> _Sample:
         """Prepare a parse operation and its expected results."""
         return lambda: [pin_faults(text, "ok.yml") for text in texts], [([], count)] * len(texts)
 
-    def _thread_cpu_min(self, operation: Callable[[], object], expected: object) -> float:
-        """Time three runs with the thread CPU clock and verify each outcome outside the timer."""
-        best = float("inf")
-        for _ in range(3):
-            start = time.thread_time()
-            result = operation()
-            best = min(best, time.thread_time() - start)
-            self.assertEqual(result, expected)
-        return best
+    def _call_count(self, sample: _Sample) -> int:
+        """Count Python and C calls during one operation, restore the profiler and check the result."""
+        operation, expected = sample
+        calls = 0
 
-    def _paired_thread_cpu_min(self, small: _CpuSample, large: _CpuSample) -> tuple[float, float]:
+        def count_call(_frame, event, _arg):
+            nonlocal calls
+            if event in ("call", "c_call"):
+                calls += 1
+
+        previous = sys.getprofile()
+        sys.setprofile(count_call)
+        try:
+            result = operation()
+            measured = calls  # Exclude the call that restores the profiler.
+        finally:
+            sys.setprofile(previous)
+        self.assertEqual(result, expected)
+        return measured
+
+    def _assert_call_growth(self, small: _Sample, large: _Sample, limit: float, *, strict: bool = False) -> None:
+        """Bound the ratio of Python and C calls, allowing equality unless strict."""
+        baseline = self._call_count(small)
+        scaled = self._call_count(large)
+        self.assertGreater(baseline, 0)
+        check = self.assertLess if strict else self.assertLessEqual
+        check(scaled, limit * baseline, f"call ratio {scaled / baseline:.2f} ({scaled}/{baseline})")
+
+    def test_call_count_is_repeatable(self) -> None:
+        """Count one Python call and one built-in call twice and restore the previous profiler."""
+        previous = sys.getprofile()
+        sample = (lambda: len("abc"), 3)
+        self.assertEqual([self._call_count(sample) for _ in range(2)], [2, 2])
+        self.assertIs(sys.getprofile(), previous)
+
+    def test_call_count_restores_profiler_on_error(self) -> None:
+        """Restore a pre-existing profiler even when the measured operation raises."""
+        def previous(_frame, _event, _arg):
+            pass
+
+        self.addCleanup(sys.setprofile, sys.getprofile())
+        sys.setprofile(previous)
+        with self.assertRaises(ValueError):
+            self._call_count((lambda: int("invalid"), None))
+        self.assertIs(sys.getprofile(), previous)
+
+    def _with_rescan(self, sample: _Sample, text: str) -> _Sample:
+        """Plant a full whitespace scan per character without changing the operation's result."""
+        operation, expected = sample
+
+        def rescan():
+            for _ in text:
+                sum(char.isspace() for char in text)
+            return operation()
+
+        return rescan, expected
+
+    def test_quadratic_step_walk_is_rejected(self) -> None:
+        """Quadrupling local steps with repeated rescans breaches the walk's call limit."""
+        samples = []
+        for count in (4, 16):
+            text = "- uses: ./.github/actions/setup\n" * count
+            walk = partial(_walk_uses, text, compose_source(text).root, "ok.yml")
+            samples.append(self._with_rescan((walk, ([], count)), text))
+        with self.assertRaisesRegex(AssertionError, "call ratio"):
+            self._assert_call_growth(*samples, limit=6)
+
+    def test_quadratic_parse_is_rejected(self) -> None:
+        """Repeated rescans breach the plain scalar parse's call limit at eight times the input."""
+        samples = []
+        for count in (16, 128):
+            text = "- name: x" + ",!<" * count
+            samples.append(self._with_rescan(self._parse_sample((text,), 0), text))
+        with self.assertRaisesRegex(AssertionError, "call ratio"):
+            self._assert_call_growth(*samples, limit=16, strict=True)
+
+    def _paired_thread_cpu_min(self, small: _Sample, large: _Sample) -> tuple[float, float]:
         """Alternate small and large runs for three rounds and check each result after timing."""
         samples = (small, large)
         best = [float("inf"), float("inf")]
@@ -1427,30 +1493,26 @@ class WorkflowPinTest(unittest.TestCase):
         self.assertLessEqual(scaled, 6 * baseline, f"4x digit-run CPU ratio {scaled / baseline:.2f}")
 
     def test_distinct_step_walk_growth(self) -> None:
-        """Check walk growth on already-composed step mappings."""
+        """Quadrupling composed local steps uses at most six times the Python and C calls in the walk."""
         samples = []
         for count in (512, 2048):
             text = "- uses: ./.github/actions/setup\n" * count
             root = compose_source(text).root
             samples.append((partial(_walk_uses, text, root, "ok.yml"), ([], count)))
-        baseline, scaled = self._paired_thread_cpu_min(*samples)
-        self.assertLessEqual(scaled, 6 * baseline, f"4x step-walk CPU ratio {scaled / baseline:.2f}")
+        self._assert_call_growth(*samples, limit=6)
 
     def test_remote_step_walk_growth(self) -> None:
-        """Check uncached walk growth on composed pinned remote steps, whose version comments are read per step.
-
-        A walk that rescans the document for each step's comment grows with the square of the step count."""
+        """Bound Python and C calls in the uncached walk, including each remote step's version check."""
         samples = []
         for count in (512, 2048):
             text = f"- uses: actions/checkout@{PIN}  # v7.0.1\n" * count
             root = compose_source(text).root
             samples.append((partial(_walk_uses, text, root, "ok.yml"), ([], count)))
-        baseline, scaled = self._paired_thread_cpu_min(*samples)
-        self.assertLessEqual(scaled, 6 * baseline, f"4x remote step-walk CPU ratio {scaled / baseline:.2f}")
+        self._assert_call_growth(*samples, limit=6)
 
     def _rejected_step_walk_sample(
         self, count: int, checked: dict[yaml.MappingNode, tuple[list[tuple[yaml.Mark, str]], int]],
-    ) -> _CpuSample:
+    ) -> _Sample:
         """Prepare rejected walks and cache the pin faults for the composed steps."""
         text = "- uses: actions/checkout@v7\n" * count
         root = compose_source(text).root
@@ -1460,7 +1522,7 @@ class WorkflowPinTest(unittest.TestCase):
         return lambda: [_walk_uses(text, root, "bad.yml") for _ in range(4)], [(expected, count)] * 4
 
     def test_rejected_step_walk_growth(self) -> None:
-        """Bound walk growth when every step contributes a pin fault."""
+        """Bound Python and C calls across four walks with a cached pin fault for every step."""
         checked: dict[yaml.MappingNode, tuple[list[tuple[yaml.Mark, str]], int]] = {}
         small = self._rejected_step_walk_sample(512, checked)
         large = self._rejected_step_walk_sample(2048, checked)
@@ -1470,47 +1532,34 @@ class WorkflowPinTest(unittest.TestCase):
             return checked[step]
 
         with mock.patch(f"{__name__}._mapping_faults", new=cached_faults):
-            baseline, scaled = self._paired_thread_cpu_min(small, large)
-        self.assertLessEqual(scaled, 6 * baseline, f"4x rejected step-walk CPU ratio {scaled / baseline:.2f}")
+            self._assert_call_growth(small, large, limit=6)
 
-    def _escaped_scalar_sample(self, scale: int) -> _CpuSample:
+    def _escaped_scalar_sample(self, scale: int) -> _Sample:
         """Prepare the original and continued escaped values at the requested scale."""
         pinned = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
         value = '      - "' + (r'\"' * (10_000 * scale)) + '"'
         continued = '      - "' + (r'\": 1 ' * (3_400 * scale)) + "\\"
         self.assertGreaterEqual(len(value), 20_000 * scale)
         self.assertGreaterEqual(len(continued), 20_000 * scale)
-        return self._parse_cpu_sample((value + "\n" + pinned, continued + '\n        tail"\n' + pinned), 1)
+        return self._parse_sample((value + "\n" + pinned, continued + '\n        tail"\n' + pinned), 1)
 
     def test_escaped_scalar_parse_growth(self) -> None:
-        """Eight times the escaped scalar input takes less than 22.5 times the thread CPU time."""
-        baseline, scaled = self._paired_thread_cpu_min(self._escaped_scalar_sample(1), self._escaped_scalar_sample(8))
-        self.assertGreater(baseline, 10 * time.get_clock_info("thread_time").resolution)
-        self.assertLess(scaled, 22.5 * baseline)
+        """Parsing eight times the escaped scalar input takes fewer than 22.5 times the Python and C calls."""
+        self._assert_call_growth(self._escaped_scalar_sample(1), self._escaped_scalar_sample(8), 22.5, strict=True)
 
     def test_quoted_property_prefix_parse_growth(self) -> None:
-        """Calibrate the input size, then bound the paired CPU time ratio when doubling it."""
-        n = 1_024
-        for _ in range(12):
-            text = "    env: {MSG: '" + ",&a" * (2 * n) + " end'}"
-            small = self._parse_cpu_sample((text,), 0)
-            if self._thread_cpu_min(*small) >= 0.020:
-                break
-            n *= 2
-        else:
-            self.fail("could not calibrate the 2n parse to at least 20 ms of thread CPU time")
+        """Doubling the quoted property-like input takes at most three times the Python and C calls to parse."""
+        n = 32_768  # Fix the former calibration's observed size so host load cannot change the inputs.
+        text = "    env: {MSG: '" + ",&a" * (2 * n) + " end'}"
         larger = "    env: {MSG: '" + ",&a" * (4 * n) + " end'}"
-        baseline, scaled = self._paired_thread_cpu_min(small, self._parse_cpu_sample((larger,), 0))
-        self.assertLessEqual(scaled, 3 * baseline, f"4n/2n CPU ratio {scaled / baseline:.2f} at n={n:,}")
+        self._assert_call_growth(self._parse_sample((text,), 0), self._parse_sample((larger,), 0), 3)
 
     def test_plain_property_prefix_parse_growth(self) -> None:
-        """Eight times the plain property-like input takes less than 16 times the thread CPU time."""
+        """Parsing eight times the plain property-like input takes fewer than 16 times the Python and C calls."""
         n = 16_384
-        small = self._parse_cpu_sample(("- name: x" + ",!<" * n,), 0)
-        large = self._parse_cpu_sample(("- name: x" + ",!<" * (8 * n),), 0)
-        baseline, scaled = self._paired_thread_cpu_min(small, large)
-        self.assertGreater(baseline, 10 * time.get_clock_info("thread_time").resolution)
-        self.assertLess(scaled, 16 * baseline)
+        small = self._parse_sample(("- name: x" + ",!<" * n,), 0)
+        large = self._parse_sample(("- name: x" + ",!<" * (8 * n),), 0)
+        self._assert_call_growth(small, large, 16, strict=True)
 
 
 if __name__ == "__main__":
