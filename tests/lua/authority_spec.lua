@@ -1,0 +1,301 @@
+-- SPDX-FileCopyrightText: 2026 Lusoris
+-- SPDX-License-Identifier: EUPL-1.2
+
+--- Specification of lua/fae/Authority.lua, run outside the game.
+-- usage: lua5.1 authority_spec.lua <path to Clocks.lua> <path to Authority.lua>
+-- The authority module needs the clocks loaded first. Output and exit status come from tests/lua/spec_harness.lua.
+
+local Clocks = dofile(arg[1])
+local Authority = dofile(arg[2])
+local Spec = dofile((string.match(arg[0], "^(.*)[/\\]") or ".") .. "/spec_harness.lua")
+local case, expectEqual, expectRefused = Spec.case, Spec.expectEqual, Spec.expectRefused
+
+local CHAIN = "tractor-7"
+
+local function mono(seconds, segment)
+    return assert(Clocks.stamp(Clocks.MONOTONIC, segment or 1, seconds))
+end
+
+local function gameStamp(seconds)
+    return assert(Clocks.stamp(Clocks.GAME, 1, seconds))
+end
+
+--- Return a registry whose chain CHAIN is granted to `holder` from second 0 until `untilSeconds`, and the token.
+local function held(holder, untilSeconds)
+    local registry = Authority.new()
+    local token = assert(Authority.grant(registry, CHAIN, holder or "fae", mono(untilSeconds or 100), mono(0)))
+    return registry, token
+end
+
+local function command(token, sequence, operation, deadline)
+    return { chain = token.chain, holder = token.holder, epoch = token.epoch, sequence = sequence,
+        operation = operation or "drive", deadline = deadline or mono(1000) }
+end
+
+local function accept(registry, token, sequence, now, operation)
+    return Authority.accept(registry, command(token, sequence, operation), now or mono(1))
+end
+
+case("grant gives a free chain to one holder at epoch 1", function()
+    local registry, token = held("fae")
+    expectEqual(token.chain, CHAIN, "chain")
+    expectEqual(token.holder, "fae", "holder")
+    expectEqual(token.epoch, 1, "epoch")
+    expectEqual(Authority.holder(registry, CHAIN, mono(10)), "fae", "holder at 10 s")
+    expectEqual(Authority.holder(registry, "tractor-8", mono(10)), false, "a chain never granted")
+end)
+
+case("grant refuses a second owner while the lease runs, the same holder included (VS08)", function()
+    local registry = held("fae")
+    for _, other in ipairs({ "courseplay", "fae" }) do -- bound: two holders
+        expectRefused("is held by fae until its lease ends; revoke it first",
+            Authority.grant(registry, CHAIN, other, mono(200), mono(99.5)))
+    end
+    expectEqual(Authority.holder(registry, CHAIN, mono(99.5)), "fae", "holder kept")
+end)
+
+case("a lease ends exactly at its deadline and the chain goes to the next holder at the next epoch", function()
+    local registry = held("fae", 100)
+    expectEqual(Authority.holder(registry, CHAIN, mono(99.999)), "fae", "just before the deadline")
+    expectEqual(Authority.holder(registry, CHAIN, mono(100)), false, "at the deadline")
+    expectEqual(assert(Authority.grant(registry, CHAIN, "autodrive", mono(300), mono(100))).epoch, 2, "next epoch")
+end)
+
+case("grant refuses a deadline not after now, off the monotonic clock or from another segment", function()
+    local registry = Authority.new()
+    expectRefused("deadline must lie after now", Authority.grant(registry, CHAIN, "fae", mono(5), mono(5)))
+    expectRefused("deadline must be a monotonic stamp", Authority.grant(registry, CHAIN, "fae", gameStamp(50), mono(5)))
+    expectRefused("now must be a monotonic stamp", Authority.grant(registry, CHAIN, "fae", mono(50), gameStamp(5)))
+    expectRefused("is not restored in segment 2", Authority.grant(registry, CHAIN, "fae", mono(50, 1), mono(5, 2)))
+    expectRefused("segment must be a whole number from 1",
+        Authority.grant(registry, CHAIN, "fae", { domain = Clocks.MONOTONIC, segment = 0, seconds = 50 }, mono(5)))
+    expectEqual(Authority.holder(registry, CHAIN, mono(5)), false, "the chain stays free")
+end)
+
+case("grant refuses a bad registry, chain or holder", function()
+    expectRefused("not an authority registry", Authority.grant({ chains = {} }, CHAIN, "fae", mono(50), mono(0)))
+    for _, bad in ipairs({ "", 7 }) do -- bound: two values
+        expectRefused("chain must be a non-empty string", Authority.grant(Authority.new(), bad, "fae", mono(50), mono(0)))
+        expectRefused("holder must be a non-empty string", Authority.grant(Authority.new(), CHAIN, bad, mono(50), mono(0)))
+    end
+end)
+
+case("a lease from before a monotonic restart is not restored: the chain is free in the new segment", function()
+    local registry = held("fae", 100)
+    expectEqual(Authority.holder(registry, CHAIN, mono(1, 2)), false, "holder after the restart")
+    expectEqual(assert(Authority.grant(registry, CHAIN, "courseplay", mono(50, 2), mono(1, 2))).epoch, 2, "epoch")
+end)
+
+case("grant and revoke refuse once the epochs are used up and work just below", function()
+    local below = assert(Authority.fromRecords({ { chain = CHAIN, epoch = Authority.MAX_EPOCH - 2 } }))
+    expectEqual(assert(Authority.grant(below, CHAIN, "fae", mono(50), mono(0))).epoch, Authority.MAX_EPOCH, "last")
+    expectRefused("are used up; a revoke would reuse an old epoch", Authority.revoke(below, CHAIN))
+    local full = assert(Authority.fromRecords({ { chain = CHAIN, epoch = Authority.MAX_EPOCH - 1 } }))
+    expectRefused("are used up; a grant would reuse an old epoch",
+        Authority.grant(full, CHAIN, "fae", mono(50), mono(0)))
+end)
+
+case("revoke ends the holder's authority at once and the old token cannot write (VS06)", function()
+    local registry, token = held("fae")
+    expectEqual(accept(registry, token, 1), true, "before the revoke")
+    expectEqual(Authority.revoke(registry, CHAIN), 2, "new epoch")
+    expectEqual(Authority.holder(registry, CHAIN, mono(2)), false, "no holder")
+    expectRefused("stale epoch 1: chain tractor-7 is at epoch 2", accept(registry, token, 2, mono(2)))
+    expectRefused("stale epoch 1", Authority.actuate(registry, command(token, 1), mono(2)))
+end)
+
+case("after a revoke the next holder gets the chain at a fresh epoch and the old token stays out", function()
+    local registry, token = held("fae")
+    expectEqual(Authority.revoke(registry, CHAIN), 2, "revoked")
+    local player = assert(Authority.grant(registry, CHAIN, "player-assist", mono(80), mono(3)))
+    expectEqual(player.epoch, 3, "epoch")
+    expectRefused("stale epoch 1", accept(registry, token, 1, mono(4)))
+    expectEqual(accept(registry, player, 1, mono(4)), true, "the new holder writes")
+end)
+
+case("revoke of a free chain still raises its epoch and refuses a bad registry or chain", function()
+    local registry = Authority.new()
+    expectEqual(Authority.revoke(registry, CHAIN), 1, "first")
+    expectEqual(Authority.revoke(registry, CHAIN), 2, "second")
+    expectEqual(assert(Authority.grant(registry, CHAIN, "fae", mono(50), mono(0))).epoch, 3, "grant after")
+    expectRefused("not an authority registry", Authority.revoke(nil, CHAIN))
+    expectRefused("chain must be a non-empty string", Authority.revoke(registry, ""))
+end)
+
+case("accept takes rising sequences from the holder, gaps included", function()
+    local registry, token = held("fae")
+    for _, sequence in ipairs({ 1, 2, 5 }) do -- bound: three commands
+        expectEqual(accept(registry, token, sequence), true, "sequence " .. sequence)
+    end
+end)
+
+case("accept refuses a writer that does not hold the chain (VS08)", function()
+    local registry, token = held("fae")
+    local intruder = { chain = CHAIN, holder = "courseplay", epoch = token.epoch }
+    expectRefused("courseplay does not hold chain tractor-7; fae does", accept(registry, intruder, 1))
+end)
+
+case("accept refuses once the lease ended, exactly at its deadline", function()
+    local registry, token = held("fae", 100)
+    expectEqual(accept(registry, token, 1, mono(99.999)), true, "just before the deadline")
+    expectRefused("chain tractor-7 has no holder whose lease still runs", accept(registry, token, 2, mono(100)))
+end)
+
+case("accept and actuate refuse a command at or past its own deadline", function()
+    local registry, token = held("fae")
+    local late = command(token, 1, "drive", mono(10))
+    expectRefused("command drive is past its deadline", Authority.accept(registry, late, mono(10)))
+    expectEqual(Authority.accept(registry, late, mono(9.5)), true, "accepted before its deadline")
+    expectRefused("command drive is past its deadline", Authority.actuate(registry, late, mono(10)))
+    expectEqual(Authority.actuate(registry, late, mono(9.9)), true, "acts before its deadline")
+    expectRefused("command drive is past its deadline",
+        Authority.accept(registry, command(token, 2, "drive", mono(50, 2)), mono(11)))
+end)
+
+case("accept refuses a replay and an older sequence", function()
+    local registry, token = held("fae")
+    expectEqual(accept(registry, token, 3), true, "first")
+    expectRefused("stale sequence 3: chain tractor-7 accepted sequence 3", accept(registry, token, 3))
+    expectRefused("stale sequence 2: chain tractor-7 accepted sequence 3", accept(registry, token, 2))
+end)
+
+case("accept refuses the last sequence with another operation as a conflicting payload", function()
+    local registry, token = held("fae")
+    expectEqual(accept(registry, token, 4, nil, "drive"), true, "first")
+    expectRefused("conflicting payload: sequence 4 of chain tractor-7 was accepted for operation drive",
+        accept(registry, token, 4, nil, "discharge"))
+    expectEqual(Authority.actuate(registry, command(token, 4, "drive"), mono(2)), true, "the accepted one still acts")
+end)
+
+case("accept and actuate refuse a malformed command, now or registry", function()
+    local registry, token = held("fae")
+    expectRefused("command must be a table", Authority.accept(registry, "drive", mono(1)))
+    local malformed = {
+        { "holder", "", "command holder must be a non-empty string" },
+        { "epoch", 0, "command epoch must be a whole number from 1" },
+        { "epoch", 1.5, "command epoch must be a whole number from 1" },
+        { "sequence", 0, "command sequence must be a whole number from 1" },
+        { "sequence", Authority.MAX_SEQUENCE + 2, "command sequence must be a whole number from 1" },
+        { "operation", "", "command operation must be a non-empty string" },
+        { "deadline", gameStamp(50), "command deadline must be a monotonic stamp" },
+        { "chain", "", "chain must be a non-empty string" },
+    }
+    for _, entry in ipairs(malformed) do -- bound: eight malformed fields
+        local bad = command(token, 1)
+        bad[entry[1]] = entry[2]
+        expectRefused(entry[3], Authority.accept(registry, bad, mono(1)))
+        expectRefused(entry[3], Authority.actuate(registry, bad, mono(1)))
+    end
+    expectRefused("now must be a monotonic stamp", Authority.accept(registry, command(token, 1), gameStamp(1)))
+    expectRefused("not an authority registry", Authority.accept({}, command(token, 1), mono(1)))
+end)
+
+case("accept refuses a chain that was never granted", function()
+    local token = { chain = CHAIN, holder = "fae", epoch = 1 }
+    expectRefused("stale epoch 1: chain tractor-7 is at epoch 0", accept(Authority.new(), token, 1))
+end)
+
+case("actuate passes for the last accepted command only", function()
+    local registry, token = held("fae")
+    expectRefused("only the last accepted command of chain tractor-7 may act",
+        Authority.actuate(registry, command(token, 1), mono(1)))
+    expectEqual(accept(registry, token, 1), true, "first")
+    expectEqual(accept(registry, token, 2), true, "second")
+    expectEqual(Authority.actuate(registry, command(token, 2), mono(2)), true, "the last one acts")
+    expectRefused("only the last accepted command", Authority.actuate(registry, command(token, 1), mono(2)))
+    expectRefused("only the last accepted command", Authority.actuate(registry, command(token, 2, "lift"), mono(2)))
+end)
+
+case("actuate checks again: an ended lease or a revoke after accept stops the command", function()
+    local registry, token = held("fae", 100)
+    expectEqual(accept(registry, token, 1), true, "accepted")
+    expectRefused("has no holder whose lease still runs", Authority.actuate(registry, command(token, 1), mono(100)))
+    expectEqual(Authority.actuate(registry, command(token, 1), mono(99)), true, "acts while the lease runs")
+    expectEqual(Authority.revoke(registry, CHAIN), 2, "revoked")
+    expectRefused("stale epoch 1", Authority.actuate(registry, command(token, 1), mono(50)))
+end)
+
+case("a caller changing its deadline table after grant does not move the lease", function()
+    local registry = Authority.new()
+    local deadline = mono(10)
+    local token = assert(Authority.grant(registry, CHAIN, "fae", deadline, mono(0)))
+    deadline.seconds = 100
+    expectEqual(Authority.holder(registry, CHAIN, mono(9.5)), "fae", "held before the granted deadline")
+    expectEqual(Authority.holder(registry, CHAIN, mono(11)), false, "lease ended at the granted deadline")
+    expectRefused("has no holder whose lease still runs", Authority.accept(registry, command(token, 1), mono(11)))
+end)
+
+case("actuate needs the accepted deadline; another one takes a higher sequence through accept", function()
+    local registry, token = held("fae", 1000)
+    local first = command(token, 1, "drive", mono(10))
+    expectEqual(Authority.accept(registry, first, mono(1)), true, "accepted until 10")
+    expectRefused("carries a deadline other than the accepted one",
+        Authority.actuate(registry, command(token, 1, "drive", mono(100)), mono(5)))
+    expectRefused("carries a deadline other than the accepted one",
+        Authority.actuate(registry, command(token, 1, "drive", mono(9)), mono(5)))
+    expectRefused("command drive is past its deadline", Authority.actuate(registry, first, mono(11)))
+    first.deadline.seconds = 100
+    expectRefused("carries a deadline other than the accepted one", Authority.actuate(registry, first, mono(11)))
+    expectEqual(Authority.actuate(registry, command(token, 1, "drive", mono(10)), mono(9.9)), true, "same deadline")
+    expectEqual(Authority.accept(registry, command(token, 2, "drive", mono(100)), mono(11)), true, "replacement")
+    expectEqual(Authority.actuate(registry, command(token, 2, "drive", mono(100)), mono(11)), true, "replacement acts")
+end)
+
+case("toRecords saves only epochs, sorted by chain", function()
+    local registry = Authority.new()
+    assert(Authority.grant(registry, "tractor-9", "fae", mono(50), mono(0)))
+    assert(Authority.revoke(registry, "harvester-2"))
+    assert(Authority.revoke(registry, "harvester-2"))
+    local records = assert(Authority.toRecords(registry))
+    expectEqual(#records, 2, "records")
+    expectEqual(records[1].chain .. " " .. records[1].epoch, "harvester-2 2", "first record")
+    expectEqual(records[2].chain .. " " .. records[2].epoch, "tractor-9 1", "second record")
+    for _, record in ipairs(records) do -- bound: two records
+        for key in pairs(record) do -- bound: fields of one record
+            expectEqual(key == "chain" or key == "epoch", true, "saved field " .. tostring(key))
+        end
+    end
+    expectRefused("not an authority registry", Authority.toRecords({}))
+end)
+
+case("fromRecords restores no holder and raises each epoch, so a command from before the save is stale", function()
+    local registry, token = held("fae")
+    expectEqual(accept(registry, token, 1), true, "before the save")
+    local loaded = assert(Authority.fromRecords(assert(Authority.toRecords(registry))))
+    expectEqual(Authority.holder(loaded, CHAIN, mono(2)), false, "no holder restored")
+    expectRefused("stale epoch 1: chain tractor-7 is at epoch 2", accept(loaded, token, 2, mono(2)))
+    expectEqual(assert(Authority.toRecords(loaded))[1].epoch, 2, "saved epoch raised")
+    expectEqual(assert(Authority.grant(loaded, CHAIN, "fae", mono(50), mono(2))).epoch, 3, "next grant")
+end)
+
+case("fromRecords refuses malformed, duplicate and used-up records", function()
+    expectRefused("records must be a list", Authority.fromRecords("tractor-7"))
+    expectRefused("record 1: chain must be a non-empty string", Authority.fromRecords({ { chain = "", epoch = 1 } }))
+    expectRefused("record 2: chain tractor-7 is saved twice",
+        Authority.fromRecords({ { chain = CHAIN, epoch = 1 }, { chain = CHAIN, epoch = 3 } }))
+    for _, bad in ipairs({ 0, 1.5, "2" }) do -- bound: three values
+        expectRefused("record 1: epoch must be a whole number from 1",
+            Authority.fromRecords({ { chain = CHAIN, epoch = bad } }))
+    end
+    expectRefused("record 1: epochs of chain tractor-7 are used up",
+        Authority.fromRecords({ { chain = CHAIN, epoch = Authority.MAX_EPOCH } }))
+    expectEqual(#assert(Authority.toRecords(assert(Authority.fromRecords({})))), 0, "no records")
+end)
+
+case("two chains are held independently", function()
+    local registry = Authority.new()
+    expectEqual(assert(Authority.grant(registry, "tractor-1", "fae", mono(50), mono(0))).epoch, 1, "first chain")
+    local other = assert(Authority.grant(registry, "tractor-2", "courseplay", mono(50), mono(0)))
+    expectEqual(other.epoch, 1, "second chain")
+    expectEqual(Authority.revoke(registry, "tractor-1"), 2, "first chain revoked")
+    expectEqual(Authority.holder(registry, "tractor-2", mono(1)), "courseplay", "second chain kept")
+    expectEqual(accept(registry, other, 1), true, "second chain writes")
+end)
+
+case("holder refuses a bad registry, chain or now", function()
+    expectRefused("not an authority registry", Authority.holder(nil, CHAIN, mono(1)))
+    expectRefused("chain must be a non-empty string", Authority.holder(Authority.new(), "", mono(1)))
+    expectRefused("now must be a monotonic stamp", Authority.holder(Authority.new(), CHAIN, gameStamp(1)))
+end)
+
+Spec.run()
