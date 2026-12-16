@@ -54,6 +54,18 @@ local AXES = {
     ["-z"] = { name = "z", sign = -1 },
 }
 
+--- Keep matching frame axes equal while protecting the shared comparison rule from edits.
+local AXIS_MT = { __metatable = "fae frame axis" }
+
+function AXIS_MT.__eq(a, b)
+    return getmetatable(a) == AXIS_MT.__metatable and getmetatable(b) == AXIS_MT.__metatable
+        and rawequal(a.name, b.name) and rawequal(a.sign, b.sign)
+end
+
+local function copyAxis(axis)
+    return setmetatable({ name = axis.name, sign = axis.sign }, AXIS_MT)
+end
+
 --- Private key that marks a table as a frame made by `frame`.
 local FRAME = {}
 
@@ -122,7 +134,8 @@ local function scaleOf(frame)
 end
 
 --- Build a game frame from probe facts: { east = axis, north = axis, metresPerUnit = number, source = text }.
--- The frame stores metresPerUnit as a float.
+-- Each frame holds its own east and north axis tables and stores metresPerUnit as a float.
+-- Frame axes compare equal when their names and signs match.
 -- east and north are "x", "-x", "z" or "-z" and must use different axes; metresPerUnit is finite and above zero;
 -- source names the probe that verified them. Returns the frame, or nil and the reason.
 function Units.frame(facts)
@@ -142,7 +155,13 @@ function Units.frame(facts)
     if type(facts.source) ~= "string" or facts.source == "" then
         return nil, "frame source must name the probe that verified it"
     end
-    return { [FRAME] = true, east = east, north = north, metresPerUnit = scaleOf(facts), source = facts.source }
+    return {
+        [FRAME] = true,
+        east = copyAxis(east),
+        north = copyAxis(north),
+        metresPerUnit = scaleOf(facts),
+        source = facts.source,
+    }
 end
 
 --- Check that a value is a frame made by `frame`; nil when it is, else the reason.

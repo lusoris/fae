@@ -229,4 +229,32 @@ case("loading defines the global the game's source() relies on", function()
     expectEqual(FaeUnits, Units, "global")
 end)
 
+case("editing the axes of one frame leaves other frames unchanged", function()
+    local facts = { east = "x", north = "z", metresPerUnit = 2, source = "spec fixture" }
+    local a, b = assert(Units.frame(facts)), assert(Units.frame(facts))
+    local game, map = { x = 10, z = 20 }, { east = 6, north = 14 }
+    local expectedMap = assert(Units.toMap(b, game))
+    local expectedGame = assert(Units.toGame(b, map))
+
+    a.east.sign, a.east.name = -1, "z"
+    a.north.sign, a.north.name = -1, "x"
+
+    local function expectUnchanged(frame, label)
+        local mapped = assert(Units.toMap(frame, game))
+        local decoded = assert(Units.toGame(frame, map))
+        expectEqual(mapped.east, expectedMap.east, label .. " east")
+        expectEqual(mapped.north, expectedMap.north, label .. " north")
+        expectEqual(decoded.x, expectedGame.x, label .. " x")
+        expectEqual(decoded.z, expectedGame.z, label .. " z")
+    end
+    expectUnchanged(b, "existing frame")
+    local rebuilt = assert(Units.frame(facts))
+    expectUnchanged(rebuilt, "rebuilt frame")
+    expectEqual(rawequal(b.east, rebuilt.east), false, "distinct east tables")
+    expectEqual(rawequal(b.north, rebuilt.north), false, "distinct north tables")
+    expectEqual(b.east, rebuilt.east, "matching axes")
+    expectEqual(a.east == b.north, false, "opposite signs")
+    expectEqual(a.east == a.north, false, "different names")
+end)
+
 Spec.run()

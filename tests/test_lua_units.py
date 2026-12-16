@@ -59,6 +59,11 @@ UNITS_MUTANTS = (
         "    if false then\n",
     ),
     (
+        "shared frame axes",
+        "return setmetatable({ name = axis.name, sign = axis.sign }, AXIS_MT)",
+        "return axis",
+    ),
+    (
         "frame sign ignored",
         "local east = frame.east.sign * (position[frame.east.name] * 1.0) * scale",
         "local east = (position[frame.east.name] * 1.0) * scale",
@@ -152,6 +157,7 @@ UNITS_CASES = {
     "convert never divides first": "convert divides first when multiplying first would overflow",
     "convert returns an overflowed value": "convert refuses a result too large for a double",
     "dimension check dropped": "convert refuses units of two dimensions and names both",
+    "shared frame axes": "editing the axes of one frame leaves other frames unchanged",
     "frame sign ignored": "toMap applies the frame's scale and axis choice",
     "toGame multiplies the scale": "toGame inverts toMap",
     "toMap returns an infinite position":
