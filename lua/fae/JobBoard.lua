@@ -31,7 +31,7 @@
 -- when it is handed something that is not a board, a table with a metatable or
 -- a value whose metamethods raise: a refusal shows a caller's id or state only
 -- when it is a string and a record key only when it is a number, else its type.
--- A board is a table made by `new` or `fromRecords`; its fields are this
+-- A board is a plain table made by `new` or `fromRecords`; its fields are this
 -- module's own. The module touches no
 -- game API, UI or vehicle, so it runs under Lua 5.1 and LuaJIT outside the game.
 -- Load lua/fae/JobLifecycle.lua first: with the game's `source()` that defines
@@ -63,10 +63,13 @@ local function emptyBoard()
     return { [BOARD] = true, order = {}, byId = {}, retired = {}, retiredIds = {} }
 end
 
---- Check that a value is a board this module made; return nil when it is, else a reason.
+--- Check for the board marker and the absence of a metatable. Return nil on success, else a reason.
 local function boardProblem(board)
     if type(board) ~= "table" or rawget(board, BOARD) ~= true then
         return "board must be a table made by JobBoard.new or JobBoard.fromRecords"
+    end
+    if getmetatable(board) ~= nil then
+        return "board must be a plain table without a metatable"
     end
     return nil
 end

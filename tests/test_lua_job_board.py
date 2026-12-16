@@ -36,6 +36,9 @@ BOARD_MUTANTS = (
     ("forged board accepted", 'if type(board) ~= "table" or rawget(board, BOARD) ~= true then',
      'if type(board) ~= "table" then'),
     ("board marker read through __index", "rawget(board, BOARD) ~= true", "board[BOARD] ~= true"),
+    ("list skips board validation", "function JobBoard.list(board, state)\n    local problem = boardProblem(board)",
+     "function JobBoard.list(board, state)\n    local problem = nil"),
+    ("protected board accepted", "if getmetatable(board) ~= nil then", "if getmetatable(board) then"),
     ("id shown through its metamethod", 'if type(id) ~= "string" then', "if false then"),
     ("state shown through its metamethod", 'if state ~= nil and type(state) ~= "string" then', "if false then"),
     ("records with a metatable read", "    if getmetatable(array) ~= nil then\n", "    if false then\n"),
@@ -81,6 +84,8 @@ BOARD_CASES = {
     "forged board accepted": "no function raises when handed something that is not a board",
     "board marker read through __index":
         "no function raises on a table with a metatable or a value whose metamethods raise",
+    "list skips board validation": "every board function refuses metatables on each table argument",
+    "protected board accepted": "every board function refuses metatables on each table argument",
     "id shown through its metamethod":
         "no function raises on a table with a metatable or a value whose metamethods raise",
     "state shown through its metamethod":

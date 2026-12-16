@@ -456,6 +456,62 @@ case("the retired ids stop at MAX_RETIRED: fromRecords and removeFinished refuse
     expectEqual(assert(Board.removeFinished(room)), 1, "the last free slot is used")
 end)
 
+local function expectTableRefusal(label, ok, result, reason, ...)
+    assert(ok, label .. " raised")
+    assert(result == nil and type(reason) == "string" and reason ~= "" and select("#", ...) == 0,
+        label .. " must return nil and a reason")
+end
+
+case("every board function refuses metatables on each table argument", function()
+    local board, epochs = mixedBoard()
+    local epoch = epochs["claimed-1"]
+    local observation = { loaded = 1, delivered = 0, carrier = "trailer-7" }
+    local rows = {
+        new = { tables = {} },
+        add = { tables = { 1, 2 }, board, spec("job-2") },
+        get = { tables = { 1 }, board, "open-1" },
+        list = { tables = { 1 }, board, Jobs.OPEN },
+        claim = { tables = { 1 }, board, "open-1", "player-1" },
+        start = { tables = { 1 }, board, "claimed-1", "player-1", epoch },
+        finish = { tables = { 1 }, board, "active-1", "player-1", epochs["active-1"] },
+        cancel = { tables = { 1 }, board, "claimed-1", "player-1", epoch },
+        handBack = { tables = { 1 }, board, "claimed-1", "player-1", epoch },
+        handOff = { tables = { 1 }, board, "claimed-1", "player-1", epoch, "auto-1" },
+        recordCustody = { tables = { 1, 5 }, board, "claimed-1", "player-1", epoch, observation },
+        custody = { tables = { 1 }, board, "claimed-1" },
+        releaseClaimant = { tables = { 1 }, board, "player-1" },
+        removeFinished = { tables = { 1 }, board },
+        toRecords = { tables = { 1 }, board },
+        fromRecords = { tables = { 1, 2 }, openRecords(1), { "retired-1" } },
+    }
+    local function raise() error("field read") end
+    local raising = setmetatable({}, { __index = raise })
+    local hidden = setmetatable({}, { __index = raise, __metatable = false })
+    -- A real board still has the private marker after a caller adds a metatable.
+    local marked = setmetatable(mixedBoard(), { __index = raise, __metatable = false })
+    local count = 0
+    for name, call in pairs(Board) do -- bound: at most 64 module entries
+        count = count + 1
+        assert(count <= 64, "too many board exports")
+        if type(call) == "function" then
+            local row = assert(rows[name], "missing table argument row for " .. name)
+            for _, position in ipairs(row.tables) do -- bound: at most two table arguments
+                local label = name .. " argument " .. position
+                local valid = row[position]
+                row[position] = raising
+                expectTableRefusal(label, pcall(call, unpack(row)))
+                row[position] = hidden
+                expectTableRefusal(label .. " (__metatable = false)", pcall(call, unpack(row)))
+                if valid == board then
+                    row[position] = marked
+                    expectTableRefusal(label .. " (marked board)", pcall(call, unpack(row)))
+                end
+                row[position] = valid
+            end
+        end
+    end
+end)
+
 case("loading defines the global the game's source() relies on", function()
     expectEqual(FaeJobBoard, Board, "global")
 end)

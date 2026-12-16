@@ -305,13 +305,13 @@ function JobLifecycle.handOff(job, claimant, epoch, nextClaimant)
     return issueEpoch(job, nextClaimant, "handoff")
 end
 
---- Record the custody the holder of a claimed or active job observed: `observation` is a table with `loaded` (the
--- amount on the carrier), `delivered` (the amount at the destination) and `carrier` (the carrier's id, set exactly
--- when loaded is above zero). The caller names the current claimant and epoch, as for every holder call.
+--- Record the custody the holder of a claimed or active job observed. The plain table `observation` gives `loaded`
+-- (the amount on the carrier), `delivered` (the amount at the destination) and `carrier` (a non-empty string id
+-- exactly when loaded is above zero). The caller names the current claimant and epoch, as for every holder call.
 -- Refused: an open or finished job, a caller that does not hold the current claim (a handed-off, cancelled or
--- handed-back holder), an observation that is not a table, loaded or delivered that is not a finite number of at
--- least zero, loaded plus delivered above the quantity, a carrier missing while cargo is loaded or named while none
--- is, and delivered below the amount already recorded (a delivery is never taken back).
+-- handed-back holder), a non-table observation or one with a metatable, loaded or delivered that is not a finite
+-- number of at least zero, loaded plus delivered above the quantity, a missing or invalid carrier id while cargo is
+-- loaded or a carrier set while none is loaded, and delivered below the amount already recorded.
 -- Returns true, or nil and the reason; a refusal changes nothing.
 function JobLifecycle.recordCustody(job, claimant, epoch, observation)
     local problem = jobProblem(job) or transitionProblem(job, "recordCustody") or holderProblem(job, claimant, epoch)
@@ -320,6 +320,9 @@ function JobLifecycle.recordCustody(job, claimant, epoch, observation)
     end
     if type(observation) ~= "table" then
         return nil, "custody observation must be a table"
+    end
+    if getmetatable(observation) ~= nil then
+        return nil, "custody observation must be a plain table without a metatable"
     end
     local seen = { quantity = job.quantity, claimEpoch = job.claimEpoch, custodyEpoch = job.claimEpoch,
         loaded = observation.loaded, delivered = observation.delivered, carrier = observation.carrier }
@@ -334,7 +337,7 @@ function JobLifecycle.recordCustody(job, claimant, epoch, observation)
     return true
 end
 
---- Report where the job's cargo was last seen: a table with `atSource` (the quantity minus loaded and delivered),
+--- Report where cargo was last seen. The table gives `atSource` (the quantity minus the sum of loaded and delivered),
 -- `loaded`, `carrier`, `delivered`, `observedEpoch` (the claim epoch it was recorded under, 0 when never) and
 -- `current` (true only while the job is claimed or active and the custody was recorded under the present claim).
 -- Returns the table, or nil and the reason the value is not a job.
@@ -345,7 +348,7 @@ function JobLifecycle.custody(job)
     end
     local held = TRANSITIONS.recordCustody.from[job.state] == true
     return {
-        atSource = job.quantity - job.loaded - job.delivered,
+        atSource = job.quantity - (job.loaded + job.delivered),
         loaded = job.loaded,
         carrier = job.carrier,
         delivered = job.delivered,

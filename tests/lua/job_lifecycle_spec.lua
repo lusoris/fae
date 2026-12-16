@@ -444,7 +444,7 @@ local function expectCustody(job, loaded, carrier, delivered, observedEpoch, cur
     expectEqual(custody.loaded, loaded, "loaded")
     expectEqual(custody.carrier, carrier, "carrier")
     expectEqual(custody.delivered, delivered, "delivered")
-    expectEqual(custody.atSource, job.quantity - loaded - delivered, "at source")
+    expectEqual(custody.atSource, job.quantity - (loaded + delivered), "at source")
     expectEqual(custody.observedEpoch, observedEpoch, "observed epoch")
     expectEqual(custody.current, current, "current")
 end
@@ -464,6 +464,25 @@ end)
 case("the holder records custody and sees it as current", function()
     local job, epoch = loadedJob()
     expectCustody(job, 9000, "trailer-7", 0, epoch, true)
+end)
+
+case("atSource subtracts the sum of loaded and delivered", function()
+    local job = newJob({ quantity = 0.9 })
+    local epoch = assert(Jobs.claim(job, "player-1"))
+    local loaded, delivered = 1 / 7, 0.9 - 1 / 7
+    assert(Jobs.recordCustody(job, "player-1", epoch,
+        { loaded = loaded, delivered = delivered, carrier = "trailer-7" }))
+    expectEqual(assert(Jobs.custody(job)).atSource, 0.9 - (loaded + delivered), "atSource")
+end)
+
+case("recordCustody refuses a raising observation without changing custody", function()
+    local job, epoch = activeJob()
+    assert(Jobs.recordCustody(job, "player-1", epoch, { loaded = 4000, delivered = 5000, carrier = "trailer-7" }))
+    local nextEpoch = assert(Jobs.handOff(job, "player-1", epoch, "auto-1"))
+    local raising = setmetatable({}, { __index = function() error("field read") end })
+    expectRefused("custody observation must be a plain table without a metatable",
+        Jobs.recordCustody(job, "auto-1", nextEpoch, raising))
+    expectCustody(job, 4000, "trailer-7", 5000, epoch, false)
 end)
 
 case("loaded plus delivered may reach the quantity exactly but not pass it", function()
@@ -604,6 +623,51 @@ case("a table with a metatable or a value that raises when shown is refused, not
     expectRefused("claim epoch a table of job", Jobs.start(job, "player-1", shown))
     expectEqual(job.state, Jobs.CLAIMED, "state")
     expectRefused("plain table", Jobs.start(setmetatable(assert(Jobs.toRecord(job)), {}), "player-1", epoch))
+end)
+
+local function expectTableRefusal(label, ok, result, reason, ...)
+    assert(ok, label .. " raised")
+    assert(result == nil and type(reason) == "string" and reason ~= "" and select("#", ...) == 0,
+        label .. " must return nil and a reason")
+end
+
+case("every lifecycle function refuses metatables on each table argument", function()
+    local job, epoch = claimedJob()
+    local active, activeEpoch = activeJob()
+    local observation = { loaded = 1, delivered = 0, carrier = "trailer-7" }
+    local rows = {
+        new = { tables = { 1 }, spec() },
+        claim = { tables = { 1 }, newJob(), "player-1" },
+        start = { tables = { 1 }, job, "player-1", epoch },
+        finish = { tables = { 1 }, active, "player-1", activeEpoch },
+        cancel = { tables = { 1 }, job, "player-1", epoch },
+        handBack = { tables = { 1 }, job, "player-1", epoch },
+        handOff = { tables = { 1 }, job, "player-1", epoch, "auto-1" },
+        recordCustody = { tables = { 1, 4 }, job, "player-1", epoch, observation },
+        custody = { tables = { 1 }, job },
+        toRecord = { tables = { 1 }, job },
+        fromRecord = { tables = { 1 }, assert(Jobs.toRecord(job)) },
+    }
+    local function raise() error("field read") end
+    local raising = setmetatable({}, { __index = raise })
+    local hidden = setmetatable({}, { __index = raise, __metatable = false })
+    local count = 0
+    for name, call in pairs(Jobs) do -- bound: at most 64 module entries
+        count = count + 1
+        assert(count <= 64, "too many lifecycle exports")
+        if type(call) == "function" then
+            local row = assert(rows[name], "missing table argument row for " .. name)
+            for _, position in ipairs(row.tables) do -- bound: at most two table arguments
+                local label = name .. " argument " .. position
+                local valid = row[position]
+                row[position] = raising
+                expectTableRefusal(label, pcall(call, unpack(row)))
+                row[position] = hidden
+                expectTableRefusal(label .. " (__metatable = false)", pcall(call, unpack(row)))
+                row[position] = valid
+            end
+        end
+    end
 end)
 
 case("loading defines the global the game's source() relies on", function()
