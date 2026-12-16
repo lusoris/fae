@@ -26,8 +26,6 @@ jobs:
     name: Lua specs (lua5.1, luajit, lua5.4)
     runs-on: ubuntu-26.04
     timeout-minutes: 10
-    env:
-      FAE_LUA_REQUIRED: '1'
     steps:
       - name: Stop on a draft pull request
         if: github.event.pull_request.draft == true
@@ -115,4 +113,6 @@ jobs:
       - name: Run tests
         if: github.event.pull_request.draft != true
         working-directory: fae
+        env:
+          FAE_LUA_REQUIRED: '1'
         run: make test
