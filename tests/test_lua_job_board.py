@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""Run the Lua job board spec under each installed Lua 5.1 runtime, and prove it fails on planted defects."""
+"""Run the job board spec and its planted defects on Lua 5.1 runtimes and Lua 5.4 when installed."""
 
 from __future__ import annotations
 
@@ -64,8 +64,16 @@ BOARD_MUTANTS = (
      'JobBoard.custody = holderCall("recordCustody")'),
 )
 
+# Board.add and Board.fromRecords delegate numeric input to the lifecycle.
+BOARD_LUA54_MUTANTS = (
+    ("integer added quantity", "asFloat(spec.quantity)", "spec.quantity"),
+    ("integer restored fields", "asFloat(job[name])", "job[name]"),
+)
+
 # The spec case each mutant must fail, by mutant name.
 BOARD_CASES = {
+    "integer added quantity": "JobBoard integer limits match float inputs",
+    "integer restored fields": "JobBoard integer limits match float inputs",
     "duplicate id accepted": "add refuses an id already on the board and keeps the first job",
     "cap off by one": "add accepts MAX_JOBS jobs and refuses one more",
     "unknown id not named": "get returns the job by id and refuses an unknown id by name",
@@ -114,13 +122,15 @@ BOARD_CASES = {
 }
 
 
-class JobBoardSpecTest(lua_spec.LuaSpecCase):
+class JobBoardSpecTest(lua_spec.Lua54SpecCase):
     """The board spec passes on the module and fails on every planted defect."""
 
     SPEC = lua_spec.ROOT / "tests" / "lua" / "job_board_spec.lua"
     MODULES = (LIFECYCLE, BOARD)
     MUTATED = BOARD
     MUTANTS = BOARD_MUTANTS
+    LUA54_MUTATED = LIFECYCLE
+    LUA54_MUTANTS = BOARD_LUA54_MUTANTS
     MUTANT_CASES = BOARD_CASES
 
 

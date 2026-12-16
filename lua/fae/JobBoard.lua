@@ -26,6 +26,8 @@
 -- `custody` pass on the same way: only the holder records where the cargo is,
 -- and no board call moves or resets it, so a cancelled or handed-back job
 -- shows the next claimant the cargo where it was last seen.
+-- JobLifecycle takes caller quantities, custody amounts and epochs as floats.
+-- The board passes these through and counts its own jobs and retired ids separately.
 --
 -- Every function returns a result or `nil` plus a reason; none raises, also
 -- when it is handed something that is not a board, a table with a metatable or
@@ -80,6 +82,7 @@ function JobBoard.new()
 end
 
 --- Add an open job made by JobLifecycle.new from `spec` (id, source, destination, cargo, quantity).
+-- JobLifecycle takes the supplied quantity as a float.
 -- Refuses invalid fields, an id already on the board, a retired id, and a board that holds MAX_JOBS jobs.
 -- Returns the job, or nil and the reason.
 function JobBoard.add(board, spec)
@@ -154,6 +157,7 @@ function JobBoard.claim(board, id, claimant)
 end
 
 --- Return a board call that looks the job up by id and runs one JobLifecycle call on it with the other arguments.
+-- JobLifecycle takes caller epochs and observed amounts as floats.
 local function holderCall(name)
     return function(board, id, ...)
         local job, problem = JobBoard.get(board, id)
@@ -176,7 +180,7 @@ JobBoard.handBack = holderCall("handBack")
 -- nextClaimant). Returns the next claimant's claim epoch, or nil and the reason.
 JobBoard.handOff = holderCall("handOff")
 --- Record the custody the holder observed: JobLifecycle.recordCustody on the job with this id (board, id, claimant,
--- epoch, observation). Returns true, or nil and the reason.
+-- epoch, observation). JobLifecycle takes the epoch and amounts as floats. Returns true, or nil and the reason.
 JobBoard.recordCustody = holderCall("recordCustody")
 --- Report where the cargo of the job with this id was last seen: JobLifecycle.custody, which needs no claim.
 -- Returns the custody table, or nil and the reason.
@@ -336,6 +340,7 @@ local function retiredIds(retired)
 end
 
 --- Rebuild a board from the two saved fields of toRecords: the records, in their order, and the retired ids.
+-- JobLifecycle reads the saved amounts and epochs as floats.
 -- Refuses a non-table, a table that is not an array 1..n, more than MAX_JOBS records, a record
 -- JobLifecycle.fromRecord refuses (the reason names its 1-based index), a repeated id (the reason names the id),
 -- a malformed retired field (nil stands for none; else at most MAX_RETIRED distinct non-empty strings) and a

@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""Run the Lua job lifecycle spec under each installed Lua 5.1 runtime, and prove it fails on planted defects."""
+"""Run the job lifecycle spec and its planted defects on Lua 5.1 runtimes and Lua 5.4 when installed."""
 
 from __future__ import annotations
 
@@ -90,8 +90,31 @@ LIFECYCLE_MUTANTS = (
      "        return nil, problem\n    end\n    if nextClaimant == job.claimant then\n"),
 )
 
+LIFECYCLE_LUA54_MUTANTS = (
+    ("integer arithmetic", "return value * 1.0", "return value"),
+    ("integer quantity", "asFloat(spec.quantity)", "spec.quantity"),
+    ("integer custody quantity", "asFloat(job.quantity)", "job.quantity"),
+    ("integer claim stamp", "local claimEpoch = asFloat(job.claimEpoch)", "local claimEpoch = job.claimEpoch"),
+    ("integer custody stamp", "asFloat(job.custodyEpoch)", "job.custodyEpoch"),
+    ("integer loaded", "asFloat(amounts.loaded)", "amounts.loaded"),
+    ("integer delivered", "asFloat(amounts.delivered)", "amounts.delivered"),
+    ("integer caller epoch", "    epoch = asFloat(epoch)\n", ""),
+    ("integer counter", "    job.claimEpoch = asFloat(job.claimEpoch)\n", ""),
+    ("integer record", "asFloat(job[name])", "job[name]"),
+)
+
 # The spec case each mutant must fail, by mutant name.
 LIFECYCLE_CASES = {
+    "integer arithmetic": "recordCustody refuses two maximum integers without changing the job",
+    "integer quantity": "JobLifecycle integer limits match float inputs",
+    "integer custody quantity": "custody reads caller amounts and stamps as floats",
+    "integer claim stamp": "custody reads caller amounts and stamps as floats",
+    "integer custody stamp": "custody reads caller amounts and stamps as floats",
+    "integer loaded": "custody reads caller amounts and stamps as floats",
+    "integer delivered": "custody reads caller amounts and stamps as floats",
+    "integer caller epoch": "whole epochs stay exact as floats through the last claim",
+    "integer counter": "whole epochs stay exact as floats through the last claim",
+    "integer record": "JobLifecycle integer limits match float inputs",
     "stale epoch accepted": "fresh handback: the old holder's epoch is stale after a new claim, so nothing resumes",
     "second claim allowed": "claim race: a second claimant is denied and the first keeps the job",
     "claim keeps the epoch": "claim binds one claimant and returns epoch one",
@@ -149,13 +172,14 @@ LIFECYCLE_CASES = {
 }
 
 
-class JobLifecycleSpecTest(lua_spec.LuaSpecCase):
+class JobLifecycleSpecTest(lua_spec.Lua54SpecCase):
     """The lifecycle spec passes on the module and fails on every planted defect."""
 
     SPEC = lua_spec.ROOT / "tests" / "lua" / "job_lifecycle_spec.lua"
     MODULES = (MODULE,)
     MUTATED = MODULE
     MUTANTS = LIFECYCLE_MUTANTS
+    LUA54_MUTANTS = LIFECYCLE_LUA54_MUTANTS
     MUTANT_CASES = LIFECYCLE_CASES
 
 

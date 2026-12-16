@@ -304,7 +304,6 @@ case("fromRecords names the index of a refused record and the id it repeats", fu
     expectRefused("record 3 repeats job id job-1", Board.fromRecords(records))
 end)
 
---- Expect every board function to refuse a value that is not a board.
 --- Return a board whose job-1 is active for player-1 with 9000 loaded on trailer-7, and the claim epoch.
 local function loadedBoard()
     local board = boardWith({ "job-1", "job-2" })
@@ -318,11 +317,14 @@ end
 case("custody runs through the board: the holder records it and a cancel keeps it on the board", function()
     local board, epoch = loadedBoard()
     local custody = assert(Board.custody(board, "job-1"))
-    expectEqual(custody.loaded .. " " .. custody.carrier .. " " .. tostring(custody.current), "9000 trailer-7 true", "kept")
+    expectEqual(custody.loaded, 9000, "kept load")
+    expectEqual(custody.carrier, "trailer-7", "kept carrier")
+    expectEqual(custody.current, true, "current before cancel")
     assert(Board.cancel(board, "job-1", "player-1", epoch))
     custody = assert(Board.custody(board, "job-1"))
-    expectEqual(custody.loaded .. " " .. custody.carrier .. " " .. tostring(custody.current), "9000 trailer-7 false",
-        "after cancel")
+    expectEqual(custody.loaded, 9000, "load after cancel")
+    expectEqual(custody.carrier, "trailer-7", "carrier after cancel")
+    expectEqual(custody.current, false, "stale after cancel")
     expectEqual(idsOf(assert(Board.list(board, Jobs.OPEN))), "job-1,job-2", "job back on the board")
     expectRefused("not allowed", Board.recordCustody(board, "job-1", "player-1", epoch, { loaded = 0, delivered = 0 }))
 end)
@@ -340,10 +342,13 @@ case("releaseClaimant and a saved board keep the custody", function()
     expectEqual(Board.releaseClaimant(board, "player-1"), 1, "released")
     local restored = assert(Board.fromRecords(assert(Board.toRecords(board))))
     local custody = assert(Board.custody(restored, "job-1"))
-    expectEqual(custody.loaded .. " " .. custody.carrier .. " " .. custody.atSource, "9000 trailer-7 9000", "restored")
+    expectEqual(custody.loaded, 9000, "restored load")
+    expectEqual(custody.carrier, "trailer-7", "restored carrier")
+    expectEqual(custody.atSource, 9000, "restored amount at source")
     expectEqual(assert(Board.get(restored, "job-1")).releaseReason, "handBack", "reason")
 end)
 
+--- Expect every board operation taking a board to refuse a value that is not one.
 local function expectNotABoard(bad)
     expectRefused("board must", Board.add(bad, spec("job-1")))
     expectRefused("board must", Board.get(bad, "job-1"))
@@ -456,12 +461,6 @@ case("the retired ids stop at MAX_RETIRED: fromRecords and removeFinished refuse
     expectEqual(assert(Board.removeFinished(room)), 1, "the last free slot is used")
 end)
 
-local function expectTableRefusal(label, ok, result, reason, ...)
-    assert(ok, label .. " raised")
-    assert(result == nil and type(reason) == "string" and reason ~= "" and select("#", ...) == 0,
-        label .. " must return nil and a reason")
-end
-
 case("every board function refuses metatables on each table argument", function()
     local board, epochs = mixedBoard()
     local epoch = epochs["claimed-1"]
@@ -484,32 +483,54 @@ case("every board function refuses metatables on each table argument", function(
         toRecords = { tables = { 1 }, board },
         fromRecords = { tables = { 1, 2 }, openRecords(1), { "retired-1" } },
     }
-    local function raise() error("field read") end
-    local raising = setmetatable({}, { __index = raise })
-    local hidden = setmetatable({}, { __index = raise, __metatable = false })
     -- A real board still has the private marker after a caller adds a metatable.
-    local marked = setmetatable(mixedBoard(), { __index = raise, __metatable = false })
-    local count = 0
-    for name, call in pairs(Board) do -- bound: at most 64 module entries
-        count = count + 1
-        assert(count <= 64, "too many board exports")
-        if type(call) == "function" then
-            local row = assert(rows[name], "missing table argument row for " .. name)
-            for _, position in ipairs(row.tables) do -- bound: at most two table arguments
-                local label = name .. " argument " .. position
-                local valid = row[position]
-                row[position] = raising
-                expectTableRefusal(label, pcall(call, unpack(row)))
-                row[position] = hidden
-                expectTableRefusal(label .. " (__metatable = false)", pcall(call, unpack(row)))
-                if valid == board then
-                    row[position] = marked
-                    expectTableRefusal(label .. " (marked board)", pcall(call, unpack(row)))
-                end
-                row[position] = valid
-            end
-        end
+    local marked = setmetatable(mixedBoard(), {
+        __index = function() error("field read") end, __metatable = false,
+    })
+    Spec.expectTableRefusals(Board, rows, { [board] = marked })
+end)
+
+case("JobBoard integer limits match float inputs", function()
+    local board, epochs = mixedBoard()
+    local epoch = epochs["claimed-1"]
+    local observation = { loaded = 1, delivered = 1, carrier = "trailer-7" }
+    local function onFreshBoard(call, _, ...)
+        return call(mixedBoard(), ...)
     end
+    local function holder(id, extra, result, slots)
+        return { args = { board, id, "player-1", epochs[id], extra }, numbers = slots or { 4 },
+            result = result, invoke = onFreshBoard }
+    end
+    local function restore(call, job)
+        local restored, reason = call({ job }, {})
+        if not restored then
+            return nil, reason
+        end
+        return Board.get(restored, job.id)
+    end
+    local saved = assert(Jobs.toRecord(assert(Board.get(board, "claimed-1"))))
+    saved.loaded, saved.delivered, saved.carrier, saved.custodyEpoch = 1, 1, "trailer-7", epoch
+    Spec.expectIntegerLimits(Board, {
+        new = { args = {}, numbers = {} },
+        add = { args = { board, spec("job-2") }, numbers = { { 2, "quantity" } }, result = "table",
+            invoke = onFreshBoard },
+        get = { args = { board, "open-1" }, numbers = {} },
+        list = { args = { board, Jobs.OPEN }, numbers = {} },
+        claim = { args = { board, "open-1", "player-1" }, numbers = {} },
+        start = holder("claimed-1", nil, "boolean"),
+        finish = holder("active-1", nil, "boolean"),
+        cancel = holder("claimed-1", nil, "boolean"),
+        handBack = holder("claimed-1", nil, "boolean"),
+        handOff = holder("claimed-1", "auto-1", "number"),
+        recordCustody = holder("claimed-1", observation, "boolean", { 4, { 5, "loaded" }, { 5, "delivered" } }),
+        custody = { args = { board, "claimed-1" }, numbers = {} },
+        releaseClaimant = { args = { board, "player-1" }, numbers = {} },
+        removeFinished = { args = { board }, numbers = {} },
+        toRecords = { args = { board }, numbers = {} },
+        fromRecords = { args = { saved }, invoke = restore, result = "table",
+            numbers = { { 1, "quantity" }, { 1, "loaded" }, { 1, "delivered" },
+                { 1, "claimEpoch" }, { 1, "custodyEpoch" } } },
+    })
 end)
 
 case("loading defines the global the game's source() relies on", function()

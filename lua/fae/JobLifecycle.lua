@@ -32,6 +32,9 @@
 -- the present claim; after a release or a handoff it was not, so the new holder
 -- has to observe the cargo again before it acts on it. How the game reports
 -- loaded and delivered amounts, and in which unit, waits for the P01 probe.
+-- Caller quantities, loaded and delivered amounts and epochs are taken as
+-- floats for arithmetic, including numbers read back from plain records.
+-- Large cargo amounts may round. Whole epochs through MAX_EPOCH stay exact.
 --
 -- Every function returns a result or `nil` plus a reason; none raises, also
 -- when it is handed something that is not a job. Claim epochs stop at
@@ -90,6 +93,14 @@ local function isFinite(value)
     return type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge
 end
 
+--- Take a finite caller number as a float. Leave invalid fields intact for the usual refusal.
+local function asFloat(value)
+    if isFinite(value) then
+        return value * 1.0
+    end
+    return value
+end
+
 --- Report whether a value is a whole number of at least zero.
 local function isCount(value)
     return isFinite(value) and value >= 0 and math.floor(value) == value
@@ -114,7 +125,7 @@ local function fieldProblem(spec)
     return nil
 end
 
---- Create an open job from its id, source, destination, cargo and quantity.
+--- Create an open job from its id, source, destination, cargo and quantity, storing the quantity as a float.
 -- Returns the job, or nil and the reason the fields are invalid.
 function JobLifecycle.new(spec)
     local problem = fieldProblem(spec)
@@ -126,15 +137,15 @@ function JobLifecycle.new(spec)
         source = spec.source,
         destination = spec.destination,
         cargo = spec.cargo,
-        quantity = spec.quantity,
+        quantity = asFloat(spec.quantity),
         state = JobLifecycle.OPEN,
         claimant = nil,
-        claimEpoch = 0,
+        claimEpoch = 0.0,
         releaseReason = nil,
-        loaded = 0,
-        delivered = 0,
+        loaded = 0.0,
+        delivered = 0.0,
         carrier = nil,
-        custodyEpoch = 0,
+        custodyEpoch = 0.0,
     }
 end
 
@@ -166,10 +177,25 @@ local function stateProblem(record)
     return nil
 end
 
---- Check the custody fields of a job or saved record whose other fields are valid; return nil when they fit, else a
--- reason. Loaded plus delivered may reach the quantity exactly; how far the game's amounts drift from it waits for the
--- P01 probe, so no tolerance is applied here.
-local function custodyProblem(record)
+--- Read custody amounts and epochs as floats without writing into a caller's job or observation.
+-- An observation uses the current claim. A job alone keeps its original custody stamp.
+local function custodyFields(job, observation)
+    local amounts = observation or job
+    local claimEpoch = asFloat(job.claimEpoch)
+    return {
+        quantity = asFloat(job.quantity),
+        claimEpoch = claimEpoch,
+        custodyEpoch = observation and claimEpoch or asFloat(job.custodyEpoch),
+        loaded = asFloat(amounts.loaded),
+        delivered = asFloat(amounts.delivered),
+        carrier = amounts.carrier,
+    }
+end
+
+--- Check a job's custody or a new observation under the current claim. Return nil and the float fields
+-- when valid, else a reason. Loaded plus delivered may reach the quantity exactly. No tolerance is applied.
+local function custodyProblem(job, observation)
+    local record = custodyFields(job, observation)
     if not isFinite(record.loaded) or record.loaded < 0 or not isFinite(record.delivered) or record.delivered < 0 then
         return "job loaded and delivered must be finite numbers of at least zero"
     end
@@ -185,7 +211,7 @@ local function custodyProblem(record)
     if record.custodyEpoch == 0 and (record.loaded > 0 or record.delivered > 0) then
         return "job custody stays at the source until a holder records it (custodyEpoch above zero)"
     end
-    return nil
+    return nil, record
 end
 
 --- Check that a value is a job this module can act on (every field fromRecord checks); nil when it is, else a reason.
@@ -209,11 +235,12 @@ local function transitionProblem(job, name)
     return nil
 end
 
---- Check that the caller holds the job's current claim.
+--- Check the claimant and take the caller's epoch as a float before comparing it with the current claim.
 local function holderProblem(job, claimant, epoch)
     if claimant ~= job.claimant then
         return "job " .. job.id .. " is held by " .. tostring(job.claimant) .. ", not " .. describe(claimant)
     end
+    epoch = asFloat(epoch)
     if epoch ~= job.claimEpoch then
         return "claim epoch " .. describe(epoch) .. " of job " .. job.id .. " is stale, current is " ..
             tostring(job.claimEpoch)
@@ -221,18 +248,19 @@ local function holderProblem(job, claimant, epoch)
     return nil
 end
 
---- Raise the job's claim epoch and bind it to `claimant`, for a claim or a handoff (`what` names which).
+--- Raise the validated whole epoch as a float and bind the claimant for a claim or handoff (`what` names which).
 -- Returns the new epoch, or nil and the reason when the epochs are used up (MAX_EPOCH); a refusal changes nothing.
 local function issueEpoch(job, claimant, what)
     if job.claimEpoch >= JobLifecycle.MAX_EPOCH then
         return nil, "claim epochs of job " .. job.id .. " are used up; a new " .. what .. " would reuse an old epoch"
     end
+    job.claimEpoch = asFloat(job.claimEpoch)
     job.claimEpoch = job.claimEpoch + 1
     job.claimant = claimant
     return job.claimEpoch
 end
 
---- Claim an open job for one claimant.
+--- Claim an open job for one claimant, incrementing the epoch as a float.
 -- Returns the new claim epoch, or nil and the reason the claim is refused.
 function JobLifecycle.claim(job, claimant)
     if not isText(claimant) then
@@ -265,27 +293,29 @@ local function holderTransition(job, name, claimant, epoch)
     return true
 end
 
---- Start driving a claimed job. Returns true, or nil and the reason.
+--- Start driving a claimed job using the caller's epoch as a float. Returns true, or nil and the reason.
 function JobLifecycle.start(job, claimant, epoch)
     return holderTransition(job, "start", claimant, epoch)
 end
 
---- Finish an active job. Returns true, or nil and the reason.
+--- Finish an active job using the caller's epoch as a float. Returns true, or nil and the reason.
 function JobLifecycle.finish(job, claimant, epoch)
     return holderTransition(job, "finish", claimant, epoch)
 end
 
---- Cancel the caller's claim and return the job to the board. Returns true, or nil and the reason.
+--- Cancel the claim using the caller's epoch as a float and return the job to the board.
+-- Returns true, or nil and the reason.
 function JobLifecycle.cancel(job, claimant, epoch)
     return holderTransition(job, "cancel", claimant, epoch)
 end
 
---- Hand the job back to the board after a takeover. Returns true, or nil and the reason.
+--- Hand the job back after a takeover using the caller's epoch as a float. Returns true, or nil and the reason.
 function JobLifecycle.handBack(job, claimant, epoch)
     return holderTransition(job, "handBack", claimant, epoch)
 end
 
 --- Pass a claimed or active job from its holder to `nextClaimant`, keeping its state.
+-- Take the caller's epoch and increment the job's epoch as floats.
 -- The caller names the current claimant and epoch, as for every holder call. The claim epoch rises first, so the
 -- previous holder's epoch is stale before `nextClaimant` holds the job; every other field stays as it was.
 -- Refused: a `nextClaimant` that is not a non-empty string or already holds the job, a job that is open or
@@ -308,6 +338,7 @@ end
 --- Record the custody the holder of a claimed or active job observed. The plain table `observation` gives `loaded`
 -- (the amount on the carrier), `delivered` (the amount at the destination) and `carrier` (a non-empty string id
 -- exactly when loaded is above zero). The caller names the current claimant and epoch, as for every holder call.
+-- Take the amounts, quantity and caller's epoch as floats.
 -- Refused: an open or finished job, a caller that does not hold the current claim (a handed-off, cancelled or
 -- handed-back holder), a non-table observation or one with a metatable, loaded or delivered that is not a finite
 -- number of at least zero, loaded plus delivered above the quantity, a missing or invalid carrier id while cargo is
@@ -324,20 +355,22 @@ function JobLifecycle.recordCustody(job, claimant, epoch, observation)
     if getmetatable(observation) ~= nil then
         return nil, "custody observation must be a plain table without a metatable"
     end
-    local seen = { quantity = job.quantity, claimEpoch = job.claimEpoch, custodyEpoch = job.claimEpoch,
-        loaded = observation.loaded, delivered = observation.delivered, carrier = observation.carrier }
-    problem = custodyProblem(seen)
-    if problem ~= nil then
-        return nil, problem
+    local invalid, seen = custodyProblem(job, observation)
+    if invalid ~= nil then
+        return nil, invalid
     end
+    local target = job
+    job = custodyFields(target)
     if seen.delivered < job.delivered then
-        return nil, "job " .. job.id .. " has " .. job.delivered .. " delivered; a delivery is never taken back"
+        return nil, "job " .. target.id .. " has " .. job.delivered .. " delivered; a delivery is never taken back"
     end
-    job.loaded, job.delivered, job.carrier, job.custodyEpoch = seen.loaded, seen.delivered, seen.carrier, job.claimEpoch
+    target.loaded, target.delivered, target.carrier, target.custodyEpoch =
+        seen.loaded, seen.delivered, seen.carrier, job.claimEpoch
     return true
 end
 
---- Report where cargo was last seen. The table gives `atSource` (the quantity minus the sum of loaded and delivered),
+--- Report where cargo was last seen, reading amounts and epochs as floats.
+-- The table gives `atSource` (the quantity minus the sum of loaded and delivered),
 -- `loaded`, `carrier`, `delivered`, `observedEpoch` (the claim epoch it was recorded under, 0 when never) and
 -- `current` (true only while the job is claimed or active and the custody was recorded under the present claim).
 -- Returns the table, or nil and the reason the value is not a job.
@@ -347,6 +380,7 @@ function JobLifecycle.custody(job)
         return nil, problem
     end
     local held = TRANSITIONS.recordCustody.from[job.state] == true
+    job = custodyFields(job)
     return {
         atSource = job.quantity - (job.loaded + job.delivered),
         loaded = job.loaded,
@@ -357,7 +391,7 @@ function JobLifecycle.custody(job)
     }
 end
 
---- Copy a job into a plain record of its saved fields.
+--- Copy a job into a plain record, taking its numeric fields as floats.
 -- Returns the record, or nil and the reason the value is not a job.
 function JobLifecycle.toRecord(job)
     local problem = jobProblem(job)
@@ -365,13 +399,14 @@ function JobLifecycle.toRecord(job)
         return nil, problem
     end
     local record = {}
-    for _, name in ipairs(RECORD_FIELDS) do -- bound: nine record fields
-        record[name] = job[name]
+    for _, name in ipairs(RECORD_FIELDS) do -- bound: thirteen record fields
+        record[name] = asFloat(job[name])
     end
     return record
 end
 
 --- Rebuild a job from a saved record, refusing any record the lifecycle cannot produce.
+-- Read quantity, loaded, delivered and both epochs as floats in the returned copy.
 -- Refused: invalid id, source, destination, cargo or quantity (as `new` refuses them); an unknown state; a claim
 -- epoch that is not a whole number from 0 to MAX_EPOCH; a claimant on an open job, or a missing or non-text one on
 -- a claimed, active or finished job; epoch 0 on a claimed, active or finished job; a releaseReason other than

@@ -625,12 +625,6 @@ case("a table with a metatable or a value that raises when shown is refused, not
     expectRefused("plain table", Jobs.start(setmetatable(assert(Jobs.toRecord(job)), {}), "player-1", epoch))
 end)
 
-local function expectTableRefusal(label, ok, result, reason, ...)
-    assert(ok, label .. " raised")
-    assert(result == nil and type(reason) == "string" and reason ~= "" and select("#", ...) == 0,
-        label .. " must return nil and a reason")
-end
-
 case("every lifecycle function refuses metatables on each table argument", function()
     local job, epoch = claimedJob()
     local active, activeEpoch = activeJob()
@@ -648,26 +642,102 @@ case("every lifecycle function refuses metatables on each table argument", funct
         toRecord = { tables = { 1 }, job },
         fromRecord = { tables = { 1 }, assert(Jobs.toRecord(job)) },
     }
-    local function raise() error("field read") end
-    local raising = setmetatable({}, { __index = raise })
-    local hidden = setmetatable({}, { __index = raise, __metatable = false })
-    local count = 0
-    for name, call in pairs(Jobs) do -- bound: at most 64 module entries
-        count = count + 1
-        assert(count <= 64, "too many lifecycle exports")
-        if type(call) == "function" then
-            local row = assert(rows[name], "missing table argument row for " .. name)
-            for _, position in ipairs(row.tables) do -- bound: at most two table arguments
-                local label = name .. " argument " .. position
-                local valid = row[position]
-                row[position] = raising
-                expectTableRefusal(label, pcall(call, unpack(row)))
-                row[position] = hidden
-                expectTableRefusal(label .. " (__metatable = false)", pcall(call, unpack(row)))
-                row[position] = valid
-            end
-        end
+    Spec.expectTableRefusals(Jobs, rows)
+end)
+
+--- Run each transition on its own copy, including deliberately invalid fields the module must check.
+local function onCopy(call, job, ...)
+    local copy = {}
+    for key, value in pairs(job) do -- bound: fields of one job fixture
+        copy[key] = value
     end
+    return call(copy, ...)
+end
+
+case("JobLifecycle integer limits match float inputs", function()
+    local job, epoch = claimedJob()
+    job.loaded, job.delivered, job.carrier, job.custodyEpoch = 1, 1, "trailer-7", epoch
+    local active = activeJob()
+    local observation = { loaded = 1, delivered = 1, carrier = "trailer-7" }
+    local fields = { { 1, "quantity" }, { 1, "loaded" }, { 1, "delivered" },
+        { 1, "claimEpoch" }, { 1, "custodyEpoch" } }
+    local function holder(target, extra, result, slots)
+        slots = slots or { 3 }
+        for _, field in ipairs(fields) do -- bound: five job numbers
+            slots[#slots + 1] = field
+        end
+        return { args = { target, "player-1", epoch, extra }, numbers = slots, invoke = onCopy, result = result }
+    end
+    Spec.expectIntegerLimits(Jobs, {
+        new = { args = { spec() }, numbers = { { 1, "quantity" } }, result = "table" },
+        claim = { args = { newJob(), "player-1" }, numbers = fields, invoke = onCopy },
+        start = holder(job, nil, "boolean"),
+        finish = holder(active, nil, "boolean"),
+        cancel = holder(job, nil, "boolean"),
+        handBack = holder(job, nil, "boolean"),
+        handOff = holder(job, "auto-1", "number"),
+        recordCustody = holder(job, observation, "boolean", { 3, { 4, "loaded" }, { 4, "delivered" } }),
+        custody = { args = { job }, numbers = fields, result = "table" },
+        toRecord = { args = { job }, numbers = fields, result = "table" },
+        fromRecord = { args = { job }, numbers = fields, result = "table" },
+    })
+end)
+
+case("custody reads caller amounts and stamps as floats", function()
+    if not math.type then
+        return
+    end
+    local job = claimedJob()
+    job.claimEpoch, job.quantity = 1, math.maxinteger
+    local big = math.maxinteger + 0.0
+    assert(Jobs.recordCustody(job, "player-1", 1, { loaded = big, delivered = 0, carrier = "trailer-7" }))
+    expectEqual(math.type(job.custodyEpoch), "float", "recorded claim epoch")
+    job.loaded, job.delivered, job.custodyEpoch = 1, 2, 1
+    local current = assert(Jobs.custody(job))
+    expectEqual(math.type(current.loaded), "float", "loaded")
+    expectEqual(math.type(current.delivered), "float", "delivered")
+    expectEqual(math.type(current.observedEpoch), "float", "observed epoch")
+    local restored = assert(Jobs.fromRecord(job))
+    for _, key in ipairs({ "quantity", "loaded", "delivered", "claimEpoch", "custodyEpoch" }) do -- bound: five fields
+        expectEqual(math.type(restored[key]), "float", "restored " .. key)
+    end
+    expectEqual(math.type(job.loaded), "integer", "read leaves job unchanged")
+end)
+
+case("whole epochs stay exact as floats through the last claim", function()
+    if not math.type then
+        return
+    end
+    local job = newJob()
+    job.claimEpoch, job.releaseReason = Jobs.MAX_EPOCH - 1, "cancel"
+    local epoch = assert(Jobs.claim(job, "player-1"))
+    expectEqual(math.type(epoch), "float", "issued epoch")
+    expectEqual(epoch, Jobs.MAX_EPOCH, "last epoch")
+    local result, reason = Jobs.start(job, "player-1", math.maxinteger)
+    expectRefused("is stale", result, reason)
+    local other, floatReason = Jobs.start(job, "player-1", math.maxinteger + 0.0)
+    expectRefused("is stale", other, floatReason)
+    expectEqual(reason, floatReason, "caller epoch in refusal")
+    assert(Jobs.start(job, "player-1", Jobs.MAX_EPOCH))
+end)
+
+case("recordCustody refuses two maximum integers without changing the job", function()
+    local job = newJob({ quantity = 100 })
+    local epoch = assert(Jobs.claim(job, "player-1"))
+    local before = assert(Jobs.toRecord(job))
+    local big = 9223372036854775807
+    local observation = { loaded = big, delivered = big, carrier = "trailer-7" }
+    expectRefused("must not exceed", Jobs.recordCustody(job, "player-1", epoch, observation))
+    for key, value in pairs(before) do -- bound: fields in the saved job
+        expectEqual(job[key], value, key)
+    end
+    for key, value in pairs(job) do -- bound: fields in the job after refusal
+        expectEqual(value, before[key], key)
+    end
+    expectCustody(job, 0, nil, 0, 0, false)
+    before.loaded, before.delivered, before.carrier, before.custodyEpoch = big, big, observation.carrier, epoch
+    expectRefused("must not exceed", Jobs.fromRecord(before))
+    expectRefused("must not exceed", Jobs.custody(before))
 end)
 
 case("loading defines the global the game's source() relies on", function()
