@@ -3,7 +3,8 @@
 
 --- Shared harness for the Lua specs under tests/lua, run outside the game.
 -- A spec loads it with `dofile`, registers cases with `case`, checks with
--- `expectEqual`, `expectRefused` and `expectIntegerLimits`, and ends with `run`, which runs every case
+-- `expectEqual`, `expectRefused`, `expectIntegerLimits` and `expectTableRefusals`,
+-- and ends with `run`, which runs every case
 -- under pcall, prints one "FAIL <case>: <message>" line per failed case and a
 -- final "ok <n>" or "failed <k> of <n>", and exits 1 on any failure.
 
@@ -34,7 +35,7 @@ end
 
 local unpackArgs = unpack or table.unpack
 
---- Compare a scalar or record field, including metadata such as the shared frame axes.
+--- Compare a scalar or record field, including frame axes that compare by name and sign.
 local function expectField(actual, expected, what)
     if type(actual) == "number" then
         assert(actual > -math.huge and actual < math.huge, what .. " is not finite")
