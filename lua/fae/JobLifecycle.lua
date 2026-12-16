@@ -28,10 +28,12 @@
 -- handed back cannot write it any more (VS06). No transition moves or resets
 -- custody: a cancel or a hand back returns the job to the board with the cargo
 -- where it was last seen (issues 151 and 153), and the next claimant takes the
--- job over from there. `custody` reports whether the custody was recorded under
--- the present claim; after a release or a handoff it was not, so the new holder
--- has to observe the cargo again before it acts on it. How the game reports
--- loaded and delivered amounts, and in which unit, waits for the P01 probe.
+-- job over from there. `custody` reports whether the observation is current.
+-- If a release or handoff leaves custody from an earlier claim, `start` refuses
+-- the job until the holder records a fresh observation with `recordCustody`.
+-- A claimed job can start if custody was never recorded or was recorded under
+-- the present claim. How the game reports loaded and delivered amounts, and
+-- in which unit, waits for the P01 probe.
 -- Caller quantities, loaded and delivered amounts and epochs are taken as
 -- floats for arithmetic, including numbers read back from plain records.
 -- Large cargo amounts may round. Whole epochs through MAX_EPOCH stay exact.
@@ -279,9 +281,19 @@ function JobLifecycle.claim(job, claimant)
     return epoch
 end
 
+--- Only start checks whether the last custody observation belongs to an earlier claim.
+local function startCustodyProblem(job, name)
+    if name == "start" and job.custodyEpoch > 0 and job.custodyEpoch < job.claimEpoch then
+        return "job " .. job.id .. " cannot start because custody was recorded under an earlier claim. " ..
+            "Record custody first."
+    end
+    return nil
+end
+
 --- Run a transition for the current claim holder.
 local function holderTransition(job, name, claimant, epoch)
-    local problem = jobProblem(job) or transitionProblem(job, name) or holderProblem(job, claimant, epoch)
+    local problem = jobProblem(job) or transitionProblem(job, name) or
+        holderProblem(job, claimant, epoch) or startCustodyProblem(job, name)
     if problem ~= nil then
         return nil, problem
     end
@@ -294,6 +306,8 @@ local function holderTransition(job, name, claimant, epoch)
 end
 
 --- Start driving a claimed job using the caller's epoch as a float. Returns true, or nil and the reason.
+-- The holder can start if custody was never recorded or was recorded under the present claim.
+-- Custody from an earlier claim blocks start until the holder records a fresh observation with `recordCustody`.
 function JobLifecycle.start(job, claimant, epoch)
     return holderTransition(job, "start", claimant, epoch)
 end

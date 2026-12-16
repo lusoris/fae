@@ -13,6 +13,11 @@ MODULE = lua_spec.ROOT / "lua" / "fae" / "JobLifecycle.lua"
 # Each mutant plants one defect the spec must catch: (name, original text, replacement).
 LIFECYCLE_MUTANTS = (
     ("stale epoch accepted", "    if epoch ~= job.claimEpoch then", "    if false then"),
+    ("start skips custody", " or startCustodyProblem(job, name)", ""),
+    ("start refuses current custody", "job.custodyEpoch < job.claimEpoch", "job.custodyEpoch <= job.claimEpoch"),
+    ("start checks custody before epoch",
+     "holderProblem(job, claimant, epoch) or startCustodyProblem(job, name)",
+     "startCustodyProblem(job, name) or holderProblem(job, claimant, epoch)"),
     ("second claim allowed", "claim = { from = { open = true }",
      "claim = { from = { open = true, claimed = true }"),
     ("claim keeps the epoch", "    job.claimEpoch = job.claimEpoch + 1\n", ""),
@@ -116,6 +121,9 @@ LIFECYCLE_CASES = {
     "integer counter": "whole epochs stay exact as floats through the last claim",
     "integer record": "JobLifecycle integer limits match float inputs",
     "stale epoch accepted": "fresh handback: the old holder's epoch is stale after a new claim, so nothing resumes",
+    "start skips custody": "start requires fresh custody after cancel and reclaim",
+    "start refuses current custody": "start accepts current custody after a claimed job changes hands",
+    "start checks custody before epoch": "start checks state, claimant and epoch before custody",
     "second claim allowed": "claim race: a second claimant is denied and the first keeps the job",
     "claim keeps the epoch": "claim binds one claimant and returns epoch one",
     "cancel keeps the claimant": "cancel returns a claimed job to the board and records why",

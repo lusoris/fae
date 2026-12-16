@@ -138,6 +138,17 @@ case("start and finish run through the board for the holder", function()
     expectEqual(assert(Board.get(board, "job-1")).state, Jobs.FINISHED, "state")
 end)
 
+case("board start reports custody from an earlier claim", function()
+    local board = boardWith({ "job-2" })
+    local old = assert(Board.claim(board, "job-2", "player-1"))
+    assert(Board.recordCustody(board, "job-2", "player-1", old, { loaded = 0, delivered = 1000 }))
+    assert(Board.handBack(board, "job-2", "player-1", old))
+    local fresh = assert(Board.claim(board, "job-2", "auto-1"))
+    expectRefused("job job-2 cannot start because custody was recorded under an earlier claim",
+        Board.start(board, "job-2", "auto-1", fresh))
+    expectEqual(assert(Board.get(board, "job-2")).state, Jobs.CLAIMED, "state")
+end)
+
 case("cancel and hand back run through the board and record why", function()
     local board = boardWith({ "job-1", "job-2" })
     local first = assert(Board.claim(board, "job-1", "player-1"))
