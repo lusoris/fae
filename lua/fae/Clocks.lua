@@ -18,6 +18,8 @@
 -- mapping"), so `elapsed` refuses such a pair instead of guessing.
 -- Validated caller numbers are taken as floats, including fields of stamps
 -- supplied directly. Large integer times may round to the same instant.
+-- Each operation checks its stamps at use and refuses unreadable tables or
+-- tables with `__metatable = false`. Only stored stamp fields count.
 --
 -- From this follows VS11: a lease deadline is a monotonic stamp, so a game
 -- pause or time acceleration cannot expire it early or keep it alive, and a
@@ -56,12 +58,34 @@ local function isFinite(value)
     return type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge
 end
 
---- Check the fields of a stamp; nil when they fit, else the reason.
+--- Keep plain stamps as-is. Refuse __metatable = false and bypass __index on other stamps.
+local function readStamp(value)
+    if type(value) ~= "table" then
+        return nil
+    end
+    local mt = getmetatable(value)
+    if mt == nil then
+        return value
+    end
+    if mt == false then
+        return nil
+    end
+    return {
+        domain = rawget(value, "domain"),
+        segment = rawget(value, "segment"),
+        seconds = rawget(value, "seconds"),
+    }
+end
+
+--- Check the fields of a stamp. Return nil when they fit, else the reason.
 local function stampProblem(stamp)
     if type(stamp) ~= "table" then
         return "stamp must be a table"
     end
     if not DOMAINS[stamp.domain] then
+        if type(stamp.domain) == "table" and getmetatable(stamp.domain) ~= nil then
+            return "stamp domain must be game, monotonic or observation"
+        end
         return "stamp domain " .. tostring(stamp.domain) .. " is not game, monotonic or observation"
     end
     local segment = stamp.segment
@@ -115,7 +139,7 @@ end
 --- Return the seconds from `from` to `to`: two stamps of one domain and segment, `to` not before `from`.
 -- Compare and subtract stamp values as floats. Returns the seconds, or nil and the reason.
 function Clocks.elapsed(from, to)
-    local start, finish = span(from, to)
+    local start, finish = span(readStamp(from), readStamp(to))
     if start == nil then
         return nil, finish
     end
@@ -127,6 +151,7 @@ end
 -- Returns true or false, or nil and the reason: a deadline on another clock, or a deadline from another segment
 -- (a lease from before a restart is not restored).
 function Clocks.leaseExpired(deadline, now)
+    deadline, now = readStamp(deadline), readStamp(now)
     local problem = stampProblem(deadline) or stampProblem(now)
     if problem ~= nil then
         return nil, problem
@@ -162,6 +187,7 @@ function Clocks.dueRuns(lastRun, now, period)
         return nil, "period must be a finite number of seconds above zero"
     end
     local interval = period * 1.0
+    lastRun, now = readStamp(lastRun), readStamp(now)
     local start, finish, segment = span(lastRun, now)
     if start == nil then
         return nil, finish

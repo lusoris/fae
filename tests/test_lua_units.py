@@ -105,6 +105,20 @@ UNITS_MUTANTS = (
         'if type(frame) ~= "table" then',
     ),
     (
+        "frame edits unchecked",
+        '    return axisProblem(frame.east, "east") or axisProblem(frame.north, "north")\n'
+        "        or factsProblem(frame, frame.east, frame.north)",
+        "    return nil",
+    ),
+    ("axis sign unchecked", "if sign ~= 1 and sign ~= -1 then", "if false then"),
+    ("unprotected record read", "record[key] = rawget(value, key)", "record[key] = value[key]"),
+    ("hidden record accepted", "if mt == false then", "if false then"),
+    (
+        "unit refusal invokes tostring",
+        'if type(name) == "table" and getmetatable(name) ~= nil then',
+        "if false then",
+    ),
+    (
         "missing coordinate read",
         'if type(position) ~= "table" or not isFinite(position.x) or not isFinite(position.z) then',
         'if type(position) ~= "table" then',
@@ -170,6 +184,11 @@ UNITS_CASES = {
     "frame without probe source": "frame refuses facts without a probe source and a non-table",
     "zero scale accepted": "frame refuses a zero, negative or non-finite scale and keeps the smallest positive one",
     "forged frame accepted": "without a probe frame every position conversion is refused",
+    "frame edits unchecked": "both conversions refuse invalid frame edits",
+    "axis sign unchecked": "both conversions refuse invalid frame edits",
+    "unprotected record read": "Units refuses unreadable tables",
+    "hidden record accepted": "Units refuses unreadable tables",
+    "unit refusal invokes tostring": "Units refuses unreadable tables",
     "missing coordinate read": "a missing coordinate is refused, never read as zero",
     "distance not euclidean": "distance is the horizontal distance in metres",
     "distance squares unscaled offsets": "distance neither overflows nor vanishes when the offsets are representable",

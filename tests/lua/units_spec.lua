@@ -26,6 +26,67 @@ local function expectConversions(rows)
     end
 end
 
+case("Units refuses unreadable tables", function()
+    local facts = { east = "x", north = "-z", metresPerUnit = 1, source = "spec fixture" }
+    local frame = fixtureFrame()
+    local game, point = { x = 1, z = 2 }, { east = 1, north = -2 }
+    local hidden = { __metatable = false }
+    Spec.expectTableRefusals(Units, {
+        dimension = { tables = {}, "m" },
+        convert = { tables = {}, 1, "km", "m" },
+        frame = { tables = { 1 }, facts },
+        toMap = { tables = { 1, 2 }, frame, game },
+        toGame = { tables = { 1, 2 }, frame, point },
+        distance = { tables = { 1, 2 }, point, point },
+    }, {
+        [facts] = setmetatable({ east = "x", north = "-z", metresPerUnit = 1, source = "spec fixture" }, hidden),
+        [frame] = setmetatable(fixtureFrame(), hidden),
+        [game] = setmetatable({ x = 1, z = 2 }, hidden),
+        [point] = setmetatable({ east = 1, north = -2 }, hidden),
+    })
+    local bad = setmetatable({}, { __tostring = function() error("unit name") end })
+    expectRefused("unit", Units.dimension(bad))
+    expectRefused("unit", Units.convert(1, "m", bad))
+end)
+
+case("both conversions refuse invalid frame edits", function()
+    local unreadable = setmetatable({}, { __index = function() error("axis field") end })
+    local hidden = setmetatable({ name = "z", sign = -1 }, { __metatable = false })
+    local edits = {
+        { "east.name", function(f) f.east.name = "q" end },
+        { "north.name", function(f) f.north.name = "q" end },
+        { "east and north", function(f) f.north.name = "x" end },
+        { "east.sign", function(f) f.east.sign = 0 end },
+        { "north.sign", function(f) f.north.sign = 2 end },
+        { "east", function(f) f.east = nil end },
+        { "north", function(f) f.north = false end },
+        { "east", function(f) f.east = unreadable end },
+        { "north", function(f) f.north = hidden end },
+        { "metresPerUnit", function(f) f.metresPerUnit = "big" end },
+        { "metresPerUnit", function(f) f.metresPerUnit = 0 end },
+        { "metresPerUnit", function(f) f.metresPerUnit = -1 end },
+        { "metresPerUnit", function(f) f.metresPerUnit = math.huge end },
+        { "metresPerUnit", function(f) f.metresPerUnit = 0 / 0 end },
+        { "source", function(f) f.source = "" end },
+        { "source", function(f) f.source = 1 end },
+    }
+    for _, edit in ipairs(edits) do -- bound: frame edits above
+        local frame = fixtureFrame()
+        edit[2](frame)
+        expectRefused(edit[1], Units.toMap(frame, { x = 1, z = 2 }))
+        expectRefused(edit[1], Units.toGame(frame, { east = 1, north = 2 }))
+    end
+
+    local frame = setmetatable(fixtureFrame(), {})
+    frame.east.name, frame.north.name, frame.metresPerUnit = "z", "x", 2
+    local map = assert(Units.toMap(frame, { x = 1, z = 2 }))
+    expectEqual(map.east, 4, "edited east")
+    expectEqual(map.north, -2, "edited north")
+    local game = assert(Units.toGame(frame, map))
+    expectEqual(game.x, 1, "edited x")
+    expectEqual(game.z, 2, "edited z")
+end)
+
 case("Units integer limits match float inputs", function()
     local facts = { east = "-x", north = "-z", metresPerUnit = 2, source = "spec fixture" }
     local frame = fixtureFrame(facts)

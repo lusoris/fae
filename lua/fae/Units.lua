@@ -19,7 +19,9 @@
 -- unverified fields are rejected (handoff/evidence/recovered-early/
 -- 24-phase-IV-gates.md, IV-A). So a game position converts only through a frame
 -- built by `frame` from those probe facts, and every conversion without one is
--- refused. Unknown is never read as zero: a missing coordinate is refused.
+-- refused. Each conversion rechecks the frame, including both axis tables.
+-- Unreadable tables and tables with `__metatable = false` are refused. Only
+-- stored fields count, so a missing coordinate is never read as zero.
 --
 -- Not known until the P01 probe: the game's east and north axes and their signs,
 -- metres per game unit, the vertical axis (heights are out of scope here) and the
@@ -68,6 +70,29 @@ end
 
 --- Private key that marks a table as a frame made by `frame`.
 local FRAME = {}
+local FACT_FIELDS = { "east", "north", "metresPerUnit", "source" }
+local FRAME_FIELDS = { FRAME, "east", "north", "metresPerUnit", "source" }
+local GAME_FIELDS = { "x", "z" }
+local MAP_FIELDS = { "east", "north" }
+
+--- Keep plain records as-is. Refuse __metatable = false and bypass __index on other records.
+local function readRecord(value, fields)
+    if type(value) ~= "table" then
+        return nil
+    end
+    local mt = getmetatable(value)
+    if mt == nil then
+        return value
+    end
+    if mt == false then
+        return nil
+    end
+    local record = {}
+    for _, key in ipairs(fields) do -- bound: at most five fields
+        record[key] = rawget(value, key)
+    end
+    return record
+end
 
 --- Report whether a value is a finite number.
 local function isFinite(value)
@@ -78,6 +103,9 @@ end
 local function unitOf(name)
     local unit = UNITS[name]
     if unit == nil then
+        if type(name) == "table" and getmetatable(name) ~= nil then
+            return nil, "unit name must be a string"
+        end
         return nil, "unit " .. tostring(name) .. " is unknown"
     end
     return unit
@@ -133,12 +161,28 @@ local function scaleOf(frame)
     return frame.metresPerUnit * 1.0
 end
 
---- Build a game frame from probe facts: { east = axis, north = axis, metresPerUnit = number, source = text }.
+--- Check the constraints common to probe facts and a frame at use.
+local function factsProblem(facts, east, north)
+    if east.name == north.name then
+        return "frame east and north must use different game axes"
+    end
+    if not isFinite(facts.metresPerUnit) or facts.metresPerUnit <= 0 then
+        return "frame metresPerUnit must be a finite number above zero"
+    end
+    if type(facts.source) ~= "string" or facts.source == "" then
+        return "frame source must name the probe that verified it"
+    end
+    return nil
+end
+
+--- Build a game frame from probe facts { east = axis, north = axis, metresPerUnit = number, source = text }.
 -- Each frame holds its own east and north axis tables and stores metresPerUnit as a float.
 -- Frame axes compare equal when their names and signs match.
--- east and north are "x", "-x", "z" or "-z" and must use different axes; metresPerUnit is finite and above zero;
--- source names the probe that verified them. Returns the frame, or nil and the reason.
+-- Choose different axes for east and north from "x", "-x", "z" and "-z". The scale must be finite and
+-- above zero, and source must name the probe that verified the facts. Unreadable tables are refused.
+-- Each conversion rechecks the frame at use. Returns the frame, or nil and the reason.
 function Units.frame(facts)
+    facts = readRecord(facts, FACT_FIELDS)
     if type(facts) ~= "table" then
         return nil, "frame facts must be a table"
     end
@@ -146,14 +190,9 @@ function Units.frame(facts)
     if east == nil or north == nil then
         return nil, "frame east and north must each be x, -x, z or -z"
     end
-    if east.name == north.name then
-        return nil, "frame east and north must use different game axes"
-    end
-    if not isFinite(facts.metresPerUnit) or facts.metresPerUnit <= 0 then
-        return nil, "frame metresPerUnit must be a finite number above zero"
-    end
-    if type(facts.source) ~= "string" or facts.source == "" then
-        return nil, "frame source must name the probe that verified it"
+    local problem = factsProblem(facts, east, north)
+    if problem ~= nil then
+        return nil, problem
     end
     return {
         [FRAME] = true,
@@ -164,12 +203,28 @@ function Units.frame(facts)
     }
 end
 
---- Check that a value is a frame made by `frame`; nil when it is, else the reason.
+--- Require stored axis fields so later reads cannot fall through to __index.
+local function axisProblem(axis, field)
+    if type(axis) ~= "table" or getmetatable(axis) == false then
+        return "frame " .. field .. " must be a readable axis table"
+    end
+    local name, sign = rawget(axis, "name"), rawget(axis, "sign")
+    if name ~= "x" and name ~= "z" then
+        return "frame " .. field .. ".name must be x or z"
+    end
+    if sign ~= 1 and sign ~= -1 then
+        return "frame " .. field .. ".sign must be 1 or -1"
+    end
+    return nil
+end
+
+--- Check the frame marker and all mutable fields before either conversion.
 local function frameProblem(frame)
     if type(frame) ~= "table" or frame[FRAME] ~= true then
         return "game frame unknown: east and north axes, their signs and metres per unit need a P01 probe"
     end
-    return nil
+    return axisProblem(frame.east, "east") or axisProblem(frame.north, "north")
+        or factsProblem(frame, frame.east, frame.north)
 end
 
 --- Report why a converted position cannot be returned: nil when both coordinates are finite, else the reason.
@@ -182,13 +237,15 @@ end
 
 --- Convert a game position { x = number, z = number } to a map position { east = m, north = m }.
 -- Take the coordinates and scale as floats before applying the axis signs and scale.
--- Returns the map position, or nil and the reason (no frame, a missing or non-finite coordinate, or a map position
--- too large for a double).
+-- Recheck the frame at use. Return the map position, or nil and the reason for an unreadable table,
+-- a missing or invalid frame, a missing or non-finite coordinate, or a map position too large for a double.
 function Units.toMap(frame, position)
+    frame = readRecord(frame, FRAME_FIELDS)
     local problem = frameProblem(frame)
     if problem ~= nil then
         return nil, problem
     end
+    position = readRecord(position, GAME_FIELDS)
     if type(position) ~= "table" or not isFinite(position.x) or not isFinite(position.z) then
         return nil, "game position must have finite x and z"
     end
@@ -217,9 +274,11 @@ end
 
 --- Convert a map position { east = m, north = m } back to a game position { x = number, z = number }.
 -- Take the coordinates and scale as floats before applying the axis signs and scale.
--- Returns the game position, or nil and the reason (no frame, a missing or non-finite coordinate, or a game
--- position too large for a double).
+-- Recheck the frame at use. Return the game position, or nil and the reason for an unreadable table,
+-- a missing or invalid frame, a missing or non-finite coordinate, or a game position too large for a double.
 function Units.toGame(frame, position)
+    frame = readRecord(frame, FRAME_FIELDS)
+    position = readRecord(position, MAP_FIELDS)
     local problem = frameProblem(frame) or mapProblem(position)
     if problem ~= nil then
         return nil, problem
@@ -240,6 +299,7 @@ end
 -- so offsets near 1e200 do not overflow and offsets near 1e-200 do not vanish.
 -- Take both positions' coordinates as floats before subtracting them.
 function Units.distance(a, b)
+    a, b = readRecord(a, MAP_FIELDS), readRecord(b, MAP_FIELDS)
     local problem = mapProblem(a) or mapProblem(b)
     if problem ~= nil then
         return nil, problem

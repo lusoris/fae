@@ -86,6 +86,13 @@ CLOCKS_MUTANTS = (
     ("negative seconds accepted", "stamp.seconds < 0", "stamp.seconds < -1"),
     ("fractional segment accepted", " or math.floor(segment) ~= segment then", " then"),
     ("segment above the bound accepted", "segment > Clocks.MAX_SEGMENT or ", ""),
+    ("unprotected stamp read", 'domain = rawget(value, "domain")', "domain = value.domain"),
+    ("hidden stamp accepted", "if mt == false then", "if false then"),
+    (
+        "domain refusal invokes tostring",
+        'if type(stamp.domain) == "table" and getmetatable(stamp.domain) ~= nil then',
+        "if false then",
+    ),
 )
 
 
@@ -120,6 +127,9 @@ CLOCKS_CASES = {
     "negative seconds accepted": "stamp refuses an unknown domain, a bad segment and bad seconds",
     "fractional segment accepted": "stamp refuses an unknown domain, a bad segment and bad seconds",
     "segment above the bound accepted": "stamp refuses an unknown domain, a bad segment and bad seconds",
+    "unprotected stamp read": "Clocks refuses unreadable tables",
+    "hidden stamp accepted": "Clocks refuses unreadable tables",
+    "domain refusal invokes tostring": "Clocks refuses unreadable tables",
 }
 
 
