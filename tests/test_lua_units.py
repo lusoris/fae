@@ -39,6 +39,12 @@ UNITS_MUTANTS = (
         "local num, den = source.den * target.num, source.num * target.den",
     ),
     (
+        "convert refuses magnitudes above 2^53",
+        "    local source, sourceProblem = unitOf(from)\n",
+        '    if math.abs(value) > 2^53 then return nil, "value too large" end\n'
+        "    local source, sourceProblem = unitOf(from)\n",
+    ),
+    (
         "identical units go through the ratio",
         "    if from == to then\n",
         "    if false then\n",
@@ -156,7 +162,7 @@ UNITS_LUA54_MUTANTS = (
 )
 
 UNITS_CASES = {
-    "integer conversion": "large whole kilometres convert without wrapping",
+    "integer conversion": "large whole kilometres convert to finite metres without wrapping",
     "integer scale": "Units integer limits match float inputs",
     "integer game east": "Units integer limits match float inputs",
     "integer game north": "Units integer limits match float inputs",
@@ -167,6 +173,7 @@ UNITS_CASES = {
     "ms read as seconds": "each unit converts to its SI unit exactly",
     "tonne read as kilogram": "each unit converts to its SI unit exactly",
     "conversion direction swapped": "each SI unit converts back to the other unit exactly",
+    "convert refuses magnitudes above 2^53": "large whole kilometres convert to finite metres without wrapping",
     "identical units go through the ratio": "a unit converted to itself keeps even the largest double unchanged",
     "convert never divides first": "convert divides first when multiplying first would overflow",
     "convert returns an overflowed value": "convert refuses a result too large for a double",

@@ -108,14 +108,9 @@ case("Units integer limits match float inputs", function()
     })
 end)
 
-case("large whole kilometres convert without wrapping", function()
+case("large whole kilometres convert to finite metres without wrapping", function()
     expectEqual(Units.convert(10000000000000000, "km", "m"), 1e19, "metres")
-    local metres, reason = Units.convert(9223372036854775807, "km", "m")
-    if metres == nil then
-        expectRefused("", metres, reason)
-    else
-        assert(metres > 0 and metres < math.huge, "expected positive finite metres")
-    end
+    expectEqual(Units.convert(9223372036854775807, "km", "m"), 2^63 * 1000, "metres")
 end)
 
 case("each unit converts to its SI unit exactly", function()
