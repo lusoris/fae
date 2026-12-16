@@ -8,6 +8,8 @@
 -- 03-architecture.md, "Typed SI units"). `convert` changes a value between two
 -- units of one dimension and refuses any other pair. Each unit is stored as an
 -- exact ratio to its SI unit, so 36 km/h converts to exactly 10 m/s.
+-- Caller numbers are taken as floats before arithmetic. Large integers may
+-- round to the nearest representable value instead of wrapping in a product.
 --
 -- Positions on the map are horizontal and in metres: `{ east = <m>, north = <m> }`.
 -- The game's horizontal plane is its x/z plane, and it must be converted
@@ -78,13 +80,14 @@ function Units.dimension(name)
     return unit.dimension
 end
 
---- Convert a finite number from one unit to another unit of the same dimension.
+--- Convert a finite number as a float from one unit to another unit of the same dimension.
 -- Returns the converted value, or nil and the reason: a non-finite value, an unknown unit, units of two dimensions,
 -- or a result too large for a double.
 function Units.convert(value, from, to)
     if not isFinite(value) then
         return nil, "value must be a finite number"
     end
+    value = value * 1.0
     local source, sourceProblem = unitOf(from)
     if source == nil then
         return nil, sourceProblem
@@ -98,7 +101,7 @@ function Units.convert(value, from, to)
             target.dimension .. ")"
     end
     if from == to then
-        -- the ratio would be num / num: skip it, so the largest values come back unchanged
+        -- Skip the ratio so even the largest finite float comes back unchanged.
         return value
     end
     local num, den = source.num * target.den, source.den * target.num
@@ -113,7 +116,13 @@ function Units.convert(value, from, to)
     return converted
 end
 
+--- Read the scale as a float from validated facts or a frame.
+local function scaleOf(frame)
+    return frame.metresPerUnit * 1.0
+end
+
 --- Build a game frame from probe facts: { east = axis, north = axis, metresPerUnit = number, source = text }.
+-- The frame stores metresPerUnit as a float.
 -- east and north are "x", "-x", "z" or "-z" and must use different axes; metresPerUnit is finite and above zero;
 -- source names the probe that verified them. Returns the frame, or nil and the reason.
 function Units.frame(facts)
@@ -133,7 +142,7 @@ function Units.frame(facts)
     if type(facts.source) ~= "string" or facts.source == "" then
         return nil, "frame source must name the probe that verified it"
     end
-    return { [FRAME] = true, east = east, north = north, metresPerUnit = facts.metresPerUnit, source = facts.source }
+    return { [FRAME] = true, east = east, north = north, metresPerUnit = scaleOf(facts), source = facts.source }
 end
 
 --- Check that a value is a frame made by `frame`; nil when it is, else the reason.
@@ -153,6 +162,7 @@ local function scaledProblem(first, second, what)
 end
 
 --- Convert a game position { x = number, z = number } to a map position { east = m, north = m }.
+-- Take the coordinates and scale as floats before applying the axis signs and scale.
 -- Returns the map position, or nil and the reason (no frame, a missing or non-finite coordinate, or a map position
 -- too large for a double).
 function Units.toMap(frame, position)
@@ -163,9 +173,9 @@ function Units.toMap(frame, position)
     if type(position) ~= "table" or not isFinite(position.x) or not isFinite(position.z) then
         return nil, "game position must have finite x and z"
     end
-    local scale = frame.metresPerUnit
-    local east = frame.east.sign * position[frame.east.name] * scale
-    local north = frame.north.sign * position[frame.north.name] * scale
+    local scale = scaleOf(frame)
+    local east = frame.east.sign * (position[frame.east.name] * 1.0) * scale
+    local north = frame.north.sign * (position[frame.north.name] * 1.0) * scale
     local scaled = scaledProblem(east, north, "map")
     if scaled ~= nil then
         return nil, scaled
@@ -181,7 +191,13 @@ local function mapProblem(position)
     return nil
 end
 
+--- Read both coordinates of a validated map position as floats.
+local function mapCoordinates(position)
+    return position.east * 1.0, position.north * 1.0
+end
+
 --- Convert a map position { east = m, north = m } back to a game position { x = number, z = number }.
+-- Take the coordinates and scale as floats before applying the axis signs and scale.
 -- Returns the game position, or nil and the reason (no frame, a missing or non-finite coordinate, or a game
 -- position too large for a double).
 function Units.toGame(frame, position)
@@ -189,9 +205,10 @@ function Units.toGame(frame, position)
     if problem ~= nil then
         return nil, problem
     end
-    local scale = frame.metresPerUnit
-    local east = frame.east.sign * position.east / scale
-    local north = frame.north.sign * position.north / scale
+    local scale = scaleOf(frame)
+    local east, north = mapCoordinates(position)
+    east = frame.east.sign * east / scale
+    north = frame.north.sign * north / scale
     local scaled = scaledProblem(east, north, "game")
     if scaled ~= nil then
         return nil, scaled
@@ -202,12 +219,15 @@ end
 --- Return the horizontal distance in metres between two map positions, or nil and the reason: a missing or
 -- non-finite coordinate, or a distance too large for a double. The larger offset is factored out before squaring,
 -- so offsets near 1e200 do not overflow and offsets near 1e-200 do not vanish.
+-- Take both positions' coordinates as floats before subtracting them.
 function Units.distance(a, b)
     local problem = mapProblem(a) or mapProblem(b)
     if problem ~= nil then
         return nil, problem
     end
-    local dEast, dNorth = math.abs(b.east - a.east), math.abs(b.north - a.north)
+    local aEast, aNorth = mapCoordinates(a)
+    local bEast, bNorth = mapCoordinates(b)
+    local dEast, dNorth = math.abs(bEast - aEast), math.abs(bNorth - aNorth)
     local larger, smaller = math.max(dEast, dNorth), math.min(dEast, dNorth)
     if larger == 0 then
         return 0

@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""Run the Lua units spec under each installed Lua 5.1 runtime, and prove it fails on planted defects."""
+"""Run the units spec and planted defects on Lua 5.1 runtimes and Lua 5.4 when installed."""
 
 from __future__ import annotations
 
@@ -60,13 +60,13 @@ UNITS_MUTANTS = (
     ),
     (
         "frame sign ignored",
-        "local east = frame.east.sign * position[frame.east.name] * scale",
-        "local east = position[frame.east.name] * scale",
+        "local east = frame.east.sign * (position[frame.east.name] * 1.0) * scale",
+        "local east = (position[frame.east.name] * 1.0) * scale",
     ),
     (
         "toGame multiplies the scale",
-        "local east = frame.east.sign * position.east / scale",
-        "local east = frame.east.sign * position.east * scale",
+        "east = frame.east.sign * east / scale",
+        "east = frame.east.sign * east * scale",
     ),
     (
         "toMap returns an infinite position",
@@ -127,7 +127,22 @@ UNITS_MUTANTS = (
 )
 
 
+UNITS_LUA54_MUTANTS = (
+    ("integer conversion", "value = value * 1.0", "value = value"),
+    ("integer scale", "frame.metresPerUnit * 1.0", "frame.metresPerUnit"),
+    ("integer game east", "(position[frame.east.name] * 1.0)", "position[frame.east.name]"),
+    ("integer game north", "(position[frame.north.name] * 1.0)", "position[frame.north.name]"),
+    ("integer map east", "position.east * 1.0", "position.east"),
+    ("integer map north", "position.north * 1.0", "position.north"),
+)
+
 UNITS_CASES = {
+    "integer conversion": "large whole kilometres convert without wrapping",
+    "integer scale": "Units integer limits match float inputs",
+    "integer game east": "Units integer limits match float inputs",
+    "integer game north": "Units integer limits match float inputs",
+    "integer map east": "Units integer limits match float inputs",
+    "integer map north": "Units integer limits match float inputs",
     "km off by ten": "each unit converts to its SI unit exactly",
     "km/h inverted": "each unit converts to its SI unit exactly",
     "ms read as seconds": "each unit converts to its SI unit exactly",
@@ -157,13 +172,14 @@ UNITS_CASES = {
 }
 
 
-class UnitsSpecTest(lua_spec.LuaSpecCase):
+class UnitsSpecTest(lua_spec.Lua54SpecCase):
     """The units spec passes on the module and fails on every planted defect."""
 
     SPEC = lua_spec.ROOT / "tests" / "lua" / "units_spec.lua"
     MODULES = (UNITS,)
     MUTATED = UNITS
     MUTANTS = UNITS_MUTANTS
+    LUA54_MUTANTS = UNITS_LUA54_MUTANTS
     MUTANT_CASES = UNITS_CASES
 
 

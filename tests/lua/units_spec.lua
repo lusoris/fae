@@ -26,6 +26,37 @@ local function expectConversions(rows)
     end
 end
 
+case("Units integer limits match float inputs", function()
+    local facts = { east = "-x", north = "-z", metresPerUnit = 2, source = "spec fixture" }
+    local frame = fixtureFrame(facts)
+    -- Keep the other operand integral so subtracting the minimum integer would wrap.
+    local offset = 4611686018427387904
+    local point = { east = offset, north = offset }
+    local other = { east = offset, north = offset }
+    Spec.expectIntegerLimits(Units, {
+        dimension = { args = { "m" }, numbers = {} },
+        convert = { args = { 1, "km", "m" }, numbers = { 1 } },
+        frame = { args = { facts }, numbers = { { 1, "metresPerUnit" } }, result = "table" },
+        toMap = { args = { frame, { x = 3, z = 4 } }, result = "table",
+            numbers = { { 1, "metresPerUnit" }, { 2, "x" }, { 2, "z" } } },
+        toGame = { args = { frame, point }, result = "table",
+            numbers = { { 1, "metresPerUnit" }, { 2, "east" }, { 2, "north" } } },
+        distance = { args = { point, other }, numbers = {
+            { 1, "east" }, { 1, "north" }, { 2, "east" }, { 2, "north" },
+        } },
+    })
+end)
+
+case("large whole kilometres convert without wrapping", function()
+    expectEqual(Units.convert(10000000000000000, "km", "m"), 1e19, "metres")
+    local metres, reason = Units.convert(9223372036854775807, "km", "m")
+    if metres == nil then
+        expectRefused("", metres, reason)
+    else
+        assert(metres > 0 and metres < math.huge, "expected positive finite metres")
+    end
+end)
+
 case("each unit converts to its SI unit exactly", function()
     expectConversions({ { 1, "km", "m", 1000 }, { 1500, "ms", "s", 1.5 }, { 2, "min", "s", 120 },
         { 1, "h", "s", 3600 }, { 36, "km/h", "m/s", 10 }, { 2.5, "t", "kg", 2500 } })

@@ -6,6 +6,7 @@ A test module subclasses ``LuaSpecCase`` and sets ``SPEC`` (the spec under
 ``tests/lua``), ``MODULES`` (the module paths the spec takes as arguments, in
 order), ``MUTATED`` (the module the mutants change), ``MUTANTS`` and ``MUTANT_CASES``. Import this
 module as ``import lua_spec``, so unittest does not also collect the base class.
+Use ``Lua54SpecCase`` and set ``LUA54_MUTANTS`` for additional integer-subtype checks on Lua 5.4.
 """
 
 from __future__ import annotations
@@ -49,6 +50,7 @@ class LuaSpecCase(unittest.TestCase):
     MUTATED: pathlib.Path
     # Each mutant plants one defect the spec must catch: (name, original text, replacement).
     MUTANTS: tuple[tuple[str, str, str], ...]
+    LUA54_MUTANTS: tuple[tuple[str, str, str], ...] = ()
     # The spec case each mutant must fail, by mutant name; a failure of another case alone does not catch it.
     MUTANT_CASES: dict[str, str]
 
@@ -65,23 +67,30 @@ class LuaSpecCase(unittest.TestCase):
         return installed[0]
 
     def test_spec_passes_on_each_installed_runtime(self) -> None:
-        """Every installed runtime reports ok with the full case count."""
+        """Every installed Lua 5.1 runtime reports ok with a positive case count."""
         installed = installed_runtimes()
         if not installed:
             self.skipTest(NO_RUNTIME)
-        for runtime in installed:
+        for runtime in installed:  # bound: runtimes in RUNTIMES
             with self.subTest(runtime=runtime):
-                result = run_spec(runtime, self.SPEC, list(self.MODULES))
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertRegex(result.stdout, r"(?m)^ok [1-9][0-9]*\n\Z")
+                self.check_spec(runtime)
+
+    def check_spec(self, runtime: str) -> None:
+        """Require a successful exit and a positive case count on the selected runtime."""
+        result = run_spec(runtime, self.SPEC, list(self.MODULES))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r"(?m)^ok [1-9][0-9]*\n\Z")
 
     def test_spec_fails_on_each_planted_defect(self) -> None:
         """Each mutant makes the spec exit 1 with a FAIL line for the case it names."""
-        runtime = self.first_runtime()
+        self.check_mutants(self.first_runtime(), self.MUTANTS)
+
+    def check_mutants(self, runtime: str, mutants: tuple[tuple[str, str, str], ...]) -> None:
+        """Plant each defect separately and require its named FAIL line on the selected runtime."""
         source = self.MUTATED.read_text(encoding="utf-8")
         with tempfile.TemporaryDirectory() as folder:
             mutant = pathlib.Path(folder) / self.MUTATED.name
-            for name, original, replacement in self.MUTANTS:
+            for name, original, replacement in mutants:  # bound: defects in the selected table
                 with self.subTest(mutant=name):
                     self.assertEqual(source.count(original), 1, f"mutant anchor drifted: {name}")
                     mutant.write_text(source.replace(original, replacement), encoding="utf-8")
@@ -92,9 +101,10 @@ class LuaSpecCase(unittest.TestCase):
 
     def test_each_mutant_names_a_case_of_the_spec(self) -> None:
         """Every mutant, and only a mutant, names the spec case it must fail, and that case is in the spec."""
-        self.assertEqual(sorted(self.MUTANT_CASES), sorted(name for name, _, _ in self.MUTANTS))
+        mutants = self.MUTANTS + self.LUA54_MUTANTS
+        self.assertEqual(sorted(self.MUTANT_CASES), sorted(name for name, _, _ in mutants))  # bound: both tables
         cases = spec_cases(self.SPEC)
-        for name, case in self.MUTANT_CASES.items():
+        for name, case in self.MUTANT_CASES.items():  # bound: declared mutant cases
             with self.subTest(mutant=name):
                 self.assertIn(case, cases)
 
@@ -104,3 +114,14 @@ class LuaSpecCase(unittest.TestCase):
         result = run_spec(runtime, self.SPEC, self.modules_with(ROOT / "lua" / "fae" / "Missing.lua"))
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("ok ", result.stdout)
+
+
+class Lua54SpecCase(LuaSpecCase):
+    """Also run the spec and integer-specific mutants under Lua 5.4."""
+
+    def test_lua54_spec_and_mutants(self) -> None:
+        """Require a clean Lua 5.4 run before checking its planted defects."""
+        if not shutil.which("lua5.4"):
+            self.skipTest("lua5.4 is not installed for integer-subtype checks")
+        self.check_spec("lua5.4")
+        self.check_mutants("lua5.4", self.LUA54_MUTANTS)

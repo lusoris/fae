@@ -16,6 +16,8 @@
 -- the clock can jump, such as a game reload or a host restart. No arithmetic
 -- crosses domains or segments ("No arithmetic across domains without explicit
 -- mapping"), so `elapsed` refuses such a pair instead of guessing.
+-- Validated caller numbers are taken as floats, including fields of stamps
+-- supplied directly. Large integer times may round to the same instant.
 --
 -- From this follows VS11: a lease deadline is a monotonic stamp, so a game
 -- pause or time acceleration cannot expire it early or keep it alive, and a
@@ -72,46 +74,56 @@ local function stampProblem(stamp)
     return nil
 end
 
---- Make a stamp of one clock domain. Returns the stamp, or nil and the reason the fields are invalid.
+--- Read the segment and seconds of a validated stamp as floats without changing the caller's table.
+local function stampNumbers(stamp)
+    return stamp.segment * 1.0, stamp.seconds * 1.0
+end
+
+--- Make a stamp of one clock domain with segment and seconds stored as floats.
+-- Returns the stamp, or nil and the reason the fields are invalid.
 function Clocks.stamp(domain, segment, seconds)
     local stamp = { domain = domain, segment = segment, seconds = seconds }
     local problem = stampProblem(stamp)
     if problem ~= nil then
         return nil, problem
     end
+    stamp.segment, stamp.seconds = stampNumbers(stamp)
     return stamp
 end
 
---- Check that two stamps are valid and comparable: same domain, same segment, `to` not before `from`.
-local function spanProblem(from, to)
+--- Return both times and the common segment as floats, or nil and the reason the stamps cannot be compared.
+local function span(from, to)
     local problem = stampProblem(from) or stampProblem(to)
-    if problem ~= nil then
-        return problem
-    end
-    if from.domain ~= to.domain then
-        return "no arithmetic across clock domains: " .. from.domain .. " and " .. to.domain
-    end
-    if from.segment ~= to.segment then
-        return "stamps from " .. from.domain .. " segments " .. from.segment .. " and " .. to.segment ..
-            " cannot be compared; the clock may have jumped between them"
-    end
-    if to.seconds < from.seconds then
-        return "the later stamp is before the earlier one within one " .. from.domain .. " segment"
-    end
-    return nil
-end
-
---- Return the seconds from `from` to `to`: two stamps of one domain and segment, `to` not before `from`.
--- Returns the seconds, or nil and the reason.
-function Clocks.elapsed(from, to)
-    local problem = spanProblem(from, to)
     if problem ~= nil then
         return nil, problem
     end
-    return to.seconds - from.seconds
+    if from.domain ~= to.domain then
+        return nil, "no arithmetic across clock domains: " .. from.domain .. " and " .. to.domain
+    end
+    local segment, start = stampNumbers(from)
+    local other, finish = stampNumbers(to)
+    if segment ~= other then
+        return nil, "stamps from " .. from.domain .. " segments " .. math.floor(segment) .. " and " ..
+            math.floor(other) .. " cannot be compared; the clock may have jumped between them"
+    end
+    if finish < start then
+        return nil, "the later stamp is before the earlier one within one " .. from.domain .. " segment"
+    end
+    return start, finish, segment
+end
+
+--- Return the seconds from `from` to `to`: two stamps of one domain and segment, `to` not before `from`.
+-- Compare and subtract stamp values as floats. Returns the seconds, or nil and the reason.
+function Clocks.elapsed(from, to)
+    local start, finish = span(from, to)
+    if start == nil then
+        return nil, finish
+    end
+    return finish - start
 end
 
 --- Report whether a lease deadline has passed at `now`; both must be monotonic stamps of one segment.
+-- Compare the stamps' numeric fields as floats.
 -- Returns true or false, or nil and the reason: a deadline on another clock, or a deadline from another segment
 -- (a lease from before a restart is not restored).
 function Clocks.leaseExpired(deadline, now)
@@ -123,21 +135,23 @@ function Clocks.leaseExpired(deadline, now)
         return nil, "a lease deadline and its check run on the monotonic clock, so a game pause or time " ..
             "acceleration cannot move them"
     end
-    if deadline.segment ~= now.segment then
-        return nil, "a lease from monotonic segment " .. deadline.segment .. " is not restored in segment " ..
-            now.segment
+    local segment, expiry = stampNumbers(deadline)
+    local other, current = stampNumbers(now)
+    if segment ~= other then
+        return nil, "a lease from monotonic segment " .. math.floor(segment) .. " is not restored in segment " ..
+            math.floor(other)
     end
-    return now.seconds >= deadline.seconds
+    return current >= expiry
 end
 
---- Return the game seconds of run `due` after `lastRun`, never past `now`: rounding can put the product a hair after
--- `now`, and a stamp after `now` would make the repeat call refuse time running back. `due + 0.0` keeps the product a
--- float: on Lua 5.4 an integer `due` times an integer `period` would wrap past 2^63.
-local function dueSeconds(lastRun, now, period, due)
-    return math.min(lastRun.seconds + (due + 0.0) * period, now.seconds)
+--- Clamp rounding past the end of the span so a repeat call cannot see time running back.
+-- The float interval keeps the product floating even when math.floor returns an integer count.
+local function dueSeconds(start, finish, interval, due)
+    return math.min(start + due * interval, finish)
 end
 
 --- Count the runs of a recurring effect due at `now` since its last run, both game stamps of one segment.
+-- Take the stamp fields and period as floats for comparisons and arithmetic.
 -- `period` is the game seconds between runs, finite and above zero. Returns the number of whole periods due and the
 -- stamp of the last due run, at most `now` (store it as the new last run, so a repeat call finds nothing due), or
 -- nil and the reason: stamps not on the game clock, from two segments (reconcile from observed state after a
@@ -147,31 +161,32 @@ function Clocks.dueRuns(lastRun, now, period)
     if not isFinite(period) or period <= 0 then
         return nil, "period must be a finite number of seconds above zero"
     end
-    local problem = spanProblem(lastRun, now)
-    if problem ~= nil then
-        return nil, problem
+    local interval = period * 1.0
+    local start, finish, segment = span(lastRun, now)
+    if start == nil then
+        return nil, finish
     end
     if lastRun.domain ~= Clocks.GAME then
         return nil, "recurring effects count on the game clock, not " .. lastRun.domain
     end
-    local due = math.floor((now.seconds - lastRun.seconds) / period)
-    local seconds = dueSeconds(lastRun, now, period, due)
-    if (now.seconds - seconds) / period >= 1 then
+    local due = math.floor((finish - start) / interval)
+    local seconds = dueSeconds(start, finish, interval, due)
+    if (finish - seconds) / interval >= 1 then
         -- the quotient rounded down below a boundary that `now` reached, as 0.3 / 0.1 does: count that run too,
         -- so the repeat call, which measures from the returned stamp, finds nothing due
         due = due + 1
-        seconds = dueSeconds(lastRun, now, period, due)
+        seconds = dueSeconds(start, finish, interval, due)
     end
     if due > Clocks.MAX_DUE_RUNS then
         return nil, "more than " .. Clocks.MAX_DUE_RUNS .. " runs of period " .. period .. " are due between game " ..
             "seconds " .. lastRun.seconds .. " and " .. now.seconds .. "; a double cannot count them exactly"
     end
-    if (now.seconds - seconds) / period >= 1 then
+    if (finish - seconds) / interval >= 1 then
         -- near 7e19 adjacent doubles lie 16384 s apart: a shorter period cannot be stored within one period of `now`
         return nil, "period " .. period .. " is shorter than the spacing of game seconds near " .. now.seconds ..
             ", so the last due run cannot be stored within one period"
     end
-    return due, { domain = Clocks.GAME, segment = lastRun.segment, seconds = seconds }
+    return due, { domain = Clocks.GAME, segment = segment, seconds = seconds }
 end
 
 FaeClocks = Clocks
