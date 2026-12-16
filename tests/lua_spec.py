@@ -7,22 +7,39 @@ A test module subclasses ``LuaSpecCase`` and sets ``SPEC`` (the spec under
 order), ``MUTATED`` (the module the mutants change), ``MUTANTS`` and ``MUTANT_CASES``. Import this
 module as ``import lua_spec``, so unittest does not also collect the base class.
 Use ``Lua54SpecCase`` and set ``LUA54_MUTANTS`` for additional integer-subtype checks on Lua 5.4.
+
+Only FAE_LUA_REQUIRED=1 turns missing-runtime skips into failures. It requires lua5.1 and luajit
+for every spec and lua5.4 for Lua54SpecCase. Unset or any other value keeps the skips and runs
+the installed runtimes.
 """
 
 from __future__ import annotations
 
+import os
 import pathlib
 import re
 import shutil
 import subprocess
 import tempfile
+from typing import NoReturn
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 RUN_SECONDS = 60
-# Lua 5.1 and LuaJIT are the dialects the mod targets; LuaJIT is optional on a developer host.
 RUNTIMES = ("lua5.1", "luajit")
 NO_RUNTIME = "no Lua 5.1 runtime (lua5.1 or luajit) is installed"
+
+
+def lua_required() -> bool:
+    """Only FAE_LUA_REQUIRED=1 turns skips into failures. Unset and other values keep skips."""
+    return os.environ.get("FAE_LUA_REQUIRED") == "1"
+
+
+def missing_runtime(case: unittest.TestCase, reason: str) -> NoReturn:
+    """Fail with the reason for FAE_LUA_REQUIRED=1, or skip with it when unset or set to any other value."""
+    if lua_required():
+        case.fail(f"{reason} (FAE_LUA_REQUIRED=1)")
+    case.skipTest(reason)
 
 
 def run_spec(runtime: str, spec: pathlib.Path, modules: list[pathlib.Path]) -> subprocess.CompletedProcess[str]:
@@ -60,19 +77,22 @@ class LuaSpecCase(unittest.TestCase):
         return [replacement if path == self.MUTATED else path for path in self.MODULES]
 
     def first_runtime(self) -> str:
-        """Return the first installed runtime, or skip the test with the reason."""
+        """Use the first installed runtime. If neither exists, fail for FAE_LUA_REQUIRED=1 or skip otherwise."""
         installed = installed_runtimes()
         if not installed:
-            self.skipTest(NO_RUNTIME)
+            missing_runtime(self, NO_RUNTIME)
         return installed[0]
 
     def test_spec_passes_on_each_installed_runtime(self) -> None:
-        """Every installed Lua 5.1 runtime reports ok with a positive case count."""
+        """Run each installed Lua 5.1 runtime and report each missing one when both are required."""
         installed = installed_runtimes()
         if not installed:
-            self.skipTest(NO_RUNTIME)
-        for runtime in installed:  # bound: runtimes in RUNTIMES
+            missing_runtime(self, NO_RUNTIME)
+        runtimes = RUNTIMES if lua_required() else installed
+        for runtime in runtimes:  # bound: runtimes in RUNTIMES
             with self.subTest(runtime=runtime):
+                if runtime not in installed:
+                    missing_runtime(self, f"{runtime} is not installed")
                 self.check_spec(runtime)
 
     def check_spec(self, runtime: str) -> None:
@@ -122,6 +142,6 @@ class Lua54SpecCase(LuaSpecCase):
     def test_lua54_spec_and_mutants(self) -> None:
         """Require a clean Lua 5.4 run before checking its planted defects."""
         if not shutil.which("lua5.4"):
-            self.skipTest("lua5.4 is not installed for integer-subtype checks")
+            missing_runtime(self, "lua5.4 is not installed for integer-subtype checks")
         self.check_spec("lua5.4")
         self.check_mutants("lua5.4", self.LUA54_MUTANTS)

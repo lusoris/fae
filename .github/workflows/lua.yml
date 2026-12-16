@@ -1,0 +1,118 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+---
+name: Lua specs
+
+'on':
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+  push:
+    branches: ['main']
+  merge_group:
+concurrency:
+  # Draft and ready runs for the same pull request head use separate groups.
+  # Different pull requests and different heads also keep their own runs.
+  group: >-
+    ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{
+    github.event.pull_request.draft }}-${{
+    github.event.pull_request.head.sha || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  lua:
+    name: Lua specs (lua5.1, luajit, lua5.4)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    env:
+      FAE_LUA_REQUIRED: '1'
+    steps:
+      - name: Stop on a draft pull request
+        if: github.event.pull_request.draft == true
+        shell: bash
+        env:
+          TITLE: Gate not run on a draft
+          MESSAGE: >-
+            The gate did not run because the pull request is a draft.
+            It runs when the pull request is marked ready for review.
+        run: |
+          echo "::error title=$TITLE::$MESSAGE"
+          echo "$MESSAGE" >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+      - name: Check out the source
+        if: github.event.pull_request.draft != true
+        # yamllint disable-line rule:line-length
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          path: fae
+
+      - name: Check out LuaJIT beside the source
+        if: github.event.pull_request.draft != true
+        # yamllint disable-line rule:line-length
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: LuaJIT/LuaJIT
+          ref: b82d612fe6d4d9901e63cb9fb9d7ddd201b03180
+          path: LuaJIT
+          persist-credentials: false
+
+      - name: Install test dependencies
+        if: github.event.pull_request.draft != true
+        shell: bash
+        run: |
+          cd fae
+          python3 -m venv "$RUNNER_TEMP/test"
+          "$RUNNER_TEMP/test/bin/python" -m pip install --require-hashes \
+            -r requirements-test.txt -r .config/reuse/requirements.txt
+          echo "$RUNNER_TEMP/test/bin" >> "$GITHUB_PATH"
+          bash tools/release_install/install.sh \
+            actionlint \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12 \
+            actionlint_1.7.12_linux_amd64.tar.gz \
+            actionlint_1.7.12_checksums.txt \
+            8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+          # test_docstring_coverage.py runs the engine through engine.sh.
+          revision=75ddf0f59207fa131d35a65980b632153a95146a
+          GOBIN="$RUNNER_TEMP/test/bin" go install \
+            "github.com/cordanaLLM/praetor/cmd/standardsctl@$revision"
+
+      - name: Build Lua 5.1.5, Lua 5.4.9 and LuaJIT
+        if: github.event.pull_request.draft != true
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/lua/bin"
+          install -d "$bin"
+          curl --proto '=https' -fsSL --max-time 120 -o lua-5.1.5.tar.gz \
+            https://www.lua.org/ftp/lua-5.1.5.tar.gz
+          curl --proto '=https' -fsSL --max-time 120 -o lua-5.4.9.tar.gz \
+            https://www.lua.org/ftp/lua-5.4.9.tar.gz
+          sha256sum -c - <<'SUMS'
+          2640fc56a795f29d28ef15e13c34a47e223960b0240e8cb0a82d9b0738695333  lua-5.1.5.tar.gz
+          2335b6c582a52654f94612bf10d2f4672805d05329aa6568b1d8cd9e5c6fb8e6  lua-5.4.9.tar.gz
+          SUMS
+          tar -xzf lua-5.1.5.tar.gz
+          make -C lua-5.1.5 posix
+          install lua-5.1.5/src/lua "$bin/lua5.1"
+          tar -xzf lua-5.4.9.tar.gz
+          make -C lua-5.4.9 linux
+          install lua-5.4.9/src/lua "$bin/lua5.4"
+          make -C "$GITHUB_WORKSPACE/LuaJIT"
+          install "$GITHUB_WORKSPACE/LuaJIT/src/luajit" "$bin/luajit"
+          echo "$bin" >> "$GITHUB_PATH"
+
+      - name: Print Lua versions
+        if: github.event.pull_request.draft != true
+        run: |
+          lua5.1 -v
+          luajit -v
+          lua5.4 -v
+
+      - name: Run tests
+        if: github.event.pull_request.draft != true
+        working-directory: fae
+        run: make test
