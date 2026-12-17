@@ -1391,6 +1391,7 @@ class WorkflowPinTest(unittest.TestCase):
         calls = 0
 
         def count_call(_frame, event, arg):
+            """Count call and c_call events and add the str or bytes receiver length on each c_call."""
             nonlocal calls
             if event in ("call", "c_call"):
                 calls += 1
@@ -1435,9 +1436,11 @@ class WorkflowPinTest(unittest.TestCase):
         error = ValueError("operation failed")
 
         def fail():
+            """Raise the prepared ValueError."""
             raise error
 
         def marker():
+            """Do nothing so cProfile can record the call."""
             pass
 
         self.addCleanup(_restore_profiler, sys.getprofile())
@@ -1492,11 +1495,13 @@ class WorkflowPinTest(unittest.TestCase):
     def test_quadratic_step_walk_with_string_scans_is_rejected(self) -> None:
         """Reject a full count or unsuccessful find on the workflow text per local step."""
         def sample(count: int, method: str) -> _Sample:
+            """Build a planted walk and its expected result for one step count and str method."""
             text = "- uses: ./.github/actions/setup\n" * count
             root = compose_source(text).root
             scan = getattr(text, method)
 
             def walk():
+                """Run the str method once per step before returning the workflow walk's result."""
                 for _ in range(count):
                     scan("x")
                 return _walk_uses(text, root, "ok.yml")
