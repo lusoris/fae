@@ -22,13 +22,18 @@
 -- id in a row give the job to the first; the second is refused and changes
 -- nothing (the claim race). `releaseClaimant` hands back every job one claimant
 -- still holds, for a player who leaves or a takeover; their old epochs are then
--- stale, so nothing resumes on its own (fresh handback).
+-- stale, so nothing resumes on its own (fresh handback). `recordCustody` and
+-- `custody` pass on the same way: only the holder records where the cargo is,
+-- and no board call moves or resets it, so a cancelled or handed-back job
+-- shows the next claimant the cargo where it was last seen.
+-- JobLifecycle takes caller quantities, custody amounts and epochs as floats.
+-- The board passes these through and counts its own jobs and retired ids separately.
 --
 -- Every function returns a result or `nil` plus a reason; none raises, also
 -- when it is handed something that is not a board, a table with a metatable or
 -- a value whose metamethods raise: a refusal shows a caller's id or state only
 -- when it is a string and a record key only when it is a number, else its type.
--- A board is a table made by `new` or `fromRecords`; its fields are this
+-- A board is a plain table made by `new` or `fromRecords`; its fields are this
 -- module's own. The module touches no
 -- game API, UI or vehicle, so it runs under Lua 5.1 and LuaJIT outside the game.
 -- Load lua/fae/JobLifecycle.lua first: with the game's `source()` that defines
@@ -60,10 +65,13 @@ local function emptyBoard()
     return { [BOARD] = true, order = {}, byId = {}, retired = {}, retiredIds = {} }
 end
 
---- Check that a value is a board this module made; return nil when it is, else a reason.
+--- Check for the board marker and the absence of a metatable. Return nil on success, else a reason.
 local function boardProblem(board)
     if type(board) ~= "table" or rawget(board, BOARD) ~= true then
         return "board must be a table made by JobBoard.new or JobBoard.fromRecords"
+    end
+    if getmetatable(board) ~= nil then
+        return "board must be a plain table without a metatable"
     end
     return nil
 end
@@ -74,6 +82,7 @@ function JobBoard.new()
 end
 
 --- Add an open job made by JobLifecycle.new from `spec` (id, source, destination, cargo, quantity).
+-- JobLifecycle takes the supplied quantity as a float.
 -- Refuses invalid fields, an id already on the board, a retired id, and a board that holds MAX_JOBS jobs.
 -- Returns the job, or nil and the reason.
 function JobBoard.add(board, spec)
@@ -147,7 +156,8 @@ function JobBoard.claim(board, id, claimant)
     return JobLifecycle.claim(job, claimant)
 end
 
---- Return a board call that looks the job up by id and runs one holder call of JobLifecycle with the other arguments.
+--- Return a board call that looks the job up by id and runs one JobLifecycle call on it with the other arguments.
+-- JobLifecycle takes caller epochs and observed amounts as floats.
 local function holderCall(name)
     return function(board, id, ...)
         local job, problem = JobBoard.get(board, id)
@@ -169,6 +179,12 @@ JobBoard.handBack = holderCall("handBack")
 --- Pass a held job to the next claimant: JobLifecycle.handOff on the job with this id (board, id, claimant, epoch,
 -- nextClaimant). Returns the next claimant's claim epoch, or nil and the reason.
 JobBoard.handOff = holderCall("handOff")
+--- Record the custody the holder observed: JobLifecycle.recordCustody on the job with this id (board, id, claimant,
+-- epoch, observation). JobLifecycle takes the epoch and amounts as floats. Returns true, or nil and the reason.
+JobBoard.recordCustody = holderCall("recordCustody")
+--- Report where the cargo of the job with this id was last seen: JobLifecycle.custody, which needs no claim.
+-- Returns the custody table, or nil and the reason.
+JobBoard.custody = holderCall("custody")
 
 --- Rehearse the handback of one held job on a copy (JobLifecycle.toRecord); nil when it would pass, else the reason.
 local function handBackProblem(job, claimant)
@@ -324,6 +340,7 @@ local function retiredIds(retired)
 end
 
 --- Rebuild a board from the two saved fields of toRecords: the records, in their order, and the retired ids.
+-- JobLifecycle reads the saved amounts and epochs as floats.
 -- Refuses a non-table, a table that is not an array 1..n, more than MAX_JOBS records, a record
 -- JobLifecycle.fromRecord refuses (the reason names its 1-based index), a repeated id (the reason names the id),
 -- a malformed retired field (nil stands for none; else at most MAX_RETIRED distinct non-empty strings) and a
