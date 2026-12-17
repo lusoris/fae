@@ -1,0 +1,110 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+"""Run the Lua job lifecycle spec under each installed Lua 5.1 runtime, and prove it fails on planted defects."""
+
+from __future__ import annotations
+
+import unittest
+
+import lua_spec
+
+MODULE = lua_spec.ROOT / "lua" / "fae" / "JobLifecycle.lua"
+
+# Each mutant plants one defect the spec must catch: (name, original text, replacement).
+LIFECYCLE_MUTANTS = (
+    ("stale epoch accepted", "    if epoch ~= job.claimEpoch then", "    if false then"),
+    ("second claim allowed", "claim = { from = { open = true }",
+     "claim = { from = { open = true, claimed = true }"),
+    ("claim keeps the epoch", "    job.claimEpoch = job.claimEpoch + 1\n", ""),
+    ("cancel keeps the claimant", "        job.claimant = nil\n", ""),
+    ("finish from claimed", "finish = { from = { active = true }",
+     "finish = { from = { active = true, claimed = true }"),
+    ("zero quantity accepted", "spec.quantity <= 0", "spec.quantity < 0"),
+    ("open record with claimant loads", " or (not held and record.claimant ~= nil) then", " then"),
+    ("held record without claimant loads", "if (held and not isText(record.claimant)) or ", "if "),
+    ("open record released without a claim loads",
+     "if record.state == JobLifecycle.OPEN and released ~= (record.claimEpoch > 0) then", "if false then"),
+    ("shallow job check", "local problem = fieldProblem(job) or stateProblem(job)\n",
+     "local problem = not isText(job.id) and \"job id must be text\" or nil\n"),
+    ("non-job argument indexed", "    local problem = jobProblem(job) or transitionProblem(job, \"claim\")\n",
+     "    local problem = transitionProblem(job, \"claim\")\n"),
+    ("non-job argument indexed by a holder transition", "jobProblem(job) or transitionProblem(job, name)",
+     "transitionProblem(job, name)"),
+    ("non-job argument copied by toRecord", "toRecord(job)\n    local problem = jobProblem(job)\n",
+     "toRecord(job)\n    local problem = nil\n"),
+    ("exhausted epoch reissued", "    if job.claimEpoch >= JobLifecycle.MAX_EPOCH then\n", "    if false then\n"),
+    ("loaded epoch above the bound accepted", "    if record.claimEpoch > JobLifecycle.MAX_EPOCH then\n",
+     "    if false then\n"),
+    ("unknown release reason loads", "not RELEASE_REASONS[record.releaseReason]", "false"),
+    ("table with a metatable read", "    if getmetatable(spec) ~= nil then\n", "    if false then\n"),
+    ("state shown through its metamethod", "describe(record.state)", "tostring(record.state)"),
+    ("claimant shown through its metamethod", '", not " .. describe(claimant)', '", not " .. tostring(claimant)'),
+    ("epoch shown through its metamethod", '"claim epoch " .. describe(epoch)', '"claim epoch " .. tostring(epoch)'),
+    ("hand off keeps the old epoch", '    return issueEpoch(job, nextClaimant, "handoff")\n',
+     "    job.claimant = nextClaimant\n    return job.claimEpoch\n"),
+    ("hand off without holder check",
+     'transitionProblem(job, "handOff") or holderProblem(job, claimant, epoch)', 'transitionProblem(job, "handOff")'),
+    ("hand off from open or finished", "handOff = { from = { claimed = true, active = true } }",
+     "handOff = { from = { open = true, claimed = true, active = true, finished = true } }"),
+    ("hand off to the current holder", "    if nextClaimant == job.claimant then\n", "    if false then\n"),
+    ("hand off to a non-text claimant", "    if not isText(nextClaimant) then\n", "    if false then\n"),
+    ("hand off resets an active job", '    return issueEpoch(job, nextClaimant, "handoff")\n',
+     '    job.state = JobLifecycle.CLAIMED\n    return issueEpoch(job, nextClaimant, "handoff")\n'),
+    ("refused hand off writes the job",
+     "    if problem ~= nil then\n        return nil, problem\n    end\n    if nextClaimant == job.claimant then\n",
+     "    if problem ~= nil then\n"
+     '        if type(job) == "table" and (job.state == "open" or job.state == "finished") then\n'
+     '            job.releaseReason = "cancel"\n        end\n'
+     "        return nil, problem\n    end\n    if nextClaimant == job.claimant then\n"),
+)
+
+# The spec case each mutant must fail, by mutant name.
+LIFECYCLE_CASES = {
+    "stale epoch accepted": "fresh handback: the old holder's epoch is stale after a new claim, so nothing resumes",
+    "second claim allowed": "claim race: a second claimant is denied and the first keeps the job",
+    "claim keeps the epoch": "claim binds one claimant and returns epoch one",
+    "cancel keeps the claimant": "cancel returns a claimed job to the board and records why",
+    "finish from claimed": "finish needs an active job",
+    "zero quantity accepted": "new refuses zero, negative, NaN, infinite and text quantities",
+    "open record with claimant loads": "fromRecord refuses records that break the lifecycle",
+    "held record without claimant loads": "fromRecord refuses records that break the lifecycle",
+    "open record released without a claim loads": "fromRecord refuses records that break the lifecycle",
+    "shallow job check": "a table with a job's id, state and epoch but not its other fields is refused, not moved",
+    "non-job argument indexed": "no function raises when handed nil instead of a job",
+    "non-job argument indexed by a holder transition": "no function raises when handed nil instead of a job",
+    "non-job argument copied by toRecord": "no function raises when handed nil instead of a job",
+    "exhausted epoch reissued": "a claim at MAX_EPOCH is refused and changes nothing",
+    "loaded epoch above the bound accepted": "fromRecord refuses records that break the lifecycle",
+    "unknown release reason loads": "fromRecord refuses records that break the lifecycle",
+    "table with a metatable read": "a table with a metatable or a value that raises when shown is refused, not raised",
+    "state shown through its metamethod":
+        "a table with a metatable or a value that raises when shown is refused, not raised",
+    "claimant shown through its metamethod":
+        "a table with a metatable or a value that raises when shown is refused, not raised",
+    "epoch shown through its metamethod":
+        "a table with a metatable or a value that raises when shown is refused, not raised",
+    "hand off keeps the old epoch": "hand off passes a claimed job to the next claimant with a new epoch",
+    "hand off without holder check": "hand off refuses a caller without the current claim and changes nothing",
+    "hand off from open or finished": "hand off is refused on open and finished jobs",
+    "refused hand off writes the job": "hand off is refused on open and finished jobs",
+    "hand off to the current holder":
+        "hand off refuses an empty, missing or non-text next claimant, and the current holder",
+    "hand off to a non-text claimant":
+        "hand off refuses an empty, missing or non-text next claimant, and the current holder",
+    "hand off resets an active job":
+        "hand off keeps an active job active, with its identity, route, cargo and quantity",
+}
+
+
+class JobLifecycleSpecTest(lua_spec.LuaSpecCase):
+    """The lifecycle spec passes on the module and fails on every planted defect."""
+
+    SPEC = lua_spec.ROOT / "tests" / "lua" / "job_lifecycle_spec.lua"
+    MODULES = (MODULE,)
+    MUTATED = MODULE
+    MUTANTS = LIFECYCLE_MUTANTS
+    MUTANT_CASES = LIFECYCLE_CASES
+
+
+if __name__ == "__main__":
+    unittest.main()
