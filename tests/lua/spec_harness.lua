@@ -64,6 +64,11 @@ end
 
 --- Vary just one argument or field, then restore it for the next pair of calls.
 local function checkInteger(fn, row, slot, value, name)
+    -- An optional adapter supplies fresh state for each call or wraps a field fixture in an array.
+    if row.invoke then
+        local exported = fn
+        fn = function(...) return row.invoke(exported, ...) end
+    end
     local args = row.args
     local target, key = args, slot
     if type(slot) == "table" then
@@ -91,6 +96,7 @@ end
 -- float equivalents at each numeric slot (argument index or { index, field }). Check finite numeric results,
 -- matching records and booleans, or refusals with string reasons. Other runtimes check row coverage only.
 -- Rows supply args and numbers, plus result and second types when they differ from number and nil.
+-- Optional row.invoke(exported, ...) prepares the arguments and returns the results to compare on each call.
 function Harness.expectIntegerLimits(module, rows)
     for name, fn in pairs(module) do -- bound: module exports
         if type(fn) == "function" then
