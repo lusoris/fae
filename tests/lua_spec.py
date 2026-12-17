@@ -33,8 +33,11 @@ def run_spec(runtime: str, spec: pathlib.Path, modules: list[pathlib.Path]) -> s
 
 
 def spec_cases(spec: pathlib.Path) -> set[str]:
-    """Return the names of the cases ``spec`` defines with ``case("name", function()``."""
-    return set(re.findall(r'(?m)^case\("([^"\n]+)", function\(\)', spec.read_text(encoding="utf-8")))
+    """Return the names of the cases ``spec`` defines with ``case("name", function()``.
+
+    The ``function()`` may start the next line: a long case name wraps there to keep the line length.
+    """
+    return set(re.findall(r'(?m)^case\("([^"\n]+)",\s*function\(\)', spec.read_text(encoding="utf-8")))
 
 
 def installed_runtimes() -> list[str]:
@@ -119,9 +122,14 @@ class LuaSpecCase(unittest.TestCase):
 class Lua54SpecCase(LuaSpecCase):
     """Also run the spec and integer-specific mutants under Lua 5.4."""
 
+    # A wrapper may delegate all numeric operations to another module in MODULES.
+    LUA54_MUTATED: pathlib.Path | None = None
+
     def test_lua54_spec_and_mutants(self) -> None:
         """Require a clean Lua 5.4 run before checking its planted defects."""
         if not shutil.which("lua5.4"):
             self.skipTest("lua5.4 is not installed for integer-subtype checks")
         self.check_spec("lua5.4")
+        if self.LUA54_MUTATED is not None:
+            self.MUTATED = self.LUA54_MUTATED
         self.check_mutants("lua5.4", self.LUA54_MUTANTS)

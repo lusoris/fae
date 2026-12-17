@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""Run the Lua job board spec under each installed Lua 5.1 runtime, and prove it fails on planted defects."""
+"""Run the job board spec and its planted defects on Lua 5.1 runtimes and Lua 5.4 when installed."""
 
 from __future__ import annotations
 
@@ -36,6 +36,9 @@ BOARD_MUTANTS = (
     ("forged board accepted", 'if type(board) ~= "table" or rawget(board, BOARD) ~= true then',
      'if type(board) ~= "table" then'),
     ("board marker read through __index", "rawget(board, BOARD) ~= true", "board[BOARD] ~= true"),
+    ("list skips board validation", "function JobBoard.list(board, state)\n    local problem = boardProblem(board)",
+     "function JobBoard.list(board, state)\n    local problem = nil"),
+    ("protected board accepted", "if getmetatable(board) ~= nil then", "if getmetatable(board) then"),
     ("id shown through its metamethod", 'if type(id) ~= "string" then', "if false then"),
     ("state shown through its metamethod", 'if state ~= nil and type(state) ~= "string" then', "if false then"),
     ("records with a metatable read", "    if getmetatable(array) ~= nil then\n", "    if false then\n"),
@@ -55,10 +58,22 @@ BOARD_MUTANTS = (
     ("toRecords saves a hole", "        if record == nil then\n            return nil, \"job \" .. index",
      "        if false then\n            return nil, \"job \" .. index"),
     ("board hand off runs hand back", 'JobBoard.handOff = holderCall("handOff")', 'JobBoard.handOff = holderCall("handBack")'),
+    ("board custody record runs the custody read", 'JobBoard.recordCustody = holderCall("recordCustody")',
+     'JobBoard.recordCustody = holderCall("custody")'),
+    ("board custody read runs the record", 'JobBoard.custody = holderCall("custody")',
+     'JobBoard.custody = holderCall("recordCustody")'),
+)
+
+# Board.add and Board.fromRecords delegate numeric input to the lifecycle.
+BOARD_LUA54_MUTANTS = (
+    ("integer added quantity", "asFloat(spec.quantity)", "spec.quantity"),
+    ("integer restored fields", "asFloat(job[name])", "job[name]"),
 )
 
 # The spec case each mutant must fail, by mutant name.
 BOARD_CASES = {
+    "integer added quantity": "JobBoard integer limits match float inputs",
+    "integer restored fields": "JobBoard integer limits match float inputs",
     "duplicate id accepted": "add refuses an id already on the board and keeps the first job",
     "cap off by one": "add accepts MAX_JOBS jobs and refuses one more",
     "unknown id not named": "get returns the job by id and refuses an unknown id by name",
@@ -77,6 +92,8 @@ BOARD_CASES = {
     "forged board accepted": "no function raises when handed something that is not a board",
     "board marker read through __index":
         "no function raises on a table with a metatable or a value whose metamethods raise",
+    "list skips board validation": "every board function refuses metatables on each table argument",
+    "protected board accepted": "every board function refuses metatables on each table argument",
     "id shown through its metamethod":
         "no function raises on a table with a metatable or a value whose metamethods raise",
     "state shown through its metamethod":
@@ -98,16 +115,22 @@ BOARD_CASES = {
         "no function raises on a table with a metatable or a value whose metamethods raise",
     "board hand off runs hand back":
         "hand off runs through the board: the next claimant holds the job with a new epoch",
+    "board custody record runs the custody read":
+        "custody runs through the board: the holder records it and a cancel keeps it on the board",
+    "board custody read runs the record":
+        "custody runs through the board: the holder records it and a cancel keeps it on the board",
 }
 
 
-class JobBoardSpecTest(lua_spec.LuaSpecCase):
+class JobBoardSpecTest(lua_spec.Lua54SpecCase):
     """The board spec passes on the module and fails on every planted defect."""
 
     SPEC = lua_spec.ROOT / "tests" / "lua" / "job_board_spec.lua"
     MODULES = (LIFECYCLE, BOARD)
     MUTATED = BOARD
     MUTANTS = BOARD_MUTANTS
+    LUA54_MUTATED = LIFECYCLE
+    LUA54_MUTANTS = BOARD_LUA54_MUTANTS
     MUTANT_CASES = BOARD_CASES
 
 
