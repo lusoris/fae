@@ -27,20 +27,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
-      - name: Stop on a draft pull request
-        if: github.event.pull_request.draft == true
-        shell: bash
-        env:
-          TITLE: Gate not run on a draft
-          MESSAGE: >-
-            The gate did not run because the pull request is a draft.
-            It runs when the pull request is marked ready for review.
-        run: |
-          echo "::error title=$TITLE::$MESSAGE"
-          echo "$MESSAGE" >> "$GITHUB_STEP_SUMMARY"
-          exit 1
       - name: Check out the source
-        if: github.event.pull_request.draft != true
         # yamllint disable-line rule:line-length
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -48,7 +35,6 @@ jobs:
           path: fae
 
       - name: Check out LuaJIT beside the source
-        if: github.event.pull_request.draft != true
         # yamllint disable-line rule:line-length
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -58,7 +44,6 @@ jobs:
           persist-credentials: false
 
       - name: Install test dependencies
-        if: github.event.pull_request.draft != true
         shell: bash
         run: |
           cd fae
@@ -78,7 +63,6 @@ jobs:
             "github.com/cordanaLLM/praetor/cmd/standardsctl@$revision"
 
       - name: Build Lua 5.1.5, Lua 5.4.9 and LuaJIT
-        if: github.event.pull_request.draft != true
         shell: bash
         working-directory: ${{ runner.temp }}
         run: |
@@ -104,14 +88,12 @@ jobs:
           echo "$bin" >> "$GITHUB_PATH"
 
       - name: Print Lua versions
-        if: github.event.pull_request.draft != true
         run: |
           lua5.1 -v
           luajit -v
           lua5.4 -v
 
       - name: Run tests
-        if: github.event.pull_request.draft != true
         working-directory: fae
         env:
           FAE_LUA_REQUIRED: '1'
