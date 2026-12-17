@@ -2063,17 +2063,26 @@ class Negative(Fixture):
                         self.assertEqual(probe.main(["--call", "get_events", "--args", raw]), 2)
 
     def test_parse_call_refuses_deeply_nested_args(self) -> None:
-        """Deeply nested --args raises ProbeError and exits 2 without starting a client; 50 levels stay valid."""
-        deep = '{"a":' + "[" * 100_000 + "]" * 100_000 + "}"
-        with self.assertRaises(probe.ProbeError) as caught:
-            probe.parse_call("get_events", deep, probe.launch.ALLOW)
+        """A RecursionError from the JSON decoder raises ProbeError and exits 2 without starting a client.
+
+        The error is injected: the depth that triggers it depends on the stack limit of the host. The 50-level case
+        runs the real decoder and stays valid.
+        """
+        raw = '{"a": []}'
+        too_deep = RecursionError("injected")
+        with mock.patch.object(probe.json, "loads", side_effect=too_deep) as loads, \
+                self.assertRaises(probe.ProbeError) as caught:
+            probe.parse_call("get_events", raw, probe.launch.ALLOW)
+        loads.assert_called_once()
         self.assertEqual(str(caught.exception), "--args is nested too deeply")
-        self.assertIsInstance(caught.exception.__cause__, RecursionError)
+        self.assertIs(caught.exception.__cause__, too_deep)
         err = io.StringIO()
         with mock.patch.object(probe, "run_probe", side_effect=AssertionError("started")), \
                 mock.patch.object(probe, "_mcp_client", side_effect=AssertionError("client")), \
+                mock.patch.object(probe.json, "loads", side_effect=too_deep) as loads, \
                 contextlib.redirect_stderr(err):
-            rc = probe.main(["--call", "get_events", "--args", deep])
+            rc = probe.main(["--call", "get_events", "--args", raw])
+        loads.assert_called_once()
         self.assertEqual(rc, 2)
         self.assertEqual(err.getvalue(), "ge-mcp probe: --args is nested too deeply\n")
         shallow = '{"a":' + "[" * 50 + "]" * 50 + "}"
