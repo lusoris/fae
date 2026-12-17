@@ -115,4 +115,7 @@ jobs:
         working-directory: fae
         env:
           FAE_LUA_REQUIRED: '1'
-        run: make test
+        # planted defect, never merge: lua5.4 is gone before the specs run
+        run: |
+          rm "$RUNNER_TEMP/lua/bin/lua5.4"
+          make test
