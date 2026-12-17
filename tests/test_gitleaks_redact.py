@@ -122,7 +122,9 @@ def is_text_target(rel_path: str) -> bool:
 
 
 def read_regular_utf8(path: pathlib.Path, label: str) -> str:
-    """Read strict UTF-8 text from regular file path without following symlinks or blocking.
+    """Read strict UTF-8 text from a regular file without blocking or following a symlink in the last part of path.
+
+    A symlinked parent folder is followed.
 
     Raises ValueError when path is missing, a symlink, not a regular file, over MAX_FILE_BYTES, or not UTF-8.
     A close error on that error path is suppressed, so it never replaces the error being raised.
@@ -167,7 +169,7 @@ def join_continuations(text: str) -> list[tuple[int, str]]:
     joined: list[tuple[int, str]] = []
     start = 1
     pending: list[str] = []
-    for number, line in enumerate(physical, start=1):  # bound: at most MAX_LINES physical lines
+    for number, line in enumerate(physical, start=1):  # bound: MAX_LINES + 1, the last empty after a final LF
         if not pending:
             start = number
         backslashes = len(line) - len(line.rstrip("\\"))
@@ -206,7 +208,7 @@ def text_redact_findings(rel_path: str, text: str) -> list[str]:
         return []
     findings: list[str] = []
     is_makefile = rel_path == MAKEFILE_NAME
-    for line_number, logical in join_continuations(text):  # bound: at most MAX_LINES logical lines
+    for line_number, logical in join_continuations(text):  # bound: MAX_LINES + 1, the last empty after a final LF
         candidate = logical.lstrip("\t").lstrip("@+-") if is_makefile and logical.startswith("\t") else logical
         segments = COMMAND_END_RE.split(candidate, maxsplit=MAX_SEGMENTS_PER_LINE + 1)
         if len(segments) > MAX_SEGMENTS_PER_LINE:
@@ -521,7 +523,11 @@ class GitleaksRedactTests(unittest.TestCase):
         )
 
     def test_target_filtering_syntax_errors_and_git_fixture_scan(self) -> None:
-        """Non-target paths are skipped, invalid Python syntax is a finding, and scan_repository reads Git's index."""
+        """Non-target paths are skipped and invalid Python syntax is a finding.
+
+        scan_repository scans the entries tree.tracked_entries returns, mocked here, so no Git index is read. An entry
+        with a symlink mode or a conflict stage is refused, and so is a symlink on disk.
+        """
         unredacted = join_words(BINARY_WORD, "dir", "--exit-code", "1") + "\n"
         self.assertEqual(scan_tracked_text("docs/notes.md", unredacted), [])
         self.assertEqual(scan_tracked_text("sub/Makefile", unredacted), [])
