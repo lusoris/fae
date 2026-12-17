@@ -1599,6 +1599,43 @@ class RequiredTriggerTest(unittest.TestCase):
                 self.assertEqual(required_workflow_faults({"optional.yml": optional, "fixture.yml": baseline},
                                                           [], contexts), [])
 
+    def test_continue_on_error_refused_on_required_steps_and_jobs(self) -> None:
+        """A required gate must fail its job when a step fails.
+
+        Refuse the continue-on-error key on both the step and the job for every
+        value, including false, true and ${{ true }}. Optional workflows may use it.
+        The preceding test covers true on the job.
+        """
+        contexts = ["REUSE lint"]
+        for path, line, anchor, indent, values in (
+            ("jobs.reuse.steps[0]", 13, "run:", "        ", ("true", "false", "${{ true }}")),
+            ("jobs.reuse", 10, "runs-on:", "    ", ("false", "${{ true }}")),
+        ):
+            for value in values:
+                with self.subTest(path=path, value=value):
+                    text = REUSE_FIXTURE.replace(anchor, f"continue-on-error: {value}\n{indent}{anchor}", 1)
+                    self.assertEqual(required_workflow_faults({"fixture.yml": text}, [], contexts), [
+                        f"fixture.yml:{line}: {path}.continue-on-error: "
+                        "key is outside the required-workflow allow-list",
+                        "required checks no workflow holds: REUSE lint",
+                    ])
+                    optional = text.replace("name: REUSE\n", "name: Optional\n")
+                    optional = optional.replace("name: REUSE lint", "name: Extra")
+                    workflows = {"optional.yml": optional, "fixture.yml": REUSE_FIXTURE}
+                    self.assertEqual(required_workflow_faults(workflows, [], contexts), [])
+
+    def test_listing_continue_on_error_restores_required_step_credit(self) -> None:
+        """Allow true, false and ${{ true }} on a required job's step by extending only the step schema."""
+        job = REQUIRED_WORKFLOW_SCHEMA.keys["jobs"].job
+        steps = job.keys["steps"]
+        step = steps.item._replace(keys={**steps.item.keys, "continue-on-error": _Schema((bool, str))})
+        with mock.patch.dict(job.keys, {"steps": steps._replace(item=step)}):
+            for value in ("true", "false", "${{ true }}"):
+                with self.subTest(value=value):
+                    text = REUSE_FIXTURE.replace("run:", f"continue-on-error: {value}\n        run:", 1)
+                    self.assertNotEqual(text, REUSE_FIXTURE)
+                    self.assertEqual(required_workflow_faults({"fixture.yml": text}, [], ["REUSE lint"]), [])
+
     def test_required_job_must_have_steps_and_an_integer_timeout(self) -> None:
         """Refuse absent steps and boolean timeouts while accepting an integer timeout."""
         baseline = REUSE_FIXTURE
