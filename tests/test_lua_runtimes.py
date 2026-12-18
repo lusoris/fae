@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Only FAE_LUA_REQUIRED=1 turns missing-runtime skips into failures. Unset and other values keep skips.
 
-CiRuleTests check that CI and the local gate set the variable, that the ruleset requires the Lua job, and that
-the Lua downloads stay pinned.
+CiRuleTests check that CI and the local gate set the variable, that the ruleset requires the Lua job, that the
+workflow runs on pull requests, pushes to main and the merge queue with the full history, and that the Lua
+downloads stay pinned.
+WrapperLuaRequiredTests check that the wrapper behaviour tests of tests/test_ge_mcp_editor.py follow the variable.
 """
 
 from __future__ import annotations
@@ -22,9 +24,9 @@ from unittest import mock
 import lua_spec
 
 try:
-    from unique_yaml import load_unique_yaml, yaml
+    from unique_yaml import load_unique_yaml
 except ModuleNotFoundError:  # pragma: no cover
-    from tests.unique_yaml import load_unique_yaml, yaml  # type: ignore[no-redef]
+    from tests.unique_yaml import load_unique_yaml  # type: ignore[no-redef]
 
 PRESENT = ("lua5.1", "luajit", "lua5.4")
 NO_LUA54 = "lua5.4 is not installed for integer-subtype checks"
@@ -32,6 +34,8 @@ ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "lua.yml"
 RULESET = ROOT / ".github" / "rulesets" / "main.json"
 BUILD_STEP = "Build Lua 5.1.5, Lua 5.4.9 and LuaJIT"
+# integration_id of the GitHub Actions app, which reports every Actions job context in the ruleset.
+GITHUB_ACTIONS_APP = 15368
 LUAJIT_STEP = "Check out LuaJIT beside the source"
 # sha256 of each Lua tarball, from the lua.org download page https://www.lua.org/ftp/ (read 2026-12-18).
 LUA_SHA256 = {
@@ -155,9 +159,14 @@ class LuaRuntimeTests(unittest.TestCase):
                         self.assertIn("OK (skipped=1)", output)
 
 
+def workflow() -> dict:
+    """Return .github/workflows/lua.yml, read with the shared duplicate-key-refusing loader."""
+    return load_unique_yaml(WORKFLOW.read_text(encoding="utf-8"))
+
+
 def lua_job() -> dict:
-    """Return the lua job of .github/workflows/lua.yml, read with the shared duplicate-key-refusing loader."""
-    return load_unique_yaml(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["lua"]
+    """Return the lua job of .github/workflows/lua.yml."""
+    return workflow()["jobs"]["lua"]
 
 
 def named_step(job: dict, name: str) -> dict:
@@ -177,57 +186,130 @@ def checksum_lines(script: str) -> dict[str, str]:
     return {name: digest for digest, name in pairs}
 
 
-class CiRuleTests(unittest.TestCase):
-    """CI and the local gate require all three runtimes, the ruleset requires the job, and downloads are pinned."""
+def curl_commands(script: str) -> list[list[str]]:
+    """Return the arguments of each curl command in ``script``, with backslash continuations joined."""
+    joined = script.replace("\\\n", " ")
+    return [line.split() for line in joined.splitlines() if line.strip().startswith("curl ")]
 
-    @unittest.skipIf(yaml is None, "PyYAML is not installed")
+
+def ruleset_checks() -> list[dict]:
+    """Return every required status check entry of .github/rulesets/main.json."""
+    rules = json.loads(RULESET.read_text(encoding="utf-8"))["rules"]
+    return [
+        check
+        for rule in rules  # bound: rules in the ruleset file
+        if rule["type"] == "required_status_checks"
+        for check in rule["parameters"]["required_status_checks"]  # bound: checks in one rule
+    ]
+
+
+class CiRuleTests(unittest.TestCase):
+    """CI and the local gate require all three runtimes, the ruleset requires the job, and downloads are pinned.
+
+    Without PyYAML the shared loader fails these tests instead of skipping them.
+    """
+
+    def test_ci_triggers(self) -> None:
+        """The workflow runs on pull requests, on pushes to main and in the merge queue."""
+        triggers = workflow()["on"]
+        self.assertIn("pull_request", triggers)
+        self.assertEqual(triggers["push"], {"branches": ["main"]})
+        self.assertIn("merge_group", triggers)
+
     def test_ci_test_step_sets_required(self) -> None:
-        """The lua job has no job env; its Run tests step runs make test with FAE_LUA_REQUIRED set to 1."""
+        """The lua job has no job env; its Run tests step runs make test in fae with FAE_LUA_REQUIRED set to 1."""
         job = lua_job()
         self.assertNotIn("env", job)
         step = named_step(job, "Run tests")
         self.assertEqual(step.get("env"), {"FAE_LUA_REQUIRED": "1"})
         self.assertEqual(step.get("run"), "make test")
+        self.assertEqual(step.get("working-directory"), "fae")
 
-    @unittest.skipIf(yaml is None, "PyYAML is not installed")
+    def test_ci_checkout_fetches_main(self) -> None:
+        """The fae checkout fetches the full history, so refs/remotes/origin/main exists for the scope-owner tests."""
+        checkout = named_step(lua_job(), "Check out the source")["with"]
+        self.assertEqual(checkout.get("path"), "fae")
+        self.assertEqual(checkout.get("fetch-depth"), 0)
+
     def test_ruleset_requires_lua_job(self) -> None:
-        """The main ruleset lists the lua job name as a required status check context."""
-        rules = json.loads(RULESET.read_text(encoding="utf-8"))["rules"]
-        contexts = {
-            check["context"]
-            for rule in rules  # bound: rules in the ruleset file
-            if rule["type"] == "required_status_checks"
-            for check in rule["parameters"]["required_status_checks"]  # bound: checks in one rule
-        }
-        self.assertIn(lua_job()["name"], contexts)
+        """The main ruleset requires the lua job name once, reported by the GitHub Actions app."""
+        entries = [check for check in ruleset_checks() if check["context"] == lua_job()["name"]]
+        self.assertEqual(len(entries), 1, entries)
+        self.assertEqual(entries[0].get("integration_id"), GITHUB_ACTIONS_APP)
 
     @unittest.skipIf(shutil.which("make") is None, "make is not installed")
-    def test_make_test_passes_required(self) -> None:
-        """make test sets FAE_LUA_REQUIRED to 1 by default, and passes 0 on when the caller sets 0."""
+    def test_make_targets_pass_required(self) -> None:
+        """make test and make verify-all set FAE_LUA_REQUIRED to 1 by default; make test passes 0 on when set."""
         base = {key: value for key, value in os.environ.items()
                 if key not in ("FAE_LUA_REQUIRED", "MAKEFLAGS", "MAKELEVEL")}
-        for value, env in (("1", base), ("0", dict(base, FAE_LUA_REQUIRED="0"))):  # bound: two cases
-            with self.subTest(value=value):
-                result = subprocess.run(["make", "-n", "test"], cwd=ROOT, env=env, capture_output=True,
+        cases = (("test", "1", base), ("verify-all", "1", base), ("test", "0", dict(base, FAE_LUA_REQUIRED="0")))
+        for target, value, env in cases:  # bound: three cases
+            with self.subTest(target=target, value=value):
+                result = subprocess.run(["make", "-n", target], cwd=ROOT, env=env, capture_output=True,
                                         text=True, timeout=60, check=False)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(f'FAE_LUA_REQUIRED="{value}" python3 -I -m', result.stdout)
 
-    @unittest.skipIf(yaml is None, "PyYAML is not installed")
     def test_lua_downloads_are_pinned(self) -> None:
-        """Lua tarballs come over https from lua.org with known sha256 values; LuaJIT is checked out by commit."""
+        """The build step stops on any error and checks known sha256 values before it unpacks.
+
+        Each Lua tarball comes with curl -fsSL over https from lua.org within a time limit, saved under its own
+        name; LuaJIT is checked out by commit.
+        """
         job = lua_job()
         script = named_step(job, BUILD_STEP)["run"]
-        for url in re.findall(r"\bhttps?://\S+", script):  # bound: URLs in one step
-            self.assertTrue(url.startswith("https://www.lua.org/ftp/"), url)
-        for line in script.splitlines():  # bound: lines in one step
-            if "curl" in line:
-                self.assertIn("--proto '=https'", line)
+        lines = script.splitlines()
+        self.assertEqual(lines[0], "set -euo pipefail")
         self.assertEqual(checksum_lines(script), LUA_SHA256)
-        self.assertEqual(set(re.findall(r"-o (\S+)", script)), set(LUA_SHA256))
+        first_tar = min(index for index, line in enumerate(lines) if line.startswith("tar "))
+        self.assertLess(lines.index("sha256sum -c - <<'SUMS'"), first_tar)
+        commands = curl_commands(script)
+        self.assertEqual(len(commands), len(LUA_SHA256))
+        saved = set()
+        for args in commands:  # bound: one curl command per tarball
+            self.assertIn("-fsSL", args)
+            self.assertIn("--max-time", args)
+            self.assertIn("--proto", args)
+            self.assertEqual(args[args.index("--proto") + 1], "'=https'")
+            urls = [arg for arg in args if arg.startswith(("http://", "https://"))]
+            self.assertEqual(len(urls), 1, args)
+            self.assertTrue(urls[0].startswith("https://www.lua.org/ftp/"), urls[0])
+            name = args[args.index("-o") + 1]
+            self.assertEqual(urls[0].rsplit("/", 1)[1], name)
+            saved.add(name)
+        self.assertEqual(saved, set(LUA_SHA256))
         luajit = named_step(job, LUAJIT_STEP)["with"]
         self.assertEqual(luajit["repository"], "LuaJIT/LuaJIT")
         self.assertIsNotNone(re.fullmatch(r"[0-9a-f]{40}", luajit["ref"]), luajit["ref"])
+
+
+class WrapperLuaRequiredTests(unittest.TestCase):
+    """The wrapper behaviour tests of tests/test_ge_mcp_editor.py fail without Lua 5.1 only for FAE_LUA_REQUIRED=1."""
+
+    def test_wrapper_without_lua_follows_required(self) -> None:
+        """With no lua5.1 or luajit, a wrapper test fails naming the variable when it is 1 and skips otherwise."""
+        try:
+            import test_ge_mcp_editor as editor_tests
+        except ModuleNotFoundError:  # pragma: no cover
+            from tests import test_ge_mcp_editor as editor_tests  # type: ignore[no-redef]
+        for value in ("1", None, "0"):  # bound: three values
+            with self.subTest(value=value):
+                environment = {} if value is None else {"FAE_LUA_REQUIRED": value}
+                result = unittest.TestResult()
+                case = editor_tests.WrapperLua("test_waits_for_hooks_then_arms_on_each_open")
+                with (
+                    mock.patch.object(lua_spec, "os", environ=environment),
+                    mock.patch.object(editor_tests, "lua_interpreters", return_value=[]),
+                ):
+                    case.run(result)
+                self.assertEqual(result.errors, [])
+                if value == "1":
+                    self.assertEqual(len(result.failures), 1)
+                    self.assertIn("FAE_LUA_REQUIRED=1", result.failures[0][1])
+                    self.assertEqual(result.skipped, [])
+                else:
+                    self.assertEqual(result.failures, [])
+                    self.assertEqual(len(result.skipped), 1)
 
 
 if __name__ == "__main__":
