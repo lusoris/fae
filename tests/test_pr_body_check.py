@@ -28,7 +28,7 @@ import tokenize
 import unicodedata
 import unittest
 from collections.abc import Sequence
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from typing import NamedTuple
 from unittest import mock
 from unittest.mock import patch
@@ -1347,21 +1347,28 @@ class Boundary(unittest.TestCase):
                     self.assertTrue(err.startswith("pr-body: "), err)
 
     def test_deeply_nested_and_surrogate_event_json_exit_2_without_traceback(self) -> None:
-        """Event JSON nested 100000 levels or holding a lone surrogate in body or sha exits 2 cleanly."""
-        nested = "[" * 100000 + "]" * 100000
+        """Event JSON whose decoder raises RecursionError or that holds a lone surrogate in body or sha exits 2 cleanly.
+
+        The RecursionError is injected: the depth that triggers it depends on the stack limit of the host. The two
+        surrogate cases run the real decoder.
+        """
+        too_deep = patch.object(pr_body.json, "loads", side_effect=RecursionError("injected"))
         surrogate_body = '{"pull_request": {"body": "\\ud800", "head": {"sha": "' + HEAD + '"}}}'
         surrogate_sha = '{"pull_request": {"body": "ok", "head": {"sha": "\\ud800"}}}'
         cases = (
-            ("nested", nested, "invalid JSON"),
-            ("body_surrogate", surrogate_body, "pull_request.body"),
-            ("sha_surrogate", surrogate_sha, "pull_request.head.sha"),
+            ("nested", "{}", "invalid JSON (injected)", too_deep),
+            ("body_surrogate", surrogate_body, "pull_request.body", nullcontext()),
+            ("sha_surrogate", surrogate_sha, "pull_request.head.sha", nullcontext()),
         )
         with tempfile.TemporaryDirectory() as tmp:
             event_path = pathlib.Path(tmp) / "event.json"
-            for label, raw_json, needle in cases:
+            for label, raw_json, needle, decoder in cases:
                 with self.subTest(case=label):
                     event_path.write_bytes(raw_json.encode("ascii"))
-                    code, out, err = run_cli(["--event", str(event_path)])
+                    with decoder as loads:
+                        code, out, err = run_cli(["--event", str(event_path)])
+                    if loads is not None:
+                        loads.assert_called_once()
                     self.assertEqual(code, 2, err)
                     self.assertEqual(out, "")
                     self.assertTrue(err.startswith("pr-body: "), err)
