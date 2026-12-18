@@ -14,6 +14,13 @@ make verify-all
 
 ### Test Dependencies
 
+`make test` and `make verify-all` require `lua5.1`, `luajit` and `lua5.4` on
+PATH by default. CI always requires all three. Only `FAE_LUA_REQUIRED=1`
+turns missing-runtime skips into failures. Use `make test FAE_LUA_REQUIRED=0`
+to run with the available runtimes and skip unavailable checks with a reason.
+Direct Python runs keep those skips when the variable is unset or has any
+value other than `1`.
+
 `make test` (invoked by `make verify-all`) runs the workflow pin oracle tests
 in `tests/test_pin_oracle.py`, which require PyYAML and fail rather than skip
 when it is missing. Install the hash-pinned package from

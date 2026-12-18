@@ -59,6 +59,10 @@
             "integration_id": 15368
           },
           {
+            "context": "Lua specs (lua5.1, luajit, lua5.4)",
+            "integration_id": 15368
+          },
+          {
             "context": "REUSE lint",
             "integration_id": 15368
           },
