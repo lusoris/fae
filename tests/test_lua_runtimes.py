@@ -3,8 +3,8 @@
 """Only FAE_LUA_REQUIRED=1 turns missing-runtime skips into failures. Unset and other values keep skips.
 
 CiRuleTests check that CI and the local gate set the variable, that the ruleset requires the Lua job, that the
-workflow runs on pull requests, pushes to main and the merge queue with the full history, and that the Lua
-downloads stay pinned.
+workflow runs on pull requests, pushes to main and the merge queue with the full history, that the Lua
+downloads stay pinned, and that all three runtimes reach PATH before the tests run.
 WrapperLuaRequiredTests check that the wrapper behaviour tests of tests/test_ge_mcp_editor.py follow the variable.
 """
 
@@ -249,6 +249,23 @@ class CiRuleTests(unittest.TestCase):
                                         text=True, timeout=60, check=False)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(f'FAE_LUA_REQUIRED="{value}" python3 -I -m', result.stdout)
+
+    def test_runtimes_reach_path_before_tests(self) -> None:
+        """The build step installs lua5.1, lua5.4 and luajit into $RUNNER_TEMP/lua/bin and adds it to GITHUB_PATH.
+
+        The Run tests step comes after the build step, so the tests find all three runtimes.
+        """
+        job = lua_job()
+        lines = [line.strip() for line in named_step(job, BUILD_STEP)["run"].splitlines()]  # bound: one step
+        self.assertIn('bin="$RUNNER_TEMP/lua/bin"', lines)
+        for runtime in ("lua5.1", "lua5.4", "luajit"):  # bound: three runtimes
+            with self.subTest(runtime=runtime):
+                installs = [line for line in lines if line.startswith("install ")
+                            and line.endswith(f'"$bin/{runtime}"')]
+                self.assertEqual(len(installs), 1, lines)
+        self.assertIn('echo "$bin" >> "$GITHUB_PATH"', lines)
+        names = [step.get("name") for step in job["steps"]]  # bound: steps of one job
+        self.assertLess(names.index(BUILD_STEP), names.index("Run tests"))
 
     def test_lua_downloads_are_pinned(self) -> None:
         """The build step stops on any error and checks known sha256 values before it unpacks.
