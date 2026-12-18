@@ -62,6 +62,9 @@ jobs:
       - name: Install test dependencies
         if: github.event.pull_request.draft != true
         shell: bash
+        env:
+          ARCHIVE_SHA256: >-
+            8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
         run: |
           cd fae
           python3 -m venv "$RUNNER_TEMP/test"
@@ -73,7 +76,7 @@ jobs:
             https://github.com/rhysd/actionlint/releases/download/v1.7.12 \
             actionlint_1.7.12_linux_amd64.tar.gz \
             actionlint_1.7.12_checksums.txt \
-            8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+            "${ARCHIVE_SHA256}"
           # test_docstring_coverage.py runs the engine through engine.sh.
           revision=75ddf0f59207fa131d35a65980b632153a95146a
           GOBIN="$RUNNER_TEMP/test/bin" go install \

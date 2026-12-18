@@ -4,7 +4,8 @@
 
 CiRuleTests check that CI and the local gate set the variable, that the ruleset requires the Lua job, that the
 workflow runs on pull requests, pushes to main and the merge queue with the full history, that the Lua
-downloads stay pinned, and that all three runtimes reach PATH before the tests run.
+downloads stay pinned, that all three runtimes reach PATH before the tests run, and that renovate.json
+tracks the engine revision.
 WrapperLuaRequiredTests check that the wrapper behaviour tests of tests/test_ge_mcp_editor.py follow the variable.
 """
 
@@ -192,6 +193,14 @@ def curl_commands(script: str) -> list[list[str]]:
     return [line.split() for line in joined.splitlines() if line.strip().startswith("curl ")]
 
 
+def unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """Build a JSON object and refuse a repeated key, so a duplicate entry cannot hide another."""
+    keys = [key for key, _ in pairs]  # bound: keys of one object
+    if len(set(keys)) != len(keys):
+        raise ValueError(f"repeated JSON key in {keys}")
+    return dict(pairs)
+
+
 def ruleset_checks() -> list[dict]:
     """Return every required status check entry of .github/rulesets/main.json."""
     rules = json.loads(RULESET.read_text(encoding="utf-8"))["rules"]
@@ -266,6 +275,23 @@ class CiRuleTests(unittest.TestCase):
         self.assertIn('echo "$bin" >> "$GITHUB_PATH"', lines)
         names = [step.get("name") for step in job["steps"]]  # bound: steps of one job
         self.assertLess(names.index(BUILD_STEP), names.index("Run tests"))
+
+    def test_engine_revision_is_tracked_by_renovate(self) -> None:
+        """A renovate.json custom manager for lua.yml reads the go install revision, so the pin gets updates."""
+        text = WORKFLOW.read_text(encoding="utf-8")
+        revisions = [line.strip()[len("revision="):] for line in text.splitlines()  # bound: lines of one file
+                     if line.strip().startswith("revision=")]
+        self.assertEqual(len(revisions), 1, revisions)
+        config = json.loads((ROOT / "renovate.json").read_text(encoding="utf-8"), object_pairs_hook=unique_pairs)
+        found = []
+        for manager in config.get("customManagers", []):  # bound: managers of one config
+            files = [re.compile(pattern[1:-1]) for pattern in manager.get("managerFilePatterns", [])]
+            if not any(pattern.search(".github/workflows/lua.yml") for pattern in files):
+                continue
+            for match_string in manager.get("matchStrings", []):  # bound: strings of one manager
+                pattern = re.compile(re.sub(r"\(\?<(?=[A-Za-z])", "(?P<", match_string))
+                found += [match["currentDigest"] for match in pattern.finditer(text)]  # bound: matches in one file
+        self.assertIn(revisions[0], found)
 
     def test_lua_downloads_are_pinned(self) -> None:
         """The build step stops on any error and checks known sha256 values before it unpacks.
