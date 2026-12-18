@@ -1,0 +1,276 @@
+{
+  "version": "0.14",
+  "scope": "selected documentary and pinned source review; no runtime",
+  "prior_sources_reused": [
+    "S07",
+    "S139",
+    "S143",
+    "S303",
+    "S379",
+    "S392",
+    "S393",
+    "S394",
+    "S395",
+    "S396",
+    "S520",
+    "S521"
+  ],
+  "new_entries": 34,
+  "sources": [
+    {
+      "id": "S529",
+      "title": "GIANTS Vehicle LUADOC v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=91&class=888&version=script",
+      "evidence": "Operating time and lease hour accounting; units and actual time advancement require runtime probe."
+    },
+    {
+      "id": "S530",
+      "title": "GIANTS VehicleSellingPoint LUADOC",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=63&class=580&version=engine",
+      "evidence": "Workshop UI, range and own/mobile workshop flags; no verified autonomous service call."
+    },
+    {
+      "id": "S531",
+      "title": "ADS pinned GPL license",
+      "url": "https://github.com/id577/FS25_AdvancedDamageSystem/blob/9689de0a10ccbc0744c74c9e5f81c3e63b4afaa8/LICENSE",
+      "evidence": "GPLv3 text in repository; per-file review and combined derivative obligations pending."
+    },
+    {
+      "id": "S532",
+      "title": "ADS telemetry source",
+      "url": "https://github.com/id577/FS25_AdvancedDamageSystem/blob/9689de0a10ccbc0744c74c9e5f81c3e63b4afaa8/scripts/ADS_Telemetry.lua",
+      "evidence": "Selected full file: sampling and recording, transmission, drivetrain, clogging and temperatures."
+    },
+    {
+      "id": "S533",
+      "title": "ADS service request source",
+      "url": "https://github.com/id577/FS25_AdvancedDamageSystem/blob/9689de0a10ccbc0744c74c9e5f81c3e63b4afaa8/events/ADS_ServiceRequestEvent.lua#L59-L103",
+      "evidence": "Server quote and owner/state/service/opening checks; not full security, location or concurrency audit."
+    },
+    {
+      "id": "S534",
+      "title": "ADS breakdown source",
+      "url": "https://github.com/id577/FS25_AdvancedDamageSystem/blob/9689de0a10ccbc0744c74c9e5f81c3e63b4afaa8/scripts/ADS_Breakdowns.lua#L1-L160",
+      "evidence": "Selected excerpt: capability predicates, breakdown categories; full failure code not audited."
+    },
+    {
+      "id": "S535",
+      "title": "EVM pinned README",
+      "url": "https://github.com/SimuTools/FS25_ExtendedVehicleMaintenance/blob/5b341e8780564bf5e4e6596056e3c6077986b063/README.md",
+      "evidence": "Drivable machines only, service choices, workshop lock; explicit redistribution and commercial-use restrictions."
+    },
+    {
+      "id": "S536",
+      "title": "EVM service event source",
+      "url": "https://github.com/SimuTools/FS25_ExtendedVehicleMaintenance/blob/5b341e8780564bf5e4e6596056e3c6077986b063/scripts/events/EVMStartServiceEvent.lua",
+      "evidence": "Event families for service, failure and battery state; selected structural review only."
+    },
+    {
+      "id": "S537",
+      "title": "EVM rights statement",
+      "url": "https://github.com/SimuTools/FS25_ExtendedVehicleMaintenance/blob/5b341e8780564bf5e4e6596056e3c6077986b063/README.md#L240-L261",
+      "evidence": "Same README as S535, explicit all-rights-reserved and permission constraints; not independent evidence."
+    },
+    {
+      "id": "S538",
+      "title": "VDTelemetry ADS adapter",
+      "url": "https://github.com/VertexDezign/VDTelemetry/blob/462833a30f294dac071368482388554961dbcf84/vdTelemetry/src/integrations/AdvancedDamageSystem.lua",
+      "evidence": "Service intervals, temperatures, diagnostic state; rounded/display-scale values, partly internal API."
+    },
+    {
+      "id": "S539",
+      "title": "Forestry Service Trailer ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=330256&title=fs2025",
+      "evidence": "Mobile workshop and diesel/DEF; author description, service resource mechanics untested."
+    },
+    {
+      "id": "S540",
+      "title": "Portable Service Kit ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=309549",
+      "evidence": "Physical carryable toolkit and persistent placement, mobile repair/configuration; execution semantics untested."
+    },
+    {
+      "id": "S541",
+      "title": "Winch Attachment ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=332327&title=fs2025",
+      "evidence": "Advertised timber recovery equipment; not proof of safe or generic vehicle recovery."
+    },
+    {
+      "id": "S542",
+      "title": "Service Workshop ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=323895&title=fs2025",
+      "evidence": "Repair/customization/selling point described; access and service probe required."
+    },
+    {
+      "id": "S543",
+      "title": "Implement Maintenance secondary listing",
+      "url": "https://www.fs25modhub.com/implement-maintenance-v1-1-0-0/",
+      "evidence": "Discovery lead only: advertised passive implement wear, lubrication, spare parts; primary source/license not established."
+    },
+    {
+      "id": "S544",
+      "title": "AI Powered End-to-End Agricultural Machinery scoping review (2026)",
+      "url": "https://pubmed.ncbi.nlm.nih.gov/42884233/",
+      "evidence": "147 included sources plus 11 contextual references, condition sensing/fusion and limitations; abstract only."
+    },
+    {
+      "id": "S545",
+      "title": "Say and Işık, Reliability Analysis of Combine Harvesters (2010)",
+      "url": "https://dergipark.org.tr/en/pub/tarmak/article/472246",
+      "evidence": "14 same-model combines, 2470 records over ten years, Weibull by subsystem; limited external validity."
+    },
+    {
+      "id": "S546",
+      "title": "Say and Sümer, Failure rate analyses of cereal combined drills (2018)",
+      "url": "https://kevinpage.org/index.php/FAFT/article/view/1233",
+      "evidence": "Three years of farm records and repair-policy context; not universal failure rates."
+    },
+    {
+      "id": "S547",
+      "title": "Arts et al., Fifty years of maintenance optimization (2025)",
+      "url": "https://doi.org/10.1016/j.ejor.2024.07.002",
+      "evidence": "Review of optimization and logistics support; follow references for formulations."
+    },
+    {
+      "id": "S548",
+      "title": "Zhang et al., Joint scheduling, condition-based maintenance and spare parts (2024)",
+      "url": "https://doi.org/10.1016/j.ress.2024.110447",
+      "evidence": "Integrated degradation, jobs and ordering, rolling-mill case; no agricultural validation."
+    },
+    {
+      "id": "S549",
+      "title": "Scarf et al., Joint maintenance and spare-parts inventory review (2024)",
+      "url": "https://doi.org/10.1093/imaman/dpad020",
+      "evidence": "Integrated stocking and maintenance literature; abstract/metadata, full text screening pending."
+    },
+    {
+      "id": "S550",
+      "title": "Zhang et al., Mutual production-deterioration dependencies (2025)",
+      "url": "https://doi.org/10.1016/j.ress.2024.110679",
+      "evidence": "Coupled production/maintenance policy; candidate framework, not FS25 parameters."
+    },
+    {
+      "id": "S551",
+      "title": "Zhang et al., Multi-unit scheduling and replacement thresholds (2024)",
+      "url": "https://doi.org/10.1016/j.jmsy.2024.04.026",
+      "evidence": "Joint multi-unit degradation/maintenance and task thresholds; abstract review."
+    },
+    {
+      "id": "S552",
+      "title": "Mississippi State Extension, Farm Machinery Cost Calculations",
+      "url": "https://extension.msstate.edu/publications/farm-machinery-cost-calculations",
+      "evidence": "Individual records preferred, ASABE fallback factors, ownership and operating costs; not local/current price data."
+    },
+    {
+      "id": "S553",
+      "title": "NIST Engineering Statistics Handbook, reliability MLE",
+      "url": "https://www.itl.nist.gov/div898/handbook/apr/section4/apr412.htm",
+      "evidence": "Likelihood with censored observations and exponential failure-count/exposure estimate; assumptions matter."
+    },
+    {
+      "id": "S554",
+      "title": "NASA PCoE prognostics dataset repository",
+      "url": "https://www.nasa.gov/intelligent-systems-division/discovery-and-systems-health/pcoe/pcoe-data-set-repository/",
+      "evidence": "Candidate method benchmark, including synthetic turbofan data; not farm calibration, rights/attribution review."
+    },
+    {
+      "id": "S555",
+      "title": "ISO 17359:2018 condition monitoring",
+      "url": "https://www.iso.org/standard/71194.html",
+      "evidence": "General machine condition monitoring, confirmed 2023; catalogue scope only."
+    },
+    {
+      "id": "S556",
+      "title": "ISO 13381-1:2025 prognostics",
+      "url": "https://www.iso.org/cms/live/live/en/sites/isoorg/contents/data/standard/08/80/88029.html",
+      "evidence": "Updated general prognostics guidance; catalogue scope, no compliance claim."
+    },
+    {
+      "id": "S557",
+      "title": "ISO 55000:2024 asset management",
+      "url": "https://www.iso.org/standard/83053.html",
+      "evidence": "Vocabulary/overview/principles across lifecycle; catalogue only."
+    },
+    {
+      "id": "S558",
+      "title": "ISO 55001:2024 asset management system",
+      "url": "https://www.iso.org/standard/83054.html",
+      "evidence": "Management system and lifecycle objectives; catalogue only."
+    },
+    {
+      "id": "S559",
+      "title": "ISO/DIS 55002 edition 3",
+      "url": "https://www.iso.org/standard/88958.html",
+      "evidence": "Draft in enquiry, not final adoption; track edition."
+    },
+    {
+      "id": "S560",
+      "title": "Spatial-temporal shading with bifacial PV (2022)",
+      "url": "https://doi.org/10.1016/j.renene.2022.03.078",
+      "evidence": "Compared vertical east/west, tracking and tilted layouts; vertical more homogeneous PAR in investigated geometry."
+    },
+    {
+      "id": "S561",
+      "title": "Comparative agrivoltaic PV configurations in Europe (2023)",
+      "url": "https://doi.org/10.1002/pip.3727",
+      "evidence": "Reference location Foulum, vertical bifacial more evenly distributed shadows; site-specific comparison."
+    },
+    {
+      "id": "S562",
+      "title": "Bifacial agrivoltaic synergistic design (2022)",
+      "url": "https://doi.org/10.1016/j.apenergy.2021.118475",
+      "evidence": "Geometry and crop microclimate interactions; midday shading may sometimes help; no universally optimal array."
+    }
+  ],
+  "receipts": [
+    {
+      "repo": "id577/FS25_AdvancedDamageSystem",
+      "commit": "9689de0a10ccbc0744c74c9e5f81c3e63b4afaa8",
+      "path": "LICENSE",
+      "blob_sha": "f288702d2fa16d3cdf0035b15a9fcbc552cd88e7",
+      "review_scope": "full"
+    },
+    {
+      "repo": "id577/FS25_AdvancedDamageSystem",
+      "commit": "9689de0a10ccbc0744c74c9e5f81c3e63b4afaa8",
+      "path": "scripts/ADS_Telemetry.lua",
+      "blob_sha": "8ebaa1cb39a7f811ca692725efe2b63c20b2b55c",
+      "review_scope": "full file; selected lines inspected"
+    },
+    {
+      "repo": "id577/FS25_AdvancedDamageSystem",
+      "commit": "9689de0a10ccbc0744c74c9e5f81c3e63b4afaa8",
+      "path": "events/ADS_ServiceRequestEvent.lua",
+      "blob_sha": "c04c359aa79ea85ce9daea1e864c77ab489261b8",
+      "review_scope": "59–103"
+    },
+    {
+      "repo": "id577/FS25_AdvancedDamageSystem",
+      "commit": "9689de0a10ccbc0744c74c9e5f81c3e63b4afaa8",
+      "path": "scripts/ADS_Breakdowns.lua",
+      "blob_sha": "6cab8f57a439dc974c706724eca38e518835b410",
+      "review_scope": "1–160"
+    },
+    {
+      "repo": "SimuTools/FS25_ExtendedVehicleMaintenance",
+      "commit": "5b341e8780564bf5e4e6596056e3c6077986b063",
+      "path": "README.md",
+      "blob_sha": "1ca3ef9370314f2e3ac73e3dfb9d77c022139a98",
+      "review_scope": "intro and 240–261"
+    },
+    {
+      "repo": "SimuTools/FS25_ExtendedVehicleMaintenance",
+      "commit": "5b341e8780564bf5e4e6596056e3c6077986b063",
+      "path": "scripts/events/EVMStartServiceEvent.lua",
+      "blob_sha": "9139503f84e54aa3bddad339fb4c94894d1e17c1",
+      "review_scope": "event function index"
+    },
+    {
+      "repo": "VertexDezign/VDTelemetry",
+      "commit": "462833a30f294dac071368482388554961dbcf84",
+      "path": "vdTelemetry/src/integrations/AdvancedDamageSystem.lua",
+      "blob_sha": "0c06753369e56c2f4c349a6f0f4acb385d50a3e6",
+      "review_scope": "500–524, 614–681"
+    }
+  ]
+}

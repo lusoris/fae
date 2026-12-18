@@ -1,0 +1,1704 @@
+{
+  "version": "0.29",
+  "source": "S98",
+  "documentation_version": "1.20.0.0",
+  "scope": "Documentary category census, not full installed FS25 or class inventory. Category existence is not operation support. Feature rows are candidate research/intent, not coverage claims.",
+  "script_categories": [
+    {
+      "name": "Activatables",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "AI",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Animals",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Base",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Boatyard",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Collections",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Components",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Configurations",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Contracts",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Data",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Debug",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Economy",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Elements",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Errors",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Events",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Extensions",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Ferry",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Field",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "FillTypes",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Fruits",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Graphical",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Graphics",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "GUI",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "GuidedTour",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Handtools",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Hud",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "I3d",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Input",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Instances",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Jobs",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Materials",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Misc",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Missions",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Networking",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Objects",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Parameters",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Placeables",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Placement",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Player",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Rollercoaster",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Ship",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Shop",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Sounds",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Specialization",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Specializations",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "StateMachine",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Tasks",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Triggers",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Utils",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Vehicles",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Weather",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Wheels",
+      "status": "category_seen_class_census_pending"
+    }
+  ],
+  "engine_categories": [
+    {
+      "name": "Animation",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Camera",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Debug",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Entity",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Fillplanes",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Foliage",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "General",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "general",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "I3D",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Input",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Lighting",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Math",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "NavMesh",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Network",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Node",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "NoteNode",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Overlays",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Particle System",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Physics",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "PointList2D",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Precipitation",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Rendering",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "ShallowWaterSimulation",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Shape",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Sound",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Spline",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "String",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Terrain",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Terrain Detail",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Text Rendering",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "Tire Track",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "VoiceChat",
+      "status": "category_seen_class_census_pending"
+    },
+    {
+      "name": "XML",
+      "status": "category_seen_class_census_pending"
+    }
+  ],
+  "foundation_categories": [
+    "Scenegraph",
+    "Input"
+  ],
+  "feature_candidates": [
+    {
+      "id": "manual_tools",
+      "category": "Handtools",
+      "feature": "Chainsaw cutting, carrying, pressure wash, flashlight, horse brush and spray can",
+      "disposition": "assist/manual",
+      "source": "S471",
+      "frontier_track": "G05",
+      "next_probe": "Player controls, reach and native effects; no hidden automated player/avatar simulation.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "tour",
+      "category": "GuidedTour",
+      "feature": "Contextual tutorials and player goals",
+      "disposition": "assist",
+      "source": "S477",
+      "frontier_track": "G32",
+      "next_probe": "Optional onboarding, never mark goals achieved before actual event.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "bee",
+      "category": "Placeables",
+      "feature": "Hive placement, pollination influence, honey pallets",
+      "disposition": "plan/observe/execute",
+      "source": "S472",
+      "frontier_track": "G15",
+      "next_probe": "Influence queries, spawner limits, physical pickup, duplicate effect detection.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "boat",
+      "category": "Boatyard",
+      "feature": "Boatyard purchase and maritime services",
+      "disposition": "plan/assist",
+      "source": "S473",
+      "frontier_track": "G19",
+      "next_probe": "Normal authorized purchase; explicit approval; mooring/servicing discovery.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "ferry",
+      "category": "Ferry",
+      "feature": "Ferry boarding, movement, exit",
+      "disposition": "coordinate/execute",
+      "source": "S474",
+      "frontier_track": "G04",
+      "next_probe": "Check dimensions, load, native activation, route availability, exit confirmation.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "ship",
+      "category": "Ship",
+      "feature": "Native ship splines and crossings",
+      "disposition": "observe/coordinate",
+      "source": "S144",
+      "frontier_track": "G19",
+      "next_probe": "Do not assume drivable or override NPC ship; inspect crossing rules.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "missions",
+      "category": "Missions",
+      "feature": "Contract bidding, acceptance, permitted work, completion and reimbursement",
+      "disposition": "plan/assist/execute",
+      "source": "S475",
+      "frontier_track": "G13",
+      "next_probe": "Mission-specific equipment, deadline, entitlement, cancellation and native settlement.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "leisure",
+      "category": "Rollercoaster",
+      "feature": "Leisure and rideable infrastructure",
+      "disposition": "observe/manual",
+      "source": "S476",
+      "frontier_track": "G35",
+      "next_probe": "Keep rides manual; construction and resupply are separate operation families.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "pallet_spawn",
+      "category": "Specializations",
+      "feature": "Pallet spawning and blocked outputs",
+      "disposition": "observe/coordinate",
+      "source": "S461",
+      "frontier_track": "G20",
+      "next_probe": "Queue real handler; never spawn duplicate or directly relocate goods.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "placement",
+      "category": "Placement",
+      "feature": "Purchase, placement, snapping and clearance",
+      "disposition": "plan/assist",
+      "source": "S456",
+      "frontier_track": "G08",
+      "next_probe": "Draft validation, approval and normal purchase lifecycle.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "bunker_extend",
+      "category": "Specializations",
+      "feature": "Bunker extension snapping, storage extensions",
+      "disposition": "plan/assist",
+      "source": "S459",
+      "frontier_track": "G08",
+      "next_probe": "Verify shared capacities, safe approach, geometry and access.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "livestock_meadow",
+      "category": "Specializations",
+      "feature": "Husbandry meadow/fences, feeding and animal loading",
+      "disposition": "plan/execute",
+      "source": "S97",
+      "frontier_track": "G17",
+      "next_probe": "Pasture geometry and grazing, barriers, native welfare and feed constraints.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "greenhouse",
+      "category": "Specializations",
+      "feature": "Greenhouse water and recipes",
+      "disposition": "plan/execute",
+      "source": "S97",
+      "frontier_track": "G16",
+      "next_probe": "Water, crop output, storage and physical delivery; added model only if installed rules allow.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "native_shop",
+      "category": "Shop",
+      "feature": "Purchases, configuration, equipment leasing and selling",
+      "disposition": "plan/assist",
+      "source": "S478",
+      "frontier_track": "G12",
+      "next_probe": "Explicit spending approvals, actual compatible configuration, no automatic privileged buying.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "player_life",
+      "category": "Specializations",
+      "feature": "Farmhouse, wardrobe, doghouse and point-of-interest",
+      "disposition": "preserve/manual",
+      "source": "S97",
+      "frontier_track": "G35",
+      "next_probe": "Respect manual interaction, no automated leisure or wardrobe changes.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "collection",
+      "category": "Misc",
+      "feature": "Collectibles and exploration",
+      "disposition": "preserve/manual",
+      "source": "S478",
+      "frontier_track": "G35",
+      "next_probe": "Discovery only; do not automatically reveal collectibles or spoil game.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "weather_events",
+      "category": "Weather",
+      "feature": "Hail, twister, damage and ground deformation",
+      "disposition": "observe/plan",
+      "source": "S478",
+      "frontier_track": "G09",
+      "next_probe": "Actual observed damage and site recovery; no assumed physics or disaster timing.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "native_industry",
+      "category": "Specializations",
+      "feature": "Factories, buying stations, sales and production points",
+      "disposition": "plan/execute",
+      "source": "S97",
+      "frontier_track": "G20",
+      "next_probe": "Shared process capacity, accepted material, physical transport; no virtual flow by default.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "utilities",
+      "category": "Specializations",
+      "feature": "Power income, solar, wind, water, charging, lighting",
+      "disposition": "observe/plan",
+      "source": "S97",
+      "frontier_track": "G10",
+      "next_probe": "Differentiate game income from physical generation and networks; future dedicated research.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "construction",
+      "category": "Specializations",
+      "feature": "Constructibles, destructibles, leveling and fencing",
+      "disposition": "plan/assist/execute",
+      "source": "S97",
+      "frontier_track": "G08",
+      "next_probe": "Native prerequisites and material stages; protected edits, approvals and observed completion.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "municipal",
+      "category": "Specializations",
+      "feature": "Salt spreader, support vehicle, hydraulic hammer",
+      "disposition": "plan/assist/execute",
+      "source": "S97",
+      "frontier_track": "G21",
+      "next_probe": "Discover compatible public service and cleanup actions; not proof of mission availability.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "custom_resources",
+      "category": "FillTypes",
+      "feature": "Custom map minerals, oil, fuel, gold, additional crops",
+      "disposition": "discover/plan",
+      "source": "S480",
+      "frontier_track": "G01",
+      "next_probe": "Discover process/recipe units and permissions; arbitrary content IDs, no hardcoded enum.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "game_dlc",
+      "category": "Base",
+      "feature": "DLC-dependent aquaculture, alpacas, plantations, emergency response and hoses",
+      "disposition": "discover",
+      "source": "S479",
+      "frontier_track": "G01",
+      "next_probe": "Detect installed content, versions and actual actions; skip absent functionality.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "map_live",
+      "category": "Placeables",
+      "feature": "Live map modifications and protected objects",
+      "disposition": "plan/assist",
+      "source": "S463",
+      "frontier_track": "G08",
+      "next_probe": "Separate authority, backup, snapshot, scope checks, rollback only if supported.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "map_authoring",
+      "category": "I3d",
+      "feature": "New maps, terrain, fields, roads, bridges and mission definitions",
+      "disposition": "plan/export",
+      "source": "S467",
+      "frontier_track": "G32",
+      "next_probe": "External authoring, validate using matching GIANTS Editor, package and fresh save.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "umbilical_network",
+      "category": "Vehicles",
+      "feature": "Official hoses, mobile pump, tanks, compressors and drag hose tools",
+      "disposition": "automate/assist",
+      "source": "S482",
+      "frontier_track": "G10",
+      "next_probe": "Discover installed interfaces and actual fluid continuity.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "manure_separation",
+      "category": "Placeables",
+      "feature": "Mobile/stationary manure separation",
+      "disposition": "plan/automate",
+      "source": "S482",
+      "frontier_track": "G10",
+      "next_probe": "Observe output, rate, type and storage.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "modular_biogas",
+      "category": "Placeables",
+      "feature": "Configurable BGA, gas holders, CHP and flares",
+      "disposition": "plan/assist",
+      "source": "S482",
+      "frontier_track": "G11",
+      "next_probe": "Discover module state and normal operations.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "water_supply_modes",
+      "category": "Placeables",
+      "feature": "Native automatic purchased water vs physical supply",
+      "disposition": "observe/plan",
+      "source": "S484",
+      "frontier_track": "G10",
+      "next_probe": "Verify mode and measured native effect.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "mobile_electric_service",
+      "category": "Vehicles",
+      "feature": "Charge carrier for field service",
+      "disposition": "automate/assist",
+      "source": "S495",
+      "frontier_track": "G11",
+      "next_probe": "Verify charge units, endpoint and physical travel.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "weather_collection",
+      "category": "Placeables",
+      "feature": "Weather-dependent water, ice and snow stores",
+      "disposition": "observe/plan",
+      "source": "S492",
+      "frontier_track": "G10",
+      "next_probe": "Measure conversion and scope.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "decorative_pivot_sprinkler",
+      "category": "Placeables",
+      "feature": "Decorative or non-water sprinkler application",
+      "disposition": "observe/investigate",
+      "source": "S489",
+      "frontier_track": "G10",
+      "next_probe": "Avoid inference of crop irrigation.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "native_property_income",
+      "category": "Placeables",
+      "feature": "Power-themed property income and financial events",
+      "disposition": "observe",
+      "source": "S381",
+      "frontier_track": "G11",
+      "next_probe": "Do not infer generation.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "native_hose_visual",
+      "category": "Vehicles",
+      "feature": "Connection hoses and linked sockets",
+      "disposition": "discover",
+      "source": "S485",
+      "frontier_track": "G10",
+      "next_probe": "Verify type and actual fluid/energy effects independently.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "fuel_production",
+      "category": "Placeables",
+      "feature": "Custom fuels and methane/diesel/water trailers",
+      "disposition": "plan/automate",
+      "source": "S498",
+      "frontier_track": "G11",
+      "next_probe": "Read actual recipes and output mode.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "native_workshop",
+      "category": "Shop",
+      "feature": "Native own/mobile workshop repair, customization and sale",
+      "disposition": "plan/assist",
+      "source": "S530",
+      "frontier_track": "G09",
+      "next_probe": "Workshop eligibility and approved service entry.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "operating_time",
+      "category": "Vehicles",
+      "feature": "Machine operating time and leased-hour costs",
+      "disposition": "observe/plan",
+      "source": "S529",
+      "frontier_track": "G09",
+      "next_probe": "Time units, accelerated game time and billing.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "component_maintenance",
+      "category": "Specializations",
+      "feature": "ADS component condition, service and breakdowns",
+      "disposition": "observe/plan/assist",
+      "source": "S538",
+      "frontier_track": "G09",
+      "next_probe": "Installed version, effect owner and raw vs rounded measurements.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "mobile_service",
+      "category": "Handtools",
+      "feature": "Physically transportable service kit",
+      "disposition": "assist/automate",
+      "source": "S540",
+      "frontier_track": "G09",
+      "next_probe": "Carry, store, transport, workshop trigger.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "implement_service",
+      "category": "Specializations",
+      "feature": "Passive implement maintenance, lubrication and parts",
+      "disposition": "investigate",
+      "source": "S543",
+      "frontier_track": "G09",
+      "next_probe": "Secondary listing only; source and capabilities pending.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "recovery_service",
+      "category": "Vehicles",
+      "feature": "Field rescue and recovery transitions",
+      "disposition": "assist/investigate",
+      "source": "S394",
+      "frontier_track": "G09",
+      "next_probe": "Distinguish physical tow and reposition shortcuts.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "forestry_service",
+      "category": "Vehicles",
+      "feature": "Mobile forestry workshop and diesel/DEF",
+      "disposition": "plan/automate",
+      "source": "S539",
+      "frontier_track": "G09",
+      "next_probe": "Physical service trailer and service eligibility.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "revamp_recipes",
+      "category": "Industry/production",
+      "feature": "Dynamic production recipes and conditions",
+      "disposition": "plan/observe/automate where physical; explicit shortcuts only",
+      "source": "S563",
+      "frontier_track": "G20",
+      "next_probe": "Discover installed semantics, physical effects, authority and storage representations.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "palletizer_bulk_conversion",
+      "category": "Industry/production",
+      "feature": "Bulk to physical pallets",
+      "disposition": "plan/observe/automate where physical; explicit shortcuts only",
+      "source": "S573",
+      "frontier_track": "G20",
+      "next_probe": "Discover installed semantics, physical effects, authority and storage representations.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "pallet_size_weight",
+      "category": "Industry/production",
+      "feature": "Configurable pallet volume and mass",
+      "disposition": "plan/observe/automate where physical; explicit shortcuts only",
+      "source": "S574",
+      "frontier_track": "G20",
+      "next_probe": "Discover installed semantics, physical effects, authority and storage representations.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "mobile_electric_conveyor",
+      "category": "Industry/production",
+      "feature": "Electric ground-pickup conveyor",
+      "disposition": "plan/observe/automate where physical; explicit shortcuts only",
+      "source": "S575",
+      "frontier_track": "G20",
+      "next_probe": "Discover installed semantics, physical effects, authority and storage representations.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "rail_transfer_silo",
+      "category": "Industry/production",
+      "feature": "Truck/rail transfer and train covers",
+      "disposition": "plan/observe/automate where physical; explicit shortcuts only",
+      "source": "S576",
+      "frontier_track": "G20",
+      "next_probe": "Discover installed semantics, physical effects, authority and storage representations.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "warehouse_modules",
+      "category": "Industry/production",
+      "feature": "Distinct object, bulk and fluid storage",
+      "disposition": "plan/observe/automate where physical; explicit shortcuts only",
+      "source": "S577",
+      "frontier_track": "G20",
+      "next_probe": "Discover installed semantics, physical effects, authority and storage representations.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "virtual_shelf_storage",
+      "category": "Industry/production",
+      "feature": "Automatic shelf placement and virtual distribution",
+      "disposition": "plan/observe/automate where physical; explicit shortcuts only",
+      "source": "S578",
+      "frontier_track": "G20",
+      "next_probe": "Discover installed semantics, physical effects, authority and storage representations.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "production_spawn_block",
+      "category": "Industry/production",
+      "feature": "Blocked pallet output and gate operation",
+      "disposition": "plan/observe/automate where physical; explicit shortcuts only",
+      "source": "S579",
+      "frontier_track": "G20",
+      "next_probe": "Discover installed semantics, physical effects, authority and storage representations.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "precision_pwm",
+      "category": "Specialty agriculture / environmental",
+      "feature": "PWM, section and retrofit spot sensors",
+      "disposition": "discover/plan/assist/automate supported physical actions; explicit abstract semantics",
+      "source": "S613",
+      "frontier_track": "G15",
+      "next_probe": "Verify installed effects, permission, representation, geometry and outcomes.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "vine_segments",
+      "category": "Specialty agriculture / environmental",
+      "feature": "Native permanent vine segments and harvest",
+      "disposition": "discover/plan/assist/automate supported physical actions; explicit abstract semantics",
+      "source": "S616",
+      "frontier_track": "G16",
+      "next_probe": "Verify installed effects, permission, representation, geometry and outcomes.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "auto_grove_layout",
+      "category": "Specialty agriculture / environmental",
+      "feature": "Vine, olive, coffee and rice establishment",
+      "disposition": "discover/plan/assist/automate supported physical actions; explicit abstract semantics",
+      "source": "S623",
+      "frontier_track": "G16",
+      "next_probe": "Verify installed effects, permission, representation, geometry and outcomes.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "coffee_banana_health",
+      "category": "Specialty agriculture / environmental",
+      "feature": "New crop health and fungicide rules",
+      "disposition": "discover/plan/assist/automate supported physical actions; explicit abstract semantics",
+      "source": "S620",
+      "frontier_track": "G15",
+      "next_probe": "Verify installed effects, permission, representation, geometry and outcomes.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "banana_rail",
+      "category": "Specialty agriculture / environmental",
+      "feature": "Banana transportation rails and washing",
+      "disposition": "discover/plan/assist/automate supported physical actions; explicit abstract semantics",
+      "source": "S621",
+      "frontier_track": "G16",
+      "next_probe": "Verify installed effects, permission, representation, geometry and outcomes.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "abstract_orchards",
+      "category": "Specialty agriculture / environmental",
+      "feature": "Recipe-based fruit orchard and greenhouse",
+      "disposition": "discover/plan/assist/automate supported physical actions; explicit abstract semantics",
+      "source": "S624",
+      "frontier_track": "G16",
+      "next_probe": "Verify installed effects, permission, representation, geometry and outcomes.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "hydroponic_recipe",
+      "category": "Specialty agriculture / environmental",
+      "feature": "Abstract hydroponic production",
+      "disposition": "discover/plan/assist/automate supported physical actions; explicit abstract semantics",
+      "source": "S625",
+      "frontier_track": "G16",
+      "next_probe": "Verify installed effects, permission, representation, geometry and outcomes.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "deep_tillage_weed_override",
+      "category": "Specialty agriculture / environmental",
+      "feature": "Ground-type weed suppression by mod",
+      "disposition": "discover/plan/assist/automate supported physical actions; explicit abstract semantics",
+      "source": "S627",
+      "frontier_track": "G15",
+      "next_probe": "Verify installed effects, permission, representation, geometry and outcomes.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "beehive_radius",
+      "category": "Specialty agriculture / environmental",
+      "feature": "Native honey and spatial yield effect",
+      "disposition": "discover/plan/assist/automate supported physical actions; explicit abstract semantics",
+      "source": "S618",
+      "frontier_track": "G22",
+      "next_probe": "Verify installed effects, permission, representation, geometry and outcomes.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "ambient_neighbors",
+      "category": "Specialty agriculture / environmental",
+      "feature": "Ambient foreign farm workers and abstract inventory",
+      "disposition": "discover/plan/assist/automate supported physical actions; explicit abstract semantics",
+      "source": "S628",
+      "frontier_track": "G13",
+      "next_probe": "Verify installed effects, permission, representation, geometry and outcomes.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "invoice_workflow",
+      "category": "Commercial / business",
+      "feature": "Farm-to-farm invoice proposals and payment",
+      "disposition": "discover and integrate optional provider; player approval and physical logistics preserved",
+      "source": "S657",
+      "frontier_track": "G13",
+      "next_probe": "Check installed version, authority, actual cash/material receipt, persistence and compatibility.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "production_offer_market",
+      "category": "Commercial / business",
+      "feature": "Direct production purchase and pallet transfer",
+      "disposition": "discover and integrate optional provider; player approval and physical logistics preserved",
+      "source": "S659",
+      "frontier_track": "G13",
+      "next_probe": "Check installed version, authority, actual cash/material receipt, persistence and compatibility.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "supply_delivery_contract",
+      "category": "Commercial / business",
+      "feature": "Fixed price contract, deadline and missing volume",
+      "disposition": "discover and integrate optional provider; player approval and physical logistics preserved",
+      "source": "S656",
+      "frontier_track": "G13",
+      "next_probe": "Check installed version, authority, actual cash/material receipt, persistence and compatibility.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "tax_recipient",
+      "category": "Commercial / business",
+      "feature": "Configurable invoice tax account",
+      "disposition": "discover and integrate optional provider; player approval and physical logistics preserved",
+      "source": "S660",
+      "frontier_track": "G26",
+      "next_probe": "Check installed version, authority, actual cash/material receipt, persistence and compatibility.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "policy_schemes",
+      "category": "Commercial / business",
+      "feature": "Simulated tax, grant and policy schemes",
+      "disposition": "discover and integrate optional provider; player approval and physical logistics preserved",
+      "source": "S661",
+      "frontier_track": "G12",
+      "next_probe": "Check installed version, authority, actual cash/material receipt, persistence and compatibility.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "contract_reputation",
+      "category": "Commercial / business",
+      "feature": "Per-counterparty reputation and delayed bonuses",
+      "disposition": "discover and integrate optional provider; player approval and physical logistics preserved",
+      "source": "S662",
+      "frontier_track": "G13",
+      "next_probe": "Check installed version, authority, actual cash/material receipt, persistence and compatibility.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "land_lease",
+      "category": "Commercial / business",
+      "feature": "Rental duration and early termination",
+      "disposition": "discover and integrate optional provider; player approval and physical logistics preserved",
+      "source": "S665",
+      "frontier_track": "G12",
+      "next_probe": "Check installed version, authority, actual cash/material receipt, persistence and compatibility.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "lease_return",
+      "category": "Commercial / business",
+      "feature": "Condition and deposit reconciliation",
+      "disposition": "discover and integrate optional provider; player approval and physical logistics preserved",
+      "source": "S667",
+      "frontier_track": "G12",
+      "next_probe": "Check installed version, authority, actual cash/material receipt, persistence and compatibility.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "used_asset_market",
+      "category": "Commercial / business",
+      "feature": "Expiring used vehicle offers",
+      "disposition": "discover and integrate optional provider; player approval and physical logistics preserved",
+      "source": "S664",
+      "frontier_track": "G12",
+      "next_probe": "Check installed version, authority, actual cash/material receipt, persistence and compatibility.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "forestry_tree_growth",
+      "category": "Forestry",
+      "feature": "Tree stages and persistent planting",
+      "disposition": "candidate discovery; preserve physical and manual modes, explicit shortcut policy",
+      "source": "S687",
+      "frontier_track": "G18",
+      "next_probe": "Exact installed runtime, authority, configuration, action and postcondition; provider and multiplayer conflicts",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "forestry_hand_tool_assist",
+      "category": "Forestry",
+      "feature": "Manual cut length and quality assistance",
+      "disposition": "candidate discovery; preserve physical and manual modes, explicit shortcut policy",
+      "source": "S690",
+      "frontier_track": "G18",
+      "next_probe": "Exact installed runtime, authority, configuration, action and postcondition; provider and multiplayer conflicts",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "forestry_cable_yarder",
+      "category": "Forestry",
+      "feature": "Yarder carriage and timber extraction",
+      "disposition": "candidate discovery; preserve physical and manual modes, explicit shortcut policy",
+      "source": "S689",
+      "frontier_track": "G18",
+      "next_probe": "Exact installed runtime, authority, configuration, action and postcondition; provider and multiplayer conflicts",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "forestry_super_strength_mode",
+      "category": "Forestry",
+      "feature": "Optional explicit nonphysical strength/deletion",
+      "disposition": "candidate discovery; preserve physical and manual modes, explicit shortcut policy",
+      "source": "S691",
+      "frontier_track": "G18",
+      "next_probe": "Exact installed runtime, authority, configuration, action and postcondition; provider and multiplayer conflicts",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "forestry_selective_marking",
+      "category": "Forestry",
+      "feature": "Tree marking and retention",
+      "disposition": "candidate discovery; preserve physical and manual modes, explicit shortcut policy",
+      "source": "S690",
+      "frontier_track": "G18",
+      "next_probe": "Exact installed runtime, authority, configuration, action and postcondition; provider and multiplayer conflicts",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "forestry_forwarding_and_piles",
+      "category": "Forestry",
+      "feature": "Forwarder and log staging",
+      "disposition": "candidate discovery; preserve physical and manual modes, explicit shortcut policy",
+      "source": "S694",
+      "frontier_track": "G18",
+      "next_probe": "Exact installed runtime, authority, configuration, action and postcondition; provider and multiplayer conflicts",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "forestry_regeneration_planning",
+      "category": "Forestry",
+      "feature": "Tree planning, planting and regrowth",
+      "disposition": "candidate discovery; preserve physical and manual modes, explicit shortcut policy",
+      "source": "S692",
+      "frontier_track": "G18",
+      "next_probe": "Exact installed runtime, authority, configuration, action and postcondition; provider and multiplayer conflicts",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "forestry_processing_business",
+      "category": "Forestry",
+      "feature": "Timber assortment, sawmill and hauling business",
+      "disposition": "candidate discovery; preserve physical and manual modes, explicit shortcut policy",
+      "source": "S693",
+      "frontier_track": "G18",
+      "next_probe": "Exact installed runtime, authority, configuration, action and postcondition; provider and multiplayer conflicts",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "aquaculture_feed_factory",
+      "category": "Aquaculture/marine",
+      "feature": "Fish fodder production chain",
+      "disposition": "candidate discovery; preserve native/physical/manual mode, no inferred unsupported operation",
+      "source": "S723",
+      "frontier_track": "G19",
+      "next_probe": "Verify installed build, actual action/authority, provider effects and save/multiplayer",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "aquaculture_breeding_facility",
+      "category": "Aquaculture/marine",
+      "feature": "Breeding and juvenile sale/transfer",
+      "disposition": "candidate discovery; preserve native/physical/manual mode, no inferred unsupported operation",
+      "source": "S723",
+      "frontier_track": "G19",
+      "next_probe": "Verify installed build, actual action/authority, provider effects and save/multiplayer",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "aquaculture_cargo_vessel",
+      "category": "Aquaculture/marine",
+      "feature": "Cargo boat with crane and ramp loading",
+      "disposition": "candidate discovery; preserve native/physical/manual mode, no inferred unsupported operation",
+      "source": "S723",
+      "frontier_track": "G19",
+      "next_probe": "Verify installed build, actual action/authority, provider effects and save/multiplayer",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "aquaculture_offshore_growout",
+      "category": "Aquaculture/marine",
+      "feature": "Offshore feed and adult fish collection",
+      "disposition": "candidate discovery; preserve native/physical/manual mode, no inferred unsupported operation",
+      "source": "S723",
+      "frontier_track": "G19",
+      "next_probe": "Verify installed build, actual action/authority, provider effects and save/multiplayer",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "aquaculture_land_pond",
+      "category": "Aquaculture/marine",
+      "feature": "Placeable fishpond and leisure fishing",
+      "disposition": "candidate discovery; preserve native/physical/manual mode, no inferred unsupported operation",
+      "source": "S723",
+      "frontier_track": "G19",
+      "next_probe": "Verify installed build, actual action/authority, provider effects and save/multiplayer",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "aquaculture_recipe_provider",
+      "category": "Aquaculture/marine",
+      "feature": "Modded tanks and fish cold storage",
+      "disposition": "candidate discovery; preserve native/physical/manual mode, no inferred unsupported operation",
+      "source": "S724",
+      "frontier_track": "G19",
+      "next_probe": "Verify installed build, actual action/authority, provider effects and save/multiplayer",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "river_port_and_ferry",
+      "category": "Aquaculture/marine",
+      "feature": "Rheinländer ferry, ship traffic and rail port",
+      "disposition": "candidate discovery; preserve native/physical/manual mode, no inferred unsupported operation",
+      "source": "S725",
+      "frontier_track": "G19",
+      "next_probe": "Verify installed build, actual action/authority, provider effects and save/multiplayer",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "municipal_verge_contracts",
+      "category": "Municipal/neglected play",
+      "feature": "Municipal roadside mowing contract",
+      "disposition": "candidate discovery; native/manual mode protected; explicit authorization, no unsupported operation inferred",
+      "source": "S755",
+      "frontier_track": "G21",
+      "next_probe": "Verify installed version, actual capability/authority, provider effects and save/multiplayer; no forced automation.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "hydraulic_boom_mowing",
+      "category": "Municipal/neglected play",
+      "feature": "Hydraulic arm mowing and mulching",
+      "disposition": "candidate discovery; native/manual mode protected; explicit authorization, no unsupported operation inferred",
+      "source": "S756",
+      "frontier_track": "G21",
+      "next_probe": "Verify installed version, actual capability/authority, provider effects and save/multiplayer; no forced automation.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "winter_depth_compaction",
+      "category": "Municipal/neglected play",
+      "feature": "Real Snow deep snow and wheel compaction",
+      "disposition": "candidate discovery; native/manual mode protected; explicit authorization, no unsupported operation inferred",
+      "source": "S757",
+      "frontier_track": "G21",
+      "next_probe": "Verify installed version, actual capability/authority, provider effects and save/multiplayer; no forced automation.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "snow_melting_recipe",
+      "category": "Municipal/neglected play",
+      "feature": "Snow Melter production conversion",
+      "disposition": "candidate discovery; native/manual mode protected; explicit authorization, no unsupported operation inferred",
+      "source": "S758",
+      "frontier_track": "G21",
+      "next_probe": "Verify installed version, actual capability/authority, provider effects and save/multiplayer; no forced automation.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "unowned_vegetation_provider",
+      "category": "Municipal/neglected play",
+      "feature": "Mow outside purchasable area, explicit permission needed",
+      "disposition": "candidate discovery; native/manual mode protected; explicit authorization, no unsupported operation inferred",
+      "source": "S759",
+      "frontier_track": "G21",
+      "next_probe": "Verify installed version, actual capability/authority, provider effects and save/multiplayer; no forced automation.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "nonowned_pickup_provider",
+      "category": "Municipal/neglected play",
+      "feature": "Pickup on unowned land, separate custody",
+      "disposition": "candidate discovery; native/manual mode protected; explicit authorization, no unsupported operation inferred",
+      "source": "S760",
+      "frontier_track": "G21",
+      "next_probe": "Verify installed version, actual capability/authority, provider effects and save/multiplayer; no forced automation.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "small_lawn_equipment",
+      "category": "Municipal/neglected play",
+      "feature": "Manual small equipment",
+      "disposition": "candidate discovery; native/manual mode protected; explicit authorization, no unsupported operation inferred",
+      "source": "S761",
+      "frontier_track": "G35",
+      "next_probe": "Verify installed version, actual capability/authority, provider effects and save/multiplayer; no forced automation.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "municipal_salter_sweeper",
+      "category": "Municipal/neglected play",
+      "feature": "Listed salter and sweeper equipment",
+      "disposition": "candidate discovery; native/manual mode protected; explicit authorization, no unsupported operation inferred",
+      "source": "S762",
+      "frontier_track": "G21",
+      "next_probe": "Verify installed version, actual capability/authority, provider effects and save/multiplayer; no forced automation.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "emergency_pack_crew_missions",
+      "category": "Municipal/neglected play",
+      "feature": "Native simulated emergency missions and crew roles",
+      "disposition": "candidate discovery; native/manual mode protected; explicit authorization, no unsupported operation inferred",
+      "source": "S132",
+      "frontier_track": "G21",
+      "next_probe": "Verify installed version, actual capability/authority, provider effects and save/multiplayer; no forced automation.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "community_projects_collectibles",
+      "category": "Municipal/neglected play",
+      "feature": "Town projects and collectibles; protect native progress",
+      "disposition": "candidate discovery; native/manual mode protected; explicit authorization, no unsupported operation inferred",
+      "source": "S765",
+      "frontier_track": "G35",
+      "next_probe": "Verify installed version, actual capability/authority, provider effects and save/multiplayer; no forced automation.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "creative_seasonal_decorations",
+      "category": "Municipal/neglected play",
+      "feature": "Decorative plant and seasonal placement",
+      "disposition": "candidate discovery; native/manual mode protected; explicit authorization, no unsupported operation inferred",
+      "source": "S766",
+      "frontier_track": "G35",
+      "next_probe": "Verify installed version, actual capability/authority, provider effects and save/multiplayer; no forced automation.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "casual_vs_professional_fishing",
+      "category": "Municipal/neglected play",
+      "feature": "Separate casual and commercial loops",
+      "disposition": "candidate discovery; native/manual mode protected; explicit authorization, no unsupported operation inferred",
+      "source": "S768",
+      "frontier_track": "G35",
+      "next_probe": "Verify installed version, actual capability/authority, provider effects and save/multiplayer; no forced automation.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "cab_switch_interaction",
+      "category": "Human interaction",
+      "feature": "Prepared cab/exterior switch actions",
+      "disposition": "candidate, verify installed provider and preserve native/manual authority",
+      "source": "S790",
+      "frontier_track": "G25",
+      "next_probe": "Exact build, controls and mod compatibility; native input and effect ownership, actual multiplayer/save behavior; no inferred automation.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "headtrack_cursor",
+      "category": "Human interaction",
+      "feature": "Headtracking-compatible cursor interaction",
+      "disposition": "candidate, verify installed provider and preserve native/manual authority",
+      "source": "S791",
+      "frontier_track": "G25",
+      "next_probe": "Exact build, controls and mod compatibility; native input and effect ownership, actual multiplayer/save behavior; no inferred automation.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "mouse_steering",
+      "category": "Human interaction",
+      "feature": "Mouse analog steering and differential steering",
+      "disposition": "candidate, verify installed provider and preserve native/manual authority",
+      "source": "S792",
+      "frontier_track": "G25",
+      "next_probe": "Exact build, controls and mod compatibility; native input and effect ownership, actual multiplayer/save behavior; no inferred automation.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "delegated_interaction_labels",
+      "category": "Human interaction",
+      "feature": "Companion labels; delegated interaction provider",
+      "disposition": "candidate, verify installed provider and preserve native/manual authority",
+      "source": "S793",
+      "frontier_track": "G25",
+      "next_probe": "Exact build, controls and mod compatibility; native input and effect ownership, actual multiplayer/save behavior; no inferred automation.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "heading_guidance_and_gearing",
+      "category": "Human interaction",
+      "feature": "Independent heading guidance and gear modes",
+      "disposition": "candidate, verify installed provider and preserve native/manual authority",
+      "source": "S794",
+      "frontier_track": "G25",
+      "next_probe": "Exact build, controls and mod compatibility; native input and effect ownership, actual multiplayer/save behavior; no inferred automation.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "virtual_wheel_animation",
+      "category": "Human interaction",
+      "feature": "Virtual steering-wheel animation during guidance",
+      "disposition": "candidate, verify installed provider and preserve native/manual authority",
+      "source": "S795",
+      "frontier_track": "G25",
+      "next_probe": "Exact build, controls and mod compatibility; native input and effect ownership, actual multiplayer/save behavior; no inferred automation.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "singleplayer_passenger",
+      "category": "Human interaction",
+      "feature": "Optional passive passenger seat",
+      "disposition": "candidate, verify installed provider and preserve native/manual authority",
+      "source": "S796",
+      "frontier_track": "G35",
+      "next_probe": "Exact build, controls and mod compatibility; native input and effect ownership, actual multiplayer/save behavior; no inferred automation.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "continue_cruise_after_exit",
+      "category": "Human interaction",
+      "feature": "Unoccupied vehicle may still move",
+      "disposition": "candidate, verify installed provider and preserve native/manual authority",
+      "source": "S797",
+      "frontier_track": "G26",
+      "next_probe": "Exact build, controls and mod compatibility; native input and effect ownership, actual multiplayer/save behavior; no inferred automation.",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "granular_implement_connections",
+      "category": "Implement manipulation",
+      "feature": "Individual service couplings and top link",
+      "disposition": "candidate; preserve manual/native provider authority",
+      "source": "S811",
+      "frontier_track": "G05",
+      "next_probe": "Exact installed provider and configuration, native writer, actual effects, MP and save; no inferred universal automation",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "loader_coupler_modes",
+      "category": "Implement manipulation",
+      "feature": "Manual/auto-lock/quick coupler options",
+      "disposition": "candidate; preserve manual/native provider authority",
+      "source": "S811",
+      "frontier_track": "G05",
+      "next_probe": "Exact installed provider and configuration, native writer, actual effects, MP and save; no inferred universal automation",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "realistic_trailer_brakes_chocks",
+      "category": "Implement manipulation",
+      "feature": "Brake circuit and chock state",
+      "disposition": "candidate; preserve manual/native provider authority",
+      "source": "S811",
+      "frontier_track": "G05",
+      "next_probe": "Exact installed provider and configuration, native writer, actual effects, MP and save; no inferred universal automation",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "manual_attach_special_cases",
+      "category": "Implement manipulation",
+      "feature": "Native/manual connection and exceptions",
+      "disposition": "candidate; preserve manual/native provider authority",
+      "source": "S812",
+      "frontier_track": "G05",
+      "next_probe": "Exact installed provider and configuration, native writer, actual effects, MP and save; no inferred universal automation",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "stepless_hydraulic_height",
+      "category": "Implement manipulation",
+      "feature": "Lift with contact-dependent work state",
+      "disposition": "candidate; preserve manual/native provider authority",
+      "source": "S813",
+      "frontier_track": "G05",
+      "next_probe": "Exact installed provider and configuration, native writer, actual effects, MP and save; no inferred universal automation",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "stepless_independent_folding",
+      "category": "Implement manipulation",
+      "feature": "Configurable separate fold/linkage control",
+      "disposition": "candidate; preserve manual/native provider authority",
+      "source": "S814",
+      "frontier_track": "G05",
+      "next_probe": "Exact installed provider and configuration, native writer, actual effects, MP and save; no inferred universal automation",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "bale_grab_mount_threshold",
+      "category": "Implement manipulation",
+      "feature": "Configured object mounting and movement restrictions",
+      "disposition": "candidate; preserve manual/native provider authority",
+      "source": "S815",
+      "frontier_track": "G05",
+      "next_probe": "Exact installed provider and configuration, native writer, actual effects, MP and save; no inferred universal automation",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "hooklift_lock_state",
+      "category": "Implement manipulation",
+      "feature": "Container attachment and lock state",
+      "disposition": "candidate; preserve manual/native provider authority",
+      "source": "S817",
+      "frontier_track": "G05",
+      "next_probe": "Exact installed provider and configuration, native writer, actual effects, MP and save; no inferred universal automation",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "server_pause_policy",
+      "category": "Clock and simulation",
+      "feature": "Empty server pause and save/API intervals",
+      "disposition": "candidate; preserve native and authorized clock ownership",
+      "source": "S835",
+      "frontier_track": "G36",
+      "next_probe": "Installed version, permissions, clock and effect behavior, pause/MP/save",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "clock_sync_mod",
+      "category": "Clock and simulation",
+      "feature": "UTC synchronization and calendar correction",
+      "disposition": "candidate; preserve native and authorized clock ownership",
+      "source": "S837",
+      "frontier_track": "G36",
+      "next_probe": "Installed version, permissions, clock and effect behavior, pause/MP/save",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "scheduled_night_acceleration",
+      "category": "Clock and simulation",
+      "feature": "Scheduled time-scale change",
+      "disposition": "candidate; preserve native and authorized clock ownership",
+      "source": "S838",
+      "frontier_track": "G36",
+      "next_probe": "Installed version, permissions, clock and effect behavior, pause/MP/save",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "time_scaled_operating_hours",
+      "category": "Clock and simulation",
+      "feature": "Fuel and hour scaling provider",
+      "disposition": "candidate; preserve native and authorized clock ownership",
+      "source": "S839",
+      "frontier_track": "G36",
+      "next_probe": "Installed version, permissions, clock and effect behavior, pause/MP/save",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "farm_sleep_limit",
+      "category": "Clock and simulation",
+      "feature": "Per-farm limits and time-off",
+      "disposition": "candidate; preserve native and authorized clock ownership",
+      "source": "S840",
+      "frontier_track": "G36",
+      "next_probe": "Installed version, permissions, clock and effect behavior, pause/MP/save",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "time_gated_animated_objects",
+      "category": "Clock and simulation",
+      "feature": "Hour-driven opening and animation state",
+      "disposition": "candidate; preserve native and authorized clock ownership",
+      "source": "S836",
+      "frontier_track": "G36",
+      "next_probe": "Installed version, permissions, clock and effect behavior, pause/MP/save",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "manual_small_tool_material_handling",
+      "category": "Hand tools",
+      "feature": "Hand-operated material transfer, feeding and bale handling",
+      "disposition": "candidate; Use common material and manipulation contracts; player-owned input and observed quantities",
+      "source": "S923",
+      "frontier_track": "G35",
+      "next_probe": "Installed version, native/provider permission, manual/auto choice, actual effect, MP/save and projection behavior",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "hand_scythe_and_rake",
+      "category": "Hand tools",
+      "feature": "Small-scale manual crop cutting, raking and tedding",
+      "disposition": "candidate; Offer or observe manual work; verify tool and work state, no phantom AI worker",
+      "source": "S923",
+      "frontier_track": "G35",
+      "next_probe": "Installed version, native/provider permission, manual/auto choice, actual effect, MP/save and projection behavior",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "sapling_backpack_and_shovel",
+      "category": "Hand tools",
+      "feature": "Personal sapling inventory and on-foot planting",
+      "disposition": "candidate; Track tool custody and actual planted objects; observe exit/reload return",
+      "source": "S924",
+      "frontier_track": "G35",
+      "next_probe": "Installed version, native/provider permission, manual/auto choice, actual effect, MP/save and projection behavior",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "horse_training_delegation",
+      "category": "Animal care",
+      "feature": "Optional horse-care schedule",
+      "disposition": "candidate; Default retain manual riding; classify abstract provider separately; prevent double progress",
+      "source": "S925",
+      "frontier_track": "G35",
+      "next_probe": "Installed version, native/provider permission, manual/auto choice, actual effect, MP/save and projection behavior",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "parcel_roleplay_delivery",
+      "category": "Roleplay",
+      "feature": "Parcel delivery business with abstract game-volume representation",
+      "disposition": "candidate; Use existing logistics and commercial semantics; explicit unit interpretation and custody",
+      "source": "S926",
+      "frontier_track": "G35",
+      "next_probe": "Installed version, native/provider permission, manual/auto choice, actual effect, MP/save and projection behavior",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "roleplay_rule_profile",
+      "category": "Roleplay",
+      "feature": "No fast travel, debt, borrowed vehicles or automatic production transfers",
+      "disposition": "candidate; Read applicable rule policy; reject bypass, report ambiguity",
+      "source": "S927",
+      "frontier_track": "G35",
+      "next_probe": "Installed version, native/provider permission, manual/auto choice, actual effect, MP/save and projection behavior",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "player_position_visibility_policy",
+      "category": "Multiplayer",
+      "feature": "Admin-configured per-recipient player and occupied-vehicle visibility",
+      "disposition": "candidate; Filter before projection, including derived metadata; test scope changes",
+      "source": "S928",
+      "frontier_track": "G35",
+      "next_probe": "Installed version, native/provider permission, manual/auto choice, actual effect, MP/save and projection behavior",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "worker_avatar_presentation",
+      "category": "Creator",
+      "feature": "Native/AD/CP worker appearance integration",
+      "disposition": "candidate; Presentation only; never infer job actor or control authority from avatar",
+      "source": "S929",
+      "frontier_track": "G35",
+      "next_probe": "Installed version, native/provider permission, manual/auto choice, actual effect, MP/save and projection behavior",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "ambient_worker_lifecycle",
+      "category": "World activity",
+      "feature": "Independent NPC vehicle spawn, work and despawn",
+      "disposition": "candidate; Observe occupancy and provenance; unknown or abstract inventory not own farm stock",
+      "source": "S930",
+      "frontier_track": "G35",
+      "next_probe": "Installed version, native/provider permission, manual/auto choice, actual effect, MP/save and projection behavior",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "challenge_map_progression",
+      "category": "Roleplay",
+      "feature": "Scenario-specific access, starter assets and new-save requirement",
+      "disposition": "candidate; Preserve challenge rules and migration requirements; player-authorized reset only",
+      "source": "S931",
+      "frontier_track": "G35",
+      "next_probe": "Installed version, native/provider permission, manual/auto choice, actual effect, MP/save and projection behavior",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "store_delivery_abstraction",
+      "category": "Commerce",
+      "feature": "Fee-based configurable store delivery",
+      "disposition": "candidate; Keep native financial effect and explicit abstraction separate from physical truck delivery",
+      "source": "S932",
+      "frontier_track": "G35",
+      "next_probe": "Installed version, native/provider permission, manual/auto choice, actual effect, MP/save and projection behavior",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "on_foot_sleep_request",
+      "category": "Player life",
+      "feature": "Sleep away from farmhouse",
+      "disposition": "candidate; G36 shared time consent and scheduled-operation checks",
+      "source": "S933",
+      "frontier_track": "G35",
+      "next_probe": "Installed version, native/provider permission, manual/auto choice, actual effect, MP/save and projection behavior",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "temporary_hand_tool_infrastructure",
+      "category": "Hand tools",
+      "feature": "Portable ramps, chocks, traffic aids, cleaning and small tools",
+      "disposition": "candidate; Category-only discovery; per-item function and authority probes",
+      "source": "S935",
+      "frontier_track": "G35",
+      "next_probe": "Installed version, native/provider permission, manual/auto choice, actual effect, MP/save and projection behavior",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "rideable_trailer_custody",
+      "category": "Animal care",
+      "feature": "Rideable detection at livestock loading trigger",
+      "disposition": "candidate; Reconcile subtype and cluster identity; no assumed automatic loading",
+      "source": "S937",
+      "frontier_track": "G35",
+      "next_probe": "Installed version, native/provider permission, manual/auto choice, actual effect, MP/save and projection behavior",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "spoiler_scoped_guidance",
+      "category": "Player life",
+      "feature": "Opt-in collectible and exploration hint granularity",
+      "disposition": "candidate; No coordinates or progress disclosure without explicit scope; no automatic collection",
+      "source": "S765",
+      "frontier_track": "G35",
+      "next_probe": "Installed version, native/provider permission, manual/auto choice, actual effect, MP/save and projection behavior",
+      "runtime_status": "unverified_in_game"
+    },
+    {
+      "id": "npc_tutorial_dialogue",
+      "category": "Player life",
+      "feature": "Native conversational tutorials, dialogue and local context",
+      "disposition": "candidate; Preserve native NPC flow; optional advisory layer, no fabricated completion",
+      "source": "S424",
+      "frontier_track": "G35",
+      "next_probe": "Installed version, native/provider permission, manual/auto choice, actual effect, MP/save and projection behavior",
+      "runtime_status": "unverified_in_game"
+    }
+  ],
+  "runtime_census_plan": [
+    "Record game build, platform, save ID, map ID, installed mod/DLC versions and enabled settings.",
+    "Enumerate official documented classes and installed XML/configuration/specialization metadata using legitimate read-only interfaces, namespaced IDs, license/provenance.",
+    "Discover normal player actions, triggers, available mission types, placeable ports, recipes, animation states and ownership.",
+    "Expand operation/configuration pairs using capability combinations rather than vehicle brands. Record unknown, untested, manually preserved, not applicable, blocked, supported and degraded distinctly.",
+    "Replay approved tests on disposable saves and compare observed before/after. Inspect new content and dependency interactions; never execute unknown actions to discover them.",
+    "No percentage of universal support until denominator is known for an exact installation."
+  ]
+}

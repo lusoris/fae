@@ -1,0 +1,31 @@
+{
+  "all_strata_at_or_below_illustrative_threshold": 49,
+  "drying_cases": 600,
+  "enumerated_water_quantities": 45533,
+  "example": {
+    "dry": [
+      20,
+      20
+    ],
+    "local_moisture": [
+      "0",
+      "1/5"
+    ],
+    "mean_moisture": "1/9",
+    "water": [
+      0,
+      5
+    ]
+  },
+  "example_1000kg_20_to_14pct_ideal_final_kg": "40000/43",
+  "heterogeneous_lot_cases": 441,
+  "identity_only_false_admits": 63,
+  "mean_at_or_below_illustrative_threshold": 131,
+  "mean_only_false_clears": 82,
+  "mismatches": 0,
+  "sample_scope_admitted": 1,
+  "sample_scope_cases": 128,
+  "scope": "synthetic integer-quanta drying, two-stratum proxy and abstract sample scope; no runtime, physical safety or certification evidence",
+  "unchanged_cases": 225,
+  "water_removed_cases": 375
+}

@@ -1,0 +1,30 @@
+{
+  "scope": "bounded synthetic DAG and strict receipt identity; no package resolver, real CI performance, cryptographic verification or release qualification",
+  "seed": 25031,
+  "impact": {
+    "fixtures": 400,
+    "all_nodes": 8151,
+    "affected_nodes": 2829,
+    "strictly_smaller_cases": 398,
+    "all_cost_units": 85092,
+    "affected_cost_units": 29466,
+    "mismatches": 0,
+    "fixture_digest": "b4bd9aec900427b923154c59650e9d240e8b6e4c5a888693892c8e6a01abcfff"
+  },
+  "receipt": {
+    "cases": 6144,
+    "admitted": 1,
+    "refused": 6143,
+    "version_only_false_accepts": 1023,
+    "missing_field_tests": 9,
+    "unknown_field_tests": 1,
+    "mismatches": 0
+  },
+  "boundary_graph_tests": 2,
+  "limitations": [
+    "complete known dependency graph assumed; unknown or dynamic inputs invalidate optimization",
+    "invented per-node cost; not elapsed build time or measured savings",
+    "scope fields are synthetic strings, not verified package provenance",
+    "passing exact identity does not substitute for a separate consumer integration test"
+  ]
+}

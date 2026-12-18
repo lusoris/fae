@@ -1,0 +1,512 @@
+{
+  "version": "0.42",
+  "date": "2026-11-29",
+  "baseline": "0.41",
+  "status": "material_discoveries_found_not_saturated",
+  "scope": "Targeted reproductive material, pedigree, substitution and circular lifecycle screen; not broad saturation.",
+  "query_batches": [
+    {
+      "area": "Reproduction",
+      "queries": [
+        "FS25 animal breeding genetics seed production ModHub",
+        "OECD seed schemes varietal certification seed lots",
+        "FAO genetic variation livestock pedigree genomic measures",
+        "ICAR parentage recording genetic recipient dam",
+        "hybrid seed saving extension",
+        "FAO Plant Treaty farmers rights"
+      ],
+      "disposition": "Existing S190/S191/S1018 retained; new public HTML and abstract leads."
+    },
+    {
+      "area": "Substitution",
+      "queries": [
+        "FS25 feed mixer alternative recipes Animalic Food",
+        "FAO feed formulation least cost ingredient constraints",
+        "FS25 compost production pack console crossplay"
+      ],
+      "disposition": "Existing S194/S203 retained; new provider evidence and formulation reference."
+    },
+    {
+      "area": "Circular lifecycle",
+      "queries": [
+        "FS25 recycling center compost seed production",
+        "EPA AgSTAR anaerobic digestion outputs",
+        "EU RENURE 2026 liquid digestate proposal",
+        "EU waste framework consolidated by-product end-of-waste",
+        "FAO agricultural plastics",
+        "EU environmental footprint allocation system expansion"
+      ],
+      "disposition": "S199/S204 retained; no legal or process qualification."
+    }
+  ],
+  "new_source_ids": [
+    "S1056",
+    "S1057",
+    "S1058",
+    "S1059",
+    "S1060",
+    "S1061",
+    "S1062",
+    "S1063",
+    "S1064",
+    "S1065",
+    "S1066",
+    "S1067",
+    "S1068",
+    "S1069",
+    "S1070",
+    "S1071",
+    "S1072",
+    "S1073",
+    "S1074"
+  ],
+  "reused_sources": [
+    "S190",
+    "S191",
+    "S194",
+    "S199",
+    "S203",
+    "S204",
+    "S1018"
+  ],
+  "findings": [
+    {
+      "id": "DD01",
+      "title": "Generational identity and reproductive-material eligibility",
+      "priority": "P1",
+      "material": true,
+      "tracks": [
+        "G01",
+        "G14",
+        "G16",
+        "G18",
+        "G30",
+        "G37"
+      ],
+      "packages": [
+        "P01",
+        "P04",
+        "P09",
+        "P11",
+        "P12",
+        "P13",
+        "P17"
+      ],
+      "owners": [
+        "M01",
+        "M02",
+        "M06",
+        "M08",
+        "M09",
+        "M11",
+        "M12",
+        "M14",
+        "M16"
+      ],
+      "facets": [
+        "K01",
+        "K02",
+        "K05",
+        "K06",
+        "K07",
+        "K09",
+        "K10",
+        "K11",
+        "K13",
+        "K14",
+        "K16",
+        "K18"
+      ],
+      "existing_operations": [
+        "seed",
+        "seed_treat",
+        "plant",
+        "review_quality_lot",
+        "trace_material_transformation"
+      ],
+      "sources": [
+        "S1018",
+        "S1057",
+        "S1064",
+        "S1065",
+        "S1066",
+        "S1074"
+      ],
+      "novelty": "Previous seed and lot quality modeling lacks explicit generational/varietal provenance and propagation identity; provider reclassification is not biological certification."
+    },
+    {
+      "id": "DD02",
+      "title": "Verified parentage and genetic diversity beyond cohorts",
+      "priority": "P2",
+      "material": true,
+      "tracks": [
+        "G17",
+        "G18",
+        "G19",
+        "G22",
+        "G29",
+        "G37"
+      ],
+      "packages": [
+        "P04",
+        "P11",
+        "P12",
+        "P13",
+        "P17"
+      ],
+      "owners": [
+        "M01",
+        "M02",
+        "M06",
+        "M08",
+        "M09",
+        "M11",
+        "M12",
+        "M16"
+      ],
+      "facets": [
+        "K01",
+        "K02",
+        "K06",
+        "K07",
+        "K10",
+        "K11",
+        "K13",
+        "K14",
+        "K17",
+        "K18"
+      ],
+      "existing_operations": [
+        "herd_trade",
+        "animal_transport",
+        "observe_aquatic_cohort",
+        "plan_forest_regeneration"
+      ],
+      "sources": [
+        "S190",
+        "S191",
+        "S1062",
+        "S1063"
+      ],
+      "novelty": "Prior reproduction and population models use demographic/cohort states; retain parentage evidence, founder assumptions, genetic versus recipient roles and diversity measures separately."
+    },
+    {
+      "id": "DD03",
+      "title": "Use-specific substitution and multi-constituent eligibility",
+      "priority": "P1",
+      "material": true,
+      "tracks": [
+        "G03",
+        "G10",
+        "G14",
+        "G17",
+        "G19",
+        "G20",
+        "G22",
+        "G37"
+      ],
+      "packages": [
+        "P01",
+        "P04",
+        "P10",
+        "P11",
+        "P12",
+        "P13",
+        "P17"
+      ],
+      "owners": [
+        "M01",
+        "M06",
+        "M07",
+        "M08",
+        "M09",
+        "M11",
+        "M12",
+        "M14"
+      ],
+      "facets": [
+        "K01",
+        "K05",
+        "K07",
+        "K09",
+        "K10",
+        "K11",
+        "K13",
+        "K14",
+        "K16",
+        "K18"
+      ],
+      "existing_operations": [
+        "feed_mix",
+        "discover_recipe_variant",
+        "schedule_shared_production",
+        "water_quality_route",
+        "fertilize"
+      ],
+      "sources": [
+        "S194",
+        "S203",
+        "S1056",
+        "S1058",
+        "S1059",
+        "S1067",
+        "S1069"
+      ],
+      "novelty": "Prior ration/recipe optimization exists; extend general directed substitution qualification including provider scope, composition, bounds, eligibility and no blanket equivalence."
+    },
+    {
+      "id": "DD04",
+      "title": "Causal circular flows, waste status and counterfactual impact",
+      "priority": "P1",
+      "material": true,
+      "tracks": [
+        "G09",
+        "G10",
+        "G11",
+        "G12",
+        "G20",
+        "G21",
+        "G22",
+        "G30",
+        "G36",
+        "G37"
+      ],
+      "packages": [
+        "P04",
+        "P07",
+        "P08",
+        "P10",
+        "P11",
+        "P12",
+        "P13",
+        "P17"
+      ],
+      "owners": [
+        "M01",
+        "M06",
+        "M07",
+        "M08",
+        "M09",
+        "M11",
+        "M12",
+        "M14",
+        "M16",
+        "M18"
+      ],
+      "facets": [
+        "K01",
+        "K06",
+        "K07",
+        "K08",
+        "K09",
+        "K10",
+        "K11",
+        "K13",
+        "K14",
+        "K16",
+        "K17",
+        "K18",
+        "K20"
+      ],
+      "existing_operations": [
+        "biogas",
+        "manure_separate",
+        "trace_material_transformation",
+        "recipe_schedule",
+        "estimate_emission_inventory",
+        "snow_haul_disposal"
+      ],
+      "sources": [
+        "S199",
+        "S203",
+        "S204",
+        "S1060",
+        "S1061",
+        "S1068",
+        "S1069",
+        "S1070",
+        "S1071",
+        "S1072",
+        "S1073"
+      ],
+      "novelty": "Prior circular resource flows lack explicit startup feasibility, waste-to-product eligibility and disjoint physical/financial/counterfactual impact accounting."
+    }
+  ],
+  "candidate_operation_refinements": [
+    {
+      "id": "DD-OP01",
+      "finding": "DD01",
+      "name": "record_propagation_material_lineage",
+      "intent": "observation",
+      "related_legacy_operation": "seed",
+      "constraint": "Preserve lineage, generation, variety or unknown, source and scope.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DD-OP02",
+      "finding": "DD01",
+      "name": "review_seed_lot_eligibility",
+      "intent": "verification",
+      "related_legacy_operation": "review_quality_lot",
+      "constraint": "Separate observed output from laboratory and modeled quality.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DD-OP03",
+      "finding": "DD01",
+      "name": "reserve_seed_for_next_season",
+      "intent": "reservation",
+      "related_legacy_operation": "seed",
+      "constraint": "Protect available planting material; no fabricated stock or unreviewed seed rights.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DD-OP04",
+      "finding": "DD02",
+      "name": "record_observed_parentage",
+      "intent": "observation",
+      "related_legacy_operation": "herd_trade",
+      "constraint": "Separate genetic and recipient parent; no individual facts inferred from clusters.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DD-OP05",
+      "finding": "DD02",
+      "name": "review_pedigree_diversity_scenarios",
+      "intent": "planning",
+      "related_legacy_operation": "observe_aquatic_cohort",
+      "constraint": "Research estimates only; explicit founders, unknowns, welfare and constraints.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DD-OP06",
+      "finding": "DD03",
+      "name": "qualify_directed_resource_substitution",
+      "intent": "verification",
+      "related_legacy_operation": "discover_recipe_variant",
+      "constraint": "Exact intended service and provider; no global substitute equivalence.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DD-OP07",
+      "finding": "DD03",
+      "name": "plan_multi_constituent_blend",
+      "intent": "planning",
+      "related_legacy_operation": "feed_mix",
+      "constraint": "Provider recipe authoritative; physical models are independent proposals.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DD-OP08",
+      "finding": "DD03",
+      "name": "observe_recovered_input_composition",
+      "intent": "observation",
+      "related_legacy_operation": "fertilize",
+      "constraint": "Typed measurement, constituent basis, scope and uncertainty.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DD-OP09",
+      "finding": "DD04",
+      "name": "plan_circular_recipe_startup",
+      "intent": "planning",
+      "related_legacy_operation": "schedule_shared_production",
+      "constraint": "Consume actual initial inputs before outputs; no endpoint-only clearance.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DD-OP10",
+      "finding": "DD04",
+      "name": "review_recovered_material_status",
+      "intent": "verification",
+      "related_legacy_operation": "trace_material_transformation",
+      "constraint": "Waste, product status and intended use independently reviewed.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DD-OP11",
+      "finding": "DD04",
+      "name": "plan_reverse_logistics",
+      "intent": "planning",
+      "related_legacy_operation": "snow_haul_disposal",
+      "constraint": "Reserve collection and accepted destinations; no actual waste treatment approval.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DD-OP12",
+      "finding": "DD04",
+      "name": "reconcile_coproduct_and_residual_flows",
+      "intent": "reconciliation",
+      "related_legacy_operation": "trace_material_transformation",
+      "constraint": "Keep observed amounts and model estimates separate; no duplicated custody.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    },
+    {
+      "id": "DD-OP13",
+      "finding": "DD04",
+      "name": "compare_displacement_and_lifecycle_impact",
+      "intent": "planning",
+      "related_legacy_operation": "estimate_emission_inventory",
+      "constraint": "Explicit counterfactual, system boundary and allocation; no double credit.",
+      "status": "proposed_review_only",
+      "execution_admitted": false
+    }
+  ],
+  "gate_routes": {
+    "DD-G01": "DD01",
+    "DD-G02": "DD01",
+    "DD-G03": "DD01",
+    "DD-G04": "DD02",
+    "DD-G05": "DD02",
+    "DD-G06": "DD02",
+    "DD-G07": "DD03",
+    "DD-G08": "DD03",
+    "DD-G09": "DD03",
+    "DD-G10": "DD04",
+    "DD-G11": "DD04",
+    "DD-G12": "DD04",
+    "DD-G13": "DD04",
+    "DD-G14": null
+  },
+  "closure": {
+    "successive_zero_material_passes": 0,
+    "saturated": false,
+    "prior_five_partial_tracks": [
+      "G01",
+      "G02",
+      "G03",
+      "G30",
+      "G38"
+    ],
+    "controller_submissions": 0,
+    "production_gates_closed": 0
+  },
+  "evidence_overlay": {
+    "path": "experiments/discovery-d-circular-results.json",
+    "sha256": "a053c27db9bf5d0fb02bd26d9ed0505ee18c6fe1a22cf4745f1ca1ecc5a619de",
+    "script": "experiments/discovery_d_circular_oracle.py",
+    "script_sha256": "38d40b8544d2e5060d14f44dfa14e856770091c9c3b0303439b476938496c3c7",
+    "kind": "numerical_reference",
+    "status": "executed_twice_identical_bytes",
+    "candidate_packages": [
+      "P04",
+      "P11",
+      "P12",
+      "P13",
+      "P17"
+    ]
+  },
+  "pass": "D"
+}

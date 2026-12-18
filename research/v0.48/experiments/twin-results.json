@@ -1,0 +1,85 @@
+{
+  "comparison": {
+    "expected_difference": 10,
+    "independent_pairs": 1681,
+    "independent_variance": 5740,
+    "negative_covariance_independent_variance": 5740,
+    "negative_covariance_paired_variance": 11340,
+    "paired_variance": 140,
+    "weather_paths": 41
+  },
+  "forecast": {
+    "coefficient_intercept": 12.066666666666666,
+    "coefficient_slope": 2.992424242424242,
+    "crps_comparisons": 500,
+    "fit_comparisons": 400,
+    "holdouts": {
+      "held_out_shifted_regime": {
+        "baseline": {
+          "bias_prediction_minus_observation": -35.5,
+          "mae": 35.5,
+          "mse": 1326.0
+        },
+        "calibrated": {
+          "bias_prediction_minus_observation": -25.975,
+          "mae": 25.975,
+          "mse": 703.5200378787879
+        },
+        "rows": 20,
+        "training_residual_band_coverage": 0.0
+      },
+      "held_out_site_same_regime": {
+        "baseline": {
+          "bias_prediction_minus_observation": -9.85,
+          "mae": 9.85,
+          "mse": 108.55
+        },
+        "calibrated": {
+          "bias_prediction_minus_observation": -0.325,
+          "mae": 1.6477272727272727,
+          "mse": 3.7309469696969697
+        },
+        "rows": 20,
+        "training_residual_band_coverage": 1.0
+      },
+      "later_year_same_regime": {
+        "baseline": {
+          "bias_prediction_minus_observation": -9.55,
+          "mae": 9.55,
+          "mse": 105.15
+        },
+        "calibrated": {
+          "bias_prediction_minus_observation": -0.025,
+          "mae": 1.4630303030303031,
+          "mse": 3.1679166666666667
+        },
+        "rows": 40,
+        "training_residual_band_coverage": 1.0
+      }
+    },
+    "singular_fit_checks": 2,
+    "training_residual_radius": 3.059090909090909,
+    "training_rows": 120
+  },
+  "limitations": [
+    "ordinary linear toy response; noise and drift invented",
+    "training residual band is not a probability-calibrated interval",
+    "pairing depends on response covariance",
+    "flat two-field merge lacks topology/cross-field constraints; review only",
+    "abstract approval predicates are not cryptography or atomic enforcement"
+  ],
+  "reconciliation": {
+    "approval_candidates": 1,
+    "approval_cases": 128,
+    "blind_merge_would_offer_blocked_changes": 2016,
+    "dispositions": {
+      "no_change": 576,
+      "refuse": 2016,
+      "review": 324
+    },
+    "two_field_cases": 2916
+  },
+  "scope": "invented model and property records; no actual farms, geodata, forecasts, FS25 or hardware",
+  "seed": 27019,
+  "status": "passed"
+}

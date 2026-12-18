@@ -1,0 +1,347 @@
+{
+  "version": "0.15",
+  "repository": "Achimobil/FS25_ProductionRevamp",
+  "commit": "ba359179b36f2cf5ff3a49cb5d1e6ec89180d8a8",
+  "tree_truncated": false,
+  "license": "custom restrictions in README; no redistribution/code incorporation assumed",
+  "files": [
+    {
+      "path": "README.md",
+      "blob_sha": "2b010f9dd11c2ad46170df75d0adb07c06e22ef6",
+      "source_lines": 86,
+      "selected_evidence": "restricted copying/republication"
+    },
+    {
+      "path": "scripts/revamp_hookGuard.lua",
+      "blob_sha": "0ed459b1f7ebe31173fe71f537db16e05cbc4c81",
+      "source_lines": 88,
+      "selected_evidence": "hook snapshots/check"
+    },
+    {
+      "path": "scripts/revamp_distribution.lua",
+      "blob_sha": "b3fa56aeed4029edd0d71c80d4356b241bc34a26",
+      "source_lines": 753,
+      "selected_evidence": "direct storage writes L465–471"
+    },
+    {
+      "path": "scripts/revamp_production.lua",
+      "blob_sha": "8b85f570f3598e65257f1552698faafc09ed9b11",
+      "source_lines": 742,
+      "selected_evidence": "production update L409, input/output writes L605–631"
+    },
+    {
+      "path": "scripts/revamp_storage.lua",
+      "blob_sha": "b0b9162b194a97c7dd05e349fd54c9e167bc7d8d",
+      "source_lines": 477,
+      "selected_evidence": "capacity hooks L37–75"
+    },
+    {
+      "path": "scripts/events/revamp_eventSpawn.lua",
+      "blob_sha": "f27671187993cfa3a131f43cd9b45565f56b1005",
+      "source_lines": 141,
+      "selected_evidence": "event fields L43, run L118; permissions not fully audited"
+    },
+    {
+      "path": "scripts/revamp_demand.lua",
+      "blob_sha": "aa7f8a0d08e43588108017be8d65daa5de6b457d",
+      "source_lines": 242,
+      "selected_evidence": "rates and demand functions L26–199"
+    }
+  ],
+  "sources": [
+    {
+      "id": "S563",
+      "title": "Production Revamp, ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=378044&title=fs2025",
+      "evidence": "Released 2026-10-19; configurable production and storage extensions, distribution, livestock inputs, mod-hook warnings; advertised capabilities, not runtime proof."
+    },
+    {
+      "id": "S564",
+      "title": "Production Revamp pinned tree",
+      "url": "https://github.com/Achimobil/FS25_ProductionRevamp/tree/ba359179b36f2cf5ff3a49cb5d1e6ec89180d8a8",
+      "evidence": "Pinned source tree; README custom restriction, not general reuse permission. Seven selected files read."
+    },
+    {
+      "id": "S565",
+      "title": "Production Revamp distribution source",
+      "url": "https://github.com/Achimobil/FS25_ProductionRevamp/blob/ba359179b36f2cf5ff3a49cb5d1e6ec89180d8a8/scripts/revamp_distribution.lua#L465",
+      "evidence": "transferGoods directly mutates both inventories; no physical transport in this function. No code reuse."
+    },
+    {
+      "id": "S566",
+      "title": "Production Revamp demand source",
+      "url": "https://github.com/Achimobil/FS25_ProductionRevamp/blob/ba359179b36f2cf5ff3a49cb5d1e6ec89180d8a8/scripts/revamp_demand.lua",
+      "evidence": "Shared throughput, running time, recipe rate, hours left and distribution share functions; forecast baseline, not tested."
+    },
+    {
+      "id": "S567",
+      "title": "Production Revamp storage source",
+      "url": "https://github.com/Achimobil/FS25_ProductionRevamp/blob/ba359179b36f2cf5ff3a49cb5d1e6ec89180d8a8/scripts/revamp_storage.lua",
+      "evidence": "Hooks into storage capacity and output modes; reconcile actual installed shared capacities."
+    },
+    {
+      "id": "S568",
+      "title": "Production Revamp production source",
+      "url": "https://github.com/Achimobil/FS25_ProductionRevamp/blob/ba359179b36f2cf5ff3a49cb5d1e6ec89180d8a8/scripts/revamp_production.lua",
+      "evidence": "Custom production updates and storage mutations; observe actual recipes; do not apply second process model to same quantities."
+    },
+    {
+      "id": "S569",
+      "title": "Production Revamp hook guard",
+      "url": "https://github.com/Achimobil/FS25_ProductionRevamp/blob/ba359179b36f2cf5ff3a49cb5d1e6ec89180d8a8/scripts/revamp_hookGuard.lua",
+      "evidence": "Snapshots/checks function hooks; warning not proof of incompatibility."
+    },
+    {
+      "id": "S570",
+      "title": "Production Revamp spawn event",
+      "url": "https://github.com/Achimobil/FS25_ProductionRevamp/blob/ba359179b36f2cf5ff3a49cb5d1e6ec89180d8a8/scripts/events/revamp_eventSpawn.lua",
+      "evidence": "Spawn event with filltype, amount, dimensions and owner fields; verify access and receipt at runtime, not an authorization review."
+    },
+    {
+      "id": "S571",
+      "title": "Production Revamp README",
+      "url": "https://github.com/Achimobil/FS25_ProductionRevamp/blob/ba359179b36f2cf5ff3a49cb5d1e6ec89180d8a8/README.md",
+      "evidence": "Author explicitly restricts copying and republication; permission granted to existing maintainer is not general FAE permission."
+    },
+    {
+      "id": "S572",
+      "title": "FS25 ConveyorBelt LuaDoc v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=78&class=646&version=engine",
+      "evidence": "getFillUnitFreeCapacity may include downstream capacity, getHasConveyorBeltLoop recursive chain detection; source docs, not live API."
+    },
+    {
+      "id": "S573",
+      "title": "Palletizer, ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=349350&title=fs2025",
+      "evidence": "Bulk-to-pallet withdrawal, hopper conveyor trigger, pallet spawn blocking; verify quantity conversion."
+    },
+    {
+      "id": "S574",
+      "title": "Production Pallet Manager, ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=376956&title=fs2025",
+      "evidence": "Configurable liters per pallet with unchanged or scaled weight; per-farm multiplayer settings; important physical-model mismatch."
+    },
+    {
+      "id": "S575",
+      "title": "Electric Conveyor Belt, ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=350252&title=fs2025",
+      "evidence": "Ground pickup to trailer, movable/towable, electric replenishment; inspect geometry and limits."
+    },
+    {
+      "id": "S576",
+      "title": "Transfer Silo, ModHub",
+      "url": "https://farming-simulator.com/mod.php?mod_id=333113&title=fs2025",
+      "evidence": "Truck/pallet/bale and train-side loading interfaces; train covers may need manual opening."
+    },
+    {
+      "id": "S577",
+      "title": "Warehouse Pack, ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=360681&title=fs2025",
+      "evidence": "Pallet, bale, bulk and liquid storage modules; advertised capacities are not measured throughput or handling geometry."
+    },
+    {
+      "id": "S578",
+      "title": "Logistics Center, ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=330699",
+      "evidence": "Walk-in facility, trigger-driven automatic shelf placement and optional direct distribution; distinguish logical and physical stock."
+    },
+    {
+      "id": "S579",
+      "title": "Logistics Distribution Center, ModHub",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=320926&title=fs2025",
+      "evidence": "Physical loading interfaces coexist with virtual distribution and a spawn-blocking animation."
+    },
+    {
+      "id": "S580",
+      "title": "Autonomous forklifts comprehensive review (2026)",
+      "url": "https://www.mdpi.com/2218-6581/15/2/30",
+      "evidence": "122 selected papers across eight subsystem categories; most validation lab-scale; useful citation-chain seed."
+    },
+    {
+      "id": "S581",
+      "title": "ADAPT autonomous forklift for construction sites (2026)",
+      "url": "https://doi.org/10.1002/rob.70321",
+      "evidence": "Construction-site forklift localization and pallet mapping; real recordings and state estimation; not AgGateway ADAPT data standard."
+    },
+    {
+      "id": "S582",
+      "title": "Vision on the Warehouse Floor (2026)",
+      "url": "https://www.mdpi.com/2218-6581/15/10/191",
+      "evidence": "Synthetic-to-real pallet pose and real-world engagement evaluation; no FAE benchmark."
+    },
+    {
+      "id": "S583",
+      "title": "MoveIt Task Constructor pick and place",
+      "url": "https://moveit.github.io/moveit_task_constructor/tutorials/pick-and-place.html",
+      "evidence": "Staged grasp hypotheses, inverse kinematics, planning scene and motion connections; research reference, not dependency selection."
+    },
+    {
+      "id": "S584",
+      "title": "Axle weights in combined routing and loading (2021)",
+      "url": "https://doi.org/10.1016/j.ejtl.2021.100043",
+      "evidence": "Static load reaction constraints for trucks/trailers, check after every placement; candidate comparison."
+    },
+    {
+      "id": "S585",
+      "title": "Pallet loading with practical constraints (2020)",
+      "url": "https://doi.org/10.1016/j.ejor.2020.04.053",
+      "evidence": "3D packing, support/load bearing, sequencing, weight constraints, column generation and SOCP; benchmark candidates."
+    },
+    {
+      "id": "S586",
+      "title": "Constraints in container loading review (2013)",
+      "url": "https://doi.org/10.1016/j.ejor.2012.12.006",
+      "evidence": "Practical constraints beyond volume filling; full screening pending."
+    },
+    {
+      "id": "S587",
+      "title": "Pallet loading formulations survey (2025)",
+      "url": "https://doi.org/10.1080/00207543.2025.2566955",
+      "evidence": "Packing objectives and stable robotic palletization; survey seed."
+    },
+    {
+      "id": "S588",
+      "title": "3D case picking with practical constraints (2023 online)",
+      "url": "https://doi.org/10.1111/itor.13421",
+      "evidence": "Joint picking routes, packing, vertical support and strength; evaluate against separated heuristic."
+    },
+    {
+      "id": "S589",
+      "title": "Flexible job shop review (2024)",
+      "url": "https://doi.org/10.1016/j.ejor.2023.05.017",
+      "evidence": "Scheduling variants, alternative objectives and solver methods; open access review."
+    },
+    {
+      "id": "S590",
+      "title": "Flexible job shop with transport resources (2024)",
+      "url": "https://doi.org/10.1016/j.ejor.2023.07.036",
+      "evidence": "Integrated transport-resource scheduling; extended disjunctive graph and tabu-search benchmarks."
+    },
+    {
+      "id": "S591",
+      "title": "Blocking assembly job shop and restricted material handling (2026)",
+      "url": "https://www.mdpi.com/2076-3417/16/11/5343",
+      "evidence": "Finite buffers and synchronized assembly; bi-objective formulation; test buffer semantics."
+    },
+    {
+      "id": "S592",
+      "title": "Integrated crane/truck scheduling review (2023)",
+      "url": "https://doi.org/10.1016/j.cie.2023.109149",
+      "evidence": "Container terminal integrated handling, transport and storage; citation chain."
+    },
+    {
+      "id": "S593",
+      "title": "Joint quay crane and yard truck scheduling (2015)",
+      "url": "https://doi.org/10.1016/j.ijpe.2014.09.028",
+      "evidence": "Precedence, blocking, crane interference and margins; compare against independent stage scheduling."
+    },
+    {
+      "id": "S594",
+      "title": "Joint crane/truck energy scheduling (2015)",
+      "url": "https://doi.org/10.1016/j.eswa.2014.11.016",
+      "evidence": "Integrated energy and scheduling objective; terminal simulation benchmark candidate."
+    },
+    {
+      "id": "S595",
+      "title": "Warehouse order picking review (2007)",
+      "url": "https://doi.org/10.1016/j.ejor.2006.07.009",
+      "evidence": "Layout, slotting, routing, order batching and zoning; classic reference, not current exhaustive survey."
+    },
+    {
+      "id": "S596",
+      "title": "Bulk solid transfer chute continuum and DEM (2019)",
+      "url": "https://doi.org/10.1016/j.ces.2019.115197",
+      "evidence": "Continuum and discrete-element methods compared with qualitative industrial observations; not game physics."
+    },
+    {
+      "id": "S597",
+      "title": "Robust crane input shaping and LQR (2026)",
+      "url": "https://doi.org/10.1016/j.ymssp.2026.114814",
+      "evidence": "Payload sway and parameter uncertainty; test applicability to suspended-load models, not all forestry cranes."
+    },
+    {
+      "id": "S598",
+      "title": "ISA-95 / IEC 62264 overview",
+      "url": "https://www.isa.org/standards-and-publications/isa-standards/isa-95-standard",
+      "evidence": "Manufacturing operations/business integration; concept reference only."
+    },
+    {
+      "id": "S599",
+      "title": "ISA-88 batch control overview",
+      "url": "https://www.isa.org/standards-and-publications/isa-standards/isa-88-standards",
+      "evidence": "Equipment, recipes, procedures and batch records; full normative review pending."
+    },
+    {
+      "id": "S600",
+      "title": "GS1 EPCIS 2.0 standard",
+      "url": "https://ref.gs1.org/standards/epcis/2.0.0/",
+      "evidence": "Transformation events link input and output objects; use as export candidate, not second inventory."
+    },
+    {
+      "id": "S601",
+      "title": "Agricultural digital twins: systematic modeling review (2026)",
+      "url": "https://doi.org/10.1016/j.atech.2026.102283",
+      "evidence": "Screened 6968 records to 62 studies; fragmented architecture, limited integration and validation; new research track."
+    },
+    {
+      "id": "S602",
+      "title": "Digital twins in agriculture and forestry review (2024)",
+      "url": "https://doi.org/10.3390/s24103117",
+      "evidence": "Open-field, livestock and forestry maturity/evidence; cross-domain synthesis seed."
+    },
+    {
+      "id": "S603",
+      "title": "Broadacre digital twin systematic review (2026)",
+      "url": "https://doi.org/10.1016/j.atech.2026.102394",
+      "evidence": "118 publications; climate risk, ecology, interoperability and field validation gaps."
+    },
+    {
+      "id": "S604",
+      "title": "NIST digital twin credibility (2022)",
+      "url": "https://www.nist.gov/publications/credibility-consideration-digital-twins-manufacturing",
+      "evidence": "Lifecycle verification, validation and uncertainty quantification; scope manufacturing."
+    },
+    {
+      "id": "S605",
+      "title": "NIST digital twin workshops report (2026)",
+      "url": "https://doi.org/10.6028/NIST.IR.8620",
+      "evidence": "Interoperability, VVUQ, cybersecurity and readiness; manufacturing reference."
+    },
+    {
+      "id": "S606",
+      "title": "ISO 23247-1:2021 preview",
+      "url": "https://gso-sims-preview-doc-aws.s3-eu-west-1.amazonaws.com/iso-23247-1-2021-en.html",
+      "evidence": "Manufacturing twin framework, observable elements and exchange principles; not farm standard or certification."
+    },
+    {
+      "id": "S607",
+      "title": "ISO/AWI 23247-7 commissioning",
+      "url": "https://www.iso.org/standard/94859.html",
+      "evidence": "Work item under development as of 2026; not final normative requirement."
+    },
+    {
+      "id": "S608",
+      "title": "Hesse official open geodata",
+      "url": "https://hvbg.hessen.de/geoinformation/open-data",
+      "evidence": "DGM1, DOM1, orthophotos, LOD2 and selected non-personal cadastral data access; check dataset rights and currency; not actual farm import."
+    },
+    {
+      "id": "S609",
+      "title": "Hesse DGM1 dataset",
+      "url": "https://opendata.hessen.de/de/dataset/atkis-dgm-1",
+      "evidence": "1 m elevation grid; not necessarily vertical accuracy or current site survey."
+    },
+    {
+      "id": "S610",
+      "title": "WOFOST ensemble Kalman assimilation (2024)",
+      "url": "https://doi.org/10.1016/j.compag.2024.108822",
+      "evidence": "Remote sensing assimilation for field maize yield forecasting; candidate for independent real-twin calibration, crop/region transfer not guaranteed."
+    },
+    {
+      "id": "S611",
+      "title": "Functional Mock-up Interface",
+      "url": "https://fmi-standard.org/",
+      "evidence": "Published FMI 3.0.2 package listed; simulation model exchange/co-simulation/scheduled execution; pin releases and sandbox executable FMUs."
+    }
+  ]
+}

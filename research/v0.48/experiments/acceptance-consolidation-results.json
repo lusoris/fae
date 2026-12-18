@@ -1,0 +1,165 @@
+{
+  "source_documents": 37,
+  "indexed_rows": 718,
+  "by_kind": {
+    "baseline_scenario": 28,
+    "benchmark_metric": 9,
+    "invariant": 6,
+    "native_scenario": 11,
+    "package_exit": 18,
+    "phase_gate": 646
+  },
+  "by_route_basis": {
+    "explicit_source_package": 47,
+    "reviewed_row_route_provisional": 671
+  },
+  "short_label_collision_groups": 26,
+  "collision_labels": [
+    "F01",
+    "F02",
+    "F03",
+    "F04",
+    "F05",
+    "F06",
+    "F07",
+    "F08",
+    "F09",
+    "F10",
+    "F11",
+    "F12",
+    "F13",
+    "F14",
+    "P00",
+    "P01",
+    "P02",
+    "P03",
+    "P07",
+    "P15",
+    "T01",
+    "T02",
+    "T03",
+    "T04",
+    "T05",
+    "T06"
+  ],
+  "model_routes": 296,
+  "gap_routes": 186,
+  "legacy_roadmap_routes": 34,
+  "existing_packages": 18,
+  "prior_evidence_artifacts_hash_verified": 40,
+  "package_views": 18,
+  "package_gate_link_counts": {
+    "P00": 91,
+    "P01": 62,
+    "P02": 49,
+    "P03": 58,
+    "P04": 136,
+    "P05": 73,
+    "P06": 29,
+    "P07": 57,
+    "P08": 40,
+    "P09": 43,
+    "P10": 61,
+    "P11": 48,
+    "P12": 104,
+    "P13": 62,
+    "P14": 49,
+    "P15": 26,
+    "P16": 61,
+    "P17": 155
+  },
+  "hard_dependency_edges": 35,
+  "conditional_dependency_edges": 22,
+  "hard_graph_levels": [
+    [
+      "P00"
+    ],
+    [
+      "P01"
+    ],
+    [
+      "P02",
+      "P03"
+    ],
+    [
+      "P04"
+    ],
+    [
+      "P05",
+      "P12",
+      "P17"
+    ],
+    [
+      "P06",
+      "P15",
+      "P16"
+    ],
+    [
+      "P07"
+    ],
+    [
+      "P08"
+    ],
+    [
+      "P09",
+      "P11"
+    ],
+    [
+      "P10"
+    ],
+    [
+      "P13",
+      "P14"
+    ]
+  ],
+  "potential_graph_levels_not_schedule": [
+    [
+      "P00"
+    ],
+    [
+      "P01"
+    ],
+    [
+      "P02",
+      "P03"
+    ],
+    [
+      "P04"
+    ],
+    [
+      "P05"
+    ],
+    [
+      "P06",
+      "P15"
+    ],
+    [
+      "P07"
+    ],
+    [
+      "P08"
+    ],
+    [
+      "P09",
+      "P11"
+    ],
+    [
+      "P10"
+    ],
+    [
+      "P12",
+      "P13",
+      "P14"
+    ],
+    [
+      "P16",
+      "P17"
+    ]
+  ],
+  "open_frontier_tracks": 5,
+  "closed_packages": 0,
+  "submitted_count": 0,
+  "runtime_tests": 0,
+  "invalid_mutations_rejected": 16,
+  "status": "structural_routing_only"
+}

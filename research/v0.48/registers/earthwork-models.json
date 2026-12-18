@@ -1,0 +1,241 @@
+{
+  "version": "0.11",
+  "scope": "initial candidates; no final deduplication or implementation",
+  "repository": {
+    "repo": "scfmod/FS25_TerraFarm",
+    "commit": "b50e677cdef062d605ab188f8982ae1faa2789e7",
+    "blobs": 195,
+    "lua_files": 93,
+    "license": "CC-BY-NC-ND-4.0; clarification required; no code import",
+    "receipts": [
+      {
+        "path": "LICENSE.md",
+        "blob_sha": "5d092c63ab97b4c47642e3e8c68084464c17241a",
+        "lines": 157
+      },
+      {
+        "path": "scripts/MachineWorkArea.lua",
+        "blob_sha": "eb1afb4a0ae81b1027e1d21f47f40fd05bab234e",
+        "lines": 606
+      },
+      {
+        "path": "scripts/ResourceManager.lua",
+        "blob_sha": "73469b03063a2edb4a27880afee23ec7b2faefe5",
+        "lines": 249
+      },
+      {
+        "path": "scripts/specializations/Machine.lua",
+        "blob_sha": "5a34d2a6f0a8731b49737dc352495f2aefb13483",
+        "lines": 1978
+      },
+      {
+        "path": "scripts/landscaping/LandscapingInputFlatten.lua",
+        "blob_sha": "276191cda521605502b68eeebc0246b49cb41b2d",
+        "lines": 151
+      },
+      {
+        "path": "scripts/landscaping/LandscapingOutputFlatten.lua",
+        "blob_sha": "dd06612471f19f3ec876f0504a795ca8a6373be1",
+        "lines": 90
+      },
+      {
+        "path": "scripts/landscaping/LandscapingAreaPath.lua",
+        "blob_sha": "35514514b2b018fe1924a51db305af964957137e",
+        "lines": 472
+      },
+      {
+        "path": "docs/MAP_RESOURCES.md",
+        "blob_sha": "77b5f08fc60e511bcc52e56c99ad64d6f3d8a222",
+        "lines": 56
+      },
+      {
+        "path": "docs/MACHINE_EXCAVATOR_SHOVEL.md",
+        "blob_sha": "662f4725b36b11d7824ed0c7720d2cc3eb6c2189",
+        "lines": 211
+      },
+      {
+        "path": "docs/MACHINE_COMPACTOR.md",
+        "blob_sha": "5e521c76899ec1f277338b0ec3882540049c4bec",
+        "lines": 202
+      }
+    ]
+  },
+  "families": [
+    {
+      "id": "survey",
+      "provisional_owner": "geometry/world",
+      "sources": [
+        "S435",
+        "S436",
+        "S437",
+        "S438"
+      ],
+      "gates": [
+        "E03"
+      ],
+      "proposal": "game height samples; later survey/DEM adapters"
+    },
+    {
+      "id": "quantities",
+      "provisional_owner": "geometry",
+      "sources": [
+        "S435",
+        "S439",
+        "S441"
+      ],
+      "gates": [
+        "E04",
+        "E05"
+      ],
+      "proposal": "raster and split triangular integration; mass not signed volume"
+    },
+    {
+      "id": "grade_choice",
+      "provisional_owner": "planning",
+      "sources": [
+        "S430",
+        "S390"
+      ],
+      "gates": [
+        "E04",
+        "E10"
+      ],
+      "proposal": "discrete grade, constrained surfaces, compare MILP/SOCP"
+    },
+    {
+      "id": "material_state",
+      "provisional_owner": "operations/world",
+      "sources": [
+        "S411",
+        "S417",
+        "S439"
+      ],
+      "gates": [
+        "E05",
+        "E11"
+      ],
+      "proposal": "single observed ledger, shadow dry/water mass"
+    },
+    {
+      "id": "soil_tool",
+      "provisional_owner": "motion",
+      "sources": [
+        "S428",
+        "S429",
+        "S446"
+      ],
+      "gates": [
+        "E06",
+        "E15"
+      ],
+      "proposal": "analytical then optional higher fidelity; measure"
+    },
+    {
+      "id": "digging_sequence",
+      "provisional_owner": "motion/operations",
+      "sources": [
+        "S387",
+        "S426",
+        "S427",
+        "S428"
+      ],
+      "gates": [
+        "E06",
+        "E07"
+      ],
+      "proposal": "site/pose/dig hierarchy, deterministic first"
+    },
+    {
+      "id": "blade_and_compaction",
+      "provisional_owner": "coverage/motion",
+      "sources": [
+        "S413",
+        "S414",
+        "S419"
+      ],
+      "gates": [
+        "E06"
+      ],
+      "proposal": "surface quality separate from density"
+    },
+    {
+      "id": "allocation",
+      "provisional_owner": "planning",
+      "sources": [
+        "S425",
+        "S389",
+        "S390",
+        "S431"
+      ],
+      "gates": [
+        "E10",
+        "E11"
+      ],
+      "proposal": "min cost flow then multi-material/road/time/stock models"
+    },
+    {
+      "id": "dispatch",
+      "provisional_owner": "coordination/planning",
+      "sources": [
+        "S431",
+        "S432",
+        "S433",
+        "S434"
+      ],
+      "gates": [
+        "E11",
+        "E14"
+      ],
+      "proposal": "coupled loading, trucks, queues and processors"
+    },
+    {
+      "id": "terrain_effect",
+      "provisional_owner": "world/backend",
+      "sources": [
+        "S211",
+        "S414",
+        "S415",
+        "S416",
+        "S418"
+      ],
+      "gates": [
+        "E07",
+        "E08",
+        "E09"
+      ],
+      "proposal": "one provider writer, observation/reconciliation"
+    },
+    {
+      "id": "construction_project",
+      "provisional_owner": "operations/planning",
+      "sources": [
+        "S112",
+        "S424",
+        "S440",
+        "S441"
+      ],
+      "gates": [
+        "E12",
+        "E13"
+      ],
+      "proposal": "native stage receipts and approved design; optional IFC"
+    },
+    {
+      "id": "operating_policy",
+      "provisional_owner": "validation/backend",
+      "sources": [
+        "S55",
+        "S442",
+        "S443",
+        "S444",
+        "S445"
+      ],
+      "gates": [
+        "E02",
+        "E07",
+        "E15"
+      ],
+      "proposal": "different scope and editions; no hardware execution"
+    }
+  ]
+}

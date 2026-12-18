@@ -1,0 +1,84 @@
+{
+  "applicability": {
+    "by_rule": {
+      "B_work": {
+        "applicable": 75,
+        "excluded": 3000,
+        "unresolved": 525
+      },
+      "earthmoving_control": {
+        "applicable": 96,
+        "excluded": 3024,
+        "unresolved": 480
+      },
+      "field_guidance": {
+        "applicable": 72,
+        "excluded": 3168,
+        "unresolved": 360
+      },
+      "forest_maintenance": {
+        "applicable": 36,
+        "excluded": 3312,
+        "unresolved": 252
+      },
+      "local_A_work": {
+        "applicable": 150,
+        "excluded": 2700,
+        "unresolved": 750
+      },
+      "new_A_supply": {
+        "applicable": 150,
+        "excluded": 2700,
+        "unresolved": 750
+      },
+      "old_A_supply": {
+        "applicable": 150,
+        "excluded": 2700,
+        "unresolved": 750
+      },
+      "road_use": {
+        "applicable": 180,
+        "excluded": 2880,
+        "unresolved": 540
+      }
+    },
+    "comparisons": 28800,
+    "complete_contexts": 576,
+    "completion_witnesses": 36864,
+    "outcomes": {
+      "applicable": 909,
+      "excluded": 23484,
+      "unresolved": 4407
+    },
+    "partial_or_complete_contexts": 3600,
+    "region_only_false_applicable_for_region_rules": 4875,
+    "rules": 8,
+    "unknown_as_no_unsupported": 4407,
+    "unknown_as_yes_unsupported": 4407
+  },
+  "disagreements": 0,
+  "evidence": {
+    "axes": [
+      "semantic_identity",
+      "edition",
+      "national_deviation_review",
+      "machine_configuration",
+      "measurement_basis",
+      "test_method",
+      "environment",
+      "artifact_identity",
+      "evidence_valid"
+    ],
+    "comparisons": 19683,
+    "edition_only_false_admissions": 6560,
+    "illustrative_adoption_records": 3,
+    "illustrative_engineering_test_identities": 2,
+    "outcomes": {
+      "admitted": 1,
+      "refused": 19682
+    }
+  },
+  "physical_execution_enabled": false,
+  "scope": "Fictional rule and exact evidence matrices; not actual law, legal advice, conformity, or physical safety.",
+  "status": "passed"
+}

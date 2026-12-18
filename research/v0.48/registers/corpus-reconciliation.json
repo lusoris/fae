@@ -1,0 +1,698 @@
+{
+  "version": "0.35",
+  "scope": "Provisional consolidation review bundles using existing M01–M18 boundaries; not a final dependency graph, authority map, or additional controller queue.",
+  "source_alias_candidates": [
+    {
+      "ids": [
+        "S221",
+        "S314"
+      ],
+      "url": "https://docs.rs/geo/latest/geo/",
+      "disposition": "Same exact URL; retain all source IDs and their scoped claims; do not count as independent primary evidence without content/edition review."
+    },
+    {
+      "ids": [
+        "S272",
+        "S858"
+      ],
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=1&class=95&version=script",
+      "disposition": "Same exact URL; retain all source IDs and their scoped claims; do not count as independent primary evidence without content/edition review."
+    },
+    {
+      "ids": [
+        "S136",
+        "S529"
+      ],
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=91&class=888&version=script",
+      "disposition": "Same exact URL; retain all source IDs and their scoped claims; do not count as independent primary evidence without content/edition review."
+    },
+    {
+      "ids": [
+        "S198",
+        "S698"
+      ],
+      "url": "https://github.com/USDAForestService/ForestVegetationSimulator",
+      "disposition": "Same exact URL; retain all source IDs and their scoped claims; do not count as independent primary evidence without content/edition review."
+    },
+    {
+      "ids": [
+        "S317",
+        "S52"
+      ],
+      "url": "https://github.com/reinterpretcat/vrp",
+      "disposition": "Same exact URL; retain all source IDs and their scoped claims; do not count as independent primary evidence without content/edition review."
+    },
+    {
+      "ids": [
+        "S260",
+        "S320"
+      ],
+      "url": "https://github.com/sonos/tract",
+      "disposition": "Same exact URL; retain all source IDs and their scoped claims; do not count as independent primary evidence without content/edition review."
+    }
+  ],
+  "operation_parent_review": {
+    "semantics": "Legacy parent links are research grouping only until typed as variant_of, composed_of, prerequisite, related_to or supersedes. Never inherit rights, capability evidence, effect ownership or completion from a parent.",
+    "parent_edges": 205,
+    "cross_family_edges": [
+      {
+        "family": "configuration",
+        "operation": "secure_release_cargo",
+        "parent": "low_loader",
+        "parent_family": "objects"
+      },
+      {
+        "family": "configuration",
+        "operation": "hydraulic_arm_config",
+        "parent": "crane_grapple",
+        "parent_family": "objects"
+      },
+      {
+        "family": "objects",
+        "operation": "store_retrieve_object",
+        "parent": "warehouse",
+        "parent_family": "production"
+      },
+      {
+        "family": "infrastructure",
+        "operation": "weather_observation",
+        "parent": "scout",
+        "parent_family": "fieldwork"
+      },
+      {
+        "family": "infrastructure",
+        "operation": "battery_service",
+        "parent": "charge",
+        "parent_family": "bulk_liquid"
+      },
+      {
+        "family": "handling",
+        "operation": "pallet_spawn_clearance",
+        "parent": "output_pickup",
+        "parent_family": "production"
+      },
+      {
+        "family": "construction",
+        "operation": "site_placeable_relocation",
+        "parent": "build_demolish",
+        "parent_family": "infrastructure"
+      },
+      {
+        "family": "construction",
+        "operation": "map_export_authoring",
+        "parent": "site_survey",
+        "parent_family": "infrastructure"
+      },
+      {
+        "family": "maintenance",
+        "operation": "pressure_wash_handtool",
+        "parent": "wash",
+        "parent_family": "infrastructure"
+      },
+      {
+        "family": "agriculture",
+        "operation": "hive_placement",
+        "parent": "build_demolish",
+        "parent_family": "infrastructure"
+      },
+      {
+        "family": "agriculture",
+        "operation": "pollination_monitor",
+        "parent": "scout",
+        "parent_family": "fieldwork"
+      },
+      {
+        "family": "infrastructure",
+        "operation": "rain_snow_capture",
+        "parent": "energy_management",
+        "parent_family": "production"
+      },
+      {
+        "family": "production",
+        "operation": "manure_separate",
+        "parent": "manure_slurry",
+        "parent_family": "livestock_aquaculture"
+      },
+      {
+        "family": "infrastructure",
+        "operation": "charger_capacity_reservation",
+        "parent": "charge",
+        "parent_family": "bulk_liquid"
+      },
+      {
+        "family": "maintenance",
+        "operation": "inspect_asset",
+        "parent": "repair",
+        "parent_family": "infrastructure"
+      },
+      {
+        "family": "maintenance",
+        "operation": "preventive_service",
+        "parent": "repair",
+        "parent_family": "infrastructure"
+      },
+      {
+        "family": "maintenance",
+        "operation": "component_diagnosis",
+        "parent": "repair",
+        "parent_family": "infrastructure"
+      },
+      {
+        "family": "maintenance",
+        "operation": "component_overhaul",
+        "parent": "repair",
+        "parent_family": "infrastructure"
+      },
+      {
+        "family": "maintenance",
+        "operation": "mobile_technician_dispatch",
+        "parent": "repair",
+        "parent_family": "infrastructure"
+      },
+      {
+        "family": "maintenance",
+        "operation": "service_kit_delivery",
+        "parent": "repair",
+        "parent_family": "infrastructure"
+      },
+      {
+        "family": "maintenance",
+        "operation": "forestry_mobile_workshop",
+        "parent": "workshop",
+        "parent_family": "infrastructure"
+      },
+      {
+        "family": "maintenance",
+        "operation": "implement_lubrication",
+        "parent": "repair",
+        "parent_family": "infrastructure"
+      },
+      {
+        "family": "maintenance",
+        "operation": "spare_part_order",
+        "parent": "repair",
+        "parent_family": "infrastructure"
+      },
+      {
+        "family": "maintenance",
+        "operation": "spare_part_delivery",
+        "parent": "repair",
+        "parent_family": "infrastructure"
+      },
+      {
+        "family": "maintenance",
+        "operation": "reserve_service_bay",
+        "parent": "workshop",
+        "parent_family": "infrastructure"
+      },
+      {
+        "family": "maintenance",
+        "operation": "physical_vehicle_recovery",
+        "parent": "rescue_service",
+        "parent_family": "infrastructure"
+      },
+      {
+        "family": "maintenance",
+        "operation": "abstract_recovery_request",
+        "parent": "rescue_service",
+        "parent_family": "infrastructure"
+      },
+      {
+        "family": "maintenance",
+        "operation": "return_to_service_check",
+        "parent": "repair",
+        "parent_family": "infrastructure"
+      },
+      {
+        "family": "maintenance",
+        "operation": "asset_replacement_proposal",
+        "parent": "workshop",
+        "parent_family": "infrastructure"
+      },
+      {
+        "family": "maintenance",
+        "operation": "solar_array_service_access",
+        "parent": "workshop",
+        "parent_family": "infrastructure"
+      },
+      {
+        "family": "forestry",
+        "operation": "extract_with_forwarder",
+        "parent": "log_pick_place",
+        "parent_family": "objects"
+      },
+      {
+        "family": "forestry",
+        "operation": "extract_with_skidder",
+        "parent": "log_pick_place",
+        "parent_family": "objects"
+      },
+      {
+        "family": "forestry",
+        "operation": "extract_with_yarder",
+        "parent": "log_pick_place",
+        "parent_family": "objects"
+      },
+      {
+        "family": "forestry",
+        "operation": "sort_timber_at_landing",
+        "parent": "log_pick_place",
+        "parent_family": "objects"
+      },
+      {
+        "family": "forestry",
+        "operation": "secure_log_load",
+        "parent": "log_pick_place",
+        "parent_family": "objects"
+      },
+      {
+        "family": "production",
+        "operation": "verify_mill_wood_conversion",
+        "parent": "reconcile_tree_split_lineage",
+        "parent_family": "forestry"
+      },
+      {
+        "family": "handling",
+        "operation": "dependent_joint_trajectory",
+        "parent": "bucket_dig_dump",
+        "parent_family": "objects"
+      },
+      {
+        "family": "handling",
+        "operation": "ik_branch_admission",
+        "parent": "bucket_dig_dump",
+        "parent_family": "objects"
+      },
+      {
+        "family": "handling",
+        "operation": "swept_payload_clearance",
+        "parent": "bucket_dig_dump",
+        "parent_family": "objects"
+      }
+    ],
+    "examples_for_review": [
+      {
+        "child": "snow_salt_service",
+        "parent": "rescue_service",
+        "why": "Winter maintenance is not inherently a subtype of emergency rescue."
+      },
+      {
+        "child": "bale_grasp_and_release",
+        "parent": "low_loader",
+        "why": "Shared object manipulation does not establish a low-loader dependency."
+      },
+      {
+        "child": "inspect_asset",
+        "parent": "repair",
+        "why": "Inspection is not a completed repair."
+      }
+    ]
+  },
+  "schema_example_review": {
+    "historical_fixture": "contracts/example-machine.json",
+    "unresolved_ids": [
+      "mobility.drive",
+      "material.discharge"
+    ],
+    "candidate_mapping": {
+      "mobility.drive": [
+        "road_drive",
+        "free_space"
+      ],
+      "material.discharge": [
+        "unload_bulk",
+        "discharge_to_ground"
+      ]
+    },
+    "disposition": "Ambiguous mapping; retain historic draft fixture, do not silently rewrite or admit as executable. Resolve during M01 schema qualification."
+  },
+  "coverage_wording": "Earlier tested-pass-rate language in design/04 must be read with design/106: separately report known-applicable verified fraction and unknown denominator; no aggregate support claim.",
+  "model_owner_review": {
+    "forestry_rows_without_explicit_owner": [
+      "FM01",
+      "FM02",
+      "FM03",
+      "FM04",
+      "FM05",
+      "FM06",
+      "FM07",
+      "FM08",
+      "FM09",
+      "FM10",
+      "FM11",
+      "FM12",
+      "FM13"
+    ],
+    "disposition": "Map to M03/M04/M06/M08/M12/M14 and applicable gates in design/68 and research/67; no inferred owner solely from row labels."
+  },
+  "review_bundles": [
+    {
+      "id": "RC01",
+      "subject": "Identity, scope, units and clocks",
+      "provisional_owners": "M01",
+      "interfaces": "M02/M06/M10/M14",
+      "frontier": [
+        "G01",
+        "G23",
+        "G26",
+        "G28",
+        "G30",
+        "G34",
+        "G36",
+        "G37"
+      ],
+      "design_documents": [
+        "20",
+        "85",
+        "88",
+        "97",
+        "106",
+        "115"
+      ],
+      "boundary": "Never treat numeric engine handles, session epochs or unit labels as stable semantic identities."
+    },
+    {
+      "id": "RC02",
+      "subject": "Observed world and spatial index",
+      "provisional_owners": "M02",
+      "interfaces": "M03/M04/M07/M14/M15",
+      "frontier": [
+        "G01",
+        "G03",
+        "G04",
+        "G08",
+        "G23",
+        "G27",
+        "G37"
+      ],
+      "design_documents": [
+        "29",
+        "45",
+        "48",
+        "97",
+        "106"
+      ],
+      "boundary": "One observation mirror; native state authoritative; projections and scenario branches distinct."
+    },
+    {
+      "id": "RC03",
+      "subject": "Geometry, machine configuration and feasible motion",
+      "provisional_owners": "M03/M04",
+      "interfaces": "M05/M07/M09/M14",
+      "frontier": [
+        "G04",
+        "G05",
+        "G07",
+        "G08",
+        "G19",
+        "G21",
+        "G23"
+      ],
+      "design_documents": [
+        "23",
+        "29",
+        "45",
+        "73",
+        "82"
+      ],
+      "boundary": "Shared shapes and kinematics; separate motion proposals, independent validators and final native controls."
+    },
+    {
+      "id": "RC04",
+      "subject": "Coverage and actual work evidence",
+      "provisional_owners": "M05/M06",
+      "interfaces": "M03/M09/M12/M14",
+      "frontier": [
+        "G05",
+        "G07",
+        "G14",
+        "G15",
+        "G16",
+        "G18",
+        "G21",
+        "G22"
+      ],
+      "design_documents": [
+        "20",
+        "45",
+        "62",
+        "68",
+        "76",
+        "82"
+      ],
+      "boundary": "Traversal, processed footprint and accepted quality are separate; no implied physical effect."
+    },
+    {
+      "id": "RC05",
+      "subject": "Task, cargo, custody and settlement",
+      "provisional_owners": "M06",
+      "interfaces": "M07/M08/M10/M14",
+      "frontier": [
+        "G05",
+        "G06",
+        "G09",
+        "G12",
+        "G13",
+        "G17",
+        "G18",
+        "G19",
+        "G20",
+        "G21",
+        "G26"
+      ],
+      "design_documents": [
+        "20",
+        "55",
+        "58",
+        "65",
+        "68",
+        "73",
+        "76"
+      ],
+      "boundary": "One task identity across human and auto; native material and money effects authoritative."
+    },
+    {
+      "id": "RC06",
+      "subject": "Reservations, allocation and planning",
+      "provisional_owners": "M07/M08",
+      "interfaces": "M04/M06/M09/M11",
+      "frontier": [
+        "G06",
+        "G08",
+        "G09",
+        "G10",
+        "G11",
+        "G12",
+        "G13",
+        "G17",
+        "G19",
+        "G20",
+        "G21",
+        "G35",
+        "G39"
+      ],
+      "design_documents": [
+        "20",
+        "29",
+        "48",
+        "52",
+        "55",
+        "58",
+        "65",
+        "73",
+        "103"
+      ],
+      "boundary": "Single coordination/planning interfaces; domain constraints and objectives remain distinct."
+    },
+    {
+      "id": "RC07",
+      "subject": "Independent validation, authority and effect admission",
+      "provisional_owners": "M09/M10/M14",
+      "interfaces": "M06/M07/M18",
+      "frontier": [
+        "G02",
+        "G03",
+        "G25",
+        "G26",
+        "G30",
+        "G34",
+        "G35"
+      ],
+      "design_documents": [
+        "20",
+        "41",
+        "79",
+        "88",
+        "103",
+        "109",
+        "112",
+        "115"
+      ],
+      "boundary": "Validation is independent of proposal; native commit fence; manual operation not gated on external service."
+    },
+    {
+      "id": "RC08",
+      "subject": "Estimation, biological and environmental providers",
+      "provisional_owners": "M11/M12",
+      "interfaces": "M02/M06/M08/M15",
+      "frontier": [
+        "G10",
+        "G11",
+        "G14",
+        "G15",
+        "G16",
+        "G17",
+        "G18",
+        "G19",
+        "G22",
+        "G24",
+        "G29",
+        "G36",
+        "G37",
+        "G39"
+      ],
+      "design_documents": [
+        "26",
+        "32",
+        "52",
+        "62",
+        "68",
+        "73",
+        "85",
+        "97",
+        "100"
+      ],
+      "boundary": "Separate observations, predictions, shadow models, optional qualified effects."
+    },
+    {
+      "id": "RC09",
+      "subject": "Runtime, transport, recovery and host resource budgets",
+      "provisional_owners": "M10/M14",
+      "interfaces": "M01/M02/M06/M18",
+      "frontier": [
+        "G01",
+        "G02",
+        "G03",
+        "G26",
+        "G28",
+        "G31",
+        "G34",
+        "G36"
+      ],
+      "design_documents": [
+        "20",
+        "79",
+        "85",
+        "88",
+        "91",
+        "106",
+        "109",
+        "112"
+      ],
+      "boundary": "Bounded transport, durable receipts, explicit loss and local takeover; no unproven atomicity."
+    },
+    {
+      "id": "RC10",
+      "subject": "Player interface, optional AI and Studio",
+      "provisional_owners": "M13/M14/M17",
+      "interfaces": "M06/M10/M18",
+      "frontier": [
+        "G24",
+        "G25",
+        "G26",
+        "G27",
+        "G32",
+        "G35"
+      ],
+      "design_documents": [
+        "14",
+        "32",
+        "35",
+        "79",
+        "94",
+        "103"
+      ],
+      "boundary": "No mandatory LLM, rendering or cloud; guidance/read-only display does not confer authority."
+    },
+    {
+      "id": "RC11",
+      "subject": "Simulation, twin and real-world research",
+      "provisional_owners": "M15/M16",
+      "interfaces": "M01/M02/M08/M09/M11/M18",
+      "frontier": [
+        "G28",
+        "G29",
+        "G30",
+        "G36",
+        "G37",
+        "G39"
+      ],
+      "design_documents": [
+        "41",
+        "85",
+        "88",
+        "97",
+        "100",
+        "115"
+      ],
+      "boundary": "Backend identity and proposal-only real transfer; physical safety independently qualified."
+    },
+    {
+      "id": "RC12",
+      "subject": "Research tooling, software reuse and release evidence",
+      "provisional_owners": "M18",
+      "interfaces": "M01–M17; Praetor, Horistes, Archeion, Cistula and existing shared owners",
+      "frontier": [
+        "G28",
+        "G31",
+        "G32",
+        "G33",
+        "G34",
+        "G38",
+        "G39"
+      ],
+      "design_documents": [
+        "38",
+        "91",
+        "94",
+        "100",
+        "118"
+      ],
+      "boundary": "Retain independent references; adopt upstream only after exact license/semantic/platform checks."
+    }
+  ],
+  "blocked_tracks": [
+    {
+      "track": "G01",
+      "depends_on": "authorized installed asset/mod/save census",
+      "existing_route": "P01; IC gates",
+      "next": "read-only local descriptor acquisition then native registry/instance probe"
+    },
+    {
+      "track": "G02",
+      "depends_on": "G01 and authorized native test environment",
+      "existing_route": "P02; RT gates",
+      "next": "bounded read-only/native transport probe before control integration"
+    },
+    {
+      "track": "G03",
+      "depends_on": "G01/G02 and active source/effect receipts",
+      "existing_route": "P03/P04; EO gates",
+      "next": "scope, hook order and native pre/post tests on disposable save"
+    },
+    {
+      "track": "G30",
+      "depends_on": "normative and jurisdictional evidence, product/ODD scope",
+      "existing_route": "P00/P17; STG gates",
+      "next": "access exact editions, review applicable clauses; defer real-world operation"
+    },
+    {
+      "track": "G38",
+      "depends_on": "authorized private/local scope, supported toolchains, dependency build/license evidence",
+      "existing_route": "FAE-R01–R06; RQG gates",
+      "next": "resolve missing census or explicitly accept exclusion; reuse prior qualification evidence"
+    }
+  ],
+  "controller_tasks_submitted": 0,
+  "architecture_frozen": false
+}

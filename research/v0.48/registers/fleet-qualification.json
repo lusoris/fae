@@ -1,0 +1,717 @@
+{
+  "version": "0.25",
+  "date": "2026-11-29",
+  "scope": "Authenticated read-only selected source qualification; not whole-fleet clone scan or release build; Git commit search returns candidate revisions, not asserted default-branch HEAD. All reads explicitly pinned.",
+  "census": {
+    "owner_entries": 20,
+    "organization_member_entries": 40,
+    "collaborator_entries": 5,
+    "collaborator_entries_already_in_union": 5,
+    "unique_repositories": 60,
+    "all_reported_visibility": "public",
+    "unresolved": [
+      "wetbulb",
+      "thrustworthy",
+      "engineering-drafts",
+      "baukasten (historical, no adoption proposed)",
+      "private/local cluster repositories and any other repos outside returned affiliations"
+    ]
+  },
+  "selected_revisions": {
+    "plurano/amussis": "9464d245ee03903d09620a5db2c72006d53562ce",
+    "plurano/tornus": "c616489a5169f7a88cf711d5328ba9b18e6cd757",
+    "plurano/saeptum": "f774a550f21c3870447ed54052d6800f2c51cf54",
+    "plurano/cistula": "eefc8fd726fce921f3d0af283e7ffad76e96def8",
+    "plurano/horistes": "cf90b3a81fd3ee205b32df36b406417a8b31f433",
+    "tekmora/Aegis-OS": "d7c34fba59bb4b2191d3e70813a50da3a670173a",
+    "tekmora/epitrop": "187c8570dc49d6a16a60b1f22207270b6ba75b01",
+    "tekmora/praetor": "c4dd0c4a07d4453ce52a1ef54847b67777d1f5c4",
+    "tekmora/knowledge": "370409751e7cf888ac6ee1834618e387f76803b5",
+    "plurano/golusoris": "ad7f580171c06bf021ef7d9e47b4d48b18da1582"
+  },
+  "consumed_revisions": {
+    "plurano/tornus": "df214e113701297d995cd3d14ffd877bd0cf8d27",
+    "plurano/saeptum": "997a1b34f0a2912de8bf67231846b3af512ff041"
+  },
+  "receipts": [
+    {
+      "id": "Q001",
+      "repository": "plurano/amussis",
+      "commit": "9464d245ee03903d09620a5db2c72006d53562ce",
+      "path": "crates/amussis-decision/Cargo.toml",
+      "blob_sha": "f5a983e1749938ab2bbbd4f8bf52540439dd6a58",
+      "kind": "manifest",
+      "observation": "publish=true; default=[]; optional jsonl renderer; five normal dependencies; inherits workspace metadata",
+      "url": "https://github.com/plurano/amussis/blob/9464d245ee03903d09620a5db2c72006d53562ce/crates/amussis-decision/Cargo.toml"
+    },
+    {
+      "id": "Q002",
+      "repository": "plurano/amussis",
+      "commit": "9464d245ee03903d09620a5db2c72006d53562ce",
+      "path": "crates/amussis-decision/src/lib.rs",
+      "blob_sha": "88e441fdd31c3af9e268c0623a4bad6b10ee3ffd",
+      "kind": "source",
+      "observation": "Public DecisionEngine, Intent, RiskLevel, Clock and Ledger; 4096 ledger record cap, 256 pending cap, default TTL 300s, retained audit budget 8 MiB; durable sink not built per docs",
+      "url": "https://github.com/plurano/amussis/blob/9464d245ee03903d09620a5db2c72006d53562ce/crates/amussis-decision/src/lib.rs"
+    },
+    {
+      "id": "Q003",
+      "repository": "plurano/tornus",
+      "commit": "c616489a5169f7a88cf711d5328ba9b18e6cd757",
+      "path": "crates/tornus-geometry/src/lib.rs",
+      "blob_sha": "8b4ac4b816bd0e9111ad0300134b92435d69884b",
+      "kind": "source",
+      "observation": "Public typed geometry, StepPath, SolverAdmission; fixed micrometre bounds; no actual parser/kernel/solver",
+      "url": "https://github.com/plurano/tornus/blob/c616489a5169f7a88cf711d5328ba9b18e6cd757/crates/tornus-geometry/src/lib.rs"
+    },
+    {
+      "id": "Q004",
+      "repository": "plurano/saeptum",
+      "commit": "f774a550f21c3870447ed54052d6800f2c51cf54",
+      "path": "crates/saeptum-microvm/Cargo.toml",
+      "blob_sha": "00933a6760616783e9d6ff913d06ac4b8937b6c0",
+      "kind": "manifest",
+      "observation": "publish=false; path dependency on capsule; libc, serde_json, socket2, thiserror; dated unsafe exception; no jailer/network device",
+      "url": "https://github.com/plurano/saeptum/blob/f774a550f21c3870447ed54052d6800f2c51cf54/crates/saeptum-microvm/Cargo.toml"
+    },
+    {
+      "id": "Q005",
+      "repository": "plurano/cistula",
+      "commit": "eefc8fd726fce921f3d0af283e7ffad76e96def8",
+      "path": "src/cistula/files.py",
+      "blob_sha": "4ea86c8929bb948f1be248ff7c22f767f5a3e127",
+      "kind": "source",
+      "observation": "JSON unique keys and finite-number controls; staged writes; file/directory fsync; durability flag; explicit OS assumptions",
+      "url": "https://github.com/plurano/cistula/blob/eefc8fd726fce921f3d0af283e7ffad76e96def8/src/cistula/files.py"
+    },
+    {
+      "id": "Q006",
+      "repository": "plurano/cistula",
+      "commit": "eefc8fd726fce921f3d0af283e7ffad76e96def8",
+      "path": "src/cistula/process.py",
+      "blob_sha": "4e5d95ed0c78d6c0d625c17b0383727e670b3339",
+      "kind": "source",
+      "observation": "Bounded run, process group signalling, child environment; POSIX process semantics",
+      "url": "https://github.com/plurano/cistula/blob/eefc8fd726fce921f3d0af283e7ffad76e96def8/src/cistula/process.py"
+    },
+    {
+      "id": "Q007",
+      "repository": "tekmora/Aegis-OS",
+      "commit": "d7c34fba59bb4b2191d3e70813a50da3a670173a",
+      "path": "Cargo.toml",
+      "blob_sha": "979a0a0e0dbbfe3906e58a431e265788a625435b",
+      "kind": "manifest",
+      "observation": "Exact Amussis crate version and pinned Tornus/Saeptum dependencies; 2024 edition, rust-version 1.99.1",
+      "url": "https://github.com/tekmora/Aegis-OS/blob/d7c34fba59bb4b2191d3e70813a50da3a670173a/Cargo.toml"
+    },
+    {
+      "id": "Q008",
+      "repository": "plurano/saeptum",
+      "commit": "997a1b34f0a2912de8bf67231846b3af512ff041",
+      "path": "crates/saeptum-microvm/Cargo.toml",
+      "blob_sha": "424e079008f705599f49460418b6dacad46242a5",
+      "kind": "manifest",
+      "observation": "Aegis-consumed Git revision; publish=false; same named core dependencies; differs in blob from later inspected revision",
+      "url": "https://github.com/plurano/saeptum/blob/997a1b34f0a2912de8bf67231846b3af512ff041/crates/saeptum-microvm/Cargo.toml"
+    },
+    {
+      "id": "Q009",
+      "repository": "plurano/tornus",
+      "commit": "df214e113701297d995cd3d14ffd877bd0cf8d27",
+      "path": "crates/tornus-geometry/src/lib.rs",
+      "blob_sha": "8b4ac4b816bd0e9111ad0300134b92435d69884b",
+      "kind": "source",
+      "observation": "Aegis-consumed revision has identical inspected lib.rs blob; not full crate equivalence",
+      "url": "https://github.com/plurano/tornus/blob/df214e113701297d995cd3d14ffd877bd0cf8d27/crates/tornus-geometry/src/lib.rs"
+    },
+    {
+      "id": "Q010",
+      "repository": "plurano/amussis",
+      "commit": "9464d245ee03903d09620a5db2c72006d53562ce",
+      "path": "crates/amussis-decision/src/engine.rs",
+      "blob_sha": "9a158a38ce3b0ee84c7b7678663bad81bde66159",
+      "kind": "source",
+      "observation": "DecisionEngine generic over hasher, signer, sink and clock; new/continue_from, decide/adjudicate, halt/release, ledger verify/rotate; not native effect authority",
+      "url": "https://github.com/plurano/amussis/blob/9464d245ee03903d09620a5db2c72006d53562ce/crates/amussis-decision/src/engine.rs"
+    },
+    {
+      "id": "Q011",
+      "repository": "plurano/amussis",
+      "commit": "9464d245ee03903d09620a5db2c72006d53562ce",
+      "path": "crates/amussis-decision/src/ledger/mod.rs",
+      "blob_sha": "c2f4f9bcb8bcf21ee942a12825b8448a34171fb0",
+      "kind": "source",
+      "observation": "Typed ledger errors, sink deadline and sequence, domain separator, principals; no proof of persistence implementation or signing trust",
+      "url": "https://github.com/plurano/amussis/blob/9464d245ee03903d09620a5db2c72006d53562ce/crates/amussis-decision/src/ledger/mod.rs"
+    },
+    {
+      "id": "Q012",
+      "repository": "plurano/horistes",
+      "commit": "cf90b3a81fd3ee205b32df36b406417a8b31f433",
+      "path": ".github/workflows/licence.yml",
+      "blob_sha": "9d8f08070009b17af0bd7aa6bd9d9dddc6758f2a",
+      "kind": "source",
+      "observation": "Reusable workflow, Linux runner, bounded time, minimal permissions, checkout pinned and REUSE image digest pinned",
+      "url": "https://github.com/plurano/horistes/blob/cf90b3a81fd3ee205b32df36b406417a8b31f433/.github/workflows/licence.yml"
+    },
+    {
+      "id": "Q013",
+      "repository": "tekmora/epitrop",
+      "commit": "187c8570dc49d6a16a60b1f22207270b6ba75b01",
+      "path": "go.mod",
+      "blob_sha": "84b2f0675e2d622e48279c37f79e3b08e1ace95f",
+      "kind": "manifest",
+      "observation": "Declared golusoris v0.22.3 and core v0.12.3, Go 1.27.4; no resolved build here",
+      "url": "https://github.com/tekmora/epitrop/blob/187c8570dc49d6a16a60b1f22207270b6ba75b01/go.mod"
+    },
+    {
+      "id": "Q014",
+      "repository": "tekmora/praetor",
+      "commit": "c4dd0c4a07d4453ce52a1ef54847b67777d1f5c4",
+      "path": "go.mod",
+      "blob_sha": "3f04a2795af4607b05d2850f43b904c87aa033c7",
+      "kind": "manifest",
+      "observation": "Declared module retains cordanaLLM path; go 1.27/toolchain 1.27.4",
+      "url": "https://github.com/tekmora/praetor/blob/c4dd0c4a07d4453ce52a1ef54847b67777d1f5c4/go.mod"
+    },
+    {
+      "id": "Q015",
+      "repository": "tekmora/knowledge",
+      "commit": "370409751e7cf888ac6ee1834618e387f76803b5",
+      "path": "tools/knowledge-retrieval/go.mod",
+      "blob_sha": "d88756e7ffb033c716675cd3da44b00dba0588fc",
+      "kind": "manifest",
+      "observation": "Go 1.26 and old cordanaLLM module path; no explicit require in this four-line file; not proof full source is dependency-free",
+      "url": "https://github.com/tekmora/knowledge/blob/370409751e7cf888ac6ee1834618e387f76803b5/tools/knowledge-retrieval/go.mod"
+    },
+    {
+      "id": "Q016",
+      "repository": "plurano/golusoris",
+      "commit": "ad7f580171c06bf021ef7d9e47b4d48b18da1582",
+      "path": "core/go.mod",
+      "blob_sha": "1d5bef1b8935c92503689b17d481c98dc84d182b",
+      "kind": "manifest",
+      "observation": "Separate core Go module retains golusoris org path, Go 1.27.4",
+      "url": "https://github.com/plurano/golusoris/blob/ad7f580171c06bf021ef7d9e47b4d48b18da1582/core/go.mod"
+    },
+    {
+      "id": "Q017",
+      "repository": "plurano/amussis",
+      "commit": "9464d245ee03903d09620a5db2c72006d53562ce",
+      "path": "Cargo.toml",
+      "blob_sha": "71b308461787a160751180bbdbc4f60da1c3b3d9",
+      "kind": "manifest",
+      "observation": "Workspace 0.2.0, edition 2024, Rust 1.99.1, EUPL-1.2; bounded lint/profile settings",
+      "url": "https://github.com/plurano/amussis/blob/9464d245ee03903d09620a5db2c72006d53562ce/Cargo.toml"
+    },
+    {
+      "id": "Q018",
+      "repository": "plurano/tornus",
+      "commit": "c616489a5169f7a88cf711d5328ba9b18e6cd757",
+      "path": "crates/tornus-geometry/Cargo.toml",
+      "blob_sha": "408390688190ec6ba096370cc1cc6e6b45df456f",
+      "kind": "manifest",
+      "observation": "publish=false, serde and thiserror normal, serde_json dev; no kernel dependency",
+      "url": "https://github.com/plurano/tornus/blob/c616489a5169f7a88cf711d5328ba9b18e6cd757/crates/tornus-geometry/Cargo.toml"
+    },
+    {
+      "id": "Q019",
+      "repository": "plurano/saeptum",
+      "commit": "f774a550f21c3870447ed54052d6800f2c51cf54",
+      "path": "crates/saeptum-capsule/Cargo.toml",
+      "blob_sha": "e4076bbd21004911c25c5f9c81ecf72633280b6f",
+      "kind": "manifest",
+      "observation": "publish=false; serde/thiserror normal, serde_json dev",
+      "url": "https://github.com/plurano/saeptum/blob/f774a550f21c3870447ed54052d6800f2c51cf54/crates/saeptum-capsule/Cargo.toml"
+    },
+    {
+      "id": "Q020",
+      "repository": "plurano/cistula",
+      "commit": "eefc8fd726fce921f3d0af283e7ffad76e96def8",
+      "path": "pyproject.toml",
+      "blob_sha": "9aecf6d506d3f7c8fd9878b33bd2ae08270f0991",
+      "kind": "manifest",
+      "observation": "0.1.0, Python >=3.11, EUPL-1.2, no declared runtime deps, Linux classifier",
+      "url": "https://github.com/plurano/cistula/blob/eefc8fd726fce921f3d0af283e7ffad76e96def8/pyproject.toml"
+    },
+    {
+      "id": "Q021",
+      "repository": "tekmora/Aegis-OS",
+      "commit": "d7c34fba59bb4b2191d3e70813a50da3a670173a",
+      "path": "crates/aegis-justitia/src/lib.rs",
+      "blob_sha": "e98b0a9dc2128a4e3b2523a5b9b8c4b66d329396",
+      "kind": "source",
+      "observation": "Consumer describes reuse of Amussis risk, maker-checker, timeout and ledger logic; Aegis-specific contract remains",
+      "url": "https://github.com/tekmora/Aegis-OS/blob/d7c34fba59bb4b2191d3e70813a50da3a670173a/crates/aegis-justitia/src/lib.rs"
+    },
+    {
+      "id": "Q022",
+      "repository": "tekmora/Aegis-OS",
+      "commit": "d7c34fba59bb4b2191d3e70813a50da3a670173a",
+      "path": "crates/aegis-hephaestus/src/lib.rs",
+      "blob_sha": "3ba601790b041f306d21163cfb7f4715ca9b5241",
+      "kind": "source",
+      "observation": "Preserves consumer verification request and viewport types; explicitly no actual solver or geometry verdict",
+      "url": "https://github.com/tekmora/Aegis-OS/blob/d7c34fba59bb4b2191d3e70813a50da3a670173a/crates/aegis-hephaestus/src/lib.rs"
+    },
+    {
+      "id": "Q023",
+      "repository": "tekmora/Aegis-OS",
+      "commit": "d7c34fba59bb4b2191d3e70813a50da3a670173a",
+      "path": "crates/aegis-vesta/Cargo.toml",
+      "blob_sha": "6d025c710a75eab60ed15ca6eca5a3c2435714ca",
+      "kind": "manifest",
+      "observation": "Consumer declares saeptum-capsule.workspace",
+      "url": "https://github.com/tekmora/Aegis-OS/blob/d7c34fba59bb4b2191d3e70813a50da3a670173a/crates/aegis-vesta/Cargo.toml"
+    },
+    {
+      "id": "Q024",
+      "repository": "tekmora/Aegis-OS",
+      "commit": "d7c34fba59bb4b2191d3e70813a50da3a670173a",
+      "path": "crates/aegis-vesta-sandbox/Cargo.toml",
+      "blob_sha": "b6b88c20d2c52765329311f50c6f610b9610b584",
+      "kind": "manifest",
+      "observation": "Consumer declares saeptum-microvm.workspace and two binary targets",
+      "url": "https://github.com/tekmora/Aegis-OS/blob/d7c34fba59bb4b2191d3e70813a50da3a670173a/crates/aegis-vesta-sandbox/Cargo.toml"
+    },
+    {
+      "id": "Q025",
+      "repository": "tekmora/Aegis-OS",
+      "commit": "d7c34fba59bb4b2191d3e70813a50da3a670173a",
+      "path": "Cargo.lock",
+      "blob_sha": "7966d8e9e653014d317bde4b2bd5afdb88c4a670",
+      "kind": "lockfile",
+      "observation": "Amussis registry v0.2.0 plus checksum; Git source revisions for both Saeptum crates and Tornus; local consumer edges; thiserror 2.0.21, sha2 0.11.1 in selected closure",
+      "url": "https://github.com/tekmora/Aegis-OS/blob/d7c34fba59bb4b2191d3e70813a50da3a670173a/Cargo.lock"
+    },
+    {
+      "id": "Q026",
+      "repository": "plurano/amussis",
+      "commit": "9464d245ee03903d09620a5db2c72006d53562ce",
+      "path": "Cargo.lock",
+      "blob_sha": "7c6a72bb56a310cdd017cece75dec03e5b830e22",
+      "kind": "lockfile",
+      "observation": "Local crate v0.2.0 and WASM companion; dev dependency cargo_metadata appears in own workspace lock; not same as downstream runtime closure",
+      "url": "https://github.com/plurano/amussis/blob/9464d245ee03903d09620a5db2c72006d53562ce/Cargo.lock"
+    },
+    {
+      "id": "Q027",
+      "repository": "tekmora/epitrop",
+      "commit": "187c8570dc49d6a16a60b1f22207270b6ba75b01",
+      "path": "internal/logsetup/logsetup.go",
+      "blob_sha": "3960acd044e3bd45fe2ab9dc4a3f1725fac5a1e4",
+      "kind": "source",
+      "observation": "Imports golusoris/core/crypto/receipt signer; bounded signing key open; shared folds of graph/effects/supervisor/units; actual existing reuse",
+      "url": "https://github.com/tekmora/epitrop/blob/187c8570dc49d6a16a60b1f22207270b6ba75b01/internal/logsetup/logsetup.go"
+    },
+    {
+      "id": "Q028",
+      "repository": "tekmora/epitrop",
+      "commit": "187c8570dc49d6a16a60b1f22207270b6ba75b01",
+      "path": "internal/score/score.go",
+      "blob_sha": "64ef4ba0bbaa1a14e74bc5e84ea8923fdf49b357",
+      "kind": "source",
+      "observation": "Frontier version and event log position, selected eligible row, ranking evidence in assignment payload; internal Go package not direct library API",
+      "url": "https://github.com/tekmora/epitrop/blob/187c8570dc49d6a16a60b1f22207270b6ba75b01/internal/score/score.go"
+    },
+    {
+      "id": "Q029",
+      "repository": "plurano/horistes",
+      "commit": "cf90b3a81fd3ee205b32df36b406417a8b31f433",
+      "path": "tools/interface.py",
+      "blob_sha": "d377463f93b623a737f4de51ba660701c98e22d6",
+      "kind": "source",
+      "observation": "Workflow/action interface lock of inputs, credential names, outputs, job names and write scopes, versioned declared compatibility breaks",
+      "url": "https://github.com/plurano/horistes/blob/cf90b3a81fd3ee205b32df36b406417a8b31f433/tools/interface.py"
+    },
+    {
+      "id": "Q030",
+      "repository": "tekmora/praetor",
+      "commit": "c4dd0c4a07d4453ce52a1ef54847b67777d1f5c4",
+      "path": "CLAUDE.md",
+      "blob_sha": "13553091b0ffa8db6c633d9e3d89a06a0bf20716",
+      "kind": "source",
+      "observation": "Generated from AGENTS.md by compile-context; no parallel controller instruction tree",
+      "url": "https://github.com/tekmora/praetor/blob/c4dd0c4a07d4453ce52a1ef54847b67777d1f5c4/CLAUDE.md"
+    }
+  ],
+  "read_failures": [
+    {
+      "repository": "plurano/amussis",
+      "commit": "9464d245ee03903d09620a5db2c72006d53562ce",
+      "path": "crates/amussis-decision/src/ledger.rs",
+      "result": "404; corrected via ledger/mod.rs Q011"
+    }
+  ],
+  "observed_edges": [
+    {
+      "consumer": "aegis-justitia",
+      "dependency": "amussis-decision",
+      "identity": "registry:0.2.0",
+      "checksum": "0db6cb1c8d265c1b28be0b8fb2d8539623c73afc70caf86c020f2c266646f46e",
+      "evidence": [
+        "Q007",
+        "Q021",
+        "Q025"
+      ]
+    },
+    {
+      "consumer": "aegis-hephaestus",
+      "dependency": "tornus-geometry",
+      "identity": "git:df214e113701297d995cd3d14ffd877bd0cf8d27",
+      "evidence": [
+        "Q007",
+        "Q009",
+        "Q022",
+        "Q025"
+      ]
+    },
+    {
+      "consumer": "aegis-vesta",
+      "dependency": "saeptum-capsule",
+      "identity": "git:997a1b34f0a2912de8bf67231846b3af512ff041",
+      "evidence": [
+        "Q007",
+        "Q023",
+        "Q025"
+      ]
+    },
+    {
+      "consumer": "aegis-vesta-sandbox",
+      "dependency": "saeptum-microvm",
+      "identity": "git:997a1b34f0a2912de8bf67231846b3af512ff041",
+      "evidence": [
+        "Q007",
+        "Q008",
+        "Q024",
+        "Q025"
+      ]
+    },
+    {
+      "consumer": "saeptum-microvm",
+      "dependency": "saeptum-capsule",
+      "identity": "same git revision via path; consumer lock",
+      "evidence": [
+        "Q008",
+        "Q025"
+      ]
+    },
+    {
+      "consumer": "epitrop",
+      "dependency": "github.com/golusoris/golusoris",
+      "identity": "declared:v0.22.3",
+      "evidence": [
+        "Q013"
+      ]
+    },
+    {
+      "consumer": "epitrop",
+      "dependency": "github.com/golusoris/golusoris/core",
+      "identity": "declared:v0.12.3",
+      "evidence": [
+        "Q013",
+        "Q027"
+      ]
+    },
+    {
+      "consumer": "epitrop/internal/logsetup",
+      "dependency": "golusoris/core/crypto/receipt",
+      "identity": "observed source import; version declared by go.mod, not resolved here",
+      "evidence": [
+        "Q013",
+        "Q027"
+      ]
+    },
+    {
+      "consumer": "amussis-decision-wasm",
+      "dependency": "amussis-decision",
+      "identity": "local:0.2.0",
+      "evidence": [
+        "Q026"
+      ]
+    }
+  ],
+  "qualification": [
+    {
+      "id": "L01",
+      "repository": "plurano/amussis",
+      "component": "amussis-decision",
+      "fae_owner": "M09/M10",
+      "disposition": "runtime_candidate",
+      "evidence": [
+        "Q001",
+        "Q002",
+        "Q010",
+        "Q011",
+        "Q017",
+        "Q025"
+      ],
+      "known_boundary": "EUPL-1.2 declared; Rust 1.99.1; default no feature",
+      "proposal": "Adapter for bounded policy decisions; maintain FAE physical authority and durable effect receipts",
+      "qualification_gate": "Native before-write validation, clocks/identity mapping, sink failure and restart, license and latency; separate consumer test",
+      "admitted": false
+    },
+    {
+      "id": "L02",
+      "repository": "plurano/amussis",
+      "component": "amussis-decision-wasm",
+      "fae_owner": "M10/M13",
+      "disposition": "optional_boundary",
+      "evidence": [
+        "Q026"
+      ],
+      "known_boundary": "WASM companion, package/source/ABI not fully inspected",
+      "proposal": "Evaluate only if cross-language policy parity warrants it",
+      "qualification_gate": "Measure host calls, trust, code/size and failure behavior; do not link WASM in Lua path by default",
+      "admitted": false
+    },
+    {
+      "id": "L03",
+      "repository": "plurano/tornus",
+      "component": "tornus-geometry",
+      "fae_owner": "M03/M04/M09",
+      "disposition": "partial_primitive",
+      "evidence": [
+        "Q003",
+        "Q009",
+        "Q018",
+        "Q022",
+        "Q025"
+      ],
+      "known_boundary": "publish=false; git revision; serde/thiserror",
+      "proposal": "Use for matching admission boundaries only; FAE geometry semantics and collision checks stay separate",
+      "qualification_gate": "Unit conversion and tolerance, held-out collision/geometry, release pin and licensing; no full CAD claim",
+      "admitted": false
+    },
+    {
+      "id": "L04",
+      "repository": "plurano/saeptum",
+      "component": "saeptum-capsule",
+      "fae_owner": "M13/M18",
+      "disposition": "lab_optional",
+      "evidence": [
+        "Q019",
+        "Q023",
+        "Q025"
+      ],
+      "known_boundary": "publish=false; admission model; EUPL declared in inherited audit",
+      "proposal": "May reuse capsule policy if isolated experiments need it",
+      "qualification_gate": "Do not equate admission with isolation; target build and API proof",
+      "admitted": false
+    },
+    {
+      "id": "L05",
+      "repository": "plurano/saeptum",
+      "component": "saeptum-microvm",
+      "fae_owner": "M18",
+      "disposition": "lab_optional",
+      "evidence": [
+        "Q004",
+        "Q008",
+        "Q024",
+        "Q025"
+      ],
+      "known_boundary": "publish=false; Firecracker/KVM and POSIX/Linux; unsafe exception",
+      "proposal": "Experiment isolation only; not game startup dependency",
+      "qualification_gate": "Measure host support, trust, teardown, isolation and resource costs; no claim of jailer or security qualification",
+      "admitted": false
+    },
+    {
+      "id": "L06",
+      "repository": "plurano/cistula",
+      "component": "cistula",
+      "fae_owner": "M18",
+      "disposition": "tooling_candidate",
+      "evidence": [
+        "Q005",
+        "Q006",
+        "Q020"
+      ],
+      "known_boundary": "Python >=3.11, Linux classifier, no declared runtime dependency",
+      "proposal": "Use strict JSON, atomic writes, bounded process helper rather than duplicate",
+      "qualification_gate": "Pin artifact hash, JSON resource limits, crash/disk-full/Windows semantics, explicit durability; not a save transaction",
+      "admitted": false
+    },
+    {
+      "id": "L07",
+      "repository": "plurano/horistes",
+      "component": "reusable workflows",
+      "fae_owner": "M18",
+      "disposition": "governance_candidate",
+      "evidence": [
+        "Q012",
+        "Q029"
+      ],
+      "known_boundary": "Linux workflow; external image and action pins; EUPL declared",
+      "proposal": "Use thin workflow callers and existing interface lock",
+      "qualification_gate": "Verify called workflow/runner inputs, required status names, scopes, upstream changes and actual gate run",
+      "admitted": false
+    },
+    {
+      "id": "L08",
+      "repository": "plurano/golusoris",
+      "component": "core + selected modules",
+      "fae_owner": "M17/M18",
+      "disposition": "optional_service",
+      "evidence": [
+        "Q013",
+        "Q016",
+        "Q027"
+      ],
+      "known_boundary": "Go 1.27.4; old module path; direct import precedent",
+      "proposal": "Reuse receipt primitives and selected infrastructure for optional services",
+      "qualification_gate": "Go module path resolution, dependency graph, receipt interoperability and profile; no entire backend or control-plane import",
+      "admitted": false
+    },
+    {
+      "id": "L09",
+      "repository": "tekmora/epitrop",
+      "component": "task graph / effect log / score",
+      "fae_owner": "M18",
+      "disposition": "external_controller",
+      "evidence": [
+        "Q013",
+        "Q027",
+        "Q028"
+      ],
+      "known_boundary": "Internal Go packages; service boundary; Go 1.27.4",
+      "proposal": "Use existing controller interfaces for development work; no FAE runtime scheduler replacement",
+      "qualification_gate": "Verify supported CLI/MCP API and write permission; no controller jobs submitted",
+      "admitted": false
+    },
+    {
+      "id": "L10",
+      "repository": "tekmora/praetor",
+      "component": "governance & context",
+      "fae_owner": "M18",
+      "disposition": "external_controller",
+      "evidence": [
+        "Q014",
+        "Q030"
+      ],
+      "known_boundary": "old module path; generated CLAUDE.md",
+      "proposal": "Use canonical AGENTS.md, compiled clients and actual gate receipts",
+      "qualification_gate": "Read current controller policies; no generated-context fork; no repo change",
+      "admitted": false
+    },
+    {
+      "id": "L11",
+      "repository": "tekmora/knowledge",
+      "component": "knowledge-retrieval",
+      "fae_owner": "M13/M18",
+      "disposition": "external_evidence",
+      "evidence": [
+        "Q015"
+      ],
+      "known_boundary": "Go 1.26, older module path; no require in inspected module file",
+      "proposal": "Consume knowledge artifacts/API if supported; independent FAE ground truth",
+      "qualification_gate": "Inspect public interface and provenance; no claim of live evidence or package closure",
+      "admitted": false
+    },
+    {
+      "id": "L12",
+      "repository": "plurano/sveltesentio",
+      "component": "selected UI packages",
+      "fae_owner": "M17",
+      "disposition": "optional_service",
+      "evidence": [
+        "X014"
+      ],
+      "known_boundary": "prior README evidence only",
+      "proposal": "External Studio; no UI framework in Lua or direct control authority",
+      "qualification_gate": "Pin package/lock, test accessibility, offline, dependency and browser costs",
+      "admitted": false
+    },
+    {
+      "id": "L13",
+      "repository": "plurano/peritia",
+      "component": "curated expert skills",
+      "fae_owner": "M18",
+      "disposition": "tooling_candidate",
+      "evidence": [
+        "X011"
+      ],
+      "known_boundary": "prior install-set evidence",
+      "proposal": "Select bounded skills per task instead of duplicating agents or installing all",
+      "qualification_gate": "Pin version/ORIGIN/license, audit instructions and client limit",
+      "admitted": false
+    },
+    {
+      "id": "L14",
+      "repository": "lusoris/rhizomorph",
+      "component": "building-control concepts",
+      "fae_owner": "M12/M15",
+      "disposition": "research_coordination",
+      "evidence": [
+        "X022",
+        "X023"
+      ],
+      "known_boundary": "prior design-stage evidence",
+      "proposal": "Coordinate facility/utility schemas; no runtime dependency",
+      "qualification_gate": "Confirm real implementation and capability boundaries later",
+      "admitted": false
+    },
+    {
+      "id": "L15",
+      "repository": "tekmora/20-watts-was-enough",
+      "component": "bio-inspired evidence/experiments",
+      "fae_owner": "M11/M13/M18",
+      "disposition": "research_coordination",
+      "evidence": [
+        "X020",
+        "X021",
+        "X023"
+      ],
+      "known_boundary": "prior research evidence; not integrated AI",
+      "proposal": "Reuse evidence, compare agricultural experiments against conventional nulls",
+      "qualification_gate": "Keep independent fixtures, no automatic merge of objectives or datasets",
+      "admitted": false
+    },
+    {
+      "id": "L16",
+      "repository": "vidiko/torcul",
+      "component": "durable media job schema",
+      "fae_owner": "M17/M18",
+      "disposition": "reference_only",
+      "evidence": [
+        "X027",
+        "X028"
+      ],
+      "known_boundary": "media-specific types and dependencies",
+      "proposal": "Reference transactional pattern, not import media job types into farm scheduler",
+      "qualification_gate": "Only upstream-generalize if independent consumers establish a real common contract",
+      "admitted": false
+    },
+    {
+      "id": "L17",
+      "repository": "vidiko/vmafx + vidiko/pelorus",
+      "component": "media quality / GPU",
+      "fae_owner": "M17",
+      "disposition": "optional_service",
+      "evidence": [
+        "X029",
+        "X030"
+      ],
+      "known_boundary": "prior docs; native/GPU build boundary",
+      "proposal": "Optional recording quality and media postprocessing only",
+      "qualification_gate": "Platform, actual release, codecs, GPU, license, latency and output parity",
+      "admitted": false
+    }
+  ],
+  "platform_observation": {
+    "local_python": "3.13.5",
+    "local_go": "go1.23.2 linux/amd64",
+    "rustc_cargo": "not on PATH",
+    "upstream_builds": 0,
+    "note": "No toolchain upgrade, dependency resolution, source checkout or build performed. The current environment cannot qualify the pinned Rust/Go consumers."
+  },
+  "license_scope": "SPDX declared metadata only. No full file-level licensing, dependency closure, combined work assessment or FAE distribution license chosen.",
+  "counts": {
+    "pinned_reads": 30,
+    "selected_repositories": 10,
+    "distinct_commit_revisions": 12,
+    "observed_edges": 9,
+    "qualification_rows": 17,
+    "admitted_dependencies": 0
+  }
+}

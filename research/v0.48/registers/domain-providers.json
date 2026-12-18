@@ -1,0 +1,278 @@
+{
+  "schema_version": "0.1",
+  "status": "research candidates, no verified FS25 runtime support",
+  "providers": [
+    {
+      "id": "phenology",
+      "canonical_owner": "M12",
+      "sources": [
+        "S176",
+        "S193"
+      ],
+      "game_baseline": "native stages/calendar",
+      "candidate": "phenology provider",
+      "evidence_status": "unverified_in_game"
+    },
+    {
+      "id": "water",
+      "canonical_owner": "M12",
+      "sources": [
+        "S57",
+        "S173",
+        "S174",
+        "S175",
+        "S176"
+      ],
+      "game_baseline": "observed weather/moisture",
+      "candidate": "root-zone/ET model",
+      "evidence_status": "unverified_in_game"
+    },
+    {
+      "id": "biomass_yield",
+      "canonical_owner": "M12",
+      "sources": [
+        "S173",
+        "S176",
+        "S177"
+      ],
+      "game_baseline": "observed harvested quantity",
+      "candidate": "calibrated forecast",
+      "evidence_status": "unverified_in_game"
+    },
+    {
+      "id": "rotation",
+      "canonical_owner": "M12",
+      "sources": [
+        "S58",
+        "S83",
+        "S182",
+        "S183",
+        "S188"
+      ],
+      "game_baseline": "effective native/mod rules",
+      "candidate": "transition model",
+      "evidence_status": "unverified_in_game"
+    },
+    {
+      "id": "nutrients",
+      "canonical_owner": "M12",
+      "sources": [
+        "S08",
+        "S58",
+        "S184",
+        "S204"
+      ],
+      "game_baseline": "PF/native/mod observation",
+      "candidate": "element pool budget",
+      "evidence_status": "unverified_in_game"
+    },
+    {
+      "id": "soil_carbon",
+      "canonical_owner": "M12",
+      "sources": [
+        "S179",
+        "S180"
+      ],
+      "game_baseline": "no presumed game effect",
+      "candidate": "RothC shadow",
+      "evidence_status": "unverified_in_game"
+    },
+    {
+      "id": "grass_forage",
+      "canonical_owner": "M12",
+      "sources": [
+        "S176",
+        "S189"
+      ],
+      "game_baseline": "native cut/tedd/bale rules",
+      "candidate": "growth and moisture forecast",
+      "evidence_status": "unverified_in_game"
+    },
+    {
+      "id": "perennials",
+      "canonical_owner": "M12",
+      "sources": [
+        "S85",
+        "S176"
+      ],
+      "game_baseline": "installed crop/row rules",
+      "candidate": "species-specific research needed",
+      "evidence_status": "unverified_in_game"
+    },
+    {
+      "id": "pest_disease",
+      "canonical_owner": "M12",
+      "sources": [
+        "S58",
+        "S186"
+      ],
+      "game_baseline": "actual observed damage",
+      "candidate": "risk forecast",
+      "evidence_status": "unverified_in_game"
+    },
+    {
+      "id": "livestock",
+      "canonical_owner": "M08",
+      "sources": [
+        "S82",
+        "S190",
+        "S191",
+        "S192",
+        "S194",
+        "S205"
+      ],
+      "game_baseline": "actual cohorts/recipes",
+      "candidate": "cohort/needs model",
+      "evidence_status": "unverified_in_game"
+    },
+    {
+      "id": "aquaculture",
+      "canonical_owner": "M08",
+      "sources": [
+        "S130",
+        "S195",
+        "S196"
+      ],
+      "game_baseline": "observed batch/feed rules",
+      "candidate": "growth/bioenergetics",
+      "evidence_status": "unverified_in_game"
+    },
+    {
+      "id": "forestry",
+      "canonical_owner": "M08",
+      "sources": [
+        "S197",
+        "S198"
+      ],
+      "game_baseline": "observed trees and products",
+      "candidate": "stand/tree forecast",
+      "evidence_status": "unverified_in_game"
+    },
+    {
+      "id": "storage_quality",
+      "canonical_owner": "M06",
+      "sources": [
+        "S189",
+        "S200"
+      ],
+      "game_baseline": "actual stock/quality",
+      "candidate": "moisture/dry mass/decay forecast supplied to M08",
+      "evidence_status": "unverified_in_game"
+    },
+    {
+      "id": "processing_energy",
+      "canonical_owner": "M08",
+      "sources": [
+        "S109",
+        "S199",
+        "S203"
+      ],
+      "game_baseline": "actual recipes/throughput",
+      "candidate": "capacity/energy/waste model",
+      "evidence_status": "unverified_in_game"
+    },
+    {
+      "id": "economics",
+      "canonical_owner": "M08",
+      "sources": [
+        "S73",
+        "S80",
+        "S81",
+        "S201",
+        "S202",
+        "S206"
+      ],
+      "game_baseline": "observed prices/cash",
+      "candidate": "scenario and cost forecast",
+      "evidence_status": "unverified_in_game"
+    }
+  ],
+  "effect_conflicts": [
+    {
+      "effect": "crop_yield_rotation",
+      "sources": [
+        "S58",
+        "S188"
+      ],
+      "resolution": "rotation effects must not stack silently",
+      "state": "candidate_conflict_or_documented_claim_not_tested"
+    },
+    {
+      "effect": "nutrient_residue_and_application",
+      "sources": [
+        "S08",
+        "S58",
+        "S204"
+      ],
+      "resolution": "separate residue, applied element, product volume and fertilizer stage",
+      "state": "candidate_conflict_or_documented_claim_not_tested"
+    },
+    {
+      "effect": "weather_moisture_crop_quality",
+      "sources": [
+        "S09",
+        "S189"
+      ],
+      "resolution": "explicit listed conflicts NonStopCrop and RealisticWeather; probe others",
+      "state": "candidate_conflict_or_documented_claim_not_tested"
+    },
+    {
+      "effect": "livestock_intake_output",
+      "sources": [
+        "S190",
+        "S191",
+        "S205"
+      ],
+      "resolution": "effective config and actual rates, not presence",
+      "state": "candidate_conflict_or_documented_claim_not_tested"
+    },
+    {
+      "effect": "husbandry_capacity",
+      "sources": [
+        "S190",
+        "S192"
+      ],
+      "resolution": "one active capacity modifier per storage effect",
+      "state": "candidate_conflict_or_documented_claim_not_tested"
+    },
+    {
+      "effect": "animal_lifecycle",
+      "sources": [
+        "S190",
+        "S191",
+        "S205"
+      ],
+      "resolution": "observe lifecycle and migration; no duplicated changes",
+      "state": "candidate_conflict_or_documented_claim_not_tested"
+    },
+    {
+      "effect": "stock_distribution",
+      "sources": [
+        "S88",
+        "S89",
+        "S91",
+        "S109"
+      ],
+      "resolution": "external virtual transfers observed; FAE physical only",
+      "state": "candidate_conflict_or_documented_claim_not_tested"
+    },
+    {
+      "effect": "production_rates_and_cost",
+      "sources": [
+        "S109",
+        "S203"
+      ],
+      "resolution": "shared throughput and active costs; recipe group owner",
+      "state": "candidate_conflict_or_documented_claim_not_tested"
+    },
+    {
+      "effect": "storage_decay_drying",
+      "sources": [
+        "S189",
+        "S200"
+      ],
+      "resolution": "observe game/mod, shadow model no extra decrement",
+      "state": "candidate_conflict_or_documented_claim_not_tested"
+    }
+  ]
+}

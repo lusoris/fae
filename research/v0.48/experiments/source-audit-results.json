@@ -1,0 +1,15 @@
+{
+  "self_test": {
+    "status": "pass",
+    "synthetic_comparison_cases": 6,
+    "fork_count_invariants": 3,
+    "token_arithmetic_receipts": 2,
+    "pinned_repositories": 11,
+    "selected_file_receipts": 33,
+    "verified_receipt_totals": {
+      "lua_files": 621,
+      "lua_bytes": 7151330
+    },
+    "limitation": "Tests check arithmetic, fixture and receipt format only. No local upstream checkouts or AST scan used."
+  }
+}

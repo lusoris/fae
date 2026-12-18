@@ -31,9 +31,45 @@ git:
   and `receipt.json`, which records 377 entries, the sha256 above and the
   status "imported, not reconciled or executed".
 
-This record carries the hashes and the reconciliation. The v0.48 research
-text itself is added in a separate change under `research/v0.48/`, outside
-`handoff/`.
+This record carries the hashes and the reconciliation. The research text
+itself is published under `research/v0.48/`, outside `handoff/`; see
+[Published text](#published-text).
+
+## Published text
+
+[research/v0.48/](../../research/v0.48/README.md) holds 317 of the 377
+members byte for byte: all 163 Markdown and 154 JSON files, at their archive
+paths without the `FAE-research-v0.48/` folder.
+
+The 60 Python files (experiment oracles under `experiments/`, helpers under
+`tooling/`) are not published yet. The pre-push docstring check counts every
+Python function in a change and cannot yet excuse a single file, and adding
+docstrings would break the receipt. They follow in a later change once that
+check honours per-file exceptions declared in `.standards.yaml`. Until then,
+`research/v0.48/manifest.json` lists 60 hashes for files that are not in
+this repository.
+
+Check the published tree, then scan it:
+
+```sh
+python3 -I tools/research_import/check_tree.py --members docs/research/v048-members.tsv \
+    --tree research/v0.48 --prefix FAE-research-v0.48/ --pending .py
+python3 -I tools/research_import/content_scan.py --tree research/v0.48
+```
+
+- `check_tree.py` reported 317 matched, 60 pending, and 0 missing,
+  differing, extra or symlinked files.
+- `content_scan.py` found no SteamID, email address, home path, savegame
+  licence field, token, private IPv4 address or Lua code in the 317 files.
+  A second run with private terms (`--extra`, a file git ignores) found
+  none either.
+- [REUSE.toml](../../REUSE.toml) annotates `research/**` as EUPL-1.2. The
+  archive's README says the FAE licence is not decided; that line predates
+  the EUPL-1.2 choice for this repository.
+- Line 293 of `research/v0.48/manifest.json` is the sha256 of
+  `research/18-runtime-api-evidence.md`. gitleaks reads it as a generic API
+  key. [.standards.yaml](../../.standards.yaml) excuses that file and rule
+  (HISS-12, expires 2027-03-30) instead of editing the record.
 
 ## Reproduce
 

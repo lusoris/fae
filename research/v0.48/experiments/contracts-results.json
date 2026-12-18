@@ -1,0 +1,11 @@
+{
+  "scope": "synthetic bounded single-channel reference; no game, concurrency, persistence, or real machine proof",
+  "transfer_assertion_groups": 10,
+  "authority": {
+    "traces": 117649,
+    "transitions": 705894,
+    "accepted_model_commands": 65429,
+    "additional_direct_checks": 4
+  },
+  "status": "pass"
+}

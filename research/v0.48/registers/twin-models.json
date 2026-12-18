@@ -1,0 +1,143 @@
+{
+  "version": "0.27",
+  "scope": "Provisional refinements, no new canonical owners/dependencies",
+  "families": [
+    {
+      "id": "TWIN-M01",
+      "family": "property_snapshot",
+      "owner": "M01/M02",
+      "sources": [
+        "S31",
+        "S235"
+      ],
+      "gate": "TWIN-G01–02",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "TWIN-M02",
+      "family": "geospatial_and_vertical_reference",
+      "owner": "M03",
+      "sources": [
+        "S895",
+        "S896",
+        "S897",
+        "S898"
+      ],
+      "gate": "TWIN-G03–04",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "TWIN-M03",
+      "family": "asset_correspondence_and_map_export",
+      "owner": "M03/M14/M16",
+      "sources": [
+        "S464",
+        "S465",
+        "S895"
+      ],
+      "gate": "TWIN-G05–06",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "TWIN-M04",
+      "family": "observation_quality_and_support",
+      "owner": "M01/M02/M11",
+      "sources": [
+        "S185",
+        "S899",
+        "S900"
+      ],
+      "gate": "TWIN-G07",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "TWIN-M05",
+      "family": "calibration_and_identifiability",
+      "owner": "M11/M12",
+      "sources": [
+        "S610",
+        "S900",
+        "S903"
+      ],
+      "gate": "TWIN-G08–10",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "TWIN-M06",
+      "family": "probabilistic_forecast_evaluation",
+      "owner": "M11/M18",
+      "sources": [
+        "S901",
+        "S902",
+        "S903"
+      ],
+      "gate": "TWIN-G10–12",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "TWIN-M07",
+      "family": "intended_use_and_model_evidence",
+      "owner": "M09/M11/M18",
+      "sources": [
+        "S846",
+        "S847"
+      ],
+      "gate": "TWIN-G13",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "TWIN-M08",
+      "family": "immutable_scenario_branch",
+      "owner": "M08/M15",
+      "sources": [
+        "S846",
+        "S847"
+      ],
+      "gate": "TWIN-G14",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "TWIN-M09",
+      "family": "paired_counterfactual_simulation",
+      "owner": "M08/M15/M18",
+      "sources": [
+        "S904"
+      ],
+      "gate": "TWIN-G15–17",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "TWIN-M10",
+      "family": "coupled_domain_resource_accounting",
+      "owner": "M06/M08/M15",
+      "sources": [
+        "S31",
+        "S57"
+      ],
+      "gate": "TWIN-G16–17",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "TWIN-M11",
+      "family": "proposal_reconciliation",
+      "owner": "M08/M09/M10",
+      "sources": [
+        "S846",
+        "S847"
+      ],
+      "gate": "TWIN-G18–20",
+      "status": "candidate_not_runtime_validated"
+    },
+    {
+      "id": "TWIN-M12",
+      "family": "authorized_review_export",
+      "owner": "M09/M16",
+      "sources": [
+        "S846",
+        "S847"
+      ],
+      "gate": "TWIN-G20–23",
+      "status": "candidate_not_runtime_validated"
+    }
+  ]
+}

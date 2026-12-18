@@ -1,0 +1,34 @@
+{
+  "load_spectrum": {
+    "disagreements": 0,
+    "fixtures": 400,
+    "matched_peak": 400,
+    "matched_total": 400,
+    "mean_only_understates": 800,
+    "redistributed_changes_exposure": 400,
+    "sample_count": 5534
+  },
+  "network": {
+    "both_feasible_extra_cost_cases": 62,
+    "disagreements": 0,
+    "fixtures": 160,
+    "group_robust_feasible": 131,
+    "reachability_comparisons": 491520,
+    "robust_cost_both": 3584,
+    "single_edge_cost_both": 3006,
+    "single_edge_feasible": 160,
+    "single_edge_only_feasible": 29,
+    "single_edge_optimum_fails_group": 92,
+    "subset_comparisons": 40960
+  },
+  "scalar_tolerance": {
+    "corner_comparisons": 9600,
+    "disagreements": 0,
+    "fixtures": 600,
+    "nominal_accepts": 456,
+    "nominal_false_clearances": 453,
+    "robust_accepts": 3
+  },
+  "scope": "Synthetic exact references; no actual farm, manufacturing, fatigue or network capacity measurements",
+  "seed": 4101
+}

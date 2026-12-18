@@ -1,0 +1,252 @@
+{
+  "version": "0.33",
+  "review_date": "2026-11-29",
+  "scope": "Targeted public catalogue, legal excerpts and regulator pages; not comprehensive normative review. No full paid texts, legal opinions or hardware tests.",
+  "sources": [
+    {
+      "id": "S964",
+      "title": "European Commission — machinery harmonised standards",
+      "url": "https://single-market-economy.ec.europa.eu/single-market/goods/european-standards/harmonised-standards/machinery-md_en",
+      "evidence": "Official explanatory index; current Directive and forthcoming Regulation lists must be distinguished; summary does not itself create legal effects.",
+      "region": "EU",
+      "kind": "official_index"
+    },
+    {
+      "id": "S965",
+      "title": "EU Machinery Regulation corrigendum",
+      "url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=celex%3A32023R1230R%2801%29",
+      "evidence": "Corrects original published dates, including general application on 2027-01-20; read with S27 consolidated version and authentic acts.",
+      "region": "EU",
+      "kind": "legal_text"
+    },
+    {
+      "id": "S966",
+      "title": "ISO 19014-2:2026",
+      "url": "https://www.iso.org/standard/87718.html",
+      "evidence": "October 2026 edition: hardware and architecture across energy sources; required vs achieved machine performance levels; public abstract only.",
+      "region": "international",
+      "kind": "standard_catalogue"
+    },
+    {
+      "id": "S967",
+      "title": "ISO 19014-3:2026",
+      "url": "https://www.iso.org/standard/88622.html",
+      "evidence": "October 2026 edition: environmental testing of electrical/electronic safety-related components; explosion proofing excluded; abstract only.",
+      "region": "international",
+      "kind": "standard_catalogue"
+    },
+    {
+      "id": "S968",
+      "title": "ISO 19014-4:2026",
+      "url": "https://www.iso.org/standard/87720.html",
+      "evidence": "October 2026 edition: software and data transmission for safety-related machine control; explicitly excludes cybersecurity; abstract only.",
+      "region": "international",
+      "kind": "standard_catalogue"
+    },
+    {
+      "id": "S969",
+      "title": "ISO 19014-5:2026",
+      "url": "https://www.iso.org/standard/87719.html",
+      "evidence": "October 2026 edition: required machine performance level tables; replaces ISO/TS 19014-5:2021; no table values extracted.",
+      "region": "international",
+      "kind": "standard_catalogue"
+    },
+    {
+      "id": "S970",
+      "title": "ISO 16231-1:2013",
+      "url": "https://www.iso.org/standard/55941.html",
+      "evidence": "Public scope for stability of self-propelled ride-on agricultural machines; excludes certain small machines, machine-specific rollover standards and road hazards.",
+      "region": "international",
+      "kind": "standard_catalogue"
+    },
+    {
+      "id": "S971",
+      "title": "IEC 60204-1:2016+A1:2021",
+      "url": "https://webstore.iec.ch/en/publication/71256",
+      "evidence": "Public catalogue covers machine electrical equipment including coordinated groups; detailed electrical requirements not reviewed.",
+      "region": "international",
+      "kind": "standard_catalogue"
+    },
+    {
+      "id": "S972",
+      "title": "ILO Convention C184",
+      "url": "https://normlex.ilo.org/dyn/nrmlx_en/f?p=NORMLEXPUB%3A55%3A0%3A%3ANO%3A%3AP55_TYPE%2CP55_LANG%2CP55_DOCUMENT%2CP55_NODE%3ASUP%2Cen%2CC184%2C%2FDocument",
+      "evidence": "Public treaty articles 6–15 screened: responsibilities, cooperation, training, equipment, material handling, chemicals and installations; national implementation required.",
+      "region": "international",
+      "kind": "treaty"
+    },
+    {
+      "id": "S973",
+      "title": "ILO C184 ratification register",
+      "url": "https://normlex.ilo.org/dyn/nrmlx_en/f?p=NORMLEXPUB%3A11300%3A0%3A%3ANO%3A%3AP11300_INSTRUMENT_ID%3A312329",
+      "evidence": "23 ratifications shown when checked; Germany ratified 2024-06-12. Ratification and domestic implementation are separate.",
+      "region": "international",
+      "kind": "official_index"
+    },
+    {
+      "id": "S974",
+      "title": "Ontario Regulation 414/05",
+      "url": "https://www.ontario.ca/laws/regulation/050414",
+      "evidence": "Consolidation from 2026-01-01; ss. 1–4 establish farming applicability, self-employed operation without workers exception and listed regulations. Not all Canadian provinces.",
+      "region": "CA-ON",
+      "kind": "legal_text"
+    },
+    {
+      "id": "S975",
+      "title": "Ontario farming health and safety",
+      "url": "https://www.ontario.ca/document/health-and-safety-farming-operations",
+      "evidence": "Official explanation of employer/worker duties and farm hazards; not a substitute for statute.",
+      "region": "CA-ON",
+      "kind": "guidance"
+    },
+    {
+      "id": "S976",
+      "title": "HSE PUWER overview",
+      "url": "https://www.hse.gov.uk/work-equipment-machinery/puwer-overview.htm",
+      "evidence": "Work-equipment use, suitability, inspection, isolation and training; distinct product supply and lifting/pressure regimes. Scope and latest legislation need review.",
+      "region": "GB",
+      "kind": "guidance"
+    },
+    {
+      "id": "S977",
+      "title": "UK machinery safety consultation response",
+      "url": "https://www.gov.uk/government/calls-for-evidence/machinery-safety-legislation-call-for-evidence/outcome/government-response-to-the-call-for-evidence-on-machinery-safety-legislation",
+      "evidence": "2026-02-25 response distinguishes Great Britain and Northern Ireland under Windsor Framework; not final amended law.",
+      "region": "UK",
+      "kind": "guidance"
+    },
+    {
+      "id": "S978",
+      "title": "UK 2008 supply regulations annotated schedule 3",
+      "url": "https://www.legislation.gov.uk/uksi/2008/1597/schedule/3/paragraph/1",
+      "evidence": "Live annotations show outstanding effects of S.I. 2026/867; successor text retrieval failed, effective dates unresolved. Tractor risk exclusions differ by scope.",
+      "region": "UK",
+      "kind": "legal_text"
+    },
+    {
+      "id": "S979",
+      "title": "Safe Work Australia model plant code",
+      "url": "https://www.safeworkaustralia.gov.au/doc/model-code-practice-managing-risks-plant-workplace",
+      "evidence": "Model code last updated 2024-11-14; explicitly requires checking local regulator for legal effect.",
+      "region": "AU",
+      "kind": "model_code"
+    },
+    {
+      "id": "S980",
+      "title": "Safe Work Australia plant lifecycle risk guidance",
+      "url": "https://www.safeworkaustralia.gov.au/safety-topic/managing-health-and-safety/plant-supply-design-and-registration/managing-risks",
+      "evidence": "Lifecycle and plant design risk management, including maintenance and disposal.",
+      "region": "AU",
+      "kind": "guidance"
+    },
+    {
+      "id": "S981",
+      "title": "WorkSafe NZ — safe use of tractors",
+      "url": "https://www.worksafe.govt.nz/topic-and-industry/agriculture/farm-vehicles/tractors/safe-use-of-tractors-fs/",
+      "evidence": "Good-practice guidance for tractor work, stability, operator training, passengers and distinction from road operation; verify legislation directly.",
+      "region": "NZ",
+      "kind": "guidance"
+    },
+    {
+      "id": "S982",
+      "title": "South Africa Driven Machinery Regulations notice",
+      "url": "https://www.gov.za/documents/notices/occupational-health-and-safety-act-regulations-driven-machinery-24-jun-2015",
+      "evidence": "Official publication index for 2015 regulations; attachment/full current scope and amendments not reviewed.",
+      "region": "ZA",
+      "kind": "discovery_index"
+    },
+    {
+      "id": "S983",
+      "title": "China GB/T 46270-2025 English translation project",
+      "url": "https://std.samr.gov.cn/gfs/search/gfsDetailed?id=58C1D878C72B0E0CE06397BE0A0A7444",
+      "evidence": "Official translation project records 2026-07-31 start and one-year planned cycle; not evidence of final English edition. Original standard S335 remains authoritative lead.",
+      "region": "CN",
+      "kind": "standard_catalogue"
+    },
+    {
+      "id": "S984",
+      "title": "India BIS electric tractor standard announcement",
+      "url": "https://www.pib.gov.in/PressReleasePage.aspx?PRID=2209159&lang=2&reg=3",
+      "evidence": "2025-12-28 official announcement describes electric tractor test code IS 19262:2025 including PTO and drawbar testing; not normative test thresholds.",
+      "region": "IN",
+      "kind": "guidance"
+    },
+    {
+      "id": "S985",
+      "title": "India BIS electric tractor consultation",
+      "url": "https://www.pib.gov.in/PressReleasePage.aspx?PRID=2291862&lang=2&reg=48",
+      "evidence": "2026-07-30 stakeholders discussed IS 19262:2025 improvements; does not itself amend the standard.",
+      "region": "IN",
+      "kind": "guidance"
+    },
+    {
+      "id": "S986",
+      "title": "MAFF smart agriculture index",
+      "url": "https://www.maff.go.jp/j/kanbo/smart/index.html",
+      "evidence": "Current Japanese index links March 2026 autonomy guidance, agricultural-road procedures, land improvement, API and data contracts. Full linked documents not reviewed.",
+      "region": "JP",
+      "kind": "official_index"
+    },
+    {
+      "id": "S987",
+      "title": "Mexico NOM-003-STPS-2023 official gazette",
+      "url": "https://www.dof.gob.mx/nota_detalle.php%3Fcodigo%3D5715162%26fecha%3D25/01/2024",
+      "evidence": "2024-01-25 publication; farm workplaces, machinery, hazard identification, chemicals, silo work and training; repeal intent for NOM-007-STPS-2000 stated; transition verification remains open.",
+      "region": "MX",
+      "kind": "legal_text"
+    },
+    {
+      "id": "S988",
+      "title": "Mexico NOM-007-STPS-2000 catalogue",
+      "url": "https://platiica.economia.gob.mx/normalizacion/nom-007-stps-2000/",
+      "evidence": "Catalogue still labels old standard current despite 2024 publication indicating repeal; inconsistent sources require authentic transitional provisions, no inferred current applicability.",
+      "region": "MX",
+      "kind": "official_index"
+    },
+    {
+      "id": "S989",
+      "title": "EU AI Act consolidated 27 July 2026",
+      "url": "https://eur-lex.europa.eu/eli/reg/2024/1689",
+      "evidence": "Current consolidated scope includes scientific research distinctions and product-specific treatment; no automatic classification of FAE or release date inference.",
+      "region": "EU",
+      "kind": "legal_text"
+    },
+    {
+      "id": "S990",
+      "title": "OSHA 29 CFR 1928 index",
+      "url": "https://www.osha.gov/laws-regs/regulations/standardnumber/1928/1928TableofContents",
+      "evidence": "Separate applicability, tractor protective structures, equipment guarding, sanitation and occupational-health provisions; check specific scope and exceptions.",
+      "region": "US",
+      "kind": "official_index"
+    }
+  ],
+  "reused": [
+    "S22",
+    "S23",
+    "S24",
+    "S25",
+    "S26",
+    "S27",
+    "S32",
+    "S62",
+    "S63",
+    "S64",
+    "S65",
+    "S66",
+    "S327",
+    "S333",
+    "S334",
+    "S335",
+    "S336",
+    "S337",
+    "S338",
+    "S339",
+    "S340",
+    "S341",
+    "S342",
+    "S343",
+    "S344",
+    "S370",
+    "S442"
+  ]
+}

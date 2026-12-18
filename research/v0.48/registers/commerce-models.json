@@ -1,0 +1,215 @@
+{
+  "version": "0.17",
+  "status": "Candidate owners only, no architecture freeze or dependency selection",
+  "families": [
+    {
+      "id": "cashflow",
+      "candidate_owner": "M08",
+      "methods": "Event-time cash projections, liquidity floor",
+      "sources": [
+        "S675"
+      ],
+      "gate": "Independent model/runtime and authorization validation required"
+    },
+    {
+      "id": "enterprise_budget",
+      "candidate_owner": "M08",
+      "methods": "Gross margin, partial and whole-farm cost basis",
+      "sources": [
+        "S674"
+      ],
+      "gate": "Independent model/runtime and authorization validation required"
+    },
+    {
+      "id": "capital_recovery",
+      "candidate_owner": "M08",
+      "methods": "NPV, residual value, replacement/lease comparisons",
+      "sources": [
+        "S673"
+      ],
+      "gate": "Independent model/runtime and authorization validation required"
+    },
+    {
+      "id": "market",
+      "candidate_owner": "M08",
+      "methods": "Quote curves, capacity, sale pressure, scenarios",
+      "sources": [
+        "S402"
+      ],
+      "gate": "Independent model/runtime and authorization validation required"
+    },
+    {
+      "id": "risk",
+      "candidate_owner": "M08",
+      "methods": "Scenario recourse, lower tail, nonanticipativity",
+      "sources": [
+        "S680"
+      ],
+      "gate": "Independent model/runtime and authorization validation required"
+    },
+    {
+      "id": "credit",
+      "candidate_owner": "M08",
+      "methods": "Cash, principal, interest and approved borrowing",
+      "sources": [
+        "S403"
+      ],
+      "gate": "Independent model/runtime and authorization validation required"
+    },
+    {
+      "id": "contract",
+      "candidate_owner": "M06",
+      "methods": "Terms, authorization, physical work graph, delivery",
+      "sources": [
+        "S678"
+      ],
+      "gate": "Independent model/runtime and authorization validation required"
+    },
+    {
+      "id": "mission",
+      "candidate_owner": "M14",
+      "methods": "Native permission, progress and settlement",
+      "sources": [
+        "S380"
+      ],
+      "gate": "Independent model/runtime and authorization validation required"
+    },
+    {
+      "id": "invoice",
+      "candidate_owner": "M06/M14",
+      "methods": "Business intent, observed settlement, receipts",
+      "sources": [
+        "S657"
+      ],
+      "gate": "Independent model/runtime and authorization validation required"
+    },
+    {
+      "id": "custody",
+      "candidate_owner": "M06",
+      "methods": "Observed lot, accepted volume, title and possession",
+      "sources": [
+        "S104"
+      ],
+      "gate": "Independent model/runtime and authorization validation required"
+    },
+    {
+      "id": "tax_policy",
+      "candidate_owner": "M14",
+      "methods": "Native/provider tax, subsidies, reputation",
+      "sources": [
+        "S661"
+      ],
+      "gate": "Independent model/runtime and authorization validation required"
+    },
+    {
+      "id": "labor_custom",
+      "candidate_owner": "M08",
+      "methods": "Human time, opportunity cost, contractor availability",
+      "sources": [
+        "S671"
+      ],
+      "gate": "Independent model/runtime and authorization validation required"
+    },
+    {
+      "id": "commercial_recovery",
+      "candidate_owner": "M10",
+      "methods": "Journal reconciliation and unknown external effect",
+      "sources": [
+        "S658"
+      ],
+      "gate": "Independent model/runtime and authorization validation required"
+    },
+    {
+      "id": "market_data",
+      "candidate_owner": "M11",
+      "methods": "Calibration, price basis, vintage and uncertainty",
+      "sources": [
+        "S676"
+      ],
+      "gate": "Independent model/runtime and authorization validation required"
+    }
+  ],
+  "effect_conflicts": [
+    {
+      "effect": "market_price",
+      "possible_writers": [
+        "native",
+        "Dynamic Market",
+        "custom production offer"
+      ],
+      "policy": "Discover authoritative writer per effect, source and scope; avoid duplicate effects, reconcile actual backend, shadow otherwise."
+    },
+    {
+      "effect": "mission_reward",
+      "possible_writers": [
+        "native",
+        "Better Contracts",
+        "Farm Reputation",
+        "FAE shadow"
+      ],
+      "policy": "Discover authoritative writer per effect, source and scope; avoid duplicate effects, reconcile actual backend, shadow otherwise."
+    },
+    {
+      "effect": "loan_balance",
+      "possible_writers": [
+        "native",
+        "Bank and Credit",
+        "finance mod"
+      ],
+      "policy": "Discover authoritative writer per effect, source and scope; avoid duplicate effects, reconcile actual backend, shadow otherwise."
+    },
+    {
+      "effect": "title_transfer",
+      "possible_writers": [
+        "native",
+        "Invoices",
+        "production sales"
+      ],
+      "policy": "Discover authoritative writer per effect, source and scope; avoid duplicate effects, reconcile actual backend, shadow otherwise."
+    },
+    {
+      "effect": "tax",
+      "possible_writers": [
+        "Red Tape",
+        "Invoices",
+        "VAT Account"
+      ],
+      "policy": "Discover authoritative writer per effect, source and scope; avoid duplicate effects, reconcile actual backend, shadow otherwise."
+    },
+    {
+      "effect": "lease_cost",
+      "possible_writers": [
+        "native",
+        "Extended Leasing",
+        "Buy Leased Equipment"
+      ],
+      "policy": "Discover authoritative writer per effect, source and scope; avoid duplicate effects, reconcile actual backend, shadow otherwise."
+    },
+    {
+      "effect": "field_access",
+      "possible_writers": [
+        "native",
+        "Better Contracts",
+        "Rent Your Field"
+      ],
+      "policy": "Discover authoritative writer per effect, source and scope; avoid duplicate effects, reconcile actual backend, shadow otherwise."
+    },
+    {
+      "effect": "environment_bonus",
+      "possible_writers": [
+        "Precision Farming",
+        "Red Tape",
+        "reputation"
+      ],
+      "policy": "Discover authoritative writer per effect, source and scope; avoid duplicate effects, reconcile actual backend, shadow otherwise."
+    },
+    {
+      "effect": "asset_offer",
+      "possible_writers": [
+        "native",
+        "Custom Used Market"
+      ],
+      "policy": "Discover authoritative writer per effect, source and scope; avoid duplicate effects, reconcile actual backend, shadow otherwise."
+    }
+  ]
+}

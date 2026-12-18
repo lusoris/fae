@@ -1,0 +1,84 @@
+{
+  "version": "0.18",
+  "scope": "Targeted documentary screen; no full systematic appraisal or runtime validation",
+  "sources": [
+    {
+      "id": "S687",
+      "title": "GIANTS FS25 TreePlantManager v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=58&class=559&version=script",
+      "evidence": "Species and stages, server/client split-shape mapping, hourly growth, deletion cleanup; console cheats are not physical work."
+    },
+    {
+      "id": "S688",
+      "title": "GIANTS FS25 TreeSaw v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=78&class=815&version=script",
+      "evidence": "Vehicle saw geometry and timer; distinct from handheld chainsaw, normal actuation needs runtime probe."
+    },
+    {
+      "id": "S689",
+      "title": "GIANTS FS25 YarderTowerHUDExtension v1.20",
+      "url": "https://gdn.giants-software.com/documentation_scripting_fs25.php?category=31&class=401&version=engine",
+      "evidence": "HUD for tower, player, carriage and loading state; not cable mechanics or control API."
+    },
+    {
+      "id": "S690",
+      "title": "FS25 Forestry Helper ModHub v1.0.0.6",
+      "url": "https://www.farming-simulator.com/mod.php?country=au&lang=en&mod_id=305793",
+      "evidence": "Length and approximate weight assistance; weight mode unavailable in multiplayer; quality indications provider-specific; not independent grade measurement."
+    },
+    {
+      "id": "S691",
+      "title": "FS25 LumberJack ModHub v1.1.2.0",
+      "url": "https://www.farming-simulator.com/mod.php?mod_id=303889&title=fs2025",
+      "evidence": "Optional cut-anywhere, accelerated cuts, stump shredding, super strength and deletion; explicit shortcut provider, not a physical baseline."
+    },
+    {
+      "id": "S692",
+      "title": "Skogforsk StanForD official landing page",
+      "url": "https://www.skogforsk.se/english/projects/stanford/",
+      "evidence": "XML schemas for logging production, monitoring, machine data and draft regeneration; use earlier S358 for schema index; verify version and license."
+    },
+    {
+      "id": "S693",
+      "title": "Eng and Daellenbach forest outturn optimization (1985)",
+      "url": "https://doi.org/10.1287/opre.33.2.459",
+      "evidence": "Stand-level supply/demand-constrained bucking via column generation and dynamic programming; abstract screen, not reproduced."
+    },
+    {
+      "id": "S694",
+      "title": "GIS-based sustainability of forwarding in central Italy (2020)",
+      "url": "https://doi.org/10.3390/su12145716",
+      "evidence": "Three study areas, GNSS observed routes and GIS design of strip roads; transfer needs soil/site calibration."
+    },
+    {
+      "id": "S695",
+      "title": "Skogforsk LiDAR-based forwarding study (2014)",
+      "url": "https://www.skogforsk.se/contentassets/5e2aa98205a5416899b20eafe6872ba9/proceedings-manuscript-oscar14.pdf",
+      "evidence": "DTM and depth-to-water route input, no-go areas, timber locations and landing alternatives; abstract/search extract only, not full PDF appraisal."
+    },
+    {
+      "id": "S696",
+      "title": "Böhm and Kanzian cable yarding review (2023)",
+      "url": "https://doi.org/10.1080/14942119.2022.2153505",
+      "evidence": "Work-cycle productivity models for cable extraction; not engineering approval for anchors, loads or slopes."
+    },
+    {
+      "id": "S697",
+      "title": "US Forest Service Forest Vegetation Simulator",
+      "url": "https://research.fs.usda.gov/pnw/products/dataandtools/forest-vegetation-simulator-fvs",
+      "evidence": "Geographically calibrated growth model variants; not interchangeable with FS growth or global predictions."
+    },
+    {
+      "id": "S698",
+      "title": "Forest Vegetation Simulator public repository",
+      "url": "https://github.com/USDAForestService/ForestVegetationSimulator",
+      "evidence": "Individual-tree distance-independent growth and treatment model family; external baseline, no build or license audit."
+    },
+    {
+      "id": "S699",
+      "title": "GIANTS legacy WoodHarvester documentation",
+      "url": "https://gdn.giants-software.com/documentation_scripting.php?category=70&class=3531&version=script",
+      "evidence": "Legacy reference only: cut and delimb callbacks, attached split shape; NOT version-matched FS25 evidence; verify actual FS25 class."
+    }
+  ]
+}

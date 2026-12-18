@@ -1,0 +1,36 @@
+{
+  "schema_version": "0.1",
+  "machine_id": "example-tractor-001",
+  "backend": "abstract_sim",
+  "configuration_hash": "illustrative-not-a-real-hash",
+  "locomotion": "front_steer",
+  "geometry_m": {
+    "length": 5.0,
+    "width": 2.5
+  },
+  "attachments": [
+    "example-trailer"
+  ],
+  "capabilities": [
+    {
+      "operation": "road_drive",
+      "evidence_level": "declared",
+      "evidence": "Illustrative road-drive intent only; no simulation or native vehicle test performed",
+      "authority": "simulation_only",
+      "preconditions": [
+        "exclusive_lease",
+        "route_valid",
+        "implement_transport_ready"
+      ],
+      "postconditions": [
+        "target_pose_reached"
+      ]
+    },
+    {
+      "operation": "unload_bulk",
+      "evidence_level": "unsupported",
+      "evidence": "Illustrative bulk unloading only; no tested adapter",
+      "authority": "manual_required"
+    }
+  ]
+}
