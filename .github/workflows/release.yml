@@ -1,0 +1,84 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+---
+name: Release
+
+'on':
+  push:
+    tags: ['v*']
+
+permissions: {}
+
+concurrency:
+  # Match the repository workflow group template (tests/test_required_triggers.py);
+  # tag push runs have no pull_request payload, so each run uses github.run_id
+  # and cancel-in-progress stays false.
+  group: >-
+    ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{
+    github.event.pull_request.draft }}-${{
+    github.event.pull_request.head.sha || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and attest release artefacts
+    uses: ./.github/workflows/release-build.yml
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+
+  publish:
+    name: Publish GitHub release
+    needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artefacts
+        # yamllint disable-line rule:line-length
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: release-dist
+          path: dist
+
+      - name: Create draft release and upload artefacts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(dist/*)
+          if (( ${#files[@]} == 0 )); then
+            echo "::error::release-dist holds no files under dist/"
+            exit 1
+          fi
+          timeout 120 gh release create \
+            --draft \
+            --verify-tag \
+            --generate-notes \
+            -- "${GITHUB_REF_NAME}" "${files[@]}"
+
+      - name: Publish the draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          timeout 60 gh release edit --draft=false -- "${GITHUB_REF_NAME}"
+
+  smoke:
+    name: Smoke-test published release
+    needs: publish
+    # yamllint disable-line rule:line-length
+    uses: tekmora/praetor/.github/workflows/release-smoke.yml@98dee97c688e0e244c90c554ab6f970aaa2a5c3c  # v0.0.0-20261219224922-98dee97c688e
+    with:
+      tag: ${{ github.ref_name }}
+    permissions:
+      contents: read

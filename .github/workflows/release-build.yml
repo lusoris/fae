@@ -1,0 +1,104 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+---
+name: Release build
+
+'on':
+  workflow_call:
+
+permissions: {}
+
+concurrency:
+  # Match the repository workflow group template (tests/test_required_triggers.py);
+  # workflow_call runs have no pull_request payload, so each run uses github.run_id
+  # and cancel-in-progress stays false.
+  group: >-
+    ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{
+    github.event.pull_request.draft }}-${{
+    github.event.pull_request.head.sha || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build release artefacts
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Check out the source
+        # yamllint disable-line rule:line-length
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install REUSE
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/praetor-reuse"
+          "$RUNNER_TEMP/praetor-reuse/bin/python" -m pip install \
+            --require-hashes -r .config/reuse/requirements.txt
+          printf '%s\n' "$RUNNER_TEMP/praetor-reuse/bin" >> "$GITHUB_PATH"
+
+      - name: Build and verify the handoff pack
+        shell: bash
+        run: make build
+
+      - name: Pack the release archive
+        shell: bash
+        run: python3 -I tools/release_pack/pack.py --out dist
+
+      - name: Generate CycloneDX SBOM
+        # yamllint disable-line rule:line-length
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56  # v0.24.4
+        with:
+          path: .
+          format: cyclonedx-json
+          output-file: dist/fae.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Record the SBOM digest in SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum fae.cdx.json) >> dist/SHA256SUMS
+          LC_ALL=C sort -b -k 2,2 -o dist/SHA256SUMS dist/SHA256SUMS
+
+      - name: Install Cosign
+        # yamllint disable-line rule:line-length
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+
+      - name: Sign SHA256SUMS with Cosign
+        shell: bash
+        run: cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
+
+      - name: Verify the Cosign bundle
+        shell: bash
+        env:
+          CERT_IDENTITY_RE: >-
+            ^https://github\.com/lusoris/fae/\.github/workflows/release-build\.yml@refs/tags/v.+$
+        run: |
+          set -euo pipefail
+          cosign verify-blob \
+            --bundle dist/SHA256SUMS.sigstore.json \
+            --certificate-identity-regexp "${CERT_IDENTITY_RE}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            dist/SHA256SUMS
+
+      - name: Attest build provenance
+        # yamllint disable-line rule:line-length
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+
+      - name: Upload release artefacts
+        # yamllint disable-line rule:line-length
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release-dist
+          path: dist/
+          if-no-files-found: error
