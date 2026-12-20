@@ -1,40 +1,61 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""Pack deterministic release artefacts and SHA256SUMS for lusoris/fae.
+"""Pack release artefacts and per-build SHA256SUMS for lusoris/fae.
 
-Validates ``--out`` before writing: if ``--out`` already exists it must be a real,
-non-symlink directory with zero entries, and if absent it is created only after all
-repository checks and ``git archive`` succeed, so any refused run writes no ``--out``
-directory. Strips inherited ``GIT_*`` environment overrides via
-``checkout_scope.tree.git_environment`` while preserving ``GIT_CONFIG_GLOBAL=os.devnull``
-and ``GIT_CONFIG_NOSYSTEM="1"`` when already set to those fixture-isolation values.
-Requires ``git status --porcelain`` to exit 0 with empty stdout and reads the 40-hex
-commit ID from ``git rev-parse HEAD`` (each under a 30-second timeout). Resolves
-``VERSION`` from ``GITHUB_REF_NAME`` with one leading ``v`` removed when
-``GITHUB_REF_NAME`` is present in the environment (including empty), or from the first
-12 characters of ``HEAD`` when ``GITHUB_REF_NAME`` is unset, requiring ``VERSION`` to
-fullmatch ``[0-9A-Za-z][0-9A-Za-z.+-]{0,63}``. Reads ``handoff/MANIFEST.json`` via
-``ge_mcp.pinlib.open_regular`` (up to 16 MiB), captures
-``git archive --format=tar --prefix=fae-<VERSION>/ HEAD`` (120-second timeout, up to
-512 MiB), compresses ``fae-<VERSION>.tar.gz`` with ``gzip.GzipFile`` (empty filename
-and ``mtime=0``), copies ``handoff-MANIFEST.json``, hashes both files via
-``ge_mcp.pinlib.sha256_file``, and writes ``SHA256SUMS`` (``<sha256>  <name>`` lines
-sorted by file name). On CLI or packing failure, writes one ``release-pack: <reason>``
-line to stderr and exits with status 2.
+Rejects CLI argument lists longer than ``MAX_ARGV`` (64) and empty or whitespace-only
+``--out`` values, then normalizes ``--out`` lexically via ``os.path.abspath`` (relative
+to ``root``, default ``Path.cwd()``) without following symlinks. Requires ``--out``'s
+parent to exist as a directory; if ``--out`` already exists it must be a real,
+non-symlink directory with zero entries, and if absent it is created only by renaming a
+completed sibling staging directory into place at the end.
+
+Strips all inherited ``GIT_*`` environment variables (via
+``checkout_scope.tree.git_environment`` when ``environ`` is ``None``, or filtering
+``GIT_*`` keys from an explicit ``environ`` mapping) and unconditionally sets
+``GIT_CONFIG_GLOBAL=os.devnull`` and ``GIT_CONFIG_NOSYSTEM="1"`` on every Git command.
+Requires ``git status --porcelain --untracked-files=all`` to exit 0 with empty stdout
+and reads the 40-hex commit ID from ``git rev-parse HEAD`` (each under a 30-second
+timeout). Resolves ``VERSION`` from ``GITHUB_REF_NAME`` with one leading ``v`` removed
+when ``GITHUB_REF_NAME`` is present in the environment (including empty), or from the
+first 12 characters of ``HEAD`` when ``GITHUB_REF_NAME`` is unset, requiring ``VERSION``
+to fullmatch ``[0-9A-Za-z][0-9A-Za-z.+-]{0,63}``.
+
+Reads ``handoff/MANIFEST.json`` via ``ge_mcp.pinlib.open_regular`` (up to 16 MiB),
+streams ``git -c tar.umask=0022 archive --format=tar --prefix=fae-<VERSION>/ HEAD``
+stdout through a pipe into an unlinked temporary file in bounded chunks (up to 1 MiB,
+120-second deadline, up to 4 KiB of stderr reported on non-zero exit) and immediately
+kills and reaps (5-second wait timeout) the process on timeout, error, or as soon as
+the byte count exceeds 512 MiB without writing more than 512 MiB to disk. Stages
+``fae-<VERSION>.tar.gz`` (compressed via ``gzip.GzipFile`` with empty filename and
+``mtime=0``), ``handoff-MANIFEST.json``, and ``SHA256SUMS`` (``<sha256>  <name>`` LF
+lines sorted by file name, hashed via ``ge_mcp.pinlib.sha256_file``) inside a
+``tempfile.mkdtemp`` directory in ``--out``'s parent, then renames it onto ``--out``
+(handling an existing empty ``--out`` on Windows and restoring it if the rename fails).
+Removes the staging directory on any failure so a refused or failed run leaves no
+staging directory, creates no new ``--out`` directory, and leaves any pre-existing
+``--out`` directory untouched.
+
+Equal tarball and ``SHA256SUMS`` bytes hold only for the same commit packed with the
+same zlib build; ``SHA256SUMS`` checksums are computed from the bytes of each build,
+with no byte-equality claim across runner images. On CLI or packing failure, ``main``
+writes one ``release-pack: <reason>`` LF line to stderr and exits with status 2.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import gzip
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 from collections.abc import Mapping, Sequence
 from typing import BinaryIO, NoReturn, TextIO
 
@@ -47,7 +68,9 @@ finally:
 
 GIT_TIMEOUT_S = 30
 ARCHIVE_TIMEOUT_S = 120
+ARCHIVE_KILL_TIMEOUT_S = 5
 CHUNK_BYTES = 1024 * 1024
+MAX_STDERR_BYTES = 4096
 MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
 MAX_ARGV = 64
@@ -77,17 +100,14 @@ def format_error_line(message: str) -> str:
 
 
 def isolated_git_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
-    """Strip inherited GIT_* variables while preserving null-device global and no-system barriers."""
-    source = os.environ if environ is None else environ
+    """Strip inherited GIT_* variables and enforce null-device global and no-system Git config."""
     if environ is None:
         env = tree.git_environment()
     else:
-        # The comprehension visits at most len(source) environment entries.
-        env = {key: value for key, value in source.items() if not key.startswith("GIT_")}
-    if source.get("GIT_CONFIG_GLOBAL") == os.devnull:
-        env["GIT_CONFIG_GLOBAL"] = os.devnull
-    if source.get("GIT_CONFIG_NOSYSTEM") == "1":
-        env["GIT_CONFIG_NOSYSTEM"] = "1"
+        # The comprehension visits at most len(environ) environment entries.
+        env = {key: value for key, value in environ.items() if not key.startswith("GIT_")}
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
     return env
 
 
@@ -96,7 +116,7 @@ def parse_out_arg(argv: Sequence[str] | None) -> Path:
     args = sys.argv[1:] if argv is None else list(argv)
     if len(args) > MAX_ARGV:
         raise PackError(f"too many arguments ({len(args)} exceeds {MAX_ARGV})")
-    parser = _ArgumentParser(prog="release-pack", description="Pack deterministic release artefacts.")
+    parser = _ArgumentParser(prog="release-pack", description="Pack release artefacts and SHA256SUMS.")
     parser.add_argument("--out", required=True, help="Destination directory for release artefacts.")
     parsed = parser.parse_args(args)
     if not parsed.out or not parsed.out.strip():
@@ -105,7 +125,16 @@ def parse_out_arg(argv: Sequence[str] | None) -> Path:
 
 
 def check_out_dir(out_dir: Path) -> None:
-    """Refuse an existing --out path that is a symlink, not a directory, or non-empty."""
+    """Require out_dir's parent to be a directory and refuse a symlink, non-directory, or non-empty out_dir."""
+    parent = out_dir.parent
+    try:
+        parent_info = parent.stat()
+    except FileNotFoundError:
+        raise PackError(f"output parent directory does not exist: {parent}") from None
+    except OSError as exc:
+        raise PackError(f"cannot inspect output parent {parent}: {exc}") from exc
+    if not stat.S_ISDIR(parent_info.st_mode):
+        raise PackError(f"output parent is not a directory: {parent}")
     try:
         info = out_dir.lstat()
     except FileNotFoundError:
@@ -147,8 +176,8 @@ def run_git_text(root: Path, git_env: Mapping[str, str], args: Sequence[str]) ->
 
 
 def require_clean_head(root: Path, git_env: Mapping[str, str]) -> str:
-    """Require a clean working tree via git status --porcelain and return the 40-hex HEAD commit."""
-    status = run_git_text(root, git_env, ("status", "--porcelain"))
+    """Require a clean working tree via git status --porcelain --untracked-files=all and return HEAD."""
+    status = run_git_text(root, git_env, ("status", "--porcelain", "--untracked-files=all"))
     if status:
         raise PackError("working tree is dirty")
     commit = run_git_text(root, git_env, ("rev-parse", "HEAD")).strip()
@@ -179,32 +208,99 @@ def read_manifest_bytes(root: Path) -> bytes:
     return data
 
 
+def _kill_timed_out_process(proc: subprocess.Popen[bytes], timed_out: threading.Event) -> None:
+    """Mark timed_out and kill proc when ARCHIVE_TIMEOUT_S elapses."""
+    timed_out.set()
+    with contextlib.suppress(OSError):
+        proc.kill()
+
+
+def _stop_process(proc: subprocess.Popen[bytes]) -> None:
+    """Kill proc if still unreaped, close its stdout pipe, and wait up to ARCHIVE_KILL_TIMEOUT_S."""
+    needs_wait = proc.returncode is None
+    if needs_wait:
+        with contextlib.suppress(OSError):
+            proc.kill()
+    stdout = proc.stdout
+    if stdout is not None:
+        with contextlib.suppress(OSError):
+            stdout.close()
+    if needs_wait:
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            proc.wait(timeout=ARCHIVE_KILL_TIMEOUT_S)
+
+
+def _read_archive_stderr(err_tmp: BinaryIO, returncode: int) -> str:
+    """Read up to MAX_STDERR_BYTES from err_tmp and format a fallback exit status if empty."""
+    try:
+        err_tmp.seek(0)
+        raw = err_tmp.read(MAX_STDERR_BYTES)
+    except OSError:
+        raw = b""
+    text = raw.decode("utf-8", errors="replace").strip()
+    return text or f"exit {returncode}"
+
+
+def _stream_archive_stdout(
+    proc: subprocess.Popen[bytes], tar_tmp: BinaryIO, limit: int,
+) -> int:
+    """Stream proc.stdout into tar_tmp in bounded chunks, stopping proc immediately above limit."""
+    stdout = proc.stdout
+    if stdout is None:
+        _stop_process(proc)
+        raise PackError("git archive failed: stdout pipe unavailable")
+    total = 0
+    # Each non-EOF read returns >= 1 byte, so at most limit + 2 reads reach EOF or exceed limit.
+    for _ in range(limit + 2):
+        want = min(CHUNK_BYTES, limit + 1 - total)
+        chunk = stdout.read(want)
+        if not chunk:
+            return total
+        total += len(chunk)
+        if total > limit:
+            _stop_process(proc)
+            raise PackError(f"git archive output exceeds {limit} bytes")
+        tar_tmp.write(chunk)
+    _stop_process(proc)
+    raise PackError(f"git archive output exceeds {limit} bytes")
+
+
 def capture_git_tar(root: Path, git_env: Mapping[str, str], prefix: str, tar_tmp: BinaryIO) -> int:
-    """Write git archive --format=tar --prefix=<prefix> HEAD to tar_tmp and return its byte size."""
+    """Stream git -c tar.umask=0022 archive into tar_tmp within ARCHIVE_TIMEOUT_S and MAX_ARCHIVE_BYTES."""
+    timed_out = threading.Event()
     try:
-        completed = subprocess.run(
-            ["git", "archive", "--format=tar", f"--prefix={prefix}", "HEAD"],
-            cwd=root,
-            env=dict(git_env),
-            stdout=tar_tmp,
-            stderr=subprocess.PIPE,
-            timeout=ARCHIVE_TIMEOUT_S,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise PackError(f"git archive failed: {exc}") from exc
-    if completed.returncode != 0:
-        stderr_text = (completed.stderr or b"").decode("utf-8", errors="replace").strip()
-        detail = stderr_text or f"exit {completed.returncode}"
-        raise PackError(f"git archive failed: {detail}")
-    try:
+        with tempfile.TemporaryFile() as err_tmp:
+            proc = subprocess.Popen(
+                ["git", "-c", "tar.umask=0022", "archive", "--format=tar", f"--prefix={prefix}", "HEAD"],
+                cwd=root,
+                env=dict(git_env),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=err_tmp,
+            )
+            timer = threading.Timer(ARCHIVE_TIMEOUT_S, _kill_timed_out_process, args=(proc, timed_out))
+            timer.daemon = True
+            timer.start()
+            try:
+                size = _stream_archive_stdout(proc, tar_tmp, MAX_ARCHIVE_BYTES)
+                if proc.stdout is not None:
+                    proc.stdout.close()
+                returncode = proc.wait(timeout=ARCHIVE_KILL_TIMEOUT_S)
+            finally:
+                timer.cancel()
+                _stop_process(proc)
+            if timed_out.is_set():
+                raise PackError(f"git archive failed: timed out after {ARCHIVE_TIMEOUT_S} seconds")
+            if returncode != 0:
+                raise PackError(f"git archive failed: {_read_archive_stderr(err_tmp, returncode)}")
         tar_tmp.flush()
-        size = os.fstat(tar_tmp.fileno()).st_size
-        if size > MAX_ARCHIVE_BYTES:
-            raise PackError(f"git archive output exceeds {MAX_ARCHIVE_BYTES} bytes")
         tar_tmp.seek(0)
-    except OSError as exc:
-        raise PackError(f"cannot inspect temporary tar archive: {exc}") from exc
+    except PackError:
+        raise
+    except (OSError, subprocess.SubprocessError) as exc:
+        if timed_out.is_set():
+            raise PackError(f"git archive failed: timed out after {ARCHIVE_TIMEOUT_S} seconds") from exc
+        raise PackError(f"git archive failed: {exc}") from exc
     return size
 
 
@@ -229,33 +325,69 @@ def write_deterministic_gzip(tar_tmp: BinaryIO, tar_size: int, dest: Path) -> No
         raise PackError(f"cannot write {dest.name}: {exc}") from exc
 
 
+def _publish_staged_dir(staging_dir: Path, out_dir: Path) -> None:
+    """Rename staging_dir onto out_dir, handling and restoring an existing empty out_dir on Windows."""
+    removed_existing = False
+    if os.name == "nt":
+        check_out_dir(out_dir)
+        if out_dir.exists():
+            out_dir.rmdir()
+            removed_existing = True
+    try:
+        os.replace(staging_dir, out_dir)
+    except BaseException:
+        if removed_existing:
+            with contextlib.suppress(OSError):
+                out_dir.mkdir()
+        raise
+
+
 def write_outputs(
     out_dir: Path, tarball_name: str, tar_tmp: BinaryIO, tar_size: int, manifest_bytes: bytes,
 ) -> None:
-    """Create out_dir and write the tarball, handoff-MANIFEST.json, and sorted SHA256SUMS."""
+    """Stage tarball, handoff-MANIFEST.json, and SHA256SUMS next to out_dir, then rename into place."""
     asset_names = sorted((tarball_name, DIST_MANIFEST_NAME))
     try:
-        out_dir.mkdir(parents=True, exist_ok=True)
-        write_deterministic_gzip(tar_tmp, tar_size, out_dir / tarball_name)
-        (out_dir / DIST_MANIFEST_NAME).write_bytes(manifest_bytes)
+        staging_dir = Path(
+            tempfile.mkdtemp(prefix=f".{out_dir.name}.staging-", dir=out_dir.parent)
+        )
+    except OSError as exc:
+        raise PackError(f"cannot create staging directory in {out_dir.parent}: {exc}") from exc
+    published = False
+    try:
+        write_deterministic_gzip(tar_tmp, tar_size, staging_dir / tarball_name)
+        (staging_dir / DIST_MANIFEST_NAME).write_bytes(manifest_bytes)
         lines: list[str] = []
-        # Hash each of the two packed release files in sorted filename order.
+        # Hash each of the two staged release files in sorted filename order.
         for name in asset_names:
-            digest = pinlib.sha256_file(out_dir / name)
+            digest = pinlib.sha256_file(staging_dir / name)
             lines.append(f"{digest}  {name}\n")
-        (out_dir / CHECKSUMS_NAME).write_text("".join(lines), encoding="utf-8", newline="\n")
+        (staging_dir / CHECKSUMS_NAME).write_text("".join(lines), encoding="utf-8", newline="\n")
+        _publish_staged_dir(staging_dir, out_dir)
+        published = True
+    except PackError:
+        raise
     except OSError as exc:
         raise PackError(f"cannot write release outputs to {out_dir}: {exc}") from exc
+    finally:
+        if not published:
+            with contextlib.suppress(OSError):
+                shutil.rmtree(staging_dir)
 
 
 def pack_release(
     out: Path, *, root: Path | None = None, environ: Mapping[str, str] | None = None,
 ) -> Path:
-    """Validate repository state and VERSION, then write deterministic release files into out."""
+    """Validate repository state and VERSION, then stage and publish release artefacts into out.
+
+    Repeated runs on the same commit with the same zlib build produce equal bytes; SHA256SUMS
+    digests are taken from the bytes produced by each build, with no claim across runner images.
+    """
     repo_root = Path.cwd() if root is None else root
+    git_env = isolated_git_env(environ)
     env = os.environ if environ is None else environ
-    git_env = isolated_git_env(env)
-    out_dir = out if out.is_absolute() else repo_root / out
+    raw_out = out if out.is_absolute() else repo_root / out
+    out_dir = Path(os.path.abspath(raw_out))
     check_out_dir(out_dir)
     commit = require_clean_head(repo_root, git_env)
     version = resolve_version(commit, env)

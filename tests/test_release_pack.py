@@ -5,16 +5,22 @@
 Builds an isolated throwaway Git repository in a TemporaryDirectory with inherited
 GIT_* overrides and GITHUB_REF_NAME stripped, GIT_CONFIG_GLOBAL set to os.devnull,
 GIT_CONFIG_NOSYSTEM set to '1', and unsigned fixture commits (-c commit.gpgsign=false).
-Verifies byte-identical tarball and SHA256SUMS output across repeated runs, gzip
-mtime=0 headers, SHA256SUMS digest accuracy and sorting, archive member prefixing,
-exit-2 single-line stderr refusals without creating dist on dirty trees, non-empty
-output directories, or malformed versions, and 64/65-character and bare-'v' tag
-boundaries.
+Verifies equal tarball and SHA256SUMS bytes across repeated runs on the same commit
+with the same zlib build (with no byte-equality claim across runner images and per-build
+SHA256SUMS digests computed from each build's output bytes), local tar.umask override
+invariance, gzip mtime=0 headers, SHA256SUMS sorting, archive member prefixing,
+streaming git archive byte-cap refusal and process stop without creating --out,
+sibling staging directory cleanup and retry after an injected hashing failure,
+dirty-tree refusals (including status.showUntrackedFiles=no with an untracked file),
+non-empty or non-directory --out refusals, 64/65-character and bare-'v' tag boundaries,
+enforced Git config isolation barriers, and MAX_ARGV bounds with syntactically valid
+arguments.
 """
 
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 from pathlib import Path
 import re
@@ -25,6 +31,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 import tool_loader
 
@@ -66,9 +73,72 @@ def run_git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+class _TrackedTemp:
+    """Delegate to a TemporaryFile while counting bytes written and final on-disk size."""
+
+    def __init__(
+        self, inner: object, written_totals: list[int], disk_sizes: list[int], track: bool,
+    ) -> None:
+        """Wrap inner TemporaryFile and record writes and st_size when track is True."""
+        self._inner = inner
+        self._written_totals = written_totals
+        self._disk_sizes = disk_sizes
+        self._track = track
+
+    def __enter__(self) -> _TrackedTemp:
+        """Enter the underlying TemporaryFile context."""
+        self._inner.__enter__()  # type: ignore[attr-defined]
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> bool | None:
+        """Record on-disk byte size before closing and exit the TemporaryFile context."""
+        if self._track:
+            self._inner.flush()  # type: ignore[attr-defined]
+            self._disk_sizes.append(os.fstat(self._inner.fileno()).st_size)  # type: ignore[attr-defined]
+        return self._inner.__exit__(exc_type, exc, tb)  # type: ignore[attr-defined]
+
+    def write(self, data: bytes) -> int:
+        """Record byte count written to the tar temporary file and forward to inner."""
+        if self._track:
+            self._written_totals[0] += len(data)
+        return self._inner.write(data)  # type: ignore[attr-defined]
+
+    def __getattr__(self, name: str) -> object:
+        """Forward remaining file attributes to the underlying TemporaryFile."""
+        return getattr(self._inner, name)
+
+
+def _wrap_popen_spy(
+    real_popen: object, kill_calls: list[int], wait_timeouts: list[float | None],
+) -> object:
+    """Return a Popen wrapper that launches real child processes and records kill and wait calls."""
+
+    def tracked_popen(*args: object, **kwargs: object) -> subprocess.Popen[bytes]:
+        """Launch real child process via Popen and attach kill and wait spies."""
+        proc = real_popen(*args, **kwargs)  # type: ignore[operator]
+        real_kill = proc.kill
+        real_wait = proc.wait
+
+        def spy_kill() -> None:
+            """Record kill invocation and forward to Popen.kill."""
+            kill_calls.append(1)
+            real_kill()
+
+        def spy_wait(timeout: float | None = None) -> int:
+            """Record wait timeout and forward to Popen.wait."""
+            wait_timeouts.append(timeout)
+            return real_wait(timeout=timeout)
+
+        proc.kill = spy_kill  # type: ignore[method-assign]
+        proc.wait = spy_wait  # type: ignore[method-assign]
+        return proc
+
+    return tracked_popen
+
+
 @unittest.skipIf(GIT is None, "git is required on PATH to test tools/release_pack/pack.py")
 class ReleasePackTests(unittest.TestCase):
-    """Verify deterministic archive packing, checksums, refusal paths, and version bounds."""
+    """Verify same-zlib archive packing, per-build checksums, staging cleanup, refusal paths, and bounds."""
 
     def setUp(self) -> None:
         """Create a throwaway Git repository with committed files and handoff/MANIFEST.json."""
@@ -185,7 +255,7 @@ class ReleasePackTests(unittest.TestCase):
         return tarball_bytes, checksums_raw
 
     def test_two_runs_on_same_commit_produce_identical_tarball_and_checksums(self) -> None:
-        """Positive: two runs on one commit produce byte-identical tarball and SHA256SUMS."""
+        """Positive: two runs on one commit with the same zlib build produce equal bytes and checksums."""
         out_first = self.base / "dist-first"
         out_second = self.base / "dist-second"
         first = self.run_pack_cli(out_first)
@@ -328,26 +398,140 @@ class ReleasePackTests(unittest.TestCase):
         out_no_manifest = self.repo / "dist-no-manifest"
         self.assert_refused(self.run_pack_cli(out_no_manifest), out_no_manifest)
 
+    def test_untracked_file_refused_when_show_untracked_files_is_no(self) -> None:
+        """Negative: status.showUntrackedFiles=no in local config still refuses an untracked file."""
+        run_git(self.repo, "config", "status.showUntrackedFiles", "no")
+        (self.repo / "notes.txt").write_text("scratch\n", encoding="utf-8", newline="\n")
+        out_dir = self.base / "dist-hidden-untracked"
+        self.assert_refused(self.run_pack_cli(out_dir), out_dir)
+
+    def test_local_tar_umask_config_yields_identical_bytes(self) -> None:
+        """Positive: local tar.umask config does not alter archive bytes when packed with the same zlib build."""
+        out_without = self.base / "dist-without-umask"
+        first = self.run_pack_cli(out_without, ref_name="v1.2.3")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        tar_without, sums_without = self.verify_packed_dir(out_without, "1.2.3")
+
+        run_git(self.repo, "config", "tar.umask", "0077")
+        out_with = self.base / "dist-with-umask"
+        err_buf = io.StringIO()
+        minimal_env = {
+            key: value
+            for key, value in FIXTURE_ENV.items()
+            if key not in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM")
+        }
+        minimal_env["GITHUB_REF_NAME"] = "v1.2.3"
+        code = pack.main(["--out", str(out_with)], root=self.repo, environ=minimal_env, stderr=err_buf)
+        self.assertEqual(code, 0, err_buf.getvalue())
+        tar_with, sums_with = self.verify_packed_dir(out_with, "1.2.3")
+        self.assertEqual(tar_without, tar_with)
+        self.assertEqual(sums_without, sums_with)
+
+    def test_archive_byte_limit_stops_git_archive_without_creating_out(self) -> None:
+        """Negative: exceeding MAX_ARCHIVE_BYTES kills and reaps git archive, writes <= limit, and creates no out."""
+        out_parent = self.base / "cap-parent"
+        out_parent.mkdir()
+        out_dir = out_parent / "dist"
+        real_temp_file = tempfile.TemporaryFile
+        written_totals: list[int] = []
+        disk_sizes: list[int] = []
+        kill_calls: list[int] = []
+        wait_timeouts: list[float | None] = []
+
+        def open_tracked_temp(*args: object, **kwargs: object) -> _TrackedTemp:
+            """Track bytes written to the first TemporaryFile (tar_tmp) opened by pack_release."""
+            track = len(written_totals) == 0
+            if track:
+                written_totals.append(0)
+            return _TrackedTemp(
+                real_temp_file(*args, **kwargs), written_totals, disk_sizes, track,  # type: ignore[arg-type]
+            )
+
+        err_buf = io.StringIO()
+        popen_spy = _wrap_popen_spy(subprocess.Popen, kill_calls, wait_timeouts)
+        with (
+            mock.patch.object(pack, "MAX_ARCHIVE_BYTES", 64),
+            mock.patch.object(pack, "CHUNK_BYTES", 32),
+            mock.patch.object(pack.tempfile, "TemporaryFile", side_effect=open_tracked_temp),
+            mock.patch.object(pack.subprocess, "Popen", side_effect=popen_spy),
+        ):
+            code = pack.main(["--out", str(out_dir)], root=self.repo, environ=FIXTURE_ENV, stderr=err_buf)
+        self.assertEqual(code, 2)
+        err_lines = err_buf.getvalue().splitlines()
+        self.assertEqual(len(err_lines), 1, err_lines)
+        self.assertTrue(err_lines[0].startswith("release-pack: "), err_lines[0])
+        self.assertIn("exceeds 64 bytes", err_lines[0])
+        self.assertEqual(len(written_totals), 1)
+        self.assertLessEqual(written_totals[0], 64)
+        self.assertEqual(len(disk_sizes), 1)
+        self.assertLessEqual(disk_sizes[0], 64)
+        self.assertGreaterEqual(len(kill_calls), 1)
+        self.assertTrue(any(timeout is not None and timeout > 0 for timeout in wait_timeouts), wait_timeouts)
+        self.assertFalse(out_dir.exists())
+        self.assertEqual(list(out_parent.iterdir()), [])
+
+    def test_hashing_failure_cleans_staging_and_retry_succeeds(self) -> None:
+        """Negative: an injected hashing failure removes staging, leaves no --out, and allows a clean retry."""
+        out_parent = self.base / "stage-parent"
+        out_parent.mkdir()
+        out_dir = out_parent / "dist"
+        created_staging: list[Path] = []
+        real_mkdtemp = tempfile.mkdtemp
+
+        def spy_mkdtemp(*args: object, **kwargs: object) -> str:
+            """Record each staging directory created by tempfile.mkdtemp."""
+            created = real_mkdtemp(*args, **kwargs)  # type: ignore[arg-type]
+            created_staging.append(Path(created))
+            return created
+
+        fail_err = io.StringIO()
+        with (
+            mock.patch.object(pack.tempfile, "mkdtemp", side_effect=spy_mkdtemp),
+            mock.patch.object(pack.pinlib, "sha256_file", side_effect=OSError("injected sha256 failure")),
+        ):
+            fail_code = pack.main(["--out", str(out_dir)], root=self.repo, environ=FIXTURE_ENV, stderr=fail_err)
+        self.assertEqual(fail_code, 2)
+        fail_lines = fail_err.getvalue().splitlines()
+        self.assertEqual(len(fail_lines), 1, fail_lines)
+        self.assertTrue(fail_lines[0].startswith("release-pack: "), fail_lines[0])
+        self.assertEqual(len(created_staging), 1)
+        self.assertEqual(created_staging[0].parent, out_parent)
+        self.assertFalse(created_staging[0].exists())
+        self.assertFalse(out_dir.exists())
+        self.assertEqual(list(out_parent.iterdir()), [])
+
+        retry_err = io.StringIO()
+        retry_code = pack.main(["--out", str(out_dir)], root=self.repo, environ=FIXTURE_ENV, stderr=retry_err)
+        self.assertEqual(retry_code, 0, retry_err.getvalue())
+        self.assertEqual(retry_err.getvalue(), "")
+        self.assertEqual([entry.name for entry in out_parent.iterdir()], ["dist"])
+        self.verify_packed_dir(out_dir, self.head[:12])
+
     def test_helper_isolation_arg_bounds_and_error_formatting(self) -> None:
-        """Unit: isolated_git_env strips GIT_* overrides, parse_out_arg bounds argv, errors stay one line."""
+        """Unit: isolated_git_env enforces Git config barriers, parse_out_arg bounds valid argv, errors stay 1 line."""
         isolated = pack.isolated_git_env(
             {
                 "PATH": "/usr/bin",
                 "GIT_DIR": "/unwanted/git-dir",
                 "GIT_WORK_TREE": "/unwanted/tree",
-                "GIT_CONFIG_GLOBAL": os.devnull,
-                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CONFIG_GLOBAL": "/unwanted/gitconfig",
+                "GIT_CONFIG_NOSYSTEM": "0",
             }
         )
         self.assertEqual(
             isolated,
             {"PATH": "/usr/bin", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"},
         )
+        self.assertEqual(
+            pack.isolated_git_env({"PATH": "/usr/bin"}),
+            {"PATH": "/usr/bin", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"},
+        )
         self.assertEqual(pack.format_error_line("first\nsecond"), "release-pack: first second\n")
         with self.assertRaises(pack.PackError):
             pack.parse_out_arg(["--out", "   "])
+        self.assertEqual(pack.parse_out_arg(["--out=dist"] * pack.MAX_ARGV), Path("dist"))
         with self.assertRaises(pack.PackError):
-            pack.parse_out_arg(["--out", "dist", *(["--extra"] * pack.MAX_ARGV)])
+            pack.parse_out_arg(["--out=dist"] * (pack.MAX_ARGV + 1))
 
 
 if __name__ == "__main__":

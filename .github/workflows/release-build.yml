@@ -8,16 +8,6 @@ name: Release build
 
 permissions: {}
 
-concurrency:
-  # Match the repository workflow group template (tests/test_required_triggers.py);
-  # workflow_call runs have no pull_request payload, so each run uses github.run_id
-  # and cancel-in-progress stays false.
-  group: >-
-    ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{
-    github.event.pull_request.draft }}-${{
-    github.event.pull_request.head.sha || github.run_id }}
-  cancel-in-progress: false
-
 jobs:
   build:
     name: Build release artefacts
