@@ -23,7 +23,14 @@ recognizes exact patterns, a slash-free star and a double star. Filter
 entries must decode as strings. The loader can reject ambiguous plain
 scalars before that check.
 
-Workflow concurrency is required. The group policy reads scalar declarations
+Workflow concurrency is required, except that a workflow whose sole trigger
+is `workflow_call` (`on: workflow_call`, `on: [workflow_call]` or a one-key
+`on: {workflow_call: ...}` mapping with a null or mapping value) may omit
+top-level `concurrency` because it runs inside its caller's group. When a
+`workflow_call`-only workflow declares `concurrency`, it is checked against
+the same group template and collision policy; omitting `concurrency` registers
+no group owner while still checking workflow `name` and refusing job-level
+`concurrency`. The group policy reads scalar declarations
 and mappings and requires one exact template after YAML decoding, built from
 the group keys by `group_template`: the workflow span, then each extra key,
 then the pull request number, draft state and head commit, with the run ID as
@@ -693,15 +700,31 @@ def _concurrency_faults(concurrency: object, name: str, keys: tuple[str, ...] = 
     return group_expression_faults(group, name, keys)
 
 
+def _is_workflow_call_only(document: dict) -> bool:
+    """Return whether top-level `on` names `workflow_call` as the workflow's sole trigger.
+
+    Accepts `on: workflow_call`, `on: [workflow_call]` and a one-key `on: {workflow_call: ...}` mapping whose value
+    is null or a mapping."""
+    triggers = document.get("on")
+    if triggers == "workflow_call":
+        return True
+    if isinstance(triggers, list):
+        return len(triggers) == 1 and triggers[0] == "workflow_call"
+    if isinstance(triggers, dict) and len(triggers) == 1 and "workflow_call" in triggers:
+        config = triggers["workflow_call"]
+        return config is None or isinstance(config, dict)
+    return False
+
+
 def _top_level_group_faults(document: dict, name: str, keys: tuple[str, ...] = GROUP_KEYS) -> list[str]:
-    """Require a concurrency declaration and validate it."""
+    """Require and validate top-level concurrency, allowing workflow_call-only workflows to omit it."""
     if "concurrency" not in document:
-        return [f"{name}: missing top-level concurrency"]
+        return [] if _is_workflow_call_only(document) else [f"{name}: missing top-level concurrency"]
     return _concurrency_faults(document["concurrency"], name, keys)
 
 
 def _group_faults(document: object, name: str, keys: tuple[str, ...] = GROUP_KEYS) -> list[str]:
-    """Require workflow concurrency and refuse a concurrency key on any job."""
+    """Check top-level concurrency policy and refuse a concurrency key on any job."""
     if not isinstance(document, dict):
         return [f"{name}: missing top-level concurrency"]
     faults = _top_level_group_faults(document, name, keys)
@@ -728,7 +751,7 @@ def trigger_and_group_faults(
 
 
 def _workflow_group_policy(document: dict, filename: str) -> tuple[list[str], str | None]:
-    """Check workflow concurrency and derive its casefolded group owner."""
+    """Check top-level workflow concurrency and name, returning faults and the casefolded group owner if declared."""
     fallback = (WORKFLOWS.relative_to(ROOT) / filename).as_posix()
     name = document.get("name", fallback)
     faults = _top_level_group_faults(document, filename, GROUP_KEYS_BY_WORKFLOW.get(filename, GROUP_KEYS))
@@ -1750,20 +1773,67 @@ class RequiredTriggerTest(unittest.TestCase):
         ])
 
     def test_optional_workflows_must_follow_the_concurrency_policy(self) -> None:
-        """Check groups even when no job name holds a required context."""
+        """Check groups even when no job name holds a required context, allowing workflow_call-only to omit it."""
+        job_tail = "jobs: {build: {runs-on: ubuntu-latest, steps: [{run: echo ok}]}}"
         cases = (
-            (_workflow_source(concurrency=f"{K}-extra"), GROUP_TEMPLATE_FAULT),
-            (_workflow_source(concurrency={"group": None}), "concurrency group is not a string"),
-            ("on: push\njobs: {build: {runs-on: ubuntu-latest, steps: [{run: echo ok}]}}",
-             "missing top-level concurrency"),
+            ("push", _workflow_source(concurrency=f"{K}-extra"), GROUP_TEMPLATE_FAULT),
+            ("null_group", _workflow_source(concurrency={"group": None}), "concurrency group is not a string"),
+            ("push_no_group", f"on: push\n{job_tail}", "missing top-level concurrency"),
+            ("pr_no_group", f"on: pull_request\n{job_tail}", "missing top-level concurrency"),
         )
-        for source, fault in cases:
-            with self.subTest(fault=fault):
+        for label, source, fault in cases:
+            with self.subTest(case=label):
                 self.assertEqual(required_workflow_faults({"optional.yml": source}, [], []), [f"optional.yml: {fault}"])
+        self.assertEqual(required_workflow_faults({"called.yml": f"on: workflow_call\n{job_tail}"}, [], []), [])
         source = _workflow_source(concurrency="invalid")
         self.assertEqual(required_workflow_faults({"required.yml": source}, [], ["build"]), [
             f"required.yml: {GROUP_TEMPLATE_FAULT}", "required checks no workflow holds: build",
         ])
+
+    def test_workflow_call_only_may_omit_concurrency(self) -> None:
+        """Allow omitting top-level concurrency only when workflow_call is the sole trigger; check it when present."""
+        job_tail = "jobs: {build: {runs-on: ubuntu-latest, steps: [{run: echo ok}]}}\n"
+        release_build = _read_workflow_text(WORKFLOWS / "release-build.yml")
+        accepted = (
+            f"on: workflow_call\n{job_tail}",
+            f"on: [workflow_call]\n{job_tail}",
+            f"'on':\n  workflow_call:\n{job_tail}",
+            f"on:\n  workflow_call:\n    inputs:\n      tag:\n        type: string\n{job_tail}",
+            release_build,
+        )
+        refused = (
+            f"on: push\n{job_tail}",
+            f"on:\n  pull_request:\n{TYPES}\n{job_tail}",
+            f"on: [workflow_call, push]\n{job_tail}",
+            f"on:\n  workflow_call:\n  push:\n{job_tail}",
+            f"on:\n  workflow_call: invalid\n{job_tail}",
+        )
+        with mock.patch(f"{__name__}._staged_workflow_findings", return_value={}):
+            for source in accepted:  # bound: five workflow_call-only layouts
+                with self.subTest(accepted=source[:24]):
+                    self.assertEqual(group_faults(source, "called.yml"), [])
+                    self.assertEqual(required_workflow_faults({"called.yml": source}, [], []), [])
+            for source in refused:  # bound: five non-workflow_call-only or malformed layouts
+                with self.subTest(refused=source[:24]):
+                    want = ["other.yml: missing top-level concurrency"]
+                    self.assertEqual(group_faults(source, "other.yml"), want)
+                    self.assertEqual(required_workflow_faults({"other.yml": source}, [], []), want)
+            declared_ok = f"name: Shared\non: workflow_call\nconcurrency: '{K}'\n{job_tail}"
+            declared_bad = f"on: workflow_call\nconcurrency: invalid\n{job_tail}"
+            job_level = (
+                "on: workflow_call\njobs:\n  build:\n    runs-on: ubuntu-latest\n"
+                "    concurrency: build-only\n    steps: [{run: echo ok}]\n"
+            )
+            self.assertEqual(group_faults(declared_ok, "called.yml"), [])
+            self.assertEqual(required_workflow_faults({
+                "a.yml": declared_ok, "b.yml": _workflow_source(name="shared"),
+            }, [], []), ["a.yml and b.yml: concurrency groups collide for github.workflow 'shared'"])
+            self.assertEqual(group_faults(declared_bad, "called.yml"), [f"called.yml: {GROUP_TEMPLATE_FAULT}"])
+            self.assertEqual(required_workflow_faults({"called.yml": declared_bad}, [], []),
+                             [f"called.yml: {GROUP_TEMPLATE_FAULT}"])
+            job_fault = ["called.yml: jobs.build: job-level concurrency is not allowed; use the workflow-level group"]
+            self.assertEqual(group_faults(job_level, "called.yml"), job_fault)
+            self.assertEqual(required_workflow_faults({"called.yml": job_level}, [], []), job_fault)
 
     def test_optional_workflows_report_job_rendering_errors(self) -> None:
         """Report unsupported expressions and overflow beside an already-held required check."""
