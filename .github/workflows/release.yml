@@ -43,7 +43,7 @@ jobs:
           name: release-dist
           path: dist
 
-      - name: Create or update draft release and upload artefacts
+      - name: Publish the release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -147,69 +147,7 @@ jobs:
               exit 1
             fi
           fi
-
-      - name: Publish the draft release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          GITHUB_REF_NAME: ${{ github.ref_name }}
-          GITHUB_SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          verify_tag_commit() {
-            local enc exp out obj_type obj_sha depth
-            if [[ -z "${GITHUB_REF_NAME}" || -z "${GITHUB_SHA}" ]]; then
-              echo "::error::GITHUB_REF_NAME and GITHUB_SHA must be non-empty"
-              exit 1
-            fi
-            enc="$(
-              jq -rn --arg t "${GITHUB_REF_NAME}" \
-                '$t | split("/") | map(@uri) | join("/")'
-            )"
-            exp="refs/tags/${GITHUB_REF_NAME}"
-            if ! out="$(
-              timeout 30 gh api "repos/${GH_REPO}/git/ref/tags/${enc}" 2>&1
-            )"; then
-              printf '::error::cannot resolve tag %s: %s\n' \
-                "${GITHUB_REF_NAME}" "${out//$'\n'/ }"
-              exit 1
-            fi
-            read -r obj_type obj_sha < <(
-              jq -r --arg r "${exp}" \
-                'if type=="object" and .ref==$r and (.object.type|type)=="string" and .object.type!=""
-                 then "\(.object.type) \(.object.sha // "none")" else "bad bad" end' \
-                <<<"${out}" 2>/dev/null || echo "bad bad"
-            )
-            for (( depth = 0; depth < 8; depth++ )); do
-              [[ "${obj_type}" == "tag" ]] || break
-              [[ "${obj_sha}" =~ ^[0-9a-f]{40}$ ]] || { obj_type="bad"; break; }
-              if ! out="$(
-                timeout 30 gh api "repos/${GH_REPO}/git/tags/${obj_sha}" 2>&1
-              )"; then
-                printf '::error::cannot peel tag %s: %s\n' \
-                  "${GITHUB_REF_NAME}" "${out//$'\n'/ }"
-                exit 1
-              fi
-              read -r obj_type obj_sha < <(
-                jq -r \
-                  'if type=="object" and (.object.type|type)=="string" and .object.type!=""
-                   then "\(.object.type) \(.object.sha // "none")" else "bad bad" end' \
-                  <<<"${out}" 2>/dev/null || echo "bad bad"
-              )
-            done
-            if [[ "${obj_type}" != "commit" || "${obj_sha}" != "${GITHUB_SHA}" ]]; then
-              printf '::error::tag %s moved or invalid (%s %s, expected commit %s)\n' \
-                "${GITHUB_REF_NAME}" "${obj_type}" "${obj_sha}" "${GITHUB_SHA}"
-              exit 1
-            fi
-          }
           verify_tag_commit
-          version="${GITHUB_REF_NAME#v}"
-          prerelease_flag="--prerelease=false"
-          if [[ "${version}" == *-* ]]; then
-            prerelease_flag="--prerelease=true"
-          fi
           timeout 60 gh release edit --draft=false "${prerelease_flag}" \
             -- "${GITHUB_REF_NAME}"
 
