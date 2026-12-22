@@ -11,8 +11,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock as mock
 from pathlib import Path
-from unittest import mock
 
 import scope_helpers
 import tool_loader
@@ -616,6 +616,8 @@ class TrivyScopeTests(unittest.TestCase):
         checkout.assert_not_called()
         self.assertIn("::error::FAE_TRIVY_CACHE must name a cache directory", output.getvalue())
 
+    @unittest.skipUnless(
+        os.name == "posix", "the trivy stub is a shebang script found on PATH; Windows cannot launch it")
     def test_scan_reports_bounded_redacted_trivy_errors(self) -> None:
         """Report only the last five severe Trivy log lines with URL user information removed."""
         stamp = "2026-12-03T22:39:29+01:00"
@@ -729,6 +731,8 @@ class TrivyScopeTests(unittest.TestCase):
             runner.assert_not_called()
         self.assertEqual(output.getvalue(), "::error::remove inherited Python import setting PYTHONPATH\n")
 
+    @unittest.skipUnless(
+        os.name == "posix", "the trivy stub is a shebang script found on PATH; Windows cannot launch it")
     def test_trivy_children_receive_only_allow_listed_environment(self) -> None:
         """The coverage and findings subprocesses omit GIT_DIR and unrelated names."""
         with tempfile.TemporaryDirectory() as temp:

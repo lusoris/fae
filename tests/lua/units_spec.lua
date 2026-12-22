@@ -26,6 +26,93 @@ local function expectConversions(rows)
     end
 end
 
+case("Units refuses unreadable tables", function()
+    local facts = { east = "x", north = "-z", metresPerUnit = 1, source = "spec fixture" }
+    local frame = fixtureFrame()
+    local game, point = { x = 1, z = 2 }, { east = 1, north = -2 }
+    local hidden = { __metatable = false }
+    Spec.expectTableRefusals(Units, {
+        dimension = { tables = {}, "m" },
+        convert = { tables = {}, 1, "km", "m" },
+        frame = { tables = { 1 }, facts },
+        toMap = { tables = { 1, 2 }, frame, game },
+        toGame = { tables = { 1, 2 }, frame, point },
+        distance = { tables = { 1, 2 }, point, point },
+    }, {
+        [facts] = setmetatable({ east = "x", north = "-z", metresPerUnit = 1, source = "spec fixture" }, hidden),
+        [frame] = setmetatable(fixtureFrame(), hidden),
+        [game] = setmetatable({ x = 1, z = 2 }, hidden),
+        [point] = setmetatable({ east = 1, north = -2 }, hidden),
+    })
+    local bad = setmetatable({}, { __tostring = function() error("unit name") end })
+    expectRefused("unit", Units.dimension(bad))
+    expectRefused("unit", Units.convert(1, "m", bad))
+end)
+
+case("both conversions refuse invalid frame edits", function()
+    local unreadable = setmetatable({}, { __index = function() error("axis field") end })
+    local hidden = setmetatable({ name = "z", sign = -1 }, { __metatable = false })
+    local edits = {
+        { "east.name", function(f) f.east.name = "q" end },
+        { "north.name", function(f) f.north.name = "q" end },
+        { "east and north", function(f) f.north.name = "x" end },
+        { "east.sign", function(f) f.east.sign = 0 end },
+        { "north.sign", function(f) f.north.sign = 2 end },
+        { "east", function(f) f.east = nil end },
+        { "north", function(f) f.north = false end },
+        { "east", function(f) f.east = unreadable end },
+        { "north", function(f) f.north = hidden end },
+        { "metresPerUnit", function(f) f.metresPerUnit = "big" end },
+        { "metresPerUnit", function(f) f.metresPerUnit = 0 end },
+        { "metresPerUnit", function(f) f.metresPerUnit = -1 end },
+        { "metresPerUnit", function(f) f.metresPerUnit = math.huge end },
+        { "metresPerUnit", function(f) f.metresPerUnit = 0 / 0 end },
+        { "source", function(f) f.source = "" end },
+        { "source", function(f) f.source = 1 end },
+    }
+    for _, edit in ipairs(edits) do -- bound: frame edits above
+        local frame = fixtureFrame()
+        edit[2](frame)
+        expectRefused(edit[1], Units.toMap(frame, { x = 1, z = 2 }))
+        expectRefused(edit[1], Units.toGame(frame, { east = 1, north = 2 }))
+    end
+
+    local frame = setmetatable(fixtureFrame(), {})
+    frame.east.name, frame.north.name, frame.metresPerUnit = "z", "x", 2
+    local map = assert(Units.toMap(frame, { x = 1, z = 2 }))
+    expectEqual(map.east, 4, "edited east")
+    expectEqual(map.north, -2, "edited north")
+    local game = assert(Units.toGame(frame, map))
+    expectEqual(game.x, 1, "edited x")
+    expectEqual(game.z, 2, "edited z")
+end)
+
+case("Units integer limits match float inputs", function()
+    local facts = { east = "-x", north = "-z", metresPerUnit = 2, source = "spec fixture" }
+    local frame = fixtureFrame(facts)
+    -- Keep the other operand integral so subtracting the minimum integer would wrap.
+    local offset = 4611686018427387904
+    local point = { east = offset, north = offset }
+    local other = { east = offset, north = offset }
+    Spec.expectIntegerLimits(Units, {
+        dimension = { args = { "m" }, numbers = {} },
+        convert = { args = { 1, "km", "m" }, numbers = { 1 } },
+        frame = { args = { facts }, numbers = { { 1, "metresPerUnit" } }, result = "table" },
+        toMap = { args = { frame, { x = 3, z = 4 } }, result = "table",
+            numbers = { { 1, "metresPerUnit" }, { 2, "x" }, { 2, "z" } } },
+        toGame = { args = { frame, point }, result = "table",
+            numbers = { { 1, "metresPerUnit" }, { 2, "east" }, { 2, "north" } } },
+        distance = { args = { point, other }, numbers = {
+            { 1, "east" }, { 1, "north" }, { 2, "east" }, { 2, "north" },
+        } },
+    })
+end)
+
+case("large whole kilometres convert to finite metres without wrapping", function()
+    expectEqual(Units.convert(10000000000000000, "km", "m"), 1e19, "metres")
+    expectEqual(Units.convert(9223372036854775807, "km", "m"), 2^63 * 1000, "metres")
+end)
+
 case("each unit converts to its SI unit exactly", function()
     expectConversions({ { 1, "km", "m", 1000 }, { 1500, "ms", "s", 1.5 }, { 2, "min", "s", 120 },
         { 1, "h", "s", 3600 }, { 36, "km/h", "m/s", 10 }, { 2.5, "t", "kg", 2500 } })
@@ -196,6 +283,34 @@ end)
 
 case("loading defines the global the game's source() relies on", function()
     expectEqual(FaeUnits, Units, "global")
+end)
+
+case("editing the axes of one frame leaves other frames unchanged", function()
+    local facts = { east = "x", north = "z", metresPerUnit = 2, source = "spec fixture" }
+    local a, b = assert(Units.frame(facts)), assert(Units.frame(facts))
+    local game, map = { x = 10, z = 20 }, { east = 6, north = 14 }
+    local expectedMap = assert(Units.toMap(b, game))
+    local expectedGame = assert(Units.toGame(b, map))
+
+    a.east.sign, a.east.name = -1, "z"
+    a.north.sign, a.north.name = -1, "x"
+
+    local function expectUnchanged(frame, label)
+        local mapped = assert(Units.toMap(frame, game))
+        local decoded = assert(Units.toGame(frame, map))
+        expectEqual(mapped.east, expectedMap.east, label .. " east")
+        expectEqual(mapped.north, expectedMap.north, label .. " north")
+        expectEqual(decoded.x, expectedGame.x, label .. " x")
+        expectEqual(decoded.z, expectedGame.z, label .. " z")
+    end
+    expectUnchanged(b, "existing frame")
+    local rebuilt = assert(Units.frame(facts))
+    expectUnchanged(rebuilt, "rebuilt frame")
+    expectEqual(rawequal(b.east, rebuilt.east), false, "distinct east tables")
+    expectEqual(rawequal(b.north, rebuilt.north), false, "distinct north tables")
+    expectEqual(b.east, rebuilt.east, "matching axes")
+    expectEqual(a.east == b.north, false, "opposite signs")
+    expectEqual(a.east == a.north, false, "different names")
 end)
 
 Spec.run()

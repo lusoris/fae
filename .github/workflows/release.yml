@@ -1,0 +1,162 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+---
+name: Release
+
+'on':
+  push:
+    tags: ['v*']
+
+permissions: {}
+
+concurrency:
+  # Match the repository workflow group template (tests/test_required_triggers.py);
+  # tag push runs have no pull_request payload, so each run uses github.run_id
+  # and cancel-in-progress stays false.
+  group: >-
+    ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{
+    github.event.pull_request.draft }}-${{
+    github.event.pull_request.head.sha || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and attest release artefacts
+    uses: ./.github/workflows/release-build.yml
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+
+  publish:
+    name: Publish GitHub release
+    needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artefacts
+        # yamllint disable-line rule:line-length
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: release-dist
+          path: dist
+
+      - name: Publish the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          verify_tag_commit() {
+            local enc exp out obj_type obj_sha depth
+            if [[ -z "${GITHUB_REF_NAME}" || -z "${GITHUB_SHA}" ]]; then
+              echo "::error::GITHUB_REF_NAME and GITHUB_SHA must be non-empty"
+              exit 1
+            fi
+            enc="$(
+              jq -rn --arg t "${GITHUB_REF_NAME}" \
+                '$t | split("/") | map(@uri) | join("/")'
+            )"
+            exp="refs/tags/${GITHUB_REF_NAME}"
+            if ! out="$(
+              timeout 30 gh api "repos/${GH_REPO}/git/ref/tags/${enc}" 2>&1
+            )"; then
+              printf '::error::cannot resolve tag %s: %s\n' \
+                "${GITHUB_REF_NAME}" "${out//$'\n'/ }"
+              exit 1
+            fi
+            read -r obj_type obj_sha < <(
+              jq -r --arg r "${exp}" \
+                'if type=="object" and .ref==$r and (.object.type|type)=="string" and .object.type!=""
+                 then "\(.object.type) \(.object.sha // "none")" else "bad bad" end' \
+                <<<"${out}" 2>/dev/null || echo "bad bad"
+            )
+            for (( depth = 0; depth < 8; depth++ )); do
+              [[ "${obj_type}" == "tag" ]] || break
+              [[ "${obj_sha}" =~ ^[0-9a-f]{40}$ ]] || { obj_type="bad"; break; }
+              if ! out="$(
+                timeout 30 gh api "repos/${GH_REPO}/git/tags/${obj_sha}" 2>&1
+              )"; then
+                printf '::error::cannot peel tag %s: %s\n' \
+                  "${GITHUB_REF_NAME}" "${out//$'\n'/ }"
+                exit 1
+              fi
+              read -r obj_type obj_sha < <(
+                jq -r \
+                  'if type=="object" and (.object.type|type)=="string" and .object.type!=""
+                   then "\(.object.type) \(.object.sha // "none")" else "bad bad" end' \
+                  <<<"${out}" 2>/dev/null || echo "bad bad"
+              )
+            done
+            if [[ "${obj_type}" != "commit" || "${obj_sha}" != "${GITHUB_SHA}" ]]; then
+              printf '::error::tag %s moved or invalid (%s %s, expected commit %s)\n' \
+                "${GITHUB_REF_NAME}" "${obj_type}" "${obj_sha}" "${GITHUB_SHA}"
+              exit 1
+            fi
+          }
+          shopt -s nullglob
+          files=(dist/*)
+          if (( ${#files[@]} == 0 )); then
+            echo "::error::release-dist holds no files under dist/"
+            exit 1
+          fi
+          verify_tag_commit
+          version="${GITHUB_REF_NAME#v}"
+          create_flags=(--draft --verify-tag --generate-notes)
+          prerelease_flag="--prerelease=false"
+          if [[ "${version}" == *-* ]]; then
+            create_flags+=(--prerelease)
+            prerelease_flag="--prerelease=true"
+          fi
+          if view_out="$(
+            timeout 30 gh release view --json isDraft \
+              -- "${GITHUB_REF_NAME}" 2>&1
+          )"; then
+            if ! is_draft="$(
+              jq -er 'if type == "object" and (.isDraft | type) == "boolean"
+                then (.isDraft | tostring) else error("bad payload") end' \
+                <<<"${view_out}" 2>/dev/null
+            )"; then
+              echo "::error::bad gh release view JSON for ${GITHUB_REF_NAME}"
+              exit 1
+            fi
+            if [[ "${is_draft}" == "false" ]]; then
+              printf '::error::release %s already exists and is published\n' \
+                "${GITHUB_REF_NAME}"
+              exit 1
+            fi
+            timeout 60 gh release edit --draft=true "${prerelease_flag}" \
+              -- "${GITHUB_REF_NAME}"
+            timeout 120 gh release upload --clobber \
+              -- "${GITHUB_REF_NAME}" "${files[@]}"
+          else
+            view_rc=$?
+            not_found_re='(^|[[:space:]:])release not found$'
+            if [[ ${view_rc} -eq 1 && "${view_out}" =~ ${not_found_re} ]]; then
+              timeout 120 gh release create \
+                "${create_flags[@]}" \
+                -- "${GITHUB_REF_NAME}" "${files[@]}"
+            else
+              printf '::error::gh release view failed (exit %d): %s\n' \
+                "${view_rc}" "${view_out//$'\n'/ }"
+              exit 1
+            fi
+          fi
+          verify_tag_commit
+          timeout 60 gh release edit --draft=false "${prerelease_flag}" \
+            -- "${GITHUB_REF_NAME}"
+
+  smoke:
+    name: Smoke-test published release
+    needs: publish
+    # yamllint disable-line rule:line-length
+    uses: tekmora/praetor/.github/workflows/release-smoke.yml@98dee97c688e0e244c90c554ab6f970aaa2a5c3c  # v0.0.0-20261219224922-98dee97c688e
+    with:
+      tag: ${{ github.ref_name }}
+    permissions:
+      contents: read

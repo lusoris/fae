@@ -101,6 +101,10 @@ TYPE_PARAMETER_NODES = tuple(getattr(ast, name) for name in ("TypeVar", "TypeVar
 MEL_DAYS = {"B": 3, "C": 10, "D": 120}
 PRAETOR_REASON = "Praetor-adopted gate script; fix belongs in the engine template"
 ENTRY_DATE = date(2026, 12, 12)
+# Fixture text the suffixless scan test writes and stages but never launches, so that test needs no platform skip.
+ENV_PYTHON_SHEBANG = "#!/usr/bin/env python3\n"
+DIRECT_PYTHON_SHEBANG = "#!/usr/bin/python3\n"
+SHELL_SCRIPT = "#!/bin/sh\nif [ \"$#\" -eq 0 ]; then exit 1; fi\n"
 
 
 class ExceptionEntry(NamedTuple):
@@ -1373,11 +1377,11 @@ class CleanupFirstErrorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             repo = Path(temp)
             (repo / "tool.py").write_text(body, encoding="utf-8")
-            (repo / "tool").write_text("#!/usr/bin/env python3\n" + body, encoding="utf-8")
-            (repo / "tool2").write_text("#!/usr/bin/python3\n" + body, encoding="utf-8")
-            (repo / "run").write_text("#!/bin/sh\nif [ \"$#\" -eq 0 ]; then exit 1; fi\n", encoding="utf-8")
+            (repo / "tool").write_text(ENV_PYTHON_SHEBANG + body, encoding="utf-8")
+            (repo / "tool2").write_text(DIRECT_PYTHON_SHEBANG + body, encoding="utf-8")
+            (repo / "run").write_text(SHELL_SCRIPT, encoding="utf-8")
             (repo / "no_shebang").write_text(body, encoding="utf-8")
-            (repo / "not_exec").write_text("#!/usr/bin/env python3\n" + body, encoding="utf-8")
+            (repo / "not_exec").write_text(ENV_PYTHON_SHEBANG + body, encoding="utf-8")
             subprocess.run(["git", "init", "-q", "--template="], cwd=repo, env=env,
                            capture_output=True, timeout=30, check=True)
             subprocess.run(["git", "add", "--chmod=+x", "--", "tool", "tool2", "run", "no_shebang"],

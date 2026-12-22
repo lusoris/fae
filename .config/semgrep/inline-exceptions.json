@@ -8,6 +8,14 @@
     "expires": "2027-04-02"
   },
   {
+    "path": "tools/ge_mcp/editor.py",
+    "rules": ["use-defused-xml"],
+    "reason": "editor.py only builds the empty scene with ElementTree (Element, SubElement, indent and tostring) and parses no XML. The test test_scene_xml_is_built_never_parsed fails when editor.py uses any other ElementTree name.",
+    "category": "D",
+    "entered": "2026-12-09",
+    "expires": "2027-04-08"
+  },
+  {
     "path": "tools/ge_mcp/fetch.py",
     "rules": ["dangerous-subprocess-use-audit"],
     "reason": "The runner starts a list argv without a shell, and refuses any argv[0] outside PROGRAMS before a process starts. The test test_runner_refuses_other_programs plants other programs and checks that none starts.",
