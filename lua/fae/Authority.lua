@@ -41,10 +41,13 @@
 -- them conflict, so a grant covers the full chain, as the contract requires
 -- until independent channels are verified.
 --
--- Every function returns a result or `nil` plus a reason and never raises. The
--- module touches no game API, so it runs under Lua 5.1 and LuaJIT outside the
--- game. Load lua/fae/Clocks.lua first. Loaded with `source()` it defines the
--- global `FaeAuthority`; loaded with `dofile` it also returns the table.
+-- Every function returns a result or `nil` plus a reason and never raises, also
+-- when a registry, stamp, command, saved list or saved record has a metatable:
+-- those are refused before any field is read. A registry is a plain table made
+-- by `new` or `fromRecords`; its fields are this module's own. The module
+-- touches no game API, so it runs under Lua 5.1 and LuaJIT outside the game.
+-- Load lua/fae/Clocks.lua first. Loaded with `source()` it defines the global
+-- `FaeAuthority`; loaded with `dofile` it also returns the table.
 
 local Clocks = FaeClocks or error("load lua/fae/Clocks.lua before lua/fae/Authority.lua")
 
@@ -66,13 +69,26 @@ local function isCount(value, max)
     return type(value) == "number" and value >= 1 and value <= max and math.floor(value) == value
 end
 
+--- Refuse a table with a metatable, whose field reads could raise or hide entries; nil for a plain table and for any
+-- other type, which the caller checks itself. Reads no field of the value.
+local function metatableProblem(value, what)
+    if type(value) == "table" and getmetatable(value) ~= nil then
+        return what .. " must be a plain table without a metatable"
+    end
+    return nil
+end
+
 --- Make an empty registry: no chain is held and every epoch is 0.
 function Authority.new()
     return { [REGISTRY] = true, chains = {} }
 end
 
---- Check that a value is a monotonic stamp; nil when it is, else the reason.
+--- Check that a value is a plain monotonic stamp; nil when it is, else the reason.
 local function monotonicProblem(stamp, what)
+    local protected = metatableProblem(stamp, what)
+    if protected ~= nil then
+        return protected
+    end
     if type(stamp) ~= "table" or stamp.domain ~= Clocks.MONOTONIC then
         return what .. " must be a monotonic stamp, so a game pause or time acceleration cannot move it"
     end
@@ -91,8 +107,12 @@ local function sameStamp(stamp, kept)
     return kept ~= nil and stamp.segment == kept.segment and stamp.seconds == kept.seconds
 end
 
---- Check that a value is a registry made by Authority.new; nil when it is, else the reason.
+--- Check that a value is a plain registry made by Authority.new; nil when it is, else the reason.
 local function registryProblem(registry)
+    local protected = metatableProblem(registry, "registry")
+    if protected ~= nil then
+        return protected
+    end
     if type(registry) ~= "table" or registry[REGISTRY] ~= true then
         return "not an authority registry: make one with FaeAuthority.new"
     end
@@ -190,6 +210,10 @@ end
 
 --- Check a command's fields; nil when they fit, else the reason.
 local function commandProblem(command)
+    local protected = metatableProblem(command, "command")
+    if protected ~= nil then
+        return protected
+    end
     if type(command) ~= "table" then
         return "command must be a table"
     end
@@ -294,6 +318,10 @@ end
 
 --- Check one saved record against the chains loaded so far; nil when it fits, else the reason.
 local function recordProblem(record, index, chains)
+    local protected = metatableProblem(record, "record " .. index)
+    if protected ~= nil then
+        return protected
+    end
     if type(record) ~= "table" or not isText(record.chain) then
         return "record " .. index .. ": chain must be a non-empty string"
     end
@@ -311,8 +339,13 @@ local function recordProblem(record, index, chains)
 end
 
 --- Make a registry from saved epochs: each chain comes back one epoch higher with no holder, so no lease is restored
--- and every command from before the save is stale. Returns the registry, or nil and the reason.
+-- and every command from before the save is stale. Returns the registry, or nil and the reason: a list or record with
+-- a metatable, a malformed record, a chain saved twice, or epochs used up.
 function Authority.fromRecords(records)
+    local protected = metatableProblem(records, "records")
+    if protected ~= nil then
+        return nil, protected
+    end
     if type(records) ~= "table" then
         return nil, "records must be a list"
     end

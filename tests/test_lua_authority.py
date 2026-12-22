@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""Run the Lua authority spec under each installed Lua 5.1 runtime, and prove it fails on planted defects."""
+"""Run the Lua authority spec under each installed runtime, Lua 5.4 included; prove it fails on planted defects."""
 
 from __future__ import annotations
 
@@ -136,16 +136,87 @@ AUTHORITY_MUTANTS = (
         "kept ~= nil and stamp.segment == kept.segment and stamp.seconds == kept.seconds",
         "kept ~= nil and stamp.segment == kept.segment",
     ),
+    (
+        "stamp metatable read",
+        "metatableProblem(stamp, what)",
+        "nil",
+    ),
+    (
+        "registry metatable accepted",
+        'metatableProblem(registry, "registry")',
+        "nil",
+    ),
+    (
+        "command metatable read",
+        'metatableProblem(command, "command")',
+        "nil",
+    ),
+    (
+        "saved record metatable read",
+        'metatableProblem(record, "record " .. index)',
+        "nil",
+    ),
+    (
+        "saved list metatable read",
+        'metatableProblem(records, "records")',
+        "nil",
+    ),
 )
 
+# The spec case each planted defect must fail.
+AUTHORITY_CASES = {
+    "second owner while the lease runs":
+        "grant refuses a second owner while the lease runs, the same holder included (VS08)",
+    "grant keeps the old epoch":
+        "a lease ends exactly at its deadline and the chain goes to the next holder at the next epoch",
+    "revoke keeps the epoch": "revoke ends the holder's authority at once and the old token cannot write (VS06)",
+    "revoke keeps the holder": "revoke ends the holder's authority at once and the old token cannot write (VS06)",
+    "stale epoch accepted": "revoke ends the holder's authority at once and the old token cannot write (VS06)",
+    "another holder accepted": "accept refuses a writer that does not hold the chain (VS08)",
+    "lease from an earlier segment kept":
+        "a lease from before a monotonic restart is not restored: the chain is free in the new segment",
+    "ended lease ignored":
+        "a lease ends exactly at its deadline and the chain goes to the next holder at the next epoch",
+    "command deadline ignored": "accept and actuate refuse a command at or past its own deadline",
+    "replayed sequence accepted": "accept refuses a replay and an older sequence",
+    "conflicting payload not told apart":
+        "accept refuses the last sequence with another operation as a conflicting payload",
+    "any accepted command acts": "actuate passes for the last accepted command only",
+    "deadline before now accepted":
+        "grant refuses a deadline not after now, off the monotonic clock or from another segment",
+    "epochs wrap at the bound": "grant and revoke refuse once the epochs are used up and work just below",
+    "load keeps the saved epoch":
+        "fromRecords restores no holder and raises each epoch, so a command from before the save is stale",
+    "chain saved twice accepted": "fromRecords refuses malformed, duplicate and used-up records",
+    "holder saved": "toRecords saves only epochs, sorted by chain",
+    "load at the epoch bound": "fromRecords refuses malformed, duplicate and used-up records",
+    "zero accepted as epoch or sequence": "accept and actuate refuse a malformed command, now or registry",
+    "game clock deadline accepted":
+        "grant refuses a deadline not after now, off the monotonic clock or from another segment",
+    "grant keeps the caller's deadline table":
+        "a caller changing its deadline table after grant does not move the lease",
+    "accept keeps the caller's deadline table":
+        "actuate needs the accepted deadline; another one takes a higher sequence through accept",
+    "actuate ignores the accepted deadline":
+        "actuate needs the accepted deadline; another one takes a higher sequence through accept",
+    "deadline compare ignores the seconds":
+        "actuate needs the accepted deadline; another one takes a higher sequence through accept",
+    "stamp metatable read": "every authority function refuses metatables on each table argument",
+    "registry metatable accepted": "every authority function refuses metatables on each table argument",
+    "command metatable read": "every authority function refuses metatables on each table argument",
+    "saved record metatable read": "a nested deadline, chain or record with a metatable is refused without reading it",
+    "saved list metatable read": "a saved list with a metatable is refused, never loaded as an empty registry",
+}
 
-class AuthoritySpecTest(lua_spec.LuaSpecCase):
+
+class AuthoritySpecTest(lua_spec.Lua54SpecCase):
     """The authority spec passes on the module and fails on every planted defect."""
 
     SPEC = lua_spec.ROOT / "tests" / "lua" / "authority_spec.lua"
     MODULES = (CLOCKS, AUTHORITY)
     MUTATED = AUTHORITY
     MUTANTS = AUTHORITY_MUTANTS
+    MUTANT_CASES = AUTHORITY_CASES
 
 
 if __name__ == "__main__":

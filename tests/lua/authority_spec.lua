@@ -298,4 +298,91 @@ case("holder refuses a bad registry, chain or now", function()
     expectRefused("now must be a monotonic stamp", Authority.holder(Authority.new(), CHAIN, gameStamp(1)))
 end)
 
+case("every authority function refuses metatables on each table argument", function()
+    local registry, token = held("fae")
+    local sent = command(token, 1)
+    assert(Authority.accept(registry, sent, mono(1)))
+    local rows = {
+        new = { tables = {} },
+        grant = { tables = { 1, 4, 5 }, registry, "tractor-8", "fae", mono(50), mono(0) },
+        revoke = { tables = { 1 }, registry, CHAIN },
+        holder = { tables = { 1, 3 }, registry, CHAIN, mono(1) },
+        accept = { tables = { 1, 2, 3 }, registry, command(token, 2), mono(1) },
+        actuate = { tables = { 1, 2, 3 }, registry, sent, mono(1) },
+        toRecords = { tables = { 1 }, registry },
+        fromRecords = { tables = { 1 }, { { chain = CHAIN, epoch = 1 } } },
+    }
+    -- A real registry still has the private marker after a caller adds a metatable.
+    local marked = setmetatable(held("fae"), {
+        __index = function() error("field read") end, __metatable = false,
+    })
+    Spec.expectTableRefusals(Authority, rows, { [registry] = marked })
+end)
+
+case("a nested deadline, chain or record with a metatable is refused without reading it", function()
+    local registry, token = held("fae")
+    local function raise() error("field read") end
+    local hostiles = {
+        setmetatable({}, { __index = raise, __tostring = raise, __concat = raise }),
+        setmetatable({}, { __index = raise, __tostring = raise, __concat = raise, __metatable = false }),
+    }
+    for _, hostile in ipairs(hostiles) do -- bound: two tables
+        for _, name in ipairs({ "accept", "actuate" }) do -- bound: two functions
+            local sent = command(token, 1)
+            sent.deadline = hostile
+            expectRefused("command deadline must be a plain table without a metatable",
+                Authority[name](registry, sent, mono(1)))
+            sent = command(token, 1)
+            sent.chain = hostile
+            expectRefused("chain must be a non-empty string", Authority[name](registry, sent, mono(1)))
+        end
+        expectRefused("record 2 must be a plain table without a metatable",
+            Authority.fromRecords({ { chain = CHAIN, epoch = 1 }, hostile }))
+        expectRefused("record 1: chain must be a non-empty string",
+            Authority.fromRecords({ { chain = hostile, epoch = 1 } }))
+    end
+end)
+
+case("a saved list with a metatable is refused, never loaded as an empty registry", function()
+    local saved = { { chain = CHAIN, epoch = 4 } }
+    expectRefused("records must be a plain table without a metatable",
+        Authority.fromRecords(setmetatable({}, { __index = saved })))
+end)
+
+case("Authority integer limits match float inputs", function()
+    local function onHeldChain(call, _, ...)
+        return call(held("fae"), ...)
+    end
+    local function onFreeChain(call, _, ...)
+        return call(Authority.new(), ...)
+    end
+    -- Build the command from its numbers on a fresh registry; actuate gets it after accept saw the same command.
+    local function send(call, epoch, sequence, deadline, now)
+        local registry = held("fae")
+        local sent = { chain = CHAIN, holder = "fae", epoch = epoch, sequence = sequence, operation = "drive",
+            deadline = deadline }
+        if call == Authority.actuate then
+            Authority.accept(registry, sent, mono(1))
+        end
+        return call(registry, sent, now)
+    end
+    local function sending()
+        return { args = { 1, 1, mono(50), mono(1) }, result = "boolean", invoke = send,
+            numbers = { 1, 2, { 3, "segment" }, { 3, "seconds" }, { 4, "segment" }, { 4, "seconds" } } }
+    end
+    Spec.expectIntegerLimits(Authority, {
+        new = { args = {}, numbers = {} },
+        grant = { args = { false, CHAIN, "fae", mono(50), mono(0) }, result = "table", invoke = onFreeChain,
+            numbers = { { 4, "segment" }, { 4, "seconds" }, { 5, "segment" }, { 5, "seconds" } } },
+        revoke = { args = { Authority.new(), CHAIN }, numbers = {} },
+        holder = { args = { false, CHAIN, mono(1) }, result = "boolean", invoke = onHeldChain,
+            numbers = { { 3, "segment" }, { 3, "seconds" } } },
+        accept = sending(),
+        actuate = sending(),
+        toRecords = { args = { Authority.new() }, numbers = {} },
+        fromRecords = { args = { { chain = CHAIN, epoch = 1 } }, numbers = { { 1, "epoch" } }, result = "table",
+            invoke = function(call, record) return call({ record }) end },
+    })
+end)
+
 Spec.run()
