@@ -56,16 +56,172 @@ ROAD_MUTANTS = (
     ("replan hides the manual fallback", 'return nil, "manual guidance: " .. reason', "return nil, reason"),
     ("replan takes a route of another map", "route.mapId ~= graph.mapId or graph.nodes[route.to] == nil",
      "graph.nodes[route.to] == nil"),
+    ("graph metatable read", 'metatableProblem(graph, "graph")', "nil"),
+    ("edge metatable read", 'metatableProblem(spec, "edge")', "nil"),
+    ("edge changes metatable read", 'metatableProblem(changes, "edge changes")', "nil"),
+    ("vehicle metatable read", 'metatableProblem(vehicle, "vehicle")', "nil"),
+    (
+        "checked route metatable read",
+        "function RoadGraph.checkRoute(graph, route)\n"
+        '    local problem = graphProblem(graph) or metatableProblem(route, "route")',
+        "function RoadGraph.checkRoute(graph, route)\n    local problem = graphProblem(graph)",
+    ),
+    (
+        "replanned route metatable read",
+        "function RoadGraph.replan(graph, route, edgeId, metres)\n"
+        '    local problem = graphProblem(graph) or metatableProblem(route, "route")',
+        "function RoadGraph.replan(graph, route, edgeId, metres)\n    local problem = graphProblem(graph)",
+    ),
+    ("route edges metatable read", 'metatableProblem(route.edges, "route edges")', "nil"),
+    ("route revisions metatable read", 'metatableProblem(route.revisions, "route revisions")', "nil"),
+    (
+        "route length unchecked",
+        '    if type(length) ~= "number" or length ~= length or length < 0 then\n',
+        "    if false then\n",
+    ),
+    ("negative route length accepted", " or length ~= length or length < 0 then", " or length ~= length then"),
+    ("route length that is no number accepted", " or length ~= length or length < 0 then", " or length < 0 then"),
+    ("edge node read by tostring", "shown(graph.nodes[spec.from] and", "tostring(graph.nodes[spec.from] and"),
+    ("edge id read by tostring", '"no edge " .. shown(id)', '"no edge " .. tostring(id)'),
+    ("route node read by tostring", "shown(graph.nodes[from] and", "tostring(graph.nodes[from] and"),
+    ("route edge read by tostring", '"edge " .. shown(id)', '"edge " .. tostring(id)'),
+    ("route revision read by tostring", "shown(route.revisions[id])", "tostring(route.revisions[id])"),
+    ("route map read by tostring", "shown(route.mapId)", "tostring(route.mapId)"),
+    ("route start read by tostring", "shown(at)", "tostring(at)"),
+    ("route goal read by tostring", "shown(route.to)", "tostring(route.to)"),
 )
 
+# Defects only a runtime with an integer subtype shows.
+ROAD_LUA54_MUTANTS = (
+    ("integer edge length", "length = spec.length + 0.0,", "length = spec.length,"),
+    ("integer changed length", "= fields.length + 0.0, fields.width", "= fields.length, fields.width"),
+    ("integer travelled metres", "local travelled = 0.0", "local travelled = 0"),
+)
 
-class RoadGraphSpecTest(lua_spec.LuaSpecCase):
+# The spec case each planted defect must fail.
+ROAD_CASES = {
+    "zero measures accepted":
+        "addEdge gives each edge the next revision and refuses edges that break the rules",
+    "edge shorter than the straight line":
+        "addEdge gives each edge the next revision and refuses edges that break the rules",
+    "slack applied the wrong way":
+        "addNode and addEdge take MAX_NODES and MAX_EDGES and refuse one more",
+    "unavailable straight line reaches the arithmetic":
+        "addEdge refuses nodes whose straight line is too large for a double, and adds nothing",
+    "edge from a node to itself":
+        "addEdge gives each edge the next revision and refuses edges that break the rules",
+    "repeated edge id replaces the edge":
+        "addEdge gives each edge the next revision and refuses edges that break the rules",
+    "node cap off by one":
+        "addNode and addEdge take MAX_NODES and MAX_EDGES and refuse one more",
+    "edge cap off by one":
+        "addNode and addEdge take MAX_NODES and MAX_EDGES and refuse one more",
+    "width ignored":
+        "route keeps a wide or a high vehicle off the narrow, low bridge",
+    "height ignored":
+        "route keeps a wide or a high vehicle off the narrow, low bridge",
+    "closed edge routed":
+        "closing an edge fails the routes over it by name, and only those (VS09)",
+    "heap pops the largest key":
+        "route takes the shortest road a car fits and records each edge's revision",
+    "goal estimate added to the heap key":
+        "route finds the shortest road when its edges are up to LENGTH_SLACK below their straight lines",
+    "unavailable goal estimate reaches the arithmetic":
+        "route plans past a node whose straight line to the goal is too large for a double",
+    "tie goes to the later push":
+        "route breaks a tie by the order the edges were added, every time",
+    "goal never recognised":
+        "route takes the shortest road a car fits and records each edge's revision",
+    "change keeps the old revision":
+        "changing an edge fails the routes over it, and a refused change changes nothing",
+    "change skips the measure check":
+        "changing an edge fails the routes over it, and a refused change changes nothing",
+    "close keeps the old revision":
+        "closing an edge fails the routes over it by name, and only those (VS09)",
+    "revision bound off by one":
+        "revisions stop at MAX_REVISION: no change reuses an old revision",
+    "route of another map accepted":
+        "checkRoute refuses a route of another map, a broken chain, a wrong end and a vehicle the road no longer fits",
+    "broken chain accepted":
+        "checkRoute refuses a route of another map, a broken chain, a wrong end and a vehicle the road no longer fits",
+    "wrong end accepted":
+        "checkRoute refuses a route of another map, a broken chain, a wrong end and a vehicle the road no longer fits",
+    "revision drift accepted":
+        "closing an edge fails the routes over it by name, and only those (VS09)",
+    "off route reported on route":
+        "progress measures travelled and remaining metres and reports a vehicle off the route",
+    "metres past the edge accepted":
+        "progress measures travelled and remaining metres and reports a vehicle off the route",
+    "reopen keeps the old revision":
+        "reopening a closed edge, as when a dynamic obstacle clears, lets new routes use it again",
+    "reopen of an open edge accepted":
+        "reopening a closed edge, as when a dynamic obstacle clears, lets new routes use it again",
+    "replan drives on a closed edge":
+        "replan falls back to manual guidance when the vehicle cannot go on by itself (issue 157)",
+    "replan drops the edge it stands on":
+        "replan after a closure ahead: the vehicle finishes its edge and turns off by the shortest open road",
+    "replan forgets the edge length":
+        "replan after a closure ahead: the vehicle finishes its edge and turns off by the shortest open road",
+    "replan hides the manual fallback":
+        "replan falls back to manual guidance when the vehicle cannot go on by itself (issue 157)",
+    "replan takes a route of another map":
+        "replan refuses an unknown edge, metres off the edge and a route of another map",
+    "graph metatable read":
+        "every road graph function refuses metatables on each table argument",
+    "edge metatable read":
+        "every road graph function refuses metatables on each table argument",
+    "edge changes metatable read":
+        "every road graph function refuses metatables on each table argument",
+    "vehicle metatable read":
+        "every road graph function refuses metatables on each table argument",
+    "checked route metatable read":
+        "every road graph function refuses metatables on each table argument",
+    "replanned route metatable read":
+        "every road graph function refuses metatables on each table argument",
+    "route edges metatable read":
+        "route edges or revisions with a metatable are refused without reading them",
+    "route revisions metatable read":
+        "route edges or revisions with a metatable are refused without reading them",
+    "route length unchecked":
+        "checkRoute and progress refuse a route length that is no number from zero up",
+    "negative route length accepted":
+        "checkRoute and progress refuse a route length that is no number from zero up",
+    "route length that is no number accepted":
+        "checkRoute and progress refuse a route length that is no number from zero up",
+    "edge node read by tostring":
+        "a table used as a node, edge, map or revision name is named by its type",
+    "edge id read by tostring":
+        "a table used as a node, edge, map or revision name is named by its type",
+    "route node read by tostring":
+        "a table used as a node, edge, map or revision name is named by its type",
+    "route edge read by tostring":
+        "a table used as a node, edge, map or revision name is named by its type",
+    "route revision read by tostring":
+        "a table used as a node, edge, map or revision name is named by its type",
+    "route map read by tostring":
+        "a table used as a node, edge, map or revision name is named by its type",
+    "route start read by tostring":
+        "a table used as a node, edge, map or revision name is named by its type",
+    "route goal read by tostring":
+        "a table used as a node, edge, map or revision name is named by its type",
+    "integer edge length":
+        "roads of the largest integer length do not wrap",
+    "integer changed length":
+        "roads of the largest integer length do not wrap",
+    "integer travelled metres":
+        "RoadGraph integer limits match float inputs",
+}
+
+
+class RoadGraphSpecTest(lua_spec.Lua54SpecCase):
     """The road graph spec passes on the module and fails on every planted defect."""
 
     SPEC = lua_spec.ROOT / "tests" / "lua" / "road_graph_spec.lua"
     MODULES = (UNITS, ROADS)
     MUTATED = ROADS
     MUTANTS = ROAD_MUTANTS
+    LUA54_MUTANTS = ROAD_LUA54_MUTANTS
+    MUTANT_CASES = ROAD_CASES
 
 
 if __name__ == "__main__":

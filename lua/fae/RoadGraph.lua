@@ -39,11 +39,17 @@
 -- game position is matched to an edge. Turns that depend on the approach edge
 -- are not modelled yet.
 --
--- Every function returns a result or `nil` plus a reason and never raises. The
--- module touches no game API, so it runs under Lua 5.1 and LuaJIT outside the
--- game. Load lua/fae/Units.lua first: with the game's `source()` that defines
--- the global this module reads. Loaded with `source()` this module defines the
--- global `FaeRoadGraph`; loaded with `dofile` it also returns the table.
+-- Every function returns a result or `nil` plus a reason and never raises. A
+-- graph, edge, vehicle or route with a metatable is refused before a field is
+-- read, since reading it could run code; so are the edges and revisions of a
+-- route where they are read. Lengths are added as floats, so Lua 5.4 integers
+-- do not wrap.
+--
+-- The module touches no game API, so it runs under Lua 5.1, LuaJIT and Lua 5.4
+-- outside the game. Load lua/fae/Units.lua first: with the game's `source()`
+-- that defines the global this module reads. Loaded with `source()` this module
+-- defines the global `FaeRoadGraph`; loaded with `dofile` it also returns the
+-- table.
 
 local Units = FaeUnits or error("load lua/fae/Units.lua before lua/fae/RoadGraph.lua")
 
@@ -70,8 +76,29 @@ local function isPositive(value)
     return type(value) == "number" and value == value and value > 0 and value ~= math.huge
 end
 
+--- Refuse a table with a metatable without reading a field; nil for any other value.
+local function metatableProblem(value, what)
+    if type(value) == "table" and getmetatable(value) ~= nil then
+        return what .. " must be a plain table without a metatable"
+    end
+    return nil
+end
+
+--- Return a caller's value as text for a reason; a table or userdata only by its type, as tostring could raise.
+local function shown(value)
+    local kind = type(value)
+    if kind == "table" or kind == "userdata" then
+        return "a " .. kind
+    end
+    return tostring(value)
+end
+
 --- Check that a value is a graph made by `new`; nil when it is, else the reason.
 local function graphProblem(graph)
+    local problem = metatableProblem(graph, "graph")
+    if problem ~= nil then
+        return problem
+    end
     if type(graph) ~= "table" or graph[GRAPH] ~= true then
         return "graph must be a road graph made by RoadGraph.new"
     end
@@ -138,10 +165,10 @@ end
 --- Add a directed edge { id, from, to, length, width, height } between two nodes of the graph.
 -- Refused: a bad or repeated id, an unknown node, an edge from a node to itself, a length, width or height that is
 -- not a finite number above zero, a length more than LENGTH_SLACK below the straight line between the nodes, nodes
--- whose straight line is too large for a double, and the cap.
+-- whose straight line is too large for a double, an edge table with a metatable, and the cap.
 -- Returns the edge's revision, or nil and the reason; a refusal changes nothing.
 function RoadGraph.addEdge(graph, spec)
-    local problem = graphProblem(graph)
+    local problem = graphProblem(graph) or metatableProblem(spec, "edge")
     if problem ~= nil then
         return nil, problem
     end
@@ -152,7 +179,7 @@ function RoadGraph.addEdge(graph, spec)
         return nil, "edge " .. spec.id .. " is already in the graph"
     end
     if graph.nodes[spec.from] == nil or graph.nodes[spec.to] == nil then
-        return nil, "edge " .. spec.id .. ": node " .. tostring(graph.nodes[spec.from] and spec.to or spec.from) ..
+        return nil, "edge " .. spec.id .. ": node " .. shown(graph.nodes[spec.from] and spec.to or spec.from) ..
             " is not in the graph"
     end
     if spec.from == spec.to then
@@ -169,8 +196,8 @@ function RoadGraph.addEdge(graph, spec)
     if revision == nil then
         return nil, reason
     end
-    local edge = { id = spec.id, from = spec.from, to = spec.to, length = spec.length, width = spec.width,
-        height = spec.height, closed = false, revision = revision, order = graph.edgeCount + 1 }
+    local edge = { id = spec.id, from = spec.from, to = spec.to, length = spec.length + 0.0,
+        width = spec.width, height = spec.height, closed = false, revision = revision, order = graph.edgeCount + 1 }
     graph.edges[spec.id] = edge
     graph.edgeCount = edge.order
     local out = graph.outgoing[spec.from]
@@ -186,7 +213,7 @@ local function liveEdge(graph, id)
     end
     local edge = graph.edges[id]
     if edge == nil then
-        return nil, "no edge " .. tostring(id) .. " in the graph"
+        return nil, "no edge " .. shown(id) .. " in the graph"
     end
     return edge
 end
@@ -197,6 +224,10 @@ end
 function RoadGraph.changeEdge(graph, id, changes)
     local edge, problem = liveEdge(graph, id)
     if edge == nil then
+        return nil, problem
+    end
+    problem = metatableProblem(changes, "edge changes")
+    if problem ~= nil then
         return nil, problem
     end
     if type(changes) ~= "table" then
@@ -214,7 +245,7 @@ function RoadGraph.changeEdge(graph, id, changes)
     if revision == nil then
         return nil, reason
     end
-    edge.length, edge.width, edge.height, edge.revision = fields.length, fields.width, fields.height, revision
+    edge.length, edge.width, edge.height, edge.revision = fields.length + 0.0, fields.width, fields.height, revision
     return revision
 end
 
@@ -267,6 +298,10 @@ end
 
 --- Check a vehicle { width, height } in metres; nil when it fits the rules, else the reason.
 local function vehicleProblem(vehicle)
+    local problem = metatableProblem(vehicle, "vehicle")
+    if problem ~= nil then
+        return problem
+    end
     if type(vehicle) ~= "table" or not isPositive(vehicle.width) or not isPositive(vehicle.height) then
         return "vehicle must have a width and a height that are finite numbers above zero"
     end
@@ -357,7 +392,7 @@ function RoadGraph.route(graph, from, to, vehicle)
         return nil, problem
     end
     if graph.nodes[from] == nil or graph.nodes[to] == nil then
-        return nil, "node " .. tostring(graph.nodes[from] and to or from) .. " is not in the graph"
+        return nil, "node " .. shown(graph.nodes[from] and to or from) .. " is not in the graph"
     end
     local via, length = search(graph, from, to, vehicle)
     if via == nil then
@@ -383,11 +418,11 @@ end
 local function routeEdgeProblem(graph, route, id)
     local edge = graph.edges[id]
     if edge == nil then
-        return "edge " .. tostring(id) .. " of the route is not in the graph"
+        return "edge " .. shown(id) .. " of the route is not in the graph"
     end
     if edge.revision ~= route.revisions[id] then
         return "edge " .. id .. " changed since the route was planned (revision " .. edge.revision ..
-            ", route has " .. tostring(route.revisions[id]) .. ")"
+            ", route has " .. shown(route.revisions[id]) .. ")"
     end
     if not usable(edge, route) then
         return "edge " .. id .. " is closed or does not fit the vehicle"
@@ -395,24 +430,41 @@ local function routeEdgeProblem(graph, route, id)
     return nil
 end
 
+--- Check that a route's length is a number from zero up; nil when it is, else the reason. Infinity passes.
+local function lengthProblem(length)
+    if type(length) ~= "number" or length ~= length or length < 0 then
+        return "route length must be a number from zero up"
+    end
+    return nil
+end
+
 --- Check that a route still holds on the graph: same map, every edge present, at the revision it was planned with,
--- open and fitting the vehicle, and the edges joined end to end from `from` to `to`.
+-- open and fitting the vehicle, and the edges joined end to end from `from` to `to`. Its length must be a number
+-- from zero up; that it is the sum of the edges is not checked.
 -- Returns true, or nil and the reason naming the first edge that fails; a change to an edge the route does not use
 -- never fails it.
 function RoadGraph.checkRoute(graph, route)
-    local problem = graphProblem(graph)
+    local problem = graphProblem(graph) or metatableProblem(route, "route")
     if problem ~= nil then
         return nil, problem
     end
     if type(route) ~= "table" or type(route.edges) ~= "table" or type(route.revisions) ~= "table" then
         return nil, "route must be a table with edges and revisions"
     end
+    problem = metatableProblem(route.edges, "route edges") or metatableProblem(route.revisions, "route revisions")
+    if problem ~= nil then
+        return nil, problem
+    end
     if route.mapId ~= graph.mapId then
-        return nil, "route is for map " .. tostring(route.mapId) .. ", the graph for map " .. graph.mapId
+        return nil, "route is for map " .. shown(route.mapId) .. ", the graph for map " .. graph.mapId
     end
     problem = vehicleProblem(route)
     if problem ~= nil then
         return nil, "route " .. problem
+    end
+    problem = lengthProblem(route.length)
+    if problem ~= nil then
+        return nil, problem
     end
     local at = route.from
     for index = 1, #route.edges do -- bound: edges of the route
@@ -422,12 +474,12 @@ function RoadGraph.checkRoute(graph, route)
             return nil, problem
         end
         if graph.edges[id].from ~= at then
-            return nil, "edge " .. id .. " does not start where the route stands (" .. tostring(at) .. ")"
+            return nil, "edge " .. id .. " does not start where the route stands (" .. shown(at) .. ")"
         end
         at = graph.edges[id].to
     end
     if at ~= route.to or graph.nodes[at] == nil then
-        return nil, "route does not end at " .. tostring(route.to)
+        return nil, "route does not end at " .. shown(route.to)
     end
     return true
 end
@@ -457,7 +509,7 @@ function RoadGraph.progress(graph, route, edgeId, metres)
     if problem ~= nil then
         return nil, problem
     end
-    local travelled = 0
+    local travelled = 0.0
     for index = 1, #route.edges do -- bound: edges of the route
         local id = route.edges[index]
         if id == edgeId then
@@ -476,9 +528,9 @@ end
 -- "manual guidance:" (issue 157: the job replans or falls back to manual guidance): the edge it stands on is
 -- closed or no longer fits, or no road leads from its end to the goal.
 -- Returns the new route, or nil and the reason (also for an unknown edge, metres off the edge, a route of another
--- map or one without a goal or vehicle).
+-- map or one without a goal or vehicle). The old route's edges, revisions and length are not read.
 function RoadGraph.replan(graph, route, edgeId, metres)
-    local problem = graphProblem(graph)
+    local problem = graphProblem(graph) or metatableProblem(route, "route")
     if problem ~= nil then
         return nil, problem
     end
