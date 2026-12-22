@@ -17,6 +17,41 @@ local function mono(seconds, segment)
     return assert(Clocks.stamp(Clocks.MONOTONIC, segment or 1, seconds))
 end
 
+case("Clocks refuses unreadable tables", function()
+    local start, finish, deadline, now = game(0), game(2), mono(1), mono(2)
+    local hidden = { __metatable = false }
+    Spec.expectTableRefusals(Clocks, {
+        stamp = { tables = {}, Clocks.GAME, 1, 0 },
+        elapsed = { tables = { 1, 2 }, start, finish },
+        leaseExpired = { tables = { 1, 2 }, deadline, now },
+        dueRuns = { tables = { 1, 2 }, start, finish, 1 },
+    }, {
+        [start] = setmetatable(game(0), hidden),
+        [finish] = setmetatable(game(2), hidden),
+        [deadline] = setmetatable(mono(1), hidden),
+        [now] = setmetatable(mono(2), hidden),
+    })
+    local bad = setmetatable({}, { __tostring = function() error("domain") end })
+    expectRefused("domain", Clocks.stamp(bad, 1, 0))
+    expectRefused("domain", Clocks.elapsed({ domain = bad }, finish))
+    expectEqual(Clocks.elapsed(setmetatable(start, {}), finish), 2, "readable stamp")
+end)
+
+case("Clocks integer limits match float inputs", function()
+    local fields = { { 1, "segment" }, { 1, "seconds" }, { 2, "segment" }, { 2, "seconds" } }
+    local start, finish = game(0), game(1.8e19)
+    Spec.expectIntegerLimits(Clocks, {
+        stamp = { args = { Clocks.GAME, 1, 0 }, numbers = { 2, 3 }, result = "table" },
+        elapsed = { args = { start, finish }, numbers = fields },
+        leaseExpired = { args = { mono(2 ^ 63), mono(0) }, numbers = fields, result = "boolean" },
+        dueRuns = { args = { start, finish, 2000 }, second = "table",
+            numbers = { fields[1], fields[2], fields[3], fields[4], 3 } },
+    })
+    if math.type then
+        expectEqual(math.type(game(0).segment), "float", "accepted segment")
+    end
+end)
+
 case("stamp keeps domain, segment and seconds for each domain", function()
     for _, domain in ipairs({ Clocks.GAME, Clocks.MONOTONIC, Clocks.OBSERVATION }) do -- bound: three domains
         local stamp = assert(Clocks.stamp(domain, 3, 12.5))

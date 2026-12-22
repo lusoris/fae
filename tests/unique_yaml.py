@@ -21,8 +21,12 @@ and replaces the inspected keys only after decoding succeeds.
 Plain untagged scalars must agree in tag and value
 between the configured PyYAML loader and the YAML 1.2 core schema.
 A plain leading-zero integer that PyYAML reads in base 8 but whose decimal
-reading passes Python's digit limit fails this comparison at its source
-line; a disagreeing scalar past 64 characters is shown by its length.
+reading passes Python's default digit limit fails this comparison at its
+source line; a disagreeing scalar past 64 characters is shown by its length.
+Every integer conversion, PyYAML's and the core reading's, runs under
+Python's default digit limit when the runtime limit is off or above it and
+restores the runtime limit after, so int() refuses every spelling it accepts
+past that limit before converting, whatever the interpreter's setting.
 The configured loader preserves YAML 1.2
 boolean spellings, resolves signed leading-dot floats with an optional signed
 exponent, and treats untagged dates as strings.
@@ -41,9 +45,11 @@ https://yaml.org/spec/1.2.2/#1032-tag-resolution
 
 from __future__ import annotations
 
+import contextlib
 import math
 import re
-from collections.abc import Hashable
+import sys
+from collections.abc import Hashable, Iterator
 
 try:
     from test_pin_oracle import MISSING_YAML
@@ -84,6 +90,17 @@ YAMLError = yaml.YAMLError if yaml is not None else ValueError
 if yaml is not None:
     NODE_KINDS = {TAG_PREFIX + tag: yaml.ScalarNode for tag in ("str", "int", "float", "bool", "null")}
     NODE_KINDS.update({TAG_PREFIX + "seq": yaml.SequenceNode, TAG_PREFIX + "map": yaml.MappingNode})
+    # YAML 1.1 repository tags (yaml.org/type) that PyYAML's SafeLoader constructs or resolves. Each has short fixed
+    # text, so a deferred error for one keeps no %TAG-expanded string; fail-fast mode raises only for other tags.
+    REPOSITORY_TAGS = frozenset(
+        {tag for tag in _BaseSafeLoader.yaml_constructors if tag and tag.startswith(TAG_PREFIX)}
+        | {
+            tag
+            for resolvers in _BaseSafeLoader.yaml_implicit_resolvers.values()
+            for tag, _pattern in resolvers
+            if tag.startswith(TAG_PREFIX)
+        }
+    )
     EVENT_NODE_KINDS = {
         yaml.ScalarEvent: yaml.ScalarNode,
         yaml.SequenceStartEvent: yaml.SequenceNode,
@@ -148,15 +165,41 @@ def _check_sequence_size(node: yaml.SequenceNode) -> None:
         )
 
 
+@contextlib.contextmanager
+def _default_digit_limit() -> Iterator[None]:
+    """Run the body under Python's default integer digit limit (sys.int_info.default_max_str_digits) when the runtime
+    limit is off (0) or above it, and restore the runtime limit after, also when the body raises.
+
+    int() then refuses every spelling it accepts past the default count (padding, a sign after spaces, Unicode
+    digits, leading zeros) before it converts, so conversion work does not depend on the interpreter's setting
+    (CodeRabbit 4869339697, 4903005613, 4909463724). A lower runtime limit stays in force. The limit is process-wide
+    while the body runs; the loader serves single-threaded tests."""
+    current = sys.get_int_max_str_digits()
+    default = sys.int_info.default_max_str_digits
+    lower = not 0 < current <= default
+    if lower:
+        sys.set_int_max_str_digits(default)
+    try:
+        yield
+    finally:
+        if lower:
+            sys.set_int_max_str_digits(current)
+
+
 def _core_scalar(value: str) -> tuple[str, object]:
-    """Resolve a plain scalar using the YAML 1.2 core schema."""
+    """Resolve a plain scalar using the YAML 1.2 core schema.
+
+    Integers convert under _default_digit_limit, so a core decimal past Python's default digit limit raises its
+    ValueError before conversion whatever the runtime limit, also for a leading-zero scalar that PyYAML reads in
+    base 8 (CodeRabbit 4903005613)."""
     if value in CORE_NULLS:
         return TAG_PREFIX + "null", None
     if BOOL_SPELLING.fullmatch(value):
         return BOOL_TAG, value.lower() == "true"
     for pattern, base in CORE_INTS:
         if pattern.fullmatch(value):
-            return TAG_PREFIX + "int", int(value, base)
+            with _default_digit_limit():
+                return TAG_PREFIX + "int", int(value, base)
     if CORE_FLOAT.fullmatch(value):
         return FLOAT_TAG, float(value)
     if CORE_FLOAT_SPECIAL.fullmatch(value):
@@ -170,7 +213,7 @@ def _agrees_with_core(node: yaml.ScalarNode, actual: object) -> bool:
         tag, expected = _core_scalar(node.value)
     except ValueError:
         # PyYAML reads a leading-zero integer in base 8; its core decimal reading raises ValueError past Python's
-        # digit limit, so that scalar does not agree.
+        # default digit limit (_default_digit_limit), whatever the runtime limit, so that scalar does not agree.
         return False
     if node.tag != tag:
         return False
@@ -193,15 +236,34 @@ def _check_tag_kind(tag: str, actual: type[yaml.Node], mark: yaml.Mark) -> None:
 class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
     """PyYAML `SafeLoader` with event and collection bounds and strict key and scalar checks."""
 
-    def __init__(self, stream: str, source: YamlSource | None = None) -> None:
-        """Bound events by source length, including stream and document markers."""
+    def __init__(
+        self, stream: str, source: YamlSource | None = None, *, node_limit: int | None = None,
+        defer_unknown_tags: bool = True,
+    ) -> None:
+        """Bound events by source length and accept an optional composition visit limit.
+
+        defer_unknown_tags applies only with a source: True keeps the first explicit-tag error for
+        construct_strict_yaml and composes the rest of the document; False raises the error of a tag outside
+        REPOSITORY_TAGS at its event, while errors of repository tags stay deferred."""
         self._event_limit = 4 * len(stream) + 4
         self._event_count = 0
+        self._node_limit = node_limit
+        self._defer_unknown_tags = defer_unknown_tags
+        self._node_visits = 0
         self._depth = 0
         self._plain_scalars = set() if source is None else source.plain_scalars
         self._keys = None if source is None else source.keys
         self._source = source
         super().__init__(stream)
+
+    def scan_yaml_directive_number(self, start_mark: yaml.Mark) -> int:
+        """Report version digit conversion failures at the start of the directive."""
+        try:
+            return super().scan_yaml_directive_number(start_mark)
+        except ValueError:
+            raise yaml.scanner.ScannerError(
+                None, None, "YAML version number exceeds Python's integer digit limit", start_mark,
+            ) from None
 
     def get_event(self) -> yaml.Event | None:
         """Validate each consumed event before composition descends into its children."""
@@ -225,7 +287,13 @@ class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
         return event
 
     def _check_explicit_tag(self, event: yaml.Event) -> None:
-        """Validate explicit tags and retain the first strict error during source inspection."""
+        """Validate explicit tags; during source inspection retain the first strict error unless it must raise now.
+
+        Without a source the error raises at this event. With defer_unknown_tags False, a tag outside REPOSITORY_TAGS
+        also raises here, so composition stops before the next node and keeps no %TAG-expanded text of later nodes;
+        the error raised is the one saved at an earlier node when there is one, else this tag's, so the first fault
+        matches the default mode's. Other errors with a source wait for construct_strict_yaml as the first error, and
+        the event's tag is cleared."""
         tag = getattr(event, "tag", None)
         if tag is None:
             return
@@ -239,12 +307,22 @@ class _UniqueKeyLoader(_BaseSafeLoader):  # type: ignore[misc,valid-type]
         except YAMLError as error:
             if source is None:
                 raise
+            if not self._defer_unknown_tags and tag not in REPOSITORY_TAGS:
+                # Stop at this node, but keep the first fault first: an error saved at an earlier node wins.
+                raise source.strict_tag_error or error
             if source.strict_tag_error is None:
                 source.strict_tag_error = error
             event.tag = None
 
     def compose_node(self, parent: yaml.Node | None, index: yaml.Node | int | None) -> yaml.Node:
-        """Associate an explicit parser tag with its exact composed node for source inspection."""
+        """Check the optional visit limit before composing and retain explicit tags for source inspection."""
+        limit = self._node_limit
+        if limit is not None:
+            self._node_visits += 1
+            if self._node_visits > limit:
+                raise yaml.composer.ComposerError(
+                    None, None, f"document exceeds {limit} nodes", self.peek_event().start_mark,
+                )
         source = self._source
         tag = getattr(self.peek_event(), "tag", None) if source is not None else None
         node = super().compose_node(parent, index)
@@ -363,7 +441,9 @@ def _construct_number(loader: _UniqueKeyLoader, node: yaml.Node) -> int | float:
     sys.get_int_max_str_digits() allows). Either becomes a ConstructorError with _number_problem's text and the
     scalar's line, so every caller gets a YAML error with a mark instead of a built-in exception; the conversion
     error is not chained, so no printed traceback repeats an oversized scalar. Integer and float scalars with
-    a colon and more than 64 characters raise ConstructorError at the scalar's line before conversion."""
+    a colon and more than 64 characters raise ConstructorError at the scalar's line before conversion. The
+    conversion runs under _default_digit_limit, so an integer past Python's default digit limit gets that limit's
+    error before int() converts it, in every spelling int() accepts, whatever the interpreter's setting."""
     integer = node.tag == INT_TAG
     construct = yaml.SafeLoader.construct_yaml_int if integer else yaml.SafeLoader.construct_yaml_float
     kind = "integer" if integer else "float"
@@ -375,7 +455,8 @@ def _construct_number(loader: _UniqueKeyLoader, node: yaml.Node) -> int | float:
             node.start_mark,
         )
     try:
-        return construct(loader, node)
+        with _default_digit_limit():
+            return construct(loader, node)
     except (ValueError, LookupError, OverflowError) as error:
         problem = _number_problem(kind, node.value, error)
         raise yaml.constructor.ConstructorError(None, None, problem, node.start_mark) from None
@@ -394,11 +475,18 @@ if yaml is not None:
     _UniqueKeyLoader.add_constructor(FLOAT_TAG, _construct_number)
 
 
-def load_unique_yaml(text: str, *, source: YamlSource | None = None) -> object:
-    """Decode one document, optionally retaining source information for workflow policy."""
+def load_unique_yaml(
+    text: str, *, source: YamlSource | None = None, node_limit: int | None = None, defer_unknown_tags: bool = True,
+) -> object:
+    """Decode one document with optional source metadata and an optional total node limit during composition.
+
+    With a source, defer_unknown_tags True (the default) keeps the first explicit-tag error for
+    construct_strict_yaml and composes the whole document. False raises the error of a tag outside REPOSITORY_TAGS
+    at its event, before later nodes are composed, so %TAG-expanded text of later nodes is never retained; errors of
+    repository tags, whose text is short and fixed, stay deferred."""
     if yaml is None:
         raise AssertionError(MISSING_YAML)
-    loader = _UniqueKeyLoader(text, source)
+    loader = _UniqueKeyLoader(text, source, node_limit=node_limit, defer_unknown_tags=defer_unknown_tags)
     try:
         root = loader.get_single_node()
         if source is not None:
