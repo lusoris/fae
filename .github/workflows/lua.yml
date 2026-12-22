@@ -64,15 +64,22 @@ jobs:
       - name: Install test dependencies
         if: github.event.pull_request.draft != true
         shell: bash
-        env:
-          ARCHIVE_SHA256: >-
-            8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        working-directory: fae
         run: |
-          cd fae
           python3 -m venv "$RUNNER_TEMP/test"
           "$RUNNER_TEMP/test/bin/python" -m pip install --require-hashes \
             -r requirements-test.txt -r .config/reuse/requirements.txt
           echo "$RUNNER_TEMP/test/bin" >> "$GITHUB_PATH"
+
+      - name: Install actionlint v1.7.12
+        if: github.event.pull_request.draft != true
+        shell: bash
+        working-directory: fae
+        env:
+          ARCHIVE_SHA256: >-
+            8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          set -euo pipefail
           bash tools/release_install/install.sh \
             actionlint \
             https://github.com/rhysd/actionlint/releases/download/v1.7.12 \

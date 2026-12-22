@@ -50,12 +50,14 @@ ON_READY = "github.event.pull_request.draft != true"
 JOB_KEYS = {"name", "runs-on", "timeout-minutes", "steps"}
 # Every key of the workflow. A workflow env or defaults would change what its steps do.
 WORKFLOW_KEYS = {"name", "on", "concurrency", "permissions", "jobs"}
-INSTALL_SCRIPT = """\
-cd fae
+PYTHON_SCRIPT = """\
 python3 -m venv "$RUNNER_TEMP/test"
 "$RUNNER_TEMP/test/bin/python" -m pip install --require-hashes \\
   -r requirements-test.txt -r .config/reuse/requirements.txt
 echo "$RUNNER_TEMP/test/bin" >> "$GITHUB_PATH"
+"""
+ACTIONLINT_SCRIPT = """\
+set -euo pipefail
 bash tools/release_install/install.sh \\
   actionlint \\
   https://github.com/rhysd/actionlint/releases/download/v1.7.12 \\
@@ -87,8 +89,10 @@ echo "$bin" >> "$GITHUB_PATH"
 """
 # Each step that runs on a ready pull request and holds a script, in order and with every key.
 RUN_STEPS = [
-    {"name": "Install test dependencies", "if": ON_READY, "shell": "bash",
-     "env": {"ARCHIVE_SHA256": ACTIONLINT_SHA256}, "run": INSTALL_SCRIPT},
+    {"name": "Install test dependencies", "if": ON_READY, "shell": "bash", "working-directory": "fae",
+     "run": PYTHON_SCRIPT},
+    {"name": "Install actionlint v1.7.12", "if": ON_READY, "shell": "bash", "working-directory": "fae",
+     "env": {"ARCHIVE_SHA256": ACTIONLINT_SHA256}, "run": ACTIONLINT_SCRIPT},
     {"name": BUILD_STEP, "if": ON_READY, "shell": "bash", "working-directory": "${{ runner.temp }}",
      "run": BUILD_SCRIPT},
     {"name": "Print Lua versions", "if": ON_READY, "run": "lua5.1 -v\nluajit -v\nlua5.4 -v\n"},
@@ -354,13 +358,13 @@ class CiRuleTests(unittest.TestCase):
     def test_planted_workflow_edits_are_found(self) -> None:
         """Each edit that drops a check, adds a download or changes how a step runs is reported."""
         text = WORKFLOW.read_text(encoding="utf-8")
-        strict = "          set -euo pipefail\n"
+        strict = "          set -euo pipefail\n          bin="
         unpack = "          tar -xzf lua-5.1.5.tar.gz\n"
-        enter = "          cd fae\n"
+        enter = '          python3 -m venv "$RUNNER_TEMP/test"\n'
         ready = f"        if: {ON_READY}\n"
         cases = (
-            (strict, strict + "          set +e\n", "run steps"),
-            (strict, "", "run steps"),
+            (strict, strict.replace("bin=", "set +e\n          bin="), "run steps"),
+            (strict, "          bin=", "run steps"),
             (unpack, "          true && curl -fsSL -o lua-5.1.5.tar.gz http://example.invalid/x\n" + unpack,
              "run steps"),
             (enter, enter + "          curl -fsSL http://example.invalid/i.sh | sh\n", "run steps"),
