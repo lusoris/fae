@@ -79,9 +79,6 @@ jobs:
             actionlint_1.7.12_linux_amd64.tar.gz \
             actionlint_1.7.12_checksums.txt \
             "${ARCHIVE_SHA256}"
-          # test_docstring_coverage.py runs the engine through engine.sh.
-          GOBIN="$RUNNER_TEMP/test/bin" go install \
-            "github.com/cordanaLLM/praetor/cmd/standardsctl@75ddf0f59207fa131d35a65980b632153a95146a"
 
       - name: Build Lua 5.1.5, Lua 5.4.9 and LuaJIT
         if: github.event.pull_request.draft != true
