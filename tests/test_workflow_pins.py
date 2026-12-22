@@ -61,16 +61,15 @@ MAX_FILES = 64
 MAX_LINES = 5000
 PIN = "3d3c42e5aac5ba805825da76410c181273ba90b1"
 FULL_SHA256 = re.compile(r"[0-9a-f]{64}")
-CONTINUATION = re.compile(r"[ \t]*\\\n[ \t]*")
 GO_WORD = re.compile(r"(?<![A-Za-z0-9_.])go(?![A-Za-z0-9_.-])", re.IGNORECASE)
 HIDING_CHARACTERS = str.maketrans("", "", "'\"\\")
-REVISION_LINE = re.compile(r"revision=[0-9a-f]{40}")
 ARG = r" (?:\\ )?"
 GO_TEMPLATE = re.compile(
-    r'GOBIN="\$RUNNER_TEMP/[A-Za-z0-9_/.-]+" go install' + ARG + r'"[a-z0-9.-]+(?:/[A-Za-z0-9_.-]+)+@\$revision"')
+    r'GOBIN="\$RUNNER_TEMP(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]*)+" go install' + ARG
+    + r'"[a-z0-9.-]+(?:/[A-Za-z0-9_.-]+)+@[0-9a-f]{40}"')
 INSTALL_TEMPLATE = re.compile(
     r"bash tools/release_install/install\.sh" + ARG + r"[a-z0-9_-]+" + ARG
-    + r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download/v[0-9][A-Za-z0-9_.-]*" + ARG
+    + r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download/v[0-9]+(?:\.[0-9]+)+" + ARG
     + r"[A-Za-z0-9_.-]+" + ARG + r"[A-Za-z0-9_.-]+" + ARG + r'"\$\{ARCHIVE_SHA256\}"')
 MAX_NODES = 10_000
 MAX_NODE_VISITS = 2 * MAX_NODES
@@ -1651,45 +1650,57 @@ class WorkflowPinTest(unittest.TestCase):
 def run_lines(script: str) -> list[str]:
     """Return the stripped command lines of a run script.
 
-    Full-line comments are dropped first, as the shell ends a comment at the newline even after a backslash. Each
-    backslash continuation of the remaining lines then shows as a lone backslash word.
+    A full-line comment is dropped, as the shell ends it at the newline even after a backslash. Each backslash
+    continuation shows as a lone backslash word; a comment line inside a continued command stays in that command.
     """
-    code = "\n".join(line for line in script.splitlines() if not line.lstrip().startswith("#"))  # bound: one script
-    return [line.strip() for line in CONTINUATION.sub(" \\\\ ", code).splitlines()]  # bound: one script
+    lines: list[str] = []
+    parts: list[str] = []
+    for raw in script.splitlines():  # bound: lines of one script, each read once
+        if not parts and raw.lstrip().startswith("#"):
+            continue
+        continued = raw.endswith("\\")
+        parts.append((raw[:-1] if continued else raw).strip())
+        if not continued:
+            lines.append(" \\ ".join(parts).strip())
+            parts = []
+    if parts:
+        lines.append(" \\ ".join([*parts, ""]).strip())
+    return lines
 
 
 def names_go(line: str) -> bool:
-    """Tell whether a line names the go command in any spelling: quotes and backslashes cannot hide it."""
+    """Tell whether a line holds the word go. Quotes and backslashes cannot hide it; a variable or a glob can."""
     return GO_WORD.search(line.translate(HIDING_CHARACTERS)) is not None
 
 
 def names_install_script(line: str) -> bool:
-    """Tell whether a line names install.sh in any spelling: quotes and backslashes cannot hide it."""
+    """Tell whether a line holds install.sh. Quotes and backslashes cannot hide it; a variable or a glob can."""
     return "install.sh" in line.translate(HIDING_CHARACTERS).lower()
 
 
 def step_pin_faults(script: str, env: dict, where: str) -> tuple[list[str], int]:
     """Return the faults and call count of one run step, checked against the two allowed templates.
 
-    A line naming go must read GOBIN="$RUNNER_TEMP/..." go install "<module>@$revision", and the step must set
-    revision to a full 40-hex commit on exactly one line. A line naming install.sh must read
+    A line naming go must read GOBIN="$RUNNER_TEMP/..." go install "<module>@<40 hex>", with the commit written in the
+    line, so no variable can change it. A line naming install.sh must read
     bash tools/release_install/install.sh <name> <release URL> <archive> <checksums> "${ARCHIVE_SHA256}", with a
-    64-hex ARCHIVE_SHA256 in the step env and one such call per step. Full-line comments are not commands and are
-    skipped; every other spelling is refused.
+    64-hex ARCHIVE_SHA256 in the step env and one such call per step; no other line of that step may name
+    ARCHIVE_SHA256, so the script cannot change it. Full-line comments are not commands and are skipped; every other
+    line that names_go or names_install_script finds is refused.
     """
     lines = run_lines(script)
     go_lines = [line for line in lines if names_go(line)]  # bound: lines of one step
     install_lines = [line for line in lines if names_install_script(line)]  # bound: lines of one step
     faults = [f"{where}: not the allowed go install form: {line}"
               for line in go_lines if GO_TEMPLATE.fullmatch(line) is None]  # bound: lines of one step
-    revisions = [line for line in lines if line.startswith("revision=")]  # bound: lines of one step
-    if go_lines and (len(revisions) != 1 or REVISION_LINE.fullmatch(revisions[0]) is None):
-        faults.append(f"{where}: go install needs one revision=<40 hex> line, got {revisions}")
     faults += [f"{where}: not the allowed install.sh form: {line}"
                for line in install_lines if INSTALL_TEMPLATE.fullmatch(line) is None]  # bound: lines of one step
     if len(install_lines) > 1:
         faults.append(f"{where}: one install.sh call per step, got {len(install_lines)}")
-    if install_lines and FULL_SHA256.fullmatch(str(env.get("ARCHIVE_SHA256", "")).strip()) is None:
+    if install_lines:
+        faults += [f"{where}: only the install.sh line may name ARCHIVE_SHA256: {line}" for line in lines
+                   if line not in install_lines and "ARCHIVE_SHA256" in line.translate(HIDING_CHARACTERS)]
+    if install_lines and FULL_SHA256.fullmatch(str(env.get("ARCHIVE_SHA256", ""))) is None:
         faults.append(f"{where}: install.sh needs a 64-hex ARCHIVE_SHA256 in the step env")
     return faults, len(go_lines) + len(install_lines)
 
@@ -1725,39 +1736,65 @@ class RunStepPinTest(unittest.TestCase):
     def test_run_step_pin_faults_are_found(self) -> None:
         """Each spelling outside the templates and each missing pin is one fault."""
         url = "https://github.com/o/r/releases/download/v1.2.3"
-        revision = f"revision={'b' * 40}\n"
-        go = 'GOBIN="$RUNNER_TEMP/b" go install "x.org/cmd@$revision"'
+        commit = "b" * 40
+        go = f'GOBIN="$RUNNER_TEMP/b" go install "x.org/cmd@{commit}"'
         install = f'bash tools/release_install/install.sh t {url} t.tgz sums "${{ARCHIVE_SHA256}}"'
         digest = {"ARCHIVE_SHA256": "a" * 64}
         cases = (
-            (revision + go.replace("go install", "go  install"), {}, "allowed go install"),
-            (revision + go.replace("go install", "go\tinstall"), {}, "allowed go install"),
-            (revision + go.replace("go install", "go \\\n  install"), {}, "allowed go install"),
-            (revision + go.replace(" go ", " /usr/local/go/bin/go "), {}, "allowed go install"),
-            (revision + go.replace(" go ", " g''o "), {}, "allowed go install"),
-            (revision + go.replace(" go ", " $GO "), {}, "allowed go install"),
-            (revision + go.replace("@$revision", "@latest"), {}, "allowed go install"),
-            ("revision=latest\n" + go, {}, "revision=<40 hex>"),
-            (go, {}, "revision=<40 hex>"),
-            ("# a comment ends at its newline \\\n" + revision + go.replace("@$revision", "@latest"), {},
+            (go.replace("go install", "go  install"), {}, "allowed go install"),
+            (go.replace("go install", "go\tinstall"), {}, "allowed go install"),
+            (go.replace("go install", "go \\\n  install"), {}, "allowed go install"),
+            (go.replace(" go ", " /usr/local/go/bin/go "), {}, "allowed go install"),
+            (go.replace(" go ", " g''o "), {}, "allowed go install"),
+            (go.replace(" go ", " $GO "), {}, "allowed go install"),
+            (go.replace(commit, "latest"), {}, "allowed go install"),
+            (go.replace(commit, commit[:-1]), {}, "allowed go install"),
+            (f"revision={commit}\n" + go.replace(commit, "$revision"), {}, "allowed go install"),
+            (f"revision={commit}\nexport revision=latest\n" + go.replace(commit, "$revision"), {},
+             "allowed go install"),
+            (go.replace("$RUNNER_TEMP/b", "/usr/local/bin"), {}, "allowed go install"),
+            (go.replace("$RUNNER_TEMP/b", "$RUNNER_TEMP/../b"), {}, "allowed go install"),
+            (go.replace("x.org/cmd", "cmd"), {}, "allowed go install"),
+            ("# a comment ends at its newline \\\n" + go.replace(commit, "latest"), {},
              "allowed go install"),
             (install.replace('"${ARCHIVE_SHA256}"', "a" * 64), digest, "allowed install.sh"),
             (install.replace("bash ", "sh "), digest, "allowed install.sh"),
             (install.replace("/download/v1.2.3", "/latest/download"), digest, "allowed install.sh"),
-            (install, {"ARCHIVE_SHA256": "latest"}, "ARCHIVE_SHA256"),
+            (install.replace("v1.2.3", "v1-latest"), digest, "allowed install.sh"),
+            (install, {"ARCHIVE_SHA256": "latest"}, "64-hex ARCHIVE_SHA256"),
+            (install, {"ARCHIVE_SHA256": "a" * 64 + " "}, "64-hex ARCHIVE_SHA256"),
+            ("export ARCHIVE_SHA256=\n" + install, digest, "only the install.sh line"),
+            ("read -r ARCHIVE_''SHA256 < f\n" + install, digest, "only the install.sh line"),
             (install + "\n" + install, digest, "one install.sh call"),
         )
-        for script, env, expected in cases:  # bound: fifteen cases
+        for script, env, expected in cases:  # bound: the cases above
             with self.subTest(script=script):
                 step = {"name": "s", "env": env, "run": script} if env else {"name": "s", "run": script}
                 text = shared_loader().yaml.safe_dump({"jobs": {"j": {"steps": [step]}}})
                 faults, _ = run_step_pin_faults(text, "w.yml")
                 self.assertEqual(len(faults), 1, faults)
                 self.assertIn(expected, faults[0])
-        good = ("# go install and install.sh are named in this comment\n" + revision
+        good = ("# go install and install.sh are named in this comment\n"
                 + go.replace("go install ", "go install \\\n  ") + "\n" + install.replace(" t ", " \\\n  t "))
         text = shared_loader().yaml.safe_dump({"jobs": {"j": {"steps": [{"name": "s", "env": digest, "run": good}]}}})
         self.assertEqual(run_step_pin_faults(text, "w.yml"), ([], 2))
+
+    def test_run_lines_joins_continuations(self) -> None:
+        """A continuation shows as a lone backslash word, a comment line is dropped, and blanks inside a line stay."""
+        gap = " " * 500
+        cases = (
+            ("a \\\n  b\nc", ["a \\ b", "c"]),
+            ("a\\\n\tb \\\n c", ["a \\ b \\ c"]),
+            ("# x \\\ny", ["y"]),
+            ("a \\\n# x\nb", ["a \\ # x", "b"]),
+            (f"a{gap}b", [f"a{gap}b"]),
+            ("a \\", ["a \\"]),
+            ("", []),
+        )
+        for script, expected in cases:  # bound: seven cases
+            with self.subTest(script=script):
+                self.assertEqual(run_lines(script), expected)
+
 
 if __name__ == "__main__":
     unittest.main()

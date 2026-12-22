@@ -46,6 +46,8 @@ jobs:
         with:
           # The scope-owner tests compare against refs/remotes/origin/main and skip when it is missing.
           fetch-depth: 0
+          # The pull request head, not the merge commit: its first-parent log holds the branch commits.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
           path: fae
 
@@ -78,9 +80,8 @@ jobs:
             actionlint_1.7.12_checksums.txt \
             "${ARCHIVE_SHA256}"
           # test_docstring_coverage.py runs the engine through engine.sh.
-          revision=75ddf0f59207fa131d35a65980b632153a95146a
           GOBIN="$RUNNER_TEMP/test/bin" go install \
-            "github.com/cordanaLLM/praetor/cmd/standardsctl@$revision"
+            "github.com/cordanaLLM/praetor/cmd/standardsctl@75ddf0f59207fa131d35a65980b632153a95146a"
 
       - name: Build Lua 5.1.5, Lua 5.4.9 and LuaJIT
         if: github.event.pull_request.draft != true

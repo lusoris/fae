@@ -3,9 +3,9 @@
 """Only FAE_LUA_REQUIRED=1 turns missing-runtime skips into failures. Unset and other values keep skips.
 
 CiRuleTests check that CI and the local gate set the variable, that the ruleset requires the Lua job, that the
-workflow runs on pull requests, pushes to main and the merge queue with the full history, that the Lua
+workflow runs on pull requests, pushes to main and the merge queue with the full history of the head, that the Lua
 downloads stay pinned, that all three runtimes reach PATH before the tests run, and that renovate.json
-tracks the engine revision.
+tracks the engine commit.
 WrapperLuaRequiredTests check that the wrapper behaviour tests of tests/test_ge_mcp_editor.py follow the variable.
 """
 
@@ -222,7 +222,7 @@ class CiRuleTests(unittest.TestCase):
         """The workflow runs on pull requests, on pushes to main and in the merge queue."""
         triggers = workflow()["on"]
         self.assertIn("pull_request", triggers)
-        self.assertEqual(triggers["push"], {"branches": ["main"]})
+        self.assertEqual(triggers.get("push"), {"branches": ["main"]})
         self.assertIn("merge_group", triggers)
 
     def test_ci_test_step_sets_required(self) -> None:
@@ -235,10 +235,23 @@ class CiRuleTests(unittest.TestCase):
         self.assertEqual(step.get("working-directory"), "fae")
 
     def test_ci_checkout_fetches_main(self) -> None:
-        """The fae checkout fetches the full history, so refs/remotes/origin/main exists for the scope-owner tests."""
+        """The fae checkout fetches the full history of the pull request head.
+
+        The scope-owner tests need refs/remotes/origin/main and read the first-parent log, which holds no branch
+        commit on the merge commit that a pull request run checks out by default.
+        """
         checkout = named_step(lua_job(), "Check out the source")["with"]
         self.assertEqual(checkout.get("path"), "fae")
         self.assertEqual(checkout.get("fetch-depth"), 0)
+        self.assertEqual(checkout.get("ref"), "${{ github.event.pull_request.head.sha || github.sha }}")
+
+    def test_ci_steps_stop_on_draft(self) -> None:
+        """The first step runs only on a draft and every later step only when the pull request is no draft."""
+        first, *later = lua_job()["steps"]
+        self.assertEqual(first.get("if"), "github.event.pull_request.draft == true")
+        self.assertGreater(len(later), 0)
+        for step in later:  # bound: steps of one job
+            self.assertEqual(step.get("if"), "github.event.pull_request.draft != true", step.get("name"))
 
     def test_ruleset_requires_lua_job(self) -> None:
         """The main ruleset requires the lua job name once, reported by the GitHub Actions app."""
@@ -276,12 +289,11 @@ class CiRuleTests(unittest.TestCase):
         names = [step.get("name") for step in job["steps"]]  # bound: steps of one job
         self.assertLess(names.index(BUILD_STEP), names.index("Run tests"))
 
-    def test_engine_revision_is_tracked_by_renovate(self) -> None:
-        """A renovate.json custom manager for lua.yml reads the go install revision, so the pin gets updates."""
+    def test_engine_commit_is_tracked_by_renovate(self) -> None:
+        """A renovate.json custom manager for lua.yml reads the go install commit, so the pin gets updates."""
         text = WORKFLOW.read_text(encoding="utf-8")
-        revisions = [line.strip()[len("revision="):] for line in text.splitlines()  # bound: lines of one file
-                     if line.strip().startswith("revision=")]
-        self.assertEqual(len(revisions), 1, revisions)
+        commits = re.findall(r'"github\.com/cordanaLLM/praetor/cmd/standardsctl@([^"]*)"', text)
+        self.assertEqual(len(commits), 1, commits)
         config = json.loads((ROOT / "renovate.json").read_text(encoding="utf-8"), object_pairs_hook=unique_pairs)
         found = []
         for manager in config.get("customManagers", []):  # bound: managers of one config
@@ -291,7 +303,7 @@ class CiRuleTests(unittest.TestCase):
             for match_string in manager.get("matchStrings", []):  # bound: strings of one manager
                 pattern = re.compile(re.sub(r"\(\?<(?=[A-Za-z])", "(?P<", match_string))
                 found += [match["currentDigest"] for match in pattern.finditer(text)]  # bound: matches in one file
-        self.assertIn(revisions[0], found)
+        self.assertIn(commits[0], found)
 
     def test_lua_downloads_are_pinned(self) -> None:
         """The build step stops on any error and checks known sha256 values before it unpacks.
@@ -303,9 +315,9 @@ class CiRuleTests(unittest.TestCase):
         script = named_step(job, BUILD_STEP)["run"]
         lines = script.splitlines()
         self.assertEqual(lines[0], "set -euo pipefail")
-        self.assertEqual(checksum_lines(script), LUA_SHA256)
         first_tar = min(index for index, line in enumerate(lines) if line.startswith("tar "))
-        self.assertLess(lines.index("sha256sum -c - <<'SUMS'"), first_tar)
+        self.assertIn("sha256sum -c - <<'SUMS'", lines[:first_tar])
+        self.assertEqual(checksum_lines(script), LUA_SHA256)
         commands = curl_commands(script)
         self.assertEqual(len(commands), len(LUA_SHA256))
         saved = set()
