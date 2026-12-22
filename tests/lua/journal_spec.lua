@@ -222,7 +222,8 @@ case("toRecords saves every entry sorted by id with its request and state", func
     local saved = records.entries[2]
     expectEqual(saved.id .. " " .. saved.state .. " " .. saved.operation, "op-1 accepted unload", "second entry")
     expectEqual(saved.payload.source .. " " .. saved.payload.fill, "silo-north WHEAT", "payload")
-    expectEqual(saved.expect.quantity .. " " .. saved.expect.unit .. " " .. saved.expect.tolerance, "18000 l 5", "expect")
+    expectEqual(string.format("%g %s %g", saved.expect.quantity, saved.expect.unit, saved.expect.tolerance),
+        "18000 l 5", "expect")
 end)
 
 case("fromRecords loads requested and accepted entries as ambiguous, so nothing resumes after a reload", function()
@@ -263,6 +264,122 @@ case("fromRecords refuses another scope, a bad state, a malformed or twice-saved
     local malformed = request(nil, { operation = "" })
     malformed.state = "accepted"
     expectRefused("record 1: entry operation must be a non-empty string", load({ malformed }))
+end)
+
+--- Return two tables whose field reads, tostring and concatenation raise; the second also hides its metatable.
+local function hostileTables()
+    local function raise() error("field read") end
+    return {
+        setmetatable({}, { __index = raise, __tostring = raise, __concat = raise }),
+        setmetatable({}, { __index = raise, __tostring = raise, __concat = raise, __metatable = false }),
+    }
+end
+
+case("every journal function refuses metatables on each table argument", function()
+    local journal = journalWith("accepted")
+    local rows = {
+        new = { tables = { 1 }, SCOPE },
+        request = { tables = { 1, 2 }, journal, request() },
+        state = { tables = { 1, 2 }, journal, "op-1" },
+        accept = { tables = { 1, 2 }, journal, "op-1" },
+        reject = { tables = { 1, 2 }, journal, "op-1" },
+        observe = { tables = { 1, 2, 3 }, journal, "op-1", { change = 18000, unit = "l", coherent = true } },
+        mayRepeat = { tables = { 1, 2 }, journal, "op-1" },
+        toRecords = { tables = { 1 }, journal },
+        fromRecords = { tables = { 1, 2 }, { scope = SCOPE, entries = {} }, SCOPE },
+    }
+    -- A real journal still has the private marker after a caller adds a metatable.
+    local marked = setmetatable(journalWith("accepted"), {
+        __index = function() error("field read") end, __metatable = false,
+    })
+    Spec.expectTableRefusals(Journal, rows, { [journal] = marked })
+    expectEqual(Journal.state(journal, "op-1"), "accepted", "state kept")
+end)
+
+case("a nested table with a metatable is refused without reading it", function()
+    for _, hostile in ipairs(hostileTables()) do -- bound: two tables
+        local journal = assert(Journal.new(SCOPE))
+        expectRefused("entry expect must be a plain table without a metatable",
+            Journal.request(journal, request(nil, { expect = hostile })))
+        expectRefused("payload must be a plain table without a metatable",
+            Journal.request(journal, request(nil, { payload = hostile })))
+        expectRefused("record 1 must be a plain table without a metatable",
+            Journal.fromRecords({ scope = SCOPE, entries = { hostile } }, SCOPE))
+    end
+end)
+
+case("a table used as an id, payload key, unit or scope is named by its type", function()
+    for _, hostile in ipairs(hostileTables()) do -- bound: two tables
+        local journal = journalWith("accepted")
+        expectRefused("no entry a table", Journal.state(journal, hostile))
+        expectRefused("payload field a table must be a named text",
+            Journal.request(journal, request("op-2", { payload = { [hostile] = 1 } })))
+        expectRefused("observed unit a table is not the expected unit l",
+            Journal.observe(journal, "op-1", { change = 18000, unit = hostile }))
+        expectRefused("records belong to scope a table, not save-3",
+            Journal.fromRecords({ scope = hostile, entries = {} }, SCOPE))
+    end
+end)
+
+case("a saved entries list with a metatable is refused, never loaded as an empty journal", function()
+    local records = assert(Journal.toRecords(journalWith("accepted")))
+    records.entries = setmetatable({}, { __index = records.entries })
+    expectRefused("records entries must be a plain table without a metatable", Journal.fromRecords(records, SCOPE))
+end)
+
+case("Journal integer limits match float inputs", function()
+    local function expected(quantity, tolerance)
+        return request(nil, { expect = { quantity = quantity, unit = "l", tolerance = tolerance } })
+    end
+    local function observing(call, quantity, tolerance, change)
+        local journal = assert(Journal.new(SCOPE))
+        local state, reason = Journal.request(journal, expected(quantity, tolerance))
+        if state == nil then
+            return nil, reason
+        end
+        return call(journal, "op-1", { change = change, unit = "l", coherent = true })
+    end
+    local function loading(call, quantity, tolerance)
+        local record = expected(quantity, tolerance)
+        record.state = "accepted"
+        local loaded, reason = call({ scope = SCOPE, entries = { record } }, SCOPE)
+        if loaded == nil then
+            return nil, reason
+        end
+        return Journal.state(loaded, "op-1")
+    end
+    local journal = journalWith("requested")
+    Spec.expectIntegerLimits(Journal, {
+        new = { args = { SCOPE }, numbers = {} },
+        request = { args = { 18000, 5, 1 }, numbers = { 1, 2, 3 }, result = "string",
+            invoke = function(call, quantity, tolerance, amount)
+                local entry = expected(quantity, tolerance)
+                entry.payload.amount = amount
+                return call(assert(Journal.new(SCOPE)), entry)
+            end },
+        state = { args = { journal, "op-1" }, numbers = {} },
+        accept = { args = { journal, "op-1" }, numbers = {} },
+        reject = { args = { journal, "op-1" }, numbers = {} },
+        observe = { args = { 18000, 5, 18000 }, numbers = { 1, 2, 3 }, result = "string", invoke = observing },
+        mayRepeat = { args = { journal, "op-1" }, numbers = {} },
+        toRecords = { args = { journal }, numbers = {} },
+        fromRecords = { args = { 18000, 5 }, numbers = { 1, 2 }, result = "string", invoke = loading },
+    })
+end)
+
+case("quantity, tolerance and change at the integer limits do not wrap", function()
+    if not math.type then
+        return -- Lua 5.1 and LuaJIT have no integer subtype.
+    end
+    local journal = assert(Journal.new(SCOPE))
+    local large = { quantity = math.maxinteger, unit = "l", tolerance = 1 }
+    expectEqual(Journal.request(journal, request(nil, { expect = large })), "requested", "largest quantity")
+    local asFloat = { quantity = math.maxinteger + 0.0, unit = "l", tolerance = 1.0 }
+    expectEqual(Journal.request(journal, request(nil, { expect = asFloat })), "requested", "duplicate with floats")
+    expectEqual(observe(journal, 5, true), "partial", "a small part of the largest quantity")
+    expectEqual(observe(journalWith("accepted"), math.mininteger, true), "ambiguous", "largest negative change")
+    local rounded = { quantity = math.maxinteger, unit = "l", tolerance = math.maxinteger - 1 }
+    expectRefused("to below the expected quantity", Journal.request(journal, request("op-2", { expect = rounded })))
 end)
 
 Spec.run()

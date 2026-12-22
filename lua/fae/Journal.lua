@@ -39,10 +39,14 @@
 -- requested or accepted at the save into an ambiguous one: no operation is
 -- resumed after a reload.
 --
--- Every function returns a result or `nil` plus a reason and never raises. The
--- module touches no game API, so it runs under Lua 5.1 and LuaJIT outside the
--- game. Loaded with `source()` it defines the global `FaeJournal`; loaded with
--- `dofile` it also returns the table.
+-- Every function returns a result or `nil` plus a reason and never raises. A
+-- table argument, or a table inside one, that has a metatable is refused before
+-- a field is read, since reading it could run code. Quantities, tolerances and
+-- changes are compared as floats, so Lua 5.4 integers do not wrap.
+--
+-- The module touches no game API, so it runs under Lua 5.1, LuaJIT and Lua 5.4
+-- outside the game. Loaded with `source()` it defines the global `FaeJournal`;
+-- loaded with `dofile` it also returns the table.
 
 local Journal = {}
 
@@ -66,6 +70,31 @@ local function isFinite(value)
     return type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge
 end
 
+--- Return a finite number as a float, or nil for anything else.
+local function finite(value)
+    if not isFinite(value) then
+        return nil
+    end
+    return value + 0.0
+end
+
+--- Refuse a table with a metatable without reading a field; nil for any other value.
+local function metatableProblem(value, what)
+    if type(value) == "table" and getmetatable(value) ~= nil then
+        return what .. " must be a plain table without a metatable"
+    end
+    return nil
+end
+
+--- Return a caller's value as text for a reason; a table or userdata only by its type, as tostring could raise.
+local function shown(value)
+    local kind = type(value)
+    if kind == "table" or kind == "userdata" then
+        return "a " .. kind
+    end
+    return tostring(value)
+end
+
 --- Make an empty journal for one save or session `scope`, or return nil and the reason.
 function Journal.new(scope)
     if not isText(scope) then
@@ -75,6 +104,10 @@ function Journal.new(scope)
 end
 
 local function journalProblem(journal)
+    local problem = metatableProblem(journal, "journal")
+    if problem ~= nil then
+        return problem
+    end
     if type(journal) ~= "table" or journal[JOURNAL] ~= true then
         return "not a journal: make one with FaeJournal.new"
     end
@@ -83,6 +116,10 @@ end
 
 --- Copy a flat payload of text, number and boolean fields; return the copy, or nil and the reason.
 local function copyPayload(payload)
+    local problem = metatableProblem(payload, "payload")
+    if problem ~= nil then
+        return nil, problem
+    end
     if type(payload) ~= "table" then
         return nil, "payload must be a table"
     end
@@ -94,32 +131,49 @@ local function copyPayload(payload)
         end
         local kind = type(value)
         if type(key) ~= "string" or (kind ~= "string" and kind ~= "boolean" and not isFinite(value)) then
-            return nil, "payload field " .. tostring(key) .. " must be a named text, finite number or boolean"
+            return nil, "payload field " .. shown(key) .. " must be a named text, finite number or boolean"
         end
         copy[key] = value
     end
     return copy
 end
 
---- Check an entry's fields; nil when they fit, else the reason.
+--- Check an entry's id and operation; nil when they fit, else the reason.
 local function entryProblem(entry)
+    local problem = metatableProblem(entry, "entry")
+    if problem ~= nil then
+        return problem
+    end
     if type(entry) ~= "table" or not isText(entry.id) then
         return "entry id must be a non-empty string"
     end
     if not isText(entry.operation) then
         return "entry operation must be a non-empty string"
     end
-    local expect = entry.expect
-    if type(expect) ~= "table" or not isFinite(expect.quantity) or expect.quantity <= 0 then
-        return "expected quantity must be a finite number above zero"
+    return nil
+end
+
+--- Copy an expected effect `{ quantity, unit, tolerance }` with both numbers as floats; return the copy, or nil and
+-- the reason.
+local function copyExpect(given)
+    local problem = metatableProblem(given, "entry expect")
+    if problem ~= nil then
+        return nil, problem
+    end
+    if type(given) ~= "table" then
+        return nil, "expected quantity must be a finite number above zero"
+    end
+    local expect = { quantity = finite(given.quantity), unit = given.unit, tolerance = finite(given.tolerance) }
+    if expect.quantity == nil or expect.quantity <= 0 then
+        return nil, "expected quantity must be a finite number above zero"
     end
     if not isText(expect.unit) then
-        return "expected unit must be a non-empty string"
+        return nil, "expected unit must be a non-empty string"
     end
-    if not isFinite(expect.tolerance) or expect.tolerance < 0 or expect.tolerance >= expect.quantity then
-        return "tolerance must be a finite number from zero to below the expected quantity"
+    if expect.tolerance == nil or expect.tolerance < 0 or expect.tolerance >= expect.quantity then
+        return nil, "tolerance must be a finite number from zero to below the expected quantity"
     end
-    return nil
+    return expect
 end
 
 --- Report whether two stored requests carry the same operation, payload and expected effect.
@@ -148,12 +202,16 @@ function Journal.request(journal, entry)
     if problem ~= nil then
         return nil, problem
     end
+    local expect, expectProblem = copyExpect(entry.expect)
+    if expect == nil then
+        return nil, expectProblem
+    end
     local payload, payloadProblem = copyPayload(entry.payload)
     if payload == nil then
         return nil, payloadProblem
     end
-    local stored = { id = entry.id, operation = entry.operation, payload = payload, quantity = entry.expect.quantity,
-        unit = entry.expect.unit, tolerance = entry.expect.tolerance, state = "requested" }
+    local stored = { id = entry.id, operation = entry.operation, payload = payload, quantity = expect.quantity,
+        unit = expect.unit, tolerance = expect.tolerance, state = "requested" }
     local earlier = journal.entries[entry.id]
     if earlier ~= nil then
         if not samePayload(earlier, stored) then
@@ -173,7 +231,7 @@ local function find(journal, id)
     end
     local entry = journal.entries[id]
     if entry == nil then
-        return nil, "no entry " .. tostring(id)
+        return nil, "no entry " .. shown(id)
     end
     return entry
 end
@@ -212,11 +270,15 @@ end
 
 --- Check an observation's fields against its entry; nil when they fit, else the reason.
 local function observationProblem(entry, observed)
+    local problem = metatableProblem(observed, "observed")
+    if problem ~= nil then
+        return problem
+    end
     if type(observed) ~= "table" or not isFinite(observed.change) then
         return "observed change must be a finite number"
     end
     if observed.unit ~= entry.unit then
-        return "observed unit " .. tostring(observed.unit) .. " is not the expected unit " .. entry.unit ..
+        return "observed unit " .. shown(observed.unit) .. " is not the expected unit " .. entry.unit ..
             "; litres of different materials, volume and mass are not equated"
     end
     if not OBSERVABLE[entry.state] then
@@ -227,7 +289,7 @@ end
 
 --- Return the state an observed change gives an entry, or nil when no effect was seen.
 local function classify(entry, observed)
-    local change, quantity, tolerance = observed.change, entry.quantity, entry.tolerance
+    local change, quantity, tolerance = finite(observed.change), entry.quantity, entry.tolerance
     if observed.concurrent then
         return "ambiguous"
     end
@@ -297,6 +359,10 @@ end
 
 --- Load one saved entry into `journal`; nil when it fits, else the reason.
 local function loadEntry(journal, record, index)
+    local metatable = metatableProblem(record, "record " .. index)
+    if metatable ~= nil then
+        return metatable
+    end
     local state = type(record) == "table" and SAVED_STATES[record.state]
     if not state then
         return "record " .. index .. ": state must be one of the journal states"
@@ -320,11 +386,19 @@ function Journal.fromRecords(records, scope)
     if journal == nil then
         return nil, problem
     end
+    problem = metatableProblem(records, "records")
+    if problem ~= nil then
+        return nil, problem
+    end
     if type(records) ~= "table" or type(records.entries) ~= "table" then
         return nil, "records must be a table with an entries list"
     end
+    problem = metatableProblem(records.entries, "records entries")
+    if problem ~= nil then
+        return nil, problem
+    end
     if records.scope ~= scope then
-        return nil, "records belong to scope " .. tostring(records.scope) .. ", not " .. scope ..
+        return nil, "records belong to scope " .. shown(records.scope) .. ", not " .. scope ..
             "; a journal is never carried into another save"
     end
     for index, record in ipairs(records.entries) do -- bound: one entry per saved request

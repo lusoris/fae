@@ -109,16 +109,125 @@ JOURNAL_MUTANTS = (
         "expect.tolerance >= expect.quantity then",
         "expect.tolerance > expect.quantity then",
     ),
+    ("journal metatable read", 'metatableProblem(journal, "journal")', "nil"),
+    ("entry metatable read", 'metatableProblem(entry, "entry")', "nil"),
+    ("expect metatable read", 'metatableProblem(given, "entry expect")', "nil"),
+    ("payload metatable read", 'metatableProblem(payload, "payload")', "nil"),
+    ("observation metatable read", 'metatableProblem(observed, "observed")', "nil"),
+    ("saved table metatable read", 'metatableProblem(records, "records")', "nil"),
+    ("saved list metatable accepted", 'metatableProblem(records.entries, "records entries")', "nil"),
+    ("saved record metatable read", 'metatableProblem(record, "record " .. index)', "nil"),
+    ("id read by tostring", "shown(id)", "tostring(id)"),
+    ("payload key read by tostring", "shown(key)", "tostring(key)"),
+    ("observed unit read by tostring", "shown(observed.unit)", "tostring(observed.unit)"),
+    ("saved scope read by tostring", "shown(records.scope)", "tostring(records.scope)"),
 )
 
+# Defects only a runtime with an integer subtype shows.
+JOURNAL_LUA54_MUTANTS = (
+    (
+        "integer quantity",
+        "quantity = finite(given.quantity)",
+        "quantity = isFinite(given.quantity) and given.quantity or nil",
+    ),
+    (
+        "integer tolerance",
+        "tolerance = finite(given.tolerance)",
+        "tolerance = isFinite(given.tolerance) and given.tolerance or nil",
+    ),
+    (
+        "integer change",
+        "= finite(observed.change), entry.quantity",
+        "= observed.change, entry.quantity",
+    ),
+)
 
-class JournalSpecTest(lua_spec.LuaSpecCase):
+# The spec case each planted defect must fail.
+JOURNAL_CASES = {
+    "duplicate makes a new entry":
+        "the same id with the same request is an idempotent duplicate (VS07)",
+    "conflict accepted":
+        "the same id with another payload, operation or expected effect is a conflict (VS07)",
+    "changed payload value unnoticed":
+        "the same id with another payload, operation or expected effect is a conflict (VS07)",
+    "added payload field unnoticed":
+        "the same id with another payload, operation or expected effect is a conflict (VS07)",
+    "changed operation unnoticed":
+        "the same id with another payload, operation or expected effect is a conflict (VS07)",
+    "changed tolerance unnoticed":
+        "the same id with another payload, operation or expected effect is a conflict (VS07)",
+    "answer to an answered entry":
+        "accept and reject answer a requested entry only",
+    "no change read as an effect":
+        "no observed change leaves the entry as it was: a lost acknowledgement is not a failure",
+    "concurrent change attributed":
+        "a concurrent change, the wrong direction or more than expected make the entry ambiguous",
+    "wrong direction attributed":
+        "a concurrent change, the wrong direction or more than expected make the entry ambiguous",
+    "too much attributed":
+        "a concurrent change, the wrong direction or more than expected make the entry ambiguous",
+    "partial read as full":
+        "a smaller change is partial and a later full observation completes it",
+    "partial boundary moved":
+        "tolerance boundaries: quantity less tolerance is the full effect, the tolerance itself is no effect",
+    "coherence ignored":
+        "the expected change without a coherent capture is only effect_observed until a coherent one",
+    "unit mismatch accepted":
+        "an observation in another unit is refused: volume and mass are not equated",
+    "verified entry observed again":
+        "observe refuses a malformed observation and a verified entry",
+    "effect after a refusal ignored":
+        "a rejected command may be repeated under a new id, unless its effect shows up after all",
+    "accepted entry repeated":
+        "an accepted command is not an effect: it may not be repeated",
+    "accepted entry resumes after a reload":
+        "fromRecords loads requested and accepted entries as ambiguous, so nothing resumes after a reload",
+    "records of another scope loaded":
+        "fromRecords refuses another scope, a bad state, a malformed or twice-saved entry",
+    "tolerance at the quantity accepted":
+        "request refuses a malformed entry or journal",
+    "journal metatable read":
+        "every journal function refuses metatables on each table argument",
+    "entry metatable read":
+        "every journal function refuses metatables on each table argument",
+    "expect metatable read":
+        "a nested table with a metatable is refused without reading it",
+    "payload metatable read":
+        "a nested table with a metatable is refused without reading it",
+    "observation metatable read":
+        "every journal function refuses metatables on each table argument",
+    "saved table metatable read":
+        "every journal function refuses metatables on each table argument",
+    "saved list metatable accepted":
+        "a saved entries list with a metatable is refused, never loaded as an empty journal",
+    "saved record metatable read":
+        "a nested table with a metatable is refused without reading it",
+    "id read by tostring":
+        "a table used as an id, payload key, unit or scope is named by its type",
+    "payload key read by tostring":
+        "a table used as an id, payload key, unit or scope is named by its type",
+    "observed unit read by tostring":
+        "a table used as an id, payload key, unit or scope is named by its type",
+    "saved scope read by tostring":
+        "a table used as an id, payload key, unit or scope is named by its type",
+    "integer quantity":
+        "quantity, tolerance and change at the integer limits do not wrap",
+    "integer tolerance":
+        "quantity, tolerance and change at the integer limits do not wrap",
+    "integer change":
+        "quantity, tolerance and change at the integer limits do not wrap",
+}
+
+
+class JournalSpecTest(lua_spec.Lua54SpecCase):
     """The journal spec passes on the module and fails on every planted defect."""
 
     SPEC = lua_spec.ROOT / "tests" / "lua" / "journal_spec.lua"
     MODULES = (JOURNAL,)
     MUTATED = JOURNAL
     MUTANTS = JOURNAL_MUTANTS
+    LUA54_MUTANTS = JOURNAL_LUA54_MUTANTS
+    MUTANT_CASES = JOURNAL_CASES
 
 
 if __name__ == "__main__":
