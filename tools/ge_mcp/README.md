@@ -149,12 +149,13 @@ every MCP client, because the server enforces it.
    starts the editor, so nobody opens the Scripts menu. `start` takes an
    existing fae-owned `.i3d` file whose resolved path stays inside this
    checkout. The git-ignored `.cache/fae-scenes/` folder is the suggested
-   place to save it. A fresh checkout holds none, so create and save one first (step
-   4, **New scene**), then pass its path. The commands below use
-   `fae-audit.i3d`, the scene of the ADR-0001 adoption check; put the name
-   of the saved scene in its place:
+   place to save it. A fresh checkout holds none, so `scene --new` writes
+   an empty one there first. The commands below use `fae-audit.i3d`, the
+   scene of the ADR-0001 adoption check; put another name in its place for
+   a second scene:
 
    ```bash
+   python3 -I tools/ge_mcp/editor.py scene --new fae-audit
    python3 -I tools/ge_mcp/editor.py install
    python3 -I tools/ge_mcp/editor.py start --scene .cache/fae-scenes/fae-audit.i3d
    python3 -I tools/ge_mcp/editor.py status
@@ -163,6 +164,39 @@ every MCP client, because the server enforces it.
    The editor keeps running for the checks in section 4; stop it after
    them (section 4, **Cleanup**).
 
+   - `scene --new NAME` writes `.cache/fae-scenes/NAME.i3d`: an empty
+     i3D 1.6 scene with the Asset, Files, Materials, Shapes and Scene
+     elements of an editor-saved empty scene and no Export element naming
+     the editor (`test_new_scene_matches_the_editor_saved_shape`). It needs
+     no editor, settings, pin or lock (`test_new_scene_on_fresh_checkout`).
+     It never replaces a file: it writes a staging file and links it to
+     the name, which fails at any existing entry, and a failure removes
+     only the staging file (`test_cleanup_never_removes_a_replacement_scene`).
+     It makes and opens each scene folder part relative to the one above
+     it without following a symlink, so a part swapped in during the run
+     is refused too (`test_scene_folder_part_swapped_after_mkdir_is_not_followed`).
+     Before and after the link it re-opens the folder path from the
+     checkout without following symlinks and refuses when the folder it
+     writes into is no longer there. Before the link, nothing is linked and
+     only the staging file is removed, best effort: if that removal fails,
+     the staging file stays in the moved folder
+     (`test_scene_folder_moved_before_staging_is_refused`,
+     `test_failed_staging_cleanup_keeps_only_the_staging_file`). After the
+     link, the scene stays in the moved folder, because it never removes
+     the scene name: a name can be replaced between any check and a
+     removal (`test_scene_folder_moved_at_the_link_keeps_the_scene_there`,
+     `test_scene_folder_replaced_during_write_is_refused`,
+     `test_moved_folder_keeps_a_scene_it_did_not_write`,
+     `test_moved_folder_refusal_never_unlinks_the_scene_name`). A move
+     after the final check cannot be detected.
+     It refuses a symlinked scene folder, and takes 1 to 64 ASCII letters,
+     digits, `_` and `-` starting
+     with a letter or digit, not a Windows device name
+     (`test_existing_scene_is_never_replaced`,
+     `test_symlinked_scene_folder_is_refused`, `test_bad_names_are_refused`,
+     `test_name_length_boundaries`). The editor loading such a scene has no
+     live check yet; until it has, a scene saved in the editor (step 4,
+     **New scene**) is the fallback when `start` refuses it.
    - `install` reads `lua/ge_mcp_poller.lua` once and checks the captured
      bytes against the pin. It refuses a snapshot larger than the launcher
      snapshot limit or the opened source file
@@ -333,10 +367,11 @@ every MCP client, because the server enforces it.
    - **Licence screens**: an install or a first start that asks to accept
      GIANTS' terms waits for the operator, because accepting terms is the
      operator's act. Once per install.
-   - **New scene**: creating and saving a scene is a scene write. ADR-0001
-     keeps every writer off the allow-list and never registers `run_lua`,
-     so no fae tool can save a scene. Once per scene; a saved scene is
-     reused.
+   - **New scene**: only when the editor does not open a scene from
+     `scene --new` (step 3). Saving a scene from the editor is a scene
+     write. ADR-0001 keeps every writer off the allow-list and never
+     registers `run_lua`, so no fae tool can save a scene through the
+     editor. Once per scene; a saved scene is reused.
 
 ## 3. Clients
 
