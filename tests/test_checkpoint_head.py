@@ -75,7 +75,7 @@ class WorktreeHeadTest(unittest.TestCase):
             return result
 
         with mock.patch.object(self.checkpoint, "_rev_list_count", counted):
-            kind = self.checkpoint._worktree_pr_needed(
+            kind, self.head = self.checkpoint._worktree_pr_needed(
                 str(self.root), CONFIG | changes, reasons, self.common.HookBudget(60))
         return kind, reasons
 
@@ -101,6 +101,50 @@ class WorktreeHeadTest(unittest.TestCase):
                 kind, reasons = self._judge(commit_after_count=True, enabled=enabled)
                 self.assertEqual((kind, len(reasons)), ("", 1))
                 self.assertIn(MOVED, reasons[0])
+
+    def test_commit_is_reported_beside_unpublished_commits(self) -> None:
+        """The move is a second reason next to the count, and no pull request may clear them."""
+        self._commit()
+        kind, reasons = self._judge(commit_after_count=True)
+        self.assertEqual((kind, len(reasons)), ("", 2))
+        self.assertIn("1 commit(s) not on any remote", reasons[0])
+        self.assertIn(MOVED, reasons[1])
+
+    def _landed_reasons(self, *, leave: bool) -> list[str]:
+        """Judge one unpublished commit, then apply a merged pull request of the commit HEAD names."""
+        self._commit()
+        self._git("update-ref", "refs/remotes/origin/main", "HEAD")
+        landed = self.checkpoint._resolve_ref(str(self.root), "HEAD")
+        (self.root / "change").write_text("change")
+        self._git("add", "change")
+        self._commit()
+        kind, reasons = self._judge()
+        self.assertEqual((kind, len(reasons)), ("landed", 1))
+        if leave:
+            self._git("reset", "-q", "--hard", landed)
+        merged = landed if leave else self.head
+        entry = {"path": str(self.root), "branch": "topic", "judged_head": self.head}
+        states = {"topic": {"MERGED", ("MERGED", merged, "main")}}
+        self.checkpoint._apply_pull_request_states(
+            CONFIG, [(entry, reasons, kind)], states, self.common.HookBudget(60))
+        return reasons
+
+    def test_merged_pull_request_of_the_counted_commit_clears_the_reason(self) -> None:
+        """A HEAD that stays put is still shown as landed."""
+        self.assertEqual(self._landed_reasons(leave=False), [])
+
+    def test_merged_pull_request_of_another_commit_keeps_the_reason(self) -> None:
+        """A HEAD that moved to a merged commit does not clear commits counted elsewhere."""
+        self.assertEqual(self._landed_reasons(leave=True), ["1 commit(s) not on any remote"])
+
+    def test_judged_worktree_carries_the_counted_commit(self) -> None:
+        """The judgement hands the counted commit to the pull request check."""
+        self._commit()
+        entry = {"path": str(self.root), "branch": "topic"}
+        judged = self.checkpoint._judge_worktree(
+            str(self.root), CONFIG, entry, self.root, self.common.HookBudget(60))
+        self.assertEqual(judged[2], "landed")
+        self.assertEqual(entry["judged_head"], self.checkpoint._resolve_ref(str(self.root), "HEAD"))
 
     def test_branch_without_a_commit_is_not_verified(self) -> None:
         """A branch without a commit is reported, not counted."""

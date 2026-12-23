@@ -1063,8 +1063,10 @@ def _landed(path, cfg, budget):
         return False
 
 
-def _landed_by_pull_request(path, cfg, marks, budget):
-    """Whether a merged pull request carried this HEAD, or put its change into the PR's base.
+def _landed_by_pull_request(path, cfg, marks, head, budget):
+    """Whether a merged pull request carried head, or put its change into the PR's base.
+
+    head is the commit whose unpublished commits were counted. A HEAD that left it is not landed.
 
     Pull requests land on more bases than the configured one (an operations repository lands on
     its role branch), and that base may since have changed the same lines, so no reversed patch
@@ -1075,9 +1077,6 @@ def _landed_by_pull_request(path, cfg, marks, budget):
     if not merged:
         return False
     try:
-        head = _resolve_ref(path, "HEAD", budget)
-        if not head:
-            return False
         if head in {oid for oid, _base in merged}:
             return _unmoved(path, {"HEAD": head}, budget)
         return any(
@@ -1090,12 +1089,14 @@ def _landed_by_pull_request(path, cfg, marks, budget):
 
 
 def _worktree_pr_needed(path, cfg, reasons, budget):
-    """Check unpublished commits and base ahead; append reasons and return the PR check kind.
+    """Check unpublished commits and base ahead; append reasons, return PR check kind and HEAD.
 
     "pushed": the branch is pushed and ahead of base, so it needs an open or merged pull
     request. "landed": its commits are on no remote and nothing else is unfinished, so a merged
     pull request of its head may show it landed (_landed_by_pull_request). "": no PR check.
+    Every count uses the one HEAD returned. A HEAD that moved meanwhile becomes a reason.
     """
+    head = ""
     try:
         head = _resolve_ref(path, "HEAD", budget)
         if not head:
@@ -1103,20 +1104,21 @@ def _worktree_pr_needed(path, cfg, reasons, budget):
         count = _rev_list_count(path, head, "--remotes", budget=budget)
     except (CheckpointError, ValueError, OSError) as error:
         reasons.append(f"commit state not verified ({error})")
-        return ""
+        return "", head
     enabled = bool(cfg.get("enabled") and cfg.get("repository"))
+    kind = ""
     if count:
         kind = "landed" if enabled and not reasons else ""
         reasons.append(f"{count} commit(s) not on any remote")
-        return kind
     try:
-        pushed = enabled and _worktree_base_ahead(path, cfg, head, budget)
+        if not count and enabled and _worktree_base_ahead(path, cfg, head, budget):
+            kind = "pushed"
         if not _unmoved(path, {"HEAD": head}, budget):
             raise CheckpointError("HEAD moved during the worktree check")
-        return "pushed" if pushed else ""
+        return kind, head
     except (CheckpointError, ValueError, OSError) as error:
         reasons.append(f"pull request state not verified ({error})")
-        return ""
+        return "", head
 
 
 def _judge_worktree(root, cfg, entry, path, budget):
@@ -1128,7 +1130,7 @@ def _judge_worktree(root, cfg, entry, path, budget):
             reasons.append(entry["gate_reason"])
         if not reasons and _landed(path, cfg, budget):
             return entry, [], ""
-        needs_pr = _worktree_pr_needed(path, cfg, reasons, budget)
+        needs_pr, entry["judged_head"] = _worktree_pr_needed(path, cfg, reasons, budget)
         return entry, reasons, needs_pr
     except _BudgetExhausted as error:
         reasons.append(str(error))
@@ -1201,7 +1203,7 @@ def _apply_pull_request_states(cfg, pr_candidates, states, budget):
         if kind == "landed":
             try:
                 if state and _landed_by_pull_request(
-                    Path(entry["path"]), cfg, state, budget
+                    Path(entry["path"]), cfg, state, entry["judged_head"], budget
                 ):
                     reasons.clear()
             except _BudgetExhausted as error:
