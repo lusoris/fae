@@ -141,7 +141,7 @@ def _run(
         _require_capture_result()
         limit = timeout if timeout is not None else (15 if network else TIMEOUT)
         env = _command_env(index, argv)
-        return run_bounded(
+        result = run_bounded(
             argv,
             cwd=root,
             timeout=budget.timeout(limit) if budget else limit,
@@ -150,15 +150,16 @@ def _run(
             env=env,
             capture_result=ref_check,
         )
+        if budget:
+            budget.timeout(limit)
+        return result
     except HookError as error:
+        if budget and time.monotonic() >= budget.expires:
+            raise _BudgetExhausted(BUDGET_REASON) from error
         prefix = (
             "Git name check failed: " if argv[:2] == ["git", "check-ref-format"] else ""
         )
         raise CheckpointError(prefix + str(error)) from error
-    finally:
-        # Both a timed-out child and a late success consume the shared deadline.
-        if budget and time.monotonic() >= budget.expires:
-            raise _BudgetExhausted(BUDGET_REASON)
 
 
 def _git(root, *args, **kwargs):
