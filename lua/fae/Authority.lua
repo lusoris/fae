@@ -22,8 +22,10 @@
 --             sequence through accept
 --
 -- Deadlines are monotonic stamps of FaeClocks, so a game pause or time
--- acceleration cannot end a lease early or keep it alive, and a lease from an
--- earlier monotonic segment counts as ended. The registry keeps copies of the
+-- acceleration cannot end a lease early or keep it alive. A lease whose segment
+-- is not the one of `now` counts as ended, so a caller must pass the current
+-- stamp: a kept `now` from another segment, an earlier one too, would free a
+-- chain whose lease still runs. The registry keeps copies of the
 -- lease and command deadlines, so a caller changing its stamp table afterwards
 -- moves neither. A lease expiry or a revoke ends
 -- write authority only: it does not release physical occupancy or cancel other
@@ -31,7 +33,9 @@
 --
 -- Saving keeps each chain's epoch and nothing else. Loading raises every epoch
 -- by one and restores no holder ("On server restart, no lease is restored from
--- save"), so a command issued before the save is stale afterwards.
+-- save"), so a command issued before the save is stale afterwards. A damaged
+-- saved list (a gap, a named key) is refused whole: a chain dropped in silence
+-- would start again at epoch 1 and let an old command match.
 --
 -- This slice fences commands on chain, holder, epoch, sequence, operation and
 -- deadline. The save session, entity generation and expected world revision
@@ -78,6 +82,22 @@ local function metatableProblem(value, what)
     return nil
 end
 
+--- Return the length of a plain table indexed 1 to n without gaps, or nil and the reason: `ipairs` would stop at the
+-- first gap and skip every other key without a word. With as many entries present from 1 up as there are keys, no other
+-- key is left, so counting is enough.
+local function listLength(list, what)
+    local count = 0
+    for _ in pairs(list) do -- bound: one step per key of the list
+        count = count + 1
+    end
+    for index = 1, count do -- bound: one step per key counted above
+        if list[index] == nil then
+            return nil, what .. " must be a list indexed 1 to n, entry " .. index .. " is missing"
+        end
+    end
+    return count
+end
+
 --- Make an empty registry: no chain is held and every epoch is 0.
 function Authority.new()
     return { [REGISTRY] = true, chains = {} }
@@ -97,14 +117,16 @@ local function monotonicProblem(stamp, what)
 end
 
 --- Return a copy of a validated monotonic stamp: a lease or accepted deadline must not follow later changes to the
--- caller's table.
+-- caller's table. Its numbers are kept as floats: Lua 5.4 also has integers, and a large integer never equals the
+-- float nearest to it.
 local function copyStamp(stamp)
-    return { domain = stamp.domain, segment = stamp.segment, seconds = stamp.seconds }
+    return { domain = stamp.domain, segment = stamp.segment + 0.0, seconds = stamp.seconds + 0.0 }
 end
 
---- Report whether two monotonic stamps name the same instant of the same segment; false when `kept` is nil.
+--- Report whether a stamp names the same instant of the same segment as `kept`, a copy made by copyStamp; false when
+-- `kept` is nil.
 local function sameStamp(stamp, kept)
-    return kept ~= nil and stamp.segment == kept.segment and stamp.seconds == kept.seconds
+    return kept ~= nil and stamp.segment + 0.0 == kept.segment and stamp.seconds + 0.0 == kept.seconds
 end
 
 --- Check that a value is a plain registry made by Authority.new; nil when it is, else the reason.
@@ -140,7 +162,7 @@ local function nextEpoch(state, chain, what)
 end
 
 --- Return the holder whose lease still runs at `now`, or nil. A lease that cannot be compared with `now`, such as
--- one from an earlier monotonic segment, counts as ended.
+-- one from another monotonic segment (earlier or later), counts as ended.
 local function activeHolder(state, now)
     if state.holder == nil or Clocks.leaseExpired(state.deadline, now) ~= false then
         return nil
@@ -149,7 +171,8 @@ local function activeHolder(state, now)
 end
 
 --- Give `chain` to `holder` until `deadline` and raise its epoch; `deadline` and `now` are monotonic stamps of one
--- segment, the deadline after `now`; the registry keeps a copy of `deadline`. Returns the token
+-- segment, the deadline after `now`; the registry keeps a copy of `deadline`. A lease held in another segment than
+-- the one of `now` counts as ended and is replaced, so `now` must be the current stamp. Returns the token
 -- `{ chain, holder, epoch }`, or nil and the reason: a registry not made by `new`, a chain or holder that is not a
 -- non-empty string, `now` or `deadline` not a monotonic stamp, stamps from two segments, a deadline not after `now`,
 -- a holder whose lease still runs (revoke it first), or epochs used up.
@@ -182,8 +205,8 @@ function Authority.grant(registry, chain, holder, deadline, now)
 end
 
 --- End the authority of `chain`'s holder at once and raise its epoch, as a local override must before another write
--- (VS06). A free chain's epoch rises too, so no command can match an epoch that was never granted. Returns the new
--- epoch, or nil and the reason.
+-- (VS06). A free chain's epoch rises too: the caller need not ask first, and an override leaves the same trace either
+-- way. Returns the new epoch, or nil and the reason.
 function Authority.revoke(registry, chain)
     local state, problem = lookup(registry, chain)
     if state == nil then
@@ -340,7 +363,8 @@ end
 
 --- Make a registry from saved epochs: each chain comes back one epoch higher with no holder, so no lease is restored
 -- and every command from before the save is stale. Returns the registry, or nil and the reason: a list or record with
--- a metatable, a malformed record, a chain saved twice, or epochs used up.
+-- a metatable, a list not indexed 1 to n (a gap or any other key), a malformed record, a chain saved twice, or epochs
+-- used up.
 function Authority.fromRecords(records)
     local protected = metatableProblem(records, "records")
     if protected ~= nil then
@@ -349,13 +373,19 @@ function Authority.fromRecords(records)
     if type(records) ~= "table" then
         return nil, "records must be a list"
     end
+    local count, damaged = listLength(records, "records")
+    if count == nil then
+        return nil, damaged
+    end
     local registry = Authority.new()
-    for index, record in ipairs(records) do -- bound: one entry per saved chain
+    for index = 1, count do -- bound: one entry per saved chain
+        local record = records[index]
         local problem = recordProblem(record, index, registry.chains)
         if problem ~= nil then
             return nil, problem
         end
-        registry.chains[record.chain] = { epoch = record.epoch + 1 }
+        -- A saved float epoch becomes a whole number again, so a reason reads "epoch 5" and not "epoch 5.0".
+        registry.chains[record.chain] = { epoch = math.floor(record.epoch) + 1 }
     end
     return registry
 end

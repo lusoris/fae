@@ -88,7 +88,7 @@ AUTHORITY_MUTANTS = (
     ),
     (
         "load keeps the saved epoch",
-        "registry.chains[record.chain] = { epoch = record.epoch + 1 }",
+        "registry.chains[record.chain] = { epoch = math.floor(record.epoch) + 1 }",
         "registry.chains[record.chain] = { epoch = record.epoch }",
     ),
     (
@@ -133,8 +133,8 @@ AUTHORITY_MUTANTS = (
     ),
     (
         "deadline compare ignores the seconds",
-        "kept ~= nil and stamp.segment == kept.segment and stamp.seconds == kept.seconds",
-        "kept ~= nil and stamp.segment == kept.segment",
+        "kept ~= nil and stamp.segment + 0.0 == kept.segment and stamp.seconds + 0.0 == kept.seconds",
+        "kept ~= nil and stamp.segment + 0.0 == kept.segment",
     ),
     (
         "stamp metatable read",
@@ -160,6 +160,45 @@ AUTHORITY_MUTANTS = (
         "saved list metatable read",
         'metatableProblem(records, "records")',
         "nil",
+    ),
+    (
+        "damaged saved list accepted",
+        'listLength(records, "records")',
+        "#records",
+    ),
+    (
+        "gap in the saved list accepted",
+        "        if list[index] == nil then\n",
+        "        if false then\n",
+    ),
+    (
+        "next holder keeps the old sequence",
+        "deadline = copyStamp(deadline), sequence = 0 }",
+        "deadline = copyStamp(deadline), sequence = state.sequence or 0 }",
+    ),
+    (
+        "refused grant raises the epoch",
+        "    if current ~= nil then\n",
+        "    if current ~= nil then\n        state.epoch = state.epoch + 1\n",
+    ),
+    (
+        "refused sequence replaces the accepted operation",
+        "    if command.sequence <= state.sequence then\n",
+        "    if command.sequence <= state.sequence then\n        state.operation = command.operation\n",
+    ),
+)
+
+# Defects only a runtime with an integer subtype shows, so only Lua 5.4 can fail on them.
+AUTHORITY_LUA54_MUTANTS = (
+    (
+        "accepted deadline kept as an integer",
+        "seconds = stamp.seconds + 0.0 }",
+        "seconds = stamp.seconds }",
+    ),
+    (
+        "loaded epoch kept as a float",
+        "{ epoch = math.floor(record.epoch) + 1 }",
+        "{ epoch = record.epoch + 1 }",
     ),
 )
 
@@ -206,6 +245,15 @@ AUTHORITY_CASES = {
     "command metatable read": "every authority function refuses metatables on each table argument",
     "saved record metatable read": "a nested deadline, chain or record with a metatable is refused without reading it",
     "saved list metatable read": "a saved list with a metatable is refused, never loaded as an empty registry",
+    "damaged saved list accepted": "fromRecords refuses a damaged list instead of dropping its chains",
+    "gap in the saved list accepted": "fromRecords refuses a damaged list instead of dropping its chains",
+    "next holder keeps the old sequence": "a new grant starts its sequences again at 1",
+    "refused grant raises the epoch":
+        "a refused grant or accept changes nothing: the holder and its last command go on",
+    "refused sequence replaces the accepted operation":
+        "a refused grant or accept changes nothing: the holder and its last command go on",
+    "accepted deadline kept as an integer": "actuate takes the accepted deadline as an integer or a float",
+    "loaded epoch kept as a float": "a saved epoch given as a float reads as a whole number in a reason",
 }
 
 
@@ -216,6 +264,7 @@ class AuthoritySpecTest(lua_spec.Lua54SpecCase):
     MODULES = (CLOCKS, AUTHORITY)
     MUTATED = AUTHORITY
     MUTANTS = AUTHORITY_MUTANTS
+    LUA54_MUTANTS = AUTHORITY_LUA54_MUTANTS
     MUTANT_CASES = AUTHORITY_CASES
 
 

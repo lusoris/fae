@@ -75,8 +75,10 @@ end)
 case("grant refuses a bad registry, chain or holder", function()
     expectRefused("not an authority registry", Authority.grant({ chains = {} }, CHAIN, "fae", mono(50), mono(0)))
     for _, bad in ipairs({ "", 7 }) do -- bound: two values
-        expectRefused("chain must be a non-empty string", Authority.grant(Authority.new(), bad, "fae", mono(50), mono(0)))
-        expectRefused("holder must be a non-empty string", Authority.grant(Authority.new(), CHAIN, bad, mono(50), mono(0)))
+        expectRefused("chain must be a non-empty string",
+            Authority.grant(Authority.new(), bad, "fae", mono(50), mono(0)))
+        expectRefused("holder must be a non-empty string",
+            Authority.grant(Authority.new(), CHAIN, bad, mono(50), mono(0)))
     end
 end)
 
@@ -280,6 +282,65 @@ case("fromRecords refuses malformed, duplicate and used-up records", function()
     expectRefused("record 1: epochs of chain tractor-7 are used up",
         Authority.fromRecords({ { chain = CHAIN, epoch = Authority.MAX_EPOCH } }))
     expectEqual(#assert(Authority.toRecords(assert(Authority.fromRecords({})))), 0, "no records")
+end)
+
+case("fromRecords refuses a damaged list instead of dropping its chains", function()
+    local record = { chain = CHAIN, epoch = 4 }
+    local damaged = {
+        ["a record outside a list"] = record,
+        ["a named key"] = { tractor = record },
+        ["index 0"] = { [0] = record },
+        ["index 2 only"] = { [2] = record },
+        ["a gap"] = { { chain = "tractor-8", epoch = 1 }, nil, record },
+        ["an extra named key"] = { record, tractor = { chain = "tractor-8", epoch = 1 } },
+        ["a broken index"] = { record, [1.5] = { chain = "tractor-8", epoch = 1 } },
+    }
+    for name, records in pairs(damaged) do -- bound: seven lists
+        local registry, reason = Authority.fromRecords(records)
+        expectEqual(registry, nil, name)
+        expectEqual(string.find(reason, "records must be a list indexed 1 to n, entry ", 1, true), 1, name)
+    end
+    local function raise() error("key read") end
+    local hostile = setmetatable({}, { __tostring = raise, __concat = raise })
+    expectRefused("records must be a list indexed 1 to n, entry 1 is missing",
+        Authority.fromRecords({ [hostile] = record }))
+end)
+
+case("a refused grant or accept changes nothing: the holder and its last command go on", function()
+    local registry, token = held("fae")
+    expectEqual(accept(registry, token, 4, nil, "drive"), true, "accepted")
+    expectRefused("is held by fae", Authority.grant(registry, CHAIN, "courseplay", mono(200), mono(1)))
+    expectRefused("stale sequence 3", accept(registry, token, 3, nil, "lift"))
+    expectRefused("conflicting payload", accept(registry, token, 4, nil, "lift"))
+    expectRefused("is past its deadline", Authority.accept(registry, command(token, 5, "lift", mono(1)), mono(1)))
+    expectEqual(Authority.actuate(registry, command(token, 4, "drive"), mono(2)), true, "the accepted one still acts")
+    expectEqual(accept(registry, token, 5), true, "the token still writes")
+end)
+
+case("a new grant starts its sequences again at 1", function()
+    local registry, token = held("fae", 100)
+    expectEqual(accept(registry, token, 7), true, "first holder")
+    local after = assert(Authority.grant(registry, CHAIN, "courseplay", mono(300), mono(100)))
+    expectEqual(accept(registry, after, 1, mono(101)), true, "sequence 1 of the next holder")
+end)
+
+case("actuate takes the accepted deadline as an integer or a float", function()
+    if not math.type then
+        return -- Lua 5.1 and LuaJIT have no integer subtype.
+    end
+    local registry, token = held("fae")
+    local function due(seconds)
+        return command(token, 1, "drive", { domain = Clocks.MONOTONIC, segment = 1, seconds = seconds })
+    end
+    expectEqual(Authority.accept(registry, due(math.tointeger(2 ^ 53) + 1), mono(1)), true, "integer deadline")
+    expectEqual(Authority.actuate(registry, due(2 ^ 53), mono(1)), true, "the same deadline as a float")
+end)
+
+case("a saved epoch given as a float reads as a whole number in a reason", function()
+    local registry = assert(Authority.fromRecords({ { chain = CHAIN, epoch = 2 ^ 2 } }))
+    local token = { chain = CHAIN, holder = "fae", epoch = 1 }
+    local _, reason = accept(registry, token, 1)
+    expectEqual(reason, "stale epoch 1: chain tractor-7 is at epoch 5", "reason")
 end)
 
 case("two chains are held independently", function()
