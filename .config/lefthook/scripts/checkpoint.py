@@ -735,13 +735,13 @@ def _unmoved(path, refs, budget):
     return all(_resolve_ref(path, ref, budget) == oid for ref, oid in refs.items())
 
 
-def _rev_list_count(path, *refs, budget=None):
-    """Count HEAD commits outside refs, with a bounded Git call."""
+def _rev_list_count(path, head, *refs, budget=None):
+    """Count commits of head outside refs, with a bounded Git call."""
     raw = _git(
         path,
         "rev-list",
         "--count",
-        "HEAD",
+        head,
         "--not",
         *refs,
         "--",
@@ -751,8 +751,8 @@ def _rev_list_count(path, *refs, budget=None):
     return _git_numbers("rev-list", raw)[0]
 
 
-def _worktree_base_ahead(path, cfg, budget):
-    """Return whether this branch is pushed to its configured remote and ahead of base."""
+def _worktree_base_ahead(path, cfg, head, budget):
+    """Return whether head is pushed to its configured remote and ahead of base."""
     branch = _branch(path, timeout=WORKTREE_COMMAND_TIMEOUT, budget=budget)
     if not branch:
         return False
@@ -763,8 +763,8 @@ def _worktree_base_ahead(path, cfg, budget):
     base = _resolve_ref(path, tracking + cfg["base"], budget)
     ahead = (
         bool(base)
-        and _rev_list_count(path, tip, budget=budget) == 0
-        and _rev_list_count(path, base, budget=budget) > 0
+        and _rev_list_count(path, head, tip, budget=budget) == 0
+        and _rev_list_count(path, head, base, budget=budget) > 0
     )
     used = {tracking + branch: tip, tracking + cfg["base"]: base}
     if not _unmoved(path, used, budget):
@@ -1097,7 +1097,10 @@ def _worktree_pr_needed(path, cfg, reasons, budget):
     pull request of its head may show it landed (_landed_by_pull_request). "": no PR check.
     """
     try:
-        count = _rev_list_count(path, "--remotes", budget=budget)
+        head = _resolve_ref(path, "HEAD", budget)
+        if not head:
+            raise CheckpointError("HEAD names no commit")
+        count = _rev_list_count(path, head, "--remotes", budget=budget)
     except (CheckpointError, ValueError, OSError) as error:
         reasons.append(f"commit state not verified ({error})")
         return ""
@@ -1106,10 +1109,11 @@ def _worktree_pr_needed(path, cfg, reasons, budget):
         kind = "landed" if enabled and not reasons else ""
         reasons.append(f"{count} commit(s) not on any remote")
         return kind
-    if not enabled:
-        return ""
     try:
-        return "pushed" if _worktree_base_ahead(path, cfg, budget) else ""
+        pushed = enabled and _worktree_base_ahead(path, cfg, head, budget)
+        if not _unmoved(path, {"HEAD": head}, budget):
+            raise CheckpointError("HEAD moved during the worktree check")
+        return "pushed" if pushed else ""
     except (CheckpointError, ValueError, OSError) as error:
         reasons.append(f"pull request state not verified ({error})")
         return ""
