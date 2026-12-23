@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""Run the Lua journal spec under each installed Lua 5.1 runtime, and prove it fails on planted defects."""
+"""Run the Lua journal spec under each installed runtime, Lua 5.4 included; prove it fails on planted defects."""
 
 from __future__ import annotations
 
@@ -118,9 +118,59 @@ JOURNAL_MUTANTS = (
     ("saved list metatable accepted", 'metatableProblem(records.entries, "records entries")', "nil"),
     ("saved record metatable read", 'metatableProblem(record, "record " .. index)', "nil"),
     ("id read by tostring", "shown(id)", "tostring(id)"),
-    ("payload key read by tostring", "shown(key)", "tostring(key)"),
+    ("payload key read by tostring", '"payload field " .. shown(key)', '"payload field " .. tostring(key)'),
     ("observed unit read by tostring", "shown(observed.unit)", "tostring(observed.unit)"),
     ("saved scope read by tostring", "shown(records.scope)", "tostring(records.scope)"),
+    (
+        "damaged saved list accepted",
+        'listLength(records.entries, "records entries")',
+        "#records.entries",
+    ),
+    (
+        "gap in the saved list accepted",
+        "        if list[index] == nil then\n",
+        "        if false then\n",
+    ),
+    (
+        "ambiguous entry loads as rejected",
+        'partial = "partial", ambiguous = "ambiguous" }',
+        'partial = "partial", ambiguous = "rejected" }',
+    ),
+    (
+        "effect_observed entry loads as verified",
+        'effect_observed = "effect_observed", verified',
+        'effect_observed = "verified", verified',
+    ),
+    (
+        "partial entry loads as verified",
+        'partial = "partial", ambiguous',
+        'partial = "verified", ambiguous',
+    ),
+    (
+        "caller's payload table kept",
+        "payload = payload, quantity = expect.quantity",
+        "payload = entry.payload, quantity = expect.quantity",
+    ),
+    (
+        "stored payload table saved",
+        "operation = entry.operation, payload = copyPayload(entry.payload),",
+        "operation = entry.operation, payload = entry.payload,",
+    ),
+    (
+        "concurrent change without a net change ignored",
+        "    if observed.concurrent then\n",
+        "    if observed.concurrent and math.abs(change) > tolerance then\n",
+    ),
+    (
+        "saved entries unsorted",
+        "        return a.id < b.id\n",
+        "        return false\n",
+    ),
+    (
+        "flag of another type accepted",
+        '        if type(flag) ~= "boolean" then\n',
+        "        if false then\n",
+    ),
 )
 
 # Defects only a runtime with an integer subtype shows.
@@ -210,6 +260,26 @@ JOURNAL_CASES = {
         "a table used as an id, payload key, unit or scope is named by its type",
     "saved scope read by tostring":
         "a table used as an id, payload key, unit or scope is named by its type",
+    "damaged saved list accepted":
+        "fromRecords refuses a damaged entries list instead of dropping its entries",
+    "gap in the saved list accepted":
+        "fromRecords refuses a damaged entries list instead of dropping its entries",
+    "ambiguous entry loads as rejected":
+        "effect_observed, partial and ambiguous entries keep their state over a reload",
+    "effect_observed entry loads as verified":
+        "effect_observed, partial and ambiguous entries keep their state over a reload",
+    "partial entry loads as verified":
+        "effect_observed, partial and ambiguous entries keep their state over a reload",
+    "caller's payload table kept":
+        "the journal keeps and saves copies of a payload",
+    "stored payload table saved":
+        "the journal keeps and saves copies of a payload",
+    "concurrent change without a net change ignored":
+        "a concurrent change makes the entry ambiguous even when the quantity did not move",
+    "saved entries unsorted":
+        "toRecords saves every entry sorted by id with its request and state",
+    "flag of another type accepted":
+        "observe refuses a coherent or concurrent flag that is not a boolean",
     "integer quantity":
         "quantity, tolerance and change at the integer limits do not wrap",
     "integer tolerance":

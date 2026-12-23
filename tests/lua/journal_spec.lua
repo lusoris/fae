@@ -34,7 +34,8 @@ local function journalWith(state)
 end
 
 local function observe(journal, change, coherent, concurrent)
-    return Journal.observe(journal, "op-1", { change = change, unit = "l", coherent = coherent, concurrent = concurrent })
+    return Journal.observe(journal, "op-1",
+        { change = change, unit = "l", coherent = coherent, concurrent = concurrent })
 end
 
 case("new needs the save or session scope", function()
@@ -68,7 +69,8 @@ case("the same id with another payload, operation or expected effect is a confli
         { expect = { quantity = 18000, unit = "l", tolerance = 6 } },
     }
     for _, changes in ipairs(others) do -- bound: seven changed requests
-        expectRefused("conflict: id op-1 was requested with another payload", Journal.request(journal, request(nil, changes)))
+        expectRefused("conflict: id op-1 was requested with another payload",
+            Journal.request(journal, request(nil, changes)))
     end
     expectEqual(Journal.state(journal, "op-1"), "accepted", "the first request stays")
 end)
@@ -87,7 +89,8 @@ case("request refuses a malformed entry or journal", function()
         { { payload = { [1] = "silo" } }, "payload field 1 must be a named text" },
         { { payload = { amount = 0 / 0 } }, "payload field amount must be" },
         { { payload = wide }, "payload has more than 32 fields" },
-        { { expect = { quantity = 0, unit = "l", tolerance = 0 } }, "expected quantity must be a finite number above zero" },
+        { { expect = { quantity = 0, unit = "l", tolerance = 0 } },
+            "expected quantity must be a finite number above zero" },
         { { expect = { quantity = math.huge, unit = "l", tolerance = 0 } }, "expected quantity must be" },
         { { expect = { quantity = 10, unit = "", tolerance = 0 } }, "expected unit must be a non-empty string" },
         { { expect = { quantity = 10, unit = "l", tolerance = -1 } }, "tolerance must be a finite number from zero" },
@@ -169,6 +172,39 @@ case("a concurrent change, the wrong direction or more than expected make the en
     end
 end)
 
+case("a concurrent change makes the entry ambiguous even when the quantity did not move", function()
+    expectEqual(observe(journalWith("accepted"), 0, true, true), "ambiguous", "no net change")
+end)
+
+case("a later observation replaces an earlier one until the entry is verified", function()
+    local journal = journalWith("accepted")
+    expectEqual(observe(journal, 18000, false), "effect_observed", "full, not coherent")
+    expectEqual(observe(journal, 9000, true), "partial", "a coherent capture shows less")
+    expectEqual(observe(journal, 18000, true, true), "ambiguous", "another actor")
+    expectEqual(observe(journal, 18000, true), "verified", "a clean capture")
+end)
+
+case("observe refuses a coherent or concurrent flag that is not a boolean", function()
+    local journal = journalWith("accepted")
+    for _, bad in ipairs({ "false", 0 }) do -- bound: two values
+        expectRefused("observed coherent and concurrent must be true, false or absent", observe(journal, 18000, bad))
+        expectRefused("observed coherent and concurrent must be true, false or absent",
+            observe(journal, 18000, true, bad))
+    end
+    expectEqual(Journal.state(journal, "op-1"), "accepted", "state kept")
+    expectEqual(observe(journal, 18000), "effect_observed", "both absent")
+end)
+
+case("the journal keeps and saves copies of a payload", function()
+    local journal = assert(Journal.new(SCOPE))
+    local entry = request()
+    assert(Journal.request(journal, entry))
+    entry.payload.fill = "BARLEY"
+    expectEqual(Journal.request(journal, request()), "requested", "the caller's table is not the stored one")
+    assert(Journal.toRecords(journal)).entries[1].payload.fill = "BARLEY"
+    expectEqual(Journal.request(journal, request()), "requested", "the saved table is not the stored one")
+end)
+
 case("tolerance boundaries: quantity less tolerance is the full effect, the tolerance itself is no effect", function()
     expectEqual(observe(journalWith("accepted"), 17995, true), "verified", "quantity less tolerance")
     expectEqual(observe(journalWith("accepted"), 17994.9, true), "partial", "just below")
@@ -224,6 +260,13 @@ case("toRecords saves every entry sorted by id with its request and state", func
     expectEqual(saved.payload.source .. " " .. saved.payload.fill, "silo-north WHEAT", "payload")
     expectEqual(string.format("%g %s %g", saved.expect.quantity, saved.expect.unit, saved.expect.tolerance),
         "18000 l 5", "expect")
+    local many = assert(Journal.new(SCOPE))
+    for index = 40, 11, -1 do -- bound: thirty requests
+        assert(Journal.request(many, request("op-" .. index)))
+    end
+    for index, entry in ipairs(assert(Journal.toRecords(many)).entries) do -- bound: thirty entries
+        expectEqual(entry.id, "op-" .. (index + 10), "sorted id")
+    end
 end)
 
 case("fromRecords loads requested and accepted entries as ambiguous, so nothing resumes after a reload", function()
@@ -239,6 +282,43 @@ case("fromRecords loads requested and accepted entries as ambiguous, so nothing 
         expectEqual(Journal.state(loaded, id), state, id)
     end
     expectEqual(Journal.mayRepeat(loaded, "op-1"), false, "no repeat after the reload")
+end)
+
+case("effect_observed, partial and ambiguous entries keep their state over a reload", function()
+    local journal = assert(Journal.new(SCOPE))
+    local observations = {
+        effect_observed = { change = 18000, unit = "l" },
+        partial = { change = 9000, unit = "l", coherent = true },
+        ambiguous = { change = 18000, unit = "l", concurrent = true },
+    }
+    for state, observed in pairs(observations) do -- bound: three states
+        assert(Journal.request(journal, request(state)))
+        expectEqual(Journal.observe(journal, state, observed), state, "before the save")
+    end
+    local loaded = assert(Journal.fromRecords(assert(Journal.toRecords(journal)), SCOPE))
+    for state in pairs(observations) do -- bound: three states
+        expectEqual(Journal.state(loaded, state), state, "after the reload")
+        expectEqual(Journal.mayRepeat(loaded, state), false, state .. " repeat")
+    end
+end)
+
+case("fromRecords refuses a damaged entries list instead of dropping its entries", function()
+    local first, second = request("op-1"), request("op-2")
+    first.state, second.state = "accepted", "accepted"
+    local damaged = {
+        ["an entry outside a list"] = first,
+        ["a named key"] = { op = first },
+        ["index 0"] = { [0] = first },
+        ["index 2 only"] = { [2] = first },
+        ["a gap"] = { first, nil, second },
+        ["an extra named key"] = { first, op = second },
+        ["a broken index"] = { first, [1.5] = second },
+    }
+    for name, entries in pairs(damaged) do -- bound: seven lists
+        local journal, reason = Journal.fromRecords({ scope = SCOPE, entries = entries }, SCOPE)
+        expectEqual(journal, nil, name)
+        expectEqual(string.find(reason, "records entries must be a list indexed 1 to n, entry ", 1, true), 1, name)
+    end
 end)
 
 case("a reloaded journal still treats a repeated id as a duplicate or a conflict", function()
@@ -318,6 +398,8 @@ case("a table used as an id, payload key, unit or scope is named by its type", f
             Journal.observe(journal, "op-1", { change = 18000, unit = hostile }))
         expectRefused("records belong to scope a table, not save-3",
             Journal.fromRecords({ scope = hostile, entries = {} }, SCOPE))
+        expectRefused("records entries must be a list indexed 1 to n, entry 1 is missing",
+            Journal.fromRecords({ scope = SCOPE, entries = { [hostile] = {} } }, SCOPE))
     end
 end)
 

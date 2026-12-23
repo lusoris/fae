@@ -23,10 +23,13 @@
 -- VS07 follows: a request repeated with the same id and payload is the same
 -- entry (an idempotent duplicate); the same id with another payload is a
 -- conflict. A lost acknowledgement is not proof of failure, so an observation
--- with no effect leaves the entry as it was, and a new request for the same
--- effect is allowed only after the game rejected the first one: an uncertain
--- commit is reconciled from observation, never blindly repeated. The journal
--- never corrects stock and never invents an event.
+-- with no effect leaves the entry as it was, unless other actors changed the
+-- same quantity meanwhile: then nothing can be told and the entry is ambiguous.
+-- Repeating an effect under a new id is right only after the game rejected the
+-- first request: an uncertain commit is reconciled from observation, never
+-- blindly repeated. `mayRepeat` answers that question; `request` cannot tell
+-- that a new id means the same effect, so the caller must ask first. The
+-- journal never corrects stock and never invents an event.
 --
 -- An expected effect is a quantity in one unit with a tolerance. An observed
 -- change in another unit is refused: litres of different materials, volume and
@@ -37,12 +40,18 @@
 -- Entries are deduplicated within one scope, the save or session they belong
 -- to. Loading refuses records of another scope and turns every entry that was
 -- requested or accepted at the save into an ambiguous one: no operation is
--- resumed after a reload.
+-- resumed after a reload. A damaged saved list (a gap, a named key) is refused
+-- whole, since a dropped entry could be repeated. The journal drops no entry by
+-- itself and sets no limit on their number, so it grows with every request of
+-- the scope.
 --
 -- Every function returns a result or `nil` plus a reason and never raises. A
 -- table argument, or a table inside one, that has a metatable is refused before
 -- a field is read, since reading it could run code. Quantities, tolerances and
--- changes are compared as floats, so Lua 5.4 integers do not wrap.
+-- changes are compared as floats, so Lua 5.4 integers do not wrap. Payload
+-- numbers are kept and compared as given; Lua takes 1 and 1.0 as equal. A
+-- journal is a plain table made by `new` or `fromRecords`; its fields are this
+-- module's own.
 --
 -- The module touches no game API, so it runs under Lua 5.1, LuaJIT and Lua 5.4
 -- outside the game. Loaded with `source()` it defines the global `FaeJournal`;
@@ -93,6 +102,22 @@ local function shown(value)
         return "a " .. kind
     end
     return tostring(value)
+end
+
+--- Return the length of a plain table indexed 1 to n without gaps, or nil and the reason: `ipairs` would stop at the
+-- first gap and skip every other key without a word. With as many entries present from 1 up as there are keys, no other
+-- key is left, so counting is enough.
+local function listLength(list, what)
+    local count = 0
+    for _ in pairs(list) do -- bound: one step per key of the list
+        count = count + 1
+    end
+    for index = 1, count do -- bound: one step per key counted above
+        if list[index] == nil then
+            return nil, what .. " must be a list indexed 1 to n, entry " .. index .. " is missing"
+        end
+    end
+    return count
 end
 
 --- Make an empty journal for one save or session `scope`, or return nil and the reason.
@@ -277,6 +302,11 @@ local function observationProblem(entry, observed)
     if type(observed) ~= "table" or not isFinite(observed.change) then
         return "observed change must be a finite number"
     end
+    for _, flag in pairs({ observed.coherent, observed.concurrent }) do -- bound: two flags
+        if type(flag) ~= "boolean" then
+            return "observed coherent and concurrent must be true, false or absent"
+        end
+    end
     if observed.unit ~= entry.unit then
         return "observed unit " .. shown(observed.unit) .. " is not the expected unit " .. entry.unit ..
             "; litres of different materials, volume and mass are not equated"
@@ -306,9 +336,11 @@ local function classify(entry, observed)
 end
 
 --- Reconcile entry `id` with an observation `{ change, unit, coherent, concurrent }`: `change` is the observed
--- change of the expected quantity, `coherent` that it comes from one before-and-after capture, `concurrent` that
--- other actors changed the same quantity meanwhile. Returns the entry's state, unchanged when no effect was seen (a
--- lost acknowledgement is not a failure), or nil and the reason.
+-- change of the expected quantity since the request, not since the last observation; `coherent` that it comes from one
+-- before-and-after capture, `concurrent` that other actors changed the same quantity meanwhile; both flags are true,
+-- false or absent. A later observation replaces an earlier one until the entry is verified. Returns the entry's state,
+-- unchanged when no effect was seen and nothing else changed the quantity (a lost acknowledgement is not a failure),
+-- or nil and the reason.
 function Journal.observe(journal, id, observed)
     local entry, problem = find(journal, id)
     if entry == nil then
@@ -349,7 +381,8 @@ function Journal.toRecords(journal)
     local entries = {}
     for _, entry in pairs(journal.entries) do -- bound: one entry per request
         entries[#entries + 1] = { id = entry.id, operation = entry.operation, payload = copyPayload(entry.payload),
-            expect = { quantity = entry.quantity, unit = entry.unit, tolerance = entry.tolerance }, state = entry.state }
+            expect = { quantity = entry.quantity, unit = entry.unit, tolerance = entry.tolerance },
+            state = entry.state }
     end
     table.sort(entries, function(a, b)
         return a.id < b.id
@@ -379,8 +412,8 @@ local function loadEntry(journal, record, index)
 end
 
 --- Make a journal from saved records for the save or session `scope`. Records of another scope are refused, and an
--- entry requested or accepted at the save loads as ambiguous, so no operation resumes after a reload. Returns the
--- journal, or nil and the reason.
+-- entry requested or accepted at the save loads as ambiguous, so no operation resumes after a reload. An entries list
+-- not indexed 1 to n (a gap or any other key) is refused. Returns the journal, or nil and the reason.
 function Journal.fromRecords(records, scope)
     local journal, problem = Journal.new(scope)
     if journal == nil then
@@ -401,8 +434,12 @@ function Journal.fromRecords(records, scope)
         return nil, "records belong to scope " .. shown(records.scope) .. ", not " .. scope ..
             "; a journal is never carried into another save"
     end
-    for index, record in ipairs(records.entries) do -- bound: one entry per saved request
-        problem = loadEntry(journal, record, index)
+    local count, damaged = listLength(records.entries, "records entries")
+    if count == nil then
+        return nil, damaged
+    end
+    for index = 1, count do -- bound: one entry per saved request
+        problem = loadEntry(journal, records.entries[index], index)
         if problem ~= nil then
             return nil, problem
         end
