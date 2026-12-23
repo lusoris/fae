@@ -155,7 +155,7 @@ jobs:
     name: Smoke-test published release
     needs: publish
     # yamllint disable-line rule:line-length
-    uses: tekmora/praetor/.github/workflows/release-smoke.yml@98dee97c688e0e244c90c554ab6f970aaa2a5c3c  # v0.0.0-20261219224922-98dee97c688e
+    uses: tekmora/praetor/.github/workflows/release-smoke.yml@5ef0adcf69497f4b44af911955cfb77aa4eb9cde  # v0.0.0-20261223073533-5ef0adcf6949
     with:
       tag: ${{ github.ref_name }}
     permissions:
