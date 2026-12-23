@@ -751,25 +751,23 @@ def _rev_list_count(path, head, *refs, budget=None):
     return _git_numbers("rev-list", raw)[0]
 
 
-def _worktree_base_ahead(path, cfg, head, budget):
-    """Return whether head is pushed to its configured remote and ahead of base."""
-    branch = _branch(path, timeout=WORKTREE_COMMAND_TIMEOUT, budget=budget)
-    if not branch:
-        return False
+def _worktree_refs(path, cfg, branch, budget):
+    """Read HEAD and the tracking refs of branch and base once, before any other read of path."""
+    names = ["HEAD"]
+    if branch and cfg.get("enabled") and cfg.get("repository"):
+        names += [f"refs/remotes/{cfg['remote']}/{name}" for name in (branch, cfg["base"])]
+    return {name: _resolve_ref(path, name, budget) for name in names}
+
+
+def _worktree_base_ahead(path, cfg, branch, refs, budget):
+    """Return whether HEAD in refs is pushed to its configured remote as branch and ahead of base."""
     tracking = f"refs/remotes/{cfg['remote']}/"
-    tip = _resolve_ref(path, tracking + branch, budget)
-    if not tip:
-        return False
-    base = _resolve_ref(path, tracking + cfg["base"], budget)
-    ahead = (
-        bool(base)
-        and _rev_list_count(path, head, tip, budget=budget) == 0
-        and _rev_list_count(path, head, base, budget=budget) > 0
+    tip, base = refs.get(tracking + branch), refs.get(tracking + cfg["base"])
+    return (
+        bool(tip and base)
+        and _rev_list_count(path, refs["HEAD"], tip, budget=budget) == 0
+        and _rev_list_count(path, refs["HEAD"], base, budget=budget) > 0
     )
-    used = {tracking + branch: tip, tracking + cfg["base"]: base}
-    if not _unmoved(path, used, budget):
-        raise CheckpointError("a tracking ref moved during the worktree check")
-    return ahead
 
 
 def _pull_request_argv(cfg, branch=None):
@@ -1055,10 +1053,10 @@ def _reverse_applies(path, base_oid, patch, budget):
     return True
 
 
-def _landed(path, cfg, budget):
+def _landed(path, cfg, head, budget):
     """_content_in_base, failing closed: a check that cannot run leaves the worktree judged."""
     try:
-        return _content_in_base(path, cfg, budget)
+        return bool(head) and _content_in_base(path, cfg, budget, head=head)
     except (CheckpointError, ValueError, OSError):
         return False
 
@@ -1088,52 +1086,62 @@ def _landed_by_pull_request(path, cfg, marks, head, budget):
         return False
 
 
-def _worktree_pr_needed(path, cfg, reasons, budget):
-    """Check unpublished commits and base ahead; append reasons, return PR check kind and HEAD.
+def _worktree_pr_needed(path, cfg, branch, refs, reasons, budget):
+    """Check unpublished commits and base ahead; append reasons, return the PR check kind.
 
     "pushed": the branch is pushed and ahead of base, so it needs an open or merged pull
     request. "landed": its commits are on no remote and nothing else is unfinished, so a merged
     pull request of its head may show it landed (_landed_by_pull_request). "": no PR check.
-    Every count uses the one HEAD returned. A HEAD that moved meanwhile becomes a reason.
+    refs is the one reading of _worktree_refs, and branch is the listed name the pull request
+    lookup uses. A ref that moved, or another branch checked out, becomes a reason.
     """
-    head = ""
+    head = refs["HEAD"]
     try:
-        head = _resolve_ref(path, "HEAD", budget)
         if not head:
             raise CheckpointError("HEAD names no commit")
         count = _rev_list_count(path, head, "--remotes", budget=budget)
     except (CheckpointError, ValueError, OSError) as error:
         reasons.append(f"commit state not verified ({error})")
-        return "", head
+        return ""
     enabled = bool(cfg.get("enabled") and cfg.get("repository"))
     kind = ""
     if count:
         kind = "landed" if enabled and not reasons else ""
         reasons.append(f"{count} commit(s) not on any remote")
     try:
-        if not count and enabled and _worktree_base_ahead(path, cfg, head, budget):
+        if not count and enabled and _worktree_base_ahead(path, cfg, branch, refs, budget):
             kind = "pushed"
         if not _unmoved(path, {"HEAD": head}, budget):
             raise CheckpointError("HEAD moved during the worktree check")
-        return kind, head
+        if _branch(path, timeout=WORKTREE_COMMAND_TIMEOUT, budget=budget) != branch:
+            raise CheckpointError("the branch changed during the worktree check")
+        if not count and not _unmoved(path, refs, budget):
+            raise CheckpointError("a tracking ref moved during the worktree check")
+        return kind
     except (CheckpointError, ValueError, OSError) as error:
         reasons.append(f"pull request state not verified ({error})")
-        return "", head
+        return ""
 
 
 def _judge_worktree(root, cfg, entry, path, budget):
     """Return one worktree's unfinished reasons and the kind of PR check it needs."""
     reasons = []
+    branch = entry.get("branch", "")
     try:
+        refs = _worktree_refs(path, cfg, branch, budget)
+        entry["judged_head"] = refs["HEAD"]
         reasons.extend(_public_change_reason(path, budget))
         if entry.get("gate_reason"):
             reasons.append(entry["gate_reason"])
-        if not reasons and _landed(path, cfg, budget):
+        if not reasons and _landed(path, cfg, refs["HEAD"], budget):
             return entry, [], ""
-        needs_pr, entry["judged_head"] = _worktree_pr_needed(path, cfg, reasons, budget)
+        needs_pr = _worktree_pr_needed(path, cfg, branch, refs, reasons, budget)
         return entry, reasons, needs_pr
     except _BudgetExhausted as error:
         reasons.append(str(error))
+        return entry, reasons, ""
+    except (CheckpointError, ValueError, OSError) as error:
+        reasons.append(f"commit state not verified ({error})")
         return entry, reasons, ""
 
 

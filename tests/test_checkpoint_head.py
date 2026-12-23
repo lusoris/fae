@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""Tests that checkpoint.py judges one worktree on one ``HEAD`` commit.
+"""Tests that checkpoint.py judges one worktree on one ``HEAD`` commit and one branch.
 
 Each test uses a small real repository. A commit made right after the first
 count stands in for a commit made while the check runs.
@@ -25,6 +25,7 @@ from tool_loader import load_tool
 SCRIPTS = ".config/lefthook/scripts"
 CONFIG = {"enabled": True, "repository": "owner/repo", "remote": "origin", "base": "main"}
 MOVED = "HEAD moved during the worktree check"
+SWITCHED = "the branch changed during the worktree check"
 
 
 class WorktreeHeadTest(unittest.TestCase):
@@ -60,8 +61,9 @@ class WorktreeHeadTest(unittest.TestCase):
         self._commit()
         self._git("update-ref", "refs/remotes/origin/topic", "HEAD")
 
-    def _judge(self, *, commit_after_count: bool = False, **changes: object) -> tuple[str, list[str]]:
-        """Return the pull request check and the reasons, with an optional commit after the first count."""
+    def _judge(self, *, listed: str = "topic", commit_after_count: bool = False,
+               git_after_count: tuple[str, ...] = (), **changes: object) -> tuple[str, list[str]]:
+        """Return the pull request check and the reasons, with an optional change after the first count."""
         reasons: list[str] = []
         count = self.checkpoint._rev_list_count
         calls: list[int] = []
@@ -72,11 +74,15 @@ class WorktreeHeadTest(unittest.TestCase):
             calls.append(result)
             if commit_after_count and len(calls) == 1:
                 self._commit()
+            if git_after_count and len(calls) == 1:
+                self._git(*git_after_count)
             return result
 
         with mock.patch.object(self.checkpoint, "_rev_list_count", counted):
-            kind, self.head = self.checkpoint._worktree_pr_needed(
-                str(self.root), CONFIG | changes, reasons, self.common.HookBudget(60))
+            path, cfg, budget = str(self.root), CONFIG | changes, self.common.HookBudget(60)
+            refs = self.checkpoint._worktree_refs(path, cfg, listed, budget)
+            self.head = refs["HEAD"]
+            kind = self.checkpoint._worktree_pr_needed(path, cfg, listed, refs, reasons, budget)
         return kind, reasons
 
     def test_pushed_branch_needs_a_pull_request(self) -> None:
@@ -98,7 +104,7 @@ class WorktreeHeadTest(unittest.TestCase):
         for enabled in (True, False):
             with self.subTest(enabled=enabled):
                 self._git("update-ref", "refs/remotes/origin/topic", "HEAD")
-                kind, reasons = self._judge(commit_after_count=True, enabled=enabled)
+                kind, reasons = self._judge(listed="other", commit_after_count=True, enabled=enabled)
                 self.assertEqual((kind, len(reasons)), ("", 1))
                 self.assertIn(MOVED, reasons[0])
 
@@ -110,8 +116,33 @@ class WorktreeHeadTest(unittest.TestCase):
         self.assertIn("1 commit(s) not on any remote", reasons[0])
         self.assertIn(MOVED, reasons[1])
 
-    def _landed_reasons(self, *, leave: bool) -> list[str]:
-        """Judge one unpublished commit, then apply a merged pull request of the commit HEAD names."""
+    def test_switch_to_a_branch_of_the_same_commit_is_reported(self) -> None:
+        """The pushed state and the pull request lookup never use two branch names."""
+        self._push_topic()
+        self._git("branch", "other")
+        for other in ("other", "--detach"):
+            with self.subTest(switch=other):
+                self._git("switch", "-q", "topic")
+                kind, reasons = self._judge(git_after_count=("switch", "-q", other))
+                self.assertEqual((kind, len(reasons)), ("", 1))
+                self.assertIn(SWITCHED, reasons[0])
+
+    def test_switch_before_the_check_is_reported(self) -> None:
+        """A branch left after the worktrees were listed is not judged under the old name."""
+        self._push_topic()
+        self._git("switch", "-q", "-c", "other")
+        kind, reasons = self._judge()
+        self.assertEqual((kind, len(reasons)), ("", 1))
+        self.assertIn(SWITCHED, reasons[0])
+
+    def test_detached_worktree_is_judged_without_a_branch(self) -> None:
+        """A worktree listed without a branch stays quiet once its commit is on a remote."""
+        self._push_topic()
+        self._git("switch", "-q", "--detach")
+        self.assertEqual(self._judge(listed=""), ("", []))
+
+    def _landed_reasons(self, *, leave: bool = False, commit: bool = False) -> list[str]:
+        """Judge one unpublished commit, then apply a merged pull request of it, or of the commit HEAD left to."""
         self._commit()
         self._git("update-ref", "refs/remotes/origin/main", "HEAD")
         landed = self.checkpoint._resolve_ref(str(self.root), "HEAD")
@@ -122,6 +153,8 @@ class WorktreeHeadTest(unittest.TestCase):
         self.assertEqual((kind, len(reasons)), ("landed", 1))
         if leave:
             self._git("reset", "-q", "--hard", landed)
+        if commit:
+            self._commit()
         merged = landed if leave else self.head
         entry = {"path": str(self.root), "branch": "topic", "judged_head": self.head}
         states = {"topic": {"MERGED", ("MERGED", merged, "main")}}
@@ -131,11 +164,57 @@ class WorktreeHeadTest(unittest.TestCase):
 
     def test_merged_pull_request_of_the_counted_commit_clears_the_reason(self) -> None:
         """A HEAD that stays put is still shown as landed."""
-        self.assertEqual(self._landed_reasons(leave=False), [])
+        self.assertEqual(self._landed_reasons(), [])
 
     def test_merged_pull_request_of_another_commit_keeps_the_reason(self) -> None:
         """A HEAD that moved to a merged commit does not clear commits counted elsewhere."""
         self.assertEqual(self._landed_reasons(leave=True), ["1 commit(s) not on any remote"])
+
+    def test_commit_after_the_judgement_keeps_the_reason(self) -> None:
+        """A merged pull request of the counted commit does not cover a commit made on top of it."""
+        self.assertEqual(self._landed_reasons(commit=True), ["1 commit(s) not on any remote"])
+
+    def _judge_whole(self, function: str, *change: str) -> tuple[str, list[str]]:
+        """Judge the worktree as the hook does, and run one Git command right after function returns."""
+        real = getattr(self.checkpoint, function)
+        done: list[bool] = []
+
+        def changed(*args: object, **kwargs: object) -> object:
+            """Run the real function, then the change, once."""
+            result = real(*args, **kwargs)
+            if not done:
+                done.append(True)
+                self._git(*change)
+            return result
+
+        entry = {"path": str(self.root), "branch": "topic"}
+        with mock.patch.object(self.checkpoint, function, changed):
+            _entry, reasons, kind = self.checkpoint._judge_worktree(
+                str(self.root), CONFIG, entry, self.root, self.common.HookBudget(60))
+        return kind, reasons
+
+    def _change_file(self) -> None:
+        """Commit a real change on top of the pushed branch, so nothing of it is in the base."""
+        self._push_topic()
+        (self.root / "change").write_text("change")
+        self._git("add", "change")
+        self._commit()
+        self._git("update-ref", "refs/remotes/origin/topic", "HEAD")
+
+    def test_tracking_ref_lost_after_the_count_is_reported(self) -> None:
+        """A branch pruned during the check is not quiet on the strength of the count before it."""
+        self._change_file()
+        kind, reasons = self._judge_whole(
+            "_rev_list_count", "update-ref", "-d", "refs/remotes/origin/topic")
+        self.assertEqual((kind, len(reasons)), ("", 1))
+        self.assertIn("a tracking ref moved during the worktree check", reasons[0])
+
+    def test_commit_undone_after_the_clean_read_is_reported(self) -> None:
+        """A clean working tree is not combined with a HEAD that was reset after it was read."""
+        self._change_file()
+        kind, reasons = self._judge_whole("_public_change_reason", "reset", "-q", "--soft", "HEAD~1")
+        self.assertEqual((kind, len(reasons)), ("", 1))
+        self.assertIn(MOVED, reasons[0])
 
     def test_judged_worktree_carries_the_counted_commit(self) -> None:
         """The judgement hands the counted commit to the pull request check."""
