@@ -326,6 +326,25 @@ case("changing an edge fails the routes over it, and a refused change changes no
     expectEqual(graph.revision .. " " .. assert(Roads.edge(graph, "e1")).width, "5 2.5", "unchanged after refusals")
 end)
 
+case("changing an edge's length and height shows in the edge and in the next route", function()
+    local graph = bridgeGraph()
+    expectEqual(Roads.changeEdge(graph, "e1", { length = 130 }), 5, "lengthened")
+    expectEqual(Roads.changeEdge(graph, "e1", { height = 4.5 }), 6, "lowered")
+    local edge = assert(Roads.edge(graph, "e1"))
+    expectEqual(metres(edge.length) .. " " .. edge.width .. " " .. edge.height, "130 6 4.5", "changed fields")
+    expectEqual(metres(assert(Roads.route(graph, "A", "C", CAR)).length), "230", "route over the longer edge")
+end)
+
+case("changeEdge refuses changes that name no field or another field, and changes nothing", function()
+    local graph = bridgeGraph()
+    expectRefused("must name length, width or height", Roads.changeEdge(graph, "e1", {}))
+    local raising = setmetatable({ width = 3 }, { __index = function() error("field read") end })
+    expectRefused("edge changes must be a plain table without a metatable", Roads.changeEdge(graph, "e1", raising))
+    expectRefused("height only, not widht", Roads.changeEdge(graph, "e1", { widht = 3 }))
+    expectRefused("height only, not closed", Roads.changeEdge(graph, "e1", { width = 3, closed = true }))
+    expectEqual(graph.revision .. " " .. assert(Roads.edge(graph, "e1")).width, "4 6", "unchanged after refusals")
+end)
+
 case("checkRoute refuses a route of another map, a broken chain, a wrong end and a vehicle the road no longer fits",
     function()
         local graph = bridgeGraph()
@@ -462,6 +481,8 @@ case("revisions stop at MAX_REVISION: no change reuses an old revision", functio
     expectEqual(Roads.closeEdge(graph, "e1"), Roads.MAX_REVISION, "last revision")
     expectRefused("used up", Roads.closeEdge(graph, "e2"))
     expectRefused("used up", Roads.changeEdge(graph, "e2", { width = 3 }))
+    expectRefused("used up", Roads.reopenEdge(graph, "e1"))
+    expectEqual(assert(Roads.edge(graph, "e1")).closed, true, "e1 still closed")
     expectRefused("used up", Roads.addEdge(graph, { id = "e5", from = "B", to = "D", length = 60, width = 3,
         height = 4 }))
     expectEqual(assert(Roads.edge(graph, "e2")).closed, false, "e2 unchanged")
@@ -471,6 +492,7 @@ end)
 case("edge returns a copy", function()
     local graph = bridgeGraph()
     local copy = assert(Roads.edge(graph, "e1"))
+    expectEqual(copy.id .. " " .. copy.from .. " " .. copy.to, "e1 A B", "id and ends")
     copy.width, copy.closed = 99, true
     local again = assert(Roads.edge(graph, "e1"))
     expectEqual(tostring(again.width) .. " " .. tostring(again.closed), "6 false", "graph unchanged")
@@ -606,22 +628,43 @@ case("a table used as a node, edge, map or revision name is named by its type", 
         expectRefused("route has a table)", Roads.checkRoute(plannedRoute({ revisions = { e1 = hostile } })))
         expectRefused("route is for map a table, the graph for map map-1",
             Roads.checkRoute(plannedRoute({ mapId = hostile })))
-        expectRefused("does not start where the route stands (a table)",
-            Roads.checkRoute(plannedRoute({ from = hostile })))
-        expectRefused("route does not end at a table", Roads.checkRoute(plannedRoute({ to = hostile })))
+        for _, name in ipairs({ "from", "to" }) do -- bound: two ends
+            expectRefused("route from and to must be non-empty strings",
+                Roads.checkRoute(plannedRoute({ [name] = hostile })))
+        end
     end
 end)
 
-case("checkRoute and progress refuse a route length that is no number from zero up", function()
-    for _, bad in ipairs({ "200", 0 / 0, -1, false }) do -- bound: four values
+case("checkRoute and progress refuse route ends that are no names before comparing them", function()
+    local raising = { __eq = function() error("compared") end }
+    local reason = "route from and to must be non-empty strings"
+    local ends = { { setmetatable({}, raising), setmetatable({}, raising) }, { 7, 7 }, { "", "" } }
+    for _, pair in ipairs(ends) do -- bound: three pairs
+        local graph, route = plannedRoute({ from = pair[1], to = pair[2], edges = {}, revisions = {}, length = 0 })
+        expectRefused(reason, Roads.checkRoute(graph, route))
+        expectRefused(reason, Roads.progress(graph, route, "e1", 10))
+    end
+end)
+
+case("a route too long for a double is refused, so progress never returns a value that is no number", function()
+    local graph = assert(straightRoad(1e308))
+    expectRefused("the shortest route from A to C is too long for a double", Roads.route(graph, "A", "C", CAR))
+    local route = { mapId = "map-1", to = "C", width = 2, height = 2 }
+    expectRefused("manual guidance: the route from A to C is too long for a double",
+        Roads.replan(graph, route, "e1", 0))
+    expectEqual(assert(Roads.route(graph, "B", "C", CAR)).length, 1e308, "one edge still fits")
+end)
+
+case("checkRoute and progress refuse a route length that is no finite number from zero up", function()
+    for _, bad in ipairs({ "200", 0 / 0, -1, false, math.huge }) do -- bound: five values
         local graph, route = plannedRoute({ length = bad })
-        expectRefused("route length must be a number from zero up", Roads.checkRoute(graph, route))
-        expectRefused("route length must be a number from zero up", Roads.progress(graph, route, "e1", 10))
+        expectRefused("route length must be a finite number from zero up", Roads.checkRoute(graph, route))
+        expectRefused("route length must be a finite number from zero up", Roads.progress(graph, route, "e1", 10))
     end
     local graph, route = plannedRoute()
     route.length = nil
-    expectRefused("route length must be a number from zero up", Roads.checkRoute(graph, route))
-    expectRefused("route length must be a number from zero up", Roads.progress(graph, route, "e1", 10))
+    expectRefused("route length must be a finite number from zero up", Roads.checkRoute(graph, route))
+    expectRefused("route length must be a finite number from zero up", Roads.progress(graph, route, "e1", 10))
     expectEqual(assert(Roads.replan(graph, route, "e1", 10)).length, 200, "replan does not read the old length")
 end)
 

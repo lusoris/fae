@@ -78,17 +78,37 @@ ROAD_MUTANTS = (
     ("route revisions metatable read", 'metatableProblem(route.revisions, "route revisions")', "nil"),
     (
         "route length unchecked",
-        '    if type(length) ~= "number" or length ~= length or length < 0 then\n',
+        '    if type(length) ~= "number" or length ~= length or length < 0 or length == math.huge then\n',
         "    if false then\n",
     ),
-    ("negative route length accepted", " or length ~= length or length < 0 then", " or length ~= length then"),
-    ("route length that is no number accepted", " or length ~= length or length < 0 then", " or length < 0 then"),
+    ("negative route length accepted", " or length < 0 or length == math.huge then", " or length == math.huge then"),
+    ("route length that is no number accepted", " or length ~= length or length < 0 or", " or length < 0 or"),
+    ("infinite route length accepted", " or length < 0 or length == math.huge then", " or length < 0 then"),
     ("edge id read by tostring", '"no edge " .. shown(id)', '"no edge " .. tostring(id)'),
     ("route edge read by tostring", '"edge " .. shown(id)', '"edge " .. tostring(id)'),
     ("route revision read by tostring", "shown(route.revisions[id])", "tostring(route.revisions[id])"),
     ("route map read by tostring", "shown(route.mapId)", "tostring(route.mapId)"),
-    ("route start read by tostring", "shown(at)", "tostring(at)"),
-    ("route goal read by tostring", "shown(route.to)", "tostring(route.to)"),
+    ("route ends compared unchecked", "    if not isText(route.from) or not isText(route.to) then\n",
+     "    if false then\n"),
+    ("route start unchecked", "if not isText(route.from) or not isText(route.to) then", "if not isText(route.to) then"),
+    ("route goal unchecked", "if not isText(route.from) or not isText(route.to) then",
+     "if not isText(route.from) then"),
+    ("changed length dropped", "= fields.length + 0.0, fields.width", "= edge.length, fields.width"),
+    ("changed height dropped", "fields.width, fields.height, revision\n", "fields.width, edge.height, revision\n"),
+    ("empty edge changes accepted", "    if next(changes) == nil then\n", "    if false then\n"),
+    ("unknown edge change accepted",
+     '        if name ~= "length" and name ~= "width" and name ~= "height" then\n', "        if false then\n"),
+    ("edge ends swapped", "from = edge.from, to = edge.to, length = edge.length",
+     "from = edge.to, to = edge.from, length = edge.length"),
+    (
+        "reopen past the last revision accepted",
+        "    if revision == nil then\n        return nil, reason\n    end\n    edge.closed, edge.revision = false,",
+        "    edge.closed, edge.revision = false,",
+    ),
+    ("endless route planned", '    if length == math.huge then\n        return nil, "the shortest',
+     '    if false then\n        return nil, "the shortest'),
+    ("endless route replanned", '    if length == math.huge then\n        return nil, "manual',
+     '    if false then\n        return nil, "manual'),
     (
         "heap never sifts down",
         "    while 2 * index <= size do",
@@ -175,7 +195,7 @@ ROAD_CASES = {
     "edge shorter than the straight line":
         "addEdge gives each edge the next revision and refuses edges that break the rules",
     "slack applied the wrong way":
-        "addNode and addEdge take MAX_NODES and MAX_EDGES and refuse one more",
+        "addEdge accepts a length within LENGTH_SLACK below the straight line",
     "unavailable straight line reaches the arithmetic":
         "addEdge refuses nodes whose straight line is too large for a double, and adds nothing",
     "edge from a node to itself":
@@ -241,7 +261,7 @@ ROAD_CASES = {
     "edge metatable read":
         "every road graph function refuses metatables on each table argument",
     "edge changes metatable read":
-        "every road graph function refuses metatables on each table argument",
+        "changeEdge refuses changes that name no field or another field, and changes nothing",
     "vehicle metatable read":
         "every road graph function refuses metatables on each table argument",
     "checked route metatable read":
@@ -253,11 +273,11 @@ ROAD_CASES = {
     "route revisions metatable read":
         "route edges or revisions with a metatable are refused without reading them",
     "route length unchecked":
-        "checkRoute and progress refuse a route length that is no number from zero up",
+        "checkRoute and progress refuse a route length that is no finite number from zero up",
     "negative route length accepted":
-        "checkRoute and progress refuse a route length that is no number from zero up",
+        "checkRoute and progress refuse a route length that is no finite number from zero up",
     "route length that is no number accepted":
-        "checkRoute and progress refuse a route length that is no number from zero up",
+        "checkRoute and progress refuse a route length that is no finite number from zero up",
     "edge id read by tostring":
         "a table used as a node, edge, map or revision name is named by its type",
     "route edge read by tostring":
@@ -266,10 +286,30 @@ ROAD_CASES = {
         "a table used as a node, edge, map or revision name is named by its type",
     "route map read by tostring":
         "a table used as a node, edge, map or revision name is named by its type",
-    "route start read by tostring":
+    "infinite route length accepted":
+        "checkRoute and progress refuse a route length that is no finite number from zero up",
+    "route ends compared unchecked":
+        "checkRoute and progress refuse route ends that are no names before comparing them",
+    "route start unchecked":
         "a table used as a node, edge, map or revision name is named by its type",
-    "route goal read by tostring":
+    "route goal unchecked":
         "a table used as a node, edge, map or revision name is named by its type",
+    "changed length dropped":
+        "changing an edge's length and height shows in the edge and in the next route",
+    "changed height dropped":
+        "changing an edge's length and height shows in the edge and in the next route",
+    "empty edge changes accepted":
+        "changeEdge refuses changes that name no field or another field, and changes nothing",
+    "unknown edge change accepted":
+        "changeEdge refuses changes that name no field or another field, and changes nothing",
+    "edge ends swapped":
+        "edge returns a copy",
+    "reopen past the last revision accepted":
+        "revisions stop at MAX_REVISION: no change reuses an old revision",
+    "endless route planned":
+        "a route too long for a double is refused, so progress never returns a value that is no number",
+    "endless route replanned":
+        "a route too long for a double is refused, so progress never returns a value that is no number",
     "integer edge length":
         "roads of the largest integer length do not wrap",
     "integer changed length":

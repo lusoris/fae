@@ -237,20 +237,39 @@ local function liveEdge(graph, id)
     return edge
 end
 
+--- Check that edge changes are a plain table naming length, width or height and nothing else; nil when they are, else
+-- the reason.
+local function changesProblem(changes)
+    local problem = metatableProblem(changes, "edge changes")
+    if problem ~= nil then
+        return problem
+    end
+    if type(changes) ~= "table" then
+        return "edge changes must be a table"
+    end
+    if next(changes) == nil then
+        return "edge changes must name length, width or height"
+    end
+    for name in pairs(changes) do -- bound: three fields, the first other name returns
+        if name ~= "length" and name ~= "width" and name ~= "height" then
+            return "edge changes may name length, width and height only, not " .. shown(name)
+        end
+    end
+    return nil
+end
+
 --- Change an edge's length, width or height (`changes` names the fields that change), as a road edit or a
 -- placement change does. The edge gets a new revision, so every route over it fails `checkRoute`.
--- Returns the new revision, or nil and the reason (unknown edge, values `addEdge` refuses); a refusal changes nothing.
+-- Returns the new revision, or nil and the reason (unknown edge, no field or another field named, values `addEdge`
+-- refuses); a refusal changes nothing.
 function RoadGraph.changeEdge(graph, id, changes)
     local edge, problem = liveEdge(graph, id)
     if edge == nil then
         return nil, problem
     end
-    problem = metatableProblem(changes, "edge changes")
+    problem = changesProblem(changes)
     if problem ~= nil then
         return nil, problem
-    end
-    if type(changes) ~= "table" then
-        return nil, "edge changes must be a table"
     end
     local fields = {}
     for _, name in ipairs({ "length", "width", "height" }) do -- bound: three fields
@@ -404,7 +423,8 @@ end
 
 --- Plan the shortest route from node `from` to node `to` for a vehicle { width, height } in metres.
 -- Returns a route { mapId, from, to, edges = { ids in order }, revisions = { [id] = revision }, length, width,
--- height }, or nil and the reason (unknown node, bad vehicle, no open edge sequence the vehicle fits).
+-- height }, or nil and the reason (unknown node, bad vehicle, no open edge sequence the vehicle fits, a length too
+-- large for a double).
 function RoadGraph.route(graph, from, to, vehicle)
     local problem = graphProblem(graph) or vehicleProblem(vehicle)
     if problem ~= nil then
@@ -417,6 +437,9 @@ function RoadGraph.route(graph, from, to, vehicle)
     if via == nil then
         return nil, "no route from " .. from .. " to " .. to .. " for a vehicle " .. vehicle.width .. " m wide and " ..
             vehicle.height .. " m high"
+    end
+    if length == math.huge then
+        return nil, "the shortest route from " .. from .. " to " .. to .. " is too long for a double"
     end
     local reversed, node = {}, to
     while node ~= from do -- bound: at most nodeCount edges, each node is reached once
@@ -449,17 +472,17 @@ local function routeEdgeProblem(graph, route, id)
     return nil
 end
 
---- Check that a route's length is a number from zero up; nil when it is, else the reason. Infinity passes.
+--- Check that a route's length is a finite number from zero up; nil when it is, else the reason.
 local function lengthProblem(length)
-    if type(length) ~= "number" or length ~= length or length < 0 then
-        return "route length must be a number from zero up"
+    if type(length) ~= "number" or length ~= length or length < 0 or length == math.huge then
+        return "route length must be a finite number from zero up"
     end
     return nil
 end
 
 --- Check that a route still holds on the graph: same map, every edge present, at the revision it was planned with,
--- open and fitting the vehicle, and the edges joined end to end from `from` to `to`. Its length must be a number
--- from zero up; that it is the sum of the edges is not checked.
+-- open and fitting the vehicle, and the edges joined end to end from `from` to `to`. Its `from` and `to`
+-- must be node names and its length a finite number from zero up; that it is the sum of the edges is not checked.
 -- Returns true, or nil and the reason naming the first edge that fails; a change to an edge the route does not use
 -- never fails it.
 function RoadGraph.checkRoute(graph, route)
@@ -473,6 +496,10 @@ function RoadGraph.checkRoute(graph, route)
     problem = metatableProblem(route.edges, "route edges") or metatableProblem(route.revisions, "route revisions")
     if problem ~= nil then
         return nil, problem
+    end
+    -- Checked before any comparison: comparing two tables can run an `__eq` of the caller's that raises.
+    if not isText(route.from) or not isText(route.to) then
+        return nil, "route from and to must be non-empty strings"
     end
     if route.mapId ~= graph.mapId then
         return nil, "route is for map " .. shown(route.mapId) .. ", the graph for map " .. graph.mapId
@@ -493,12 +520,12 @@ function RoadGraph.checkRoute(graph, route)
             return nil, problem
         end
         if graph.edges[id].from ~= at then
-            return nil, "edge " .. id .. " does not start where the route stands (" .. shown(at) .. ")"
+            return nil, "edge " .. id .. " does not start where the route stands (" .. at .. ")"
         end
         at = graph.edges[id].to
     end
     if at ~= route.to or graph.nodes[at] == nil then
-        return nil, "route does not end at " .. shown(route.to)
+        return nil, "route does not end at " .. route.to
     end
     return true
 end
@@ -545,7 +572,7 @@ end
 -- with that edge and runs from its end to the goal by the shortest open road the vehicle fits; `progress` on the new
 -- route then counts from the start of that edge. When the vehicle cannot go on by itself, the reason starts with
 -- "manual guidance:" (issue 157: the job replans or falls back to manual guidance): the edge it stands on is
--- closed or no longer fits, or no road leads from its end to the goal.
+-- closed or no longer fits, no road leads from its end to the goal, or the route is too long for a double.
 -- Returns the new route, or nil and the reason (also for an unknown edge, metres off the edge, a route of another
 -- map or one without a goal or vehicle). The old route's edges, revisions and length are not read.
 function RoadGraph.replan(graph, route, edgeId, metres)
@@ -584,6 +611,9 @@ function RoadGraph.replan(graph, route, edgeId, metres)
         fresh.edges[#fresh.edges + 1] = id
         fresh.revisions[id] = rest.revisions[id]
         length = length + graph.edges[id].length
+    end
+    if length == math.huge then
+        return nil, "manual guidance: the route from " .. edge.from .. " to " .. route.to .. " is too long for a double"
     end
     fresh.length = length
     return fresh
