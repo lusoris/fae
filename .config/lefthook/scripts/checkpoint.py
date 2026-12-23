@@ -150,8 +150,8 @@ def _run(
             env=env,
             capture_result=ref_check,
         )
-        if budget:
-            budget.timeout(limit)
+        if budget and time.monotonic() >= budget.expires:
+            raise _BudgetExhausted(BUDGET_REASON)
         return result
     except HookError as error:
         if budget and time.monotonic() >= budget.expires:
