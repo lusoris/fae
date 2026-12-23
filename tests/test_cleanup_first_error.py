@@ -283,9 +283,17 @@ def capture_name_conflicts(node: ast.Try, handler: str, target: str, parents: di
     return False
 
 
+def reraises(handler: ast.ExceptHandler) -> bool:
+    """Report whether a handler ends in a bare raise and holds no return, other raise, break or continue."""
+    last = handler.body[-1]
+    exits = [node for node in ast.walk(handler)
+             if isinstance(node, (ast.Return, ast.Raise, ast.Break, ast.Continue))]
+    return isinstance(last, ast.Raise) and last.exc is None and exits == [last]
+
+
 def capture_types(node: ast.Try, parents: dict[ast.AST, ast.AST]) -> list[ast.expr]:
-    """Return the types of a try whose first handler saves the exception to a fresh name, else empty."""
-    if not node.handlers or node.orelse or node.finalbody:
+    """Return the types of a try whose first handler saves the exception and whose later handlers re-raise."""
+    if not node.handlers or node.orelse or node.finalbody or not all(map(reraises, node.handlers[1:])):
         return []
     handler = node.handlers[0]
     if handler.type is None or handler.name is None or len(handler.body) != 1:
@@ -1262,6 +1270,15 @@ class CleanupFirstErrorTests(unittest.TestCase):
             "types split over two handlers": ("except subprocess.TimeoutExpired as exc:\n    saved = exc\n"
                                               "except OSError as exc:\n    saved = exc"),
         }
+        capture = "except (OSError, subprocess.TimeoutExpired) as exc:\n    saved = exc\n"
+        for name, body in {
+            "later handler passes": "pass",
+            "later handler returns": "return None",
+            "later handler raises another error": "raise RuntimeError('x')",
+            "later handler may return before its raise": "if saved:\n        return None\n    raise",
+            "later handler may replace the error before its raise": "if saved:\n        raise saved\n    raise",
+        }.items():  # Bounded by the literal cases.
+            cases[name] = f"{capture}except BaseException:\n    {body}"
         for name, handlers in cases.items():
             with self.subTest(name=name):
                 self.assert_guard("try:\n    process.wait(timeout=limit)\n" + handlers, protected=False,
