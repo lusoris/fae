@@ -127,10 +127,6 @@ EXCEPTIONS = (
                    PRAETOR_REASON, "D", ENTRY_DATE, occurrence=1),
     ExceptionEntry(".config/lefthook/scripts/checkpoint.py", "os.close(descriptor)", RULE,
                    PRAETOR_REASON, "D", ENTRY_DATE, occurrence=2),
-    ExceptionEntry(".config/lefthook/scripts/common.py", "tmp.unlink(missing_ok=True)", RULE,
-                   "common.py is a Praetor-adopted gate script. Its except OSError: pass absorbs the error "
-                   "outside the cleanup-first-error spellings. The fix belongs in the engine template.",
-                   "C", ENTRY_DATE),
     ExceptionEntry("tests/test_ge_mcp_launch.py", "can_exit.wait(timeout=2)", RULE,
                    "Waiting on a fresh threading.Event with this timeout raises neither modelled error "
                    "(OSError or subprocess.TimeoutExpired).",
@@ -288,8 +284,8 @@ def capture_name_conflicts(node: ast.Try, handler: str, target: str, parents: di
 
 
 def capture_types(node: ast.Try, parents: dict[ast.AST, ast.AST]) -> list[ast.expr]:
-    """Return the types of a try whose only handler saves the exception to a fresh name, else empty."""
-    if len(node.handlers) != 1 or node.orelse or node.finalbody:
+    """Return the types of a try whose first handler saves the exception to a fresh name, else empty."""
+    if not node.handlers or node.orelse or node.finalbody:
         return []
     handler = node.handlers[0]
     if handler.type is None or handler.name is None or len(handler.body) != 1:
@@ -1241,7 +1237,7 @@ class CleanupFirstErrorTests(unittest.TestCase):
             """, [(8, "close"), (10, "wait")])
 
     def test_capture_shape_must_be_exact(self) -> None:
-        """Leave cleanup unprotected for each capture shape other than one handler saving the exception."""
+        """Leave cleanup unprotected for each capture shape other than a first handler saving the exception."""
         cases = {
             "other value": "except OSError as exc:\n    saved = other",
             "multiple targets": "except OSError as exc:\n    saved = other = exc",
@@ -1253,6 +1249,23 @@ class CleanupFirstErrorTests(unittest.TestCase):
         for name, handler in cases.items():
             with self.subTest(name=name):
                 self.assert_guard("try:\n    f.close()\n" + handler, protected=False)
+
+    def test_first_handler_capture_allows_later_handlers(self) -> None:
+        """Protect cleanup whose first handler saves every modelled error before a later handler re-raises."""
+        later = "\nexcept BaseException as interrupt:\n    if failure is not None:\n        note(interrupt)\n    raise"
+        self.assert_guard("try:\n    process.wait(timeout=limit)\nexcept (OSError, subprocess.TimeoutExpired) as exc:\n"
+                          "    saved = exc" + later, protected=True, prefix="import subprocess\n")
+        cases = {
+            "first handler too narrow": "except subprocess.TimeoutExpired as exc:\n    saved = exc" + later,
+            "capture only in second handler": ("except subprocess.TimeoutExpired:\n    pass\n"
+                                               "except (OSError, subprocess.TimeoutExpired) as exc:\n    saved = exc"),
+            "types split over two handlers": ("except subprocess.TimeoutExpired as exc:\n    saved = exc\n"
+                                              "except OSError as exc:\n    saved = exc"),
+        }
+        for name, handlers in cases.items():
+            with self.subTest(name=name):
+                self.assert_guard("try:\n    process.wait(timeout=limit)\n" + handlers, protected=False,
+                                  prefix="import subprocess\n")
 
     def test_returning_handler_does_not_protect_cleanup(self) -> None:
         """Report cleanup whose handler returns instead of saving the exception."""
