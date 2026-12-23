@@ -170,7 +170,74 @@ case("route refuses an unknown node and a vehicle without a finite width and hei
     end
 end)
 
-case("route breaks a tie by the order the edges were added, every time", function()
+--- Return a graph of map-1 whose nodes all stand at one place, so an edge may have any length: `edges` lists
+-- { id, from, to, length }, each 3 m wide and 5 m high.
+local function lengthGraph(nodes, edges)
+    local graph = assert(Roads.new("map-1"))
+    for _, id in ipairs(nodes) do -- bound: the nodes given
+        assert(Roads.addNode(graph, id, at(0, 0)))
+    end
+    for _, edge in ipairs(edges) do -- bound: the edges given
+        assert(Roads.addEdge(graph, { id = edge[1], from = edge[2], to = edge[3], length = edge[4], width = 3,
+            height = 5 }))
+    end
+    return graph
+end
+
+--- Return the shortest distance from node 1 to node `count` over `edges` { id, from, to, length } by trying every
+-- edge `count` times, or nil when no road leads there: a second method to check the planner against.
+local function shortestByRounds(edges, count)
+    local best = { ["1"] = 0 }
+    for _ = 1, count do -- bound: the number of nodes
+        for _, edge in ipairs(edges) do -- bound: the edges given
+            local reached = best[edge[2]] and best[edge[2]] + edge[4]
+            if reached and (best[edge[3]] == nil or reached < best[edge[3]]) then
+                best[edge[3]] = reached
+            end
+        end
+    end
+    return best[tostring(count)]
+end
+
+case("route finds the shortest road in graphs with many branches of different lengths", function()
+    local seed, found = 1, 0
+    local function draw(max)
+        seed = (seed * 1103 + 12345) % 65536
+        return math.floor(seed / 65536 * max) + 1
+    end
+    for number = 1, 60 do -- bound: sixty graphs
+        local edges = {}
+        for index = 1, 40 do -- bound: forty edges
+            local from = draw(12)
+            edges[index] = { "e" .. index, tostring(from), tostring((from + draw(11) - 1) % 12 + 1), draw(90) }
+        end
+        local graph = lengthGraph({ "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12" }, edges)
+        local route, known = Roads.route(graph, "1", "12", CAR), shortestByRounds(edges, 12)
+        expectEqual(route and metres(route.length), known and metres(known), "graph " .. number)
+        found = found + (route and 1 or 0)
+    end
+    expectEqual(found > 30, true, "most graphs have a road")
+end)
+
+case("equal roads with unequal legs: the road whose first leg is shorter wins, whatever was added first", function()
+    local graph = lengthGraph({ "A", "S", "N", "C" },
+        { { "s1", "A", "S", 60 }, { "s2", "S", "C", 40 }, { "n1", "A", "N", 40 }, { "n2", "N", "C", 60 } })
+    for _ = 1, 3 do -- bound: three runs
+        expectEqual(path(assert(Roads.route(graph, "A", "C", CAR))), "n1,n2", "N is reached before S")
+    end
+end)
+
+case("a route and a replanned route keep the vehicle's own width and height", function()
+    local graph = bridgeGraph()
+    assert(Roads.addEdge(graph, { id = "e5", from = "B", to = "D", length = 60, width = 6, height = 5 }))
+    local route = assert(Roads.route(graph, "A", "C", HIGH))
+    expectEqual(route.width .. " " .. route.height, "2 4.5", "planned")
+    local fresh = assert(Roads.replan(graph, route, "e1", 10))
+    expectEqual(path(fresh), "e1,e5,e4", "still kept off the low bridge")
+    expectEqual(fresh.width .. " " .. fresh.height, "2 4.5", "replanned")
+end)
+
+case("route breaks a tie between roads of equal legs by the order the edges were added, every time", function()
     local graph = assert(Roads.new("map-1"))
     for _, node in ipairs({ { "A", at(0, 0) }, { "N", at(50, 30) }, { "S", at(50, -30) }, { "C", at(100, 0) } }) do
         assert(Roads.addNode(graph, node[1], node[2])) -- bound: four nodes
@@ -279,6 +346,8 @@ case("checkRoute refuses a route of another map, a broken chain, a wrong end and
         expectRefused("route vehicle must have", changed("height", 0))
         expectRefused("not in the graph", changed("edges", { "e1", "e7" }))
         expectRefused("with edges and revisions", changed("revisions", nil))
+        expectRefused("route does not end at Z", Roads.checkRoute(graph, { mapId = "map-1", from = "Z", to = "Z",
+            edges = {}, revisions = {}, length = 0, width = 2, height = 2 }))
         expectRefused("with edges and revisions", Roads.checkRoute(graph, "route"))
     end)
 
@@ -335,6 +404,17 @@ case("replan after a closure ahead: the vehicle finishes its edge and turns off 
     expectEqual(Roads.checkRoute(graph, fresh), true, "new route holds")
     local at = assert(Roads.progress(graph, fresh, "e1", 30))
     expectEqual(metres(at.travelled) .. " " .. metres(at.remaining), "30 250", "progress counts from the start of e1")
+    local last = assert(Roads.progress(graph, fresh, "e4", 10))
+    expectEqual(metres(last.travelled) .. " " .. metres(last.remaining), "170 110", "every earlier edge counts")
+end)
+
+case("a replanned route has nothing left to drive at its goal, also when lengths round", function()
+    local graph = lengthGraph({ "A", "B", "C", "D" },
+        { { "ab", "A", "B", 0.1 }, { "bc", "B", "C", 0.2 }, { "cd", "C", "D", 0.3 } })
+    local route = assert(Roads.route(graph, "A", "D", CAR))
+    expectEqual(assert(Roads.progress(graph, route, "cd", 0.3)).remaining, 0, "planned")
+    local fresh = assert(Roads.replan(graph, route, "ab", 0))
+    expectEqual(assert(Roads.progress(graph, fresh, "cd", 0.3)).remaining, 0, "replanned")
 end)
 
 case("replan after leaving the route plans from the edge the vehicle is on", function()
@@ -482,6 +562,32 @@ case("route edges or revisions with a metatable are refused without reading them
             expectRefused(reason, Roads.checkRoute(graph, route))
             expectRefused(reason, Roads.progress(graph, route, "e1", 10))
         end
+    end
+end)
+
+case("addNode refuses a position with a metatable even when it holds east and north itself", function()
+    local graph = assert(Roads.new("map-1"))
+    expectRefused("node position must be a plain table without a metatable",
+        Roads.addNode(graph, "A", setmetatable(at(1, 2), {})))
+    expectEqual(graph.nodeCount, 0, "nothing added")
+end)
+
+case("a missing end of an edge or route is the one the reason names", function()
+    local graph = bridgeGraph()
+    for _, id in ipairs({ "nil", "false", "Z" }) do -- bound: three ids no node has
+        local missing = id
+        if id == "nil" then
+            missing = nil
+        elseif id == "false" then
+            missing = false
+        end
+        local reason = "node " .. id .. " is not in the graph"
+        expectRefused(reason, Roads.route(graph, "A", missing, CAR))
+        expectRefused(reason, Roads.route(graph, missing, "C", CAR))
+        expectRefused(reason, Roads.addEdge(graph,
+            { id = "e5", from = "A", to = missing, length = 200, width = 6, height = 5 }))
+        expectRefused(reason, Roads.addEdge(graph,
+            { id = "e5", from = missing, to = "C", length = 200, width = 6, height = 5 }))
     end
 end)
 

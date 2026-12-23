@@ -18,8 +18,12 @@
 -- estimates no length left to drive, so an edge up to `LENGTH_SLACK` shorter
 -- than its straight line cannot make it miss the shortest route. It uses
 -- only open edges wide and high enough for the vehicle, so every route it
--- returns is valid for that vehicle (issue 155). Equal costs are broken by the
--- order edges were added, so the same graph and request give the same route.
+-- returns is valid for that vehicle (issue 155). Of two equally long ways to a
+-- node the search keeps the one it finds first: it visits nodes by the length
+-- driven so far, and nodes at the same length in the order it reached them,
+-- taking a node's edges in the order they were added. So the same graph and
+-- request give the same route, but which of two equal roads wins depends on
+-- their legs, not only on which was added first.
 --
 -- Every change to an edge (`changeEdge`, `closeEdge`, `reopenEdge`) gives that edge a new
 -- revision from the graph's counter. A route records the revision of each edge
@@ -27,7 +31,10 @@
 -- or no longer fits the vehicle, naming the edge (VS09, issue 157). A change to
 -- an edge the route does not use leaves it valid, so a road edit invalidates
 -- the affected routes only (same file, section 4, step 6: changes invalidate
--- the path receipts they touch). `progress` measures a vehicle on a route from
+-- the path receipts they touch). A route names its map, not the graph it was
+-- planned on: another graph of the same map whose edges have the same ids and
+-- revisions takes it too, so a caller that builds a graph again must plan its
+-- routes again. `progress` measures a vehicle on a route from
 -- the edge it is on and the metres along it, and reports when it left the route.
 -- `reopenEdge` opens a closed edge again, as when a dynamic obstacle clears.
 -- `replan` plans again from the edge a vehicle stands on after a change failed
@@ -40,7 +47,7 @@
 -- are not modelled yet.
 --
 -- Every function returns a result or `nil` plus a reason and never raises. A
--- graph, edge, vehicle or route with a metatable is refused before a field is
+-- graph, node position, edge, vehicle or route with a metatable is refused before a field is
 -- read, since reading it could run code; so are the edges and revisions of a
 -- route where they are read. Lengths are added as floats, so Lua 5.4 integers
 -- do not wrap.
@@ -105,6 +112,15 @@ local function graphProblem(graph)
     return nil
 end
 
+--- Name the end the graph does not hold, `from` first, as the reason for an edge or route between the two.
+local function missingNode(graph, from, to)
+    local missing = to
+    if graph.nodes[from] == nil then
+        missing = from
+    end
+    return "node " .. shown(missing) .. " is not in the graph"
+end
+
 --- Make an empty graph for the map named `mapId`. Returns the graph, or nil and the reason.
 function RoadGraph.new(mapId)
     if not isText(mapId) then
@@ -128,6 +144,10 @@ function RoadGraph.addNode(graph, id, position)
     end
     if graph.nodeCount >= RoadGraph.MAX_NODES then
         return nil, "graph holds " .. RoadGraph.MAX_NODES .. " nodes, the most it takes"
+    end
+    problem = metatableProblem(position, "node position")
+    if problem ~= nil then
+        return nil, problem
     end
     if Units.distance(position, position) == nil then -- Units refuses a position without finite east and north
         return nil, "node " .. id .. ": map position must have finite east and north in metres"
@@ -179,8 +199,7 @@ function RoadGraph.addEdge(graph, spec)
         return nil, "edge " .. spec.id .. " is already in the graph"
     end
     if graph.nodes[spec.from] == nil or graph.nodes[spec.to] == nil then
-        return nil, "edge " .. spec.id .. ": node " .. shown(graph.nodes[spec.from] and spec.to or spec.from) ..
-            " is not in the graph"
+        return nil, "edge " .. spec.id .. ": " .. missingNode(graph, spec.from, spec.to)
     end
     if spec.from == spec.to then
         return nil, "edge " .. spec.id .. " must join two different nodes"
@@ -392,7 +411,7 @@ function RoadGraph.route(graph, from, to, vehicle)
         return nil, problem
     end
     if graph.nodes[from] == nil or graph.nodes[to] == nil then
-        return nil, "node " .. shown(graph.nodes[from] and to or from) .. " is not in the graph"
+        return nil, missingNode(graph, from, to)
     end
     local via, length = search(graph, from, to, vehicle)
     if via == nil then
@@ -558,12 +577,15 @@ function RoadGraph.replan(graph, route, edgeId, metres)
         return nil, "manual guidance: " .. reason
     end
     local fresh = { mapId = graph.mapId, from = edge.from, to = route.to, edges = { edgeId },
-        revisions = { [edgeId] = edge.revision }, length = edge.length + rest.length, width = vehicle.width,
-        height = vehicle.height }
+        revisions = { [edgeId] = edge.revision }, width = vehicle.width, height = vehicle.height }
+    -- Summed edge by edge from the start, as `progress` does, so nothing remains at the goal.
+    local length = edge.length
     for _, id in ipairs(rest.edges) do -- bound: edges of the rest of the route
         fresh.edges[#fresh.edges + 1] = id
         fresh.revisions[id] = rest.revisions[id]
+        length = length + graph.edges[id].length
     end
+    fresh.length = length
     return fresh
 end
 

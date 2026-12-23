@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""Run the Lua road graph spec under each installed Lua 5.1 runtime, and prove it fails on planted defects."""
+"""Run the Lua road graph spec under each installed runtime, Lua 5.4 included; prove it fails on planted defects."""
 
 from __future__ import annotations
 
@@ -39,7 +39,8 @@ ROAD_MUTANTS = (
     ("change skips the measure check", "    problem = measureProblem(graph, id, edge.from, edge.to, fields)\n",
      "    problem = nil\n"),
     ("close keeps the old revision", "edge.closed, edge.revision = true, revision", "edge.closed = true"),
-    ("revision bound off by one", "graph.revision >= RoadGraph.MAX_REVISION", "graph.revision > RoadGraph.MAX_REVISION"),
+    ("revision bound off by one", "graph.revision >= RoadGraph.MAX_REVISION",
+     "graph.revision > RoadGraph.MAX_REVISION"),
     ("route of another map accepted", "    if route.mapId ~= graph.mapId then\n", "    if false then\n"),
     ("broken chain accepted", "        if graph.edges[id].from ~= at then\n", "        if false then\n"),
     ("wrong end accepted", "    if at ~= route.to or graph.nodes[at] == nil then\n", "    if false then\n"),
@@ -49,10 +50,11 @@ ROAD_MUTANTS = (
     ("metres past the edge accepted", "metres > edge.length then", "metres > edge.length + 1 then"),
     ("reopen keeps the old revision", "edge.closed, edge.revision = false, revision", "edge.closed = false"),
     ("reopen of an open edge accepted", "    if not edge.closed then\n", "    if false then\n"),
-    ("replan drives on a closed edge", '    if not usable(edge, vehicle) then\n        return nil, "manual guidance: edge "',
+    ("replan drives on a closed edge",
+     '    if not usable(edge, vehicle) then\n        return nil, "manual guidance: edge "',
      '    if false then\n        return nil, "manual guidance: edge "'),
     ("replan drops the edge it stands on", "edges = { edgeId },", "edges = {},"),
-    ("replan forgets the edge length", "length = edge.length + rest.length", "length = rest.length"),
+    ("replan forgets the edge length", "    local length = edge.length\n", "    local length = 0\n"),
     ("replan hides the manual fallback", 'return nil, "manual guidance: " .. reason', "return nil, reason"),
     ("replan takes a route of another map", "route.mapId ~= graph.mapId or graph.nodes[route.to] == nil",
      "graph.nodes[route.to] == nil"),
@@ -81,14 +83,62 @@ ROAD_MUTANTS = (
     ),
     ("negative route length accepted", " or length ~= length or length < 0 then", " or length ~= length then"),
     ("route length that is no number accepted", " or length ~= length or length < 0 then", " or length < 0 then"),
-    ("edge node read by tostring", "shown(graph.nodes[spec.from] and", "tostring(graph.nodes[spec.from] and"),
     ("edge id read by tostring", '"no edge " .. shown(id)', '"no edge " .. tostring(id)'),
-    ("route node read by tostring", "shown(graph.nodes[from] and", "tostring(graph.nodes[from] and"),
     ("route edge read by tostring", '"edge " .. shown(id)', '"edge " .. tostring(id)'),
     ("route revision read by tostring", "shown(route.revisions[id])", "tostring(route.revisions[id])"),
     ("route map read by tostring", "shown(route.mapId)", "tostring(route.mapId)"),
     ("route start read by tostring", "shown(at)", "tostring(at)"),
     ("route goal read by tostring", "shown(route.to)", "tostring(route.to)"),
+    (
+        "heap never sifts down",
+        "    while 2 * index <= size do",
+        "    while false do",
+    ),
+    (
+        "heap compares the left child only",
+        "        if child < size and before(heap[child + 1], heap[child]) then\n",
+        "        if false then\n",
+    ),
+    (
+        "planned route takes the width as its height",
+        "height = vehicle.height }\n    for index = #reversed",
+        "height = vehicle.width }\n    for index = #reversed",
+    ),
+    (
+        "replanned route takes the width as its height",
+        "width = vehicle.width, height = vehicle.height }\n    -- Summed",
+        "width = vehicle.width, height = vehicle.width }\n    -- Summed",
+    ),
+    (
+        "progress counts one earlier edge only",
+        "travelled = travelled + graph.edges[id].length",
+        "travelled = graph.edges[id].length",
+    ),
+    (
+        "replan adds the rest as one sum",
+        "    fresh.length = length\n",
+        "    fresh.length = edge.length + rest.length\n",
+    ),
+    (
+        "empty route at an unknown node accepted",
+        "    if at ~= route.to or graph.nodes[at] == nil then\n",
+        "    if at ~= route.to then\n",
+    ),
+    (
+        "missing goal blamed on the start",
+        "    if graph.nodes[from] == nil then\n        missing = from",
+        "    if graph.nodes[from] == nil or not to then\n        missing = from",
+    ),
+    (
+        "position metatable accepted",
+        'metatableProblem(position, "node position")',
+        "nil",
+    ),
+    (
+        "missing node read by tostring",
+        "shown(missing)",
+        "tostring(missing)",
+    ),
 )
 
 # Defects only a runtime with an integer subtype shows.
@@ -100,6 +150,26 @@ ROAD_LUA54_MUTANTS = (
 
 # The spec case each planted defect must fail.
 ROAD_CASES = {
+    "heap never sifts down":
+        "route finds the shortest road in graphs with many branches of different lengths",
+    "heap compares the left child only":
+        "route finds the shortest road in graphs with many branches of different lengths",
+    "planned route takes the width as its height":
+        "a route and a replanned route keep the vehicle's own width and height",
+    "replanned route takes the width as its height":
+        "a route and a replanned route keep the vehicle's own width and height",
+    "progress counts one earlier edge only":
+        "replan after a closure ahead: the vehicle finishes its edge and turns off by the shortest open road",
+    "replan adds the rest as one sum":
+        "a replanned route has nothing left to drive at its goal, also when lengths round",
+    "empty route at an unknown node accepted":
+        "checkRoute refuses a route of another map, a broken chain, a wrong end and a vehicle the road no longer fits",
+    "missing goal blamed on the start":
+        "a missing end of an edge or route is the one the reason names",
+    "position metatable accepted":
+        "addNode refuses a position with a metatable even when it holds east and north itself",
+    "missing node read by tostring":
+        "a table used as a node, edge, map or revision name is named by its type",
     "zero measures accepted":
         "addEdge gives each edge the next revision and refuses edges that break the rules",
     "edge shorter than the straight line":
@@ -129,7 +199,7 @@ ROAD_CASES = {
     "unavailable goal estimate reaches the arithmetic":
         "route plans past a node whose straight line to the goal is too large for a double",
     "tie goes to the later push":
-        "route breaks a tie by the order the edges were added, every time",
+        "route breaks a tie between roads of equal legs by the order the edges were added, every time",
     "goal never recognised":
         "route takes the shortest road a car fits and records each edge's revision",
     "change keeps the old revision":
@@ -188,11 +258,7 @@ ROAD_CASES = {
         "checkRoute and progress refuse a route length that is no number from zero up",
     "route length that is no number accepted":
         "checkRoute and progress refuse a route length that is no number from zero up",
-    "edge node read by tostring":
-        "a table used as a node, edge, map or revision name is named by its type",
     "edge id read by tostring":
-        "a table used as a node, edge, map or revision name is named by its type",
-    "route node read by tostring":
         "a table used as a node, edge, map or revision name is named by its type",
     "route edge read by tostring":
         "a table used as a node, edge, map or revision name is named by its type",
