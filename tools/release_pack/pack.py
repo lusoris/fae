@@ -38,7 +38,8 @@ staging directory, creates no new ``--out`` directory, and leaves any pre-existi
 ``--out`` directory untouched.
 
 ``release_pack.mod_zip`` builds the zip from the same captured tar, so from the committed
-tree at ``HEAD``. It refuses the run when ``mod/modDesc.xml`` is missing or its content
+tree at ``HEAD``; the committed ``LICENSES/EUPL-1.2.txt`` goes in as ``LICENSE.txt``. It refuses
+the run when that text or ``mod/modDesc.xml`` is missing or the latter's content
 fails the checks listed in that module; when ``GITHUB_REF_NAME`` is present, the first three
 parts of the modDesc version must equal ``VERSION`` cut before its first ``-`` or ``+``, so
 pre-release and build suffixes are accepted and any other difference is refused.

@@ -64,6 +64,7 @@ MOD_FIXTURE = {
         b'<sourceFile filename="lua/fae/Main.lua"/></extraSourceFiles></modDesc>\n'
     ),
     "lua/fae/Main.lua": b"return {}\n",
+    "LICENSES/EUPL-1.2.txt": b"licence text\n",
 }
 SAMPLE_MANIFEST = b'{\n  "files": [\n    {"path": "README.md", "bytes": 12}\n  ]\n}\n'
 
@@ -160,7 +161,7 @@ class ReleasePackTests(unittest.TestCase):
         (self.repo / "README.md").write_text("fae fixture\n", encoding="utf-8", newline="\n")
         (self.repo / "lua").mkdir()
         (self.repo / "lua" / "init.lua").write_text("return {}\n", encoding="utf-8", newline="\n")
-        for rel, data in MOD_FIXTURE.items():  # bound: two fixture files
+        for rel, data in MOD_FIXTURE.items():  # bound: three fixture files
             (self.repo / rel).parent.mkdir(parents=True, exist_ok=True)
             (self.repo / rel).write_bytes(data)
         (self.repo / "handoff").mkdir()

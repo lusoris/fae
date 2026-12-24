@@ -25,7 +25,9 @@ mod_zip = pack.mod_zip
 
 SOURCE_LINE = '<sourceFile filename="lua/fae/Main.lua"/>'
 ICON_LINE = "<iconFilename>icon.dds</iconFilename>"
-ENTRY_NAMES = ["icon.dds", "lua/fae/Main.lua", "modDesc.xml"]
+ENTRY_NAMES = ["LICENSE.txt", "icon.dds", "lua/fae/Main.lua", "modDesc.xml"]
+LICENSE_SOURCE = "LICENSES/EUPL-1.2.txt"
+LICENSE_TEXT = "licence text\n"
 
 
 def mod_desc(
@@ -51,6 +53,7 @@ class ModZipTests(unittest.TestCase):
         self.write("mod/modDesc.xml", mod_desc())
         self.write("mod/icon.dds", "icon\n")
         self.write("lua/fae/Main.lua", "return {}\n")
+        self.write(LICENSE_SOURCE, LICENSE_TEXT)
         self.commit()
         self.runs = 0
 
@@ -99,7 +102,8 @@ class ModZipTests(unittest.TestCase):
             self.assertEqual(archive.namelist(), ENTRY_NAMES)
             self.assertEqual(archive.read("modDesc.xml"), mod_desc().encode("utf-8"))
             self.assertEqual(archive.read("lua/fae/Main.lua"), b"return {}\n")
-            for info in archive.infolist():  # bound: three fixture entries
+            self.assertEqual(archive.read("LICENSE.txt"), LICENSE_TEXT.encode("utf-8"))
+            for info in archive.infolist():  # bound: four fixture entries
                 self.assertEqual(info.date_time, (1980, 1, 1, 0, 0, 0))
                 self.assertEqual(info.external_attr >> 16, 0o100644)
                 self.assertEqual(info.create_system, 3)
@@ -165,6 +169,26 @@ class ModZipTests(unittest.TestCase):
         self.commit()
         self.assert_refused("two sources for one mod zip path: 'lua/fae/Main.lua'")
 
+    def test_missing_licence_refused(self) -> None:
+        """Negative: a tree without the committed licence text is refused."""
+        (self.repo / LICENSE_SOURCE).unlink()
+        self.commit()
+        self.assert_refused(f"no {LICENSE_SOURCE} in the committed tree")
+
+    @unittest.skipUnless(os.name == "posix", "creating a symlink needs extra rights elsewhere")
+    def test_symlink_as_licence_refused(self) -> None:
+        """Negative: the licence committed as a symlink is refused."""
+        (self.repo / LICENSE_SOURCE).unlink()
+        os.symlink("elsewhere", self.repo / LICENSE_SOURCE)
+        self.commit()
+        self.assert_refused(f"not a regular file: {LICENSE_SOURCE!r}")
+
+    def test_mod_licence_file_collides_with_the_licence_refused(self) -> None:
+        """Negative: mod/LICENSE.txt and the licence text collide."""
+        self.write("mod/LICENSE.txt", "other\n")
+        self.commit()
+        self.assert_refused("two sources for one mod zip path: 'LICENSE.txt'")
+
     def test_entry_limit_boundary(self) -> None:
         """Boundary: 512 entries pack; 513 entries are refused."""
         self.assertEqual(mod_zip.MAX_ENTRIES, 512)
@@ -179,7 +203,7 @@ class ModZipTests(unittest.TestCase):
     def test_total_byte_limit_boundary(self) -> None:
         """Boundary: content of exactly the byte limit packs; one byte less of limit refuses."""
         self.assertEqual(mod_zip.MAX_TOTAL_BYTES, 64 * 1024 * 1024)
-        total = len(mod_desc().encode("utf-8")) + len("icon\n") + len("return {}\n")
+        total = len(mod_desc().encode("utf-8")) + len("icon\n") + len("return {}\n") + len(LICENSE_TEXT)
         with mock.patch.object(mod_zip, "MAX_TOTAL_BYTES", total):
             self.assertEqual(self.entries(), ENTRY_NAMES)
         with mock.patch.object(mod_zip, "MAX_TOTAL_BYTES", total - 1):

@@ -2,15 +2,16 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Build the installable mod zip FS25_FAE.zip from the tar that pack.py captured from git archive.
 
-The zip holds every file under ``mod/`` at its root and every ``lua/fae/*.lua`` under
-``lua/fae/``, read from the committed tree in that tar, never from working files. The name
-carries no version because the game takes the mod name from the file name. Entries are
+The zip holds every file under ``mod/`` at its root, every ``lua/fae/*.lua`` under
+``lua/fae/`` and the licence text ``LICENSES/EUPL-1.2.txt`` as ``LICENSE.txt``, read from
+the committed tree in that tar, never from working files. The name carries no version
+because the game takes the mod name from the file name. Entries are
 sorted by name with timestamp 1980-01-01 00:00:00, mode 0644, create_system 3, deflate,
 no directory entries and no extra fields; equal bytes hold for one commit packed with the
 same zlib build.
 
-Raises ``PackError`` for: no ``mod/modDesc.xml``; a symlink, submodule or other non-regular
-entry at or under ``mod/`` or ``lua/fae/``; two sources for one zip path; more than 512
+Raises ``PackError`` for: no ``mod/modDesc.xml`` or no licence text; a symlink, submodule or other
+non-regular entry at or under ``mod/``, ``lua/fae/`` or the licence path; two sources for one zip path; more than 512
 entries or 64 MiB uncompressed; a ``modDesc.xml`` that exceeds 1 MiB, is not well-formed
 UTF-8 XML, or contains a DOCTYPE or ENTITY declaration; a ``version`` that is not four
 numeric parts, or whose first three parts differ from the tag version (cut before its first
@@ -33,6 +34,8 @@ ZIP_NAME = "FS25_FAE.zip"
 MOD_DIR = "mod"
 LUA_DIR = "lua/fae"
 DESC_NAME = "modDesc.xml"
+LICENSE_SOURCE = "LICENSES/EUPL-1.2.txt"
+LICENSE_NAME = "LICENSE.txt"
 MAX_ENTRIES = 512
 MAX_TOTAL_BYTES = 64 * 1024 * 1024
 MAX_XML_BYTES = 1024 * 1024
@@ -48,7 +51,9 @@ class PackError(Exception):
 
 
 def _zip_path(rel: str) -> str | None:
-    """Return the zip path for a repository path under mod/ or lua/fae/, else None."""
+    """Return the zip path for the licence text or a repository path under mod/ or lua/fae/, else None."""
+    if rel == LICENSE_SOURCE:
+        return LICENSE_NAME
     if rel.startswith(f"{MOD_DIR}/"):
         return rel[len(MOD_DIR) + 1:]
     if rel.startswith(f"{LUA_DIR}/"):
@@ -57,14 +62,14 @@ def _zip_path(rel: str) -> str | None:
 
 
 def _is_zipped(rel: str) -> bool:
-    """Return True for every file under mod/ and for the direct *.lua children of lua/fae/."""
-    if rel.startswith(f"{MOD_DIR}/"):
+    """Return True for the licence text, every file under mod/ and the direct *.lua children of lua/fae/."""
+    if rel == LICENSE_SOURCE or rel.startswith(f"{MOD_DIR}/"):
         return True
     return rel.endswith(".lua") and rel.rpartition("/")[0] == LUA_DIR
 
 
 def _source_members(archive: tarfile.TarFile, prefix: str) -> dict[str, tarfile.TarInfo]:
-    """Return {repository path: regular member} for mod/ and lua/fae/, refusing other entry types."""
+    """Return {repository path: regular member} for mod/, lua/fae/ and the licence, refusing other entry types."""
     files: dict[str, tarfile.TarInfo] = {}
     directories: list[str] = []
     # One pass over the members; pack.py caps the tar at MAX_ARCHIVE_BYTES, 512 bytes or more each.
@@ -187,6 +192,8 @@ def write_mod_zip(tar_tmp: BinaryIO, prefix: str, tag_version: str | None, dest:
             members = _source_members(archive, prefix)
             if f"{MOD_DIR}/{DESC_NAME}" not in members:
                 raise PackError(f"no {MOD_DIR}/{DESC_NAME} in the committed tree")
+            if LICENSE_SOURCE not in members:
+                raise PackError(f"no {LICENSE_SOURCE} in the committed tree")
             entries = _select_entries(members)
             # At most MAX_ENTRIES reads, MAX_TOTAL_BYTES in total.
             files = {name: _read_member(archive, member) for name, member in entries.items()}
