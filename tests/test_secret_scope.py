@@ -72,6 +72,7 @@ import unittest
 from collections.abc import Callable, Mapping
 from unittest import mock
 
+from draft_stop_step import DRAFT_STOP_STEP_LINES
 from test_required_triggers import (
     EVENT_NAME_KEY,
     GROUP_KEYS,
@@ -376,20 +377,6 @@ UNSAFE_CHECKOUT_FAULT = (
 CHECKOUT_USES = "uses: actions/checkout@"
 CANCEL_LINE = "  cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}"
 CANCEL_FAULT = "secrets.yml: cancel-in-progress must name pull_request_target only"
-DRAFT_STOP_STEP_LINES = (
-    "      - name: Stop on a draft pull request",
-    "        if: github.event.pull_request.draft == true",
-    "        shell: bash",
-    "        env:",
-    "          TITLE: Gate not run on a draft",
-    "          MESSAGE: >-",
-    "            The gate did not run because the pull request is a draft.",
-    "            It runs when the pull request is marked ready for review.",
-    "        run: |",
-    "          echo \"::error title=$TITLE::$MESSAGE\"",
-    "          echo \"$MESSAGE\" >> \"$GITHUB_STEP_SUMMARY\"",
-    "          exit 1",
-)
 INSTALL_STEP_LINES = (
     "      - name: Install gitleaks v8.30.1",
     "        if: github.event.pull_request.draft != true",
