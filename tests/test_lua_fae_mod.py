@@ -18,9 +18,14 @@ MOD = SOURCE / "FaeMod.lua"
 # Each mutant plants one defect in FaeMod.lua the spec must catch: (name, original text, replacement).
 MOD_MUTANTS = (
     ("document not released", "    delete(id)\n", ""),
-    ("refused load starts empty", 'copy the file to keep it")\n        return\n',
-     'copy the file to keep it")\n        ready(JobBoard.new(), true, false)\n        return\n'),
-    ("refused load gives no hint", "; leave without saving and copy the file to keep it", ""),
+    ("refused load starts empty", 'leave without saving to keep it")\n        return\n',
+     'leave without saving to keep it")\n        ready(JobBoard.new(), true, false)\n        return\n'),
+    ("refused load gives no hint", '"copy the file before the game saves, then leave without saving to keep it"',
+     '""'),
+    ("key flags changed", "callback, false, true, false, true)", "callback, false, true, true, true)"),
+    ("refused key unreported", "if registered == false then", "if false then"),
+    ("unknown result reported as refusal", "if registered == false then", "if registered ~= true then"),
+    ("refused key reported every time", "        Mod.reported[seen] = true\n", ""),
     ("own context opened", "    for _, action in ipairs(ACTIONS) do -- bound: seven actions\n",
      "    binding:beginActionEventsModification(nil)\n"
      "    for _, action in ipairs(ACTIONS) do -- bound: seven actions\n"),
@@ -52,6 +57,10 @@ MOD_CASES = {
     "document not released": "a job added by hand survives save and load",
     "refused load starts empty": "a refused load keeps the board closed and saving off",
     "refused load gives no hint": "a refused load keeps the board closed and saving off",
+    "key flags changed": "every key triggers on key down only and starts active",
+    "refused key unreported": "a key the game refuses prints one line per action however often it registers",
+    "unknown result reported as refusal": "an unknown or successful registration result prints no key line",
+    "refused key reported every time": "a key the game refuses prints one line per action however often it registers",
     "own context opened": "key events go into the context the game has open",
     "registration context closed": "a caller with another open context and an argument gets the events there",
     "events outlive the game's removal": "the game's removal takes the key events, so none doubles",

@@ -155,7 +155,8 @@ local function load()
     local board, reason = readBoard(path)
     if board == nil then
         print("FAE: " .. path .. " was not read: " .. tostring(reason)
-            .. "; the job board and saving are off; leave without saving and copy the file to keep it")
+            .. "; the job board and saving are off; "
+            .. "copy the file before the game saves, then leave without saving to keep it")
         return
     end
     ready(board, true, false)
@@ -237,6 +238,15 @@ local function onAction(name, run)
     BoardView.say(view, reason)
 end
 
+--- Print the line for a key the game refused to register, once per action: the game registers again and again.
+local function refused(name)
+    local seen = "key " .. name
+    if not Mod.reported[seen] then
+        Mod.reported[seen] = true
+        print("FAE: the key for " .. name .. " was not registered; another key may use it")
+    end
+end
+
 --- Register the board's input actions in whatever context the game has open; opening or closing one here would
 -- move the game's later registrations. `component` is the target, so the game's removal of the component's events
 -- takes these too.
@@ -254,7 +264,11 @@ local function registerActions(component)
         local name, run = action[1], action[2]
         local callback = function() guarded(name, onAction, name, run) end
         guarded("registering " .. name, function()
-            binding:registerActionEvent(name, component, callback, false, true, false, true)
+            local registered = binding:registerActionEvent(name, component, callback, false, true, false, true)
+            -- Documented as false on a binding collision; any other value says nothing.
+            if registered == false then
+                refused(name)
+            end
         end)
     end
 end

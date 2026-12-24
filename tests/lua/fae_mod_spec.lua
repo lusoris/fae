@@ -17,7 +17,8 @@ local realPrint = print
 
 local DIRECTORY = "/save"
 local PATH = DIRECTORY .. "/faeJobBoard.xml"
-local LEAVE_HINT = "; the job board and saving are off; leave without saving and copy the file to keep it"
+local LEAVE_HINT = "; the job board and saving are off; "
+    .. "copy the file before the game saves, then leave without saving to keep it"
 
 --- Register a case that restores `print` however it ends.
 local function case(name, body)
@@ -78,9 +79,11 @@ end
 local function stubInput(world)
     local function begin(_, context) world.context = context end
     local function finish() world.context = nil end
-    local function register(_, action, target, callback)
-        world.events[#world.events + 1] = { action = action, target = target, context = world.context }
+    --- Returns what the case set in `world.registered` for the action; nothing for an action it did not set.
+    local function register(_, action, target, callback, ...)
+        world.events[#world.events + 1] = { action = action, target = target, context = world.context, flags = { ... } }
         world.actions[action] = callback
+        return world.registered[action]
     end
     g_inputBinding = {
         beginActionEventsModification = begin,
@@ -158,7 +161,7 @@ end
 local function newWorld(files, change)
     local world = {
         files = files or {}, open = {}, opened = 0, drawn = {}, listeners = {}, actions = {}, events = {},
-        printed = {}, gameSaves = 0,
+        printed = {}, gameSaves = 0, registered = {},
     }
     stubXml(world)
     stubGame(world)
@@ -394,6 +397,46 @@ case("a caller with another open context and an argument gets the events there",
     newComponent():registerGlobalPlayerActionEvents("OTHER")
     g_inputBinding:endActionEventsModification()
     expectEqual(faeEvents(world, "VEHICLE"), 7, "fae events in VEHICLE")
+end)
+
+case("every key triggers on key down only and starts active", function()
+    local world = newWorld()
+    start(world)
+    local checked = 0
+    for _, event in ipairs(world.events) do -- bound: registered events
+        if string.find(event.action, "FAE_", 1, true) == 1 then
+            checked = checked + 1
+            local up, down, always, active = event.flags[1], event.flags[2], event.flags[3], event.flags[4]
+            expectEqual(up, false, event.action .. " triggerUp")
+            expectEqual(down, true, event.action .. " triggerDown")
+            expectEqual(always, false, event.action .. " triggerAlways")
+            expectEqual(active, true, event.action .. " startActive")
+        end
+    end
+    expectEqual(checked, 7, "events checked")
+end)
+
+local REFUSED = "FAE: the key for FAE_BOARD_ADD was not registered; another key may use it"
+
+case("a key the game refuses prints one line per action however often it registers", function()
+    local world = newWorld()
+    world.registered = { FAE_BOARD_ADD = false, FAE_BOARD_UP = false, FAE_BOARD_ACT = true }
+    start(world)
+    world.gameRegister(newComponent())
+    expectEqual(printed(world, REFUSED), 1, "refused add")
+    expectEqual(printed(world, "the key for FAE_BOARD_UP was not registered"), 1, "refused up")
+    expectEqual(printed(world, "was not registered"), 2, "refused keys only")
+end)
+
+case("an unknown or successful registration result prints no key line", function()
+    for _, result in ipairs({ "none", true }) do -- bound: two results
+        local world = newWorld()
+        if result == true then
+            world.registered = { FAE_BOARD_ADD = true }
+        end
+        start(world)
+        expectEqual(printed(world, "was not registered"), 0, "no line for " .. tostring(result))
+    end
 end)
 
 case("deleteMap drops the state", function()
