@@ -1,0 +1,471 @@
+-- SPDX-FileCopyrightText: 2026 Lusoris
+-- SPDX-License-Identifier: EUPL-1.2
+
+--- Specification of lua/fae/FaeMod.lua, run outside the game against stubbed game globals.
+-- usage: lua5.1 fae_mod_spec.lua <JobLifecycle.lua> <JobBoard.lua> <BoardSave.lua> <BoardView.lua> <FaeMod.lua>
+-- Output and exit status come from tests/lua/spec_harness.lua.
+
+dofile(arg[1])
+local Board = dofile(arg[2])
+dofile(arg[3])
+dofile(arg[4])
+local modPath = arg[5]
+assert(loadfile(modPath))
+local Spec = dofile((string.match(arg[0], "^(.*)[/\\]") or ".") .. "/spec_harness.lua")
+local expectEqual = Spec.expectEqual
+local realPrint = print
+
+local DIRECTORY = "/save"
+local PATH = DIRECTORY .. "/faeJobBoard.xml"
+
+--- Register a case that restores `print` however it ends.
+local function case(name, body)
+    Spec.case(name, function()
+        local ok, problem = pcall(body)
+        print = realPrint
+        if not ok then
+            error(problem, 0)
+        end
+    end)
+end
+
+--- Return a copy of a flat table.
+local function copy(values)
+    local result = {}
+    for key, value in pairs(values) do -- bound: keys given
+        result[key] = value
+    end
+    return result
+end
+
+--- Install XML stubs over `world.files`, keeping the open documents in `world.open`.
+local function stubXml(world)
+    local nextId = 0
+    --- Open a document over `values` for `path` and return its id.
+    local function openDocument(path, values)
+        nextId = nextId + 1
+        world.open[nextId] = { path = path, values = values }
+        world.opened = world.opened + 1
+        return nextId
+    end
+    createXMLFile = function(_, path) return openDocument(path, {}) end
+    loadXMLFile = function(_, path)
+        if world.unreadable then
+            return 0
+        end
+        return openDocument(path, copy(world.files[path]))
+    end
+    saveXMLFile = function(id)
+        if world.failSave then
+            return false
+        end
+        world.files[world.open[id].path] = copy(world.open[id].values)
+        return true
+    end
+    delete = function(id)
+        assert(world.open[id], "deleted a document that is not open")
+        world.open[id] = nil
+    end
+    fileExists = function(path) return world.files[path] ~= nil end
+    local function set(id, path, value) world.open[id].values[path] = value end
+    local function get(id, path) return world.open[id].values[path] end
+    setXMLString, setXMLInt, getXMLString, getXMLInt = set, set, get, get
+end
+
+--- Install the render, input, dialog and translation stubs, recording into `world`.
+local function stubGame(world)
+    RenderText = { ALIGN_LEFT = 0 }
+    setTextAlignment = function() end
+    setTextBold = function() end
+    setTextColor = function() end
+    renderText = function(x, y, _, text) world.drawn[#world.drawn + 1] = { x = x, y = y, text = text } end
+    addModEventListener = function(listener) world.listeners[#world.listeners + 1] = listener end
+    Utils = {
+        appendedFunction = function(first, second)
+            return function(...)
+                first(...)
+                second(...)
+            end
+        end,
+    }
+    PlayerInputComponent = { registerGlobalPlayerActionEvents = function() end }
+    FSCareerMissionInfo = { saveToXMLFile = function() world.gameSaves = world.gameSaves + 1 end }
+    g_inputBinding = {
+        beginActionEventsModification = function() end,
+        endActionEventsModification = function() end,
+        registerActionEvent = function(_, action, _, callback) world.actions[action] = callback end,
+    }
+    g_currentMission = { missionInfo = { savegameDirectory = DIRECTORY } }
+    TextInputDialog = {
+        show = function(callback, target, _, prompt)
+            world.dialog = { callback = callback, target = target, prompt = prompt }
+        end,
+    }
+    g_i18n = { getText = function(_, key) return "<" .. key .. ">" end }
+end
+
+--- Return a fresh game world over `files`, run `change` on its stubs, then load FaeMod into it.
+local function newWorld(files, change)
+    local world = {
+        files = files or {}, open = {}, opened = 0, drawn = {}, listeners = {}, actions = {}, printed = {},
+        gameSaves = 0,
+    }
+    stubXml(world)
+    stubGame(world)
+    print = function(text) world.printed[#world.printed + 1] = text end
+    FaeMod = nil
+    if change then
+        change(world)
+    end
+    world.mod = dofile(modPath)
+    return world
+end
+
+--- Load the map and register the keys, as the game does.
+local function start(world)
+    world.mod:loadMap("map")
+    PlayerInputComponent.registerGlobalPlayerActionEvents({}, "PLAYER")
+end
+
+--- Press the key of one action.
+local function press(world, name)
+    assert(world.actions[name], "no callback for " .. name)(world.mod, name, 1)
+end
+
+--- Answer the open dialog and draw one frame, which opens the next dialog.
+local function typeText(world, text, clickOk)
+    local dialog = assert(world.dialog, "no dialog")
+    world.dialog = nil
+    dialog.callback(dialog.target, text, clickOk ~= false)
+    world.mod:draw()
+end
+
+--- Open the board and add one job by hand.
+local function addJob(world)
+    press(world, "FAE_BOARD_TOGGLE")
+    press(world, "FAE_BOARD_ADD")
+    for _, text in ipairs({ "Wheat", "12,5", "North", "South" }) do -- bound: four fields
+        typeText(world, text)
+    end
+end
+
+--- Save the game.
+local function save(world)
+    FSCareerMissionInfo.saveToXMLFile({ savegameDirectory = DIRECTORY })
+end
+
+--- Return everything drawn by one frame, joined with newlines.
+local function frame(world)
+    world.drawn = {}
+    world.mod:draw()
+    local texts = {}
+    for index, entry in ipairs(world.drawn) do -- bound: drawn lines
+        texts[index] = entry.text
+    end
+    return table.concat(texts, "\n")
+end
+
+--- Return how many printed lines contain `fragment`.
+local function printed(world, fragment)
+    local count = 0
+    for _, line in ipairs(world.printed) do -- bound: printed lines
+        if string.find(line, fragment, 1, true) then
+            count = count + 1
+        end
+    end
+    return count
+end
+
+--- Fail when a document is still open.
+local function noLeak(world)
+    expectEqual(next(world.open), nil, "open XML document")
+end
+
+--- Return the files of a game that saved one job.
+local function savedFiles()
+    local world = newWorld()
+    start(world)
+    addJob(world)
+    save(world)
+    return world.files
+end
+
+case("a job added by hand survives save and load", function()
+    local world = newWorld()
+    start(world)
+    expectEqual(printed(world, "FAE: job board ready, 0 jobs"), 1, "empty load line")
+    addJob(world)
+    press(world, "FAE_BOARD_ACT")
+    save(world)
+    expectEqual(world.gameSaves, 1, "the game's own save still runs")
+    noLeak(world)
+    local again = newWorld(world.files)
+    start(again)
+    expectEqual(printed(again, "FAE: job board ready, 1 jobs"), 1, "load line")
+    press(again, "FAE_BOARD_TOGGLE")
+    local text = frame(again)
+    local line = "Wheat | 12.5 | North -> South | <fae_state_claimed> | <fae_claimant_player>"
+    expectEqual(string.find(text, line, 1, true) ~= nil, true, "job line in " .. text)
+    expectEqual(again.drawn[1].x < 0.1, true, "left side")
+    expectEqual(again.drawn[1].y > again.drawn[2].y, true, "lines go down")
+    noLeak(again)
+end)
+
+case("the board is drawn only while open and other keys wait for it", function()
+    local world = newWorld()
+    start(world)
+    press(world, "FAE_BOARD_ADD")
+    expectEqual(world.dialog, nil, "add while closed")
+    expectEqual(frame(world), "", "closed")
+    press(world, "FAE_BOARD_TOGGLE")
+    expectEqual(frame(world) ~= "", true, "open")
+    press(world, "FAE_BOARD_TOGGLE")
+    expectEqual(frame(world), "", "closed again")
+end)
+
+case("a refusal shows on the board's message line until the next success", function()
+    local world = newWorld()
+    start(world)
+    press(world, "FAE_BOARD_TOGGLE")
+    press(world, "FAE_BOARD_ACT")
+    expectEqual(string.find(frame(world), "<fae_reason_no_job>", 1, true) ~= nil, true, "shown")
+    press(world, "FAE_BOARD_DOWN")
+    expectEqual(string.find(frame(world), "<fae_reason_no_job>", 1, true), nil, "cleared")
+end)
+
+case("a refused quantity is asked again and a cancelled dialog ends the form", function()
+    local world = newWorld()
+    start(world)
+    press(world, "FAE_BOARD_TOGGLE")
+    press(world, "FAE_BOARD_ADD")
+    typeText(world, "Wheat")
+    typeText(world, "none")
+    expectEqual(world.dialog.prompt, "<fae_reason_quantity> - <fae_field_quantity>", "prompt")
+    typeText(world, "", false)
+    expectEqual(world.dialog, nil, "no further dialog")
+    expectEqual(string.find(frame(world), "Wheat", 1, true), nil, "no job")
+end)
+
+case("a refused load keeps the board closed and saving off", function()
+    local files = savedFiles()
+    local before = copy(files[PATH])
+    files[PATH]["faeJobBoard#formatVersion"] = 2
+    local world = newWorld(files)
+    start(world)
+    press(world, "FAE_BOARD_TOGGLE")
+    expectEqual(frame(world), "", "stays closed")
+    save(world)
+    expectEqual(files[PATH]["faeJobBoard#formatVersion"], 2, "file kept")
+    expectEqual(files[PATH]["faeJobBoard#jobCount"], before["faeJobBoard#jobCount"], "jobs kept")
+    expectEqual(printed(world, "format version 2"), 1, "reason")
+    expectEqual(printed(world, "job board ready"), 0, "no ready line")
+    noLeak(world)
+end)
+
+case("an unopenable board file or a raising XML call keeps saving off", function()
+    local changes = {
+        function(world) world.unreadable = true end,
+        function() getXMLInt = function() error("broken") end end,
+    }
+    for _, change in ipairs(changes) do -- bound: two changes
+        local files = savedFiles()
+        local world = newWorld(files, change)
+        start(world)
+        save(world)
+        expectEqual(world.opened <= 1, true, "no document written")
+        expectEqual(printed(world, "was not read"), 1, "reason printed")
+        noLeak(world)
+    end
+end)
+
+case("a failed write prints the reason and releases the document", function()
+    local changes = {
+        function(world) world.failSave = true end,
+        function() setXMLString = function() error("broken") end end,
+        function() createXMLFile = function() return 0 end end,
+    }
+    for _, change in ipairs(changes) do -- bound: three changes
+        local world = newWorld(nil, change)
+        start(world)
+        addJob(world)
+        save(world)
+        save(world)
+        expectEqual(printed(world, "was not saved"), 2, "one line per failed write")
+        expectEqual(world.files[PATH], nil, "nothing stored")
+        noLeak(world)
+    end
+end)
+
+case("hooks are installed once when the file is loaded twice", function()
+    local world = newWorld()
+    local second = dofile(modPath)
+    expectEqual(second, world.mod, "same listener")
+    expectEqual(#world.listeners, 1, "listeners")
+    local registered = 0
+    g_inputBinding.registerActionEvent = function() registered = registered + 1 end
+    start(world)
+    expectEqual(registered, 7, "one registration per action")
+    save(world)
+    expectEqual(world.opened, 1, "one document per save")
+end)
+
+case("deleteMap drops the state", function()
+    local world = newWorld()
+    start(world)
+    addJob(world)
+    world.mod:deleteMap()
+    expectEqual(frame(world), "", "nothing drawn")
+    press(world, "FAE_BOARD_TOGGLE")
+    save(world)
+    expectEqual(world.files[PATH], nil, "nothing saved")
+end)
+
+case("a savegame without a directory never overwrites an unread board", function()
+    local files = savedFiles()
+    local world = newWorld(files, function() g_currentMission.missionInfo.savegameDirectory = nil end)
+    start(world)
+    save(world)
+    expectEqual(files[PATH]["faeJobBoard#jobCount"], 1, "board kept")
+    expectEqual(printed(world, "was not read"), 1, "reason")
+    local fresh = newWorld(nil, function() g_currentMission = nil end)
+    start(fresh)
+    save(fresh)
+    save(fresh)
+    expectEqual(fresh.files[PATH] ~= nil, true, "a new savegame is written")
+    expectEqual(printed(fresh, "was not saved"), 0, "written twice")
+end)
+
+local NO_FOLDER = "FAE: this savegame has no folder yet, starting an empty board"
+local NO_NAME = "FAE: g_currentMission.missionInfo.savegameDirectory is missing in this game version, "
+
+case("a new savegame without a folder starts empty and reports no missing name", function()
+    local world = newWorld(nil, function() g_currentMission.missionInfo.savegameDirectory = nil end)
+    start(world)
+    expectEqual(printed(world, NO_FOLDER), 1, "folder line")
+    expectEqual(printed(world, "is missing in this game version"), 0, "no missing line")
+    expectEqual(printed(world, "FAE: job board ready, 0 jobs"), 1, "empty board")
+    addJob(world)
+    save(world)
+    expectEqual(world.files[PATH]["faeJobBoard#jobCount"], 1, "saving is on")
+    local files = savedFiles()
+    files[PATH]["faeJobBoard#jobCount"] = 7
+    local guardedWorld = newWorld(files, function() g_currentMission.missionInfo.savegameDirectory = nil end)
+    start(guardedWorld)
+    save(guardedWorld)
+    expectEqual(files[PATH]["faeJobBoard#jobCount"], 7, "unread board kept")
+end)
+
+case("an absent missionInfo is a missing name", function()
+    local changes = {
+        function() g_currentMission = nil end,
+        function() g_currentMission.missionInfo = nil end,
+    }
+    for _, change in ipairs(changes) do -- bound: two changes
+        local world = newWorld(nil, change)
+        start(world)
+        expectEqual(printed(world, NO_NAME), 1, "missing line")
+        expectEqual(printed(world, NO_FOLDER), 0, "no folder line")
+    end
+end)
+
+case("a savegame directory of another type is a missing name", function()
+    for _, value in ipairs({ 5, false }) do -- bound: two values
+        local world = newWorld(nil, function() g_currentMission.missionInfo.savegameDirectory = value end)
+        start(world)
+        expectEqual(printed(world, NO_NAME), 1, "missing line")
+        expectEqual(printed(world, NO_FOLDER), 0, "no folder line")
+    end
+end)
+
+--- What a world with one missing name must still do.
+local function exercise(world)
+    start(world)
+    if world.actions.FAE_BOARD_TOGGLE then
+        press(world, "FAE_BOARD_TOGGLE")
+        press(world, "FAE_BOARD_ADD")
+        world.mod:draw()
+    end
+    save(world)
+    save(world)
+    noLeak(world)
+end
+
+local MISSING = {
+    { "addModEventListener", function() addModEventListener = nil end },
+    { "Utils.appendedFunction", function() Utils.appendedFunction = nil end },
+    { "PlayerInputComponent.registerGlobalPlayerActionEvents",
+        function() PlayerInputComponent.registerGlobalPlayerActionEvents = nil end },
+    { "g_inputBinding.beginActionEventsModification",
+        function() g_inputBinding.beginActionEventsModification = nil end },
+    { "g_inputBinding.endActionEventsModification",
+        function() g_inputBinding.endActionEventsModification = nil end },
+    { "FSCareerMissionInfo.saveToXMLFile", function() FSCareerMissionInfo.saveToXMLFile = nil end },
+    { "g_currentMission.missionInfo.savegameDirectory",
+        function() g_currentMission.missionInfo = nil end },
+    { "TextInputDialog.show", function() TextInputDialog.show = nil end },
+    { "g_i18n.getText", function() g_i18n.getText = nil end },
+    { "fileExists", function() fileExists = nil end },
+    { "delete", function() delete = nil end },
+}
+
+case("each missing name prints one line and never raises", function()
+    for _, entry in ipairs(MISSING) do -- bound: names above
+        local name = entry[1]
+        local world = newWorld(nil, entry[2])
+        if name == "addModEventListener" then
+            expectEqual(#world.listeners, 0, "no listener")
+        elseif name == "Utils.appendedFunction" or name == "FSCareerMissionInfo.saveToXMLFile" then
+            start(world)
+        elseif name == "PlayerInputComponent.registerGlobalPlayerActionEvents" then
+            world.mod:loadMap("map")
+            save(world)
+        else
+            exercise(world)
+        end
+        expectEqual(printed(world, "FAE: " .. name .. " is missing in this game version, "), 1, name)
+        expectEqual(printed(world, " failed: "), 0, name .. " raised inside")
+    end
+end)
+
+case("a missing name switches off only its own function", function()
+    local world = newWorld(nil, function() TextInputDialog = nil end)
+    start(world)
+    press(world, "FAE_BOARD_TOGGLE")
+    press(world, "FAE_BOARD_ADD")
+    expectEqual(string.find(frame(world), "<fae_reason_no_dialog>", 1, true) ~= nil, true, "shown")
+    save(world)
+    expectEqual(world.files[PATH] ~= nil, true, "saving still works")
+    local noKeys = newWorld(nil, function() PlayerInputComponent = nil end)
+    noKeys.mod:loadMap("map")
+    save(noKeys)
+    expectEqual(noKeys.files[PATH] ~= nil, true, "saving without keys")
+    for _, name in ipairs({ "fileExists", "delete" }) do -- bound: two names
+        local files = savedFiles()
+        local off = newWorld(files, function() _G[name] = nil end)
+        start(off)
+        save(off)
+        expectEqual(off.opened, 0, "no document without " .. name)
+        press(off, "FAE_BOARD_TOGGLE")
+        expectEqual(frame(off) ~= "", true, "the board still opens without " .. name)
+    end
+end)
+
+case("a save without its own directory is skipped with a line", function()
+    local world = newWorld()
+    start(world)
+    FSCareerMissionInfo.saveToXMLFile({})
+    expectEqual(printed(world, "FAE: FSCareerMissionInfo.savegameDirectory is missing"), 1, "line")
+    expectEqual(world.opened, 0, "no document")
+end)
+
+case("an error inside the game's calls never reaches the game", function()
+    local world = newWorld()
+    start(world)
+    press(world, "FAE_BOARD_TOGGLE")
+    renderText = function() error("broken") end
+    world.mod:draw()
+    world.mod:draw()
+    expectEqual(printed(world, "drawing the job board failed"), 1, "once")
+end)
+
+Spec.run()

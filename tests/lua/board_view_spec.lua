@@ -1,0 +1,245 @@
+-- SPDX-FileCopyrightText: 2026 Lusoris
+-- SPDX-License-Identifier: EUPL-1.2
+
+--- Specification of lua/fae/BoardView.lua, run outside the game.
+-- usage: lua5.1 board_view_spec.lua <JobLifecycle.lua> <JobBoard.lua> <BoardView.lua>
+-- Output and exit status come from tests/lua/spec_harness.lua.
+
+local Jobs = dofile(arg[1])
+local Board = dofile(arg[2])
+local View = dofile(arg[3])
+local Spec = dofile((string.match(arg[0], "^(.*)[/\\]") or ".") .. "/spec_harness.lua")
+local case, expectEqual, expectRefused = Spec.case, Spec.expectEqual, Spec.expectRefused
+
+--- Translate a key into a marked copy of itself.
+local function tr(key)
+    return "<" .. key .. ">"
+end
+
+--- Return a view of a board holding `count` open jobs job-1 .. job-<count>.
+local function viewWith(count)
+    local board = Board.new()
+    for index = 1, count do -- bound: count given
+        assert(Board.add(board, {
+            id = "job-" .. index,
+            cargo = "WHEAT" .. index,
+            quantity = 100,
+            source = "silo",
+            destination = "mill",
+        }))
+    end
+    return assert(View.new(board))
+end
+
+--- Answer the four fields of the add form and return the last result and reason.
+local function fill(view, cargo, quantity)
+    assert(View.startAdd(view))
+    assert(View.answer(view, cargo))
+    assert(View.answer(view, quantity))
+    assert(View.answer(view, "silo"))
+    return View.answer(view, "mill")
+end
+
+--- Return the texts of the view's lines joined with newlines.
+local function textOf(view)
+    local texts = {}
+    for index, line in ipairs(assert(View.lines(view, tr))) do -- bound: lines given
+        texts[index] = line.text
+    end
+    return table.concat(texts, "\n")
+end
+
+case("a new view is closed, selects the first job and claims as player", function()
+    local view = viewWith(2)
+    expectEqual(view.open, false, "open")
+    expectEqual(view.selected, 1, "selected")
+    expectEqual(view.claimant, "player", "claimant")
+    expectEqual(View.toggle(view), true, "first toggle")
+    expectEqual(View.toggle(view), false, "second toggle")
+end)
+
+case("the selection stays inside the job count", function()
+    local view = viewWith(3)
+    expectEqual(View.move(view, -1), 1, "above the first")
+    expectEqual(View.move(view, 1), 2, "one down")
+    expectEqual(View.move(view, 10), 3, "below the last")
+    local empty = viewWith(0)
+    expectEqual(View.move(empty, 1), 1, "no jobs, down")
+    expectEqual(View.move(empty, -1), 1, "no jobs, up")
+    expectRefused("fae_reason_no_job", View.act(empty))
+    expectRefused("fae_reason_no_job", View.release(empty))
+    expectRefused("fae_reason_step", View.move(view, 0.5))
+end)
+
+case("act takes a job one step per call and refuses a finished one", function()
+    local view = viewWith(1)
+    local job = assert(Board.get(view.board, "job-1"))
+    for _, state in ipairs({ Jobs.CLAIMED, Jobs.ACTIVE, Jobs.FINISHED }) do -- bound: three states
+        assert(View.act(view))
+        expectEqual(job.state, state, "state after act")
+    end
+    expectEqual(job.claimant, "player", "claimant")
+    expectRefused("fae_reason_finished", View.act(view))
+end)
+
+case("act uses the current claim epoch of a job claimed before", function()
+    local view = viewWith(1)
+    assert(View.act(view))
+    assert(View.release(view))
+    assert(View.act(view))
+    assert(View.act(view))
+    expectEqual(Board.get(view.board, "job-1").state, Jobs.ACTIVE, "state")
+end)
+
+case("act shows the board's refusal for a job another claimant holds", function()
+    local view = viewWith(1)
+    assert(Board.claim(view.board, "job-1", "other"))
+    expectRefused("held by other", View.act(view))
+    expectRefused("held by other", View.release(view))
+    expectEqual(Board.get(view.board, "job-1").state, Jobs.CLAIMED, "state unchanged")
+end)
+
+case("release hands back a claimed or active job and refuses the rest", function()
+    local view = viewWith(1)
+    local job = Board.get(view.board, "job-1")
+    expectRefused("fae_reason_not_held", View.release(view))
+    for steps = 1, 2 do -- bound: claimed, active
+        for _ = 1, steps do -- bound: two steps
+            assert(View.act(view))
+        end
+        assert(View.release(view))
+        expectEqual(job.state, Jobs.OPEN, "released after " .. steps)
+    end
+    for _ = 1, 3 do -- bound: three steps to finished
+        assert(View.act(view))
+    end
+    expectRefused("fae_reason_not_held", View.release(view))
+end)
+
+case("clear removes finished jobs and corrects the selection", function()
+    local view = viewWith(3)
+    View.move(view, 2)
+    for _ = 1, 3 do -- bound: three steps to finished
+        assert(View.act(view))
+    end
+    expectEqual(View.clear(view), 1, "removed")
+    expectEqual(view.selected, 2, "selected")
+end)
+
+case("the add form asks four fields in order and adds the job", function()
+    local view = viewWith(0)
+    expectEqual(View.startAdd(view), "cargo", "first")
+    expectEqual(View.answer(view, " Wheat "), "next", "cargo")
+    expectEqual(View.field(view), "quantity", "second")
+    expectEqual(View.answer(view, "12,5"), "next", "quantity")
+    expectEqual(View.field(view), "source", "third")
+    expectEqual(View.answer(view, "North"), "next", "source")
+    expectEqual(View.field(view), "destination", "fourth")
+    expectEqual(View.answer(view, "South"), "added", "destination")
+    local job = assert(Board.get(view.board, "job-1"))
+    expectEqual(job.cargo, "Wheat", "cargo")
+    expectEqual(job.quantity, 12.5, "quantity")
+    expectEqual(job.source, "North", "source")
+    expectEqual(job.destination, "South", "destination")
+    expectRefused("fae_reason_not_adding", View.field(view))
+    expectEqual(fill(view, "Oat", "7.25"), "added", "decimal point")
+    expectEqual(Board.get(view.board, "job-2").quantity, 7.25, "point quantity")
+end)
+
+case("a bad quantity or a blank text is refused and the field asked again", function()
+    local view = viewWith(0)
+    assert(View.startAdd(view))
+    expectRefused("fae_reason_blank", View.answer(view, "   "))
+    expectRefused("fae_reason_blank", View.answer(view, nil))
+    expectEqual(View.field(view), "cargo", "cargo again")
+    assert(View.answer(view, "Wheat"))
+    local huge = string.rep("9", 400)
+    local bad = { "0", "-5", "abc", "1,2,3", "inf", "nan", "1e3", "0x10", huge, ".", "0,0" }
+    for _, text in ipairs(bad) do -- bound: texts above
+        expectRefused("fae_reason_quantity", View.answer(view, text))
+        expectEqual(View.field(view), "quantity", "quantity again after " .. text)
+    end
+end)
+
+case("cancel drops the form", function()
+    local view = viewWith(0)
+    expectRefused("fae_reason_not_adding", View.cancelAdd(view))
+    assert(View.startAdd(view))
+    assert(View.cancelAdd(view))
+    expectRefused("fae_reason_not_adding", View.answer(view, "x"))
+end)
+
+case("a new job id is one above the highest of jobs and retired ids", function()
+    local board = assert(Board.fromRecords({}, { "job-9", "custom" }))
+    local view = assert(View.new(board))
+    assert(fill(view, "a", "1"))
+    assert(Board.get(board, "job-10"), "above the retired id")
+    for _ = 1, 3 do -- bound: three steps to finished
+        assert(View.act(view))
+    end
+    assert(View.clear(view))
+    assert(fill(view, "b", "1"))
+    assert(Board.get(board, "job-11"), "the removed id is not reused")
+end)
+
+case("a refusal of the board ends the form", function()
+    local view = viewWith(Board.MAX_JOBS)
+    expectRefused("full", fill(view, "a", "1"))
+    expectRefused("fae_reason_not_adding", View.field(view))
+end)
+
+case("lines show a title, at most twelve jobs around the selection and a hint", function()
+    local view = viewWith(30)
+    local lines = assert(View.lines(view, tr))
+    expectEqual(#lines, 14, "title, twelve jobs, hint")
+    expectEqual(lines[1].text, "<fae_title> - 30 <fae_jobs>", "title")
+    expectEqual(lines[14].text, "<fae_hint>", "hint")
+    expectEqual(lines[2].selected, true, "first selected")
+    View.move(view, 19)
+    lines = assert(View.lines(view, tr))
+    expectEqual(#lines, 14, "middle window")
+    expectEqual(lines[8].selected, true, "selected in the middle")
+    expectEqual(string.find(lines[8].text, "WHEAT20 |", 1, true) ~= nil, true, "job 20")
+    View.move(view, 30)
+    lines = assert(View.lines(view, tr))
+    expectEqual(string.find(lines[13].text, "WHEAT30 |", 1, true) ~= nil, true, "last job shown")
+    expectEqual(lines[13].selected, true, "last selected")
+    expectEqual(#assert(View.lines(viewWith(0), tr)), 2, "no jobs")
+end)
+
+case("a job line shows cargo, quantity, places, state and claimant", function()
+    local view = viewWith(1)
+    local line = assert(View.lines(view, tr))[2].text
+    expectEqual(line, "> WHEAT1 | 100 | silo -> mill | <fae_state_open> | -", "open line")
+    assert(View.act(view))
+    line = assert(View.lines(view, tr))[2].text
+    expectEqual(line, "> WHEAT1 | 100 | silo -> mill | <fae_state_claimed> | <fae_claimant_player>", "claimed line")
+end)
+
+case("the message line translates a key and keeps a refusal text", function()
+    local view = viewWith(1)
+    assert(View.say(view, "fae_reason_finished"))
+    expectEqual(string.find(textOf(view), "\n<fae_reason_finished>\n", 1, true) ~= nil, true, "key")
+    assert(View.say(view, "job job-1 is held by other"))
+    expectEqual(string.find(textOf(view), "\njob job-1 is held by other\n", 1, true) ~= nil, true, "text")
+    assert(View.say(view, nil))
+    expectEqual(#assert(View.lines(view, tr)), 3, "cleared")
+end)
+
+case("every function refuses a wrong value without raising", function()
+    expectRefused("board", View.new(nil))
+    for name, call in pairs(View) do -- bound: module functions
+        if type(call) == "function" and name ~= "new" then
+            local ok, result, reason = pcall(call, {}, "x")
+            expectEqual(ok, true, name .. " raised")
+            expectEqual(result, nil, name .. " result")
+            expectEqual(type(reason), "string", name .. " reason")
+        end
+    end
+    local view = viewWith(1)
+    expectRefused("fae_reason_translate", View.lines(view, nil))
+    local lines = assert(View.lines(view, function() error("no") end))
+    expectEqual(lines[#lines].text, "fae_hint", "failed translate leaves the key")
+end)
+
+Spec.run()
