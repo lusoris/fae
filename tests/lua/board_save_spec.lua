@@ -1,0 +1,282 @@
+-- SPDX-FileCopyrightText: 2026 Lusoris
+-- SPDX-License-Identifier: EUPL-1.2
+
+--- Specification of lua/fae/BoardSave.lua, run outside the game.
+-- usage: lua5.1 board_save_spec.lua <JobLifecycle.lua> <JobBoard.lua> <BoardSave.lua>
+-- Output and exit status come from tests/lua/spec_harness.lua.
+
+local Jobs = dofile(arg[1])
+local Board = dofile(arg[2])
+local Save = dofile(arg[3])
+local Spec = dofile((string.match(arg[0], "^(.*)[/\\]") or ".") .. "/spec_harness.lua")
+local case, expectEqual, expectRefused = Spec.case, Spec.expectEqual, Spec.expectRefused
+
+local VERSION = "faeJobBoard#formatVersion"
+local JOB_COUNT = "faeJobBoard#jobCount"
+local RETIRED_COUNT = "faeJobBoard#retiredCount"
+
+--- Return an in-memory adapter that keeps strings and integers apart and logs every write and read path.
+local function memory()
+    local xml = { strings = {}, ints = {}, writes = {}, reads = {} }
+    xml.setString = function(path, value)
+        assert(type(value) == "string", "setString needs a string at " .. path)
+        xml.strings[path] = value
+        xml.writes[#xml.writes + 1] = path
+    end
+    xml.setInt = function(path, value)
+        assert(type(value) == "number" and value % 1 == 0, "setInt needs an integer at " .. path)
+        xml.ints[path] = value
+        xml.writes[#xml.writes + 1] = path
+    end
+    xml.getString = function(path)
+        xml.reads[#xml.reads + 1] = path
+        return xml.strings[path]
+    end
+    xml.getInt = function(path)
+        xml.reads[#xml.reads + 1] = path
+        return xml.ints[path]
+    end
+    return xml
+end
+
+local function spec(id)
+    return { id = id, source = "silo-north", destination = "mill-east", cargo = "WHEAT", quantity = 18000 }
+end
+
+--- Return a board holding one open job per id, added in the order given.
+local function boardWith(ids)
+    local board = Board.new()
+    for _, id in ipairs(ids) do -- bound: ids given
+        assert(Board.add(board, spec(id)))
+    end
+    return board
+end
+
+--- Write `board` into a fresh adapter and return the adapter.
+local function saved(board)
+    local xml = memory()
+    expectEqual(assert(Save.write(board, xml)), true, "write result")
+    return xml
+end
+
+--- Require two record or id arrays to hold the same entries with the same fields.
+local function expectSame(actual, expected, what)
+    expectEqual(#actual, #expected, what .. " length")
+    for index, entry in ipairs(expected) do -- bound: entries of the array
+        if type(entry) == "table" then
+            for name, value in pairs(entry) do -- bound: record fields
+                expectEqual(actual[index][name], value, what .. " " .. index .. " " .. name)
+            end
+            for name in pairs(actual[index]) do -- bound: record fields
+                assert(entry[name] ~= nil, what .. " " .. index .. " has an extra field " .. name)
+            end
+        else
+            expectEqual(actual[index], entry, what .. " " .. index)
+        end
+    end
+end
+
+--- Save the board, read it back and require the same records and retired ids. Returns the read board.
+local function expectRoundTrip(board)
+    local records, retired = Board.toRecords(board)
+    local restored = assert(Save.read(saved(board)))
+    local again, retiredAgain = Board.toRecords(restored)
+    expectSame(again, records, "record")
+    expectSame(retiredAgain, retired, "retired id")
+    return restored
+end
+
+--- Return a board with a job in every state, two released jobs, custody of 0.1 and 1/3, and one retired id.
+local function mixedBoard()
+    local board = boardWith({ "gone", "open", "cancelled", "handed-back", "claimed", "active", "finished" })
+    local epochs = {}
+    for _, id in ipairs({ "gone", "cancelled", "handed-back", "claimed", "active", "finished" }) do -- bound: six
+        epochs[id] = assert(Board.claim(board, id, "player-1"))
+    end
+    assert(Board.cancel(board, "cancelled", "player-1", epochs.cancelled))
+    assert(Board.handBack(board, "handed-back", "player-1", epochs["handed-back"]))
+    for _, id in ipairs({ "gone", "active", "finished" }) do -- bound: three ids
+        assert(Board.start(board, id, "player-1", epochs[id]))
+    end
+    assert(Board.recordCustody(board, "active", "player-1", epochs.active,
+        { loaded = 0.1, delivered = 1 / 3, carrier = "trailer-7" }))
+    assert(Board.finish(board, "gone", "player-1", epochs.gone))
+    expectEqual(assert(Board.removeFinished(board)), 1, "removed")
+    assert(Board.finish(board, "finished", "player-1", epochs.finished))
+    return board
+end
+
+--- Require `read` to refuse the save of a one-job board after `change` damaged it.
+local function expectDamaged(fragment, change)
+    local xml = saved(boardWith({ "job-1" }))
+    change(xml)
+    expectRefused(fragment, Save.read(xml))
+end
+
+case("the constants name the root and version 1", function()
+    expectEqual(Save.ROOT, "faeJobBoard", "root")
+    expectEqual(Save.FORMAT_VERSION, 1, "version")
+    expectEqual(FaeBoardSave, Save, "global")
+end)
+
+case("an empty board writes and reads back as an empty board", function()
+    local xml = saved(Board.new())
+    expectEqual(xml.ints[VERSION], 1, "version")
+    expectEqual(xml.ints[JOB_COUNT], 0, "jobs")
+    expectEqual(xml.ints[RETIRED_COUNT], 0, "retired ids")
+    local board = assert(Save.read(xml))
+    expectEqual(#assert(Board.list(board)), 0, "restored jobs")
+    assert(Board.add(board, spec("job-1")))
+end)
+
+case("the layout indexes jobs and retired ids from 0 and leaves nil fields out", function()
+    local xml = saved(mixedBoard())
+    expectEqual(xml.strings["faeJobBoard.jobs.job(0)#id"], "open", "first job")
+    expectEqual(xml.strings["faeJobBoard.jobs.job(5)#id"], "finished", "last job")
+    expectEqual(xml.strings["faeJobBoard.jobs.job(6)#id"], nil, "past the last job")
+    expectEqual(xml.strings["faeJobBoard.jobs.job(0)#claimant"], nil, "nil field")
+    expectEqual(xml.strings["faeJobBoard.retired.id(0)#value"], "gone", "retired id")
+end)
+
+case("a job in every state and the retired ids survive the round trip", function()
+    local board = expectRoundTrip(mixedBoard())
+    expectRefused("removed from this board", Board.add(board, spec("gone")))
+    local states = { open = "open", cancelled = "open", claimed = "claimed", active = "active", finished = "finished" }
+    for id, state in pairs(states) do -- bound: five ids
+        expectEqual(assert(Board.get(board, id)).state, state, id)
+    end
+end)
+
+case("custody amounts and numbers keep every digit", function()
+    local board = mixedBoard()
+    assert(Board.add(board, { id = "third", source = "a", destination = "b", cargo = "c", quantity = 2 / 3 }))
+    local restored = expectRoundTrip(board)
+    local custody = assert(Board.custody(restored, "active"))
+    expectEqual(custody.loaded, 0.1, "loaded")
+    expectEqual(custody.delivered, 1 / 3, "delivered")
+    expectEqual(assert(Board.get(restored, "third")).quantity, 2 / 3, "quantity")
+    local xml = saved(board)
+    expectEqual(xml.strings["faeJobBoard.jobs.job(4)#loaded"], "0.10000000000000001", "number text")
+end)
+
+case("text with quotes, markup characters and non-ASCII letters passes through unchanged", function()
+    local id = "a\"b'c&d<e>f \195\164\195\182\195\188\195\159"
+    local board = boardWith({ id })
+    assert(Board.claim(board, id, id))
+    local xml = saved(board)
+    expectEqual(xml.strings["faeJobBoard.jobs.job(0)#claimant"], id, "written text")
+    expectEqual(assert(Board.get(assert(Save.read(xml)), id)).claimant, id, "read text")
+end)
+
+case("a board of MAX_JOBS jobs survives the round trip", function()
+    local board = Board.new()
+    for index = 1, Board.MAX_JOBS do -- bound: MAX_JOBS
+        assert(Board.add(board, spec("job-" .. index)))
+    end
+    expectEqual(#assert(Board.list(expectRoundTrip(board))), 256, "jobs")
+end)
+
+case("MAX_RETIRED retired ids survive the round trip", function()
+    local ids = {}
+    for index = 1, Board.MAX_RETIRED do -- bound: MAX_RETIRED
+        ids[index] = "old-" .. index
+    end
+    expectRoundTrip(assert(Board.fromRecords({}, ids)))
+end)
+
+case("write puts the format version last", function()
+    local xml = saved(mixedBoard())
+    expectEqual(xml.writes[#xml.writes], VERSION, "last write")
+    for index = 1, #xml.writes - 1 do -- bound: writes made
+        assert(xml.writes[index] ~= VERSION, "the version was written early")
+    end
+end)
+
+case("write writes nothing when toRecords refuses", function()
+    local board = boardWith({ "job-1" })
+    assert(Board.get(board, "job-1")).quantity = -1
+    local xml = memory()
+    expectRefused("job 1 on the board cannot be saved", Save.write(board, xml))
+    expectEqual(#xml.writes, 0, "writes")
+    expectRefused("board must be a table", Save.write(nil, xml))
+    expectEqual(#xml.writes, 0, "writes")
+end)
+
+case("write refuses a record field the format does not store", function()
+    local original = Board.toRecords
+    Board.toRecords = function(board)
+        local records, retired = original(board)
+        records[1].priority = 1
+        return records, retired
+    end
+    local xml = memory()
+    local result, reason = Save.write(boardWith({ "job-1" }), xml)
+    Board.toRecords = original
+    expectRefused("does not store: priority", result, reason)
+    expectEqual(#xml.writes, 0, "writes")
+end)
+
+case("read refuses a save without a format version", function()
+    expectRefused("has no format version", Save.read(memory()))
+    expectDamaged("has no format version", function(xml) xml.ints[VERSION] = nil end)
+end)
+
+case("read checks the version first and names the found and the supported version", function()
+    for _, version in ipairs({ 0, 2 }) do -- bound: two versions
+        local xml = saved(boardWith({ "job-1" }))
+        xml.ints[VERSION] = version
+        expectRefused("format version " .. version .. ", the supported version is 1", Save.read(xml))
+        expectEqual(table.concat(xml.reads, ","), VERSION, "paths read")
+    end
+end)
+
+case("read refuses a bad job count", function()
+    expectDamaged("no count " .. JOB_COUNT, function(xml) xml.ints[JOB_COUNT] = nil end)
+    expectDamaged(JOB_COUNT .. " is negative", function(xml) xml.ints[JOB_COUNT] = -1 end)
+    expectDamaged(JOB_COUNT .. " is not a whole number", function(xml) xml.ints[JOB_COUNT] = 0.5 end)
+    expectDamaged(JOB_COUNT .. " is 257, above the limit 256", function(xml) xml.ints[JOB_COUNT] = 257 end)
+end)
+
+case("read refuses a bad retired count", function()
+    expectDamaged("no count " .. RETIRED_COUNT, function(xml) xml.ints[RETIRED_COUNT] = nil end)
+    expectDamaged(RETIRED_COUNT .. " is negative", function(xml) xml.ints[RETIRED_COUNT] = -1 end)
+    expectDamaged(RETIRED_COUNT .. " is not a whole number", function(xml) xml.ints[RETIRED_COUNT] = 1.5 end)
+    expectDamaged(RETIRED_COUNT .. " is 4097, above the limit 4096", function(xml) xml.ints[RETIRED_COUNT] = 4097 end)
+end)
+
+case("read refuses a number text that is no finite number and names job and field", function()
+    for _, text in ipairs({ "", "abc", "1,5", "inf", "-inf", "nan", "1e999" }) do -- bound: seven texts
+        expectDamaged("job 1 field quantity is no finite number", function(xml)
+            xml.strings["faeJobBoard.jobs.job(0)#quantity"] = text
+        end)
+    end
+    expectDamaged("job 1 field custodyEpoch is no finite number", function(xml)
+        xml.strings["faeJobBoard.jobs.job(0)#custodyEpoch"] = "x"
+    end)
+end)
+
+case("read refuses a missing retired id", function()
+    expectDamaged("retired id 1 is missing", function(xml) xml.ints[RETIRED_COUNT] = 1 end)
+end)
+
+case("read passes on what JobBoard.fromRecords refuses", function()
+    expectDamaged("record 1: job field id", function(xml) xml.strings["faeJobBoard.jobs.job(0)#id"] = nil end)
+    expectDamaged("record 2: job field id", function(xml) xml.ints[JOB_COUNT] = 2 end)
+    expectDamaged("record 1: job state lost is unknown", function(xml)
+        xml.strings["faeJobBoard.jobs.job(0)#state"] = "lost"
+    end)
+    expectDamaged("record 1: job job-1 was removed", function(xml)
+        xml.ints[RETIRED_COUNT] = 1
+        xml.strings["faeJobBoard.retired.id(0)#value"] = "job-1"
+    end)
+    expectDamaged("retired id old repeats", function(xml)
+        xml.ints[RETIRED_COUNT] = 2
+        xml.strings["faeJobBoard.retired.id(0)#value"] = "old"
+        xml.strings["faeJobBoard.retired.id(1)#value"] = "old"
+    end)
+    local xml = saved(boardWith({ "job-1", "job-2" }))
+    xml.strings["faeJobBoard.jobs.job(1)#id"] = "job-1"
+    expectRefused("record 2 repeats job id job-1", Save.read(xml))
+end)
+
+Spec.run()

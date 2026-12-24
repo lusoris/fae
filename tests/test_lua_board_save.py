@@ -1,0 +1,65 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+"""Run the board save spec and its planted defects on the installed Lua 5.1 runtimes."""
+
+from __future__ import annotations
+
+import unittest
+
+import lua_spec
+
+LIFECYCLE = lua_spec.ROOT / "lua" / "fae" / "JobLifecycle.lua"
+BOARD = lua_spec.ROOT / "lua" / "fae" / "JobBoard.lua"
+SAVE = lua_spec.ROOT / "lua" / "fae" / "BoardSave.lua"
+
+# Each mutant plants one defect in BoardSave.lua the spec must catch: (name, original text, replacement).
+SAVE_MUTANTS = (
+    ("version check dropped", "if version ~= BoardSave.FORMAT_VERSION then", "if false then"),
+    ("version written first",
+     "    xml.setInt(JOB_COUNT_PATH, #records)\n",
+     "    xml.setInt(VERSION_PATH, BoardSave.FORMAT_VERSION)\n    xml.setInt(JOB_COUNT_PATH, #records)\n"),
+    ("job cap off by one", "readCount(xml, JOB_COUNT_PATH, JobBoard.MAX_JOBS)",
+     "readCount(xml, JOB_COUNT_PATH, JobBoard.MAX_JOBS + 1)"),
+    ("retired ids not written", "        xml.setString(retiredPath(index), id)\n", ""),
+    ("precision weakened", 'string.format("%.17g", value)', 'string.format("%.6g", value)'),
+    ("missing version accepted", 'return "the save has no format version"', "return nil"),
+    ("negative count accepted", "if count < 0 then", "if false then"),
+    ("refused toRecords ignored", "    if records == nil then\n        return nil, retired\n",
+     "    if records == nil then\n        records, retired = {}, {}\n    end\n    if false then\n"),
+    ("fractional count accepted", "if count ~= count or count % 1 ~= 0 then", "if false then"),
+    ("infinite number accepted",
+     "if number == nil or number ~= number or number == math.huge or number == -math.huge then",
+     "if number == nil then"),
+    ("missing retired id accepted", "if id == nil then", "if false then"),
+    ("unknown field dropped", "if not KNOWN[name] then", "if false then"),
+)
+
+# The spec case each mutant must fail, by mutant name.
+SAVE_CASES = {
+    "version check dropped": "read checks the version first and names the found and the supported version",
+    "version written first": "write puts the format version last",
+    "job cap off by one": "read refuses a bad job count",
+    "retired ids not written": "a job in every state and the retired ids survive the round trip",
+    "precision weakened": "custody amounts and numbers keep every digit",
+    "missing version accepted": "read refuses a save without a format version",
+    "negative count accepted": "read refuses a bad job count",
+    "refused toRecords ignored": "write writes nothing when toRecords refuses",
+    "fractional count accepted": "read refuses a bad job count",
+    "infinite number accepted": "read refuses a number text that is no finite number and names job and field",
+    "missing retired id accepted": "read refuses a missing retired id",
+    "unknown field dropped": "write refuses a record field the format does not store",
+}
+
+
+class BoardSaveSpecTest(lua_spec.LuaSpecCase):
+    """The save spec passes on the module and fails on every planted defect."""
+
+    SPEC = lua_spec.ROOT / "tests" / "lua" / "board_save_spec.lua"
+    MODULES = (LIFECYCLE, BOARD, SAVE)
+    MUTATED = SAVE
+    MUTANTS = SAVE_MUTANTS
+    MUTANT_CASES = SAVE_CASES
+
+
+if __name__ == "__main__":
+    unittest.main()
