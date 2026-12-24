@@ -4,13 +4,15 @@
 # Checks the scope-owner map and the ADR index of a pull request head
 # (tests/test_branch_policy.py). The job starts on pull_request_target only, so
 # the workflow file comes from the default branch, and so does the test code,
-# which the checkout without a ref provides. The pull request head is checked
-# out into scan-target/ and read as data: no step runs or imports a file of it.
-# The data checkout sets no repository, so it stays on the base repository and
-# refs/remotes/origin/main there is the base repository's main; a checkout of
-# the fork would supply the fork's own main. ref is the head commit id and
-# fetch-depth 0 asks for the full history. The check fails, instead of skipping,
-# when refs/remotes/origin/main is missing.
+# which the checkout without a ref provides. That is because on this event
+# GITHUB_SHA is the last commit of the default branch, whatever the base branch
+# of the pull request is. The pull request head is checked out into scan-target/
+# and read as data: no step runs or imports a file of it. The data checkout sets
+# no repository, so it stays on the base repository and refs/remotes/origin/main
+# there is the base repository's main; a checkout of the fork would supply the
+# fork's own main. ref is the head commit id and fetch-depth 0 asks for the full
+# history. The check fails, instead of skipping, when refs/remotes/origin/main
+# is missing.
 # A draft pull request fails at the first step.
 # The check is advisory: .github/rulesets/main.json and .standards.yaml do not
 # require it (tests/test_required_triggers.py).
@@ -36,6 +38,10 @@ concurrency:
 jobs:
   branch-policy:
     name: Branch policy
+    # Linux only: the check reads Git history and repository text (the
+    # scope-owner map and the ADR index) and runs nothing of the head. For
+    # ordinary files a macOS or Windows run gives the same result, so a matrix
+    # would only repeat it.
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
