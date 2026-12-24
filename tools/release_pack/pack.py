@@ -39,10 +39,8 @@ staging directory, creates no new ``--out`` directory, and leaves any pre-existi
 
 ``release_pack.mod_zip`` builds the zip from the same captured tar, so from the committed
 tree at ``HEAD``; the committed ``LICENSES/EUPL-1.2.txt`` goes in as ``LICENSE.txt``. It refuses
-the run when that text or ``mod/modDesc.xml`` is missing or the latter's content
-fails the checks listed in that module; when ``GITHUB_REF_NAME`` is present, the first three
-parts of the modDesc version must equal ``VERSION`` cut before its first ``-`` or ``+``, so
-pre-release and build suffixes are accepted and any other difference is refused.
+the run when that text or ``mod/modDesc.xml`` is missing. The content of modDesc.xml, its
+version against ``VERSION`` included, is checked on the packed zip by ``release_pack/mod_desc.py``, not here.
 
 Equal tarball, mod zip and ``SHA256SUMS`` bytes hold only for the same commit packed with the
 same zlib build; ``SHA256SUMS`` checksums are computed from the bytes of each build,
@@ -352,7 +350,7 @@ def _publish_staged_dir(staging_dir: Path, out_dir: Path) -> None:
 
 def write_outputs(
     out_dir: Path, tarball_name: str, tar_tmp: BinaryIO, tar_size: int, manifest_bytes: bytes,
-    *, prefix: str, tag_version: str | None,
+    *, prefix: str,
 ) -> None:
     """Stage tarball, handoff-MANIFEST.json, mod zip and SHA256SUMS next to out_dir, then rename into place."""
     asset_names = sorted((tarball_name, DIST_MANIFEST_NAME, mod_zip.ZIP_NAME))
@@ -364,7 +362,7 @@ def write_outputs(
         raise PackError(f"cannot create staging directory in {out_dir.parent}: {exc}") from exc
     published = False
     try:
-        mod_zip.write_mod_zip(tar_tmp, prefix, tag_version, staging_dir / mod_zip.ZIP_NAME)
+        mod_zip.write_mod_zip(tar_tmp, prefix, staging_dir / mod_zip.ZIP_NAME)
         write_deterministic_gzip(tar_tmp, tar_size, staging_dir / tarball_name)
         (staging_dir / DIST_MANIFEST_NAME).write_bytes(manifest_bytes)
         lines: list[str] = []
@@ -404,13 +402,12 @@ def pack_release(
     manifest_bytes = read_manifest_bytes(repo_root)
     tarball_name = f"fae-{version}.tar.gz"
     prefix = f"fae-{version}/"
-    tag_version = version if "GITHUB_REF_NAME" in env else None
     try:
         with tempfile.TemporaryFile() as tar_tmp:
             tar_size = capture_git_tar(repo_root, git_env, prefix, tar_tmp)
             write_outputs(
                 out_dir, tarball_name, tar_tmp, tar_size, manifest_bytes,
-                prefix=prefix, tag_version=tag_version,
+                prefix=prefix,
             )
     except OSError as exc:
         raise PackError(f"cannot open temporary archive file: {exc}") from exc

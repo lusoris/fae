@@ -11,23 +11,19 @@ no directory entries and no extra fields; equal bytes hold for one commit packed
 same zlib build.
 
 Raises ``PackError`` for: no ``mod/modDesc.xml`` or no licence text; a symlink, submodule or other
-non-regular entry at or under ``mod/``, ``lua/fae/`` or the licence path; two sources for one zip path; more than 512
-entries or 64 MiB uncompressed; a ``modDesc.xml`` that exceeds 1 MiB, is not well-formed
-UTF-8 XML, or contains a DOCTYPE or ENTITY declaration; a ``version`` that is not four
-numeric parts, or whose first three parts differ from the tag version (cut before its first
-``-`` or ``+``, so pre-release and build suffixes are ignored) when one is given; a
-``sourceFile`` or ``iconFilename`` name the zip does not hold; a ``.lua`` file anywhere under
-``lua/fae/`` that no ``sourceFile`` names.
+non-regular entry at or under ``mod/``, ``lua/fae/`` or the licence path; a ``.lua`` file in a folder below
+``lua/fae/``, which the zip would drop; two sources for one zip path; more than 512 entries or 64 MiB uncompressed.
+
+The content of ``modDesc.xml`` is not read here: ``release_pack/mod_desc.py`` checks it on the packed zip, so
+that this module, and with it pack.py in the signing job, needs the standard library only.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
-import re
 import stat
 import tarfile
 from typing import BinaryIO
-from xml.etree import ElementTree
 import zipfile
 
 ZIP_NAME = "FS25_FAE.zip"
@@ -38,12 +34,9 @@ LICENSE_SOURCE = "LICENSES/EUPL-1.2.txt"
 LICENSE_NAME = "LICENSE.txt"
 MAX_ENTRIES = 512
 MAX_TOTAL_BYTES = 64 * 1024 * 1024
-MAX_XML_BYTES = 1024 * 1024
 ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 ZIP_MODE = stat.S_IFREG | 0o644
 ZIP_CREATE_SYSTEM_UNIX = 3
-VERSION_PARTS_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+")
-TAG_SUFFIX_RE = re.compile(r"[-+]")
 
 
 class PackError(Exception):
@@ -95,12 +88,16 @@ def _source_members(archive: tarfile.TarFile, prefix: str) -> dict[str, tarfile.
 
 
 def _select_entries(members: dict[str, tarfile.TarInfo]) -> dict[str, tarfile.TarInfo]:
-    """Map zip paths to members, refusing duplicate paths and the entry and byte limits."""
+    """Map zip paths to members, refusing nested scripts, duplicate paths and both limits."""
     entries: dict[str, tarfile.TarInfo] = {}
     total = 0
     for rel, member in members.items():  # bound: the members of one capped tar
         path = _zip_path(rel)
-        if path is None or not _is_zipped(rel):
+        if path is None:
+            continue
+        if not _is_zipped(rel):
+            if rel.endswith(".lua"):
+                raise PackError(f"the mod zip holds {LUA_DIR}/*.lua only and would drop the nested script {rel!r}")
             continue
         if path in entries:
             raise PackError(f"two sources for one mod zip path: {path!r}")
@@ -124,51 +121,6 @@ def _read_member(archive: tarfile.TarFile, member: tarfile.TarInfo) -> bytes:
         return handle.read()
 
 
-def _parse_desc(data: bytes) -> ElementTree.Element:
-    """Parse modDesc.xml as UTF-8 XML after refusing oversize, DOCTYPE and ENTITY documents."""
-    if len(data) > MAX_XML_BYTES:
-        raise PackError(f"{DESC_NAME} exceeds {MAX_XML_BYTES} bytes")
-    try:
-        # Decode first: the declaration scan must see the same characters the parser sees.
-        text = data.decode("utf-8-sig")
-    except UnicodeDecodeError as exc:
-        raise PackError(f"{DESC_NAME} is not UTF-8: {exc}") from exc
-    if "<!DOCTYPE" in text or "<!ENTITY" in text:
-        raise PackError(f"{DESC_NAME} contains a DOCTYPE or ENTITY declaration")
-    try:
-        return ElementTree.fromstring(text)
-    except ElementTree.ParseError as exc:
-        raise PackError(f"{DESC_NAME} is not well-formed: {exc}") from exc
-
-
-def _check_version(root: ElementTree.Element, tag_version: str | None) -> None:
-    """Require one four-part numeric version matching tag_version when given.
-
-    The first three parts must equal tag_version cut before its first '-' or '+'.
-    """
-    elements = root.findall("version")
-    text = (elements[0].text or "") if len(elements) == 1 else ""
-    if VERSION_PARTS_RE.fullmatch(text) is None:
-        raise PackError(f"{DESC_NAME} needs one version of four numeric parts, got {text!r}")
-    if tag_version is not None and text.rpartition(".")[0] != TAG_SUFFIX_RE.split(tag_version, maxsplit=1)[0]:
-        raise PackError(f"{DESC_NAME} version {text} does not match tag version {tag_version!r}")
-
-
-def _check_references(
-    root: ElementTree.Element, entries: dict[str, tarfile.TarInfo], members: dict[str, tarfile.TarInfo],
-) -> None:
-    """Require every named file to be a zip entry and every lua/fae .lua file to be a sourceFile."""
-    sources = [node.get("filename", "") for node in root.findall("extraSourceFiles/sourceFile")]
-    icons = [node.text or "" for node in root.findall("iconFilename")]
-    for name in [*sources, *icons]:  # bound: elements of a document of at most MAX_XML_BYTES
-        if name not in entries:
-            raise PackError(f"{DESC_NAME} names a file the mod zip does not hold: {name!r}")
-    named = set(sources)
-    for rel in sorted(members):  # bound: the members of one capped tar
-        if rel.startswith(f"{LUA_DIR}/") and rel.endswith(".lua") and rel not in named:
-            raise PackError(f"no sourceFile in {DESC_NAME} names {rel!r}")
-
-
 def _write_zip(files: dict[str, bytes], dest: Path) -> None:
     """Write files to dest as a zip with sorted names and fixed per-entry metadata."""
     with zipfile.ZipFile(dest, "w") as archive:
@@ -180,11 +132,10 @@ def _write_zip(files: dict[str, bytes], dest: Path) -> None:
             archive.writestr(info, files[name], compresslevel=9)
 
 
-def write_mod_zip(tar_tmp: BinaryIO, prefix: str, tag_version: str | None, dest: Path) -> None:
+def write_mod_zip(tar_tmp: BinaryIO, prefix: str, dest: Path) -> None:
     """Build the mod zip at dest from the git archive tar in tar_tmp and rewind tar_tmp.
 
-    prefix is the archive's --prefix value; tag_version is the release version on a tag
-    build, or None to skip the version comparison.
+    prefix is the archive's --prefix value.
     """
     try:
         tar_tmp.seek(0)
@@ -198,9 +149,6 @@ def write_mod_zip(tar_tmp: BinaryIO, prefix: str, tag_version: str | None, dest:
             # At most MAX_ENTRIES reads, MAX_TOTAL_BYTES in total.
             files = {name: _read_member(archive, member) for name, member in entries.items()}
         tar_tmp.seek(0)
-        root = _parse_desc(files[DESC_NAME])
-        _check_version(root, tag_version)
-        _check_references(root, entries, members)
         _write_zip(files, dest)
     except (OSError, tarfile.TarError, ValueError) as exc:
         raise PackError(f"cannot build {ZIP_NAME}: {exc}") from exc

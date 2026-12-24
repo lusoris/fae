@@ -4,7 +4,8 @@
 
 Each case commits a small mod/ and lua/fae tree into a throwaway Git repository (the
 isolated environment of test_release_pack.py) and runs pack.main on it. Refusal cases
-assert exit status 2, the refusal text and that no --out directory was created.
+assert exit status 2, the refusal text and that no --out directory was created. The checks on the content of
+modDesc.xml are in test_release_mod_desc.py, which reuses the RepoFixture of this module.
 """
 
 from __future__ import annotations
@@ -37,9 +38,8 @@ def mod_desc(
     return f"{head}<modDesc>{version}{icon}<extraSourceFiles>{sources}</extraSourceFiles></modDesc>\n"
 
 
-@unittest.skipIf(fixtures.GIT is None, "git is required on PATH to test tools/release_pack/mod_zip.py")
-class ModZipTests(unittest.TestCase):
-    """Verify the mod zip content, byte equality, limits and each refusal."""
+class RepoFixture(unittest.TestCase):
+    """A throwaway repository with a minimal mod and the helpers that pack it; holds no test."""
 
     def setUp(self) -> None:
         """Create and commit a throwaway repository holding a manifest and a minimal mod."""
@@ -93,6 +93,11 @@ class ModZipTests(unittest.TestCase):
         self.assertEqual(len(err.splitlines()), 1, err)
         self.assertIn(expected, err)
         self.assertFalse(out_dir.exists())
+
+
+@unittest.skipIf(fixtures.GIT is None, "git is required on PATH to test tools/release_pack/mod_zip.py")
+class ModZipTests(RepoFixture):
+    """Verify the mod zip content, byte equality, limits and each refusal."""
 
     def test_zip_holds_mod_at_root_and_lua_with_fixed_metadata(self) -> None:
         """Positive: sorted entries, modDesc.xml at the root, fixed time, mode, system, deflate, no extras."""
@@ -209,52 +214,15 @@ class ModZipTests(unittest.TestCase):
         with mock.patch.object(mod_zip, "MAX_TOTAL_BYTES", total - 1):
             self.assert_refused(f"content exceeds {total - 1} bytes")
 
-    def test_unheld_source_file_or_icon_name_refused(self) -> None:
-        """Negative: a sourceFile or iconFilename naming a file outside the zip is refused."""
-        cases = (
-            (mod_desc(sources=SOURCE_LINE + '<sourceFile filename="lua/fae/Gone.lua"/>'), "'lua/fae/Gone.lua'"),
-            (mod_desc(sources=SOURCE_LINE + "<sourceFile/>"), "''"),
-            (mod_desc(icon="<iconFilename>gone.dds</iconFilename>"), "'gone.dds'"),
-        )
-        for document, name in cases:  # bound: three documents
-            with self.subTest(name=name):
-                self.write("mod/modDesc.xml", document)
+    def test_nested_lua_script_refused(self) -> None:
+        """Negative: a .lua file in a folder below lua/fae is refused, also when a sourceFile names it."""
+        rel = "lua/fae/deep/Nested.lua"
+        self.write(rel, "return {}\n")
+        for sources in (SOURCE_LINE, SOURCE_LINE + f'<sourceFile filename="{rel}"/>'):  # bound: two documents
+            with self.subTest(sources=sources):
+                self.write("mod/modDesc.xml", mod_desc(sources=sources))
                 self.commit()
-                self.assert_refused(f"names a file the mod zip does not hold: {name}")
-
-    def test_lua_file_without_source_file_refused(self) -> None:
-        """Negative: a .lua file under lua/fae, direct or nested, that no sourceFile names is refused."""
-        for rel in ("lua/fae/Extra.lua", "lua/fae/deep/Nested.lua"):  # bound: two paths
-            with self.subTest(rel=rel):
-                self.write(rel, "return {}\n")
-                self.commit()
-                self.assert_refused(f"names {rel!r}")
-                (self.repo / rel).unlink()
-                self.commit()
-
-    def test_version_must_be_four_numeric_parts(self) -> None:
-        """Negative: missing, repeated, short, long, padded or non-numeric versions are refused."""
-        texts = ("1.2.3", "1.2.3.4.5", "1.2.3.a", "v1.2.3.4", " 1.2.3.4", "")
-        documents = [mod_desc(version=f"<version>{text}</version>") for text in texts]
-        documents.append(mod_desc(version=""))
-        documents.append(mod_desc(version="<version>1.2.3.0</version>" * 2))
-        for document in documents:  # bound: eight documents
-            with self.subTest(document=document):
-                self.write("mod/modDesc.xml", document)
-                self.commit()
-                self.assert_refused("needs one version of four numeric parts")
-
-    def test_tag_build_compares_the_first_three_parts(self) -> None:
-        """Positive and negative: suffixes after '-' or '+' are ignored; any other difference is refused."""
-        matching = ("v1.2.3", "1.2.3", "v1.2.3-rc.1", "v1.2.3+build.7", "v1.2.3-rc.1+build.7")
-        for ref_name in matching:  # bound: five tags
-            with self.subTest(ref_name=ref_name):
-                self.assertEqual(self.entries(ref_name), ENTRY_NAMES)
-        refused = ("v1.2.4", "v1.2.4-rc.1", "v1.2", "v1.2.3.0", "v1.2.3rc1", "vv1.2.3")
-        for ref_name in refused:  # bound: six tags
-            with self.subTest(ref_name=ref_name):
-                whole = ref_name.removeprefix("v")
-                self.assert_refused(f"does not match tag version {whole!r}", ref_name)
+                self.assert_refused(f"would drop the nested script {rel!r}")
 
     def test_write_failure_is_wrapped_and_leaves_nothing_behind(self) -> None:
         """Negative: an OSError while writing the zip exits 2 with one line and removes the staging folder."""
@@ -267,37 +235,6 @@ class ModZipTests(unittest.TestCase):
         with mock.patch.object(mod_zip, "_write_zip", side_effect=fail_midway):
             self.assert_refused("cannot build FS25_FAE.zip: injected zip write failure")
         self.assertEqual([entry.name for entry in self.base.iterdir()], ["repo"])
-
-    def test_without_ref_name_the_version_is_not_compared(self) -> None:
-        """Positive: an untagged build accepts any four-part version."""
-        self.write("mod/modDesc.xml", mod_desc(version="<version>9.8.7.6</version>"))
-        self.commit()
-        self.assertEqual(self.entries(), ENTRY_NAMES)
-
-    def test_doctype_entity_non_utf8_and_malformed_xml_refused(self) -> None:
-        """Negative: declarations (also inside a comment), UTF-16 and broken XML are refused."""
-        cases = (
-            (mod_desc(head="<!DOCTYPE modDesc>").encode("utf-8"), "DOCTYPE or ENTITY"),
-            (mod_desc(head="<!-- <!ENTITY a 'b'> -->").encode("utf-8"), "DOCTYPE or ENTITY"),
-            (mod_desc(head="<!DOCTYPE modDesc>").encode("utf-16"), "is not UTF-8"),
-            (b"<modDesc>", "is not well-formed"),
-        )
-        for data, expected in cases:  # bound: four documents
-            with self.subTest(expected=expected, data=data[:24]):
-                (self.repo / "mod" / "modDesc.xml").write_bytes(data)
-                self.commit()
-                self.assert_refused(expected)
-
-    def test_mod_desc_size_boundary(self) -> None:
-        """Boundary: modDesc.xml of exactly 1 MiB packs; one byte more is refused."""
-        self.assertEqual(mod_zip.MAX_XML_BYTES, 1024 * 1024)
-        padding = mod_zip.MAX_XML_BYTES - len(mod_desc()) - len("<!---->")
-        self.write("mod/modDesc.xml", mod_desc(head=f"<!--{'a' * padding}-->"))
-        self.commit()
-        self.assertEqual(self.entries(), ENTRY_NAMES)
-        self.write("mod/modDesc.xml", mod_desc(head=f"<!--{'a' * (padding + 1)}-->"))
-        self.commit()
-        self.assert_refused("modDesc.xml exceeds 1048576 bytes")
 
 
 if __name__ == "__main__":

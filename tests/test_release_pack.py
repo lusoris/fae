@@ -190,11 +190,25 @@ class ReleasePackTests(unittest.TestCase):
         )
 
     def assert_tag_mismatch(self, ref_name: str, version: str) -> None:
-        """Assert ref_name resolves to version and the CLI refuses it only for the modDesc mismatch."""
+        """Assert ref_name resolves to version, pack.py packs it and mod_desc.py refuses the zip for its modDesc."""
         self.assertEqual(pack.resolve_version(self.head, {"GITHUB_REF_NAME": ref_name}), version)
         out_dir = self.base / f"dist-mismatch-{version}"
-        result = self.run_pack_cli(out_dir, ref_name=ref_name)
-        self.assert_refused(result, out_dir)
+        packed = self.run_pack_cli(out_dir, ref_name=ref_name)
+        self.assertEqual(packed.returncode, 0, packed.stderr)
+        result = subprocess.run(
+            [sys.executable, "-I", str(PACK_SCRIPT.parent / "mod_desc.py"), str(out_dir / "FS25_FAE.zip")],
+            env={**FIXTURE_ENV, "GITHUB_REF_NAME": ref_name},
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=SUBPROCESS_TIMEOUT_S,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 2, f"stdout={result.stdout!r} stderr={result.stderr!r}")
+        self.assertEqual(result.stdout, "")
+        lines = result.stderr.splitlines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].startswith("release-pack: "), lines[0])
         self.assertIn(f"does not match tag version {version!r}", result.stderr)
 
     def assert_refused(self, result: subprocess.CompletedProcess[str], out_dir: Path) -> None:
