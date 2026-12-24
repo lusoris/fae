@@ -863,8 +863,7 @@ def collect_branch(
     return base, head, subjects, paths
 
 
-def live_scope_faults(
-    case: unittest.TestCase,
+def branch_scope_faults(
     cwd: pathlib.Path,
     base_ref: str = DEFAULT_BASE_REF,
     head_ref: str = "HEAD",
@@ -877,13 +876,10 @@ def live_scope_faults(
     `merge base` and absent at `head` (allowing a map absent at `merge base` to be added), checks
     `--no-renames` paths against both maps, requires a `head` owner row when `git diff -M` renames
     a `merge base` owned path, requires a `scopes` commit when a `merge base` row is dropped or
-    changes scopes at `head`, skips `case` when `base_ref` or `head_ref` is absent, and propagates
-    `CalledProcessError` on broken or dangling refs (including an unborn `HEAD`).
+    changes scopes at `head`, raises `MissingRefError` when `base_ref` or `head_ref` is absent, and
+    propagates `CalledProcessError` on broken or dangling refs (including an unborn `HEAD`).
     """
-    try:
-        base, head, subjects, paths = collect_branch(cwd, base_ref=base_ref, head_ref=head_ref)
-    except MissingRefError as error:
-        case.skipTest(str(error))
+    base, head, subjects, paths = collect_branch(cwd, base_ref=base_ref, head_ref=head_ref)
     renames = collect_renames(cwd, base, head)
     base_owners, base_faults, base_present = read_commit_owners(cwd, base, "merge base")
     head_owners, head_faults, head_present = read_commit_owners(cwd, head, "head")
@@ -895,6 +891,19 @@ def live_scope_faults(
         | set(owner_row_change_faults(base_owners, head_owners, subjects))
     )
     return [*base_faults, *head_faults, *violated]
+
+
+def live_scope_faults(
+    case: unittest.TestCase,
+    cwd: pathlib.Path,
+    base_ref: str = DEFAULT_BASE_REF,
+    head_ref: str = "HEAD",
+) -> list[str]:
+    """Return `branch_scope_faults`, skipping `case` when `base_ref` or `head_ref` is absent."""
+    try:
+        return branch_scope_faults(cwd, base_ref=base_ref, head_ref=head_ref)
+    except MissingRefError as error:
+        case.skipTest(str(error))
 
 
 def read_fixture(path: pathlib.Path) -> tuple[list[str], list[str]]:
