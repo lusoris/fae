@@ -14,7 +14,9 @@ sibling staging directory cleanup and retry after an injected hashing failure,
 dirty-tree refusals (including status.showUntrackedFiles=no with an untracked file),
 non-empty or non-directory --out refusals, 64/65-character and bare-'v' tag boundaries,
 enforced Git config isolation barriers, and MAX_ARGV bounds with syntactically valid
-arguments.
+arguments. The fixture carries a minimal mod/ and lua/fae tree with modDesc version 1.2.3.0
+for FS25_FAE.zip, so successful tag runs use 1.2.3 with an optional suffix; other tag names
+are refused by the version comparison, and their VERSION is checked through resolve_version.
 """
 
 from __future__ import annotations
@@ -56,6 +58,13 @@ GIT_COMMIT_IDENTITY = (
     "-c", "user.email=pack-fixture@example.invalid",
     "-c", "commit.gpgsign=false",
 )
+MOD_FIXTURE = {
+    "mod/modDesc.xml": (
+        b'<modDesc><version>1.2.3.0</version><extraSourceFiles>'
+        b'<sourceFile filename="lua/fae/Main.lua"/></extraSourceFiles></modDesc>\n'
+    ),
+    "lua/fae/Main.lua": b"return {}\n",
+}
 SAMPLE_MANIFEST = b'{\n  "files": [\n    {"path": "README.md", "bytes": 12}\n  ]\n}\n'
 
 
@@ -151,6 +160,9 @@ class ReleasePackTests(unittest.TestCase):
         (self.repo / "README.md").write_text("fae fixture\n", encoding="utf-8", newline="\n")
         (self.repo / "lua").mkdir()
         (self.repo / "lua" / "init.lua").write_text("return {}\n", encoding="utf-8", newline="\n")
+        for rel, data in MOD_FIXTURE.items():  # bound: two fixture files
+            (self.repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / rel).write_bytes(data)
         (self.repo / "handoff").mkdir()
         (self.repo / "handoff" / "MANIFEST.json").write_bytes(SAMPLE_MANIFEST)
         run_git(self.repo, "add", "--", ".")
@@ -175,6 +187,14 @@ class ReleasePackTests(unittest.TestCase):
             timeout=SUBPROCESS_TIMEOUT_S,
             check=False,
         )
+
+    def assert_tag_mismatch(self, ref_name: str, version: str) -> None:
+        """Assert ref_name resolves to version and the CLI refuses it only for the modDesc mismatch."""
+        self.assertEqual(pack.resolve_version(self.head, {"GITHUB_REF_NAME": ref_name}), version)
+        out_dir = self.base / f"dist-mismatch-{version}"
+        result = self.run_pack_cli(out_dir, ref_name=ref_name)
+        self.assert_refused(result, out_dir)
+        self.assertIn(f"does not match tag version {version!r}", result.stderr)
 
     def assert_refused(self, result: subprocess.CompletedProcess[str], out_dir: Path) -> None:
         """Assert exit status 2, empty stdout, one 'release-pack: ' stderr line, and no out_dir created."""
@@ -216,13 +236,14 @@ class ReleasePackTests(unittest.TestCase):
                 "README.md": b"fae fixture\n",
                 "lua/init.lua": b"return {}\n",
                 "handoff/MANIFEST.json": SAMPLE_MANIFEST,
+                **MOD_FIXTURE,
             },
         )
 
     def verify_packed_dir(self, out_dir: Path, expected_version: str) -> tuple[bytes, bytes]:
         """Verify SHA256SUMS, handoff-MANIFEST.json, gzip mtime=0, and archive member prefixes."""
         tarball_name = f"fae-{expected_version}.tar.gz"
-        expected_files = sorted(("SHA256SUMS", tarball_name, "handoff-MANIFEST.json"))
+        expected_files = sorted(("SHA256SUMS", tarball_name, "handoff-MANIFEST.json", "FS25_FAE.zip"))
         actual_files = sorted(entry.name for entry in out_dir.iterdir())
         self.assertEqual(actual_files, expected_files)
 
@@ -239,9 +260,9 @@ class ReleasePackTests(unittest.TestCase):
         checksums_text = checksums_raw.decode("utf-8")
         self.assertTrue(checksums_text.endswith("\n"))
         raw_lines = checksums_text.splitlines()
-        self.assertEqual(len(raw_lines), 2)
+        self.assertEqual(len(raw_lines), 3)
         listed_names: list[str] = []
-        # Check each of the two SHA256SUMS rows verified above.
+        # Check each of the three SHA256SUMS rows verified above.
         for line in raw_lines:
             match = CHECKSUM_LINE_RE.fullmatch(line)
             self.assertIsNotNone(match, f"malformed SHA256SUMS line: {line!r}")
@@ -250,7 +271,7 @@ class ReleasePackTests(unittest.TestCase):
             listed_names.append(filename)
             actual_digest = hashlib.sha256((out_dir / filename).read_bytes()).hexdigest()
             self.assertEqual(digest, actual_digest, filename)
-        self.assertEqual(listed_names, sorted((tarball_name, "handoff-MANIFEST.json")))
+        self.assertEqual(listed_names, sorted((tarball_name, "handoff-MANIFEST.json", "FS25_FAE.zip")))
         self.verify_archive_members(out_dir / tarball_name, expected_version)
         return tarball_bytes, checksums_raw
 
@@ -273,20 +294,17 @@ class ReleasePackTests(unittest.TestCase):
     def test_tag_ref_strips_one_leading_v_and_accepts_empty_existing_out_dir(self) -> None:
         """Positive: GITHUB_REF_NAME strips one leading 'v' and packs into an existing empty directory."""
         out_plain = self.base / "dist-plain"
-        plain = self.run_pack_cli(out_plain, ref_name="2.0.0")
+        plain = self.run_pack_cli(out_plain, ref_name="1.2.3")
         self.assertEqual(plain.returncode, 0, plain.stderr)
-        self.verify_packed_dir(out_plain, "2.0.0")
+        self.verify_packed_dir(out_plain, "1.2.3")
 
-        out_double_v = self.base / "dist-double-v"
-        double_v = self.run_pack_cli(out_double_v, ref_name="vv0.3.0")
-        self.assertEqual(double_v.returncode, 0, double_v.stderr)
-        self.verify_packed_dir(out_double_v, "v0.3.0")
+        self.assert_tag_mismatch("vv0.3.0", "v0.3.0")
 
         out_tagged = self.repo / "dist"
         out_tagged.mkdir()
-        tagged = self.run_pack_cli("dist", ref_name="v1.4.0-rc.1+build.7")
+        tagged = self.run_pack_cli("dist", ref_name="v1.2.3-rc.1+build.7")
         self.assertEqual(tagged.returncode, 0, tagged.stderr)
-        self.verify_packed_dir(out_tagged, "1.4.0-rc.1+build.7")
+        self.verify_packed_dir(out_tagged, "1.2.3-rc.1+build.7")
 
     def test_dirty_working_tree_refused_without_writing_dist(self) -> None:
         """Negative: unstaged, staged, and untracked changes each exit 2 and write no dist directory."""
@@ -345,19 +363,18 @@ class ReleasePackTests(unittest.TestCase):
         for index, bad_ref in enumerate(bad_refs):
             out_dir = self.repo / f"dist-bad-{index}"
             with self.subTest(ref_name=bad_ref):
-                self.assert_refused(self.run_pack_cli(out_dir, ref_name=bad_ref), out_dir)
+                result = self.run_pack_cli(out_dir, ref_name=bad_ref)
+                self.assert_refused(result, out_dir)
+                self.assertIn("invalid version", result.stderr)
 
     def test_version_length_and_bare_v_boundaries(self) -> None:
-        """Boundary: 1-char and 64-char versions pass; bare 'v' and 65-char versions exit 2 with no dist."""
+        """Boundary: 1-char and 64-char versions are valid; bare 'v' and 65-char versions are not."""
         bare_v_out = self.repo / "dist-bare-v"
         self.assert_refused(self.run_pack_cli(bare_v_out, ref_name="v"), bare_v_out)
 
-        one_char_out = self.base / "dist-1char"
-        one_char = self.run_pack_cli(one_char_out, ref_name="v0")
-        self.assertEqual(one_char.returncode, 0, one_char.stderr)
-        self.verify_packed_dir(one_char_out, "0")
+        self.assert_tag_mismatch("v0", "0")
 
-        version_64 = "1" + "a" * 63
+        version_64 = "1.2.3-" + "a" * 58
         self.assertEqual(len(version_64), 64)
         out_64_plain = self.base / "dist-64-plain"
         res_64_plain = self.run_pack_cli(out_64_plain, ref_name=version_64)
@@ -369,13 +386,14 @@ class ReleasePackTests(unittest.TestCase):
         self.assertEqual(res_64_tagged.returncode, 0, res_64_tagged.stderr)
         self.verify_packed_dir(out_64_tagged, version_64)
 
-        version_65 = "1" + "a" * 64
+        version_65 = "1.2.3-" + "a" * 59
         self.assertEqual(len(version_65), 65)
-        out_65_plain = self.repo / "dist-65-plain"
-        self.assert_refused(self.run_pack_cli(out_65_plain, ref_name=version_65), out_65_plain)
-
-        out_65_tagged = self.repo / "dist-65-tagged"
-        self.assert_refused(self.run_pack_cli(out_65_tagged, ref_name="v" + version_65), out_65_tagged)
+        # Each of the two spellings must fail on length, not on the modDesc comparison.
+        for index, ref_name in enumerate((version_65, "v" + version_65)):
+            out_dir = self.repo / f"dist-65-{index}"
+            result = self.run_pack_cli(out_dir, ref_name=ref_name)
+            self.assert_refused(result, out_dir)
+            self.assertIn("invalid version", result.stderr)
 
     def test_missing_manifest_and_missing_out_flag_refused(self) -> None:
         """Negative: missing handoff/MANIFEST.json or missing --out CLI flag exits 2 with 'release-pack: '."""
