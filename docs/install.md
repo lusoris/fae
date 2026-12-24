@@ -3,9 +3,10 @@
 FAE adds a job board to Farming Simulator 25. You write down a transport job,
 claim it, do it yourself and tick it off. The board is saved with your game.
 
-**Not proven yet:** no one has loaded the packaged mod in the game so far. The
-open check is [issue 237](https://github.com/lusoris/fae/issues/237). Make a
-copy of your savegame before you try it.
+**Not proven yet:** no one has loaded the packaged mod in the game so far, so it
+is not proven on version 1.26, the one it is written for. The open check is
+[issue 237](https://github.com/lusoris/fae/issues/237). Make a copy of your
+savegame before you try it.
 
 ## What you need
 
@@ -55,8 +56,9 @@ you loaded and does not pay you.
 The board is stored as `faeJobBoard.xml` in the savegame folder when you save
 the game. If the file is damaged or comes from a newer version of the mod, the
 board stays closed for that session and the mod does not write over the file.
-The game itself may remove it when it saves. So leave without saving and copy
-`faeJobBoard.xml` out of the savegame folder; `log.txt` names the reason.
+The game itself may remove it when it saves. So copy `faeJobBoard.xml` out of
+the savegame folder before the game saves again, then leave without saving;
+`log.txt` names the reason.
 
 ## Update
 
@@ -71,6 +73,7 @@ drop the jobs on the board, so copy your savegame first if you want to keep them
 ## When something goes wrong
 
 Open `log.txt` in the folder that holds the `mods` folder and look for lines
-that start with `FAE:`. `FAE: job board ready` means the mod is running. Report
-problems in the [issue list](https://github.com/lusoris/fae/issues) with those
-lines.
+that start with `FAE:`. `FAE: job board ready` means the mod is running. A
+`FAE: the key for ...` line means that key is probably taken; change it in the game's
+control settings. Report problems in the
+[issue list](https://github.com/lusoris/fae/issues) with those lines.
