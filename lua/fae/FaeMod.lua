@@ -243,7 +243,7 @@ local function refused(name)
     local seen = "key " .. name
     if not Mod.reported[seen] then
         Mod.reported[seen] = true
-        print("FAE: the key for " .. name .. " was not registered; another key may use it")
+        print("FAE: the key for " .. name .. " was not registered; another action may use its key")
     end
 end
 

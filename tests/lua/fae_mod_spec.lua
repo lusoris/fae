@@ -416,7 +416,7 @@ case("every key triggers on key down only and starts active", function()
     expectEqual(checked, 7, "events checked")
 end)
 
-local REFUSED = "FAE: the key for FAE_BOARD_ADD was not registered; another key may use it"
+local REFUSED = "FAE: the key for FAE_BOARD_ADD was not registered; another action may use its key"
 
 case("a key the game refuses prints one line per action however often it registers", function()
     local world = newWorld()
