@@ -16,15 +16,17 @@ make verify-all
 
 `make test` (invoked by `make verify-all`) runs the workflow pin oracle tests
 in `tests/test_pin_oracle.py`, which require PyYAML and fail rather than skip
-when it is missing. Install the hash-pinned package from
+when it is missing, and the tests of the release `modDesc.xml` check, which
+require defusedxml. Install both hash-pinned packages from
 `requirements-test.txt` in an active virtual environment:
 
 ```bash
 python3 -m pip install --require-hashes -r requirements-test.txt
 ```
 
-Alternatively, install the distribution package (`python-yaml` on Arch Linux,
-`python3-yaml` on Debian and Ubuntu, or `python3-pyyaml` on Fedora).
+Alternatively, install the distribution packages: `python-yaml` and
+`python-defusedxml` on Arch Linux, `python3-yaml` and `python3-defusedxml` on
+Debian and Ubuntu, or `python3-pyyaml` and `python3-defusedxml` on Fedora.
 
 `make test` requires the actionlint 1.7.12 release binary on PATH. The tests
 hash it against the release digest and report a named failure for a missing

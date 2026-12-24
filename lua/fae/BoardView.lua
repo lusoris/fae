@@ -152,11 +152,37 @@ function BoardView.release(view)
     return JobBoard.handBack(view.board, job.id, view.claimant, job.claimEpoch)
 end
 
+--- Report whether removing the finished jobs would pass the board's limit of retired ids. A board that cannot be
+-- counted gives false, so removeFinished states its own refusal.
+local function pastClearLimit(board)
+    local finished = JobBoard.list(board, JobLifecycle.FINISHED)
+    local records, retired = JobBoard.toRecords(board)
+    if finished == nil or records == nil then
+        return false
+    end
+    return #retired + #finished > JobBoard.MAX_RETIRED
+end
+
+--- Return nil when the board takes one more job, else the reason.
+local function roomProblem(board)
+    local jobs, refused = JobBoard.list(board)
+    if jobs == nil then
+        return refused
+    end
+    if #jobs >= JobBoard.MAX_JOBS then
+        return "fae_reason_full"
+    end
+    return nil
+end
+
 --- Remove the finished jobs and correct the selection. Returns the number removed, or nil and the reason.
 function BoardView.clear(view)
     local problem = viewProblem(view)
     if problem ~= nil then
         return nil, problem
+    end
+    if pastClearLimit(view.board) then
+        return nil, "fae_reason_cleared_limit"
     end
     local removed, refused = JobBoard.removeFinished(view.board)
     if removed == nil then
@@ -169,9 +195,10 @@ function BoardView.clear(view)
     return removed
 end
 
---- Start the add form, dropping an unfinished one. Returns the first field, or nil and the reason.
+--- Start the add form, dropping an unfinished one. Returns the first field, or nil and the reason: a full board
+-- is refused before any field is asked.
 function BoardView.startAdd(view)
-    local problem = viewProblem(view)
+    local problem = viewProblem(view) or roomProblem(view.board)
     if problem ~= nil then
         return nil, problem
     end
@@ -244,6 +271,10 @@ end
 local function addJob(view)
     local values = view.form.values
     view.form = nil
+    local full = roomProblem(view.board)
+    if full ~= nil then
+        return nil, full
+    end
     local id, problem = nextId(view.board)
     if id == nil then
         return nil, problem

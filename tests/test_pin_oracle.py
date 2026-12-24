@@ -39,7 +39,9 @@ MAX_TEXTS = 50_000
 MAX_REQ_LINES = 1_000
 MAX_SEXAGESIMAL_CHARS = 64
 NUMERIC_TAGS = frozenset(("tag:yaml.org,2002:int", "tag:yaml.org,2002:float"))
-PINNED_PYYAML = re.compile(r"^pyyaml==[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?(?:\.post[0-9]+)?\Z")
+TEST_PACKAGES = ("defusedxml", "pyyaml")
+PINNED_PACKAGE = re.compile(r"^(defusedxml|pyyaml)==[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?(?:\.post[0-9]+)?\Z")
+RELEASE_LOCK = test_workflow_pins.ROOT / ".config" / "release" / "requirements.txt"
 SHA256_HASH = re.compile(r"^--hash=sha256:[0-9a-f]{64}\Z")
 PINNED_STEP = f"      - uses: actions/checkout@{PIN}  # v7.0.1\n"
 ANCHOR_STEP = f"      - name: &uk uses\n        uses: actions/checkout@{PIN}  # v7.0.1\n"
@@ -277,25 +279,35 @@ def _requirement_entries(lines: list[str]) -> tuple[list[list[str]], list[str]]:
     return entries, faults
 
 
+def _pin_faults_of(spec: str, hashes: list[str]) -> list[str]:
+    """Return the faults of one requirement: not an exact pin of a test package, or no valid `sha256` hash."""
+    if len(hashes) > MAX_REQ_LINES:
+        return [f"hash options exceed {MAX_REQ_LINES}"]
+    faults: list[str] = []
+    if not PINNED_PACKAGE.fullmatch(spec):
+        faults.append(f"expected exact pin of one of {TEST_PACKAGES}, got {spec!r}")
+    if not hashes:
+        faults.append(f"{spec} carries no --hash=sha256:<64 hex>")
+    for item in hashes:  # bound: MAX_REQ_LINES hashes
+        if not SHA256_HASH.fullmatch(item):
+            faults.append(f"invalid hash option: {item!r}")
+    return faults
+
+
 def requirement_faults(text: str) -> list[str]:
-    """Return faults if `text` does not pin `pyyaml==<version>` as its sole requirement with `sha256` hashes."""
+    """Return faults if `text` does not pin each of TEST_PACKAGES once, with `sha256` hashes, and nothing else."""
     lines = text.splitlines()
     if len(lines) > MAX_REQ_LINES:
         return [f"requirements text exceeds {MAX_REQ_LINES} lines"]
     entries, faults = _requirement_entries(lines)
-    if len(entries) != 1:
-        faults.append(f"expected exactly 1 requirement, found {len(entries)}")
+    if len(entries) != len(TEST_PACKAGES):
+        faults.append(f"expected exactly {len(TEST_PACKAGES)} requirements, found {len(entries)}")
         return faults
-    spec, *hashes = entries[0]
-    if len(hashes) > MAX_REQ_LINES:
-        return [*faults, f"hash options exceed {MAX_REQ_LINES}"]
-    if not PINNED_PYYAML.fullmatch(spec):
-        faults.append(f"expected exact pyyaml==<version> pin, got {spec!r}")
-    if not hashes:
-        faults.append(f"{spec} carries no --hash=sha256:<64 hex>")
-    for item in hashes:
-        if not SHA256_HASH.fullmatch(item):
-            faults.append(f"invalid hash option: {item!r}")
+    names = sorted(entry[0].partition("==")[0] for entry in entries)
+    if names != sorted(TEST_PACKAGES):
+        faults.append(f"expected each of {TEST_PACKAGES} once, got {names}")
+    for spec, *hashes in entries:  # bound: len(TEST_PACKAGES) entries
+        faults.extend(_pin_faults_of(spec, hashes))
     return faults
 
 
@@ -924,11 +936,45 @@ class PinOracleTest(unittest.TestCase):
         self.assertIsNone(yaml_uses(f"env:\n  BUILD_ID: {'7' * (lowest + 1)}\n"))
         self.assertEqual(sys.get_int_max_str_digits(), lowest)
 
-    def test_requirements_test_pins_pyyaml_with_sha256_hashes(self) -> None:
-        """`requirements-test.txt` holds one exact `pyyaml==<version>` pin with `sha256` hashes."""
+    def test_requirements_test_pins_both_packages_with_sha256_hashes(self) -> None:
+        """`requirements-test.txt` holds one exact pin each of PyYAML and defusedxml with `sha256` hashes."""
         self.assertTrue(REQUIREMENTS_TEST.is_file(), "requirements-test.txt is missing")
         self.assertEqual(requirement_faults(REQUIREMENTS_TEST.read_text(encoding="utf-8")), [])
-        self.assertEqual(requirement_faults(f"pyyaml==6.0.4 --hash=sha256:{'a' * 64}\n"), [])
+        good = f"pyyaml==6.0.4 --hash=sha256:{'a' * 64}\ndefusedxml==0.7.1 --hash=sha256:{'b' * 64}\n"
+        self.assertEqual(requirement_faults(good), [])
+
+    def test_requirement_faults_refuses_a_missing_repeated_or_third_package(self) -> None:
+        """Each test package is required once and hashed; no other package is allowed beside them."""
+        digest = "0" * 64
+        yaml_line = f"pyyaml==6.0.4 --hash=sha256:{digest}\n"
+        xml_line = f"defusedxml==0.7.1 --hash=sha256:{digest}\n"
+        self.assertEqual(requirement_faults(xml_line + yaml_line), [])
+        bad_inputs = (
+            yaml_line,
+            xml_line,
+            yaml_line + "defusedxml==0.7.1\n",
+            "pyyaml==6.0.4\n" + xml_line,
+            yaml_line + f"defusedxml>=0.7.1 --hash=sha256:{digest}\n",
+            yaml_line + xml_line + xml_line,
+            xml_line + xml_line,
+            yaml_line + yaml_line,
+            yaml_line + f"requests==2.32.0 --hash=sha256:{digest}\n",
+            yaml_line + xml_line + f"requests==2.32.0 --hash=sha256:{digest}\n",
+        )
+        for bad in bad_inputs:  # bound: inputs above
+            with self.subTest(bad=bad):
+                self.assertTrue(requirement_faults(bad), f"accepted invalid requirement text: {bad!r}")
+
+    def test_defusedxml_pin_equals_the_release_lock(self) -> None:
+        """The tests run the defusedxml version and hashes the release job installs."""
+        pins = []
+        for path in (REQUIREMENTS_TEST, RELEASE_LOCK):  # bound: two lock files
+            entries, faults = _requirement_entries(path.read_text(encoding="utf-8").splitlines())
+            self.assertEqual(faults, [], str(path))
+            found = [sorted(entry) for entry in entries if entry[0].startswith("defusedxml==")]
+            self.assertEqual(len(found), 1, str(path))
+            pins.append(found[0])
+        self.assertEqual(pins[0], pins[1])
 
     def test_requirement_faults_refuses_unhashed_or_unpinned_inputs(self) -> None:
         """`requirement_faults` refuses missing hashes, `>=` ranges, extra packages, and bad continuations."""
@@ -957,20 +1003,23 @@ class PinOracleTest(unittest.TestCase):
             f"pyyaml==6.0.4 \\ \n    --hash=sha256:{digest}\n",
             f"pyyaml==6.0.4 --hash=sha256:{digest} \\\n",
         )
-        for bad in bad_inputs:
-            with self.subTest(bad=bad):
-                self.assertTrue(requirement_faults(bad), f"accepted invalid requirement text: {bad!r}")
+        xml_line = f"defusedxml==0.7.1 --hash=sha256:{digest}\n"
+        for bad in bad_inputs:  # bound: inputs above
+            for text in (bad, xml_line + bad):  # beside the other pin, so the count alone does not refuse it
+                with self.subTest(bad=text):
+                    self.assertTrue(requirement_faults(text), f"accepted invalid requirement text: {text!r}")
 
     def test_missing_yaml_names_requirements_test(self) -> None:
         """`MISSING_YAML` names `requirements-test.txt` and the hash-checked install command; line bounds hold."""
         self.assertIn("requirements-test.txt", MISSING_YAML)
         self.assertIn("python3 -m pip install --require-hashes -r requirements-test.txt", MISSING_YAML)
-        at_bound = "# header\n" * (MAX_REQ_LINES - 1) + f"pyyaml==6.0.4 --hash=sha256:{'0' * 64}\n"
+        xml_line = f"defusedxml==0.7.1 --hash=sha256:{'0' * 64}\n"
+        at_bound = "# header\n" * (MAX_REQ_LINES - 2) + f"pyyaml==6.0.4 --hash=sha256:{'0' * 64}\n" + xml_line
         self.assertEqual(requirement_faults(at_bound), [])
         self.assertTrue(requirement_faults("# extra\n" + at_bound))
         many_hashes = " ".join(f"--hash=sha256:{'0' * 64}" for _ in range(MAX_REQ_LINES))
-        self.assertEqual(requirement_faults(f"pyyaml==6.0.4 {many_hashes}\n"), [])
-        self.assertTrue(requirement_faults(f"pyyaml==6.0.4 {many_hashes} --hash=sha256:{'0' * 64}\n"))
+        self.assertEqual(requirement_faults(f"pyyaml==6.0.4 {many_hashes}\n{xml_line}"), [])
+        self.assertTrue(requirement_faults(f"pyyaml==6.0.4 {many_hashes} --hash=sha256:{'0' * 64}\n{xml_line}"))
 
 
 if __name__ == "__main__":

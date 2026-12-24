@@ -183,9 +183,51 @@ case("a new job id is one above the highest of jobs and retired ids", function()
 end)
 
 case("a refusal of the board ends the form", function()
-    local view = viewWith(Board.MAX_JOBS)
-    expectRefused("full", fill(view, "a", "1"))
+    local view = viewWith(Board.MAX_JOBS - 1)
+    assert(View.startAdd(view))
+    assert(View.answer(view, "a"))
+    assert(View.answer(view, "1"))
+    assert(View.answer(view, "silo"))
+    assert(Board.add(view.board, { id = "other", cargo = "a", quantity = 1, source = "b", destination = "c" }))
+    expectRefused("fae_reason_full", View.answer(view, "mill"))
     expectRefused("fae_reason_not_adding", View.field(view))
+    expectEqual(#assert(Board.list(view.board)), Board.MAX_JOBS, "jobs")
+end)
+
+case("a full board is refused before the first field is asked", function()
+    local room = viewWith(Board.MAX_JOBS - 1)
+    expectEqual(fill(room, "a", "1"), "added", "the last free place")
+    local full = viewWith(Board.MAX_JOBS)
+    expectRefused("fae_reason_full", View.startAdd(full))
+    expectRefused("fae_reason_not_adding", View.field(full))
+end)
+
+--- Return a view of a board with `retired` cleared ids and `finished` finished jobs.
+local function viewWithCleared(retired, finished)
+    local ids = {}
+    for index = 1, retired do -- bound: count given
+        ids[index] = "old-" .. index
+    end
+    local view = assert(View.new(assert(Board.fromRecords({}, ids))))
+    for index = 1, finished do -- bound: count given
+        local id = "job-" .. index
+        assert(Board.add(view.board, { id = id, cargo = "a", quantity = 1, source = "b", destination = "c" }))
+        local epoch = assert(Board.claim(view.board, id, "player"))
+        assert(Board.start(view.board, id, "player", epoch))
+        assert(Board.finish(view.board, id, "player", epoch))
+    end
+    return view
+end
+
+case("clear refuses with a key only past the limit of cleared jobs", function()
+    local limit = Board.MAX_RETIRED
+    expectEqual(View.clear(viewWithCleared(limit - 2, 2)), 2, "reaches the limit")
+    expectEqual(View.clear(viewWithCleared(limit, 0)), 0, "nothing to clear at the limit")
+    for _, retired in ipairs({ limit - 1, limit }) do -- bound: two counts
+        local view = viewWithCleared(retired, 2)
+        expectRefused("fae_reason_cleared_limit", View.clear(view))
+        expectEqual(#assert(Board.list(view.board)), 2, "jobs kept")
+    end
 end)
 
 case("lines show a title, at most twelve jobs around the selection and a hint", function()

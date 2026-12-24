@@ -29,7 +29,12 @@ VIEW_MUTANTS = (
     ("window not centred", "view.selected - math.floor(BoardView.MAX_LINES / 2)", "view.selected"),
     ("source and destination swapped", "job.quantity, job.source, job.destination,",
      "job.quantity, job.destination, job.source,"),
-    ("refused form kept", "    view.form = nil\n    local id, problem", "    local id, problem"),
+    ("refused form kept", "    view.form = nil\n    local full", "    local full"),
+    ("full board starts the form", "viewProblem(view) or roomProblem(view.board)", "viewProblem(view)"),
+    ("full board refused in words", "    if full ~= nil then\n", "    if false then\n"),
+    ("full bound off by one", "if #jobs >= JobBoard.MAX_JOBS then", "if #jobs > JobBoard.MAX_JOBS then"),
+    ("cleared limit refused in words", "if pastClearLimit(view.board) then", "if false then"),
+    ("cleared limit off by one", "> JobBoard.MAX_RETIRED", ">= JobBoard.MAX_RETIRED"),
 )
 
 # The spec case each mutant must fail, by mutant name.
@@ -46,6 +51,11 @@ VIEW_CASES = {
     "window not centred": "lines show a title, at most twelve jobs around the selection and a hint",
     "source and destination swapped": "a job line shows cargo, quantity, places, state and claimant",
     "refused form kept": "a refusal of the board ends the form",
+    "full board starts the form": "a full board is refused before the first field is asked",
+    "full board refused in words": "a refusal of the board ends the form",
+    "full bound off by one": "a full board is refused before the first field is asked",
+    "cleared limit refused in words": "clear refuses with a key only past the limit of cleared jobs",
+    "cleared limit off by one": "clear refuses with a key only past the limit of cleared jobs",
 }
 
 

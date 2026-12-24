@@ -6,7 +6,8 @@
 -- It loads the job board with the savegame, saves it with the savegame, draws it and turns key actions into calls
 -- on lua/fae/BoardView.lua. Engine names that are not on the public documentation pages are checked before use;
 -- a missing one switches off the function that needs it and prints one line. Every entry point the game calls runs
--- under pcall, so nothing raises into the game.
+-- under pcall, so nothing raises into the game. A board that was not read or cannot be saved is said in one line
+-- on screen, above the board and also while it is closed, until the toggle key hides it.
 --
 -- Load JobLifecycle, JobBoard, BoardSave and BoardView first. Loaded with `source()` this file defines the global
 -- `FaeMod` and installs its hooks once; loaded with `dofile` it also returns the table.
@@ -29,6 +30,8 @@ local DRAWING = "drawing the job board"
 local MAX_CHARACTERS = 64
 --- Left edge, top, line height and size of the board text, in screen fractions from the bottom left.
 local TEXT_X, TEXT_Y, TEXT_STEP, TEXT_SIZE = 0.02, 0.7, 0.022, 0.016
+--- The l10n keys of the notice line: this save left the board out, this session cannot save it, it was not read.
+local NOT_SAVED, SAVE_OFF, NOT_LOADED = "fae_notice_not_saved", "fae_notice_save_off", "fae_notice_not_loaded"
 
 --- Print the line for a missing engine name, once per name.
 local function missing(name, what)
@@ -130,10 +133,13 @@ end
 local function ready(board, canSave, unread)
     local view = assert(BoardView.new(board))
     Mod.state = { view = view, canSave = canSave, unread = unread }
+    if not canSave or not Mod.saveHooked then
+        Mod.state.notice = SAVE_OFF
+    end
     print("FAE: job board ready, " .. #assert(JobBoard.list(board)) .. " jobs")
 end
 
---- Load the savegame's board, or start an empty one. A refused read leaves no view and saving off.
+--- Load the savegame's board, or start an empty one. A refused read leaves no view, saving off and a notice.
 local function load()
     Mod.state = {}
     local canRelease = present(delete, "delete", "loading and saving the board")
@@ -154,6 +160,7 @@ local function load()
     end
     local board, reason = readBoard(path)
     if board == nil then
+        Mod.state.notice = NOT_LOADED
         print("FAE: " .. path .. " was not read: " .. tostring(reason)
             .. "; the job board and saving are off; "
             .. "copy the file before the game saves, then leave without saving to keep it")
@@ -165,25 +172,33 @@ end
 --- Write the board into the savegame being saved. A board file that was never read is not overwritten.
 local function save(missionInfo)
     local state = Mod.state
-    if state == nil or state.view == nil or not state.canSave then
+    if state == nil or state.view == nil then
+        return
+    end
+    if not state.canSave then
+        state.notice = SAVE_OFF
         return
     end
     local directory = missionInfo ~= nil and missionInfo.savegameDirectory or nil
     if type(directory) ~= "string" then
         missing("FSCareerMissionInfo.savegameDirectory", "saving the board")
+        state.notice = NOT_SAVED
         return
     end
     local path = directory .. "/" .. FILE_NAME
     if state.unread and fileExists(path) then
         print("FAE: the board was not saved: " .. path .. " holds a board that was not read")
+        state.notice = NOT_SAVED
         return
     end
     local written, reason = writeBoard(state.view.board, path)
     if not written then
         print("FAE: the board was not saved to " .. path .. ": " .. tostring(reason))
+        state.notice = NOT_SAVED
         return
     end
     state.unread = false
+    state.notice = nil
 end
 
 --- Open the text dialog for the field the add form asks, with the last refusal in front of the prompt.
@@ -225,8 +240,11 @@ local ACTIONS = {
     { "FAE_BOARD_CLEAR", BoardView.clear },
 }
 
---- Run one input action. All but the toggle do nothing while the board is closed.
+--- Run one input action. All but the toggle do nothing while the board is closed; the toggle also hides the notice.
 local function onAction(name, run)
+    if name == "FAE_BOARD_TOGGLE" and Mod.state ~= nil then
+        Mod.state.notice = nil
+    end
     local view = Mod.state ~= nil and Mod.state.view or nil
     if view == nil or (name ~= "FAE_BOARD_TOGGLE" and not view.open) then
         return
@@ -294,33 +312,71 @@ local function takeText(text, clickOk)
     end
 end
 
---- Draw the open board's lines at the left side and open a pending dialog.
-local function draw()
-    local state = Mod.state
-    if state == nil or state.view == nil then
-        return
-    end
-    if state.ask then
-        state.ask = false
-        ask()
-    end
+--- Add the open board's lines to `rows`, from TEXT_Y down.
+local function boardRows(state, rows)
     if not state.view.open then
         return
     end
     local lines = assert(BoardView.lines(state.view, translate))
-    setTextAlignment(RenderText.ALIGN_LEFT)
     for index, line in ipairs(lines) do -- bound: MAX_LINES jobs and three more
-        setTextBold(line.selected)
-        setTextColor(1, 1, line.selected and 0.4 or 1, 1)
-        renderText(TEXT_X, TEXT_Y - (index - 1) * TEXT_STEP, TEXT_SIZE, line.text)
+        rows[#rows + 1] = { y = TEXT_Y - (index - 1) * TEXT_STEP, selected = line.selected, text = line.text }
     end
-    setTextBold(false)
-    setTextColor(1, 1, 1, 1)
+end
+
+--- Render `rows` at the left side.
+local function renderRows(rows)
+    setTextAlignment(RenderText.ALIGN_LEFT)
+    for _, row in ipairs(rows) do -- bound: the board's lines and the notice
+        setTextBold(row.selected)
+        setTextColor(1, 1, row.selected and 0.4 or 1, 1)
+        renderText(TEXT_X, row.y, TEXT_SIZE, row.text)
+    end
+end
+
+--- Render `rows`, then put bold and colour back, also when a call raised. The first error goes on to the caller.
+local function render(rows)
+    local drawn, problem = pcall(renderRows, rows)
+    local plain, boldProblem = pcall(setTextBold, false)
+    local white, colourProblem = pcall(setTextColor, 1, 1, 1, 1)
+    if not drawn then
+        error(problem, 0)
+    end
+    if not plain then
+        error(boldProblem, 0)
+    end
+    if not white then
+        error(colourProblem, 0)
+    end
+end
+
+--- Draw the notice and the open board's lines, and open a pending dialog.
+local function draw()
+    local state = Mod.state
+    if state == nil then
+        return
+    end
+    local rows = {}
+    if state.notice ~= nil then
+        local text = BoardView.text(state.notice, translate)
+        rows[1] = { y = TEXT_Y + TEXT_STEP, selected = true, text = text }
+    end
+    if state.view ~= nil then
+        if state.ask then
+            state.ask = false
+            ask()
+        end
+        boardRows(state, rows)
+    end
+    if #rows > 0 then
+        render(rows)
+    end
 end
 
 --- Mod event: the map is loading.
 function Mod.loadMap()
-    guarded("loading the job board", load)
+    if not guarded("loading the job board", load) then
+        Mod.state.notice = NOT_LOADED
+    end
 end
 
 --- Mod event: one frame is drawn.
@@ -340,7 +396,9 @@ end
 
 --- Save hook, run after the game's own FSCareerMissionInfo.saveToXMLFile.
 local function onSave(missionInfo)
-    guarded("saving the job board", save, missionInfo)
+    if not guarded("saving the job board", save, missionInfo) and Mod.state ~= nil then
+        Mod.state.notice = NOT_SAVED
+    end
 end
 
 --- Input hook, run after the game registers its player actions.
@@ -358,6 +416,7 @@ local function appendHooks()
     if FSCareerMissionInfo ~= nil
         and present(FSCareerMissionInfo.saveToXMLFile, "FSCareerMissionInfo.saveToXMLFile", "saving the board") then
         FSCareerMissionInfo.saveToXMLFile = Utils.appendedFunction(FSCareerMissionInfo.saveToXMLFile, onSave)
+        Mod.saveHooked = true
     else
         missing("FSCareerMissionInfo.saveToXMLFile", "saving the board")
     end

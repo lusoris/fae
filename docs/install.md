@@ -60,6 +60,15 @@ The game itself may remove it when it saves. So copy `faeJobBoard.xml` out of
 the savegame folder before the game saves again, then leave without saving;
 `log.txt` names the reason.
 
+The mod also says this in one line on the screen, above the place of the board,
+also while the board is closed. There are three such lines: the board was not
+saved with this game, the board cannot be saved in this session, or the saved
+board was not read. Left Ctrl + J hides the line. You may only see it after the
+menu closes, so save, return to the game, look, and only then leave.
+
+The board holds 256 jobs at once. A savegame takes 4,096 cleared jobs; after
+that, finished jobs can no longer be cleared.
+
 ## Update
 
 Replace `FS25_FAE.zip` in the `mods` folder with the new file. Do not keep two

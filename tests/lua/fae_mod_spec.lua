@@ -596,4 +596,163 @@ case("an error inside the game's calls never reaches the game", function()
     expectEqual(printed(world, "drawing the job board failed"), 1, "once")
 end)
 
+local NOT_SAVED = "<fae_notice_not_saved>"
+local SAVE_OFF = "<fae_notice_save_off>"
+local NOT_LOADED = "<fae_notice_not_loaded>"
+
+--- Each way a save leaves the board out: a change before the load, and the mission info the save gets.
+local UNSAVED = {
+    { "no directory", nil, {} },
+    { "no mission info", nil, false },
+    { "refused write", function(world) world.failSave = true end },
+    { "unopened document", function() createXMLFile = function() return 0 end end },
+    { "raising call", function() createXMLFile = function() error("broken") end end },
+    { "unread file", function(world)
+        g_currentMission.missionInfo.savegameDirectory = nil
+        world.files[PATH] = {}
+    end },
+}
+
+case("a save that leaves the board out says so while the board is closed", function()
+    for _, entry in ipairs(UNSAVED) do -- bound: six ways
+        local world = newWorld(nil, entry[2])
+        start(world)
+        expectEqual(frame(world), "", entry[1] .. " before the save")
+        local info = { savegameDirectory = DIRECTORY }
+        if entry[3] ~= nil then
+            info = entry[3] or nil
+        end
+        FSCareerMissionInfo.saveToXMLFile(info)
+        expectEqual(frame(world), NOT_SAVED, entry[1])
+        expectEqual(world.gameSaves, 1, entry[1] .. " game save")
+    end
+end)
+
+case("the notice is one line above the board", function()
+    local world = newWorld()
+    start(world)
+    press(world, "FAE_BOARD_TOGGLE")
+    frame(world)
+    local top = world.drawn[1].y
+    world.failSave = true
+    save(world)
+    frame(world)
+    expectEqual(world.drawn[1].text, NOT_SAVED, "notice")
+    expectEqual(world.drawn[1].x, world.drawn[2].x, "left edge")
+    expectEqual(world.drawn[1].y > top, true, "above the title")
+    expectEqual(world.drawn[2].y, top, "the board stays in place")
+end)
+
+case("a good save clears the notice and a later failed one sets it again", function()
+    local world = newWorld()
+    start(world)
+    world.failSave = true
+    save(world)
+    world.failSave = false
+    save(world)
+    expectEqual(frame(world), "", "cleared")
+    world.failSave = true
+    save(world)
+    expectEqual(frame(world), NOT_SAVED, "set again")
+end)
+
+case("the toggle hides a notice and still toggles the board", function()
+    local world = newWorld()
+    start(world)
+    world.failSave = true
+    save(world)
+    press(world, "FAE_BOARD_UP")
+    expectEqual(frame(world), NOT_SAVED, "another key keeps it")
+    press(world, "FAE_BOARD_TOGGLE")
+    local text = frame(world)
+    expectEqual(string.find(text, NOT_SAVED, 1, true), nil, "hidden")
+    expectEqual(string.find(text, "<fae_title>", 1, true) ~= nil, true, "board open")
+    save(world)
+    expectEqual(string.find(frame(world), NOT_SAVED, 1, true) ~= nil, true, "set again")
+end)
+
+case("a session without the file calls says from load that it cannot save", function()
+    for _, name in ipairs({ "fileExists", "delete" }) do -- bound: two names
+        local world = newWorld(nil, function() _G[name] = nil end)
+        start(world)
+        expectEqual(frame(world), SAVE_OFF, name)
+        save(world)
+        expectEqual(frame(world), SAVE_OFF, name .. " after a save")
+        expectEqual(world.opened, 0, name .. " wrote")
+        press(world, "FAE_BOARD_TOGGLE")
+        expectEqual(string.find(frame(world), SAVE_OFF, 1, true), nil, name .. " hidden")
+        save(world)
+        expectEqual(string.find(frame(world), SAVE_OFF, 1, true) ~= nil, true, name .. " said again")
+    end
+end)
+
+case("a session without the save hook says from load that it cannot save", function()
+    local changes = {
+        function() FSCareerMissionInfo.saveToXMLFile = nil end,
+        function() FSCareerMissionInfo = nil end,
+        function() Utils.appendedFunction = nil end,
+        function() Utils = nil end,
+    }
+    for index, change in ipairs(changes) do -- bound: four changes
+        local world = newWorld(nil, change)
+        world.mod:loadMap("map")
+        expectEqual(frame(world), SAVE_OFF, "change " .. index)
+    end
+end)
+
+case("a refused read says so without a board until the toggle", function()
+    local files = savedFiles()
+    files[PATH]["faeJobBoard#formatVersion"] = 2
+    local world = newWorld(files)
+    start(world)
+    expectEqual(frame(world), NOT_LOADED, "refused")
+    save(world)
+    expectEqual(frame(world), NOT_LOADED, "kept over a save")
+    press(world, "FAE_BOARD_TOGGLE")
+    expectEqual(frame(world), "", "hidden")
+end)
+
+case("a load that raises says that the board was not read", function()
+    local world = newWorld(nil, function() fileExists = function() error("broken") end end)
+    start(world)
+    expectEqual(frame(world), NOT_LOADED, "raised")
+    expectEqual(printed(world, "loading the job board failed"), 1, "line")
+end)
+
+--- Stub the text style calls and make the bold, coloured notice line raise "first"; `reset` may raise on the reset.
+local function brokenDraw(reset)
+    local world = newWorld()
+    local style = {}
+    setTextBold = function(bold)
+        style.bold = bold
+        if reset and style.raised and not bold then
+            error("second", 0)
+        end
+    end
+    setTextColor = function(r, g, b, a) style.colour = table.concat({ r, g, b, a }, " ") end
+    start(world)
+    world.failSave = true
+    save(world)
+    renderText = function()
+        style.raised = true
+        error("first", 0)
+    end
+    world.mod:draw()
+    return world, style
+end
+
+case("a draw that raises still resets bold and colour and prints its error", function()
+    local world, style = brokenDraw(false)
+    expectEqual(style.bold, false, "bold")
+    expectEqual(style.colour, "1 1 1 1", "colour")
+    expectEqual(printed(world, "drawing the job board failed: first"), 1, "line")
+end)
+
+case("a reset that raises does not hide the first error", function()
+    local world, style = brokenDraw(true)
+    expectEqual(style.colour, "1 1 1 1", "colour")
+    expectEqual(printed(world, "drawing the job board failed: first"), 1, "first error")
+    expectEqual(printed(world, "second"), 0, "no second error")
+end)
+
 Spec.run()

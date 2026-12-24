@@ -195,5 +195,25 @@ Eingabe nächster Schritt, Rücktaste zurückgeben, N Auftrag anlegen, Entf erle
             <en>Adding jobs is not available in this game version</en>
             <de>Aufträge anlegen ist in dieser Spielversion nicht verfügbar</de>
         </text>
+        <text name="fae_reason_full">
+            <en>The board is full: 256 jobs. Finish jobs and remove them first.</en>
+            <de>Die Auftragstafel ist voll: 256 Aufträge. Erst erledigte Aufträge entfernen.</de>
+        </text>
+        <text name="fae_reason_cleared_limit">
+            <en>Finished jobs can no longer be removed: a savegame takes 4,096 cleared jobs.</en>
+            <de>Erledigte Aufträge lassen sich nicht mehr entfernen: höchstens 4096 je Spielstand.</de>
+        </text>
+        <text name="fae_notice_not_saved">
+            <en>FAE: job board NOT saved with this game. Save again before leaving; see log.txt.</en>
+            <de>FAE: Auftragstafel NICHT mitgespeichert. Vor dem Verlassen erneut speichern; siehe log.txt.</de>
+        </text>
+        <text name="fae_notice_save_off">
+            <en>FAE: the job board cannot be saved in this session; log.txt names the reason.</en>
+            <de>FAE: Die Auftragstafel kann in dieser Sitzung nicht gespeichert werden; Grund in log.txt.</de>
+        </text>
+        <text name="fae_notice_not_loaded">
+            <en>FAE: board not read. Before saving, copy faeJobBoard.xml out of the savegame folder; see log.txt.</en>
+            <de>FAE: Tafel nicht gelesen. faeJobBoard.xml vor dem Speichern aus dem Spielstand kopieren (log.txt).</de>
+        </text>
     </l10n>
 </modDesc>
