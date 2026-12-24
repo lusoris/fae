@@ -1033,22 +1033,48 @@ case("a missing board file loads the second file", function()
     expectEqual(jobs(files, PREVIOUS), 1, "second file kept")
 end)
 
-case("a second file that does not read changes nothing about a refused or an empty load", function()
+case("a second file that does not read refuses the load as a board file would", function()
     local files = twiceSaved()
     files[PATH], files[PREVIOUS] = {}, {}
     local world = newWorld(files)
     start(world)
     expectEqual(frame(world), NOT_LOADED, "both damaged")
     expectEqual(printed(world, LEAVE_HINT), 1, "hint")
+    expectEqual(printed(world, PATH .. " was not read: "), 1, "board file line")
+    expectEqual(printed(world, PREVIOUS .. " was not read: the save has no format version"), 1, "second file line")
     expectEqual(printed(world, "job board ready"), 0, "no board")
     save(world)
     expectEqual(next(files[PATH]), nil, "board file kept")
     expectEqual(next(files[PREVIOUS]), nil, "second file kept")
     noLeak(world)
-    local empty = newWorld({ [PREVIOUS] = {} })
-    start(empty)
-    expectEqual(printed(empty, "FAE: job board ready, 0 jobs"), 1, "empty board")
-    expectEqual(frame(empty), "", "no notice")
+    local damaged = {
+        { {}, "the save has no format version" },
+        { { ["faeJobBoard#formatVersion"] = 2 }, "the save has format version 2" },
+        { { ["faeJobBoard#formatVersion"] = 1 }, "the save has no count" },
+    }
+    for index, entry in ipairs(damaged) do -- bound: three second files
+        local second = entry[1]
+        local lone = newWorld({ [PREVIOUS] = second })
+        start(lone)
+        expectEqual(frame(lone), NOT_LOADED, index .. " refused")
+        expectEqual(printed(lone, PREVIOUS .. " was not read: " .. entry[2]), 1, index .. " path and reason")
+        expectEqual(printed(lone, "was not read"), 1, index .. " one line")
+        expectEqual(printed(lone, LEAVE_HINT), 1, index .. " hint")
+        expectEqual(printed(lone, "job board ready"), 0, index .. " no board")
+        save(lone)
+        save(lone)
+        expectEqual(lone.files[PATH], nil, index .. " no board file written")
+        expectEqual(lone.files[PREVIOUS], second, index .. " second file untouched")
+        noLeak(lone)
+    end
+end)
+
+case("a savegame with neither file starts an empty board without a line or a notice", function()
+    local world = newWorld()
+    start(world)
+    expectEqual(printed(world, "FAE: job board ready, 0 jobs"), 1, "empty board")
+    expectEqual(printed(world, "was not read"), 0, "no line")
+    expectEqual(frame(world), "", "no notice")
 end)
 
 case("a board file of another format never gives way to the second file", function()

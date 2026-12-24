@@ -61,12 +61,12 @@ If `faeJobBoard.xml` is missing or damaged, the mod loads the board from the
 second file, if that one can be read. Check the jobs: the last changes may be
 gone.
 
-If `faeJobBoard.xml` is damaged and no second file can be read, or if it comes
-from a newer version of the mod, the board stays closed for that session and
-the mod writes over neither file. The game itself may remove them when it
-saves. So copy `faeJobBoard.xml` and `faeJobBoardPrevious.xml` out of the
-savegame folder before the game saves again, then leave without saving;
-`log.txt` names the reason.
+If a saved board is there and neither file can be read, or if
+`faeJobBoard.xml` comes from a newer version of the mod, the board stays closed
+for that session and the mod writes over neither file. The game itself may
+remove them when it saves. So copy `faeJobBoard.xml` and
+`faeJobBoardPrevious.xml` out of the savegame folder before the game saves
+again, then leave without saving; `log.txt` names the reason.
 
 The mod also says this in one line on the screen, above the place of the board,
 also while the board is closed. There are four such lines: the board was not

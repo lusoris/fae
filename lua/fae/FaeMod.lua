@@ -163,14 +163,14 @@ local function ready(board, canSave, unread)
 end
 
 --- Load the board of the save before, for a board file at `path` that is missing or damaged. Returns whether the
--- second file at `previous` was there and read.
+-- second file at `previous` was there and read, and the reason when it is there and does not read.
 local function loadPrevious(path, previous, reason)
     if not fileExists(previous) then
         return false
     end
-    local board = readBoard(previous)
+    local board, why = readBoard(previous)
     if board == nil then
-        return false
+        return false, why
     end
     print("FAE: " .. path .. " was not read: " .. tostring(reason)
         .. "; the board of the save before was loaded from " .. previous)
@@ -180,7 +180,8 @@ local function loadPrevious(path, previous, reason)
 end
 
 --- Load the savegame's board, or start an empty one. A board file that is missing or damaged gives way to the second
--- file when that one reads. Otherwise a refused read leaves no view, saving off and a notice.
+-- file when that one reads. A saved board that is there and does not read never gives way to an empty board: a
+-- refused read, of the second file too when the board file is missing, leaves no view, saving off and a notice.
 local function load()
     Mod.state = {}
     local canRelease = present(delete, "delete", "loading and saving the board")
@@ -203,9 +204,18 @@ local function load()
     if found then
         board, reason, otherFormat = readBoard(path)
     end
-    if board == nil and not otherFormat
-        and loadPrevious(path, directory .. "/" .. PREVIOUS_NAME, found and reason or "the file is not there") then
-        return
+    if board == nil and not otherFormat then
+        local previous = directory .. "/" .. PREVIOUS_NAME
+        local loaded, why = loadPrevious(path, previous, found and reason or "the file is not there")
+        if loaded then
+            return
+        end
+        if why ~= nil and found then
+            print("FAE: " .. previous .. " was not read: " .. tostring(why))
+        elseif why ~= nil then
+            -- With no board file, the second file is the saved board: it is refused below.
+            path, reason, found = previous, why, true
+        end
     end
     if not found then
         ready(JobBoard.new(), true, false)
