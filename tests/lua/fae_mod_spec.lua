@@ -474,6 +474,7 @@ case("a new savegame without a folder starts empty and reports no missing name",
     expectEqual(printed(world, NO_FOLDER), 1, "folder line")
     expectEqual(printed(world, "is missing in this game version"), 0, "no missing line")
     expectEqual(printed(world, "FAE: job board ready, 0 jobs"), 1, "empty board")
+    expectEqual(frame(world), "", "no notice for a new savegame")
     addJob(world)
     save(world)
     expectEqual(world.files[PATH]["faeJobBoard#jobCount"], 1, "saving is on")
@@ -495,6 +496,7 @@ case("an absent missionInfo is a missing name", function()
         start(world)
         expectEqual(printed(world, NO_NAME), 1, "missing line")
         expectEqual(printed(world, NO_FOLDER), 0, "no folder line")
+        expectEqual(frame(world), "<fae_notice_not_loaded>", "notice")
     end
 end)
 
@@ -504,6 +506,7 @@ case("a savegame directory of another type is a missing name", function()
         start(world)
         expectEqual(printed(world, NO_NAME), 1, "missing line")
         expectEqual(printed(world, NO_FOLDER), 0, "no folder line")
+        expectEqual(frame(world), "<fae_notice_not_loaded>", "notice")
     end
 end)
 
@@ -698,6 +701,15 @@ case("a session without the save hook says from load that it cannot save", funct
         world.mod:loadMap("map")
         expectEqual(frame(world), SAVE_OFF, "change " .. index)
     end
+end)
+
+case("a session that cannot save says that before a missing savegame name", function()
+    local world = newWorld(nil, function()
+        FSCareerMissionInfo.saveToXMLFile = nil
+        g_currentMission.missionInfo = nil
+    end)
+    start(world)
+    expectEqual(frame(world), SAVE_OFF, "notice")
 end)
 
 case("a refused read says so without a board until the toggle", function()

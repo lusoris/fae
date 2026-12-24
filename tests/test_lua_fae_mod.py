@@ -72,6 +72,10 @@ MOD_MUTANTS = (
      "local drawn, problem = true, renderRows(rows)"),
     ("reset error hides the first", "    if not drawn then\n        error(problem, 0)\n    end\n    if not plain",
      "    if not plain"),
+    ("missing savegame name unsaid", "            Mod.state.notice = NOT_LOADED\n        end\n", "        end\n"),
+    ("new savegame noticed as unread", "if nameMissing and Mod.state.notice == nil then",
+     "if Mod.state.notice == nil then"),
+    ("missing name hides save off", "if nameMissing and Mod.state.notice == nil then", "if nameMissing then"),
 )
 
 # The spec case each mutant must fail, by mutant name.
@@ -115,6 +119,9 @@ MOD_CASES = {
     "raising load unsaid": "a load that raises says that the board was not read",
     "raising draw keeps the style": "a draw that raises still resets bold and colour and prints its error",
     "reset error hides the first": "a reset that raises does not hide the first error",
+    "missing savegame name unsaid": "an absent missionInfo is a missing name",
+    "new savegame noticed as unread": "a new savegame without a folder starts empty and reports no missing name",
+    "missing name hides save off": "a session that cannot save says that before a missing savegame name",
 }
 
 

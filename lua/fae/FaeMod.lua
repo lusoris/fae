@@ -114,7 +114,8 @@ local function writeBoard(board, path)
 end
 
 --- Return the directory of the loaded savegame, or nil after printing why there is none: a new savegame may have no
--- folder yet; an absent missionInfo or a directory that is no string is a missing engine name.
+-- folder yet; an absent missionInfo or a directory that is no string is a missing engine name, told by a second
+-- result of true.
 local function loadDirectory()
     local info = g_currentMission ~= nil and g_currentMission.missionInfo or nil
     if info ~= nil and info.savegameDirectory == nil then
@@ -124,7 +125,7 @@ local function loadDirectory()
     local directory = info ~= nil and info.savegameDirectory or nil
     if type(directory) ~= "string" then
         missing("g_currentMission.missionInfo.savegameDirectory", "loading the saved board")
-        return nil
+        return nil, true
     end
     return directory
 end
@@ -148,9 +149,12 @@ local function load()
         ready(JobBoard.new(), false, true)
         return
     end
-    local directory = loadDirectory()
+    local directory, nameMissing = loadDirectory()
     if directory == nil then
         ready(JobBoard.new(), true, true)
+        if nameMissing and Mod.state.notice == nil then
+            Mod.state.notice = NOT_LOADED
+        end
         return
     end
     local path = directory .. "/" .. FILE_NAME
