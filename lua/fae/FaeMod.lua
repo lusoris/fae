@@ -155,7 +155,7 @@ end
 --- Keep a state for `board` and print the load line.
 local function ready(board, canSave, unread)
     local view = assert(BoardView.new(board))
-    Mod.state = { view = view, canSave = canSave, unread = unread, wrote = {}, wrong = {} }
+    Mod.state = { view = view, canSave = canSave, unread = unread, wrote = {} }
     if not canSave or not Mod.saveHooked then
         Mod.state.notice = SAVE_OFF
     end
@@ -179,9 +179,10 @@ local function loadPrevious(path, previous, reason)
     return true
 end
 
---- Load the savegame's board, or start an empty one. A board file that is missing or damaged gives way to the second
--- file when that one reads. A saved board that is there and does not read never gives way to an empty board: a
--- refused read, of the second file too when the board file is missing, leaves no view, saving off and a notice.
+--- Load the savegame's board, or start an empty one. A board file that is missing or damaged, also one whose content
+-- does not match its checksum, gives way to the second file when that one reads. A saved board that is there and
+-- does not read never gives way to an empty board: a refused read, of the second file too when the board file is
+-- missing, leaves no view, saving off and a notice.
 local function load()
     Mod.state = {}
     local canRelease = present(delete, "delete", "loading and saving the board")
@@ -232,7 +233,8 @@ local function load()
 end
 
 --- Write the board that the file at `path` still holds into the second file at `previous` and check it. A file that
--- is missing or does not read leaves the second file as it is. Returns true, or nil and the reason.
+-- is missing or does not read, a damaged one of this or an earlier session included, leaves the second file as it
+-- is. Returns true, or nil and the reason.
 local function keepPrevious(path, previous)
     if not fileExists(path) then
         return true
@@ -250,8 +252,8 @@ end
 
 --- Write the board into the savegame being saved and check the file. The board the file held goes into the second
 -- file first; when that fails the board file is not touched. A board file that was never read is not overwritten; a
--- file this session wrote itself is, so a bad one can be replaced by saving again. A file that failed its check is
--- not copied into the second file.
+-- file this session wrote itself is, so a bad one can be replaced by saving again. A damaged file does not read, so
+-- it is not copied into the second file.
 local function save(missionInfo)
     local state = Mod.state
     if state == nil then
@@ -277,21 +279,18 @@ local function save(missionInfo)
         state.notice = NOT_SAVED
         return
     end
-    if not state.wrong[path] then
-        local previous = directory .. "/" .. PREVIOUS_NAME
-        local kept, why = keepPrevious(path, previous)
-        if not kept then
-            print("FAE: the board was not saved: the earlier board was not kept in " .. previous .. ": "
-                .. tostring(why))
-            state.notice = NOT_SAVED
-            return
-        end
+    local previous = directory .. "/" .. PREVIOUS_NAME
+    local kept, why = keepPrevious(path, previous)
+    if not kept then
+        print("FAE: the board was not saved: the earlier board was not kept in " .. previous .. ": "
+            .. tostring(why))
+        state.notice = NOT_SAVED
+        return
     end
     local written, reason = writeBoard(state.view.board, path)
     state.wrote[path] = fileExists(path)
     if written then
         written, reason = checkWritten(state.view.board, path)
-        state.wrong[path] = not written
     end
     if not written then
         print("FAE: the board was not saved to " .. path .. ": " .. tostring(reason))

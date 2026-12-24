@@ -11,7 +11,7 @@
 --
 -- Layout, indexes from 0:
 --
---   faeJobBoard#formatVersion, faeJobBoard#jobCount, faeJobBoard#retiredCount   integers
+--   faeJobBoard#formatVersion, faeJobBoard#jobCount, faeJobBoard#retiredCount, faeJobBoard#checksum   integers
 --   faeJobBoard.jobs.job(i)#<field>   one string for every record field that is not nil
 --   faeJobBoard.retired.id(i)#value   one string for every retired id
 --
@@ -19,6 +19,10 @@
 -- version last, so an interrupted write into an empty document has no version. It removes nothing, so the caller
 -- passes a document that holds no earlier board. `read` checks the version before it reads any other path, and
 -- leaves the checks of the jobs and retired ids to JobBoard.fromRecords.
+--
+-- The checksum covers what `write` stores of the jobs and retired ids. `read` computes it again from the board it
+-- rebuilt and refuses a save without it or with another one. It guards against damage, not against a player who
+-- edits the file and the checksum on purpose.
 --
 -- `otherFormat` tells a save of another format version from a damaged one without reading a reason.
 --
@@ -41,6 +45,9 @@ BoardSave.FORMAT_VERSION = 1
 local VERSION_PATH = BoardSave.ROOT .. "#formatVersion"
 local JOB_COUNT_PATH = BoardSave.ROOT .. "#jobCount"
 local RETIRED_COUNT_PATH = BoardSave.ROOT .. "#retiredCount"
+local CHECKSUM_PATH = BoardSave.ROOT .. "#checksum"
+--- The checksum stays below this, so it fits a signed 32 bit integer; every step of it is exact in a double.
+local CHECKSUM_MODULUS = 2147483647
 
 --- The fields of a job record and their types. JobLifecycle does not export its list, so this table repeats it;
 -- `write` refuses a record field that is missing here instead of dropping it.
@@ -86,15 +93,48 @@ local function unknownFieldProblem(records)
     return nil
 end
 
+--- Return the text a field value is stored as: a number with 17 significant digits, anything else unchanged.
+local function storedText(kind, value)
+    if value ~= nil and kind == "number" then
+        return string.format("%.17g", value)
+    end
+    return value
+end
+
+--- Add one stored value to `sum`. Its length goes first, so text cannot move between neighbours; "-" stands for
+-- nil, which so differs from empty text.
+local function addToSum(sum, text)
+    local piece = "-"
+    if text ~= nil then
+        piece = #text .. ":" .. text
+    end
+    for position = 1, #piece do -- bound: bytes of one stored value and its length
+        sum = (sum * 257 + string.byte(piece, position) + 1) % CHECKSUM_MODULUS
+    end
+    return sum
+end
+
+--- Return the checksum of the two results of JobBoard.toRecords, from 0 to CHECKSUM_MODULUS - 1.
+local function checksum(records, retired)
+    local sum = addToSum(0, tostring(#records))
+    for _, record in ipairs(records) do -- bound: MAX_JOBS records
+        for _, field in ipairs(FIELDS) do -- bound: thirteen record fields
+            sum = addToSum(sum, storedText(field[2], record[field[1]]))
+        end
+    end
+    sum = addToSum(sum, tostring(#retired))
+    for _, id in ipairs(retired) do -- bound: MAX_RETIRED ids
+        sum = addToSum(sum, id)
+    end
+    return sum
+end
+
 --- Write the fields of one record that are not nil, numbers as text with 17 significant digits.
 local function writeRecord(xml, index, record)
     for _, field in ipairs(FIELDS) do -- bound: thirteen record fields
         local name, kind = field[1], field[2]
-        local value = record[name]
+        local value = storedText(kind, record[name])
         if value ~= nil then
-            if kind == "number" then
-                value = string.format("%.17g", value)
-            end
             xml.setString(jobPath(index, name), value)
         end
     end
@@ -118,6 +158,7 @@ function BoardSave.write(board, xml)
     for index, id in ipairs(retired) do -- bound: MAX_RETIRED ids
         xml.setString(retiredPath(index), id)
     end
+    xml.setInt(CHECKSUM_PATH, checksum(records, retired))
     xml.setInt(VERSION_PATH, BoardSave.FORMAT_VERSION)
     return true
 end
@@ -207,6 +248,22 @@ local function readRetired(xml, count)
     return retired
 end
 
+--- Return nil when the save holds the checksum of `board`, the board rebuilt from it, else a reason.
+local function checksumProblem(xml, board)
+    local stored = xml.getInt(CHECKSUM_PATH)
+    if stored == nil then
+        return "the save has no checksum"
+    end
+    local records, retired = JobBoard.toRecords(board)
+    if records == nil then
+        return retired
+    end
+    if stored ~= checksum(records, retired) then
+        return "the checksum of the save differs"
+    end
+    return nil
+end
+
 --- Rebuild the board saved through `xml`. Returns the board, or nil and the reason.
 function BoardSave.read(xml)
     local problem = versionProblem(xml)
@@ -229,7 +286,15 @@ function BoardSave.read(xml)
     if retired == nil then
         return nil, badId
     end
-    return JobBoard.fromRecords(records, retired)
+    local board, refused = JobBoard.fromRecords(records, retired)
+    if board == nil then
+        return nil, refused
+    end
+    local mismatch = checksumProblem(xml, board)
+    if mismatch ~= nil then
+        return nil, mismatch
+    end
+    return board
 end
 
 --- Return the name of the first record field that differs between two records, or nil.

@@ -14,6 +14,10 @@ local case, expectEqual, expectRefused = Spec.case, Spec.expectEqual, Spec.expec
 local VERSION = "faeJobBoard#formatVersion"
 local JOB_COUNT = "faeJobBoard#jobCount"
 local RETIRED_COUNT = "faeJobBoard#retiredCount"
+local CHECKSUM = "faeJobBoard#checksum"
+local DIFFERS = "the checksum of the save differs"
+--- The checksum of one open job from spec("job-1"); a change of the algorithm or of its input changes it.
+local PINNED = 1185093805
 
 --- Return an in-memory adapter that keeps strings and integers apart and logs every write and read path.
 local function memory()
@@ -295,6 +299,83 @@ local function changedBoard(change)
     change(records, retired)
     return assert(Board.fromRecords(records, retired))
 end
+
+--- Require `value` to be a checksum: a whole number that fits a signed 32 bit integer and is not negative.
+local function expectChecksum(value)
+    expectEqual(type(value), "number", "checksum type")
+    expectEqual(value % 1, 0, "whole number")
+    expectEqual(value >= 0 and value <= 2147483646, true, "range of " .. value)
+end
+
+case("write stores the checksum of the board before the version", function()
+    local xml = saved(boardWith({ "job-1" }))
+    expectEqual(xml.ints[CHECKSUM], PINNED, "checksum of one open job")
+    expectEqual(xml.writes[#xml.writes - 1], CHECKSUM, "written before the version")
+    expectRoundTrip(boardWith({ "job-1" }))
+    expectChecksum(saved(Board.new()).ints[CHECKSUM])
+end)
+
+case("read refuses a save without a checksum", function()
+    expectDamaged("the save has no checksum", function(xml) xml.ints[CHECKSUM] = nil end)
+    local empty = saved(Board.new())
+    empty.ints[CHECKSUM] = nil
+    expectRefused("the save has no checksum", Save.read(empty))
+end)
+
+case("read refuses another checksum", function()
+    for _, step in ipairs({ -1, 1 }) do -- bound: two neighbours
+        expectDamaged(DIFFERS, function(xml) xml.ints[CHECKSUM] = xml.ints[CHECKSUM] + step end)
+    end
+end)
+
+--- Changes of a saved mixed board that JobBoard still accepts: name and change.
+local CHANGED = {
+    { "string field", function(xml) xml.strings["faeJobBoard.jobs.job(0)#cargo"] = "BARLEY" end },
+    { "number field", function(xml) xml.strings["faeJobBoard.jobs.job(0)#quantity"] = "18000.000000000004" end },
+    { "carrier", function(xml) xml.strings["faeJobBoard.jobs.job(4)#carrier"] = "trailer-9" end },
+    { "dropped optional field", function(xml)
+        xml.strings["faeJobBoard.jobs.job(2)#releaseReason"] = nil
+        xml.strings["faeJobBoard.jobs.job(2)#claimEpoch"] = "0"
+    end },
+    { "one job less", function(xml) xml.ints[JOB_COUNT] = 5 end },
+    { "no jobs", function(xml) xml.ints[JOB_COUNT] = 0 end },
+    { "one retired id less", function(xml) xml.ints[RETIRED_COUNT] = 0 end },
+    { "changed retired id", function(xml) xml.strings["faeJobBoard.retired.id(0)#value"] = "went" end },
+}
+
+case("read refuses a saved board with a changed or a dropped value", function()
+    for _, entry in ipairs(CHANGED) do -- bound: eight changes
+        local xml = saved(mixedBoard())
+        entry[2](xml)
+        local board, reason = Save.read(xml)
+        expectEqual(board, nil, entry[1] .. " board")
+        expectEqual(reason, DIFFERS, entry[1])
+    end
+end)
+
+case("read refuses a save that lost one optional field", function()
+    local xml = saved(mixedBoard())
+    xml.strings["faeJobBoard.jobs.job(4)#carrier"] = nil
+    expectRefused("record 5: job carrier must be a non-empty string", Save.read(xml))
+end)
+
+case("read refuses a character moved between neighbouring fields", function()
+    expectDamaged(DIFFERS, function(xml)
+        xml.strings["faeJobBoard.jobs.job(0)#source"] = "silo-nort"
+        xml.strings["faeJobBoard.jobs.job(0)#destination"] = "hmill-east"
+    end)
+end)
+
+case("the checksum of a long board is a whole number in range", function()
+    local records = Board.toRecords(boardWith({ "job-1" }))
+    local ids = {}
+    for index = 1, Board.MAX_RETIRED do -- bound: MAX_RETIRED
+        ids[index] = "old-" .. index .. string.rep("\255", 32)
+    end
+    local board = assert(Board.fromRecords(records, ids))
+    expectChecksum(saved(board).ints[CHECKSUM])
+    expectRoundTrip(board)
+end)
 
 case("matches accepts a board read back and two empty boards", function()
     local board = mixedBoard()

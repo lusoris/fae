@@ -38,6 +38,11 @@ SAVE_MUTANTS = (
     ("job fields not compared", "if record[field[1]] ~= other[field[1]] then", "if false then"),
     ("retired number not compared", "if #wantedRetired ~= #otherRetired then", "if false then"),
     ("retired ids not compared", "if otherRetired[index] ~= id then", "if false then"),
+    ("checksum not compared", "if stored ~= checksum(records, retired) then", "if false then"),
+    ("missing checksum accepted", 'return "the save has no checksum"', "return nil"),
+    ("field left out of the sum", "sum = addToSum(sum, storedText(field[2], record[field[1]]))",
+     'sum = field[1] == "carrier" and sum or addToSum(sum, storedText(field[2], record[field[1]]))'),
+    ("length left out of the sum", 'piece = #text .. ":" .. text', "piece = text"),
 )
 
 # The spec case each mutant must fail, by mutant name.
@@ -60,6 +65,10 @@ SAVE_CASES = {
     "job fields not compared": "matches names the first job field that differs",
     "retired number not compared": "matches refuses a missing, an extra or a changed retired id",
     "retired ids not compared": "matches refuses a missing, an extra or a changed retired id",
+    "checksum not compared": "read refuses another checksum",
+    "missing checksum accepted": "read refuses a save without a checksum",
+    "field left out of the sum": "read refuses a saved board with a changed or a dropped value",
+    "length left out of the sum": "read refuses a character moved between neighbouring fields",
 }
 
 

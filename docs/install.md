@@ -61,6 +61,9 @@ If `faeJobBoard.xml` is missing or damaged, the mod loads the board from the
 second file, if that one can be read. Check the jobs: the last changes may be
 gone.
 
+A board file whose content does not match the checksum stored in it counts as
+damaged. So a file you edit by hand is refused, or replaced by the second one.
+
 If a saved board is there and neither file can be read, or if
 `faeJobBoard.xml` comes from a newer version of the mod, the board stays closed
 for that session and the mod writes over neither file. The game itself may

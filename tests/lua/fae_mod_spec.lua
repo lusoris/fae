@@ -774,25 +774,35 @@ case("a reset that raises does not hide the first error", function()
     expectEqual(printed(world, "second"), 0, "no second error")
 end)
 
+--- Return the values of a well formed file that holds an empty board.
+local function emptyBoardFile()
+    local values = {}
+    local function set(path, value) values[path] = value end
+    assert(FaeBoardSave.write(Board.new(), { setString = set, setInt = set }))
+    return values
+end
+
 --- Ways the stored file differs from the board although saveXMLFile reports success: name, damage, logged reason.
 local DAMAGED = {
     { "truncated", function(files, path) files[path]["faeJobBoard#formatVersion"] = nil end,
         "cannot be read: the save has no format version" },
     { "one job short", function(files, path) files[path]["faeJobBoard#jobCount"] = 0 end,
-        "the number of jobs differs: 0 instead of 1" },
+        "cannot be read: the checksum of the save differs" },
     { "lost job fields", function(files, path) files[path]["faeJobBoard.jobs.job(0)#id"] = nil end,
         "cannot be read: record 1" },
     { "changed field", function(files, path) files[path]["faeJobBoard.jobs.job(0)#quantity"] = "12.500000000000002" end,
-        "job 1 field quantity differs" },
+        "cannot be read: the checksum of the save differs" },
     { "extra retired id", function(files, path)
         files[path]["faeJobBoard#retiredCount"] = 1
         files[path]["faeJobBoard.retired.id(0)#value"] = "old"
-    end, "the number of retired ids differs: 1 instead of 0" },
+    end, "cannot be read: the checksum of the save differs" },
     { "absent", function(files, path) files[path] = nil end, "the written file is not there" },
+    { "another well formed board", function(files, path) files[path] = emptyBoardFile() end,
+        "the number of jobs differs: 0 instead of 1" },
 }
 
 case("a file that does not read back as the board is not saved, and a later good save replaces it", function()
-    for _, entry in ipairs(DAMAGED) do -- bound: six ways
+    for _, entry in ipairs(DAMAGED) do -- bound: seven ways
         local world = newWorld()
         start(world)
         addJob(world)
@@ -938,7 +948,7 @@ case("the board file is not touched when the earlier board cannot be kept", func
         { function(world) world.failSave = true end, "the XML document could not be saved" },
         { function(world) world.damage = function(files, path) files[path] = {} end end, "cannot be read" },
         { function(world) world.damage = function(files, path) files[path]["faeJobBoard#jobCount"] = 0 end end,
-            "the number of jobs differs" },
+            "the checksum of the save differs" },
     }
     for index, fault in ipairs(faults) do -- bound: three faults
         local world = twoJobs()
@@ -1139,6 +1149,63 @@ case("a board file put back after a write that left none is not written over", f
         expectEqual(world.files[PATH], restored, index .. " kept")
         expectEqual(printed(world, "holds a board that was not read"), 1, index .. " line")
     end
+end)
+
+case("a restart after a write that lost jobs loads the second file and keeps it", function()
+    local world = twoJobs()
+    world.only = PATH
+    world.damage = DAMAGED[2][2]
+    save(world)
+    local again = newWorld(world.files)
+    start(again)
+    expectEqual(frame(again), FROM_PREVIOUS, "notice")
+    expectEqual(printed(again, "FAE: job board ready, 1 jobs"), 1, "earlier board")
+    expectEqual(printed(again, "the checksum of the save differs"), 1, "reason")
+    save(again)
+    expectEqual(jobs(again.files, PREVIOUS), 1, "second file intact")
+    expectEqual(jobs(again.files, PATH), 1, "board file written")
+    noLeak(again)
+end)
+
+case("a failed write that leaves a well formed wrong file never reaches the second file", function()
+    local world = twoJobs()
+    local good = saveXMLFile
+    saveXMLFile = function(id)
+        local path = world.open[id].path
+        local result = good(id)
+        if path ~= PATH then
+            return result
+        end
+        world.files[PATH]["faeJobBoard#jobCount"] = 0
+        world.files[PATH]["faeJobBoard#retiredCount"] = 0
+        return false
+    end
+    for attempt = 1, 2 do -- bound: two attempts
+        save(world)
+        expectEqual(jobs(world.files, PATH), 0, attempt .. " wrong board file")
+        expectEqual(jobs(world.files, PREVIOUS), 1, attempt .. " second file")
+    end
+    saveXMLFile = good
+    save(world)
+    expectEqual(jobs(world.files, PATH), 2, "saved")
+    expectEqual(jobs(world.files, PREVIOUS), 1, "second file after the good retry")
+    expectEqual(frame(world):find(NOT_SAVED, 1, true), nil, "notice cleared")
+    noLeak(world)
+end)
+
+case("two wrong files are refused and neither is written over", function()
+    local files = twiceSaved()
+    files[PATH]["faeJobBoard#jobCount"] = 0
+    files[PREVIOUS]["faeJobBoard#jobCount"] = 0
+    local main, previous = files[PATH], files[PREVIOUS]
+    local world = newWorld(files)
+    start(world)
+    expectEqual(frame(world), NOT_LOADED, "refused")
+    expectEqual(printed(world, "job board ready"), 0, "no board")
+    save(world)
+    expectEqual(files[PATH], main, "board file")
+    expectEqual(files[PREVIOUS], previous, "second file")
+    noLeak(world)
 end)
 
 Spec.run()

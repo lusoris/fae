@@ -46,11 +46,9 @@ MOD_MUTANTS = (
     ("own bad file blocks the retry", "    state.wrote[path] = fileExists(path)\n", ""),
     ("ownership taken without a file", "state.wrote[path] = fileExists(path)", "state.wrote[path] = true"),
     ("earlier board not kept", "local kept, why = keepPrevious(path, previous)", "local kept, why = true, nil"),
-    ("failed second file ignored", "        if not kept then\n", "        if false then\n"),
+    ("failed second file ignored", "    if not kept then\n", "    if false then\n"),
     ("second file not checked", "kept, why = checkWritten(earlier, previous)", "kept = true"),
-    ("wrong board file kept as the earlier one", "if not state.wrong[path] then", "if true then"),
-    ("wrong mark never cleared", "state.wrong[path] = not written",
-     "state.wrong[path] = state.wrong[path] or not written"),
+    ("written file not compared", "return BoardSave.matches(board, stored)", "return true"),
     ("second file never loaded", "local board, why = readBoard(previous)", "local board, why = nil, nil"),
     ("unreadable second file unsaid",
      '            print("FAE: " .. previous .. " was not read: " .. tostring(why))\n', ""),
@@ -132,9 +130,8 @@ MOD_CASES = {
     "earlier board not kept": "a later save keeps the board of the save before in the second file",
     "failed second file ignored": "the board file is not touched when the earlier board cannot be kept",
     "second file not checked": "the board file is not touched when the earlier board cannot be kept",
-    "wrong board file kept as the earlier one":
-        "a retry after a bad board file leaves the second file untouched and then saves",
-    "wrong mark never cleared": "a retry after a bad board file leaves the second file untouched and then saves",
+    "written file not compared":
+        "a file that does not read back as the board is not saved, and a later good save replaces it",
     "second file never loaded": "a missing board file loads the second file",
     "unreadable second file unsaid": "a second file that does not read refuses the load as a board file would",
     "unreadable second file gives way to an empty board":
