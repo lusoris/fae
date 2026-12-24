@@ -54,8 +54,9 @@ you loaded and does not pay you.
 
 The board is stored as `faeJobBoard.xml` in the savegame folder when you save
 the game. If the file is damaged or comes from a newer version of the mod, the
-board stays closed for that session and is not saved over; `log.txt` names the
-reason.
+board stays closed for that session and the mod does not write over the file.
+The game itself may remove it when it saves. So leave without saving and copy
+`faeJobBoard.xml` out of the savegame folder; `log.txt` names the reason.
 
 ## Update
 
