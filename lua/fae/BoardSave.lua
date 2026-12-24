@@ -20,6 +20,8 @@
 -- passes a document that holds no earlier board. `read` checks the version before it reads any other path, and
 -- leaves the checks of the jobs and retired ids to JobBoard.fromRecords.
 --
+-- `otherFormat` tells a save of another format version from a damaged one without reading a reason.
+--
 -- `matches` compares two boards by what `write` would store of each, so a caller can check a file it read back.
 --
 -- `write` and `matches` return true and `read` returns a board, or each returns `nil` plus a reason. A reason counts
@@ -131,6 +133,13 @@ local function versionProblem(xml)
             BoardSave.FORMAT_VERSION
     end
     return nil
+end
+
+--- Report whether the save holds a format version other than the one `read` accepts. A save without a version is
+-- damaged, not of another format.
+function BoardSave.otherFormat(xml)
+    local version = xml.getInt(VERSION_PATH)
+    return version ~= nil and version ~= BoardSave.FORMAT_VERSION
 end
 
 --- Read a saved count: a whole number from 0 to `maximum`. Returns it, or nil and the reason.

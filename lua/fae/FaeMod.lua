@@ -6,9 +6,11 @@
 -- It loads the job board with the savegame, saves it with the savegame, draws it and turns key actions into calls
 -- on lua/fae/BoardView.lua. Engine names that are not on the public documentation pages are checked before use;
 -- a missing one switches off the function that needs it and prints one line. A saved file is read back and compared
--- with the board; one that does not read back the same counts as not saved. Every entry point the game calls runs
--- under pcall, so nothing raises into the game. A board that was not read or cannot be saved is said in one line
--- on screen, above the board and also while it is closed, until the toggle key hides it.
+-- with the board; one that does not read back the same counts as not saved. Before the board file is written, the
+-- board it still holds goes into a second file, which is loaded when the board file is missing or damaged. Every
+-- entry point the game calls runs under pcall, so nothing raises into the game. A board that was not read, cannot
+-- be saved or came from the second file is said in one line on screen, above the board and also while it is closed,
+-- until the toggle key hides it.
 --
 -- Load JobLifecycle, JobBoard, BoardSave and BoardView first. Loaded with `source()` this file defines the global
 -- `FaeMod` and installs its hooks once; loaded with `dofile` it also returns the table.
@@ -24,6 +26,8 @@ local JobBoard, BoardSave, BoardView = FaeJobBoard, FaeBoardSave, FaeBoardView
 local Mod = FaeMod or { reported = {} }
 
 local FILE_NAME = "faeJobBoard.xml"
+--- The second file, in the same folder: the board of the save before.
+local PREVIOUS_NAME = "faeJobBoardPrevious.xml"
 local XML_NAME = "faeJobBoardXML"
 --- What `draw` is called in a failure line; it runs every frame.
 local DRAWING = "drawing the job board"
@@ -33,6 +37,8 @@ local MAX_CHARACTERS = 64
 local TEXT_X, TEXT_Y, TEXT_STEP, TEXT_SIZE = 0.02, 0.7, 0.022, 0.016
 --- The l10n keys of the notice line: this save left the board out, this session cannot save it, it was not read.
 local NOT_SAVED, SAVE_OFF, NOT_LOADED = "fae_notice_not_saved", "fae_notice_save_off", "fae_notice_not_loaded"
+--- The l10n key of the notice line for a board loaded from the second file.
+local FROM_PREVIOUS = "fae_notice_previous"
 
 --- Print the line for a missing engine name, once per name.
 local function missing(name, what)
@@ -93,11 +99,14 @@ local function withXml(id, use)
     return result, reason
 end
 
---- Return the saved board at `path`, or nil and the reason.
+--- Return the saved board at `path`, or nil, the reason and whether the file is of another format version.
 local function readBoard(path)
-    return withXml(loadXMLFile(XML_NAME, path), function(xml)
+    local otherFormat = false
+    local board, reason = withXml(loadXMLFile(XML_NAME, path), function(xml)
+        otherFormat = BoardSave.otherFormat(xml)
         return BoardSave.read(xml)
     end)
+    return board, reason, otherFormat
 end
 
 --- Write `board` to `path` through a fresh XML document. Returns true, or nil and the reason.
@@ -146,14 +155,32 @@ end
 --- Keep a state for `board` and print the load line.
 local function ready(board, canSave, unread)
     local view = assert(BoardView.new(board))
-    Mod.state = { view = view, canSave = canSave, unread = unread, wrote = {} }
+    Mod.state = { view = view, canSave = canSave, unread = unread, wrote = {}, wrong = {} }
     if not canSave or not Mod.saveHooked then
         Mod.state.notice = SAVE_OFF
     end
     print("FAE: job board ready, " .. #assert(JobBoard.list(board)) .. " jobs")
 end
 
---- Load the savegame's board, or start an empty one. A refused read leaves no view, saving off and a notice.
+--- Load the board of the save before, for a board file at `path` that is missing or damaged. Returns whether the
+-- second file at `previous` was there and read.
+local function loadPrevious(path, previous, reason)
+    if not fileExists(previous) then
+        return false
+    end
+    local board = readBoard(previous)
+    if board == nil then
+        return false
+    end
+    print("FAE: " .. path .. " was not read: " .. tostring(reason)
+        .. "; the board of the save before was loaded from " .. previous)
+    ready(board, true, false)
+    Mod.state.notice = Mod.state.notice or FROM_PREVIOUS
+    return true
+end
+
+--- Load the savegame's board, or start an empty one. A board file that is missing or damaged gives way to the second
+-- file when that one reads. Otherwise a refused read leaves no view, saving off and a notice.
 local function load()
     Mod.state = {}
     local canRelease = present(delete, "delete", "loading and saving the board")
@@ -171,11 +198,19 @@ local function load()
         return
     end
     local path = directory .. "/" .. FILE_NAME
-    if not fileExists(path) then
+    local found = fileExists(path)
+    local board, reason, otherFormat
+    if found then
+        board, reason, otherFormat = readBoard(path)
+    end
+    if board == nil and not otherFormat
+        and loadPrevious(path, directory .. "/" .. PREVIOUS_NAME, found and reason or "the file is not there") then
+        return
+    end
+    if not found then
         ready(JobBoard.new(), true, false)
         return
     end
-    local board, reason = readBoard(path)
     if board == nil then
         Mod.state.notice = NOT_LOADED
         print("FAE: " .. path .. " was not read: " .. tostring(reason)
@@ -186,11 +221,34 @@ local function load()
     ready(board, true, false)
 end
 
---- Write the board into the savegame being saved and check the file. A board file that was never read is not
--- overwritten; a file this session wrote itself is, so a bad one can be replaced by saving again.
+--- Write the board that the file at `path` still holds into the second file at `previous` and check it. A file that
+-- is missing or does not read leaves the second file as it is. Returns true, or nil and the reason.
+local function keepPrevious(path, previous)
+    if not fileExists(path) then
+        return true
+    end
+    local earlier = readBoard(path)
+    if earlier == nil then
+        return true
+    end
+    local kept, why = writeBoard(earlier, previous)
+    if kept then
+        kept, why = checkWritten(earlier, previous)
+    end
+    return kept, why
+end
+
+--- Write the board into the savegame being saved and check the file. The board the file held goes into the second
+-- file first; when that fails the board file is not touched. A board file that was never read is not overwritten; a
+-- file this session wrote itself is, so a bad one can be replaced by saving again. A file that failed its check is
+-- not copied into the second file.
 local function save(missionInfo)
     local state = Mod.state
-    if state == nil or state.view == nil then
+    if state == nil then
+        return
+    end
+    if state.view == nil then
+        state.notice = NOT_LOADED
         return
     end
     if not state.canSave then
@@ -209,10 +267,21 @@ local function save(missionInfo)
         state.notice = NOT_SAVED
         return
     end
-    state.wrote[path] = true
+    if not state.wrong[path] then
+        local previous = directory .. "/" .. PREVIOUS_NAME
+        local kept, why = keepPrevious(path, previous)
+        if not kept then
+            print("FAE: the board was not saved: the earlier board was not kept in " .. previous .. ": "
+                .. tostring(why))
+            state.notice = NOT_SAVED
+            return
+        end
+    end
     local written, reason = writeBoard(state.view.board, path)
+    state.wrote[path] = fileExists(path)
     if written then
         written, reason = checkWritten(state.view.board, path)
+        state.wrong[path] = not written
     end
     if not written then
         print("FAE: the board was not saved to " .. path .. ": " .. tostring(reason))

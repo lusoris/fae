@@ -230,6 +230,16 @@ case("read checks the version first and names the found and the supported versio
     end
 end)
 
+case("otherFormat tells another version from a damaged save", function()
+    local xml = saved(boardWith({ "job-1" }))
+    expectEqual(Save.otherFormat(xml), false, "the supported version")
+    expectEqual(Save.otherFormat(memory()), false, "no version")
+    for _, version in ipairs({ 0, 2 }) do -- bound: two versions
+        xml.ints[VERSION] = version
+        expectEqual(Save.otherFormat(xml), true, "version " .. version)
+    end
+end)
+
 case("read refuses a bad job count", function()
     expectDamaged("no count " .. JOB_COUNT, function(xml) xml.ints[JOB_COUNT] = nil end)
     expectDamaged(JOB_COUNT .. " is negative", function(xml) xml.ints[JOB_COUNT] = -1 end)

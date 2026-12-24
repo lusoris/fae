@@ -15,6 +15,8 @@ SAVE = lua_spec.ROOT / "lua" / "fae" / "BoardSave.lua"
 # Each mutant plants one defect in BoardSave.lua the spec must catch: (name, original text, replacement).
 SAVE_MUTANTS = (
     ("version check dropped", "if version ~= BoardSave.FORMAT_VERSION then", "if false then"),
+    ("missing version counted as another format", "return version ~= nil and version ~=", "return version ~="),
+    ("other format not told", "return version ~= nil and version ~= BoardSave.FORMAT_VERSION", "return false"),
     ("version written first",
      "    xml.setInt(JOB_COUNT_PATH, #records)\n",
      "    xml.setInt(VERSION_PATH, BoardSave.FORMAT_VERSION)\n    xml.setInt(JOB_COUNT_PATH, #records)\n"),
@@ -41,6 +43,8 @@ SAVE_MUTANTS = (
 # The spec case each mutant must fail, by mutant name.
 SAVE_CASES = {
     "version check dropped": "read checks the version first and names the found and the supported version",
+    "missing version counted as another format": "otherFormat tells another version from a damaged save",
+    "other format not told": "otherFormat tells another version from a damaged save",
     "version written first": "write puts the format version last",
     "job cap off by one": "read refuses a bad job count",
     "retired ids not written": "a job in every state and the retired ids survive the round trip",

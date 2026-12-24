@@ -54,17 +54,26 @@ you loaded and does not pay you.
 ## Save and load
 
 The board is stored as `faeJobBoard.xml` in the savegame folder when you save
-the game. If the file is damaged or comes from a newer version of the mod, the
-board stays closed for that session and the mod does not write over the file.
-The game itself may remove it when it saves. So copy `faeJobBoard.xml` out of
-the savegame folder before the game saves again, then leave without saving;
+the game. A second file beside it, `faeJobBoardPrevious.xml`, keeps the board
+of the save before.
+
+If `faeJobBoard.xml` is missing or damaged, the mod loads the board from the
+second file, if that one can be read. Check the jobs: the last changes may be
+gone.
+
+If `faeJobBoard.xml` is damaged and no second file can be read, or if it comes
+from a newer version of the mod, the board stays closed for that session and
+the mod writes over neither file. The game itself may remove them when it
+saves. So copy `faeJobBoard.xml` and `faeJobBoardPrevious.xml` out of the
+savegame folder before the game saves again, then leave without saving;
 `log.txt` names the reason.
 
 The mod also says this in one line on the screen, above the place of the board,
-also while the board is closed. There are three such lines: the board was not
-saved with this game, the board cannot be saved in this session, or the saved
-board was not read. Left Ctrl + J hides the line. You may only see it after the
-menu closes, so save, return to the game, look, and only then leave.
+also while the board is closed. There are four such lines: the board was not
+saved with this game, the board cannot be saved in this session, the saved
+board was not read, or the board of the save before was loaded. Left Ctrl + J
+hides the line. You may only see it after the menu closes, so save, return to
+the game, look, and only then leave.
 
 The board holds 256 jobs at once; finished jobs can be cleared as often as you
 like.

@@ -15,8 +15,9 @@ dirty-tree refusals (including status.showUntrackedFiles=no with an untracked fi
 non-empty or non-directory --out refusals, 64/65-character and bare-'v' tag boundaries,
 enforced Git config isolation barriers, and MAX_ARGV bounds with syntactically valid
 arguments. The fixture carries a minimal mod/ and lua/fae tree with modDesc version 1.2.3.0
-for FS25_FAE.zip, so successful tag runs use 1.2.3 with an optional suffix; other tag names
-are refused by the version comparison, and their VERSION is checked through resolve_version.
+for FS25_FAE.zip, so tag runs that also pass mod_desc.py use 1.2.3 with an optional suffix. pack.py
+packs other valid tag names too; mod_desc.py refuses those zips by its version comparison, and
+their VERSION is checked through resolve_version.
 """
 
 from __future__ import annotations
