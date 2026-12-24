@@ -155,7 +155,7 @@ end
 --- Keep a state for `board` and print the load line.
 local function ready(board, canSave, unread)
     local view = assert(BoardView.new(board))
-    Mod.state = { view = view, canSave = canSave, unread = unread, wrote = {} }
+    Mod.state = { view = view, canSave = canSave, unread = unread, wrote = {}, marked = {} }
     if not canSave or not Mod.saveHooked then
         Mod.state.notice = SAVE_OFF
     end
@@ -234,7 +234,9 @@ end
 
 --- Write the board that the file at `path` still holds into the second file at `previous` and check it. A file that
 -- is missing or does not read, a damaged one of this or an earlier session included, leaves the second file as it
--- is. Returns true, or nil and the reason.
+-- is. Save does not call this for a board file that this session marked as not passed, so a well formed wrong one is
+-- not copied either. The second file is written while the board file is still whole, so a bad write of the second
+-- file costs the older board only. Returns true, or nil and the reason.
 local function keepPrevious(path, previous)
     if not fileExists(path) then
         return true
@@ -250,10 +252,33 @@ local function keepPrevious(path, previous)
     return kept, why
 end
 
+--- Return the board file at `path` or the second file at `previous` when one is there and the save must leave both
+-- alone: the board was not read and this session has not written the board file. Otherwise return nil.
+local function unreadFile(state, path, previous)
+    if not state.unread or state.wrote[path] then
+        return nil
+    end
+    return fileExists(path) and path or fileExists(previous) and previous or nil
+end
+
+--- Write the live board to `path` and check the file. After each write the path is marked when a file is there and
+-- it has not passed the check, whatever the write returned; a write that passes or leaves no file ends the mark.
+-- Returns true, or nil and the reason.
+local function writeChecked(state, path)
+    local written, reason = writeBoard(state.view.board, path)
+    state.wrote[path] = fileExists(path)
+    if written then
+        written, reason = checkWritten(state.view.board, path)
+    end
+    state.marked[path] = state.wrote[path] and not written or nil
+    return written, reason
+end
+
 --- Write the board into the savegame being saved and check the file. The board the file held goes into the second
--- file first; when that fails the board file is not touched. A board file that was never read is not overwritten; a
--- file this session wrote itself is, so a bad one can be replaced by saving again. A damaged file does not read, so
--- it is not copied into the second file.
+-- file first; when that fails the board file is not touched. While the board counts as not read, neither file is
+-- touched when the board file or the second file is there, unless this session wrote the board file itself, so a
+-- bad one can be replaced by saving again. A board file that is damaged does not read, and one this session marked
+-- as not passed is not read for the copy: neither goes into the second file.
 local function save(missionInfo)
     local state = Mod.state
     if state == nil then
@@ -274,24 +299,23 @@ local function save(missionInfo)
         return
     end
     local path = directory .. "/" .. FILE_NAME
-    if state.unread and not state.wrote[path] and fileExists(path) then
-        print("FAE: the board was not saved: " .. path .. " holds a board that was not read")
-        state.notice = NOT_SAVED
-        return
-    end
     local previous = directory .. "/" .. PREVIOUS_NAME
-    local kept, why = keepPrevious(path, previous)
-    if not kept then
-        print("FAE: the board was not saved: the earlier board was not kept in " .. previous .. ": "
-            .. tostring(why))
+    local held = unreadFile(state, path, previous)
+    if held then
+        print("FAE: the board was not saved: " .. held .. " holds a board that was not read")
         state.notice = NOT_SAVED
         return
     end
-    local written, reason = writeBoard(state.view.board, path)
-    state.wrote[path] = fileExists(path)
-    if written then
-        written, reason = checkWritten(state.view.board, path)
+    if not state.marked[path] then
+        local kept, why = keepPrevious(path, previous)
+        if not kept then
+            print("FAE: the board was not saved: the earlier board was not kept in " .. previous .. ": "
+                .. tostring(why))
+            state.notice = NOT_SAVED
+            return
+        end
     end
+    local written, reason = writeChecked(state, path)
     if not written then
         print("FAE: the board was not saved to " .. path .. ": " .. tostring(reason))
         state.notice = NOT_SAVED

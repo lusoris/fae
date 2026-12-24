@@ -877,6 +877,29 @@ case("a bad write does not open another savegame's unread board to overwriting",
     expectEqual(world.files[PATH]["faeJobBoard#formatVersion"], 1, "own file replaced")
 end)
 
+case("a savegame without a directory never overwrites an unread second file", function()
+    local second = savedFiles()[PATH]
+    local world = unreadWorld()
+    world.files[PREVIOUS] = second
+    for attempt = 1, 2 do -- bound: two saves
+        save(world)
+        expectEqual(frame(world), NOT_SAVED, attempt .. " notice")
+        expectEqual(printed(world, PREVIOUS .. " holds a board that was not read"), attempt, attempt .. " line")
+        expectEqual(world.files[PREVIOUS], second, attempt .. " second file")
+        expectEqual(world.files[PATH], nil, attempt .. " no board file")
+    end
+    noLeak(world)
+end)
+
+case("a savegame without a directory saves into a folder with neither file", function()
+    local world = unreadWorld()
+    save(world)
+    expectEqual(world.files[PATH]["faeJobBoard#jobCount"], 0, "board file")
+    expectEqual(printed(world, "was not saved"), 0, "no line")
+    expectEqual(frame(world), "", "no notice")
+    noLeak(world)
+end)
+
 local FROM_PREVIOUS = "<fae_notice_previous>"
 
 --- Add one more job to a board that is already open.
@@ -1009,8 +1032,9 @@ case("a retry after a bad board file leaves the second file untouched and then s
         function(world) world.damage = DAMAGED[1][2] end,
         function(world) world.damage = DAMAGED[2][2] end,
         function(world) world.damage = DAMAGED[4][2] end,
+        function(world) world.damage = DAMAGED[7][2] end,
     }
-    for index, fault in ipairs(faults) do -- bound: three faults
+    for index, fault in ipairs(faults) do -- bound: four faults
         local world = twoJobs()
         world.only = PATH
         fault(world)
@@ -1024,8 +1048,29 @@ case("a retry after a bad board file leaves the second file untouched and then s
         expectEqual(world.files[PREVIOUS], kept, index .. " untouched by the good retry")
         expectEqual(jobs(world.files, PATH), 2, index .. " saved")
         expectEqual(frame(world):find(NOT_SAVED, 1, true), nil, index .. " notice cleared")
+        addAnother(world)
         save(world)
+        expectEqual(jobs(world.files, PATH), 3, index .. " next save")
         expectEqual(jobs(world.files, PREVIOUS), 2, index .. " kept again after a good save")
+        noLeak(world)
+    end
+end)
+
+case("a board file put back after a marked path lost its file is kept in the second file", function()
+    for index, older in ipairs({ false, emptyBoardFile() }) do -- bound: two second files
+        local world = twoJobs()
+        local earlier = copy(world.files[PATH])
+        world.only = PATH
+        for _, fault in ipairs({ DAMAGED[1], DAMAGED[6] }) do -- bound: two writes
+            world.damage = fault[2]
+            save(world)
+        end
+        expectEqual(world.files[PATH], nil, index .. " no file left")
+        world.damage = nil
+        world.files[PATH], world.files[PREVIOUS] = earlier, older or nil
+        save(world)
+        expectEqual(jobs(world.files, PREVIOUS), 1, index .. " put back board kept")
+        expectEqual(jobs(world.files, PATH), 2, index .. " saved")
         noLeak(world)
     end
 end)
@@ -1167,30 +1212,40 @@ case("a restart after a write that lost jobs loads the second file and keeps it"
     noLeak(again)
 end)
 
+--- Ways a failed write can leave a board file with no job: with a checksum that differs, and with one that fits.
+local WRONG_LEFT = {
+    function(files)
+        files[PATH]["faeJobBoard#jobCount"] = 0
+        files[PATH]["faeJobBoard#retiredCount"] = 0
+    end,
+    function(files) files[PATH] = emptyBoardFile() end,
+}
+
 case("a failed write that leaves a well formed wrong file never reaches the second file", function()
-    local world = twoJobs()
-    local good = saveXMLFile
-    saveXMLFile = function(id)
-        local path = world.open[id].path
-        local result = good(id)
-        if path ~= PATH then
-            return result
+    for index, leave in ipairs(WRONG_LEFT) do -- bound: two leftovers
+        local world = twoJobs()
+        local good = saveXMLFile
+        saveXMLFile = function(id)
+            local path = world.open[id].path
+            local result = good(id)
+            if path ~= PATH then
+                return result
+            end
+            leave(world.files)
+            return false
         end
-        world.files[PATH]["faeJobBoard#jobCount"] = 0
-        world.files[PATH]["faeJobBoard#retiredCount"] = 0
-        return false
-    end
-    for attempt = 1, 2 do -- bound: two attempts
+        for attempt = 1, 2 do -- bound: two attempts
+            save(world)
+            expectEqual(jobs(world.files, PATH), 0, index .. "/" .. attempt .. " wrong board file")
+            expectEqual(jobs(world.files, PREVIOUS), 1, index .. "/" .. attempt .. " second file")
+        end
+        saveXMLFile = good
         save(world)
-        expectEqual(jobs(world.files, PATH), 0, attempt .. " wrong board file")
-        expectEqual(jobs(world.files, PREVIOUS), 1, attempt .. " second file")
+        expectEqual(jobs(world.files, PATH), 2, index .. " saved")
+        expectEqual(jobs(world.files, PREVIOUS), 1, index .. " second file after the good retry")
+        expectEqual(frame(world):find(NOT_SAVED, 1, true), nil, index .. " notice cleared")
+        noLeak(world)
     end
-    saveXMLFile = good
-    save(world)
-    expectEqual(jobs(world.files, PATH), 2, "saved")
-    expectEqual(jobs(world.files, PREVIOUS), 1, "second file after the good retry")
-    expectEqual(frame(world):find(NOT_SAVED, 1, true), nil, "notice cleared")
-    noLeak(world)
 end)
 
 case("two wrong files are refused and neither is written over", function()
