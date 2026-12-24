@@ -9,7 +9,10 @@
 # one GitHub API response with a 60-second deadline. Run steps read workflow
 # values from env:. On a draft from any author but renovate[bot], a run fails
 # at its first step without checking the body; marking the pull request ready
-# for review starts the run that checks it (ready_for_review). Not every pull
+# for review starts the run that checks it (ready_for_review). The step reads
+# the draft state of the event, not the live one, so a draft run that starts
+# late still fails after the pull request became ready; the ready run is the
+# one that checks the body. Not every pull
 # request event produces a run or a verdict: the job-level if: skips pull
 # requests opened by the login renovate[bot], drafts included
 # (GitHub ignores case when it compares strings, and logins are unique

@@ -1595,8 +1595,9 @@ class RequiredTriggerTest(unittest.TestCase):
         baseline = REUSE_FIXTURE
         contexts = ["REUSE lint"]
         self.assertEqual(required_workflow_faults({"fixture.yml": baseline}, [], contexts), [])
-        for key, value in (("if", "github.event_name == 'push'"), ("continue-on-error", "true")):
-            with self.subTest(key=key):
+        for key, value in (("if", "github.event_name == 'push'"), ("if", "github.event.pull_request.draft != true"),
+                           ("continue-on-error", "true")):
+            with self.subTest(key=key, value=value):
                 text = baseline.replace("    runs-on:", f"    {key}: {value}\n    runs-on:", 1)
                 self.assertEqual(required_workflow_faults({"fixture.yml": text}, [], contexts), [
                     f"fixture.yml:10: jobs.reuse.{key}: key is outside the required-workflow allow-list",
