@@ -7,11 +7,11 @@
 # ::warning annotation naming the substitution. The pull_request type list
 # includes edited for body edits. Each run reads the live body and head from
 # one GitHub API response with a 60-second deadline. Run steps read workflow
-# values from env:. Not every pull request event produces a run or a verdict:
-# the job-level if: github.event.pull_request.draft != true skips draft pull
-# requests (so the governance engine does not derive this advisory job as a
-# required status check, and .github/rulesets/main.json stays unchanged);
-# the same if: skips pull requests opened by the login renovate[bot]
+# values from env:. On a draft from any author but renovate[bot], a run fails
+# at its first step without checking the body; marking the pull request ready
+# for review starts the run that checks it (ready_for_review). Not every pull
+# request event produces a run or a verdict: the job-level if: skips pull
+# requests opened by the login renovate[bot], drafts included
 # (GitHub ignores case when it compares strings, and logins are unique
 # regardless of case), whose generated body (a details block and
 # Renovate's own checklist) does not follow .github/pull_request_template.md
@@ -25,7 +25,11 @@
 # the concurrency group cancels an in-progress run when a newer event arrives
 # for the same pull request and head; and a run whose event head is no longer
 # the live head gives no verdict, and nothing guarantees that a later run gives
-# one. When the job runs, it runs on a Linux runner because it checks forge
+# one. That renovate[bot] author condition alone keeps the job out of the
+# governance engine's derived required status checks, so this check stays
+# advisory and .github/rulesets/main.json does not list it. WARNING: removing
+# the author condition would make the engine derive the job as a required
+# check. When the job runs, it runs on a Linux runner because it checks forge
 # data, not platform behaviour; check.py is standard-library Python with no
 # platform branch, and tests/test_pr_body_check.py runs on every platform the
 # repository gates run on.
@@ -52,11 +56,22 @@ permissions:
 jobs:
   pr-body:
     name: PR body check
-    # yamllint disable-line rule:line-length
-    if: github.event.pull_request.draft != true && github.event.pull_request.user.login != 'renovate[bot]'
+    if: github.event.pull_request.user.login != 'renovate[bot]'
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
+      - name: Stop on a draft pull request
+        if: github.event.pull_request.draft == true
+        shell: bash
+        env:
+          TITLE: Gate not run on a draft
+          MESSAGE: >-
+            The gate did not run because the pull request is a draft.
+            It runs when the pull request is marked ready for review.
+        run: |
+          echo "::error title=$TITLE::$MESSAGE"
+          echo "$MESSAGE" >> "$GITHUB_STEP_SUMMARY"
+          exit 1
       - name: Check out the base revision
         # yamllint disable-line rule:line-length
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
