@@ -527,8 +527,8 @@ class TriggerOracleTest(unittest.TestCase):
         """Every workflow file has zero oracle disagreements, and at least one of them holds a required check.
 
         `disagreements` reads each text under the name x.yml, so a reader exemption tied to a file name does not
-        apply: secrets.yml, which starts on pull_request_target only, is refused by the reader under that name and
-        so is not compared."""
+        apply: secrets.yml and branch-policy.yml, which start on pull_request_target only, are refused by the reader
+        under that name and so are not compared."""
         branches, contexts = ruleset_targets(json.loads(RULESET.read_text(encoding="utf-8")))
         held = 0
         for path in workflow_files():

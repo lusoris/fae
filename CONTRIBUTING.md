@@ -102,9 +102,11 @@ scopes), counts a rename as a change to the old path and requires a `HEAD`
 owner row for any destination Git's rename detection pairs with an owned
 merge-base path, reports owner-map and scope faults together, and skips the
 branch check when `refs/remotes/origin/main` or `HEAD` is absent. The check
-runs in `make verify-all` (the `test` target), not in the pull-request
-workflows, so run `make verify-all` before pushing a change to an owned file;
-issue 96 tracks running it from a `pull_request_target` job. Before running
+runs in `make verify-all` (the `test` target) and, for a ready pull request,
+in the advisory `Branch policy` workflow, which runs the default-branch copy of
+the check against the head and does not block a merge, so still run
+`make verify-all` before pushing a change to an owned file. That workflow also
+checks the `docs/adr/README.md` rows against the record files. Before running
 `make verify-all` in a shallow clone (`git rev-parse --is-shallow-repository`
 prints `true`), run `git fetch --unshallow` and check that the same command
 then prints `false`: a plain fetch keeps the shallow boundary, so the
