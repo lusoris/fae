@@ -17,6 +17,7 @@ local realPrint = print
 
 local DIRECTORY = "/save"
 local PATH = DIRECTORY .. "/faeJobBoard.xml"
+local LEAVE_HINT = "; the job board and saving are off; leave without saving and copy the file to keep it"
 
 --- Register a case that restores `print` however it ends.
 local function case(name, body)
@@ -72,6 +73,60 @@ local function stubXml(world)
     setXMLString, setXMLInt, getXMLString, getXMLInt = set, set, get, get
 end
 
+--- Install the input stubs. Each registration records the context open at that moment; begin opens a context and
+-- end resets it. The game's own function keeps its own references, so a case can remove a name the mod uses.
+local function stubInput(world)
+    local function begin(_, context) world.context = context end
+    local function finish() world.context = nil end
+    local function register(_, action, target, callback)
+        world.events[#world.events + 1] = { action = action, target = target, context = world.context }
+        world.actions[action] = callback
+    end
+    g_inputBinding = {
+        beginActionEventsModification = begin,
+        endActionEventsModification = finish,
+        registerActionEvent = register,
+    }
+    PlayerInputComponent = { registerGlobalPlayerActionEvents = function() end }
+    --- The game's registration, in the documented order, calling the component's method without an argument.
+    world.gameRegister = function(component)
+        begin(nil, "PLAYER")
+        component:registerGlobalPlayerActionEvents()
+        register(nil, "BASE_GAME", component, function() end)
+        finish()
+    end
+end
+
+--- Return a player input component; it takes its methods from PlayerInputComponent, hooks included.
+local function newComponent()
+    return setmetatable({}, { __index = PlayerInputComponent })
+end
+
+--- Remove every registered event of `target`, as the game's removeActionEventsByTarget does.
+local function removeByTarget(world, target)
+    local kept = {}
+    for _, event in ipairs(world.events) do -- bound: registered events
+        if event.target == target then
+            world.actions[event.action] = nil
+        else
+            kept[#kept + 1] = event
+        end
+    end
+    world.events = kept
+end
+
+--- Return how many registered fae events are in `context`, and how many there are at all.
+local function faeEvents(world, context)
+    local inContext, total = 0, 0
+    for _, event in ipairs(world.events) do -- bound: registered events
+        if string.find(event.action, "FAE_", 1, true) == 1 then
+            total = total + 1
+            inContext = inContext + (event.context == context and 1 or 0)
+        end
+    end
+    return inContext, total
+end
+
 --- Install the render, input, dialog and translation stubs, recording into `world`.
 local function stubGame(world)
     RenderText = { ALIGN_LEFT = 0 }
@@ -88,13 +143,8 @@ local function stubGame(world)
             end
         end,
     }
-    PlayerInputComponent = { registerGlobalPlayerActionEvents = function() end }
+    stubInput(world)
     FSCareerMissionInfo = { saveToXMLFile = function() world.gameSaves = world.gameSaves + 1 end }
-    g_inputBinding = {
-        beginActionEventsModification = function() end,
-        endActionEventsModification = function() end,
-        registerActionEvent = function(_, action, _, callback) world.actions[action] = callback end,
-    }
     g_currentMission = { missionInfo = { savegameDirectory = DIRECTORY } }
     TextInputDialog = {
         show = function(callback, target, _, prompt)
@@ -107,8 +157,8 @@ end
 --- Return a fresh game world over `files`, run `change` on its stubs, then load FaeMod into it.
 local function newWorld(files, change)
     local world = {
-        files = files or {}, open = {}, opened = 0, drawn = {}, listeners = {}, actions = {}, printed = {},
-        gameSaves = 0,
+        files = files or {}, open = {}, opened = 0, drawn = {}, listeners = {}, actions = {}, events = {},
+        printed = {}, gameSaves = 0,
     }
     stubXml(world)
     stubGame(world)
@@ -124,7 +174,8 @@ end
 --- Load the map and register the keys, as the game does.
 local function start(world)
     world.mod:loadMap("map")
-    PlayerInputComponent.registerGlobalPlayerActionEvents({}, "PLAYER")
+    world.component = newComponent()
+    world.gameRegister(world.component)
 end
 
 --- Press the key of one action.
@@ -258,6 +309,8 @@ case("a refused load keeps the board closed and saving off", function()
     expectEqual(files[PATH]["faeJobBoard#formatVersion"], 2, "file kept")
     expectEqual(files[PATH]["faeJobBoard#jobCount"], before["faeJobBoard#jobCount"], "jobs kept")
     expectEqual(printed(world, "format version 2"), 1, "reason")
+    expectEqual(printed(world, PATH .. " was not read"), 1, "path")
+    expectEqual(printed(world, LEAVE_HINT), 1, "hint")
     expectEqual(printed(world, "job board ready"), 0, "no ready line")
     noLeak(world)
 end)
@@ -274,6 +327,7 @@ case("an unopenable board file or a raising XML call keeps saving off", function
         save(world)
         expectEqual(world.opened <= 1, true, "no document written")
         expectEqual(printed(world, "was not read"), 1, "reason printed")
+        expectEqual(printed(world, LEAVE_HINT), 1, "hint printed")
         noLeak(world)
     end
 end)
@@ -307,6 +361,39 @@ case("hooks are installed once when the file is loaded twice", function()
     expectEqual(registered, 7, "one registration per action")
     save(world)
     expectEqual(world.opened, 1, "one document per save")
+end)
+
+case("key events go into the context the game has open", function()
+    local world = newWorld()
+    start(world)
+    local inContext, total = faeEvents(world, "PLAYER")
+    expectEqual(total, 7, "fae events")
+    expectEqual(inContext, 7, "fae events in PLAYER")
+    local last = world.events[#world.events]
+    expectEqual(last.action, "BASE_GAME", "the game's later registration")
+    expectEqual(last.context, "PLAYER", "context of the game's later registration")
+end)
+
+case("the game's removal takes the key events, so none doubles", function()
+    local world = newWorld()
+    start(world)
+    for _ = 1, 2 do -- bound: two rounds
+        removeByTarget(world, world.component)
+        expectEqual(select(2, faeEvents(world, "PLAYER")), 0, "fae events left after removal")
+        world.gameRegister(world.component)
+    end
+    expectEqual(select(2, faeEvents(world, "PLAYER")), 7, "fae events after two rounds")
+    press(world, "FAE_BOARD_TOGGLE")
+    expectEqual(frame(world) ~= "", true, "keys still act")
+end)
+
+case("a caller with another open context and an argument gets the events there", function()
+    local world = newWorld()
+    world.mod:loadMap("map")
+    g_inputBinding:beginActionEventsModification("VEHICLE")
+    newComponent():registerGlobalPlayerActionEvents("OTHER")
+    g_inputBinding:endActionEventsModification()
+    expectEqual(faeEvents(world, "VEHICLE"), 7, "fae events in VEHICLE")
 end)
 
 case("deleteMap drops the state", function()
@@ -395,10 +482,8 @@ local MISSING = {
     { "Utils.appendedFunction", function() Utils.appendedFunction = nil end },
     { "PlayerInputComponent.registerGlobalPlayerActionEvents",
         function() PlayerInputComponent.registerGlobalPlayerActionEvents = nil end },
-    { "g_inputBinding.beginActionEventsModification",
-        function() g_inputBinding.beginActionEventsModification = nil end },
-    { "g_inputBinding.endActionEventsModification",
-        function() g_inputBinding.endActionEventsModification = nil end },
+    { "g_inputBinding", function() g_inputBinding = nil end },
+    { "g_inputBinding.registerActionEvent", function() g_inputBinding.registerActionEvent = nil end },
     { "FSCareerMissionInfo.saveToXMLFile", function() FSCareerMissionInfo.saveToXMLFile = nil end },
     { "g_currentMission.missionInfo.savegameDirectory",
         function() g_currentMission.missionInfo = nil end },

@@ -18,8 +18,19 @@ MOD = SOURCE / "FaeMod.lua"
 # Each mutant plants one defect in FaeMod.lua the spec must catch: (name, original text, replacement).
 MOD_MUTANTS = (
     ("document not released", "    delete(id)\n", ""),
-    ("refused load starts empty", '"; the job board and saving are off")\n        return\n',
-     '"; the job board and saving are off")\n        ready(JobBoard.new(), true, false)\n        return\n'),
+    ("refused load starts empty", 'copy the file to keep it")\n        return\n',
+     'copy the file to keep it")\n        ready(JobBoard.new(), true, false)\n        return\n'),
+    ("refused load gives no hint", "; leave without saving and copy the file to keep it", ""),
+    ("own context opened", "    for _, action in ipairs(ACTIONS) do -- bound: seven actions\n",
+     "    binding:beginActionEventsModification(nil)\n"
+     "    for _, action in ipairs(ACTIONS) do -- bound: seven actions\n"),
+    ("registration context closed", '    for _, action in ipairs(ACTIONS) do -- bound: seven actions\n',
+     '    binding:endActionEventsModification()\n'
+     '    for _, action in ipairs(ACTIONS) do -- bound: seven actions\n'),
+    ("events outlive the game's removal", "registerActionEvent(name, component,", "registerActionEvent(name, Mod,"),
+    ("absent input binding raises", "    if binding == nil then\n", "    if false then\n"),
+    ("absent registration call unguarded",
+     'if not present(binding.registerActionEvent, "g_inputBinding.registerActionEvent", what) then', "if false then"),
     ("unread board overwritten", "if state.unread and fileExists(path) then", "if false then"),
     ("hooks installed twice", "    if Mod.installed then\n        return\n    end\n", ""),
     ("keys act on a closed board", 'if view == nil or (name ~= "FAE_BOARD_TOGGLE" and not view.open) then',
@@ -40,6 +51,12 @@ MOD_MUTANTS = (
 MOD_CASES = {
     "document not released": "a job added by hand survives save and load",
     "refused load starts empty": "a refused load keeps the board closed and saving off",
+    "refused load gives no hint": "a refused load keeps the board closed and saving off",
+    "own context opened": "key events go into the context the game has open",
+    "registration context closed": "a caller with another open context and an argument gets the events there",
+    "events outlive the game's removal": "the game's removal takes the key events, so none doubles",
+    "absent input binding raises": "each missing name prints one line and never raises",
+    "absent registration call unguarded": "each missing name prints one line and never raises",
     "unread board overwritten": "a savegame without a directory never overwrites an unread board",
     "hooks installed twice": "hooks are installed once when the file is loaded twice",
     "keys act on a closed board": "the board is drawn only while open and other keys wait for it",

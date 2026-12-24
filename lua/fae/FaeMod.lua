@@ -154,7 +154,8 @@ local function load()
     end
     local board, reason = readBoard(path)
     if board == nil then
-        print("FAE: " .. path .. " was not read: " .. tostring(reason) .. "; the job board and saving are off")
+        print("FAE: " .. path .. " was not read: " .. tostring(reason)
+            .. "; the job board and saving are off; leave without saving and copy the file to keep it")
         return
     end
     ready(board, true, false)
@@ -236,23 +237,26 @@ local function onAction(name, run)
     BoardView.say(view, reason)
 end
 
---- Register the board's input actions in the context the game is filling.
-local function registerActions(_, contextName)
+--- Register the board's input actions in whatever context the game has open; opening or closing one here would
+-- move the game's later registrations. `component` is the target, so the game's removal of the component's events
+-- takes these too.
+local function registerActions(component)
     local binding = g_inputBinding
     local what = "the key controls"
-    if not present(binding.beginActionEventsModification, "g_inputBinding.beginActionEventsModification", what)
-        or not present(binding.endActionEventsModification, "g_inputBinding.endActionEventsModification", what) then
+    if binding == nil then
+        missing("g_inputBinding", what)
         return
     end
-    binding:beginActionEventsModification(contextName)
+    if not present(binding.registerActionEvent, "g_inputBinding.registerActionEvent", what) then
+        return
+    end
     for _, action in ipairs(ACTIONS) do -- bound: seven actions
         local name, run = action[1], action[2]
         local callback = function() guarded(name, onAction, name, run) end
         guarded("registering " .. name, function()
-            binding:registerActionEvent(name, Mod, callback, false, true, false, true)
+            binding:registerActionEvent(name, component, callback, false, true, false, true)
         end)
     end
-    binding:endActionEventsModification()
 end
 
 --- Take the dialog's answer. The next dialog opens from `draw`, after this one has closed.
@@ -326,8 +330,8 @@ local function onSave(missionInfo)
 end
 
 --- Input hook, run after the game registers its player actions.
-local function onRegisterActions(player, contextName)
-    guarded("registering the key controls", registerActions, player, contextName)
+local function onRegisterActions(component)
+    guarded("registering the key controls", registerActions, component)
 end
 
 --- Append the save hook and the input hook to the game's functions.
