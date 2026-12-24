@@ -7,7 +7,8 @@ temporary directory; no fixture files are stored on disk. Negative cases replay
 the missing-section and stale-verification-count pull request body shapes as
 well as each individual rule R0-R5 and code-fence refusal. The PR13_WARNED and
 PR19_WARNED fixtures are reduced from the bodies CodeRabbit warned on in pull
-requests 13 and 19 (issue 34).
+requests 13 and 19 (issue 34). ImportIsolation checks that importing this module
+without os.O_NOFOLLOW and os.O_NONBLOCK succeeds and does not load test_secret_scope.
 """
 
 from __future__ import annotations
@@ -33,9 +34,9 @@ from typing import NamedTuple
 from unittest import mock
 from unittest.mock import patch
 
+from draft_stop_step import DRAFT_STOP_STEP_LINES
 from tool_loader import load_tool
 import test_required_triggers
-import test_secret_scope
 import test_workflow_pins
 
 pr_body = load_tool("tools/pr_body/check.py")
@@ -46,6 +47,7 @@ HEAD = "efcf1f5a9bc0123456789abcdef0123456789abc"
 # CommonMark 0.31.2 §2.1 Unicode whitespace beyond tab, LF, FF, CR and U+0020.
 UNICODE_SPACES = ("\u00a0", "\u1680", "\u2003", "\u2007", "\u2009", "\u200a", "\u202f", "\u205f", "\u3000")
 STALE = "1a2b3c4"
+IMPORT_CHILD_TIMEOUT_S = 60
 
 
 def default_items(verify_suffix: str | None = None) -> list[str]:
@@ -2030,7 +2032,7 @@ def _parse_workflow_steps(lines: list[str]) -> tuple[list[WorkflowStep], list[st
             buckets[-1].append(step_line)
         else:
             preamble.append(step_line)
-    draft_stop = list(test_secret_scope.DRAFT_STOP_STEP_LINES)
+    draft_stop = list(DRAFT_STOP_STEP_LINES)
     if not buckets or buckets[0] != draft_stop:
         faults.append("step 0 draft stop")
     if not buckets or buckets[0][0] != draft_stop[0]:
@@ -2244,7 +2246,7 @@ class TemplateSync(unittest.TestCase):
         """A removed, passing, inverted or tolerated draft stop and a job-level draft skip each yield one fault."""
         wf_path = pr_body.ROOT / ".github" / "workflows" / "pr-body.yml"
         good = wf_path.read_text(encoding="utf-8")
-        stop = "\n".join(test_secret_scope.DRAFT_STOP_STEP_LINES) + "\n"
+        stop = "\n".join(DRAFT_STOP_STEP_LINES) + "\n"
         condition = "        if: github.event.pull_request.draft == true\n"
         drafted = JOB_CONDITION.replace("if: ", "if: github.event.pull_request.draft != true && ")
         fault = "step 0 draft stop"
@@ -3914,6 +3916,30 @@ class AITypicalWording(unittest.TestCase):
             for prose in inputs:
                 with self.subTest(dots=dots, prose=prose):
                     self.assertEqual(self.wording_for(prose), [self.finding("pivotal")])
+
+
+class ImportIsolation(unittest.TestCase):
+    """Guard what importing this module pulls in."""
+
+    def test_import_needs_no_scan_flags_and_leaves_test_secret_scope_unloaded(self) -> None:
+        """A child Python process drops os.O_NOFOLLOW and os.O_NONBLOCK where present, puts this file's directory
+        first on sys.path and imports test_pr_body_check. It must exit 0 within IMPORT_CHILD_TIMEOUT_S seconds and
+        report test_secret_scope absent from sys.modules.
+        """
+        code = (
+            "import os, sys\n"
+            "for flag in ('O_NOFOLLOW', 'O_NONBLOCK'):\n"
+            "    vars(os).pop(flag, None)\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import test_pr_body_check\n"
+            "print('test_secret_scope' in sys.modules)\n"
+        )
+        done = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", code, str(pathlib.Path(__file__).resolve().parent)],
+            capture_output=True, text=True, timeout=IMPORT_CHILD_TIMEOUT_S, check=False,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout, "False\n")
 
 
 if __name__ == "__main__":
