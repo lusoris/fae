@@ -33,8 +33,8 @@ VIEW_MUTANTS = (
     ("full board starts the form", "viewProblem(view) or roomProblem(view.board)", "viewProblem(view)"),
     ("full board refused in words", "    if full ~= nil then\n", "    if false then\n"),
     ("full bound off by one", "if #jobs >= JobBoard.MAX_JOBS then", "if #jobs > JobBoard.MAX_JOBS then"),
-    ("cleared limit refused in words", "if pastClearLimit(view.board) then", "if false then"),
-    ("cleared limit off by one", "> JobBoard.MAX_RETIRED", ">= JobBoard.MAX_RETIRED"),
+    ("refusal of clear replaced", "if removed == nil then\n        return nil, refused",
+     'if removed == nil then\n        return nil, "fae_reason_view"'),
 )
 
 # The spec case each mutant must fail, by mutant name.
@@ -54,8 +54,7 @@ VIEW_CASES = {
     "full board starts the form": "a full board is refused before the first field is asked",
     "full board refused in words": "a refusal of the board ends the form",
     "full bound off by one": "a full board is refused before the first field is asked",
-    "cleared limit refused in words": "clear refuses with a key only past the limit of cleared jobs",
-    "cleared limit off by one": "clear refuses with a key only past the limit of cleared jobs",
+    "refusal of clear replaced": "clear passes a refusal of the board on as its own text",
 }
 
 

@@ -66,8 +66,8 @@ saved with this game, the board cannot be saved in this session, or the saved
 board was not read. Left Ctrl + J hides the line. You may only see it after the
 menu closes, so save, return to the game, look, and only then leave.
 
-The board holds 256 jobs at once. A savegame takes 4,096 cleared jobs; after
-that, finished jobs can no longer be cleared.
+The board holds 256 jobs at once; finished jobs can be cleared as often as you
+like.
 
 ## Update
 

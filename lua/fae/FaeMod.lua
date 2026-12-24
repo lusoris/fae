@@ -5,7 +5,8 @@
 --
 -- It loads the job board with the savegame, saves it with the savegame, draws it and turns key actions into calls
 -- on lua/fae/BoardView.lua. Engine names that are not on the public documentation pages are checked before use;
--- a missing one switches off the function that needs it and prints one line. Every entry point the game calls runs
+-- a missing one switches off the function that needs it and prints one line. A saved file is read back and compared
+-- with the board; one that does not read back the same counts as not saved. Every entry point the game calls runs
 -- under pcall, so nothing raises into the game. A board that was not read or cannot be saved is said in one line
 -- on screen, above the board and also while it is closed, until the toggle key hides it.
 --
@@ -113,6 +114,18 @@ local function writeBoard(board, path)
     end)
 end
 
+--- Read the file just written back from `path` and compare it with `board`. Returns true, or nil and the reason.
+local function checkWritten(board, path)
+    if not fileExists(path) then
+        return nil, "the written file is not there"
+    end
+    local stored, reason = readBoard(path)
+    if stored == nil then
+        return nil, "the written file cannot be read: " .. tostring(reason)
+    end
+    return BoardSave.matches(board, stored)
+end
+
 --- Return the directory of the loaded savegame, or nil after printing why there is none: a new savegame may have no
 -- folder yet; an absent missionInfo or a directory that is no string is a missing engine name, told by a second
 -- result of true.
@@ -133,7 +146,7 @@ end
 --- Keep a state for `board` and print the load line.
 local function ready(board, canSave, unread)
     local view = assert(BoardView.new(board))
-    Mod.state = { view = view, canSave = canSave, unread = unread }
+    Mod.state = { view = view, canSave = canSave, unread = unread, wrote = {} }
     if not canSave or not Mod.saveHooked then
         Mod.state.notice = SAVE_OFF
     end
@@ -173,7 +186,8 @@ local function load()
     ready(board, true, false)
 end
 
---- Write the board into the savegame being saved. A board file that was never read is not overwritten.
+--- Write the board into the savegame being saved and check the file. A board file that was never read is not
+-- overwritten; a file this session wrote itself is, so a bad one can be replaced by saving again.
 local function save(missionInfo)
     local state = Mod.state
     if state == nil or state.view == nil then
@@ -190,12 +204,16 @@ local function save(missionInfo)
         return
     end
     local path = directory .. "/" .. FILE_NAME
-    if state.unread and fileExists(path) then
+    if state.unread and not state.wrote[path] and fileExists(path) then
         print("FAE: the board was not saved: " .. path .. " holds a board that was not read")
         state.notice = NOT_SAVED
         return
     end
+    state.wrote[path] = true
     local written, reason = writeBoard(state.view.board, path)
+    if written then
+        written, reason = checkWritten(state.view.board, path)
+    end
     if not written then
         print("FAE: the board was not saved to " .. path .. ": " .. tostring(reason))
         state.notice = NOT_SAVED

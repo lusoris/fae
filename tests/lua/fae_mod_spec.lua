@@ -52,7 +52,7 @@ local function stubXml(world)
     end
     createXMLFile = function(_, path) return openDocument(path, {}) end
     loadXMLFile = function(_, path)
-        if world.unreadable then
+        if world.unreadable or world.files[path] == nil then
             return 0
         end
         return openDocument(path, copy(world.files[path]))
@@ -61,7 +61,11 @@ local function stubXml(world)
         if world.failSave then
             return false
         end
-        world.files[world.open[id].path] = copy(world.open[id].values)
+        local path = world.open[id].path
+        world.files[path] = copy(world.open[id].values)
+        if world.damage then
+            world.damage(world.files, path)
+        end
         return true
     end
     delete = function(id)
@@ -363,7 +367,7 @@ case("hooks are installed once when the file is loaded twice", function()
     start(world)
     expectEqual(registered, 7, "one registration per action")
     save(world)
-    expectEqual(world.opened, 1, "one document per save")
+    expectEqual(world.opened, 2, "one document written and one read back per save")
 end)
 
 case("key events go into the context the game has open", function()
@@ -765,6 +769,99 @@ case("a reset that raises does not hide the first error", function()
     expectEqual(style.colour, "1 1 1 1", "colour")
     expectEqual(printed(world, "drawing the job board failed: first"), 1, "first error")
     expectEqual(printed(world, "second"), 0, "no second error")
+end)
+
+--- Ways the stored file differs from the board although saveXMLFile reports success: name, damage, logged reason.
+local DAMAGED = {
+    { "truncated", function(files, path) files[path]["faeJobBoard#formatVersion"] = nil end,
+        "cannot be read: the save has no format version" },
+    { "one job short", function(files, path) files[path]["faeJobBoard#jobCount"] = 0 end,
+        "the number of jobs differs: 0 instead of 1" },
+    { "lost job fields", function(files, path) files[path]["faeJobBoard.jobs.job(0)#id"] = nil end,
+        "cannot be read: record 1" },
+    { "changed field", function(files, path) files[path]["faeJobBoard.jobs.job(0)#quantity"] = "12.500000000000002" end,
+        "job 1 field quantity differs" },
+    { "extra retired id", function(files, path)
+        files[path]["faeJobBoard#retiredCount"] = 1
+        files[path]["faeJobBoard.retired.id(0)#value"] = "old"
+    end, "the number of retired ids differs: 1 instead of 0" },
+    { "absent", function(files, path) files[path] = nil end, "the written file is not there" },
+}
+
+case("a file that does not read back as the board is not saved, and a later good save replaces it", function()
+    for _, entry in ipairs(DAMAGED) do -- bound: six ways
+        local world = newWorld()
+        start(world)
+        addJob(world)
+        world.damage = entry[2]
+        save(world)
+        expectEqual(string.find(frame(world), NOT_SAVED, 1, true) ~= nil, true, entry[1] .. " notice")
+        expectEqual(printed(world, "FAE: the board was not saved to " .. PATH), 1, entry[1] .. " line")
+        expectEqual(printed(world, entry[3]), 1, entry[1] .. " reason")
+        expectEqual(string.find(frame(world), "Wheat | 12.5", 1, true) ~= nil, true, entry[1] .. " live board")
+        world.damage = nil
+        save(world)
+        expectEqual(string.find(frame(world), NOT_SAVED, 1, true), nil, entry[1] .. " cleared")
+        expectEqual(world.files[PATH]["faeJobBoard.jobs.job(0)#quantity"], "12.5", entry[1] .. " stored")
+        noLeak(world)
+    end
+end)
+
+case("a written file that cannot be opened is not saved", function()
+    local world = newWorld()
+    start(world)
+    world.unreadable = true
+    save(world)
+    expectEqual(frame(world), NOT_SAVED, "notice")
+    expectEqual(printed(world, "cannot be read: the XML document could not be opened"), 1, "reason")
+    noLeak(world)
+end)
+
+--- Return a world of a new savegame without a folder, so its board counts as not read.
+local function unreadWorld()
+    local world = newWorld(nil, function() g_currentMission.missionInfo.savegameDirectory = nil end)
+    start(world)
+    return world
+end
+
+case("a file this session wrote badly is written again although the board counts as not read", function()
+    local changes = {
+        function(world) world.damage = DAMAGED[1][2] end,
+        function(world) world.damage = DAMAGED[4][2] end,
+        function(world)
+            saveXMLFile = function(id)
+                world.files[world.open[id].path] = {}
+                return false
+            end
+        end,
+    }
+    for index, change in ipairs(changes) do -- bound: three changes
+        local world = unreadWorld()
+        addJob(world)
+        local good = saveXMLFile
+        change(world)
+        save(world)
+        expectEqual(world.files[PATH] ~= nil, true, "change " .. index .. " left a file")
+        world.damage, saveXMLFile = nil, good
+        save(world)
+        expectEqual(printed(world, "was not read"), 0, "change " .. index .. " refused as unread")
+        expectEqual(string.find(frame(world), NOT_SAVED, 1, true), nil, "change " .. index .. " cleared")
+        expectEqual(world.files[PATH]["faeJobBoard#jobCount"], 1, "change " .. index .. " stored")
+    end
+end)
+
+case("a bad write does not open another savegame's unread board to overwriting", function()
+    local world = unreadWorld()
+    world.damage = DAMAGED[1][2]
+    save(world)
+    local other = "/other/faeJobBoard.xml"
+    world.files[other] = {}
+    world.damage = nil
+    FSCareerMissionInfo.saveToXMLFile({ savegameDirectory = "/other" })
+    expectEqual(next(world.files[other]), nil, "kept")
+    expectEqual(printed(world, other .. " holds a board that was not read"), 1, "reason")
+    save(world)
+    expectEqual(world.files[PATH]["faeJobBoard#formatVersion"], 1, "own file replaced")
 end)
 
 Spec.run()

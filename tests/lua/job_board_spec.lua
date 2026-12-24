@@ -472,6 +472,95 @@ case("the retired ids stop at MAX_RETIRED: fromRecords and removeFinished refuse
     expectEqual(assert(Board.removeFinished(room)), 1, "the last free slot is used")
 end)
 
+--- Claim, start, finish and remove the job `id`, adding it first when the board has none.
+local function clearJobs(board, ids)
+    for _, id in ipairs(ids) do -- bound: ids given
+        if Board.get(board, id) == nil then
+            assert(Board.add(board, spec(id)))
+        end
+        local epoch = assert(Board.claim(board, id, "player-1"))
+        assert(Board.start(board, id, "player-1", epoch))
+        assert(Board.finish(board, id, "player-1", epoch))
+    end
+    return Board.removeFinished(board)
+end
+
+--- Return the retired ids of a board joined with commas.
+local function retiredOf(board)
+    return table.concat(select(2, Board.toRecords(board)), ",")
+end
+
+case("a removed number also retires every lower number that is not on the board", function()
+    local board = Board.new()
+    expectEqual(clearJobs(board, { "job-5" }), 1, "removed")
+    expectRefused("job job-5 was removed from this board", Board.add(board, spec("job-5")))
+    expectRefused("job job-4 was removed from this board or is numbered below", Board.add(board, spec("job-4")))
+    expectRefused("job job-1 was removed", Board.add(board, spec("job-1")))
+    assert(Board.add(board, spec("job-6")))
+end)
+
+case("removeFinished keeps one numbered id, the highest, and every other id", function()
+    local board = boardWith({ "job-2" })
+    expectEqual(clearJobs(board, { "job-7", "cargo-a", "job-3", "cargo-b" }), 4, "removed")
+    expectEqual(retiredOf(board), "job-7,cargo-a,cargo-b", "retired")
+    expectRefused("job cargo-a was removed", Board.add(board, spec("cargo-a")))
+    expectRefused("job cargo-b was removed", Board.add(board, spec("cargo-b")))
+    assert(Board.add(board, spec("cargo-c")))
+    expectEqual(clearJobs(board, { "job-10" }), 1, "removed again")
+    expectEqual(retiredOf(board), "cargo-a,cargo-b,job-10", "one number")
+end)
+
+case("a lower numbered job still on the board stays valid through claim, finish, save and load", function()
+    local board = boardWith({ "job-2", "job-3" })
+    expectEqual(clearJobs(board, { "job-9" }), 1, "removed")
+    local loaded = assert(Board.fromRecords(assert(Board.toRecords(board))))
+    expectEqual(idsOf(assert(Board.list(loaded))), "job-2,job-3", "loaded")
+    local _, retired = Board.toRecords(board)
+    loaded = assert(Board.fromRecords(assert(Board.toRecords(board)), retired))
+    expectRefused("job job-2 is already on the board", Board.add(loaded, spec("job-2")))
+    expectEqual(clearJobs(loaded, { "job-2" }), 1, "finished and removed")
+    expectEqual(retiredOf(loaded), "job-9", "still one entry")
+    expectRefused("job job-2 was removed", Board.add(loaded, spec("job-2")))
+    expectEqual(assert(Board.get(loaded, "job-3")).state, Jobs.OPEN, "kept job")
+end)
+
+case("fromRecords accepts several numbered retired ids and add uses the highest", function()
+    local board = assert(Board.fromRecords(openRecords(1), { "job-4", "job-9", "job-6" }))
+    expectRefused("job job-8 was removed", Board.add(board, spec("job-8")))
+    expectRefused("job job-9 was removed", Board.add(board, spec("job-9")))
+    assert(Board.add(board, spec("job-10")))
+    expectEqual(Board.removeFinished(board), 0, "nothing finished")
+    expectEqual(retiredOf(board), "job-9", "compacted")
+end)
+
+case("an id that is not a numbered id retires only itself", function()
+    local others = { "job-007", "job-0", "job-9007199254740992", "job-10000000000000000", "job-8x", "Job-8" }
+    local board = Board.new()
+    expectEqual(clearJobs(board, others), #others, "removed")
+    expectEqual(#select(2, Board.toRecords(board)), #others, "kept one by one")
+    assert(Board.add(board, spec("job-1")))
+    for _, id in ipairs(others) do -- bound: ids above
+        expectRefused("was removed", Board.add(board, spec(id)))
+    end
+    local largest = Board.new()
+    expectEqual(clearJobs(largest, { "job-9007199254740991" }), 1, "largest number")
+    expectRefused("job job-9007199254740990 was removed", Board.add(largest, spec("job-9007199254740990")))
+end)
+
+case("the refusal of removeFinished counts the retired ids after compaction", function()
+    local ids = manyIds(Board.MAX_RETIRED - 1)
+    ids[#ids + 1] = "job-1"
+    local full = assert(Board.fromRecords({}, ids))
+    expectEqual(clearJobs(full, { "job-2", "job-3" }), 2, "numbers replace the one entry")
+    expectEqual(#select(2, Board.toRecords(full)), Board.MAX_RETIRED, "still full")
+    assert(Board.add(full, spec("plain")))
+    expectRefused("would retire more than", clearJobs(full, { "plain", "job-4" }))
+    expectEqual(#assert(Board.list(full)), 2, "a refusal keeps the jobs")
+    expectRefused("job job-3 was removed", Board.add(full, spec("job-3")))
+    expectRefused("job job-4 is already on the board", Board.add(full, spec("job-4")))
+    expectEqual(select(2, Board.toRecords(full))[Board.MAX_RETIRED], "job-3", "retired ids unchanged")
+end)
+
 case("every board function refuses metatables on each table argument", function()
     local board, epochs = mixedBoard()
     local epoch = epochs["claimed-1"]

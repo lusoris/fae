@@ -32,6 +32,10 @@ SAVE_MUTANTS = (
      "if number == nil then"),
     ("missing retired id accepted", "if id == nil then", "if false then"),
     ("unknown field dropped", "if not KNOWN[name] then", "if false then"),
+    ("job number not compared", "if #wanted ~= #others then", "if false then"),
+    ("job fields not compared", "if record[field[1]] ~= other[field[1]] then", "if false then"),
+    ("retired number not compared", "if #wantedRetired ~= #otherRetired then", "if false then"),
+    ("retired ids not compared", "if otherRetired[index] ~= id then", "if false then"),
 )
 
 # The spec case each mutant must fail, by mutant name.
@@ -48,6 +52,10 @@ SAVE_CASES = {
     "infinite number accepted": "read refuses a number text that is no finite number and names job and field",
     "missing retired id accepted": "read refuses a missing retired id",
     "unknown field dropped": "write refuses a record field the format does not store",
+    "job number not compared": "matches refuses a missing or an extra job",
+    "job fields not compared": "matches names the first job field that differs",
+    "retired number not compared": "matches refuses a missing, an extra or a changed retired id",
+    "retired ids not compared": "matches refuses a missing, an extra or a changed retired id",
 }
 
 

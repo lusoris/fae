@@ -219,15 +219,44 @@ local function viewWithCleared(retired, finished)
     return view
 end
 
-case("clear refuses with a key only past the limit of cleared jobs", function()
+case("clear passes a refusal of the board on as its own text", function()
     local limit = Board.MAX_RETIRED
-    expectEqual(View.clear(viewWithCleared(limit - 2, 2)), 2, "reaches the limit")
-    expectEqual(View.clear(viewWithCleared(limit, 0)), 0, "nothing to clear at the limit")
-    for _, retired in ipairs({ limit - 1, limit }) do -- bound: two counts
-        local view = viewWithCleared(retired, 2)
-        expectRefused("fae_reason_cleared_limit", View.clear(view))
-        expectEqual(#assert(Board.list(view.board)), 2, "jobs kept")
+    expectEqual(View.clear(viewWithCleared(limit - 1, 2)), 2, "the numbered jobs take the last entry")
+    local view = viewWithCleared(limit, 2)
+    expectRefused("removing 2 finished jobs would retire more than " .. limit .. " ids", View.clear(view))
+    expectEqual(#assert(Board.list(view.board)), 2, "jobs kept")
+end)
+
+--- Add numbered jobs from `number` on until the board is full, finish all but job-1 and clear them.
+local function clearRound(view, number)
+    while #view.board.order < Board.MAX_JOBS do -- bound: MAX_JOBS adds
+        local job = assert(Board.add(view.board,
+            { id = "job-" .. number, cargo = "a", quantity = 1, source = "b", destination = "c" }))
+        local epoch = assert(Board.claim(view.board, job.id, "player"))
+        assert(Board.start(view.board, job.id, "player", epoch))
+        assert(Board.finish(view.board, job.id, "player", epoch))
+        number = number + 1
     end
+    return assert(View.clear(view)), number
+end
+
+case("jobs are cleared past the retired limit and no number comes back after a load", function()
+    local view = viewWith(1)
+    local cleared, number = 0, 2
+    for _ = 1, 17 do -- bound: seventeen rounds of 255 jobs
+        local removed
+        removed, number = clearRound(view, number)
+        cleared = cleared + removed
+    end
+    expectEqual(cleared > Board.MAX_RETIRED, true, "cleared " .. cleared)
+    local records, retired = Board.toRecords(view.board)
+    expectEqual(#retired, 1, "retired entries")
+    local loaded = assert(View.new(assert(Board.fromRecords(records, retired))))
+    expectEqual(Board.get(loaded.board, "job-1").state, Jobs.OPEN, "the old open job is kept")
+    expectRefused("job job-2 was removed", Board.add(loaded.board,
+        { id = "job-2", cargo = "a", quantity = 1, source = "b", destination = "c" }))
+    expectEqual(fill(loaded, "a", "1"), "added", "add after load")
+    assert(Board.get(loaded.board, "job-" .. (cleared + 2)), "the next id is new")
 end)
 
 case("lines show a title, at most twelve jobs around the selection and a hint", function()

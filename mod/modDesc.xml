@@ -199,13 +199,9 @@ Eingabe nächster Schritt, Rücktaste zurückgeben, N Auftrag anlegen, Entf erle
             <en>The board is full: 256 jobs. Finish jobs and remove them first.</en>
             <de>Die Auftragstafel ist voll: 256 Aufträge. Erst erledigte Aufträge entfernen.</de>
         </text>
-        <text name="fae_reason_cleared_limit">
-            <en>Finished jobs can no longer be removed: a savegame takes 4,096 cleared jobs.</en>
-            <de>Erledigte Aufträge lassen sich nicht mehr entfernen: höchstens 4096 je Spielstand.</de>
-        </text>
         <text name="fae_notice_not_saved">
-            <en>FAE: job board NOT saved with this game. Save again before leaving; see log.txt.</en>
-            <de>FAE: Auftragstafel NICHT mitgespeichert. Vor dem Verlassen erneut speichern; siehe log.txt.</de>
+            <en>FAE: job board NOT saved. Save again or into another slot; see log.txt.</en>
+            <de>FAE: Auftragstafel NICHT gespeichert. Erneut oder in anderen Spielstand speichern; siehe log.txt.</de>
         </text>
         <text name="fae_notice_save_off">
             <en>FAE: the job board cannot be saved in this session; log.txt names the reason.</en>

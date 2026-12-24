@@ -34,8 +34,8 @@ local STATE_KEYS = {
     [JobLifecycle.ACTIVE] = "fae_state_active",
     [JobLifecycle.FINISHED] = "fae_state_finished",
 }
---- Largest job number `answer` still counts up from (2^53 - 1).
-local MAX_NUMBER = 9007199254740991
+--- `answer` counts job numbers up to this one, the board's largest numbered id.
+local MAX_NUMBER = JobBoard.MAX_NUMBER
 --- Private key that marks a table as a view made by this module.
 local VIEW = {}
 
@@ -152,17 +152,6 @@ function BoardView.release(view)
     return JobBoard.handBack(view.board, job.id, view.claimant, job.claimEpoch)
 end
 
---- Report whether removing the finished jobs would pass the board's limit of retired ids. A board that cannot be
--- counted gives false, so removeFinished states its own refusal.
-local function pastClearLimit(board)
-    local finished = JobBoard.list(board, JobLifecycle.FINISHED)
-    local records, retired = JobBoard.toRecords(board)
-    if finished == nil or records == nil then
-        return false
-    end
-    return #retired + #finished > JobBoard.MAX_RETIRED
-end
-
 --- Return nil when the board takes one more job, else the reason.
 local function roomProblem(board)
     local jobs, refused = JobBoard.list(board)
@@ -180,9 +169,6 @@ function BoardView.clear(view)
     local problem = viewProblem(view)
     if problem ~= nil then
         return nil, problem
-    end
-    if pastClearLimit(view.board) then
-        return nil, "fae_reason_cleared_limit"
     end
     local removed, refused = JobBoard.removeFinished(view.board)
     if removed == nil then

@@ -20,10 +20,12 @@
 -- passes a document that holds no earlier board. `read` checks the version before it reads any other path, and
 -- leaves the checks of the jobs and retired ids to JobBoard.fromRecords.
 --
--- `write` returns true and `read` returns a board, or each returns `nil` plus a reason. A reason counts jobs and
--- retired ids from 1, as JobBoard does. Load lua/fae/JobLifecycle.lua and lua/fae/JobBoard.lua first: with the game's
--- `source()` that defines the global this module reads. Loaded with `source()` this module defines the global
--- `FaeBoardSave`; loaded with `dofile` it also returns the table.
+-- `matches` compares two boards by what `write` would store of each, so a caller can check a file it read back.
+--
+-- `write` and `matches` return true and `read` returns a board, or each returns `nil` plus a reason. A reason counts
+-- jobs and retired ids from 1, as JobBoard does. Load lua/fae/JobLifecycle.lua and lua/fae/JobBoard.lua first: with
+-- the game's `source()` that defines the global this module reads. Loaded with `source()` this module defines the
+-- global `FaeBoardSave`; loaded with `dofile` it also returns the table.
 
 local JobBoard = FaeJobBoard or error("load lua/fae/JobBoard.lua before lua/fae/BoardSave.lua")
 
@@ -219,6 +221,47 @@ function BoardSave.read(xml)
         return nil, badId
     end
     return JobBoard.fromRecords(records, retired)
+end
+
+--- Return the name of the first record field that differs between two records, or nil.
+local function differingField(record, other)
+    for _, field in ipairs(FIELDS) do -- bound: thirteen record fields
+        if record[field[1]] ~= other[field[1]] then
+            return field[1]
+        end
+    end
+    return nil
+end
+
+--- Compare what `board` and `stored` save: every field of every job and every retired id, in their order.
+-- Returns true, or nil and the reason, which names what `stored` holds differently.
+function BoardSave.matches(board, stored)
+    local wanted, wantedRetired = JobBoard.toRecords(board)
+    if wanted == nil then
+        return nil, wantedRetired
+    end
+    local others, otherRetired = JobBoard.toRecords(stored)
+    if others == nil then
+        return nil, otherRetired
+    end
+    if #wanted ~= #others then
+        return nil, "the number of jobs differs: " .. #others .. " instead of " .. #wanted
+    end
+    for index, record in ipairs(wanted) do -- bound: MAX_JOBS records
+        local name = differingField(record, others[index])
+        if name ~= nil then
+            return nil, "job " .. index .. " field " .. name .. " differs"
+        end
+    end
+    if #wantedRetired ~= #otherRetired then
+        return nil, "the number of retired ids differs: " .. #otherRetired .. " instead of " .. #wantedRetired
+    end
+    for index, id in ipairs(wantedRetired) do -- bound: MAX_RETIRED ids
+        if otherRetired[index] ~= id then
+            return nil, "retired id " .. index .. " differs"
+        end
+    end
+    return true
 end
 
 FaeBoardSave = BoardSave

@@ -279,4 +279,45 @@ case("read passes on what JobBoard.fromRecords refuses", function()
     expectRefused("record 2 repeats job id job-1", Save.read(xml))
 end)
 
+--- Return the saved fields of the mixed board after `change`, rebuilt as a board.
+local function changedBoard(change)
+    local records, retired = Board.toRecords(mixedBoard())
+    change(records, retired)
+    return assert(Board.fromRecords(records, retired))
+end
+
+case("matches accepts a board read back and two empty boards", function()
+    local board = mixedBoard()
+    expectEqual(Save.matches(board, assert(Save.read(saved(board)))), true, "read back")
+    expectEqual(Save.matches(Board.new(), Board.new()), true, "empty")
+end)
+
+case("matches refuses a missing or an extra job", function()
+    local short = changedBoard(function(records) records[#records] = nil end)
+    expectRefused("the number of jobs differs: 5 instead of 6", Save.matches(mixedBoard(), short))
+    expectRefused("the number of jobs differs: 6 instead of 5", Save.matches(short, mixedBoard()))
+end)
+
+case("matches names the first job field that differs", function()
+    local cargo = changedBoard(function(records) records[1].cargo = "BARLEY" end)
+    expectRefused("job 1 field cargo differs", Save.matches(mixedBoard(), cargo))
+    local last = changedBoard(function(records) records[5].carrier = "trailer-9" end)
+    expectRefused("job 5 field carrier differs", Save.matches(mixedBoard(), last))
+    local digit = changedBoard(function(records) records[6].quantity = 18000.000000000004 end)
+    expectRefused("job 6 field quantity differs", Save.matches(mixedBoard(), digit))
+end)
+
+case("matches refuses a missing, an extra or a changed retired id", function()
+    local none = changedBoard(function(_, retired) retired[1] = nil end)
+    expectRefused("the number of retired ids differs: 0 instead of 1", Save.matches(mixedBoard(), none))
+    expectRefused("the number of retired ids differs: 1 instead of 0", Save.matches(none, mixedBoard()))
+    local other = changedBoard(function(_, retired) retired[1] = "went" end)
+    expectRefused("retired id 1 differs", Save.matches(mixedBoard(), other))
+end)
+
+case("matches refuses a value that is not a board on either side", function()
+    expectRefused("board must", Save.matches(nil, Board.new()))
+    expectRefused("board must", Save.matches(Board.new(), nil))
+end)
+
 Spec.run()
