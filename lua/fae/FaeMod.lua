@@ -7,10 +7,11 @@
 -- on lua/fae/BoardView.lua. Engine names that are not on the public documentation pages are checked before use;
 -- a missing one switches off the function that needs it and prints one line. A saved file is read back and compared
 -- with the board; one that does not read back the same counts as not saved. Before the board file is written, the
--- board it still holds goes into a second file, which is loaded when the board file is missing or damaged. Every
--- entry point the game calls runs under pcall, so nothing raises into the game. A board that was not read, cannot
--- be saved or came from the second file is said in one line on screen, above the board and also while it is closed,
--- until the toggle key hides it.
+-- board it still holds goes into a second file, which is loaded when the board file is missing or damaged. A save
+-- that fails while the board file stays whole puts the second file's own board back into it. Every entry point the
+-- game calls runs under pcall, so nothing raises into the game. A board that was not read, cannot be saved or came
+-- from the second file is said in one line on screen, above the board and also while it is closed, until the toggle
+-- key hides it.
 --
 -- Load JobLifecycle, JobBoard, BoardSave and BoardView first. Loaded with `source()` this file defines the global
 -- `FaeMod` and installs its hooks once; loaded with `dofile` it also returns the table.
@@ -135,6 +136,28 @@ local function checkWritten(board, path)
     return BoardSave.matches(board, stored)
 end
 
+--- Write `board` to `path` and check the file, both under one pcall: a raise is a failed write and its text the
+-- reason. Returns true, or nil and the reason.
+local function writeAndCheck(board, path)
+    local written, reason
+    local ran, problem = pcall(function()
+        written, reason = writeBoard(board, path)
+        if written then
+            written, reason = checkWritten(board, path)
+        end
+    end)
+    if not ran then
+        written, reason = nil, tostring(problem)
+    end
+    return written, reason
+end
+
+--- Report whether the file at `path` is there and reads as `board`. A raise, or no board, is a no.
+local function holds(board, path)
+    local ran, same = pcall(checkWritten, board, path)
+    return ran and same == true
+end
+
 --- Return the directory of the loaded savegame, or nil after printing why there is none: a new savegame may have no
 -- folder yet; an absent missionInfo or a directory that is no string is a missing engine name, told by a second
 -- result of true.
@@ -232,11 +255,27 @@ local function load()
     ready(board, true, false)
 end
 
+--- Return the board of the second file at `previous`, or nil when the file is missing or does not read, a raise
+-- included.
+local function olderBoard(previous)
+    local ran, older = pcall(function()
+        if not fileExists(previous) then
+            return nil
+        end
+        return (readBoard(previous))
+    end)
+    if ran then
+        return older
+    end
+    return nil
+end
+
 --- Write the board that the file at `path` still holds into the second file at `previous` and check it. A file that
 -- is missing or does not read, a damaged one of this or an earlier session included, leaves the second file as it
 -- is. Save does not call this for a board file that this session marked as not passed, so a well formed wrong one is
--- not copied either. The second file is written while the board file is still whole, so a bad write of the second
--- file costs the older board only. Returns true, or nil and the reason.
+-- not copied either. The board the second file held is read first and kept in memory, so it can be put back.
+-- Returns true, or nil and the reason; after a write of the second file, passed or not, a third result holds the
+-- copied `board` and the `older` board, nil when the second file was missing or did not read.
 local function keepPrevious(path, previous)
     if not fileExists(path) then
         return true
@@ -245,11 +284,40 @@ local function keepPrevious(path, previous)
     if earlier == nil then
         return true
     end
-    local kept, why = writeBoard(earlier, previous)
-    if kept then
-        kept, why = checkWritten(earlier, previous)
+    local copied = { board = earlier, older = olderBoard(previous) }
+    local kept, why = writeAndCheck(earlier, previous)
+    return kept, why, copied
+end
+
+--- Write the older board of `copied` back into the second file at `previous` and check it, only while the board file
+-- at `path` reads as the copied board. A failure prints one line. Returns whether the board file reads so, and
+-- whether the put-back failed.
+local function putBack(copied, path, previous)
+    if not holds(copied.board, path) then
+        return false
     end
-    return kept, why
+    if copied.older == nil then
+        return true
+    end
+    local restored, why = writeAndCheck(copied.older, previous)
+    if not restored then
+        print("FAE: the older board was not put back into " .. previous .. ": " .. tostring(why))
+    end
+    return true, not restored
+end
+
+--- After a failed write of the board file at `path`: when the file still reads as the copied board, put the second
+-- file back and end the mark, so the next save copies that board again. When the put-back failed and the second file
+-- reads as neither board, the copied board is written into it once more, with no further try.
+local function recover(state, copied, path, previous)
+    local whole, failed = putBack(copied, path, previous)
+    if not whole then
+        return
+    end
+    state.marked[path] = nil
+    if failed and not holds(copied.board, previous) and not holds(copied.older, previous) then
+        writeAndCheck(copied.board, previous)
+    end
 end
 
 --- Return the board file at `path` or the second file at `previous` when one is there and the save must leave both
@@ -261,30 +329,22 @@ local function unreadFile(state, path, previous)
     return fileExists(path) and path or fileExists(previous) and previous or nil
 end
 
---- Write the live board to `path` and check the file, both under one pcall: a raise is a failed write and its text
--- the reason. After each write the path is marked when a file is there and it has not passed the check, whether the
--- write returned or raised; a write that passes or leaves no file ends the mark. Returns true, or nil and the reason.
+--- Write the live board to `path` and check the file. After each write the path is marked when a file is there and it
+-- has not passed the check, whether the write returned or raised; a write that passes or leaves no file ends the
+-- mark. Returns true, or nil and the reason.
 local function writeChecked(state, path)
-    local written, reason
-    local ran, problem = pcall(function()
-        written, reason = writeBoard(state.view.board, path)
-        if written then
-            written, reason = checkWritten(state.view.board, path)
-        end
-    end)
-    if not ran then
-        written, reason = nil, tostring(problem)
-    end
+    local written, reason = writeAndCheck(state.view.board, path)
     state.wrote[path] = fileExists(path)
     state.marked[path] = state.wrote[path] and not written or nil
     return written, reason
 end
 
 --- Write the board into the savegame being saved and check the file. The board the file held goes into the second
--- file first; when that fails the board file is not touched. While the board counts as not read, neither file is
--- touched when the board file or the second file is there, unless this session wrote the board file itself, so a
--- bad one can be replaced by saving again. A board file that is damaged does not read, and one this session marked
--- as not passed is not read for the copy: neither goes into the second file.
+-- file first; when that fails the board file is not touched and the second file gets its own board back, as it does
+-- when the board file write fails and leaves the board file as it was. While the board counts as not read, neither
+-- file is touched when the board file or the second file is there, unless this session wrote the board file itself,
+-- so a bad one can be replaced by saving again. A board file that is damaged does not read, and one this session
+-- marked as not passed is not read for the copy: neither goes into the second file.
 local function save(missionInfo)
     local state = Mod.state
     if state == nil then
@@ -312,19 +372,25 @@ local function save(missionInfo)
         state.notice = NOT_SAVED
         return
     end
+    local copied
     if not state.marked[path] then
-        local kept, why = keepPrevious(path, previous)
+        local kept, why, tried = keepPrevious(path, previous)
         if not kept then
             print("FAE: the board was not saved: the earlier board was not kept in " .. previous .. ": "
                 .. tostring(why))
             state.notice = NOT_SAVED
+            putBack(tried, path, previous)
             return
         end
+        copied = tried
     end
     local written, reason = writeChecked(state, path)
     if not written then
         print("FAE: the board was not saved to " .. path .. ": " .. tostring(reason))
         state.notice = NOT_SAVED
+        if copied then
+            recover(state, copied, path, previous)
+        end
         return
     end
     state.unread = false

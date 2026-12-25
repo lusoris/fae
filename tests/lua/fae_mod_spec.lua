@@ -611,7 +611,7 @@ local SAVE_OFF = "<fae_notice_save_off>"
 local NOT_LOADED = "<fae_notice_not_loaded>"
 
 --- Each way a save leaves the board out: a change before the load, and the mission info the save gets,
---- and the files on disk. The raising copy is the one raise here that leaves the save before the board file write.
+--- and the files on disk. The raising mission info is the one raise here that reaches the save hook's guard.
 local UNSAVED = {
     { "no directory", nil, {} },
     { "no mission info", nil, false },
@@ -623,10 +623,11 @@ local UNSAVED = {
         g_currentMission.missionInfo.savegameDirectory = nil
         world.files[PATH] = {}
     end },
+    { "raising mission info", nil, setmetatable({}, { __index = function() error("broken") end }) },
 }
 
 case("a save that leaves the board out says so while the board is closed", function()
-    for _, entry in ipairs(UNSAVED) do -- bound: seven ways
+    for _, entry in ipairs(UNSAVED) do -- bound: eight ways
         local world = newWorld(entry[4] and entry[4](), entry[2])
         start(world)
         expectEqual(frame(world), "", entry[1] .. " before the save")
@@ -1324,6 +1325,195 @@ case("two wrong files are refused and neither is written over", function()
     save(world)
     expectEqual(files[PATH], main, "board file")
     expectEqual(files[PREVIOUS], previous, "second file")
+    noLeak(world)
+end)
+
+--- Return a world whose board file holds two jobs, whose second file holds one and whose live board holds three.
+local function threeJobs()
+    local world = twoJobs()
+    save(world)
+    addAnother(world)
+    return world
+end
+
+--- Make writes `first` to `last` of the file at `target` store nothing themselves: each runs `leave` on the files,
+-- when given, then returns `outcome`, or raises when that is "raise". Returns a table that counts the writes of
+-- `target` and whose `restore` puts the good call back.
+local function breakWrites(world, target, first, last, outcome, leave)
+    local good, seen = saveXMLFile, { count = 0 }
+    saveXMLFile = function(id)
+        if world.open[id].path ~= target then
+            return good(id)
+        end
+        seen.count = seen.count + 1
+        if seen.count < first or seen.count > last then
+            return good(id)
+        end
+        if leave then
+            leave(world.files)
+        end
+        if outcome == "raise" then
+            error("write broke", 0)
+        end
+        return outcome
+    end
+    seen.restore = function() saveXMLFile = good end
+    return seen
+end
+
+--- Leave an unreadable second file.
+local function spoilPrevious(files) files[PREVIOUS] = {} end
+
+--- Save and expect the job counts of both files, the notice and no open document.
+local function refusedSave(world, main, previous, what)
+    save(world)
+    expectEqual(jobs(world.files, PATH), main, what .. " board file")
+    expectEqual(jobs(world.files, PREVIOUS), previous, what .. " second file")
+    expectEqual(frame(world):find(NOT_SAVED, 1, true) ~= nil, true, what .. " notice")
+    noLeak(world)
+end
+
+--- Load the files of `world` again and expect `count` jobs from the second file.
+local function loadsSecond(world, count, what)
+    local again = newWorld(world.files)
+    start(again)
+    expectEqual(printed(again, "FAE: job board ready, " .. count .. " jobs"), 1, what .. " loaded")
+    expectEqual(frame(again), FROM_PREVIOUS, what .. " from the second file")
+end
+
+case("a failed copy puts the older board back into the second file", function()
+    for _, outcome in ipairs({ false, true, "raise" }) do -- bound: three outcomes
+        local what = tostring(outcome)
+        local world = threeJobs()
+        local broken = breakWrites(world, PREVIOUS, 1, 1, outcome, spoilPrevious)
+        refusedSave(world, 2, 1, what)
+        expectEqual(printed(world, "the earlier board was not kept in " .. PREVIOUS), 1, what .. " line")
+        expectEqual(printed(world, "was not put back"), 0, what .. " put back")
+        broken.restore()
+        save(world)
+        expectEqual(jobs(world.files, PATH), 3, what .. " next board file")
+        expectEqual(jobs(world.files, PREVIOUS), 2, what .. " next second file")
+        noLeak(world)
+    end
+end)
+
+case("a board write that leaves the board file alone puts the older board back", function()
+    for _, outcome in ipairs({ false, "raise" }) do -- bound: two outcomes
+        local what = tostring(outcome)
+        local world = threeJobs()
+        local broken = breakWrites(world, PATH, 1, 1, outcome)
+        refusedSave(world, 2, 1, what)
+        expectEqual(printed(world, "the board was not saved to " .. PATH), 1, what .. " line")
+        broken.restore()
+        world.only, world.damage = PATH, DAMAGED[1][2]
+        save(world)
+        expectEqual(jobs(world.files, PREVIOUS), 2, what .. " copied again")
+        loadsSecond(world, 2, what)
+    end
+end)
+
+case("a board write that damages or replaces the board file keeps the copy in the second file", function()
+    local left = {
+        { "damaged", function(files) files[PATH] = {} end },
+        { "missing", function(files) files[PATH] = nil end },
+        { "other board", function(files) files[PATH] = emptyBoardFile() end },
+    }
+    for _, entry in ipairs(left) do -- bound: three leftovers
+        local world = threeJobs()
+        -- Made ahead: building a board file inside a write would replace the XML stubs.
+        local files = {}
+        entry[2](files)
+        local broken = breakWrites(world, PATH, 1, 1, false, function(all) all[PATH] = files[PATH] end)
+        save(world)
+        expectEqual(jobs(world.files, PREVIOUS), 2, entry[1] .. " second file")
+        expectEqual(frame(world):find(NOT_SAVED, 1, true) ~= nil, true, entry[1] .. " notice")
+        noLeak(world)
+        broken.restore()
+        if entry[1] ~= "other board" then
+            loadsSecond(world, 2, entry[1])
+        end
+    end
+end)
+
+local NOT_PUT_BACK = "FAE: the older board was not put back into " .. PREVIOUS .. ": "
+
+--- Expect the one line of a failed put-back and no raise out of the save.
+local function saidOnce(world, what)
+    expectEqual(printed(world, NOT_PUT_BACK), 1, what .. " put-back line")
+    expectEqual(printed(world, "saving the job board failed"), 0, what .. " raised")
+end
+
+case("a put-back that fails after a failed copy says so once and leaves the board file whole", function()
+    for _, outcome in ipairs({ false, "raise" }) do -- bound: two outcomes
+        local what = tostring(outcome)
+        local world = threeJobs()
+        local broken = breakWrites(world, PREVIOUS, 1, 9, outcome, spoilPrevious)
+        save(world)
+        saidOnce(world, what)
+        expectEqual(broken.count, 2, what .. " writes of the second file")
+        expectEqual(jobs(world.files, PATH), 2, what .. " board file")
+        expectEqual(frame(world):find(NOT_SAVED, 1, true) ~= nil, true, what .. " notice")
+        noLeak(world)
+    end
+end)
+
+case("a put-back that fails after a failed board write writes the copy once more when nothing reads", function()
+    for _, outcome in ipairs({ false, "raise" }) do -- bound: two outcomes
+        local faults = {
+            { "unreadable once", 2, spoilPrevious, 3, 2 },
+            { "never readable", 9, spoilPrevious, 3, nil },
+            { "copy still there", 9, nil, 2, 2 },
+            { "older already back", 9, "older", 2, 1 },
+        }
+        for _, fault in ipairs(faults) do -- bound: four faults
+            local what = fault[1] .. " " .. tostring(outcome)
+            local world = threeJobs()
+            local leave, older = fault[3], copy(world.files[PREVIOUS])
+            if leave == "older" then
+                leave = function(files) files[PREVIOUS] = copy(older) end
+            end
+            breakWrites(world, PATH, 1, 1, false)
+            local broken = breakWrites(world, PREVIOUS, 2, fault[2], outcome, leave)
+            save(world)
+            saidOnce(world, what)
+            expectEqual(broken.count, fault[4], what .. " writes of the second file")
+            expectEqual(jobs(world.files, PATH), 2, what .. " board file")
+            expectEqual(jobs(world.files, PREVIOUS), fault[5], what .. " second file")
+            expectEqual(frame(world):find(NOT_SAVED, 1, true) ~= nil, true, what .. " notice")
+            noLeak(world)
+        end
+    end
+end)
+
+case("a failed copy without a second file before puts nothing back", function()
+    for _, outcome in ipairs({ false, "raise" }) do -- bound: two outcomes
+        local what = tostring(outcome)
+        local world = twoJobs()
+        local broken = breakWrites(world, PREVIOUS, 1, 9, outcome, spoilPrevious)
+        save(world)
+        expectEqual(broken.count, 1, what .. " writes of the second file")
+        expectEqual(jobs(world.files, PATH), 1, what .. " board file")
+        expectEqual(printed(world, "was not put back"), 0, what .. " line")
+        expectEqual(printed(world, "saving the job board failed"), 0, what .. " raised")
+        expectEqual(frame(world):find(NOT_SAVED, 1, true) ~= nil, true, what .. " notice")
+        noLeak(world)
+    end
+end)
+
+case("a second file whose read raises is written over and the save goes on", function()
+    local world = threeJobs()
+    local old, good = world.files[PREVIOUS], loadXMLFile
+    loadXMLFile = function(name, path)
+        if path == PREVIOUS and world.files[PREVIOUS] == old then
+            error("read broke", 0)
+        end
+        return good(name, path)
+    end
+    save(world)
+    expectEqual(jobs(world.files, PATH), 3, "board file")
+    expectEqual(jobs(world.files, PREVIOUS), 2, "second file")
+    expectEqual(frame(world):find(NOT_SAVED, 1, true), nil, "notice")
+    expectEqual(printed(world, "saving the job board failed"), 0, "raised")
     noLeak(world)
 end)
 

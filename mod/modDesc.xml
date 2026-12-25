@@ -208,8 +208,8 @@ Eingabe nächster Schritt, Rücktaste zurückgeben, N Auftrag anlegen, Entf erle
             <de>FAE: Die Auftragstafel kann in dieser Sitzung nicht gespeichert werden; Grund in log.txt.</de>
         </text>
         <text name="fae_notice_not_loaded">
-            <en>FAE: board not read. Before saving, copy faeJobBoard.xml out of the savegame folder; see log.txt.</en>
-            <de>FAE: Tafel nicht gelesen. faeJobBoard.xml vor dem Speichern aus dem Spielstand kopieren (log.txt).</de>
+            <en>FAE: board not read. Before saving, back up faeJobBoard.xml and faeJobBoardPrevious.xml (log.txt).</en>
+            <de>FAE: Tafel nicht gelesen. Erst faeJobBoard.xml und faeJobBoardPrevious.xml sichern (log.txt).</de>
         </text>
         <text name="fae_notice_previous">
             <en>FAE: saved board missing or damaged, loaded the board of the save before; see log.txt.</en>
